@@ -192,7 +192,7 @@ struct DriftPredictionView: View {
                     }
                 }
             }
-            RecoveryFields(rocket: rocket) { updateRocket($0) }
+            RecoveryFields(rocket: rocket, showsDragK: false) { updateRocket($0) }
         } header: {
             Text("Rocket")
         } footer: {
@@ -324,9 +324,9 @@ struct DriftPredictionView: View {
             do {
                 let p = try await predictLanding(
                     launchLat: pad.latitude, launchLon: pad.longitude,
-                    apogeeAglFt: r.apogeeAglFt, drogueDeployAglFt: r.drogueDeployAltAglFt,
+                    apogeeAglFt: r.apogeeAglFt,
                     drogueRateFps: r.drogueRateFps, mainRateFps: r.mainRateFps,
-                    mainDeployAglFt: r.mainDeployAltAglFt, dragK: r.ballisticDragK,
+                    mainDeployAglFt: r.mainDeployAltAglFt,
                     launchTimeUTC: time)
                 await MainActor.run {
                     result = p

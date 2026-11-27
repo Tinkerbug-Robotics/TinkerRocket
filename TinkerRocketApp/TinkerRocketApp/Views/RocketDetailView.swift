@@ -378,29 +378,20 @@ struct AddBoardSheet: View {
 
 /// A rocket's recovery inputs, in deploy order: the rocket page's Recovery
 /// section and Drift Prediction's Rocket card (docs/plans/rockets-and-devices.md).
-/// Rows only; the caller supplies the Section or card around them.
+/// Rows only; the caller supplies the Section or card around them. The
+/// drogue always opens at apogee.
 struct RecoveryFields: View {
     let rocket: Rocket
+    /// Drift Prediction leaves Drag k out: only the live coast uses it.
+    var showsDragK = true
     /// Applies an edit to the rocket (the store, or a scratch copy).
     let update: ((inout Rocket) -> Void) -> Void
 
-    static let footer = "For landing predictions; kept in the app. Before the drogue opens the rocket falls with Drag k (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+    static let footer = "For landing predictions; kept in the app. Drag k is for the coast to apogee (about 0.0005 for 54 to 65 mm; 0 = no drag)."
 
     var body: some View {
         field("Apogee", unit: "ft", value: rocket.apogeeAglFt, min: 1) { v in
             update { $0.apogeeAglFt = v }
-        }
-        Toggle("Drogue at Apogee", isOn: Binding(
-            get: { rocket.drogueDeployAltAglFt == nil },
-            set: { atApogee in
-                update { r in
-                    r.drogueDeployAltAglFt = atApogee ? nil : Self.lateDrogueStart(apogeeFt: r.apogeeAglFt)
-                }
-            }))
-        if let d = rocket.drogueDeployAltAglFt {
-            field("Drogue Deploy", unit: "ft", value: d, min: 0) { v in
-                update { $0.drogueDeployAltAglFt = v }
-            }
         }
         field("Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) { v in
             update { $0.drogueRateFps = v }
@@ -411,14 +402,11 @@ struct RecoveryFields: View {
         field("Main Rate", unit: "fps", value: rocket.mainRateFps, min: 0.1) { v in
             update { $0.mainRateFps = v }
         }
-        field("Drag k", unit: "1/m", value: rocket.ballisticDragK, min: 0) { v in
-            update { $0.ballisticDragK = v }
+        if showsDragK {
+            field("Drag k", unit: "1/m", value: rocket.ballisticDragK, min: 0) { v in
+                update { $0.ballisticDragK = v }
+            }
         }
-    }
-
-    /// Where a drogue moved off apogee starts: half the apogee, to 100 ft.
-    static func lateDrogueStart(apogeeFt: Double) -> Double {
-        ((apogeeFt / 2) / 100).rounded() * 100
     }
 
     private func field(_ label: String, unit: String, value: Double, min: Double,

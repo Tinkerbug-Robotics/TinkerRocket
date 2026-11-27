@@ -34,7 +34,6 @@ settings set (its NVS), so at any time it belongs to **one** rocket: the last on
 | `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
 | `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt`, `ballisticDragK` | Float | Recovery. App-only, never sent to a board. Moved here from the profile. |
 | `apogeeAglFt` | Double, default 3000 | Expected apogee, ft AGL. Drift Prediction input (see below). App-only. |
-| `drogueDeployAltAglFt` | Double?, absent by default | Where the drogue opens, ft AGL. Absent = at apogee. App-only. |
 
 Stored one file per rocket, like profiles: iOS `Application Support/Rockets/<UUID>.json`; Android
 `filesDir/rockets/<UUID>.json`. Uppercase UUIDs.
@@ -147,7 +146,7 @@ any other set (another rocket's, or with the board away) goes through `updateOff
 - **Rockets:** list of rockets (name; boards in it). Add, rename, duplicate, delete. Reachable from the front
   page and from the connected dashboard's rocket button; when a rocket is connected directly, today's sync
   section (status, created note, calibration advisories, unverified groups, Send all) sits at the top.
-- **Rocket:** name and notes; Recovery (apogee, drogue deploy, descent rates, main deploy altitude, drag; see Drift Prediction); Pre-flight checklist (opens
+- **Rocket:** name and notes; Recovery (apogee, descent rates, main deploy altitude, drag; see Drift Prediction); Pre-flight checklist (opens
   the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
   "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose
   current rocket is another one (confirm when connected: its settings are sent now); swipe to remove; **Add
@@ -238,57 +237,32 @@ point for a landing target, from forecast winds." It replaces the line "Aim poin
 (overhead)…". It opens today's screen, seeded from that board's rocket; Send to Unit works there when the board is
 connected.
 
+### Drogue at apogee (user, 2026-11-27)
+
+Drogues always open at apogee: there is no drogue deploy setting and no free fall. (A drogue deploy altitude with a
+free fall above it was built and then dropped the same day.)
+
 ### Rocket fields
 
-`apogeeAglFt` (default 3000) and `drogueDeployAltAglFt` (absent = at apogee), in the table above. Tolerant
-decode: a missing key reads as its default. They are not copied into board settings sets: nothing on a board
-reads them. The live landing prediction reads the drogue deploy from the active board's rocket (below).
+`apogeeAglFt` (default 3000), in the table above. Tolerant decode: a missing key reads as its default, and the
+dropped `drogueDeployAltAglFt` key in files from in-between builds is ignored. Not copied into board settings
+sets: nothing on a board reads it, and the live landing predictor uses the flight itself.
 
 ### Descent model (forward: apogee to the ground)
 
+The original DriftCast model, unchanged:
 - Apogee is straight over the pad (no weathercocking or boost drift).
-- Layers 1000 ft thick from the ground up, split at the drogue-deploy and main-deploy altitudes.
-- A layer's fall time, by its middle altitude: below main deploy, main rate; else above drogue deploy, free fall
-  (below); else drogue rate. So a drogue set below the main deploy altitude means no drogue phase.
-- Free fall starts from rest at apogee, with quadratic drag k = `ballisticDragK` (1/m): the fall distance is
-  s(t) = ln(cosh(t*sqrt(g*k)))/k, so t(s) = acosh(exp(k*s))/sqrt(g*k); with k = 0, t(s) = sqrt(2*s/g). A layer
-  [lo, hi] (ft) takes t(apogee - lo) - t(apogee - hi), in meters, g = 9.80665.
-- The drogue deploy altitude is clamped to [0, apogee].
-- Drift: with the wind at the layer's middle altitude, all the way down (as today).
-- Winds: the Open-Meteo forecast at the launch site for the launch hour in UTC (as today). When the API answers
-  with an error, its `reason` is shown.
-- Reverse Drift Cast uses the same layer times, with the rocket's drogue deploy and drag k.
+- Layers 1000 ft thick from the ground up, split at the main deploy altitude.
+- Drogue rate above the main deploy altitude, main rate below it.
+- Drift: with the wind at the layer's middle altitude, all the way down.
+- Winds: the Open-Meteo forecast at the launch site for the launch hour in UTC. When the API answers with an error,
+  its `reason` is shown.
 
-`predictLanding(launchLat, launchLon, apogee, drogueDeploy, drogueRate, mainRate, mainDeploy, dragK,
-launchTimeUTC)` returns the landing point, the track (apogee first), the wind profile, distance (m) and bearing
-(deg) from the pad, and the descent time (s). The descent itself is a pure function, for tests.
+`predictLanding(launchLat, launchLon, apogee, drogueRate, mainRate, mainDeploy, launchTimeUTC)` returns the
+landing point, the track (apogee first), the wind profile, distance (m) and bearing (deg) from the pad, and the
+descent time (s). The descent itself is a pure function, for tests.
 
-### Live landing prediction (user, 2026-11-27)
-
-The in-flight prediction uses the rocket's drogue deploy and drag k as well (absent drogue deploy = today's
-behavior exactly).
-
-- `simulateDescent` takes an optional free-fall origin, `freeFallFromAglFt` (default: the start altitude): the
-  altitude from which the rocket would have fallen from rest. Free-fall layer times use it in place of the
-  apogee: t(origin - lo) - t(origin - hi).
-- The descent wrapper (`simulateDescentForLanding`) takes `drogueDeployAglFt` and `dragK`. The rocket is
-  **falling free** when its altitude is above both the drogue deploy and the main deploy. Then:
-  - the observed fall rate is NOT used as the drogue rate (it is free-fall speed); the profile rates apply below;
-  - the free-fall origin is the current altitude plus the distance a fall from rest takes to reach the observed
-    fall speed v0 (m/s): s0 = -ln(1 - k*v0^2/g)/(2k), with k*v0^2/g capped at 0.999 (a reading at or above
-    terminal speed); with k = 0, s0 = v0^2/(2g). v0 below 0 counts as 0.
-  Otherwise (drogue or main open) the observed-rate override is as today.
-- Coast (ascent then descent): the descent from the predicted apogee passes the drogue deploy and the same drag k
-  the ascent uses (so the k ± 50% spread covers the free fall too), observed rate 0, so the free fall starts from
-  rest at apogee.
-- Which rocket: the active board's (`rocketId` of the active settings set). The prediction never guesses a
-  deployment from telemetry: altitude alone decides.
-
-Tests (both platforms): no drogue deploy gives exactly today's tracks (descent and coast); above a late drogue the
-descent time is the free fall from the equivalent origin plus drogue and main; a faster observed fall lands
-sooner than one from rest; below the drogue deploy the observed rate still replaces the drogue rate; the
-equivalent distance round-trips (the speed reached after s0 from rest is v0) and is capped at terminal speed;
-coast with a late drogue has a shorter descent than with the drogue at apogee.
+Drag k is not used here. It remains a rocket setting only for the live prediction's coast to apogee.
 
 ### Screen
 
@@ -296,24 +270,21 @@ coast with a late drogue has a shorter descent than with the drogue at apogee.
 - Map: the pad (red), the predicted landing (green flag, "Predicted Landing") and the descent track. A tap sets the
   pad. Map source menu as today. No 3D.
 - **Rocket:** a picker of rockets (the last one used here, else the active one, else the first). Fields: Apogee,
-  Drogue at Apogee (switch), Drogue Deploy (only when the switch is off; turning it off starts at half the apogee,
-  rounded to 100 ft), Drogue Rate, Main Deploy, Main Rate, Drag k. Edits save to the rocket. With no rockets the
-  fields stand alone, unsaved, with the line "Add a rocket to save these."
+  Drogue Rate, Main Deploy, Main Rate. Edits save to the rocket. With no rockets the fields stand alone, unsaved,
+  with the line "Add a rocket to save these."
 - **Launch:** latitude and longitude (from GPS on open), date and time (default: the next whole hour). Caption:
   "Forecast winds, up to 16 days ahead."
 - **Predict** button.
 - **Landing:** position, distance from the pad, bearing (degrees and 16-point compass, e.g. "62° ENE"), descent
   time, winds for (the forecast hour, UTC), ground elevation. Then the wind table.
 
-### Rocket page
+### Rocket page and board settings
 
-Recovery, in this order: Apogee, Drogue at Apogee switch, Drogue Deploy (when the switch is off), Drogue Rate,
-Main Deploy, Main Rate, Drag k. Footer: "For landing predictions; kept in the app. Before the drogue opens the
-rocket falls with Drag k (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+Recovery, in this order: Apogee, Drogue Rate, Main Deploy, Main Rate, Drag k. Footer: "For landing predictions;
+kept in the app. Drag k is for the coast to apogee (about 0.0005 for 54 to 65 mm; 0 = no drag)."
 
 ### Tests (both platforms)
 
-Free-fall time against the closed form (k = 0 and k > 0); drogue at apogee gives exactly the old forward track;
-with a uniform wind the drift is wind speed times descent time, and a late drogue lands nearer the pad (less time
-up); a drogue below the main deploy altitude has no drogue phase; drogue deploy above apogee is clamped; an old
-rocket file decodes with the defaults; the bearing compass labels.
+The forward track equals the old one (drogue rate above the main deploy, main rate below); with a uniform wind the
+drift is wind speed times descent time; an old rocket file decodes with the defaults and a file with the dropped
+drogue key still decodes; duplicating a rocket copies the apogee; the bearing compass labels.

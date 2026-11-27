@@ -285,49 +285,28 @@ func fetchWinds(lat: Double, lon: Double, timeUTC: Date, groundElevFt: Double? =
 /// Default layer thickness for descent simulation (feet)
 private let layerThicknessFt: Double = 1000.0
 
-/// Altitude steps from low to high, `stepFt` thick, split at every altitude in
-/// `splitsFt` that falls strictly inside one.
-private func buildAltSteps(lowFt: Double, highFt: Double, stepFt: Double,
-                           splitsFt: [Double]) -> [(low: Double, high: Double)] {
+/// Generate altitude step boundaries from low to high, splitting at deploy altitude.
+private func buildAltSteps(lowFt: Double, highFt: Double, stepFt: Double, deployFt: Double) -> [(low: Double, high: Double)] {
     var steps: [(Double, Double)] = []
     var a = lowFt
     while a < highFt {
         let nextA = min(a + stepFt, highFt)
-        var lo = a
-        for cut in Set(splitsFt).sorted() where a < cut && cut < nextA {
-            steps.append((lo, cut))
-            lo = cut
+        if a < deployFt && deployFt < nextA {
+            // Split at deploy boundary
+            steps.append((a, deployFt))
+            steps.append((deployFt, nextA))
+        } else {
+            steps.append((a, nextA))
         }
-        steps.append((lo, nextA))
         a = nextA
     }
     return steps
 }
 
-/// Seconds to fall `distanceM` from rest under gravity and quadratic drag
-/// k (1/m): s(t) = ln(cosh(t·√(g·k)))/k, so t(s) = acosh(e^(k·s))/√(g·k);
-/// with k = 0, t(s) = √(2s/g).
-func freeFallTimeS(distanceM: Double, dragK: Double) -> Double {
-    let s = max(0, distanceM)
-    guard dragK > 0 else { return (2 * s / stdG).squareRoot() }
-    let ks = dragK * s
-    // acosh(e^x) = x + ln(1 + √(1 − e^(−2x))) → x + ln 2 for large x.
-    let ac = ks > 20 ? ks + log(2.0) : acosh(exp(ks))
-    return ac / (stdG * dragK).squareRoot()
-}
-
 /// Simulate parachute descent through wind layers.
-///
-/// Fall time per layer, by its middle altitude: main rate at or below the
-/// main deploy; above `drogueDeployAglFt` (nil = at apogee, clamped to
-/// [0, apogee]) free fall from rest at apogee with drag k; else drogue rate.
-/// A drogue set below the main deploy therefore has no drogue phase.
 ///
 /// - Parameters:
 ///   - direction: "forward" (apogee → ground, drift downwind) or "reverse" (ground → apogee, walk upwind)
-///   - freeFallFromAglFt: where the free fall started from rest (default: the
-///     start altitude). The live prediction sets it above the rocket when the
-///     rocket is already falling fast (see equivalentFreeFallFt).
 func simulateDescent(
     startLat: Double,
     startLon: Double,
@@ -336,33 +315,11 @@ func simulateDescent(
     mainRateFps: Double,
     mainDeployAglFt: Double,
     windProfile: WindProfile,
-    direction: String = "forward",
-    drogueDeployAglFt: Double? = nil,
-    dragK: Double = 0,
-    freeFallFromAglFt: Double? = nil
+    direction: String = "forward"
 ) -> [TrackPoint] {
     // Guard against division by zero in descent rate
     guard drogueRateFps > 0.1 && mainRateFps > 0.1 else {
         return [TrackPoint(lat: startLat, lon: startLon, altAglFt: apogeeAglFt, timeS: 0)]
-    }
-
-    let drogueAt = drogueDeployAglFt.map { min(max($0, 0), apogeeAglFt) }
-    var splits = [mainDeployAglFt]
-    if let d = drogueAt { splits.append(d) }
-    let steps = buildAltSteps(lowFt: 0, highFt: apogeeAglFt, stepFt: layerThicknessFt,
-                              splitsFt: splits)
-
-    let fallOriginFt = max(freeFallFromAglFt ?? apogeeAglFt, apogeeAglFt)
-
-    /// Seconds spent falling through [lo, hi] (ft AGL).
-    func layerTimeS(_ lo: Double, _ hi: Double) -> Double {
-        let mid = (lo + hi) / 2.0
-        if mid <= mainDeployAglFt { return (hi - lo) / mainRateFps }
-        if let d = drogueAt, mid > d {
-            return freeFallTimeS(distanceM: ftToM(fallOriginFt - lo), dragK: dragK)
-                 - freeFallTimeS(distanceM: ftToM(fallOriginFt - hi), dragK: dragK)
-        }
-        return (hi - lo) / drogueRateFps
     }
 
     var track: [TrackPoint] = []
@@ -370,16 +327,27 @@ func simulateDescent(
     var lat = startLat
     var lon = startLon
 
+    let steps = buildAltSteps(lowFt: 0, highFt: apogeeAglFt, stepFt: layerThicknessFt, deployFt: mainDeployAglFt)
+
     if direction == "forward" {
         // Descend from apogee to ground
-        track.append(TrackPoint(lat: lat, lon: lon, altAglFt: apogeeAglFt, timeS: timeS))
+        var alt = apogeeAglFt
+        track.append(TrackPoint(lat: lat, lon: lon, altAglFt: alt, timeS: timeS))
 
         for (stepLo, stepHi) in steps.reversed() {
-            let dt = layerTimeS(stepLo, stepHi)
+            let step = stepHi - stepLo
+            let midAlt = (stepLo + stepHi) / 2.0
+
+            // Pick descent rate
+            let descentRate = midAlt > mainDeployAglFt ? drogueRateFps : mainRateFps
+
+            // Time through this layer
+            let dt = step / descentRate
 
             // Wind at mid-layer
-            let (speedKts, fromDir) = windProfile.interpolate(altAglFt: (stepLo + stepHi) / 2.0)
-            let driftM = ktsToMps(speedKts) * dt
+            let (speedKts, fromDir) = windProfile.interpolate(altAglFt: midAlt)
+            let speedMps = ktsToMps(speedKts)
+            let driftM = speedMps * dt
 
             // Forward: drift downwind (FROM + 180)
             let driftBearing = (fromDir + 180.0).truncatingRemainder(dividingBy: 360.0)
@@ -387,25 +355,35 @@ func simulateDescent(
             let projected = forwardProject(lat: lat, lon: lon, bearingDeg: driftBearing, distanceM: driftM)
             lat = projected.lat
             lon = projected.lon
+            alt = stepLo
             timeS += dt
-            track.append(TrackPoint(lat: lat, lon: lon, altAglFt: stepLo, timeS: timeS))
+            track.append(TrackPoint(lat: lat, lon: lon, altAglFt: alt, timeS: timeS))
         }
     } else {
         // Reverse: start at ground (landing), walk upwind to apogee
-        track.append(TrackPoint(lat: lat, lon: lon, altAglFt: 0, timeS: timeS))
+        var alt: Double = 0
+        track.append(TrackPoint(lat: lat, lon: lon, altAglFt: alt, timeS: timeS))
 
         for (stepLo, stepHi) in steps {
-            let dt = layerTimeS(stepLo, stepHi)
+            let step = stepHi - stepLo
+            let midAlt = (stepLo + stepHi) / 2.0
 
-            let (speedKts, fromDir) = windProfile.interpolate(altAglFt: (stepLo + stepHi) / 2.0)
-            let driftM = ktsToMps(speedKts) * dt
+            let descentRate = midAlt > mainDeployAglFt ? drogueRateFps : mainRateFps
+            let dt = step / descentRate
+
+            let (speedKts, fromDir) = windProfile.interpolate(altAglFt: midAlt)
+            let speedMps = ktsToMps(speedKts)
+            let driftM = speedMps * dt
 
             // Reverse: move upwind (INTO the wind = toward the FROM direction)
-            let projected = forwardProject(lat: lat, lon: lon, bearingDeg: fromDir, distanceM: driftM)
+            let driftBearing = fromDir
+
+            let projected = forwardProject(lat: lat, lon: lon, bearingDeg: driftBearing, distanceM: driftM)
             lat = projected.lat
             lon = projected.lon
+            alt = stepHi
             timeS += dt
-            track.append(TrackPoint(lat: lat, lon: lon, altAglFt: stepHi, timeS: timeS))
+            track.append(TrackPoint(lat: lat, lon: lon, altAglFt: alt, timeS: timeS))
         }
     }
 
@@ -414,7 +392,8 @@ func simulateDescent(
 
 // MARK: - Drift Prediction (forward)
 
-/// Where a rocket lands from an apogee straight over the pad.
+/// Where a rocket lands from an apogee straight over the pad, drogue open at
+/// apogee (docs/plans/rockets-and-devices.md, "Drift Prediction").
 struct DriftPrediction {
     let launchLat: Double
     let launchLon: Double
@@ -433,17 +412,16 @@ struct DriftPrediction {
 /// The forward prediction for a given wind profile (pure, for tests).
 func predictLanding(
     launchLat: Double, launchLon: Double,
-    apogeeAglFt: Double, drogueDeployAglFt: Double?,
+    apogeeAglFt: Double,
     drogueRateFps: Double, mainRateFps: Double, mainDeployAglFt: Double,
-    dragK: Double, windProfile: WindProfile
+    windProfile: WindProfile
 ) -> DriftPrediction {
     let track = simulateDescent(
         startLat: launchLat, startLon: launchLon,
         apogeeAglFt: apogeeAglFt,
         drogueRateFps: drogueRateFps, mainRateFps: mainRateFps,
         mainDeployAglFt: mainDeployAglFt,
-        windProfile: windProfile, direction: "forward",
-        drogueDeployAglFt: drogueDeployAglFt, dragK: dragK)
+        windProfile: windProfile, direction: "forward")
     let end = track.last!
     let dist = LocationManager.haversineDistance(lat1: launchLat, lon1: launchLon,
                                                  lat2: end.lat, lon2: end.lon)
@@ -461,17 +439,17 @@ func predictLanding(
 /// The forward prediction with the forecast winds at the pad for `launchTimeUTC`.
 func predictLanding(
     launchLat: Double, launchLon: Double,
-    apogeeAglFt: Double, drogueDeployAglFt: Double?,
+    apogeeAglFt: Double,
     drogueRateFps: Double, mainRateFps: Double, mainDeployAglFt: Double,
-    dragK: Double, launchTimeUTC: Date
+    launchTimeUTC: Date
 ) async throws -> DriftPrediction {
     let wind = try await fetchWinds(lat: launchLat, lon: launchLon, timeUTC: launchTimeUTC)
     guard !wind.layers.isEmpty else { throw DriftCastError.noWinds }
     return predictLanding(
         launchLat: launchLat, launchLon: launchLon,
-        apogeeAglFt: apogeeAglFt, drogueDeployAglFt: drogueDeployAglFt,
+        apogeeAglFt: apogeeAglFt,
         drogueRateFps: drogueRateFps, mainRateFps: mainRateFps,
-        mainDeployAglFt: mainDeployAglFt, dragK: dragK, windProfile: wind)
+        mainDeployAglFt: mainDeployAglFt, windProfile: wind)
 }
 
 /// 16-point compass label for a bearing, e.g. 62 → "ENE".
@@ -515,9 +493,7 @@ func computeGuidancePoint(
     mainRateFps: Double,
     mainDeployAglFt: Double,
     launchTimeUTC: Date,
-    maxSteeringDeg: Double = 25.0,
-    drogueDeployAglFt: Double? = nil,
-    dragK: Double = 0
+    maxSteeringDeg: Double = 25.0
 ) async throws -> GuidanceResult {
 
     // Step 0: Fetch winds
@@ -532,9 +508,7 @@ func computeGuidancePoint(
         mainRateFps: mainRateFps,
         mainDeployAglFt: mainDeployAglFt,
         windProfile: windProfile,
-        direction: "reverse",
-        drogueDeployAglFt: drogueDeployAglFt,
-        dragK: dragK
+        direction: "reverse"
     )
 
     let guidancePt = reverseTrack.last!
@@ -575,9 +549,7 @@ func computeGuidancePoint(
         mainRateFps: mainRateFps,
         mainDeployAglFt: mainDeployAglFt,
         windProfile: windProfile,
-        direction: "forward",
-        drogueDeployAglFt: drogueDeployAglFt,
-        dragK: dragK
+        direction: "forward"
     )
 
     let fwdLanding = forwardTrack.last!

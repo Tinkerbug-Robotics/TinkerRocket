@@ -14,8 +14,7 @@
 //  `Data_Analysis/landing_predictor.py`.
 //  Descent branch (past_apogee latched, or vu <= 0): drift-cast forward from
 //  the current position using the active RocketProfile's drogue/main rates
-//  and the cached wind profile; above a drogue set to open below apogee
-//  (the rocket's drogue deploy) it falls freely with drag k first.  When a fresh GNSS fix is available, the
+//  and the cached wind profile.  When a fresh GNSS fix is available, the
 //  snapshot position is taken from raw GNSS rather than EKF — bypasses the
 //  post-blackout EKF recovery oscillation seen in flight #176 replay.
 //  Ascent branch (#191 item 1, post-burnout coast ONLY): integrate
@@ -189,8 +188,6 @@ final class LandingPredictor: ObservableObject {
         let descending = t.past_apogee || vU <= 0.5
 
         guard let profile = profileStore?.activeProfile else { return }
-        // The rocket's, not the board's: nil = the drogue opens at apogee.
-        let drogueAt = profileStore?.rocket(profile.rocketId)?.drogueDeployAltAglFt
 
         // #552: the velocity check needs position and filter velocity from the
         // SAME frame, so record before any branch below can return.
@@ -220,9 +217,7 @@ final class LandingPredictor: ObservableObject {
                 currentAltAglFt: altAglFt,
                 observedVerticalRateMps: vU,
                 profile: profile,
-                wind: windProfile,
-                drogueDeployAglFt: drogueAt,
-                dragK: profile.ballisticDragK
+                wind: windProfile
             )
             source = .gnss    // we already required num_sats >= 4
             uncertainty = landingUncertainty(track: track, wind: windProfile)
@@ -243,8 +238,7 @@ final class LandingPredictor: ObservableObject {
             let cast = simulateAscentThenDescent(
                 startLat: snapshot.latitude, startLon: snapshot.longitude,
                 currentAltAglFt: altAglFt, velocityENUMps: vel,
-                profile: profile, dragK: k, wind: windProfile,
-                drogueDeployAglFt: drogueAt)
+                profile: profile, dragK: k, wind: windProfile)
             track = cast.track
             source = .ekf
             // GNSS floor + wind term over the DESCENT segment only (both
@@ -256,8 +250,7 @@ final class LandingPredictor: ObservableObject {
                               startLat: snapshot.latitude, startLon: snapshot.longitude,
                               currentAltAglFt: altAglFt, velocityENUMps: vel,
                               profile: profile, dragK: k, wind: windProfile,
-                              nominalLanding: cast.track.last,
-                              drogueDeployAglFt: drogueAt)
+                              nominalLanding: cast.track.last)
                         // #552: and what if the velocity being integrated is wrong.
                         + ascentVelocitySpreadMeters(
                               startLat: snapshot.latitude, startLon: snapshot.longitude,
@@ -265,8 +258,7 @@ final class LandingPredictor: ObservableObject {
                               profile: profile, dragK: k, wind: windProfile,
                               nominalLanding: cast.track.last,
                               disagreementMps: GnssVelocityCheck
-                                  .evaluate(history: velocityHistory)?.disagreementMps ?? 0,
-                              drogueDeployAglFt: drogueAt)
+                                  .evaluate(history: velocityHistory)?.disagreementMps ?? 0)
         } else {
             return
         }
@@ -347,25 +339,18 @@ final class LandingPredictor: ObservableObject {
 
 /// Wrapper around the global `simulateDescent` for the live predictor:
 ///   - Drops the rocket from `currentAltAglFt` (not apogee).
-///   - Falling free (above both the drogue deploy and the main deploy, so
-///     neither chute is out yet): continues the free fall with drag k from
-///     the observed fall speed, then the profile rates
-///     (docs/plans/rockets-and-devices.md, "Live landing prediction").
-///   - Otherwise, when the observed fall rate is non-trivial, uses it in
-///     place of the profile rate for the matching layer (drogue if above
-///     main deploy alt, main if below).
+///   - When the observed fall rate is non-trivial, uses it in place of
+///     the profile rate for the matching layer (drogue if above main
+///     deploy alt, main if below).
 ///
-/// With no drogue deploy (nil = at apogee) this is exactly
-/// `landing_predictor.predict_landing`'s descent branch from the Python
-/// validation tool.
+/// Mirrors `landing_predictor.predict_landing`'s descent branch from the
+/// Python validation tool.
 func simulateDescentForLanding(
     startLat: Double, startLon: Double,
     currentAltAglFt: Double,
     observedVerticalRateMps: Double,
     profile: RocketProfile,
-    wind: WindProfile?,
-    drogueDeployAglFt: Double? = nil,
-    dragK: Double = 0
+    wind: WindProfile?
 ) -> [TrackPoint] {
     // Empty wind = "no drift" placeholder.
     let windToUse = wind ?? WindProfile(
@@ -376,15 +361,10 @@ func simulateDescentForLanding(
     var drogueRate = profile.drogueRateFps
     var mainRate = profile.mainRateFps
     let mainAlt = profile.mainDeployAltAglFt
-    let fallRateFps = -observedVerticalRateMps * 3.28084
 
-    var fallOriginFt: Double? = nil
-    if let d = drogueDeployAglFt, currentAltAglFt > max(d, mainAlt) {
-        // Falling free: the observed rate is free-fall speed, not a chute's.
-        fallOriginFt = currentAltAglFt
-            + equivalentFreeFallFt(fallRateMps: max(0, -observedVerticalRateMps), dragK: dragK)
-    } else if fallRateFps > 0.5 {
-        // Observed-rate override (issue #156 spec).
+    // Observed-rate override (issue #156 spec).
+    let fallRateFps = -observedVerticalRateMps * 3.28084
+    if fallRateFps > 0.5 {
         if currentAltAglFt > mainAlt {
             drogueRate = fallRateFps
         } else {
@@ -399,23 +379,8 @@ func simulateDescentForLanding(
         mainRateFps: mainRate,
         mainDeployAglFt: mainAlt,
         windProfile: windToUse,
-        direction: "forward",
-        drogueDeployAglFt: drogueDeployAglFt,
-        dragK: dragK,
-        freeFallFromAglFt: fallOriginFt
+        direction: "forward"
     )
-}
-
-/// How far (ft) a fall from rest under gravity and drag k (1/m) takes to
-/// reach `fallRateMps`: v² = (g/k)(1 − e^(−2ks)), so s = −ln(1 − k·v²/g)/(2k);
-/// k = 0 gives v²/(2g). A speed at or above terminal is capped at
-/// k·v²/g = 0.999 (just under terminal speed).
-func equivalentFreeFallFt(fallRateMps: Double, dragK: Double) -> Double {
-    let g = 9.80665
-    let v = max(0, fallRateMps)
-    guard dragK > 0 else { return mToFt(v * v / (2 * g)) }
-    let ratio = min(dragK * v * v / g, 0.999)
-    return mToFt(-log(1 - ratio) / (2 * dragK))
 }
 
 // MARK: - Uncertainty model (#191 item 2)
@@ -537,8 +502,7 @@ func simulateAscentThenDescent(
     velocityENUMps: (e: Double, n: Double, u: Double),
     profile: RocketProfile,
     dragK: Double,
-    wind: WindProfile?,
-    drogueDeployAglFt: Double? = nil
+    wind: WindProfile?
 ) -> (track: [TrackPoint], descent: [TrackPoint]) {
     let ascent = simulateAscentToApogee(
         startLat: startLat, startLon: startLon,
@@ -550,8 +514,7 @@ func simulateAscentThenDescent(
         startLat: apogee.lat, startLon: apogee.lon,
         currentAltAglFt: apogee.altAglFt,
         observedVerticalRateMps: 0,
-        profile: profile, wind: wind,
-        drogueDeployAglFt: drogueDeployAglFt, dragK: dragK)
+        profile: profile, wind: wind)
 
     let t0 = apogee.timeS
     let stitched = ascent + descent.dropFirst().map {
@@ -573,8 +536,7 @@ func ascentDragSpreadMeters(
     profile: RocketProfile,
     dragK: Double,
     wind: WindProfile?,
-    nominalLanding: TrackPoint?,
-    drogueDeployAglFt: Double? = nil
+    nominalLanding: TrackPoint?
 ) -> Double {
     guard let nominal = nominalLanding else { return 0 }
     let nominalLoc = CLLocation(latitude: nominal.lat, longitude: nominal.lon)
@@ -584,8 +546,7 @@ func ascentDragSpreadMeters(
             startLat: startLat, startLon: startLon,
             currentAltAglFt: currentAltAglFt,
             velocityENUMps: velocityENUMps,
-            profile: profile, dragK: kVariant, wind: wind,
-            drogueDeployAglFt: drogueDeployAglFt)
+            profile: profile, dragK: kVariant, wind: wind)
         guard let l = cast.track.last else { continue }
         let d = CLLocation(latitude: l.lat, longitude: l.lon)
             .distance(from: nominalLoc)
@@ -617,8 +578,7 @@ func ascentVelocitySpreadMeters(
     dragK: Double,
     wind: WindProfile?,
     nominalLanding: TrackPoint?,
-    disagreementMps: Double,
-    drogueDeployAglFt: Double? = nil
+    disagreementMps: Double
 ) -> Double {
     guard let nominal = nominalLanding else { return 0 }
     guard disagreementMps > 0, disagreementMps.isFinite else { return 0 }
@@ -639,8 +599,7 @@ func ascentVelocitySpreadMeters(
             startLat: startLat, startLon: startLon,
             currentAltAglFt: currentAltAglFt,
             velocityENUMps: perturbed,
-            profile: profile, dragK: dragK, wind: wind,
-            drogueDeployAglFt: drogueDeployAglFt)
+            profile: profile, dragK: dragK, wind: wind)
         guard let l = cast.track.last else { continue }
         worst = max(worst, CLLocation(latitude: l.lat, longitude: l.lon)
                              .distance(from: nominalLoc))

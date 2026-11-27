@@ -508,8 +508,8 @@ struct DriftCastView: View {
 
     /// The rocket's recovery fields (#191, docs/plans/rockets-and-devices.md):
     /// apogee, rates and main deploy are seeded from it on open and valid
-    /// edits are written back; its drogue deploy and drag k are used as they
-    /// are. With no rocket the @AppStorage globals below stand alone.
+    /// edits are written back. With no rocket the @AppStorage globals below
+    /// stand alone.
     /// Injected at the app root, so it survives the sheet boundary.
     @EnvironmentObject var profileStore: RocketProfileStore
 
@@ -772,7 +772,7 @@ struct DriftCastView: View {
                 paramRow(label: "Main rate", value: $mainRate, unit: "fps")
                 paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
                 if let r = castRocket {
-                    Text("From \u{201C}\(r.name)\u{201D}; edits save to the rocket. Drogue opens " + (r.drogueDeployAltAglFt.map { String(format: "at %.0f ft.", $0) } ?? "at apogee."))
+                    Text("From \u{201C}\(r.name)\u{201D}; edits save to the rocket.")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1050,8 +1050,6 @@ struct DriftCastView: View {
               let mRate = Double(mainRate),
               let mDeploy = Double(mainDeploy),
               let maxSteer = Double(maxSteering) else { return }
-        let drogueAt = castRocket?.drogueDeployAltAglFt
-        let dragK = castRocket?.ballisticDragK ?? 0
 
         isComputing = true
         errorMessage = nil
@@ -1069,9 +1067,7 @@ struct DriftCastView: View {
                     mainRateFps: mRate,
                     mainDeployAglFt: mDeploy,
                     launchTimeUTC: launchTime,
-                    maxSteeringDeg: maxSteer,
-                    drogueDeployAglFt: drogueAt,
-                    dragK: dragK
+                    maxSteeringDeg: maxSteer
                 )
 
                 await MainActor.run {
