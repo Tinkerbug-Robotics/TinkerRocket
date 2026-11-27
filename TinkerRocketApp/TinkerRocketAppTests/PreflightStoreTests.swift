@@ -2,8 +2,9 @@
 //  PreflightStoreTests.swift
 //  TinkerRocketAppTests
 //
-//  Persistence + CRUD for the pre-flight checklist store: master template
-//  edits, per-rocket diffs, run state, and the skip-corrupt reload rule.
+//  Persistence + CRUD for the pre-flight checklist store: the Step Menu
+//  (`master`), each rocket's assigned steps, run state, the migration from the
+//  old per-rocket diff, and the skip-corrupt reload rule.
 //
 
 import XCTest
@@ -49,68 +50,97 @@ final class PreflightStoreTests: XCTestCase {
         XCTAssertEqual(makeStore().master.items.map(\.title), ["B", "C", "A"])
     }
 
-    func testDeleteMasterItemScrubsRocketDiffs() {
+    func testMoveMasterItemUpAndDownStopsAtTheEnds() {
         let store = makeStore()
-        let item = store.addMasterItem(PreflightItem(title: "A"))
-        let rocket = UUID()
-        store.setMasterItem(item.id, enabled: false, for: rocket)
-        store.setChecked(item.id, checked: true, for: rocket)
+        let a = store.addMasterItem(PreflightItem(title: "A"))
+        let c = store.addMasterItem(PreflightItem(title: "B"))
+        _ = c
+        store.moveMasterItem(a.id, by: 1)
+        XCTAssertEqual(store.master.items.map(\.title), ["B", "A"])
+        store.moveMasterItem(a.id, by: 1)          // already last
+        XCTAssertEqual(makeStore().master.items.map(\.title), ["B", "A"])
+        store.moveMasterItem(a.id, by: -1)
+        XCTAssertEqual(store.master.items.map(\.title), ["A", "B"])
+    }
 
-        store.deleteMasterItem(item.id)
+    func testDeleteMasterItemLeavesEveryRocket() {
+        let store = makeStore()
+        let a = store.addMasterItem(PreflightItem(title: "A"))
+        let b = store.addMasterItem(PreflightItem(title: "B"))
+        let rocket = UUID()
+        store.moveAssigned(b.id, by: -1, for: rocket)       // customized: [B, A]
+        store.setChecked(a.id, checked: true, for: rocket)
+
+        store.deleteMasterItem(a.id)
         let config = makeStore().config(for: rocket)
-        XCTAssertEqual(config?.disabledMasterIds, [])
+        XCTAssertEqual(config?.assignedIds, [b.id])
         XCTAssertEqual(config?.checked, [:])
     }
 
-    // MARK: - Per-rocket config
+    // MARK: - A rocket's checklist (assigned from the Step Menu)
 
-    func testRocketConfigDiffAndEffectiveList() {
+    func testAnUntouchedRocketFollowsTheWholeMenu() {
+        let store = makeStore()
+        _ = store.addMasterItem(PreflightItem(title: "A"))
+        let rocket = UUID()
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["A"])
+        _ = store.addMasterItem(PreflightItem(title: "B"))
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["A", "B"],
+                       "a menu step added later shows on an untouched rocket")
+        XCTAssertTrue(store.unassignedItems(for: rocket).isEmpty)
+    }
+
+    func testTheFirstEditFixesTheListAndLaterMenuStepsAreNotAdded() {
         let store = makeStore()
         let a = store.addMasterItem(PreflightItem(title: "A"))
         _ = store.addMasterItem(PreflightItem(title: "B"))
         let rocket = UUID()
+        store.unassign(a.id, from: rocket)
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["B"])
+        XCTAssertEqual(store.unassignedItems(for: rocket).map(\.title), ["A"])
 
-        store.setMasterItem(a.id, enabled: false, for: rocket)
-        store.addExtraItem(PreflightItem(title: "Rail buttons"), for: rocket)
-
-        let reloaded = makeStore()
-        XCTAssertEqual(reloaded.effectiveItems(for: rocket).map(\.title),
-                       ["B", "Rail buttons"])
-        // Re-enabling clears the exclusion.
-        reloaded.setMasterItem(a.id, enabled: true, for: rocket)
-        XCTAssertEqual(reloaded.effectiveItems(for: rocket).map(\.title),
-                       ["A", "B", "Rail buttons"])
-        // An untouched rocket just sees the master.
-        XCTAssertEqual(reloaded.effectiveItems(for: UUID()).map(\.title), ["A", "B"])
+        _ = store.addMasterItem(PreflightItem(title: "C"))
+        XCTAssertEqual(makeStore().effectiveItems(for: rocket).map(\.title), ["B"],
+                       "a customized rocket only shows what was assigned to it")
+        XCTAssertEqual(store.effectiveItems(for: UUID()).map(\.title), ["A", "B", "C"])
     }
 
-    func testDisablingMasterItemDropsItsCheck() {
+    func testAssignAppendsAndMovesStayInBounds() {
+        let store = makeStore()
+        let a = store.addMasterItem(PreflightItem(title: "A"))
+        let b = store.addMasterItem(PreflightItem(title: "B"))
+        let rocket = UUID()
+        store.unassign(a.id, from: rocket)
+        store.unassign(b.id, from: rocket)
+        XCTAssertTrue(store.effectiveItems(for: rocket).isEmpty)
+
+        store.assign(b.id, to: rocket)
+        store.assign(a.id, to: rocket)
+        store.assign(a.id, to: rocket)                     // no duplicate
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["B", "A"])
+
+        store.moveAssigned(a.id, by: -1, for: rocket)
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["A", "B"])
+        store.moveAssigned(a.id, by: -1, for: rocket)      // already first
+        XCTAssertEqual(makeStore().effectiveItems(for: rocket).map(\.title), ["A", "B"])
+    }
+
+    func testTakingAStepOffARocketDropsItsCheck() {
         let store = makeStore()
         let a = store.addMasterItem(PreflightItem(title: "A"))
         let rocket = UUID()
         store.setChecked(a.id, checked: true, for: rocket)
-        XCTAssertTrue(store.isChecked(a.id, for: rocket))
-
-        store.setMasterItem(a.id, enabled: false, for: rocket)
-        // Re-including later must come back UNCHECKED — the old check is
-        // stale evidence.
-        store.setMasterItem(a.id, enabled: true, for: rocket)
-        XCTAssertFalse(store.isChecked(a.id, for: rocket))
-    }
-
-    func testExtraItemDeleteDropsItsCheck() {
-        let store = makeStore()
-        let rocket = UUID()
-        let extra = store.addExtraItem(PreflightItem(title: "X"), for: rocket)
-        store.setChecked(extra.id, checked: true, for: rocket)
-        store.deleteExtraItem(extra.id, for: rocket)
-        XCTAssertEqual(makeStore().config(for: rocket)?.checked, [:])
+        store.unassign(a.id, from: rocket)
+        store.assign(a.id, to: rocket)
+        XCTAssertFalse(store.isChecked(a.id, for: rocket),
+                       "a step put back comes back unchecked: the old tick is stale")
     }
 
     func testDeleteConfigRemovesFile() {
         let store = makeStore()
+        let a = store.addMasterItem(PreflightItem(title: "A"))
         let rocket = UUID()
-        store.addExtraItem(PreflightItem(title: "X"), for: rocket)
+        store.unassign(a.id, from: rocket)
         XCTAssertNotNil(makeStore().config(for: rocket))
 
         store.deleteConfig(for: rocket)
@@ -118,106 +148,44 @@ final class PreflightStoreTests: XCTestCase {
         XCTAssertNil(makeStore().config(for: rocket))
     }
 
-    // MARK: - Per-rocket ordering
+    // MARK: - Migration from the old per-rocket diff
 
-    func testMoveEffectiveItemsInterleavesExtrasAndPersists() {
-        let store = makeStore()
-        _ = store.addMasterItem(PreflightItem(title: "A"))
-        _ = store.addMasterItem(PreflightItem(title: "B"))
+    /// Excluded steps, a rocket-only extra and a custom order become an
+    /// explicit list in the same run order; the extra joins the Step Menu
+    /// with its id, so its tick still matches.
+    func testAnOldCustomizedChecklistKeepsItsRunOrderAndTicks() throws {
+        let a = PreflightItem(title: "A"), b = PreflightItem(title: "B")
+        let c = PreflightItem(title: "C")
+        let extra = PreflightItem(title: "Rail buttons")
         let rocket = UUID()
-        store.addExtraItem(PreflightItem(title: "Extra"), for: rocket)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        try enc.encode(PreflightMaster(items: [a, b, c]))
+            .write(to: tempDir.appendingPathComponent("master.json"))
+        let legacy = PreflightRocketConfig(
+            profileId: rocket, disabledMasterIds: [b.id], extraItems: [extra],
+            orderedIds: [c.id, extra.id, a.id], checked: [extra.id.uuidString: Date()])
+        try enc.encode(legacy).write(to: tempDir.appendingPathComponent("\(rocket.uuidString).json"))
 
-        // [A, B, Extra] → move Extra between the master steps.
-        store.moveEffectiveItems(fromOffsets: IndexSet(integer: 2), toOffset: 1,
-                                 for: rocket)
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title),
-                       ["A", "Extra", "B"])
+        let store = makeStore()
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["C", "Rail buttons", "A"])
+        XCTAssertEqual(store.master.items.map(\.title), ["A", "B", "C", "Rail buttons"])
+        XCTAssertTrue(store.isChecked(extra.id, for: rocket))
+        let config = try XCTUnwrap(store.config(for: rocket))
+        XCTAssertEqual(config.assignedIds, [c.id, extra.id, a.id])
+        XCTAssertTrue(config.disabledMasterIds.isEmpty && config.extraItems.isEmpty
+                      && config.orderedIds.isEmpty)
         XCTAssertEqual(makeStore().effectiveItems(for: rocket).map(\.title),
-                       ["A", "Extra", "B"])
-        // Other rockets keep the default order.
-        XCTAssertEqual(store.effectiveItems(for: UUID()).map(\.title), ["A", "B"])
+                       ["C", "Rail buttons", "A"], "migrated once, on disk")
     }
 
-    func testNewMasterStepAppendsAfterACustomOrder() {
-        let store = makeStore()
-        _ = store.addMasterItem(PreflightItem(title: "A"))
-        _ = store.addMasterItem(PreflightItem(title: "B"))
-        let rocket = UUID()
-        store.moveEffectiveItems(fromOffsets: IndexSet(integer: 0), toOffset: 2,
-                                 for: rocket)   // [B, A]
-
-        _ = store.addMasterItem(PreflightItem(title: "C"))
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title),
-                       ["B", "A", "C"])
-    }
-
-    func testExcludedStepKeepsItsSlotWhenReIncluded() {
+    func testAConfigWithOnlyTicksStaysUntouched() {
         let store = makeStore()
         let a = store.addMasterItem(PreflightItem(title: "A"))
-        _ = store.addMasterItem(PreflightItem(title: "B"))
-        _ = store.addMasterItem(PreflightItem(title: "C"))
         let rocket = UUID()
-        store.moveEffectiveItems(fromOffsets: IndexSet(integer: 0), toOffset: 3,
-                                 for: rocket)   // [B, C, A]
-
-        store.setMasterItem(a.id, enabled: false, for: rocket)
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["B", "C"])
-        // The order still remembers A's slot — re-including restores it.
-        store.setMasterItem(a.id, enabled: true, for: rocket)
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title),
-                       ["B", "C", "A"])
-    }
-
-    /// The review-found hazard: a move must NOT erase an excluded step's slot.
-    func testReorderWhileExcludedKeepsTheRememberedSlot() {
-        let store = makeStore()
-        let a = store.addMasterItem(PreflightItem(title: "A"))
-        _ = store.addMasterItem(PreflightItem(title: "B"))
-        _ = store.addMasterItem(PreflightItem(title: "C"))
-        let rocket = UUID()
-        store.moveEffectiveItems(fromOffsets: IndexSet(integer: 2), toOffset: 1,
-                                 for: rocket)   // [A, C, B]
-
-        store.setMasterItem(a.id, enabled: false, for: rocket)
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["C", "B"])
-        // Reorder WHILE A is excluded — A's first-place slot must survive.
-        store.moveEffectiveItems(fromOffsets: IndexSet(integer: 0), toOffset: 2,
-                                 for: rocket)   // visible [B, C]
-        store.setMasterItem(a.id, enabled: true, for: rocket)
-        XCTAssertEqual(makeStore().effectiveItems(for: rocket).map(\.title),
-                       ["A", "B", "C"])
-    }
-
-    /// First-ever move must remember master positions of already-excluded steps.
-    func testFirstMoveRemembersExcludedMasterPositions() {
-        let store = makeStore()
-        let a = store.addMasterItem(PreflightItem(title: "A"))
-        _ = store.addMasterItem(PreflightItem(title: "B"))
-        _ = store.addMasterItem(PreflightItem(title: "C"))
-        let rocket = UUID()
-
-        store.setMasterItem(a.id, enabled: false, for: rocket)
-        store.moveEffectiveItems(fromOffsets: IndexSet(integer: 1), toOffset: 0,
-                                 for: rocket)   // visible [C, B]
-        store.setMasterItem(a.id, enabled: true, for: rocket)
-        // A comes back at its master position (first), not appended last.
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title),
-                       ["A", "C", "B"])
-    }
-
-    func testDeleteScrubsOrderedIds() {
-        let store = makeStore()
-        let a = store.addMasterItem(PreflightItem(title: "A"))
-        _ = store.addMasterItem(PreflightItem(title: "B"))
-        let rocket = UUID()
-        let extra = store.addExtraItem(PreflightItem(title: "Extra"), for: rocket)
-        store.moveEffectiveItems(fromOffsets: IndexSet(integer: 2), toOffset: 0,
-                                 for: rocket)   // [Extra, A, B]
-
-        store.deleteMasterItem(a.id)
-        store.deleteExtraItem(extra.id, for: rocket)
-        XCTAssertEqual(store.config(for: rocket)?.orderedIds.count, 1)
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["B"])
+        store.setChecked(a.id, checked: true, for: rocket)
+        XCTAssertNil(makeStore().config(for: rocket)?.assignedIds,
+                     "only run state: it still follows the whole menu")
     }
 
     // MARK: - Run state
@@ -243,8 +211,10 @@ final class PreflightStoreTests: XCTestCase {
     func testCorruptConfigFileLosesOneRocketNotTheSet() throws {
         let store = makeStore()
         let rocketA = UUID(), rocketB = UUID()
-        store.addExtraItem(PreflightItem(title: "A"), for: rocketA)
-        store.addExtraItem(PreflightItem(title: "B"), for: rocketB)
+        let a = store.addMasterItem(PreflightItem(title: "A"))
+        let b = store.addMasterItem(PreflightItem(title: "B"))
+        store.unassign(b.id, from: rocketA)
+        store.unassign(a.id, from: rocketB)
 
         // Corrupt rocket A's file on disk.
         let fileA = tempDir.appendingPathComponent("\(rocketA.uuidString).json")
@@ -252,21 +222,22 @@ final class PreflightStoreTests: XCTestCase {
 
         let reloaded = makeStore()
         XCTAssertNil(reloaded.config(for: rocketA))
-        XCTAssertEqual(reloaded.config(for: rocketB)?.extraItems.map(\.title), ["B"])
+        XCTAssertEqual(reloaded.effectiveItems(for: rocketB).map(\.title), ["B"])
     }
 
     func testCorruptMasterFileYieldsEmptyMasterButKeepsConfigs() throws {
         let store = makeStore()
         let rocket = UUID()
-        store.addMasterItem(PreflightItem(title: "A"))
-        store.addExtraItem(PreflightItem(title: "X"), for: rocket)
+        let a = store.addMasterItem(PreflightItem(title: "A"))
+        store.unassign(a.id, from: rocket)
+        store.assign(a.id, to: rocket)
 
         try "garbage".data(using: .utf8)!
             .write(to: tempDir.appendingPathComponent("master.json"))
 
         let reloaded = makeStore()
         XCTAssertTrue(reloaded.master.items.isEmpty)
-        XCTAssertEqual(reloaded.config(for: rocket)?.extraItems.map(\.title), ["X"])
+        XCTAssertEqual(reloaded.config(for: rocket)?.assignedIds, [a.id])
     }
 
     // MARK: - Lenient dates (Android PreflightCodec.dateMs parity)
@@ -279,7 +250,7 @@ final class PreflightStoreTests: XCTestCase {
         let rocket = UUID()
         let kept = store.addMasterItem(PreflightItem(title: "A"))
         let bad = store.addMasterItem(PreflightItem(title: "B"))
-        store.addExtraItem(PreflightItem(title: "X"), for: rocket)
+        store.moveAssigned(bad.id, by: -1, for: rocket)    // customized: [B, A]
         store.setChecked(kept.id, checked: true, for: rocket)
         store.setChecked(bad.id, checked: true, for: rocket)
 
@@ -293,7 +264,7 @@ final class PreflightStoreTests: XCTestCase {
         // Both ticks survive, and so does the rest of the rocket's diff.
         XCTAssertTrue(reloaded.isChecked(kept.id, for: rocket))
         XCTAssertTrue(reloaded.isChecked(bad.id, for: rocket))
-        XCTAssertEqual(reloaded.config(for: rocket)?.extraItems.map(\.title), ["X"])
+        XCTAssertEqual(reloaded.config(for: rocket)?.assignedIds, [bad.id, kept.id])
     }
 
     /// Wrong type for the whole key: empty checked state, but the rocket's
@@ -302,7 +273,8 @@ final class PreflightStoreTests: XCTestCase {
         let store = makeStore()
         let rocket = UUID()
         let item = store.addMasterItem(PreflightItem(title: "A"))
-        store.addExtraItem(PreflightItem(title: "X"), for: rocket)
+        store.unassign(item.id, from: rocket)
+        store.assign(item.id, to: rocket)
         store.setChecked(item.id, checked: true, for: rocket)
 
         try rewriteConfig(rocket) { json in
@@ -314,7 +286,7 @@ final class PreflightStoreTests: XCTestCase {
 
         let reloaded = makeStore()
         XCTAssertFalse(reloaded.isChecked(item.id, for: rocket))
-        XCTAssertEqual(reloaded.config(for: rocket)?.extraItems.map(\.title), ["X"])
+        XCTAssertEqual(reloaded.config(for: rocket)?.assignedIds, [item.id])
     }
 
     /// updatedAt is the other strict Date decode: unreadable on a CONFIG cost
@@ -324,7 +296,8 @@ final class PreflightStoreTests: XCTestCase {
         let store = makeStore()
         let rocket = UUID()
         let item = store.addMasterItem(PreflightItem(title: "A"))
-        store.addExtraItem(PreflightItem(title: "X"), for: rocket)
+        store.unassign(item.id, from: rocket)
+        store.assign(item.id, to: rocket)
         store.setChecked(item.id, checked: true, for: rocket)
 
         try rewriteConfig(rocket) { $0.replacingOccurrences(
@@ -338,7 +311,7 @@ final class PreflightStoreTests: XCTestCase {
         let reloaded = makeStore()
         XCTAssertEqual(reloaded.master.items.map(\.title), ["A"])
         XCTAssertTrue(reloaded.isChecked(item.id, for: rocket))
-        XCTAssertEqual(reloaded.config(for: rocket)?.extraItems.map(\.title), ["X"])
+        XCTAssertEqual(reloaded.config(for: rocket)?.assignedIds, [item.id])
     }
 
     /// Rewrite a rocket's config file on disk.  Asserts the edit actually

@@ -174,3 +174,45 @@ Store: migration (bound, unbound, two claimants, idempotent), add/move/remove bo
 once, delete cascades, `updateOffline` marks only changed groups, group compare/copy covers every field. Syncer:
 board with no rocket waits; first connect reads; pending groups sent and kept against the readback; protected
 groups survive late adopts; moving while attached re-binds.
+
+## Pre-flight checklists: the Step Menu (user, 2026-11-27)
+
+The front page's **Preflight Checklist** page has two parts:
+
+- **Step Menu** (was "Master Checklist"): every step a rocket can use. The user adds (custom step, or one of
+  the auto checks, each auto kind once), edits (tap), removes (with a confirm: it leaves every rocket's
+  checklist too) and moves steps **up and down** with buttons on each row.
+- **Rockets:** each rocket's checklist, also reachable from the rocket's own page.
+
+A **rocket's checklist** is an ordered list of steps **assigned from the Step Menu**. Its editor lists the
+assigned steps in run order, each with up/down buttons and remove, and below them the Step Menu steps not
+assigned to this rocket, each with an add button (appends to the end). Steps are edited only in the Step Menu,
+so an edit shows on every rocket using the step.
+
+### Model
+
+`PreflightRocketConfig` gains `assignedIds` (ordered UUIDs of Step Menu steps; JSON key `assignedIds`).
+
+- `assignedIds` absent (nil): the rocket has never been customized and uses the **whole Step Menu** in menu
+  order, including steps added to the menu later. A new rocket starts this way.
+- Present: exactly those steps in that order. Ids no longer in the menu are skipped. Steps added to the menu
+  later are not added to it.
+- The first edit to a rocket's list (assign, remove or move) materializes it from what the rocket shows now.
+- Removing a step from the Step Menu removes it from every rocket's `assignedIds` and checked state.
+- `checked` (the run state) is unchanged.
+
+### Migration (on load, per config, once: when `assignedIds` is absent and any old field is set)
+
+The old fields were `disabledMasterIds`, `extraItems` and `orderedIds`. A config using any of them:
+1. appends its `extraItems` to the Step Menu **with their ids** (so their checked state still matches);
+2. sets `assignedIds` to the ids of its current effective list in its current order (menu steps not excluded,
+   plus the extras, as `effectiveItems` computed them);
+3. clears the three old fields, and saves both files.
+
+A config with none of them (only checked state) keeps `assignedIds` absent.
+
+### Tests (both platforms)
+
+Untouched rocket follows the menu (including later additions); first edit materializes; assign appends; move
+up/down (bounds); remove from a rocket; delete from the menu cascades; migration from excluded + extras +
+custom order keeps the run order and the checked state; a later menu step is not added to a customized rocket.

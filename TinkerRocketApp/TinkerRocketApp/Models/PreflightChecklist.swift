@@ -145,6 +145,12 @@ struct PreflightMaster: Codable, Equatable {
 /// edits without maintenance.
 struct PreflightRocketConfig: Codable, Equatable {
     var profileId: UUID
+    /// The rocket's checklist: Step Menu step ids in run order
+    /// (docs/plans/rockets-and-devices.md, "the Step Menu"). nil = never
+    /// customized: the whole Step Menu, in menu order, later additions
+    /// included. The three fields below are the pre-Step-Menu diff, read only
+    /// to migrate (PreflightStore.load).
+    var assignedIds: [UUID]? = nil
     var disabledMasterIds: [UUID] = []
     var extraItems: [PreflightItem] = []
     var orderedIds: [UUID] = []
@@ -154,13 +160,20 @@ struct PreflightRocketConfig: Codable, Equatable {
     // Explicit so lenientUUIDs can name the type in its signature — the
     // synthesized CodingKeys isn't referable from other members' signatures.
     enum CodingKeys: String, CodingKey {
-        case profileId, disabledMasterIds, extraItems, orderedIds, checked, updatedAt
+        case profileId, assignedIds, disabledMasterIds, extraItems, orderedIds, checked, updatedAt
     }
 
-    init(profileId: UUID, disabledMasterIds: [UUID] = [],
+    /// True while the pre-Step-Menu fields still hold a customization.
+    var needsStepMenuMigration: Bool {
+        assignedIds == nil
+            && !(disabledMasterIds.isEmpty && extraItems.isEmpty && orderedIds.isEmpty)
+    }
+
+    init(profileId: UUID, assignedIds: [UUID]? = nil, disabledMasterIds: [UUID] = [],
          extraItems: [PreflightItem] = [], orderedIds: [UUID] = [],
          checked: [String: Date] = [:], updatedAt: Date = Date()) {
         self.profileId = profileId
+        self.assignedIds = assignedIds
         self.disabledMasterIds = disabledMasterIds
         self.extraItems = extraItems
         self.orderedIds = orderedIds
@@ -171,6 +184,8 @@ struct PreflightRocketConfig: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         profileId = try c.decode(UUID.self, forKey: .profileId)
+        // Absent = never customized; present decodes leniently like the rest.
+        assignedIds = c.contains(.assignedIds) ? Self.lenientUUIDs(c, .assignedIds) : nil
         // Id arrays decode LENIENTLY, per entry (Android decodeUuidList
         // parity): [UUID].self would throw on one malformed element and
         // PreflightStore.load() then discards the WHOLE config — exclusions,
@@ -322,6 +337,14 @@ enum PreflightChecklist {
     static func effectiveItems(master: PreflightMaster,
                                config: PreflightRocketConfig?) -> [PreflightItem] {
         guard let config else { return master.items }
+        if let assigned = config.assignedIds {
+            let byId = Dictionary(master.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var seen = Set<UUID>()
+            return assigned.compactMap { id in
+                guard seen.insert(id).inserted else { return nil }
+                return byId[id]
+            }
+        }
         let disabled = Set(config.disabledMasterIds)
         let base = master.items.filter { !disabled.contains($0.id) } + config.extraItems
         return applyOrder(base, orderedIds: config.orderedIds)
