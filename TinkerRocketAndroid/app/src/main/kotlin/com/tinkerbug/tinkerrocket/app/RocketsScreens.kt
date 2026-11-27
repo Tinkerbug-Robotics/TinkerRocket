@@ -72,9 +72,16 @@ fun RocketsNavigator(
     var rocketId by remember { mutableStateOf(initialRocketId) }
     var settingsId by remember { mutableStateOf<UUID?>(null) }
     var checklistFor by remember { mutableStateOf<UUID?>(null) }
+    var reverseCastFor by remember { mutableStateOf<UUID?>(null) }
     val store = container.profileStore
     val rockets by store.rockets.collectAsState()
 
+    // The Reverse Drift Cast, from a board's Guidance settings: seeded from
+    // that board's rocket, and reachable offline.
+    reverseCastFor?.let { id ->
+        DriftCastScreen(container = container, onBack = { reverseCastFor = null }, rocketId = id)
+        return
+    }
     settingsId?.let { id ->
         SettingsScreen(
             store = store,
@@ -86,6 +93,7 @@ fun RocketsNavigator(
             knownDevices = container.knownDevices,
             settingsId = id,
             onBack = { settingsId = null },
+            onOpenReverseDriftCast = { reverseCastFor = it },
         )
         return
     }

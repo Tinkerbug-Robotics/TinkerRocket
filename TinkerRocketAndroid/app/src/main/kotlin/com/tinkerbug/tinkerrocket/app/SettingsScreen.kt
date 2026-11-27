@@ -19,12 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -120,6 +123,11 @@ fun SettingsScreen(
     settingsId: java.util.UUID? = null,
     /** Shows a back arrow (and takes the system back) when opened from the Rocket screen. */
     onBack: (() -> Unit)? = null,
+    /**
+     * Opens the Reverse Drift Cast for a rocket (docs/plans/rockets-and-devices.md,
+     * "Drift Prediction"): the Guidance section's row.  Null leaves it out.
+     */
+    onOpenReverseDriftCast: ((java.util.UUID) -> Unit)? = null,
 ) {
     val boundId by syncer.boundSettingsId.collectAsState()
     val linkUp by (
@@ -136,6 +144,7 @@ fun SettingsScreen(
         preflight = preflight, network = network, knownDevices = knownDevices,
         onOpenFirmware = onOpenFirmware, onOpenAccelCal = onOpenAccelCal, onOpenPyroTest = onOpenPyroTest,
         settingsId = settingsId, offline = offline, onBack = onBack,
+        onOpenReverseDriftCast = onOpenReverseDriftCast,
     )
 }
 
@@ -154,6 +163,7 @@ private fun SettingsBody(
     settingsId: java.util.UUID?,
     offline: Boolean,
     onBack: (() -> Unit)?,
+    onOpenReverseDriftCast: ((java.util.UUID) -> Unit)?,
 ) {
     val profiles by store.profiles.collectAsState()
     val rockets by store.rockets.collectAsState()
@@ -1016,10 +1026,16 @@ private fun SettingsBody(
                                 "point — no closest-approach singularity. PN steers toward a " +
                                 "target altitude and is the legacy law.",
                         )
-                        Caption(
-                            "Aim point is currently the pad (overhead); wind-compensated aim " +
-                                "points arrive with Drift Cast.",
-                        )
+                        // The aim point for a landing target, from forecast
+                        // winds; seeded from this board's rocket, reachable
+                        // offline too.
+                        if (rocket != null && onOpenReverseDriftCast != null) {
+                            NavRow(
+                                title = "Reverse Drift Cast",
+                                caption = "Aim point for a landing target, from forecast winds.",
+                                onClick = { onOpenReverseDriftCast(rocket.id) },
+                            )
+                        }
                         // Per-law tuning. The other law's values stay in the
                         // profile and keep going out on the wire, so switching
                         // laws never zeroes its tune (iOS guidanceLawFields).
@@ -1257,49 +1273,76 @@ private fun AppOnlySections(
     }
 }
 
-/** Recovery — app-side landing prediction, nothing on the wire.  Shared with the Rocket screen. */
+/**
+ * Recovery — app-side descent figures, nothing on the wire.  Shared with the
+ * Rocket screen (and its fields with Drift Prediction's Rocket card).
+ */
 @Composable
 internal fun RocketRecoverySection(
     rocket: com.tinkerbug.tinkerrocket.session.Rocket,
     edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
 ) {
     Section("Recovery") {
-        // iOS applyRecoveryConfig validation: rates and the deploy
-        // altitude must be > 0 (a rate ≤ 0.1 fps degrades simulateDescent
-        // to "lands where it is"); drag k accepts 0 (gravity-only) but
-        // never a negative, which would turn the drag term into thrust
-        // and blow the ballistic prediction up.
-        FieldRow {
-            NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit { it.copy(drogueRateFps = v) } }
-            }
-            NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit { it.copy(mainRateFps = v) } }
-            }
-            NumField("Main alt ft", fmtD(rocket.mainDeployAltAglFt), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
-            }
+        RocketRecoveryFields(rocket, edit)
+        Caption(RECOVERY_FOOTER)
+    }
+}
+
+/** The Recovery section's footer (docs/plans/rockets-and-devices.md, "Rocket page"). */
+internal const val RECOVERY_FOOTER =
+    "For landing predictions; kept in the app. Before the drogue opens the rocket falls " +
+        "with Drag k (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+
+/**
+ * The rocket's descent figures, in the spec's order: Apogee, Drogue at Apogee,
+ * Drogue Deploy (only when the drogue opens below apogee), Drogue Rate, Main
+ * Deploy, Main Rate, Drag k.
+ *
+ * iOS applyRecoveryConfig validation: apogee, rates and the main deploy must
+ * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is");
+ * the drogue deploy and drag k accept 0 but never a negative — a negative k
+ * would turn the drag term into thrust.
+ */
+@Composable
+internal fun RocketRecoveryFields(
+    rocket: com.tinkerbug.tinkerrocket.session.Rocket,
+    edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
+) {
+    FieldRow {
+        NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(apogeeAglFt = v) } }
         }
-        Caption(
-            "Descent profile for the live landing prediction and Drift Cast: drogue " +
-                "rate above the main-deploy altitude (AGL), main rate below it. Stored " +
-                "per rocket in the app — not sent to the flight computer.",
-        )
-        // iOS Drag k row — was missing on Android (accidental omission,
-        // the other three recovery fields were ported together).
+    }
+    ToggleRow("Drogue at Apogee", rocket.drogueDeployAltAglFt == null) { atApogee ->
+        edit {
+            it.copy(drogueDeployAltAglFt = if (atApogee) null else com.tinkerbug.tinkerrocket.session.Rocket.drogueDeployStartFt(it.apogeeAglFt))
+        }
+    }
+    rocket.drogueDeployAltAglFt?.let { drogueFt ->
         FieldRow {
-            NumField("Drag k 1/m", fmtD(rocket.ballisticDragK), Modifier.weight(1f)) { s ->
+            NumField("Drogue deploy ft AGL", fmtD(drogueFt), Modifier.weight(1f)) { s ->
                 s.toDoubleOrNull()?.takeIf { it >= 0 }
-                    ?.let { v -> edit { it.copy(ballisticDragK = v) } }
+                    ?.let { v -> edit { it.copy(drogueDeployAltAglFt = v) } }
             }
         }
-        Caption(
-            "Quadratic drag coefficient for the coast-to-apogee ballistic prediction " +
-                "(a = −k·|v|·v). ≈0.0005 for typical 54–65 mm airframes; 0 = gravity-only.",
-        )
+    }
+    FieldRow {
+        NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
+        }
+    }
+    FieldRow {
+        NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
+        }
+        NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
+        }
+    }
+    FieldRow {
+        NumField("Drag k 1/m", fmtD(rocket.ballisticDragK), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it >= 0 }?.let { v -> edit { it.copy(ballisticDragK = v) } }
+        }
     }
 }
 
@@ -1776,6 +1819,25 @@ private fun GatedControls(enabled: Boolean, content: @Composable ColumnScope.() 
                     .pointerInput(Unit) { detectTapGestures { } },
             )
         }
+    }
+}
+
+/** A row that opens another screen: title, caption, chevron. */
+@Composable
+private fun NavRow(title: String, caption: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Caption(caption)
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

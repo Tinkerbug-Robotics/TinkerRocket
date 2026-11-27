@@ -374,9 +374,44 @@ public fun parseOpenMeteoWinds(
     )
 }
 
-/** Fetch the wind profile from the Open-Meteo pressure-level API. */
-public fun fetchOpenMeteoWinds(lat: Double, lon: Double, nowMs: Long): WindProfile? {
-    val utc = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC)
+/** A wind fetch: the profile, or what went wrong in words. */
+public sealed interface WindFetchResult {
+    public data class Fetched(val profile: WindProfile) : WindFetchResult
+    public data class Failed(val message: String) : WindFetchResult
+
+    public companion object {
+        public const val NO_CONNECTION: String = "Wind fetch failed — check connectivity."
+        public const val INVALID_RESPONSE: String = "Invalid response from the wind forecast."
+        public const val NO_WINDS: String =
+            "No forecast winds for that time. The forecast reaches about 16 days ahead."
+
+        /** The message for an Open-Meteo error answer (its `reason`). */
+        public fun api(reason: String): String = "Wind forecast: $reason"
+    }
+}
+
+/**
+ * Open-Meteo's error answer, `{"error": true, "reason": "..."}`: the reason,
+ * or null when [jsonText] is not one (unit-testable without HTTP).
+ */
+public fun parseOpenMeteoError(jsonText: String): String? {
+    val root = runCatching { Json.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return null
+    val isError = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+    if (!isError) return null
+    return (root["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "unknown error"
+}
+
+/** Fetch the wind profile from the Open-Meteo pressure-level API; null on any failure. */
+public fun fetchOpenMeteoWinds(lat: Double, lon: Double, nowMs: Long): WindProfile? =
+    (fetchOpenMeteoWindsResult(lat, lon, nowMs) as? WindFetchResult.Fetched)?.profile
+
+/**
+ * Fetch the wind profile for the hour of [timeMs] (UTC) from the Open-Meteo
+ * pressure-level API.  An error answer reports its `reason` (a date past the
+ * forecast range, for one).  Blocking: call off the main thread.
+ */
+public fun fetchOpenMeteoWindsResult(lat: Double, lon: Double, timeMs: Long): WindFetchResult {
+    val utc = Instant.ofEpochMilli(timeMs).atZone(ZoneOffset.UTC)
     val dateStr = utc.format(DateTimeFormatter.ISO_LOCAL_DATE)
     val hour = utc.hour
 
@@ -395,13 +430,22 @@ public fun fetchOpenMeteoWinds(lat: Double, lon: Double, nowMs: Long): WindProfi
         conn.connectTimeout = 15_000
         conn.readTimeout = 15_000
         try {
-            if (conn.responseCode != 200) return@runCatching null
-            parseOpenMeteoWinds(
-                conn.inputStream.readBytes().decodeToString(),
-                hourUtc = hour, lat = lat, lon = lon,
-            )?.copy(fetchTime = String.format(Locale.ROOT, "${dateStr}T%02d:00Z", hour))
+            if (conn.responseCode != 200) {
+                val body = conn.errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
+                return@runCatching WindFetchResult.Failed(
+                    parseOpenMeteoError(body)?.let(WindFetchResult::api)
+                        ?: WindFetchResult.INVALID_RESPONSE,
+                )
+            }
+            val body = conn.inputStream.readBytes().decodeToString()
+            parseOpenMeteoError(body)?.let { return@runCatching WindFetchResult.Failed(WindFetchResult.api(it)) }
+            val profile = parseOpenMeteoWinds(body, hourUtc = hour, lat = lat, lon = lon)
+                ?: return@runCatching WindFetchResult.Failed(WindFetchResult.INVALID_RESPONSE)
+            WindFetchResult.Fetched(
+                profile.copy(fetchTime = String.format(Locale.ROOT, "${dateStr}T%02d:00Z", hour)),
+            )
         } finally {
             conn.disconnect()
         }
-    }.getOrNull()
+    }.getOrElse { WindFetchResult.Failed(WindFetchResult.NO_CONNECTION) }
 }

@@ -40,7 +40,8 @@ import com.tinkerbug.tinkerrocket.app.theme.TrColors
 import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.GuidanceResult
 import com.tinkerbug.tinkerrocket.session.computeGuidancePoint
-import com.tinkerbug.tinkerrocket.session.fetchOpenMeteoWinds
+import com.tinkerbug.tinkerrocket.session.WindFetchResult
+import com.tinkerbug.tinkerrocket.session.fetchOpenMeteoWindsResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,12 +73,20 @@ import java.util.Locale
  * point with feasibility + forward verification.  The send flow (cmd 28)
  * also trails — guided flight is gated behind FIRST-GUIDED-FLIGHT anyway.
  *
- * Inputs persist across sessions (iOS @AppStorage); valid descent-field
- * edits write back into the active profile (#191), with a same-value
- * guard against the seed echo.
+ * A guidance tool: opened from the Guidance section of a board's settings
+ * (docs/plans/rockets-and-devices.md, "Drift Prediction"), seeded from that
+ * board's rocket ([rocketId]; the active rocket when null), whose drogue
+ * deploy and drag k shape the layer times.  Inputs persist across sessions
+ * (iOS @AppStorage); valid apogee and descent-field edits write back into
+ * that rocket (#191), with a same-value guard against the seed echo.
  */
 @Composable
-fun DriftCastScreen(container: AppContainer, onBack: () -> Unit) {
+fun DriftCastScreen(
+    container: AppContainer,
+    onBack: () -> Unit,
+    rocketId: java.util.UUID? = null,
+) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("driftcast", Context.MODE_PRIVATE) }
@@ -121,44 +130,52 @@ fun DriftCastScreen(container: AppContainer, onBack: () -> Unit) {
             .apply()
     }
 
-    // Seed the descent fields from the active ROCKET once (iOS
+    // Seed the apogee and descent fields from the board's ROCKET once (iOS
     // seedFromActiveProfile; recovery lives on the rocket since
     // docs/plans/rockets-and-devices.md); the write-back guard below swallows
     // the echo.
     val store = container.profileStore
+    fun targetRocket(): com.tinkerbug.tinkerrocket.session.Rocket? =
+        rocketId?.let(store::rocket) ?: store.activeRocket
     LaunchedEffect(Unit) {
-        store.activeRocket?.let { r ->
+        targetRocket()?.let { r ->
+            apogeeFt = fmtD(r.apogeeAglFt)
             drogueRate = fmtD(r.drogueRateFps)
             mainRate = fmtD(r.mainRateFps)
             mainDeploy = fmtD(r.mainDeployAltAglFt)
         }
     }
 
-    // #191: valid descent-field edits flow back into the active rocket.
+    // #191: valid apogee and descent-field edits flow back into the rocket.
     fun writeBack(value: String, get: (Double) -> Boolean, set: (Double) -> Unit) {
         val v = value.toDoubleOrNull() ?: return
         if (v <= 0) return
         if (get(v)) return // same-value guard
         set(v)
     }
-    fun updateActiveRocket(mutate: (com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) {
-        store.activeRocket?.let { r ->
+    fun updateRocket(mutate: (com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) {
+        targetRocket()?.let { r ->
             container.fleetScope.launch { store.updateRocket(r.id, mutate) }
         }
     }
+    LaunchedEffect(apogeeFt) {
+        writeBack(apogeeFt, { targetRocket()?.apogeeAglFt == it }) { v ->
+            updateRocket { it.copy(apogeeAglFt = v) }
+        }
+    }
     LaunchedEffect(drogueRate) {
-        writeBack(drogueRate, { store.activeRocket?.drogueRateFps == it }) { v ->
-            updateActiveRocket { it.copy(drogueRateFps = v) }
+        writeBack(drogueRate, { targetRocket()?.drogueRateFps == it }) { v ->
+            updateRocket { it.copy(drogueRateFps = v) }
         }
     }
     LaunchedEffect(mainRate) {
-        writeBack(mainRate, { store.activeRocket?.mainRateFps == it }) { v ->
-            updateActiveRocket { it.copy(mainRateFps = v) }
+        writeBack(mainRate, { targetRocket()?.mainRateFps == it }) { v ->
+            updateRocket { it.copy(mainRateFps = v) }
         }
     }
     LaunchedEffect(mainDeploy) {
-        writeBack(mainDeploy, { store.activeRocket?.mainDeployAltAglFt == it }) { v ->
-            updateActiveRocket { it.copy(mainDeployAltAglFt = v) }
+        writeBack(mainDeploy, { targetRocket()?.mainDeployAltAglFt == it }) { v ->
+            updateRocket { it.copy(mainDeployAltAglFt = v) }
         }
     }
 
@@ -278,7 +295,7 @@ fun DriftCastScreen(container: AppContainer, onBack: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onBack) { Text("← Map") }
+            TextButton(onClick = onBack) { Text("← Back") }
             Text("Reverse Drift Cast", style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = {
                 phoneFix?.let { f ->
@@ -343,30 +360,38 @@ fun DriftCastScreen(container: AppContainer, onBack: () -> Unit) {
                     onClick = {
                         computing = true
                         errorMessage = null
+                        // The rocket's drogue deploy and drag k shape the
+                        // layer times (docs/plans/rockets-and-devices.md).
+                        val rocket = targetRocket()
                         scope.launch {
-                            val r = withContext(Dispatchers.IO) {
-                                val wind = fetchOpenMeteoWinds(
-                                    landingLat.toDouble(), landingLon.toDouble(),
-                                    System.currentTimeMillis(),
-                                ) ?: return@withContext null
-                                computeGuidancePoint(
-                                    launchLat = launchLat.toDouble(),
-                                    launchLon = launchLon.toDouble(),
-                                    landingLat = landingLat.toDouble(),
-                                    landingLon = landingLon.toDouble(),
-                                    apogeeAglFt = apogeeFt.toDouble(),
-                                    drogueRateFps = drogueRate.toDouble(),
-                                    mainRateFps = mainRate.toDouble(),
-                                    mainDeployAglFt = mainDeploy.toDouble(),
-                                    windProfile = wind,
-                                    maxSteeringDeg = maxSteering.toDouble(),
-                                )
+                            val outcome = withContext(Dispatchers.IO) {
+                                when (
+                                    val w = fetchOpenMeteoWindsResult(
+                                        landingLat.toDouble(), landingLon.toDouble(),
+                                        System.currentTimeMillis(),
+                                    )
+                                ) {
+                                    is WindFetchResult.Failed -> w.message
+                                    is WindFetchResult.Fetched -> computeGuidancePoint(
+                                        launchLat = launchLat.toDouble(),
+                                        launchLon = launchLon.toDouble(),
+                                        landingLat = landingLat.toDouble(),
+                                        landingLon = landingLon.toDouble(),
+                                        apogeeAglFt = apogeeFt.toDouble(),
+                                        drogueRateFps = drogueRate.toDouble(),
+                                        mainRateFps = mainRate.toDouble(),
+                                        mainDeployAglFt = mainDeploy.toDouble(),
+                                        windProfile = w.profile,
+                                        maxSteeringDeg = maxSteering.toDouble(),
+                                        drogueDeployAglFt = rocket?.drogueDeployAltAglFt,
+                                        dragK = rocket?.ballisticDragK ?: 0.0,
+                                    )
+                                }
                             }
                             computing = false
-                            if (r == null) {
-                                errorMessage = "Wind fetch failed — check connectivity."
-                            } else {
-                                result = r
+                            when (outcome) {
+                                is GuidanceResult -> result = outcome
+                                is String -> errorMessage = outcome
                             }
                         }
                     },
@@ -515,3 +540,22 @@ private fun driftCastStyleJson(container: AppContainer, source: TileSource): Str
   ]
 }
 """
+
+/**
+ * The dashboard's Settings tab: [settings] gets the callback its Guidance
+ * row uses to open the Reverse Drift Cast, which then takes the tab's place
+ * until its back (docs/plans/rockets-and-devices.md, "Drift Prediction").
+ */
+@Composable
+internal fun DashboardSettingsTab(
+    container: AppContainer,
+    settings: @Composable (openReverseDriftCast: (java.util.UUID) -> Unit) -> Unit,
+) {
+    var reverseCastFor by remember { mutableStateOf<java.util.UUID?>(null) }
+    val id = reverseCastFor
+    if (id != null) {
+        DriftCastScreen(container = container, onBack = { reverseCastFor = null }, rocketId = id)
+    } else {
+        settings { reverseCastFor = it }
+    }
+}

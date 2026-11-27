@@ -92,7 +92,7 @@ fun ScannerScreen(
     onRockets: () -> Unit = {},
     onMyDevices: () -> Unit = {},
     onSavedFlights: () -> Unit = {},
-    onDriftCast: () -> Unit = {},
+    onDriftPrediction: () -> Unit = {},
     onPreflight: () -> Unit = {},
     updateVersion: String? = null,
     onGetUpdate: () -> Unit = {},
@@ -185,8 +185,11 @@ fun ScannerScreen(
             "Preflight Checklist", tr.preflight, onPreflight,
             icon = Icons.Filled.Checklist,
         )
+        // Drift Prediction: where a rocket lands from the forecast winds.  The
+        // Reverse Drift Cast (aim point for a target) is a guidance tool, in
+        // a board's Guidance settings (docs/plans/rockets-and-devices.md).
         TrActionButton(
-            "Reverse Drift Cast", tr.driftCast, onDriftCast,
+            "Drift Prediction", tr.driftCast, onDriftPrediction,
             icon = Icons.Filled.Air,
         )
 

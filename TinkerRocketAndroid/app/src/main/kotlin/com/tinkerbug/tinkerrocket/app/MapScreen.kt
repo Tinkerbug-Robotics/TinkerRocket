@@ -399,7 +399,7 @@ fun MapScreen(
 }
 
 /** Live Google copyright via the proxy's memoized /meta route. */
-private suspend fun fetchGoogleAttribution(proxy: TileProxyServer): String? =
+internal suspend fun fetchGoogleAttribution(proxy: TileProxyServer): String? =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         runCatching {
             val conn = java.net.URL(
@@ -433,7 +433,7 @@ private const val ROCKET_LAYER = "rocket-layer"
  * paint the map void pure black wherever tiles are missing.  The same literal
  * appears in DriftCastScreen and OfflineMapsScreen for the same reason.
  */
-private fun rasterStyleJson(proxy: TileProxyServer, source: TileSource): String = """
+internal fun rasterStyleJson(proxy: TileProxyServer, source: TileSource): String = """
 {
   "version": 8,
   "sources": {

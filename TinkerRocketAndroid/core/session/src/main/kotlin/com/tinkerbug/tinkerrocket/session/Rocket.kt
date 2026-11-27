@@ -16,7 +16,10 @@ import java.util.UUID
  *
  * The recovery figures moved here from the profile: they describe the
  * airframe's descent, not a board, and are never sent to a board.  They feed
- * the voice callouts, the landing predictor and Drift Cast.
+ * the voice callouts, the landing predictor, Drift Prediction and the Reverse
+ * Drift Cast.  [apogeeAglFt] and [drogueDeployAltAglFt] are Drift Prediction
+ * inputs only: they are not copied into the board settings sets, and the live
+ * landing predictor keeps using what the flight shows.
  *
  * Stored one file per rocket under `filesDir/rockets/<UUID>.json`, in the
  * iOS Codable shape: Apple reference-date seconds, uppercase UUIDs.
@@ -31,11 +34,25 @@ public data class Rocket(
     val drogueRateFps: Double = 60.0,
     val mainRateFps: Double = 12.0,
     val mainDeployAltAglFt: Double = 700.0,
+    /**
+     * Quadratic drag k (1/m): the coast-to-apogee propagation, and Drift
+     * Prediction's free fall before the drogue opens.
+     */
     val ballisticDragK: Double = 5e-4,
+    /** Expected apogee, ft AGL: where Drift Prediction starts the descent. */
+    val apogeeAglFt: Double = 3000.0,
+    /** Where the drogue opens, ft AGL; null = at apogee.  Above it the rocket falls freely. */
+    val drogueDeployAltAglFt: Double? = null,
 ) {
     public companion object {
         public fun makeDefault(name: String, nowMs: Long): Rocket =
             Rocket(name = name, createdAtMs = nowMs, updatedAtMs = nowMs)
+
+        /**
+         * Where the drogue starts when "Drogue at Apogee" is turned off: half
+         * the apogee, rounded to 100 ft.
+         */
+        public fun drogueDeployStartFt(apogeeFt: Double): Double = Math.round(apogeeFt / 200.0) * 100.0
     }
 }
 
@@ -61,6 +78,9 @@ public object RocketCodec {
         put("mainRateFps", JsonPrimitive(r.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(r.mainDeployAltAglFt))
         put("ballisticDragK", JsonPrimitive(r.ballisticDragK))
+        put("apogeeAglFt", JsonPrimitive(r.apogeeAglFt))
+        // Omitted when null (at apogee), as iOS Codable omits a nil.
+        r.drogueDeployAltAglFt?.let { put("drogueDeployAltAglFt", JsonPrimitive(it)) }
     }.toString()
 
     /** Null only on unparseable JSON, a missing `name` or a missing/bad `id`. */
@@ -81,6 +101,8 @@ public object RocketCodec {
             mainRateFps = dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
             ballisticDragK = dbl("ballisticDragK") ?: d.ballisticDragK,
+            apogeeAglFt = dbl("apogeeAglFt") ?: d.apogeeAglFt,
+            drogueDeployAltAglFt = dbl("drogueDeployAltAglFt"),
         )
     }
 }
