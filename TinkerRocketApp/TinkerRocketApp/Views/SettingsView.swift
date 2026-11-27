@@ -111,6 +111,9 @@ private struct SettingsContent: View {
     @State private var sPnTiltBoost = ""
     @State private var sPnTiltCoast = ""
 
+    /// Guidance's Reverse Drift Cast sheet (docs/plans/rockets-and-devices.md).
+    @State private var showReverseDriftCast = false
+
     // Roll waypoints edited as strings; committed to the profile on change.
     @State private var rollWaypoints: [(time: String, angle: String)] = []
 
@@ -819,7 +822,7 @@ private struct SettingsContent: View {
             stringRow("Drogue Rate", text: $sDrogueRate, field: .drogueRate, unit: "fps", decimal: true)
             stringRow("Main Rate", text: $sMainRate, field: .mainRate, unit: "fps", decimal: true)
             stringRow("Main Deploy", text: $sMainDeployAlt, field: .mainDeployAlt, unit: "ft", decimal: true)
-            Text("Descent profile for the live landing prediction and Drift Cast: drogue rate above the main-deploy altitude (AGL), main rate below it. Stored per rocket in the app \u{2014} not sent to the flight computer.")
+            Text("Descent profile for the live landing prediction and Drift Prediction: drogue rate above the main-deploy altitude (AGL), main rate below it. Stored per rocket in the app \u{2014} not sent to the flight computer.")
                 .font(.caption).foregroundColor(.secondary)
             stringRow("Drag k", text: $sDragK, field: .dragK, unit: "1/m", decimal: true)
             Text("Quadratic drag coefficient for the coast-to-apogee ballistic prediction (a = \u{2212}k\u{00B7}|v|\u{00B7}v). \u{2248}0.0005 for typical 54\u{2013}65 mm airframes; 0 = gravity-only.")
@@ -1573,7 +1576,13 @@ private struct SettingsContent: View {
             .pickerStyle(.segmented)
             Text("Station-keep is a PD regulator that flies straight up over the aim point \u{2014} no closest-approach singularity. PN steers toward a target altitude and is the legacy law.")
                 .font(.caption).foregroundColor(.secondary)
-            Text("Aim point is currently the pad (overhead); wind-compensated aim points arrive with Drift-Cast.")
+            Button { showReverseDriftCast = true } label: {
+                Label("Reverse Drift Cast", systemImage: "wind")
+            }
+            .sheet(isPresented: $showReverseDriftCast) {
+                DriftCastView(device: offline ? nil : device, rocketId: profile.rocketId)
+            }
+            Text("Aim point for a landing target, from forecast winds.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }

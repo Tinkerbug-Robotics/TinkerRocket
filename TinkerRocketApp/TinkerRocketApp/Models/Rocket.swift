@@ -30,8 +30,14 @@ struct Rocket: Codable, Equatable, Identifiable {
     var mainRateFps: Double = 12.0
     /// Altitude AGL at which the main deploys (drogue→main transition).
     var mainDeployAltAglFt: Double = 700.0
-    /// Quadratic drag coefficient k (1/m) for the coast-to-apogee propagation.
+    /// Quadratic drag coefficient k (1/m) for the coast-to-apogee propagation,
+    /// and for Drift Prediction's free fall before the drogue opens.
     var ballisticDragK: Double = 5e-4
+    /// Expected apogee, ft AGL: where Drift Prediction starts the descent.
+    var apogeeAglFt: Double = 3000.0
+    /// Where the drogue opens, ft AGL; nil = at apogee. Above it the rocket
+    /// falls freely (drag k). Drift Prediction only.
+    var drogueDeployAltAglFt: Double? = nil
 
     init(id: UUID = UUID(), name: String, notes: String = "",
          createdAt: Date = Date(), updatedAt: Date = Date()) {
@@ -67,6 +73,8 @@ struct Rocket: Codable, Equatable, Identifiable {
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? d.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? d.mainDeployAltAglFt
         ballisticDragK = try c.decodeIfPresent(Double.self, forKey: .ballisticDragK) ?? d.ballisticDragK
+        apogeeAglFt = try c.decodeIfPresent(Double.self, forKey: .apogeeAglFt) ?? d.apogeeAglFt
+        drogueDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .drogueDeployAltAglFt)
     }
 }
 

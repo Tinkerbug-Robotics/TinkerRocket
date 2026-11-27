@@ -25,6 +25,8 @@ struct DriftCastMapView: UIViewRepresentable {
     var boostLine: [CLLocationCoordinate2D]
     @Binding var region: MKCoordinateRegion
     var onTap: ((CLLocationCoordinate2D) -> Void)?
+    /// The green pin's title: a target here, a prediction in Drift Prediction.
+    var landingTitle = "Landing Target"
 
     func makeUIView(context: Context) -> MKMapView {
         let mapView = MKMapView()
@@ -59,7 +61,7 @@ struct DriftCastMapView: UIViewRepresentable {
         if let coord = landingCoord {
             let ann = MKPointAnnotation()
             ann.coordinate = coord
-            ann.title = "Landing Target"
+            ann.title = landingTitle
             ann.subtitle = "landing"
             mapView.addAnnotation(ann)
         }
@@ -499,13 +501,15 @@ struct DriftCastView: View {
     /// with no live device (#42).  Only "Send to Unit" needs a connection, and
     /// that control (DriftCastSendButton) is shown only when a device exists.
     var device: BLEDevice?
+    /// The rocket the cast is for (from a board's Guidance settings); nil =
+    /// the active board's rocket.
+    var rocketId: UUID? = nil
     @Environment(\.dismiss) var dismiss
 
-    /// Active rocket profile (#191).  When a profile is selected, the descent
-    /// fields (drogue/main rate, main deploy) mirror it — seeded on open,
-    /// valid edits written back — so drift-cast and the live landing
-    /// predictor share one per-airframe source of truth.  With no active
-    /// profile the @AppStorage globals below stand alone (pre-#191 behavior).
+    /// The rocket's recovery fields (#191, docs/plans/rockets-and-devices.md):
+    /// apogee, rates and main deploy are seeded from it on open and valid
+    /// edits are written back; its drogue deploy and drag k are used as they
+    /// are. With no rocket the @AppStorage globals below stand alone.
     /// Injected at the app root, so it survives the sheet boundary.
     @EnvironmentObject var profileStore: RocketProfileStore
 
@@ -638,7 +642,7 @@ struct DriftCastView: View {
             }
             .onAppear {
                 locationManager.startUpdates()
-                seedFromActiveProfile()
+                seedFromRocket()
             }
             .onDisappear { locationManager.stopUpdates() }
             // Seed from the first GPS fix once per open: the launch point every
@@ -650,13 +654,14 @@ struct DriftCastView: View {
                 didAutoSeed = true
                 applyCurrentLocation(coord)
             }
-            // #191: valid descent-field edits flow back into the active
-            // profile.  Fires per keystroke, so unparseable / non-positive
-            // mid-edit strings are skipped; the same-value guard inside
-            // swallows the echo from seedFromActiveProfile().
-            .onChange(of: drogueRate) { writeBackToProfile(\.drogueRateFps, $0) }
-            .onChange(of: mainRate) { writeBackToProfile(\.mainRateFps, $0) }
-            .onChange(of: mainDeploy) { writeBackToProfile(\.mainDeployAltAglFt, $0) }
+            // #191: valid descent-field edits flow back into the rocket.
+            // Fires per keystroke, so unparseable / non-positive mid-edit
+            // strings are skipped; the same-value guard inside swallows the
+            // echo from seedFromRocket().
+            .onChange(of: apogeeFt) { writeBackToRocket(\.apogeeAglFt, $0) }
+            .onChange(of: drogueRate) { writeBackToRocket(\.drogueRateFps, $0) }
+            .onChange(of: mainRate) { writeBackToRocket(\.mainRateFps, $0) }
+            .onChange(of: mainDeploy) { writeBackToRocket(\.mainDeployAltAglFt, $0) }
             .sheet(isPresented: $showOfflineMaps) {
                 OfflineMapsView(suggestedCenter: mapRegion.center)
             }
@@ -766,8 +771,8 @@ struct DriftCastView: View {
                 paramRow(label: "Drogue rate", value: $drogueRate, unit: "fps")
                 paramRow(label: "Main rate", value: $mainRate, unit: "fps")
                 paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
-                if let name = profileStore.activeProfile?.name {
-                    Text("Descent rates & main deploy come from \u{201C}\(name)\u{201D} \u{2014} edits save back to that rocket's profile.")
+                if let r = castRocket {
+                    Text("From \u{201C}\(r.name)\u{201D}; edits save to the rocket. Drogue opens " + (r.drogueDeployAltAglFt.map { String(format: "at %.0f ft.", $0) } ?? "at apogee."))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1002,42 +1007,33 @@ struct DriftCastView: View {
         )
     }
 
-    // MARK: - Profile sync (#191)
+    // MARK: - Rocket sync (#191)
 
-    /// Mirror the active profile's recovery fields into the editable strings.
-    /// Unconditional overwrite (unlike the GPS auto-seed): the profile is the
-    /// per-airframe source of truth, and any stale @AppStorage value it
-    /// replaces here is exactly the cross-rocket bleed #191 removes.
-    private func seedFromActiveProfile() {
-        guard let p = profileStore.activeProfile else { return }
-        drogueRate = formatFieldValue(p.drogueRateFps)
-        mainRate = formatFieldValue(p.mainRateFps)
-        mainDeploy = formatFieldValue(p.mainDeployAltAglFt)
+    /// The rocket this cast is for: the one given, else the active board's.
+    private var castRocket: Rocket? {
+        profileStore.rocket(rocketId ?? profileStore.activeProfile?.rocketId)
     }
 
-    /// Persist a parsed-valid descent-field edit into the active profile.
-    /// Runs on every keystroke, so it must be tolerant: unparseable or
-    /// non-positive mid-edit strings are ignored, and writing the value the
-    /// profile already holds is suppressed (blocks the seeding echo and
-    /// pointless updatedAt bumps / disk writes).
-    private func writeBackToProfile(_ kp: WritableKeyPath<RocketProfile, Double>,
-                                    _ s: String) {
-        guard let p = profileStore.activeProfile,
-              let v = Double(s), v > 0, p[keyPath: kp] != v else { return }
-        // Recovery is the rocket's (docs/plans/rockets-and-devices.md): write
-        // it there, and the store copies it to each board's settings.
-        if let rid = p.rocketId, profileStore.rocket(rid) != nil {
-            var probe = p
-            probe[keyPath: kp] = v
-            profileStore.updateRocket(rid) {
-                $0.drogueRateFps = probe.drogueRateFps
-                $0.mainRateFps = probe.mainRateFps
-                $0.mainDeployAltAglFt = probe.mainDeployAltAglFt
-                $0.ballisticDragK = probe.ballisticDragK
-            }
-        } else {
-            profileStore.update(p.id) { $0[keyPath: kp] = v }
-        }
+    /// Mirror the rocket's recovery fields into the editable strings.
+    /// Unconditional overwrite (unlike the GPS auto-seed): the rocket is the
+    /// per-airframe source of truth, and any stale @AppStorage value it
+    /// replaces here is exactly the cross-rocket bleed #191 removes.
+    private func seedFromRocket() {
+        guard let r = castRocket else { return }
+        apogeeFt = formatFieldValue(r.apogeeAglFt)
+        drogueRate = formatFieldValue(r.drogueRateFps)
+        mainRate = formatFieldValue(r.mainRateFps)
+        mainDeploy = formatFieldValue(r.mainDeployAltAglFt)
+    }
+
+    /// Persist a parsed-valid field edit into the rocket (the store copies
+    /// recovery to each board's settings). Runs on every keystroke, so it
+    /// must be tolerant: unparseable or non-positive mid-edit strings are
+    /// ignored, and writing the value the rocket already holds is suppressed
+    /// (blocks the seeding echo and pointless updatedAt bumps / disk writes).
+    private func writeBackToRocket(_ kp: WritableKeyPath<Rocket, Double>, _ s: String) {
+        guard let r = castRocket, let v = Double(s), v > 0, r[keyPath: kp] != v else { return }
+        profileStore.updateRocket(r.id) { $0[keyPath: kp] = v }
     }
 
     /// Double → editable string, matching the stored value exactly so the
@@ -1054,6 +1050,8 @@ struct DriftCastView: View {
               let mRate = Double(mainRate),
               let mDeploy = Double(mainDeploy),
               let maxSteer = Double(maxSteering) else { return }
+        let drogueAt = castRocket?.drogueDeployAltAglFt
+        let dragK = castRocket?.ballisticDragK ?? 0
 
         isComputing = true
         errorMessage = nil
@@ -1071,7 +1069,9 @@ struct DriftCastView: View {
                     mainRateFps: mRate,
                     mainDeployAglFt: mDeploy,
                     launchTimeUTC: launchTime,
-                    maxSteeringDeg: maxSteer
+                    maxSteeringDeg: maxSteer,
+                    drogueDeployAglFt: drogueAt,
+                    dragK: dragK
                 )
 
                 await MainActor.run {

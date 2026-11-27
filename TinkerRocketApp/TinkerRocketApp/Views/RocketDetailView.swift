@@ -294,34 +294,8 @@ struct RocketDetailView: View {
 
     private func recoverySection(_ rocket: Rocket) -> some View {
         Section(header: Text("Recovery"),
-                footer: Text("Descent profile for the live landing prediction, voice callouts and Drift Cast: drogue rate above the main-deploy altitude (AGL), main rate below it. Kept in the app, not sent to any board. Drag k: \u{2248}0.0005 for typical 54\u{2013}65 mm airframes; 0 = gravity-only.")) {
-            recoveryField("Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) {
-                v in store.updateRocket(rocketId) { $0.drogueRateFps = v }
-            }
-            recoveryField("Main Rate", unit: "fps", value: rocket.mainRateFps, min: 0.1) {
-                v in store.updateRocket(rocketId) { $0.mainRateFps = v }
-            }
-            recoveryField("Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) {
-                v in store.updateRocket(rocketId) { $0.mainDeployAltAglFt = v }
-            }
-            recoveryField("Drag k", unit: "1/m", value: rocket.ballisticDragK, min: 0) {
-                v in store.updateRocket(rocketId) { $0.ballisticDragK = v }
-            }
-        }
-    }
-
-    private func recoveryField(_ label: String, unit: String, value: Double, min: Double,
-                               set: @escaping (Double) -> Void) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            TextField(label, value: Binding(get: { value },
-                                            set: { if $0 >= min { set($0) } }),
-                      format: .number)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 110)
-            Text(unit).foregroundColor(.secondary).font(.caption)
+                footer: Text(RecoveryFields.footer)) {
+            RecoveryFields(rocket: rocket) { mutate in store.updateRocket(rocketId, mutate) }
         }
     }
 }
@@ -398,6 +372,67 @@ struct AddBoardSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
+        }
+    }
+}
+
+/// A rocket's recovery inputs, in deploy order: the rocket page's Recovery
+/// section and Drift Prediction's Rocket card (docs/plans/rockets-and-devices.md).
+/// Rows only; the caller supplies the Section or card around them.
+struct RecoveryFields: View {
+    let rocket: Rocket
+    /// Applies an edit to the rocket (the store, or a scratch copy).
+    let update: ((inout Rocket) -> Void) -> Void
+
+    static let footer = "For landing predictions; kept in the app. Before the drogue opens the rocket falls with Drag k (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+
+    var body: some View {
+        field("Apogee", unit: "ft", value: rocket.apogeeAglFt, min: 1) { v in
+            update { $0.apogeeAglFt = v }
+        }
+        Toggle("Drogue at Apogee", isOn: Binding(
+            get: { rocket.drogueDeployAltAglFt == nil },
+            set: { atApogee in
+                update { r in
+                    r.drogueDeployAltAglFt = atApogee ? nil : Self.lateDrogueStart(apogeeFt: r.apogeeAglFt)
+                }
+            }))
+        if let d = rocket.drogueDeployAltAglFt {
+            field("Drogue Deploy", unit: "ft", value: d, min: 0) { v in
+                update { $0.drogueDeployAltAglFt = v }
+            }
+        }
+        field("Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) { v in
+            update { $0.drogueRateFps = v }
+        }
+        field("Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) { v in
+            update { $0.mainDeployAltAglFt = v }
+        }
+        field("Main Rate", unit: "fps", value: rocket.mainRateFps, min: 0.1) { v in
+            update { $0.mainRateFps = v }
+        }
+        field("Drag k", unit: "1/m", value: rocket.ballisticDragK, min: 0) { v in
+            update { $0.ballisticDragK = v }
+        }
+    }
+
+    /// Where a drogue moved off apogee starts: half the apogee, to 100 ft.
+    static func lateDrogueStart(apogeeFt: Double) -> Double {
+        ((apogeeFt / 2) / 100).rounded() * 100
+    }
+
+    private func field(_ label: String, unit: String, value: Double, min: Double,
+                       set: @escaping (Double) -> Void) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField(label, value: Binding(get: { value },
+                                            set: { if $0 >= min { set($0) } }),
+                      format: .number)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 110)
+            Text(unit).foregroundColor(.secondary).font(.caption)
         }
     }
 }

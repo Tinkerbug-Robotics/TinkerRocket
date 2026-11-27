@@ -329,6 +329,8 @@ final class RocketProfileStore: ObservableObject {
             r.mainRateFps = src.mainRateFps
             r.mainDeployAltAglFt = src.mainDeployAltAglFt
             r.ballisticDragK = src.ballisticDragK
+            r.apogeeAglFt = src.apogeeAglFt
+            r.drogueDeployAltAglFt = src.drogueDeployAltAglFt
         }
         if let template = startingSettings(of: id) ?? boardSettings(in: id).first {
             var s = template

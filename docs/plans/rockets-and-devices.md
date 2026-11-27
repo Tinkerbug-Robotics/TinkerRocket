@@ -33,6 +33,8 @@ settings set (its NVS), so at any time it belongs to **one** rocket: the last on
 | `name`, `notes` | String | |
 | `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
 | `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt`, `ballisticDragK` | Float | Recovery. App-only, never sent to a board. Moved here from the profile. |
+| `apogeeAglFt` | Double, default 3000 | Expected apogee, ft AGL. Drift Prediction input (see below). App-only. |
+| `drogueDeployAltAglFt` | Double?, absent by default | Where the drogue opens, ft AGL. Absent = at apogee. App-only. |
 
 Stored one file per rocket, like profiles: iOS `Application Support/Rockets/<UUID>.json`; Android
 `filesDir/rockets/<UUID>.json`. Uppercase UUIDs.
@@ -145,7 +147,7 @@ any other set (another rocket's, or with the board away) goes through `updateOff
 - **Rockets:** list of rockets (name; boards in it). Add, rename, duplicate, delete. Reachable from the front
   page and from the connected dashboard's rocket button; when a rocket is connected directly, today's sync
   section (status, created note, calibration advisories, unverified groups, Send all) sits at the top.
-- **Rocket:** name and notes; Recovery (descent rates, main deploy altitude, drag); Pre-flight checklist (opens
+- **Rocket:** name and notes; Recovery (apogee, drogue deploy, descent rates, main deploy altitude, drag; see Drift Prediction); Pre-flight checklist (opens
   the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
   "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose
   current rocket is another one (confirm when connected: its settings are sent now); swipe to remove; **Add
@@ -225,3 +227,66 @@ A new rocket has no steps; assign appends; reorder (drag: move from offsets to o
 delete from the menu cascades; migration keeps a customized rocket's order and ticks, gives untouched rockets
 (no config, checked-only) exactly the menu they showed, never gives one rocket another's extras, sets the marker,
 and a rocket created after it (no config) stays empty on the next launch.
+
+## Drift Prediction (user, 2026-11-27)
+
+The front page's **Reverse Drift Cast** button becomes **Drift Prediction**: where a rocket lands if it flies at a
+given day and time, from the forecast winds (what the original DriftCast did). Reverse Drift Cast (where to aim
+so the rocket lands on a target) is a guidance tool, so it moves into the **Guidance** section of a board's
+Control settings (shown only where the board has fin control): a "Reverse Drift Cast" row with the caption "Aim
+point for a landing target, from forecast winds." It replaces the line "Aim point is currently the pad
+(overhead)…". It opens today's screen, seeded from that board's rocket; Send to Unit works there when the board is
+connected.
+
+### Rocket fields
+
+`apogeeAglFt` (default 3000) and `drogueDeployAltAglFt` (absent = at apogee), in the table above. Tolerant
+decode: a missing key reads as its default. They are not copied into board settings sets: nothing on a board
+reads them, and the live landing predictor keeps using what the flight shows.
+
+### Descent model (forward: apogee to the ground)
+
+- Apogee is straight over the pad (no weathercocking or boost drift).
+- Layers 1000 ft thick from the ground up, split at the drogue-deploy and main-deploy altitudes.
+- A layer's fall time, by its middle altitude: below main deploy, main rate; else above drogue deploy, free fall
+  (below); else drogue rate. So a drogue set below the main deploy altitude means no drogue phase.
+- Free fall starts from rest at apogee, with quadratic drag k = `ballisticDragK` (1/m): the fall distance is
+  s(t) = ln(cosh(t*sqrt(g*k)))/k, so t(s) = acosh(exp(k*s))/sqrt(g*k); with k = 0, t(s) = sqrt(2*s/g). A layer
+  [lo, hi] (ft) takes t(apogee - lo) - t(apogee - hi), in meters, g = 9.80665.
+- The drogue deploy altitude is clamped to [0, apogee].
+- Drift: with the wind at the layer's middle altitude, all the way down (as today).
+- Winds: the Open-Meteo forecast at the launch site for the launch hour in UTC (as today). When the API answers
+  with an error, its `reason` is shown.
+- Reverse Drift Cast uses the same layer times, with the rocket's drogue deploy and drag k.
+
+`predictLanding(launchLat, launchLon, apogee, drogueDeploy, drogueRate, mainRate, mainDeploy, dragK,
+launchTimeUTC)` returns the landing point, the track (apogee first), the wind profile, distance (m) and bearing
+(deg) from the pad, and the descent time (s). The descent itself is a pure function, for tests.
+
+### Screen
+
+- Title **Drift Prediction**. Toolbar: Use GPS, Done.
+- Map: the pad (red), the predicted landing (green flag, "Predicted Landing") and the descent track. A tap sets the
+  pad. Map source menu as today. No 3D.
+- **Rocket:** a picker of rockets (the last one used here, else the active one, else the first). Fields: Apogee,
+  Drogue at Apogee (switch), Drogue Deploy (only when the switch is off; turning it off starts at half the apogee,
+  rounded to 100 ft), Drogue Rate, Main Deploy, Main Rate, Drag k. Edits save to the rocket. With no rockets the
+  fields stand alone, unsaved, with the line "Add a rocket to save these."
+- **Launch:** latitude and longitude (from GPS on open), date and time (default: the next whole hour). Caption:
+  "Forecast winds, up to 16 days ahead."
+- **Predict** button.
+- **Landing:** position, distance from the pad, bearing (degrees and 16-point compass, e.g. "62° ENE"), descent
+  time, winds for (the forecast hour, UTC), ground elevation. Then the wind table.
+
+### Rocket page
+
+Recovery, in this order: Apogee, Drogue at Apogee switch, Drogue Deploy (when the switch is off), Drogue Rate,
+Main Deploy, Main Rate, Drag k. Footer: "For landing predictions; kept in the app. Before the drogue opens the
+rocket falls with Drag k (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+
+### Tests (both platforms)
+
+Free-fall time against the closed form (k = 0 and k > 0); drogue at apogee gives exactly the old forward track;
+with a uniform wind the drift is wind speed times descent time, and a late drogue lands nearer the pad (less time
+up); a drogue below the main deploy altitude has no drogue phase; drogue deploy above apogee is clamped; an old
+rocket file decodes with the defaults; the bearing compass labels.

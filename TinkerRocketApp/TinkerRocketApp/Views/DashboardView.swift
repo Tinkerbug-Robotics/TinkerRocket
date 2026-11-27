@@ -230,7 +230,7 @@ struct DashboardView: View {
                         } label: {
                             HStack {
                                 Image(systemName: "wind")
-                                Text("Reverse Drift Cast")
+                                Text("Drift Prediction")
                             }
                             .frame(maxWidth: .infinity)
                             .padding()
@@ -399,11 +399,11 @@ struct DashboardView: View {
                 // on every fleet change, so a reconnect hands the open sheet
                 // the rebuilt BLEDevice (see DashboardSheet.live(in:)).
                 switch sheet.live(in: fleet) {
-                // Reverse Drift Cast is a standalone wind/trajectory tool — it
-                // runs with no live device (#42).  "Send to Unit" inside the
-                // view is the only part gated on an active connection.
+                // Drift Prediction: where a rocket lands, from forecast winds;
+                // no device needed. Reverse Drift Cast (the aim point) is in a
+                // board's Guidance settings (docs/plans/rockets-and-devices.md).
                 case .driftCast:
-                    DriftCastView(device: fleet.activeDevice)
+                    DriftPredictionView()
                 case .simulator(let device):
                     SimulationView(device: device)
                 case .settings(let device):
