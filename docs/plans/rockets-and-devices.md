@@ -175,51 +175,53 @@ once, delete cascades, `updateOffline` marks only changed groups, group compare/
 board with no rocket waits; first connect reads; pending groups sent and kept against the readback; protected
 groups survive late adopts; moving while attached re-binds.
 
-## Pre-flight checklists: the Step Menu (user, 2026-11-27)
+## Pre-flight checklists: the Step Menu (user, 2026-11-27; revised the same day)
 
 The front page's **Preflight Checklist** page has two parts:
 
-- **Step Menu** (was "Master Checklist"): every step a rocket can use. The user adds (custom step, or one of
-  the auto checks, each auto kind once), edits (tap), removes (with a confirm: it leaves every rocket's
-  checklist too) and moves steps **up and down** with buttons on each row.
-- **Rockets:** each rocket's checklist, also reachable from the rocket's own page.
+- **Step Menu** (was "Master Checklist"). Under its header, in small type: "Steps available for use on any
+  checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked “auto” are
+  verified by the app." The user adds (custom step, or one of the auto checks, each auto kind once), edits
+  (tap), removes (with a confirm: it leaves every rocket's checklist too) and reorders steps by **holding and
+  dragging** a step (no arrows).
+- **Rockets**, with "Assign and order steps for each rocket." in small type under the header: each rocket's
+  checklist, also reachable from the rocket's own page.
 
 A **rocket's checklist** is an ordered list of steps **assigned from the Step Menu**. Its editor lists the
-assigned steps in run order, each with up/down buttons and remove, and below them the Step Menu steps not
-assigned to this rocket, each with an add button (appends to the end). Steps are edited only in the Step Menu,
-so an edit shows on every rocket using the step.
+assigned steps in run order (hold and drag to reorder, remove to take one off), and below them the Step Menu
+steps not assigned to this rocket, each with an add button (appends to the end). Steps are edited only in the
+Step Menu, so an edit shows on every rocket using the step.
 
 ### Model
 
-`PreflightRocketConfig` gains `assignedIds` (ordered UUIDs of Step Menu steps; JSON key `assignedIds`).
+`PreflightRocketConfig.assignedIds` (ordered UUIDs of Step Menu steps; JSON key `assignedIds`) is the rocket's
+checklist. Ids no longer in the menu are skipped. **A rocket with no `assignedIds` (no config, or checked state
+only) has no steps**: a new rocket starts empty. `PreflightMaster.stepMenuMigrated` (JSON key, bool, default
+false) records that the one-time migration below ran; before it has, an untouched rocket still reads as the
+whole menu and an old-shape config the old way.
 
-- `assignedIds` absent (nil): the rocket has never been customized and uses the **whole Step Menu** in menu
-  order, including steps added to the menu later. A new rocket starts this way.
-- Present: exactly those steps in that order. Ids no longer in the menu are skipped. Steps added to the menu
-  later are not added to it.
-- The first edit to a rocket's list (assign, remove or move) materializes it from what the rocket shows now.
-- Removing a step from the Step Menu removes it from every rocket's `assignedIds` and checked state.
-- `checked` (the run state) is unchanged.
+Removing a step from the Step Menu removes it from every rocket's `assignedIds` and checked state. `checked`
+(the run state) is unchanged.
 
-### Migration (once, at app start, with every rocket's id: `migrateToStepMenu(rocketIds)`)
+### Migration (once, at app start, with every rocket's id: `migrateToStepMenu(rocketIds)`; skipped when
+`stepMenuMigrated` is true)
 
 A config is *pending* when `assignedIds` is absent and any old field (`disabledMasterIds`, `extraItems`,
-`orderedIds`) is set. Until the migration runs, a pending config reads the old way.
+`orderedIds`) is set.
 
-1. The **original menu** is the current menu minus every id in any pending config's `extraItems` (this also
-   makes a re-run after an interrupted one correct).
-2. Every pending rocket's order is its old effective list computed against the original menu, so a rocket
-   converted later never picks up another rocket's extras.
-3. If any extras will join the menu, every rocket that is not pending and has no `assignedIds` (no config, or
-   checked state only) gets `assignedIds` = the original menu ids first: a rocket never customized must not
-   start showing another rocket's own steps. With no extras, untouched rockets keep following the menu.
+1. The **original menu** is the current menu minus every id in any pending config's `extraItems`.
+2. Every pending rocket's order is its old effective list computed against the original menu.
+3. Every other rocket (in `rocketIds` or with a config) that has no `assignedIds` gets the original menu ids:
+   exactly what it showed, so nothing changes for it.
 4. The extras (de-duplicated by id) are appended to the menu **with their ids**, so their checked state still
-   matches; then each pending config gets its order as `assignedIds`, old fields cleared. Menu file first.
+   matches; then each pending config gets its order as `assignedIds`, old fields cleared.
+5. `stepMenuMigrated` = true is written last.
 
 A second run does nothing.
 
 ### Tests (both platforms)
 
-Untouched rocket follows the menu (including later additions); first edit materializes; assign appends; move
-up/down (bounds); remove from a rocket; delete from the menu cascades; migration from excluded + extras +
-custom order keeps the run order and the checked state; a later menu step is not added to a customized rocket.
+A new rocket has no steps; assign appends; reorder (drag: move from offsets to offset); remove from a rocket;
+delete from the menu cascades; migration keeps a customized rocket's order and ticks, gives untouched rockets
+(no config, checked-only) exactly the menu they showed, never gives one rocket another's extras, sets the marker,
+and a rocket created after it (no config) stays empty on the next launch.

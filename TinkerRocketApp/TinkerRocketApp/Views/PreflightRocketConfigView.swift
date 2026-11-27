@@ -4,7 +4,7 @@
 //
 //  One rocket's pre-flight checklist: steps assigned from the Step Menu, in
 //  the order the rocket is prepped (docs/plans/rockets-and-devices.md, "the
-//  Step Menu"). Arrows move a step, swipe takes it off this rocket, and the
+//  Step Menu"). Hold and drag to reorder, swipe takes a step off, and the
 //  menu's other steps are listed below to add. Reached from the Preflight
 //  Checklist page's Rockets section and from the rocket's own page.
 //
@@ -29,12 +29,9 @@ struct PreflightRocketConfigView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                ForEach(Array(steps.enumerated()), id: \.element.id) { idx, item in
-                    StepRow(item: item,
-                            canMoveUp: idx > 0,
-                            canMoveDown: idx < steps.count - 1,
-                            onUp: { preflight.moveAssigned(item.id, by: -1, for: rocket.id) },
-                            onDown: { preflight.moveAssigned(item.id, by: 1, for: rocket.id) })
+                ForEach(steps) { item in
+                    PreflightItemRow(item: item)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 preflight.unassign(item.id, from: rocket.id)
@@ -43,10 +40,13 @@ struct PreflightRocketConfigView: View {
                             }
                         }
                 }
+                // Hold a step and drag it to reorder.
+                .onMove { offsets, dest in
+                    preflight.moveAssigned(fromOffsets: offsets, toOffset: dest, for: rocket.id)
+                }
             } header: {
-                Text("\(rocket.name)\u{2019}s Checklist")
-            } footer: {
-                Text("Run order at the pad. Use the arrows to move a step and swipe to take it off this rocket; it stays in the Step Menu.")
+                SectionHeaderWithNote(title: "\(rocket.name)\u{2019}s Checklist",
+                                      note: "In run order. Hold and drag to reorder; swipe to remove.")
             }
 
             Section {
@@ -70,9 +70,8 @@ struct PreflightRocketConfigView: View {
                     }
                 }
             } header: {
-                Text("Add from Step Menu")
-            } footer: {
-                Text("Steps are written and edited in the Step Menu on the Preflight Checklist page, so a change shows on every rocket using it.")
+                SectionHeaderWithNote(title: "Add from Step Menu",
+                                      note: "Steps are edited in the Step Menu.")
             }
         }
         .navigationTitle("Checklist")

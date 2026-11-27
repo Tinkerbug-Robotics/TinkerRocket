@@ -4,7 +4,8 @@
 //
 //  The pre-flight Step Menu, reached from the front page: every step a
 //  rocket's checklist can use (docs/plans/rockets-and-devices.md, "the Step
-//  Menu"). Edits here show on every rocket using the step. Each rocket's
+//  Menu"). Edits here show on every rocket using the step; hold and drag to
+//  reorder. Each rocket's
 //  checklist (steps assigned from this menu, in its own order) is one tap
 //  away in the Rockets section below. (In code the menu is still `master`.)
 //
@@ -29,26 +30,27 @@ struct PreflightMasterView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                let items = preflight.master.items
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                    StepRow(item: item,
-                            canMoveUp: idx > 0,
-                            canMoveDown: idx < items.count - 1,
-                            onTap: { editingItem = item },
-                            onUp: { preflight.moveMasterItem(item.id, by: -1) },
-                            onDown: { preflight.moveMasterItem(item.id, by: 1) })
+                ForEach(preflight.master.items) { item in
+                    PreflightItemRow(item: item)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { editingItem = item }
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) { removing = item } label: {
                                 Label("Remove", systemImage: "trash")
                             }
                         }
                 }
+                // Hold a step and drag it to reorder.
+                .onMove { offsets, dest in
+                    preflight.moveMasterItems(fromOffsets: offsets, toOffset: dest)
+                }
 
                 addMenu
             } header: {
-                Text("Step Menu")
-            } footer: {
-                Text("Every step a rocket's checklist can use. Tap a step to edit it, use the arrows to move it, swipe to remove it. Each rocket picks its steps from this menu below. Steps marked \u{201C}auto\u{201D} are verified by the app from live telemetry and can't be checked by hand.")
+                SectionHeaderWithNote(
+                    title: "Step Menu",
+                    note: "Steps available for use on any checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked \u{201C}auto\u{201D} are verified by the app.")
             }
 
             Section {
@@ -76,9 +78,8 @@ struct PreflightMasterView: View {
                     }
                 }
             } header: {
-                Text("Rockets")
-            } footer: {
-                Text("Pick each rocket's steps from the Step Menu and put them in its order. A rocket you haven't changed uses the whole menu.")
+                SectionHeaderWithNote(title: "Rockets",
+                                      note: "Assign and order steps for each rocket.")
             }
         }
         .navigationTitle("Preflight Checklist")
@@ -134,29 +135,19 @@ struct PreflightMasterView: View {
     }
 }
 
-/// A step in an editor list: tap to edit or open, arrows to move it.
-struct StepRow: View {
-    let item: PreflightItem
-    let canMoveUp: Bool
-    let canMoveDown: Bool
-    var onTap: (() -> Void)? = nil
-    let onUp: () -> Void
-    let onDown: () -> Void
+/// A section header with a short note under it in small type.
+struct SectionHeaderWithNote: View {
+    let title: String
+    let note: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            PreflightItemRow(item: item)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture { onTap?() }
-            Button(action: onUp) { Image(systemName: "chevron.up") }
-                .buttonStyle(.borderless)
-                .disabled(!canMoveUp)
-                .accessibilityLabel("Move up")
-            Button(action: onDown) { Image(systemName: "chevron.down") }
-                .buttonStyle(.borderless)
-                .disabled(!canMoveDown)
-                .accessibilityLabel("Move down")
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            Text(note)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .textCase(nil)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

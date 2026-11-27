@@ -79,15 +79,44 @@ final class PreflightStoreTests: XCTestCase {
 
     // MARK: - A rocket's checklist (assigned from the Step Menu)
 
-    func testAnUntouchedRocketFollowsTheWholeMenu() {
+    func testANewRocketStartsWithNoSteps() {
         let store = makeStore()
         _ = store.addMasterItem(PreflightItem(title: "A"))
+        store.migrateToStepMenu(rocketIds: [])
         let rocket = UUID()
+        XCTAssertTrue(store.effectiveItems(for: rocket).isEmpty)
+        XCTAssertEqual(store.unassignedItems(for: rocket).map(\.title), ["A"])
+        store.assign(store.master.items[0].id, to: rocket)
         XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["A"])
-        _ = store.addMasterItem(PreflightItem(title: "B"))
-        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["A", "B"],
-                       "a menu step added later shows on an untouched rocket")
-        XCTAssertTrue(store.unassignedItems(for: rocket).isEmpty)
+    }
+
+    /// The marker makes the move once: a rocket made after it has no list
+    /// and must stay empty on every later launch.
+    func testARocketMadeAfterTheMoveStaysEmptyAcrossLaunches() {
+        let store = makeStore()
+        _ = store.addMasterItem(PreflightItem(title: "A"))
+        store.migrateToStepMenu(rocketIds: [])
+        let later = UUID()
+        let relaunched = makeStore()
+        XCTAssertTrue(relaunched.master.stepMenuMigrated)
+        relaunched.migrateToStepMenu(rocketIds: [later])
+        XCTAssertTrue(relaunched.effectiveItems(for: later).isEmpty)
+    }
+
+    func testDragReorderOnARocket() {
+        let store = makeStore()
+        let a = store.addMasterItem(PreflightItem(title: "A"))
+        let b = store.addMasterItem(PreflightItem(title: "B"))
+        let c = store.addMasterItem(PreflightItem(title: "C"))
+        store.migrateToStepMenu(rocketIds: [])
+        let rocket = UUID()
+        for step in [a, b, c] { store.assign(step.id, to: rocket) }
+        // Drag A to the end: List.onMove(from: [0], to: 3).
+        store.moveAssigned(fromOffsets: IndexSet(integer: 0), toOffset: 3, for: rocket)
+        XCTAssertEqual(makeStore().effectiveItems(for: rocket).map(\.title), ["B", "C", "A"])
+        // And C to the top.
+        store.moveAssigned(fromOffsets: IndexSet(integer: 1), toOffset: 0, for: rocket)
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["C", "B", "A"])
     }
 
     func testTheFirstEditFixesTheListAndLaterMenuStepsAreNotAdded() {
@@ -210,8 +239,8 @@ final class PreflightStoreTests: XCTestCase {
         XCTAssertEqual(store.effectiveItems(for: ticksOnly).map(\.title), ["A", "B"])
         XCTAssertTrue(store.isChecked(a.id, for: ticksOnly))
         XCTAssertEqual(store.effectiveItems(for: noConfig).map(\.title), ["A", "B"])
-        XCTAssertEqual(store.effectiveItems(for: UUID()).map(\.title), ["A", "B", "Rail buttons"],
-                       "a rocket made after the change follows the whole menu")
+        XCTAssertTrue(store.effectiveItems(for: UUID()).isEmpty,
+                      "a rocket made after the change starts with no steps")
 
         let again = makeStore()
         again.migrateToStepMenu(rocketIds: [first, later, ticksOnly, noConfig])
@@ -219,13 +248,19 @@ final class PreflightStoreTests: XCTestCase {
         XCTAssertEqual(again.effectiveItems(for: later).map(\.title), ["B"])
     }
 
-    func testAConfigWithOnlyTicksStaysUntouched() {
+    /// With no extras anywhere, every existing rocket still keeps exactly the
+    /// menu it showed: from now on no list means no steps.
+    func testExistingRocketsKeepTheWholeMenuTheyShowed() {
         let store = makeStore()
         let a = store.addMasterItem(PreflightItem(title: "A"))
-        let rocket = UUID()
-        store.setChecked(a.id, checked: true, for: rocket)
-        XCTAssertNil(makeStore().config(for: rocket)?.assignedIds,
-                     "only run state: it still follows the whole menu")
+        let ticksOnly = UUID(), noConfig = UUID()
+        store.setChecked(a.id, checked: true, for: ticksOnly)
+        XCTAssertNil(makeStore().config(for: ticksOnly)?.assignedIds)
+
+        store.migrateToStepMenu(rocketIds: [noConfig])
+        XCTAssertEqual(store.effectiveItems(for: ticksOnly).map(\.title), ["A"])
+        XCTAssertTrue(store.isChecked(a.id, for: ticksOnly))
+        XCTAssertEqual(makeStore().effectiveItems(for: noConfig).map(\.title), ["A"])
     }
 
     // MARK: - Run state

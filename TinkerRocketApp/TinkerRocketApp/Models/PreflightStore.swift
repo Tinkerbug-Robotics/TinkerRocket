@@ -114,6 +114,15 @@ final class PreflightStore: ObservableObject {
         }
     }
 
+    /// Drag-reorder a rocket's checklist (List.onMove offsets).
+    func moveAssigned(fromOffsets: IndexSet, toOffset: Int, for rocketId: UUID) {
+        editAssigned(rocketId) { ids in
+            let moving = fromOffsets.sorted(by: >).map { ids.remove(at: $0) }.reversed()
+            let dest = toOffset - fromOffsets.count(where: { $0 < toOffset })
+            ids.insert(contentsOf: moving, at: max(0, min(dest, ids.count)))
+        }
+    }
+
     /// Edit a rocket's assigned list, materializing it first from what the
     /// rocket shows now (the whole menu, for a rocket never customized), and
     /// dropping ids no longer in the menu.
@@ -235,28 +244,35 @@ final class PreflightStore: ObservableObject {
         configs = loaded
     }
 
-    /// Once, at app start (TinkerRocketAppApp), with every rocket's id: a
-    /// checklist customized the pre-Step-Menu way (excluded steps, rocket-only
-    /// extras, a custom order) becomes an explicit list in the same run order,
-    /// and its extras join the Step Menu with their ids, so ticks still match.
+    /// Once, at app start (TinkerRocketAppApp), with every rocket's id: the
+    /// move to the Step Menu model (docs/plans/rockets-and-devices.md).
     ///
-    /// Every order is worked out against the menu as it was before any extra
-    /// joined it (a later rocket must not pick up an earlier one's extras),
-    /// rebuilt as the menu minus every pending extra id, so a re-run after an
-    /// interrupted one is right too. And when extras do join, a rocket never
-    /// customized is fixed to that original menu first: another rocket's own
-    /// steps must not appear on it. Until this runs, an old-shape config reads
-    /// the old way. A second call does nothing.
+    /// - A checklist customized the old way (excluded steps, rocket-only
+    ///   extras, a custom order) becomes an explicit list in the same run
+    ///   order; its extras join the Step Menu with their ids, so ticks still
+    ///   match. Orders are worked out against the menu as it was before any
+    ///   extra joined it (the current menu minus the pending extras), so no
+    ///   rocket picks up another's own steps and a re-run is right too.
+    /// - Every other rocket gets that original menu as its list: exactly what
+    ///   it showed, since from now on a rocket with no list has no steps.
+    /// - The marker is written last; with it set this does nothing.
     func migrateToStepMenu(rocketIds: [UUID]) {
+        guard !master.stepMenuMigrated else { return }
         let pending = configs.values.filter(\.needsStepMenuMigration)
             .sorted { $0.profileId.uuidString < $1.profileId.uuidString }
-        guard !pending.isEmpty else { return }
 
         let extraIds = Set(pending.flatMap { $0.extraItems.map(\.id) })
         let original = PreflightMaster(items: master.items.filter { !extraIds.contains($0.id) })
         let orders = Dictionary(uniqueKeysWithValues: pending.map {
             ($0.profileId, PreflightChecklist.effectiveItems(master: original, config: $0).map(\.id))
         })
+
+        let originalIds = original.items.map(\.id)
+        let untouched = Set(rocketIds).union(configs.keys)
+            .filter { orders[$0] == nil && configs[$0]?.assignedIds == nil }
+        for rid in untouched.sorted(by: { $0.uuidString < $1.uuidString }) {
+            mutateConfig(rid) { $0.assignedIds = originalIds }
+        }
 
         var extras: [PreflightItem] = []
         for c in pending {
@@ -265,18 +281,7 @@ final class PreflightStore: ObservableObject {
                 extras.append(e)
             }
         }
-        // Keyed on any pending extra, not only new ones: after an interrupted
-        // run the menu already holds them, and the untouched rockets still
-        // need fixing (Android does the same).
-        if !extraIds.isEmpty {
-            let originalIds = original.items.map(\.id)
-            let untouched = Set(rocketIds).union(configs.keys)
-                .filter { orders[$0] == nil && configs[$0]?.assignedIds == nil }
-            for rid in untouched.sorted(by: { $0.uuidString < $1.uuidString }) {
-                mutateConfig(rid) { $0.assignedIds = originalIds }
-            }
-            if !extras.isEmpty { mutateMaster { $0.items += extras } }
-        }
+        if !extras.isEmpty { mutateMaster { $0.items += extras } }
 
         for c in pending {
             var migrated = c
@@ -287,6 +292,7 @@ final class PreflightStore: ObservableObject {
             configs[c.profileId] = migrated
             write(migrated, to: configURL(c.profileId))
         }
+        mutateMaster { $0.stepMenuMigrated = true }
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) {

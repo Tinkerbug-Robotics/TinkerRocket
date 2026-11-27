@@ -113,10 +113,15 @@ struct PreflightItem: Codable, Equatable, Identifiable {
 struct PreflightMaster: Codable, Equatable {
     var items: [PreflightItem] = []
     var updatedAt: Date = Date()
+    /// The one-time move to the Step Menu model has run
+    /// (PreflightStore.migrateToStepMenu). From then on a rocket with no
+    /// assigned steps has none; before, it read as the whole menu.
+    var stepMenuMigrated: Bool = false
 
-    init(items: [PreflightItem] = [], updatedAt: Date = Date()) {
+    init(items: [PreflightItem] = [], updatedAt: Date = Date(), stepMenuMigrated: Bool = false) {
         self.items = items
         self.updatedAt = updatedAt
+        self.stepMenuMigrated = stepMenuMigrated
     }
 
     init(from decoder: Decoder) throws {
@@ -129,6 +134,7 @@ struct PreflightMaster: Codable, Equatable {
         // Same throw, same blast radius as the items above: a strict Date
         // decode loses the WHOLE master to one bad timestamp.
         updatedAt = lenientDate(c, .updatedAt) ?? Date()
+        stepMenuMigrated = (try? c.decodeIfPresent(Bool.self, forKey: .stepMenuMigrated)) ?? false
     }
 }
 
@@ -336,7 +342,10 @@ enum PreflightChecklist {
     /// custom order when it has one, else master order with extras appended.
     static func effectiveItems(master: PreflightMaster,
                                config: PreflightRocketConfig?) -> [PreflightItem] {
-        guard let config else { return master.items }
+        // No list of its own: none once the Step Menu model is in (a new
+        // rocket starts empty); the whole menu before the one-time move.
+        let untouched = master.stepMenuMigrated ? [] : master.items
+        guard let config else { return untouched }
         if let assigned = config.assignedIds {
             let byId = Dictionary(master.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             var seen = Set<UUID>()
@@ -345,6 +354,7 @@ enum PreflightChecklist {
                 return byId[id]
             }
         }
+        guard config.needsStepMenuMigration else { return untouched }
         let disabled = Set(config.disabledMasterIds)
         let base = master.items.filter { !disabled.contains($0.id) } + config.extraItems
         return applyOrder(base, orderedIds: config.orderedIds)
