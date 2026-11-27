@@ -15,7 +15,8 @@
 import SwiftUI
 
 struct PreflightRocketConfigView: View {
-    let profile: RocketProfile
+    /// The rocket whose checklist this is (keyed by its id).
+    let rocket: Rocket
 
     @EnvironmentObject var preflight: PreflightStore
 
@@ -38,14 +39,14 @@ struct PreflightRocketConfigView: View {
                 }
                 .onMove { offsets, dest in
                     preflight.moveEffectiveItems(fromOffsets: offsets, toOffset: dest,
-                                                 for: profile.id)
+                                                 for: rocket.id)
                 }
                 // .onDelete rather than per-row swipeActions: swipe actions
                 // are suppressed in Edit mode, which would leave extras
                 // undeletable exactly while the list is being edited.
                 .onDelete { offsets in
                     for idx in offsets where !masterIds.contains(effective[idx].id) {
-                        preflight.deleteExtraItem(effective[idx].id, for: profile.id)
+                        preflight.deleteExtraItem(effective[idx].id, for: rocket.id)
                     }
                 }
 
@@ -53,7 +54,7 @@ struct PreflightRocketConfigView: View {
             } header: {
                 Text("Steps")
             } footer: {
-                Text("This is \u{201C}\(profile.name)\u{201D}'s checklist in run order — tap Edit and drag to reorder. Master steps (toggle to exclude) are edited on the previous screen and update every rocket; steps added here belong to this rocket only.")
+                Text("This is \u{201C}\(rocket.name)\u{201D}'s checklist in run order — tap Edit and drag to reorder. Master steps (toggle to exclude) are edited on the previous screen and update every rocket; steps added here belong to this rocket only.")
             }
 
             if !excludedMaster.isEmpty {
@@ -71,14 +72,14 @@ struct PreflightRocketConfigView: View {
                 }
             }
         }
-        .navigationTitle(profile.name)
+        .navigationTitle(rocket.name)
         .toolbar { EditButton() }
         .sheet(item: $editingExtra) { item in
             PreflightItemEditSheet(item: item) { edited in
                 if extras.contains(where: { $0.id == edited.id }) {
-                    preflight.updateExtraItem(edited.id, for: profile.id) { $0 = edited }
+                    preflight.updateExtraItem(edited.id, for: rocket.id) { $0 = edited }
                 } else {
-                    preflight.addExtraItem(edited, for: profile.id)
+                    preflight.addExtraItem(edited, for: rocket.id)
                 }
             }
         }
@@ -105,19 +106,19 @@ struct PreflightRocketConfigView: View {
 
     private func includeBinding(_ itemId: UUID) -> Binding<Bool> {
         Binding(
-            get: { !(preflight.config(for: profile.id)?.disabledMasterIds.contains(itemId) ?? false) },
-            set: { preflight.setMasterItem(itemId, enabled: $0, for: profile.id) }
+            get: { !(preflight.config(for: rocket.id)?.disabledMasterIds.contains(itemId) ?? false) },
+            set: { preflight.setMasterItem(itemId, enabled: $0, for: rocket.id) }
         )
     }
 
     // MARK: - Derived lists
 
     private var effective: [PreflightItem] {
-        preflight.effectiveItems(for: profile.id)
+        preflight.effectiveItems(for: rocket.id)
     }
 
     private var extras: [PreflightItem] {
-        preflight.config(for: profile.id)?.extraItems ?? []
+        preflight.config(for: rocket.id)?.extraItems ?? []
     }
 
     private var masterIds: Set<UUID> {
@@ -125,7 +126,7 @@ struct PreflightRocketConfigView: View {
     }
 
     private var excludedMaster: [PreflightItem] {
-        let disabled = Set(preflight.config(for: profile.id)?.disabledMasterIds ?? [])
+        let disabled = Set(preflight.config(for: rocket.id)?.disabledMasterIds ?? [])
         return preflight.master.items.filter { disabled.contains($0.id) }
     }
 
@@ -145,7 +146,7 @@ struct PreflightRocketConfigView: View {
             Divider()
             ForEach(PreflightItemKind.allCases.filter(\.isAuto), id: \.self) { kind in
                 Button {
-                    preflight.addExtraItem(.auto(kind), for: profile.id)
+                    preflight.addExtraItem(.auto(kind), for: rocket.id)
                 } label: {
                     Label(kind.defaultTitle, systemImage: "bolt.badge.checkmark")
                 }

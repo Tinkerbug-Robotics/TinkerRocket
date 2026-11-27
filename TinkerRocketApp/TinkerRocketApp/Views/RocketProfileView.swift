@@ -2,31 +2,31 @@
 //  RocketProfileView.swift
 //  TinkerRocketApp
 //
-//  Pick / manage rocket profiles (issue #132).  Each airframe is a saved
-//  profile; the active one is what the app pushes to a connected rocket.
-//  Reached from the dashboard rocket icon.  Settings for the active rocket
-//  are edited in SettingsView, presented from here.
+//  The Rockets list (docs/plans/rockets-and-devices.md; was the profile list,
+//  issue #132). Each rocket opens its page (RocketDetailView): its own
+//  settings and the boards flown in it. Reached from the front page and from
+//  the dashboard's rocket button; with a rocket connected directly, the
+//  connect-time sync section sits on top.
 //
 
 import SwiftUI
 
 struct RocketProfileView: View {
-    /// The connected device, if any — drives the connect-time sync status,
-    /// mag-cal advisory, and "last flown as…" suggestion.
+    /// The connected device, if any — drives the connect-time sync status and
+    /// calibration advisories.
     var device: BLEDevice?
 
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var syncer: ActiveRocketSyncer
     @EnvironmentObject var preflight: PreflightStore
+    @EnvironmentObject var fleet: BLEFleet
 
     @State private var showingAdd = false
     @State private var newName = ""
     @State private var renamingId: UUID?
     @State private var renameText = ""
-    @State private var showSettings = false
-    // #1043: iOS had no delete confirmation where Android has an AlertDialog,
-    // and the delete sits on the same view as the live-connection section — a
-    // swipe at the pad was one gesture away from re-configuring the rocket.
+    // #1043: deleting asks first — the delete sits on the same view as the
+    // live-connection section.
     @State private var pendingDeleteId: UUID?
 
     private var isConnectedRocket: Bool {
@@ -38,9 +38,12 @@ struct RocketProfileView: View {
         List {
             if isConnectedRocket { connectionSection }
 
-            Section(header: Text("Rockets")) {
-                ForEach(store.profiles) { profile in
-                    profileRow(profile)
+            Section(header: Text("Rockets"),
+                    footer: Text(store.rockets.isEmpty
+                                 ? "Add a rocket, or connect a new board and pick \u{201C}New rocket\u{201D} when setting it up."
+                                 : "A rocket holds its recovery settings and checklist, and one set of settings for each board flown in it.")) {
+                ForEach(store.rockets) { rocket in
+                    rocketRow(rocket)
                 }
                 Button {
                     newName = ""
@@ -54,10 +57,7 @@ struct RocketProfileView: View {
         .alert("New Rocket", isPresented: $showingAdd) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
-            Button("Add") {
-                let p = store.add(name: newName)
-                store.setActive(p.id)
-            }
+            Button("Add") { store.addRocket(name: newName) }
         } message: {
             Text("Name this airframe (e.g. \u{201C}Big Bertha\u{201D}).")
         }
@@ -67,100 +67,84 @@ struct RocketProfileView: View {
             TextField("Name", text: $renameText)
             Button("Cancel", role: .cancel) { renamingId = nil }
             Button("Save") {
-                if let id = renamingId { store.rename(id, to: renameText) }
+                if let id = renamingId { store.renameRocket(id, to: renameText) }
                 renamingId = nil
             }
         }
-        // #1262: this MUST hang off the List, not off the row inside the
-        // ForEach. A presentation attached to a row dies with that row, and
-        // tapping the swipe action closes the swipe — which re-renders the row
-        // and tore this dialog down before it could be tapped, making
-        // swipe-delete impossible. (Long-press -> context menu presented fine,
-        // because no swipe teardown follows it, which is what made the bug look
-        // intermittent.) The two alerts above are attached here for the same
-        // reason; keep all three together.
+        // #1262: this MUST hang off the List, not off a row: a presentation on
+        // a row dies when the swipe closes and re-renders it.
         .confirmationDialog(
-            "Delete this rocket profile?",
+            "Delete this rocket?",
             isPresented: Binding(get: { pendingDeleteId != nil },
                                  set: { if !$0 { pendingDeleteId = nil } }),
             titleVisibility: .visible
         ) {
-            // Look the name up rather than capturing a row's `profile`: the
-            // dialog now outlives any single row.
-            if let id = pendingDeleteId,
-               let doomed = store.profiles.first(where: { $0.id == id }) {
+            if let id = pendingDeleteId, let doomed = store.rocket(id) {
                 Button("Delete \(doomed.name)", role: .destructive) {
-                    deleteProfile(id)
+                    deleteRocket(id)
                     pendingDeleteId = nil
                 }
             }
             Button("Cancel", role: .cancel) { pendingDeleteId = nil }
         } message: {
-            Text("Its calibrations and preflight checklist are deleted too. "
-                 + "This cannot be undone.")
-        }
-        .sheet(isPresented: $showSettings) {
-            if let device { SettingsView(device: device) }
+            Text("Its settings for every board, its calibrations and its pre-flight checklist are deleted too. "
+                 + "The boards stay in My Devices. This cannot be undone.")
         }
     }
 
     // MARK: - Rows
 
-    private func profileRow(_ profile: RocketProfile) -> some View {
-        let selected = profile.id == store.activeId
-        return HStack(spacing: 12) {
-            // Tapping the icon or the name makes this the active rocket and
-            // opens its settings.
-            Button {
-                store.setActive(profile.id)
-                showSettings = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image("RocketIcon")
-                        .resizable().renderingMode(.template)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 26, height: 26)
-                        .foregroundColor(selected ? .blue : .secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(profile.name)
-                            .foregroundColor(selected ? .blue : .primary)
-                        if !profile.notes.isEmpty {
-                            Text(profile.notes)
-                                .font(.caption).foregroundColor(.secondary).lineLimit(1)
-                        }
-                    }
-                    Spacer()
+    private func rocketRow(_ rocket: Rocket) -> some View {
+        let flying = store.activeRocket?.id == rocket.id && isConnectedRocket
+        let boards = store.boardSettings(in: rocket.id).compactMap(\.lastUsedUnitID)
+        return NavigationLink {
+            RocketDetailView(rocketId: rocket.id)
+        } label: {
+            HStack(spacing: 12) {
+                Image("RocketIcon")
+                    .resizable().renderingMode(.template)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 26, height: 26)
+                    .foregroundColor(flying ? .blue : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(rocket.name)
+                        .foregroundColor(flying ? .blue : .primary)
+                    Text(boardsLine(boards))
+                        .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-
-            if selected {
-                Image(systemName: "checkmark.circle.fill").foregroundColor(.blue)
             }
         }
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) { pendingDeleteId = profile.id } label: {
+            Button(role: .destructive) { pendingDeleteId = rocket.id } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
         .contextMenu {
-            Button { renamingId = profile.id; renameText = profile.name } label: {
+            Button { renamingId = rocket.id; renameText = rocket.name } label: {
                 Label("Rename", systemImage: "pencil")
             }
-            Button { store.duplicate(profile.id) } label: {
+            Button { store.duplicateRocket(rocket.id) } label: {
                 Label("Duplicate", systemImage: "plus.square.on.square")
             }
-            Button(role: .destructive) { pendingDeleteId = profile.id } label: {
+            Button(role: .destructive) { pendingDeleteId = rocket.id } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
     }
 
-    /// Delete a profile and its pre-flight checklist config together — the
-    /// checklist diff is keyed by profile id and dies with it.
-    private func deleteProfile(_ id: UUID) {
-        store.delete(id)
+    private func boardsLine(_ units: [String]) -> String {
+        guard !units.isEmpty else { return "No boards" }
+        let names = units.map { unit in
+            fleet.knownDevices.devices.first { $0.unitID == unit }?.effectiveName
+                ?? "Board \(unit.suffix(4))"
+        }
+        return names.joined(separator: ", ")
+    }
+
+    /// Delete a rocket and its pre-flight checklist together — the checklist
+    /// is keyed by rocket id and dies with it.
+    private func deleteRocket(_ id: UUID) {
+        store.deleteRocket(id)
         preflight.deleteConfig(for: id)
     }
 
@@ -168,27 +152,27 @@ struct RocketProfileView: View {
 
     @ViewBuilder
     private var connectionSection: some View {
+        if syncer.syncState == .needsRocket, let device {
+            WhichRocketSection(device: device)
+        }
         Section {
             SyncStatusRow(state: syncer.syncState)
 
-            if let suggestedId = syncer.suggestedProfileId,
-               let suggested = store.profiles.first(where: { $0.id == suggestedId }) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Last flown as \u{201C}\(suggested.name)\u{201D}")
-                            .font(.subheadline)
-                        Text("Switch to apply that profile?")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                    Button("Switch") { store.setActive(suggested.id) }
-                        .buttonStyle(.borderedProminent)
+            if let rocket = store.activeRocket {
+                NavigationLink {
+                    RocketDetailView(rocketId: rocket.id)
+                } label: {
+                    Label("Flying in \(rocket.name)", systemImage: "airplane")
                 }
             }
 
             if let created = syncer.createdProfileName {
-                advisory("New rocket — created \u{201C}\(created)\u{201D} from its own settings.",
-                         systemImage: "plus.circle", color: .blue)
+                advisory("Read this board\u{2019}s settings into \u{201C}\(created)\u{201D}.",
+                         systemImage: "arrow.down.circle", color: .blue)
+            }
+            if !syncer.sentOfflineGroups.isEmpty {
+                advisory("Sent changes made offline: \(syncer.sentOfflineGroups.joined(separator: ", ")).",
+                         systemImage: "arrow.up.circle", color: .blue)
             }
 
             calAdvisoryView("magnetometer", advisory: syncer.magCalAdvisory) {
@@ -271,17 +255,21 @@ struct SyncStatusRow: View {
             Label("No active rocket — pick one to hold this rocket's settings",
                   systemImage: "questionmark.circle")
                 .font(.caption).foregroundColor(.secondary)
+        case .needsRocket:
+            Label("This board is in no rocket yet — pick one to read its settings",
+                  systemImage: "questionmark.circle")
+                .font(.caption).foregroundColor(.orange)
         case .syncing:
             Label("Sending settings to rocket…", systemImage: "arrow.triangle.2.circlepath")
                 .font(.caption).foregroundColor(.secondary)
         case .synced:
-            Label("Profile matches this rocket", systemImage: "checkmark.circle.fill")
+            Label("Settings match this board", systemImage: "checkmark.circle.fill")
                 .font(.caption).foregroundColor(.green)
         case .adopted(let groups):
             // #915: informational, not a fault — the rocket kept flying what
             // it had and the profile was brought into line with it.  Stays a
             // quiet line; the rocket-state banner is not recoloured for this.
-            Label("Updated from this rocket: \(groups.joined(separator: ", "))",
+            Label("Updated from this board: \(groups.joined(separator: ", "))",
                   systemImage: "arrow.down.circle.fill")
                 .font(.caption).foregroundColor(.blue)
         case .failed(let reason):

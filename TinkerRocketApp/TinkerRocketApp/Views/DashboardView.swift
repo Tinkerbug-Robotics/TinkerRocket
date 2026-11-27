@@ -117,6 +117,8 @@ struct DashboardView: View {
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
     @State private var activeSheet: DashboardSheet?
+    /// The board whose "which rocket" prompt the user dismissed.
+    @State private var dismissedWhichRocketFor: String?
     @State private var showProvisioning = false
 
     /// Toolbar speaker icon — color reflects audio session readiness so the
@@ -161,21 +163,28 @@ struct DashboardView: View {
                         .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
                     } else {
                         // --- Not connected ---
-                        NavigationLink(destination: FlightLogsView()) {
+                        // Rockets: every rocket and each board's settings in
+                        // it, editable with nothing connected
+                        // (docs/plans/rockets-and-devices.md).
+                        NavigationLink(destination: RocketProfileView(device: nil)) {
                             HStack {
-                                Image(systemName: "archivebox.fill")
-                                Text("Saved Flights")
+                                Image("RocketIcon")
+                                    .resizable().renderingMode(.template)
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 20, height: 20)
+                                Text("Rockets")
                             }
                             .frame(maxWidth: .infinity)
                             .padding()
-                            .background(.blue)
+                            .background(.orange)
                             .foregroundColor(.white)
                             .cornerRadius(TRShape.radiusButton)
                         }
 
-                        // One place to rename any known rocket/base station and
-                        // manage network IDs — including while they're offline
-                        // (edits queue and apply on the next connect).
+                        // The boards that have been set up — rocket and base
+                        // station hardware — to rename and manage network IDs,
+                        // including while they're offline (edits queue and
+                        // apply on the next connect).
                         NavigationLink(destination: DeviceManagerView(fleet: fleet)) {
                             HStack {
                                 Image(systemName: "list.bullet.rectangle")
@@ -184,6 +193,18 @@ struct DashboardView: View {
                             .frame(maxWidth: .infinity)
                             .padding()
                             .background(.indigo)
+                            .foregroundColor(.white)
+                            .cornerRadius(TRShape.radiusButton)
+                        }
+
+                        NavigationLink(destination: FlightLogsView()) {
+                            HStack {
+                                Image(systemName: "archivebox.fill")
+                                Text("Saved Flights")
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(.blue)
                             .foregroundColor(.white)
                             .cornerRadius(TRShape.radiusButton)
                         }
@@ -423,6 +444,29 @@ struct DashboardView: View {
         .sheet(isPresented: $showProvisioning) {
             if let device = fleet.activeDevice {
                 DeviceProvisioningSheet(device: device, store: fleet.knownDevices, fleet: fleet)
+            }
+        }
+        // A set-up board in no rocket (its rocket was deleted, or it predates
+        // rockets with no profile): ask which rocket it is in. It closes by
+        // itself once one is picked; dismissed, it stays away for that board
+        // (the Rockets page still offers the choice).
+        .sheet(isPresented: Binding(
+            get: {
+                guard syncer.syncState == .needsRocket, !showProvisioning,
+                      let device = fleet.directRocket, !device.unitID.isEmpty,
+                      fleet.knownDevices.isProvisioned(device.unitID) else { return false }
+                return dismissedWhichRocketFor != device.unitID
+            },
+            set: { shown in
+                if !shown { dismissedWhichRocketFor = fleet.directRocket?.unitID }
+            }
+        )) {
+            if let device = fleet.directRocket {
+                NavigationStack {
+                    Form { WhichRocketSection(device: device) }
+                        .navigationTitle("Choose Rocket")
+                        .navigationBarTitleDisplayMode(.inline)
+                }
             }
         }
         .sheet(isPresented: Binding(

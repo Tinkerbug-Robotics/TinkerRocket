@@ -1022,10 +1022,22 @@ struct DriftCastView: View {
     /// pointless updatedAt bumps / disk writes).
     private func writeBackToProfile(_ kp: WritableKeyPath<RocketProfile, Double>,
                                     _ s: String) {
-        guard let id = profileStore.activeId,
-              let v = Double(s), v > 0,
-              profileStore.activeProfile?[keyPath: kp] != v else { return }
-        profileStore.update(id) { $0[keyPath: kp] = v }
+        guard let p = profileStore.activeProfile,
+              let v = Double(s), v > 0, p[keyPath: kp] != v else { return }
+        // Recovery is the rocket's (docs/plans/rockets-and-devices.md): write
+        // it there, and the store copies it to each board's settings.
+        if let rid = p.rocketId, profileStore.rocket(rid) != nil {
+            var probe = p
+            probe[keyPath: kp] = v
+            profileStore.updateRocket(rid) {
+                $0.drogueRateFps = probe.drogueRateFps
+                $0.mainRateFps = probe.mainRateFps
+                $0.mainDeployAltAglFt = probe.mainDeployAltAglFt
+                $0.ballisticDragK = probe.ballisticDragK
+            }
+        } else {
+            profileStore.update(p.id) { $0[keyPath: kp] = v }
+        }
     }
 
     /// Double → editable string, matching the stored value exactly so the

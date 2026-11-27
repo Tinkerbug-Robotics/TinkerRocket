@@ -47,14 +47,14 @@ struct PreflightMasterView: View {
             }
 
             Section {
-                if profileStore.profiles.isEmpty {
-                    Text("Add a rocket first (rocket icon on the dashboard) to tailor its checklist.")
+                if profileStore.rockets.isEmpty {
+                    Text("Add a rocket first (Rockets on the front page) to tailor its checklist.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                ForEach(profileStore.profiles) { profile in
+                ForEach(profileStore.rockets) { rocket in
                     NavigationLink {
-                        PreflightRocketConfigView(profile: profile)
+                        PreflightRocketConfigView(rocket: rocket)
                     } label: {
                         HStack {
                             Image("RocketIcon")
@@ -62,9 +62,9 @@ struct PreflightMasterView: View {
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: 22, height: 22)
                                 .foregroundColor(.secondary)
-                            Text(profile.name)
+                            Text(rocket.name)
                             Spacer()
-                            Text(rocketSummary(profile))
+                            Text(rocketSummary(rocket))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -110,8 +110,8 @@ struct PreflightMasterView: View {
         }
     }
 
-    private func rocketSummary(_ profile: RocketProfile) -> String {
-        let count = preflight.effectiveItems(for: profile.id).count
+    private func rocketSummary(_ rocket: Rocket) -> String {
+        let count = preflight.effectiveItems(for: rocket.id).count
         return count == 1 ? "1 step" : "\(count) steps"
     }
 }

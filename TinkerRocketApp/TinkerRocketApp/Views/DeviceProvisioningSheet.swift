@@ -3,7 +3,9 @@
 //  TinkerRocketApp
 //
 //  Shown on first connect to a new device. Lets the user
-//  name the device, set its rocket ID, and push the network ID.
+//  name the device, set its rocket ID, push the network ID, and — for a
+//  flight computer — pick the rocket it flies in (an existing one or a new
+//  one; docs/plans/rockets-and-devices.md).
 //
 
 import SwiftUI
@@ -15,8 +17,11 @@ struct DeviceProvisioningSheet: View {
     /// through a base station has no registry record. nil: registry only.
     var fleet: BLEFleet? = nil
     @Environment(\.dismiss) var dismiss
+    @EnvironmentObject var rockets: RocketProfileStore
 
     @State private var nameInput: String = ""
+    @State private var rocketChoice: RocketChoice = .unchosen
+    @State private var newRocketName: String = ""
     @State private var rocketIDInput: Int = 1
     @State private var initialized = false
 
@@ -68,6 +73,10 @@ struct DeviceProvisioningSheet: View {
                     }
                 }
 
+                if !device.isBaseStation {
+                    RocketChoiceSection(choice: $rocketChoice, newName: $newRocketName)
+                }
+
                 // #150: Network section restored — the firmware persists
                 // nid across reboots now (with a one-time migration that
                 // guards against the #133-era silent drift).
@@ -95,7 +104,8 @@ struct DeviceProvisioningSheet: View {
                             Spacer()
                         }
                     }
-                    .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || (!device.isBaseStation && !rocketChosen))
 
                     Button {
                         skipAndDismiss()
@@ -120,6 +130,15 @@ struct DeviceProvisioningSheet: View {
                     // station and block each other's pyro commands.
                     rocketIDInput = Int(KnownDeviceStore.provisioningRocketID(
                         reported: device.rocketID, taken: takenRocketIDs))
+                    newRocketName = nameInput
+                    // A board already in a rocket (from before rockets, say)
+                    // stays there unless changed; with no rockets at all, a
+                    // new one is the only choice.
+                    if let rid = rockets.rocketOfBoard(device.unitID), rockets.rocket(rid) != nil {
+                        rocketChoice = .existing(rid)
+                    } else if rockets.rockets.isEmpty {
+                        rocketChoice = .new
+                    }
                     initialized = true
                 }
             }
@@ -128,6 +147,14 @@ struct DeviceProvisioningSheet: View {
 
     /// The network this rocket will be on once saved: the app's, which Save
     /// pushes, else whatever the rocket already has.
+    private var rocketChosen: Bool {
+        switch rocketChoice {
+        case .unchosen: return false
+        case .new: return !newRocketName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .existing: return true
+        }
+    }
+
     private var targetNetworkID: UInt8 {
         networkID > 0 ? UInt8(clamping: networkID) : device.networkID
     }
@@ -163,11 +190,21 @@ struct DeviceProvisioningSheet: View {
         }
 
         store.markProvisioned(device.unitID)
+        if !device.isBaseStation {
+            rocketChoice.apply(unitID: device.unitID, newName: newRocketName, store: rockets)
+        }
         dismiss()
     }
 
+    /// Skip keeps today's meaning for the device fields. A flight computer
+    /// still needs a rocket to hold its settings: unless it is in one already,
+    /// it goes in a new rocket named after it.
     private func skipAndDismiss() {
         store.markProvisioned(device.unitID)
+        if !device.isBaseStation, rockets.rocketOfBoard(device.unitID) == nil {
+            let name = device.unitName.isEmpty ? "Rocket \(device.unitID.suffix(4))" : device.unitName
+            RocketChoice.new.apply(unitID: device.unitID, newName: name, store: rockets)
+        }
         dismiss()
     }
 }

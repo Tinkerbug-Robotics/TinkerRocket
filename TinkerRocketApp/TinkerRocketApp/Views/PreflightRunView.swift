@@ -52,14 +52,14 @@ struct PreflightRunView: View {
                 if let profile = profileStore.activeProfile {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Reset") { confirmReset = true }
-                            .disabled(preflight.config(for: profile.id)?.checked.isEmpty ?? true)
+                            .disabled(preflight.config(for: profile.checklistKey)?.checked.isEmpty ?? true)
                     }
                 }
             }
             .confirmationDialog("Reset checklist?", isPresented: $confirmReset,
                                 titleVisibility: .visible) {
                 Button("Uncheck All Steps", role: .destructive) {
-                    if let id = profileStore.activeProfile?.id {
+                    if let id = profileStore.activeProfile?.checklistKey {
                         preflight.resetRun(for: id)
                     }
                 }
@@ -72,10 +72,10 @@ struct PreflightRunView: View {
     // MARK: - Checklist body
 
     private func checklist(for profile: RocketProfile) -> some View {
-        let items = preflight.effectiveItems(for: profile.id)
+        let items = preflight.effectiveItems(for: profile.checklistKey)
         let ctx = autoContext(profile: profile)
         let progress = PreflightChecklist.progress(items: items,
-                                                   config: preflight.config(for: profile.id),
+                                                   config: preflight.config(for: profile.checklistKey),
                                                    ctx: ctx)
         return List {
             Section {
@@ -136,9 +136,9 @@ struct PreflightRunView: View {
     }
 
     private func manualRow(_ item: PreflightItem, profile: RocketProfile) -> some View {
-        let checked = preflight.isChecked(item.id, for: profile.id)
+        let checked = preflight.isChecked(item.id, for: profile.checklistKey)
         return Button {
-            preflight.setChecked(item.id, checked: !checked, for: profile.id)
+            preflight.setChecked(item.id, checked: !checked, for: profile.checklistKey)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
@@ -234,7 +234,7 @@ struct PreflightAdvisoryRow: View {
 
     var body: some View {
         if let profile = profileStore.activeProfile {
-            let items = preflight.effectiveItems(for: profile.id)
+            let items = preflight.effectiveItems(for: profile.checklistKey)
             if !items.isEmpty {
                 let ctx = PreflightAutoContext(isConnected: device.isConnected,
                                                hasTelemetry: device.hasReceivedTelemetry,
@@ -250,7 +250,7 @@ struct PreflightAdvisoryRow: View {
                                                    : .notApplicable,
                                                cameraAvailable: device.features.camera)
                 let progress = PreflightChecklist.progress(items: items,
-                                                           config: preflight.config(for: profile.id),
+                                                           config: preflight.config(for: profile.checklistKey),
                                                            ctx: ctx)
                 Button(action: onTap) {
                     HStack(spacing: 6) {

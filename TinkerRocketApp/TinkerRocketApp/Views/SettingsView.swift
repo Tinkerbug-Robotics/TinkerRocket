@@ -20,6 +20,12 @@ struct SettingsView: View {
     /// The device Settings was opened on. Only its peripheral is used; the
     /// screen itself runs on the fleet's live instance (see body).
     let device: BLEDevice
+    /// Edit THIS settings set offline (docs/plans/rockets-and-devices.md): a
+    /// board's settings in a rocket, opened from the rocket page while that
+    /// board is not connected in that rocket. `device` is then a stand-in that
+    /// is never connected, so nothing is sent; edits queue for the board's
+    /// next connection. nil: the connected board's active settings, as before.
+    var settingsID: UUID? = nil
     @EnvironmentObject var fleet: BLEFleet   // injected by DashboardView
 
     /// BLEFleet replaces the BLEDevice on every disconnect/reconnect, and an
@@ -31,7 +37,8 @@ struct SettingsView: View {
     /// presenter: the dashboard resolves its sheets (DashboardSheet.live(in:)),
     /// but RocketProfileView presents Settings too.
     var body: some View {
-        SettingsContent(device: fleet.liveDevice(for: device))
+        SettingsContent(device: settingsID == nil ? fleet.liveDevice(for: device) : device,
+                        settingsID: settingsID)
     }
 }
 
@@ -40,8 +47,31 @@ private struct SettingsContent: View {
     /// reconnect. The @State below (tab, edits in progress, the LoRa
     /// switches) survives the swap; only what is read off the device changes.
     @ObservedObject var device: BLEDevice
+    /// See SettingsView.settingsID.
+    let settingsID: UUID?
     @EnvironmentObject var store: RocketProfileStore
+    @EnvironmentObject var fleet: BLEFleet
     @Environment(\.dismiss) var dismiss
+
+    /// Editing a board's settings in a rocket without that board connected
+    /// there: device-state sections hide, and edits queue.
+    private var offline: Bool { settingsID != nil }
+
+    /// The board these settings are for, from My Devices.
+    private var boardRecord: KnownDevice? {
+        guard let unit = profile.lastUsedUnitID else { return nil }
+        return fleet.knownDevices.devices.first { $0.unitID == unit }
+    }
+
+    /// What this board has (AppEdition.swift). Offline there is no live
+    /// identity, so the board's family comes from what it last reported.
+    private var features: AppFeatures {
+        guard offline else { return device.features }
+        let rec = boardRecord
+        return AppFeatures(board: BoardFamily.of(fcBoard: rec?.fcBoard, ocBoard: rec?.ocBoard,
+                                                 fcFirmware: rec?.fcFirmware,
+                                                 ocFirmware: rec?.ocFirmware))
+    }
 
     // App-wide display-unit preference (#160).  The picker lives on the
     // dashboard (front screen); this is read here only to show/edit the pyro
@@ -187,7 +217,6 @@ private struct SettingsContent: View {
     /// fin servos, no Camera tab without a camera port — the Beetle has
     /// neither, and the store edition shows neither.
     private func tabShown(_ t: SettingsTab) -> Bool {
-        let features = device.features
         switch t {
         case .control: return features.finControl
         case .camera:  return features.camera
@@ -232,11 +261,16 @@ private struct SettingsContent: View {
     /// something to read before a profile is selected.  Writes always go
     /// through `updateProfile`, which no-ops when there's no active id.
     private var profile: RocketProfile {
-        store.activeProfile ?? RocketProfile.makeDefault(name: "")
+        if let id = settingsID, let p = store.profiles.first(where: { $0.id == id }) { return p }
+        return store.activeProfile ?? RocketProfile.makeDefault(name: "")
     }
+
+    /// The rocket these settings belong to (recovery lives on it).
+    private var rocket: Rocket? { store.rocket(profile.rocketId) }
 
     /// Editing a rocket shows its name as the title; otherwise generic.
     private var navTitle: String {
+        if offline { return profile.name }
         if !device.isBaseStation, let active = store.activeProfile { return active.name }
         return "Settings"
     }
@@ -346,7 +380,10 @@ private struct SettingsContent: View {
                 // single firmwareSection here. For rocket profiles it lives
                 // inside generalSections so it shows on the General tab only,
                 // not duplicated across every rocket tab (#314).
-                if device.isBaseStation {
+                if offline {
+                    offlineSection
+                    rocketSettingsSections
+                } else if device.isBaseStation {
                     baseStationSections
                     firmwareSection
                 } else if store.activeProfile == nil {
@@ -617,22 +654,28 @@ private struct SettingsContent: View {
 
     // MARK: - No active profile
 
-    private var noProfileSection: some View {
+    /// Offline: what these settings are and what happens to an edit.
+    private var offlineSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("No rocket selected")
-                    .font(.headline)
-                Text("Pick or create a rocket from the rocket menu to edit its settings.")
+            VStack(alignment: .leading, spacing: 6) {
+                Label("\(boardRecord?.effectiveName ?? "This board") is not connected in \(profile.name)",
+                      systemImage: "antenna.radiowaves.left.and.right.slash")
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
-                NavigationLink {
-                    RocketProfileView(device: device)
-                } label: {
-                    Label("Choose Rocket", systemImage: "list.bullet")
+                Text("Changes are saved now and sent the next time it connects while it's in this rocket. Radio, network, firmware and calibration need the board connected.")
+                    .font(.caption).foregroundColor(.secondary)
+                let queued = ConfigGroup.parse(profile.pendingGroups)
+                if !queued.isEmpty {
+                    Text("Waiting to send: \(queued.map(\.label).joined(separator: ", "))")
+                        .font(.caption).foregroundColor(.orange)
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
         }
+    }
+
+    /// A connected board in no rocket: pick one (its settings are then read).
+    private var noProfileSection: some View {
+        WhichRocketSection(device: device)
     }
 
     // MARK: - Rocket settings (profile-backed)
@@ -656,7 +699,7 @@ private struct SettingsContent: View {
             // cmd-41 sync only reaches the device the app is connected
             // to, so a drifted rocket nid would otherwise be visible only
             // as the BS's rising drop counter, with no in-app fix.
-            networkSection
+            if !offline { networkSection }
         }
     }
 
@@ -890,66 +933,76 @@ private struct SettingsContent: View {
     private var generalSections: some View {
         Section("Rocket") {
             HStack {
-                Text("Active rocket")
+                Text(offline ? "Rocket" : "Active rocket")
                 Spacer()
                 Text(profile.name).foregroundColor(.secondary)
             }
-        }
-
-        Section("Calibration") {
-            // #1629: what THIS flight computer holds, read from the board
-            // (never the profile).
-            BoardCalibrationRows(device: device)
-
-            // Magnetometer: navigates to MagCalView for the full tumble flow.
-            // Each calibration screen reads the board again on the way out,
-            // so the rows above say what was just stored.
-            NavigationLink {
-                MagCalView(device: device)
-                    .onDisappear { device.requestCalibrationStatus() }
-            } label: {
-                Label("Magnetometer Calibration", systemImage: "location.north.line")
-            }
-            .disabled(!canCalibrate)
-            Text("Solves for the rocket's static magnetic offset by tumbling. Saved to the active profile and re-applied on connect.")
-                .font(.caption).foregroundColor(.secondary)
-
-            // Pad calibration (#1600 phase 5): the gyro/accel window plus the
-            // GNSS pad survey and the broadcast ionosphere. A screen of its
-            // own because the rocket reports progress once a second; it opens
-            // without a rocket too, to show the ionosphere the phone holds.
-            NavigationLink {
-                PadCalibrationView(device: device)
-                    .onDisappear { device.requestCalibrationStatus() }
-            } label: {
+            if let board = boardRecord {
                 HStack {
-                    Label("Pad Calibration", systemImage: "gyroscope")
+                    Text("Board")
                     Spacer()
-                    if let s = device.padCalStatus, s.state == .running {
-                        Text("\(s.calProgress)%").foregroundColor(.secondary)
-                    }
+                    Text(board.effectiveName).foregroundColor(.secondary)
                 }
             }
-            Text("Place the rocket on its pad and keep it still. The gyro & accel calibration takes about 10 s; the GNSS survey keeps going until launch.")
-                .font(.caption).foregroundColor(.secondary)
+        }
 
-            // Six-face accelerometer calibration (#1629): an offset stored on
-            // the flight computer itself, which only this screen writes -- it
-            // is in no rocket profile and no connect-time sync. Gated like
-            // the magnetometer's: it needs the rocket connected and powered.
-            NavigationLink {
-                AccelCalibrationView(device: device)
-                    .onDisappear { device.requestCalibrationStatus() }
-            } label: {
-                Label("Accelerometer Calibration (Six Faces)", systemImage: "cube")
-            }
-            .disabled(!canCalibrate)
-            Text("Measures the accelerometer's offset with the board on each of its six faces. Once per flight computer; stored on the board.")
-                .font(.caption).foregroundColor(.secondary)
+        // Calibration acts on the connected board itself: not offline.
+        if !offline {
+            Section("Calibration") {
+                // #1629: what THIS flight computer holds, read from the board
+                // (never the profile).
+                BoardCalibrationRows(device: device)
 
-            if !canCalibrate {
-                Label("Power on the rocket to run calibrations.", systemImage: "bolt.slash")
-                    .font(.caption).foregroundColor(.orange)
+                // Magnetometer: navigates to MagCalView for the full tumble flow.
+                // Each calibration screen reads the board again on the way out,
+                // so the rows above say what was just stored.
+                NavigationLink {
+                    MagCalView(device: device)
+                        .onDisappear { device.requestCalibrationStatus() }
+                } label: {
+                    Label("Magnetometer Calibration", systemImage: "location.north.line")
+                }
+                .disabled(!canCalibrate)
+                Text("Solves for the rocket's static magnetic offset by tumbling. Saved to the active profile and re-applied on connect.")
+                    .font(.caption).foregroundColor(.secondary)
+
+                // Pad calibration (#1600 phase 5): the gyro/accel window plus the
+                // GNSS pad survey and the broadcast ionosphere. A screen of its
+                // own because the rocket reports progress once a second; it opens
+                // without a rocket too, to show the ionosphere the phone holds.
+                NavigationLink {
+                    PadCalibrationView(device: device)
+                        .onDisappear { device.requestCalibrationStatus() }
+                } label: {
+                    HStack {
+                        Label("Pad Calibration", systemImage: "gyroscope")
+                        Spacer()
+                        if let s = device.padCalStatus, s.state == .running {
+                            Text("\(s.calProgress)%").foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Text("Place the rocket on its pad and keep it still. The gyro & accel calibration takes about 10 s; the GNSS survey keeps going until launch.")
+                    .font(.caption).foregroundColor(.secondary)
+
+                // Six-face accelerometer calibration (#1629): an offset stored on
+                // the flight computer itself, which only this screen writes -- it
+                // is in no rocket profile and no connect-time sync. Gated like
+                // the magnetometer's: it needs the rocket connected and powered.
+                NavigationLink {
+                    AccelCalibrationView(device: device)
+                        .onDisappear { device.requestCalibrationStatus() }
+                } label: {
+                    Label("Accelerometer Calibration (Six Faces)", systemImage: "cube")
+                }
+                .disabled(!canCalibrate)
+                Text("Measures the accelerometer's offset with the board on each of its six faces. Once per flight computer; stored on the board.")
+                    .font(.caption).foregroundColor(.secondary)
+
+                if !canCalibrate {
+                    Label("Power on the rocket to run calibrations.", systemImage: "bolt.slash")
+                        .font(.caption).foregroundColor(.orange)
+                }
             }
         }
 
@@ -1004,10 +1057,13 @@ private struct SettingsContent: View {
 
         antennaOffsetSection
 
-        radioSection
+        // The radio and the firmware are the connected board's own state.
+        if !offline {
+            radioSection
 
-        // Device-level firmware update lives on the General tab only (#314).
-        firmwareSection
+            // Device-level firmware update lives on the General tab only (#314).
+            firmwareSection
+        }
     }
 
     /// "LoRa off": hold the rocket's transmitter silent.  Lives on General
@@ -1727,6 +1783,10 @@ private struct SettingsContent: View {
     // MARK: - Profile bindings
 
     private func updateProfile(_ mutate: (inout RocketProfile) -> Void) {
+        if let id = settingsID {
+            store.updateOffline(id, mutate)
+            return
+        }
         guard let id = store.activeId else { return }
         store.update(id, mutate)
     }
@@ -1851,10 +1911,12 @@ private struct SettingsContent: View {
         rollWaypoints = p.rollWaypoints.map {
             (time: trimFloat($0.timeSeconds), angle: trimFloat($0.angleDeg))
         }
-        sDrogueRate = formatInt(p.drogueRateFps)
-        sMainRate = formatInt(p.mainRateFps)
-        sMainDeployAlt = formatInt(p.mainDeployAltAglFt)
-        sDragK = formatDecimal(p.ballisticDragK)
+        // Recovery is the rocket's, not the board's.
+        let r = store.rocket(p.rocketId)
+        sDrogueRate = formatInt(r?.drogueRateFps ?? p.drogueRateFps)
+        sMainRate = formatInt(r?.mainRateFps ?? p.mainRateFps)
+        sMainDeployAlt = formatInt(r?.mainDeployAltAglFt ?? p.mainDeployAltAglFt)
+        sDragK = formatDecimal(r?.ballisticDragK ?? p.ballisticDragK)
         loadAntennaFields(p.antennaOffset)
         antennaDraft = false
         reloadPyroValueStrings()
@@ -2023,11 +2085,14 @@ private struct SettingsContent: View {
     // track, which the live predictor would render as "lands where it is".
     // Drag k legitimately accepts 0 (= gravity-only ballistic).
     private func applyRecoveryConfig() {
-        let dr = parseDouble(sDrogueRate, fallback: profile.drogueRateFps)
-        let mr = parseDouble(sMainRate, fallback: profile.mainRateFps)
-        let md = parseDouble(sMainDeployAlt, fallback: profile.mainDeployAltAglFt)
-        let k = parseDouble(sDragK, fallback: profile.ballisticDragK)
-        updateProfile {
+        // The rocket's: one descent profile for the airframe, whichever board
+        // is flying in it (docs/plans/rockets-and-devices.md).
+        guard let r = rocket else { return }
+        let dr = parseDouble(sDrogueRate, fallback: r.drogueRateFps)
+        let mr = parseDouble(sMainRate, fallback: r.mainRateFps)
+        let md = parseDouble(sMainDeployAlt, fallback: r.mainDeployAltAglFt)
+        let k = parseDouble(sDragK, fallback: r.ballisticDragK)
+        store.updateRocket(r.id) {
             if dr > 0 { $0.drogueRateFps = dr }
             if mr > 0 { $0.mainRateFps = mr }
             if md > 0 { $0.mainDeployAltAglFt = md }

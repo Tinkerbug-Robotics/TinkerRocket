@@ -87,11 +87,23 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var notes: String = ""
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
-    /// Hardware ID of the last flight computer this profile was applied to.
-    /// Drives a soft pre-select so connecting a known rocket lands on the
-    /// profile last flown on it.  The user always confirms — no auto-apply
-    /// without a selected active profile.
+    /// The board this settings set is for (docs/plans/rockets-and-devices.md).
+    /// nil = the rocket's starting settings, used for the first board added to
+    /// it. Not exclusive: a board has a settings set in each rocket it flies
+    /// in, but at most one per rocket. (The key predates rockets, when it was
+    /// the one profile bound to a board.)
     var lastUsedUnitID: String? = nil
+    /// The rocket this settings set belongs to. nil only on a profile written
+    /// before rockets existed, until RocketProfileStore migrates it.
+    var rocketId: UUID? = nil
+    /// Config groups (ConfigGroup raw names) edited while the board was not
+    /// connected in this rocket, or owed after the board moved here: sent the
+    /// next time it connects in this rocket, and kept against its readback.
+    var pendingGroups: [String] = []
+    /// When these settings were last read from or sent to the board. nil =
+    /// never: they hold only defaults, so moving the board here reads the
+    /// board rather than overwriting it with them.
+    var boardReadAt: Date? = nil
 
     // MARK: Rocket toggles
     var servoControlEnabled: Bool = true
@@ -405,6 +417,9 @@ extension RocketProfile {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? defaults.createdAt
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? defaults.updatedAt
         lastUsedUnitID = try c.decodeIfPresent(String.self, forKey: .lastUsedUnitID)
+        rocketId = try c.decodeIfPresent(UUID.self, forKey: .rocketId)
+        pendingGroups = try c.decodeIfPresent([String].self, forKey: .pendingGroups) ?? []
+        boardReadAt = try c.decodeIfPresent(Date.self, forKey: .boardReadAt)
 
         servoControlEnabled = try c.decodeIfPresent(Bool.self, forKey: .servoControlEnabled) ?? defaults.servoControlEnabled
         gainScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .gainScheduleEnabled) ?? defaults.gainScheduleEnabled

@@ -126,13 +126,17 @@ struct DeviceManagerView: View {
     // MARK: - Devices
 
     private var devicesSection: some View {
-        Section(header: Text("Devices")) {
-            if store.devices.isEmpty {
-                Text("No devices yet. Scan and connect to a rocket or base station and it will appear here.")
+        // Only the boards that have been set up (linked): a board the app
+        // merely heard report its identity is not one of yours until its
+        // setup sheet is saved (docs/plans/rockets-and-devices.md).
+        let linked = store.devices.filter(\.provisioned)
+        return Section(header: Text("Devices")) {
+            if linked.isEmpty {
+                Text("No devices yet. Scan and connect to a rocket or base station and set it up; it will appear here.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            ForEach(store.devices) { rec in
+            ForEach(linked) { rec in
                 NavigationLink {
                     KnownDeviceDetailView(unitID: rec.unitID, fleet: fleet)
                 } label: {
@@ -259,6 +263,33 @@ struct KnownDeviceDetailView: View {
     @State private var showRename = false
     @State private var renameText = ""
     @State private var showForgetConfirm = false
+    @EnvironmentObject private var rockets: RocketProfileStore
+
+    /// The rockets this flight computer has settings in, and the one it flies
+    /// in now (docs/plans/rockets-and-devices.md).
+    private func rocketsSection(_ rec: KnownDevice) -> some View {
+        let current = rockets.rocketOfBoard(rec.unitID)
+        let list = rockets.rockets(containing: rec.unitID)
+        return Section(header: Text("Rockets"),
+                       footer: Text("It flies with its settings from the rocket it was last in. Move it from the rocket's page.")) {
+            if list.isEmpty {
+                Text("Not in any rocket yet.").foregroundColor(.secondary)
+            }
+            ForEach(list) { r in
+                NavigationLink {
+                    RocketDetailView(rocketId: r.id)
+                } label: {
+                    HStack {
+                        Text(r.name)
+                        Spacer()
+                        if r.id == current {
+                            Text("Flying in").font(.caption).foregroundColor(.green)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     private func calibrationRow(_ label: String, _ text: String) -> some View {
         HStack {
@@ -325,6 +356,7 @@ struct KnownDeviceDetailView: View {
             // station, which has no rocket ID to edit.
             if rec.deviceType == .rocket {
                 rocketIDSection(rec, connected: connected)
+                rocketsSection(rec)
             }
 
             networkSection(rec, mismatch: mismatch, connected: connected)

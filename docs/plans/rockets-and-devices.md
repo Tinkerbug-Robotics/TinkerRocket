@@ -1,0 +1,176 @@
+# Rockets and devices
+
+**Status:** in work on `app/rockets-and-devices`, both apps (iOS and Android), same rules.
+
+The front page gets two separate lists:
+
+- **Rockets:** every rocket set up. A rocket holds its own settings and one settings set per board flown in it.
+- **My Devices:** the physical boards that have been set up (linked), including base stations.
+
+A rocket can fly one or more boards, and a board can fly in more than one rocket. A board itself holds one
+settings set (its NVS), so at any time it belongs to **one** rocket: the last one it was in.
+
+## Decisions (user, 2026-11-27)
+
+1. **Which settings a board uses when it connects:** the first time a board is set up, the user picks its
+   rocket. After that, the board uses the **last rocket it was in**, until the user moves it to another rocket.
+2. **Offline editing:** a board's settings inside a rocket can be edited with nothing connected. The edits are
+   saved and sent the next time that board connects while it is in that rocket. The edited groups win over the
+   board's copy; every other group is still read from the board, as today (#915).
+3. **New boards:** the setup sheet asks which rocket the board is in: an existing rocket, or a new one (the
+   default when there are no rockets, named after the board). Only boards set up this way are in My Devices.
+4. **Old profiles:** each existing profile becomes a rocket. A profile bound to a board becomes that rocket
+   with that board in it. A profile bound to no board becomes a rocket with no boards whose settings are kept
+   as **starting settings** for the first board added to it.
+
+## Data model
+
+### Rocket (new)
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID | Migrated rockets reuse the old profile's id, so pre-flight checklists keyed by it carry over. |
+| `name`, `notes` | String | |
+| `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
+| `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt`, `ballisticDragK` | Float | Recovery. App-only, never sent to a board. Moved here from the profile. |
+
+Stored one file per rocket, like profiles: iOS `Application Support/Rockets/<UUID>.json`; Android
+`filesDir/rockets/<UUID>.json`. Uppercase UUIDs.
+
+### Board settings in a rocket (the existing `RocketProfile`)
+
+`RocketProfile` stays the record that holds everything sent to a board (servo, PID, roll, guidance, fin layout,
+camera, IMU mounting and rate, GNSS log, antenna offset, pyro) plus the board's calibrations. It gains:
+
+| Field | Type | Notes |
+|---|---|---|
+| `rocketId` | UUID? | The rocket it belongs to. nil only before migration. |
+| `lastUsedUnitID` | String? | Same JSON key; now means **the board this settings set is for**. nil = the rocket's starting settings. No longer exclusive: one board can have a settings set in each of several rockets, but at most one per rocket. |
+| `pendingGroups` | [String] | Config groups edited offline (or owed after a move), to send at the board's next connection in this rocket. Raw names below. Default empty. |
+| `boardReadAt` | Date? | When settings were last read from or sent to the board. nil = never; such a set has only defaults, so a move into this rocket reads the board rather than overwriting it. |
+
+The profile's `name` and recovery fields are a **copy** of its rocket's, kept in step by the store
+(`updateRocket` writes them to every settings set of the rocket). Readers of the active settings (voice
+callouts, landing predictor, Drift Cast, flight records) therefore see the rocket's values unchanged; writers
+(settings' recovery section, Drift Cast write-back, the rocket page) write the rocket. (iOS does it this way; a
+platform may instead read the active rocket directly. The behavior is the same.)
+
+### Config groups
+
+One group per configuration command, the same names on both platforms (Android's existing `ConfigGroup`):
+
+| Raw name | Command | Fields |
+|---|---|---|
+| `SERVO` | 12 | `servoBias1-4`, `servoHz`, `servoMinUs`, `servoMaxUs`, `finTravelDeg` |
+| `PID` | 13 | `pidKp`, `pidKi`, `pidKd`, `pidMinCmd`, `pidMaxCmd` |
+| `SERVO_ENABLE` | 14 | `servoControlEnabled` |
+| `GAIN_SCHEDULE` | 22 | `gainScheduleEnabled` |
+| `ROLL_CONTROL` | 31 | `useAngleControl`, `rollDelayMs`, `rateCapDps`, `kpAngle`, `integralSepThreshold`, `rollMinSpeedMps` |
+| `ROLL_PROFILE` | 26 | `rollWaypoints` |
+| `GUIDANCE` | 32 + 65 | `guidanceEnabled`, every `pn*` field |
+| `FIN_LAYOUT` | 66 | `finRingMode`, `finServoAtSlot`, `finReverse`, `finRollReverse` |
+| `CAMERA` | 33 | `cameraType` |
+| `IMU_ORIENT` | 64 | `imuOrientSetting` |
+| `IMU_RATE` | 67 | `imuRateHz` |
+| `GNSS_LOG` | 79 | `gnssLogSetting` |
+| `ANTENNA_OFFSET` | 81 | `antennaOffsetKnown`, `antennaXMm`, `antennaYMm`, `antennaZMm` |
+| `PYRO` | 34 | `pyro1-4Enabled`, `pyro1-4TriggerMode`, `pyro1-4TriggerValue` |
+
+Each platform has, per group: compare two profiles, copy the group's fields from one profile to another, and
+send the group to a connected board. Calibrations are not a group: they keep today's rule (pushed when tagged
+with this board, advisory otherwise).
+
+### The board's rocket
+
+A map **unitID → rocket id** ("the last rocket it was in"): iOS UserDefaults `rocketOfBoard.v1`
+(`[String: String]`); Android SharedPreferences `rocket_profiles` / `rocket_of_board` (JSON object).
+
+## Store API (RocketProfileStore on both platforms)
+
+- `rockets` (sorted by name), `rocket(id)`, `addRocket(name)`, `renameRocket`, `updateRocket(id) { … }`,
+  `deleteRocket(id)` (also its board settings, map entries pointing at it, and its pre-flight config),
+  `duplicateRocket(id)` (new id, "<name> copy", recovery and notes copied; the source's starting settings, or
+  else its first board's settings, become the copy's starting settings with calibrations and board cleared; no
+  boards).
+- `boardSettings(rocketId)` (with a board), `startingSettings(rocketId)`, `settings(rocketId, unitID)`,
+  `rockets(containing: unitID)`.
+- `rocketOfBoard(unitID)`; `addBoard(unitID, to: rocketId)` returns the settings set, creating it if missing:
+  from the rocket's starting settings when there are some (they become this board's, with `pendingGroups` =
+  every group), otherwise factory defaults with `boardReadAt` nil.
+- `moveBoard(unitID, to: rocketId)`: adds the board if needed and sets the map. If the board's set in that
+  rocket has `boardReadAt` set, every group becomes pending (the board still holds the old rocket's settings).
+- `removeBoard(unitID, from: rocketId)`: deletes that settings set; clears the map entry if it named this rocket.
+- `updateOffline(id) { … }`: like `update`, and adds every group whose fields changed to `pendingGroups`.
+- `profile(boundToUnitID:)` now returns the settings set of the board's current rocket (falling back to the
+  newest set for that board). Relay lookups by (network ID, rocket ID) go through it unchanged.
+- `activeRocket`: the rocket of the active settings set.
+
+### Migration (once; iOS key `rocketsMigratedV2`, Android `rockets_migrated_v2`)
+
+For every profile with no `rocketId`:
+1. Create a rocket with the profile's id, name, notes, recovery fields and dates (unless a rocket file with that
+   id already exists).
+2. Set the profile's `rocketId` to it, and `boardReadAt` to its `updatedAt` when it has a board.
+3. A profile with a board sets the map for that board; when several profiles claim one board, the most
+   recently updated one wins (today's rule).
+
+Pre-flight configs keyed by the old profile id now name the rocket with the same id: no change on disk.
+
+## When a board connects (ActiveRocketSyncer)
+
+1. Wait for the config readback and the unit ID, as today.
+2. Find the board's rocket: the map; else the newest settings set naming this board (and set the map).
+3. **No rocket:** state `needsRocket`; nothing is read or sent. The dashboard shows the setup sheet (first
+   time) or a "Which rocket is <board> in?" sheet (a set-up board with no rocket, e.g. after its rocket was
+   deleted). Choosing calls `moveBoard`, and the syncer continues from step 2.
+4. Get or create the board's settings set in that rocket (`addBoard`) and make it active (no push, as today's
+   self-selected bind).
+5. Read the board: adopt as today (rocket wins), **except** the groups in `pendingGroups`, whose fields keep the
+   app's values. Then send the pending groups, clear them, and set `boardReadAt`. A set with `boardReadAt` nil
+   and no pending groups is simply read (it is new). Groups sent this connection are protected from the late
+   one-shot adopts (orientation, extras, camera, antenna) for the rest of the attach.
+6. State: `synced`, `adopted(groups read from the board)`, and a separate list of the groups just sent
+   ("Sent changes made offline: Pyro, PID"). A settings set never read before reports one line ("Read this
+   board's settings into <rocket>") instead of every group.
+7. The map changing for the attached board (the user moved it while connected) re-runs from step 2.
+8. The old "last flown as <profile> — Switch" suggestion is off: a board now has settings in every rocket it
+   flies in, so that is the normal case. The board's rocket changes from the rocket page.
+
+Editing a board's settings while that board is connected and in that rocket sends at once, as today. Editing
+any other set (another rocket's, or with the board away) goes through `updateOffline`.
+
+## Screens
+
+- **Front page:** **Rockets** at the top, then **My Devices**, then the existing buttons.
+- **Rockets:** list of rockets (name; boards in it). Add, rename, duplicate, delete. Reachable from the front
+  page and from the connected dashboard's rocket button; when a rocket is connected directly, today's sync
+  section (status, created note, calibration advisories, unverified groups, Send all) sits at the top.
+- **Rocket:** name and notes; Recovery (descent rates, main deploy altitude, drag); Pre-flight checklist (opens
+  the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
+  "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose
+  current rocket is another one (confirm when connected: its settings are sent now); swipe to remove; **Add
+  board** picks from My Devices' flight computers not in this rocket. Starting settings, when present, show as a
+  row of their own.
+- **Board settings in a rocket:** the existing settings screen, opened for a given settings set. When that board
+  is connected and in this rocket it is live, as today. Otherwise offline: device-state sections (radio,
+  network, firmware, calibration actions, test fire) are hidden with a note, and edits are queued.
+- **My Devices:** only set-up (provisioned) devices. A flight computer's detail adds a **Rockets** section: the
+  rockets it is in, with the one it flies in now.
+- **Setup sheet:** adds **Rocket**: a picker of rockets plus "New rocket" with a name (default: the board's
+  name). New rocket is the default when no rockets exist. Skip keeps today's meaning and puts the board in a new
+  rocket named after it.
+
+## Other readers
+
+- Recovery (voice callouts, landing predictor, Drift Cast seed and write-back, settings' recovery section):
+  the active rocket.
+- Pre-flight: keyed by rocket id; the master editor lists rockets; the run screen uses the active rocket.
+- Saved flights: `rocket_profile` (JSON key unchanged) now holds the board's current rocket's name.
+- Docs: `docs/design-language.md`'s "one settings screen per connected device" rule is replaced by this page.
+
+## Tests (both platforms)
+
+Store: migration (bound, unbound, two claimants, idempotent), add/move/remove board, starting settings consumed
+once, delete cascades, `updateOffline` marks only changed groups, group compare/copy covers every field. Syncer:
+board with no rocket waits; first connect reads; pending groups sent and kept against the readback; protected
+groups survive late adopts; moving while attached re-binds.
