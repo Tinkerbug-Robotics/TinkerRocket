@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
@@ -98,10 +99,16 @@ public data class PreflightItem(
 /**
  * The Step Menu: every step a rocket can use, in menu order.  (Named
  * "master" on disk and in code — master.json — for file compatibility.)
+ *
+ * [stepMenuMigrated] records that PreflightStore.migrateToStepMenu ran.
+ * From then on a rocket with no assigned steps has none; before, an
+ * untouched rocket still reads as the whole menu and an old-shape config
+ * the old way.
  */
 public data class PreflightMaster(
     val items: List<PreflightItem> = emptyList(),
     val updatedAtMs: Long,
+    val stepMenuMigrated: Boolean = false,
 )
 
 /**
@@ -110,12 +117,12 @@ public data class PreflightMaster(
  * UUID string) to when it was checked (epoch ms); only manual steps ever
  * appear in it.
  *
- * [assignedIds] is the rocket's checklist: Step Menu step ids in run order.
- * Null = never customized: the WHOLE menu, in menu order, steps added to the
- * menu later included (a new rocket starts this way).  Present = exactly
- * those steps in that order; ids no longer in the menu are skipped, and
- * later menu additions are not added.  The first edit (assign, remove or
- * move) materializes it from what the rocket shows now.
+ * [assignedIds] is the rocket's checklist: Step Menu step ids in run order;
+ * ids no longer in the menu are skipped.  Null (no steps assigned yet, or
+ * checked state only) = NO steps once the Step Menu migration has run
+ * ([PreflightMaster.stepMenuMigrated]): a new rocket starts empty.  Before
+ * it has, null reads as the whole menu (and the store's first edit
+ * materializes that list).
  *
  * [disabledMasterIds], [extraItems] and [orderedIds] are the pre-Step-Menu
  * diff (excluded menu steps, rocket-only steps, a custom order).  They are
@@ -188,26 +195,27 @@ public object PreflightChecklist {
     public const val MIN_SATS_FOR_FIX: Int = 4
 
     /**
-     * A rocket's checklist in run order.  No config, or [assignedIds] null:
-     * the whole Step Menu in menu order.  Assigned: those menu steps in that
-     * order, skipping ids no longer in the menu (and repeats).
+     * A rocket's checklist in run order.  Assigned: those menu steps in that
+     * order, skipping ids no longer in the menu (and repeats).  Nothing
+     * assigned: no steps once [PreflightMaster.stepMenuMigrated] is set.
      *
-     * A config still holding the pre-Step-Menu diff (never the case after
-     * PreflightStore's load-time migration) reads the old way — menu minus
-     * exclusions plus extras, in its custom order — which is also exactly the
-     * order the migration materializes.
+     * Before the migration ran: no config (or checked state only) reads as
+     * the whole menu, and a config holding the pre-Step-Menu diff reads the
+     * old way — menu minus exclusions plus extras, in its custom order —
+     * which is exactly the order the migration materializes.
      */
     public fun effectiveItems(
         master: PreflightMaster,
         config: PreflightRocketConfig?,
     ): List<PreflightItem> {
-        if (config == null) return master.items
-        config.assignedIds?.let { assigned ->
+        config?.assignedIds?.let { assigned ->
             val byId = HashMap<UUID, PreflightItem>()
             master.items.forEach { byId.putIfAbsent(it.id, it) }
             val seen = HashSet<UUID>()
             return assigned.mapNotNull { id -> if (seen.add(id)) byId[id] else null }
         }
+        if (master.stepMenuMigrated) return emptyList()
+        if (config == null) return master.items
         val disabled = config.disabledMasterIds.toSet()
         val base = master.items.filterNot { it.id in disabled } + config.extraItems
         return applyOrder(base, config.orderedIds)
@@ -473,6 +481,7 @@ public object PreflightCodec {
     public fun encodeMaster(master: PreflightMaster): String = buildJsonObject {
         put("items", buildJsonArray { master.items.forEach { add(encodeItem(it)) } })
         put("updatedAt", appleDate(master.updatedAtMs))
+        put("stepMenuMigrated", JsonPrimitive(master.stepMenuMigrated))
     }.toString()
 
     /** Returns null only on unparseable JSON. */
@@ -481,6 +490,8 @@ public object PreflightCodec {
         return PreflightMaster(
             items = decodeItems(o["items"] as? JsonArray),
             updatedAtMs = o.dateMs("updatedAt", nowMs),
+            // Absent or not a bool: false (the migration has not run).
+            stepMenuMigrated = (o["stepMenuMigrated"] as? JsonPrimitive)?.booleanOrNull ?: false,
         )
     }
 
@@ -488,7 +499,7 @@ public object PreflightCodec {
 
     public fun encodeConfig(config: PreflightRocketConfig): String = buildJsonObject {
         put("profileId", uuidJson(config.profileId))
-        // Omitted when null (never customized), as iOS Codable omits a nil.
+        // Omitted when null (nothing assigned), as iOS Codable omits a nil.
         config.assignedIds?.let { ids ->
             put("assignedIds", buildJsonArray { ids.forEach { add(uuidJson(it)) } })
         }
@@ -514,7 +525,7 @@ public object PreflightCodec {
         val profileId = o.uuid("profileId") ?: return null
         return PreflightRocketConfig(
             profileId = profileId,
-            // Absent (or not an array) = never customized; present decodes
+            // Absent (or not an array) = nothing assigned; present decodes
             // leniently per element like the other id lists.
             assignedIds = (o["assignedIds"] as? JsonArray)?.let(::decodeUuidList),
             disabledMasterIds = decodeUuidList(o["disabledMasterIds"] as? JsonArray),

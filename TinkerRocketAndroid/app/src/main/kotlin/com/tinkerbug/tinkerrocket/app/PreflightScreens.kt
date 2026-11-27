@@ -15,8 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -117,10 +115,9 @@ fun PreflightMasterScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Step Menu", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Every step a rocket's checklist can use. Tap a step to edit it and " +
-                        "use the arrows to move it. Each rocket picks its steps from this " +
-                        "menu below. Steps marked with ⚡ are verified by the app from live " +
-                        "telemetry and can't be checked by hand.",
+                    "Steps available for use on any checklist. Add and reorganize steps " +
+                        "here for inclusion on rocket specific checklists. Steps marked " +
+                        "“auto” are verified by the app.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (master.items.isEmpty()) {
@@ -131,21 +128,20 @@ fun PreflightMasterScreen(
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
-                master.items.forEachIndexed { idx, item ->
+                // Hold a step and drag it to reorder.  Id-addressed moves: the
+                // drop executes later on the fleet thread, where a captured
+                // index could point at a different row — the store resolves
+                // the id then.
+                ReorderableColumn(
+                    items = master.items,
+                    key = { it.id },
+                    onMove = { item, from, to ->
+                        fleetScope.launch { preflight.moveMasterItem(item.id, to - from) }
+                    },
+                ) { item, _, _ ->
                     PreflightEditRow(
                         item = item,
-                        canMoveUp = idx > 0,
-                        canMoveDown = idx < master.items.lastIndex,
                         onClick = { editing = item },
-                        // Id-addressed moves: the tap executes later on the
-                        // fleet thread, where a captured index could point at
-                        // a different row — the store resolves the id then.
-                        onMoveUp = {
-                            fleetScope.launch { preflight.moveMasterItem(item.id, -1) }
-                        },
-                        onMoveDown = {
-                            fleetScope.launch { preflight.moveMasterItem(item.id, +1) }
-                        },
                         onRemove = { removing = item },
                     )
                 }
@@ -165,8 +161,7 @@ fun PreflightMasterScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Rockets", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Pick each rocket's steps from the Step Menu and put them in its " +
-                        "order. A rocket you haven't changed uses the whole menu.",
+                    "Assign and order steps for each rocket.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (rocketList.isEmpty()) {
@@ -272,8 +267,8 @@ fun PreflightRocketConfigScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("$rocketName's checklist", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Run order at the pad. Use the arrows to move a step and the remove " +
-                        "button to take it off this rocket; it stays in the Step Menu.",
+                    "Run order at the pad. Hold a step and drag it to reorder; remove " +
+                        "takes it off this rocket and it stays in the Step Menu.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (assigned.isEmpty()) {
@@ -283,32 +278,21 @@ fun PreflightRocketConfigScreen(
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
-                assigned.forEachIndexed { idx, item ->
+                // Id-addressed moves (see moveMasterItem note): the fleet
+                // thread resolves the dragged row's CURRENT index, so a stale
+                // captured index can't move a different row.
+                ReorderableColumn(
+                    items = assigned,
+                    key = { it.id },
+                    onMove = { item, from, to ->
+                        fleetScope.launch { preflight.moveAssigned(item.id, to - from, rocketId) }
+                    },
+                ) { item, _, _ ->
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         PreflightItemLabel(item, Modifier.weight(1f))
-                        // Id-addressed moves (see moveMasterItem note): the
-                        // fleet thread resolves the tapped row's CURRENT
-                        // index, so a stale captured idx can't move a
-                        // different row.
-                        IconButton(
-                            onClick = {
-                                fleetScope.launch {
-                                    preflight.moveAssigned(item.id, -1, rocketId)
-                                }
-                            },
-                            enabled = idx > 0,
-                        ) { Icon(Icons.Filled.ArrowUpward, "Move up", Modifier.size(18.dp)) }
-                        IconButton(
-                            onClick = {
-                                fleetScope.launch {
-                                    preflight.moveAssigned(item.id, +1, rocketId)
-                                }
-                            },
-                            enabled = idx < assigned.lastIndex,
-                        ) { Icon(Icons.Filled.ArrowDownward, "Move down", Modifier.size(18.dp)) }
                         IconButton(onClick = {
                             fleetScope.launch { preflight.unassign(item.id, rocketId) }
                         }) {
@@ -618,13 +602,25 @@ private fun PreflightItemLabel(item: PreflightItem, modifier: Modifier = Modifie
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         if (item.kind.isAuto) {
+            // Decorative: the "auto" tag beside the title says it in words.
             Icon(
-                Icons.Filled.Bolt, contentDescription = "Auto",
+                Icons.Filled.Bolt, contentDescription = null,
                 tint = tr.preflight, modifier = Modifier.size(18.dp),
             )
         }
         Column(Modifier.padding(start = if (item.kind.isAuto) 4.dp else 22.dp)) {
-            Text(item.title.ifEmpty { "Untitled step" })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(item.title.ifEmpty { "Untitled step" }, Modifier.weight(1f, fill = false))
+                if (item.kind.isAuto) {
+                    // The Step Menu caption names steps marked "auto".
+                    Text(
+                        "auto",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tr.preflight,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+            }
             if (item.detail.isNotEmpty()) {
                 Text(
                     item.detail,
@@ -637,15 +633,14 @@ private fun PreflightItemLabel(item: PreflightItem, modifier: Modifier = Modifie
     }
 }
 
-/** Step Menu row: label + move/remove controls; tap the label to edit. */
+/**
+ * Step Menu row: tap the label to edit, the bin to remove; hold the row and
+ * drag to reorder (ReorderableColumn).
+ */
 @Composable
 private fun PreflightEditRow(
     item: PreflightItem,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
     onClick: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
     onRemove: () -> Unit,
 ) {
     Row(
@@ -653,12 +648,6 @@ private fun PreflightEditRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PreflightItemLabel(item, Modifier.weight(1f).clickable(onClick = onClick))
-        IconButton(onClick = onMoveUp, enabled = canMoveUp) {
-            Icon(Icons.Filled.ArrowUpward, "Move up", Modifier.size(18.dp))
-        }
-        IconButton(onClick = onMoveDown, enabled = canMoveDown) {
-            Icon(Icons.Filled.ArrowDownward, "Move down", Modifier.size(18.dp))
-        }
         IconButton(onClick = onRemove) {
             Icon(Icons.Filled.Delete, "Remove from the Step Menu", Modifier.size(18.dp))
         }

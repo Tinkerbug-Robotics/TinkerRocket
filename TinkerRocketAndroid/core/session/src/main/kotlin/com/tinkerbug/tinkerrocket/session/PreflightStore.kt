@@ -70,12 +70,12 @@ public class PreflightStore(
     }
 
     /**
-     * Move the Step Menu step [itemId] by [delta] slots (the arrows pass -1
-     * and +1); unknown id or out-of-range is a no-op.  Id-addressed rather
-     * than index-addressed: the arrow taps capture UI state at tap time but
-     * execute later on the fleet thread, so a raw index could point at a
-     * different row by the time it runs — resolving the id HERE moves the
-     * row that was actually tapped.
+     * Move the Step Menu step [itemId] by [delta] slots (a drag's drop index
+     * minus its pickup index); unknown id or out-of-range is a no-op.
+     * Id-addressed rather than index-addressed: the drop captures UI state
+     * but executes later on the fleet thread, so a raw index could point at
+     * a different row by the time it runs — resolving the id HERE moves the
+     * row that was actually dragged.
      */
     public fun moveMasterItem(itemId: UUID, delta: Int) {
         mutateMaster { m ->
@@ -91,7 +91,7 @@ public class PreflightStore(
 
     // ── A rocket's checklist (assigned from the Step Menu) ───────────────
 
-    /** Stored config for a rocket, or null if never customized or checked. */
+    /** Stored config for a rocket, or null if it has none (no steps, no checks). */
     public fun config(profileId: UUID): PreflightRocketConfig? = _configs.value[profileId]
 
     /** This rocket's checklist in run order (see [PreflightChecklist.effectiveItems]). */
@@ -123,9 +123,9 @@ public class PreflightStore(
     }
 
     /**
-     * Move [stepId] by [delta] slots (the arrows pass -1 and +1) on a
-     * rocket's checklist.  Id-addressed for the same stale-index reason as
-     * [moveMasterItem]; unknown id or out-of-range is a no-op.
+     * Move [stepId] by [delta] slots (a drag's drop index minus its pickup
+     * index) on a rocket's checklist.  Id-addressed for the same stale-index
+     * reason as [moveMasterItem]; unknown id or out-of-range is a no-op.
      */
     public fun moveAssigned(stepId: UUID, delta: Int, rocketId: UUID) {
         editAssigned(rocketId) { ids ->
@@ -140,10 +140,9 @@ public class PreflightStore(
     }
 
     /**
-     * Edit a rocket's assigned list, materialized from what the rocket shows
-     * now (the whole menu for a rocket never customized; ids no longer in the
-     * menu dropped).  [edit] returns null for a no-op, which writes nothing
-     * and so leaves an untouched rocket untouched.
+     * Edit a rocket's assigned list, starting from what the rocket shows now
+     * (ids no longer in the menu dropped; nothing for a new rocket).  [edit]
+     * returns null for a no-op, which writes nothing.
      */
     private fun editAssigned(
         rocketId: UUID,
@@ -245,40 +244,39 @@ public class PreflightStore(
     }
 
     /**
-     * Turn checklists customized the pre-Step-Menu way (excluded menu steps,
-     * rocket-only extras, a custom order) into explicit assigned lists.  Call
-     * once at app start, after the rockets are loaded, with every rocket id;
-     * with nothing left to migrate it is a no-op.
+     * The one-time Step Menu migration (docs/plans/rockets-and-devices.md,
+     * "the Step Menu").  Call at app start, after the rockets are loaded,
+     * with every rocket id; once [PreflightMaster.stepMenuMigrated] is set it
+     * does nothing, so a rocket created afterwards stays empty.
      *
-     * - Each such config's [PreflightRocketConfig.assignedIds] takes the run
-     *   order it showed, computed against the ORIGINAL menu (the menu minus
-     *   every pending extra's id): computed after extras joined, a rocket
-     *   would pick up another rocket's extras as steps it never excluded.
-     *   The three old fields are cleared.
+     * - The ORIGINAL menu is the current menu minus every id in a pending
+     *   config's extras (pending = old fields set, no assignedIds), which
+     *   also makes a re-run after a crash correct.
+     * - Each pending rocket gets the run order it showed, computed against
+     *   the original menu: computed after extras joined, a rocket would pick
+     *   up another rocket's extras as steps it never excluded.
+     * - Every other rocket with no assignedIds (no config, or checked state
+     *   only) gets the original menu: exactly what it showed.
      * - The extras join the Step Menu WITH THEIR IDS, so their checked state
-     *   still matches (once each; ids already in the menu are not re-added).
-     * - When extras join, every other rocket still following the whole menu
-     *   (no config, or checked state only) is pinned to the original menu,
-     *   so it does not start showing another rocket's former rocket-only
-     *   steps (owner, 2026-11-27).  With no extras those rockets stay as they
-     *   are, following the menu.
+     *   still matches (once each); the old fields are cleared.
      *
-     * Disk order: the pinned rockets, then the menu, then the migrated
-     * configs.  A crash before the last step re-runs correctly (the original
-     * menu is reconstructed from the pending extras), and an extra is never
-     * in neither file.  A write failure is not fatal at startup; memory is
-     * migrated either way and the next edit rewrites the file it touches.
+     * Disk order: the other rockets, the menu, the pending configs, then the
+     * marker, last — a crash anywhere before it re-runs the whole step, and
+     * an extra is never in neither file.  A write failure is not fatal at
+     * startup; memory is migrated either way and the next edit rewrites the
+     * file it touches.
      */
     public fun migrateToStepMenu(rocketIds: Collection<UUID>) {
+        val menu = _master.value
+        if (menu.stepMenuMigrated) return
         val configs = _configs.value
         val pending = configs.values
             .filter { it.needsStepMenuMigration }
             .sortedBy { it.profileId.toString().uppercase() }
-        if (pending.isEmpty()) return
+        val pendingIds = pending.mapTo(HashSet()) { it.profileId }
 
-        val menu = _master.value
-        val pendingExtras = pending.flatMap { it.extraItems }.distinctBy { it.id }
-        val extraIds = pendingExtras.mapTo(HashSet()) { it.id }
+        val extras = pending.flatMap { it.extraItems }.distinctBy { it.id }
+        val extraIds = extras.mapTo(HashSet()) { it.id }
         val original = menu.copy(items = menu.items.filterNot { it.id in extraIds })
         val originalIds = original.items.map { it.id }
 
@@ -292,8 +290,9 @@ public class PreflightStore(
                 updatedAtMs = nowMs(),
             )
         }
-        val pendingIds = pending.mapTo(HashSet()) { it.profileId }
-        val pinned = if (pendingExtras.isEmpty()) {
+        // With an empty original menu they showed nothing, which is what no
+        // assignedIds reads as once the marker is set: no file to write.
+        val kept = if (originalIds.isEmpty()) {
             emptyList()
         } else {
             (rocketIds + configs.keys).distinct()
@@ -304,16 +303,18 @@ public class PreflightStore(
                 }
         }
         val menuIds = menu.items.mapTo(HashSet()) { it.id }
-        val joining = pendingExtras.filterNot { it.id in menuIds }
-        val newMenu = if (joining.isEmpty()) menu
+        val joining = extras.filterNot { it.id in menuIds }
+        val withExtras = if (joining.isEmpty()) menu
         else menu.copy(items = menu.items + joining, updatedAtMs = nowMs())
+        val done = withExtras.copy(stepMenuMigrated = true)
 
-        _master.value = newMenu
-        _configs.value = configs + (pinned + migrated).associateBy { it.profileId }
+        _configs.value = configs + (kept + migrated).associateBy { it.profileId }
+        _master.value = done
         runCatching {
-            pinned.forEach { write(fileFor(it.profileId), PreflightCodec.encodeConfig(it)) }
-            write(masterFile(), PreflightCodec.encodeMaster(newMenu))
+            kept.forEach { write(fileFor(it.profileId), PreflightCodec.encodeConfig(it)) }
+            if (joining.isNotEmpty()) write(masterFile(), PreflightCodec.encodeMaster(withExtras))
             migrated.forEach { write(fileFor(it.profileId), PreflightCodec.encodeConfig(it)) }
+            write(masterFile(), PreflightCodec.encodeMaster(done))
         }
     }
 
