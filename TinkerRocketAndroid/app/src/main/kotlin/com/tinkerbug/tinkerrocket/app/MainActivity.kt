@@ -396,8 +396,9 @@ class MainActivity : ComponentActivity() {
                                     onBack = { showRockets = false; rocketToOpen = null },
                                 )
                             } else if (showPreflight) {
-                                // Master pre-flight checklist editor — no
-                                // device needed (iOS front-page entry).
+                                // Preflight Checklist page (Step Menu +
+                                // rockets' checklists) — no device
+                                // needed (iOS front-page entry).
                                 PreflightMasterScreen(
                                     preflight = container.preflightStore,
                                     profiles = container.profileStore,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
@@ -32,7 +33,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,7 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
@@ -62,15 +61,17 @@ import kotlinx.coroutines.launch
 /**
  * Pre-flight checklist screens — ports of iOS PreflightMasterView /
  * PreflightRocketConfigView / PreflightRunView plus the dashboard advisory
- * line.  The master list is a LIVE template: editing a master step updates
- * it on every rocket that includes it; per-rocket tailoring stores only the
- * diff (see core/session PreflightChecklist.kt).
+ * line.  The front page's Preflight Checklist page holds the STEP MENU
+ * (every step a rocket can use; stored as the "master") and the rockets'
+ * checklists, each an ordered list of steps assigned from the menu.  Steps
+ * are edited only in the menu, so an edit shows on every rocket using it
+ * (docs/plans/rockets-and-devices.md, "the Step Menu").
  *
  * All store MUTATORS hop to the fleet dispatcher (single-writer contract,
  * same as RocketProfileStore usage in SettingsScreen).
  */
 
-// ── Master editor (front page → Preflight Checklist) ────────────────────
+// ── Step Menu (front page → Preflight Checklist) ────────────────────────
 
 @Composable
 fun PreflightMasterScreen(
@@ -85,8 +86,8 @@ fun PreflightMasterScreen(
     // migrated rockets reuse their profile's id, so old configs carry over.
     val rocketList by profiles.rockets.collectAsState()
 
-    // Per-rocket tailoring is an internal sub-screen (the SavedFlights →
-    // FlightChartScreen pattern) so the master stays one entry point.
+    // A rocket's checklist is an internal sub-screen (the SavedFlights →
+    // FlightChartScreen pattern) so this page stays one entry point.
     var configRocket by remember { mutableStateOf<com.tinkerbug.tinkerrocket.session.Rocket?>(null) }
     configRocket?.let { rocket ->
         PreflightRocketConfigScreen(
@@ -100,6 +101,7 @@ fun PreflightMasterScreen(
     }
 
     var editing by remember { mutableStateOf<PreflightItem?>(null) }
+    var removing by remember { mutableStateOf<PreflightItem?>(null) }
     BackHandler(onBack = onBack)
 
     Column(
@@ -113,10 +115,12 @@ fun PreflightMasterScreen(
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Master checklist", style = MaterialTheme.typography.titleMedium)
+                Text("Step Menu", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Every rocket starts from this list. Steps marked with ⚡ are " +
-                        "verified by the app from live telemetry and can't be checked by hand.",
+                    "Every step a rocket's checklist can use. Tap a step to edit it and " +
+                        "use the arrows to move it. Each rocket picks its steps from this " +
+                        "menu below. Steps marked with ⚡ are verified by the app from live " +
+                        "telemetry and can't be checked by hand.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (master.items.isEmpty()) {
@@ -142,11 +146,11 @@ fun PreflightMasterScreen(
                         onMoveDown = {
                             fleetScope.launch { preflight.moveMasterItem(item.id, +1) }
                         },
-                        onDelete = {
-                            fleetScope.launch { preflight.deleteMasterItem(item.id) }
-                        },
+                        onRemove = { removing = item },
                     )
                 }
+                // The same auto condition twice verifies nothing new: each
+                // auto kind once in the menu.
                 PreflightAddMenu(
                     usedAutoKinds = master.items.map { it.kind }.filter { it.isAuto }.toSet(),
                     onCustom = { editing = PreflightItem(title = "") },
@@ -161,13 +165,13 @@ fun PreflightMasterScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Rockets", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Tailor the checklist per rocket: leave out master steps that " +
-                        "don't apply and add rocket-specific ones.",
+                    "Pick each rocket's steps from the Step Menu and put them in its " +
+                        "order. A rocket you haven't changed uses the whole menu.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (rocketList.isEmpty()) {
                     Text(
-                        "Add a rocket first (Rockets on the front page) to tailor its checklist.",
+                        "Add a rocket first (Rockets on the front page) to set up its checklist.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -210,9 +214,31 @@ fun PreflightMasterScreen(
             },
         )
     }
+
+    removing?.let { item ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove from the Step Menu?") },
+            text = {
+                Text(
+                    "“${item.title.ifEmpty { "Untitled step" }}” leaves every rocket's " +
+                        "checklist too.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    removing = null
+                    fleetScope.launch { preflight.deleteMasterItem(item.id) }
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { removing = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
-// ── Per-rocket tailoring ────────────────────────────────────────────────
+// ── A rocket's checklist (assigned from the Step Menu) ──────────────────
 
 @Composable
 fun PreflightRocketConfigScreen(
@@ -225,13 +251,12 @@ fun PreflightRocketConfigScreen(
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
     val config = configs[rocketId]
-    val effective = PreflightChecklist.effectiveItems(master, config)
-    val masterIds = master.items.map { it.id }.toSet()
-    val disabled = config?.disabledMasterIds?.toSet().orEmpty()
-    val excludedMaster = master.items.filter { it.id in disabled }
-    val extras = config?.extraItems.orEmpty()
+    // Exactly what the run screen walks, so the order edited here is the
+    // order flown.  The store materializes the rocket's list on its first
+    // edit (assign, remove or move).
+    val assigned = PreflightChecklist.effectiveItems(master, config)
+    val unassigned = PreflightChecklist.unassignedItems(master, config)
 
-    var editing by remember { mutableStateOf<PreflightItem?>(null) }
     BackHandler(onBack = onBack)
 
     Column(
@@ -243,40 +268,27 @@ fun PreflightRocketConfigScreen(
             Text(rocketName, style = MaterialTheme.typography.titleMedium)
         }
 
-        // The rocket's EFFECTIVE list in run order — exactly what the run
-        // screen walks, so the order edited here is the order flown.
-        // Master steps and extras interleave freely via the arrows (the
-        // store materializes the order into orderedIds on the first move).
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Steps", style = MaterialTheme.typography.titleMedium)
+                Text("$rocketName's checklist", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "“${rocketName}”'s checklist in run order — reorder with the " +
-                        "arrows. Master steps (switch to exclude) are edited on the " +
-                        "previous screen and update every rocket; steps added here " +
-                        "belong to this rocket only.",
+                    "Run order at the pad. Use the arrows to move a step and the remove " +
+                        "button to take it off this rocket; it stays in the Step Menu.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (effective.isEmpty()) {
+                if (assigned.isEmpty()) {
                     Text(
-                        "No steps yet — add one below, or add master steps on the " +
-                            "previous screen.",
+                        "No steps yet — add some from the Step Menu below.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
-                effective.forEachIndexed { idx, item ->
-                    val isMaster = item.id in masterIds
+                assigned.forEachIndexed { idx, item ->
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        PreflightItemLabel(
-                            item,
-                            Modifier.weight(1f).let { m ->
-                                if (isMaster) m else m.clickable { editing = item }
-                            },
-                        )
+                        PreflightItemLabel(item, Modifier.weight(1f))
                         // Id-addressed moves (see moveMasterItem note): the
                         // fleet thread resolves the tapped row's CURRENT
                         // index, so a stale captured idx can't move a
@@ -284,7 +296,7 @@ fun PreflightRocketConfigScreen(
                         IconButton(
                             onClick = {
                                 fleetScope.launch {
-                                    preflight.moveEffectiveItem(rocketId, item.id, -1)
+                                    preflight.moveAssigned(item.id, -1, rocketId)
                                 }
                             },
                             enabled = idx > 0,
@@ -292,87 +304,65 @@ fun PreflightRocketConfigScreen(
                         IconButton(
                             onClick = {
                                 fleetScope.launch {
-                                    preflight.moveEffectiveItem(rocketId, item.id, +1)
+                                    preflight.moveAssigned(item.id, +1, rocketId)
                                 }
                             },
-                            enabled = idx < effective.lastIndex,
+                            enabled = idx < assigned.lastIndex,
                         ) { Icon(Icons.Filled.ArrowDownward, "Move down", Modifier.size(18.dp)) }
-                        if (isMaster) {
-                            Switch(
-                                checked = true,
-                                onCheckedChange = { enabled ->
-                                    fleetScope.launch {
-                                        preflight.setMasterItem(item.id, enabled, rocketId)
-                                    }
-                                },
+                        IconButton(onClick = {
+                            fleetScope.launch { preflight.unassign(item.id, rocketId) }
+                        }) {
+                            Icon(
+                                Icons.Filled.RemoveCircleOutline,
+                                "Remove from $rocketName",
+                                Modifier.size(18.dp),
                             )
-                        } else {
-                            IconButton(onClick = {
-                                fleetScope.launch {
-                                    preflight.deleteExtraItem(item.id, rocketId)
-                                }
-                            }) { Icon(Icons.Filled.Delete, "Delete", Modifier.size(18.dp)) }
                         }
                     }
                 }
-                // The same auto condition twice verifies nothing new — grey out
-                // kinds already anywhere in this rocket's effective list.
-                PreflightAddMenu(
-                    usedAutoKinds = effective.map { it.kind }.filter { it.isAuto }.toSet(),
-                    onCustom = { editing = PreflightItem(title = "") },
-                    onAuto = { kind ->
-                        fleetScope.launch {
-                            preflight.addExtraItem(PreflightItem.auto(kind), rocketId)
-                        }
-                    },
-                )
             }
         }
 
-        if (excludedMaster.isNotEmpty()) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Excluded master steps", style = MaterialTheme.typography.titleMedium)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Add from Step Menu", style = MaterialTheme.typography.titleMedium)
+                if (unassigned.isEmpty()) {
                     Text(
-                        "Master steps switched off for this rocket. Switch one back " +
-                            "on to return it to the list.",
+                        if (master.items.isEmpty()) {
+                            "The Step Menu is empty — add steps to it on the Preflight " +
+                                "Checklist page."
+                        } else {
+                            "Every Step Menu step is on this rocket's checklist."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    excludedMaster.forEach { item ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.weight(1f).alpha(0.5f)) { PreflightItemLabel(item) }
-                            Switch(
-                                checked = false,
-                                onCheckedChange = { enabled ->
-                                    fleetScope.launch {
-                                        preflight.setMasterItem(item.id, enabled, rocketId)
-                                    }
-                                },
+                }
+                unassigned.forEach { item ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PreflightItemLabel(item, Modifier.weight(1f))
+                        IconButton(onClick = {
+                            fleetScope.launch { preflight.assign(item.id, rocketId) }
+                        }) {
+                            Icon(
+                                Icons.Filled.AddCircle,
+                                "Add to $rocketName",
+                                Modifier.size(18.dp),
                             )
                         }
                     }
                 }
             }
         }
-    }
 
-    editing?.let { item ->
-        PreflightItemDialog(
-            item = item,
-            onDismiss = { editing = null },
-            onConfirm = { edited ->
-                editing = null
-                fleetScope.launch {
-                    if (extras.any { it.id == edited.id }) {
-                        preflight.updateExtraItem(edited.id, rocketId) { edited }
-                    } else {
-                        preflight.addExtraItem(edited, rocketId)
-                    }
-                }
-            },
+        Text(
+            "Steps are written and edited in the Step Menu on the Preflight Checklist " +
+                "page, so a change shows on every rocket using it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 }
@@ -647,7 +637,7 @@ private fun PreflightItemLabel(item: PreflightItem, modifier: Modifier = Modifie
     }
 }
 
-/** Editor row: label + move/delete controls; tap the label to edit. */
+/** Step Menu row: label + move/remove controls; tap the label to edit. */
 @Composable
 private fun PreflightEditRow(
     item: PreflightItem,
@@ -656,7 +646,7 @@ private fun PreflightEditRow(
     onClick: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onDelete: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -669,8 +659,8 @@ private fun PreflightEditRow(
         IconButton(onClick = onMoveDown, enabled = canMoveDown) {
             Icon(Icons.Filled.ArrowDownward, "Move down", Modifier.size(18.dp))
         }
-        IconButton(onClick = onDelete) {
-            Icon(Icons.Filled.Delete, "Delete", Modifier.size(18.dp))
+        IconButton(onClick = onRemove) {
+            Icon(Icons.Filled.Delete, "Remove from the Step Menu", Modifier.size(18.dp))
         }
     }
 }

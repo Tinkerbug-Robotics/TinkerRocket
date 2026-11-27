@@ -160,10 +160,12 @@ class RocketStoreTest {
         val p = legacy("Atlas", "boardA", 1_000)
         writeLegacy(dir, p)
         val preflight = PreflightStore(tempDir("pre")) { 0 }
-        preflight.addExtraItem(PreflightItem(title = "Wadding"), p.id)
+        preflight.addMasterItem(PreflightItem(title = "Wadding"))
+        val igniter = preflight.addMasterItem(PreflightItem(title = "Igniter"))
+        preflight.unassign(igniter.id, p.id)
         val store = RocketProfileStore(dir, MemProfileStorage(), preflight = preflight) { 0 }
         val rocket = assertNotNull(store.rocket(p.id))
-        assertEquals(listOf("Wadding"), preflight.config(rocket.id)?.extraItems?.map { it.title })
+        assertEquals(listOf("Wadding"), preflight.effectiveItems(rocket.id).map { it.title })
     }
 
     // ── Boards ───────────────────────────────────────────────────────────
@@ -268,8 +270,9 @@ class RocketStoreTest {
         val s1 = assertNotNull(store.moveBoard("b1", doomed.id))
         val s2 = assertNotNull(store.moveBoard("b2", doomed.id))
         val kept = assertNotNull(store.moveBoard("b3", other.id))
-        preflight.addExtraItem(PreflightItem(title = "Igniter"), doomed.id)
-        preflight.addExtraItem(PreflightItem(title = "Wadding"), other.id)
+        val step = preflight.addMasterItem(PreflightItem(title = "Igniter"))
+        preflight.unassign(step.id, doomed.id)
+        preflight.unassign(step.id, other.id)
         store.setActive(s1.id)
 
         store.deleteRocket(doomed.id)

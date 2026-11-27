@@ -14,10 +14,11 @@ import java.util.UUID
 /**
  * Pre-flight checklist data model — port of iOS PreflightChecklist.swift.
  *
- * One MASTER checklist (the live template every rocket starts from) plus a
- * per-rocket config that stores only the diff: excluded master ids, extra
- * rocket-specific items, and the checked state of the current run.  Editing
- * a master step updates it on every rocket that includes it.
+ * One STEP MENU (the stored "master": every step a rocket can use) plus a
+ * per-rocket config: the menu steps assigned to that rocket, in run order,
+ * and the checked state of the current run.  Steps are edited only in the
+ * menu, so an edit shows on every rocket using the step
+ * (docs/plans/rockets-and-devices.md, "the Step Menu").
  *
  * MANUAL steps are hand-checked; AUTO steps are verified from telemetry /
  * sync state and can never be hand-checked — the list only completes when
@@ -94,24 +95,36 @@ public data class PreflightItem(
     }
 }
 
-/** The master checklist: the ordered template every rocket starts from. */
+/**
+ * The Step Menu: every step a rocket can use, in menu order.  (Named
+ * "master" on disk and in code — master.json — for file compatibility.)
+ */
 public data class PreflightMaster(
     val items: List<PreflightItem> = emptyList(),
     val updatedAtMs: Long,
 )
 
 /**
- * A rocket's diff against the master plus the current run's checked state.
- * `checked` maps item id (uppercase UUID string) to when it was checked
- * (epoch ms); only manual steps ever appear in it.
+ * A rocket's checklist plus the current run's checked state.  `profileId`
+ * (the JSON key) holds the ROCKET id.  `checked` maps item id (uppercase
+ * UUID string) to when it was checked (epoch ms); only manual steps ever
+ * appear in it.
  *
- * [orderedIds] is this rocket's step order, set the first time the operator
- * reorders its list.  Empty = the default order (master order, extras
- * appended).  Later-added steps append after the custom-ordered block and
- * stale ids are skipped — see [PreflightChecklist.applyOrder].
+ * [assignedIds] is the rocket's checklist: Step Menu step ids in run order.
+ * Null = never customized: the WHOLE menu, in menu order, steps added to the
+ * menu later included (a new rocket starts this way).  Present = exactly
+ * those steps in that order; ids no longer in the menu are skipped, and
+ * later menu additions are not added.  The first edit (assign, remove or
+ * move) materializes it from what the rocket shows now.
+ *
+ * [disabledMasterIds], [extraItems] and [orderedIds] are the pre-Step-Menu
+ * diff (excluded menu steps, rocket-only steps, a custom order).  They are
+ * read only to migrate: PreflightStore turns them into [assignedIds] on load
+ * and clears them.
  */
 public data class PreflightRocketConfig(
     val profileId: UUID,
+    val assignedIds: List<UUID>? = null,
     val disabledMasterIds: List<UUID> = emptyList(),
     val extraItems: List<PreflightItem> = emptyList(),
     val orderedIds: List<UUID> = emptyList(),
@@ -120,6 +133,11 @@ public data class PreflightRocketConfig(
 ) {
     public fun isChecked(itemId: UUID): Boolean =
         checked.containsKey(itemId.toString().uppercase())
+
+    /** True while the pre-Step-Menu fields still hold a customization. */
+    public val needsStepMenuMigration: Boolean
+        get() = assignedIds == null &&
+            (disabledMasterIds.isNotEmpty() || extraItems.isNotEmpty() || orderedIds.isNotEmpty())
 }
 
 /** Status of one AUTO step, evaluated from live app state. */
@@ -170,25 +188,46 @@ public object PreflightChecklist {
     public const val MIN_SATS_FOR_FIX: Int = 4
 
     /**
-     * A rocket's effective checklist: master items minus its exclusions,
-     * plus its extras — in the rocket's custom order when it has one, else
-     * master order with extras appended.
+     * A rocket's checklist in run order.  No config, or [assignedIds] null:
+     * the whole Step Menu in menu order.  Assigned: those menu steps in that
+     * order, skipping ids no longer in the menu (and repeats).
+     *
+     * A config still holding the pre-Step-Menu diff (never the case after
+     * PreflightStore's load-time migration) reads the old way — menu minus
+     * exclusions plus extras, in its custom order — which is also exactly the
+     * order the migration materializes.
      */
     public fun effectiveItems(
         master: PreflightMaster,
         config: PreflightRocketConfig?,
     ): List<PreflightItem> {
         if (config == null) return master.items
+        config.assignedIds?.let { assigned ->
+            val byId = HashMap<UUID, PreflightItem>()
+            master.items.forEach { byId.putIfAbsent(it.id, it) }
+            val seen = HashSet<UUID>()
+            return assigned.mapNotNull { id -> if (seen.add(id)) byId[id] else null }
+        }
         val disabled = config.disabledMasterIds.toSet()
         val base = master.items.filterNot { it.id in disabled } + config.extraItems
         return applyOrder(base, config.orderedIds)
     }
 
+    /** Step Menu steps not on this rocket's checklist, in menu order. */
+    public fun unassignedItems(
+        master: PreflightMaster,
+        config: PreflightRocketConfig?,
+    ): List<PreflightItem> {
+        val on = effectiveItems(master, config).mapTo(HashSet()) { it.id }
+        return master.items.filterNot { it.id in on }
+    }
+
     /**
-     * Sort [items] by their position in [orderedIds].  Ids not listed
-     * (steps added after the order was saved) append after the ordered
-     * block in their base order; listed ids with no matching item (deleted
-     * or excluded steps) are skipped.  An empty order is the identity.
+     * Pre-Step-Menu ordering, kept for [effectiveItems]' legacy read (the
+     * migration).  Sort [items] by their position in [orderedIds].  Ids not
+     * listed (steps added after the order was saved) append after the
+     * ordered block in their base order; listed ids with no matching item
+     * (deleted or excluded steps) are skipped.  An empty order is the identity.
      */
     public fun applyOrder(
         items: List<PreflightItem>,
@@ -449,6 +488,10 @@ public object PreflightCodec {
 
     public fun encodeConfig(config: PreflightRocketConfig): String = buildJsonObject {
         put("profileId", uuidJson(config.profileId))
+        // Omitted when null (never customized), as iOS Codable omits a nil.
+        config.assignedIds?.let { ids ->
+            put("assignedIds", buildJsonArray { ids.forEach { add(uuidJson(it)) } })
+        }
         put(
             "disabledMasterIds",
             buildJsonArray { config.disabledMasterIds.forEach { add(uuidJson(it)) } },
@@ -471,6 +514,9 @@ public object PreflightCodec {
         val profileId = o.uuid("profileId") ?: return null
         return PreflightRocketConfig(
             profileId = profileId,
+            // Absent (or not an array) = never customized; present decodes
+            // leniently per element like the other id lists.
+            assignedIds = (o["assignedIds"] as? JsonArray)?.let(::decodeUuidList),
             disabledMasterIds = decodeUuidList(o["disabledMasterIds"] as? JsonArray),
             extraItems = decodeItems(o["extraItems"] as? JsonArray),
             orderedIds = decodeUuidList(o["orderedIds"] as? JsonArray),

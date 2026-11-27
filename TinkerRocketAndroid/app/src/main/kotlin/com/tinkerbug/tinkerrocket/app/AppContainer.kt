@@ -69,7 +69,7 @@ class AppContainer(app: Application) {
     /** #150 app-side network identity (iOS @AppStorage networkName/networkID). */
     val networkStore = AppNetworkStore(app)
 
-    /** Pre-flight checklists: master template + per-rocket diffs, keyed by rocket id. */
+    /** Pre-flight checklists: the Step Menu + each rocket's assigned steps, keyed by rocket id. */
     val preflightStore = com.tinkerbug.tinkerrocket.session.PreflightStore(
         directory = File(app.filesDir, "preflight_checklists"),
     )
@@ -85,6 +85,14 @@ class AppContainer(app: Application) {
         rocketsDirectory = File(app.filesDir, "rockets"),
         preflight = preflightStore,
     )
+
+    init {
+        // Pre-Step-Menu checklists become explicit lists once every rocket is
+        // known (docs/plans/rockets-and-devices.md, "the Step Menu"); a no-op
+        // once done.
+        preflightStore.migrateToStepMenu(profileStore.rockets.value.map { it.id })
+    }
+
     val syncer = ActiveRocketSyncer(fleetScope)
 
     /** Phone GPS + heading (ref-counted; consumers start/stop). */

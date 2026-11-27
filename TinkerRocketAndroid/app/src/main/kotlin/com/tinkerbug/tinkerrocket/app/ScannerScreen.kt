@@ -178,8 +178,8 @@ fun ScannerScreen(
             "Saved Flights", tr.savedFlights, onSavedFlights,
             icon = Icons.Filled.Inventory2,
         )
-        // Master pre-flight checklist: the template every rocket's checklist
-        // starts from, editable with no device connected (build it at home,
+        // Preflight Checklist: the Step Menu every rocket's checklist is
+        // assigned from, editable with no device connected (build it at home,
         // run it at the pad from the dashboard advisory).  iOS front-page twin.
         TrActionButton(
             "Preflight Checklist", tr.preflight, onPreflight,
