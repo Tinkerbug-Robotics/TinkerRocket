@@ -1613,8 +1613,7 @@ internal fun LoraSections(session: DeviceSession) {
                         "firmware would refuse it. Widen the bandwidth or lower the " +
                         "spreading factor first."
                 hopping ->
-                    "The rocket owns the hop sequence and the base station follows it. " +
-                        "Noisy channels are skipped via the scan mask."
+                    "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
                 else ->
                     "Both ends stay on one channel for the whole flight. This is the default."
             }

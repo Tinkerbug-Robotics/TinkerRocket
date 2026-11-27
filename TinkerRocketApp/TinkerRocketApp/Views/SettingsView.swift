@@ -2250,7 +2250,7 @@ private struct SettingsContent: View {
             return "Frequency hopping isn't available at the current radio settings — a packet wouldn't fit the FCC dwell window."
         }
         return linkModeHopping
-            ? "FCC-compliant hopping across the channel set. The rocket follows automatically; switching modes takes a few seconds."
+            ? "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
             : "Single fixed channel — the default."
     }
 
