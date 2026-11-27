@@ -180,7 +180,6 @@ class DriftPredictionTest {
         val r = RocketCodec.decode(oldFile, 0)!!
         assertEquals(3000.0, r.apogeeAglFt)
         assertEquals(55.0, r.drogueRateFps)
-        assertEquals(0.0004, r.ballisticDragK)
 
         // A bad value reads as its default too.
         val bad = oldFile.replace("\"ballisticDragK\":0.0004", "\"ballisticDragK\":0.0004,\"apogeeAglFt\":\"high\"")
@@ -200,6 +199,18 @@ class DriftPredictionTest {
         assertEquals(RocketCodec.decode(oldFile, 0)!!.copy(apogeeAglFt = 4200.0), r)
         // And it is not written back.
         assertTrue("drogueDeployAltAglFt" !in RocketCodec.encode(r))
+    }
+
+    @Test
+    fun aRocketFileWithBallisticDragK_stillDecodes() {
+        // Every rocket file before 2026-11-27 carries the dropped drag k.
+        assertTrue("ballisticDragK" in oldFile)
+        val r = RocketCodec.decode(oldFile, 0)!!
+        assertEquals(600.0, r.mainDeployAltAglFt)
+        assertEquals(14.0, r.mainRateFps)
+        // Ignored, and not written back.
+        assertTrue("ballisticDragK" !in RocketCodec.encode(r))
+        assertEquals(r, RocketCodec.decode(RocketCodec.encode(r), 0))
     }
 
     @Test

@@ -327,7 +327,6 @@ public class RocketProfileStore(
             drogueRateFps = r.drogueRateFps,
             mainRateFps = r.mainRateFps,
             mainDeployAltAglFt = r.mainDeployAltAglFt,
-            ballisticDragK = r.ballisticDragK,
         )
     }
 
@@ -352,7 +351,7 @@ public class RocketProfileStore(
                     id = p.id, name = p.name, notes = p.notes,
                     createdAtMs = p.createdAtMs, updatedAtMs = p.updatedAtMs,
                     drogueRateFps = p.drogueRateFps, mainRateFps = p.mainRateFps,
-                    mainDeployAltAglFt = p.mainDeployAltAglFt, ballisticDragK = p.ballisticDragK,
+                    mainDeployAltAglFt = p.mainDeployAltAglFt,
                 )
                 rockets = rockets + r
                 saveRocket(r)

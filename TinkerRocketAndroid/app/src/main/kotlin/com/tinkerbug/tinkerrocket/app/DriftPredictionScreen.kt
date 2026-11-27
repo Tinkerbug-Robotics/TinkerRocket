@@ -333,7 +333,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
                     }
                     // Keyed on the rocket so its fields re-seed on a switch.
                     androidx.compose.runtime.key(savedRocket?.id) {
-                        RocketRecoveryFields(rocket, editRocket, showDragK = false)
+                        RocketRecoveryFields(rocket, editRocket)
                     }
                 }
             }

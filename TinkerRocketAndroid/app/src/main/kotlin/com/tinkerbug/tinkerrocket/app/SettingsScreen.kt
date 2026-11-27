@@ -1289,26 +1289,21 @@ internal fun RocketRecoverySection(
 }
 
 /** The Recovery section's footer (docs/plans/rockets-and-devices.md, "Rocket page and board settings"). */
-internal const val RECOVERY_FOOTER =
-    "For landing predictions; kept in the app. Drag k is for the coast to apogee " +
-        "(about 0.0005 for 54 to 65 mm; 0 = no drag)."
+internal const val RECOVERY_FOOTER = "For landing predictions; kept in the app."
 
 /**
  * The rocket's descent figures, in the spec's order: Apogee, Drogue Rate,
- * Main Deploy, Main Rate, and Drag k when [showDragK] (the Recovery section;
- * Drift Prediction's Rocket card leaves it out: drogues open at apogee and
- * nothing there falls freely).
+ * Main Deploy, Main Rate.  Shared by the Recovery section and Drift
+ * Prediction's Rocket card.  Drogues open at apogee and there is no drag
+ * setting (docs/plans/rockets-and-devices.md).
  *
  * iOS applyRecoveryConfig validation: apogee, rates and the main deploy must
- * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is");
- * drag k accepts 0 (gravity-only) but never a negative, which would turn the
- * drag term into thrust and blow the ballistic prediction up.
+ * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is").
  */
 @Composable
 internal fun RocketRecoveryFields(
     rocket: com.tinkerbug.tinkerrocket.session.Rocket,
     edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
-    showDragK: Boolean = true,
 ) {
     FieldRow {
         NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.weight(1f)) { s ->
@@ -1326,13 +1321,6 @@ internal fun RocketRecoveryFields(
         }
         NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.weight(1f)) { s ->
             s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
-        }
-    }
-    if (showDragK) {
-        FieldRow {
-            NumField("Drag k 1/m", fmtD(rocket.ballisticDragK), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it >= 0 }?.let { v -> edit { it.copy(ballisticDragK = v) } }
-            }
         }
     }
 }

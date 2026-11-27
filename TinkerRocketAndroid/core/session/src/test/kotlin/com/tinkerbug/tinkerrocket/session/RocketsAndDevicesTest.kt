@@ -357,7 +357,7 @@ class RocketStoreTest {
         val store = store()
         val rocket = store.addRocket("A")
         store.updateRocket(rocket.id) {
-            it.copy(drogueRateFps = 70.0, mainRateFps = 18.0, mainDeployAltAglFt = 450.0, ballisticDragK = 1e-3)
+            it.copy(drogueRateFps = 70.0, mainRateFps = 18.0, mainDeployAltAglFt = 450.0)
         }
         val set = assertNotNull(store.moveBoard("boardA", rocket.id))
         store.update(set.id) { it.copy(drogueRateFps = 1.0, pyro1Enabled = true, pyro1TriggerMode = 1) }
@@ -369,7 +369,6 @@ class RocketStoreTest {
         assertEquals(70.0, flight.drogueRateFps, "the rocket's, not the set's stale copy")
         assertEquals(18.0, flight.mainRateFps)
         assertEquals(450.0, flight.mainDeployAltAglFt)
-        assertEquals(1e-3, flight.ballisticDragK)
         assertTrue(flight.pyro1Enabled, "pyro stays the board's")
         assertEquals(70.0 * 0.3048, RecoveryProfile.from(flight).drogueMps, 1e-9)
     }
@@ -419,7 +418,7 @@ class RocketStoreTest {
         val r = Rocket(
             id = UUID.randomUUID(), name = "Atlas", notes = "n",
             createdAtMs = 978_307_200_000 + 5_000, updatedAtMs = 978_307_200_000 + 6_000,
-            drogueRateFps = 61.0, mainRateFps = 13.0, mainDeployAltAglFt = 650.0, ballisticDragK = 6e-4,
+            drogueRateFps = 61.0, mainRateFps = 13.0, mainDeployAltAglFt = 650.0,
         )
         val json = RocketCodec.encode(r)
         assertTrue(json.contains("\"createdAt\":5.0"), json)
@@ -438,7 +437,8 @@ class ConfigGroupsTest {
         "id", "name", "notes", "createdAtMs", "updatedAtMs", "lastUsedUnitID", "rocketId",
         "pendingGroups", "boardReadAtMs",
         // Recovery: app-only, never sent (now on the Rocket).
-        "drogueRateFps", "mainRateFps", "mainDeployAltAglFt", "ballisticDragK",
+        // (ballisticDragK was dropped 2026-11-27: the live coast uses a fixed k.)
+        "drogueRateFps", "mainRateFps", "mainDeployAltAglFt",
         // Calibrations keep their own board-tagged rule.
         "magCal", "sensorCal",
     )

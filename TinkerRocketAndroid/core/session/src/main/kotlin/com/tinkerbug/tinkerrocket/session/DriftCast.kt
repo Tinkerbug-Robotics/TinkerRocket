@@ -431,6 +431,13 @@ public object LandingCast {
      */
     public const val SNAPSHOT_POSITION_ERROR_METERS: Double = 3.0
 
+    /**
+     * The quadratic drag k (1/m) of the live prediction's coast to apogee
+     * (spec: `coastDragK`): fixed, right for 54 to 65 mm airframes.  There is
+     * no Drag k setting (docs/plans/rockets-and-devices.md, "Drag k is fixed").
+     */
+    public const val COAST_DRAG_K: Double = 5e-4
+
     private const val ASCENT_DT_S = 0.05
     private const val ASCENT_MAX_COAST_S = 120.0
     private const val G_MPS2 = 9.80665

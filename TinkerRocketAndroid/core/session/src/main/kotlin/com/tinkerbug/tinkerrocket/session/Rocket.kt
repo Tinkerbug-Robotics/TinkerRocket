@@ -19,8 +19,9 @@ import java.util.UUID
  * the voice callouts, the landing predictor, Drift Prediction and the Reverse
  * Drift Cast.  [apogeeAglFt] is a Drift Prediction input only: it is not
  * copied into the board settings sets, and the live landing predictor uses
- * the flight itself.  Drogues always open at apogee
- * (docs/plans/rockets-and-devices.md, "Drogue at apogee").
+ * the flight itself.  Drogues always open at apogee, and there is no drag
+ * setting: the live coast uses a fixed k (docs/plans/rockets-and-devices.md,
+ * "Drogue at apogee", "Drag k is fixed").
  *
  * Stored one file per rocket under `filesDir/rockets/<UUID>.json`, in the
  * iOS Codable shape: Apple reference-date seconds, uppercase UUIDs.
@@ -35,8 +36,6 @@ public data class Rocket(
     val drogueRateFps: Double = 60.0,
     val mainRateFps: Double = 12.0,
     val mainDeployAltAglFt: Double = 700.0,
-    /** Quadratic drag k (1/m) for the live prediction's coast to apogee. */
-    val ballisticDragK: Double = 5e-4,
     /** Expected apogee, ft AGL: where Drift Prediction starts the descent. */
     val apogeeAglFt: Double = 3000.0,
 ) {
@@ -67,14 +66,14 @@ public object RocketCodec {
         put("drogueRateFps", JsonPrimitive(r.drogueRateFps))
         put("mainRateFps", JsonPrimitive(r.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(r.mainDeployAltAglFt))
-        put("ballisticDragK", JsonPrimitive(r.ballisticDragK))
         put("apogeeAglFt", JsonPrimitive(r.apogeeAglFt))
     }.toString()
 
     /**
      * Null only on unparseable JSON, a missing `name` or a missing/bad `id`.
-     * Unknown keys are ignored — among them `drogueDeployAltAglFt`, written
-     * by builds from the day a drogue deploy altitude existed.
+     * Unknown keys are ignored — among them `drogueDeployAltAglFt` and
+     * `ballisticDragK`, both dropped 2026-11-27 (the live coast now uses
+     * [LandingCast.COAST_DRAG_K]).
      */
     public fun decode(text: String, nowMs: Long): Rocket? {
         val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
@@ -92,7 +91,6 @@ public object RocketCodec {
             drogueRateFps = dbl("drogueRateFps") ?: d.drogueRateFps,
             mainRateFps = dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
-            ballisticDragK = dbl("ballisticDragK") ?: d.ballisticDragK,
             apogeeAglFt = dbl("apogeeAglFt") ?: d.apogeeAglFt,
         )
     }

@@ -188,7 +188,8 @@ public data class RocketProfile(
     val drogueRateFps: Double = 60.0,
     val mainRateFps: Double = 12.0,
     val mainDeployAltAglFt: Double = 700.0,
-    val ballisticDragK: Double = 5e-4,
+    // ballisticDragK was dropped 2026-11-27: the live coast uses
+    // LandingCast.COAST_DRAG_K (docs/plans/rockets-and-devices.md).
 
     // Calibration (board-specific)
     val magCal: MagCalData? = null,
@@ -402,7 +403,6 @@ public object RocketProfileCodec {
         put("drogueRateFps", JsonPrimitive(p.drogueRateFps))
         put("mainRateFps", JsonPrimitive(p.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(p.mainDeployAltAglFt))
-        put("ballisticDragK", JsonPrimitive(p.ballisticDragK))
         p.magCal?.let { cal ->
             put(
                 "magCal",
@@ -580,7 +580,7 @@ public object RocketProfileCodec {
             drogueRateFps = o.dbl("drogueRateFps") ?: d.drogueRateFps,
             mainRateFps = o.dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
-            ballisticDragK = o.dbl("ballisticDragK") ?: d.ballisticDragK,
+            // "ballisticDragK" (dropped 2026-11-27) in older files is ignored.
             magCal = (o["magCal"] as? JsonObject)?.let { c ->
                 MagCalData(
                     offsetX = c.int("offsetX") ?: return@let null,

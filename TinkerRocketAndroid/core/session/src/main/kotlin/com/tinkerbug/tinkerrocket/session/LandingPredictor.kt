@@ -208,7 +208,9 @@ public class LandingPredictor(
             if (vu <= 0.5) return
             val ve = t.velE!!.toDouble()
             val vn = t.velN!!.toDouble()
-            val k = profile.ballisticDragK
+            // A fixed k: there is no Drag k setting (the k ± 50% drag
+            // spread and the velocity spread use it too).
+            val k = LandingCast.COAST_DRAG_K
 
             val (stitched, descent) = LandingCast.simulateAscentThenDescent(
                 startLat = lat, startLon = lon,
