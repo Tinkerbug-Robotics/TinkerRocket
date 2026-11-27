@@ -6,6 +6,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.expm1
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.ln1p
 import kotlin.math.max
 import kotlin.math.min
@@ -169,6 +170,12 @@ public object DriftCast {
      * drogue rate.  A drogue set below the main deploy therefore has no
      * drogue phase.  [drogueDeployAglFt] null = at apogee (no free fall: the
      * cast the app has always made); it is clamped to [0, apogee].
+     *
+     * [freeFallFromAglFt] is the altitude the rocket would have fallen from
+     * rest (default: the start altitude, [apogeeAglFt]): free-fall layer times
+     * are t(origin − lo) − t(origin − hi).  The live prediction sets it above
+     * the current altitude for a rocket already falling (docs/plans/
+     * rockets-and-devices.md, "Live landing prediction").
      */
     public fun simulateDescent(
         startLat: Double,
@@ -181,12 +188,14 @@ public object DriftCast {
         forward: Boolean = true,
         drogueDeployAglFt: Double? = null,
         dragK: Double = 0.0,
+        freeFallFromAglFt: Double? = null,
     ): List<TrackPoint> {
         if (drogueRateFps <= 0.1 || mainRateFps <= 0.1) {
             return listOf(TrackPoint(startLat, startLon, apogeeAglFt, 0.0))
         }
 
         val drogueAt = drogueDeployAglFt?.coerceIn(0.0, max(0.0, apogeeAglFt))
+        val origin = freeFallFromAglFt ?: apogeeAglFt
         val steps = buildAltSteps(
             0.0, apogeeAglFt, LAYER_THICKNESS_FT,
             listOfNotNull(mainDeployAglFt, drogueAt),
@@ -197,8 +206,8 @@ public object DriftCast {
             val mid = (lo + hi) / 2.0
             if (mid <= mainDeployAglFt) return (hi - lo) / mainRateFps
             if (drogueAt != null && mid > drogueAt) {
-                return freeFallTimeS(ftToM(apogeeAglFt - lo), dragK) -
-                    freeFallTimeS(ftToM(apogeeAglFt - hi), dragK)
+                return freeFallTimeS(ftToM(origin - lo), dragK) -
+                    freeFallTimeS(ftToM(origin - hi), dragK)
             }
             return (hi - lo) / drogueRateFps
         }
@@ -498,6 +507,16 @@ public object LandingCast {
      * Descent-branch wrapper: drop from the current altitude with the
      * observed fall rate overriding the profile rate for the matching
      * layer (drogue above main-deploy alt, main below) — issue #156 spec.
+     *
+     * With the rocket's [drogueDeployAglFt] set and the altitude above both
+     * it and the main deploy, the rocket is FALLING FREE
+     * (docs/plans/rockets-and-devices.md, "Live landing prediction"): the
+     * observed rate is free-fall speed, so it does not replace the drogue
+     * rate; the free fall continues with drag [dragK] from an origin above
+     * the current altitude by [freeFallDistanceToSpeedM] of the observed
+     * speed; the profile rates apply below the drogue.  Altitude alone
+     * decides — no deployment is guessed from telemetry.  With no drogue
+     * deploy (or the drogue or main already open) it is the cast of today.
      */
     public fun simulateDescentForLanding(
         startLat: Double,
@@ -506,6 +525,8 @@ public object LandingCast {
         observedVerticalRateMps: Double,
         profile: RocketProfile,
         wind: WindProfile?,
+        drogueDeployAglFt: Double? = null,
+        dragK: Double = profile.ballisticDragK,
     ): List<TrackPoint> {
         val windToUse = wind ?: WindProfile(
             layers = listOf(WindLayer(0.0, 0.0, 0.0)),
@@ -515,6 +536,21 @@ public object LandingCast {
         var drogueRate = profile.drogueRateFps
         var mainRate = profile.mainRateFps
         val mainAlt = profile.mainDeployAltAglFt
+
+        val fallingFree = drogueDeployAglFt != null &&
+            currentAltAglFt > drogueDeployAglFt && currentAltAglFt > mainAlt
+        if (fallingFree) {
+            val v0 = max(0.0, -observedVerticalRateMps)
+            val originFt = currentAltAglFt + DriftCast.mToFt(freeFallDistanceToSpeedM(v0, dragK))
+            return DriftCast.simulateDescent(
+                startLat = startLat, startLon = startLon,
+                apogeeAglFt = max(currentAltAglFt, 1.0),
+                drogueRateFps = drogueRate, mainRateFps = mainRate,
+                mainDeployAglFt = mainAlt, windProfile = windToUse, forward = true,
+                drogueDeployAglFt = drogueDeployAglFt, dragK = dragK,
+                freeFallFromAglFt = originFt,
+            )
+        }
 
         val fallRateFps = -observedVerticalRateMps * 3.28084
         if (fallRateFps > 0.5) {
@@ -527,6 +563,24 @@ public object LandingCast {
             drogueRateFps = drogueRate, mainRateFps = mainRate,
             mainDeployAglFt = mainAlt, windProfile = windToUse, forward = true,
         )
+    }
+
+    /** Above this share of the terminal speed squared a reading counts as terminal. */
+    private const val TERMINAL_RATIO_CAP = 0.999
+
+    /**
+     * How far (m) a fall from rest under gravity and quadratic drag k (1/m)
+     * takes to reach [speedMps]: v² = (g/k)(1 − e^(−2ks)), so
+     * s0 = −ln(1 − k·v0²/g)/(2k), with k·v0²/g capped at 0.999 (a reading at
+     * or above terminal speed); with k = 0, s0 = v0²/(2g).  A negative speed
+     * counts as 0.
+     */
+    public fun freeFallDistanceToSpeedM(speedMps: Double, dragK: Double): Double {
+        val v0 = max(0.0, speedMps)
+        if (v0 == 0.0) return 0.0   // from rest (and not −0.0 from −ln 1)
+        if (!(dragK > 0.0)) return v0 * v0 / (2.0 * G_MPS2)
+        val ratio = min(dragK * v0 * v0 / G_MPS2, TERMINAL_RATIO_CAP)
+        return -ln(1.0 - ratio) / (2.0 * dragK)
     }
 
     /**
@@ -608,15 +662,20 @@ public object LandingCast {
         profile: RocketProfile,
         dragK: Double,
         wind: WindProfile?,
+        drogueDeployAglFt: Double? = null,
     ): Pair<List<TrackPoint>, List<TrackPoint>> {
         val ascent = simulateAscentToApogee(startLat, startLon, currentAltAglFt, velE, velN, velU, dragK)
         val apogee = ascent.lastOrNull() ?: return emptyList<TrackPoint>() to emptyList()
 
+        // The descent from the predicted apogee: observed rate 0, so a free
+        // fall above the drogue starts from rest there, with the ascent's own
+        // k (the k ± 50% spread then covers the free fall too).
         val descent = simulateDescentForLanding(
             startLat = apogee.lat, startLon = apogee.lon,
             currentAltAglFt = apogee.altAglFt,
             observedVerticalRateMps = 0.0,
             profile = profile, wind = wind,
+            drogueDeployAglFt = drogueDeployAglFt, dragK = dragK,
         )
         val t0 = apogee.timeS
         val stitched = ascent + descent.drop(1).map { it.copy(timeS = it.timeS + t0) }
@@ -639,12 +698,14 @@ public object LandingCast {
         dragK: Double,
         wind: WindProfile?,
         nominalLanding: TrackPoint?,
+        drogueDeployAglFt: Double? = null,
     ): Double {
         val nominal = nominalLanding ?: return 0.0
         var worst = 0.0
         for (kVariant in listOf(dragK * 0.5, dragK * 1.5)) {
             val (track, _) = simulateAscentThenDescent(
                 startLat, startLon, currentAltAglFt, velE, velN, velU, profile, kVariant, wind,
+                drogueDeployAglFt,
             )
             val l = track.lastOrNull() ?: continue
             worst = max(worst, DriftCast.haversineM(l.lat, l.lon, nominal.lat, nominal.lon))
@@ -682,6 +743,7 @@ public object LandingCast {
         wind: WindProfile?,
         nominalLanding: TrackPoint?,
         disagreementMps: Double,
+        drogueDeployAglFt: Double? = null,
     ): Double {
         val nominal = nominalLanding ?: return 0.0
         if (!(disagreementMps > 0.0) || !disagreementMps.isFinite()) return 0.0
@@ -700,7 +762,7 @@ public object LandingCast {
                 startLat, startLon, currentAltAglFt,
                 velE + sign * disagreementMps * uE,
                 velN + sign * disagreementMps * uN,
-                velU, profile, dragK, wind,
+                velU, profile, dragK, wind, drogueDeployAglFt,
             )
             val l = track.lastOrNull() ?: continue
             worst = max(worst, DriftCast.haversineM(l.lat, l.lon, nominal.lat, nominal.lon))

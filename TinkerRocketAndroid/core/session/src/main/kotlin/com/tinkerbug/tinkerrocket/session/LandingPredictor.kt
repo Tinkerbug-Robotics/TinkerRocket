@@ -182,6 +182,10 @@ public class LandingPredictor(
         val descending = t.pastApogee || vU <= 0.5
         // Recovery from the active rocket, the pyro channels from its board's set.
         val profile = profileStore?.activeFlightProfile() ?: return
+        // And the active rocket's drogue deploy: above it (and the main) the
+        // rocket is falling free (docs/plans/rockets-and-devices.md, "Live
+        // landing prediction"); null = at apogee, the cast of before.
+        val drogueDeploy = profileStore?.activeRocket?.drogueDeployAltAglFt
 
         // pressure_alt is baro; operators tare to launch → treat as AGL.
         val altAglFt = DriftCast.mToFt((t.pressureAlt ?: 0f).toDouble())
@@ -196,6 +200,7 @@ public class LandingPredictor(
                 currentAltAglFt = altAglFt,
                 observedVerticalRateMps = vU,
                 profile = profile, wind = _windProfile.value,
+                drogueDeployAglFt = drogueDeploy, dragK = profile.ballisticDragK,
             )
             source = LandingSnapshotSource.GNSS // num_sats >= 4 already required
             uncertainty = LandingCast.landingUncertainty(track, _windProfile.value)
@@ -215,6 +220,7 @@ public class LandingPredictor(
                 currentAltAglFt = altAglFt,
                 velE = ve, velN = vn, velU = vu,
                 profile = profile, dragK = k, wind = _windProfile.value,
+                drogueDeployAglFt = drogueDeploy,
             )
             track = stitched
             source = LandingSnapshotSource.EKF
@@ -225,6 +231,7 @@ public class LandingPredictor(
                     velE = ve, velN = vn, velU = vu,
                     profile = profile, dragK = k, wind = _windProfile.value,
                     nominalLanding = stitched.lastOrNull(),
+                    drogueDeployAglFt = drogueDeploy,
                 ) +
                 // #552: and what if the velocity being integrated is wrong.
                 LandingCast.ascentVelocitySpreadMeters(
@@ -235,6 +242,7 @@ public class LandingPredictor(
                     nominalLanding = stitched.lastOrNull(),
                     disagreementMps =
                         GnssVelocityCheck.evaluate(velocityHistory)?.disagreementMps ?: 0.0,
+                    drogueDeployAglFt = drogueDeploy,
                 )
         } else {
             return
