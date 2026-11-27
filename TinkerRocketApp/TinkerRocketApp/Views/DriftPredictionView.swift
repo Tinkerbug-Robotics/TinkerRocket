@@ -192,7 +192,7 @@ struct DriftPredictionView: View {
                     }
                 }
             }
-            RecoveryFields(rocket: rocket, showsDragK: false) { updateRocket($0) }
+            RecoveryFields(rocket: rocket) { updateRocket($0) }
         } header: {
             Text("Rocket")
         } footer: {

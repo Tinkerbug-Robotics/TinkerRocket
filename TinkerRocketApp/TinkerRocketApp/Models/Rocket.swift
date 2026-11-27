@@ -30,8 +30,6 @@ struct Rocket: Codable, Equatable, Identifiable {
     var mainRateFps: Double = 12.0
     /// Altitude AGL at which the main deploys (drogue→main transition).
     var mainDeployAltAglFt: Double = 700.0
-    /// Quadratic drag coefficient k (1/m) for the coast-to-apogee propagation.
-    var ballisticDragK: Double = 5e-4
     /// Expected apogee, ft AGL: where Drift Prediction starts the descent
     /// (the drogue opens there).
     var apogeeAglFt: Double = 3000.0
@@ -53,7 +51,6 @@ struct Rocket: Codable, Equatable, Identifiable {
         drogueRateFps = p.drogueRateFps
         mainRateFps = p.mainRateFps
         mainDeployAltAglFt = p.mainDeployAltAglFt
-        ballisticDragK = p.ballisticDragK
     }
 
     /// Tolerant like RocketProfile: a key missing from an older file reads as
@@ -69,7 +66,6 @@ struct Rocket: Codable, Equatable, Identifiable {
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? d.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? d.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? d.mainDeployAltAglFt
-        ballisticDragK = try c.decodeIfPresent(Double.self, forKey: .ballisticDragK) ?? d.ballisticDragK
         apogeeAglFt = try c.decodeIfPresent(Double.self, forKey: .apogeeAglFt) ?? d.apogeeAglFt
     }
 }

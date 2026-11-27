@@ -126,7 +126,6 @@ private struct SettingsContent: View {
     @State private var sDrogueRate = ""
     @State private var sMainRate = ""
     @State private var sMainDeployAlt = ""
-    @State private var sDragK = ""
     @State private var sApogee = ""
 
     // GNSS antenna offset (cmd 81), in the board's own axes, edited as
@@ -294,7 +293,7 @@ private struct SettingsContent: View {
         case guidTiltBoost, guidTiltCoast
         case wpTime(Int), wpAngle(Int)
         case pyroValue(Int)   // ch index 0..3
-        case drogueRate, mainRate, mainDeployAlt, dragK, apogee
+        case drogueRate, mainRate, mainDeployAlt, apogee
         case antennaX, antennaY, antennaZ
     }
 
@@ -334,7 +333,7 @@ private struct SettingsContent: View {
              .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast: return .guidance
         case .wpTime, .wpAngle: return .rollWaypoints
         case .pyroValue: return .pyro
-        case .drogueRate, .mainRate, .mainDeployAlt, .dragK, .apogee: return .recovery
+        case .drogueRate, .mainRate, .mainDeployAlt, .apogee: return .recovery
         case .antennaX, .antennaY, .antennaZ: return .antennaOffset
         case nil: return nil
         }
@@ -824,7 +823,6 @@ private struct SettingsContent: View {
             stringRow("Drogue Rate", text: $sDrogueRate, field: .drogueRate, unit: "fps", decimal: true)
             stringRow("Main Deploy", text: $sMainDeployAlt, field: .mainDeployAlt, unit: "ft", decimal: true)
             stringRow("Main Rate", text: $sMainRate, field: .mainRate, unit: "fps", decimal: true)
-            stringRow("Drag k", text: $sDragK, field: .dragK, unit: "1/m", decimal: true)
         }
     }
 
@@ -1923,7 +1921,6 @@ private struct SettingsContent: View {
         sDrogueRate = formatInt(r?.drogueRateFps ?? p.drogueRateFps)
         sMainRate = formatInt(r?.mainRateFps ?? p.mainRateFps)
         sMainDeployAlt = formatInt(r?.mainDeployAltAglFt ?? p.mainDeployAltAglFt)
-        sDragK = formatDecimal(r?.ballisticDragK ?? p.ballisticDragK)
         sApogee = formatInt(r?.apogeeAglFt ?? Rocket(name: "").apogeeAglFt)
         loadAntennaFields(p.antennaOffset)
         antennaDraft = false
@@ -2091,7 +2088,6 @@ private struct SettingsContent: View {
     // no BLE push, no "Sent" badge.  Non-positive rates/altitudes are
     // rejected: simulateDescent degrades a rate ≤ 0.1 fps to a one-point
     // track, which the live predictor would render as "lands where it is".
-    // Drag k legitimately accepts 0 (= gravity-only ballistic).
     private func applyRecoveryConfig() {
         // The rocket's: one descent profile for the airframe, whichever board
         // is flying in it (docs/plans/rockets-and-devices.md).
@@ -2099,14 +2095,12 @@ private struct SettingsContent: View {
         let dr = parseDouble(sDrogueRate, fallback: r.drogueRateFps)
         let mr = parseDouble(sMainRate, fallback: r.mainRateFps)
         let md = parseDouble(sMainDeployAlt, fallback: r.mainDeployAltAglFt)
-        let k = parseDouble(sDragK, fallback: r.ballisticDragK)
         let apo = parseDouble(sApogee, fallback: r.apogeeAglFt)
         store.updateRocket(r.id) {
             if apo > 0 { $0.apogeeAglFt = apo }
             if dr > 0 { $0.drogueRateFps = dr }
             if mr > 0 { $0.mainRateFps = mr }
             if md > 0 { $0.mainDeployAltAglFt = md }
-            if k >= 0 { $0.ballisticDragK = k }
         }
     }
 

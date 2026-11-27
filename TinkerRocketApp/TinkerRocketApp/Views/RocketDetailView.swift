@@ -382,12 +382,10 @@ struct AddBoardSheet: View {
 /// drogue always opens at apogee.
 struct RecoveryFields: View {
     let rocket: Rocket
-    /// Drift Prediction leaves Drag k out: only the live coast uses it.
-    var showsDragK = true
     /// Applies an edit to the rocket (the store, or a scratch copy).
     let update: ((inout Rocket) -> Void) -> Void
 
-    static let footer = "For landing predictions; kept in the app. Drag k is for the coast to apogee (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+    static let footer = "For landing predictions; kept in the app."
 
     var body: some View {
         field("Apogee", unit: "ft", value: rocket.apogeeAglFt, min: 1) { v in
@@ -401,11 +399,6 @@ struct RecoveryFields: View {
         }
         field("Main Rate", unit: "fps", value: rocket.mainRateFps, min: 0.1) { v in
             update { $0.mainRateFps = v }
-        }
-        if showsDragK {
-            field("Drag k", unit: "1/m", value: rocket.ballisticDragK, min: 0) { v in
-                update { $0.ballisticDragK = v }
-            }
         }
     }
 

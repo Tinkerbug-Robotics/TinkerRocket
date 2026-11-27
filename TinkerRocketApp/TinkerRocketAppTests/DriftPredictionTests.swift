@@ -62,6 +62,25 @@ final class DriftPredictionTests: XCTestCase {
         XCTAssertEqual(r.name, "Atlas")
     }
 
+    func testFilesWithTheDroppedDragKStillDecode() throws {
+        let rocketJSON = #"{"id":"6E1F8E0B-6A3C-4E43-9B47-2C4F7B1E2D10","name":"Atlas","ballisticDragK":0.0007,"mainRateFps":14}"#
+        let r = try JSONDecoder().decode(Rocket.self, from: Data(rocketJSON.utf8))
+        XCTAssertEqual(r.mainRateFps, 14)
+
+        var settings = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(RocketProfile.makeDefault(name: "Board"))) as? [String: Any])
+        settings["ballisticDragK"] = 0.0007
+        let p = try JSONDecoder().decode(RocketProfile.self,
+                                         from: JSONSerialization.data(withJSONObject: settings))
+        XCTAssertEqual(p.name, "Board")
+        let back = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as? [String: Any])
+        XCTAssertNil(back["ballisticDragK"], "the dropped key is not written back")
+    }
+
+    func testTheLiveCoastUsesAFixedK() {
+        XCTAssertEqual(coastDragK, 5e-4)
+    }
+
     func testTheApogeeRoundTrips() throws {
         var r = Rocket(name: "Atlas")
         r.apogeeAglFt = 5200

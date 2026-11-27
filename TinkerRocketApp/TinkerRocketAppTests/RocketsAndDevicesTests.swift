@@ -216,7 +216,7 @@ final class RocketsAndDevicesTests: XCTestCase {
         let notBoard: Set<String> = ["id", "name", "notes", "createdAt", "updatedAt",
                                      "lastUsedUnitID", "rocketId", "pendingGroups", "boardReadAt",
                                      "drogueRateFps", "mainRateFps", "mainDeployAltAglFt",
-                                     "ballisticDragK", "magCal", "sensorCal"]
+                                     "magCal", "sensorCal"]
         let left = try json(copied), right = try json(b), base = try json(a)
         for key in Set(right.keys).subtracting(notBoard) {
             XCTAssertNotEqual(base[key] as? NSObject, right[key] as? NSObject,

@@ -288,7 +288,6 @@ final class RocketProfileStore: ObservableObject {
         p.drogueRateFps = r.drogueRateFps
         p.mainRateFps = r.mainRateFps
         p.mainDeployAltAglFt = r.mainDeployAltAglFt
-        p.ballisticDragK = r.ballisticDragK
     }
 
     private static func carries(_ r: Rocket, _ p: RocketProfile) -> Bool {
@@ -328,7 +327,6 @@ final class RocketProfileStore: ObservableObject {
             r.drogueRateFps = src.drogueRateFps
             r.mainRateFps = src.mainRateFps
             r.mainDeployAltAglFt = src.mainDeployAltAglFt
-            r.ballisticDragK = src.ballisticDragK
             r.apogeeAglFt = src.apogeeAglFt
         }
         if let template = startingSettings(of: id) ?? boardSettings(in: id).first {

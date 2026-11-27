@@ -233,7 +233,7 @@ final class LandingPredictor: ObservableObject {
             // the next packet classifies as descent.
             guard vu > 0.5 else { return }
             let vel = (e: Double(ve), n: Double(vn), u: vu)
-            let k = profile.ballisticDragK
+            let k = coastDragK
 
             let cast = simulateAscentThenDescent(
                 startLat: snapshot.latitude, startLon: snapshot.longitude,
@@ -448,10 +448,15 @@ private let ascentDtS = 0.05
 private let ascentMaxCoastS = 120.0
 private let gMps2 = 9.80665
 
+/// Quadratic drag coefficient k (1/m) for the coast to apogee: fixed, right
+/// for 54 to 65 mm airframes (terminal speed about 140 m/s). It was a rocket
+/// setting until 2026-11-27 (docs/plans/rockets-and-devices.md).
+let coastDragK = 5e-4
+
 /// Integrate the post-burnout coast from a position + EKF-velocity snapshot
 /// to apogee under gravity + quadratic drag (a = −g·ẑ − k·|v|·v).
 /// Returns the ascent track, snapshot → apogee (last point has vU ≤ 0);
-/// `dragK` is RocketProfile.ballisticDragK (1/m), 0 = gravity-only.
+/// `dragK` is in 1/m (the live predictor passes coastDragK), 0 = gravity-only.
 /// Semi-implicit Euler like the Python reference: velocity first, then
 /// position with the updated velocity.
 func simulateAscentToApogee(

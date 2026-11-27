@@ -19,7 +19,7 @@
 //  RocketProfile — the complete GUI-editable set — NOT the flight
 //  FlightSettingsData snapshot.  The two are non-overlapping supersets by
 //  design: app-only recovery fields (drogueRateFps, mainRateFps,
-//  mainDeployAltAglFt, ballisticDragK, notes, waypoint metadata) never reach
+//  mainDeployAltAglFt, notes, waypoint metadata) never reach
 //  the flight .bin, and snapshot-only fields (d_lpf_hz, gain-schedule params,
 //  roll_rate_set_point, IMU full-scales) aren't part of the editable profile.
 //  So a field "missing from the export" is intended, not an omission.
@@ -327,11 +327,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var mainRateFps: Double = 12.0
     /// Altitude AGL at which the main pyro fires (drogue→main transition).
     var mainDeployAltAglFt: Double = 700.0
-    /// Quadratic drag coefficient k (1/m) for the coast-to-apogee ballistic
-    /// propagation.  Default 5e-4 ≈ terminal velocity ~140 m/s, in the
-    /// ballpark for typical 54–65 mm airframes.  Operator can refine in
-    /// the rocket-edit UI.
-    var ballisticDragK: Double = 5e-4
+    // (ballisticDragK was dropped 2026-11-27: the coast uses coastDragK.
+    // Files that still carry the key decode with it ignored.)
 
     // MARK: Calibration (per physical airframe / board)
     var magCal: MagCalData? = nil
@@ -519,7 +516,6 @@ extension RocketProfile {
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? defaults.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? defaults.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? defaults.mainDeployAltAglFt
-        ballisticDragK = try c.decodeIfPresent(Double.self, forKey: .ballisticDragK) ?? defaults.ballisticDragK
 
         magCal = try c.decodeIfPresent(MagCalData.self, forKey: .magCal)
         sensorCal = try c.decodeIfPresent(SensorCalData.self, forKey: .sensorCal)

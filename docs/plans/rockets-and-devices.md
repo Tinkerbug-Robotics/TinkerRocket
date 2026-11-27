@@ -32,7 +32,7 @@ settings set (its NVS), so at any time it belongs to **one** rocket: the last on
 | `id` | UUID | Migrated rockets reuse the old profile's id, so pre-flight checklists keyed by it carry over. |
 | `name`, `notes` | String | |
 | `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
-| `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt`, `ballisticDragK` | Float | Recovery. App-only, never sent to a board. Moved here from the profile. |
+| `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt` | Float | Recovery. App-only, never sent to a board. Moved here from the profile. (`ballisticDragK` was dropped 2026-11-27; see Drift Prediction.) |
 | `apogeeAglFt` | Double, default 3000 | Expected apogee, ft AGL. Drift Prediction input (see below). App-only. |
 
 Stored one file per rocket, like profiles: iOS `Application Support/Rockets/<UUID>.json`; Android
@@ -146,7 +146,7 @@ any other set (another rocket's, or with the board away) goes through `updateOff
 - **Rockets:** list of rockets (name; boards in it). Add, rename, duplicate, delete. Reachable from the front
   page and from the connected dashboard's rocket button; when a rocket is connected directly, today's sync
   section (status, created note, calibration advisories, unverified groups, Send all) sits at the top.
-- **Rocket:** name and notes; Recovery (apogee, descent rates, main deploy altitude, drag; see Drift Prediction); Pre-flight checklist (opens
+- **Rocket:** name and notes; Recovery (apogee, descent rates, main deploy altitude; see Drift Prediction); Pre-flight checklist (opens
   the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
   "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose
   current rocket is another one (confirm when connected: its settings are sent now); swipe to remove; **Add
@@ -262,7 +262,11 @@ The original DriftCast model, unchanged:
 landing point, the track (apogee first), the wind profile, distance (m) and bearing (deg) from the pad, and the
 descent time (s). The descent itself is a pure function, for tests.
 
-Drag k is not used here. It remains a rocket setting only for the live prediction's coast to apogee.
+### Drag k is fixed (user, 2026-11-27)
+
+There is no Drag k setting. `ballisticDragK` is removed from the rocket and from board settings sets; files that
+still have the key decode with it ignored. The one remaining user, the live prediction's coast to apogee (and its
+k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65 mm airframes.
 
 ### Screen
 
@@ -280,11 +284,12 @@ Drag k is not used here. It remains a rocket setting only for the live predictio
 
 ### Rocket page and board settings
 
-Recovery, in this order: Apogee, Drogue Rate, Main Deploy, Main Rate, Drag k. Footer: "For landing predictions;
-kept in the app. Drag k is for the coast to apogee (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+Recovery, in this order: Apogee, Drogue Rate, Main Deploy, Main Rate. Footer: "For landing predictions; kept in
+the app."
 
 ### Tests (both platforms)
 
 The forward track equals the old one (drogue rate above the main deploy, main rate below); with a uniform wind the
 drift is wind speed times descent time; an old rocket file decodes with the defaults and a file with the dropped
-drogue key still decodes; duplicating a rocket copies the apogee; the bearing compass labels.
+drogue key still decodes; duplicating a rocket copies the apogee; the bearing compass labels; a rocket and a
+settings file with `ballisticDragK` still decode; the live coast uses k = 0.0005.
