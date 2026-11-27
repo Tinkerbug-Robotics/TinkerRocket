@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -128,6 +129,14 @@ fun DashboardScreen(
                     fleetScope = container.fleetScope,
                     onBack = { onTool(null) },
                 )
+            }
+            return
+        }
+        // docs/plans/rockets-and-devices.md: the Rockets screens, from the
+        // header's rocket button; the connected rocket's sync section on top.
+        "rockets" -> {
+            if (container != null) {
+                RocketsNavigator(container = container, session = session, onBack = { onTool(null) })
             }
             return
         }
@@ -275,6 +284,22 @@ private fun DeviceDashboardContent(
                 syncer?.let {
                     val syncState by it.syncState.collectAsState()
                     SyncStateLine(syncState)
+                }
+                // docs/plans/rockets-and-devices.md: the rocket this board flies
+                // in; opens the Rockets screen with its sync section on top.
+                if (profileStore != null && container != null) {
+                    val map by profileStore.rocketOfBoardMap.collectAsState()
+                    val rocketList by profileStore.rockets.collectAsState()
+                    val rocketName = map[identity.unitId]?.let { rid -> rocketList.firstOrNull { it.id == rid }?.name }
+                    TextButton(
+                        onClick = { onTool("rockets") },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            rocketName?.let { "Rocket: $it ›" } ?: "Rockets ›",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
             // Voice + disconnect moved to ConnectedTopBar (iOS toolbar
@@ -1254,6 +1279,8 @@ private fun SyncStateLine(state: com.tinkerbug.tinkerrocket.session.ActiveRocket
             "profile: reading rocket" to tr.statusWarn
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NoProfile ->
             "profile: none active" to MaterialTheme.colorScheme.onSurfaceVariant
+        is com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NeedsRocket ->
+            "rocket: none — choose one" to tr.statusWarn
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.Syncing ->
             "profile: sending…" to MaterialTheme.colorScheme.onSurfaceVariant
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.Synced ->

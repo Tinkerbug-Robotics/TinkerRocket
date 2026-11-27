@@ -19,10 +19,13 @@ import java.util.UUID
 
 /**
  * Per-rocket settings profile (#132) — port of iOS RocketProfile.swift.
- * The app is source-of-truth: on connect the active profile is pushed to the
- * rocket (see [ActiveRocketSyncer]), so EVERY DEFAULT HERE MUST EQUAL the
- * firmware config.h factory default — a mismatch silently re-tunes the
- * rocket.  Pinned by FirmwareDefaultsTest against the config.h values.
+ * Since docs/plans/rockets-and-devices.md it is one BOARD's settings set in
+ * one [Rocket] ([rocketId], [lastUsedUnitID]); its recovery fields are kept
+ * for the file format and the migration only (recovery lives on the rocket).
+ * Its values can reach a board (the pending groups at connect, Send all), so
+ * EVERY DEFAULT HERE MUST EQUAL the firmware config.h factory default — a
+ * mismatch silently re-tunes the rocket.  Pinned by FirmwareDefaultsTest
+ * against the config.h values.
  *
  * Stored JSON is SCHEMA-IDENTICAL to iOS Codable output (key names, Apple-
  * epoch dates as Double seconds since 2001-01-01, uppercase UUID strings,
@@ -49,7 +52,27 @@ public data class RocketProfile(
     val notes: String = "",
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    /**
+     * The board this settings set is for (docs/plans/rockets-and-devices.md);
+     * null = the rocket's starting settings.  No longer exclusive: one board
+     * can have a set in each of several rockets, but at most one per rocket.
+     */
     val lastUsedUnitID: String? = null,
+    /** The [Rocket] this settings set belongs to; null only before migration. */
+    val rocketId: UUID? = null,
+    /**
+     * Config groups edited offline (or owed after a move), raw
+     * [ActiveRocketSyncer.ConfigGroup] names, sent at the board's next
+     * connection in this rocket.  Kept as strings so a name this build does
+     * not know round-trips untouched.
+     */
+    val pendingGroups: List<String> = emptyList(),
+    /**
+     * When settings were last read from or sent to the board, epoch ms; null
+     * = never (the set holds only defaults, so a move into its rocket reads
+     * the board rather than overwriting it).
+     */
+    val boardReadAtMs: Long? = null,
 
     // Rocket toggles
     val servoControlEnabled: Boolean = true,
@@ -185,6 +208,10 @@ public data class RocketProfile(
         return copy(antennaOffsetKnown = o.known, antennaXMm = o.xMm, antennaYMm = o.yMm, antennaZMm = o.zMm)
     }
 
+    /** [pendingGroups] this build knows, in wire order. */
+    public val pendingConfigGroups: List<ActiveRocketSyncer.ConfigGroup>
+        get() = ActiveRocketSyncer.ConfigGroup.entries.filter { it.name in pendingGroups }
+
     public val controlModeLabel: String
         get() = when {
             guidanceEnabled -> "Guidance"
@@ -293,6 +320,9 @@ public object RocketProfileCodec {
         put("createdAt", appleDate(p.createdAtMs))
         put("updatedAt", appleDate(p.updatedAtMs))
         p.lastUsedUnitID?.let { put("lastUsedUnitID", JsonPrimitive(it)) }
+        p.rocketId?.let { put("rocketId", JsonPrimitive(it.toString().uppercase())) }
+        put("pendingGroups", buildJsonArray { p.pendingGroups.forEach { add(JsonPrimitive(it)) } })
+        p.boardReadAtMs?.let { put("boardReadAt", appleDate(it)) }
         put("servoControlEnabled", JsonPrimitive(p.servoControlEnabled))
         put("gainScheduleEnabled", JsonPrimitive(p.gainScheduleEnabled))
         put("useAngleControl", JsonPrimitive(p.useAngleControl))
@@ -446,6 +476,13 @@ public object RocketProfileCodec {
             createdAtMs = o.dateMs("createdAt", d.createdAtMs),
             updatedAtMs = o.dateMs("updatedAt", d.updatedAtMs),
             lastUsedUnitID = o.str("lastUsedUnitID"),
+            rocketId = uuid("rocketId"),
+            pendingGroups = (o["pendingGroups"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                ?.distinct()
+                ?: d.pendingGroups,
+            boardReadAtMs = (o["boardReadAt"] as? JsonPrimitive)?.doubleOrNull
+                ?.let { ((it + APPLE_EPOCH_OFFSET_S) * 1000.0).toLong() },
             servoControlEnabled = o.bool("servoControlEnabled") ?: d.servoControlEnabled,
             gainScheduleEnabled = o.bool("gainScheduleEnabled") ?: d.gainScheduleEnabled,
             useAngleControl = o.bool("useAngleControl") ?: d.useAngleControl,

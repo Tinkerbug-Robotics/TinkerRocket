@@ -238,6 +238,8 @@ public object PreflightChecklist {
                     PreflightAutoStatus.Satisfied
                 ctx.syncState is ActiveRocketSyncer.SyncState.NoProfile ->
                     PreflightAutoStatus.Pending("No active rocket selected")
+                ctx.syncState is ActiveRocketSyncer.SyncState.NeedsRocket ->
+                    PreflightAutoStatus.Pending("Board is in no rocket")
                 ctx.syncState is ActiveRocketSyncer.SyncState.Failed ->
                     PreflightAutoStatus.Pending(
                         (ctx.syncState as ActiveRocketSyncer.SyncState.Failed).message,

@@ -476,7 +476,9 @@ class AccelCalScreenTest {
                 override fun saveActiveId(id: String?) { v = id }
             },
         )
-        val p = store.add("Atlas")
+        // boardA's settings set in its rocket (docs/plans/rockets-and-devices.md).
+        val rocket = store.addRocket("Atlas")
+        val p = checkNotNull(store.moveBoard("boardA", rocket.id))
         store.update(p.id) { it.copy(sensorCal = cal) }
         store.setActive(p.id)
         val syncer = ActiveRocketSyncer(CoroutineScope(Dispatchers.Unconfined))

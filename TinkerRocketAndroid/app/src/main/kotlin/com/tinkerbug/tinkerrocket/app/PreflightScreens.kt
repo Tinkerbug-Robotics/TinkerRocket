@@ -81,14 +81,17 @@ fun PreflightMasterScreen(
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    val profileList by profiles.profiles.collectAsState()
+    // Checklists are keyed by ROCKET id (docs/plans/rockets-and-devices.md);
+    // migrated rockets reuse their profile's id, so old configs carry over.
+    val rocketList by profiles.rockets.collectAsState()
 
     // Per-rocket tailoring is an internal sub-screen (the SavedFlights →
     // FlightChartScreen pattern) so the master stays one entry point.
-    var configRocket by remember { mutableStateOf<RocketProfile?>(null) }
+    var configRocket by remember { mutableStateOf<com.tinkerbug.tinkerrocket.session.Rocket?>(null) }
     configRocket?.let { rocket ->
         PreflightRocketConfigScreen(
-            profile = rocket,
+            rocketId = rocket.id,
+            rocketName = rocket.name,
             preflight = preflight,
             fleetScope = fleetScope,
             onBack = { configRocket = null },
@@ -162,24 +165,24 @@ fun PreflightMasterScreen(
                         "don't apply and add rocket-specific ones.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (profileList.isEmpty()) {
+                if (rocketList.isEmpty()) {
                     Text(
-                        "Add a rocket first (Settings while connected) to tailor its checklist.",
+                        "Add a rocket first (Rockets on the front page) to tailor its checklist.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
-                profileList.forEach { profile ->
+                rocketList.forEach { rocket ->
                     val count = PreflightChecklist
-                        .effectiveItems(master, configs[profile.id]).size
+                        .effectiveItems(master, configs[rocket.id]).size
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { configRocket = profile }
+                            .clickable { configRocket = rocket }
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(profile.name, Modifier.weight(1f))
+                        Text(rocket.name, Modifier.weight(1f))
                         Text(
                             if (count == 1) "1 step" else "$count steps",
                             style = MaterialTheme.typography.bodySmall,
@@ -213,14 +216,15 @@ fun PreflightMasterScreen(
 
 @Composable
 fun PreflightRocketConfigScreen(
-    profile: RocketProfile,
+    rocketId: java.util.UUID,
+    rocketName: String,
     preflight: PreflightStore,
     fleetScope: CoroutineScope,
     onBack: () -> Unit,
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    val config = configs[profile.id]
+    val config = configs[rocketId]
     val effective = PreflightChecklist.effectiveItems(master, config)
     val masterIds = master.items.map { it.id }.toSet()
     val disabled = config?.disabledMasterIds?.toSet().orEmpty()
@@ -236,7 +240,7 @@ fun PreflightRocketConfigScreen(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Back") }
-            Text(profile.name, style = MaterialTheme.typography.titleMedium)
+            Text(rocketName, style = MaterialTheme.typography.titleMedium)
         }
 
         // The rocket's EFFECTIVE list in run order — exactly what the run
@@ -247,7 +251,7 @@ fun PreflightRocketConfigScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Steps", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "“${profile.name}”'s checklist in run order — reorder with the " +
+                    "“${rocketName}”'s checklist in run order — reorder with the " +
                         "arrows. Master steps (switch to exclude) are edited on the " +
                         "previous screen and update every rocket; steps added here " +
                         "belong to this rocket only.",
@@ -280,7 +284,7 @@ fun PreflightRocketConfigScreen(
                         IconButton(
                             onClick = {
                                 fleetScope.launch {
-                                    preflight.moveEffectiveItem(profile.id, item.id, -1)
+                                    preflight.moveEffectiveItem(rocketId, item.id, -1)
                                 }
                             },
                             enabled = idx > 0,
@@ -288,7 +292,7 @@ fun PreflightRocketConfigScreen(
                         IconButton(
                             onClick = {
                                 fleetScope.launch {
-                                    preflight.moveEffectiveItem(profile.id, item.id, +1)
+                                    preflight.moveEffectiveItem(rocketId, item.id, +1)
                                 }
                             },
                             enabled = idx < effective.lastIndex,
@@ -298,14 +302,14 @@ fun PreflightRocketConfigScreen(
                                 checked = true,
                                 onCheckedChange = { enabled ->
                                     fleetScope.launch {
-                                        preflight.setMasterItem(item.id, enabled, profile.id)
+                                        preflight.setMasterItem(item.id, enabled, rocketId)
                                     }
                                 },
                             )
                         } else {
                             IconButton(onClick = {
                                 fleetScope.launch {
-                                    preflight.deleteExtraItem(item.id, profile.id)
+                                    preflight.deleteExtraItem(item.id, rocketId)
                                 }
                             }) { Icon(Icons.Filled.Delete, "Delete", Modifier.size(18.dp)) }
                         }
@@ -318,7 +322,7 @@ fun PreflightRocketConfigScreen(
                     onCustom = { editing = PreflightItem(title = "") },
                     onAuto = { kind ->
                         fleetScope.launch {
-                            preflight.addExtraItem(PreflightItem.auto(kind), profile.id)
+                            preflight.addExtraItem(PreflightItem.auto(kind), rocketId)
                         }
                     },
                 )
@@ -344,7 +348,7 @@ fun PreflightRocketConfigScreen(
                                 checked = false,
                                 onCheckedChange = { enabled ->
                                     fleetScope.launch {
-                                        preflight.setMasterItem(item.id, enabled, profile.id)
+                                        preflight.setMasterItem(item.id, enabled, rocketId)
                                     }
                                 },
                             )
@@ -363,9 +367,9 @@ fun PreflightRocketConfigScreen(
                 editing = null
                 fleetScope.launch {
                     if (extras.any { it.id == edited.id }) {
-                        preflight.updateExtraItem(edited.id, profile.id) { edited }
+                        preflight.updateExtraItem(edited.id, rocketId) { edited }
                     } else {
-                        preflight.addExtraItem(edited, profile.id)
+                        preflight.addExtraItem(edited, rocketId)
                     }
                 }
             },
@@ -387,8 +391,12 @@ fun PreflightRunScreen(
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
     val profileList by profiles.profiles.collectAsState()
+    val rocketList by profiles.rockets.collectAsState()
     val activeId by profiles.activeId.collectAsState()
+    // The active rocket's checklist; the board's settings set in it feeds
+    // the auto steps (pyro, guidance).
     val profile = profileList.firstOrNull { it.id == activeId }
+    val rocket = profile?.rocketId?.let { rid -> rocketList.firstOrNull { it.id == rid } }
 
     var confirmReset by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
@@ -401,23 +409,23 @@ fun PreflightRunScreen(
             TextButton(onClick = onBack) { Text("← Back") }
             Text("Preflight", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
-            val hasChecks = profile != null &&
-                configs[profile.id]?.checked?.isNotEmpty() == true
+            val hasChecks = rocket != null &&
+                configs[rocket.id]?.checked?.isNotEmpty() == true
             TextButton(onClick = { confirmReset = true }, enabled = hasChecks) {
                 Text("Reset")
             }
         }
 
-        if (profile == null) {
+        if (profile == null || rocket == null) {
             Text(
-                "No active rocket — pick one in Settings to run its checklist.",
+                "No active rocket — connect a board that is in a rocket to run its checklist.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 16.dp),
             )
             return@Column
         }
 
-        val config = configs[profile.id]
+        val config = configs[rocket.id]
         val items = PreflightChecklist.effectiveItems(master, config)
         val ctx = preflightContext(session, syncer, profile)
         val progress = PreflightChecklist.progress(items, config, ctx)
@@ -427,7 +435,7 @@ fun PreflightRunScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(profile.name, style = MaterialTheme.typography.titleMedium)
+                        Text(rocket.name, style = MaterialTheme.typography.titleMedium)
                         Text(
                             if (progress.isComplete) "All ${progress.total} steps complete"
                             else "${progress.done} of ${progress.total} steps done",
@@ -467,8 +475,8 @@ fun PreflightRunScreen(
 
         if (items.isEmpty()) {
             Text(
-                "No checklist for this rocket yet — set one up from Preflight " +
-                    "Checklist on the front page.",
+                "No checklist for this rocket yet — set one up from its Rocket screen " +
+                    "or Preflight Checklist on the front page.",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -485,7 +493,7 @@ fun PreflightRunScreen(
                             checked = config?.isChecked(item.id) == true,
                             onToggle = { checked ->
                                 fleetScope.launch {
-                                    preflight.setChecked(item.id, checked, profile.id)
+                                    preflight.setChecked(item.id, checked, rocket.id)
                                 }
                             },
                         )
@@ -517,7 +525,7 @@ fun PreflightRunScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmReset = false
-                    profile?.let { p -> fleetScope.launch { preflight.resetRun(p.id) } }
+                    rocket?.let { r -> fleetScope.launch { preflight.resetRun(r.id) } }
                 }) { Text("Uncheck all") }
             },
             dismissButton = {
@@ -549,8 +557,10 @@ fun PreflightAdvisoryLine(
     val profileList by profiles.profiles.collectAsState()
     val activeId by profiles.activeId.collectAsState()
     val profile = profileList.firstOrNull { it.id == activeId } ?: return
+    // Keyed by the active rocket (docs/plans/rockets-and-devices.md).
+    val rocketId = profile.rocketId ?: return
 
-    val config = configs[profile.id]
+    val config = configs[rocketId]
     val items = PreflightChecklist.effectiveItems(master, config)
     if (items.isEmpty()) return
 

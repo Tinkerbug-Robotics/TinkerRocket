@@ -165,6 +165,35 @@ class MainActivity : ComponentActivity() {
                             store = container.knownDevices,
                             pusher = activeDevice.session,
                             onDone = { provisioningDismissedFor = provisioningIdentity.unitId },
+                            // docs/plans/rockets-and-devices.md: and which rocket it is in.
+                            rockets = container.profileStore,
+                            fleetScope = container.fleetScope,
+                        )
+                    }
+
+                    // A set-up board in no rocket (its rocket was deleted, or it
+                    // was removed from it): the syncer waits, reading and sending
+                    // nothing, until the user puts it in one.  The real fleet
+                    // only: the syncer follows its active device.
+                    val syncState by container.syncer.syncState.collectAsState()
+                    var whichRocketDismissedFor by remember { mutableStateOf<String?>(null) }
+                    val waiting = syncState as? com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NeedsRocket
+                    if (activeDevice != null && !needsProvisioning && waiting != null &&
+                        waiting.unitId == provisioningIdentity.unitId &&
+                        waiting.unitId != whichRocketDismissedFor &&
+                        // Just set up: the sheet's own choice is on its way.
+                        waiting.unitId != provisioningDismissedFor &&
+                        container.knownDevices.isProvisioned(waiting.unitId)
+                    ) {
+                        ChangeRocketDialog(
+                            unitId = waiting.unitId,
+                            boardName = waiting.boardName,
+                            store = container.profileStore,
+                            fleetScope = container.fleetScope,
+                            connected = true,
+                            title = "Which rocket is ${waiting.boardName} in?",
+                            onDone = { whichRocketDismissedFor = waiting.unitId },
+                            dismissLabel = "Not now",
                         )
                     }
 
@@ -349,11 +378,24 @@ class MainActivity : ComponentActivity() {
                             OtaProgressScreen(otaInFlight)
 
                         else -> {
+                            var showRockets by remember { mutableStateOf(false) }
+                            var rocketToOpen by remember { mutableStateOf<java.util.UUID?>(null) }
                             var showMyDevices by remember { mutableStateOf(false) }
                             var showSavedFlights by remember { mutableStateOf(false) }
                             var showDriftCast by remember { mutableStateOf(false) }
                             var showPreflight by remember { mutableStateOf(false) }
-                            if (showPreflight) {
+                            if (showRockets) {
+                                // docs/plans/rockets-and-devices.md: the rockets
+                                // and the boards in them, no device needed.  Above
+                                // My Devices, which opens a board's rocket here
+                                // and gets the screen back on Back.
+                                RocketsNavigator(
+                                    container = container,
+                                    session = null,
+                                    initialRocketId = rocketToOpen,
+                                    onBack = { showRockets = false; rocketToOpen = null },
+                                )
+                            } else if (showPreflight) {
                                 // Master pre-flight checklist editor — no
                                 // device needed (iOS front-page entry).
                                 PreflightMasterScreen(
@@ -381,6 +423,8 @@ class MainActivity : ComponentActivity() {
                                     network = container.networkStore,
                                     fleetScope = container.fleetScope,
                                     onBack = { showMyDevices = false },
+                                    rockets = container.profileStore,
+                                    onOpenRocket = { id -> rocketToOpen = id; showRockets = true },
                                 )
                             } else {
                                 val update by container.updateChecker.available.collectAsState()
@@ -394,6 +438,7 @@ class MainActivity : ComponentActivity() {
                                             it.connect("demo:01")
                                         }
                                     },
+                                    onRockets = { showRockets = true },
                                     onMyDevices = { showMyDevices = true },
                                     onSavedFlights = { showSavedFlights = true },
                                     onDriftCast = { showDriftCast = true },

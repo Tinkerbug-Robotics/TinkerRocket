@@ -592,7 +592,7 @@ private fun summaryFileFor(context: Context, name: String) =
 
 /**
  * #1658: who a flight came from, from the live identity of the unit it is
- * being downloaded from and the profile bound to it (looked up by unit ID, as
+ * being downloaded from and the rocket it is in (looked up by unit ID, as
  * iOS does). Every field is optional and left out when unknown.
  */
 private fun downloadSource(session: DeviceSession, profileStore: RocketProfileStore?): FlightSource {
@@ -601,7 +601,11 @@ private fun downloadSource(session: DeviceSession, profileStore: RocketProfileSt
     return FlightSource(
         unitId = text(id.unitId),
         unitName = text(id.unitName),
-        rocketProfile = profileStore?.profileBoundTo(id.unitId)?.name,
+        // The board's current rocket's name (JSON key unchanged), docs/plans/rockets-and-devices.md.
+        rocketProfile = profileStore?.let { st ->
+            st.rocketOfBoard(id.unitId)?.name
+                ?: st.profileBoundTo(id.unitId)?.rocketId?.let { st.rocket(it)?.name }
+        },
         rocketId = if (id.unitId.isNotEmpty()) id.rocketId else null,
         fcBoard = id.fcBoardRev,
         ocBoard = id.ocBoardRev,

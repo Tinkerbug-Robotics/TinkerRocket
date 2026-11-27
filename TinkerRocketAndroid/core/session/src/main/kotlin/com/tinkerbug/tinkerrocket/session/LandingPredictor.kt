@@ -180,7 +180,8 @@ public class LandingPredictor(
 
         val vU = (t.altitudeRate ?: 0f).toDouble()
         val descending = t.pastApogee || vU <= 0.5
-        val profile = profileStore?.activeProfile ?: return
+        // Recovery from the active rocket, the pyro channels from its board's set.
+        val profile = profileStore?.activeFlightProfile() ?: return
 
         // pressure_alt is baro; operators tare to launch → treat as AGL.
         val altAglFt = DriftCast.mToFt((t.pressureAlt ?: 0f).toDouble())

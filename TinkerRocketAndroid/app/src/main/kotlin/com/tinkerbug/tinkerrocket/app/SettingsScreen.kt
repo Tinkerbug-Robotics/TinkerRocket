@@ -110,16 +110,71 @@ fun SettingsScreen(
     // #1650: opens the dashboard's test-fire screen for a pyro channel; null
     // leaves the Test Pyro Channel button out.
     onOpenPyroTest: ((Int) -> Unit)? = null,
+    /**
+     * docs/plans/rockets-and-devices.md: the board settings set to edit, from
+     * the Rocket screen.  Null (the dashboard's Settings tab) is the
+     * connected board's set in the rocket it is in.  Live when that board is
+     * connected and bound to this set; otherwise offline: the device-state
+     * sections are hidden and edits are queued ([RocketProfileStore.updateOffline]).
+     */
+    settingsId: java.util.UUID? = null,
+    /** Shows a back arrow (and takes the system back) when opened from the Rocket screen. */
+    onBack: (() -> Unit)? = null,
+) {
+    val boundId by syncer.boundSettingsId.collectAsState()
+    val linkUp by (
+        session?.isConnected ?: kotlinx.coroutines.flow.MutableStateFlow(false)
+        ).collectAsState()
+    val directLink = session != null && linkUp && !session.isBaseStation
+    val offline = settingsId != null && !(directLink && boundId == settingsId)
+    if (onBack != null) androidx.activity.compose.BackHandler(onBack = onBack)
+    SettingsBody(
+        store, syncer, fleetScope,
+        // Offline, nothing here may reach a board: device state is the
+        // connected board's, and this set is not the one it flies.
+        session = if (offline) null else session,
+        preflight = preflight, network = network, knownDevices = knownDevices,
+        onOpenFirmware = onOpenFirmware, onOpenAccelCal = onOpenAccelCal, onOpenPyroTest = onOpenPyroTest,
+        settingsId = settingsId, offline = offline, onBack = onBack,
+    )
+}
+
+@Composable
+private fun SettingsBody(
+    store: RocketProfileStore,
+    syncer: ActiveRocketSyncer,
+    fleetScope: CoroutineScope,
+    session: DeviceSession?,
+    @Suppress("UNUSED_PARAMETER") preflight: com.tinkerbug.tinkerrocket.session.PreflightStore?,
+    network: AppNetworkStore?,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
+    onOpenFirmware: (() -> Unit)?,
+    onOpenAccelCal: (() -> Unit)?,
+    onOpenPyroTest: ((Int) -> Unit)?,
+    settingsId: java.util.UUID?,
+    offline: Boolean,
+    onBack: (() -> Unit)?,
 ) {
     val profiles by store.profiles.collectAsState()
+    val rockets by store.rockets.collectAsState()
     val activeId by store.activeId.collectAsState()
+    val boundId by syncer.boundSettingsId.collectAsState()
     val syncState by syncer.syncState.collectAsState()
     val magAdvisory by syncer.magCalAdvisory.collectAsState()
     val sensorAdvisory by syncer.sensorCalAdvisory.collectAsState()
-    val suggestedId by syncer.suggestedProfileId.collectAsState()
-    val createdProfileName by syncer.createdProfileName.collectAsState()
+    val sentOffline by syncer.sentOfflineGroups.collectAsState()
     val unreportedGroups by syncer.unreportedGroups.collectAsState()
-    val active = activeId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val knownList by (
+        knownDevices?.devices ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        ).collectAsState()
+    // Which set: the one asked for; on the dashboard, the connected board's
+    // set in its rocket (a base station shows the active one, read only).
+    val editId = settingsId ?: if (session != null && !session.isBaseStation) boundId else activeId
+    val active = editId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val rocket = active?.rocketId?.let { rid -> rockets.firstOrNull { it.id == rid } }
+    val boardName = active?.lastUsedUnitID?.let { u ->
+        knownList.firstOrNull { it.unitID == u }?.effectiveName?.ifEmpty { null } ?: u
+    }
     // What this rocket's board has (AppEdition.kt): no fin or camera settings
     // for a Beetle, and none at all in the store edition.
     val features = rememberFeatures(session)
@@ -236,18 +291,26 @@ fun SettingsScreen(
             ?: kotlinx.coroutines.flow.flowOf(false)
     }.collectAsState(initial = false)
 
-    // Self-apply (#144): persist the edit, then push just its group.
+    // Live: this set is the one the syncer bound for the connected board.
+    val live = !offline && session != null && connected && !session.isBaseStation &&
+        active != null && active.id == boundId
+
+    // Self-apply (#144): persist the edit, then push just its group.  With the
+    // board away the edit is queued instead, and goes out at its next connect
+    // in this rocket.
     fun edit(group: ConfigGroup?, mutate: (RocketProfile) -> RocketProfile) {
-        val id = activeId ?: return
+        val id = active?.id ?: return
         fleetScope.launch {
-            store.update(id, mutate)
-            group?.let { syncer.pushGroup(it) }
+            if (live) {
+                store.update(id, mutate)
+                group?.let { syncer.pushGroup(it) }
+            } else {
+                store.updateOffline(id, mutate)
+            }
         }
     }
 
-    var adding by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var changingRocket by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
     Column(
@@ -266,85 +329,85 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Rocket Settings", style = MaterialTheme.typography.titleLarge)
-            SyncBadge(syncState)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) TextButton(onClick = onBack) { Text("← Back") }
+                Text("Rocket Settings", style = MaterialTheme.typography.titleLarge)
+            }
+            if (!offline) SyncBadge(syncState)
         }
 
-        // A profile that last flew on this board — suggested, never auto-applied.
-        suggestedId?.let { sid ->
-            val suggested = profiles.firstOrNull { it.id == sid } ?: return@let
-            Banner("“${suggested.name}” last flew on this rocket.", "Switch") {
-                fleetScope.launch { store.setActive(sid) }
+        // The board is connected and in no rocket: nothing is read or sent
+        // until it is in one (docs/plans/rockets-and-devices.md, step 3).
+        val waiting = syncState as? SyncState.NeedsRocket
+        if (settingsId == null && session != null && !session.isBaseStation && connected && waiting != null) {
+            Section("Which rocket is ${waiting.boardName} in?") {
+                Caption(
+                    "This board is in no rocket, so nothing has been read from it or sent to " +
+                        "it. Put it in a rocket to use its settings.",
+                )
+                OutlinedButton(onClick = { changingRocket = true }) { Text("Choose rocket…") }
             }
-        }
-        // #915: a profile created for a board the app had never seen.
-        createdProfileName?.let { name ->
-            Card {
-                Text(
-                    "New rocket — created “$name” from its own settings.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(12.dp),
+            if (changingRocket) {
+                ChangeRocketDialog(
+                    unitId = waiting.unitId,
+                    boardName = waiting.boardName,
+                    store = store,
+                    fleetScope = fleetScope,
+                    connected = true,
+                    title = "Which rocket is ${waiting.boardName} in?",
+                    onDone = { changingRocket = false },
                 )
             }
-        }
-        CalBanner("Mag cal", magAdvisory, onImport = {
-            fleetScope.launch { syncer.importRocketCalIntoActiveProfile(System.currentTimeMillis()) }
-        })
-        // #1059: the sensor cal can be imported now, like the mag cal above.
-        // Running one is the dashboard's Pad calibration tool (#1600 phase 5),
-        // which saves its result to the active profile itself.
-        CalBanner("Sensor cal", sensorAdvisory, onImport = {
-            fleetScope.launch { syncer.importRocketSensorCalIntoActiveProfile(System.currentTimeMillis()) }
-        })
-
-        // #915: the rocket keeps its own settings unless the user asks
-        // otherwise, so say plainly which ones the app cannot check and put
-        // the deliberate override next to that admission.
-        if (connected && session?.isBaseStation == false) {
-            if (unreportedGroups.isNotEmpty()) {
-                Banner(
-                    "Can't verify: " + unreportedGroups.joinToString(", ") +
-                        ". This rocket doesn't report them, so they're shown " +
-                        "from the profile.",
-                    "Send all",
-                ) {
-                    fleetScope.launch { syncer.pushProfileToRocket() }
-                }
-            } else {
-                Banner("Settings come from this rocket.", "Send all") {
-                    fleetScope.launch { syncer.pushProfileToRocket() }
-                }
-            }
+            return@Column
         }
 
-        // ── Profile picker ───────────────────────────────────────────────
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            profiles.forEach { p ->
-                val selected = p.id == activeId
-                Text(
-                    p.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            RoundedCornerShape(16.dp),
-                        )
-                        .clickable { fleetScope.launch { store.setActive(p.id) } }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+        if (!offline) RocketSyncSection(
+            syncer = syncer, session = session, fleetScope = fleetScope,
+            syncState = syncState, magAdvisory = magAdvisory, sensorAdvisory = sensorAdvisory,
+            sentOffline = sentOffline, unreportedGroups = unreportedGroups,
+        )
+
+        // ── The rocket this set belongs to ───────────────────────────────
+        // (Replaces the profile chips: a board flies in one rocket, and the
+        // Rockets screen is where rockets are added, renamed and deleted.)
+        if (active != null && rocket != null) {
+            Section("Rocket") {
+                Text(rocket.name, style = MaterialTheme.typography.titleSmall)
+                Caption(
+                    if (active.lastUsedUnitID == null) {
+                        "Starting settings: the first board added to ${rocket.name} takes these " +
+                            "and sends them at its first connection."
+                    } else {
+                        "Board: $boardName"
+                    },
                 )
+                if (offline && active.lastUsedUnitID != null) {
+                    val queued = active.pendingConfigGroups
+                    Caption(
+                        "$boardName is not connected in this rocket. Changes are saved and sent " +
+                            "the next time it connects while it is in ${rocket.name}." +
+                            if (queued.isEmpty()) "" else " Queued: " +
+                                queued.joinToString(", ") { com.tinkerbug.tinkerrocket.session.ConfigGroups.label(it) } + ".",
+                    )
+                    Caption(
+                        "The radio, network ID, firmware, calibration actions and test fire need " +
+                            "the board connected, so they are not shown here.",
+                    )
+                }
+                if (live && active.lastUsedUnitID != null) {
+                    OutlinedButton(onClick = { changingRocket = true }) { Text("Change rocket…") }
+                }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { adding = true }) { Text("Add") }
-            if (active != null) {
-                OutlinedButton(onClick = { fleetScope.launch { store.duplicate(active.id) } }) { Text("Duplicate") }
-                OutlinedButton(onClick = { renaming = true }) { Text("Rename") }
-                OutlinedButton(onClick = { confirmDelete = true }) { Text("Delete") }
+            if (changingRocket && active.lastUsedUnitID != null) {
+                ChangeRocketDialog(
+                    unitId = active.lastUsedUnitID!!,
+                    boardName = boardName ?: active.lastUsedUnitID!!,
+                    store = store,
+                    fleetScope = fleetScope,
+                    connected = live,
+                    title = "Change rocket",
+                    onDone = { changingRocket = false },
+                )
             }
         }
 
@@ -360,8 +423,12 @@ fun SettingsScreen(
 
         if (active == null) {
             Text(
-                if (profiles.isEmpty()) "No profiles yet — add one to configure a rocket."
-                else "Select a profile to edit.",
+                when {
+                    settingsId != null -> "These settings were removed."
+                    session != null && !session.isBaseStation && connected ->
+                        "Reading this rocket's settings…"
+                    else -> "No rocket settings yet — connect a board, or add a rocket from the front page."
+                },
                 style = MaterialTheme.typography.bodyMedium,
             )
             return@Column
@@ -402,7 +469,7 @@ fun SettingsScreen(
         if (session != null && connected && session.isBaseStation) {
             Section("Active Rocket") {
                 Text(
-                    active?.name ?: "None selected",
+                    rocket?.name ?: active?.name ?: "None selected",
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
@@ -496,11 +563,11 @@ fun SettingsScreen(
                     )
                 }
             }
-            AppOnlySections(active, ::edit)
+            rocket?.let { AppOnlySections(it, store, fleetScope) }
             return@Column
         }
 
-        RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
+        if (session != null) RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
 
         // #624: iOS carries the Network section on the rocket General tab as
         // well as in the base-station branch, and for the same reason on both:
@@ -1086,53 +1153,9 @@ fun SettingsScreen(
                 "before flight; test-fire (Ground Test) is iOS-only for now.",
         )
 
-        AppOnlySections(active, ::edit)
+        rocket?.let { AppOnlySections(it, store, fleetScope) }
     }
 
-    if (adding) {
-        TextPromptDialog(
-            title = "Name this airframe",
-            initial = "",
-            onDismiss = { adding = false },
-            onConfirm = { name ->
-                adding = false
-                if (name.isNotBlank()) {
-                    // iOS RocketProfileView: add then activate.
-                    fleetScope.launch { store.setActive(store.add(name.trim()).id) }
-                }
-            },
-        )
-    }
-    if (renaming && active != null) {
-        TextPromptDialog(
-            title = "Rename profile",
-            initial = active.name,
-            onDismiss = { renaming = false },
-            onConfirm = { name ->
-                renaming = false
-                if (name.isNotBlank()) fleetScope.launch { store.rename(active.id, name.trim()) }
-            },
-        )
-    }
-    if (confirmDelete && active != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete “${active.name}”?") },
-            text = { Text("The profile and its saved calibration are removed from this phone.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    fleetScope.launch {
-                        store.delete(active.id)
-                        // The pre-flight checklist diff is keyed by profile
-                        // id and dies with it (iOS RocketProfileView twin).
-                        preflight?.deleteConfig(active.id)
-                    }
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-        )
-    }
 }
 
 // ── Pieces ──────────────────────────────────────────────────────────────
@@ -1144,6 +1167,7 @@ private fun SyncBadge(state: SyncState) {
         SyncState.Idle -> return
         SyncState.AwaitingSync -> "reading rocket" to tr.statusWarn
         SyncState.NoProfile -> "no profile" to tr.statusIdle
+        is SyncState.NeedsRocket -> "in no rocket" to tr.statusWarn
         SyncState.Syncing -> "sending…" to tr.statusIdle
         SyncState.Synced -> "matches rocket" to tr.statusOk
         is SyncState.Adopted -> "updated from rocket" to tr.statusIdle
@@ -1213,16 +1237,32 @@ private fun CalBanner(label: String, advisory: CalAdvisory, onImport: (() -> Uni
 }
 
 /**
- * The profile's app-only fields: the descent profile behind the landing
- * prediction and Drift Cast, and the notes. Nothing here is sent to the rocket,
- * so they stay editable whatever the flight computer is doing.
+ * The rocket's app-only fields (docs/plans/rockets-and-devices.md): the
+ * descent profile behind the landing prediction, the voice callouts and Drift
+ * Cast, and the notes.  They belong to the ROCKET, not to a board's settings
+ * set, and nothing here is sent to a board, so they stay editable whatever
+ * the flight computer is doing.
  */
 @Composable
 private fun AppOnlySections(
-    active: RocketProfile,
-    edit: (ConfigGroup?, (RocketProfile) -> RocketProfile) -> Unit,
+    rocket: com.tinkerbug.tinkerrocket.session.Rocket,
+    store: RocketProfileStore,
+    fleetScope: CoroutineScope,
 ) {
-    // ── Recovery — app-side landing prediction, nothing on the wire ──
+    RocketRecoverySection(rocket) { mutate -> fleetScope.launch { store.updateRocket(rocket.id, mutate) } }
+    Section("Notes") {
+        NumField("Notes", rocket.notes, Modifier.fillMaxWidth(), keyboard = KeyboardType.Text) { s ->
+            fleetScope.launch { store.updateRocket(rocket.id) { it.copy(notes = s) } }
+        }
+    }
+}
+
+/** Recovery — app-side landing prediction, nothing on the wire.  Shared with the Rocket screen. */
+@Composable
+internal fun RocketRecoverySection(
+    rocket: com.tinkerbug.tinkerrocket.session.Rocket,
+    edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
+) {
     Section("Recovery") {
         // iOS applyRecoveryConfig validation: rates and the deploy
         // altitude must be > 0 (a rate ≤ 0.1 fps degrades simulateDescent
@@ -1230,17 +1270,17 @@ private fun AppOnlySections(
         // never a negative, which would turn the drag term into thrust
         // and blow the ballistic prediction up.
         FieldRow {
-            NumField("Drogue ft/s", fmtD(active.drogueRateFps), Modifier.weight(1f)) { s ->
+            NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.weight(1f)) { s ->
                 s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit(null) { it.copy(drogueRateFps = v) } }
+                    ?.let { v -> edit { it.copy(drogueRateFps = v) } }
             }
-            NumField("Main ft/s", fmtD(active.mainRateFps), Modifier.weight(1f)) { s ->
+            NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.weight(1f)) { s ->
                 s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit(null) { it.copy(mainRateFps = v) } }
+                    ?.let { v -> edit { it.copy(mainRateFps = v) } }
             }
-            NumField("Main alt ft", fmtD(active.mainDeployAltAglFt), Modifier.weight(1f)) { s ->
+            NumField("Main alt ft", fmtD(rocket.mainDeployAltAglFt), Modifier.weight(1f)) { s ->
                 s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit(null) { it.copy(mainDeployAltAglFt = v) } }
+                    ?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
             }
         }
         Caption(
@@ -1251,9 +1291,9 @@ private fun AppOnlySections(
         // iOS Drag k row — was missing on Android (accidental omission,
         // the other three recovery fields were ported together).
         FieldRow {
-            NumField("Drag k 1/m", fmtD(active.ballisticDragK), Modifier.weight(1f)) { s ->
+            NumField("Drag k 1/m", fmtD(rocket.ballisticDragK), Modifier.weight(1f)) { s ->
                 s.toDoubleOrNull()?.takeIf { it >= 0 }
-                    ?.let { v -> edit(null) { it.copy(ballisticDragK = v) } }
+                    ?.let { v -> edit { it.copy(ballisticDragK = v) } }
             }
         }
         Caption(
@@ -1261,13 +1301,94 @@ private fun AppOnlySections(
                 "(a = −k·|v|·v). ≈0.0005 for typical 54–65 mm airframes; 0 = gravity-only.",
         )
     }
+}
 
-    Section("Notes") {
-        NumField("Notes", active.notes, Modifier.fillMaxWidth(), keyboard = KeyboardType.Text) { s ->
-            edit(null) { it.copy(notes = s) }
+/**
+ * Today's sync section, for a rocket connected directly: status, what was
+ * sent from offline edits, the calibration advisories, the groups the app
+ * cannot verify and Send all.  On the Settings screen and at the top of the
+ * Rockets list (docs/plans/rockets-and-devices.md, "Screens").
+ */
+@Composable
+internal fun RocketSyncSection(
+    syncer: ActiveRocketSyncer,
+    session: DeviceSession?,
+    fleetScope: CoroutineScope,
+    syncState: SyncState = syncer.syncState.collectAsState().value,
+    magAdvisory: CalAdvisory = syncer.magCalAdvisory.collectAsState().value,
+    sensorAdvisory: CalAdvisory = syncer.sensorCalAdvisory.collectAsState().value,
+    sentOffline: List<ConfigGroup> = syncer.sentOfflineGroups.collectAsState().value,
+    unreportedGroups: List<String> = syncer.unreportedGroups.collectAsState().value,
+    showBadge: Boolean = false,
+) {
+    val connected by (
+        session?.isConnected ?: kotlinx.coroutines.flow.MutableStateFlow(false)
+        ).collectAsState()
+    if (session == null || session.isBaseStation || !connected) return
+    if (showBadge) SyncBadge(syncState)
+    if (sentOffline.isNotEmpty()) {
+        Card {
+            Text(
+                "Sent changes made offline: " +
+                    sentOffline.joinToString(", ") { com.tinkerbug.tinkerrocket.session.ConfigGroups.label(it) } + ".",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+    CalBanner("Mag cal", magAdvisory, onImport = {
+        fleetScope.launch { syncer.importRocketCalIntoActiveProfile(System.currentTimeMillis()) }
+    })
+    // #1059: the sensor cal can be imported now, like the mag cal above.
+    // Running one is the dashboard's Pad calibration tool (#1600 phase 5),
+    // which saves its result to the active profile itself.
+    CalBanner("Sensor cal", sensorAdvisory, onImport = {
+        fleetScope.launch { syncer.importRocketSensorCalIntoActiveProfile(System.currentTimeMillis()) }
+    })
+    // Only once the board's set is bound: before that there is nothing that
+    // is this board's to send (and Send all does nothing).
+    if (syncState is SyncState.NeedsRocket || syncState is SyncState.AwaitingSync) return
+    // #915: the rocket keeps its own settings unless the user asks
+    // otherwise, so say plainly which ones the app cannot check and put
+    // the deliberate override next to that admission.
+    if (unreportedGroups.isNotEmpty()) {
+        Banner(
+            "Can't verify: " + unreportedGroups.joinToString(", ") +
+                ". This rocket doesn't report them, so they're shown " +
+                "from the profile.",
+            "Send all",
+        ) {
+            fleetScope.launch { syncer.pushProfileToRocket() }
+        }
+    } else {
+        Banner("Settings come from this rocket.", "Send all") {
+            fleetScope.launch { syncer.pushProfileToRocket() }
         }
     }
 }
+
+// The settings screen's field pieces, for the Rocket screens.
+@Composable
+internal fun SettingsSectionCard(title: String, content: @Composable () -> Unit) = Section(title, content)
+
+@Composable
+internal fun SettingsCaption(text: String) = Caption(text)
+
+@Composable
+internal fun SettingsTextField(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onCommit: (String) -> Unit,
+) = NumField(label, value, modifier, keyboard = KeyboardType.Text, onCommit = onCommit)
+
+@Composable
+internal fun SettingsTextPromptDialog(
+    title: String,
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) = TextPromptDialog(title = title, initial = initial, onDismiss = onDismiss, onConfirm = onConfirm)
 
 /**
  * "LoRa off": the out computer's transmitter, so it works whatever the flight

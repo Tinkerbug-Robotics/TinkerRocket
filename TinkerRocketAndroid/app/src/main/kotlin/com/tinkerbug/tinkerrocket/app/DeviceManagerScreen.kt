@@ -39,6 +39,7 @@ import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.NetworkIdentity
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -76,8 +77,15 @@ fun DeviceManagerScreen(
     network: AppNetworkStore,
     fleetScope: CoroutineScope,
     onBack: () -> Unit,
+    /** The rockets, for a flight computer's Rockets section; null leaves it out. */
+    rockets: RocketProfileStore? = null,
+    /** Opens a rocket's screen from that section. */
+    onOpenRocket: ((java.util.UUID) -> Unit)? = null,
 ) {
-    val devices by store.devices.collectAsState()
+    // docs/plans/rockets-and-devices.md: only the boards that have been set
+    // up (linked) here; a device that only connected once is not "mine".
+    val allDevices by store.devices.collectAsState()
+    val devices = allDevices.filter { it.provisioned }
     val fleetDevices by fleet.devices.collectAsState()
     val networkName by network.name.collectAsState()
     val networkId by network.id.collectAsState()
@@ -99,9 +107,12 @@ fun DeviceManagerScreen(
             fleetScope = fleetScope,
             pusher = ::pusher,
             onBack = { detailUnit = null },
+            rockets = rockets,
+            onOpenRocket = onOpenRocket,
         )
         return
     }
+    androidx.activity.compose.BackHandler(onBack = onBack)
 
     val mismatched = if (networkId > 0) devices.filter { it.effectiveNetworkID != networkId } else emptyList()
     var editingNetwork by remember { mutableStateOf(false) }
@@ -164,8 +175,8 @@ fun DeviceManagerScreen(
                 Text("Devices", style = MaterialTheme.typography.titleMedium)
                 if (devices.isEmpty()) {
                     Text(
-                        "No devices yet. Scan and connect to a rocket or base station " +
-                            "and it will appear here.",
+                        "No devices yet. Scan and connect to a rocket or base station, " +
+                            "set it up, and it will appear here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -345,7 +356,10 @@ private fun KnownDeviceDetail(
     fleetScope: CoroutineScope,
     pusher: (String) -> DeviceSession?,
     onBack: () -> Unit,
+    rockets: RocketProfileStore? = null,
+    onOpenRocket: ((java.util.UUID) -> Unit)? = null,
 ) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val devices by store.devices.collectAsState()
     val rec = devices.firstOrNull { it.unitID == unitID }
@@ -436,6 +450,48 @@ private fun KnownDeviceDetail(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        // docs/plans/rockets-and-devices.md: a flight computer's rockets, and
+        // the one it flies in now (its board holds one settings set: the last
+        // rocket it was in).
+        if (rec.deviceType == BleDeviceType.ROCKET && rockets != null) {
+            val rocketList by rockets.rockets.collectAsState()
+            val profiles by rockets.profiles.collectAsState()
+            val boardMap by rockets.rocketOfBoardMap.collectAsState()
+            val inRockets = rocketList.filter { r ->
+                profiles.any { it.rocketId == r.id && it.lastUsedUnitID == unitID }
+            }
+            Card {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Rockets", style = MaterialTheme.typography.titleMedium)
+                    if (inRockets.isEmpty()) {
+                        Text(
+                            "In no rocket. Add it to one from Rockets, or it asks for one at its " +
+                                "next connect.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    inRockets.forEach { r ->
+                        val now = boardMap[unitID] == r.id
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .let { m -> onOpenRocket?.let { open -> m.clickable { open(r.id) } } ?: m }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(r.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (now) "Flies in it now" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (now) tr.statusOk else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }

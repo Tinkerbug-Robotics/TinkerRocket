@@ -121,42 +121,44 @@ fun DriftCastScreen(container: AppContainer, onBack: () -> Unit) {
             .apply()
     }
 
-    // Seed the descent fields from the active profile once (iOS
-    // seedFromActiveProfile); the write-back guard below swallows the echo.
+    // Seed the descent fields from the active ROCKET once (iOS
+    // seedFromActiveProfile; recovery lives on the rocket since
+    // docs/plans/rockets-and-devices.md); the write-back guard below swallows
+    // the echo.
+    val store = container.profileStore
     LaunchedEffect(Unit) {
-        container.profileStore.activeProfile?.let { p ->
-            drogueRate = fmtD(p.drogueRateFps)
-            mainRate = fmtD(p.mainRateFps)
-            mainDeploy = fmtD(p.mainDeployAltAglFt)
+        store.activeRocket?.let { r ->
+            drogueRate = fmtD(r.drogueRateFps)
+            mainRate = fmtD(r.mainRateFps)
+            mainDeploy = fmtD(r.mainDeployAltAglFt)
         }
     }
 
-    // #191: valid descent-field edits flow back into the active profile.
+    // #191: valid descent-field edits flow back into the active rocket.
     fun writeBack(value: String, get: (Double) -> Boolean, set: (Double) -> Unit) {
         val v = value.toDoubleOrNull() ?: return
         if (v <= 0) return
         if (get(v)) return // same-value guard
         set(v)
     }
+    fun updateActiveRocket(mutate: (com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) {
+        store.activeRocket?.let { r ->
+            container.fleetScope.launch { store.updateRocket(r.id, mutate) }
+        }
+    }
     LaunchedEffect(drogueRate) {
-        writeBack(drogueRate, { container.profileStore.activeProfile?.drogueRateFps == it }) { v ->
-            container.profileStore.activeProfile?.let { p ->
-                container.fleetScope.launch { container.profileStore.update(p.id) { it.copy(drogueRateFps = v) } }
-            }
+        writeBack(drogueRate, { store.activeRocket?.drogueRateFps == it }) { v ->
+            updateActiveRocket { it.copy(drogueRateFps = v) }
         }
     }
     LaunchedEffect(mainRate) {
-        writeBack(mainRate, { container.profileStore.activeProfile?.mainRateFps == it }) { v ->
-            container.profileStore.activeProfile?.let { p ->
-                container.fleetScope.launch { container.profileStore.update(p.id) { it.copy(mainRateFps = v) } }
-            }
+        writeBack(mainRate, { store.activeRocket?.mainRateFps == it }) { v ->
+            updateActiveRocket { it.copy(mainRateFps = v) }
         }
     }
     LaunchedEffect(mainDeploy) {
-        writeBack(mainDeploy, { container.profileStore.activeProfile?.mainDeployAltAglFt == it }) { v ->
-            container.profileStore.activeProfile?.let { p ->
-                container.fleetScope.launch { container.profileStore.update(p.id) { it.copy(mainDeployAltAglFt = v) } }
-            }
+        writeBack(mainDeploy, { store.activeRocket?.mainDeployAltAglFt == it }) { v ->
+            updateActiveRocket { it.copy(mainDeployAltAglFt = v) }
         }
     }
 

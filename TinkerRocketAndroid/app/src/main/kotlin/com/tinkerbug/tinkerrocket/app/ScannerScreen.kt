@@ -72,8 +72,9 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
 
 /**
  * The top screen, mirroring the iOS layout (design pass 2026-07-30, iOS =
- * reference): stacked full-width semantic buttons (Saved Flights / My
- * Devices / Reverse Drift Cast), the Scan button + dot-status pill, and the
+ * reference): stacked full-width semantic buttons (Rockets / My Devices /
+ * Saved Flights / Preflight Checklist / Reverse Drift Cast), the Scan button
+ * + dot-status pill, and the
  * Available Devices card whose rows are the connect controls — with the
  * Virtual Rocket as the last row of the card, because it connects like a
  * device.  Android-only content keeps its place: the update banner (sideload
@@ -88,6 +89,7 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
 fun ScannerScreen(
     fleet: FleetManager<DeviceSession>,
     onDemo: () -> Unit,
+    onRockets: () -> Unit = {},
     onMyDevices: () -> Unit = {},
     onSavedFlights: () -> Unit = {},
     onDriftCast: () -> Unit = {},
@@ -162,13 +164,19 @@ fun ScannerScreen(
             }
         }
 
+        // docs/plans/rockets-and-devices.md: Rockets at the top, then My
+        // Devices (the boards), then the rest.
         TrActionButton(
-            "Saved Flights", tr.savedFlights, onSavedFlights,
-            icon = Icons.Filled.Inventory2,
+            "Rockets", tr.deviceRocket, onRockets,
+            icon = Icons.Filled.RocketLaunch,
         )
         TrActionButton(
             "My Devices", tr.myDevices, onMyDevices,
             icon = Icons.AutoMirrored.Filled.ListAlt,
+        )
+        TrActionButton(
+            "Saved Flights", tr.savedFlights, onSavedFlights,
+            icon = Icons.Filled.Inventory2,
         )
         // Master pre-flight checklist: the template every rocket's checklist
         // starts from, editable with no device connected (build it at home,
