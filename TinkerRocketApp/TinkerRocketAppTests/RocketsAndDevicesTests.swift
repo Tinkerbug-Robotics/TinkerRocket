@@ -351,6 +351,36 @@ final class RocketsAndDevicesTests: XCTestCase {
                        "B's values survive the board's older readback")
     }
 
+    /// A group sent earlier in this connection is the board's value now, but
+    /// its readback still holds the older one: a never-read set in the rocket
+    /// the board moves to takes the sent value from the set it left.
+    func testMovingToANeverReadSetKeepsWhatWasSentThisConnection() throws {
+        let store = makeStore()
+        let a = store.addRocket(name: "A")
+        let b = store.addRocket(name: "B")
+        store.moveBoard("BOARD1", to: a.id)
+        let inA = try XCTUnwrap(store.settings(rocketId: a.id, unitID: "BOARD1"))
+        store.markSyncedWithBoard(inA.id)
+        store.updateOffline(inA.id) { $0.pidKp = 0.66 }   // sent at connect
+
+        let device = makeRocketDevice { _ in }
+        let syncer = ActiveRocketSyncer()
+        syncer.attach(device: device, store: store)
+        var cfg = RocketConfig()
+        cfg.pidKp = 0.11
+        device.rocketConfig = cfg
+        device.unitID = "BOARD1"
+        settleMainQueue()
+        XCTAssertEqual(syncer.sentOfflineGroups, [ConfigGroup.pid.label])
+
+        store.addBoard("BOARD1", to: b.id)                 // never read
+        store.moveBoard("BOARD1", to: b.id)
+        settleMainQueue()
+        XCTAssertEqual(store.activeProfile?.rocketId, b.id)
+        XCTAssertEqual(store.activeProfile?.pidKp, 0.66,
+                       "B reads what the board holds now, not its stale readback")
+    }
+
     // MARK: - Fixtures
 
     private func json(_ p: RocketProfile) throws -> [String: Any] {

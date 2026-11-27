@@ -113,6 +113,9 @@ final class ActiveRocketSyncer: ObservableObject {
     /// rocket is the user moving the board.
     private var boundRocketId: UUID?
 
+    /// While the board moves between rockets: the settings set it leaves.
+    private var leavingSettings: RocketProfile?
+
     private weak var device: BLEDevice?
     private weak var store: RocketProfileStore?
     private var cancellables = Set<AnyCancellable>()
@@ -286,7 +289,11 @@ final class ActiveRocketSyncer: ObservableObject {
         antennaAdopt = nil
         createdProfileName = nil
         sentOfflineGroups = []
+        // The settings the board leaves: what it holds now for the groups
+        // already sent this attach (see bindProfileToBoard).
+        leavingSettings = store.activeProfile
         onReadyToSync()
+        leavingSettings = nil
     }
 
     private func handleActiveProfileSwitch() {
@@ -358,6 +365,17 @@ final class ActiveRocketSyncer: ObservableObject {
             return false
         }
         boundRocketId = rid
+
+        // Moved while attached into a set never read from it: the groups sent
+        // this attach are what the board holds now, but its readback predates
+        // those sends, so they come from the set it left, not the readback.
+        if let left = leavingSettings, left.id != settings.id,
+           settings.boardReadAt == nil, settings.pendingGroups.isEmpty,
+           !protectedGroups.isEmpty {
+            var merged = settings
+            for g in protectedGroups { g.copy(from: left, into: &merged) }
+            if merged != settings { store.update(settings.id) { $0 = merged } }
+        }
 
         // Settings never read from a board and owing it nothing: this connect
         // reads them in whole, so listing every group as "changed" would be
