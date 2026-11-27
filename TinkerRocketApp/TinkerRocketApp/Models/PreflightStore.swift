@@ -265,14 +265,17 @@ final class PreflightStore: ObservableObject {
                 extras.append(e)
             }
         }
-        if !extras.isEmpty {
+        // Keyed on any pending extra, not only new ones: after an interrupted
+        // run the menu already holds them, and the untouched rockets still
+        // need fixing (Android does the same).
+        if !extraIds.isEmpty {
             let originalIds = original.items.map(\.id)
             let untouched = Set(rocketIds).union(configs.keys)
                 .filter { orders[$0] == nil && configs[$0]?.assignedIds == nil }
             for rid in untouched.sorted(by: { $0.uuidString < $1.uuidString }) {
                 mutateConfig(rid) { $0.assignedIds = originalIds }
             }
-            mutateMaster { $0.items += extras }
+            if !extras.isEmpty { mutateMaster { $0.items += extras } }
         }
 
         for c in pending {
