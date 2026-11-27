@@ -618,8 +618,10 @@ private struct SettingsContent: View {
 
         // Three rockets, one base station: each rocket transmits in its own
         // third of the 500 ms period. Next to link mode because it only
-        // applies in one of them.
-        if device.isBaseStation {
+        // applies in one of them: hidden while hopping, where the base station
+        // never assigns slots and the rocket refuses them. The setting is kept
+        // and shows again on Fixed Channel.
+        if device.isBaseStation && !linkModeHopping {
             Section(header: Text("Transmit Slots"), footer: Text(txSlotsFooter)) {
                 Toggle("Transmit Slots", isOn: txSlotsBinding)
                     .disabled(!txSlotsSupported || !device.isConnected)
@@ -2263,9 +2265,6 @@ private struct SettingsContent: View {
             return "This base station\u{2019}s firmware doesn\u{2019}t support transmit slots. Update it to use this."
         }
         let when = "Slots only apply in fixed-frequency mode at SF8."
-        if txSlotsOn && linkModeHopping {
-            return "On, but not in effect while hopping. " + when
-        }
         if txSlotsOn, let sf = device.rocketConfig?.loraSF, sf != 8 {
             return "On, but not in effect at SF\(sf). " + when
         }
