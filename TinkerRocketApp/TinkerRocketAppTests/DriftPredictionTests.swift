@@ -3,7 +3,7 @@ import XCTest
 
 /// Drift Prediction (docs/plans/rockets-and-devices.md): the forward descent
 /// with free fall before the drogue opens, the rocket's new recovery fields,
-/// and the labels. Android twin: DriftPredictionTest.kt.
+/// the live prediction's use of the drogue deploy, and the labels. Android twin: DriftPredictionTest.kt.
 final class DriftPredictionTests: XCTestCase {
 
     private let g = 9.80665
@@ -136,6 +136,86 @@ final class DriftPredictionTests: XCTestCase {
         XCTAssertEqual(RecoveryFields.lateDrogueStart(apogeeFt: 3000), 1500)
         XCTAssertEqual(RecoveryFields.lateDrogueStart(apogeeFt: 2950), 1500)
         XCTAssertEqual(RecoveryFields.lateDrogueStart(apogeeFt: 1230), 600)
+    }
+
+    // MARK: - Live landing prediction
+
+    private let k = 5e-4
+
+    private func liveProfile() -> RocketProfile {
+        var p = RocketProfile.makeDefault(name: "T")
+        p.drogueRateFps = 60
+        p.mainRateFps = 12
+        p.mainDeployAltAglFt = 700
+        p.ballisticDragK = 5e-4
+        return p
+    }
+
+    private func live(alt: Double, vU: Double, drogueAt: Double?) -> [TrackPoint] {
+        simulateDescentForLanding(startLat: 38, startLon: -75, currentAltAglFt: alt,
+                                  observedVerticalRateMps: vU, profile: liveProfile(),
+                                  wind: uniformWind(kts: 12, fromDeg: 300),
+                                  drogueDeployAglFt: drogueAt, dragK: k)
+    }
+
+    func testWithNoDrogueDeployTheLiveDescentIsUnchanged() {
+        // The observed rate stands in for the drogue rate above the main, as before.
+        let fps = 20 * 3.28084
+        XCTAssertEqual(live(alt: 2500, vU: -20, drogueAt: nil).last!.timeS,
+                       1800 / fps + 700.0 / 12, accuracy: 1e-6)
+        XCTAssertEqual(live(alt: 2500, vU: 0, drogueAt: nil).last!.timeS,
+                       1800.0 / 60 + 700.0 / 12, accuracy: 1e-6)
+    }
+
+    func testAboveALateDrogueTheRocketKeepsFallingFree() {
+        let fromRest = live(alt: 2500, vU: 0, drogueAt: 1500).last!.timeS
+        XCTAssertEqual(fromRest, freeFallTimeS(distanceM: ftToM(1000), dragK: k) + 800.0 / 60 + 700.0 / 12,
+                       accuracy: 1e-6)
+
+        // Already falling at 40 m/s: the fall continues from the equivalent origin.
+        let s0 = equivalentFreeFallFt(fallRateMps: 40, dragK: k)
+        let fast = live(alt: 2500, vU: -40, drogueAt: 1500).last!.timeS
+        let freeFall = freeFallTimeS(distanceM: ftToM(1000 + s0), dragK: k)
+                     - freeFallTimeS(distanceM: ftToM(s0), dragK: k)
+        XCTAssertEqual(fast, freeFall + 800.0 / 60 + 700.0 / 12, accuracy: 1e-6)
+        XCTAssertLessThan(fast, fromRest)
+    }
+
+    func testBelowTheDrogueDeployTheObservedRateStillWins() {
+        let fps = 20 * 3.28084
+        XCTAssertEqual(live(alt: 1200, vU: -20, drogueAt: 1500).last!.timeS,
+                       500 / fps + 700.0 / 12, accuracy: 1e-6)
+    }
+
+    func testTheEquivalentFallDistanceRoundTrips() {
+        for v0 in [5.0, 40.0, 100.0] {
+            let s = ftToM(equivalentFreeFallFt(fallRateMps: v0, dragK: k))
+            XCTAssertEqual((g / k * (1 - exp(-2 * k * s))).squareRoot(), v0, accuracy: 1e-6)
+        }
+        XCTAssertEqual(ftToM(equivalentFreeFallFt(fallRateMps: 10, dragK: 0)), 100 / (2 * g), accuracy: 1e-9)
+        XCTAssertEqual(equivalentFreeFallFt(fallRateMps: -5, dragK: k), 0)
+        // At or past terminal speed (about 140 m/s at k = 0.0005) it is capped.
+        let capped = equivalentFreeFallFt(fallRateMps: 500, dragK: k)
+        XCTAssertTrue(capped.isFinite)
+        XCTAssertEqual(capped, equivalentFreeFallFt(fallRateMps: (0.999 * g / k).squareRoot(), dragK: k),
+                       accuracy: 1e-6)
+    }
+
+    func testCoastWithALateDrogueComesDownSooner() {
+        func cast(_ drogueAt: Double?) -> (track: [TrackPoint], descent: [TrackPoint]) {
+            simulateAscentThenDescent(startLat: 38, startLon: -75, currentAltAglFt: 1500,
+                                      velocityENUMps: (e: 5, n: 0, u: 80), profile: liveProfile(),
+                                      dragK: k, wind: uniformWind(kts: 12, fromDeg: 300),
+                                      drogueDeployAglFt: drogueAt)
+        }
+        let atApogee = cast(nil)
+        let apogee = atApogee.descent.first!.altAglFt
+        XCTAssertGreaterThan(apogee, 1600, "the coast climbs past the late drogue")
+        XCTAssertEqual(atApogee.descent.last!.timeS, (apogee - 700) / 60 + 700.0 / 12, accuracy: 1e-6,
+                       "no drogue deploy: drogue rate from apogee, as before")
+        let late = cast(1500)
+        XCTAssertEqual(late.descent.first!.altAglFt, apogee)
+        XCTAssertLessThan(late.descent.last!.timeS, atApogee.descent.last!.timeS)
     }
 
     // MARK: - Labels

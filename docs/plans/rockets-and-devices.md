@@ -242,7 +242,7 @@ connected.
 
 `apogeeAglFt` (default 3000) and `drogueDeployAltAglFt` (absent = at apogee), in the table above. Tolerant
 decode: a missing key reads as its default. They are not copied into board settings sets: nothing on a board
-reads them, and the live landing predictor keeps using what the flight shows.
+reads them. The live landing prediction reads the drogue deploy from the active board's rocket (below).
 
 ### Descent model (forward: apogee to the ground)
 
@@ -262,6 +262,33 @@ reads them, and the live landing predictor keeps using what the flight shows.
 `predictLanding(launchLat, launchLon, apogee, drogueDeploy, drogueRate, mainRate, mainDeploy, dragK,
 launchTimeUTC)` returns the landing point, the track (apogee first), the wind profile, distance (m) and bearing
 (deg) from the pad, and the descent time (s). The descent itself is a pure function, for tests.
+
+### Live landing prediction (user, 2026-11-27)
+
+The in-flight prediction uses the rocket's drogue deploy and drag k as well (absent drogue deploy = today's
+behavior exactly).
+
+- `simulateDescent` takes an optional free-fall origin, `freeFallFromAglFt` (default: the start altitude): the
+  altitude from which the rocket would have fallen from rest. Free-fall layer times use it in place of the
+  apogee: t(origin - lo) - t(origin - hi).
+- The descent wrapper (`simulateDescentForLanding`) takes `drogueDeployAglFt` and `dragK`. The rocket is
+  **falling free** when its altitude is above both the drogue deploy and the main deploy. Then:
+  - the observed fall rate is NOT used as the drogue rate (it is free-fall speed); the profile rates apply below;
+  - the free-fall origin is the current altitude plus the distance a fall from rest takes to reach the observed
+    fall speed v0 (m/s): s0 = -ln(1 - k*v0^2/g)/(2k), with k*v0^2/g capped at 0.999 (a reading at or above
+    terminal speed); with k = 0, s0 = v0^2/(2g). v0 below 0 counts as 0.
+  Otherwise (drogue or main open) the observed-rate override is as today.
+- Coast (ascent then descent): the descent from the predicted apogee passes the drogue deploy and the same drag k
+  the ascent uses (so the k ± 50% spread covers the free fall too), observed rate 0, so the free fall starts from
+  rest at apogee.
+- Which rocket: the active board's (`rocketId` of the active settings set). The prediction never guesses a
+  deployment from telemetry: altitude alone decides.
+
+Tests (both platforms): no drogue deploy gives exactly today's tracks (descent and coast); above a late drogue the
+descent time is the free fall from the equivalent origin plus drogue and main; a faster observed fall lands
+sooner than one from rest; below the drogue deploy the observed rate still replaces the drogue rate; the
+equivalent distance round-trips (the speed reached after s0 from rest is v0) and is capped at terminal speed;
+coast with a late drogue has a shorter descent than with the drogue at apogee.
 
 ### Screen
 

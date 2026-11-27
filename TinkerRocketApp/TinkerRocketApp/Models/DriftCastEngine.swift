@@ -325,6 +325,9 @@ func freeFallTimeS(distanceM: Double, dragK: Double) -> Double {
 ///
 /// - Parameters:
 ///   - direction: "forward" (apogee → ground, drift downwind) or "reverse" (ground → apogee, walk upwind)
+///   - freeFallFromAglFt: where the free fall started from rest (default: the
+///     start altitude). The live prediction sets it above the rocket when the
+///     rocket is already falling fast (see equivalentFreeFallFt).
 func simulateDescent(
     startLat: Double,
     startLon: Double,
@@ -335,7 +338,8 @@ func simulateDescent(
     windProfile: WindProfile,
     direction: String = "forward",
     drogueDeployAglFt: Double? = nil,
-    dragK: Double = 0
+    dragK: Double = 0,
+    freeFallFromAglFt: Double? = nil
 ) -> [TrackPoint] {
     // Guard against division by zero in descent rate
     guard drogueRateFps > 0.1 && mainRateFps > 0.1 else {
@@ -348,13 +352,15 @@ func simulateDescent(
     let steps = buildAltSteps(lowFt: 0, highFt: apogeeAglFt, stepFt: layerThicknessFt,
                               splitsFt: splits)
 
+    let fallOriginFt = max(freeFallFromAglFt ?? apogeeAglFt, apogeeAglFt)
+
     /// Seconds spent falling through [lo, hi] (ft AGL).
     func layerTimeS(_ lo: Double, _ hi: Double) -> Double {
         let mid = (lo + hi) / 2.0
         if mid <= mainDeployAglFt { return (hi - lo) / mainRateFps }
         if let d = drogueAt, mid > d {
-            return freeFallTimeS(distanceM: ftToM(apogeeAglFt - lo), dragK: dragK)
-                 - freeFallTimeS(distanceM: ftToM(apogeeAglFt - hi), dragK: dragK)
+            return freeFallTimeS(distanceM: ftToM(fallOriginFt - lo), dragK: dragK)
+                 - freeFallTimeS(distanceM: ftToM(fallOriginFt - hi), dragK: dragK)
         }
         return (hi - lo) / drogueRateFps
     }
