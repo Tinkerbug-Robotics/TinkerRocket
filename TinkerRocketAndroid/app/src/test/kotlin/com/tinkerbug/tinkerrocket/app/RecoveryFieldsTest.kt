@@ -7,17 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.session.Rocket
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -27,8 +23,9 @@ import java.time.ZonedDateTime
 
 /**
  * The rocket's Recovery fields (docs/plans/rockets-and-devices.md, "Rocket
- * page"): the spec's order, and the Drogue at Apogee switch, whose Drogue
- * Deploy field shows only when it is off and starts at half the apogee.
+ * page and board settings"): Apogee, Drogue Rate, Main Deploy, Main Rate,
+ * Drag k — and no drogue deploy (drogues open at apogee).  Drift
+ * Prediction's Rocket card shows the same fields without Drag k.
  */
 @RunWith(AndroidJUnit4::class)
 class RecoveryFieldsTest {
@@ -37,10 +34,10 @@ class RecoveryFieldsTest {
 
     private var rocket by mutableStateOf(Rocket.makeDefault("Atlas", nowMs = 0).copy(apogeeAglFt = 2950.0))
 
-    private fun show() {
+    private fun show(showDragK: Boolean = true) {
         compose.setContent {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RocketRecoveryFields(rocket) { mutate -> rocket = mutate(rocket) }
+                RocketRecoveryFields(rocket, { mutate -> rocket = mutate(rocket) }, showDragK)
             }
         }
     }
@@ -51,40 +48,31 @@ class RecoveryFieldsTest {
     private fun left(text: String): Float =
         compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
 
-    @Test
-    fun theDrogueAtApogeeSwitch_showsTheDeployFieldOnlyWhenOff() {
-        show()
-        val switch = compose.onNode(isToggleable())
-        switch.assertIsOn()
-        assertEquals(0, compose.onAllNodesWithText("Drogue deploy ft AGL", useUnmergedTree = true).fetchSemanticsNodes().size)
-
-        switch.performClick()
-        compose.waitForIdle()
-        switch.assertIsOff()
-        // Half the 2950 ft apogee, rounded to 100 ft.
-        assertEquals(1500.0, rocket.drogueDeployAltAglFt!!, 0.0)
-        compose.onNodeWithText("Drogue deploy ft AGL", useUnmergedTree = true).fetchSemanticsNode()
-        compose.onNodeWithText("1500").fetchSemanticsNode()
-
-        switch.performClick()
-        compose.waitForIdle()
-        assertNull(rocket.drogueDeployAltAglFt)
-        assertEquals(0, compose.onAllNodesWithText("Drogue deploy ft AGL", useUnmergedTree = true).fetchSemanticsNodes().size)
-    }
+    private fun count(text: String) =
+        compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().size
 
     @Test
-    fun theFields_followTheSpecsOrder() {
-        rocket = rocket.copy(drogueDeployAltAglFt = 1200.0)
+    fun theFields_followTheSpecsOrder_withNoDrogueDeploy() {
         show()
-        val order = listOf(
-            "Apogee ft AGL", "Drogue at Apogee", "Drogue deploy ft AGL", "Drogue ft/s",
-            "Main deploy ft AGL", "Drag k 1/m",
-        ).map(::top)
-        assertEquals(order.sorted(), order)
-        assertTrue("each on its own line", order.zipWithNext().all { (a, b) -> a < b })
+        val order = listOf("Apogee ft AGL", "Drogue ft/s", "Main deploy ft AGL", "Drag k 1/m").map(::top)
+        assertTrue("each on its own line, in order", order.zipWithNext().all { (a, b) -> a < b })
         // Main Deploy, then Main Rate, on one line.
         assertEquals(top("Main deploy ft AGL"), top("Main ft/s"), 1f)
         assertTrue(left("Main deploy ft AGL") < left("Main ft/s"))
+        // No drogue deploy, no switch.
+        assertEquals(0, count("Drogue deploy ft AGL"))
+        assertEquals(0, count("Drogue at Apogee"))
+        assertEquals(0, compose.onAllNodes(isToggleable()).fetchSemanticsNodes().size)
+        compose.onNodeWithText("2950").fetchSemanticsNode()
+    }
+
+    @Test
+    fun driftPredictionsRocketCard_leavesOutDragK() {
+        show(showDragK = false)
+        assertEquals(0, count("Drag k 1/m"))
+        for (label in listOf("Apogee ft AGL", "Drogue ft/s", "Main deploy ft AGL", "Main ft/s")) {
+            assertEquals(label, 1, count(label))
+        }
     }
 
     @Test

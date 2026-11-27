@@ -1288,42 +1288,31 @@ internal fun RocketRecoverySection(
     }
 }
 
-/** The Recovery section's footer (docs/plans/rockets-and-devices.md, "Rocket page"). */
+/** The Recovery section's footer (docs/plans/rockets-and-devices.md, "Rocket page and board settings"). */
 internal const val RECOVERY_FOOTER =
-    "For landing predictions; kept in the app. Before the drogue opens the rocket falls " +
-        "with Drag k (about 0.0005 for 54 to 65 mm; 0 = no drag)."
+    "For landing predictions; kept in the app. Drag k is for the coast to apogee " +
+        "(about 0.0005 for 54 to 65 mm; 0 = no drag)."
 
 /**
- * The rocket's descent figures, in the spec's order: Apogee, Drogue at Apogee,
- * Drogue Deploy (only when the drogue opens below apogee), Drogue Rate, Main
- * Deploy, Main Rate, Drag k.
+ * The rocket's descent figures, in the spec's order: Apogee, Drogue Rate,
+ * Main Deploy, Main Rate, and Drag k when [showDragK] (the Recovery section;
+ * Drift Prediction's Rocket card leaves it out: drogues open at apogee and
+ * nothing there falls freely).
  *
  * iOS applyRecoveryConfig validation: apogee, rates and the main deploy must
  * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is");
- * the drogue deploy and drag k accept 0 but never a negative — a negative k
- * would turn the drag term into thrust.
+ * drag k accepts 0 (gravity-only) but never a negative, which would turn the
+ * drag term into thrust and blow the ballistic prediction up.
  */
 @Composable
 internal fun RocketRecoveryFields(
     rocket: com.tinkerbug.tinkerrocket.session.Rocket,
     edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
+    showDragK: Boolean = true,
 ) {
     FieldRow {
         NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.weight(1f)) { s ->
             s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(apogeeAglFt = v) } }
-        }
-    }
-    ToggleRow("Drogue at Apogee", rocket.drogueDeployAltAglFt == null) { atApogee ->
-        edit {
-            it.copy(drogueDeployAltAglFt = if (atApogee) null else com.tinkerbug.tinkerrocket.session.Rocket.drogueDeployStartFt(it.apogeeAglFt))
-        }
-    }
-    rocket.drogueDeployAltAglFt?.let { drogueFt ->
-        FieldRow {
-            NumField("Drogue deploy ft AGL", fmtD(drogueFt), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it >= 0 }
-                    ?.let { v -> edit { it.copy(drogueDeployAltAglFt = v) } }
-            }
         }
     }
     FieldRow {
@@ -1339,9 +1328,11 @@ internal fun RocketRecoveryFields(
             s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
         }
     }
-    FieldRow {
-        NumField("Drag k 1/m", fmtD(rocket.ballisticDragK), Modifier.weight(1f)) { s ->
-            s.toDoubleOrNull()?.takeIf { it >= 0 }?.let { v -> edit { it.copy(ballisticDragK = v) } }
+    if (showDragK) {
+        FieldRow {
+            NumField("Drag k 1/m", fmtD(rocket.ballisticDragK), Modifier.weight(1f)) { s ->
+                s.toDoubleOrNull()?.takeIf { it >= 0 }?.let { v -> edit { it.copy(ballisticDragK = v) } }
+            }
         }
     }
 }

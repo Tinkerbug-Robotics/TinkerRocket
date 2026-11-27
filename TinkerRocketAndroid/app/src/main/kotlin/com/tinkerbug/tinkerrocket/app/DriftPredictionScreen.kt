@@ -112,7 +112,7 @@ import java.util.UUID
  * which save to the rocket (with no rockets they stand alone, unsaved).
  * Launch: the pad and the launch time.  Predict fetches the Open-Meteo
  * forecast for that hour (UTC) and casts the descent from an apogee
- * straight over the pad.
+ * straight over the pad, the drogue open from apogee down to the main.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -333,7 +333,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
                     }
                     // Keyed on the rocket so its fields re-seed on a switch.
                     androidx.compose.runtime.key(savedRocket?.id) {
-                        RocketRecoveryFields(rocket, editRocket)
+                        RocketRecoveryFields(rocket, editRocket, showDragK = false)
                     }
                 }
             }
@@ -379,11 +379,9 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
                                 predictLanding(
                                     launchLat = lat, launchLon = lon,
                                     apogeeAglFt = r.apogeeAglFt,
-                                    drogueDeployAglFt = r.drogueDeployAltAglFt,
                                     drogueRateFps = r.drogueRateFps,
                                     mainRateFps = r.mainRateFps,
                                     mainDeployAglFt = r.mainDeployAltAglFt,
-                                    dragK = r.ballisticDragK,
                                     launchTimeUtcMs = at,
                                 )
                             }

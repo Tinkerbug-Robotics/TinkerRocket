@@ -75,8 +75,7 @@ import java.util.Locale
  *
  * A guidance tool: opened from the Guidance section of a board's settings
  * (docs/plans/rockets-and-devices.md, "Drift Prediction"), seeded from that
- * board's rocket ([rocketId]; the active rocket when null), whose drogue
- * deploy and drag k shape the layer times.  Inputs persist across sessions
+ * board's rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
  * (iOS @AppStorage); valid apogee and descent-field edits write back into
  * that rocket (#191), with a same-value guard against the seed echo.
  */
@@ -360,9 +359,6 @@ fun DriftCastScreen(
                     onClick = {
                         computing = true
                         errorMessage = null
-                        // The rocket's drogue deploy and drag k shape the
-                        // layer times (docs/plans/rockets-and-devices.md).
-                        val rocket = targetRocket()
                         scope.launch {
                             val outcome = withContext(Dispatchers.IO) {
                                 when (
@@ -383,8 +379,6 @@ fun DriftCastScreen(
                                         mainDeployAglFt = mainDeploy.toDouble(),
                                         windProfile = w.profile,
                                         maxSteeringDeg = maxSteering.toDouble(),
-                                        drogueDeployAglFt = rocket?.drogueDeployAltAglFt,
-                                        dragK = rocket?.ballisticDragK ?: 0.0,
                                     )
                                 }
                             }
