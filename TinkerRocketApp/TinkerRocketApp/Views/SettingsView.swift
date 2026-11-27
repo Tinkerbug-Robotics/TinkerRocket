@@ -127,6 +127,8 @@ private struct SettingsContent: View {
     @State private var sMainRate = ""
     @State private var sMainDeployAlt = ""
     @State private var sDragK = ""
+    @State private var sApogee = ""
+    @State private var sDrogueDeploy = ""
 
     // GNSS antenna offset (cmd 81), in the board's own axes, edited as
     // strings and sent when the three fields lose focus. `antennaDraft`: the
@@ -293,7 +295,7 @@ private struct SettingsContent: View {
         case guidTiltBoost, guidTiltCoast
         case wpTime(Int), wpAngle(Int)
         case pyroValue(Int)   // ch index 0..3
-        case drogueRate, mainRate, mainDeployAlt, dragK
+        case drogueRate, mainRate, mainDeployAlt, dragK, apogee, drogueDeploy
         case antennaX, antennaY, antennaZ
     }
 
@@ -333,7 +335,7 @@ private struct SettingsContent: View {
              .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast: return .guidance
         case .wpTime, .wpAngle: return .rollWaypoints
         case .pyroValue: return .pyro
-        case .drogueRate, .mainRate, .mainDeployAlt, .dragK: return .recovery
+        case .drogueRate, .mainRate, .mainDeployAlt, .dragK, .apogee, .drogueDeploy: return .recovery
         case .antennaX, .antennaY, .antennaZ: return .antennaOffset
         case nil: return nil
         }
@@ -818,15 +820,24 @@ private struct SettingsContent: View {
     // re-renders next to a focused TextField (#361).
     @ViewBuilder
     private var recoverySection: some View {
-        Section(header: Text("Recovery")) {
+        Section(header: Text("Recovery"), footer: Text(RecoveryFields.footer)) {
+            stringRow("Apogee", text: $sApogee, field: .apogee, unit: "ft", decimal: true)
+            if let r = rocket {
+                Toggle("Drogue at Apogee", isOn: Binding(
+                    get: { r.drogueDeployAltAglFt == nil },
+                    set: { atApogee in
+                        let start = RecoveryFields.lateDrogueStart(apogeeFt: r.apogeeAglFt)
+                        store.updateRocket(r.id) { $0.drogueDeployAltAglFt = atApogee ? nil : start }
+                        sDrogueDeploy = atApogee ? "" : formatInt(start)
+                    }))
+                if r.drogueDeployAltAglFt != nil {
+                    stringRow("Drogue Deploy", text: $sDrogueDeploy, field: .drogueDeploy, unit: "ft", decimal: true)
+                }
+            }
             stringRow("Drogue Rate", text: $sDrogueRate, field: .drogueRate, unit: "fps", decimal: true)
-            stringRow("Main Rate", text: $sMainRate, field: .mainRate, unit: "fps", decimal: true)
             stringRow("Main Deploy", text: $sMainDeployAlt, field: .mainDeployAlt, unit: "ft", decimal: true)
-            Text("Descent profile for the live landing prediction and Drift Prediction: drogue rate above the main-deploy altitude (AGL), main rate below it. Stored per rocket in the app \u{2014} not sent to the flight computer.")
-                .font(.caption).foregroundColor(.secondary)
+            stringRow("Main Rate", text: $sMainRate, field: .mainRate, unit: "fps", decimal: true)
             stringRow("Drag k", text: $sDragK, field: .dragK, unit: "1/m", decimal: true)
-            Text("Quadratic drag coefficient for the coast-to-apogee ballistic prediction (a = \u{2212}k\u{00B7}|v|\u{00B7}v). \u{2248}0.0005 for typical 54\u{2013}65 mm airframes; 0 = gravity-only.")
-                .font(.caption).foregroundColor(.secondary)
         }
     }
 
@@ -1926,6 +1937,8 @@ private struct SettingsContent: View {
         sMainRate = formatInt(r?.mainRateFps ?? p.mainRateFps)
         sMainDeployAlt = formatInt(r?.mainDeployAltAglFt ?? p.mainDeployAltAglFt)
         sDragK = formatDecimal(r?.ballisticDragK ?? p.ballisticDragK)
+        sApogee = formatInt(r?.apogeeAglFt ?? Rocket(name: "").apogeeAglFt)
+        sDrogueDeploy = r?.drogueDeployAltAglFt.map { formatInt($0) } ?? ""
         loadAntennaFields(p.antennaOffset)
         antennaDraft = false
         reloadPyroValueStrings()
@@ -2101,7 +2114,11 @@ private struct SettingsContent: View {
         let mr = parseDouble(sMainRate, fallback: r.mainRateFps)
         let md = parseDouble(sMainDeployAlt, fallback: r.mainDeployAltAglFt)
         let k = parseDouble(sDragK, fallback: r.ballisticDragK)
+        let apo = parseDouble(sApogee, fallback: r.apogeeAglFt)
+        let dd = r.drogueDeployAltAglFt.map { parseDouble(sDrogueDeploy, fallback: $0) }
         store.updateRocket(r.id) {
+            if apo > 0 { $0.apogeeAglFt = apo }
+            if let dd, dd >= 0, $0.drogueDeployAltAglFt != nil { $0.drogueDeployAltAglFt = dd }
             if dr > 0 { $0.drogueRateFps = dr }
             if mr > 0 { $0.mainRateFps = mr }
             if md > 0 { $0.mainDeployAltAglFt = md }
