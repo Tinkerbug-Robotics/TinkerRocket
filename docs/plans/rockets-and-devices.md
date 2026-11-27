@@ -201,15 +201,22 @@ so an edit shows on every rocket using the step.
 - Removing a step from the Step Menu removes it from every rocket's `assignedIds` and checked state.
 - `checked` (the run state) is unchanged.
 
-### Migration (on load, per config, once: when `assignedIds` is absent and any old field is set)
+### Migration (once, at app start, with every rocket's id: `migrateToStepMenu(rocketIds)`)
 
-The old fields were `disabledMasterIds`, `extraItems` and `orderedIds`. A config using any of them:
-1. appends its `extraItems` to the Step Menu **with their ids** (so their checked state still matches);
-2. sets `assignedIds` to the ids of its current effective list in its current order (menu steps not excluded,
-   plus the extras, as `effectiveItems` computed them);
-3. clears the three old fields, and saves both files.
+A config is *pending* when `assignedIds` is absent and any old field (`disabledMasterIds`, `extraItems`,
+`orderedIds`) is set. Until the migration runs, a pending config reads the old way.
 
-A config with none of them (only checked state) keeps `assignedIds` absent.
+1. The **original menu** is the current menu minus every id in any pending config's `extraItems` (this also
+   makes a re-run after an interrupted one correct).
+2. Every pending rocket's order is its old effective list computed against the original menu, so a rocket
+   converted later never picks up another rocket's extras.
+3. If any extras will join the menu, every rocket that is not pending and has no `assignedIds` (no config, or
+   checked state only) gets `assignedIds` = the original menu ids first: a rocket never customized must not
+   start showing another rocket's own steps. With no extras, untouched rockets keep following the menu.
+4. The extras (de-duplicated by id) are appended to the menu **with their ids**, so their checked state still
+   matches; then each pending config gets its order as `assignedIds`, old fields cleared. Menu file first.
+
+A second run does nothing.
 
 ### Tests (both platforms)
 

@@ -168,6 +168,9 @@ final class PreflightStoreTests: XCTestCase {
         try enc.encode(legacy).write(to: tempDir.appendingPathComponent("\(rocket.uuidString).json"))
 
         let store = makeStore()
+        XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["C", "Rail buttons", "A"],
+                       "before the conversion it reads the old way, same order")
+        store.migrateToStepMenu(rocketIds: [rocket])
         XCTAssertEqual(store.effectiveItems(for: rocket).map(\.title), ["C", "Rail buttons", "A"])
         XCTAssertEqual(store.master.items.map(\.title), ["A", "B", "C", "Rail buttons"])
         XCTAssertTrue(store.isChecked(extra.id, for: rocket))
@@ -177,6 +180,43 @@ final class PreflightStoreTests: XCTestCase {
                       && config.orderedIds.isEmpty)
         XCTAssertEqual(makeStore().effectiveItems(for: rocket).map(\.title),
                        ["C", "Rail buttons", "A"], "migrated once, on disk")
+    }
+
+    /// Another rocket's own steps join the menu: a rocket converted after it
+    /// must not pick them up, and rockets never customized (no config, or
+    /// ticks only) keep exactly the menu they had.
+    func testOtherRocketsDoNotGainARocketsOwnSteps() throws {
+        let a = PreflightItem(title: "A"), b = PreflightItem(title: "B")
+        let extra = PreflightItem(title: "Rail buttons")
+        let first = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let later = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let ticksOnly = UUID(), noConfig = UUID()
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        try enc.encode(PreflightMaster(items: [a, b]))
+            .write(to: tempDir.appendingPathComponent("master.json"))
+        try enc.encode(PreflightRocketConfig(profileId: first, extraItems: [extra]))
+            .write(to: tempDir.appendingPathComponent("\(first.uuidString).json"))
+        try enc.encode(PreflightRocketConfig(profileId: later, disabledMasterIds: [a.id]))
+            .write(to: tempDir.appendingPathComponent("\(later.uuidString).json"))
+        try enc.encode(PreflightRocketConfig(profileId: ticksOnly, checked: [a.id.uuidString: Date()]))
+            .write(to: tempDir.appendingPathComponent("\(ticksOnly.uuidString).json"))
+
+        let store = makeStore()
+        store.migrateToStepMenu(rocketIds: [first, later, ticksOnly, noConfig])
+        XCTAssertEqual(store.effectiveItems(for: first).map(\.title), ["A", "B", "Rail buttons"])
+        XCTAssertEqual(store.effectiveItems(for: later).map(\.title), ["B"],
+                       "converted after the first, it does not pick up its extra")
+        XCTAssertEqual(store.effectiveItems(for: ticksOnly).map(\.title), ["A", "B"])
+        XCTAssertTrue(store.isChecked(a.id, for: ticksOnly))
+        XCTAssertEqual(store.effectiveItems(for: noConfig).map(\.title), ["A", "B"])
+        XCTAssertEqual(store.effectiveItems(for: UUID()).map(\.title), ["A", "B", "Rail buttons"],
+                       "a rocket made after the change follows the whole menu")
+
+        let again = makeStore()
+        again.migrateToStepMenu(rocketIds: [first, later, ticksOnly, noConfig])
+        XCTAssertEqual(again.master.items.count, 3, "a second run changes nothing")
+        XCTAssertEqual(again.effectiveItems(for: later).map(\.title), ["B"])
     }
 
     func testAConfigWithOnlyTicksStaysUntouched() {

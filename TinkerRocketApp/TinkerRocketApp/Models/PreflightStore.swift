@@ -233,22 +233,51 @@ final class PreflightStore: ObservableObject {
             loaded[c.profileId] = c
         }
         configs = loaded
-        migrateToStepMenu()
     }
 
-    /// Once per config: a checklist customized the pre-Step-Menu way
-    /// (excluded steps, rocket-only extras, a custom order) becomes an
-    /// explicit list. Its extras join the Step Menu with their ids, so their
-    /// checked state still matches; the run order is kept.
-    private func migrateToStepMenu() {
+    /// Once, at app start (TinkerRocketAppApp), with every rocket's id: a
+    /// checklist customized the pre-Step-Menu way (excluded steps, rocket-only
+    /// extras, a custom order) becomes an explicit list in the same run order,
+    /// and its extras join the Step Menu with their ids, so ticks still match.
+    ///
+    /// Every order is worked out against the menu as it was before any extra
+    /// joined it (a later rocket must not pick up an earlier one's extras),
+    /// rebuilt as the menu minus every pending extra id, so a re-run after an
+    /// interrupted one is right too. And when extras do join, a rocket never
+    /// customized is fixed to that original menu first: another rocket's own
+    /// steps must not appear on it. Until this runs, an old-shape config reads
+    /// the old way. A second call does nothing.
+    func migrateToStepMenu(rocketIds: [UUID]) {
         let pending = configs.values.filter(\.needsStepMenuMigration)
+            .sorted { $0.profileId.uuidString < $1.profileId.uuidString }
         guard !pending.isEmpty else { return }
-        for c in pending.sorted(by: { $0.profileId.uuidString < $1.profileId.uuidString }) {
-            let order = PreflightChecklist.effectiveItems(master: master, config: c).map(\.id)
-            let newExtras = c.extraItems.filter { e in !master.items.contains { $0.id == e.id } }
-            if !newExtras.isEmpty { mutateMaster { $0.items += newExtras } }
+
+        let extraIds = Set(pending.flatMap { $0.extraItems.map(\.id) })
+        let original = PreflightMaster(items: master.items.filter { !extraIds.contains($0.id) })
+        let orders = Dictionary(uniqueKeysWithValues: pending.map {
+            ($0.profileId, PreflightChecklist.effectiveItems(master: original, config: $0).map(\.id))
+        })
+
+        var extras: [PreflightItem] = []
+        for c in pending {
+            for e in c.extraItems where !master.items.contains(where: { $0.id == e.id })
+                && !extras.contains(where: { $0.id == e.id }) {
+                extras.append(e)
+            }
+        }
+        if !extras.isEmpty {
+            let originalIds = original.items.map(\.id)
+            let untouched = Set(rocketIds).union(configs.keys)
+                .filter { orders[$0] == nil && configs[$0]?.assignedIds == nil }
+            for rid in untouched.sorted(by: { $0.uuidString < $1.uuidString }) {
+                mutateConfig(rid) { $0.assignedIds = originalIds }
+            }
+            mutateMaster { $0.items += extras }
+        }
+
+        for c in pending {
             var migrated = c
-            migrated.assignedIds = order
+            migrated.assignedIds = orders[c.profileId] ?? []
             migrated.disabledMasterIds = []
             migrated.extraItems = []
             migrated.orderedIds = []
