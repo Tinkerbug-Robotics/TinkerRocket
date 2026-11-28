@@ -66,6 +66,7 @@ static inline std::string itos(int v)
 #include "blind_window_policy.h"   // #1271: what a phone-IO blind window actually cost  // #825: boot rail re-assert decision
 #include "flight_token_policy.h"  // #1176: tier-2 rail decision from a durable token
 #include "token_page_policy.h"   // #1659: room for W2 on the token's active NVS page
+#include "sim_token_retire_policy.h"   // #1781: a sim ended without LANDED clears the token
 #include "holdup_policy.h"        // #1166: the verdict on the hold-up supercap
 #include "supply_status_policy.h" // #1593: the V10's PG_RAIL / VBUCK_OK edges
 #include "cam_draw_policy.h"      // CENJARS 11-01: is the camera running, from its rail current
@@ -1239,6 +1240,13 @@ static void tokenTurnPageForFlight()
 // I2S parser, so the one in-flight flash write never lands in a latency-
 // critical path.
 static volatile bool token_inflight_write_pending = false;
+// #1781: set while the flush task writes it, so a token write on loop_oc can
+// wait until the launch-edge write is neither staged nor running. The flush
+// task changes both flags under token_pending_mux, and loop_oc reads them
+// under it (tokenInflightWriteSettled). loop_oc stages the write outside the
+// mux, which is safe because it is the only task that stages it and the one
+// that reads the settle.
+static volatile bool token_inflight_write_busy = false;
 static uint8_t  token_pending_frame[kSnapFrameLen];
 static bool     token_pending_have_frame = false;
 static portMUX_TYPE token_pending_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -1247,11 +1255,12 @@ static portMUX_TYPE token_pending_mux = portMUX_INITIALIZER_UNLOCKED;
 static void tokenServiceInflightWrite()
 {
     if (!token_inflight_write_pending) return;
-    token_inflight_write_pending = false;
 
     uint8_t frame[kSnapFrameLen];
     bool have;
     portENTER_CRITICAL(&token_pending_mux);
+    token_inflight_write_busy    = true;    // #1781: before the staged flag drops
+    token_inflight_write_pending = false;
     have = token_pending_have_frame;
     if (have) memcpy(frame, token_pending_frame, kSnapFrameLen);
     portEXIT_CRITICAL(&token_pending_mux);
@@ -1276,6 +1285,20 @@ static void tokenServiceInflightWrite()
         ESP_LOGE("PWR", "#1176: INFLIGHT token write FAILED — a power-loss "
                         "reboot will NOT recover this flight");
     }
+    portENTER_CRITICAL(&token_pending_mux);
+    token_inflight_write_busy = false;
+    portEXIT_CRITICAL(&token_pending_mux);
+}
+
+// #1781: the launch-edge write is neither staged nor running. Called on
+// loop_oc, which is the only task that stages it, so once this says so no
+// INFLIGHT write can start until loop_oc stages the next one.
+static bool tokenInflightWriteSettled()
+{
+    portENTER_CRITICAL(&token_pending_mux);
+    const bool settled = !token_inflight_write_pending && !token_inflight_write_busy;
+    portEXIT_CRITICAL(&token_pending_mux);
+    return settled;
 }
 // #846: set once the cache has actually been handed to the FC. The boot
 // re-seed's once-marker is written on CONSUMPTION, not on seeding — a
@@ -12797,6 +12820,32 @@ static void loop_oc()
                                         "reports state %u, not INFLIGHT",
                                  (unsigned)latest_rocket_state);
                     }
+                }
+                // #1781: a sim that the operator stopped, or that the landing
+                // hold gave up, drops the FC to READY with W2's INFLIGHT token
+                // still in place, and W4 never runs. Clear it at that READY,
+                // once W2's write is out of the way, so a pack pulled before
+                // the next PRELAUNCH does not make the next connect power the
+                // FC on. sim_token_retire_policy.h has the rule.
+                static SimTokenRetire::State sim_token_retire;
+                if (token_nvs_ok)
+                {
+                    SimTokenRetire::step(sim_token_retire, latest_rocket_state,
+                                         arm_consent_inflight_is_sim);
+                    const SimTokenRetire::Outcome o = SimTokenRetire::service(
+                        sim_token_retire, [] { return tokenInflightWriteSettled(); },
+                        [] {
+                            FlightToken t = {};
+                            t.state = FlightTokenPolicy::kTokNone;
+                            t.attempts = 0;
+                            return tokenWrite(t);
+                        });
+                    if (o == SimTokenRetire::Outcome::Cleared)
+                        ESP_LOGI("PWR", "#1781: flight token cleared — the sim "
+                                        "ended without LANDED");
+                    else if (o == SimTokenRetire::Outcome::Failed)
+                        ESP_LOGE("PWR", "#1781: token clear after the sim FAILED "
+                                        "— the next pack connect may power the FC on");
                 }
             }
 

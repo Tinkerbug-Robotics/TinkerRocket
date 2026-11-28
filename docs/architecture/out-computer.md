@@ -313,6 +313,18 @@ CRCs; it is never sent, since every serve path needs an `INFLIGHT` frame. A clea
 did arrive is left as it is. The V7/V8 MRAM slot is not marked; the next repeated clear
 writes it.
 
+**A sim that ends without `LANDED` retires the flight token (#1781).** A sim's launch
+writes the #1176 token `INFLIGHT`, as a real launch does, and that write is kept for the
+#1215 bench check, which cuts the pack during a sim. A sim stopped from the app, or given
+up by the 90 s landing hold, drops the FC straight to `READY`, so the `LANDED` clear never
+ran. On a bench with no fix the FC did not get back to `PRELAUNCH` either, whose `ARMED`
+write replaces the token, so a pack pulled then made the next connect power the FC on by
+itself. Now the OC remembers a sim's `INFLIGHT` phase by the arm-consent latch and clears
+the token at the FC's next `READY`, once the launch-edge write on the flush task is
+neither staged nor running (`sim_token_retire_policy.h`). An FC reset during a sim waits
+for that `READY`; a bench build that restores the sim flies on with its token. A real
+flight's token is left as it was.
+
 **A NAND that fails to mount at power-on is retried, on the ground only (#1228).**
 `initPeripherals()` brings the radio and the FC link up around a dead logger (#1132),
 so the storage row goes red instead of the whole downlink going dark — and the loop
