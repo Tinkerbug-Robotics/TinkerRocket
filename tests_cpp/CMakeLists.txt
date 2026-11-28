@@ -1575,6 +1575,21 @@ target_include_directories(test_flight_token_policy PRIVATE
 target_link_libraries(test_flight_token_policy GTest::gtest_main)
 gtest_discover_tests(test_flight_token_policy)
 
+# ---------- test_sim_token_retire_policy (#1781) ----------
+# A sim that the operator stops, or that the landing hold gives up, drops the
+# FC to READY with the flight token still INFLIGHT; a pack pulled then made the
+# next connect power the FC on. The OC remembers a sim's INFLIGHT phase and
+# clears the token at the next READY, after the launch-edge write. Pure header
+# in the OC project, run against the token's tier-2 verdict.
+add_executable(test_sim_token_retire_policy test_sim_token_retire_policy.cpp)
+target_include_directories(test_sim_token_retire_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_sim_token_retire_policy GTest::gtest_main)
+gtest_discover_tests(test_sim_token_retire_policy)
+
 # ---------- test_token_page_policy (#1659) ----------
 # The launch-edge flight-token write must be a plain NVS append, never the
 # write that pays for a sector erase in the boost: W1 checks the active page
