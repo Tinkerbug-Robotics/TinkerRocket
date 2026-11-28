@@ -40,8 +40,8 @@ struct RocketProfileView: View {
 
             Section(header: Text("Rockets"),
                     footer: Text(store.rockets.isEmpty
-                                 ? "Add a rocket, or connect a new board and pick \u{201C}New rocket\u{201D} when setting it up."
-                                 : "A rocket holds its recovery settings and checklist, and one set of settings for each board flown in it.")) {
+                                 ? "No rockets yet. Add one, or pick \u{201C}New rocket\u{201D} when setting up a new board."
+                                 : "Each rocket keeps its recovery settings, checklist, and settings for each board flown in it.")) {
                 ForEach(store.rockets) { rocket in
                     rocketRow(rocket)
                 }
@@ -87,8 +87,8 @@ struct RocketProfileView: View {
             }
             Button("Cancel", role: .cancel) { pendingDeleteId = nil }
         } message: {
-            Text("Its settings for every board, its calibrations and its pre-flight checklist are deleted too. "
-                 + "The boards stay in My Devices. This cannot be undone.")
+            Text("Deletes its settings for every board, calibrations included, and its checklist. "
+                 + "The boards themselves are unchanged. This can't be undone.")
         }
     }
 
@@ -188,7 +188,7 @@ struct RocketProfileView: View {
             if isConnectedRocket {
                 VStack(alignment: .leading, spacing: 6) {
                     if !syncer.unreportedGroups.isEmpty {
-                        advisory("Can't verify: \(syncer.unreportedGroups.joined(separator: ", ")). This rocket doesn't report them, so they're shown from the profile.",
+                        advisory("Can't verify: \(syncer.unreportedGroups.joined(separator: ", ")). This rocket doesn't report them, so saved values are shown.",
                                  systemImage: "eye.slash", color: .secondary)
                     }
                     Button("Send All Settings to Rocket") {
@@ -212,11 +212,11 @@ struct RocketProfileView: View {
             advisory("No \(kind) calibration saved. Run calibration in Settings.",
                      systemImage: "exclamationmark.triangle", color: .orange)
         case .boardMismatch(let savedOn, let current):
-            advisory("This profile's \(kind) cal was done on board \(short(savedOn)). The connected board is \(short(current)) — re-run calibration.",
+            advisory("The saved \(kind) calibration is from board \(short(savedOn)), not this board (\(short(current))). Re-run calibration.",
                      systemImage: "exclamationmark.triangle.fill", color: .orange)
         case .rocketHasUnsavedCal:
             VStack(alignment: .leading, spacing: 6) {
-                advisory("This rocket has a \(kind) calibration the profile doesn't. Save it to the profile?",
+                advisory("This board has an unsaved \(kind) calibration. Save it?",
                          systemImage: "square.and.arrow.down", color: .blue)
                 Button("Save \(kind.capitalized) Cal to Profile", action: onImport)
                     .buttonStyle(.bordered)
@@ -252,11 +252,11 @@ struct SyncStatusRow: View {
             Label("Reading this rocket's settings…", systemImage: "arrow.down.circle")
                 .font(.caption).foregroundColor(.orange)
         case .noProfile:
-            Label("No active rocket — pick one to hold this rocket's settings",
+            Label("No active rocket. Pick one for this board's settings",
                   systemImage: "questionmark.circle")
                 .font(.caption).foregroundColor(.secondary)
         case .needsRocket:
-            Label("This board is in no rocket yet — pick one to read its settings",
+            Label("Not in a rocket yet. Pick one to read its settings",
                   systemImage: "questionmark.circle")
                 .font(.caption).foregroundColor(.orange)
         case .syncing:

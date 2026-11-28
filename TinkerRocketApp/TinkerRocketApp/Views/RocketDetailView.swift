@@ -40,7 +40,7 @@ enum RocketChoice: Hashable {
 struct RocketChoiceSection: View {
     @Binding var choice: RocketChoice
     @Binding var newName: String
-    var footer: String = "The rocket this board flies in. Its settings for this board are read from the board now; you can move the board to another rocket later from the rocket's page."
+    var footer: String = "The rocket this board flies in. Its settings are read from the board."
     @EnvironmentObject var store: RocketProfileStore
 
     var body: some View {
@@ -191,7 +191,7 @@ struct RocketDetailView: View {
     private var boardsSection: some View {
         let boards = store.boardSettings(in: rocketId)
         Section(header: Text("Boards"),
-                footer: Text("A board flies with its settings from the rocket it was last in. Tap a board to edit its settings in this rocket, connected or not.")) {
+                footer: Text("A board flies with its settings from the last rocket it was in. Tap one to edit them, connected or not.")) {
             ForEach(boards) { s in
                 if let unit = s.lastUsedUnitID {
                     boardRow(s, unit: unit)
@@ -203,7 +203,7 @@ struct RocketDetailView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Starting settings").foregroundColor(.primary)
-                        Text("Used for the first board you add to this rocket.")
+                        Text("Used for the first board added to this rocket.")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }
@@ -243,7 +243,7 @@ struct RocketDetailView: View {
                             Text("Not in a rocket").font(.caption).foregroundColor(.orange)
                         }
                         if queued > 0 {
-                            Text("\(queued) change\(queued == 1 ? "" : "s") waiting to send")
+                            Text("\(queued) change\(queued == 1 ? "" : "s") queued")
                                 .font(.caption).foregroundColor(.orange)
                         }
                     }
@@ -279,8 +279,8 @@ struct RocketDetailView: View {
             return "Its settings in this rocket are read from the board \(connected ? "now" : "when it next connects")."
         }
         return connected
-            ? "This rocket's settings for it are sent to the board now, pyro channels included."
-            : "This rocket's settings for it are sent to the board when it next connects, pyro channels included."
+            ? "Its settings in this rocket, pyro channels included, are sent to the board now."
+            : "Its settings in this rocket, pyro channels included, are sent to the board when it next connects."
     }
 
     private func boardName(_ unit: String) -> String {
@@ -344,7 +344,7 @@ struct AddBoardSheet: View {
                         && store.settings(rocketId: rocketId, unitID: $0.unitID) == nil
                 }
                 if candidates.isEmpty {
-                    Text("Every set-up flight computer is already in this rocket. Connect a new board to set it up first.")
+                    Text("Every flight computer in My Devices is already in this rocket. Set up a new board to add it.")
                         .foregroundColor(.secondary)
                 }
                 ForEach(candidates) { rec in

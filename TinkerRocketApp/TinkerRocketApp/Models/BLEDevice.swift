@@ -309,7 +309,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Android twin: `TrimAdvisory.TEXT`. The useful half is what it says the
     /// blanks are NOT.
     static let trimAdvisoryText =
-        "Frame trimmed for link bandwidth — blank values are not sensor failures"
+        "Some values skipped to fit the link. Blanks are not sensor failures."
 
     var showTrimAdvisory: Bool {
         guard let seen = lastFieldsTrimmedAt else { return false }
@@ -847,9 +847,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// gets a concrete next step instead of a silent no-op.
     enum AutoApplyRefusal: String {
         case notBaseStation       = "Connect to the base station first."
-        case notConnected         = "Base station is not connected over BLE."
-        case configMissing        = "Waiting for base-station config readback."
-        case noRocketPresent      = "No rocket has beaconed recently — power it on and wait for it to show up."
+        case notConnected         = "Base station is not connected."
+        case configMissing        = "Waiting for the base station's settings."
+        case noRocketPresent      = "No rocket heard recently. Power it on and wait for it to appear."
     }
 
     /// Maximum age of the most-recent rocket beacon for auto-apply to be

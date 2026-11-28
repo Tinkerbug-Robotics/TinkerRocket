@@ -69,7 +69,7 @@ private struct FirmwareUpdateContent: View {
                 LabeledRow(label: "Name", value: device.displayName)
                 LabeledRow(label: "Hardware ID", value: device.unitID.isEmpty ? "—" : device.unitID)
                 LabeledRow(label: "Firmware",
-                           value: device.firmwareVersion.isEmpty ? "(pre-#8 image)" : device.firmwareVersion,
+                           value: device.firmwareVersion.isEmpty ? "(not reported)" : device.firmwareVersion,
                            mono: true)
                 // FC firmware is relayed by the OC (#8 Phase 4). Show it when
                 // targeting the FC so the user can watch it flip after an update
@@ -214,7 +214,7 @@ private struct FirmwareUpdateContent: View {
                     Image(systemName: "arrow.uturn.backward.circle.fill").foregroundColor(.orange)
                     Text("Rollback detected").font(.headline)
                 }
-                Text("Device reconnected but is still running the previous firmware (\(version)). The new image likely failed to boot — bootloader auto-reverted to the prior partition.")
+                Text("Still running the previous firmware (\(version)). The new image likely failed to boot, so the device reverted.")
                     .font(.subheadline).foregroundColor(.secondary)
                 flashButton
             }
@@ -384,14 +384,14 @@ private struct FirmwareUpdateContent: View {
                     // is the CATALOG that may be older than what has since been
                     // published, and the operator should know which they are
                     // looking at rather than assume it is current.
-                    Text("Offline — showing what this phone downloaded earlier. A newer release may exist.")
+                    Text("Offline: showing what this phone saved earlier. A newer release may exist.")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 if alreadyRunning {
                     // Not hidden and not blocked: re-flashing the running
                     // version is a legitimate repair. It just should not look
                     // like an update when it is not one.
-                    Text("This unit already runs this build — flashing it again is a re-flash, not an update.")
+                    Text("This unit already runs this build, so this is a re-flash, not an update.")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 if best == nil {
@@ -399,8 +399,8 @@ private struct FirmwareUpdateContent: View {
                     // cannot be ranked at all, and guessing there recommended
                     // the mini's image to a V9 (#773, bench 2026-09-10).
                     Text(boardKnown
-                         ? "Nothing in this release is built for this board, so none is offered by default. Choose one only if you know it fits."
-                         : "This unit has not reported which board revision it is, so none is recommended. Choose the one matching your hardware.")
+                         ? "Nothing in this release is built for this board. Choose one only if you know it fits."
+                         : "This unit hasn't reported its board revision. Choose the image that matches your hardware.")
                         .font(.caption).foregroundColor(.red)
                 }
                 ForEach(images, id: \.file) { img in

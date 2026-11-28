@@ -387,14 +387,14 @@ fun PermissionScreen(
     ) {
         Text("Bluetooth access needed", style = MaterialTheme.typography.titleLarge)
         Text(
-            "TinkerRocket finds and talks to your flight computers over " +
-                "Bluetooth. Nearby-devices permission is required.",
+            "TinkerRocket needs Nearby devices permission to reach your " +
+                "flight computers over Bluetooth.",
             style = MaterialTheme.typography.bodyMedium,
         )
         if (permanentlyDenied) {
             Text(
-                "Permission was denied, so Android will not ask again. " +
-                    "Turn on Nearby devices in Settings › Permissions.",
+                "Android won't ask again. Turn on Nearby devices in " +
+                    "Settings › Permissions.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Button(onClick = onOpenSettings) { Text("Open Settings") }

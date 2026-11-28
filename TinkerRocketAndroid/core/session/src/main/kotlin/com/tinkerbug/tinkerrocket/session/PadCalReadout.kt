@@ -37,8 +37,8 @@ public object PadCalReadout {
             Tone.OK,
         )
         PadCalState.REJECTED -> Line(
-            "Rejected: " + (gravity(s.calGravityMg, 2)?.let { "gravity $it — " } ?: "") +
-                "keep the rocket still and try again; the previous calibration is kept",
+            "Rejected" + (gravity(s.calGravityMg, 2)?.let { " (gravity $it)" } ?: "") +
+                ": keep the rocket still and try again. The previous calibration stays.",
             Tone.WARN,
         )
         PadCalState.REFUSED ->
@@ -94,7 +94,7 @@ public object PadCalReadout {
     /** The set the next pad calibration sends from this phone. */
     public fun phoneIonosphere(held: IonosphereCache.Entry?, zone: ZoneId): String =
         if (held == null) {
-            "Ionosphere on this phone: none — the rocket will use its pad survey"
+            "Ionosphere on this phone: none, so the rocket uses its pad survey"
         } else {
             "Ionosphere on this phone: set of ${date(held.klobuchar.gpsDay)} " +
                 "(fetched ${STAMP.format(Instant.ofEpochMilli(held.fetchedAtMs).atZone(zone))})"

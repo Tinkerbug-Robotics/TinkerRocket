@@ -755,7 +755,7 @@ struct ConnectedDashboardView: View {
                 ProgressView()
                 Text("Waiting for telemetry…")
                     .font(.headline)
-                Text("Power state unknown until the first frame arrives.")
+                Text("Power state unknown until telemetry arrives.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1730,7 +1730,7 @@ struct TelemetryStatusBanner: View {
     }
     private var subtitle: String {
         switch status {
-        case .syncing: return "Base station hasn't received any telemetry yet. Power on the rocket and wait for the link to sync."
+        case .syncing: return "No telemetry yet. Power on the rocket and wait for the link."
         case .stale:   return "Last packet \(formatElapsed(ms: ageMs)) ago. Showing cached values."
         case .live:    return ""
         }
@@ -1766,7 +1766,7 @@ struct SimModeBannerView: View {
                 Text("SIM MODE")
                     .font(.system(size: 36, weight: .bold, design: .monospaced))
                     .foregroundColor(.orange)
-                Text("Flight simulation active")
+                Text("Simulated flight. The rocket is not moving.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1805,9 +1805,8 @@ struct GnssAbsentBannerView: View {
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
             }
             .foregroundColor(.orange)
-            Text("Flying on baro + IMU only: no position or ground track, "
-                 + "landing prediction and guidance are off. Apogee, deployment "
-                 + "and landing detection are unaffected.")
+            Text("No position, landing prediction or guidance. "
+                 + "Apogee, deployment and landing detection still work.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -1833,9 +1832,8 @@ struct UnsupportedBoardBannerView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Flight computer not supported")
                     .font(.subheadline.weight(.semibold))
-                Text("This version of Tinker Rocket supports the Tinker-Beetle. "
-                     + "This rocket's flight computer is a different board, so its "
-                     + "settings and tools for that board are not shown.")
+                Text("This app supports the Tinker-Beetle only. "
+                     + "Settings and tools for this flight computer are hidden.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1856,7 +1854,7 @@ struct GroundTestBannerView: View {
                 Text("GROUND TEST")
                     .font(.system(size: 36, weight: .bold, design: .monospaced))
                     .foregroundColor(.blue)
-                Text("Servos responding to live sensors")
+                Text("Fins move with live sensors. Keep clear.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -2064,9 +2062,8 @@ struct StorageBarView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("A launch was not recorded")
                     .font(.subheadline).fontWeight(.medium)
-                Text("The rocket launched while the app was transferring files, "
-                     + "so the flight computer's data for that ascent was never "
-                     + "received. It cannot be recovered.")
+                Text("The rocket launched during a file transfer. "
+                     + "That flight's data can't be recovered.")
                     .font(.caption).foregroundColor(.secondary)
                 Button("Acknowledge") {
                     device.sendRawCommand(73)
@@ -2096,14 +2093,13 @@ struct StorageBarView: View {
             // total/used happened to be in the frame — numbers that mean
             // nothing. Nothing is being logged in this state.
             if unmounted {
-                warning("Base station storage is not mounted — nothing will be "
-                        + "logged. Power-cycle the base station.")
+                warning("Storage not mounted, so nothing is logged. "
+                        + "Power-cycle the base station.")
             } else if fallback {
                 // A reboot usually clears it, which is worth saying out loud
                 // because the alternative is deciding not to fly.
-                warning("External NAND not mounted — logging to internal flash. "
-                        + "Capacity is ~2 MB instead of 512 MB. Power-cycle the "
-                        + "base station before flying.")
+                warning("External NAND not mounted. Logging to internal flash "
+                        + "(~2 MB, not 512 MB). Power-cycle the base station before flying.")
             }
             // #1083: an unmounted volume reports all zeros, so the bar renders
             // empty and the legend reads "Free 0 B" — a precise description of
@@ -2860,8 +2856,7 @@ struct PyroChannelsView: View {
     var unknownConfigNote: String? = nil
 
     static let unboundRelayPyroNote =
-        "No profile is bound to this rocket, so its trigger settings are unknown. "
-        + "Connect to it over Bluetooth once to bind its profile."
+        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them."
 
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
     @State private var showPyroSheet = false
@@ -2916,12 +2911,12 @@ struct PyroChannelsView: View {
         switch cfg.pyroSource {
         case .flightComputer:
             return cfg.pyroStoredOnFlightComputer == false
-                ? "Flight computer has no stored deployment config. Send settings to set one."
+                ? "Flight computer has no deployment settings. Send settings to set them."
                 : nil
         case .outComputerCache:
             return device.telemetry.pwr_pin_on
                 ? "Not confirmed by the flight computer."
-                : "Flight computer is off. Showing the out computer's stored copy."
+                : "Flight computer is off. Showing the last settings it reported."
         case .unknown:
             return "Not confirmed by the flight computer."
         }
@@ -3394,7 +3389,7 @@ struct TestingControlsView: View {
                     HStack(spacing: 6) {
                         ProgressView()
                             .scaleEffect(0.8)
-                        Text("Waiting for GPS fix (\(device.telemetry.num_sats) sats) — ground test needs attitude from EKF")
+                        Text("Waiting for a GPS fix (\(device.telemetry.num_sats) sats). Ground test needs it for attitude.")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
@@ -3458,7 +3453,7 @@ struct TestingControlsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The rocket flies the full pipeline on synthetic sensors. Pyro channels sequence and report but are dry-fired — no charges are energized (requires current FC firmware).")
+            Text("The rocket flies on synthetic sensors. With current firmware, pyro channels dry-fire and no charges are energized.")
         }
     }
 
@@ -3641,12 +3636,12 @@ struct SignalStrengthView: View {
             // counter exists for: drops while hearing NO rocket.
             if isBaseStation, let drops = telemetry.netid_drops, drops > 0 {
                 if trackingHealthy {
-                    Label("Hearing \(drops) packets from other networks (another pair nearby is normal)",
+                    Label("Hearing \(drops) packets from other networks. Normal if another pair is nearby.",
                           systemImage: "info.circle")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
-                    Label("NetID mismatch: \(drops) packets dropped — a device is on the wrong network ID (see Settings ▸ Network)",
+                    Label("Network ID mismatch: \(drops) packets dropped. Check Settings ▸ Network.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundColor(.orange)
@@ -3660,7 +3655,7 @@ struct SignalStrengthView: View {
             // this since #570 and neither app decoded it, so the blackout it
             // exists to explain stayed silent (#838 item 4).
             if isBaseStation, let drops = telemetry.size_drops, drops > 0 {
-                Label("Protocol mismatch: \(drops) packets dropped — the rocket and base station were flashed from different builds; re-flash both",
+                Label("Protocol mismatch: \(drops) packets dropped. Flash the rocket and base station from the same build.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundColor(.orange)

@@ -166,10 +166,7 @@ fun SensorCalScreen(
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Place the rocket on its pad and keep it still. The gyro & accelerometer " +
-                        "calibration takes about 10 seconds; the GNSS pad survey keeps going " +
-                        "until launch. The gyro & accel offsets are saved to the active " +
-                        "profile and re-applied on connect.",
+                    "Set the rocket on the pad and keep it still for about 10 s. The GNSS survey runs until launch.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -195,12 +192,11 @@ fun SensorCalScreen(
                 when {
                     !connected -> Text("Not connected.", style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
                     !telemetry.pwrPinOn -> Text(
-                        "Power on the rocket to run the calibration.",
+                        "Power on the rocket to calibrate it.",
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                     refusedState -> Text(
-                        "The rocket refuses a calibration after launch (state ${telemetry.state}) " +
-                            "and keeps the one it has.",
+                        "Refused after launch (${telemetry.state}). The rocket keeps its current calibration.",
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                 }
@@ -230,12 +226,11 @@ fun SensorCalScreen(
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Accelerometer warning", style = MaterialTheme.typography.titleSmall, color = tr.statusWarn)
                     Text(
-                        "Low-G accelerometer magnitude (" +
+                        "Low-g accelerometer reads " +
                             UnitFormatter.acceleration(w.magnitudeMps2.toDouble(), units) +
-                            ") differs from expected gravity (" +
+                            ", ${String.format(Locale.ROOT, "%.1f", w.errorPct)}% off gravity (" +
                             UnitFormatter.acceleration(SensorCalGravity.G_MPS2.toDouble(), units) +
-                            ") by ${String.format(Locale.ROOT, "%.1f", w.errorPct)}%. " +
-                            "Consider running a bench calibration before flight.",
+                            "). Consider running a bench calibration before flight.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -290,9 +285,8 @@ private fun GyroAccelCard(s: PadCalStatus, starting: Boolean, answer: SensorCalR
                         )
                     }
                 SensorCalRun.NoAnswer -> Text(
-                    "No calibration status came back in " +
-                        "${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. The rocket keeps " +
-                        "whatever it had.",
+                    "No answer in ${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. " +
+                        "The rocket keeps its previous calibration.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.statusWarn,
                 )
@@ -335,9 +329,9 @@ private fun SavedCal(status: SensorCalStatus, saved: Boolean) {
     val tr = TrTheme.colors
     val units = LocalUnitSystem.current
     Text(
-        if (saved) "Saved to the active profile, tagged with this board."
-        else "Not saved to a profile: there is no active profile, or the board " +
-            "id has not arrived yet — Settings offers an Import once it has.",
+        if (saved) "Saved to the active profile."
+        else "Not saved: no active profile, or the board ID hasn't arrived yet. " +
+            "Settings offers Import once it has.",
         style = MaterialTheme.typography.bodySmall,
         color = if (saved) MaterialTheme.colorScheme.onSurfaceVariant else tr.statusWarn,
     )
@@ -363,17 +357,15 @@ private fun ResultCard(r: SensorCalRun) {
                     if (!r.ranWindow) {
                         Text("Refused", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                         Text(
-                            "The rocket answered in $secs s without opening a calibration window. " +
-                                "It refuses after a launch is detected, in flight, after landing, " +
-                                "or while a window is already open — and keeps its previous " +
-                                "calibration.",
+                            "The rocket answered in $secs s without calibrating. It refuses after " +
+                                "launch, after landing, or while a calibration is already running, " +
+                                "and keeps its previous calibration.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else if (!r.status.valid) {
                         Text("No calibration", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                         Text(
-                            "The window closed after $secs s but the rocket holds no calibration — " +
-                                "it was rejected. Check the rocket was still and try again.",
+                            "Rejected after $secs s. Keep the rocket still and try again.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else {
@@ -385,10 +377,9 @@ private fun ResultCard(r: SensorCalRun) {
                 SensorCalRun.NoAnswer -> {
                     Text("No answer", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                     Text(
-                        "No calibration status came back in " +
-                            "${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. The rocket keeps " +
-                            "whatever it had. Only a direct link runs this — the base station " +
-                            "does not relay it.",
+                        "No answer in ${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. " +
+                            "The rocket keeps its previous calibration. Connect to the rocket directly; " +
+                            "the base station doesn't relay this.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

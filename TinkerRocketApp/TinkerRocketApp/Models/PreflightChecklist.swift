@@ -59,13 +59,13 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     var defaultDetail: String {
         switch self {
         case .manual:          return ""
-        case .connected:       return "Verified from the live telemetry link."
-        case .settingsSynced:  return "The rocket has reported its settings and the active profile matches them."
+        case .connected:       return "Verified from live telemetry."
+        case .settingsSynced:  return "The rocket reported its settings and they match the app."
         case .gnssFix:         return "Position fix with enough satellites for a 3D solution."
         case .cameraRecording: return "The flight computer reports the camera is recording."
         case .loggingActive:   return "The flight computer is writing the flight log."
-        case .pyroArmed:       return "The shared ARM FET is on."
-        case .pyroContinuity:  return "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — USB power alone fakes continuity on all channels."
+        case .pyroArmed:       return "The shared pyro arming switch is on."
+        case .pyroContinuity:  return "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, every channel falsely shows continuity."
         }
     }
 }

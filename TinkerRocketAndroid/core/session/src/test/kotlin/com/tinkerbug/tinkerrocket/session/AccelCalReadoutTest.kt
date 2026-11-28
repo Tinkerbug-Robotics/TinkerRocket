@@ -153,7 +153,7 @@ class AccelCalReadoutTest {
         assertEquals(Line("Hold it still", Tone.WARN), AccelCalReadout.live(LiveFace.Moving))
         assertEquals(Line("Waiting for the rocket's reading…"), AccelCalReadout.live(LiveFace.Waiting))
         assertEquals(
-            "You don't pick the face: set the board on a side, and the app sees which one it is.",
+            "Any order: the app detects which face it's on.",
             AccelCalReadout.FACES_NO_PICK,
         )
         assertEquals("Now", AccelCalReadout.NOW)
@@ -220,8 +220,7 @@ class AccelCalReadoutTest {
                 Access.OFF to "Connect to the rocket and power it on to calibrate it.",
                 Access.STARTING to "Wait for the flight computer to finish starting.",
                 Access.FLYING to "Not while the rocket is flying.",
-                Access.LANDED to "After a flight the flight computer takes no calibration until it " +
-                    "restarts: power the rocket off and on.",
+                Access.LANDED to "Locked after a flight. Power the rocket off and on to calibrate.",
                 Access.MAG_CAL to "Not while a magnetometer calibration is running.",
                 Access.SIMULATING to "Not while a simulation is running.",
             ),

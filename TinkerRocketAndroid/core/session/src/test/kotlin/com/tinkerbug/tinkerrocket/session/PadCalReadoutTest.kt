@@ -47,15 +47,15 @@ class PadCalReadoutTest {
         )
         assertEquals(
             Line(
-                "Rejected: gravity 0.87 g — keep the rocket still and try again; " +
-                    "the previous calibration is kept",
+                "Rejected (gravity 0.87 g): keep the rocket still and try again. " +
+                    "The previous calibration stays.",
                 Tone.WARN,
             ),
             PadCalReadout.gyroAccel(status(PadCalState.REJECTED, 100, calGravityMg = 870)),
         )
         // A window with no samples is rejected too, with no gravity to quote.
         assertEquals(
-            "Rejected: keep the rocket still and try again; the previous calibration is kept",
+            "Rejected: keep the rocket still and try again. The previous calibration stays.",
             PadCalReadout.gyroAccel(status(PadCalState.REJECTED, 100, calGravityMg = 0)).text,
         )
         assertEquals(
@@ -134,7 +134,7 @@ class PadCalReadoutTest {
     @Test
     fun thePhonesOwnSet() {
         assertEquals(
-            "Ionosphere on this phone: none — the rocket will use its pad survey",
+            "Ionosphere on this phone: none, so the rocket uses its pad survey",
             PadCalReadout.phoneIonosphere(null, ZoneOffset.UTC),
         )
         val held = IonosphereCache.Entry(

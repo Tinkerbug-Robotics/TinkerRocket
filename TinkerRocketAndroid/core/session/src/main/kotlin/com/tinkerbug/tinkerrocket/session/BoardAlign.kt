@@ -197,18 +197,16 @@ public object BoardAlign {
 
     public const val HEADER: String = "GNSS Board IMU"
     public const val FOOTER: String =
-        "The GNSS board on the flight computer has its own IMU. The same six faces find how it is " +
-            "mounted and calibrate its accelerometer against the flight computer's: hold each face " +
-            "still for 3 s while the board pairs the readings. The first face starts the board afresh; " +
-            "its saved mounting stays until the new one is saved, after the flight computer's."
+        "The same six faces find the GNSS board IMU's mounting and calibrate its accelerometer. " +
+            "Its saved mounting stays until the new one is saved."
     public const val SAVE: String = "Save to the GNSS Board"
     public const val CLEAR: String = "Clear the Board's Mounting…"
     public const val BUSY: String = "Talking to the GNSS board…"
     public const val CLEAR_TITLE: String = "Clear the GNSS board's mounting?"
     public const val CLEAR_CONFIRM: String = "Clear Mounting"
     public const val CLEAR_MESSAGE: String =
-        "The GNSS board forgets its mounting and its accelerometer calibration, the saved ones too. " +
-            "Until the faces are measured again it finds only its tilt on the pad."
+        "Erases the GNSS board's saved mounting and accelerometer calibration. Until you measure " +
+            "the faces again, it finds only its tilt on the pad."
 
     /** "Whole: 6 poses, 90° apart, the worst 0.14° off". */
     public fun mounting(s: SdrAlignStatus): String = when (s.have) {
@@ -264,8 +262,8 @@ public object BoardAlign {
     public fun moved(s: SdrAlignStatus): String? {
         if (!s.onSavedRotation) return null
         return if (s.movedDeg > SdrAlignStatus.MOVED_WARN_DEG) {
-            "The GNSS board sits ${formatFixed(s.movedDeg.toDouble(), 1)}° off its saved mounting: did it move " +
-                "since its faces were measured? Measure the six faces again."
+            "The GNSS board sits ${formatFixed(s.movedDeg.toDouble(), 1)}° off its saved mounting. " +
+                "If it moved, measure the six faces again."
         } else {
             "On the saved mounting, ${formatFixed(s.movedDeg.toDouble(), 2)}° off it here"
         }
@@ -277,8 +275,8 @@ public object BoardAlign {
     /** Whole and calibrated, but not good enough for the save to go by itself. */
     public fun poorFit(s: SdrAlignStatus): String? {
         if (!s.isComplete || s.isGoodToSave) return null
-        return "Not saved by itself: ${s.poses.size} poses, the worst ${formatFixed(s.residDeg.toDouble(), 2)}° off, " +
-            "the fit ${formatFixed(s.calRms.toDouble(), 3)} m/s² rms. Measure the faces again, or save it as it is."
+        return "Not saved automatically: ${s.poses.size} poses, worst ${formatFixed(s.residDeg.toDouble(), 2)}° off, " +
+            "fit ${formatFixed(s.calRms.toDouble(), 3)} m/s² rms. Measure the faces again, or save it anyway."
     }
 
     private fun opName(op: Int): String = when (op) {
@@ -312,7 +310,6 @@ public object BoardAlign {
     /** "The flight computer's calibration moved (X +15.60 mg, ...), ...". */
     public fun again(a: Again): String {
         val parts = (0..2).joinToString(", ") { "${"XYZ"[it]} ${AccelCalReadout.mg(a.move[it].toDouble())}" }
-        return "The flight computer's calibration moved ($parts), and the GNSS board calibrates against it: " +
-            "measure the six faces once more for the board."
+        return "The flight computer's calibration moved ($parts). Measure the six faces again for the GNSS board."
     }
 }

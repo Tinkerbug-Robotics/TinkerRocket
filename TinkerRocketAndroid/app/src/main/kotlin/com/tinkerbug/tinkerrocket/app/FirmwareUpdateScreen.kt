@@ -181,7 +181,7 @@ fun FirmwareUpdateScreen(
                 Text("Device", style = MaterialTheme.typography.titleMedium)
                 OtaRow("Name", identity.unitName.ifEmpty { session.connectedDeviceName })
                 OtaRow("Hardware ID", identity.unitId ?: "—")
-                OtaRow("Firmware", identity.firmwareVersion?.ifEmpty { null } ?: "(pre-#8 image)")
+                OtaRow("Firmware", identity.firmwareVersion?.ifEmpty { null } ?: "(not reported)")
                 // The OC's own version never moves on an FC-only OTA, so show
                 // the relayed FC version whenever that's the target.
                 if (targetIsFc && !session.isBaseStation) {
@@ -258,9 +258,8 @@ fun FirmwareUpdateScreen(
                     }
                     if (targetIsFc) {
                         Text(
-                            "The image is relayed over the OC↔FC link. Begin takes " +
-                                "longer (the FC erases its OTA slot first) and the new " +
-                                "version only appears once the FC finishes rebooting.",
+                            "Relayed through the Out Computer. Starting takes longer, and the " +
+                                "new version shows once the Flight Computer reboots.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -348,9 +347,8 @@ fun FirmwareUpdateScreen(
             is OtaSession.State.RollbackDetected -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("↩ Rollback detected", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                 Text(
-                    "The device reconnected but is still running ${s.version}. The new " +
-                        "image likely failed to boot, so the bootloader reverted to the " +
-                        "previous partition.",
+                    "Still running the previous firmware (${s.version}). The new image " +
+                        "likely failed to boot, so the device reverted.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -365,9 +363,9 @@ fun FirmwareUpdateScreen(
         }
 
         Text(
-            "Keep the phone near the device and the screen on until the update " +
-                "finishes. A failed image is recoverable: the bootloader keeps the " +
-                "previous partition and reverts to it if the new one doesn't boot.",
+            "Keep the phone near the device with the screen on until the update " +
+                "finishes. If the new image doesn't boot, the device reverts to its " +
+                "previous firmware.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -420,8 +418,7 @@ private fun CatalogBlock(
                 // published, and the operator should know which they are
                 // looking at rather than assume it is current.
                 Text(
-                    "Offline — showing what this phone downloaded earlier. " +
-                        "A newer release may exist.",
+                    "Offline: showing what this phone saved earlier. A newer release may exist.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -431,7 +428,7 @@ private fun CatalogBlock(
                 // is a legitimate repair. It just should not look like an
                 // update when it is not one.
                 Text(
-                    "This unit already runs this build — flashing it again is a re-flash, not an update.",
+                    "This unit already runs this build, so this is a re-flash, not an update.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -439,15 +436,15 @@ private fun CatalogBlock(
             if (state.best == null) {
                 Text(
                     if (state.boardKnown) {
-                        "Nothing in this release is built for this board, so none is " +
-                            "offered by default. Choose one only if you know it fits."
+                        "Nothing in this release is built for this board. Choose one only " +
+                            "if you know it fits."
                     } else {
                         // Different problem, different sentence: we do not know
                         // what this board is, so we cannot rank the images at
                         // all. Guessing here recommended the mini's image to a
                         // V9 (#773, bench 2026-09-10).
-                        "This unit has not reported which board revision it is, so " +
-                            "none is recommended. Choose the one matching your hardware."
+                        "This unit hasn't reported its board revision. Choose the image " +
+                            "that matches your hardware."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
@@ -702,10 +699,9 @@ fun OtaProgressScreen(ota: OtaSession) {
             }
             is OtaSession.State.RollbackDetected -> {
                 Text(
-                    "The device came back on ${s.version} — the same firmware it " +
-                        "had before, so the new image did not boot and the " +
-                        "bootloader reverted. Nothing is broken; try the flash " +
-                        "again, and if it repeats the image is the problem.",
+                    "Back on the previous firmware (${s.version}): the new image didn't " +
+                        "boot. Nothing is broken. Try again; if it repeats, the image is " +
+                        "the problem.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -719,9 +715,8 @@ fun OtaProgressScreen(ota: OtaSession) {
             Button(onClick = { ota.reset() }) { Text("Dismiss") }
         } else {
             Text(
-                "Keep the phone near the device. Don't power-cycle it — the " +
-                    "bootloader keeps the previous firmware and reverts to it if " +
-                    "the new image doesn't boot.",
+                "Keep the phone near the device and don't power-cycle it. If the new " +
+                    "image doesn't boot, it reverts to the previous firmware.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

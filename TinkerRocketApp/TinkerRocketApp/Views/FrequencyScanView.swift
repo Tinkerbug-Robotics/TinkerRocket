@@ -40,7 +40,7 @@ struct FrequencyScanView: View {
             if device.hasAutoSelectedChannel {
                 Section {
                     Label {
-                        Text("A quiet channel was auto-selected when this base station connected. Run another scan below to pick a new one.")
+                        Text("A quiet channel was picked automatically when the base station connected. Scan again to pick another.")
                             .font(.caption)
                     } icon: {
                         Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
@@ -141,7 +141,7 @@ struct FrequencyScanView: View {
                     // Offering Apply here would report success for a
                     // change the firmware rejects.
                     Section("Auto-Apply") {
-                        Label("Hopping mode: the scan result was applied automatically as a channel mask — noisy channels are skipped and the link keeps hopping. No frequency move is needed.",
+                        Label("Hopping: noisy channels from this scan are now skipped automatically. No frequency change needed.",
                               systemImage: "checkmark.circle")
                             .font(.caption)
                             .foregroundColor(.secondary)
@@ -166,7 +166,7 @@ struct FrequencyScanView: View {
                             Text(refusal.rawValue)
                                 .font(.caption).foregroundColor(.orange)
                         } else {
-                            Text("The base station relays the new frequency to every tracked rocket, verifies they hopped, and only then commits. A failed verification rolls both sides back to the current channel.")
+                            Text("Moves every tracked rocket and the base station to this channel. Rolls back if a rocket doesn't follow.")
                                 .font(.caption).foregroundColor(.secondary)
                         }
                     }
@@ -185,7 +185,7 @@ struct FrequencyScanView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             if let q = quietestSample {
-                Text("The rocket and base station will both switch to \(String(format: "%.2f", q.freqMHz)) MHz. The base station verifies the rocket joined the new channel before committing — if verification fails, both sides roll back to the current channel.")
+                Text("The rocket and base station switch to \(String(format: "%.2f", q.freqMHz)) MHz. Both roll back if the rocket doesn't join.")
             }
         }
     }

@@ -35,7 +35,7 @@ struct PreflightRunView: View {
                             .foregroundColor(.secondary)
                         Text("No active rocket")
                             .font(.headline)
-                        Text("Pick a rocket (rocket icon on the dashboard) to run its checklist.")
+                        Text("Pick one with the dashboard's rocket icon to run its checklist.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -64,7 +64,7 @@ struct PreflightRunView: View {
                     }
                 }
             } message: {
-                Text("Clears every hand-checked step for the next flight. Auto steps aren't affected — they always show the live state.")
+                Text("Clears hand-checked steps for the next flight. Auto steps always show the live state.")
             }
         }
     }
@@ -110,7 +110,7 @@ struct PreflightRunView: View {
 
             Section {
                 if items.isEmpty {
-                    Text("No checklist for this rocket yet — set one up from Preflight Checklist on the front page.")
+                    Text("No checklist yet. Set one up on the rocket's page or in Preflight Checklist.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -119,7 +119,7 @@ struct PreflightRunView: View {
                 }
             } footer: {
                 if items.contains(where: { $0.kind.isAuto }) {
-                    Text("Steps marked \u{201C}auto\u{201D} are verified live by the app and can't be checked by hand.")
+                    Text("Steps marked \u{201C}auto\u{201D} are verified live by the app, not by hand.")
                 }
             }
         }

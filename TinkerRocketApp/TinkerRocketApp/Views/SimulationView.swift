@@ -80,15 +80,15 @@ struct SimulationView: View {
                         // same way and silently: an operator who reached this
                         // sheet through the gear beside it has had no signal at
                         // all until now.
-                        Text("Rocket must be on the pad (READY or PRELAUNCH) — "
-                             + "a simulated flight drives the fins and resets the flight state")
+                        Text("Rocket must be on the pad (READY or PRELAUNCH): "
+                             + "a simulation moves the fins and resets the flight state.")
                             .font(.caption)
                             .foregroundColor(.red)
                     }
                 }
 
                 Section {
-                    Text("The simulator runs a 1D physics model on the ESP32, generating synthetic sensor data through the full telemetry pipeline. Voice announcements, LoRa, and data logging all work during simulation.")
+                    Text("Runs a 1D flight model on the rocket with synthetic sensor data. Voice, LoRa, and logging all work; pyro channels dry-fire.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

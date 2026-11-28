@@ -408,8 +408,8 @@ struct TelemetryData: Codable {
             head += a >= 40.9 ? " — pack ≥ 40.9 A (clipped)"
                               : String(format: " — pack %.1f A", a)
         }
-        return head + ", arm consent dropped 250 ms. Shorted e-match or harness:"
-            + " that channel likely did not fire. Inspect before flying."
+        return head + ". A shorted e-match or harness likely kept that channel from firing."
+            + " Inspect before flying."
     }
 
     /// #1553: the live pyro config can fire more channels at once than the
@@ -420,8 +420,8 @@ struct TelemetryData: Codable {
     var pyroOverlapAdvisoryText: String? {
         guard let n = pyro_overlap, n > 2 else { return nil }
         let amps = Int((Double(n) * 9.6 + 5).rounded())
-        return "Pyro config fires \(n) channels at once (~\(amps) A) — over the"
-            + " 30 A fault trip, which would cut them mid-pulse. Stagger the triggers."
+        return "\(n) pyro channels fire at once (~\(amps) A), over the 30 A fault trip,"
+            + " so some may not fire. Stagger the triggers."
     }
     func pyroHealth(channel: Int) -> SensorHealth {   // channel 1...4; .na = not configured
         guard (1...4).contains(channel) else { return .na }

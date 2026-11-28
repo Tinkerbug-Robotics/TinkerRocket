@@ -1206,25 +1206,25 @@ private struct DriftCastSendButton: View {
             statusCaption
 
             if !result.feasible {
-                Label("Result is infeasible — recompute before sending.",
+                Label("Infeasible result. Recompute before sending.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if device.isBaseStation && device.focusRocketID == nil {
-                Label("Base station has no focused rocket — select one on the dashboard first.",
+                Label("The base station has no rocket selected. Select one on the dashboard first.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if !device.isConnected {
-                Label("Not connected — reconnect before sending.",
+                Label("Not connected. Reconnect before sending.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if !device.isBaseStation && device.guidanceTargetEcho == nil {
-                Label("Waiting for the rocket's target state — sending unlocks once it arrives (a firmware without the #435 echo cannot confirm an aim point).",
+                Label("Waiting for the rocket's target state; sending unlocks when it arrives. Older firmware can't confirm an aim point.",
                       systemImage: "hourglass")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -1248,7 +1248,7 @@ private struct DriftCastSendButton: View {
             // The flight computer's own word ("gen"), not the out computer's
             // copy: a lost guidance send must not read as "on" here.
             if device.rocketConfig?.guidanceEnabledOnFlightComputer == false {
-                Label("Rocket guidance is OFF — enable it or the aim point won't fly.",
+                Label("Rocket guidance is OFF. Turn it on or the aim point won't fly.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
@@ -1305,7 +1305,7 @@ private struct DriftCastSendButton: View {
             // "Accepted", never "locked": the FC re-converts against the
             // frozen GNSS reference at launch, and a later profile push can
             // still overwrite the point (watch the Unit target row).
-            Label("Rocket accepted the aim point for station-keep. A settings push or reboot clears it — recheck the Unit target row before launch.",
+            Label("Rocket accepted the aim point for Station-Keep. A settings push or reboot clears it, so recheck Unit target before launch.",
                   systemImage: "checkmark.circle")
                 .font(.caption)
                 .foregroundColor(.green)
@@ -1316,7 +1316,7 @@ private struct DriftCastSendButton: View {
                 .foregroundColor(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .sentUnconfirmedBS:
-            Label("Sent via base station — delivery and acceptance UNCONFIRMED (no acknowledgment over the radio link). Verify with a direct connection, or fly the profile target.",
+            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the profile target.",
                   systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundColor(.orange)

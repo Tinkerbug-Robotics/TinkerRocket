@@ -70,8 +70,8 @@ fun OnboardingScreen(onContinue: (String) -> Unit) {
         )
         Text("Welcome to TinkerRocket", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Choose a network name for your devices. This keeps your rockets and " +
-                "base stations separate from others at the same field.",
+            "Name your network. It keeps your rockets and base stations separate from " +
+                "others at the field.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -170,8 +170,7 @@ fun DeviceProvisioningDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "This is the first time this device has connected. Give it a name " +
-                        "and add it to your network so it stays with your fleet.",
+                    "First connection. Name this device and add it to your network.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -194,14 +193,13 @@ fun DeviceProvisioningDialog(
                         // #1650: cmd 42 refuses 0 and 255 without a word,
                         // so 255 here was stored and never taken.
                         isError = rocketId == null || rocketId !in VALID_ROCKET_IDS,
-                        supportingText = { Text("1–254, unique within your network") },
+                        supportingText = { Text("1–254, unique within your network.") },
                     )
                 }
                 if (choosesRocket) {
                     Text("Rocket", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Which rocket this board flies in. Its settings there are read from it " +
-                            "when it connects.",
+                        "The rocket this board flies in. Its settings are read from the board.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -216,7 +214,7 @@ fun DeviceProvisioningDialog(
                 }
                 if (appNetworkId > 0) {
                     Text(
-                        "Network ID $appNetworkId will be pushed to this device.",
+                        "Saving puts this device on network ID $appNetworkId.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

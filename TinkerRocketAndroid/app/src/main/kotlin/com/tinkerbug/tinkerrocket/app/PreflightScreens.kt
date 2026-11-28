@@ -122,8 +122,8 @@ fun PreflightMasterScreen(
                 )
                 if (master.items.isEmpty()) {
                     Text(
-                        "No steps yet. Add the things you never want to forget at the " +
-                            "pad — wadding, motor retention, igniter…",
+                        "No steps yet. Add what you must not forget at the pad: wadding, " +
+                            "motor retention, igniter…",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -166,7 +166,7 @@ fun PreflightMasterScreen(
                 )
                 if (rocketList.isEmpty()) {
                     Text(
-                        "Add a rocket first (Rockets on the front page) to set up its checklist.",
+                        "Add a rocket first, from Rockets on the front page.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -267,13 +267,12 @@ fun PreflightRocketConfigScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("$rocketName's checklist", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Run order at the pad. Hold a step and drag it to reorder; remove " +
-                        "takes it off this rocket and it stays in the Step Menu.",
+                    "In run order. Hold and drag to reorder; removed steps stay in the Step Menu.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (assigned.isEmpty()) {
                     Text(
-                        "No steps yet — add some from the Step Menu below.",
+                        "No steps yet. Add some from the Step Menu below.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -313,8 +312,7 @@ fun PreflightRocketConfigScreen(
                 if (unassigned.isEmpty()) {
                     Text(
                         if (master.items.isEmpty()) {
-                            "The Step Menu is empty — add steps to it on the Preflight " +
-                                "Checklist page."
+                            "The Step Menu is empty. Add steps on the Preflight Checklist page."
                         } else {
                             "Every Step Menu step is on this rocket's checklist."
                         },
@@ -342,8 +340,7 @@ fun PreflightRocketConfigScreen(
         }
 
         Text(
-            "Steps are written and edited in the Step Menu on the Preflight Checklist " +
-                "page, so a change shows on every rocket using it.",
+            "Steps are edited in the Step Menu; changes show on every rocket.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -392,7 +389,7 @@ fun PreflightRunScreen(
 
         if (profile == null || rocket == null) {
             Text(
-                "No active rocket — connect a board that is in a rocket to run its checklist.",
+                "No active rocket. Connect a board that's in a rocket to run its checklist.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 16.dp),
             )
@@ -449,8 +446,7 @@ fun PreflightRunScreen(
 
         if (items.isEmpty()) {
             Text(
-                "No checklist for this rocket yet — set one up from its Rocket screen " +
-                    "or Preflight Checklist on the front page.",
+                "No checklist yet. Set one up on the rocket's page or in Preflight Checklist.",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -475,8 +471,7 @@ fun PreflightRunScreen(
                 }
                 if (items.any { it.kind.isAuto }) {
                     Text(
-                        "Steps marked ⚡ are verified live by the app and can't be " +
-                            "checked by hand.",
+                        "Steps marked ⚡ are verified live by the app, not by hand.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 8.dp),
@@ -492,8 +487,8 @@ fun PreflightRunScreen(
             title = { Text("Reset checklist?") },
             text = {
                 Text(
-                    "Clears every hand-checked step for the next flight. Auto steps " +
-                        "aren't affected — they always show the live state.",
+                    "Clears hand-checked steps for the next flight. Auto steps always show " +
+                        "the live state.",
                 )
             },
             confirmButton = {
@@ -704,8 +699,7 @@ private fun PreflightItemDialog(
                 )
                 if (item.kind.isAuto) {
                     Text(
-                        "This step is verified automatically — the label is " +
-                            "editable, the check is not.",
+                        "Verified automatically. You can edit the label, not the check.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

@@ -169,8 +169,7 @@ private fun RocketsListScreen(
 
         if (rockets.isEmpty()) {
             SettingsCaption(
-                "No rockets yet. Add one here, or connect a new board and choose New rocket " +
-                    "when it is set up.",
+                "No rockets yet. Add one, or pick “New rocket” when setting up a new board.",
             )
         }
         rockets.forEach { rocket ->
@@ -287,10 +286,10 @@ private fun DeleteRocketDialog(rocket: Rocket, boards: Int, onDismiss: () -> Uni
         title = { Text("Delete “${rocket.name}”?") },
         text = {
             Text(
-                "The rocket, its settings for " +
+                "Deletes its settings for " +
                     (if (boards == 1) "its board" else "its $boards boards") +
-                    " and its pre-flight checklist are removed from this phone. The boards keep " +
-                    "what they hold; one that flew only here asks for a rocket at its next connect.",
+                    ", calibrations included, and its checklist. The boards themselves are " +
+                    "unchanged. This can't be undone.",
             )
         },
         confirmButton = {
@@ -373,8 +372,8 @@ private fun RocketDetailScreen(
         SettingsSectionCard("Boards") {
             if (sets.isEmpty()) {
                 SettingsCaption(
-                    "No boards in this rocket yet. Add a flight computer from My Devices, or " +
-                        "choose this rocket when a new board is set up.",
+                    "No boards yet. Add one from My Devices, or pick this rocket when setting " +
+                        "up a new board.",
                 )
             }
             sets.forEach { set ->
@@ -387,7 +386,7 @@ private fun RocketDetailScreen(
                     status = when {
                         flyingHere -> "Flying in this rocket"
                         current != null -> "Now in ${rockets.firstOrNull { it.id == current }?.name ?: "another rocket"}"
-                        else -> "In no rocket"
+                        else -> "Not in a rocket"
                     },
                     flyingHere = flyingHere,
                     connected = unit == connectedUnit,
@@ -408,8 +407,7 @@ private fun RocketDetailScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Starting settings", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "The first board added to this rocket takes these and they are sent at " +
-                                "its first connection.",
+                            "Used for the first board added to this rocket.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -445,8 +443,8 @@ private fun RocketDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (candidates.isEmpty()) {
                         Text(
-                            "Every flight computer in My Devices is already in this rocket. A new " +
-                                "board appears there once it has been set up.",
+                            "Every flight computer in My Devices is already in this rocket. Set up " +
+                                "a new board to add it.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -469,7 +467,7 @@ private fun RocketDetailScreen(
                             Column {
                                 Text(rec.effectiveName.ifEmpty { "Unnamed" })
                                 Text(
-                                    store.rocketOfBoard(rec.unitID)?.let { "In ${it.name}" } ?: "In no rocket",
+                                    store.rocketOfBoard(rec.unitID)?.let { "Now in ${it.name}" } ?: "Not in a rocket",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -490,10 +488,9 @@ private fun RocketDetailScreen(
             text = {
                 Text(
                     if (set.boardReadAtMs != null) {
-                        "$name is connected: its settings in this rocket are sent to it now."
+                        "Its settings in this rocket are sent to $name now."
                     } else {
-                        "$name is connected: it has no settings in this rocket yet, so they are " +
-                            "read from it now."
+                        "Its settings in this rocket are read from $name now."
                     },
                 )
             },
@@ -514,9 +511,9 @@ private fun RocketDetailScreen(
             title = { Text("Remove $name from ${rocket?.name ?: "this rocket"}?") },
             text = {
                 Text(
-                    "Its settings in this rocket are deleted from this phone. The board keeps what " +
-                        "it holds" + if (boardMap[unit] == rocketId) {
-                            "; it flies in this rocket now, so it asks for a rocket at its next connect."
+                    "Its settings in this rocket are deleted. The board stays in My Devices" +
+                        if (boardMap[unit] == rocketId) {
+                            " and asks for a rocket at its next connect."
                         } else {
                             "."
                         },
@@ -680,8 +677,8 @@ internal fun ChangeRocketDialog(
                     when {
                         selected == null -> "Pick the rocket $boardName flies in, or a new one."
                         target != null && target == current -> "$boardName flies in this rocket now."
-                        sendsNow -> "$boardName is connected: its settings in that rocket are sent to it now."
-                        connected -> "$boardName is connected: its settings are read from it into that rocket."
+                        sendsNow -> "Its settings in that rocket are sent to $boardName now."
+                        connected -> "Its settings are read from $boardName into that rocket now."
                         else -> "Its settings in that rocket are used the next time it connects."
                     },
                 )

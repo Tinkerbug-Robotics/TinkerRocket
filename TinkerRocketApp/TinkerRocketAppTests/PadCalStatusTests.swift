@@ -234,10 +234,10 @@ final class PadCalStatusTests: XCTestCase {
         XCTAssertEqual(patched([4: 2]).gyroAccelText, "Gyro & accel calibrated (1.003 g)")
         // 870 mg = 0x0366
         XCTAssertEqual(patched([4: 3, 6: 0x66, 7: 0x03]).gyroAccelText,
-                       "Rejected: gravity 0.87 g — keep the rocket still and try again; the previous calibration is kept")
+                       "Rejected (gravity 0.87 g): keep the rocket still and try again. The previous calibration stays.")
         // a window that timed out has no gravity to report
         XCTAssertEqual(patched([4: 3, 6: 0, 7: 0]).gyroAccelText,
-                       "Rejected: keep the rocket still and try again; the previous calibration is kept")
+                       "Rejected: keep the rocket still and try again. The previous calibration stays.")
         XCTAssertEqual(patched([4: 4]).gyroAccelText,
                        "Not run: the rocket is not on the pad (or a sim is running)")
         XCTAssertEqual(patched([4: 0]).gyroAccelText, "No pad calibration since the rocket powered up")
@@ -291,7 +291,7 @@ final class PadCalStatusTests: XCTestCase {
 
     func testThePhonesOwnLine() {
         XCTAssertEqual(IonosphereStore.phoneText(nil, now: Date()),
-                       "none — the rocket will use its pad survey")
+                       "none, so the rocket uses its pad survey")
         let k = Klobuchar(raw: [21, 0, -2, 0, 60, -1, -4, 3], gpsDay: 17082)!
         let at = Date()
         let text = IonosphereStore.phoneText(HeldIonosphere(klobuchar: k, fetchedAt: at), now: at)

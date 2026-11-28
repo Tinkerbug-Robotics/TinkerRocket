@@ -259,10 +259,8 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
                 title = { Text("Simulated flight") },
                 text = {
                     Text(
-                        "The rocket flies the full pipeline on synthetic " +
-                            "sensors. Pyro channels sequence and report but " +
-                            "are dry-fired — no charges are energized " +
-                            "(requires current FC firmware).",
+                        "The rocket flies on synthetic sensors. With current firmware, " +
+                            "pyro channels dry-fire and no charges are energized.",
                     )
                 },
                 confirmButton = {
@@ -309,11 +307,8 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
             Text("All fields must be positive numbers", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
         Text(
-            "The simulator runs a 1D physics model on the ESP32, generating " +
-                "synthetic sensor data through the full telemetry pipeline. " +
-                "Voice, LoRa, and data logging all work during simulation. " +
-                "Pyro channels dry-fire: they sequence and report, but are " +
-                "never energized.",
+            "Runs a 1D flight model on the rocket with synthetic sensor data. " +
+                "Voice, LoRa, and logging all work; pyro channels dry-fire.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -485,17 +480,14 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                 // #150: no single frequency to move to mid-hop — the mask is
                 // the product and the BS already pushed it (cmd 15).
                 Text(
-                    "Hopping mode: the scan result was applied automatically as " +
-                        "a channel mask — noisy channels are skipped and the link " +
-                        "keeps hopping. No frequency move is needed.",
+                    "Hopping: noisy channels from this scan are now skipped automatically. " +
+                        "No frequency change needed.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Text(
-                    "Fixed-frequency link: apply the quietest channel from the " +
-                        "iOS app for now — the transactional frequency-move flow " +
-                        "lands on Android with the OTA-era polish.",
+                    "Fixed-frequency link: switch to the quietest channel from the iOS app.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -224,7 +224,7 @@ final class IonosphereStore: ObservableObject {
     /// "set of Oct 13, 2026 (fetched 2 hours ago)", or what the rocket does
     /// without one.
     nonisolated static func phoneText(_ held: HeldIonosphere?, now: Date) -> String {
-        guard let held else { return "none — the rocket will use its pad survey" }
+        guard let held else { return "none, so the rocket uses its pad survey" }
         let rel = RelativeDateTimeFormatter()
         rel.dateTimeStyle = .named
         return "set of \(PadCalStatus.day(held.klobuchar.gpsDay)) "

@@ -26,7 +26,7 @@ struct PreflightMasterView: View {
         List {
             Section {
                 if preflight.master.items.isEmpty {
-                    Text("No steps yet. Add the things you never want to forget at the pad — wadding, motor retention, igniter…")
+                    Text("No steps yet. Add what you must not forget at the pad: wadding, motor retention, igniter…")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -55,7 +55,7 @@ struct PreflightMasterView: View {
 
             Section {
                 if profileStore.rockets.isEmpty {
-                    Text("Add a rocket first (Rockets on the front page) to tailor its checklist.")
+                    Text("Add a rocket first, from Rockets on the front page.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -197,7 +197,7 @@ struct PreflightItemEditSheet: View {
                         .lineLimit(1...4)
                 } footer: {
                     if item.kind.isAuto {
-                        Text("This step is verified automatically — the label is editable, the check is not.")
+                        Text("Verified automatically. You can edit the label, not the check.")
                     }
                 }
             }

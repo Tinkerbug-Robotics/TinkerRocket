@@ -241,8 +241,7 @@ fun FilesScreen(
                 title = { Text("Delete $n $noun$s?") },
                 text = {
                     Text(
-                        "Are you sure you want to delete $n $nounLower$s from the $where? " +
-                            "This cannot be undone.",
+                        "Removes $n $nounLower$s from the $where. This can't be undone.",
                     )
                 },
                 confirmButton = {
@@ -283,7 +282,7 @@ fun FilesScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "Tap Refresh to load files",
+                    "Tap Refresh to load files.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -297,9 +296,9 @@ fun FilesScreen(
                 title = { Text(if (session.isBaseStation) "Delete LoRa Log?" else "Delete Flight?") },
                 text = {
                     Text(
-                        "Are you sure you want to delete \"${displayTitle(doomed)}\" from the " +
+                        "Removes \"${displayTitle(doomed)}\" from the " +
                             (if (session.isBaseStation) "base station" else "rocket") +
-                            "? This cannot be undone.",
+                            ". This can't be undone.",
                     )
                 },
                 confirmButton = {
@@ -637,9 +636,9 @@ private suspend fun downloadAndConvert(
             FlightCache.recordShortDownload(
                 context, name, result.listedSize.toLong(), result.bytes.size.toLong(),
             )
-            " — the board sent ${result.bytes.size} of the ${result.listedSize} bytes it listed " +
-                "(${result.listedSize - result.bytes.size} short) and ended the transfer itself; kept. " +
-                "Updating the rocket's firmware makes it send the whole file."
+            " — the board sent ${result.bytes.size} of ${result.listedSize} bytes " +
+                "(${result.listedSize - result.bytes.size} short); kept. " +
+                "Update the rocket's firmware to get the whole file."
         } else {
             ""
         }
@@ -712,9 +711,7 @@ private fun BlindLaunchAdvisory(onAcknowledge: () -> Unit) {
                 color = tr.statusIdle,
             )
             Text(
-                "The rocket launched while the app was transferring files, so the "
-                    + "flight computer's data for that ascent was never received. "
-                    + "It cannot be recovered.",
+                "The rocket launched during a file transfer. That flight's data can't be recovered.",
                 style = MaterialTheme.typography.bodySmall,
             )
             TextButton(onClick = onAcknowledge) { Text("Acknowledge") }

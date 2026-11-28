@@ -146,11 +146,11 @@ class PyroCardPolicyTest {
                               pyroStoredOnFlightComputer = true)
         assertNull(note(fc))
         assertNull(note(fc.copy(pyroStoredOnFlightComputer = null)))
-        assertEquals("Flight computer has no stored deployment config. Send settings to set one.",
+        assertEquals("Flight computer has no deployment settings. Send settings to set them.",
                      note(fc.copy(pyroStoredOnFlightComputer = false)))
         val oc = RocketConfig(pyroSource = PyroConfigSource.OUT_COMPUTER_CACHE)
         assertEquals("Not confirmed by the flight computer.", note(oc, power = true))
-        assertEquals("Flight computer is off. Showing the out computer's stored copy.",
+        assertEquals("Flight computer is off. Showing the last settings it reported.",
                      note(oc, power = false))
         assertEquals("Not confirmed by the flight computer.",
                      note(RocketConfig(pyroSource = PyroConfigSource.UNKNOWN)))

@@ -82,7 +82,7 @@ struct DeviceProvisioningSheet: View {
                 // guards against the #133-era silent drift).
                 if networkID > 0 {
                     Section(header: Text("Network"),
-                            footer: Text("All your devices are set to this network. "
+                            footer: Text("Saving puts this device on your network. "
                                          + NetworkCopy.sameNetworkExplainer)) {
                         HStack {
                             Text(networkName.isEmpty ? "Not set" : networkName)
@@ -165,8 +165,7 @@ struct DeviceProvisioningSheet: View {
     }
 
     private var rocketIDFooter: String {
-        "Unique ID within your network (1-254). Each rocket needs a different ID. "
-            + "With transmit slots on, the base station gives each rocket its own slot."
+        "1–254, unique within your network. With transmit slots on, each rocket gets its own slot."
     }
 
     private func saveAndDismiss() {

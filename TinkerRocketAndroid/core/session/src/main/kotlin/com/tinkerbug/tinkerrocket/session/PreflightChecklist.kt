@@ -60,15 +60,14 @@ public enum class PreflightItemKind(public val wire: String) {
     public val defaultDetail: String
         get() = when (this) {
             MANUAL -> ""
-            CONNECTED -> "Verified from the live telemetry link."
-            SETTINGS_SYNCED -> "The rocket has reported its settings and the active profile matches them."
+            CONNECTED -> "Verified from live telemetry."
+            SETTINGS_SYNCED -> "The rocket reported its settings and they match the app."
             GNSS_FIX -> "Position fix with enough satellites for a 3D solution."
             CAMERA_RECORDING -> "The flight computer reports the camera is recording."
             LOGGING_ACTIVE -> "The flight computer is writing the flight log."
-            PYRO_ARMED -> "The shared ARM FET is on."
-            PYRO_CONTINUITY -> "Every channel enabled in this rocket's profile shows " +
-                "continuity. Requires the flight battery — USB power alone fakes " +
-                "continuity on all channels."
+            PYRO_ARMED -> "The shared pyro arming switch is on."
+            PYRO_CONTINUITY -> "Every enabled channel shows continuity. Needs the flight " +
+                "battery: on USB power alone, every channel falsely shows continuity."
         }
 
     public companion object {

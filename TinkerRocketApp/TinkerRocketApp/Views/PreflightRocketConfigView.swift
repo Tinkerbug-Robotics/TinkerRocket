@@ -25,7 +25,7 @@ struct PreflightRocketConfigView: View {
             Section {
                 let steps = preflight.effectiveItems(for: rocket.id)
                 if steps.isEmpty {
-                    Text("No steps yet \u{2014} add some from the Step Menu below.")
+                    Text("No steps yet. Add some from the Step Menu below.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -71,7 +71,7 @@ struct PreflightRocketConfigView: View {
                 }
             } header: {
                 SectionHeaderWithNote(title: "Add from Step Menu",
-                                      note: "Steps are edited in the Step Menu.")
+                                      note: "Steps are edited in the Step Menu; changes show on every rocket.")
             }
         }
         .navigationTitle("Checklist")

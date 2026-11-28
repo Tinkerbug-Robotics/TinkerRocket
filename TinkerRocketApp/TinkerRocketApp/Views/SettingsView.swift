@@ -494,7 +494,7 @@ private struct SettingsContent: View {
                 Text(store.activeProfile?.name ?? "None selected")
                     .fontWeight(.semibold)
             }
-            Text("Settings are stored per rocket in the app. To change them, connect directly to the rocket computer over Bluetooth.")
+            Text("Settings are saved per rocket. Connect to the rocket directly to change them.")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -572,7 +572,7 @@ private struct SettingsContent: View {
             HStack {
                 Text("Version")
                 Spacer()
-                Text(device.firmwareVersion.isEmpty ? "(pre-#8)" : device.firmwareVersion)
+                Text(device.firmwareVersion.isEmpty ? "(not reported)" : device.firmwareVersion)
                     .font(.body.monospaced())
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -629,7 +629,7 @@ private struct SettingsContent: View {
         }
 
         Section(header: Text("LoRa Frequency"),
-                footer: Text("Both devices meet on the factory channel at boot. Both should report the same frequency.")) {
+                footer: Text("Both devices start on the factory channel and should report the same frequency.")) {
             HStack {
                 Text("Current")
                 Spacer()
@@ -666,7 +666,7 @@ private struct SettingsContent: View {
                 Label("\(boardRecord?.effectiveName ?? "This board") is not connected in \(profile.name)",
                       systemImage: "antenna.radiowaves.left.and.right.slash")
                     .font(.subheadline)
-                Text("Changes are saved now and sent the next time it connects while it's in this rocket. Radio, network, firmware and calibration need the board connected.")
+                Text("Changes are saved and sent when it next connects in this rocket. Radio, network ID, firmware and calibration need the board connected.")
                     .font(.caption).foregroundColor(.secondary)
                 let queued = ConfigGroup.parse(profile.pendingGroups)
                 if !queued.isEmpty {
@@ -743,8 +743,8 @@ private struct SettingsContent: View {
                 device.sendServoControlConfig(enabled: $0)
             })
             Text(profile.servoControlEnabled
-                ? "The flight computer drives the fin servos. Everything below \u{2014} gains, servo calibration, control mode, fin layout \u{2014} applies."
-                : "Off \u{2014} the fins never move: no roll control, no guidance, no bench jog. The settings below stay saved, and do nothing until this is on.")
+                ? "The flight computer drives the fin servos and uses the settings below."
+                : "The fins never move: no roll control, guidance or bench jog. The settings below are kept but do nothing.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -754,16 +754,16 @@ private struct SettingsContent: View {
             stringRow("Kp", text: $sPidKp, field: .pidKp, decimal: true)
             stringRow("Ki", text: $sPidKi, field: .pidKi, decimal: true)
             stringRow("Kd", text: $sPidKd, field: .pidKd, decimal: true)
-            Text("Roll-rate-null PID, in fin-degrees per deg/s of roll-rate error. Kp sets roll authority, Ki slowly cancels a steady fin-misalignment spin, Kd is normally 0.")
+            Text("Roll-rate PID, in fin degrees per \u{00B0}/s of roll-rate error. Kp sets authority, Ki trims out a steady spin, Kd is usually 0.")
                 .font(.caption).foregroundColor(.secondary)
             stringRow("Min Deflection", text: $sPidMinCmd, field: .pidMin, unit: "deg")
             stringRow("Max Deflection", text: $sPidMaxCmd, field: .pidMax, unit: "deg")
-            Text("Hard clamp on commanded fin deflection (\u{00B1} max deflection). Stay inside the servo's mechanical fin-angle range set in the Servo section below.")
+            Text("Limits commanded fin deflection. Keep it within the fin range set under Servo.")
                 .font(.caption).foregroundColor(.secondary)
             Toggle("Velocity Gain Scheduling", isOn: bind(\.gainScheduleEnabled) {
                 device.sendGainScheduleConfig(enabled: $0)
             })
-            Text("Scales the gains by (V_ref/V)\u{00B2} so fin authority stays roughly constant as speed changes. Disable for fixed gains at all speeds.")
+            Text("Scales the gains by (V_ref/V)\u{00B2} to keep fin authority steady as speed changes. Off uses fixed gains.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -774,14 +774,14 @@ private struct SettingsContent: View {
             stringRow("Servo 2", text: $sBias2, field: .bias2)
             stringRow("Servo 3", text: $sBias3, field: .bias3)
             stringRow("Servo 4", text: $sBias4, field: .bias4)
-            Text("Per-servo pulse offset (\u{00B5}s) to trim mechanical misalignment so a zero command holds the fin straight.")
+            Text("Pulse trim (\u{00B5}s) per servo, so a zero command holds each fin straight.")
                 .font(.caption).foregroundColor(.secondary)
             stringRow("Frequency", text: $sServoHz, field: .servoHz, unit: "Hz")
             stringRow("Min Pulse", text: $sServoMinUs, field: .servoMin, unit: "\u{00B5}s")
             stringRow("Max Pulse", text: $sServoMaxUs, field: .servoMax, unit: "\u{00B5}s")
             stringRow("Fin Travel", text: $sFinTravelDeg, field: .finTravel, unit: "deg")
             finCalibrationReadout
-            Text("Servo datasheet values: the pulse endpoints and the TOTAL fin deflection swept between them (servo travel \u{00D7} linkage ratio; 1:1 for a fin bolted straight to the arm). The controller maps a commanded fin angle onto the pulse that produces it, so these three numbers set the real authority \u{2014} narrowing the pulse range narrows the fins.")
+            Text("From the servo datasheet: the pulse endpoints and the total fin travel between them (servo travel \u{00D7} linkage ratio). Narrowing the pulse range narrows the fins.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -807,7 +807,7 @@ private struct SettingsContent: View {
         pyroChannelSection(3)
         pyroChannelSection(4)
         Section {
-            Text("Single shared arm FET arms momentarily for each fire pulse. Test continuity and test-fire from the rocket dashboard before flight.")
+            Text("One shared arm switch closes briefly for each fire pulse. Test continuity and test-fire before flight.")
                 .font(.caption).foregroundColor(.secondary)
         }
         recoverySection
@@ -852,7 +852,7 @@ private struct SettingsContent: View {
                         .foregroundColor(.secondary)
                 }
                 Text(mode == 0
-                    ? "Fires this many seconds after apogee is detected."
+                    ? "Fires this many seconds after apogee."
                     : "Fires when the rocket descends through this altitude (AGL).")
                     .font(.caption).foregroundColor(.secondary)
             }
@@ -964,7 +964,7 @@ private struct SettingsContent: View {
                     Label("Magnetometer Calibration", systemImage: "location.north.line")
                 }
                 .disabled(!canCalibrate)
-                Text("Solves for the rocket's static magnetic offset by tumbling. Saved to the active profile and re-applied on connect.")
+                Text("Tumble the rocket to measure its magnetic offset. Saved with these settings and sent on connect.")
                     .font(.caption).foregroundColor(.secondary)
 
                 // Pad calibration (#1600 phase 5): the gyro/accel window plus the
@@ -983,7 +983,7 @@ private struct SettingsContent: View {
                         }
                     }
                 }
-                Text("Place the rocket on its pad and keep it still. The gyro & accel calibration takes about 10 s; the GNSS survey keeps going until launch.")
+                Text("Keep the rocket still on the pad. Gyro and accel calibration takes about 10 s; the GNSS survey runs until launch.")
                     .font(.caption).foregroundColor(.secondary)
 
                 // Six-face accelerometer calibration (#1629): an offset stored on
@@ -1025,10 +1025,10 @@ private struct SettingsContent: View {
                         Text(["0\u{00B0}", "90\u{00B0}", "180\u{00B0}", "270\u{00B0}"][i]).tag(i)
                     }
                 }
-                Text("Which board axis points at the nose (up on the pad). Manual also fixes the fin clocking (quarter-turns about the nose) \u{2014} required for roll-controlled or guided flight.")
+                Text("Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance.")
                     .font(.caption).foregroundColor(.secondary)
             } else {
-                Text("Detects the nose axis from gravity on the pad. It can\u{2019}t observe fin clocking, so this is fine only for non-controlled flights \u{2014} not roll or guidance.")
+                Text("Finds the nose axis from gravity on the pad. It can\u{2019}t find fin clocking, so don\u{2019}t use it for roll control or guidance.")
                     .font(.caption).foregroundColor(.secondary)
             }
 
@@ -1090,14 +1090,14 @@ private struct SettingsContent: View {
 
     private var radioFooter: String {
         if device.telemetry.state == "INFLIGHT" {
-            return "Locked while the rocket is flying \u{2014} muting it now would drop the only link telling you where it is."
+            return "Locked while the rocket is flying, so you don\u{2019}t lose tracking."
         }
         if device.isConnected, device.rocketConfig != nil, !radioSettingSupported {
-            return "This rocket\u{2019}s firmware doesn\u{2019}t support turning the radio off. Update it to use this."
+            return "Update this rocket\u{2019}s firmware to turn the radio off."
         }
         return loraTxOff
-            ? "OFF \u{2014} the rocket transmits nothing: no telemetry, no beacon. It still listens, so the base station can turn it back on. You will have no tracking during flight."
-            : "ON \u{2014} the rocket downlinks telemetry to the base station at 2 Hz. Turn it off to fly silent (bench work, a busy band, or a site where you would rather not transmit)."
+            ? "The rocket transmits nothing, so there is no tracking in flight. It still listens, so the base station can turn it back on."
+            : "Sends telemetry to the base station at 2 Hz. Turn it off to stay silent."
     }
 
     private var loraTxBinding: Binding<Bool> {
@@ -1179,20 +1179,20 @@ private struct SettingsContent: View {
         let peak = RocketProfile.imuRateChoices.first { $0.setting == rate }?.peakHz ?? 0
         // The mosaic-G5's detailed GNSS log is what holds this rocket at 4k.
         let gnssHint = gnssLogHoldsImuAt4k
-            ? " The 8k rates need GNSS Logging set to Reduced (below)." : ""
+            ? " The 8k rates need GNSS Logging set to Reduced." : ""
         if let maxHz = imuRateMaxHz, peak > maxHz {
-            return "This rocket logs at up to \(maxHz) Hz. It keeps its current rate until you pick one it can fly." + gnssHint
+            return "This rocket logs at up to \(maxHz) Hz. It keeps its current rate until you pick a supported one." + gnssHint
         }
         if !gnssHint.isEmpty {
-            return "With the mosaic-G5 logging its detailed GNSS data, this rocket logs at up to 4k." + gnssHint
+            return "With detailed GNSS logging, this rocket logs at up to 4k." + gnssHint
         }
         switch rate {
         case RocketProfile.imuRateDynamic:
-            return "Logs at 4k (3840 Hz) from the pad through boost and coast, then drops to 1k (960 Hz) once the rocket detects its recovery deployment \u{2014} full shock and vibration detail where it matters, without filling the log under canopy."
+            return "Logs at 4k (3840 Hz) through boost and coast, then 1k (960 Hz) once recovery deploys, so the log doesn\u{2019}t fill under canopy."
         case RocketProfile.imuRateDynamic8k:
-            return "Logs at 8k (7680 Hz) from the pad through boost and coast, then drops to 1k (960 Hz) once the rocket detects its recovery deployment. Twice the detail of 4k Dynamic through boost, and twice the log it fills until deployment."
+            return "Logs at 8k (7680 Hz) through boost and coast, then 1k (960 Hz) once recovery deploys. Fills the log twice as fast as 4k Dynamic until then."
         default:
-            return "Samples logged per second from the IMU (actual: 960 / 1920 / 3840 / 7680 Hz). Higher rates capture faster shock and vibration detail; the control loop is unaffected. 8k fills the log twice as fast as 4k. Applies on the pad \u{2014} never mid-flight."
+            return "IMU samples logged per second (960, 1920, 3840 or 7680 Hz). Higher rates catch more shock and vibration and fill the log faster; control is unaffected. Applies on the pad, never mid-flight."
         }
     }
 
@@ -1246,15 +1246,15 @@ private struct SettingsContent: View {
                 return "Locked while the rocket is flying."
             }
             if device.rocketConfig != nil, !gnssLogSettingSupported {
-                return "This rocket\u{2019}s firmware doesn\u{2019}t have this setting. Update it to use this."
+                return "Update this rocket\u{2019}s firmware to use this setting."
             }
         }
         var text = profile.gnssLogSetting == RocketProfile.gnssLogReduced
-            ? "Reduced: logs the mosaic-G5\u{2019}s position 20 times a second and its raw measurements once a second, which leaves room for the 8k IMU rates."
-            : "Detailed: logs all of the mosaic-G5\u{2019}s data, raw measurements included, 20 times a second. That fills the log about as fast as the IMU at 4k, so the IMU logs at up to 4k."
-        text += " The receiver\u{2019}s own microSD card keeps all of its data either way."
+            ? "Reduced: the mosaic-G5\u{2019}s position at 20 Hz and raw measurements at 1 Hz, leaving room for the 8k IMU rates."
+            : "Detailed: all of the mosaic-G5\u{2019}s data at 20 Hz. This limits the IMU to 4k."
+        text += " The receiver\u{2019}s own microSD card keeps everything either way."
         if device.isConnected, let receiver = device.fcGnss, receiver != "mosaic-G5" {
-            text = "This rocket\u{2019}s receiver is the \(receiver), not a Septentrio mosaic-G5, so this changes nothing on it. " + text
+            text = "This rocket has a \(receiver), not a mosaic-G5, so this has no effect. " + text
         }
         return text
     }
@@ -1335,15 +1335,15 @@ private struct SettingsContent: View {
 
     private var antennaOffsetFooter: String {
         var text = antennaMeasuredShown
-            ? "From the flight computer\u{2019}s IMU chip to the center of the GNSS antenna, along the board\u{2019}s own X, Y and Z axes (Z out of the component side), in millimeters. Within 2 to 3 cm is enough. Board axes: +X points forward (to the nose when the board is mounted nose-forward), +Y to the left, +Z up out of the component side."
-            : "Unknown (the default): the flight computer allows for a GNSS antenna up to 30 cm from its IMU. If you have measured where the antenna sits, choose Measured: the navigation filter then models it, which sharpens the attitude while the rocket turns fast, as when the drogue opens."
+            ? "From the flight computer\u{2019}s IMU chip to the center of the GNSS antenna, in mm along the board\u{2019}s axes: +X forward, +Y left, +Z out of the component side. Within 2\u{2013}3 cm is enough."
+            : "Unknown (the default): the flight computer allows for a GNSS antenna up to 30 cm from its IMU. Measuring it sharpens attitude while the rocket turns fast, as when the drogue opens."
         guard device.isConnected else { return text }
         if device.telemetry.state == "INFLIGHT" {
             return text + " Locked while the rocket is flying."
         }
         guard let cfg = device.rocketConfig else { return text }
         guard let reported = cfg.antennaOffset else {
-            return text + " This rocket\u{2019}s firmware has no antenna offset setting."
+            return text + " Update this rocket\u{2019}s firmware to use this setting."
         }
         // "antsrc": the flight computer's own report, or the out computer's
         // copy of what it last relayed (and the app's mirror of a send).
@@ -1428,8 +1428,8 @@ private struct SettingsContent: View {
             }
             .pickerStyle(.segmented)
             Text(profile.guidanceEnabled
-                ? "PN guidance steers pitch/yaw toward the target. Roll is rate-nulled \u{2014} the profile is ignored."
-                : "The roll controller holds the airframe (null roll, or track a roll-angle profile). No guidance.")
+                ? "Guidance steers pitch and yaw. Roll is held at zero spin; the roll profile is ignored."
+                : "The fins hold zero roll or track a roll profile. No guidance.")
                 .font(.caption).foregroundColor(.secondary)
             // The picker is the profile; this is what the flight computer holds.
             GuidanceStateLine(check: GuidanceStateCheck.evaluate(
@@ -1447,8 +1447,8 @@ private struct SettingsContent: View {
             }
             .pickerStyle(.segmented)
             Text(profile.useAngleControl
-                ? "Cascaded angle control \u{2014} fins track the roll profile waypoints below."
-                : "Rate-only control \u{2014} fins hold zero roll rate. No profile followed.")
+                ? "Fins track the roll profile below."
+                : "Fins hold zero roll rate.")
                 .font(.caption).foregroundColor(.secondary)
 
             HStack {
@@ -1461,7 +1461,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .rollDelay)
                 Text("ms").foregroundColor(.secondary)
             }
-            Text("Milliseconds after launch before control activates \u{2014} roll-rate-null and PN guidance both engage at this delay, keeping fins neutral through initial boost.")
+            Text("Time after launch before control starts. Fins stay neutral until then.")
                 .font(.caption).foregroundColor(.secondary)
 
             HStack {
@@ -1474,7 +1474,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .rollMinSpeed)
                 Text("m/s").foregroundColor(.secondary)
             }
-            Text("Airspeed the rocket must reach before control activates \u{2014} fin authority scales with speed squared, so a loop that starts on the rail commands full deflection the fins cannot deliver and departs when authority arrives. Applied on top of the Activation Delay: both must be satisfied. 0 disables the speed gate.")
+            Text("Airspeed needed before control starts, since fins have little authority at low speed. Both this and the Activation Delay must be met. 0 turns it off.")
                 .font(.caption).foregroundColor(.secondary)
 
             HStack {
@@ -1487,7 +1487,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .rateCap)
                 Text("\u{00B0}/s").foregroundColor(.secondary)
             }
-            Text("Max roll rate the angle controller commands while slewing toward a profile angle (Track Profile mode). Higher = faster turns.")
+            Text("Fastest roll rate used to turn to a profile angle. Higher turns faster.")
                 .font(.caption).foregroundColor(.secondary)
 
             HStack {
@@ -1499,7 +1499,7 @@ private struct SettingsContent: View {
                     .frame(width: 80)
                     .focused($focusedField, equals: .kpAngle)
             }
-            Text("Outer angle-loop proportional gain (Track Profile mode). Lower = gentler, better-damped return to target; higher returns faster but rings.")
+            Text("How hard the fins chase the profile angle. Lower is smoother; higher is faster but can oscillate.")
                 .font(.caption).foregroundColor(.secondary)
 
             HStack {
@@ -1512,14 +1512,14 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .integralSep)
                 Text("\u{00B0}/s").foregroundColor(.secondary)
             }
-            Text("Integral-separation threshold: the roll-rate PID integrator freezes while the rate error exceeds this, preventing windup during the launch transient. 0 disables.")
+            Text("The PID\u{2019}s integral term pauses while roll-rate error is above this, to avoid windup at launch. 0 turns it off.")
                 .font(.caption).foregroundColor(.secondary)
 
             if profile.useAngleControl {
                 rollWaypointEditor
             }
 
-            Text("Stored in the rocket profile. Persists across reboots.")
+            Text("Saved to this rocket and kept across reboots.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -1540,7 +1540,7 @@ private struct SettingsContent: View {
                 onSetReverse: { r in updateProfile { $0.finReverse = r }; applyFinConfig() },
                 onSetRollReverse: { r in updateProfile { $0.finRollReverse = r }; applyFinConfig() }
             )
-            Text("Map each servo to its fin and set the ring orientation (+ on axes or \u{00D7} at 45\u{00B0}). If the rocket rolls the wrong way in ground test, flip Reverse roll direction \u{2014} that is the whole-airframe control. The per-fin toggles are for one wrong fin: Reverse pitch/yaw for backwards tilt, Reverse roll (this fin only) for a mis-linked servo. Jog each servo on the bench to confirm direction.")
+            Text("Map each servo to its fin and set the ring (+ or \u{00D7} at 45\u{00B0}). If the rocket rolls the wrong way in ground test, flip Reverse roll direction. The per-fin toggles fix a single wrong fin. Jog each servo to check its direction.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -1562,9 +1562,9 @@ private struct SettingsContent: View {
 
     @ViewBuilder private var guidanceIntroCopy: some View {
         Group {
-            Text("Roll axis is rate-nulled (held at zero spin) \u{2014} the roll profile is not followed in Guidance mode.")
+            Text("In Guidance mode, roll is held at zero spin.")
                 .font(.caption).foregroundColor(.secondary)
-            Text("Engages once the Activation Delay and Activation Speed are both met (shared with roll control), not after burnout.")
+            Text("Starts once the Activation Delay and Activation Speed are both met, not at burnout.")
                 .font(.caption).foregroundColor(.secondary)
 
             Picker("Guidance Law", selection: guidanceLawBinding) {
@@ -1572,7 +1572,7 @@ private struct SettingsContent: View {
                 Text("Station-Keep").tag(UInt8(1))
             }
             .pickerStyle(.segmented)
-            Text("Station-keep is a PD regulator that flies straight up over the aim point \u{2014} no closest-approach singularity. PN steers toward a target altitude and is the legacy law.")
+            Text("Station-Keep holds the rocket over the aim point. Proportional Nav steers toward a target altitude.")
                 .font(.caption).foregroundColor(.secondary)
             Button { showReverseDriftCast = true } label: {
                 Label("Reverse Drift Cast", systemImage: "wind")
@@ -1597,7 +1597,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .guidTargetAlt)
                 Text("m").foregroundColor(.secondary)
             }
-            Text("Aim-point altitude above the pad. Set near (or modestly above) expected apogee \u{2014} aiming far above weakens guidance (it reaches closest-approach early).")
+            Text("Aim-point height above the pad. Set it near or just above expected apogee; much higher weakens guidance.")
                 .font(.caption).foregroundColor(.secondary)
 
             HStack {
@@ -1624,7 +1624,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .guidKdVel)
                 Text("1/s").foregroundColor(.secondary)
             }
-            Text("Lateral accel = \u{2212}kp\u{00D7}offset \u{2212} kd\u{00D7}velocity. Both must be in (0, 10]; the rocket rejects anything outside and keeps its previous tune.")
+            Text("Lateral accel = \u{2212}kp\u{00D7}offset \u{2212} kd\u{00D7}velocity. Both must be above 0 and at most 10, or the rocket keeps its previous values.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -1671,7 +1671,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .rollDelay)
                 Text("ms").foregroundColor(.secondary)
             }
-            Text("Milliseconds after launch before control activates \u{2014} roll-rate-null and guidance both engage at this delay, keeping fins neutral through initial boost.")
+            Text("Time after launch before control starts. Fins stay neutral until then.")
                 .font(.caption).foregroundColor(.secondary)
             // The same control-authority gate as Roll Control's field (one
             // setting, sent with the roll config): until the EKF speed first
@@ -1684,11 +1684,11 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .rollMinSpeed)
                 Text("m/s").foregroundColor(.secondary)
             }
-            Text("Airspeed the rocket must reach before any fin moves \u{2014} the same gate as Roll Control, applied on top of the Activation Delay. Once reached it stays open for the flight. 0 disables the speed gate.")
+            Text("Airspeed needed before any fin moves, shared with Roll Control. Once reached, it stays open for the flight. 0 turns it off.")
                 .font(.caption).foregroundColor(.secondary)
             Text(profile.pnGuidanceLaw == 0
-                 ? "Nav gain = PN aggressiveness (3\u{2013}5). Min speed turns steering off below useful fin authority, checked all flight; roll is still rate-nulled below it. Stored in the rocket profile."
-                 : "Min speed turns steering off below useful fin authority, checked all flight; roll is still rate-nulled below it. Stored in the rocket profile.")
+                 ? "Nav gain sets how hard it steers (3\u{2013}5). Below Min Speed, steering stops but roll is still held."
+                 : "Below Min Speed, steering stops but roll is still held.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -1712,14 +1712,14 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .guidTiltCoast)
                 Text("deg").foregroundColor(.secondary)
             }
-            Text("Guidance switches off for the rest of the flight if the rocket tilts more than this from vertical. Boost is before burnout, coast after. 1\u{2013}60\u{00B0}.")
+            Text("Guidance shuts off for the rest of the flight if the rocket tilts past this from vertical. Boost is before burnout, coast after. 1\u{2013}60\u{00B0}.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
 
     @ViewBuilder
     private var rollWaypointEditor: some View {
-        Text("The target roll angle ramps linearly between waypoints. Before the first waypoint the controller nulls roll rate (fins keep zero roll through boost); after the last waypoint the final angle is held. To hold an angle, give two consecutive waypoints the same angle.")
+        Text("The roll angle ramps between waypoints. Before the first, roll rate is held at zero; after the last, its angle is held. To hold an angle, give two waypoints in a row the same angle.")
             .font(.caption).foregroundColor(.secondary)
 
         ForEach(rollWaypoints.indices, id: \.self) { i in
@@ -1778,7 +1778,7 @@ private struct SettingsContent: View {
                 Image(systemName: "power")
                     .font(.system(size: 40)).foregroundColor(.secondary)
                 Text("Rocket is off").font(.title3.bold())
-                Text("Most settings live on the flight computer, which isn't powered. Power on the rocket to change them. The radio, network ID and firmware below are on the out computer and work now.")
+                Text("Most settings are on the flight computer, which is off. Power on the rocket to change them. The radio, network ID and firmware below still work.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
             }
@@ -2026,8 +2026,8 @@ private struct SettingsContent: View {
 
     private func cameraHint(_ t: Int) -> String {
         switch t {
-        case 1: return "GoPro: controlled via GPIO pulse on shutter pin."
-        case 2: return "RunCam: controlled via UART serial command."
+        case 1: return "Triggers the GoPro through its shutter pin."
+        case 2: return "Controls the RunCam over its serial port."
         default: return "No camera connected."
         }
     }
@@ -2229,10 +2229,10 @@ private struct SettingsContent: View {
     private var networkFooter: String {
         if deviceNidMismatch {
             return NetworkCopy.deviceMismatchWarning
-                + " Tap to sync it (a rising NetID Drops count on the dashboard is the same problem seen from the other side)."
+                + " Tap to sync it."
         }
         return NetworkCopy.sameNetworkExplainer
-            + " Set during onboarding; pushed to each device when provisioned."
+            + " Set during onboarding."
     }
 
     // #150: hopping is unavailable when the firmware reports dwell 0 for
@@ -2249,11 +2249,11 @@ private struct SettingsContent: View {
             return refusal.rawValue
         }
         if hopUnavailable {
-            return "Frequency hopping isn't available at the current radio settings — a packet wouldn't fit the FCC dwell window."
+            return "Hopping isn\u{2019}t available at these radio settings. Widen the bandwidth or lower the spreading factor first."
         }
         return linkModeHopping
             ? "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
-            : "Single fixed channel — the default."
+            : "Stays on one channel. This is the default."
     }
 
     /// The base station reported "lts", so its firmware takes the command.
@@ -2262,15 +2262,15 @@ private struct SettingsContent: View {
 
     private var txSlotsFooter: String {
         if device.isConnected, device.rocketConfig != nil, !txSlotsSupported {
-            return "This base station\u{2019}s firmware doesn\u{2019}t support transmit slots. Update it to use this."
+            return "Update this base station\u{2019}s firmware to use transmit slots."
         }
-        let when = "Slots only apply in fixed-frequency mode at SF8."
+        let when = "Works only on a fixed channel at SF8."
         if txSlotsOn, let sf = device.rocketConfig?.loraSF, sf != 8 {
-            return "On, but not in effect at SF\(sf). " + when
+            return "On, but inactive at SF\(sf). " + when
         }
         return txSlotsOn
-            ? "ON \u{2014} the base station gives each rocket its own third of the 500 ms period (by rocket ID, IDs 1, 2 and 3 one each), so up to three rockets share the channel without colliding. " + when
-            : "OFF \u{2014} every rocket transmits on its own timing. Fine for one rocket; with several, packets collide. " + when
+            ? "Each rocket (IDs 1\u{2013}3) gets its own time slot, so up to three share the channel without colliding. " + when
+            : "Rockets transmit on their own timing. Fine for one; with several, packets collide. " + when
     }
 
     private var txSlotsBinding: Binding<Bool> {
@@ -2316,10 +2316,10 @@ private struct SettingsContent: View {
         if let refusal = device.autoApplyRefusalReason() {
             Text(refusal.rawValue).foregroundColor(.orange)
         } else if linkModeHopping {
-            Text("TX power changes are locked while hopping — switch Link Mode to Fixed Channel first.")
+            Text("Locked while hopping. Switch Link Mode to Fixed Channel first.")
                 .foregroundColor(.orange)
         } else {
-            Text("Sets transmit power on both the base station and the rocket. The base station relays the change over LoRa, verifies the rocket joined the new setting, and rolls both sides back if it can't be reached.")
+            Text("Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.")
         }
     }
 
@@ -2364,7 +2364,7 @@ private struct BoardCalibrationRows: View {
         // A refinement, not a need: never orange.
         row("High-g alignment", cal.highGAligned == true ? true : nil,
             BoardCalibration.highGRowText(cal.highGAligned))
-        Text("Read from this flight computer. Each board keeps its own calibration; a rocket profile does not carry it to another board.")
+        Text("Read from this flight computer. Each board keeps its own calibration.")
             .font(.caption).foregroundColor(.secondary)
     }
 }
@@ -2504,14 +2504,14 @@ struct FlightComputerNotRunningSection: View {
 
     static func explanation(_ boot: TelemetryData.FcBootProgress?) -> String {
         guard let boot else {
-            return "The flight computer hasn't reported in yet. Its settings unlock once it is running. The radio, network ID and firmware below are on the out computer and work now."
+            return "The flight computer hasn't reported yet. Its settings unlock once it's running. The radio, network ID and firmware below still work."
         }
         if boot.isNoFlightLoop {
-            return "It finished starting, but its flight loop did not start: this firmware image leaves it too little memory. It sends no data and answers no settings, a power cycle boots the same way, and a flight computer update from the app can't reach it. Flash a different image to the flight computer over USB. The radio and network ID below are on the out computer and work now."
+            return "Its flight loop didn't start: this firmware leaves it too little memory. A power cycle won't help, and the app's update can't reach it. Flash a different image over USB. The radio and network ID below still work."
         }
         if boot.isRescue {
-            return "Its last boots did not finish, so it started only what a firmware update needs. Update the flight computer from Firmware below, or power-cycle the rocket to try a normal boot. Its settings come back once it boots normally."
+            return "Its last boots failed, so it started only what a firmware update needs. Update the flight computer from Firmware below, or power-cycle the rocket to try a normal boot."
         }
-        return "The settings stored on the flight computer unlock once it finishes starting. The radio, network ID and firmware below are on the out computer and work now. If it is stuck, you can still try a flight computer update: the update tells you whether the flight computer answered."
+        return "Its settings unlock once it finishes starting. The radio, network ID and firmware below still work. If it's stuck, try a flight computer update; it shows whether the flight computer answered."
     }
 }

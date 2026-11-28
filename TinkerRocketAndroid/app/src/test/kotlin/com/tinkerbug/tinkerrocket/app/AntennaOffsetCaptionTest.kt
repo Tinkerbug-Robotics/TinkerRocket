@@ -79,7 +79,7 @@ class AntennaOffsetCaptionTest {
 
     @Test
     fun firmware_without_the_setting_and_flight_are_said() {
-        assertTrue(caption(reported = null).endsWith(" This rocket’s firmware has no antenna offset setting."))
+        assertTrue(caption(reported = null).endsWith(" Update this rocket’s firmware to use this setting."))
         assertTrue(caption(inflight = true).endsWith(" Locked while the rocket is flying."))
         // No readback yet, or not connected: no status at all, only the
         // explanation itself.

@@ -108,7 +108,7 @@ class MagCalVerifySaveTest {
         play(link, coverage = 3, samples = 40, fieldUt = 45f)
         compose.onNodeWithText("Save").assertDoesNotExist()
         compose.onNodeWithText(
-            "Keep rotating until coverage and samples are green. Save anyway saves now, without the checks.",
+            "Keep rotating until coverage and samples are green. Save anyway skips the checks.",
         ).assertExists()
         tap("Save anyway")
         assertEquals(listOf(BleCommandId.MAG_CAL_FORCE_APPLY_OC), link.saves)
@@ -121,7 +121,7 @@ class MagCalVerifySaveTest {
         play(link, coverage = 3, samples = 40, fieldUt = 45f)
         play(link, coverage = 10, samples = 150, fieldUt = 48f)
         compose.onNodeWithText("Save anyway").assertDoesNotExist()
-        compose.onNodeWithText("All checks green — tap Save to commit the cal to flight-computer memory.")
+        compose.onNodeWithText("All checks green. Tap Save to store the calibration.")
             .assertExists()
         tap("Save")
         assertEquals(listOf(BleCommandId.MAG_CAL_VERIFY_DONE_OC), link.saves)
@@ -135,9 +135,8 @@ class MagCalVerifySaveTest {
         play(link, coverage = 11, samples = 160, fieldUt = 82f)   // past 70 µT: Max observed is red
         compose.onNodeWithText("Save anyway").assertDoesNotExist()
         compose.onNodeWithText(
-            "Enough points, but a |B| row is not green. Red means the field left Earth's band or swung " +
-                "widely: something magnetic nearby, or a fit to redo. Save keeps this cal anyway; Retry " +
-                "verification starts the readings over.",
+            "A |B| row is red: move away from magnetic objects, or re-run the calibration. " +
+                "Save keeps it anyway; Retry verification starts over.",
         ).assertExists()
         tap("Save")
         assertEquals(listOf(BleCommandId.MAG_CAL_FORCE_APPLY_OC), link.saves)
