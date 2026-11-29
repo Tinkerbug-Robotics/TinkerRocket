@@ -198,6 +198,80 @@ TEST(PadSurvey, ASatelliteCountsOnceSettledAndInUseAfterMinSpan)
     }
 }
 
+// #1789: the time of week wraps from 604800 to 0 at the GPS week turn (00:00
+// GPS Sunday: late Saturday afternoon on the US West Coast, evening in the
+// East). A satellite tracked across it kept the first time of its span from
+// before the turn, so the span read about -604800 s and the satellite was
+// unusable for the rest of its pass: with none usable the survey corrected
+// nothing.
+namespace
+{
+double towOf(double t) { return std::fmod(t, 604800.0); }
+}  // namespace
+
+TEST(PadSurvey, KeepsItsCorrectionsAcrossTheGpsWeekTurn)
+{
+    const std::vector<Sv> svs = sky();
+    PadSurvey ps;
+    std::mt19937 rng(11);
+    const PadSurvey::Config& c = ps.config();
+    // ten minutes either side of the turn, every satellite settled
+    for (int k = 0; k < 1200; ++k)
+    {
+        const double tow = towOf(604200.0 + k);
+        auto m = epoch(svs, kPad, 0.0, 0.5, rng);
+        ps.observe(m.data(), static_cast<int>(m.size()), ages(m.size(), 600.0 + k).data(), tow, kPad);
+        if (k >= c.min_span_s)
+        {
+            ASSERT_EQ(ps.summary().corrected, svs.size()) << "tow " << tow;
+            ASSERT_TRUE(ps.summary().pad_ok) << "tow " << tow;
+        }
+    }
+    EXPECT_LT(ps.summary().last_tow_s, 700.0) << "into the new week";
+    EXPECT_LT(worstCorrectionError(ps, svs), 0.35);
+    auto m = epoch(svs, kPad, 0.0, 0.5, rng);
+    EXPECT_EQ(ps.correct(m.data(), static_cast<int>(m.size()), kPad), static_cast<int>(svs.size()))
+        << "the corrections still applied after the turn";
+}
+
+TEST(PadSurvey, ASatelliteStartedJustBeforeTheTurnIsUsedOnceItsSpanIsDone)
+{
+    const std::vector<Sv> svs = sky();
+    PadSurvey ps;
+    std::mt19937 rng(12);
+    const PadSurvey::Config& c = ps.config();
+    // the survey starts 10 s before the turn; its span ends 20 s after
+    for (int k = 0; k <= 60; ++k)
+    {
+        const double tow = towOf(604790.0 + k);
+        auto m = epoch(svs, kPad, 0.0, 0.5, rng);
+        ps.observe(m.data(), static_cast<int>(m.size()), ages(m.size(), 600.0 + k).data(), tow, kPad);
+        if (k < c.min_span_s)
+            EXPECT_EQ(ps.summary().corrected, 0) << k;
+        else
+            EXPECT_EQ(ps.summary().corrected, svs.size()) << k;
+    }
+}
+
+TEST(PadSurvey, AGapAcrossTheWeekTurnIsStillARelock)
+{
+    // a satellite last seen at 604799 and next at 3 has been away 4 s, past
+    // gap_s: it starts over, as on any other day
+    const std::vector<Sv> svs = sky();
+    PadSurvey ps;
+    std::mt19937 rng(13);
+    for (int k = 0; k < 60; ++k)
+    {
+        auto m = epoch(svs, kPad, 0.0, 0.5, rng);
+        ps.observe(m.data(), static_cast<int>(m.size()), ages(m.size(), 600.0 + k).data(), towOf(604740.0 + k), kPad);
+    }
+    ASSERT_EQ(ps.summary().corrected, svs.size());
+    auto m = epoch(svs, kPad, 0.0, 0.5, rng);
+    ps.observe(m.data(), static_cast<int>(m.size()), ages(m.size(), 664.0).data(), 3.0, kPad);
+    EXPECT_GT(ps.config().gap_s, 1.0);
+    EXPECT_EQ(ps.summary().corrected, 0) << "every satellite started over";
+}
+
 TEST(PadSurvey, ARelockStartsASatelliteOver)
 {
     const std::vector<Sv> svs = sky();

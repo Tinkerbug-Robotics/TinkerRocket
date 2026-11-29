@@ -43,6 +43,12 @@ let keptRocketName = "";
 // link to someone's public log should not download a Python runtime.
 let worker = null;
 
+// A run the flight log asked for (Regenerate report): the same worker, but its
+// progress goes to the caller's status line and its report back to the caller,
+// not into this page's panels. {resolve, reject, say, facts, binName}
+let directRun = null;
+const readyWaiters = [];
+
 // ---------- startup progress ----------
 
 const STARTUP_STAGES = ["runtime", "packages", "source"];
@@ -151,7 +157,7 @@ function showError(message) {
 
 function startEngine() {
   if (worker) return;
-  el("engine-badge").hidden = false;
+  // The badge belongs to the analyze view; route() shows or hides it.
   worker = new Worker("worker.js");
   worker.onmessage = onWorkerMessage;
   worker.onerror = onWorkerError;
@@ -162,14 +168,22 @@ function onWorkerMessage(ev) {
   switch (msg.type) {
     case "status":
       setStartupStage(msg.stage, msg.detail);
+      for (const w of readyWaiters) w.say(`Starting the analysis engine: ${msg.detail}`);
       break;
     case "ready":
       setEngineReady();
+      for (const w of readyWaiters.splice(0)) w.resolve();
       break;
     case "progress":
-      handleProgress(msg);
+      if (directRun) directProgress(msg);
+      else handleProgress(msg);
       break;
     case "done": {
+      if (directRun) {
+        const r = endDirectRun();
+        r.resolve({ html: msg.html, facts: { ...(r.facts || {}), file: (r.facts && r.facts.file) || r.binName } });
+        break;
+      }
       endRun();
       runStatus.textContent = `Report ready in ${((performance.now() - runStartMs) / 1000).toFixed(1)}s`;
       showReport(msg.html);
@@ -181,6 +195,11 @@ function onWorkerMessage(ev) {
     case "error":
       if (!engineReady) {
         setEngineFailed(msg.message);
+        for (const w of readyWaiters.splice(0)) w.reject(new Error(msg.message));
+        break;
+      }
+      if (directRun) {
+        endDirectRun().reject(new Error(msg.message));
         break;
       }
       endRun();
@@ -194,6 +213,11 @@ function onWorkerError(ev) {
   const text = `Worker error: ${ev.message || "unknown"} (${ev.filename}:${ev.lineno})`;
   if (!engineReady) {
     setEngineFailed(text);
+    for (const w of readyWaiters.splice(0)) w.reject(new Error(text));
+    return;
+  }
+  if (directRun) {
+    endDirectRun().reject(new Error(text));
     return;
   }
   endRun();
@@ -225,6 +249,77 @@ function handleProgress(msg) {
       break;
   }
 }
+
+// ---------- runs for the flight log ----------
+
+/* Make a report from files already in hand — a saved flight's own .bin and
+   sidecars — for the flight log's Regenerate. Resolves {html, facts} as the
+   Analyze page's run would hand them to the log; rejects with the run's error.
+   It waits for the engine (starting it if this page never visited Analyze) and
+   for any run already going, since there is one worker and one run at a time.
+   `say` gets one line of progress at a time. */
+async function analyzeFiles(files, rocketName, say = () => {}) {
+  const isBaseStationLog = (name) => /^lora_/i.test(name);
+  const bins = files.filter((f) => /\.bin$/i.test(f.name) && !isBaseStationLog(f.name));
+  if (bins.length !== 1) {
+    throw new Error(bins.length ? "More than one flight log is saved with this flight."
+      : "This flight was saved without its .bin, so its report cannot be made again.");
+  }
+  startEngine();
+  if (!engineReady) {
+    say("Starting the analysis engine (the first run on this page takes a little longer)…");
+    await new Promise((resolve, reject) => readyWaiters.push({ resolve, reject, say }));
+  }
+  while (running || pending) {
+    say("Waiting for the analysis already running…");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const payload = await Promise.all(files.map(async (f) => ({ name: f.name, buffer: await f.blob.arrayBuffer() })));
+  if (running || pending) return analyzeFiles(files, rocketName, say);
+  return new Promise((resolve, reject) => {
+    directRun = { resolve, reject, say, facts: null, binName: bins[0].name };
+    running = true;
+    updateControls();
+    say("Reading the flight log…");
+    worker.postMessage(
+      { type: "run", files: payload, rocketName, binName: bins[0].name, level: "flight" },
+      payload.map((f) => f.buffer)
+    );
+  });
+}
+
+function endDirectRun() {
+  const r = directRun;
+  directRun = null;
+  running = false;
+  updateControls();
+  return r;
+}
+
+function directProgress(msg) {
+  const say = directRun.say;
+  switch (msg.kind) {
+    case "parse_start":
+      say("Parsing the flight log…");
+      break;
+    case "parse_done": {
+      const info = JSON.parse(msg.detail);
+      say(`Parsed ${info.frames.toLocaleString()} frames — running the analysis…`);
+      break;
+    }
+    case "module_start":
+      say(`Running the analysis: ${msg.detail}…`);
+      break;
+    case "facts":
+      directRun.facts = JSON.parse(msg.detail);
+      break;
+    case "render_start":
+      say("Rendering the report…");
+      break;
+  }
+}
+
+logui.setAnalyzer(analyzeFiles);
 
 // ---------- report display ----------
 

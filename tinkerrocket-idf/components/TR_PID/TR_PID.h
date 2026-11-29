@@ -59,6 +59,13 @@ public:
     // Reset only the integral accumulator (preserves D-term state)
     void resetIntegral();
 
+    // #1786: start the derivative over from this measurement, for a loop that
+    // resumes after a gap. The I term (a held fin trim), the gains and the
+    // limits stay; the next step's D is taken from this measurement, not from
+    // the one before the gap, and the D filter starts from zero. For the
+    // explicit-dt overload: the clock overload's own step is not restarted.
+    void restartDerivative(float measurement);
+
 protected:
 
     // Proportional gain

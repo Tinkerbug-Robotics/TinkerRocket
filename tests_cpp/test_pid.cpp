@@ -390,3 +390,47 @@ TEST_F(PIDTest, NonFiniteGainOrErrorDoesNotPoisonTheIntegralTerm) {
     i_pid.setKi(KI);
     EXPECT_NEAR(i_pid.computePID(0.0f, 0.0f, DT), 0.5f, 1e-5f);
 }
+
+// ---------- #1786: restartDerivative ----------
+//
+// The FC's guided branch steps its roll PID by the loop's period on the first
+// pass after guidance comes back, not by the whole outage. The derivative's
+// memory is from before the outage, so it starts over from the rate at the
+// return; the I term, a held fin trim, stays.
+
+TEST_F(PIDTest, RestartDerivative_KeepsTheITerm) {
+    TR_PID i_pid(0.0f, KI, 0.0f, MAX, MIN);
+    i_pid.computePID(0.0f, 0.0f, DT);
+    for (int i = 0; i < 100; i++) i_pid.computePID(1.0f, 0.0f, DT);   // I = 0.5
+    i_pid.restartDerivative(3.0f);
+    EXPECT_NEAR(i_pid.computePID(3.0f, 3.0f, DT), 0.5f, 1e-5f) << "the trim, held";
+}
+
+TEST_F(PIDTest, RestartDerivative_TakesTheNextDFromTheNewMeasurement) {
+    TR_PID d_pid(0.0f, 0.0f, KD, MAX, MIN);
+    d_pid.computePID(0.0f, 0.0f, DT);                     // last measurement 0
+    TR_PID kept = d_pid;
+    EXPECT_FLOAT_EQ(kept.computePID(0.0f, 5.0f, DT), MIN)
+        << "without it, a step of 5 since the old measurement: -0.1 * 5 / 0.01 = -50, clamped";
+    d_pid.restartDerivative(5.0f);
+    EXPECT_NEAR(d_pid.computePID(0.0f, 5.0f, DT), 0.0f, 1e-6f);
+    EXPECT_NEAR(d_pid.computePID(0.0f, 5.1f, DT), -1.0f, 1e-4f) << "-0.1 * 0.1 / 0.01, from the new one";
+}
+
+TEST_F(PIDTest, RestartDerivative_StartsTheDFilterFromZero) {
+    TR_PID p(0.0f, 0.0f, KD, MAX, MIN);
+    p.setDerivativeFilterCutoffHz(10.0f);
+    p.computePID(0.0f, 0.0f, DT);
+    for (int i = 1; i <= 20; i++) p.computePID(0.0f, 0.01f * i, DT);   // a ramp: the filter settles near -0.1
+    TR_PID kept = p;
+    EXPECT_LT(kept.computePID(0.0f, 0.2f, DT), -0.03f) << "without it, the filter's memory of the ramp";
+    p.restartDerivative(0.2f);
+    EXPECT_NEAR(p.computePID(0.0f, 0.2f, DT), 0.0f, 1e-6f) << "no D carried from before the gap";
+}
+
+TEST_F(PIDTest, RestartDerivative_BeforeTheFirstCallStillPrimes) {
+    TR_PID fresh{KP, KI, KD, MAX, MIN};
+    fresh.restartDerivative(1.0f);
+    EXPECT_EQ(fresh.computePID(10.0f, 1.0f, DT), 0.0f) << "the first call returns 0, as before";
+    EXPECT_NE(fresh.computePID(10.0f, 1.0f, DT), 0.0f);
+}

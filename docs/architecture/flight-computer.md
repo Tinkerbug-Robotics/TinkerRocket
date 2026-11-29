@@ -203,6 +203,17 @@ has reported it, a known 0 for the PX1105R and the GNSS board, and none for the 
 The two drivers and the one image's auto driver give it through that rule, and the
 collector passes it on in every build with one of them.
 
+**The pad survey holds across the GPS week turn (#1789).** The survey uses a
+satellite's correction once it has 30 s of residuals behind it. That span was measured
+by subtracting raw times of week, which wrap from 604800 to 0 at the week turn (00:00 GPS
+Sunday: late Saturday afternoon on the US West Coast, evening in the East). A satellite
+tracked across the turn read a span of about -604800 s and was unusable for the rest of
+its pass, so the survey corrected nothing until satellites relocked. The span now uses
+the survey's wrap-safe difference, as its relock test and averaging step already did. On
+the GNSS board the turn still costs the survey about 50 s: the board keeps the old week
+for some seconds after it (#1722), its epochs are untimed meanwhile, and every satellite
+starts over when they resume.
+
 **The raw filter's height above the pad follows its ionosphere.** Where the raw-GNSS
 filter navigates, the pad datum is the filter's own position, averaged for 2 minutes from
 when it is GNSS-aided and then frozen until launch, and the filter's height above the pad
@@ -380,6 +391,23 @@ limits. The tilt check is a **latch** — once tripped, guidance is off for the 
 of the flight and the vehicle reverts to roll-only. Before the activation gates open, and
 whenever the EKF is unhealthy, the control path falls back to a pure gyro rate-null that
 needs no state estimate at all.
+
+**When guidance comes back, its step starts over (#1786).** Guidance drops out for any
+pass that does not take the guided branch, such as an unhealthy EKF (on the raw images, a
+filter that stopped, or one restarting in flight) or a stale IMU. In a sim, or a restored
+flight's command window, servo control can also be turned off from the app; a real flight
+does not poll for commands. The guidance law's step was the time since the last guided pass,
+and the guided branch's roll PID took its own from the time since its last call, so the
+first guided pass after a drop-out stepped by the whole outage. The roll PID's I term took
+Ki × error × outage at once and kept it: about 3° of roll fin after a 3 s stale IMU with
+the airframe rolling at 100 °/s. After a sim earlier in the power cycle, the guidance law's
+first step of a flight was the whole pad wait. Now both take one step
+(`guided_clock_policy.h`), and on the first guided pass after any pass without guidance it
+is the loop's period, 1 ms. `guidance_active`, which every such pass clears, is what says
+so. On that pass the roll PID's derivative starts over from the rate at the return, and its
+I term, the fin trim, is kept. A pass with servo control off resets the roll-only
+controller, as a stale IMU does, and turning guidance off from the app resets it as the
+handback from guidance does (#568), so neither steps it by a gap either.
 
 **AUTO keeps a board's axis on a rail up to 20°, and guidance refuses the exact frame
 (#1785).** On AUTO (the default) the FC re-derives the board-to-rocket rotation from pad

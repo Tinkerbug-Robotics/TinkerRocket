@@ -68,6 +68,7 @@
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
 #include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
+#include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when guidance comes back (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
@@ -14216,6 +14217,13 @@ static void loop_fc()
             else if (out_pending_command == GUIDANCE_DISABLE)
             {
                 guidance_enabled = false;
+                // #1786: #568's falling-edge reset, which the roll-only branch
+                // would skip with guidance_active cleared here (in a sim, or a
+                // restored flight's command window)
+                if (guidance_active)
+                {
+                    servo_control.resetPID();
+                }
                 guidance_active = false;
                 guidance_tilt_inhibited = false;   // clear tilt-limit latch
                 guidance.reset();
@@ -16819,12 +16827,19 @@ static void loop_fc()
                             float quat[4];
                             ekf.getQuaternion(quat);
 
-                            // Guidance dt
+                            // Guidance dt.  #1786: one clock for the guidance
+                            // law and the roll PID below, started over when
+                            // guidance comes back (guidance_active still holds
+                            // the last pass's value, and every pass without
+                            // guidance clears it): the first guided pass after
+                            // a drop-out steps by the loop's period, not by the
+                            // whole outage (guided_clock_policy.h).
                             static uint32_t prev_guidance_us = 0;
+                            const bool guid_resumed = !guidance_active;
                             uint32_t now_us_guid = (uint32_t)esp_timer_get_time();
-                            float guid_dt = (prev_guidance_us > 0)
-                                          ? (float)(now_us_guid - prev_guidance_us) / 1e6f
-                                          : 0.002f;
+                            const float guid_dt = GuidedClock::stepS(
+                                guidance_active, now_us_guid, prev_guidance_us,
+                                (float)flight_loop_period * 1e-6f);
                             prev_guidance_us = now_us_guid;
 
                             // Run PN guidance → ENU acceleration commands
@@ -16872,9 +16887,16 @@ static void loop_fc()
                             pn_last_pitch_fin_deg = pitch_fin;
                             pn_last_yaw_fin_deg   = yaw_fin;
 
-                            // Roll control: standalone PID
+                            // Roll control: standalone PID, on the guidance
+                            // clock.  #1786: when guidance comes back its
+                            // derivative starts over from this rate; its I
+                            // term, the fin trim, is kept.
+                            if (guid_resumed)
+                            {
+                                roll_rate_pid_standalone.restartDerivative(-roll_rate_dps);
+                            }
                             float roll_fin_cmd = roll_rate_pid_standalone.computePID(
-                                config::ROLL_RATE_SET_POINT, -roll_rate_dps);
+                                config::ROLL_RATE_SET_POINT, -roll_rate_dps, guid_dt);
 
                             // 4-fin mix via the configured fin layout (servo→azimuth + reverse)
                             float max_fin = pn_max_fin_deg;
@@ -16973,6 +16995,19 @@ static void loop_fc()
                         guidance_active = false;
                         guidance_inhibit_flags = GuidanceGatePolicy::GF_HELD;
                     }
+                }
+                else
+                {
+                    // #1786: servo control turned off from the app while
+                    // INFLIGHT (in a sim, or a restored flight's command window:
+                    // a real flight does not poll for commands) drives no fins
+                    // and runs no guidance.  Guidance is not active, so its
+                    // clock and the roll PID's derivative start over if servo
+                    // control comes back on; and, as on a stale IMU, the
+                    // roll-only controller starts clean, not with a step since
+                    // its last call (this clear also skips #568's reset).
+                    servo_control.resetPID();
+                    guidance_active = false;
                 }
                 // #1137 item 8.  ism6_fresh is the live-IMU test; roll_rate_dps
                 // itself is frozen at its last value once the sensor stops

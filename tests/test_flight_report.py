@@ -2076,3 +2076,75 @@ def test_legend_symbols_are_drawn_at_one_size_at_full_strength(report_html: Path
     html = report_html.read_text(encoding="utf-8")
     assert 'layout.legend = Object.assign({itemsizing: "constant"}, layout.legend);' in html
     assert ".js-plotly-plot .legend .scatterpts { opacity: 1 !important; }" in html
+
+
+# ---------------------------------------------------------------------------
+# Sample rates: under the dynamic setting the IMU logs fast to deployment and
+# slow after it, and each part is judged against its own planned rate. One
+# median over the whole log landed on the descent and could not say whether the
+# boost was logged at the rate it was meant to be.
+# ---------------------------------------------------------------------------
+
+def _rate_flight(monkeypatch, settings, fast_hz=3744.0, slow_hz=938.0, flag_s=13.0, drop=0):
+    """IMU stamps at fast_hz to the flag, one 2.75 ms switch, then slow_hz to
+    40 s; `drop` samples cut out of the fast part at 5 s. The settings decoder
+    is replaced by `settings`, since a settings frame is many bytes to build."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from flight_report import flight_settings
+
+    fast = np.arange(0.0, flag_s, 1.0 / fast_hz)
+    if drop:
+        k = int(5.0 * fast_hz)
+        fast = np.delete(fast, range(k, k + drop))
+    slow = fast[-1] + 0.00275 + np.arange(0.0, 40.0 - flag_s, 1.0 / slow_hz)
+    t_us = np.rint(np.concatenate([fast, slow]) * 1e6) + 1_000_000
+    flag_us = int(t_us[fast.size - 1]) + 1000                       # inside the switch interval
+    ns = [{"time_us": int(1_000_000 + s * 1e6), "deployed": 1_000_000 + s * 1e6 >= flag_us}
+          for s in np.arange(0.0, 40.0, 0.002)] if settings and settings.get("imu_rate_dynamic") else []
+    monkeypatch.setattr(flight_settings, "from_flight", lambda flight: (settings, []))
+    return SimpleNamespace(records={"NonSensor": ns}, t0_us=1_000_000), t_us.astype(float)
+
+
+def test_dynamic_imu_rate_is_judged_in_its_two_parts(monkeypatch) -> None:
+    from flight_report.modules import sample_rates
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 3840, "imu_rate_dynamic": True})
+    parts, switch, plan = sample_rates.imu_parts(flight, t)
+    assert [p["label"] for p in parts] == ["to deployment", "after deployment"]
+    fast, slow = parts
+    assert fast["planned_hz"] == 3840 and slow["planned_hz"] == 960
+    assert abs(fast["rate_hz"] - 3744) < 3 and abs(slow["rate_hz"] - 938) < 1
+    assert fast["missing"] == 0 and slow["missing"] == 0
+    assert abs(switch["pause_us"] - 2750) < 2, "the switch's one long interval belongs to neither part"
+    assert switch["at_us"] <= switch["flag_us"] <= switch["at_us"] + switch["pause_us"]
+    assert plan.startswith("Dynamic: 3,840 Hz")
+
+
+def test_a_short_drop_in_the_boost_is_counted_against_the_fast_rate(monkeypatch) -> None:
+    """Ten samples at 3840 Hz are 2.6 ms: under the 5 ms a gap needs, and five
+    times shorter than the slow part's own spacing, so the whole-log median
+    could never see them. Against the fast part's own spacing they are ten."""
+    from flight_report.modules import sample_rates
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 3840, "imu_rate_dynamic": True}, drop=10)
+    fast, slow = sample_rates.imu_parts(flight, t)[0]
+    assert fast["missing"] == 10 and fast["gap_count"] == 0
+    assert slow["missing"] == 0
+
+
+def test_a_fixed_rate_or_no_deployment_is_one_part(monkeypatch) -> None:
+    from flight_report.modules import sample_rates
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 1920, "imu_rate_dynamic": False},
+                             fast_hz=1920.0, slow_hz=1920.0)
+    parts, switch, plan = sample_rates.imu_parts(flight, t)
+    assert len(parts) == 1 and parts[0]["planned_hz"] == 1920 and switch is None
+    assert plan == "1,920 Hz for the whole flight"
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 3840, "imu_rate_dynamic": True})
+    flight.records["NonSensor"] = [{**r, "deployed": False} for r in flight.records["NonSensor"]]
+    parts, switch, _plan = sample_rates.imu_parts(flight, t)
+    assert len(parts) == 1 and switch is None and "no deployment flag" in parts[0]["label"]
