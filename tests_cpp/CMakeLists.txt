@@ -2583,6 +2583,18 @@ target_include_directories(test_pad_survey PRIVATE
 target_link_libraries(test_pad_survey GTest::gtest_main)
 gtest_discover_tests(test_pad_survey)
 
+# ---------- test_pad_average ----------
+# #1783: the pad average the survey measures against
+# (flight_computer/main/pad_average.h): a sim's reset opens a sim's freeze
+# again with its fixes kept, and restarts a real flight's, a restored flight's
+# or a rig replay's; and the average, its scatter and its span.
+add_executable(test_pad_average test_pad_average.cpp)
+target_include_directories(test_pad_average PRIVATE
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_average.h only
+)
+target_link_libraries(test_pad_average GTest::gtest_main)
+gtest_discover_tests(test_pad_average)
+
 # ---------- test_heading_fit ----------
 # gnss_raw::HeadingFit: the heading from thrust against GNSS velocity, as a
 # batch fit on the raw Doppler -- any seed heading and the lateral biases from

@@ -123,6 +123,7 @@
 #include "gnss_fix_policy.h"      // #1763: only a record with a usable fix is new GPS for the apogee and landing votes (host-tested)
 #include "fin_eject_policy.h"     // #1768: once the eject occurs the fins' pulses and rail are cut for the flight (host-tested)
 #include "servo_pad_policy.h"     // #1770: when the servos relax, with servo control on or off (host-tested)
+#include "pad_average.h"          // the pad survey's pad average; #1783: a sim's reset opens it again (host-tested)
 #if TR_RAW_NAV_SDR
 #include "sdr_nav_start_policy.h" // the board's boot check, and its names for the start rule (host-tested)
 #endif
@@ -5961,22 +5962,21 @@ static uint16_t pad_cal_gravity_mg = 0;
 static PadCalConfigData pad_cal_iono = {};   // the stored set (iono_gps_day 0: none)
 static bool     pad_cal_status_due = false;  // send at the next pass, not in a second
 
-// The pad average, in metres from its first fix (north, east, ellipsoidal
-// up) so the sums keep their precision over hours on the pad.
-struct PadAverage
-{
-    bool     frozen = false;   // launched
-    uint32_t n = 0;
-    uint32_t first_ms = 0, last_ms = 0;
-    double   lat0 = 0.0, lon0 = 0.0, h0 = 0.0;   // rad, rad, m
-    double   sum[3] = {}, sq[3] = {};
-};
-static PadAverage pad_avg;
-static constexpr double PAD_AVG_R_M = 6378137.0;   // metres per radian; the same both ways
+// The pad average (pad_average.h): frozen at launch; a sim's reset opens a
+// sim's freeze again and restarts any other (#1783).
+static PadAvg::State pad_avg;
 
 static void padAverageRestart()
 {
-    pad_avg = PadAverage();
+    PadAvg::restart(pad_avg);
+}
+
+// Whether the add site takes this pass's fix: the receiver's own (a rig
+// replay's too), never a sim's. The launch freeze reads the same flags.
+static bool padAverageTakesFixes()
+{
+    return PadAvg::takesFixes(sensor_collector.isReplay(), sensor_collector.isSimActive(),
+                              sim_flight_latched);
 }
 
 // One fix that passed the launch-site average's own gate (gnss_gate3_init).
@@ -5985,41 +5985,12 @@ static void padAverageAdd(double lat_rad, double lon_rad, double alt_msl_m, uint
     if (pad_avg.frozen) return;
     float sep = 0.0f;
     if (!sensor_collector.getGNSSGeoidSeparation(sep)) return;   // where the receiver reports it (the mosaic-G5)
-    const double h = alt_msl_m + (double)sep;
-    if (pad_avg.n == 0)
-    {
-        pad_avg.lat0 = lat_rad;
-        pad_avg.lon0 = lon_rad;
-        pad_avg.h0 = h;
-        pad_avg.first_ms = now_ms;
-    }
-    const double d[3] = {(lat_rad - pad_avg.lat0) * PAD_AVG_R_M,
-                         (lon_rad - pad_avg.lon0) * PAD_AVG_R_M * cos(pad_avg.lat0),
-                         h - pad_avg.h0};
-    for (int i = 0; i < 3; i++)
-    {
-        pad_avg.sum[i] += d[i];
-        pad_avg.sq[i] += d[i] * d[i];
-    }
-    pad_avg.n++;
-    pad_avg.last_ms = now_ms;
+    PadAvg::add(pad_avg, lat_rad, lon_rad, alt_msl_m + (double)sep, now_ms);
 }
 
 static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms)
 {
-    if (pad_avg.n == 0) return false;
-    double mean[3], var = 0.0;
-    for (int i = 0; i < 3; i++)
-    {
-        mean[i] = pad_avg.sum[i] / pad_avg.n;
-        var += pad_avg.sq[i] / pad_avg.n - mean[i] * mean[i];
-    }
-    lla[0] = pad_avg.lat0 + mean[0] / PAD_AVG_R_M;
-    lla[1] = pad_avg.lon0 + mean[1] / (PAD_AVG_R_M * cos(pad_avg.lat0));
-    lla[2] = pad_avg.h0 + mean[2];
-    if (scatter_m) *scatter_m = (float)sqrt(var > 0.0 ? var : 0.0);
-    if (span_ms) *span_ms = pad_avg.last_ms - pad_avg.first_ms;
-    return true;
+    return PadAvg::lla(pad_avg, lla, scatter_m, span_ms);
 }
 
 enum class SensorCalStart : uint8_t { Started, Busy, Refused };
@@ -9445,6 +9416,12 @@ static void setup_fc()
                 ESP_LOGW(TAG, "[RECOVERY] BENCH: restored a SIM flight -- dry-fire latched, no pyro output");
             }
 #endif
+            // #1783: the pad average stays out of the flight, as from its
+            // launch, and a sim's reset after the landing restarts it
+            // (pad_average.h). After the bench latch: a restored sim's is a sim's
+            PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(sensor_collector.isReplay(),
+                                                               sensor_collector.isSimActive(),
+                                                               sim_flight_latched));
 
             // #1777: rebase the flight's times on this boot's start, not on
             // this moment, so the setup, the receiver's bring-up and the asks
@@ -9970,6 +9947,26 @@ static void resetFlightStateForSim(const char* edge)
     ref_pos_count = 0;
     ref_pos_first_time_ms = 0;
     ref_from_nav = false;
+    // #1783: the pad survey's pad average. A sim's launch froze it on the
+    // fixes from before the sim, which are this pad's: open it again, so it
+    // takes the rail's fixes as it would have with no sim. A real flight's,
+    // or a rig replay's, is a pad the board has left: start it over, as a
+    // reboot would (pad_average.h)
+    switch (PadAvg::simReset(pad_avg))
+    {
+        case PadAvg::AtSimReset::Reopened:
+            ESP_LOGI(TAG, "[PADCAL] sim %s: the pad average a sim's launch froze is open again "
+                          "(%lu fixes from before the sim kept) (#1783)",
+                     edge, (unsigned long)pad_avg.n);
+            break;
+        case PadAvg::AtSimReset::Restarted:
+            ESP_LOGI(TAG, "[PADCAL] sim %s: the pad average a real flight's or a rig replay's "
+                          "launch froze restarted (#1783)", edge);
+            break;
+        case PadAvg::AtSimReset::Unchanged:
+        default:
+            break;
+    }
     ekf_gnss_feed.reset();
     GnssAscentGate::reset(gnss_admit_state);   // back on the pad: GNSS flows, pad offset relearned
 #if TR_RAW_NAV_P4
@@ -10201,8 +10198,11 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
         ESP_LOGW(TAG, "[GUIDANCE] Auto-disabled — GNSS-absent degraded flight");
         guidance_enabled = false;
     }
-    // The pad average and the raw-GNSS filter's survey against it stop here
-    pad_avg.frozen = true;
+    // The pad average and the raw-GNSS filter's survey against it stop here.
+    // #1783: the freeze records whose launch it is, for the next sim reset
+    PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(sensor_collector.isReplay(),
+                                                       sensor_collector.isSimActive(),
+                                                       sim_flight_latched));
     // Freeze the ENU reference position at launch
     if (!ref_pos_frozen && have_ref_pos) {
         ref_pos_frozen = true;
@@ -12006,9 +12006,7 @@ static void loop_fc()
                 // #1600 phase 5: the pad average (see "Pad calibration"), the
                 // same fixes until launch, never a sim's -- but the rig
                 // replay's fixes are the receiver's own.
-                if (gnss_gate3_init && !degraded_flying &&
-                    (sensor_collector.isReplay() ||
-                     (!sensor_collector.isSimActive() && !sim_flight_latched))) {
+                if (gnss_gate3_init && !degraded_flying && padAverageTakesFixes()) {
                     padAverageAdd(ekf_gnss.lat_rad, ekf_gnss.lon_rad, ekf_gnss.alt_m, now_ms);
                 }
             }
