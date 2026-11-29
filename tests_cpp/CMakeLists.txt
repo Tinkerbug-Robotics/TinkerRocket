@@ -688,6 +688,21 @@ target_include_directories(test_frame_restart_policy PRIVATE
 target_link_libraries(test_frame_restart_policy GTest::gtest_main)
 gtest_discover_tests(test_frame_restart_policy)
 
+# ---------- test_guided_clock_policy ----------
+# #1786: when guidance comes back after a drop-out, the guided branch's step
+# starts over (flight_computer/main/guided_clock_policy.h) for the guidance law
+# and the roll PID; a model of the branch on the real TR_PID.
+add_executable(test_guided_clock_policy test_guided_clock_policy.cpp
+    ${LIB_DIR}/TR_PID/TR_PID.cpp
+)
+target_include_directories(test_guided_clock_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_PID
+    ${LIB_DIR}/../projects/flight_computer/main   # guided_clock_policy.h
+)
+target_link_libraries(test_guided_clock_policy GTest::gtest_main)
+gtest_discover_tests(test_guided_clock_policy)
+
 # ---------- test_lora_band_policy (#1143) ----------
 # The module's matched band, which IDENTITY reports and nothing enforced.
 add_executable(test_lora_band_policy test_lora_band_policy.cpp)
