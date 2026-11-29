@@ -175,6 +175,23 @@ for a sim given up after launch, retried until it is queued
 launch, whose log it must not end. A sim given up before launch is left alone: the OC
 holds only the flight it prepared at `PRELAUNCH`, which the next real flight uses.
 
+**A sim's reset opens the pad average a sim's launch froze (#1783).** The raw-GNSS
+filter's pad survey measures each satellite against the pad average, the receiver's
+fixes until launch (`pad_average.h`), and the FC freezes the average at every launch, a
+sim's included. The sim reset never opened it again, so after a sim that reached its
+launch the average stayed frozen on the fixes from before the sim until a pad
+calibration or a reboot. A rocket carried from the prep table to the rail after a sim
+was surveyed against the prep table: within about 27 m the survey's corrections pulled
+the raw filter's position there, and further away it corrected nothing. Now the freeze
+records whose launch it was, and the sim reset acts on it:
+- a sim's freeze is opened again with its fixes kept. The average never takes a sim's
+  fixes, so it goes on as it would have with no sim;
+- a real flight's is restarted, as a reboot would, since a sim Start in `LANDED`
+  re-arms the FC for another flight. A flight restored after an in-flight reboot is
+  frozen as at its launch, so it is restarted too;
+- a rig replay's is restarted as well: its average is the replayed scene's pad, and a
+  replay starts only at boot.
+
 `MAG_CALIBRATION` is a bench-only state entered by app command and refused in
 `INFLIGHT`/`LANDED`. While in it, kinematic checks are skipped, EKF init is inhibited, and
 pyro servicing cannot run — the user is physically tumbling the rocket, and every automatic
