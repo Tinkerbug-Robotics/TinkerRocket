@@ -306,6 +306,7 @@ struct ShadowPadStatus
     uint8_t settling;         //   pad survey: locked too briefly to survey
     uint8_t corrected;        //   pad survey: a correction ready
     uint8_t iono_source;      // RawGnssShadow::IonoSource (= PAD_IONO_*)
+    uint16_t iono_changes;    // the ionosphere's choices so far (Stats::iono_changes): the FC's height datum watches it
     uint8_t iono_age_known;
     int16_t iono_age_days;    // the broadcast parameters' age by the receiver's date
     float   corr_rms_m;       // the corrections' spread
