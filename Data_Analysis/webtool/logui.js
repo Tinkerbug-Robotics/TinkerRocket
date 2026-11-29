@@ -7,7 +7,7 @@
 import * as store from "./store.js";
 import * as gh from "./github.js";
 import {
-  OUTCOMES, REPO_NAME, applyDetails, cleanId, cleanLogin, computerText, emptyIndex,
+  OUTCOMES, REPO_NAME, applyDetails, applyFacts, canRegenerate, cleanId, cleanLogin, computerText, emptyIndex,
   flightDir, flightPaths, fmtValue, localStamp, locationSuggestions, motorSuggestions, newEntry,
   parseMotor, placeName, publicEntry, readme, removeFromIndex, sortEntries, toCSV, upsertIndex,
 } from "./flightlog.js";
@@ -393,6 +393,7 @@ export async function offerEntry({ html, facts, files, rocketName }) {
         await store.deleteFlight(before.id);
       }
       entry.files.report = "report.html";
+      entry.report_made = entry.updated;
       entry.files.data = opts.keepData ? keep.map((f) => f.name) : [];
       entry.keepData = opts.keepData;
       await store.saveFlight(entry, [
@@ -511,6 +512,41 @@ function publicLink(owner, id) {
   return `${PUBLIC_SITE}#/pilots/${encodeURIComponent(owner)}/${id}`;
 }
 
+// ---------- making a report again ----------
+
+let analyzer = null;
+
+/* app.js hands over its runner: the one Python worker belongs to it. */
+export function setAnalyzer(fn) {
+  analyzer = fn;
+}
+
+/* One saved flight's report made again from its own saved files, with the
+   analysis this page now carries. The report and the log's columns are
+   replaced (applyFacts); the flyer's answers stay; a public copy is brought up
+   to date when this browser can still write to it. Returns the saved entry. */
+async function regenerateFlight(e, say = () => {}) {
+  if (!analyzer) throw new Error("The analysis engine is not available on this page.");
+  if (!canRegenerate(e)) {
+    throw new Error("This flight was saved without its .bin, so its report cannot be made again. "
+      + "Analyze the flight's files and save over it instead.");
+  }
+  const files = [];
+  for (const name of e.files.data) {
+    const blob = await store.getBlob(e.id, `data/${name}`);
+    if (blob) files.push({ name, blob });
+  }
+  const { html, facts } = await analyzer(files, e.rocket, say);
+  let next = applyFacts(e, facts, new Date());
+  next.files = { ...next.files, report: "report.html" };
+  await store.saveFlight(next, [{ name: "report.html", blob: new Blob([html], { type: "text/html" }) }]);
+  if (next.published && gh.savedConnection()) {
+    say("Report made again. Updating the public copy…");
+    next = await publishFlight(next, { includeData: !!next.published.data, replaceReport: true }, say);
+  }
+  return next;
+}
+
 // ---------- My flights ----------
 
 async function renderFlights() {
@@ -532,7 +568,53 @@ async function renderFlights() {
     a.click();
   };
   el("export-csv").disabled = !entries.length;
+  const able = entries.filter(canRegenerate);
+  const regenAll = el("regen-all");
+  regenAll.disabled = !able.length || regenAllRunning;
+  regenAll.title = able.length
+    ? `Make the report again for the ${able.length} saved flight${able.length === 1 ? "" : "s"} that kept ${able.length === 1 ? "its" : "their"} files, with this page's analysis`
+    : "No saved flight kept its files, so none can be made again";
+  regenAll.onclick = () => regenerateAll(able, entries.length - able.length);
   renderPublicPanel(entries);
+}
+
+let regenAllRunning = false;
+
+/* Every saved flight that kept its files, made again one at a time. A flight
+   that fails is reported and the rest carry on. */
+async function regenerateAll(list, skipped) {
+  if (regenAllRunning || !list.length) return;
+  const conn = gh.savedConnection();
+  const pub = conn ? list.filter((e) => e.published).length : 0;
+  const n = list.length;
+  if (!confirm(`Make the report again for ${n} saved flight${n === 1 ? "" : "s"} with this version of the analysis?`
+    + ` They run one at a time, about a minute each${pub ? `, and the ${pub} in your public log ${pub === 1 ? "is" : "are"} updated there too` : ""}.`
+    + " Your motor, location, outcome and notes are kept.")) return;
+  regenAllRunning = true;
+  const btn = el("regen-all");
+  const status = el("regen-status");
+  btn.disabled = true;
+  status.hidden = false;
+  status.className = "status";
+  let ok = 0;
+  const failed = [];
+  for (const [i, e] of list.entries()) {
+    const name = `${e.rocket}${dateText(e) ? ` (${dateText(e)})` : ""}`;
+    try {
+      await regenerateFlight(e, (m) => { status.textContent = `${i + 1} of ${n}, ${name}: ${m}`; });
+      ok += 1;
+    } catch (err) {
+      failed.push(`${name}: ${err.message || err}`);
+    }
+  }
+  regenAllRunning = false;
+  status.className = failed.length ? "status err" : "status ok";
+  status.replaceChildren(h("span", null,
+    ok === n ? (n === 1 ? "Made the report again." : `Made all ${n} reports again.`)
+      : `Made ${ok} of ${n} reports again.`,
+    skipped ? ` ${skipped} saved without ${skipped === 1 ? "its" : "their"} files ${skipped === 1 ? "was" : "were"} left as ${skipped === 1 ? "it was" : "they were"}.` : "",
+    failed.map((f) => [h("br"), f])));
+  if (!el("view-flights").hidden) renderFlights();
 }
 
 async function renderPublicPanel(entries) {
@@ -714,7 +796,7 @@ function renderSetup(panel) {
 
 // ---------- one saved flight ----------
 
-function metaList(e, { pilot } = {}) {
+function metaList(e, { pilot, made } = {}) {
   const imp = imperial();
   const r = e.results || {};
   const c = e.computer || {};
@@ -738,6 +820,7 @@ function metaList(e, { pilot } = {}) {
     ["Landed", fmtValue(r.landing_distance_m, "m", imp) ? `${fmtValue(r.landing_distance_m, "m", imp)} from the pad` : null],
     ["Outcome", outcomeChip(e.outcome) || null],
     ["Notes", e.notes],
+    made && e.report_made ? ["Report made", (localStamp(e.report_made) || {}).local] : null,
   ].filter((row) => row && row[1] != null && row[1] !== "");
   return h("dl", { class: "meta" }, rows.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
 }
@@ -747,7 +830,7 @@ function subtitle(e) {
     .filter(Boolean).join(" · ");
 }
 
-async function renderLocalFlight(id) {
+async function renderLocalFlight(id, notice) {
   const view = el("view-flight");
   const e = await store.getFlight(id).catch(() => null);
   if (!e) {
@@ -756,7 +839,7 @@ async function renderLocalFlight(id) {
     return;
   }
   const conn = gh.savedConnection();
-  const status = h("span", { class: "status" });
+  const status = h("span", { class: notice ? "status ok" : "status" }, notice || "");
   const frame = h("iframe", { class: "report-frame", sandbox: "allow-scripts allow-same-origin" });
   const openLink = h("a", { class: "button secondary", target: "_blank", rel: "noopener" }, "Open in tab");
   const download = h("a", { class: "button secondary" }, "Download report");
@@ -810,6 +893,30 @@ async function renderLocalFlight(id) {
     }
   }
 
+  const regenBtn = canRegenerate(e) ? h("button", {
+    type: "button", class: "secondary",
+    title: "Run this page's analysis again on the flight's saved files and replace the report. "
+      + "Your motor, location, outcome and notes are kept.",
+    onclick: run(async (say) => {
+      regenBtn.disabled = true;
+      try {
+        const next = await regenerateFlight(e, say);
+        const stale = next.published && !gh.savedConnection();
+        const said = stale
+          ? "Report made again. The public copy still has the old one: connect your public log to update it."
+          : next.published ? "Report made again, and the public copy updated." : "Report made again.";
+        // Redrawn only if the reader is still on this flight: a run takes about
+        // a minute, and they may have moved on to another.
+        if (location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent).join("/") === `flights/${id}`) {
+          renderLocalFlight(id, said);
+        }
+        return said;
+      } finally {
+        regenBtn.disabled = false;
+      }
+    }),
+  }, "Regenerate report") : null;
+
   view.replaceChildren(
     h("a", { class: "back", href: "#/flights" }, "← My flights"),
     h("section", { class: "panel" },
@@ -818,12 +925,13 @@ async function renderLocalFlight(id) {
         h("span", { class: "units", "data-units": true }),
         e.published ? h("span", { class: "pub on" }, `✓ public (${e.published.owner})`) : null),
       h("p", { class: "flight-sub" }, subtitle(e)),
-      metaList(e),
+      metaList(e, { made: true }),
       h("div", { class: "actions" },
         h("button", {
           type: "button", class: "secondary",
           onclick: () => { editPanel.hidden = !editPanel.hidden; },
         }, "Edit details"),
+        regenBtn,
         ...pubButtons,
         openLink, download,
         (e.files.data || []).length ? h("button", {
