@@ -124,6 +124,7 @@
 #include "fin_eject_policy.h"     // #1768: once the eject occurs the fins' pulses and rail are cut for the flight (host-tested)
 #include "servo_pad_policy.h"     // #1770: when the servos relax, with servo control on or off (host-tested)
 #include "pad_average.h"          // the pad survey's pad average; #1783: a sim's reset opens it again (host-tested)
+#include "pad_datum_iono_policy.h" // the raw filter's height datum, started over when its ionosphere changes (host-tested)
 #if TR_RAW_NAV_SDR
 #include "sdr_nav_start_policy.h" // the board's boot check, and its names for the start rule (host-tested)
 #endif
@@ -723,6 +724,13 @@ static uint32_t ref_pos_first_time_ms = 0;
 // #1600: where the raw-GNSS filter navigates, the average is of its own
 // position once its raw epochs lead (started over then), not the receiver's
 static bool ref_from_nav = false;
+#if TR_RAW_GNSS_PRIMARY
+// The raw filter's height above the pad is measured from a height datum of
+// its own once its ionosphere has changed on the pad (pad_datum_iono_policy.h):
+// the rule, and that datum. Everything else keeps the pad datum above.
+static PadDatumIono::State datum_iono;
+static PadDatumIono::NavHeight nav_height;
+#endif
 // The GNSS input the EKF is handed on every tick: the last accepted fix, held
 // unchanged until a newer one arrives.  The loop keeps no "consumed" markers of
 // its own — the filter fuses each fix time_us once — see EkfGnssFeed.h (#1107).
@@ -3675,6 +3683,22 @@ static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms);
 static gnss_raw::ShadowLink raw_shadow_link;
 static gnss_raw::RawGnssShadow* raw_shadow = nullptr;
 static uint32_t raw_shadow_seed_ms = 0;
+
+#if TR_RAW_GNSS_PRIMARY
+// The raw filter's ionosphere now: what takes it out of the measurements
+// (RawGnssShadow::IonoSource) and how many times its model has been chosen,
+// from the pad status its task writes once a second; false before the first,
+// or with no filter. The height datum's (pad_datum_iono_policy.h).
+static bool rawIono(PadDatumIono::Iono& out)
+{
+    gnss_raw::ShadowPadStatus ps;
+    uint32_t seq = 0;
+    if (raw_shadow == nullptr || !raw_shadow_link.pad.read(ps, seq)) return false;
+    out.source = ps.iono_source;
+    out.changes = ps.iono_changes;
+    return true;
+}
+#endif
 // #1626: its epochs are built in a GNSS task of their own, below the filter's
 // (rawGnssMeasTask). Its stage and the built epochs (~6 kB each) are in PSRAM
 // beside the filter; the handoff's indices here, in internal RAM.
@@ -9950,6 +9974,10 @@ static void resetFlightStateForSim(const char* edge)
     ref_pos_count = 0;
     ref_pos_first_time_ms = 0;
     ref_from_nav = false;
+#if TR_RAW_GNSS_PRIMARY
+    PadDatumIono::reset(datum_iono);
+    PadDatumIono::clear(nav_height);
+#endif
     // #1783: the pad survey's pad average. A sim's launch froze it on the
     // fixes from before the sim, which are this pad's: open it again, so it
     // takes the rail's fixes as it would have with no sim. A real flight's,
@@ -11969,6 +11997,7 @@ static void loop_fc()
                     ref_from_nav = true;
                     ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0;
                     ref_pos_count = 0;
+                    PadDatumIono::clear(nav_height);   // the pad datum is the filter's own from here
 #if TR_RAW_NAV_P4
                     // once, for the pad checks (G7, G10): from here the datum
                     // is the raw filter's own, and its fix count starts over
@@ -11978,6 +12007,44 @@ static void loop_fc()
 #endif
                 }
                 const bool ref_take = (!ref_from_nav || ref_nav_now) && !degraded_flying;
+                // The filter's height moves with its ionosphere (its source:
+                // none, the broadcast set, the pad survey's corrections; or
+                // its model chosen anew), and the pad datum did not. A change
+                // on the pad that holds starts a height datum of the filter's
+                // own, and once more after the filter has followed it, for its
+                // height above the pad alone (pad_datum_iono_policy.h). The
+                // rule watches from the first status, so a change just before
+                // the switch above still gets its second start; it acts once
+                // the datum is the filter's own. Only on the pad.
+                {
+                    const bool on_pad = rocket_state != INFLIGHT && rocket_state != LANDED;
+                    PadDatumIono::Iono iono;
+                    const PadDatumIono::Restart again = (on_pad && rawIono(iono))
+                                                            ? PadDatumIono::step(datum_iono, iono, now_ms)
+                                                            : PadDatumIono::Restart::None;
+                    if (again != PadDatumIono::Restart::None && ref_from_nav) {
+                        PadDatumIono::restart(nav_height);
+                        double lla_now[3];
+                        ekf.getPosEst(lla_now);
+                        ESP_LOGI(TAG, "[RAWGNSS] height datum: %s %s (choice %u), the filter %+.2f m from the pad "
+                                      "datum; its height above the pad is measured from its own average from here",
+                                 again == PadDatumIono::Restart::Settled ? "the raw filter has followed its ionosphere,"
+                                                                         : "the raw filter's ionosphere is now",
+                                 ionoName(iono.source), (unsigned)iono.changes, lla_now[2] - ref_alt_m);
+                    }
+                    // the fixes the pad datum would take, with the filter
+                    // still: a start just before launch takes no boost
+                    if (on_pad && ref_from_nav && gnss_gate3_init && ref_take) {
+                        double nav_lla[3];
+                        float nav_vel[3];
+                        ekf.getPosEst(nav_lla);
+                        ekf.getVelEst(nav_vel);
+                        const float nav_speed = sqrtf(nav_vel[0] * nav_vel[0] + nav_vel[1] * nav_vel[1] +
+                                                      nav_vel[2] * nav_vel[2]);
+                        if (nav_speed < config::GNSS_MAX_VEL_INIT_MPS)
+                            PadDatumIono::take(nav_height, nav_lla[2], now_ms);
+                    }
+                }
 #else
                 const bool ref_take = !degraded_flying;
 #endif
@@ -12194,6 +12261,12 @@ static void loop_fc()
                         init_gnss.vel_n_mps = 0.0f;
                         init_gnss.vel_e_mps = 0.0f;
                         init_gnss.vel_d_mps = 0.0f;
+#if TR_RAW_GNSS_PRIMARY
+                        // seeded at the pad datum's height: the filter's
+                        // height above the pad is measured from it again
+                        // (pad_datum_iono_policy.h)
+                        PadDatumIono::clear(nav_height);
+#endif
                     }
                     // #297: seed wBias off the recent-window gyro average rather
                     // than the single live sample (see the ring above).
@@ -12650,7 +12723,13 @@ static void loop_fc()
                 static constexpr double R_EARTH = 6378137.0;
                 double dlat = pos_lla[0] - ref_lat_rad;
                 double dlon = pos_lla[1] - ref_lon_rad;
+#if TR_RAW_GNSS_PRIMARY
+                // the up from the filter's own height datum once it has one
+                // (pad_datum_iono_policy.h); east and north from the pad datum
+                double dalt = pos_lla[2] - PadDatumIono::upDatum(nav_height, ref_alt_m);
+#else
                 double dalt = pos_lla[2] - ref_alt_m;
+#endif
                 double cos_lat = cos(ref_lat_rad);
                 imu_pos[0] = (float)(dlon * (R_EARTH + ref_alt_m) * cos_lat); // East
                 imu_pos[1] = (float)(dlat * (R_EARTH + ref_alt_m));            // North

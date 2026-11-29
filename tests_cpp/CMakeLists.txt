@@ -2609,6 +2609,21 @@ target_include_directories(test_gnss_geoid_policy PRIVATE
 target_link_libraries(test_gnss_geoid_policy GTest::gtest_main)
 gtest_discover_tests(test_gnss_geoid_policy)
 
+# ---------- test_pad_datum_iono_policy ----------
+# The raw-GNSS filter's height above the pad gets a height datum of its own
+# when its ionosphere (its source, or its model chosen anew) changes on the pad
+# and the change holds, started over once more after the filter has followed
+# it (flight_computer/main/pad_datum_iono_policy.h); the pad datum, modelled
+# beside it, untouched; the cases #1790's review named.
+add_executable(test_pad_datum_iono_policy test_pad_datum_iono_policy.cpp)
+target_include_directories(test_pad_datum_iono_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes              # PAD_IONO_*
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_datum_iono_policy.h
+)
+target_link_libraries(test_pad_datum_iono_policy GTest::gtest_main)
+gtest_discover_tests(test_pad_datum_iono_policy)
+
 # ---------- test_heading_fit ----------
 # gnss_raw::HeadingFit: the heading from thrust against GNSS velocity, as a
 # batch fit on the raw Doppler -- any seed heading and the lateral biases from

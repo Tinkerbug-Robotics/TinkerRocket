@@ -930,6 +930,10 @@ public:
         int      tracked_no_eph = 0;
         uint32_t survey_epochs = 0;        // epochs the pad survey took
         uint32_t iono_sets = 0;            // setIono calls
+        // the builder's ionosphere chosen anew on the pad so far (a new set,
+        // or the choice changed), mod 256: its position moves with each, and
+        // the FC's height datum starts over (pad_datum_iono_policy.h)
+        uint32_t iono_changes = 0;
         // the physics checks
         int      last_sats_jumped = 0;     // the last epoch's satellites taken as jumped
         uint32_t sats_jumped = 0;          //   all of them

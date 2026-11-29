@@ -499,6 +499,54 @@ TEST(RawGnssMeasStageV9, AnEpochsDopplersInPairsMarkReachesTheBuiltEpoch)
                   "TimedRawEpoch grew: rr_paired was to fit its padding");
 }
 
+TEST(RawGnssMeasStageV9, EachIonosphereChoiceIsCountedOnEveryBuiltEpoch)
+{
+    // The count the FC's height datum watches (pad_datum_iono_policy.h): on
+    // the epochs both builds make (the lite one is the receiver profiles'
+    // build_lite, offerLite), carried on each so an epoch dropped on its way
+    // loses no choice, and not moved in flight, where nothing is chosen
+    for (bool lite : {false, true})
+    {
+        SCOPED_TRACE(testing::Message() << "lite " << lite);
+        Sky s = sky(12);
+        RawGnssMeasStage::Config c = capCfg(0);
+        c.meas.lite = lite;
+        RawGnssMeasStage st(c);
+        addAll(st, s);
+        auto next = [&s]() {
+            s.e.epoch.tow_s += 0.1;
+            s.e.mcu_us += 100000;
+        };
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(b.iono_choices, 1) << "the first epoch's choice";
+        EXPECT_EQ(b.iono_changed, 1);
+        next();
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(b.iono_choices, 1) << "carried";
+        EXPECT_EQ(b.iono_changed, 0);
+        gnss_raw::ShadowIono io = {};
+        io.raw[0] = 14;
+        io.gps_day = 9000;
+        st.setIono(io);
+        next();
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(b.iono_choices, 2);
+        EXPECT_EQ(b.iono_changed, 1);
+        gnss_raw::ShadowNav flying = navAt(kRxLla);
+        flying.in_flight = 1;
+        io.raw[0] = 15;
+        st.setIono(io);
+        next();
+        ASSERT_TRUE(st.offer(s.e, flying, b));
+        EXPECT_EQ(b.iono_choices, 2) << "nothing chosen in flight";
+        EXPECT_EQ(b.iono_changed, 0);
+    }
+    // the count sits in padding: the built epoch did not grow
+    static_assert(sizeof(void*) != 8 || sizeof(BuiltEpoch) == 8128,
+                  "BuiltEpoch grew: iono_choices was to fit its padding");
+}
+
 TEST(RawGnssMeasStageV9, ASatelliteBuiltLastEpochKeepsItsPlaceWithinThreeDb)
 {
     Sky s = sky(30);

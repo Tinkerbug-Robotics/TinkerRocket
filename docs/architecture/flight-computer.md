@@ -203,6 +203,25 @@ has reported it, a known 0 for the PX1105R and the GNSS board, and none for the 
 The two drivers and the one image's auto driver give it through that rule, and the
 collector passes it on in every build with one of them.
 
+**The raw filter's height above the pad follows its ionosphere.** Where the raw-GNSS
+filter navigates, the pad datum is the filter's own position, averaged for 2 minutes from
+when it is GNSS-aided and then frozen until launch, and the filter's height above the pad
+(`imu_pos`'s up: telemetry's `u_pos`, the log, guidance, and the apogee velocity vote's
+15 m floor) is the filter's height less it. The filter's height moves when its ionosphere
+changes: its source (none, the broadcast set, the pad survey's corrections), or its model
+chosen anew under the same source. The datum did not follow, so that height carried the
+change; when the change fell inside the datum's 2 minutes, the share of the average before
+it did. Now a change on the pad that holds for 5 s starts a height datum of the filter's
+own for that one height, and 60 s after the change it starts over once more, from a filter
+that has followed it (`pad_datum_iono_policy.h`; the raw filter counts each choice of its
+ionosphere on every built epoch, and the boot's first choice is not a change). It takes
+only the fixes the pad datum would, with the filter still. The 60 s is an assumption read
+from the code, not measured. The pad datum itself, its fix count and every height taken
+from the receiver's own fix (the GNSS backstop's AGL, the GNSS ascent gate's) are as they
+were: the receiver's fix does not move with the raw filter's ionosphere, and a restarted
+datum could rest on a filter re-seeded on the pad. East and north, the reboot snapshot and
+a degraded start keep the pad datum too.
+
 `MAG_CALIBRATION` is a bench-only state entered by app command and refused in
 `INFLIGHT`/`LANDED`. While in it, kinematic checks are skipped, EKF init is inhibited, and
 pyro servicing cannot run — the user is physically tumbling the rocket, and every automatic
