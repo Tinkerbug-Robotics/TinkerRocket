@@ -330,6 +330,22 @@ held out (above), a horizontal fix no longer reaches the vertical through the co
 either — once the barometer stopped masking it, that leak alone ran the Rolly Polly V
 replay's ascent altitude 12 m RMS off.
 
+**After a frame change on the pad the filter starts again at once (#1784).** A re-snap
+of the board-to-rocket frame on AUTO, or an orientation set from the app, clears the
+navigation filter so it starts again in the new frame. It started only on the next fix
+that passed gate 3 (under 2 m/s), and the estimator runs in PRELAUNCH too. So a re-snap
+from the last still window just before ignition could fly the rocket with no navigation
+filter: no raw filter feed, no barometer fusion, no transonic lockout, guidance off. On
+the raw-filter images a start on the pad reached the raw filter only through its next
+seed, at most once a second, so a launch before it flew the raw filter in the old frame.
+Now the filter starts from the held fix (`frame_restart_policy.h`) as soon as that fix
+passed gate 3 and is under 0.5 s old, the start's gyro ring has refilled in the new frame
+(about 20 ms), and the rocket is at rest on the pad, within 2 s of the change; otherwise
+on the next slow fix, as before. While the ring refills no start of any kind runs, so a
+fix on the change's own pass, or a degraded start then, no longer starts the filter from
+the old frame's gravity. A second change while a restart pends marks it again. Every
+start sends the raw filter its seed on the next tick.
+
 ## Control
 
 Two mutually exclusive modes, chosen in the app.

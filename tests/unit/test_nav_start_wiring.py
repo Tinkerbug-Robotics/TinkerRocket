@@ -83,7 +83,7 @@ def test_every_receiver_takes_the_start_rule():
     flat = " ".join(args.split())
     assert flat.startswith("normal_init || nav_start::receiverWait(nav_last_usable_fix_ms, nav_reinit_ms, millis()),")
     assert flat.endswith("rocket_state, gnss_absent_mode"), "a receiver that failed bring-up must still start at once"
-    assert "!gnss_started" not in src[src.index("const bool normal_init = have_ref_pos && gnss_gate3_init;"):
+    assert "!gnss_started" not in src[src.index("const bool normal_init = (have_ref_pos && gnss_gate3_init) || frame_init;"):
                                       src.index("nav_start::degradedStartDue(")]
     i = src.index("const bool degraded_init = nav_start::degradedStartDue(")
     block = src[src.rindex("else if (!ekf_initialized)", 0, i):i]
