@@ -56,11 +56,13 @@ def test_the_average_is_pad_average_hs_state_and_only_its_functions_change_it():
 
 
 def test_a_fix_is_added_on_the_ellipsoid_through_the_header_and_only_while_open():
-    body = block_after(code(), "static void padAverageAdd(double lat_rad, double lon_rad, double alt_msl_m, "
+    """#1790: with the receiver's separation and whether it is known, through addFix."""
+    body = block_after(code(), "static void padAverageAdd(double lat_rad, double lon_rad, double alt_m, "
                                "uint32_t now_ms) {")
-    assert body.startswith("{ if (pad_avg.frozen) return; float sep = 0.0f; "
-                           "if (!sensor_collector.getGNSSGeoidSeparation(sep)) return; "
-                           "PadAvg::add(pad_avg, lat_rad, lon_rad, alt_msl_m + (double)sep, now_ms); }"), body
+    assert body == ("{ if (pad_avg.frozen) return; float sep = 0.0f; "
+                    "const bool sep_known = sensor_collector.getGNSSGeoidSeparation(sep); "
+                    "PadAvg::addFix(pad_avg, lat_rad, lon_rad, alt_m, sep_known, sep, now_ms); }"), body
+    assert "PadAvg::add(" not in code(), "every fix goes through addFix"
 
 
 def test_the_add_site_and_the_launch_read_the_same_flags():

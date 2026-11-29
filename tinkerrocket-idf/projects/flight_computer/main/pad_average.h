@@ -7,8 +7,9 @@
 // calibration (or the boot) until launch, ellipsoidal, the reference the
 // raw-GNSS filter's pad survey measures each satellite against (the backup
 // ionosphere, PadSurvey.h). main.cpp feeds it the fixes that pass the
-// launch-site average's gate, where the receiver reports a geoid separation
-// (the mosaic-G5), and freezes it at launch so the flight's fixes stay out.
+// launch-site average's gate, where the receiver's geoid separation is known
+// (addFix; the mosaic-G5, the PX1105R and the GNSS board since #1790), and
+// freezes it at launch so the flight's fixes stay out.
 //
 // #1783: a sim's reset never opened it again. A sim's launch froze it like a
 // real one, and the only code that cleared the freeze was the pad
@@ -107,6 +108,19 @@ inline void add(State& a, double lat_rad, double lon_rad, double h_ell_m, uint32
     }
     a.n++;
     a.last_ms = now_ms;
+}
+
+// One receiver fix, its height as the receiver gives it, with the receiver's
+// geoid separation and whether it is known (gnss_geoid_policy.h: the
+// mosaic-G5's own, 0 for the PX1105R and the GNSS board, #1790). A fix whose
+// separation is not known is dropped: its height cannot be put on the
+// ellipsoid. True when taken.
+inline bool addFix(State& a, double lat_rad, double lon_rad, double alt_m, bool sep_known, float sep_m,
+                   uint32_t now_ms)
+{
+    if (a.frozen || !sep_known) return false;
+    add(a, lat_rad, lon_rad, alt_m + (double)sep_m, now_ms);
+    return true;
 }
 
 // The average (rad, rad, m above the ellipsoid), the fixes' scatter (m) and

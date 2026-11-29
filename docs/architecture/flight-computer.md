@@ -192,6 +192,17 @@ records whose launch it was, and the sim reset acts on it:
 - a rig replay's is restarted as well: its average is the replayed scene's pad, and a
   replay starts only at boot.
 
+**The pad average fills on every raw receiver (#1790).** It holds ellipsoidal heights,
+so it drops a fix whose receiver gives no geoid separation. The PX1105R and the GNSS
+board give heights on the ellipsoid already, but their drivers said they had no
+separation. So in every image that navigates on them (the Beetle V2's; the V10 board's
+one image, PX1105R image and GNSS-board image; the V9's PX1105R image) the average never
+filled: the pad survey never ran, and the app's pad card showed no pad average.
+`gnss_geoid_policy.h` now gives the separation by receiver: the mosaic-G5's own once it
+has reported it, a known 0 for the PX1105R and the GNSS board, and none for the u-blox.
+The two drivers and the one image's auto driver give it through that rule, and the
+collector passes it on in every build with one of them.
+
 `MAG_CALIBRATION` is a bench-only state entered by app command and refused in
 `INFLIGHT`/`LANDED`. While in it, kinematic checks are skipped, EKF init is inhibited, and
 pyro servicing cannot run — the user is physically tumbling the rocket, and every automatic

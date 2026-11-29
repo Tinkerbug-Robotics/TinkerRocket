@@ -17,7 +17,8 @@
 //     SRAM, so a power cycle undoes it and the
 //     next begin() sets it up again;
 //   - GNSSData from 0xDF (its ECEF fix; the height is above the ellipsoid:
-//     the receiver sends no geoid in binary, geoidSeparationM is false);
+//     the receiver sends no geoid in binary, so geoidSeparationM gives a
+//     known 0, #1790);
 //   - every checksum-valid frame, verbatim (A0 A1 through 0D 0A), into a ring
 //     the flight loop logs as GNSS_RTCM_MSG (0x95), as the LC86G's RTCM3 and
 //     the mosaic's SBF;
@@ -46,6 +47,7 @@
 #include <freertos/ringbuf.h>
 
 #include <RocketComputerTypes.h>
+#include <gnss_geoid_policy.h>  // TR_RocketComputerTypes: the separation its heights take
 #include <GnssTimeSync.h>      // TR_GNSSReceiverLC86_Serial: the clock line, shared
 #include <MosaicRawEpoch.h>    // TR_GNSSReceiverMosaic_Serial: the Doppler pairs' rule, shared
 #include <RawMeas.h>           // TR_GNSSRaw: gnss_raw::TimedRawEpoch
@@ -139,8 +141,12 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         // before begin().
         void setEpochLatencyS(double s);
 
-        // No geoid in the receiver's binary output: always false.
-        bool geoidSeparationM(float& sep_m) const { sep_m = 0.0f; return false; }
+        // #1790: no geoid in the receiver's binary output, and this driver
+        // puts its heights on the ellipsoid (the 0xDF ECEF fix converted,
+        // gnssDataFromRcvState): the separation is a known 0
+        // (gnss_geoid_policy.h). It used to say none, and the pad average
+        // dropped every fix.
+        bool geoidSeparationM(float& sep_m) const { return gnss_geoid::separationM(GNSS_TYPE_PX1105R, false, 0.0f, sep_m); }
 
         // The subframes repeat (each satellite's ephemeris every 30 s), so
         // there is nothing to ask for again: present for the callers.
