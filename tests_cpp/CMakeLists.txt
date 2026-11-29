@@ -674,6 +674,20 @@ target_include_directories(test_orient_auto_policy PRIVATE
 target_link_libraries(test_orient_auto_policy GTest::gtest_main)
 gtest_discover_tests(test_orient_auto_policy)
 
+# ---------- test_frame_restart_policy ----------
+# #1784: after a frame change on the pad the navigation filter starts again at
+# once from the held fix (flight_computer/main/frame_restart_policy.h), once
+# the gyro ring has refilled in the new frame and the rocket is at rest; with
+# the real nav_start::RestWatch, a re-snap just before ignition.
+add_executable(test_frame_restart_policy test_frame_restart_policy.cpp)
+target_include_directories(test_frame_restart_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes              # RocketState, for nav_start_policy.h
+    ${LIB_DIR}/../projects/flight_computer/main   # frame_restart_policy.h, nav_start_policy.h
+)
+target_link_libraries(test_frame_restart_policy GTest::gtest_main)
+gtest_discover_tests(test_frame_restart_policy)
+
 # ---------- test_lora_band_policy (#1143) ----------
 # The module's matched band, which IDENTITY reports and nothing enforced.
 add_executable(test_lora_band_policy test_lora_band_policy.cpp)
