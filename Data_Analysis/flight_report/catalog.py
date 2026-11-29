@@ -1716,12 +1716,26 @@ _P(
     "Snapshot.ref_datum_converged", "Pad datum converged",
     kind=KIND_BOOL,
     note=
-        "Whether ref_alt_m came from a converged pad average (#834 item 4). The GNSS main-deploy "
-        "backstop compares against ref_alt_m, and an under-converged datum has been measured 132 m "
+        "Whether the pad datum came from a converged pad average (#834 item 4): 300 fixes, or 30 "
+        "spanning 30 s from a receiver that fixes once a second (the GNSS board). The GNSS "
+        "main-deploy backstop measures from it, and an under-converged datum has been measured 132 m "
         "off — past the backstop's margin.",
     caution=
         "False on every older log, which is the fail-safe reading: it disables the backstop rather "
-        "than trusting a datum whose evidence was never recorded.",
+        "than trusting a datum whose evidence was never recorded. Before the once-a-second floor it "
+        "was always false on the GNSS board.",
+)
+_P(
+    "Snapshot.backstop_datum_split_m", "Backstop datum less pad datum",
+    unit="m",
+    note=
+        "The GNSS backstop's own height datum (the receiver's fix heights over the pad datum's "
+        "fixes) less ref_alt_m, in whole meters, carried in ref_datum_converged's upper bits for a "
+        "reboot. 0 wherever the datum is the receiver's own; where the raw-GNSS filter's own height "
+        "became the datum it is their split (2026-11-21: the GNSS board's pad fix about 11 m under it).",
+    caution=
+        "None when the datum had not converged. 0 on every older log, whose backstop measured from "
+        "ref_alt_m itself.",
 )
 _P(
     "Snapshot.ground_pressure_pa", "Ground reference pressure",
@@ -1748,7 +1762,8 @@ _P(
 _P(
     "Snapshot.ref_alt_m", "Pad altitude datum",
     unit="m",
-    note="Launch-site altitude the main-deploy GNSS backstop measures against.",
+    note="Launch-site altitude datum: the navigation filter's heights above the pad are measured from "
+         "it. The main-deploy GNSS backstop measures from it plus backstop_datum_split_m.",
     caution="Trustworthy only when ref_datum_converged is true — see that channel.",
 )
 _P(

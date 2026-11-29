@@ -740,6 +740,20 @@ PAD_CAL_FLAGS = {"raw_gnss": 0x01, "filter_running": 0x02, "iono_age_known": 0x0
                  "fix_suspect": 0x40}
 
 
+def decode_ref_datum_byte(b):
+    """The snapshot's ref_datum_converged byte -> (converged, backstop datum split m or None).
+
+    Bit 0 the verdict; bits 1-7 the GNSS backstop's own height datum less ref_alt_m, signed whole meters
+    (flight_computer/main/pad_datum_floor.h snapshotByte). Every older writer wrote 0 or 1.
+    """
+    if not b & 1:
+        return False, None
+    steps = (b >> 1) & 0x7F
+    if steps & 0x40:
+        steps -= 0x80
+    return True, float(steps)
+
+
 def decode_pad_cal_status(payload):
     """PadCalStatusData payload -> record dict in SI units, or None if the size is wrong."""
     if len(payload) != SIZE_OF_PAD_CAL_STATUS:
@@ -2093,7 +2107,10 @@ def parse_binary_file(filepath):
                         "b2r_mode":             b2r_mode,
                         "thrust_axis_disproved": thrust_disproved,
                         "thrust_axis":          thrust_axis,
-                        "ref_datum_converged":  bool(f[15]),
+                        # bit 0 the verdict, bits 1-7 the backstop's own
+                        # height datum less ref_alt_m (decode_ref_datum_byte)
+                        "ref_datum_converged":  decode_ref_datum_byte(f[15])[0],
+                        "backstop_datum_split_m": decode_ref_datum_byte(f[15])[1],
                         "ground_pressure_pa":   f[16],
                         # Reference datum: radians on the wire, degrees here to
                         # match the GNSS stream — a lat channel that reads 0.66

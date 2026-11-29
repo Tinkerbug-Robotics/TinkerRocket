@@ -122,7 +122,8 @@ struct Config {
     // value drains the accumulator, so recovery costs one dwell.
     uint32_t stuck_dwell_ms  = 2000;
     // Late-biased GNSS margin (see Layer 2).  Covers receiver vertical error
-    // plus pad-datum error once ref_pos_count has converged.
+    // plus pad-datum error once the datum has converged (main.cpp
+    // padDatumConverged, pad_datum_floor.h).
     float    gnss_margin_m   = 25.0f;
     // The GNSS path must see a genuine descent.  "< 0" would admit receiver
     // noise on a landed vehicle, which matters because impact_flag no longer
@@ -192,7 +193,7 @@ struct Inputs {
     float    baro_rate_mps   = 0.0f;   // kinematics.d_alt_est_
     // GNSS backstop
     bool     gnss_ok         = false;  // 3D + sats + fresh + converged datum
-    float    gnss_agl_m      = 0.0f;   // (alt - ref_alt_m), Doppler-propagated
+    float    gnss_agl_m      = 0.0f;   // (alt - ref_rx_alt_m), Doppler-propagated
     float    gnss_vel_u_mps  = 0.0f;   // up-positive; descent is negative
     // #1761: which fix this is, and how old.  gnss_fix_id is any value that
     // changes with each new fix (the FC passes the fix's receive timestamp);
