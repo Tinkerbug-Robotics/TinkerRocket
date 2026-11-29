@@ -247,6 +247,18 @@ FC leaving `LANDED` on its own is not enough: its `post_flight_lockout` is plain
 an FC-only reset walks it back to `PRELAUNCH` with the OC still up, and the OC holds the
 lockout through that (#1235).
 
+**A request to end the log ends only a flight that logged (#1782).** The `PRELAUNCH`
+pre-create opens the next flight's session and erases its pre-allocation, but nothing is
+logged until launch. A sim Stop on the pad (BLE or LoRa cmd 7), or an END_FLIGHT that
+reached the prepared flight, used to finalize it anyway. The entry took the byte count of
+the last session closed since boot, an earlier sim's for one, over erased blocks: a phantom
+flight that downloads as `0xFF`, that boot recovery never frees, and that auto-evict keeps
+while it takes real flights. On a real pad the launch then prepared its flight at liftoff.
+Now both sim Stops, END_FLIGHT and the storage quiesce of a power-off or an OTA reboot go
+through `flightlogEndIfLogged()`, which ends the log only if the flight logged: the logger is
+logging, or the flight has pages written (`flight_log_end_policy.h`). A prepared flight with
+neither stays open, and the next launch logs into it.
+
 **The landed lockout and arm consent believe `NSF_SIM_ACTIVE` only once ten frames in a
 row carry it (#1774, `sim_flag_run.h`).** Arm consent, on the Beetle and the V10 board
 (`arm_consent_policy.h`), holds `OC_ARM_EN` low through a sim's flight. The link's CRC-16
