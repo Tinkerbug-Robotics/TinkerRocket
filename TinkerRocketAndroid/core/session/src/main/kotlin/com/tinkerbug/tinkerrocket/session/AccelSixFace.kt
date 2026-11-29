@@ -132,7 +132,7 @@ public object AccelSixFace {
     /**
      * Degrees: under an auto-exact mounting, a still reading further than this
      * from rocket +X is a board the flight computer has not re-read yet — it
-     * re-reads after 2 s still (its ORIENT_ACCEPT_TOL_DEG), and until then the
+     * re-reads after 2 s still (its OrientAuto::kAcceptDeg), and until then the
      * code beside the reading still names the face the board was on before.
      */
     public const val EXACT_SETTLED_DEG: Double = 5.0

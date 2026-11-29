@@ -365,6 +365,23 @@ of the flight and the vehicle reverts to roll-only. Before the activation gates 
 whenever the EKF is unhealthy, the control path falls back to a pure gyro rate-null that
 needs no state estimate at all.
 
+**AUTO keeps a board's axis on a rail up to 20°, and guidance refuses the exact frame
+(#1785).** On AUTO (the default) the FC re-derives the board-to-rocket rotation from pad
+gravity and latches it at launch. Pad "up" within 5° of rocket +X keeps the frame; within
+the snap tolerance of a board axis it snaps to that axis; further, it takes the exact
+rotation for an off-axis mount; an exact frame gives way to the axis as soon as pad "up"
+is within the snap tolerance of it. Gravity cannot tell an off-axis mount from a tilted rail,
+and with the snap at 15° a correctly mounted board on a 15-20° rail was taken for an
+off-axis mount: rocket +X pointed straight up on the pad, the rail angle off the
+airframe, and the tilt latch read low by that angle. The snap is now 20°, the steepest
+rail these rockets fly and the high-power codes' limit (`orient_auto_policy.h`); a board
+mounted 15-20° off an axis now snaps to the axis instead, that far off the airframe. A
+steeper rail, or a mount further off an axis, still gives the exact rotation, and guidance
+does not steer in it: launch latches the frame's trust beside the heading's, and its
+reason is the same `GF_NO_HEADING` bit (the flight report says which it can be). Roll
+control still runs in it. No manual code describes an off-axis mount (the 24 are
+axis-aligned), so a board meant to fly guidance has to be mounted along an axis.
+
 ## Pyro
 
 Four independent channels, each with a configurable trigger mode and value, continuity

@@ -658,6 +658,22 @@ target_compile_definitions(test_orientation PRIVATE TR_BOARD_V9=1)
 target_link_libraries(test_orientation GTest::gtest_main)
 gtest_discover_tests(test_orientation)
 
+# ---------- test_orient_auto_policy ----------
+# #1785: on AUTO, a board mounted along an axis keeps it on a rail up to 20 deg
+# (flight_computer/main/orient_auto_policy.h), run with the real TR_Orientation
+# at the rails the issue names; and guidance refuses the exact frame
+# (guidance_gate_policy.h).
+add_executable(test_orient_auto_policy test_orient_auto_policy.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_orient_auto_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_Orientation
+    ${LIB_DIR}/../projects/flight_computer/main   # orient_auto_policy.h, guidance_gate_policy.h
+)
+target_link_libraries(test_orient_auto_policy GTest::gtest_main)
+gtest_discover_tests(test_orient_auto_policy)
+
 # ---------- test_lora_band_policy (#1143) ----------
 # The module's matched band, which IDENTITY reports and nothing enforced.
 add_executable(test_lora_band_policy test_lora_band_policy.cpp)
