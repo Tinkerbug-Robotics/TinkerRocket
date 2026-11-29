@@ -161,7 +161,7 @@ nonisolated enum AccelSixFace {
 
     /// Degrees: under auto-exact, a still reading further than this from
     /// rocket +X is a board the flight computer has not re-read yet -- it
-    /// re-reads after 2 s still (its ORIENT_ACCEPT_TOL_DEG), and until then
+    /// re-reads after 2 s still (its OrientAuto::kAcceptDeg), and until then
     /// the code beside the reading still names the face the board was on.
     static let exactSettledDeg = 5.0
 

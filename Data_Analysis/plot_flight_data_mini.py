@@ -1281,7 +1281,8 @@ GUID_FLAG_REASONS = {
     "too_slow":     (1 << 3),   # speed at or below the guidance floor
     "ekf_not_ok":   (1 << 4),   # filter never initialised, or not healthy
     "no_origin":    (1 << 5),   # no datum, or no launch origin (e.g. after a reboot)
-    "no_heading":   (1 << 6),   # magnetometer not healthy at launch (for the flight)
+    "no_heading":   (1 << 6),   # heading or frame not trusted at launch (for the flight): the magnetometer
+                                #   not healthy, or AUTO's exact rotation (a mount off its axis, a rail past 20 deg, #1785)
     "fins_held":    (1 << 7),   # roll delay, speed gate, reboot settle, stale IMU, or past the eject
 }
 

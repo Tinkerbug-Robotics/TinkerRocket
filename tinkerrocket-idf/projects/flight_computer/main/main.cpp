@@ -66,6 +66,7 @@
 #include "fc_rescue_policy.h"     // rescue mode: an FC that cannot finish booting still takes an update
 #include "roll_control_mode_policy.h" // #1137 item 6: which roll law runs this tick
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
+#include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
@@ -1046,6 +1047,9 @@ static GuidanceGatePolicy::Origin guidance_origin = { 0.0f, 0.0f, false };
 // Heading trust for guidance, decided once at launch from the magnetometer's
 // health; false after a reboot in flight, like the origin.
 static bool guidance_heading_trusted = false;
+// #1785: and the frame's, from the board-to-rocket mode launch latched: not
+// AUTO's exact rotation (orient_auto_policy.h). False after a reboot in flight.
+static bool guidance_frame_trusted = false;
 // This tick's guid_flags reasons (GF_*), for the status frames.
 static uint8_t guidance_inhibit_flags = 0;
 static bool ground_test_active = false;
@@ -2965,14 +2969,9 @@ static void persistOrientSetting(uint8_t setting)
              setting == IMU_ORIENT_AUTO ? "AUTO" : orientCodeName(setting));
 }
 
-// Snap tolerance: a measured nose vector within this angle of a board axis
-// is treated as that axis (covers rail tilt + sensor noise for orthogonal
-// mounts).  Beyond it the board is genuinely mounted off-axis and the
-// exact shortest-arc rotation is used instead.
-static constexpr float ORIENT_SNAP_TOL_DEG   = 15.0f;
-// Leave the active orientation alone while the measured nose stays within
-// this angle of rocket +X — normal rail tilt never causes churn.
-static constexpr float ORIENT_ACCEPT_TOL_DEG = 5.0f;
+// The window's decision, keep, snap or exact, and its angles (5 deg from
+// rocket +X: the frame stands; 20 deg from a board axis: that axis, the
+// steepest rail flown) are orient_auto_policy.h's (#1785).
 
 // One completed pad-gravity window: decide whether the active board→rocket
 // rotation still matches how the rocket is actually sitting on the rail.
@@ -3008,7 +3007,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
     {
         static uint32_t last_warn_ms = 0;
         const uint32_t now_ms = time_ms();
-        if (off_deg > ORIENT_SNAP_TOL_DEG && (now_ms - last_warn_ms) > 10000U)
+        if (off_deg > OrientAuto::kSnapDeg && (now_ms - last_warn_ms) > 10000U)
         {
             last_warn_ms = now_ms;
             ESP_LOGW(TAG, "[ORIENT] pad gravity %.1f° off nose with MANUAL "
@@ -3017,8 +3016,6 @@ static void handleOrientationEstimate(const float up_rocket[3])
         }
         return;
     }
-
-    if (off_deg <= ORIENT_ACCEPT_TOL_DEG) return;  // mapping already right
 
     // Un-rotate the measurement into BOARD frame (transpose = inverse) and
     // re-derive the mapping from scratch.
@@ -3031,22 +3028,27 @@ static void handleOrientationEstimate(const float up_rocket[3])
     const uint8_t code = orientNearestNoseCode(n_board, &residual_deg);
     const int16_t residual_cdeg = (int16_t)lroundf(residual_deg * 100.0f);
 
+    // #1785: keep, snap or exact (orient_auto_policy.h). Within 5 deg of +X
+    // the mapping is already right; within 20 deg of the active snapped axis
+    // the difference is rail tilt; an exact frame gives way to the axis as
+    // soon as it is within 20 deg.
+    const bool active_exact = b2r_active_mode == ORIENT_MODE_AUTO_EXACT;
+    const OrientAuto::Decision decision = OrientAuto::decide(
+        off_deg, residual_deg, code == b2r_active_code && !active_exact, active_exact);
+    if (decision == OrientAuto::Decision::Keep) return;
+
     float R[9];
     uint8_t mode;
-    if (residual_deg <= ORIENT_SNAP_TOL_DEG)
+    if (decision == OrientAuto::Decision::Snap)
     {
-        if (code == b2r_active_code && b2r_active_mode != ORIENT_MODE_AUTO_EXACT)
-        {
-            return;  // same discrete mounting — off_deg was just rail tilt
-        }
         orientCodeToMatrix(code, R);
         mode = ORIENT_MODE_AUTO_SNAP;
     }
     else
     {
-        // Off-orthogonal mounting (or an extreme rail angle — the two are
-        // indistinguishable from gravity alone; the thrust-axis check at
-        // launch is the cross-check).  Use the exact rotation.
+        // Off-orthogonal mounting, or a rail steeper than 20 deg: the two are
+        // indistinguishable from gravity alone. Use the exact rotation;
+        // guidance does not steer in it (#1785).
         if (!orientMatrixFromNoseVector(n_board, R)) return;
         mode = ORIENT_MODE_AUTO_EXACT;
         ESP_LOGW(TAG, "[ORIENT] nose %.1f° from nearest board axis — using "
@@ -9628,11 +9630,11 @@ static void setup_fc()
                 ESP_LOGW(TAG, "[RECOVERY] the navigation filter's degraded start stands: GNSS stays out of it "
                               "for the flight");
             guidance_enabled = snap.guidance_enabled;
-            // The launch origin and heading trust are not in the snapshot
-            // (it is at the frame ceiling), so guidance_origin and
-            // guidance_heading_trusted keep their boot values -- invalid,
-            // untrusted -- and a guided flight that reboots finishes
-            // roll-only, its status frames saying GF_NO_ORIGIN.
+            // The launch origin and heading and frame trust are not in the
+            // snapshot (it is at the frame ceiling), so guidance_origin,
+            // guidance_heading_trusted and guidance_frame_trusted keep their
+            // boot values -- invalid, untrusted -- and a guided flight that
+            // reboots finishes roll-only, its status frames saying GF_NO_ORIGIN.
             servo_enabled    = (snap.servo_enabled & SNAP_SERVO_ENABLED) != 0;
             // #1768: an eject before the reboot cuts the fins again on the
             // first INFLIGHT pass, whatever detected it.
@@ -10035,6 +10037,7 @@ static void resetFlightStateForSim(const char* edge)
     guidance_active = false;
     guidance_origin = { 0.0f, 0.0f, false };   // the next launch sets its own
     guidance_heading_trusted = false;
+    guidance_frame_trusted = false;
     guidance_inhibit_flags = 0;
     roll_speed_gate_open = false;      // re-arm the control-authority speed gate
     roll_speed_gate_warned = false;
@@ -10255,13 +10258,20 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     // off in heading.
     guidance_heading_trusted = GuidanceGatePolicy::launchHeadingTrusted(
         shGet(non_sensor_data.sensor_health, SH_MAG_SHIFT), SH_OK);
+    // #1785: and the frame, as launch latches it: AUTO's exact rotation (an
+    // off-axis mount, or a rail steeper than 20 deg) is not the airframe's,
+    // and the tilt latch would read the airframe's tilt wrong in it
+    guidance_frame_trusted = OrientAuto::guidanceTrustsFrame(b2r_active_mode);
     if (guidance_enabled) {
         ESP_LOGI(TAG, "[GUID] origin = launch point E=%.1f N=%.1f m from the datum%s; "
-                      "heading %s",
+                      "heading %s; frame %s",
                  (double)guidance_origin.e_m, (double)guidance_origin.n_m,
                  guidance_origin.valid ? "" : " (NONE: guidance will not steer)",
                  guidance_heading_trusted ? "trusted"
-                                          : "NOT trusted (magnetometer not OK): guidance will not steer");
+                                          : "NOT trusted (magnetometer not OK): guidance will not steer",
+                 guidance_frame_trusted ? "trusted"
+                                        : "NOT trusted (AUTO's exact rotation: a mount off its axis or a rail "
+                                          "steeper than 20 deg): guidance will not steer");
     }
     // #435: re-convert the Drift-Cast geodetic aim point against the launch
     // point — the receipt-time conversion used the then-current running pad
@@ -16680,6 +16690,7 @@ static void loop_fc()
                         gate_in.have_ref_pos    = have_ref_pos;
                         gate_in.origin_valid    = guidance_origin.valid;
                         gate_in.heading_trusted = guidance_heading_trusted;
+                        gate_in.frame_trusted   = guidance_frame_trusted;   // #1785
                         gate_in.tilt_latched    = guidance_tilt_inhibited;
                         gate_in.speed_mps       = speed;
                         gate_in.min_speed_mps   = pn_min_speed;
