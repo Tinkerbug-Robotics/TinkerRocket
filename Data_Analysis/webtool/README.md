@@ -66,7 +66,10 @@ It is the headline read. Summary card (apogee,
   max speed, max thrust acceleration, peak shock, time to apogee, flight time,
   landing distance and bearing), a 3D flight path on satellite imagery, then interactive
   charts running position -> velocity -> acceleration, roll control, apogee
-  detection, stability, per-sensor sample rates and log health. No static
+  detection, stability, per-sensor sample rates and log health. A log with
+  detailed GNSS data (the receiver's own measurement epochs: RTCM3 MSM,
+  Septentrio SBF, SkyTraq 0xE5, or a u-blox satellite list) also gets GNSS
+  Signal: every satellite's C/N0 as a waterfall, the whole log and the ascent. No static
   figures, no raw JSON dump, no parser stats.
 
 ### Flight log

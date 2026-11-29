@@ -181,6 +181,8 @@ def _unpack_steps(spec: dict) -> dict:
     for stream in (spec.get("streams") or {}).values():
         if "td" in stream:
             stream["t"] = axis(stream.pop("td"))
+    if "td" in spec:
+        spec["t"] = axis(spec.pop("td"))
     return spec
 
 
@@ -1226,8 +1228,10 @@ def test_charts_offer_dots_lines_or_both(report_html: Path) -> None:
     """
     html = report_html.read_text(encoding="utf-8")
     for chart_id, spec in _chart_specs(html):
-        if spec.get("kind") == "3d":
-            assert f'data-chart="{chart_id}"' not in html, f"{chart_id}: a 3D chart got a draw-mode control"
+        if spec.get("kind") in ("3d", "waterfall"):
+            # A 3D path has no samples on a time axis; a C/N0 waterfall's marks
+            # are lanes of epochs, never dots or a line.
+            assert f'data-chart="{chart_id}"' not in html, f"{chart_id}: a {spec['kind']} chart got a draw-mode control"
             continue
         assert f'<div class="draw-mode" data-chart="{chart_id}"' in html, (
             f"{chart_id} has no Dots / Lines / Both control"
@@ -1921,3 +1925,154 @@ def test_the_card_separates_the_motor_from_the_hardest_knock() -> None:
     assert spiked(1)["g"] == shock["q"].value
     two = spiked(2)
     assert abs(two["g"] - 300.0) < 1.0 and two["phase"] == "on descent", two
+
+
+# ---------------------------------------------------------------------------
+# GNSS Signal: every satellite's C/N0 as a waterfall, from whatever detailed
+# GNSS data the log carries. No committed fixture has any (they predate the
+# raw-GNSS logging), so the frames are built here.
+# ---------------------------------------------------------------------------
+
+def _rtcm3(bits: str) -> bytes:
+    """A bit string as one RTCM3 frame: padded to whole bytes, length and CRC-24Q."""
+    import extract_gnss_rtcm as xr
+
+    bits += "0" * (-len(bits) % 8)
+    body = int(bits, 2).to_bytes(len(bits) // 8, "big")
+    head = bytes([0xD3, len(body) >> 8, len(body) & 0xFF])
+    crc = xr.crc24q(head + body)
+    return head + body + crc.to_bytes(3, "big")
+
+
+def _msm(msg: int, epoch: int, sats: list[int], sigs: list[int], cn0: list[float]) -> bytes:
+    """An MSM4-7 frame, every cell present, its C/N0 as given (cell order:
+    satellite by satellite, each one's signals in order) and every other field 0."""
+    kind = msg % 10
+    sat_bits, ahead, width, after = {4: (18, 42, 6, 0), 5: (36, 42, 6, 15),
+                                     6: (18, 55, 10, 0), 7: (36, 55, 10, 15)}[kind]
+    scale = 16 if kind in (6, 7) else 1
+
+    def f(v: int, w: int) -> str:
+        return format(v, f"0{w}b")
+
+    sat_mask = sum(1 << (64 - s) for s in sats)
+    sig_mask = sum(1 << (32 - g) for g in sigs)
+    nc = len(sats) * len(sigs)
+    assert len(cn0) == nc
+    bits = (f(msg, 12) + f(0, 12) + f(epoch, 30) + "0" * 19 + f(sat_mask, 64) + f(sig_mask, 32)
+            + "1" * nc + "0" * (len(sats) * sat_bits + nc * ahead)
+            + "".join(f(round(c * scale), width) for c in cn0) + "0" * (nc * after))
+    return _rtcm3(bits)
+
+
+def test_msm_cn0_reads_every_msm_kind_and_agrees_with_the_msm7_reader() -> None:
+    """MSM4-7 carry C/N0 in two widths (6 bits whole dB-Hz, 10 bits in 1/16) at
+    different offsets; the waterfall reads all four, and on MSM7 it must read
+    what extract_gnss_rtcm, the reader the flight studies used, reads."""
+    import extract_gnss_rtcm as xr
+    from flight_report import gnss_cn0
+
+    frame = _msm(1077, 123_456_000, [4, 26], [2], [41.0625, 23.5])
+    sys_, tow, cells = gnss_cn0.msm_cn0(frame)
+    assert (sys_, tow) == ("G", 123_456_000)
+    assert cells == [(4, 2, 41.0625), (26, 2, 23.5)]
+    assert [c["cn0_dbhz"] for c in xr.decode_msm7(frame)[2]] == [41.0625, 23.5]
+
+    for msg in (1094, 1095, 1096, 1097):              # Galileo E1 C and E5a I, each kind
+        _s, _t, cells = gnss_cn0.msm_cn0(_msm(msg, 5000, [7], [2, 22], [44.0, 38.0]))
+        assert cells == [(7, 2, 44.0), (7, 22, 38.0)], msg
+
+    assert gnss_cn0.msm_cn0(_rtcm3(format(1019, "012b") + "0" * 480)) is None   # an ephemeris
+
+
+def test_msm_epochs_land_on_gps_time() -> None:
+    """BeiDou runs 14 s behind GPS time; GLONASS stamps day of week and Moscow
+    time of day. Both have to land on the GPS epoch their frames came with, or
+    one epoch splits into three columns."""
+    from flight_report import gnss_cn0
+
+    _s, tow, _c = gnss_cn0.msm_cn0(_msm(1127, 604_790_000, [22], [31], [40.0]))
+    assert tow == 4_000, "BeiDou's last 10 s of the week roll into the next GPS week"
+    moscow = 3 * 3_600_000 + 5_000                    # 03:00:05 Moscow is 00:00:05 UTC
+    _s, tow, _c = gnss_cn0.msm_cn0(_msm(1087, (2 << 27) | moscow, [5], [2], [40.0]))
+    assert tow == 2 * 86_400_000 + 5_000 + gnss_cn0.GPS_UTC_LEAP_S * 1000
+    _s, tow, _c = gnss_cn0.msm_cn0(_msm(1087, (7 << 27) | moscow, [5], [2], [40.0]))
+    assert tow is None, "day of week 7 is 'unknown', not a seventh day"
+
+
+def _gnss_flight(with_gnss: bool = True):
+    """A 3 s log at 10 epochs a second: G04 and G09 on L1 C/A and C22 on B1C, G09
+    lost for epochs 10-19, the launch flag at 1.5 s. Records as the parser leaves
+    them; no clock line, so the epochs take their arrival times."""
+    from types import SimpleNamespace
+
+    rtcm = []
+    for k in range(30):
+        tow = 400_000_000 + 100 * k
+        t_us = 1_000_000 + 100_000 * k + 7_000        # each epoch arrives 7 ms late
+        sats = [4] if 10 <= k < 20 else [4, 9]
+        rtcm.append({"time_us": t_us, "part": 0, "parts": 1,
+                     "data": _msm(1077, tow, sats, [2], [40.0 + k / 16] + ([29.0] * (len(sats) - 1)))})
+        rtcm.append({"time_us": t_us + 300, "part": 0, "parts": 1,
+                     "data": _msm(1127, tow - 14_000, [22], [31], [36.5])})
+    ns = [{"time_us": int(1_000_000 + s * 1e6), "launch": s >= 1.5} for s in [i * 0.01 for i in range(300)]]
+    recs = {"NonSensor": ns}
+    if with_gnss:
+        recs["GNSS_RTCM"] = rtcm
+    return SimpleNamespace(records=recs, t0_us=1_000_000)
+
+
+def test_gnss_signal_draws_a_waterfall_from_the_receivers_own_epochs() -> None:
+    """One lane a satellite, one column an epoch, blanks where it was not sent."""
+    import numpy as np
+
+    from flight_report.charts import CN0_NONE, CN0_SCALE
+    from flight_report.modules import gnss_signal
+
+    result = gnss_signal.analyze(_gnss_flight())
+    assert result.error is None
+    whole = result.charts[0]
+    assert whole["kind"] == "waterfall" and whole["id"] == "chart-cn0-waterfall"
+    assert [ln["label"].split()[0] for ln in whole["lanes"]] == ["G04", "G09", "C22"]
+    assert whole["layout"]["shapes"][0]["y0"] == 1.5, "no line between GPS and BeiDou"
+    t = np.array(whole["t"])
+    assert t.size == 30 and np.allclose(np.diff(t), 0.1)
+    assert abs(t[0] - 0.007) < 1e-6, "an epoch goes at the typical arrival without a clock line"
+    g04, g09, c22 = (np.array(ln["q"]) for ln in whole["lanes"])
+    assert list(g04[:3]) == [640, 641, 642], "C/N0 in 1/16 dB-Hz, exactly as sent"
+    assert (g09[10:20] == CN0_NONE).all() and (g09[:10] == 29 * CN0_SCALE).all()
+    assert (c22 == round(36.5 * CN0_SCALE)).all(), "BeiDou landed on other epochs than GPS"
+    count = next(tr for tr in whole["traces"] if tr["name"] == "Satellites")
+    assert count["y"][:12] == [3] * 10 + [2] * 2
+    assert "arrival" in result.metrics["Timing"]
+    assert len(result.charts) == 2 and result.charts[1]["id"] == "chart-cn0-waterfall-ascent"
+
+
+def test_gnss_signal_stays_out_without_detailed_gnss_data() -> None:
+    """A log with only fixes has no per-satellite signal: nothing to show, so the
+    section renders nothing at all (the template skips an empty result)."""
+    from flight_report.modules import gnss_signal
+
+    result = gnss_signal.analyze(_gnss_flight(with_gnss=False))
+    assert not (result.charts or result.metrics or result.warnings or result.note)
+
+
+def test_waterfall_epoch_axis_round_trips_through_the_step_encoding() -> None:
+    """The epochs ship as steps like every time axis; the page must get them back exactly."""
+    import json
+
+    from flight_report import render
+    from flight_report.modules import gnss_signal
+
+    spec = gnss_signal.analyze(_gnss_flight()).charts[0]
+    packed = json.loads(json.dumps(render._pack_chart(spec)))
+    assert "t" not in packed and "td" in packed
+    assert _unpack_steps(packed)["t"] == spec["t"]
+
+
+def test_legend_symbols_are_drawn_at_one_size_at_full_strength(report_html: Path) -> None:
+    """The key's dots took their size and fade from the trace, so a dense chart's
+    2 px, 45 % markers made 2 px, 45 % dots nobody could read a color from."""
+    html = report_html.read_text(encoding="utf-8")
+    assert 'layout.legend = Object.assign({itemsizing: "constant"}, layout.legend);' in html
+    assert ".js-plotly-plot .legend .scatterpts { opacity: 1 !important; }" in html
