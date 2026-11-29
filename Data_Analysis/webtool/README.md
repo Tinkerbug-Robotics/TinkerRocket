@@ -102,6 +102,21 @@ base-station log; the flight's `.csv` is derived from the `.bin` and left out).
 Clearing the site's data deletes them, which is why publishing and CSV export
 exist.
 
+**Regenerate report** runs a saved flight's own files through the analysis the
+page now carries and replaces its report: the way a flight saved before an
+update gets that update. `app.js` owns the one worker and hands the flight log a
+runner (`logui.setAnalyzer`) that sends its progress to the caller's status line
+instead of the Analyze page's panels, waits for the engine (starting it if this
+page never opened Analyze) and for any run already going. `flightlog.applyFacts`
+decides what moves: the log's columns (results, computer, and date and pad when
+the new analysis finds them) take the new analysis, so the entry agrees with the
+report it shows; the flyer's columns stay as typed; the id never moves, since it
+is the store key and the public folder. A published flight is re-published with
+the new report. **Regenerate all reports** does every flight that kept its
+`.bin`, one at a time, and lists any that failed. A flight saved without its
+files cannot be made again; analyzing its files on the Analyze page and saving
+over it does the same thing.
+
 #### Public logs
 
 There is no server, so a public log lives in the flyer's own **public GitHub
