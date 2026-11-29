@@ -735,6 +735,45 @@ gtest_discover_tests(test_tr_flightlog_core
     PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd1g"
     TEST_SUFFIX ".gd1g")
 
+# ---------- test_flight_log_end_policy (#1782) ----------
+# A sim Stop on the pad, or an END_FLIGHT before the log opened, finalized the
+# flight the OC prepared at PRELAUNCH, with the last closed session's byte
+# count over erased blocks. An end request now ends the log only while it is
+# logging. Run against the real TR_FlightLog on the fake NAND, at the three
+# geometries.
+add_executable(test_flight_log_end_policy
+    test_flight_log_end_policy.cpp
+    fakes/fake_nand_backend.cpp
+    ${LIB_DIR}/TR_FlightLog/TR_FlightLog.cpp
+    ${LIB_DIR}/TR_FlightLog/BlockStateBitmap.cpp
+    ${LIB_DIR}/TR_FlightLog/FlightIndex.cpp
+    ${LIB_DIR}/TR_FlightLog/TR_NandBackend_esp.cpp
+    ${LIB_DIR}/TR_FlightLog/NvsBitmapStore.cpp
+    ${LIB_DIR}/CRC/CRC.cpp
+    ${LIB_DIR}/CRC/CRC8.cpp
+    ${LIB_DIR}/CRC/CRC12.cpp
+    ${LIB_DIR}/CRC/CRC16.cpp
+    ${LIB_DIR}/CRC/CRC32.cpp
+    ${LIB_DIR}/CRC/CRC64.cpp
+    ${LIB_DIR}/CRC/CrcFastReverse.cpp
+    ${LIB_DIR}/CRC/FastCRC32.cpp
+)
+target_include_directories(test_flight_log_end_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_FlightLog/include
+    ${LIB_DIR}/CRC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_flight_log_end_policy GTest::gtest_main Threads::Threads)
+gtest_discover_tests(test_flight_log_end_policy)
+gtest_discover_tests(test_flight_log_end_policy
+    PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd2g"
+    TEST_SUFFIX ".gd2g")
+gtest_discover_tests(test_flight_log_end_policy
+    PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd1g"
+    TEST_SUFFIX ".gd1g")
+
 # ---------- test_nand_bitmap_store (#398) ----------
 # NAND-backed dual-copy bitmap store — replaces the NVS store on the OC so the
 # frequent bitmap persists never touch internal flash (whose compaction erase

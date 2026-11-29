@@ -116,8 +116,9 @@ def test_end_flight_marks_a_cache_still_inflight_and_its_rtc_copy():
     for s in (lock, mark, unlock, rtc):
         assert s in body, s
     assert body.index(lock) < body.index(mark) < body.index(unlock) < body.index(rtc), "the cache under its lock"
-    assert body.index(rtc) < body.index("logger.endLogging();"), "before the log is ended"
-    assert "flightlogEndFlight();" in body
+    end = 'flightlogEndIfLogged("END_FLIGHT");'   # #1782: only a flight that logged
+    assert end in body
+    assert body.index(rtc) < body.index(end), "before the log is ended"
 
 
 def test_end_flight_is_handled_where_the_snapshots_are_stored():

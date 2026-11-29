@@ -94,6 +94,7 @@ static inline std::string itos(int v)
 #include "snapshot_reseed_policy.h"   // #1717: the cut-off flight found before the deferred scan
 #include "snapshot_replay_filter.h"   // #383/#846: which of the FC's snapshots the OC keeps
 #include "snapshot_end_flight_policy.h"   // #1779: END_FLIGHT retires a snapshot the LANDED clear missed
+#include "flight_log_end_policy.h"   // #1782: an end request ends the log only if the flight logged
 #include "lora_slot_follow_policy.h"  // three rockets: the base station's transmit grid (uplink 82)
 #if TR_OC_ANTENNA_OFFSET
 #include "antenna_readback_policy.h"  // whose GNSS antenna offset the config readback serves
@@ -548,6 +549,29 @@ static void flightlogEndFlight()
     // 2c-3c: do NOT delete — the flight has real data now. Index entries
     // accumulate across reboots; deletion becomes an explicit BLE cmd 3
     // operation (re-backed on TR_FlightLog in Stage 3).
+}
+
+// #1782: end the flight's log for a request that can come before the flight
+// logged anything: a sim Stop (BLE and LoRa cmd 7), END_FLIGHT, the storage
+// quiesce of a power-off or an OTA reboot. Only if the flight logged: the
+// logger is logging, or the flight has pages written. A flight prepared at
+// PRELAUNCH with neither is not finalized: it stays open for the next launch,
+// or, after a reboot, boot recovery releases it as a run with no valid pages
+// (flight_log_end_policy.h). Runs on its caller's task, as the two calls it
+// makes always have.
+static void flightlogEndIfLogged(const char* why)
+{
+    const uint32_t pages = flightlog.isFlightActive() ? flightlog.activePagesWritten() : 0;
+    if (FlightLogEnd::endsLog(logger.isLoggingActive(), pages))
+    {
+        logger.endLogging();
+        flightlogEndFlight();
+        return;
+    }
+    if (flightlog.isFlightActive())
+        ESP_LOGI("FLIGHTLOG", "#1782: %s — the logger is not logging and the flight "
+                              "prepared at PRELAUNCH has no pages, so it is not finalized",
+                 why);
 }
 
 // ==========================================================================
@@ -4041,13 +4065,10 @@ static void quiesceStorageForRestart(const char* why)
     // 2. Close the flight. endLogging() latches end_flight_requested, which
     //    makes enqueueFrame reject, so the ring cannot grow again and the
     //    drain converges even with frames still in the rx ring.
-    if (logger.isLoggingActive())
-    {
-        logger.endLogging();
-        flightlogEndFlight();
-    }
-    // NOTE deliberately NO else-branch for "flight active but logging never
-    // activated" (a flight pre-created at PRELAUNCH that never received data).
+    flightlogEndIfLogged(why);
+    // NOTE deliberately nothing for "flight active but logging never
+    // activated" (a flight pre-created at PRELAUNCH that never received data),
+    // here or in flightlogEndIfLogged's other callers (#1782).
     // Finalizing it here would stamp it with logger.lastClosedSessionBytes(),
     // which is sticky from the PREVIOUS flight — producing a phantom
     // multi-megabyte entry over erased pages whose blocks then read as
@@ -6389,8 +6410,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             ESP_LOGW("OC", "[RECOVERY] END_FLIGHT with the snapshot still INFLIGHT: the FC's "
                            "clear before it was lost; marked LANDED (cache %d, RTC copy %d)",
                      retired ? 1 : 0, rtc_retired ? 1 : 0);
-        logger.endLogging();
-        flightlogEndFlight();
+        flightlogEndIfLogged("END_FLIGHT");
     }
     else if (type == SNAPSHOT_MSG)
     {
@@ -8385,10 +8405,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     }
     else if (cmd == 7)
     {
-        logger.endLogging();
-        flightlogEndFlight();
+        flightlogEndIfLogged("uplink sim Stop");
         setPendingCommand(SIM_STOP_CMD);
-        ESP_LOGI("LORA", "UPLINK Sim stop queued for FlightComputer (logging ended)");
+        ESP_LOGI("LORA", "UPLINK Sim stop queued for FlightComputer");
     }
     else if (cmd == 10 && payload_len >= 11)
     {
@@ -13949,10 +13968,9 @@ static void loop_oc()
             }
             else
             {
-                logger.endLogging();
-                flightlogEndFlight();
+                flightlogEndIfLogged("SIM Stop");
                 setPendingCommand(SIM_STOP_CMD);
-                ESP_LOGI("OC", "SIM Stop queued for FlightComputer (logging ended)");
+                ESP_LOGI("OC", "SIM Stop queued for FlightComputer");
             }
         }
         else if (ble_cmd == 15)
