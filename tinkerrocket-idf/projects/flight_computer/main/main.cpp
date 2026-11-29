@@ -5979,13 +5979,16 @@ static bool padAverageTakesFixes()
                               sim_flight_latched);
 }
 
-// One fix that passed the launch-site average's own gate (gnss_gate3_init).
-static void padAverageAdd(double lat_rad, double lon_rad, double alt_msl_m, uint32_t now_ms)
+// One fix that passed the launch-site average's own gate (gnss_gate3_init),
+// its height as the receiver gives it. #1790: the receiver's geoid separation
+// (gnss_geoid_policy.h: the mosaic-G5's own, a known 0 for the PX1105R and the
+// GNSS board) puts it on the ellipsoid; a fix without one is dropped (addFix).
+static void padAverageAdd(double lat_rad, double lon_rad, double alt_m, uint32_t now_ms)
 {
     if (pad_avg.frozen) return;
     float sep = 0.0f;
-    if (!sensor_collector.getGNSSGeoidSeparation(sep)) return;   // where the receiver reports it (the mosaic-G5)
-    PadAvg::add(pad_avg, lat_rad, lon_rad, alt_msl_m + (double)sep, now_ms);
+    const bool sep_known = sensor_collector.getGNSSGeoidSeparation(sep);
+    PadAvg::addFix(pad_avg, lat_rad, lon_rad, alt_m, sep_known, sep, now_ms);
 }
 
 static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms)

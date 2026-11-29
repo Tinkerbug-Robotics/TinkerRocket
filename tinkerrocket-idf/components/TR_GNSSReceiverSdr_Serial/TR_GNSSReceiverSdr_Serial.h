@@ -53,6 +53,7 @@
 #include <freertos/ringbuf.h>
 
 #include <RocketComputerTypes.h>
+#include <gnss_geoid_policy.h>  // TR_RocketComputerTypes: the separation its heights take
 #include "SdrAid.h"
 #include "SdrRtcm.h"
 #include <GnssTimeSync.h>      // TR_GNSSReceiverLC86_Serial: the clock line, shared
@@ -97,14 +98,15 @@ class TR_GNSSReceiverSdrSerial : private sdr_rtcm::Rtcm3Framer::Sink
         bool pollNewPVT(GNSSData &data);
         // The calls the collector's other drivers take: no satellite
         // reports, no 1PPS, nothing to resend (the board repeats each
-        // ephemeris every 30 s), no geoid (heights above the ellipsoid).
+        // ephemeris every 30 s). #1790: no geoid, because its heights are on
+        // the ellipsoid: the separation is a known 0 (gnss_geoid_policy.h).
+        // It used to say none, and the pad average dropped every fix.
         bool pollNewSat(GNSSSatData&) { return false; }
         void setPpsPin(int8_t) {}
         void requestNavResend() {}
         bool geoidSeparationM(float& sep_m) const
         {
-            sep_m = 0.0f;
-            return false;
+            return gnss_geoid::separationM(GNSS_TYPE_SDR, false, 0.0f, sep_m);
         }
 
         // ── Raw outputs for the raw-GNSS navigation filter ──

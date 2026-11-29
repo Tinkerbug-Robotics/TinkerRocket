@@ -1944,7 +1944,11 @@ bool SensorCollector::sendGNSSAidFrame(const uint8_t* frame, size_t len)
 
 bool SensorCollector::getGNSSGeoidSeparation(float& sep_m) const
 {
-#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
+    // #1790: every driver that gives one (gnss_geoid_policy.h): the mosaic-G5's
+    // own, a known 0 from the PX1105R and the GNSS board, the auto driver's
+    // by receiver; none from the u-blox
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || \
+    (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
     if (!use_gnss || !gnss_online_) return false;
     return gnss_receiver.geoidSeparationM(sep_m);
 #else

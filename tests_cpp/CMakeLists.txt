@@ -2595,6 +2595,20 @@ target_include_directories(test_pad_average PRIVATE
 target_link_libraries(test_pad_average GTest::gtest_main)
 gtest_discover_tests(test_pad_average)
 
+# ---------- test_gnss_geoid_policy ----------
+# #1790: the geoid separation each receiver's fix heights take
+# (TR_RocketComputerTypes/gnss_geoid_policy.h: the mosaic-G5's own, a known 0
+# for the PX1105R and the gnss-sdr-dev board, none for the others), and the
+# pad average it lets fill (flight_computer/main/pad_average.h addFix).
+add_executable(test_gnss_geoid_policy test_gnss_geoid_policy.cpp)
+target_include_directories(test_gnss_geoid_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_average.h only
+)
+target_link_libraries(test_gnss_geoid_policy GTest::gtest_main)
+gtest_discover_tests(test_gnss_geoid_policy)
+
 # ---------- test_heading_fit ----------
 # gnss_raw::HeadingFit: the heading from thrust against GNSS velocity, as a
 # batch fit on the raw Doppler -- any seed heading and the lateral biases from
