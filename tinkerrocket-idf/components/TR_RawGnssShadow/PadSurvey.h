@@ -111,7 +111,10 @@ private:
         bool   seen = false;
     };
 
-    bool usable(const Sat& s) const { return s.n > 0 && s.last_upd - s.first >= cfg_.min_span_s; }
+    // #1789: its span across the GPS week turn too (towDiff), where the time of
+    // week wraps from 604800 to 0; a satellite tracked across it was unusable
+    // for the rest of its pass, and with none usable the survey corrected nothing
+    bool usable(const Sat& s) const { return s.n > 0 && towDiff(s.last_upd, s.first) >= cfg_.min_span_s; }
     static double towDiff(double a, double b);
 
     Config  cfg_;
