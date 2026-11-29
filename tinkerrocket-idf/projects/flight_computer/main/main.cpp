@@ -67,6 +67,7 @@
 #include "roll_control_mode_policy.h" // #1137 item 6: which roll law runs this tick
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
 #include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
+#include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
@@ -713,6 +714,12 @@ static GpsInsEKF ekf;
 #endif
 static TR_KinematicChecks kinematics;
 static bool ekf_initialized = false;
+// #1784 (frame_restart_policy.h): a frame change on the pad that cleared a
+// running filter, and whether the fix the feed holds passed gate 3 (and when),
+// so the filter can start again at once from it
+static FrameRestart::State frame_restart;
+static bool held_fix_gate3 = false;
+static uint32_t held_fix_ms = 0;
 // Launch-site reference position for converting EKF LLA to local ENU.
 // Running average of GNSS fixes on the pad, frozen at launch or after 2 min.
 static double ref_lat_rad = 0.0, ref_lon_rad = 0.0, ref_alt_m = 0.0;
@@ -3059,11 +3066,13 @@ static void handleOrientationEstimate(const float up_rocket[3])
     applyBoardToRocketRotation(R, code, mode, residual_cdeg);
 
     // EKF attitude/velocity/biases were estimated in the OLD rocket frame.
-    // Re-init from scratch (pad-only path: GNSS gates re-pass within ~1 s
-    // and the gravity init re-aligns attitude in the new frame).
-    if (ekf_initialized)
+    // Re-init from scratch: #1784, at once from the held fix once the start's
+    // gyro ring has refilled in the new frame and the rocket is at rest, else
+    // on the next fix that passes gate 3 (frame_restart_policy.h).
+    if (FrameRestart::marks(frame_restart, ekf_initialized))
     {
         ekf_initialized = false;
+        FrameRestart::frameChanged(frame_restart, millis());
         ESP_LOGI(TAG, "[ORIENT] EKF re-init scheduled after orientation change");
     }
 }
@@ -9970,6 +9979,8 @@ static void resetFlightStateForSim(const char* edge)
     landed_debounce = landing_transition::State{};   // #297, #1137
     kinematics.reset();
     ekf_initialized = false;
+    FrameRestart::started(frame_restart);   // #1784: no frame change pending across a sim's reset
+    held_fix_gate3 = false;
     have_ref_pos = false;
     ref_pos_frozen = false;
     ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0;
@@ -11871,6 +11882,7 @@ static void loop_fc()
                 initGyroRing[2][initGyroHead] = ekf_imu.gyro_z;
                 initGyroHead = (initGyroHead + 1) % kInitGyroWin;
                 if (initGyroN < kInitGyroWin) initGyroN++;
+                FrameRestart::sampleTaken(frame_restart);   // #1784: the ring's refill in the new frame
             }
             // #1762 (nav_start_policy.h RestWatch): whether the rocket is at
             // rest, for the restart of a degraded start; every pass
@@ -11974,6 +11986,13 @@ static void loop_fc()
                 gnss_latest_si.num_sats >= config::GNSS_MIN_SATS_INIT &&
                 hacc_init_ok &&
                 gnss_vel_mag < config::GNSS_MAX_VEL_INIT_MPS;
+            // #1784: whether the fix the feed now holds passed gate 3, and when
+            // it came: a frame change can start the filter from it
+            if (gnss_gate1)
+            {
+                held_fix_gate3 = gnss_gate3_init;
+                held_fix_ms = millis();
+            }
 
             if (gnss_gate1)
             {
@@ -12225,7 +12244,13 @@ static void loop_fc()
                 // on never having seen a fix (!gnss_started — defers to the normal
                 // path if a real/sim fix ever arrives), and on a short settle so an
                 // injected sim fix wins first.
-                const bool normal_init = have_ref_pos && gnss_gate3_init;
+                // #1784 (frame_restart_policy.h): after a frame change on the
+                // pad, the held fix, once it passed gate 3 and is fresh, the
+                // ring has refilled in the new frame and the rocket is at rest
+                const bool frame_init = have_ref_pos &&
+                    FrameRestart::startNow(frame_restart, millis(), held_fix_gate3, held_fix_ms, nav_rest.atRest(),
+                                           nav_start::onThePad(rocket_state), (uint16_t)kInitGyroWin);
+                const bool normal_init = (have_ref_pos && gnss_gate3_init) || frame_init;
                 // #1756: the first pass after a filter flying on fixes was
                 // cleared (a mag-cal exit, an orientation re-snap or setting
                 // change): the start of the receiver's grace
@@ -12247,7 +12272,11 @@ static void loop_fc()
                     normal_init || nav_start::receiverWait(nav_last_usable_fix_ms, nav_reinit_ms, millis()),
                     initGyroN >= 8, (int32_t)(millis() - gnss_absent_dwell_ms) >= 0, millis(),
                     rocket_state, gnss_absent_mode);
-                if (normal_init || degraded_init) {
+                // #1784: no start of any kind while the ring refills after a
+                // frame change: this pass's gravity and the ring are the old
+                // frame's (frame_restart_policy.h holdsStart)
+                const bool frame_hold = FrameRestart::holdsStart(frame_restart, (uint16_t)kInitGyroWin);
+                if (!frame_hold && (normal_init || degraded_init)) {
                     EkfGNSSDataLLA init_gnss = ekf_gnss;
                     if (degraded_init) {
                         // Pad-relative seed: lat/lon 0 (equator — regular, no
@@ -12294,6 +12323,16 @@ static void loop_fc()
                         ekf_imu.gyro_z = gsum[2] / initGyroN;
                     }
                     ekf.init(ekf_imu, init_gnss, ekf_mag);
+                    if (frame_init)
+                        ESP_LOGI(TAG, "[EKF] started again after the frame change, from the fix held %lu ms (#1784)",
+                                 (unsigned long)(millis() - held_fix_ms));
+                    FrameRestart::started(frame_restart);
+#if TR_RAW_GNSS_SHADOW
+                    // #1784 (#1626 N3): the new start's seed on the next EKF
+                    // tick, not up to a second later, so the raw filter starts
+                    // over in this frame while the rocket is still on the pad
+                    raw_shadow_seed_ms = 0;
+#endif
 
                     // Pad attitude initialization: quaternion from measured
                     // gravity (any attitude — see quatFromAccelHeading) plus
@@ -14222,7 +14261,11 @@ static void loop_fc()
                             // yet (the last one, under the manual code, changed
                             // nothing): the "Mounting" dot waits for the next.
                             orient_last_window_ms = 0;
-                            if (ekf_initialized) ekf_initialized = false;
+                            if (FrameRestart::marks(frame_restart, ekf_initialized))
+                            {
+                                ekf_initialized = false;
+                                FrameRestart::frameChanged(frame_restart, millis());   // #1784
+                            }
                             ESP_LOGI(TAG, "[CFG] IMU orientation: AUTO (pad-gravity detect)");
                         }
                         // Persisted even when the active frame did not change:
@@ -14238,7 +14281,11 @@ static void loop_fc()
                         const bool changed = (b2r_active_code != setting) ||
                                              (b2r_active_mode != ORIENT_MODE_MANUAL);
                         applyBoardToRocketOrientation(setting, ORIENT_MODE_MANUAL);
-                        if (changed && ekf_initialized) ekf_initialized = false;
+                        if (changed && FrameRestart::marks(frame_restart, ekf_initialized))
+                        {
+                            ekf_initialized = false;
+                            FrameRestart::frameChanged(frame_restart, millis());   // #1784
+                        }
                         persistOrientSetting(setting);
                         ESP_LOGI(TAG, "[CFG] IMU orientation: MANUAL %s",
                                  orientCodeName(setting));
