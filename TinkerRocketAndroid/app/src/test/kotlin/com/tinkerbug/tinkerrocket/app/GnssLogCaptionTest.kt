@@ -44,4 +44,11 @@ class GnssLogCaptionTest {
         )
         assertEquals(gnssLogModesCaption(null, reduced, false), gnssLogModesCaption("", reduced, false))
     }
+
+    @Test fun theSectionIsHiddenForAUblox() {
+        assertEquals(false, gnssLogSectionShown("u-blox"))
+        for (r in listOf("mosaic-G5", "PX1105R", "gnss-sdr-dev", "LC86G", "", null)) {
+            assertEquals("$r", true, gnssLogSectionShown(r))
+        }
+    }
 }

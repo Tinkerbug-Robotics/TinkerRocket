@@ -672,8 +672,11 @@ private fun SettingsBody(
         // A Beetle's receiver is always its PX100, connected or not.
         val gnssReceiver = if (connected) fcGnss else if (features.board == BoardFamily.BEETLE) "PX1105R" else null
         val gnssReaches8k = if (connected) (imuRateMaxHz ?: 0) >= 7680 else features.board == BoardFamily.BEETLE
-        GnssLogSection(active.gnssLogSetting, connected, haveConfig, reportedGnssLog, gnssReceiver, gnssReaches8k, inflight) { v ->
-            edit(ConfigGroup.GNSS_LOG) { it.copy(gnssLogSetting = v) }
+        // Not for a u-blox: it sends no raw data, so the setting does nothing.
+        if (gnssLogSectionShown(gnssReceiver)) {
+            GnssLogSection(active.gnssLogSetting, connected, haveConfig, reportedGnssLog, gnssReceiver, gnssReaches8k, inflight) { v ->
+                edit(ConfigGroup.GNSS_LOG) { it.copy(gnssLogSetting = v) }
+            }
         }
 
         // ── GNSS Antenna Offset (iOS General-tab section, under the log) ─
@@ -2140,6 +2143,13 @@ private fun gnssLogCaption(
  * The GNSS board holds the IMU at 4k whatever the setting (firmware
  * imuRateMaxForGnss, gnss_log_policy.h). iOS twin: GnssLogCopy.caption.
  */
+/**
+ * GNSS Logging is hidden for a u-blox (user 2026-11-30): it sends no raw data,
+ * so the setting changes nothing. An unknown receiver shows it. iOS twin:
+ * GnssLogCopy.showsSection.
+ */
+internal fun gnssLogSectionShown(receiver: String?): Boolean = receiver != "u-blox"
+
 internal fun gnssLogModesCaption(receiver: String?, setting: Int, reaches8k: Boolean): String {
     val modes = "Detailed logs all of the receiver’s data. Reduced logs its raw measurements once a second."
     return when {

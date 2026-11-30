@@ -1054,7 +1054,10 @@ private struct SettingsContent: View {
                 .font(.caption).foregroundColor(.secondary)
         }
 
-        gnssLogSection
+        // Not for a u-blox: it sends no raw data, so the setting does nothing.
+        if GnssLogCopy.showsSection(receiver: device.isConnected ? device.fcGnss : nil) {
+            gnssLogSection
+        }
 
         // Not on the Beetle: its antenna offset is built in (AppFeatures).
         if features.antennaOffsetSetting {
@@ -2525,6 +2528,12 @@ struct FlightComputerNotRunningSection: View {
 /// imuRateMaxForGnss, gnss_log_policy.h). Android twin:
 /// SettingsScreen.gnssLogModesCaption.
 enum GnssLogCopy {
+    /// The section is hidden for a u-blox (user 2026-11-30): it sends no raw
+    /// data, so the setting changes nothing. An unknown receiver shows it.
+    static func showsSection(receiver: String?) -> Bool {
+        receiver != "u-blox"
+    }
+
     static let modes = "Detailed logs all of the receiver\u{2019}s data. Reduced logs its raw measurements once a second."
 
     /// - receiver: the flight computer's receiver ("mosaic-G5", "PX1105R",

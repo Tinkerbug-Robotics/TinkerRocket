@@ -127,4 +127,12 @@ final class GnssLogSettingTests: XCTestCase {
                            GnssLogCopy.caption(receiver: nil, setting: setting, reaches8k: false))
         }
     }
+
+    func testTheSectionIsHiddenForAUblox() {
+        XCTAssertFalse(GnssLogCopy.showsSection(receiver: "u-blox"))
+        for receiver in ["mosaic-G5", "PX1105R", "gnss-sdr-dev", "LC86G", ""] {
+            XCTAssertTrue(GnssLogCopy.showsSection(receiver: receiver), receiver)
+        }
+        XCTAssertTrue(GnssLogCopy.showsSection(receiver: nil), "unknown (not connected): shown")
+    }
 }
