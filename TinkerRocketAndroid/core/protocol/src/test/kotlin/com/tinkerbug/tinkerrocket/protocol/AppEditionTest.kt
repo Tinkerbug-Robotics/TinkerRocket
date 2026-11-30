@@ -18,7 +18,7 @@ class AppEditionTest {
     @Test
     fun `the revision letter names the family`() {
         assertEquals(BoardFamily.BEETLE, BoardFamily.fromRevision("M2"))
-        assertEquals(BoardFamily.BEETLE, BoardFamily.fromRevision("M2 (Tinker-Beetle V2)"))
+        assertEquals(BoardFamily.BEETLE, BoardFamily.fromRevision("M2 (asserted)"))
         assertEquals(BoardFamily.BEETLE, BoardFamily.fromRevision("m3"))
         assertEquals(BoardFamily.MANTIS, BoardFamily.fromRevision("V10"))
         assertEquals(BoardFamily.MANTIS, BoardFamily.fromRevision(" v9 "))

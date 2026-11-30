@@ -671,7 +671,7 @@ private fun DeviceDashboardContent(
                         color = tr.statusWarn,
                     )
                     Text(
-                        "This app supports the Tinker-Beetle only. " +
+                        "This app supports the Beetle only. " +
                             "Settings and tools for this flight computer are hidden.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

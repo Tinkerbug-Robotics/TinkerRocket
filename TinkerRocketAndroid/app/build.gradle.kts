@@ -71,7 +71,7 @@ android {
     //          already has, so updating in place keeps its flights, profiles
     //          and offline tiles. Named "Tinker Rocket Dev" so the two can sit
     //          side by side on one phone.
-    //   store  The Play Store app: the Tinker-Beetle only. Its own
+    //   store  The Play Store app: the Beetle only. Its own
     //          applicationId, so it installs beside the dev app, never over it.
     //
     // Both build from the same main; TR_STORE is the only difference the code
