@@ -1606,7 +1606,11 @@ uint32_t SensorCollector::getGNSSFramesDropped() const
 
 void SensorCollector::setGNSSPpsPin(int8_t pin)
 {
-#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
+    // the mosaic's 1PPS (its own image, or the auto images once it is found),
+    // and the Beetle V2's PX100 (#1771; config.h gives the PX1105R carrier
+    // on the V9 and V10 no pin)
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || \
+    (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R)
     gnss_receiver.setPpsPin(pin);
 #else
     (void)pin;

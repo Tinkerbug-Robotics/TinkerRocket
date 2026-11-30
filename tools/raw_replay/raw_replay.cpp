@@ -260,8 +260,10 @@ struct Args
     bool sdr_raw_steps = false;      // an experiment: the board's clock steps left in its ranges (SdrRawEpoch.h)
     std::string sdr_gps_iono;        // --gps-iono a0,..,b3: a GPS Klobuchar set as the board's, for a log made before
                                      // the board sent its own (4001 sub-type 4); "-" takes none, even the board's
-    double px_latency_ms = -1.0;     // --px-latency-ms: the PX1105R's time sync latency (-1: none, as the driver's; the
-                                     //   filter takes the profile's epoch_latency_s off itself)
+    double px_latency_ms = -1.0;     // --px-latency-ms: the PX1105R's time sync latency (-1: none, as the driver's on
+                                     //   the V9's and V10's carrier; the filter takes the profile's epoch_latency_s,
+                                     //   0, off itself). A Beetle V2 log's K lines carry the delay its 1PPS measured
+                                     //   (#1771): a warning says so when it is not given
     std::string px_stamp = "first";  // --px-stamp first|last: each 0xE5's time-sync sample at its frame's first byte
                                      //   (the driver's since #1771) or last (before it: an older log as it flew); a
                                      //   px_events.py file's stamps are taken as they are (META px_latency_ms)
@@ -2931,12 +2933,33 @@ int main(int argc, char** argv)
 #endif
 #if RAW_REPLAY_PX1105R
     // the PX1105R's stream (skytraq_feed.h): its driver's chain on the same grid and pairs. Its time sync takes no
-    // latency, as the driver's (setEpochLatencyS has no caller): the filter takes the profile's epoch_latency_s off
-    // itself (RawGnssShadow), so taking it here as well would take it off twice. --px-latency-ms gives one, for an
-    // events file built with a stand-in (px_events.py --latency-ms).
+    // latency, as the driver's on the V9's and V10's carrier: the filter takes the profile's epoch_latency_s (0) off
+    // itself (RawGnssShadow). --px-latency-ms gives one: for an events file built with a stand-in (px_events.py
+    // --latency-ms), or a Beetle V2 log, whose driver set its line's latency to the delay its 1PPS measured (#1771)
+    // and logged it in each K line, which this time sync does not read.
     rr::SkyTraqFeed::Config pcfg;
     pcfg.fuse_period_ms = fcfg.fuse_period_ms;
     pcfg.epoch_latency_s = a.px_latency_ms >= 0.0 ? a.px_latency_ms * 1.0e-3 : 0.0;
+    if (px && a.px_latency_ms < 0.0 && a.px_tag == "sync")
+    {
+        // a Beetle V2 log (#1771): its driver's line carried the delay its 1PPS measured, logged in each K line
+        // (latency_s, v[5]); this time sync takes none unless told
+        double lat_first = 0.0, lat_last = 0.0;
+        int lat_n = 0;
+        for (const Event& e : in.ev)
+            if (e.kind == 'K' && e.v[5] != 0.0)
+            {
+                if (lat_n == 0) lat_first = e.v[5];
+                lat_last = e.v[5];
+                lat_n++;
+            }
+        if (lat_n > 0)
+            std::fprintf(stderr,
+                         "WARNING: %d of the log's clock lines carry a latency (a Beetle V2's 1PPS delay: %.3f ms in the "
+                         "first, %.3f ms in the last); this replay's time sync takes none, so its PX1105R epochs land "
+                         "that much later than the flight placed them: give --px-latency-ms\n",
+                         lat_n, lat_first * 1e3, lat_last * 1e3);
+    }
     // Each 0xE5's sample at its frame's first byte, as the driver takes it (#1771), from the R line's stamp: an FC
     // log's is the frame's last byte. Not on a px_events.py file (META px_latency_ms): its stamps are its envelope's
     // plus its latency, not a frame's last byte, so they are taken as they are; nor with --px-stamp last, the frame's

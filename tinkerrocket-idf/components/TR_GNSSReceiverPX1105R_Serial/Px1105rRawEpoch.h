@@ -44,16 +44,18 @@
 //     spans either;
 //   - cn0_dbhz: the receiver's whole dB-Hz.
 //
-// The time tag. Without a 1PPS (the carrier's J3 pin 5 is the receiver's
-// RXD2) the MCU clock is placed against GPS time by when each 0xE5 arrives
-// (lc86::GnssTimeSync, the LC86G's envelope, with the profile's
-// epoch_latency_s, which the filter takes off): when its first byte arrived
+// The time tag. The MCU clock is placed against GPS time by when each 0xE5
+// arrives (lc86::GnssTimeSync, the LC86G's envelope, with the profile's
+// epoch_latency_s, 0, which the filter takes off): when its first byte arrived
 // (frameStartUs, #1771), not its last. The last byte's time carries the
 // frame's own wire time -- the frame is 21 bytes plus 31 a signal, 7-15 ms at
 // 921600 baud for 20-45 signals -- which moves with the signal count. The
 // first byte's leaves the receiver's own delay from the epoch to the start of
-// that frame: taken as the same every epoch, though unmeasured (anything the
-// receiver sends before the 0xE5 in an epoch's burst is in it too). The
+// that frame (anything the receiver sends before the 0xE5 in an epoch's burst
+// is in it too). With no 1PPS (the V9's and V10's carrier: its J3 pin 5 is
+// the receiver's RXD2) that delay stays in, unmeasured. On the Beetle V2 the
+// PX100's 1PPS reaches the FC, and the driver sets the line's latency to the
+// delay each pulse measures (Px1105rPps.h). The
 // epoch's GPS instant is its time of week less the
 // receiver's clock bias, from the 0xDF that follows each 0xE5: the last one,
 // carried 50 ms by its drift (-0.6 us a second), as the mosaic carries its

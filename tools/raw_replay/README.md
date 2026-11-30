@@ -896,8 +896,11 @@ and after, 2026-10-21: a V9 mosaic log and the Beetle's ec10).
 
 - `--px-tag sync|line`: the epochs placed by the driver's time sync on the frames' arrivals (the firmware's, default),
   or on the events file's K line (an ideal tag); `--px-latency-ms X` a latency for the time sync (default none, as the
-  driver's: the filter takes the profile's `epoch_latency_s` off itself, 0 while uncalibrated, no 1PPS on this
-  carrier); `--epoch-shift-ms` moves the tags as for the other receivers.
+  driver's on the V9's and V10's carrier: the filter takes the profile's `epoch_latency_s` off itself, 0, and no 1PPS
+  reaches the FC there); `--epoch-shift-ms` moves the tags as for the other receivers. A Tinker-Beetle V2 log
+  (#1771): its driver set the line's latency to the delay its 1PPS measured, logged as each `GNSS_CLOCK_MSG`'s
+  `latency_s`. The replay does not read it: give it as `--px-latency-ms` to place the epochs as the flight did
+  (to within the delay's movement during the flight).
 - `--px-stamp first|last`: each 0xE5's time-sync sample at its frame's first byte (the driver's since #1771, default:
   the R line's stamp less the frame at 921600 baud) or at its last byte, as the driver took it before #1771 (a log
   from an older load replayed as it flew). A px_events.py file (META `px_latency_ms`) is taken at its stamps as they

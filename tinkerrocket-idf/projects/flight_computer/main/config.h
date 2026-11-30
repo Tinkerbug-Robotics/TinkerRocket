@@ -663,12 +663,22 @@ struct config : board_pins
     // On the auto image the mosaic's driver reads it only once the mosaic is
     // found; a u-blox carrier's TIMEPULSE on the same pin is never read.
     static constexpr int8_t GNSS_PPS_PIN = GNSS_J1_PIN5;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && defined(TR_BOARD_M2) && TR_BOARD_M2
+    // The Tinker-Beetle V2 solders the PX100 on, and its 1PPS reaches GPIO47
+    // (board_m2.h): the PX1105R driver measures the receiver's delay with it
+    // and takes it off every epoch (Px1105rPps.h, #1771).
+    static constexpr int8_t GNSS_PPS_PIN = board_pins::GNSS_PPS_PAD;
 #elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
     // NEVER J1 pin 5 on the PX1105R carrier: there it is the receiver's RXD2,
     // an input (board_v9.h). No 1PPS reaches the FC; the pin is left alone.
     static constexpr int8_t GNSS_PPS_PIN = -1;
 #else
     static constexpr int8_t GNSS_PPS_PIN = -1;
+#endif
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && !(defined(TR_BOARD_M2) && TR_BOARD_M2)
+    // The collector hands the PX1105R driver whatever pin this is (#1771): on
+    // the V9's and V10's carrier J1 pin 5 is the receiver's RXD2, an input
+    static_assert(GNSS_PPS_PIN < 0, "config.h: the PX1105R carrier on the V9/V10 has no 1PPS on the FC (J1 pin 5 is its RXD2)");
 #endif
     static constexpr uint16_t BMP585_UPDATE_RATE = 500;
     // MMC5983MA hardware supports 1/10/20/50/100/200/1000 Hz only.

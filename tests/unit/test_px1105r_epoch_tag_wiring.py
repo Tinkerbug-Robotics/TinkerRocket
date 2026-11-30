@@ -8,8 +8,10 @@ so these tests read its source and the replay's:
 - the driver's arrivalUs is the pure helper the host test runs;
 - the replay's sample is at frameStartUs(end_us, len, cfg_.byte_us), its byte time the driver's target baud's, but 0
   (the stamp as given) on a px_events.py file or with --px-stamp last, and it hands the feed each R line's own stamp;
-- the replay's time sync takes no latency of its own unless asked, as the driver's (setEpochLatencyS has no caller:
-  the filter takes the profile's epoch_latency_s off);
+- the replay's time sync takes no latency of its own unless asked, as the driver's on the V9's and V10's carrier
+  (setEpochLatencyS has no caller: the filter takes the profile's epoch_latency_s, 0, off). On a Beetle V2 the driver
+  sets its line's latency to the delay its 1PPS measured (#1771, Px1105rPps.h; tests/unit/test_px1105r_pps_wiring.py),
+  logged in the K lines: the replay warns when they carry one and --px-latency-ms is not given;
 - the host test's byte time is the driver's target baud's.
 """
 import os
