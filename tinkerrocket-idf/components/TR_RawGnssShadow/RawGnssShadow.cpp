@@ -286,8 +286,9 @@ void RawGnssShadow::applyBaro(double t, uint8_t imu_flags)
     }
     // In flight, frozen: what was learned however short the pad was (a
     // sim's 5 s, a start just before launch), or with nothing learned -- a
-    // restored flight -- this sample at the filter's own height. A flight
-    // without the barometer has an unbounded vertical.
+    // flight restored after a reboot -- this sample at the filter's own
+    // height. A restart in flight keeps what this boot learned (start(),
+    // #1795). A flight without the barometer has an unbounded vertical.
     if (in_flight && !baro_frozen_)
     {
         if (!baro_seen_)
@@ -924,6 +925,7 @@ __attribute__((noinline, cold)) void RawGnssShadow::govImu(uint8_t imu_flags, do
 
 void RawGnssShadow::start(double t)
 {
+    const double t_stopped = t_tick_;     // the last step before a stop, for a restart's hold-out (#1795)
     const float v[3] = {seed_.vel_ned[0], seed_.vel_ned[1], seed_.vel_ned[2]};
     ekf_.init(seed_.lla, v, seed_.quat, t);
     // The flight filter's attitude is taken as known. The navigation filter's
@@ -1003,11 +1005,32 @@ void RawGnssShadow::start(double t)
     level_gate_.reset();
     levelled_ = false;
     have_baro_ = false;
-    baro_offset_ = 0.0;
-    baro_learn_s_ = 0.0;
-    baro_frozen_ = false;
-    baro_launch_t_ = 0.0;
-    baro_seen_ = false;
+    // #1795: a restart in flight (the navigation filter stopped and started
+    // again on its last good state, RawNavAdapter::restartFromLastGood) is a
+    // restore to this object, which lives on through it. It keeps the
+    // barometer's offset this object already has (learned on the pad, or
+    // taken at a reboot's restore) and, once frozen, the hold-out's time since
+    // launch. Taken afresh, at the first sample after the restart, the offset
+    // took in the static port's error at that speed (about 90 m at 150 m/s
+    // near 1,000 m, by the issue's estimate) and the height kept it to
+    // landing, and the hold-out ran 30 s from the restart. A stop on the IMU
+    // clock running back starts again at an earlier time: the launch time
+    // moves back with it, so the time since launch at the stop carries over.
+    // With no offset yet (a reboot's restore: a new object; or a filter that
+    // stopped before its first sample) it is taken at the first sample, as
+    // before; a start on the pad learns it again.
+    if (!(restored_ && baro_seen_))
+    {
+        baro_offset_ = 0.0;
+        baro_learn_s_ = 0.0;
+        baro_frozen_ = false;
+        baro_launch_t_ = 0.0;
+        baro_seen_ = false;
+    }
+    else if (baro_frozen_ && t < t_stopped)
+    {
+        baro_launch_t_ -= t_stopped - t;
+    }
     last_baro_t_ = -1.0;
     next_zupt_t_ = 0.0;
     have_mag_ = false;

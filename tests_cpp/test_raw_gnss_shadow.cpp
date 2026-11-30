@@ -1800,6 +1800,224 @@ TEST(RawGnssShadow, TheNavigationFilterStartsInFlightFromARestoredFlight)
     EXPECT_FALSE(shadow.running());
 }
 
+namespace
+{
+
+// #1795: a vertical flight's truth (up, from the pad), stepped with the IMU at
+// 200 Hz: a_up its net upward acceleration (-kG coasting), and with baro a
+// barometer sample every 0.1 s reading low by the static port's error at its
+// speed, on the filter's own model (#1579's baro_port_k).
+struct VerticalTruth
+{
+    double h = 0.0;
+    double v = 0.0;
+};
+
+int64_t flyVertical(RawGnssShadow& sh, VerticalTruth& tr, int64_t t0, double secs, double a_up, bool baro,
+                    double h_pad_msl)
+{
+    const double port_k = RawGnssShadow::Config{}.baro_port_k;
+    const int64_t t1 = t0 + static_cast<int64_t>(secs * 1e6);
+    for (int64_t t = t0; t < t1; t += 5000)
+    {
+        if (baro && (t - t0) % 100000 == 0)
+        {
+            const double rho = 1.225 * std::exp(-(h_pad_msl + tr.h) / 8500.0);
+            const double port_m = port_k * 0.5 * rho * tr.v * tr.v;
+            sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(t), static_cast<float>(tr.h - port_m)});
+        }
+        ShadowImu s = still(t, gnss_raw::kShadowInFlight);
+        s.acc[2] -= static_cast<float>(a_up);
+        sh.onImu(s, t);
+        tr.h += tr.v * 0.005 + 0.5 * a_up * 0.005 * 0.005;
+        tr.v += a_up * 0.005;
+    }
+    return t1;
+}
+
+// The navigation filter as the flight computer configures it for a restore
+// (config::RAW_RESTORE_*): unsure of the restored state, so its barometer
+// sets the height.
+RawGnssShadow::Config restoreCfg()
+{
+    RawGnssShadow::Config c = primaryCfg();
+    c.restore_pos_sigma_m = 100.0;
+    c.restore_vel_sigma_mps = 20.0;
+    c.restore_att_sigma_deg = 15.0;
+    c.restore_seed_bias = true;
+    return c;
+}
+
+// The filter stopped in flight by an IMU hole of hole_s (the truth's net
+// acceleration a_up through it), and the flight computer's restart
+// (RawNavAdapter::restartFromLastGood) on the truth's speed and height, the
+// height seed_err_m off (the held state is carried forward on the IMU alone).
+// The next tick, at the returned time, starts it.
+void restartSeed(RawGnssShadow& sh, const VerticalTruth& tr, int64_t t, double h_pad_msl, double seed_err_m)
+{
+    ShadowSeed seed = padSeed(t, 32.99 * kPi / 180.0, -106.97 * kPi / 180.0, h_pad_msl + tr.h + seed_err_m);
+    seed.on_pad = 0;
+    seed.restore = 1;
+    seed.vel_ned[2] = static_cast<float>(-tr.v);
+    sh.onSeed(seed);
+}
+
+int64_t stopAndRestart(RawGnssShadow& sh, VerticalTruth& tr, int64_t t, double hole_s, double a_up,
+                       double h_pad_msl, double seed_err_m = 0.0)
+{
+    tr.h += tr.v * hole_s + 0.5 * a_up * hole_s * hole_s;
+    tr.v += a_up * hole_s;
+    t += static_cast<int64_t>(hole_s * 1e6);
+    ShadowImu s = still(t, gnss_raw::kShadowInFlight);
+    s.acc[2] -= static_cast<float>(a_up);
+    sh.onImu(s, t);                               // the tick after the hole stops it
+    EXPECT_FALSE(sh.running());
+    EXPECT_EQ(sh.stats().last_stop, RawGnssShadow::kStopGap);
+    tr.h += tr.v * 0.005 + 0.5 * a_up * 0.005 * 0.005;
+    tr.v += a_up * 0.005;
+    t += 5000;
+    restartSeed(sh, tr, t, h_pad_msl, seed_err_m);
+    return t;
+}
+
+}  // namespace
+
+TEST(RawGnssShadow, ARestartInFlightKeepsTheBarometersOffsetFromThePad)
+{
+    // #1795: 3 s of boost at 70 m/s^2 (210 m/s), a 6 s IMU hole in the coast
+    // that stops the filter, a restart at 151 m/s near 1,400 m up, then the
+    // coast to the top and 20 s there; no satellites, the barometer reading
+    // low by the static port's error. The offset learned on the pad goes on:
+    // taken afresh at the restart, it took in that error (about 75 m) and the
+    // height kept it. Also with no barometer in the boost (as the transonic
+    // lockout would), where the pad's offset was learned but not yet frozen;
+    // and with the restart's height 50 m off (the held state carried forward
+    // on the IMU alone), which the kept offset takes back out and the old
+    // code's took in.
+    struct Case
+    {
+        bool boost_baro;
+        double seed_err_m;
+        const char* what;
+    };
+    for (const Case& c : {Case{true, 0.0, "barometer in the boost"}, Case{false, 0.0, "no barometer in the boost"},
+                          Case{true, 50.0, "the restart's height 50 m high"}})
+    {
+        SCOPED_TRACE(c.what);
+        const bool boost_baro = c.boost_baro;
+        RawGnssShadow sh(restoreCfg());
+        const double h_msl = 1400.0;
+        sh.onSeed(padSeed(kT0));
+        int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+        const double h_pad = sh.filter().lla()[2];
+        const double offset_pad = sh.stats().baro_offset_m;
+        ASSERT_NEAR(offset_pad, h_pad, 1.0);       // the filter's height less the pad's 0
+        VerticalTruth tr;
+        t = flyVertical(sh, tr, t, 3.0, 70.0, boost_baro, h_msl);
+        ASSERT_TRUE(sh.running());
+        t = stopAndRestart(sh, tr, t, 6.0, -kG, h_pad, c.seed_err_m);   // coasting through the hole
+        const double v_restart = tr.v;
+        const double rho = 1.225 * std::exp(-(h_msl + tr.h) / 8500.0);
+        const double port_restart = RawGnssShadow::Config{}.baro_port_k * 0.5 * rho * v_restart * v_restart;
+        EXPECT_NEAR(v_restart, 151.2, 0.5);
+        EXPECT_GT(port_restart, 60.0);            // what the old offset took in
+        const uint32_t held = sh.stats().baro_held;
+        t = flyVertical(sh, tr, t, v_restart / kG, -kG, true, h_msl);
+        ASSERT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().restores, 1u);
+        EXPECT_EQ(sh.stats().stops, 1u);
+        // the hold-out still holds it out in the fast coast: 151 m/s down to
+        // 21 m/s is 13 s, under 30 s from launch
+        EXPECT_GE(sh.stats().baro_held - held, 120u);
+        t = flyVertical(sh, tr, t, 20.0, 0.0, true, h_msl);
+        EXPECT_EQ(sh.stats().baro_offset_frozen, 1);
+        EXPECT_NEAR(sh.stats().baro_offset_m, offset_pad, 1e-9);   // the pad's, through the restart
+        const double err = sh.filter().lla()[2] - (h_pad + tr.h);
+        std::printf("restart at %.0f m/s (port %.0f m, seed %+.0f m): height %+.1f m off at the top, %.0f m up\n",
+                    v_restart, port_restart, c.seed_err_m, err, tr.h);
+        EXPECT_LT(std::fabs(err), 5.0);
+    }
+}
+
+TEST(RawGnssShadow, ARestartInFlightKeepsTheBarometersHoldOutTimedFromLaunch)
+{
+    // #1795: the hold-out (baro_hold_max_s) runs from launch, not from a
+    // restart: a 6 s hole from 27 s after launch, then a restart under a
+    // drogue at 30 m/s (over the hold-out's 21 m/s), 33 s after launch: the
+    // barometer is fused at once, not held 30 s more
+    RawGnssShadow sh(restoreCfg());
+    sh.onSeed(padSeed(kT0));
+    int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+    const double h_pad = sh.filter().lla()[2];
+    const double offset_pad = sh.stats().baro_offset_m;
+    VerticalTruth tr;
+    t = flyVertical(sh, tr, t, 27.0, 0.0, true, 1400.0);   // in flight, the offset frozen
+    ASSERT_EQ(sh.stats().baro_offset_frozen, 1);
+    tr.v = -30.0;                                 // under the drogue through the hole
+    t = stopAndRestart(sh, tr, t, 6.0, 0.0, h_pad);
+    const uint32_t held = sh.stats().baro_held;
+    const uint32_t fused = sh.stats().baro_fused;
+    t = flyVertical(sh, tr, t, 5.0, 0.0, true, 1400.0);
+    ASSERT_TRUE(sh.running());
+    EXPECT_EQ(sh.stats().restores, 1u);
+    EXPECT_EQ(sh.stats().baro_held - held, 0u);
+    EXPECT_GE(sh.stats().baro_fused - fused, 45u);
+    EXPECT_NEAR(sh.stats().baro_offset_m, offset_pad, 1e-9);
+}
+
+TEST(RawGnssShadow, ARestartAfterTheImuClockRanBackKeepsTheTimeSinceLaunch)
+{
+    // #1795: a stop on the IMU clock running back (a second or more) starts
+    // again at an earlier time. 40 s after launch, the clock 60 s back, then
+    // a restart under a drogue at 30 m/s: the hold-out's 30 s from launch are
+    // past, so the barometer is fused at once, not held until the new clock
+    // passes the old launch time plus 30 s (50 s more)
+    RawGnssShadow sh(restoreCfg());
+    sh.onSeed(padSeed(kT0));
+    int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+    const double h_pad = sh.filter().lla()[2];
+    const double offset_pad = sh.stats().baro_offset_m;
+    VerticalTruth tr;
+    t = flyVertical(sh, tr, t, 40.0, 0.0, true, 1400.0);
+    ASSERT_EQ(sh.stats().baro_offset_frozen, 1);
+    tr.v = -30.0;
+    t -= 60000000;                                // the IMU clock 60 s back: the next tick stops it
+    sh.onImu(still(t, gnss_raw::kShadowInFlight), t);
+    EXPECT_FALSE(sh.running());
+    EXPECT_EQ(sh.stats().last_stop, RawGnssShadow::kStopGap);
+    tr.h += tr.v * 0.005;
+    t += 5000;
+    restartSeed(sh, tr, t, h_pad, 0.0);
+    const uint32_t held = sh.stats().baro_held;
+    const uint32_t fused = sh.stats().baro_fused;
+    t = flyVertical(sh, tr, t, 5.0, 0.0, true, 1400.0);
+    ASSERT_TRUE(sh.running());
+    EXPECT_EQ(sh.stats().restores, 1u);
+    EXPECT_EQ(sh.stats().baro_held - held, 0u);
+    EXPECT_GE(sh.stats().baro_fused - fused, 45u);
+    EXPECT_NEAR(sh.stats().baro_offset_m, offset_pad, 1e-9);
+}
+
+TEST(RawGnssShadow, ANewStartOnThePadLearnsTheBarometersOffsetAgain)
+{
+    // #1795 keeps the offset only for a restore: the flight computer starting
+    // over on the pad (a sim's reset, the next flight) learns it afresh
+    RawGnssShadow sh(primaryCfg());
+    ShadowSeed seed = padSeed(kT0);
+    seed.start_gen = 1;
+    sh.onSeed(seed);
+    int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+    t = feedFlight(sh, t, 5.0, 0.0f, gnss_raw::kShadowInFlight, true);
+    ASSERT_EQ(sh.stats().baro_offset_frozen, 1);
+    seed.start_gen = 2;
+    seed.time_us = static_cast<uint32_t>(t);
+    sh.onSeed(seed);
+    t = feedFlight(sh, t, 12.0, 0.0f, gnss_raw::kShadowLevel, true, 10.0f);
+    EXPECT_EQ(sh.stats().starts, 2u);
+    EXPECT_EQ(sh.stats().baro_offset_frozen, 0);
+    EXPECT_NEAR(sh.stats().baro_offset_m, sh.filter().lla()[2] - 10.0, 1.0);
+}
+
 TEST(RawGnssShadow, TheNavigationFilterFliesASimAndStartsOverOnANewStart)
 {
     RawGnssShadow sh(primaryCfg());

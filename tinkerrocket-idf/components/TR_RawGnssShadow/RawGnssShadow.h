@@ -95,11 +95,14 @@
 // uT window is refused as off the size (mag_suspect), and the dip is not taken.
 // It learns the barometer's offset with or without a fix of its own (a flight
 // without GNSS has the barometer and the IMU). A seed marked restore -- a
-// flight the flight computer restored after a reboot -- starts it in flight,
-// the barometer's offset taken from its first sample; with restore_*_sigma,
-// its position, velocity and attitude declared that unsure (the reboot's gap
-// was flown on nothing), and with restore_seed_bias the snapshot's
-// accelerometer bias in place of zero. Its state goes to the flight loop
+// flight the flight computer restored after a reboot, or the navigation
+// filter's last good state after it stopped in flight -- starts it in flight:
+// with the barometer's offset this object already has (learned on the pad, or
+// taken at a reboot's restore) and, once frozen, its hold-out's time since
+// launch (#1795), else the offset taken from its first sample; with
+// restore_*_sigma, its position, velocity and attitude declared that unsure
+// (the gap was flown on nothing), and with restore_seed_bias the snapshot's
+// or last good state's accelerometer bias in place of zero. Its state goes to the flight loop
 // every step (navState, ShadowLink::nav).
 //
 // Levelling. Where the flight filter takes its accelerometer as gravity (the
