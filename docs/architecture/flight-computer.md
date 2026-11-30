@@ -411,6 +411,24 @@ held out (above), a horizontal fix no longer reaches the vertical through the co
 either — once the barometer stopped masking it, that leak alone ran the Rolly Polly V
 replay's ascent altitude 12 m RMS off.
 
+**A filter restarted in flight keeps the barometer's offset (#1795).** On the raw-GNSS
+images a navigation filter that stops in flight (a state gone non-finite, an IMU hole over
+5 s, the IMU clock running back a second or more) is restarted from its last good state
+through the restore path. The restart cleared the barometer's offset learned on the pad, so
+the first sample after it took the offset afresh against the filter's height at that
+instant. At speed the static port is off by its dynamic-pressure error (above), the new
+offset took that error in, and it stayed frozen to landing: for a port that reads low, by
+the issue's estimate, a restart at 150 m/s near 1,000 m leaves the height about 90 m high.
+The 30 s barometer hold-out also ran again from the restart. Now a restart keeps the offset
+the filter already has this boot (learned on the pad, or taken at a reboot's restore) and,
+once frozen, the hold-out's time since launch (`RawGnssShadow::start`). In a host test that
+restarts the filter at 151 m/s about 1,400 m up, with no satellites and the barometer
+reading low by the port model, the height at the top of the coast matches the truth to
+0.1 m, where the old code ends 74 m high: the port's error at the restart. A filter with no
+offset yet still takes one at its first sample, as a reboot's restore does; the reboot's
+start height is rebased on the barometer first when one vouches for it in time
+(`raw_nav_policy.h`, `RestoreHold`).
+
 **After a frame change on the pad the filter starts again at once (#1784).** A re-snap
 of the board-to-rocket frame on AUTO, or an orientation set from the app, clears the
 navigation filter so it starts again in the new frame. It started only on the next fix
