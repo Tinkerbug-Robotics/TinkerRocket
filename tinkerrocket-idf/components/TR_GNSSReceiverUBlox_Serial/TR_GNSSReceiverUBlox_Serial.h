@@ -9,6 +9,7 @@
 #include <string>
 
 #include <RocketComputerTypes.h>
+#include "ublox_link_watch.h"
 
 class TR_GNSSReceiverUBloxSerial
 {
@@ -30,10 +31,17 @@ class TR_GNSSReceiverUBloxSerial
         // Update a copy of GNSSData (legacy timer-based path)
         void getGNSSData(GNSSData &data);
 
-        /// Non-blocking poll: parse any pending serial bytes and, if a
-        /// new NAV-PVT message has arrived, fill `data` and return true.
+        /// Poll: parse any pending serial bytes and, if a new NAV-PVT
+        /// message has arrived, fill `data` and return true.  Non-blocking,
+        /// except (#1787) after a NAV-PVT silence (ublox_link_watch.h), when
+        /// it sets the receiver up again: up to about 13 s.
         /// Call this at >=2x the navigation rate for reliable capture.
         bool pollNewPVT(GNSSData &data);
+
+        /// #1787: relinks that set a silent receiver up again, and ones that
+        /// found nothing.
+        uint32_t relinks() const { return watch_.relinks; }
+        uint32_t relinksFailed() const { return watch_.failed; }
 
         /// Non-blocking poll: parse any pending serial bytes and, if a new
         /// UBX-NAV-SAT report has arrived since the last call, pack it into
@@ -104,6 +112,23 @@ class TR_GNSSReceiverUBloxSerial
             return begin_deadline_ms_ != 0 &&
                    (int32_t)(millis() - begin_deadline_ms_) >= 0;
         }
+
+        // The receiver's configuration: protocols, constellations, power
+        // mode, dynamic model, rate, auto NAV-PVT and NAV-SAT (to RAM and
+        // BBR, then saved).  begin() and a
+        // relink both send it, each under its deadline in begin_deadline_ms_.
+        bool configureReceiver();
+
+        // #1787: set a receiver that went silent up again (a supply blip
+        // would bring it back at its factory rate, with NMEA only): probe
+        // the rates on the pins that worked, standardize to 460800 and send
+        // the configuration.  No OTP, factory default or reset.
+        bool relink();
+        // Re-rate the installed UART driver (a relink's: no reinstall, no
+        // allocation, no abort).  False when there is no driver.
+        bool uartRerate(uint32_t baud);
+        ublox_link::Watch watch_;
+        uint32_t found_baud_ = 0;   // the rate begin() found the receiver at, before standardizing
 
         // Helper: install/reconfigure the UART driver at a given baud rate and pins.
         // Tears down any existing driver first.

@@ -91,6 +91,24 @@ piled up and were silently dropped, with nothing in the telemetry to say so. The
 queue is now deep enough to ride out a stall, and an overflow raises `NSF2_FC_IMU_DROP`
 in the telemetry flags so the drop is visible rather than inferred (#474).
 
+**A u-blox that goes silent is set up again (#1787).** The u-blox driver sets the
+SAM-M10Q up once, in `begin()`: 460800 baud, UBX-only output, auto NAV-PVT and NAV-SAT.
+Its carrier leaves V_BCKP open, so a blip of the receiver's supply with the FC up (a
+pack bounce the supercap rides, a J1 contact) would bring it back at its factory rate
+with NMEA only. Nothing set it up again, so the FC would fly the rest of the flight with
+no GNSS. That was traced in the code; the blip itself has not been seen on a bench. The
+PX1105R and mosaic links already go back to probing after a silence. The u-blox driver
+now does the same from the GNSS poll task: after 3 s with no NAV-PVT
+(`ublox_link_watch.h`) it relinks. It probes, on the pins that worked, the rate `begin()`
+found the receiver at, then 38400 and 9600, then 460800. Then it standardizes the rate to
+460800 and sends `begin()`'s configuration again, with no OTP check, factory default or
+reset. It re-rates the UART driver `begin()` installed rather than reinstalling it. A relink
+blocks the poll task, which serves only GNSS: about 1.9 s for each rate that does not
+answer, up to about 13 s in all, and the GNSS poll's timing counters record it. One that
+finds nothing tries again 5 s later. The receiver still cold-starts after the blip, so the
+blip still costs GNSS until its next fix; the relink is what lets that fix arrive. A
+receiver `begin()` never found at boot is not looked for again.
+
 ## What one loop pass does
 
 `loop_fc()` is half the file. It runs freely at whatever rate the hardware allows, but

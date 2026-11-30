@@ -145,7 +145,8 @@ static_assert(board_pins::PWR_PIN != 39 && board_pins::PWR_PIN != 43 && board_pi
 // The GNSS antenna offset (cmd 81) is the flight computer's to keep, and the
 // Beetle's keeps none (RocketComputerTypes.h, F_ANTENNA_FROM_NVS), so on that
 // board this processor neither stages one nor reads one back, and the apps
-// lock the setting. M2 follows the V1, as the V2's flight computer does
+// hide the setting: the Beetle's flight computer flies the offset measured on
+// its layout (flight_computer board_m2.h, GNSS_ANTENNA_OFFSET_MM). M2 follows the V1, as the V2's flight computer does
 // (flight_computer config.h, TR_FC_ANTENNA_OFFSET): the two must agree, or one
 // processor stages a setting the other never reads back.
 #define TR_OC_ANTENNA_OFFSET (!TR_BOARD_M2)
