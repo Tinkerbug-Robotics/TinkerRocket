@@ -8988,7 +8988,8 @@ static void setup_fc()
         ESP_LOGE(TAG, "[RAWGNSS] no memory for the raw GNSS queues");
 #endif
 #endif
-    // The mosaic-G5's 1PPS (J1 pin 5); -1 and a no-op on every other build.
+    // The mosaic-G5's 1PPS (J1 pin 5), or the Beetle V2's PX100's (GPIO47,
+    // #1771); -1 and a no-op on every other build.
     // The V9 image's mosaic rate as well; its GNSS_UPDATE_RATE is the u-blox's.
     sensor_collector_hw.setGNSSPpsPin(config::GNSS_PPS_PIN);
     // The board's parts on the back (board_m2.h; +1 everywhere on every other

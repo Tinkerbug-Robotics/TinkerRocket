@@ -1880,6 +1880,10 @@ static_assert(sizeof(RawGnssAttData) == 46,
 //   t = gps_s - gps0_s
 //   mcu_us = mcu0_us + llround((t + a_s + drift * (t - t_ref_s) - latency_s) * 1e6)
 // Valid (GCL_VALID) once it holds 10 s of history; mcuAt answers nothing before.
+// The PX1105R (the V9's and V10's carrier, the Beetle V2's PX100) logs its
+// line from each 0xE5's first byte; on the Beetle V2, latency_s is the delay
+// its 1PPS measured (the line's lag behind GPS time, Px1105rPps.h), and 0
+// elsewhere.
 // A V9 or V10 (the auto images) with TinkerRocket's gnss-sdr-dev board on J1
 // logs the board's line, fitted the same way to its 4001 epochs, each at its
 // latch (the MSMs' tag less the board's sub-ms shift), against when the frame

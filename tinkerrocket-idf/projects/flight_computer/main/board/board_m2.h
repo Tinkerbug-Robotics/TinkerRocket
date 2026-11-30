@@ -105,16 +105,17 @@ struct board_pins
     static constexpr int GNSS_RESET_N = -1;    // not wired
     static constexpr int GNSS_SAFEBOOT_N = -1; // not wired
     // The PX100's 1PPS (U5 pin 31) reaches GPIO47 (pad 37, SPICLK_P) beside
-    // the D7 LED it lights. A fact of the board, not yet read: the PX1105R
-    // driver takes no PPS (config.h's GNSS_PPS_PIN stays -1 for it), so the
-    // pad is never configured. GPIO47 sits on VDD_SPI, which the GPIO45 strap
-    // holds at 3.3 V ("Indicators" below).
+    // the D7 LED it lights. The PX1105R driver reads it (config.h
+    // GNSS_PPS_PIN, #1771): an input with its pull-down, an interrupt on each
+    // rising edge, which measures the receiver's delay to its output
+    // (Px1105rPps.h). GPIO47 sits on VDD_SPI, which the GPIO45 strap holds at
+    // 3.3 V ("Indicators" below).
     //
     // GPIO47 IS SPICLK_P (pad 37) AND GPIO48 IS SPICLK_N (pad 36), not the
     // other way round (ESP-IDF io_mux_reg.h: IO_MUX_GPIO47_REG =
     // PERIPHS_IO_MUX_SPICLK_P_U). They serve octal PSRAM only; this part's
     // PSRAM is quad, so both behave as ordinary GPIO.
-    static constexpr int GNSS_PPS_PAD = 47;    // PPS (pad 37) — not read yet
+    static constexpr int GNSS_PPS_PAD = 47;    // PPS (pad 37), read by the PX1105R driver
 
     // --- Sensor chip selects ---
     static constexpr int MMC5983MA_CS = 1;      // MAG_CS (pad 6, 10 k pull-up R118)
