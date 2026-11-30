@@ -54,6 +54,10 @@ final class ActiveRocketSyncer: ObservableObject {
         case idle              // not connected, or base station
         case awaitingSync      // attached to a rocket; config readback not in yet (#375)
         case noProfile         // connected to a rocket but no active profile
+        /// The board is in no rocket yet (first setup, or its rocket was
+        /// deleted): nothing is read or sent until the user picks one
+        /// (docs/plans/rockets-and-devices.md).
+        case needsRocket
         case syncing           // an explicit push of the whole profile is in flight
         case synced            // profile and rocket agree on everything reported
         /// The rocket reported settings the profile disagreed with; the
@@ -94,6 +98,23 @@ final class ActiveRocketSyncer: ObservableObject {
     /// pre-report list on older firmware, and the servo/fin/guidance groups on
     /// a mini, which has none of that hardware.
     @Published private(set) var unreportedGroups: [String] = []
+
+    /// Groups edited offline (or owed after a move between rockets) that were
+    /// sent to the board on this connection, by label. Cleared on detach.
+    @Published private(set) var sentOfflineGroups: [String] = []
+
+    /// Groups the app sent this attach: the late one-shot adopts (orientation,
+    /// extras, camera, antenna) must not read the board's older copy back over
+    /// them before it reports the new one.
+    private var protectedGroups: Set<ConfigGroup> = []
+
+    /// The rocket this attach bound the board to. The map changes when the
+    /// syncer itself records a binding, too; only a change to a different
+    /// rocket is the user moving the board.
+    private var boundRocketId: UUID?
+
+    /// While the board moves between rockets: the settings set it leaves.
+    private var leavingSettings: RocketProfile?
 
     private weak var device: BLEDevice?
     private weak var store: RocketProfileStore?
@@ -195,6 +216,16 @@ final class ActiveRocketSyncer: ObservableObject {
             .sink { [weak self] status in self?.handleSensorCalStatus(status) }
             .store(in: &cancellables)
 
+        // The user moved this board to another rocket (or deleted its rocket)
+        // while it is connected: bind again from the map.
+        store.$rocketOfBoardMap
+            .map { [weak device] map in device.flatMap { map[$0.unitID] } }
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.handleBoardRocketChange() }
+            .store(in: &cancellables)
+
         // Re-push when the user switches the active profile mid-connection.
         store.$activeId
             .removeDuplicates()
@@ -231,19 +262,50 @@ final class ActiveRocketSyncer: ObservableObject {
         suggestedProfileId = nil
         createdProfileName = nil
         unreportedGroups = []
+        sentOfflineGroups = []
+        protectedGroups = []
+        boundRocketId = nil
     }
 
     // MARK: - Triggers
 
     private func onReadyToSync() {
         guard let device, !device.isBaseStation else { return }
-        bindProfileToBoard()
+        guard bindProfileToBoard() else {
+            syncState = .needsRocket
+            return
+        }
         computeSuggestion()
         adoptRocketConfig()
     }
 
+    /// The board's rocket changed while it is connected: the user moved it
+    /// (its settings in the new rocket are owed to it, so they are sent), or
+    /// its rocket was deleted (it waits for a new one).
+    private func handleBoardRocketChange() {
+        guard let device, let store, device.isConnected, !device.isBaseStation,
+              device.rocketConfig != nil, !device.unitID.isEmpty,
+              store.rocketOfBoard(device.unitID) != boundRocketId else { return }
+        antennaAdopt = nil
+        createdProfileName = nil
+        sentOfflineGroups = []
+        // The settings the board leaves: what it holds now for the groups
+        // already sent this attach (see bindProfileToBoard).
+        leavingSettings = store.activeProfile
+        onReadyToSync()
+        leavingSettings = nil
+    }
+
     private func handleActiveProfileSwitch() {
         guard let device, let store, device.isConnected, !device.isBaseStation else { return }
+        // No settings set at all (its rocket was deleted, or the board was
+        // taken out of it): nothing to push; the board waits for a rocket.
+        if store.activeId == nil {
+            selfSelectedProfileId = nil
+            store.clearDeleteFallbackMarker()
+            syncState = .needsRocket
+            return
+        }
         // Our own bind, arriving late — not a user choice, so no push.
         if let mine = selfSelectedProfileId, store.activeId == mine {
             selfSelectedProfileId = nil
@@ -275,44 +337,59 @@ final class ActiveRocketSyncer: ObservableObject {
 
     // MARK: - Binding
 
-    /// Make the profile bound to the connected board the active one, creating
-    /// one from the rocket's own settings if this board is new to the app.
+    /// Make the connected board's settings in its rocket the active ones.
+    /// Returns false when the board is in no rocket: it then waits for the
+    /// user to pick one (setup sheet, or the "which rocket" sheet), and the
+    /// map change re-runs this.
     ///
-    /// `lastUsedUnitID` was already a per-board binding; before #915 it only
-    /// drove a suggestion the user had to accept while the *active* profile
-    /// was pushed regardless.  Reading the binding instead of ignoring it is
-    /// what lets the phone connect to any rocket in the field without
-    /// changing it.
-    private func bindProfileToBoard() {
-        guard let device, let store, !device.unitID.isEmpty else { return }
+    /// The board's rocket is the one it was last in (`rocketOfBoard`). A store
+    /// from before rockets, or one whose map lost the entry, falls back to the
+    /// most recently updated settings set naming the board — the old #915 rule
+    /// — and records it. Nothing is created for a board in no rocket: before
+    /// rockets the app made a profile per new board silently; the user now
+    /// chooses its rocket (docs/plans/rockets-and-devices.md).
+    private func bindProfileToBoard() -> Bool {
+        guard let device, let store, !device.unitID.isEmpty else { return false }
+        let unit = device.unitID
 
-        // A store written by the buggy build can already hold TWO profiles
-        // claiming this board, and `first` over a name-sorted list would pick
-        // alphabetically. Prefer the most recently updated — `update` is the
-        // one funnel every edit, push and adoption goes through, so it is the
-        // best proxy for "the one you last used here" — and re-bind through
-        // store.bind so the act of binding also releases the stale claim.
-        // Without the heal, installing the fix would leave the wrong profile
-        // stuck on the board it was already stuck on.
-        let claimants = store.profiles.filter { $0.lastUsedUnitID == device.unitID }
-        if let bound = claimants.max(by: { $0.updatedAt < $1.updatedAt }) {
-            if claimants.count > 1 { store.bind(bound.id, toUnitID: device.unitID) }
-            if store.activeId != bound.id {
-                selfSelectedProfileId = bound.id
-                store.setActive(bound.id)
-            }
-            return
+        var viaClaimant = false
+        if store.rocketOfBoard(unit) == nil,
+           let claimant = RocketProfileStore.profile(boundToUnitID: unit, in: store.profiles),
+           claimant.rocketId != nil {
+            viaClaimant = true
+            store.bind(claimant.id, toUnitID: unit)
+        }
+        guard let rid = store.rocketOfBoard(unit), store.rocket(rid) != nil,
+              let settings = store.addBoard(unit, to: rid) else {
+            boundRocketId = nil
+            return false
+        }
+        boundRocketId = rid
+
+        // Moved while attached into a set never read from it: the groups sent
+        // this attach are what the board holds now, but its readback predates
+        // those sends, so they come from the set it left, not the readback.
+        if let left = leavingSettings, left.id != settings.id,
+           settings.boardReadAt == nil, settings.pendingGroups.isEmpty,
+           !protectedGroups.isEmpty {
+            var merged = settings
+            for g in protectedGroups { g.copy(from: left, into: &merged) }
+            if merged != settings { store.update(settings.id) { $0 = merged } }
         }
 
-        // Board we have never seen: adopt it as its own profile.  Pushing the
-        // active profile here instead would be exactly the #915 failure —
-        // connect to an unfamiliar rocket, reconfigure it.
-        let fallback = "Rocket \(device.unitID.suffix(4))"
-        let created = store.add(name: device.unitName.isEmpty ? fallback : device.unitName)
-        store.bind(created.id, toUnitID: device.unitID)
-        selfSelectedProfileId = created.id
-        store.setActive(created.id)
-        createdProfileName = store.profiles.first { $0.id == created.id }?.name
+        // Settings never read from a board and owing it nothing: this connect
+        // reads them in whole, so listing every group as "changed" would be
+        // noise. Said once instead, like a created profile used to be. A set
+        // already bound to the board before rockets has flown on it, so its
+        // differences are worth naming as before.
+        if settings.boardReadAt == nil && settings.pendingGroups.isEmpty && !viaClaimant {
+            createdProfileName = store.rocket(rid)?.name
+        }
+        if store.activeId != settings.id {
+            selfSelectedProfileId = settings.id
+            store.setActive(settings.id)
+        }
+        return true
     }
 
     // MARK: - Adoption (rocket wins)
@@ -339,11 +416,44 @@ final class ActiveRocketSyncer: ObservableObject {
 
         unreportedGroups = cfg.unreportedGroups
 
+        // Groups edited offline (or owed after a move) are the app's to send,
+        // and groups already sent this attach are the board's old copy until
+        // it reports again: the rocket wins everywhere else (#915).
+        let pending = fromExtras ? [] : ConfigGroup.parse(profile.pendingGroups)
+        let keep = protectedGroups.union(pending)
+
         var probe = profile
         // The connect-time pass takes an "fc" antenna and an "oc" one arms
         // the late antenna adopt, so the extras re-run has none to take.
-        let changed = Self.adopt(&probe, from: cfg, takeAntenna: !fromExtras)
-        if !changed.isEmpty { store.update(profile.id) { $0 = probe } }
+        var changed = Self.adopt(&probe, from: cfg, takeAntenna: !fromExtras)
+        for g in keep { g.copy(from: profile, into: &probe) }
+        changed = changed.filter { label in
+            Self.configGroup(forAdoptLabel: label).map { !keep.contains($0) } ?? true
+        }
+        if probe != profile { store.update(profile.id) { $0 = probe } }
+
+        // #1775 meets the offline queue: a pyro config the rocket would
+        // refuse is held back (Self.send sends nothing), stays owed and kept
+        // against the board's later reports like the rest of the queue, and
+        // says so below rather than reading as sent.
+        var heldPyroChannel: Int? = nil
+        if !fromExtras {
+            if !pending.isEmpty {
+                let held = pending.filter { !Self.send($0, profile: probe, to: device) }
+                let sent = pending.filter { !held.contains($0) }
+                protectedGroups.formUnion(pending)
+                sentOfflineGroups = sent.map(\.label)
+                if held.contains(.pyro) {
+                    heldPyroChannel = PyroTriggerRule.firstRefused(Self.pyroChannels(probe))
+                }
+                store.markSyncedWithBoard(profile.id)
+                if !held.isEmpty {
+                    store.update(profile.id) { $0.pendingGroups = held.map(\.rawValue) }
+                }
+            } else {
+                store.markSyncedWithBoard(profile.id)
+            }
+        }
 
         // What the connect-time pass and the late one-shots already said
         // stands; the extras re-run adds to it.
@@ -356,6 +466,9 @@ final class ActiveRocketSyncer: ObservableObject {
         // "changed" would be noise.  The createdProfileName line covers it.
         syncState = (groups.isEmpty || createdProfileName != nil)
             ? .synced : .adopted(groups)
+        if let ch = heldPyroChannel {
+            syncState = .failed(PyroTriggerRule.notSentText(channel: ch))
+        }
 
         armOrientationAdoptIfNeeded(device: device, cfg: cfg)
         armExtrasAdoptIfNeeded(device: device, cfg: cfg)
@@ -482,6 +595,7 @@ final class ActiveRocketSyncer: ObservableObject {
     }
 
     private func adoptOrientationOnly() {
+        guard !protectedGroups.contains(.imuOrient) else { return }
         guard let device, let store, device.isConnected,
               let profile = store.activeProfile,
               let setting = device.rocketConfig?.imuOrientSetting,
@@ -503,7 +617,8 @@ final class ActiveRocketSyncer: ObservableObject {
         else { return }
         // The camera is verifiable now, whether or not the profile differs.
         unreportedGroups = cfg.unreportedGroups
-        guard let profile = store.activeProfile, cfg.cameraType != profile.cameraType
+        guard !protectedGroups.contains(.camera),
+              let profile = store.activeProfile, cfg.cameraType != profile.cameraType
         else { return }
         store.update(profile.id) { $0.cameraType = cfg.cameraType }
         guard createdProfileName == nil else { return }
@@ -517,6 +632,7 @@ final class ActiveRocketSyncer: ObservableObject {
 
     private func adoptAntennaOnly(from reported: RocketConfig, armedId: UUID,
                                   armedOffset: AntennaOffset) {
+        guard !protectedGroups.contains(.antennaOffset) else { return }
         guard let device, let store, device.isConnected,
               reported.antennaOffsetFromFlightComputer,
               let antenna = reported.antennaOffset,
@@ -554,65 +670,134 @@ final class ActiveRocketSyncer: ObservableObject {
 
         syncState = .syncing
 
-        device.sendServoConfig(
-            biases: [profile.servoBias1, profile.servoBias2,
-                     profile.servoBias3, profile.servoBias4],
-            hz: profile.servoHz, minUs: profile.servoMinUs, maxUs: profile.servoMaxUs,
-            finMinDeg: profile.finMinDeg, finMaxDeg: profile.finMaxDeg)
-        device.sendPIDConfig(
-            kp: profile.pidKp, ki: profile.pidKi, kd: profile.pidKd,
-            minCmd: profile.pidMinCmd, maxCmd: profile.pidMaxCmd)
-        device.sendServoControlConfig(enabled: profile.servoControlEnabled)
-        device.sendGainScheduleConfig(enabled: profile.gainScheduleEnabled)
-        device.sendRollControlConfig(useAngleControl: profile.useAngleControl,
-                                     rollDelayMs: profile.rollDelayMs,
-                                     rateCapDps: profile.rateCapDps,
-                                     kpAngle: profile.kpAngle,
-                                     integralSepThreshold: profile.integralSepThreshold,
-                                     rollMinSpeedMps: profile.rollMinSpeedMps)
-        // mode byte is a legacy wire field (pre-v4 firmware); always send .angle
-        device.sendRollProfile(waypoints: profile.rollWaypoints.map {
-            (time: $0.timeSeconds, angle: $0.angleDeg, mode: RollSegmentMode.angle.rawValue)
-        })
-        device.sendGuidanceConfig(enabled: profile.guidanceEnabled,
-                                  navGain: profile.pnNavGain, maxAccel: profile.pnMaxAccel,
-                                  accelToFin: profile.pnAccelToFin, maxFinDeg: profile.pnMaxFinDeg,
-                                  minSpeed: profile.pnMinSpeed, coastDelayMs: profile.pnCoastDelayMs,
-                                  targetMode: profile.pnTargetMode,
-                                  targetE: profile.pnTargetE, targetN: profile.pnTargetN,
-                                  targetAlt: profile.pnTargetAltM,
-                                  kpPos: profile.pnKpPos, kdVel: profile.pnKdVel,
-                                  guidanceLaw: profile.pnGuidanceLaw,
-                                  tiltLimitBoostDeg: profile.pnTiltLimitBoostDeg,
-                                  tiltLimitCoastDeg: profile.pnTiltLimitCoastDeg)
-        device.sendFinConfig(ringMode: profile.finRingMode,
-                             servoAtSlot: profile.finServoAtSlot,
-                             reverse: profile.finReverse,
-                             rollReverse: profile.finRollReverse)
-        device.sendCameraConfig(cameraType: profile.cameraType)
-        device.sendImuOrientationConfig(profile.imuOrientSetting)
-        device.sendImuRateConfig(profile.imuRateHz)
-        device.sendGnssLogConfig(profile.gnssLogSetting)   // an out computer without cmd 79 ignores it
-        device.sendAntennaOffsetConfig(profile.antennaOffset)   // and one without cmd 81 this
-        device.sendPyroConfig(channels: [
-            (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
-            (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
-            (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
-            (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
-        ])
+        // #1775: Self.send holds back a pyro config the rocket would refuse
+        // and says so; everything else goes.
+        let pyro = Self.pyroChannels(profile)
+        var pyroSent = true
+        for g in ConfigGroup.allCases where !Self.send(g, profile: profile, to: device) {
+            if g == .pyro { pyroSent = false }
+        }
+        protectedGroups.formUnion(ConfigGroup.allCases)
 
         syncMagCal(profile: profile, device: device)
         syncSensorCal(profile: profile, device: device)
 
-        // This profile now owns this board — and it has to own it EXCLUSIVELY,
-        // or the next connect resolves the tie by name instead of by choice.
+        // These are now the settings this board flies with, and it owes
+        // nothing more.
         store.bind(profile.id, toUnitID: device.unitID)
+        store.markSyncedWithBoard(profile.id)
+
+        // #1775: sendPyroConfig held back a pyro config the rocket would
+        // refuse (a channel left mid-edit, or one adopted from a record saved
+        // before the check). Everything else went; this says the deployment
+        // settings did not, rather than "Profile matches this rocket".
+        if !pyroSent, let ch = PyroTriggerRule.firstRefused(pyro) {
+            syncState = .failed(PyroTriggerRule.notSentText(channel: ch))
+            return
+        }
 
         // Optimistic, like the rest of the app's config writes (no per-command
         // ack on this link).  Hold "syncing" briefly so the badge is visible.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, case .syncing = self.syncState else { return }
             self.syncState = .synced
+        }
+    }
+
+    /// The four pyro channels of `profile`, as sendPyroConfig and
+    /// PyroTriggerRule take them.
+    static func pyroChannels(_ profile: RocketProfile) -> [(enabled: Bool, mode: UInt8, value: Float)] {
+        [
+            (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
+            (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
+            (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
+            (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
+        ]
+    }
+
+    /// Send one config group of `profile` to the board: the frames
+    /// pushProfileToRocket sends for it, in the same order. False only for a
+    /// pyro config the rocket would refuse (#1775), which is not sent.
+    @discardableResult
+    static func send(_ group: ConfigGroup, profile: RocketProfile, to device: BLEDevice) -> Bool {
+        switch group {
+        case .servo:
+            device.sendServoConfig(
+                biases: [profile.servoBias1, profile.servoBias2,
+                         profile.servoBias3, profile.servoBias4],
+                hz: profile.servoHz, minUs: profile.servoMinUs, maxUs: profile.servoMaxUs,
+                finMinDeg: profile.finMinDeg, finMaxDeg: profile.finMaxDeg)
+        case .pid:
+            device.sendPIDConfig(
+                kp: profile.pidKp, ki: profile.pidKi, kd: profile.pidKd,
+                minCmd: profile.pidMinCmd, maxCmd: profile.pidMaxCmd)
+        case .servoEnable:
+            device.sendServoControlConfig(enabled: profile.servoControlEnabled)
+        case .gainSchedule:
+            device.sendGainScheduleConfig(enabled: profile.gainScheduleEnabled)
+        case .rollControl:
+            device.sendRollControlConfig(useAngleControl: profile.useAngleControl,
+                                         rollDelayMs: profile.rollDelayMs,
+                                         rateCapDps: profile.rateCapDps,
+                                         kpAngle: profile.kpAngle,
+                                         integralSepThreshold: profile.integralSepThreshold,
+                                         rollMinSpeedMps: profile.rollMinSpeedMps)
+        case .rollProfile:
+            // mode byte is a legacy wire field (pre-v4 firmware); always send .angle
+            device.sendRollProfile(waypoints: profile.rollWaypoints.map {
+                (time: $0.timeSeconds, angle: $0.angleDeg, mode: RollSegmentMode.angle.rawValue)
+            })
+        case .guidance:
+            device.sendGuidanceConfig(enabled: profile.guidanceEnabled,
+                                      navGain: profile.pnNavGain, maxAccel: profile.pnMaxAccel,
+                                      accelToFin: profile.pnAccelToFin, maxFinDeg: profile.pnMaxFinDeg,
+                                      minSpeed: profile.pnMinSpeed, coastDelayMs: profile.pnCoastDelayMs,
+                                      targetMode: profile.pnTargetMode,
+                                      targetE: profile.pnTargetE, targetN: profile.pnTargetN,
+                                      targetAlt: profile.pnTargetAltM,
+                                      kpPos: profile.pnKpPos, kdVel: profile.pnKdVel,
+                                      guidanceLaw: profile.pnGuidanceLaw,
+                                      tiltLimitBoostDeg: profile.pnTiltLimitBoostDeg,
+                                      tiltLimitCoastDeg: profile.pnTiltLimitCoastDeg)
+        case .finLayout:
+            device.sendFinConfig(ringMode: profile.finRingMode,
+                                 servoAtSlot: profile.finServoAtSlot,
+                                 reverse: profile.finReverse,
+                                 rollReverse: profile.finRollReverse)
+        case .camera:
+            device.sendCameraConfig(cameraType: profile.cameraType)
+        case .imuOrient:
+            device.sendImuOrientationConfig(profile.imuOrientSetting)
+        case .imuRate:
+            device.sendImuRateConfig(profile.imuRateHz)
+        case .gnssLog:
+            device.sendGnssLogConfig(profile.gnssLogSetting)   // an out computer without cmd 79 ignores it
+        case .antennaOffset:
+            device.sendAntennaOffsetConfig(profile.antennaOffset)   // and one without cmd 81 this
+        case .pyro:
+            return device.sendPyroConfig(channels: pyroChannels(profile))
+        }
+        return true
+    }
+
+    /// The config group an adoption label belongs to, or nil for a label
+    /// this does not know.
+    static func configGroup(forAdoptLabel label: String) -> ConfigGroup? {
+        switch label {
+        case groupServoTrim, groupServoTiming, groupServoTrim24, groupFinTravel: return .servo
+        case groupPidGains: return .pid
+        case groupServoControl: return .servoEnable
+        case groupGainSchedule: return .gainSchedule
+        case groupRollControl: return .rollControl
+        case groupRollProfile: return .rollProfile
+        case groupGuidanceEnable, groupGuidanceParams: return .guidance
+        case groupFinLayout: return .finLayout
+        case groupCamera: return .camera
+        case groupImuOrientation: return .imuOrient
+        case groupImuRate: return .imuRate
+        case groupGnssLog: return .gnssLog
+        case groupAntennaOffset: return .antennaOffset
+        default: return label.hasPrefix("Pyro ") ? .pyro : nil
         }
     }
 
@@ -1081,10 +1266,11 @@ final class ActiveRocketSyncer: ObservableObject {
 
     // MARK: - Suggestion
 
+    /// Off since rockets: a board has a settings set in every rocket it flies
+    /// in, so "another profile last flew on this board" is the normal case,
+    /// not a hint. The board's rocket is changed from the rocket page instead.
     private func computeSuggestion() {
-        guard let device, let store else { return }
-        suggestedProfileId = Self.suggestedProfile(
-            in: store.profiles, active: store.activeId, unitID: device.unitID)
+        suggestedProfileId = nil
     }
 
     /// A profile previously flown on `unitID` other than the active one, or

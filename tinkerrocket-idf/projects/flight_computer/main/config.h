@@ -169,9 +169,10 @@ static_assert(board_pins::ISM6HG256_AXIS_SIGN[2] == -1,
 // Beetle's, whose flight computer keeps none (RocketComputerTypes.h,
 // F_ANTENNA_FROM_NVS). The V2 follows the V1, as its out computer's build
 // does (out_computer config.h, TR_OC_ANTENNA_OFFSET): the two processors
-// must agree, or one stages a setting the other never reads back. Its PX100
-// filter flies with the antenna at the IMU, a few centimetres off on this
-// board. It replaced eight per-board checks in main.cpp.
+// must agree, or one stages a setting the other never reads back. Its patch
+// antenna is part of the board, so its PX100 filter always flies the offset
+// measured on the layout (board_m2.h, GNSS_ANTENNA_OFFSET_MM). It replaced
+// eight per-board checks in main.cpp.
 #define TR_FC_ANTENNA_OFFSET (!TR_BOARD_M2)
 
 #if TR_BOARD_V5
@@ -638,9 +639,11 @@ struct config : board_pins
     // poll task runs at twice this (every 25 ms).
     static constexpr uint16_t GNSS_UPDATE_RATE = 20;
 #elif defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
-    // Not the board's rate (100 epochs a second, 10 fixes): its driver is
-    // read every 25 ms, as on the auto image (gnss_auto_driver.cpp
-    // kSdrPollRateHz), 1.4 kB a read of its 16 kB UART ring.
+    // Not the board's rate (100 epochs a second; its own fix 10 a second until
+    // the first, then once a second in the measurements mode it flies in,
+    // main.cpp gnssFixOnceASecond): its driver is read every 25 ms, as on the
+    // auto image (gnss_auto_driver.cpp kSdrPollRateHz), 1.4 kB a read of its
+    // 16 kB UART ring.
     static constexpr uint16_t GNSS_UPDATE_RATE = 20;
 #elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
     // The PX1105R's 0xE5 raw measurements and 0xDF navigation state, 20 Hz
@@ -833,6 +836,16 @@ struct config : board_pins
     // control / guidance must know which way the control surfaces point".
     // servoControlEnabled defaults to TRUE in both apps, so a rocket flown on
     // defaults is roll-controlled — SET A MANUAL CODE before flying one.
+    //
+    // And AUTO only knows the nose axis once a 2 s still window has completed
+    // with the rocket racked: the frame flown is the last window's, so a board
+    // powered on a prep table and racked in wind used to fly the table's
+    // frame (#1755).  Rail sway and gyro bias no longer stop a window (the
+    // estimator judges 250 ms blocks), the launch log says when the frame was
+    // last confirmed, and in the boost a measured thrust axis more than 25 deg
+    // off the frame takes over burnout and stands down the pitch apogee voter
+    // and roll control (thrust_axis_policy.h).  A manual code is still the
+    // certain answer, and is flown as set.
     // Hardcoded to 0xFF rather than IMU_ORIENT_AUTO because this header is
     // included without RocketComputerTypes.h; a gtest pins the two equal.
     static constexpr uint8_t BOARD_TO_ROCKET_ORIENT = 0xFF;
@@ -1064,6 +1077,13 @@ struct config : board_pins
     // stops adjusting.  Only spent while actively trimming on the bench.
     static constexpr uint32_t SERVO_PAD_TRIM_WAKE_MS = 6000;
 
+    // #1768: once the eject has occurred the fins' pulses are cut at once and
+    // the servo rail (SERVO_ACT) this long after.  The LEDC latches a duty
+    // change at the next PWM period, so the pulse under way runs to its end;
+    // 50 ms is two periods at the slowest servo rate (40 Hz), and no signal
+    // line is high when the rail goes.  main.cpp static_asserts the bound.
+    static constexpr uint32_t SERVO_RAIL_CUT_DELAY_MS = 50;
+
     // EKF pad heading: compass heading of board Z+ (deg, 0=North, 90=East).
     // #1578: only the seed — a calibrated magnetometer sets the heading on the
     // pad (see PAD_HEADING_SIGMA_DEG); without one it stays at this value.
@@ -1099,6 +1119,11 @@ struct config : board_pins
     // has been measured 132 m off — far past the gate's margin — so a short
     // pad dwell must disqualify the backstop rather than bias it.
     static constexpr uint32_t MAIN_DEPLOY_REF_MIN_FIXES = 300;
+    // The same dwell from a receiver whose fix comes once a second (the GNSS
+    // board's own fix): 300 at the ~10 Hz assumed when the floor was set are
+    // 30 s of pad fixes, and its datum freezes at about 121 (pad_datum_floor.h).
+    static constexpr uint32_t MAIN_DEPLOY_REF_MIN_FIXES_1HZ   = 30;
+    static constexpr uint32_t MAIN_DEPLOY_REF_MIN_SPAN_MS_1HZ = 30000;
 
     // EKF scorecard health (#303): the filter counts as "converged" when its
     // worst-axis attitude and velocity covariance sit below these.  stabilizeP()
@@ -1111,6 +1136,13 @@ struct config : board_pins
     // converged filter, flag one that hasn't converged or is pinned at the cap.
     static constexpr float    EKF_ATT_VAR_OK        = 0.1f;   // rad²,  worst attitude axis (~18° 1σ)
     static constexpr float    EKF_VEL_VAR_OK        = 4.0f;   // (m/s)², worst velocity axis (~2 m/s 1σ)
+
+    // Task stacks the raw filter's start floor counts (#1772; main.cpp): the
+    // flight task's (app_main, the first task after setup_fc) and the raw
+    // filter's own ("Raw GNSS", startRawShadow). Each is one block of
+    // internal RAM.
+    static constexpr uint32_t FLIGHT_TASK_STACK_B = 16u * 1024u;
+    static constexpr uint32_t RAW_FILTER_STACK_B  = 8192;
 
 #if TR_RAW_NAV_P4
     // The mosaic-only image's one navigation filter, the raw-GNSS filter
@@ -1137,6 +1169,17 @@ struct config : board_pins
     //     block is at least this after its objects are allocated: its two
     //     tasks' stacks (14 KB) and the flight task's 16 KB come out of what
     //     is left, and G6 wants 40 KB free with the flight task running.
+    //     That is the ESP32-P4's (the V10 and V9 boards). The Beetle V2's
+    //     ESP32-S3 (#1772) has far less internal RAM, in several heaps, so its
+    //     largest block says little: it probes instead (RAW_INTERNAL_PROBE,
+    //     RawNavPolicy::roomForFlightTask). With blocks the size of the
+    //     filter's two stacks taken, the flight task's stack must still find
+    //     one block (RAW_INTERNAL_SLACK_B over), with RAW_INTERNAL_MARGIN_B
+    //     more free beside it. That margin is a stand-in: the Beetle V1 flew
+    //     with about 21 KB free once its flight task ran (its 2026-10-22 image:
+    //     37,852 B left after its filter's 8 KB and 4 KB stacks), but a Beetle
+    //     V2 has never booted. Its first boot's "[RAWGNSS] memory:" line gives
+    //     both numbers; set the margin from them.
     //   The flight safeguards (the Doppler change check, the heading share,
     //     the turning body's Doppler allowance and the spinning body's
     //     settings) are not here: they are set in one place,
@@ -1147,8 +1190,21 @@ struct config : board_pins
     static constexpr double   RAW_RESTORE_VEL_SIGMA_MPS = 20.0;
     static constexpr double   RAW_RESTORE_ATT_SIGMA_DEG = 15.0;
     static constexpr uint8_t  RAW_HEADING_GATE          = 1;
-    static constexpr uint32_t RAW_INTERNAL_FLOOR_B      = 56u * 1024u;
     static constexpr uint32_t RAW_MEAS_STACK_B          = 6144;   // the GNSS task: SBF decoding, a 128-entry store
+    // the Beetle V2's probe (RAW_INTERNAL_PROBE); compiled everywhere, read only there
+    static constexpr uint32_t RAW_INTERNAL_SLACK_B      = 1024;          // the tasks' control blocks, alignment
+    static constexpr uint32_t RAW_INTERNAL_MARGIN_B     = 8u * 1024u;    // a stand-in: the first Beetle V2 sets it
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    static constexpr bool     RAW_INTERNAL_PROBE        = true;
+    static constexpr uint32_t RAW_INTERNAL_FLOOR_B      = 0;             // not used: it probes
+#else
+    static constexpr bool     RAW_INTERNAL_PROBE        = false;
+    static constexpr uint32_t RAW_INTERNAL_FLOOR_B      = 56u * 1024u;
+    // The floor leaves the flight task its block once the filter's two
+    // stacks are out of the largest one, and 16 KB over.
+    static_assert(RAW_INTERNAL_FLOOR_B >= RAW_FILTER_STACK_B + RAW_MEAS_STACK_B + FLIGHT_TASK_STACK_B + 16u * 1024u,
+                  "the raw filter's start floor must leave the flight task's stack and a margin (#1772)");
+#endif
     // The raw vote guard (raw_vote_guard.h) only logs on this image: it still
     // judges the filter against the barometer's climb rate and says when it
     // would have withheld the filter's apogee votes (console, FCS bit 1), but

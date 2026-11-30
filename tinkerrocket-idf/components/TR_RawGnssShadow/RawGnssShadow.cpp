@@ -197,6 +197,13 @@ void RawGnssShadow::applyMag(double t, const float acc[3])
             return;
         }
     }
+    else if (mm < cfg_.mag_legacy_min_ut || mm > cfg_.mag_legacy_max_ut)
+    {
+        // #1788: no model at the pad (a start with no pad datum): GpsInsEKF's
+        // legacy window, so a field no Earth gives is still no heading
+        st_.mag_suspect++;
+        return;
+    }
     // The dip: the field's part along the accelerometer's down, as an angle
     // below the horizontal, against the model's (#1590). A hard iron the size
     // test passes has to lie across the field, and that tips the field's
@@ -279,8 +286,9 @@ void RawGnssShadow::applyBaro(double t, uint8_t imu_flags)
     }
     // In flight, frozen: what was learned however short the pad was (a
     // sim's 5 s, a start just before launch), or with nothing learned -- a
-    // restored flight -- this sample at the filter's own height. A flight
-    // without the barometer has an unbounded vertical.
+    // flight restored after a reboot -- this sample at the filter's own
+    // height. A restart in flight keeps what this boot learned (start(),
+    // #1795). A flight without the barometer has an unbounded vertical.
     if (in_flight && !baro_frozen_)
     {
         if (!baro_seen_)
@@ -472,6 +480,7 @@ void RawGnssShadow::padStatus(ShadowPadStatus& out) const
     out.settling = sv.settling;
     out.corrected = sv.corrected;
     out.iono_source = ionoSource();
+    out.iono_changes = static_cast<uint16_t>(st_.iono_changes);
     int age = 0;
     out.iono_age_known = ionoAgeDays(age) ? 1 : 0;
     out.iono_age_days = static_cast<int16_t>(age < -32767 ? -32767 : (age > 32767 ? 32767 : age));
@@ -745,6 +754,7 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
             ekf_.setImuFree(true);
             st_.imu_free = 1;
             st_.imu_free_t = ekf_.time();
+            imu_free_begun_ = true;
         }
         else if (ekf_.imuFree() && !live)
         {
@@ -777,6 +787,7 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     // chute) only once steady and at g's size (LevelGate.h)
     levelled_ = false;
     const bool ground = !(s.flags & kShadowInFlight);
+    if (!ground) flown_ = true;   // the coast release acts only in flight (#1767)
     level_gate_.onStep(t, acc);
     if (s.flags & kShadowLevel)
     {
@@ -914,6 +925,7 @@ __attribute__((noinline, cold)) void RawGnssShadow::govImu(uint8_t imu_flags, do
 
 void RawGnssShadow::start(double t)
 {
+    const double t_stopped = t_tick_;     // the last step before a stop, for a restart's hold-out (#1795)
     const float v[3] = {seed_.vel_ned[0], seed_.vel_ned[1], seed_.vel_ned[2]};
     ekf_.init(seed_.lla, v, seed_.quat, t);
     // The flight filter's attitude is taken as known. The navigation filter's
@@ -930,6 +942,8 @@ void RawGnssShadow::start(double t)
     hdg_unset_ = false;
     hdg_apogee_ = false;
     launch_seen_ = false;
+    imu_free_begun_ = false;
+    flown_ = false;
     // Act's attitude gate: on the pad the ground's (whatever a run that
     // stopped in flight left); a restored flight, with no launch edge to set
     // it, the flight's -- whole from launch, else the heading's, and the
@@ -991,11 +1005,32 @@ void RawGnssShadow::start(double t)
     level_gate_.reset();
     levelled_ = false;
     have_baro_ = false;
-    baro_offset_ = 0.0;
-    baro_learn_s_ = 0.0;
-    baro_frozen_ = false;
-    baro_launch_t_ = 0.0;
-    baro_seen_ = false;
+    // #1795: a restart in flight (the navigation filter stopped and started
+    // again on its last good state, RawNavAdapter::restartFromLastGood) is a
+    // restore to this object, which lives on through it. It keeps the
+    // barometer's offset this object already has (learned on the pad, or
+    // taken at a reboot's restore) and, once frozen, the hold-out's time since
+    // launch. Taken afresh, at the first sample after the restart, the offset
+    // took in the static port's error at that speed (about 90 m at 150 m/s
+    // near 1,000 m, by the issue's estimate) and the height kept it to
+    // landing, and the hold-out ran 30 s from the restart. A stop on the IMU
+    // clock running back starts again at an earlier time: the launch time
+    // moves back with it, so the time since launch at the stop carries over.
+    // With no offset yet (a reboot's restore: a new object; or a filter that
+    // stopped before its first sample) it is taken at the first sample, as
+    // before; a start on the pad learns it again.
+    if (!(restored_ && baro_seen_))
+    {
+        baro_offset_ = 0.0;
+        baro_learn_s_ = 0.0;
+        baro_frozen_ = false;
+        baro_launch_t_ = 0.0;
+        baro_seen_ = false;
+    }
+    else if (baro_frozen_ && t < t_stopped)
+    {
+        baro_launch_t_ -= t_stopped - t;
+    }
     last_baro_t_ = -1.0;
     next_zupt_t_ = 0.0;
     have_mag_ = false;
@@ -1553,6 +1588,9 @@ void RawGnssShadow::jobChecks(double age, double t)
     // against the other model
     if (built_.iono_changed)
         survey_.reset();
+    // how many times so far, for the FC's height datum: the count each epoch
+    // carries, so an epoch dropped on its way here loses no change
+    st_.iono_changes = built_.iono_choices;
     use_broadcast_ = built_.use_broadcast != 0;
     // each satellite against the IMU since the last epoch (#1508): one that
     // jumped is taken as relocked, its sigma the builder's relock sigma
@@ -2247,7 +2285,10 @@ void RawGnssShadow::jobScreen(double age)
     job_.phase = kJobScreenDry;
 }
 
-// The latch in the IMU-free descent (vert_imu_free_release_s, RawGnssShadow.h):
+// The latch in the IMU-free descent (vert_imu_free_release_s, RawGnssShadow.h)
+// and, in flight past the boost, outside it (vert_coast_release_s, its own
+// switch since #1767; its hold, steadiness and gates are in the header). In
+// the IMU-free descent:
 // a latched epoch's fit, judged for letting the latch go. True when no
 // barometer was fused for vert_imu_free_release_s, the latch has held that
 // long, and its last kVertSteadyFits fits agree within vert_release_mps: the
@@ -2268,21 +2309,25 @@ void RawGnssShadow::jobScreen(double age)
 // taken for a steady one.
 bool RawGnssShadow::imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs)
 {
+    // which release applies, by its own switch (#1767): the IMU-free
+    // descent's, or outside it the coast's -- in flight, past the boost, and
+    // once the IMU-free descent has begun only where its release is set
+    const bool imu_free = ekf_.imuFree();
+    const bool past_boost = ekf_.time() - boost_seen_t_ > cfg_.boost_screen_window_s;
+    const bool coast = past_boost && (flown_ || restored_)
+                       && (!imu_free_begun_ || cfg_.vert_imu_free_release_s > 0.0);
+    const double switch_s = imu_free ? cfg_.vert_imu_free_release_s : cfg_.vert_coast_release_s;
     // where the barometer is fused it judges: it brings a right fit back within
     // vert_release_mps, and keeps the filter on a wrong one's side
-    const bool baro_live = ekf_.time() - last_baro_fused_t_ <= cfg_.vert_imu_free_release_s;
-    const bool past_boost = ekf_.time() - boost_seen_t_ > cfg_.boost_screen_window_s;
-    if (!(cfg_.vert_imu_free_release_s > 0.0) || !(ekf_.imuFree() || past_boost)
-        || rs.screen_fit_n < 4 || baro_live)
+    const bool baro_live = ekf_.time() - last_baro_fused_t_ <= switch_s;
+    if (!(switch_s > 0.0) || !(imu_free || coast) || rs.screen_fit_n < 4 || baro_live)
     {
         vert_steady_n_ = 0;
         return false;
     }
-    const bool imu_free = ekf_.imuFree();
     const double steady_mps = imu_free ? cfg_.vert_release_mps
                                        : std::min(cfg_.vert_release_mps, kVertCoastSteadyMps);
-    const double hold_s = imu_free ? cfg_.vert_imu_free_release_s
-                                   : std::max(cfg_.vert_imu_free_release_s, kVertCoastReleaseHoldS);
+    const double hold_s = imu_free ? switch_s : std::max(switch_s, kVertCoastReleaseHoldS);
     const float dv = rs.screen_dv_down_mps;
     const bool steady = vert_steady_n_ > 0
                         && std::fabs(static_cast<double>(dv - vert_last_dv_)) <= steady_mps;
@@ -2296,7 +2341,10 @@ bool RawGnssShadow::imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs)
     const double off = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
     ekf_.reanchorVelocity(x, x[3], static_cast<float>(cfg_.vert_release_mps),
                           static_cast<float>(off * (ekf_.time() - vert_latch_t_) + 20.0));
-    st_.vert_imu_free_releases++;
+    if (imu_free)
+        st_.vert_imu_free_releases++;
+    else
+        st_.vert_coast_releases++;
     vert_steady_n_ = 0;
     return true;
 }

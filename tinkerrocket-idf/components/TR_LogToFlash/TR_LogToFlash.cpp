@@ -539,11 +539,14 @@ void TR_LogToFlash::endLogging()
     // latched end_flight_requested. Nothing could then clear it: the flush
     // task's clearing block needs logging_active, which is false, so
     // enqueueFrame() rejected every frame for the rest of the power session
-    // while isLoggingActive() kept returning true. Three OC call sites reach
+    // while isLoggingActive() kept returning true. Three OC call sites reached
     // here with no isLoggingActive() guard — the BLE Sim Stop handler, the
     // LoRa uplink cmd 7 handler and the END_FLIGHT frame handler — so an
     // operator ending a flight that never started bricked the logger for the
-    // next one, silently.
+    // next one, silently. Since #1782 they go through the OC's
+    // flightlogEndIfLogged(), which ends a flight's log only if it logged, so
+    // the flight's finalize is skipped too; this stays as the logger's own
+    // layer.
     //
     // A session that is not logging has nothing to drain, so the request is
     // meaningless: clear it rather than latch it. The pre-created file stays

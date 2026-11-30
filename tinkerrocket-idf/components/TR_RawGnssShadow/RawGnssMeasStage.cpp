@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "RtcmEphemeris.h"
+#include "eph_week_check.h"
 #include "gnss/atmo.h"
 #include "gnss/types.h"
 
@@ -32,13 +33,30 @@ bool RawGnssMeasStage::onEphemeris(const uint8_t* payload, size_t len)
         st_.eph_bad++;
         return false;
     }
+    // #1792: where the last epoch named its week, the same check as a
+    // driver's (addEphemeris), the week RTCM's: of transmission
+    if (last_week_ != 0 && !EphWeek::nearReceiver(e, last_week_, last_tow_s_, kEphMaxOffsetS, /*transmit_week=*/true))
+    {
+        st_.eph_bad++;
+        return false;
+    }
+    file(e);
+    return true;
+}
+
+void RawGnssMeasStage::file(const gps_eph_t& e)
+{
     if (store_.add(e))
     {
         st_.eph_added++;
-        st_.eph_sats = sat16s(store_.satellites(GNSS_SYS_GPS) + store_.satellites(GNSS_SYS_GAL)
-                              + store_.satellites(GNSS_SYS_BDS));
+        countSatellites();
     }
-    return true;
+}
+
+void RawGnssMeasStage::countSatellites()
+{
+    st_.eph_sats = sat16s(store_.satellites(GNSS_SYS_GPS) + store_.satellites(GNSS_SYS_GAL)
+                          + store_.satellites(GNSS_SYS_BDS));
 }
 
 bool RawGnssMeasStage::addEphemeris(const gps_eph_t& e)
@@ -52,25 +70,16 @@ bool RawGnssMeasStage::addEphemeris(const gps_eph_t& e)
     // kEphMaxOffsetS of the receiver's time: the store goes by second of week
     // alone, so one a whole number of weeks old (a receiver's stored copy)
     // would be taken as today's. (That epoch's own week, not the last one
-    // named: past the week's turn the two differ.) BeiDou's toe is in BeiDou
-    // time, 14 s behind GPS.
-    if (ok && last_week_ != 0 && e.week > 0)
-    {
-        const double toe_gps = e.toe - (e.sys == GNSS_SYS_BDS ? BDT_MINUS_GPST : 0.0);
-        const double d = (e.week - static_cast<int>(last_week_)) * 604800.0 + (toe_gps - last_tow_s_);
-        ok = std::fabs(d) <= kEphMaxOffsetS;
-    }
+    // named: past the week's turn the two differ.) A driver's week is the
+    // toe's own (eph_week_check.h).
+    if (ok && last_week_ != 0)
+        ok = EphWeek::nearReceiver(e, last_week_, last_tow_s_, kEphMaxOffsetS, /*transmit_week=*/false);
     if (!ok)
     {
         st_.eph_bad++;
         return false;
     }
-    if (store_.add(e))
-    {
-        st_.eph_added++;
-        st_.eph_sats = sat16s(store_.satellites(GNSS_SYS_GPS) + store_.satellites(GNSS_SYS_GAL)
-                              + store_.satellites(GNSS_SYS_BDS));
-    }
+    file(e);
     return true;
 }
 
@@ -101,6 +110,27 @@ void RawGnssMeasStage::see(const TimedRawEpoch& e)
     st_.epochs++;
     if (e.gps_week != 0)
         week_ = e.gps_week;
+    // #1792: the first epoch to name its week, or one that names another
+    // (after untimed epochs, or a receiver that corrects its week): what was
+    // filed before it with no week to check by, or by another week (a
+    // receiver's stored copies, sent at its start), is checked now, before
+    // this epoch picks by it. A copy a day or more off goes: the store would
+    // take one a whole number of weeks off as today's, and one merely hours
+    // old is the store's to replace, not a bad copy. RTCM's week rule, the
+    // lenient one: the store does not say which path filed what.
+    if (e.gps_week != 0 && e.gps_week != last_week_)
+    {
+        const int week = e.gps_week;
+        const double tow = e.epoch.tow_s;
+        const size_t gone = store_.removeIf([week, tow](const gps_eph_t& h) {
+            return EphWeek::offsetS(h, week, tow, /*transmit_week=*/true) >= kEphStaleS;
+        });
+        if (gone != 0)
+        {
+            st_.eph_bad += static_cast<uint32_t>(gone);
+            countSatellites();
+        }
+    }
     last_week_ = e.gps_week;
     last_tow_s_ = e.epoch.tow_s;
     st_.last_timed = e.mcu_us != 0 ? 1 : 0;
@@ -156,9 +186,11 @@ void RawGnssMeasStage::chooseIono(bool in_flight, BuiltEpoch& out)
             use_broadcast_ = use;
             iono_dirty_ = false;
             out.iono_changed = 1;         // the pad survey's residuals were against the other model
+            iono_choices_++;
         }
     }
     out.use_broadcast = use_broadcast_ ? 1 : 0;
+    out.iono_choices = iono_choices_;
 }
 
 void RawGnssMeasStage::begin(const TimedRawEpoch& e, const double* r_approx, bool in_flight, BuiltEpoch& out)

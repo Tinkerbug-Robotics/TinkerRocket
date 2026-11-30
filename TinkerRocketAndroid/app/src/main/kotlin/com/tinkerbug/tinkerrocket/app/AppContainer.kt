@@ -69,18 +69,31 @@ class AppContainer(app: Application) {
     /** #150 app-side network identity (iOS @AppStorage networkName/networkID). */
     val networkStore = AppNetworkStore(app)
 
-    // Loads a handful of small JSON files at app create — acceptable on Main;
-    // all MUTATORS go through the fleet dispatcher (single-writer contract).
-    val profileStore = RocketProfileStore(
-        directory = File(app.filesDir, "rocket_profiles"),
-        activeStorage = PrefsActiveProfileStorage(app),
-    )
-    val syncer = ActiveRocketSyncer(fleetScope)
-
-    /** Pre-flight checklists: master template + per-rocket diffs. */
+    /** Pre-flight checklists: the Step Menu + each rocket's assigned steps, keyed by rocket id. */
     val preflightStore = com.tinkerbug.tinkerrocket.session.PreflightStore(
         directory = File(app.filesDir, "preflight_checklists"),
     )
+
+    // Loads a handful of small JSON files at app create — acceptable on Main;
+    // all MUTATORS go through the fleet dispatcher (single-writer contract).
+    // Rockets and the board settings sets in them
+    // (docs/plans/rockets-and-devices.md); the first load after this build
+    // migrates every old profile to a rocket.
+    val profileStore = RocketProfileStore(
+        directory = File(app.filesDir, "rocket_profiles"),
+        activeStorage = PrefsActiveProfileStorage(app),
+        rocketsDirectory = File(app.filesDir, "rockets"),
+        preflight = preflightStore,
+    )
+
+    init {
+        // Pre-Step-Menu checklists become explicit lists once every rocket is
+        // known (docs/plans/rockets-and-devices.md, "the Step Menu"); a no-op
+        // once done.
+        preflightStore.migrateToStepMenu(profileStore.rockets.value.map { it.id })
+    }
+
+    val syncer = ActiveRocketSyncer(fleetScope)
 
     /** Phone GPS + heading (ref-counted; consumers start/stop). */
     val phoneLocation = PhoneLocationManager(app)
@@ -134,8 +147,10 @@ class AppContainer(app: Application) {
             unitSystem = { units.system.value },
             // #813: the flyer's own descent figures, so a deployment can be
             // graded against what THIS rocket is supposed to do.
+            // Recovery from the active ROCKET, the main altitude from its
+            // board's pyro channels (docs/plans/rockets-and-devices.md).
             recovery = {
-                profileStore.activeProfile?.let {
+                profileStore.activeFlightProfile()?.let {
                     com.tinkerbug.tinkerrocket.session.RecoveryProfile.from(it)
                 }
             },
@@ -436,12 +451,26 @@ private class PrefsLastSessionStore(app: Application) : LastSessionStore {
     }
 }
 
-/** Active-profile id persistence (iOS: UserDefaults). */
+/**
+ * Active settings-set id, the board → rocket map and the rockets migration
+ * flag (iOS: UserDefaults `rocketOfBoard.v1` / `rocketsMigratedV2`).
+ */
 private class PrefsActiveProfileStorage(app: Application) : ActiveProfileStorage {
     private val prefs = app.getSharedPreferences("rocket_profiles", Context.MODE_PRIVATE)
     override fun loadActiveId(): String? = prefs.getString("active_id", null)
     override fun saveActiveId(id: String?) {
         prefs.edit().putString("active_id", id).apply()
+    }
+    override fun loadRocketOfBoardJson(): String? = prefs.getString("rocket_of_board", null)
+    override fun saveRocketOfBoardJson(json: String) {
+        prefs.edit().putString("rocket_of_board", json).apply()
+    }
+    override fun loadRocketsMigrated(): Boolean = prefs.getBoolean("rockets_migrated_v2", false)
+    override fun saveRocketsMigrated(done: Boolean) {
+        // commit, not apply: the migration has already written its files,
+        // and a flag lost to a kill would only re-run it (idempotent), but
+        // there is no reason to leave the window open.
+        prefs.edit().putBoolean("rockets_migrated_v2", done).commit()
     }
 }
 

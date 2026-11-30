@@ -88,6 +88,14 @@ jobs:
             project: out_computer
             board: M2
             flags: -B build_m2 -DTR_BOARD_M2=1
+          # Tinker-Beetle V3 (in work): the M2 map, but U23's INA230 ALERT drives
+          # the hardware arm trip (Q15/Q16 -> U9), so its out computer never puts
+          # CNVR on ALERT (board_m2.h, INA_ALERT_DRIVES_ARM_TRIP). Stamped "-m3".
+          # Only this processor differs so far; the flight computer stays M2.
+          - line: Tinker-Beetle
+            project: out_computer
+            board: M3
+            flags: -B build_m3 -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1
           # Tinker-Base (hardware/tinker-base) runs base_station with its own map,
           # board_v4.h (-DTR_BS_BOARD=4): the on-board radio over SPI, no I2C, no
           # pack charger. Netlist-verified, not yet run on hardware — so until a
@@ -100,6 +108,13 @@ jobs:
             project: base_station
             board: V4
             flags: -B build_v4 -DTR_BS_BOARD=4
+          # The Tinker-Base V2 (board_v5.h): the INA230 on the cell over I2C,
+          # and the 4 MB in-package boot flash, so sdkconfig.defaults.flash4mb
+          # and partitions_4mb.csv. Not ordered or built yet.
+          - line: Tinker-Base
+            project: base_station
+            board: V5
+            flags: -B build_v5 -DTR_BS_BOARD=5
           - line: Tinker-Base
             project: base_station
             board: V3

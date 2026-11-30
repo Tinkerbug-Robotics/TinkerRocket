@@ -24,13 +24,13 @@ class NetidDropsLineTest {
     fun whileTracking_itIsInformation() {
         val (text, warn) = netidDropsLine(4, trackingHealthy = true)!!
         assertFalse(warn)
-        assertEquals("Hearing 4 packets from other networks (another pair nearby is normal)", text)
+        assertEquals("Hearing 4 packets from other networks. Normal if another pair is nearby.", text)
     }
 
     @Test
     fun withNoRocket_itIsAWarning() {
         val (text, warn) = netidDropsLine(4, trackingHealthy = false)!!
         assertTrue(warn)
-        assertTrue(text.startsWith("NetID mismatch: 4 packets dropped"))
+        assertTrue(text.startsWith("Network ID mismatch: 4 packets dropped"))
     }
 }

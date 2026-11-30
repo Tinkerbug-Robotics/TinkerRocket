@@ -20,7 +20,11 @@
 // What is refused, and why (the 10/16 captures):
 //   - Galileo F/NAV (Source 16): it repeats the I/NAV IODnav and toe with the
 //     (E1,E5a) clock and a do-not-use BGD(E1,E5b); EphemerisStore keeps the
-//     first of a (IODE, toe) pair, so an F/NAV copy would win half the time.
+//     orbit and clock of the first of a (IODE, toe) pair, so an F/NAV copy
+//     would win whenever it came first. It takes the latest copy's health
+//     (#1791), and an F/NAV block carries no E1-B status (Health_OSSOL bit 0
+//     clear, SISA(E1,E5b) 255 in the 11-21 V9 log): it would refuse the
+//     satellite until its next I/NAV copy.
 //   - BeiDou GEO (C01-C05, C59-C63): gnss/eph.h cannot place a D2 orbit.
 //   - GPS at a cutover (IODE2, IODE3 and IODC's low byte differ): the
 //     subframes are of two issues.

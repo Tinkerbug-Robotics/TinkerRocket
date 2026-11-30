@@ -193,6 +193,13 @@ session out on its own now, so a drop is no longer permanent — but still a fai
 With the rail off the queue simply holds. Connecting and configuring before power-on
 works by design — the whole sync drains in order once the FC boots.
 
+Two configs are checked here before they are queued, so a bad one never reaches the
+FC's NVS: the roll profile (#1115, `RollProfileGate.h`) and the pyro channel config
+(#1775, `PyroConfigGate.h`, command 34). A pyro config with an enabled channel that
+cannot fire when needed is refused whole. Neither the OC's cache nor its NVS takes it,
+and the pyro readback is re-sent, so the app's tiles show what the rocket holds. The FC
+checks it again on its own apply path (see the flight computer doc's Pyro section).
+
 The queue also outlives the FC itself, which is right for a sync and wrong for a
 one-shot. The serving slot advances only on polls the OC receives, so an FC reset inside
 a command's three-poll repeat window freezes the slot on that command, and the rebooted
@@ -233,10 +240,102 @@ reboots.** Post-flight ground handling can re-trip the FC's launch detect, and w
 the lockout that opens a junk session full of ground data that only closes at power-off
 (#317). The gate covers both automatic session opens: the `PRELAUNCH` pre-create and
 the `NSF_LAUNCH` auto-start. Only a demonstrable simulator re-arm clears it — a frame
-carrying `NSF_SIM_ACTIVE`, or the end of a `LANDED` that was itself a sim flight. The
+that is not `LANDED` and carries `NSF_SIM_ACTIVE` (a sim started), or the end of a `LANDED`
+that was itself a sim flight (since #1766 a flown-out sim's held `LANDED` carries the flag
+until its Stop). The
 FC leaving `LANDED` on its own is not enough: its `post_flight_lockout` is plain RAM, so
 an FC-only reset walks it back to `PRELAUNCH` with the OC still up, and the OC holds the
 lockout through that (#1235).
+
+**A request to end the log ends only a flight that logged (#1782).** The `PRELAUNCH`
+pre-create opens the next flight's session and erases its pre-allocation, but nothing is
+logged until launch. A sim Stop on the pad (BLE or LoRa cmd 7), or an END_FLIGHT that
+reached the prepared flight, used to finalize it anyway. The entry took the byte count of
+the last session closed since boot, an earlier sim's for one, over erased blocks: a phantom
+flight that downloads as `0xFF`, that boot recovery never frees, and that auto-evict keeps
+while it takes real flights. On a real pad the launch then prepared its flight at liftoff.
+Now both sim Stops, END_FLIGHT and the storage quiesce of a power-off or an OTA reboot go
+through `flightlogEndIfLogged()`, which ends the log only if the flight logged: the logger is
+logging, or the flight has pages written (`flight_log_end_policy.h`). A prepared flight with
+neither stays open, and the next launch logs into it.
+
+**The landed lockout and arm consent believe `NSF_SIM_ACTIVE` only once ten frames in a
+row carry it (#1774, `sim_flag_run.h`).** Arm consent, on the Beetle and the V10 board
+(`arm_consent_policy.h`), holds `OC_ARM_EN` low through a sim's flight. The link's CRC-16
+misses some 2-bit errors on a NonSensorData frame (#1729), one of which sets the flag.
+Latched on one frame in a real flight, it would hold consent low until `LANDED` and lose
+every later deployment. A sim carries the flag from its Start on the pad, at least 5 s
+before its launch, so ten frames (20 ms) cost a sim almost nothing. In two cases consent
+is up for nine frames while the FC dry-fires: an OC that joins a sim's flight in progress,
+and a sim whose flag a missed link error cleared in the last nine frames before launch.
+The OC's other readers of the flag (the stray-Stop gate, the blind-window check,
+telemetry) still act on one frame, and none of them changes consent or a deployment.
+
+**After a reset of the OC in flight, the FC's snapshot comes back from RTC memory or the
+cut-off flight's NAND tail (#1717).** A booting FC asks the OC for its flight snapshot
+(`GET_FLIGHT_SNAPSHOT`), and the OC serves its RAM cache: the FC's newest frame, which
+survives an FC-only reset. When the OC resets too, the cache is gone. A boot resuming a
+flight (the #825 rail restore or the #1176 token) seeds it again, before the I2C slave
+answers, from the first of these stores that has a frame:
+- **The RTC copy** (`snapshot_rtc_copy.h`). The parser task copies every cache write
+  into RTC memory, with a CRC and the RTC counter as its stamp. It survives a panic, a
+  watchdog, a restart and the OC's brownout-detector reset, but not a power-on, and a
+  sag deep enough to reset the chip counts as one. It is the newest frame the OC held,
+  normally including the one the FC sends as a pyro channel starts (#1760; the FC holds
+  the pulse until that frame has left its I2S ring). The FC then treats that channel as
+  spent instead of firing it again. Setup seeds from it, under the cache's serve TTL
+  measured by the RTC counter, and retires it on every other boot. Being the newest, it
+  has the last word: an intact copy that is not servable (the FC's `LANDED` clear, or
+  past the TTL) declines the NAND stores below too.
+- **The cut-off flight's tail on NAND** (`TR_FlightLog::newestOrphanTail`,
+  `snapshot_reseed_policy.h`). The deferred scan indexes that flight, but only after
+  reading every page of it, minutes for a long flight. So #846's re-seed never found it,
+  and the FC got the token's launch-edge frame or nothing. The quick path uses the
+  page-0 reads `begin()` has just made, reads the last block from the top and the last
+  64 KB, and seeds from the highest-elapsed snapshot there. It declines when the
+  stream's final word is the FC's `LANDED` clear, or when any page of the window could
+  not be read. A seed also goes into the RTC copy. The scan's task starts after it, and
+  the boot log times the search.
+- **A flight an earlier boot's scan indexed** (#846, unchanged), only when no cut-off
+  flight is newer.
+- **The flight token's launch-edge frame** (#1176), the last resort.
+
+An NVS once-marker records the last cut-off flight the OC served, declined or retired,
+by its id, first block and last page, so it can never answer a fault reset weeks later.
+One slot is enough: only the newest cut-off flight is ever served. The marker is written
+once the FC has been served, on a decline, and without seeding on a cold boot. The #846
+indexed path honors it too, by the id and the entry's block range.
+
+**After landing, the FC's `LANDED` clear retires the cache, and END_FLIGHT backs it up
+(#1779).** Left alone, the cache would keep the flight's last in-flight frame and serve it
+to an FC that resets in the next 30 min, which would then restore `INFLIGHT` on the
+ground. So the FC's LANDED case sends a snapshot marked `LANDED` in its place. It goes
+into the I2S queue with no wait, and the queue can be full at LANDED entry (#141); before
+#1779 it was sent once. Now the FC tries it every 20 ms until it is queued, queues
+END_FLIGHT only behind it, and then sends it again every second for as long as it stays
+in LANDED (`landed_sends_policy.h`). Neither frame is acknowledged, so the repeat is what
+reaches an OC that missed both, from a receive overrun or a reset of its own across the
+landing. Until the next repeat, END_FLIGHT covers a clear lost on the link. The FC sends
+END_FLIGHT only at a flight's end, behind a clear: from LANDED, and when a sim it launched
+gives up, behind the clear its reset sends once (#1780). So END_FLIGHT arriving while the cache still reads `INFLIGHT` marks that
+frame `LANDED` in place, in the cache and in the RTC copy
+(`snapshot_end_flight_policy.h`). The cache is then not servable, and the RTC copy keeps
+its last word. Only the state byte changes, so the marked frame no longer passes its
+CRCs; it is never sent, since every serve path needs an `INFLIGHT` frame. A clear that
+did arrive is left as it is. The V7/V8 MRAM slot is not marked; the next repeated clear
+writes it.
+
+**A sim that ends without `LANDED` retires the flight token (#1781).** A sim's launch
+writes the #1176 token `INFLIGHT`, as a real launch does, and that write is kept for the
+#1215 bench check, which cuts the pack during a sim. A sim stopped from the app, or given
+up by the 90 s landing hold, drops the FC straight to `READY`, so the `LANDED` clear never
+ran. On a bench with no fix the FC did not get back to `PRELAUNCH` either, whose `ARMED`
+write replaces the token, so a pack pulled then made the next connect power the FC on by
+itself. Now the OC remembers a sim's `INFLIGHT` phase by the arm-consent latch and clears
+the token at the FC's next `READY`, once the launch-edge write on the flush task is
+neither staged nor running (`sim_token_retire_policy.h`). An FC reset during a sim waits
+for that `READY`; a bench build that restores the sim flies on with its token. A real
+flight's token is left as it was.
 
 **A NAND that fails to mount at power-on is retried, on the ground only (#1228).**
 `initPeripherals()` brings the radio and the FC link up around a dead logger (#1132),
@@ -358,6 +457,17 @@ it needs the same treatment (#524).
 **The I2C slave is initialized late, on purpose.** It waits for `dma_cb_count > 50` —
 proof the FC is alive and clocking I2S — before joining the bus. Bringing it up earlier
 raced FC boot.
+
+**The OC reads the FC's receiver from the FC's own table (#1797).** The FC names its
+receiver in its identity push, and the OC turns that name back into a receiver type
+(`gnssTypeFromName`) to report it to the apps as `fc_gnss` and to set the IMU limit it
+reports as `irmax` (`imuRateMaxForGnss`). Both come from `RocketComputerTypes.h`, and the
+PX1105R's entries there were compiled only into the images that drive one and, later, the
+Beetle V2's OC. So the V10 board's OC read the one image's PX1105R carrier as no receiver
+and offered the apps 8k IMU rates the FC flies at 3840 Hz. Every image now has every
+receiver's name and limit, and `test_imu_rate_board_parity` builds that header once as the
+FC does and once as the OC does, for each board, and compares the two. If you add a
+receiver, give it a name and a limit there for every build, not behind a driver define.
 
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and
 deliberately behave differently. Wiping identity is what caused the #133-era regression

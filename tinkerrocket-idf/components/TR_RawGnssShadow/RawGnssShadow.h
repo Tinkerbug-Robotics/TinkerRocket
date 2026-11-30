@@ -90,14 +90,19 @@
 // whether a stored calibration is applied, or the field is a sim's
 // (ShadowMag::flags); any other is refused and counted (mag_uncal), as is one
 // off the model's size (mag_suspect, #1304) or, against the accelerometer's
-// down, off the model's dip (mag_dip, mag_dip_tol_deg).
+// down, off the model's dip (mag_dip, mag_dip_tol_deg). With no model at the
+// pad (a start with no pad datum, #1788) one outside GpsInsEKF's legacy 15-80
+// uT window is refused as off the size (mag_suspect), and the dip is not taken.
 // It learns the barometer's offset with or without a fix of its own (a flight
 // without GNSS has the barometer and the IMU). A seed marked restore -- a
-// flight the flight computer restored after a reboot -- starts it in flight,
-// the barometer's offset taken from its first sample; with restore_*_sigma,
-// its position, velocity and attitude declared that unsure (the reboot's gap
-// was flown on nothing), and with restore_seed_bias the snapshot's
-// accelerometer bias in place of zero. Its state goes to the flight loop
+// flight the flight computer restored after a reboot, or the navigation
+// filter's last good state after it stopped in flight -- starts it in flight:
+// with the barometer's offset this object already has (learned on the pad, or
+// taken at a reboot's restore) and, once frozen, its hold-out's time since
+// launch (#1795), else the offset taken from its first sample; with
+// restore_*_sigma, its position, velocity and attitude declared that unsure
+// (the gap was flown on nothing), and with restore_seed_bias the snapshot's
+// or last good state's accelerometer bias in place of zero. Its state goes to the flight loop
 // every step (navState, ShadowLink::nav).
 //
 // Levelling. Where the flight filter takes its accelerometer as gravity (the
@@ -621,6 +626,10 @@ public:
         double   still_rate_rps  = 0.05;      //   still: rotating slower than this, the force g's size
         bool     primary         = false;     // the navigation filter (above)
         double   mag_field_tol   = 0.15;      // a field this far off the model's size is no heading (#1304)
+        // #1788: with no model at the pad (the seed's field_ut 0: a start with
+        // no pad datum), a field outside GpsInsEKF's legacy window is no heading
+        double   mag_legacy_min_ut = 15.0;
+        double   mag_legacy_max_ut = 80.0;
         // A field whose dip -- its angle below the horizontal, the
         // accelerometer's down the vertical -- is further than this from the
         // model's is no heading either (#1590; 0: not checked). What a
@@ -708,11 +717,27 @@ public:
         // barometer fused for that long: where there is one it judges, as
         // before (it brought 6.8 g back in 1.0 s and 9.9 g in 1.75 s). A
         // single bad epoch, or a stale receiver shorter than that, is still
-        // dropped. 0: never (as before). And outside the IMU-free mode, once
-        // past the boost, the same way (V10 pre-flight review, 2026-11-18): a
-        // boost that left the IMU's vertical over vert_check_mps off latched
-        // GNSS out of a whole flight above the barometer's range.
+        // dropped. 0: never (as before).
         double   vert_imu_free_release_s = 0.0;
+        // The latch outside the IMU-free mode, in flight (an IMU step flagged
+        // in flight since the start, or restored in flight; never on the pad)
+        // and past the boost (the coast release; V10
+        // pre-flight review, 2026-11-18; its own switch since #1767): a boost
+        // that left the IMU's vertical over vert_check_mps off, or a restore
+        // in the coast from a stale velocity, latched GNSS out of a whole
+        // flight above the barometer's range, where no barometer brings the
+        // filter back. With no barometer fused for this long (s), the latch
+        // held at least kVertCoastReleaseHoldS and its last kVertSteadyFits
+        // fits steady within kVertCoastSteadyMps, the filter takes GNSS's
+        // velocity as above. Once the IMU-free descent has started it acts
+        // only where vert_imu_free_release_s is set: a receiver whose descent
+        // release is not verified (the mosaic's) keeps its descent as it was.
+        // "Past the boost" is the IMU under boost_screen_g (2 g) for
+        // boost_screen_window_s, so a burn the IMU reads under 2 g is not
+        // told from a coast. 0: never. It shared vert_imu_free_release_s's
+        // switch until #1767, so the mosaic's image had no coast release;
+        // every receiver's flight safeguards set it.
+        double   vert_coast_release_s = 0.0;
         // the Doppler change check (above; DvCheck, off by default)
         uint8_t  dv_check = 0;
         double   dv_sat_k = 5.0;                 // a satellite this many 1-sigmas off the epoch's fit fails
@@ -914,6 +939,10 @@ public:
         int      tracked_no_eph = 0;
         uint32_t survey_epochs = 0;        // epochs the pad survey took
         uint32_t iono_sets = 0;            // setIono calls
+        // the builder's ionosphere chosen anew on the pad so far (a new set,
+        // or the choice changed), mod 256: its position moves with each, and
+        // the FC's height datum starts over (pad_datum_iono_policy.h)
+        uint32_t iono_changes = 0;
         // the physics checks
         int      last_sats_jumped = 0;     // the last epoch's satellites taken as jumped
         uint32_t sats_jumped = 0;          //   all of them
@@ -939,7 +968,7 @@ public:
         uint32_t mags = 0;                 // samples seen
         uint32_t mag_fused = 0;            //   taken as a heading
         uint32_t mag_uncal = 0;            //   refused: no stored hard-iron calibration applied (#1590)
-        uint32_t mag_suspect = 0;          //   refused: not the model's size
+        uint32_t mag_suspect = 0;          //   refused: not the model's size (with no model, outside 15-80 uT, #1788)
         uint32_t mag_dip = 0;              //   refused: not the model's dip (mag_dip_tol_deg)
         float    mag_dip_err_deg = 0.0f;   // the last sample the dip was taken of: its dip less the model's
         uint32_t restores = 0;             // starts in flight from a restored flight
@@ -998,6 +1027,7 @@ public:
         float    vert_worst_dv_down = 0.0f;//   and the largest kept (|.|), m/s
         uint32_t vert_latched = 0;         // epochs dropped after a vertical drop, not yet back (vert_release_mps)
         uint32_t vert_imu_free_releases = 0;   // latches the IMU-free mode let go (vert_imu_free_release_s)
+        uint32_t vert_coast_releases = 0;      // latches the coast release let go (vert_coast_release_s, #1767)
         // the Doppler change check
         uint32_t dv_checks = 0;            // epochs checked: a reference, the IMU's history across, five changes
         uint32_t dv_sat_fails = 0;         //   satellites that failed (epoch by epoch, or summed)
@@ -1431,6 +1461,8 @@ private:
     float         dv_wp_peak_ = 0.0f;
     double        dv_wpwin_ = 0.0;
     bool          launch_seen_ = false; // a launch edge since the start (a restored flight has none)
+    bool          imu_free_begun_ = false; // the IMU-free descent has started since the start (#1767)
+    bool          flown_ = false;          // an IMU step in flight (kShadowInFlight) since the start (#1767)
     void          setFlightGate(bool full);
     void          setGroundGate();
     float         pad_ab_[3] = {}, pad_wb_[3] = {};   // the IMU biases at the seed

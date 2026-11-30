@@ -156,9 +156,9 @@ nonisolated extension PadCalStatus {
         case .rejected?:
             // A window that timed out or saw no samples is rejected with no
             // gravity at all.
-            return "Rejected: "
-                + (calGravityMg > 0 ? "gravity \(Self.gravity(calGravityMg, decimals: 2)) — " : "")
-                + "keep the rocket still and try again; the previous calibration is kept"
+            return "Rejected"
+                + (calGravityMg > 0 ? " (gravity \(Self.gravity(calGravityMg, decimals: 2)))" : "")
+                + ": keep the rocket still and try again. The previous calibration stays."
         case .refused?:
             return "Not run: the rocket is not on the pad (or a sim is running)"
         case nil:

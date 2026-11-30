@@ -162,6 +162,20 @@ struct board_pins
     static constexpr float  MMC5983MA_ROT_Z_DEG    = 90.0f;
     static constexpr int8_t MMC5983MA_AXIS_SIGN[3] = {-1, 1, 1};
 
+    // --- GNSS antenna placement (IMU -> antenna, board frame, mm) ---
+    // The patch is part of this board, so its raw-GNSS filter always flies
+    // this offset (main.cpp antenna_cfg); there is no setting (BLE cmd 81) on
+    // the Beetle. Measured on the ordered V2 layout (tag tinker-beetle-v2.0.0)
+    // with KiCad's API: U2's centre (86.67, 149.54) on the back, AE1's
+    // (GVLB258.A, 25 x 25 x 8.12 mm) centre (83.72, 121.79) on the front. The
+    // MMC5983MA's pins above put board +X at layout -y (toward J8) and +Y at
+    // layout -x, so X = 149.54 - 121.79 = +27.75 and Y = 86.67 - 83.72 =
+    // +2.95. Z: half the 1.63 mm board plus half the IMU's 0.83 mm under it,
+    // and about 7 mm up the stacked patch above it (its phase centre is not
+    // published; L1's element is the upper one) -> about +8. The filter needs
+    // the offset to 2-3 cm.
+    static constexpr int16_t GNSS_ANTENNA_OFFSET_MM[3] = {28, 3, 8};
+
     // --- Which sensors this board actually has ---
     // The barometer is the V1's BMP581, on the USE_BMP585 seam.
     static constexpr bool USE_BMP585 = true;
@@ -294,6 +308,7 @@ struct board_pins
     // owns its enable.
     static constexpr int GPS_ACT_PIN = -1;
     static constexpr int SERVO_ACT_PIN = -1;
+    static constexpr bool SERVO_ACT_SWITCHES_SUPPLY = false;   // #1768: no switch
 
     // ======================================================================
     // Power hold latch (#848) -- the V1's GPIO17, and why it is there

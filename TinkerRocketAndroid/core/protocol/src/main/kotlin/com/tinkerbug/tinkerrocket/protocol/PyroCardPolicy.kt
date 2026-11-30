@@ -116,7 +116,7 @@ public object PyroCardPolicy {
         return when (cfg.pyroSource) {
             PyroConfigSource.FLIGHT_COMPUTER ->
                 if (cfg.pyroStoredOnFlightComputer == false) {
-                    "Flight computer has no stored deployment config. Send settings to set one."
+                    "Flight computer has no deployment settings. Send settings to set them."
                 } else {
                     null
                 }
@@ -124,7 +124,7 @@ public object PyroCardPolicy {
                 if (powerPinOn) {
                     "Not confirmed by the flight computer."
                 } else {
-                    "Flight computer is off. Showing the out computer's stored copy."
+                    "Flight computer is off. Showing the last settings it reported."
                 }
             PyroConfigSource.UNKNOWN -> "Not confirmed by the flight computer."
         }

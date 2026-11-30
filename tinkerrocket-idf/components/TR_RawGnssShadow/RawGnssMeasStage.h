@@ -91,6 +91,8 @@ struct BuiltEpoch
     uint8_t  use_broadcast = 0;     // the ionosphere taken out with the broadcast parameters
     uint8_t  iono_changed = 0;      //   chosen anew for it: the pad survey starts over
     uint8_t  rr_paired = 0;         // its Dopplers pairs' means (TimedRawEpoch's; in the padding before build_us)
+    uint8_t  iono_choices = 0;      // the ionosphere's choices so far, mod 256 (iono_changed's count; in the
+                                    //   padding too): every epoch carries it, so a dropped one loses none
     uint32_t build_us = 0;          // its build (with a clock)
     uint64_t floor_keep = 0;        // with floor_trim, the measurements a build at the floor would have made (bit
                                     //   i: meas[i]): what the filter keeps of it in the boost (RawGnssShadow)
@@ -111,10 +113,15 @@ public:
     static constexpr int kCapGps = 4;          // GPS satellites the cap takes first, where there are any
     static constexpr float kCapHoldDb = 3.0f;  // what a satellite built the epoch before counts more by
     static constexpr double kCapMaskRetryS = 10.0;   // how long a pick the build dropped under the mask is picked last
-    // addEphemeris: a toe at most this far from the receiver's time. A GPS
-    // toe runs up to 2 h ahead and the store uses one up to 2 h from it, so
-    // nothing in use or about to be is refused; a copy weeks old is.
+    // A toe at most this far from the receiver's time, as an ephemeris comes
+    // (addEphemeris, and #1792 onEphemeris). A GPS toe runs up to 2 h ahead
+    // and the store uses one up to 2 h from it, so nothing in use or about to
+    // be is refused; a copy weeks old is.
     static constexpr double kEphMaxOffsetS = 4.0 * 3600.0;
+    // #1792: what an epoch that names a new week drops of what was filed
+    // before: a copy this far off or more (one weeks off, which the store
+    // would take as today's; not one merely hours old).
+    static constexpr double kEphStaleS = 86400.0;
 
     using Clock = int64_t (*)();
 
@@ -122,8 +129,11 @@ public:
     explicit RawGnssMeasStage(const Config& cfg);
     void setClock(Clock c) { clock_ = c; }
 
-    // A broadcast ephemeris (RTCM3 payload): into the store. False if it did
-    // not decode.
+    // A broadcast ephemeris (RTCM3 payload): into the store. False, and
+    // counted bad, if it did not decode, or (#1792) where the last epoch
+    // seen named its week, its toe is more than kEphMaxOffsetS from that
+    // epoch's time (the week RTCM's, of transmission: eph_week_check.h).
+    // What was filed before an epoch named a week is checked at that epoch.
     bool onEphemeris(const uint8_t* payload, size_t len);
     // ... or one a driver decoded itself (the mosaic-G5's SBF navigation
     // blocks): the same from there on. False, and counted bad, if it is not
@@ -190,6 +200,8 @@ public:
 #endif
 
 private:
+    void file(const gps_eph_t& e);   // into the store, counted where it was new
+    void countSatellites();
     static constexpr int kPrns = 64;    // PRNs a system, 0-63, as the builder keeps them
     // The systems the stage files, caps and builds: GPS, Galileo, BeiDou and GLONASS (QZSS's slot never
     // filled: no receiver's epoch carries it). Its per-system masks are by gnss_sys_t.
@@ -222,6 +234,7 @@ private:
     ShadowIono       iono_in_ = {};
     bool             have_iono_ = false;
     bool             iono_dirty_ = true; // the builder's model is to be chosen again
+    uint8_t          iono_choices_ = 0;  // how many times it has been (BuiltEpoch::iono_choices)
     bool             use_broadcast_ = false;
     ShadowMeasStats  st_ = {};
     // the cap (sat_cap): the epoch of its picks, being built; the satellites

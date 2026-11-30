@@ -88,7 +88,7 @@ struct PadCalibrationView: View {
         .alert("Accelerometer Warning", isPresented: $showGravityWarning) {
             Button("OK", role: .cancel) { }
         } message: {
-            Text("Low-G accelerometer magnitude (\(UnitFormatter.acceleration(Double(gravityMag), system: unitSystem))) differs from expected gravity (\(UnitFormatter.acceleration(9.80665, system: unitSystem))) by \(String(format: "%.1f", gravityError))%. Consider running a bench calibration before flight.")
+            Text("Low-g accelerometer reads \(UnitFormatter.acceleration(Double(gravityMag), system: unitSystem)), \(String(format: "%.1f", gravityError))% off gravity (\(UnitFormatter.acceleration(9.80665, system: unitSystem))). Consider running a bench calibration before flight.")
         }
         // Snapshot the freshly-run sensor cal into the active profile (#132),
         // tagged with this board's id so the syncer re-applies it on connect.
@@ -120,7 +120,7 @@ struct PadCalibrationView: View {
                 }
             }
             .disabled(busy || !canRun)
-            Text("Place the rocket on its pad and keep it still. The gyro & accel calibration takes about 10 s; the GNSS survey keeps going until launch.")
+            Text("Set the rocket on the pad and keep it still for about 10 s. The GNSS survey runs until launch.")
                 .font(.caption).foregroundColor(.secondary)
             if !canRun {
                 Label(device.isBaseStation
@@ -190,7 +190,7 @@ struct PadCalibrationView: View {
                 }
             }
         } footer: {
-            Text("Read from NOAA's daily GPS navigation file and kept on the phone, so it works at a field with no signal.")
+            Text("From NOAA's daily GPS file, kept on the phone for fields with no signal.")
         }
     }
 

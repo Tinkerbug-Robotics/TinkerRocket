@@ -73,9 +73,11 @@ final class ActiveRocketSyncerLifecycleTests: XCTestCase {
                           "connecting must never write settings to the rocket (#915)")
     }
 
-    /// A board the app has never seen must be adopted as its own profile —
-    /// pushing whatever happened to be active is the failure #915 names.
-    func testUnknownBoardIsAdoptedAsANewProfile() {
+    /// A board the app has never seen waits for the user to put it in a
+    /// rocket (docs/plans/rockets-and-devices.md): nothing is made behind
+    /// their back, and pushing whatever happened to be active is still the
+    /// failure #915 names.
+    func testUnknownBoardWaitsForARocket() {
         let syncer = ActiveRocketSyncer()
         let store = makeStore()
         let other = store.add(name: "Some other rocket")
@@ -88,12 +90,13 @@ final class ActiveRocketSyncerLifecycleTests: XCTestCase {
         reportConfig(rocket, unitID: "BOARD9")
         settleMainQueue()
 
-        XCTAssertNotEqual(store.activeId, other.id)
-        XCTAssertEqual(store.activeProfile?.lastUsedUnitID, "BOARD9")
-        XCTAssertEqual(syncer.createdProfileName, "Newcomer")
+        XCTAssertEqual(syncer.syncState, .needsRocket)
+        XCTAssertNil(store.rocketOfBoard("BOARD9"))
+        XCTAssertEqual(store.rockets.count, 1, "no rocket is created for it")
         XCTAssertNotEqual(syncer.syncState, .syncing)
         XCTAssertEqual(store.profiles.first { $0.id == other.id }?.pidKp, 0.99,
                        "the untouched profile keeps its own values")
+        XCTAssertNil(store.profiles.first { $0.id == other.id }?.lastUsedUnitID)
     }
 
     /// The rocket's values win over the profile's, and the difference is
@@ -121,25 +124,25 @@ final class ActiveRocketSyncerLifecycleTests: XCTestCase {
                        .adopted([ActiveRocketSyncer.groupCamera]))
     }
 
-    // MARK: - Binding is exclusive (#915 bench regression)
+    // MARK: - The board flies the rocket chosen last (#915 bench regression)
 
     /// Bench 2026-08-25: assign a second profile to a rocket, connect to a
-    /// different rocket, come back — and the selection had reverted. Both
-    /// profiles still claimed the board, and the lookup takes the first match
-    /// in a list sorted by NAME, so the winner was decided alphabetically
-    /// instead of by what the user chose.
-    func testAssigningASecondProfileReleasesTheFirst() {
+    /// different rocket, come back — and the selection had reverted, decided
+    /// alphabetically instead of by what the user chose. Since rockets a board
+    /// keeps its settings in each rocket it flies in (two claimants are
+    /// normal), and the board → rocket map says which one it uses: the latest
+    /// choice, whatever the names.
+    func testTheLaterChoiceIsTheRocketTheBoardFlies() {
         let store = makeStore()
         let alpha = store.add(name: "Alpha")        // sorts FIRST by name
         let zulu  = store.add(name: "Zulu")
         store.bind(alpha.id, toUnitID: "BOARD1")
         store.bind(zulu.id,  toUnitID: "BOARD1")    // the user's later choice
 
-        XCTAssertNil(store.profiles.first { $0.id == alpha.id }?.lastUsedUnitID,
-                     "the earlier profile must release the board")
-        XCTAssertEqual(store.profiles.first { $0.id == zulu.id }?.lastUsedUnitID, "BOARD1")
-        XCTAssertEqual(store.profiles.filter { $0.lastUsedUnitID == "BOARD1" }.count, 1,
-                       "a board is claimed by exactly one profile")
+        XCTAssertEqual(store.rocketOfBoard("BOARD1"), zulu.rocketId)
+        XCTAssertEqual(store.profile(boundToUnitID: "BOARD1")?.id, zulu.id)
+        XCTAssertEqual(store.profiles.first { $0.id == alpha.id }?.lastUsedUnitID, "BOARD1",
+                       "Alpha keeps its settings for the board")
     }
 
     /// The symptom as reported: come back to the rocket and get the profile

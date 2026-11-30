@@ -183,6 +183,11 @@ FCS_SCAP_NO_READING   = 0xFFFF
 # dropped), in v1 and v2 frames alike.
 FCS_GNSS_IMU_SHIFT    = 3
 FCS_GNSS_IMU_MASK     = 0x18
+# Bits 5-6 (#1755): on AUTO mounting, whether a still pad window confirmed the
+# frame lately, a SensorHealthState (0 a manual code, off the pad, or an image
+# from before it; 1 a window in the last 30 s; 2 none).
+FCS_MOUNT_SHIFT       = 5
+FCS_MOUNT_MASK        = 0x60
 MSG_NON_SENSOR        = 0xA5
 MSG_POWER             = 0xA6
 MSG_START_LOGGING     = 0xA7
@@ -735,6 +740,20 @@ PAD_CAL_FLAGS = {"raw_gnss": 0x01, "filter_running": 0x02, "iono_age_known": 0x0
                  "fix_suspect": 0x40}
 
 
+def decode_ref_datum_byte(b):
+    """The snapshot's ref_datum_converged byte -> (converged, backstop datum split m or None).
+
+    Bit 0 the verdict; bits 1-7 the GNSS backstop's own height datum less ref_alt_m, signed whole meters
+    (flight_computer/main/pad_datum_floor.h snapshotByte). Every older writer wrote 0 or 1.
+    """
+    if not b & 1:
+        return False, None
+    steps = (b >> 1) & 0x7F
+    if steps & 0x40:
+        steps -= 0x80
+    return True, float(steps)
+
+
 def decode_pad_cal_status(payload):
     """PadCalStatusData payload -> record dict in SI units, or None if the size is wrong."""
     if len(payload) != SIZE_OF_PAD_CAL_STATUS:
@@ -1276,8 +1295,9 @@ GUID_FLAG_REASONS = {
     "too_slow":     (1 << 3),   # speed at or below the guidance floor
     "ekf_not_ok":   (1 << 4),   # filter never initialised, or not healthy
     "no_origin":    (1 << 5),   # no datum, or no launch origin (e.g. after a reboot)
-    "no_heading":   (1 << 6),   # magnetometer not healthy at launch (for the flight)
-    "fins_held":    (1 << 7),   # roll delay, speed gate, reboot settle or stale IMU
+    "no_heading":   (1 << 6),   # heading or frame not trusted at launch (for the flight): the magnetometer
+                                #   not healthy, or AUTO's exact rotation (a mount off its axis, a rail past 20 deg, #1785)
+    "fins_held":    (1 << 7),   # roll delay, speed gate, reboot settle, stale IMU, or past the eject
 }
 
 SYNC = b'\xAA\x55\xAA\x55'
@@ -1990,6 +2010,9 @@ def parse_binary_file(filepath):
                     # none reported, 1 fully aiding, 2 not fully (the vertical
                     # only, or off), 3 refused/dropped
                     "gnss_imu": (fcs_flags & FCS_GNSS_IMU_MASK) >> FCS_GNSS_IMU_SHIFT,
+                    # an AUTO mounting's pad confirmation (FCS_MOUNT_*): 0 not
+                    # reported, 1 a still window in the last 30 s, 2 none
+                    "mount": (fcs_flags & FCS_MOUNT_MASK) >> FCS_MOUNT_SHIFT,
                 })
             elif msg_type == MSG_SNAPSHOT and msg_len == SNAPSHOT_LEN:
                 # #752: the FC's crash-recovery snapshot, 10 Hz through INFLIGHT.
@@ -2016,7 +2039,14 @@ def parse_binary_file(filepath):
                     # prove it wasn't a sim flight".  None, not 0.
                     sim_flight = f[3] if version >= 4 else None
                     b2r_code = f[13] if version >= 3 else None
-                    b2r_mode = f[14] if version >= 3 else None
+                    # #1755: b2r_mode's low nibble is the mode; bit 7 says the
+                    # boost thrust axis disproved this AUTO frame and bits 4-6
+                    # name that axis (1-6 = +X, -X, +Y, -Y, +Z, -Z), which a
+                    # restore flies.  Older writers left the high bits 0.
+                    b2r_mode = (f[14] & 0x0F) if version >= 3 else None
+                    thrust_disproved = bool(f[14] & 0x80) if version >= 3 else None
+                    thrust_axis = ({1: "+X", 2: "-X", 3: "+Y", 4: "-Y", 5: "+Z", 6: "-Z"}
+                                   .get((f[14] >> 4) & 0x07) if thrust_disproved else None)
                     b2r_q = ([f[59 + i] / 10000.0 for i in range(4)]
                              if version >= 3 else [None] * 4)
                     # v5 (#1154 item 9) reclaimed ekf_euler's three floats IN
@@ -2058,17 +2088,30 @@ def parse_binary_file(filepath):
                         "gnss_admission":       (SNAPSHOT_GNSS_ADMISSION.get(gnss_code & 0x0F, "unknown")
                                                  if gnss_code else None),
                         "gnss_baro_stuck":      (bool(gnss_code & 0x80) if gnss_code else None),
+                        # #1764: judged stuck at any time this flight: no apogee vote
+                        "gnss_baro_stuck_seen": (bool(gnss_code & 0x40) if gnss_code else None),
                         "flight_elapsed_ms":    f[5],
                         "apogee_elapsed_ms":    f[6],
                         "burnout_elapsed_ms":   f[7],
                         "pyro_apogee_detected": bool(f[8]),
+                        # #1760: 1 fired, 2 started (mid-fire); both are spent
+                        # on a restore, so "fired" here means "will not fire again".
                         "snap_pyro1_fired":     bool(f[9]),
                         "snap_pyro2_fired":     bool(f[10]),
                         "snap_pyro3_fired":     bool(f[11]),
                         "snap_pyro4_fired":     bool(f[12]),
+                        "snap_pyro1_mid_fire":  f[9] == 2,
+                        "snap_pyro2_mid_fire":  f[10] == 2,
+                        "snap_pyro3_mid_fire":  f[11] == 2,
+                        "snap_pyro4_mid_fire":  f[12] == 2,
                         "b2r_code":             b2r_code,
                         "b2r_mode":             b2r_mode,
-                        "ref_datum_converged":  bool(f[15]),
+                        "thrust_axis_disproved": thrust_disproved,
+                        "thrust_axis":          thrust_axis,
+                        # bit 0 the verdict, bits 1-7 the backstop's own
+                        # height datum less ref_alt_m (decode_ref_datum_byte)
+                        "ref_datum_converged":  decode_ref_datum_byte(f[15])[0],
+                        "backstop_datum_split_m": decode_ref_datum_byte(f[15])[1],
                         "ground_pressure_pa":   f[16],
                         # Reference datum: radians on the wire, degrees here to
                         # match the GNSS stream — a lat channel that reads 0.66
@@ -2077,9 +2120,14 @@ def parse_binary_file(filepath):
                         "ref_lon":              math.degrees(f[18]),
                         "ref_alt_m":            f[19],
                         "ekf_initialized":      bool(f[20]),
+                        # #1762: bit 1, the filter's start was degraded (the
+                        # IMU and the barometer, GNSS held out)
+                        "snap_nav_without_gnss": bool(f[20] & 0x01) and bool(f[20] & 0x02),
                         "snap_guidance_enabled": bool(f[21]),
                         "snap_burnout_detected": bool(f[22]),
-                        "servo_enabled":        bool(f[23]),
+                        "servo_enabled":        bool(f[23] & 0x01),
+                        # #1768: bit 1, the eject had cut the fins' pulses and rail
+                        "snap_fins_cut":        bool(f[23] & 0x02),
                         "ekf_lat":              math.degrees(f[24]),
                         "ekf_lon":              math.degrees(f[25]),
                         "ekf_alt_m":            f[26],

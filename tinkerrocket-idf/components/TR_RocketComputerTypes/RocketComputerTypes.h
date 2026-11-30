@@ -967,17 +967,14 @@ static constexpr uint8_t GNSS_TYPE_LC86G  = 3;   // Quectel LC86G (the Beetle): 
 // TinkerRocket's message 4001, ephemerides), logged and not yet navigated on
 // (gnssTypeGivesFix).
 static constexpr uint8_t GNSS_TYPE_SDR    = 4;
-static constexpr uint8_t GNSS_TYPE_PX1105R = 5;  // SkyTraq PX1105R on the V9's or V10's J1 (its own image): SkyTraq binary
-// The PX1105R's name, and its IMU limit below, are compiled into the PX1105R
-// image and the one that flies the raw-GNSS filter on every receiver
-// (TR_GNSS_AUTO_RAW) alone: every other image, the OC's included,
-// keeps exactly the code it had, so an OC names that FC's receiver "none"
-// until it learns the name too.
-#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
+static constexpr uint8_t GNSS_TYPE_PX1105R = 5;  // SkyTraq PX1105R on the V9's or V10's J1 (its own image), or the Beetle's PX100: SkyTraq binary
+// #1797: every image knows every name and IMU limit here, whatever receiver
+// driver it builds. The PX1105R's were compiled only into the images that
+// drive one and the Beetle V2's OC, so the V10 board's OC named the one
+// image's PX1105R carrier "none" and offered the apps 8k IMU rates the FC
+// flies at 3840 Hz. An FC and an OC must read these alike
+// (test_imu_rate_board_parity compares them, built as each side is).
 static constexpr uint8_t GNSS_TYPE_LAST_NAMED = GNSS_TYPE_PX1105R;
-#else
-static constexpr uint8_t GNSS_TYPE_LAST_NAMED = GNSS_TYPE_SDR;
-#endif
 
 // The name each type goes by on the wire and on screen ("" for NONE).
 constexpr const char* gnssTypeName(uint8_t type)
@@ -986,9 +983,7 @@ constexpr const char* gnssTypeName(uint8_t type)
          : type == GNSS_TYPE_MOSAIC ? "mosaic-G5"
          : type == GNSS_TYPE_LC86G  ? "LC86G"
          : type == GNSS_TYPE_SDR    ? "gnss-sdr-dev"
-#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
          : type == GNSS_TYPE_PX1105R ? "PX1105R"
-#endif
          : "";
 }
 
@@ -1696,6 +1691,32 @@ static inline uint8_t fcStatusGnssImu(const uint8_t* payload, size_t len)
 {
     if (payload == nullptr || len < FC_STATUS_V1_SIZE) return 0;
     return (uint8_t)((payload[offsetof(FcStatusData, flags)] & FCS_GNSS_IMU_MASK) >> FCS_GNSS_IMU_SHIFT);
+}
+
+// Bits 5-6 (#1755): on AUTO board-to-rocket mounting, whether a still pad
+// window confirmed the frame recently, as the flight computer judges it
+// (flight_computer main/mount_health_policy.h): a sensor-health state (SH_NA,
+// SH_OK, SH_DEGRADED, defined further down; SH_BAD is not used). SH_NA: a
+// manual mounting code, or off the pad (anything but READY and PRELAUNCH,
+// where the pad orientation estimator runs); SH_OK: AUTO, and a still window
+// completed in the last 30 s; SH_DEGRADED: AUTO, and no window this boot or
+// none in the last 30 s (a board snapped on a prep table, then racked on a
+// rail swaying too much to finish one, flies the table's frame). The out
+// computer passes it to the apps' health dots (telemetry key "mo"), where
+// SH_DEGRADED holds "Ready to fly" to amber, never red. An FC image from
+// before this sends 0 there: SH_NA. Bit 7 is spare.
+static constexpr uint8_t FCS_MOUNT_SHIFT = 5;
+static constexpr uint8_t FCS_MOUNT_MASK  = (uint8_t)(0x3u << FCS_MOUNT_SHIFT);
+static inline uint8_t fcStatusWithMount(uint8_t flags, uint8_t state)
+{
+    return (uint8_t)((flags & (uint8_t)~FCS_MOUNT_MASK) | (uint8_t)((state & 0x3u) << FCS_MOUNT_SHIFT));
+}
+// The out computer's side: the state in an FC_STATUS_MSG payload (v1 or v2;
+// 0 = SH_NA for a payload too short to carry the flags).
+static inline uint8_t fcStatusMount(const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr || len < FC_STATUS_V1_SIZE) return 0;
+    return (uint8_t)((payload[offsetof(FcStatusData, flags)] & FCS_MOUNT_MASK) >> FCS_MOUNT_SHIFT);
 }
 
 // The FC side: the scap_mv field for a V_SCAP reading in volts. NaN (no
@@ -2776,6 +2797,9 @@ static constexpr uint8_t NSF_PYRO_ARMED   = (1u << 6);
 // Simulated flight in progress (#393): reported so the app's sim banner /
 // Stop-sim control is driven by the rocket's actual state instead of a
 // client-side latch that dies on BLE reconnect (BLEDevice is recreated).
+// #1766: for the whole of a sim's flight state, the held LANDED of a
+// flown-out sim included, until the Stop (or next Start) resets it
+// (sim_flight::reportsSim).
 static constexpr uint8_t NSF_SIM_ACTIVE   = (1u << 7);
 
 // NonSensorData.apogee_flags bit masks (appended in #142/#143).
@@ -2923,6 +2947,9 @@ static constexpr uint8_t IDENTITY_NVS_SCHEMA_VERSION = 1;
 //       (loraTelemetryLenOk: a v5 SLOW frame is v6's without the byte), so a
 //       base station can be flashed ahead of its rockets; a v5 base station
 //       drops v6 frames as a version mismatch, loudly, as before.
+//       #1755 took `status` bits 2-3 (LORA_SLOW_MOUNT_MASK) with no version
+//       change: a rocket from before it sends them 0 (N/A in the apps), and a
+//       base station from before it never reads them (the apps show N/A).
 static constexpr uint8_t LORA_PROTO_VERSION = 6;
 static constexpr uint8_t LORA_PROTO_VERSION_V5 = 5;   // still read: see v6 above
 
@@ -3083,12 +3110,17 @@ typedef struct __attribute__((packed))
 
     // v6: bits 0-1 the gnss-sdr-dev board's IMU aiding as the flight computer
     // reports it (a SensorHealthState; 0 = no board, or a rocket without it),
-    // the apps' "GNSS IMU" dot on a relayed link; bits 2-7 spare (0).
+    // the apps' "GNSS IMU" dot on a relayed link; bits 2-3 (#1755) whether a
+    // still pad window confirmed an AUTO mounting recently (FCS_MOUNT_*, a
+    // SensorHealthState; 0 = a manual code, off the pad, or a rocket without
+    // it), the apps' "Mounting" dot; bits 4-7 spare (0).
     uint8_t  status;
 } LoRaSlowData;
 
 static_assert(sizeof(LoRaSlowData) == 23, "LoRaSlowData must be 23 bytes");
 static constexpr uint8_t LORA_SLOW_GNSS_IMU_MASK = 0x03u;   // LoRaSlowData.status bits 0-1
+static constexpr uint8_t LORA_SLOW_MOUNT_SHIFT   = 2;       // LoRaSlowData.status bits 2-3 (#1755)
+static constexpr uint8_t LORA_SLOW_MOUNT_MASK    = (uint8_t)(0x3u << LORA_SLOW_MOUNT_SHIFT);
 
 // The two frames MUST agree on the shared prefix, or dispatch reads garbage.
 static_assert(offsetof(LoRaFastData, hdr) == 0, "header must lead the fast frame");
@@ -3116,7 +3148,8 @@ static constexpr uint8_t LORA_LOGGING_BIT = 0x80;
 
 // #835 item 9: sim_active rides num_sats bit 6, alongside LORA_LOGGING_BIT.
 // The FC raises NSF_SIM_ACTIVE while TR_Sensor_Collector_Sim is substituting
-// IMU/baro/GNSS, and a DIRECT BLE link relays it ("fs" bit 8) — but the LoRa
+// IMU/baro/GNSS (and, #1766, through a flown-out sim's held LANDED until the
+// Stop), and a DIRECT BLE link relays it ("fs" bit 8) — but the LoRa
 // frame had nowhere to put it: flags_state is fully allocated (4 flags + 3-bit
 // state + camera) and so is flags2 (burnout + 5-bit orient code + 2-bit mode).
 // The base station memset()s its output and never assigned sim_active, so a
@@ -3206,6 +3239,8 @@ typedef struct
     uint8_t imu_orient_mode;        // #390: LORA2_OMODE_* (0 = not reported)
     uint8_t gnss_imu;               // v6 SLOW status bits 0-1: the gnss-sdr-dev board's
                                     // IMU aiding, a SensorHealthState (0 = not reported)
+    uint8_t mount;                  // SLOW status bits 2-3 (#1755): an AUTO mounting's
+                                    // pad confirmation, a SensorHealthState (0 = not reported)
 } LoRaDataSI;
 
 
@@ -3924,18 +3959,21 @@ constexpr uint16_t imuRateResolve(uint16_t setting_hz, bool deployed)
 }
 
 // GNSS log detail (GNSS_LOG_CONFIG_MSG payload, BLE cmd 79): what the FC
-// logs of a mosaic-G5's SBF.
-//   DETAILED (the default): every block the receiver sends, as before this
-//     setting. Its raw measurements are about the IMU's size at 3840 Hz, so
-//     the IMU stops there (imuRateMaxForGnss).
-//   REDUCED: PVTGeodetic at 20 Hz, the status and navigation blocks, and the
-//     raw measurements (MeasEpoch, MeasExtra) once a second
-//     (gnss_log_policy.h). The IMU flies the board's own limit, 8k included.
-// The receiver streams the full set either way, to the FC, which parses all
-// of it, and to its own microSD card; only the FC's log is cut. No other
-// receiver has a stream this touches (the u-blox sends no raw data, the
-// LC86G's RTCM3 is ~0.6 kB/s, and the gnss-sdr-dev board's RTCM3 is logged
-// whole), so for them the setting changes nothing.
+// logs of a mosaic-G5's SBF or a PX1105R's / PX100's SkyTraq binary.
+//   DETAILED (the default): every block or message the receiver sends, as
+//     before this setting. The raw measurements are about the IMU's size at
+//     3840 Hz, so the IMU stops there (imuRateMaxForGnss).
+//   REDUCED: the raw measurements once a second (the mosaic's MeasEpoch and
+//     MeasExtra, the SkyTraq 0xE5) and everything else as it comes (the
+//     mosaic's PVTGeodetic at 20 Hz, status and navigation blocks; the
+//     SkyTraq 0xDF navigation state at 20 Hz and the rest) (gnss_log_policy.h).
+//     The IMU flies the board's own limit, 8k included.
+// The receiver streams the full set either way to the FC, which parses all of
+// it (the raw-GNSS filter flies every epoch), and the mosaic to its own
+// microSD card too; only the FC's log is cut. No other receiver has a stream
+// this touches (the u-blox sends no raw data, the LC86G's RTCM3 is
+// ~0.6 kB/s, and the gnss-sdr-dev board's RTCM3 is logged whole), so for them
+// the setting changes nothing.
 // Kept like the IMU rate: the OC stores it and relays it, the FC stores it
 // and applies it (never INFLIGHT), and both start a fresh board on DETAILED.
 static constexpr uint8_t GNSS_LOG_DETAILED = 0;
@@ -4019,17 +4057,17 @@ constexpr bool antennaOffsetValid(const AntennaOffsetConfigData& a)
 // whatever the setting.
 // The PX1105R image logs every 0xE5 and 0xDF at 20 Hz (~30 kB/s on the open
 // sky, 2026-09-26: 1.4 kB a 0xE5), half the mosaic's SBF, but 7680 Hz would
-// still put the log at ~97 % of the drain: it stops at 3840 Hz too, whatever
-// the log setting (the REDUCED log thins SBF alone, gnss_log_policy.h).
+// still put the log at ~97 % of the drain: with the DETAILED log it stops at
+// 3840 Hz too. The REDUCED log keeps an 0xE5 a second (gnss_log_policy.h),
+// so the IMU flies the board's limit, as with the mosaic (user 2026-11-30,
+// for the Tinker-Beetle V2's PX100).
 static constexpr uint16_t IMU_RATE_MAX_HZ_MOSAIC = 3840;
 static constexpr uint16_t IMU_RATE_MAX_HZ_SDR    = 3840;
 constexpr uint16_t imuRateMaxForGnss(uint16_t board_max_hz, uint8_t gnss_type,
                                      uint8_t gnss_log = GNSS_LOG_DETAILED)
 {
-#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
-    if (gnss_type == GNSS_TYPE_PX1105R && board_max_hz > IMU_RATE_MAX_HZ_MOSAIC)
+    if (gnss_type == GNSS_TYPE_PX1105R && gnss_log != GNSS_LOG_REDUCED && board_max_hz > IMU_RATE_MAX_HZ_MOSAIC)
         return IMU_RATE_MAX_HZ_MOSAIC;
-#endif
     return (gnss_type == GNSS_TYPE_MOSAIC && gnss_log != GNSS_LOG_REDUCED &&
             board_max_hz > IMU_RATE_MAX_HZ_MOSAIC)
                ? IMU_RATE_MAX_HZ_MOSAIC
@@ -4863,10 +4901,12 @@ struct __attribute__((packed)) FlightSnapshotData
     // 3 admitted (altitude agreed with the barometer), 4 admitted (agreed
     // with the EKF's own altitude: the barometer could not vouch), 5 admitted
     // (the barometer was judged stuck); bit 7 set while the barometer is
-    // judged stuck and not fused.  Size- and offset-neutral, and 0 — what
-    // every older writer left here — reads "not recorded", which a restore
-    // treats as "not admitted": GNSS must qualify again.  Fail-safe, so no
-    // VERSION bump.  Codes: GnssAscentGate.h.
+    // judged stuck and not fused; bit 6 set once it has been judged stuck this
+    // flight, so it casts no apogee vote (#1764; never set by an older writer,
+    // whose restore falls back on code 5 and bit 7).  Size- and offset-neutral,
+    // and 0 — what every older writer left here — reads "not recorded", which
+    // a restore treats as "not admitted": GNSS must qualify again.  Fail-safe,
+    // so no VERSION bump.  Codes: GnssAscentGate.h.
     uint8_t  gnss_admission;
 
     // --- Flight timestamps (relative to launch) ---
@@ -4877,8 +4917,18 @@ struct __attribute__((packed)) FlightSnapshotData
     // --- Pyro state (safety-critical) ---
     // "Armed" is no longer snapshotted: with per-fire arming, the ARM
     // pin is only HIGH momentarily, and a reboot leaves it LOW anyway.
-    // On recovery we re-fire any unfired channel whose trigger condition
-    // is still satisfied.
+    // On recovery we re-fire any channel that had not started whose trigger
+    // condition is still satisfied.
+    //
+    // pyroN_fired, #1760: 0 not started, 1 fired (Done: the pulse ran its
+    // length, every older writer's only non-zero value; or restored as spent
+    // after a reset that cut it short), 2 started (in its arm settle or pulse
+    // when the snapshot was taken; its pulse waits until the OC holds this). A restore treats any
+    // non-zero value as spent, so a fire that had started is never repeated:
+    // one whose own short reset the FC used to fire again on every boot.
+    // Values in flight_computer/main/pyro_restore_policy.h. Size- and
+    // offset-neutral, and every older snapshot reads as before: no VERSION
+    // bump.
     uint8_t  pyro_apogee_detected;
     uint8_t  pyro1_fired;
     uint8_t  pyro2_fired;
@@ -4889,15 +4939,28 @@ struct __attribute__((packed)) FlightSnapshotData
     // velocities and biases were all estimated in this rocket frame, so a
     // post-reboot boot-default orientation would silently invalidate them.
     uint8_t  b2r_code;            // discrete orientation code
-    uint8_t  b2r_mode;            // ORIENT_MODE_*
-    // #834 item 4: did ref_alt_m below come from a CONVERGED pad average?
-    // The GNSS main-deploy backstop compares against ref_alt_m, and an
+    // Low nibble: ORIENT_MODE_* (SNAP_B2R_MODE_MASK).  #1755, high bits: bit 7
+    // (SNAP_B2R_DISPROVED) set when the boost thrust axis disproved this AUTO
+    // frame, bits 4-6 (SNAP_B2R_AXIS_*) that axis's nearest rocket-frame axis,
+    // 1-6 = +X, -X, +Y, -Y, +Z, -Z (0 = none).  A restore then reads burnout,
+    // the roll rate and the pitch voter as the flight before the reboot did.
+    // Size- and offset-neutral, and every older writer left the high bits 0,
+    // which reads "not disproved": the frame as before.  No VERSION bump.
+    uint8_t  b2r_mode;
+    // #834 item 4: did the pad datum below come from a CONVERGED pad average?
+    // The GNSS main-deploy backstop measures from it, and an
     // under-converged pad datum has been measured 132 m off — far past the
     // backstop's margin. ref_pos_count cannot be recomputed after a reboot
     // (the accumulator is frozen), so the evidence has to ride the snapshot.
     // Reclaimed from pad2[1]: size- and offset-neutral, and 0 (what every
     // older writer left here) means "no evidence", which disables the
     // backstop — fail-safe, so no VERSION bump is needed.
+    // Bit 0 is that verdict. Bits 1-7: the backstop's own height datum (the
+    // receiver's fix heights over the same pad fixes) less ref_alt_m, signed
+    // whole meters, -64..+63 (0 wherever the datum is the receiver's own;
+    // where it is the raw-GNSS filter's, the 2026-11-21 flight's was -11).
+    // Older writers wrote 0 or 1: the backstop measured from ref_alt_m.
+    // flight_computer/main/pad_datum_floor.h snapshotByte.
     uint8_t  ref_datum_converged;
 
     // --- Flight references ---
@@ -4907,9 +4970,19 @@ struct __attribute__((packed)) FlightSnapshotData
     double   ref_alt_m;
 
     // --- Control state flags ---
+    // ekf_initialized, #1762: bit 0 (SNAP_EKF_STARTED) the navigation filter
+    // started, bit 1 (SNAP_EKF_WITHOUT_GNSS) on a degraded start (the IMU and
+    // the barometer, GNSS held out), which a restore keeps for the flight.
+    // Every older writer wrote 0 or 1, which reads as before (started on
+    // fixes); any non-zero value is a started filter. Size- and
+    // offset-neutral, no VERSION bump. flight_computer/main/nav_start_policy.h.
     uint8_t  ekf_initialized;
     uint8_t  guidance_enabled;
     uint8_t  burnout_detected;
+    // servo_enabled: bit 0 (SNAP_SERVO_ENABLED) servo control on; #1768, bit 1
+    // (SNAP_SERVO_FINS_CUT) the eject has cut the fins' pulses and rail, which
+    // a restore keeps for the flight. Every older writer wrote 0 or 1, which
+    // reads as before. Size- and offset-neutral, no VERSION bump.
     uint8_t  servo_enabled;
 
     // --- EKF state (covariance reduced to diagonal) ---
@@ -4959,6 +5032,19 @@ struct __attribute__((packed)) FlightSnapshotData
 };
 static_assert(sizeof(FlightSnapshotData) == 224,
               "FlightSnapshotData must be 224 bytes — fits one I2S frame and one I2C TX response");
+// FlightSnapshotData.b2r_mode (#1755): the mode in the low nibble, the boost
+// thrust-axis verdict in the high bits.  Encoded and decoded by the flight
+// computer's thrust_axis_policy.h; Data_Analysis decodes the same bits.
+static constexpr uint8_t SNAP_B2R_MODE_MASK  = 0x0Fu;
+static constexpr uint8_t SNAP_B2R_DISPROVED  = 0x80u;
+static constexpr uint8_t SNAP_B2R_AXIS_SHIFT = 4;
+static constexpr uint8_t SNAP_B2R_AXIS_MASK  = 0x70u;   // 1-6 = +X, -X, +Y, -Y, +Z, -Z
+// FlightSnapshotData.ekf_initialized (#1762)
+static constexpr uint8_t SNAP_EKF_STARTED      = 0x01u;
+static constexpr uint8_t SNAP_EKF_WITHOUT_GNSS = 0x02u;
+// FlightSnapshotData.servo_enabled (#1768)
+static constexpr uint8_t SNAP_SERVO_ENABLED  = 0x01u;
+static constexpr uint8_t SNAP_SERVO_FINS_CUT = 0x02u;
 
 static constexpr size_t SIZE_OF_GNSS_DATA = sizeof(GNSSData);
 static constexpr size_t SIZE_OF_BMP585_DATA     = sizeof(BMP585Data);

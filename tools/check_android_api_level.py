@@ -62,13 +62,19 @@ INCLUDE_RE = re.compile(r'^\s*include\(\s*"(:[\w:.-]+)"\s*\)', re.M)
 
 # Where Gradle writes a module's compiled main classes: under build/classes
 # for a kotlin("jvm") module; under build/intermediates for an Android module,
-# from AGP 9's built-in Kotlin and from javac (BuildConfig). Debug, because
-# `./gradlew test` compiles it; release compiles the same sources.
+# from AGP 9's built-in Kotlin and from javac (BuildConfig). Every debug
+# variant, because `./gradlew test` compiles them all and release compiles
+# the same sources: `debug` in a module without product flavors, one
+# `<flavor>Debug` per flavor in one with them (the app's dev and store
+# editions, #1839). A variant directory an older build left behind is read
+# too, so after the variants change, run `./gradlew clean` first.
 CLASS_DIRS = (
     "build/classes/kotlin/main",
     "build/classes/java/main",
     "build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes",
+    "build/intermediates/built_in_kotlinc/*Debug/compile*DebugKotlin/classes",
     "build/intermediates/javac/debug/compileDebugJavaWithJavac/classes",
+    "build/intermediates/javac/*Debug/compile*DebugJavaWithJavac/classes",
 )
 
 # The D8 whose backport list says which calls end up rewritten in the APK.
@@ -307,8 +313,8 @@ def main() -> int:
     backports = d8_backports(sdk, min_sdk)
 
     failures: list[str] = []
-    ours: dict[str, ClassFile] = {}
-    module_of: dict[str, str] = {}
+    ours: dict[str, ClassFile] = {}          # by name, for resolving members
+    checked: list[tuple[str, ClassFile]] = []  # every copy, each flavor's
     mods = [m.lstrip(":").replace(":", "/")
             for m in INCLUDE_RE.findall(SETTINGS.read_text())]
     if not mods:
@@ -316,7 +322,9 @@ def main() -> int:
               file=sys.stderr)
         return 1
     for mod in mods:
-        files = [f for d in CLASS_DIRS for f in sorted((ANDROID / mod / d).rglob("*.class"))]
+        dirs = sorted({d for pattern in CLASS_DIRS
+                       for d in (ANDROID / mod).glob(pattern) if d.is_dir()})
+        files = [f for d in dirs for f in sorted(d.rglob("*.class"))]
         if not files:
             failures.append(
                 f"{mod}: no compiled main classes under any of {', '.join(CLASS_DIRS)} "
@@ -330,8 +338,11 @@ def main() -> int:
                                 f"this checker can read ({e})")
                 continue
             ours[cf.name] = cf
-            module_of[cf.name] = mod
-        print(f"{mod:16s} {len(files):5d} classes")
+            checked.append((mod, cf))
+        # The variants read, so a stale one shows: `main`, `debug`, `devDebug`...
+        variants = sorted({d.parts[-3] if d.parts[-5] == "intermediates"
+                           else "main" for d in dirs})
+        print(f"{mod:16s} {len(files):5d} classes  {', '.join(variants)}")
 
     def resolve(owner: str, member: str) -> int | None:
         """The API level a reference to `owner.member` needs: None when our
@@ -363,8 +374,8 @@ def main() -> int:
 
     found: list[tuple[str, str, str, str, int]] = []
     unused = {(c, r) for c, refs in GUARDED.items() for r in refs}
-    for name, cf in sorted(ours.items()):
-        top = name.split("$", 1)[0]
+    for mod, cf in checked:
+        top = cf.name.split("$", 1)[0]
         needs = [(c, class_needs(c)) for c in cf.classes
                  if c not in DESUGARED]
         needs += [(f"{owner}#{member}", resolve(owner, member))
@@ -376,7 +387,7 @@ def main() -> int:
             if ref in GUARDED.get(top, ()):
                 unused.discard((top, ref))
                 continue
-            found.append((module_of[name], top, cf.source, ref, level))
+            found.append((mod, top, cf.source, ref, level))
 
     for top, ref in sorted(unused):
         failures.append(f"GUARDED lists {ref} for {top}, which makes no such "

@@ -85,7 +85,7 @@ struct ShadowSeed
     float    dip_rad;          // and its dip, below the horizontal (#1590)
     uint8_t  have_declination;
     uint8_t  have_dip;         // dip_rad is the model's
-    uint8_t  restore;          // a flight restored after a reboot: start in flight from this state
+    uint8_t  restore;          // a flight restored after a reboot, or the filter's restart in flight: start in flight from this state
     uint8_t  start_gen;        // a new one on the pad (the flight computer started over): start again
     // a restored flight's accelerometer bias, the snapshot's (RawGnssShadow::
     // Config::restore_seed_bias): without it the filter restarts at zero and
@@ -306,6 +306,7 @@ struct ShadowPadStatus
     uint8_t settling;         //   pad survey: locked too briefly to survey
     uint8_t corrected;        //   pad survey: a correction ready
     uint8_t iono_source;      // RawGnssShadow::IonoSource (= PAD_IONO_*)
+    uint16_t iono_changes;    // the ionosphere's choices so far (Stats::iono_changes): the FC's height datum watches it
     uint8_t iono_age_known;
     int16_t iono_age_days;    // the broadcast parameters' age by the receiver's date
     float   corr_rms_m;       // the corrections' spread

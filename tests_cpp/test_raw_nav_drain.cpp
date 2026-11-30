@@ -4,9 +4,10 @@
 // real measurement stage (RawGnssMeasStage::addEphemeris). The store goes by
 // second of week alone, and the stage can refuse a copy weeks old only once
 // an epoch has named the receiver's week -- so a stored copy in the boot's
-// burst, queued before the first epoch, must wait for one. Without the wait
-// it is filed and placed as today's (the first test shows the failure the
-// wait prevents).
+// burst, queued before the first epoch, waits for one. Without the wait it
+// used to be filed and placed as today's; since #1792 the stage also checks
+// what was filed before an epoch named the week at that epoch, before the
+// epoch picks by it (the first test), so the wait is the second guard.
 //
 // The blocks are synthetic GPSNav blocks of a synthetic orbit, no real
 // satellite or place.
@@ -127,9 +128,10 @@ void pass(RawNavDrain::State& d, Queue& q, RawGnssMeasStage& st, const std::vect
 
 }  // namespace
 
-// The failure the wait prevents: the stage files a week-old copy offered
-// before any epoch, and then places the satellite by it at today's time.
-TEST(RawNavDrain, WithoutTheWaitAStoredCopyIsTakenAsToday)
+// What the wait prevented: the stage files a week-old copy offered before
+// any epoch. Since #1792 the first epoch to name the week drops it, before
+// that epoch places the satellite by it.
+TEST(RawNavDrain, WithoutTheWaitTheFirstEpochDropsAStoredCopy)
 {
     RawGnssMeasStage st;
     const std::vector<uint8_t> stale = gpsNav(orbit(5, kWeek - 1, kTow), kWeek - 1);
@@ -138,7 +140,8 @@ TEST(RawNavDrain, WithoutTheWaitAStoredCopyIsTakenAsToday)
     EXPECT_EQ(e.week, kWeek - 1);
     EXPECT_TRUE(st.addEphemeris(e));   // no week yet: not checked
     st.skip(epochAt(kWeek, kTow));
-    EXPECT_TRUE(st.hasEphemeris(GNSS_SYS_GPS, 5, kTow));   // a week-old orbit, used as today's
+    EXPECT_FALSE(st.hasEphemeris(GNSS_SYS_GPS, 5, kTow));   // before #1792: a week-old orbit, used as today's
+    EXPECT_EQ(st.stats().eph_bad, 1u);
 }
 
 // The boot's burst: a stored copy a week old and a current one, queued

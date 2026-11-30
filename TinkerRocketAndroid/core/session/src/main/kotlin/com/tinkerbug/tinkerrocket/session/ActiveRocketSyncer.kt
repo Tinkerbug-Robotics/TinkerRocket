@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.RollWaypoint
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
@@ -34,8 +35,13 @@ import java.util.UUID
  * Reconciles the connected rocket's own settings with the app's profile for
  * that airframe (#132, #915) — port of iOS ActiveRocketSyncer.swift.  The
  * ROCKET is source-of-truth on connect: it reports what it has, the app
- * adopts it into the profile bound to that board by `lastUsedUnitID`, and
- * nothing is written to the vehicle unless the user asks.
+ * adopts it into the board's settings set in the rocket it is in
+ * (docs/plans/rockets-and-devices.md), and nothing is written to the vehicle
+ * unless the user asks — or edited that set while the board was away: those
+ * groups ([RocketProfile.pendingGroups]) keep the app's values and are sent.
+ *
+ * A board in no rocket waits ([SyncState.NeedsRocket]) until the user puts it
+ * in one; moving the connected board to another rocket re-runs the connect.
  *
  * Why this way round (#915 reverses #132): the rocket persists essentially
  * its whole config in NVS and reloads it at boot, so it already remembers
@@ -56,6 +62,11 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         public data object Idle : SyncState          // not attached / base station
         public data object AwaitingSync : SyncState  // readback not in yet (#375)
         public data object NoProfile : SyncState
+        /**
+         * The board is in no rocket: nothing is read or sent until the user
+         * picks one (the setup sheet, or "Which rocket is <board> in?").
+         */
+        public data class NeedsRocket(val unitId: String, val boardName: String) : SyncState
         public data object Syncing : SyncState       // explicit whole-profile push in flight
         public data object Synced : SyncState        // profile and rocket agree on all reported
         /**
@@ -104,13 +115,20 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     public val sensorCalAdvisory: StateFlow<CalAdvisory> = _sensorCalAdvisory.asStateFlow()
 
     /**
-     * A profile previously flown on this board — suggested, never auto-applied.
-     * Since #915 binds the board's profile automatically this is normally null
-     * (the bound profile IS the active one, and this excludes the active id);
-     * it still fires if a second profile claims the same board.
+     * The settings set this attach reconciled: the board's set in the rocket
+     * it is in.  Null until then, and while the board is in no rocket.  Edits
+     * reach the board only through this set ([pushGroup]).
      */
-    private val _suggestedProfileId = MutableStateFlow<UUID?>(null)
-    public val suggestedProfileId: StateFlow<UUID?> = _suggestedProfileId.asStateFlow()
+    private val _boundSettingsId = MutableStateFlow<UUID?>(null)
+    public val boundSettingsId: StateFlow<UUID?> = _boundSettingsId.asStateFlow()
+
+    /**
+     * The groups the last connect pass sent because they were edited offline
+     * (or owed after a move): "Sent changes made offline: Pyro, PID".  Apart
+     * from [SyncState.Adopted], which names what was READ from the board.
+     */
+    private val _sentOfflineGroups = MutableStateFlow<List<ConfigGroup>>(emptyList())
+    public val sentOfflineGroups: StateFlow<List<ConfigGroup>> = _sentOfflineGroups.asStateFlow()
 
     /**
      * Setting groups the CONNECTED rocket does not report back, so the app
@@ -122,14 +140,6 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     private val _unreportedGroups = MutableStateFlow<List<String>>(emptyList())
     public val unreportedGroups: StateFlow<List<String>> = _unreportedGroups.asStateFlow()
 
-    /**
-     * Name of a profile this syncer created for a board it had never seen,
-     * seeded from the rocket's own reported settings (#915).  Surfaced as an
-     * info line so a silently-created profile is never a surprise.
-     */
-    private val _createdProfileName = MutableStateFlow<String?>(null)
-    public val createdProfileName: StateFlow<String?> = _createdProfileName.asStateFlow()
-
     private var session: DeviceSession? = null
     private var store: RocketProfileStore? = null
     private var jobs = mutableListOf<Job>()
@@ -138,13 +148,24 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     private var syncedTimer: Job? = null
 
     /**
-     * The profile id THIS syncer made active while binding the board.  The
-     * activeId collection is delivered on a later dispatcher turn, so it
-     * cannot tell our own bind from a user tap — without this, binding a
-     * board would push the profile straight back at the rocket, reinstating
-     * the exact #915 behaviour the bind exists to remove.
+     * The bound set had never been read from the board (factory defaults, no
+     * pending groups): it matches the rocket by construction once read, so
+     * every difference is the board's own settings arriving, not news.
+     * Reported as Synced, and the late one-shots stay quiet, as they did for a
+     * profile created from the readback before.
      */
-    private var selfSelectedProfileId: UUID? = null
+    private var readingNewSet = false
+
+    /**
+     * Groups sent this attach — pending at connect, edited live, or Send all:
+     * the late one-shot adopts (orientation, extras, camera, antenna) must not
+     * take the board's older report of them back over what was just sent,
+     * and the readback the session holds predates them.
+     */
+    private val protectedGroups = mutableSetOf<ConfigGroup>()
+
+    /** The map watch for the attached board, launched once per attach. */
+    private var mapWatchArmed = false
 
     /**
      * The orientation setting rides a LATER readback frame than the main
@@ -167,8 +188,8 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
 
     /**
      * The same for the GNSS antenna offset, adopted only from the flight
-     * computer ("antsrc":"fc").  Its job is kept apart so a profile switch
-     * and the user's own cmd 81 can cancel it (see [armAntennaAdopt]).  A
+     * computer ("antsrc":"fc").  Its job is kept apart so the user's own
+     * cmd 81 can cancel it (see [armAntennaAdopt]).  A
      * cmd 81 also sets the flag, so the one-shot is never armed after one.
      */
     private var antennaAdoptArmed = false
@@ -274,30 +295,9 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
             }
         }
 
-        // Push when the USER switches the active profile mid-connection.
-        jobs += scope.launch {
-            store.activeId.drop(1).collect {
-                val s = this@ActiveRocketSyncer.session ?: return@collect
-                if (!s.isConnected.value || s.isBaseStation) return@collect
-                // Our own bind, arriving late — not a user choice, so no push.
-                val mine = selfSelectedProfileId
-                if (mine != null && store.activeId.value == mine) {
-                    selfSelectedProfileId = null
-                    return@collect
-                }
-                selfSelectedProfileId = null
-                // Any other switch: the active profile is no longer the one
-                // reconciled at connect, so the flight computer's late
-                // antenna offset is not adopted into it.
-                antennaAdoptJob?.cancel()
-                _suggestedProfileId.value = null   // user has chosen
-                _createdProfileName.value = null
-                // Choosing a different profile for a CONNECTED rocket is the
-                // explicit "make this rocket fly these settings" act, so it
-                // still pushes — the one place #915 keeps the old behaviour.
-                pushProfileToRocket()
-            }
-        }
+        // The board's rocket is chosen by the board → rocket map, never by
+        // the active-profile id (#915's "a profile switch pushes" is now a
+        // move: RocketProfileStore.moveBoard, watched in onReadyToSync).
     }
 
     public fun detach() {
@@ -310,7 +310,9 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         attachedAsBaseStation = false
         magCalReadPending = false
         sensorCalReadPending = false
-        selfSelectedProfileId = null
+        readingNewSet = false
+        protectedGroups.clear()
+        mapWatchArmed = false
         orientAdoptArmed = false
         extrasAdoptArmed = false
         cameraAdoptArmed = false
@@ -319,8 +321,8 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         _syncState.value = SyncState.Idle
         _magCalAdvisory.value = CalAdvisory.None
         _sensorCalAdvisory.value = CalAdvisory.None
-        _suggestedProfileId.value = null
-        _createdProfileName.value = null
+        _boundSettingsId.value = null
+        _sentOfflineGroups.value = emptyList()
         _unreportedGroups.value = emptyList()
     }
 
@@ -328,55 +330,86 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         val s = session ?: return
         if (s.isBaseStation) return
         val st = store ?: return
-        bindProfileToBoard()
-        _suggestedProfileId.value = suggestedProfile(
-            st.profiles.value, st.activeId.value, s.identity.value.unitId,
-        )
-        adoptRocketConfig()
+        syncBoard()
+        // Step 7: the user moved the attached board (or put it in its first
+        // rocket) — run the connect again from finding its rocket.
+        // UNDISPATCHED, after syncBoard: the map value syncBoard itself may
+        // have just written is the one dropped, not a later move.
+        if (mapWatchArmed) return
+        mapWatchArmed = true
+        val unitId = s.identity.value.unitId
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            st.rocketOfBoardMap
+                .map { it[unitId] }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { rocketId ->
+                    val live = this@ActiveRocketSyncer.session ?: return@collect
+                    if (!live.isConnected.value || live.isBaseStation) return@collect
+                    // The map naming the rocket this attach is already bound
+                    // in (step 2's own fallback writing it) is not a move.
+                    if (rocketId != null && rocketId == boundProfile()?.rocketId) return@collect
+                    syncBoard()
+                }
+        }
+    }
+
+    /** Steps 2-6: find the board's rocket, bind its set, read and send. */
+    private fun syncBoard() {
+        val previous = boundProfile()
+        if (!bindToBoard()) return
+        // A move while attached: the groups sent this attach are on the board
+        // as the set it left had them, which the readback predates.
+        adoptRocketConfig(carryFrom = previous?.takeIf { it.id != _boundSettingsId.value })
     }
 
     /**
-     * Make the profile bound to the connected board the active one, creating
-     * one from the rocket's own settings if this board is new to the app.
+     * Find the board's rocket — the board → rocket map, else the newest set
+     * naming this board (which then sets the map) — and make the board's
+     * settings set in it the active one (created if missing).  No push: the
+     * read comes next.  False, with [SyncState.NeedsRocket], for a board in
+     * no rocket.
      *
-     * `lastUsedUnitID` was already a per-board binding; before #915 it only
-     * drove a suggestion the user had to accept while the *active* profile was
-     * pushed regardless.  Reading the binding instead of ignoring it is what
-     * lets the phone connect to any rocket in the field without changing it.
+     * Before rockets, `lastUsedUnitID` was an exclusive per-board binding
+     * (#915) and an unfamiliar board got a profile of its own here.  Now the
+     * user puts a new board in a rocket (the setup sheet), and a board can
+     * hold a set in several rockets; the map says which one it flies.
      */
-    private fun bindProfileToBoard() {
-        val s = session ?: return
-        val st = store ?: return
+    private fun bindToBoard(): Boolean {
+        val s = session ?: return false
+        val st = store ?: return false
         val unitId = s.identity.value.unitId
-        if (unitId.isEmpty()) return
+        if (unitId.isEmpty()) return false
 
-        // A store written by the buggy build can already hold TWO profiles
-        // claiming this board, and firstOrNull over a name-sorted list would
-        // pick alphabetically. Prefer the most recently updated — update() is
-        // the one funnel every edit, push and adoption goes through — and
-        // re-bind through st.bind so binding also releases the stale claim.
-        val claimants = st.profiles.value.filter { it.lastUsedUnitID == unitId }
-        val bound = claimants.maxByOrNull { it.updatedAtMs }
-        if (bound != null) {
-            if (claimants.size > 1) st.bind(bound.id, unitId)
-            if (st.activeId.value != bound.id) {
-                selfSelectedProfileId = bound.id
-                st.setActive(bound.id)
+        var rocketId = st.rocketOfBoard(unitId)?.id
+        if (rocketId == null) {
+            st.newestSetFor(unitId)?.rocketId?.let { rid ->
+                st.noteRocketOfBoard(unitId, rid)
+                rocketId = rid
             }
-            return
         }
-
-        // Board we have never seen: adopt it as its own profile.  Pushing the
-        // active profile here instead would be exactly the #915 failure —
-        // connect to an unfamiliar rocket, reconfigure it.
-        val name = s.identity.value.unitName?.takeIf { it.isNotEmpty() }
-            ?: "Rocket ${unitId.takeLast(4)}"
-        val created = st.add(name)
-        st.bind(created.id, unitId)
-        selfSelectedProfileId = created.id
-        st.setActive(created.id)
-        _createdProfileName.value = st.profiles.value.firstOrNull { it.id == created.id }?.name
+        val rid = rocketId
+        if (rid == null) {
+            _boundSettingsId.value = null
+            _sentOfflineGroups.value = emptyList()
+            val name = s.identity.value.unitName.ifEmpty { s.connectedDeviceName }
+            _syncState.value = SyncState.NeedsRocket(unitId, name)
+            return false
+        }
+        val set = st.addBoard(unitId, rid, boardName = s.identity.value.unitName.ifEmpty { null })
+        if (set == null) {
+            _boundSettingsId.value = null
+            _syncState.value = SyncState.NoProfile
+            return false
+        }
+        _boundSettingsId.value = set.id
+        if (st.activeId.value != set.id) st.setActive(set.id)
+        return true
     }
+
+    /** The set this attach reconciled ([boundSettingsId]), as it is now. */
+    private fun boundProfile(): RocketProfile? =
+        _boundSettingsId.value?.let { id -> store?.profile(id) }
 
     /**
      * Take the rocket's reported settings into the bound profile.  Nothing is
@@ -386,15 +419,15 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
      * antenna offset (see [armAntennaAdopt]), and adds the groups it changed
      * to an existing [SyncState.Adopted] instead of replacing it.
      */
-    private fun adoptRocketConfig(fromExtras: Boolean = false) {
+    private fun adoptRocketConfig(fromExtras: Boolean = false, carryFrom: RocketProfile? = null) {
         val s = session
         val st = store
         if (s == null || st == null || !s.isConnected.value) {
             _syncState.value = SyncState.Idle
             return
         }
-        val profile = st.activeProfile ?: run {
-            _syncState.value = SyncState.NoProfile
+        val profile = boundProfile() ?: run {
+            if (_syncState.value !is SyncState.NeedsRocket) _syncState.value = SyncState.NoProfile
             return
         }
         val cfg = s.rocketConfig.value ?: run {
@@ -404,10 +437,42 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
 
         _unreportedGroups.value = cfg.unreportedGroups
 
+        // Step 5: what was edited offline keeps the app's values; everything
+        // else is read from the board, rocket wins (#915).  The extras re-run
+        // keeps what this attach sent.
+        val pending = if (fromExtras) emptyList() else profile.pendingConfigGroups
+        if (!fromExtras) readingNewSet = profile.boardReadAtMs == null && pending.isEmpty()
+
         // The connect-time pass takes an "fc" antenna and an "oc" one arms
         // the late antenna adopt, so the extras re-run has none to take.
-        val result = adopt(profile, cfg, takeAntenna = !fromExtras)
-        if (result.changed.isNotEmpty()) st.update(profile.id) { result.profile }
+        val result = adopt(profile, cfg, takeAntenna = !fromExtras, keep = pending.toSet() + protectedGroups)
+        val read = carryFrom?.let { from ->
+            (protectedGroups - pending.toSet()).fold(result.profile) { p, g -> ConfigGroups.copy(g, from = from, to = p) }
+        } ?: result.profile
+        if (read != profile) st.update(profile.id) { read }
+
+        // #1775 meets the offline queue: a pyro config the rocket would refuse
+        // is held back (pushGroupFrames sends nothing), stays owed and kept
+        // against the board's later reports like the rest of the queue, and
+        // says so below rather than reading as sent. (iOS, the same.)
+        var heldPyroChannel: Int? = null
+        if (!fromExtras) {
+            // Then send the pending groups, in wire order, and nothing else is
+            // owed: the board holds this set now.  They are protected from
+            // the late one-shot adopts for the rest of the attach.
+            val sendFrom = boundProfile() ?: read
+            if (ConfigGroup.PYRO in pending) {
+                heldPyroChannel = PyroTriggerRule.firstRefused(pyroChannels(sendFrom))
+            }
+            val sent = if (heldPyroChannel != null) pending - ConfigGroup.PYRO else pending
+            pending.forEach { pushGroupFrames(s, sendFrom, it) }
+            protectedGroups += pending
+            _sentOfflineGroups.value = sent
+            st.markBoardRead(profile.id)
+            if (heldPyroChannel != null) {
+                st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.name)) }
+            }
+        }
 
         // What the connect-time pass and the late one-shots already said
         // stands; the extras re-run adds to it.
@@ -415,19 +480,20 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
             if (fromExtras) (_syncState.value as? SyncState.Adopted)?.groups.orEmpty() else emptyList()
         val groups = existing + result.changed.filter { it !in existing }
 
-        // A profile we just created from this same readback matches the rocket
-        // by construction — reporting its every factory-default field as
-        // "changed" would be noise.  createdProfileName covers it.
+        // A set never read before matches the rocket by construction once
+        // read — reporting its every factory-default field as "changed" would
+        // be noise.
         _syncState.value =
-            if (groups.isEmpty() || _createdProfileName.value != null) SyncState.Synced
+            if (groups.isEmpty() || readingNewSet) SyncState.Synced
             else SyncState.Adopted(groups)
+        heldPyroChannel?.let { _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) }
 
         armOrientationAdopt(s, cfg)
         armExtrasAdopt(s, cfg)
         armCameraAdopt(s, cfg)
         armAntennaAdopt(s, cfg)
 
-        syncCal(profile, s)
+        syncCal(boundProfile() ?: read, s)
     }
 
     /**
@@ -447,10 +513,12 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 .first()
             val st = this@ActiveRocketSyncer.store ?: return@launch
             if (!s.isConnected.value) return@launch
-            val profile = st.activeProfile ?: return@launch
+            // Sent this attach: the board's older report does not come back over it.
+            if (ConfigGroup.IMU_ORIENT in protectedGroups) return@launch
+            val profile = boundProfile() ?: return@launch
             if (profile.imuOrientSetting == setting) return@launch
             st.update(profile.id) { it.copy(imuOrientSetting = setting) }
-            if (_createdProfileName.value != null) return@launch
+            if (readingNewSet) return@launch
             val existing = (_syncState.value as? SyncState.Adopted)?.groups.orEmpty()
             if (GROUP_IMU_ORIENTATION !in existing) {
                 _syncState.value = SyncState.Adopted(existing + GROUP_IMU_ORIENTATION)
@@ -503,10 +571,11 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
             if (!s.isConnected.value) return@launch
             // The camera is verifiable now, whether or not the profile differs.
             _unreportedGroups.value = reported.unreportedGroups
-            val profile = st.activeProfile ?: return@launch
+            if (ConfigGroup.CAMERA in protectedGroups) return@launch
+            val profile = boundProfile() ?: return@launch
             if (profile.cameraType == reported.cameraType) return@launch
             st.update(profile.id) { it.copy(cameraType = reported.cameraType) }
-            if (_createdProfileName.value != null) return@launch
+            if (readingNewSet) return@launch
             val existing = (_syncState.value as? SyncState.Adopted)?.groups.orEmpty()
             if (GROUP_CAMERA !in existing) {
                 _syncState.value = SyncState.Adopted(existing + GROUP_CAMERA)
@@ -527,13 +596,13 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
      * the one-shot is spent.
      *
      * The user's act disarms it.  Any cmd 81 this attach ([pushGroup],
-     * [pushProfileToRocket], the push on a profile switch) cancels it, and
+     * [pushProfileToRocket], the pending send at connect or after a move) cancels it, and
      * one sent before it armed keeps it from arming: with the rail off the
      * cmd 81 waits in the out computer, and the flight computer's boot report
      * still carries its old value as "fc".  The id and offset check cannot
      * tell an untouched profile from one the user sent unchanged, or changed
-     * and set back, so it is kept only as a second guard.  A profile switch
-     * and a detach cancel the one-shot too.
+     * and set back, so it is kept only as a second guard.  A move to another
+     * rocket (a different set bound) and a detach leave it with nothing to write.
      *
      * The other writers of the antenna: the connect-time adoption, which runs
      * before this arms, takes an "fc" offset; the extras re-adopt
@@ -549,7 +618,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
      */
     private fun armAntennaAdopt(s: DeviceSession, cfg: RocketConfig) {
         if (cfg.antennaOffset == null || cfg.antennaOffsetFromFlightComputer || antennaAdoptArmed) return
-        val armedOn = store?.activeProfile ?: return
+        val armedOn = boundProfile() ?: return
         val armedId = armedOn.id
         val armedOffset = armedOn.antennaOffset
         antennaAdoptArmed = true
@@ -561,12 +630,13 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 .first()
             val st = this@ActiveRocketSyncer.store ?: return@launch
             if (!s.isConnected.value) return@launch
-            val profile = st.activeProfile ?: return@launch
-            // Another profile, or this one edited since: the user's value stands.
+            if (ConfigGroup.ANTENNA_OFFSET in protectedGroups) return@launch
+            val profile = boundProfile() ?: return@launch
+            // Another set (the board moved), or this one edited since: the user's value stands.
             if (profile.id != armedId || profile.antennaOffset != armedOffset) return@launch
             if (profile.antennaOffset == reported) return@launch
             st.update(profile.id) { it.withAntennaOffset(reported) }
-            if (_createdProfileName.value != null) return@launch
+            if (readingNewSet) return@launch
             val existing = (_syncState.value as? SyncState.Adopted)?.groups.orEmpty()
             if (GROUP_ANTENNA_OFFSET !in existing) {
                 _syncState.value = SyncState.Adopted(existing + GROUP_ANTENNA_OFFSET)
@@ -587,8 +657,8 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     }
 
     /**
-     * Write the whole active profile to the connected rocket.  This is the old
-     * #132 connect-time behaviour, kept as a deliberate user action:
+     * Write the board's whole settings set to the connected rocket.  This is
+     * the old #132 connect-time behaviour, kept as a deliberate user action:
      * provisioning a fresh board, cloning a known-good setup onto a
      * replacement computer, or making the unreported groups true after editing
      * them offline.
@@ -600,24 +670,36 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
             _syncState.value = SyncState.Idle
             return
         }
-        val profile = st.activeProfile ?: run {
-            _syncState.value = SyncState.NoProfile
+        // Only the set this attach reconciled: the board's own, in the rocket
+        // it is in.  Before that (still reading, or in no rocket) there is
+        // nothing that is this board's to send.
+        val profile = boundProfile() ?: run {
+            if (_syncState.value !is SyncState.NeedsRocket) _syncState.value = SyncState.NoProfile
             return
         }
 
         _syncState.value = SyncState.Syncing
 
         ConfigGroup.entries.forEach { pushGroupFrames(s, profile, it) }
+        protectedGroups += ConfigGroup.entries
 
         syncCal(profile, s)
 
-        // This profile now owns this board — and it has to own it EXCLUSIVELY,
-        // or the next connect resolves the tie by name instead of by choice.
-        st.bind(profile.id, s.identity.value.unitId)
+        // The board holds this whole set now: nothing is owed.
+        st.markBoardRead(profile.id)
+
+        // #1775: the PYRO group held back a config the rocket would refuse (a
+        // channel left mid-edit, or one adopted from a record saved before the
+        // check). Everything else went; say the deployment settings did not,
+        // rather than Synced. (iOS pushProfileToRocket, same text.)
+        syncedTimer?.cancel()
+        PyroTriggerRule.firstRefused(pyroChannels(profile))?.let {
+            _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it))
+            return
+        }
 
         // Optimistic (no per-command ack on this link); hold "syncing"
         // briefly so the badge is visible.
-        syncedTimer?.cancel()
         syncedTimer = scope.launch {
             delay(SYNCED_DELAY_MS)
             if (_syncState.value == SyncState.Syncing) _syncState.value = SyncState.Synced
@@ -625,19 +707,29 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     }
 
     /**
-     * Push ONE group of the active profile — settings self-apply (#144):
-     * an edit reaches a connected rocket immediately, never waits behind an
-     * Apply button.  No-op when detached / disconnected / base station; the
-     * offline edit rides out on the next connect via the whole-profile push.
-     * Call on the fleet dispatcher; doesn't touch syncState (a field edit
-     * while Synced stays Synced).
+     * Push ONE group of the bound set — settings self-apply (#144): an edit
+     * reaches a connected rocket immediately, never waits behind an Apply
+     * button.  No-op when detached / disconnected / base station / not bound
+     * (still reading, or the board is in no rocket); an edit made without
+     * the board goes through [RocketProfileStore.updateOffline] instead and
+     * rides out at the next connect as a pending group.  Call on the fleet
+     * dispatcher; doesn't touch syncState (a field edit while Synced stays
+     * Synced).
      */
     public fun pushGroup(group: ConfigGroup) {
         val s = session ?: return
-        val profile = store?.activeProfile ?: return
+        val profile = boundProfile() ?: return
         if (!s.isConnected.value || s.isBaseStation) return
         pushGroupFrames(s, profile, group)
+        protectedGroups += group
     }
+
+    private fun pyroChannels(profile: RocketProfile): List<PyroChannelConfig> = listOf(
+        PyroChannelConfig(profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
+        PyroChannelConfig(profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
+        PyroChannelConfig(profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
+        PyroChannelConfig(profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
+    )
 
     private fun pushGroupFrames(s: DeviceSession, profile: RocketProfile, group: ConfigGroup) {
         when (group) {
@@ -709,18 +801,20 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 disarmAntennaAdopt()
             }
             ConfigGroup.PYRO -> {
-                val channels = listOf(
-                    PyroChannelConfig(profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
-                    PyroChannelConfig(profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
-                    PyroChannelConfig(profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
-                    PyroChannelConfig(profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
-                )
-                s.sendCommandFrame(Commands.pyroConfig(channels))
-                // iOS applyPyroConfig step 3, from the ONE source the push
-                // used: the firmware never echoes config_pyro after a write,
-                // so without this the dashboard tiles show the last readback
-                // until the next connect.
-                s.mirrorPyroConfig(channels)
+                val channels = pyroChannels(profile)
+                // #1775: never a config the rocket would refuse (iOS
+                // sendPyroConfig holds it back the same way). The out computer
+                // would refuse the frame and keep what it holds, and the mirror
+                // below would first paint the refused value onto the tiles.
+                // Settings shows the channel's range in red meanwhile.
+                if (!PyroTriggerRule.anyRefused(channels)) {
+                    s.sendCommandFrame(Commands.pyroConfig(channels))
+                    // iOS applyPyroConfig step 3, from the ONE source the push
+                    // used: the firmware never echoes config_pyro after a write,
+                    // so without this the dashboard tiles show the last readback
+                    // until the next connect.
+                    s.mirrorPyroConfig(channels)
+                }
             }
         }
     }
@@ -763,7 +857,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     public fun importRocketCalIntoActiveProfile(nowMs: Long) {
         val s = session ?: return
         val st = store ?: return
-        val profile = st.activeProfile ?: return
+        val profile = boundProfile() ?: return
         val status = s.magCalStatus.value ?: return
         if (status.subType != MagCalSubType.APPLIED) return
         // The board tag is the whole point of storing the cal, and the identity
@@ -813,7 +907,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     private fun snapshotSensorCal(status: SensorCalStatus, nowMs: Long): Boolean {
         val s = session ?: return false
         val st = store ?: return false
-        val profile = st.activeProfile ?: return false
+        val profile = boundProfile() ?: return false
         if (!status.valid) return false
         val unitId = s.identity.value.unitId
         if (unitId.isEmpty()) return false
@@ -1035,11 +1129,16 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
          * [takeAntenna] false: the profile keeps its GNSS antenna offset and
          * the group is not named, whatever the rocket reported — the extras
          * re-adopt's call, every time (see [armAntennaAdopt]).
+         *
+         * [keep]: groups whose fields keep the profile's values and are not
+         * named — edited offline and about to be sent, or sent this attach
+         * (docs/plans/rockets-and-devices.md, step 5).
          */
         public fun adopt(
             profile: RocketProfile,
             cfg: RocketConfig,
             takeAntenna: Boolean = true,
+            keep: Set<ConfigGroup> = emptySet(),
         ): AdoptionResult {
             var p = profile
             val changed = mutableListOf<String>()
@@ -1296,7 +1395,9 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 }
             }
 
-            return AdoptionResult(p, changed)
+            if (keep.isEmpty()) return AdoptionResult(p, changed)
+            for (g in keep) p = ConfigGroups.copy(g, from = profile, to = p)
+            return AdoptionResult(p, changed.filter { ConfigGroups.ofAdoptionLabel(it) !in keep })
         }
 
         /**
@@ -1413,15 +1514,5 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 cal.calibratedOnUnitID == deviceUnitId -> CalAction.Push(sensor = cal)
                 else -> CalAction.WarnMismatch(cal.calibratedOnUnitID, deviceUnitId)
             }
-
-        /** A profile previously flown on [unitId] other than the active one. */
-        public fun suggestedProfile(
-            profiles: List<RocketProfile>,
-            active: UUID?,
-            unitId: String,
-        ): UUID? {
-            if (unitId.isEmpty()) return null
-            return profiles.firstOrNull { it.lastUsedUnitID == unitId && it.id != active }?.id
-        }
     }
 }

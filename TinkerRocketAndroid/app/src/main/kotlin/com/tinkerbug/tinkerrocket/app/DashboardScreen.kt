@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -128,6 +129,14 @@ fun DashboardScreen(
                     fleetScope = container.fleetScope,
                     onBack = { onTool(null) },
                 )
+            }
+            return
+        }
+        // docs/plans/rockets-and-devices.md: the Rockets screens, from the
+        // header's rocket button; the connected rocket's sync section on top.
+        "rockets" -> {
+            if (container != null) {
+                RocketsNavigator(container = container, session = session, onBack = { onTool(null) })
             }
             return
         }
@@ -233,6 +242,9 @@ private fun DeviceDashboardContent(
     val simLaunched by session.simLaunched.collectAsState()
     val onPad = telemetry.state == "READY" || telemetry.state == "PRELAUNCH"
     val groundTestActive by session.groundTestActive.collectAsState()
+    // What this rocket's board has (AppEdition.kt): a Beetle has no fins to
+    // test, and the store edition shows no fin tools at all.
+    val features = rememberFeatures(session)
     // #1061: the rocket's REPORTED sim bit OR the local launch latch. The
     // latch alone dies on a BLE reconnect (a new DeviceSession per reconnect),
     // which would make the Stop control vanish mid-sim; telemetry keeps the
@@ -272,6 +284,22 @@ private fun DeviceDashboardContent(
                 syncer?.let {
                     val syncState by it.syncState.collectAsState()
                     SyncStateLine(syncState)
+                }
+                // docs/plans/rockets-and-devices.md: the rocket this board flies
+                // in; opens the Rockets screen with its sync section on top.
+                if (profileStore != null && container != null) {
+                    val map by profileStore.rocketOfBoardMap.collectAsState()
+                    val rocketList by profileStore.rockets.collectAsState()
+                    val rocketName = map[identity.unitId]?.let { rid -> rocketList.firstOrNull { it.id == rid }?.name }
+                    TextButton(
+                        onClick = { onTool("rockets") },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            rocketName?.let { "Rocket: $it ›" } ?: "Rockets ›",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
             // Voice + disconnect moved to ConnectedTopBar (iOS toolbar
@@ -376,7 +404,8 @@ private fun DeviceDashboardContent(
         // GTV Blue, 2026-11-01: the app showed station-keeping on and the
         // flight computer flew with it off.  This is the flight computer's own
         // word against the active profile (GuidanceStateCheck).
-        if (profileStore != null) {
+        // Guidance flies the fins: no line for a board without them.
+        if (profileStore != null && features.finControl) {
             val profileList by profileStore.profiles.collectAsState()
             val activeId by profileStore.activeId.collectAsState()
             GuidanceStateLine(
@@ -561,8 +590,8 @@ private fun DeviceDashboardContent(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Rocket power", style = MaterialTheme.typography.titleMedium)
                 when {
-                    !hasTelemetry -> Text("Waiting for telemetry — power state unknown")
-                    poweringOn -> Text("Powering on… (flushing flight log)")
+                    !hasTelemetry -> Text("Power state unknown until telemetry arrives.")
+                    poweringOn -> Text("Powering on…")
                     telemetry.pwrPinOn -> Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -593,6 +622,7 @@ private fun DeviceDashboardContent(
             directOrientationMode = imuOrientMode,
             directGnssReceiver = identity.fcGnss,
             phoneLocation = phoneLocation,
+            showsRailCurrent = features.railCurrent,
             // #1042: never point the arrow at a rocket other than the
             // focused one — the fix carries its rocketId for this.
             rocketFix = lastFix?.takeIf { it.rocketId == focusRocketId },
@@ -617,13 +647,34 @@ private fun DeviceDashboardContent(
                             color = tr.statusWarn,
                         )
                         Text(
-                            "This flight is simulated — the rocket is not moving.",
+                            "Simulated flight. The rocket is not moving.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
                         "Stop sim", tr.statusWarn, { session.stopSimulation() },
+                    )
+                }
+            }
+        }
+
+        // Store edition (AppEdition.kt): it supports the Beetle only. Anything
+        // else still connects and shows its telemetry, but its board-specific
+        // screens are hidden, so say why.
+        if (!features.boardSupported) {
+            com.tinkerbug.tinkerrocket.app.theme.TrCard {
+                Column {
+                    Text(
+                        "Flight computer not supported",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = tr.statusWarn,
+                    )
+                    Text(
+                        "This app supports the Beetle only. " +
+                            "Settings and tools for this flight computer are hidden.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -646,8 +697,7 @@ private fun DeviceDashboardContent(
                             color = tr.statusWarn,
                         )
                         Text(
-                            "The fins are being driven by the flight controller. " +
-                                "Keep clear.",
+                            "Fins move with live sensors. Keep clear.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -659,7 +709,7 @@ private fun DeviceDashboardContent(
             }
         }
 
-        RocketStatusCards(telemetry, session.isBaseStation, dataStatus, dataAgeMs)
+        RocketStatusCards(telemetry, session.isBaseStation, dataStatus, dataAgeMs, features.camera)
 
         // Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Badge ladder per
         // tile:
@@ -865,21 +915,27 @@ private fun DeviceDashboardContent(
                         // iOS's third term, !groundTestActive, has no Android equivalent
                         // yet -- the Ground Test screen is not ported -- so it is
                         // vacuously satisfied rather than omitted by oversight.
-                        com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
-                            "Servo test", tr.servoTest, { onTool("servo") },
-                            enabled = onPad && !simLaunched && !groundTestActive,
-                        )
+                        // Servo Test and Ground Test move the fins: boards with
+                        // fin servos only (AppFeatures.finControl).
+                        if (features.finControl) {
+                            com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
+                                "Servo test", tr.servoTest, { onTool("servo") },
+                                enabled = onPad && !simLaunched && !groundTestActive,
+                            )
+                        }
                         // #1084: cmds 15/16, direct links only — the base
                         // station has no dispatch for them, so on a relay link
                         // this would be a tap that goes nowhere (iOS hides it
                         // there for the same reason). Same three gates as iOS's
                         // canStartGroundTest.
-                        com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
-                            if (groundTestActive) "Stop test" else "Ground test",
-                            if (groundTestActive) tr.statusWarn else tr.servoTest,
-                            { session.setGroundTestActive(!groundTestActive) },
-                            enabled = groundTestActive || (onPad && !simLaunched),
-                        )
+                        if (features.finControl) {
+                            com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
+                                if (groundTestActive) "Stop test" else "Ground test",
+                                if (groundTestActive) tr.statusWarn else tr.servoTest,
+                                { session.setGroundTestActive(!groundTestActive) },
+                                enabled = groundTestActive || (onPad && !simLaunched),
+                            )
+                        }
                         com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
                             "Mag cal", tr.myDevices, { onTool("magcal") })
                         // #1059: the on-pad gyro + high-g calibration, beside the
@@ -953,6 +1009,8 @@ internal fun RocketTelemetryCards(
     directGnssReceiver: String? = null,
     phoneLocation: PhoneLocationManager? = null,
     rocketFix: com.tinkerbug.tinkerrocket.session.LastValidRocketFix? = null,
+    /** Whether the Rail Current card can show (AppFeatures.railCurrent). */
+    showsRailCurrent: Boolean = true,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // iOS section order (screenshots 2026-07-31): the summary sits right
@@ -982,7 +1040,7 @@ internal fun RocketTelemetryCards(
         )
         // #850: rail currents belong with the live telemetry, not only on the
         // pre-power-on screen — a stalling servo is watched WHILE it runs.
-        if (telemetry.camCurrent != null || telemetry.servoCurrent != null) {
+        if (showsRailCurrent && (telemetry.camCurrent != null || telemetry.servoCurrent != null)) {
             RailPowerCard(telemetry)
         }
         // Orientation source is picked strictly by link type (iOS
@@ -1025,12 +1083,14 @@ internal fun RocketStatusCards(
     isBaseStation: Boolean,
     dataStatus: TelemetryData.DataStatus,
     dataAgeMs: Long,
+    /** Whether the rocket's board has a camera port (AppFeatures.camera). */
+    showsCamera: Boolean = true,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Status card (iOS StatusFlagsView port): camera + logging badges,
         // active file, BS silence-close countdown.  Before the flag chips —
         // the iOS order (StatusFlagsView, then FlightEventFlagsView).
-        StatusCard(telemetry, isBaseStation)
+        StatusCard(telemetry, isBaseStation, showsCamera)
 
         // Flight event flags.  No LOG chip — the Status card above owns
         // logging (re-converged with iOS 2026-07-30).
@@ -1143,7 +1203,7 @@ internal fun DirectionToRocketCard(
                 !permission && approximateOnly -> {
                     Text(
                         "Precise location is off. Approximate location can be " +
-                            "about a kilometer out, too far to walk to the rocket by.",
+                            "~1 km out, too far to find the rocket.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1153,8 +1213,7 @@ internal fun DirectionToRocketCard(
                 }
                 !permission -> {
                     Text(
-                        "Location permission is needed to show direction " +
-                            "and distance to the rocket.",
+                        "Allow location to show direction and distance to the rocket.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1220,6 +1279,8 @@ private fun SyncStateLine(state: com.tinkerbug.tinkerrocket.session.ActiveRocket
             "profile: reading rocket" to tr.statusWarn
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NoProfile ->
             "profile: none active" to MaterialTheme.colorScheme.onSurfaceVariant
+        is com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NeedsRocket ->
+            "rocket: none — choose one" to tr.statusWarn
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.Syncing ->
             "profile: sending…" to MaterialTheme.colorScheme.onSurfaceVariant
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.Synced ->
@@ -1485,13 +1546,13 @@ private fun StatusBadge(label: String, active: Boolean) {
  * which is why the LOG chip left when this card arrived.
  */
 @Composable
-private fun StatusCard(telemetry: TelemetryData, isBaseStation: Boolean) {
+private fun StatusCard(telemetry: TelemetryData, isBaseStation: Boolean, showsCamera: Boolean = true) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Status", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                StatusBadge("Camera", telemetry.cameraRecording)
+                if (showsCamera) StatusBadge("Camera", telemetry.cameraRecording)
                 StatusBadge(
                     if (isBaseStation) "Rocket log" else "Logging",
                     telemetry.rocketLoggingActive,
@@ -1540,13 +1601,17 @@ private fun ReadinessBanner(
     val color = if (held) tr.statusIdle else when (readiness) {
         TelemetryData.FlightReadiness.READY -> tr.statusOk
         TelemetryData.FlightReadiness.CAUTION -> tr.statusWarn
-        TelemetryData.FlightReadiness.NOT_READY -> tr.statusBad
+        TelemetryData.FlightReadiness.NOT_READY, TelemetryData.FlightReadiness.LANDED,
+        TelemetryData.FlightReadiness.LANDED_SIM -> tr.statusBad
+        TelemetryData.FlightReadiness.IN_FLIGHT -> tr.statusIdle
         TelemetryData.FlightReadiness.UNKNOWN -> tr.statusIdle
     }
     val glyph = if (held) "…" else when (readiness) {
         TelemetryData.FlightReadiness.READY -> "✓"
         TelemetryData.FlightReadiness.CAUTION -> "⚠"
-        TelemetryData.FlightReadiness.NOT_READY -> "✕"
+        TelemetryData.FlightReadiness.NOT_READY, TelemetryData.FlightReadiness.LANDED,
+        TelemetryData.FlightReadiness.LANDED_SIM -> "✕"
+        TelemetryData.FlightReadiness.IN_FLIGHT -> "↑"
         TelemetryData.FlightReadiness.UNKNOWN -> "…"
     }
     Row(
@@ -1581,6 +1646,9 @@ internal fun ControlsCard(
     /** The base station's own SD log toggle; off in a relayed rocket's section. */
     showBaseStationLog: Boolean = session.isBaseStation,
 ) {
+    // A relayed rocket names no board, so on a base station link the edition
+    // decides (AppFeatures with a null board).
+    val showsCamera = rememberFeatures(session).camera
     val focus by session.focusRocketId.collectAsState()
     // #1650: the section's own rocket — bare on a direct link, the cmd-50
     // envelope to ITS rocket id on a relay.  Without a section (a base
@@ -1609,15 +1677,18 @@ internal fun ControlsCard(
                 // app and the OC disagree about the current state (a "start"
                 // tap stopping the camera — bench 2026-08-16).
                 val cam = telemetry.cameraRecording
-                Button(
-                    onClick = {
-                        send?.invoke(
-                            com.tinkerbug.tinkerrocket.protocol.Commands.cameraToggleWithState(!cam),
-                        )
-                    },
-                    enabled = send != null,
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (cam) "Stop camera" else "Start camera") }
+                // Boards with a camera port only (AppFeatures.camera).
+                if (showsCamera) {
+                    Button(
+                        onClick = {
+                            send?.invoke(
+                                com.tinkerbug.tinkerrocket.protocol.Commands.cameraToggleWithState(!cam),
+                            )
+                        },
+                        enabled = send != null,
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (cam) "Stop camera" else "Start camera") }
+                }
 
                 val log = telemetry.rocketLoggingActive
                 Button(
@@ -1748,16 +1819,15 @@ internal fun StorageCard(
             }
             if (bsUnmounted) {
                 Text(
-                    "Base station storage is not mounted — nothing will be logged. " +
+                    "Storage not mounted, so nothing is logged. " +
                         "Power-cycle the base station.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.orientWarn,
                 )
             } else if (bsOnFallbackFlash) {
                 Text(
-                    "External NAND not mounted — logging to internal flash. " +
-                        "Capacity is ~2 MB instead of 512 MB. Power-cycle the base " +
-                        "station before flying.",
+                    "External NAND not mounted. Logging to internal flash " +
+                        "(~2 MB, not 512 MB). Power-cycle the base station before flying.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.orientWarn,
                 )
@@ -1876,9 +1946,8 @@ private fun GnssAbsentBanner() {
             )
         }
         Text(
-            "Flying on baro + IMU only: no position or ground track, landing " +
-                "prediction and guidance are off. Apogee, deployment and " +
-                "landing detection are unaffected.",
+            "No position, landing prediction or guidance. " +
+                "Apogee, deployment and landing detection still work.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -2164,9 +2233,8 @@ private fun SignalCard(
                 // protocol.
                 telemetry.sizeDrops?.takeIf { it > 0 }?.let { drops ->
                     Text(
-                        "Protocol mismatch: $drops packets dropped — the rocket " +
-                            "and base station were flashed from different builds; " +
-                            "re-flash both",
+                        "Protocol mismatch: $drops packets dropped. " +
+                            "Flash the rocket and base station from the same build.",
                         style = MaterialTheme.typography.bodySmall,
                         // #1093: caution rung, matching iOS's orange + triangle
                         // rather than a hard red error for a protocol mismatch.
@@ -2185,10 +2253,9 @@ private fun SignalCard(
 internal fun netidDropsLine(drops: Int?, trackingHealthy: Boolean): Pair<String, Boolean>? {
     val n = drops?.takeIf { it > 0 } ?: return null
     return if (trackingHealthy) {
-        "Hearing $n packets from other networks (another pair nearby is normal)" to false
+        "Hearing $n packets from other networks. Normal if another pair is nearby." to false
     } else {
-        "NetID mismatch: $n packets dropped — a device is on the wrong network ID " +
-            "(see Settings ▸ Network)" to true
+        "Network ID mismatch: $n packets dropped. Check Settings ▸ Network." to true
     }
 }
 

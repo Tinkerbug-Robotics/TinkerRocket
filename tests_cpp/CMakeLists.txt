@@ -59,6 +59,75 @@ target_include_directories(test_servo_control PRIVATE
 target_link_libraries(test_servo_control GTest::gtest_main)
 gtest_discover_tests(test_servo_control)
 
+# ---------- test_fin_eject_policy ----------
+# #1768: once the eject occurs (the deployment detected, or a deployment charge
+# fired) the fins' pulse train is cut, then the servo rail, for the rest of the
+# flight (flight_computer/main/fin_eject_policy.h); flown with the real
+# TR_ServoControl (LEDC duty recorded by the host shim).
+add_executable(test_fin_eject_policy test_fin_eject_policy.cpp
+    ${LIB_DIR}/TR_ServoControl_ledc_mult/TR_ServoControl_ledc_mult.cpp
+    ${LIB_DIR}/TR_PID/TR_PID.cpp
+)
+target_include_directories(test_fin_eject_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_ServoControl_ledc_mult
+    ${LIB_DIR}/TR_PID
+    ${LIB_DIR}/../projects/flight_computer/main   # fin_eject_policy.h only
+)
+target_link_libraries(test_fin_eject_policy GTest::gtest_main)
+gtest_discover_tests(test_fin_eject_policy)
+
+# ---------- test_restore_control_policy ----------
+# #1769: after an FC reboot in flight the fins hold neutral until the restored
+# filter's velocity is trusted, and angle mode stays off (flight_computer/main/
+# restore_control_policy.h); the real RawNavAdapter and GpsInsEKF after a
+# restore, and a restored flight with the real TR_ServoControl.
+add_executable(test_restore_control_policy test_restore_control_policy.cpp
+    ${LIB_DIR}/TR_ServoControl_ledc_mult/TR_ServoControl_ledc_mult.cpp
+    ${LIB_DIR}/TR_PID/TR_PID.cpp
+    ${LIB_DIR}/TR_GpsInsEKF/TR_GpsInsEKF.cpp
+    ${LIB_DIR}/TR_GeoMag/TR_GeoMag.cpp
+    ${LIB_DIR}/TR_RawGnssEKF/TR_RawGnssEKF.cpp
+    ${LIB_DIR}/TR_RawGnssEKF/TR_RawGnssCarrier.cpp
+)
+target_include_directories(test_restore_control_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_ServoControl_ledc_mult
+    ${LIB_DIR}/TR_PID
+    ${LIB_DIR}/TR_GpsInsEKF
+    ${LIB_DIR}/TR_GeoMag
+    ${LIB_DIR}/TR_RawGnssEKF
+    ${LIB_DIR}/TR_RawGnssShadow
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+    ${LIB_DIR}/../projects/flight_computer/main   # restore_control_policy.h, raw_nav_adapter.h
+)
+# the adapter as the V10's raw images build it (its hold over a stop in flight)
+target_compile_definitions(test_restore_control_policy PRIVATE
+    TR_RAW_NAV_MOSAIC=1 TR_RAW_NAV_SDR=1 TR_RAW_NAV_PX1105R=1)
+target_link_libraries(test_restore_control_policy GTest::gtest_main)
+gtest_discover_tests(test_restore_control_policy)
+
+# ---------- test_servo_pad_policy ----------
+# #1770: with servo control off a servo test's stop still settles to neutral
+# and relaxes, and the #363 failsafe stows (flight_computer/main/
+# servo_pad_policy.h); a pad session and flight with the real TR_ServoControl.
+add_executable(test_servo_pad_policy test_servo_pad_policy.cpp
+    ${LIB_DIR}/TR_ServoControl_ledc_mult/TR_ServoControl_ledc_mult.cpp
+    ${LIB_DIR}/TR_PID/TR_PID.cpp
+)
+target_include_directories(test_servo_pad_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_ServoControl_ledc_mult
+    ${LIB_DIR}/TR_PID
+    ${LIB_DIR}/../projects/flight_computer/main   # servo_pad_policy.h only
+)
+target_link_libraries(test_servo_pad_policy GTest::gtest_main)
+gtest_discover_tests(test_servo_pad_policy)
+
 # ---------- test_roll_path_parity ----------
 # The FC mixes roll-only control in two places — the ground test via
 # TR_ControlMixer, the flight via TR_ServoControl — so this links both and
@@ -222,6 +291,35 @@ target_include_directories(test_kinematic_checks PRIVATE
 )
 target_link_libraries(test_kinematic_checks GTest::gtest_main)
 gtest_discover_tests(test_kinematic_checks)
+
+# ---------- test_baro_stuck_vote ----------
+# #1764: a barometer judged stuck casts no apogee vote for the rest of the
+# flight (GnssAscentGate::baroVotes), with the real TR_KinematicChecks and
+# GnssAscentGate wired as main.cpp's kinematics block wires them.
+add_executable(test_baro_stuck_vote test_baro_stuck_vote.cpp
+    ${LIB_DIR}/TR_KinematicChecks/TR_KinematicChecks.cpp
+)
+target_include_directories(test_baro_stuck_vote PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_KinematicChecks
+)
+target_link_libraries(test_baro_stuck_vote GTest::gtest_main)
+gtest_discover_tests(test_baro_stuck_vote)
+
+# ---------- test_gnss_fix_policy ----------
+# #1763: a receiver that loses its fix but keeps sending records drops out of
+# the apogee vote as a silent one does (flight_computer/main/gnss_fix_policy.h,
+# against the real TR_KinematicChecks above the barometer's range).
+add_executable(test_gnss_fix_policy test_gnss_fix_policy.cpp
+    ${LIB_DIR}/TR_KinematicChecks/TR_KinematicChecks.cpp
+)
+target_include_directories(test_gnss_fix_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_KinematicChecks
+    ${LIB_DIR}/../projects/flight_computer/main   # gnss_fix_policy.h only
+)
+target_link_libraries(test_gnss_fix_policy GTest::gtest_main)
+gtest_discover_tests(test_gnss_fix_policy)
 
 # ---------- test_iis2mdc_poll_gate ----------
 # The IIS2MDC attempt gate (#1111): a failed read advances the gate like a
@@ -509,6 +607,35 @@ target_link_libraries(test_imu_drain_window GTest::gtest_main)
 gtest_discover_tests(test_imu_drain_window)
 
 # ---------- test_orientation ----------
+# #1755 / #1734: the pad orientation estimator on a swaying rail, the
+# thrust-axis check's window, and burnout read along the measured thrust axis
+# in a right, reversed and lateral frame (real TR_Orientation + BurnoutDetector.h).
+add_executable(test_orientation_sway test_orientation_sway.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_orientation_sway PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_Orientation
+    ${LIB_DIR}/TR_KinematicChecks
+    ${LIB_DIR}/TR_RocketComputerTypes              # SNAP_B2R_* for the snapshot verdict
+    ${LIB_DIR}/../projects/flight_computer/main   # thrust_axis_policy.h only
+)
+target_link_libraries(test_orientation_sway GTest::gtest_main)
+gtest_discover_tests(test_orientation_sway)
+
+# ---------- test_mount_health_policy ----------
+# #1755: the apps' "Mounting" dot: on AUTO, whether a still pad window
+# confirmed the frame in the last 30 s (flight_computer
+# main/mount_health_policy.h, pure; SensorHealthState from the types header).
+add_executable(test_mount_health_policy test_mount_health_policy.cpp)
+target_include_directories(test_mount_health_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # mount_health_policy.h only
+)
+target_link_libraries(test_mount_health_policy GTest::gtest_main)
+gtest_discover_tests(test_mount_health_policy)
+
 # Board→rocket mounting orientation utilities (discrete 24-code set,
 # quaternion round-trips, gravity nose snap, pad attitude init).
 add_executable(test_orientation test_orientation.cpp
@@ -530,6 +657,90 @@ target_include_directories(test_orientation PRIVATE
 target_compile_definitions(test_orientation PRIVATE TR_BOARD_V9=1)
 target_link_libraries(test_orientation GTest::gtest_main)
 gtest_discover_tests(test_orientation)
+
+# ---------- test_orient_auto_policy ----------
+# #1785: on AUTO, a board mounted along an axis keeps it on a rail up to 20 deg
+# (flight_computer/main/orient_auto_policy.h), run with the real TR_Orientation
+# at the rails the issue names; and guidance refuses the exact frame
+# (guidance_gate_policy.h).
+add_executable(test_orient_auto_policy test_orient_auto_policy.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_orient_auto_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_Orientation
+    ${LIB_DIR}/../projects/flight_computer/main   # orient_auto_policy.h, guidance_gate_policy.h
+)
+target_link_libraries(test_orient_auto_policy GTest::gtest_main)
+gtest_discover_tests(test_orient_auto_policy)
+
+# ---------- test_frame_restart_policy ----------
+# #1784: after a frame change on the pad the navigation filter starts again at
+# once from the held fix (flight_computer/main/frame_restart_policy.h), once
+# the gyro ring has refilled in the new frame and the rocket is at rest; with
+# the real nav_start::RestWatch, a re-snap just before ignition.
+add_executable(test_frame_restart_policy test_frame_restart_policy.cpp)
+target_include_directories(test_frame_restart_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes              # RocketState, for nav_start_policy.h
+    ${LIB_DIR}/../projects/flight_computer/main   # frame_restart_policy.h, nav_start_policy.h
+)
+target_link_libraries(test_frame_restart_policy GTest::gtest_main)
+gtest_discover_tests(test_frame_restart_policy)
+
+# ---------- test_guided_clock_policy ----------
+# #1786: when guidance comes back after a drop-out, the guided branch's step
+# starts over (flight_computer/main/guided_clock_policy.h) for the guidance law
+# and the roll PID; a model of the branch on the real TR_PID.
+add_executable(test_guided_clock_policy test_guided_clock_policy.cpp
+    ${LIB_DIR}/TR_PID/TR_PID.cpp
+)
+target_include_directories(test_guided_clock_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_PID
+    ${LIB_DIR}/../projects/flight_computer/main   # guided_clock_policy.h
+)
+target_link_libraries(test_guided_clock_policy GTest::gtest_main)
+gtest_discover_tests(test_guided_clock_policy)
+
+# ---------- test_ublox_link_watch ----------
+# #1787: a u-blox that goes silent is set up again
+# (TR_GNSSReceiverUBlox_Serial/ublox_link_watch.h); a model of the GNSS poll
+# task with a receiver whose supply blips.
+add_executable(test_ublox_link_watch test_ublox_link_watch.cpp)
+target_include_directories(test_ublox_link_watch PRIVATE
+    ${LIB_DIR}/TR_GNSSReceiverUBlox_Serial   # ublox_link_watch.h only
+)
+target_link_libraries(test_ublox_link_watch GTest::gtest_main)
+gtest_discover_tests(test_ublox_link_watch)
+
+# ---------- test_mag_reference_policy ----------
+# #1788: the magnetometer's reference field is the model's at the pad datum, or
+# none (flight_computer/main/mag_reference_policy.h); a degraded start with the
+# real GpsInsEKF and TR_GeoMag.
+add_executable(test_mag_reference_policy test_mag_reference_policy.cpp
+    ${LIB_DIR}/TR_GpsInsEKF/TR_GpsInsEKF.cpp
+    ${LIB_DIR}/TR_GeoMag/TR_GeoMag.cpp
+)
+target_include_directories(test_mag_reference_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_GpsInsEKF
+    ${LIB_DIR}/TR_GeoMag
+    ${LIB_DIR}/../projects/flight_computer/main   # mag_reference_policy.h
+)
+target_link_libraries(test_mag_reference_policy GTest::gtest_main)
+gtest_discover_tests(test_mag_reference_policy)
+
+# ---------- test_eph_week_check ----------
+# #1792: whether an ephemeris is the receiver's today, its week counted
+# (TR_RawGnssShadow/eph_week_check.h), RTCM's week of transmission included.
+add_executable(test_eph_week_check test_eph_week_check.cpp)
+target_include_directories(test_eph_week_check PRIVATE
+    ${LIB_DIR}/TR_RawGnssShadow
+    ${LIB_DIR}/TR_GNSSRaw/include
+)
+target_link_libraries(test_eph_week_check GTest::gtest_main)
+gtest_discover_tests(test_eph_week_check)
 
 # ---------- test_lora_band_policy (#1143) ----------
 # The module's matched band, which IDENTITY reports and nothing enforced.
@@ -605,6 +816,45 @@ gtest_discover_tests(test_tr_flightlog_core
     PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd2g"
     TEST_SUFFIX ".gd2g")
 gtest_discover_tests(test_tr_flightlog_core
+    PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd1g"
+    TEST_SUFFIX ".gd1g")
+
+# ---------- test_flight_log_end_policy (#1782) ----------
+# A sim Stop on the pad, or an END_FLIGHT before the log opened, finalized the
+# flight the OC prepared at PRELAUNCH, with the last closed session's byte
+# count over erased blocks. An end request now ends the log only while it is
+# logging. Run against the real TR_FlightLog on the fake NAND, at the three
+# geometries.
+add_executable(test_flight_log_end_policy
+    test_flight_log_end_policy.cpp
+    fakes/fake_nand_backend.cpp
+    ${LIB_DIR}/TR_FlightLog/TR_FlightLog.cpp
+    ${LIB_DIR}/TR_FlightLog/BlockStateBitmap.cpp
+    ${LIB_DIR}/TR_FlightLog/FlightIndex.cpp
+    ${LIB_DIR}/TR_FlightLog/TR_NandBackend_esp.cpp
+    ${LIB_DIR}/TR_FlightLog/NvsBitmapStore.cpp
+    ${LIB_DIR}/CRC/CRC.cpp
+    ${LIB_DIR}/CRC/CRC8.cpp
+    ${LIB_DIR}/CRC/CRC12.cpp
+    ${LIB_DIR}/CRC/CRC16.cpp
+    ${LIB_DIR}/CRC/CRC32.cpp
+    ${LIB_DIR}/CRC/CRC64.cpp
+    ${LIB_DIR}/CRC/CrcFastReverse.cpp
+    ${LIB_DIR}/CRC/FastCRC32.cpp
+)
+target_include_directories(test_flight_log_end_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_FlightLog/include
+    ${LIB_DIR}/CRC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_flight_log_end_policy GTest::gtest_main Threads::Threads)
+gtest_discover_tests(test_flight_log_end_policy)
+gtest_discover_tests(test_flight_log_end_policy
+    PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd2g"
+    TEST_SUFFIX ".gd2g")
+gtest_discover_tests(test_flight_log_end_policy
     PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd1g"
     TEST_SUFFIX ".gd1g")
 
@@ -785,6 +1035,19 @@ target_include_directories(test_bs_battery_soc PRIVATE
 target_link_libraries(test_bs_battery_soc GTest::gtest_main)
 gtest_discover_tests(test_bs_battery_soc)
 
+# ---------- test_bs_cell_current ----------
+# The Tinker-Base V2's INA230 reads discharge positive; the base station
+# reports charge positive. bs_cell_current.h flips it once and adds the shunt
+# drop back onto the bus voltage; pinned here because a sign error reads as a
+# plausible number.
+add_executable(test_bs_cell_current test_bs_cell_current.cpp)
+target_include_directories(test_bs_cell_current PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_cell_current GTest::gtest_main)
+gtest_discover_tests(test_bs_cell_current)
+
 # ---------- test_bs_pack_sense_policy ----------
 # Host-side test for the base-station flight-pack sense (#714): the two
 # dividers on the charger jack (PosADC whole pack, MidADC cell 1) into pack
@@ -881,18 +1144,19 @@ target_include_directories(test_bs_download_policy PRIVATE
 target_link_libraries(test_bs_download_policy GTest::gtest_main)
 gtest_discover_tests(test_bs_download_policy)
 
-# ---------- test_bs_board_map (x3) ----------
+# ---------- test_bs_board_map (x5) ----------
 # #835 items 1/2/4: board_v3.h claimed an external NAND, a fuel gauge and no
 # LoRa power gate — none of which match the netlist. Nothing asserted the board
 # headers against anything, so all three claims stood. Built once per board so a
-# claim has to survive being stated on every board (4 = the Tinker-Base);
-# TR_BS_BOARD picks the header exactly as the firmware build does.
-foreach(BSREV 1 2 3 4)
+# claim has to survive being stated on every board (4 = the Tinker-Base, 5 =
+# its V2); TR_BS_BOARD picks the header exactly as the firmware build does.
+foreach(BSREV 1 2 3 4 5)
     add_executable(test_bs_board_map_v${BSREV} test_bs_board_map.cpp)
     target_compile_definitions(test_bs_board_map_v${BSREV} PRIVATE TR_BS_BOARD=${BSREV})
     target_include_directories(test_bs_board_map_v${BSREV} PRIVATE
         ${SHIM_DIR}
         ${LIB_DIR}/TR_RocketComputerTypes
+        ${LIB_DIR}/TR_INA230   # TR_INA230_Cal.h: the V5 CAL check
         ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
     )
     target_link_libraries(test_bs_board_map_v${BSREV} GTest::gtest_main)
@@ -1237,6 +1501,37 @@ target_include_directories(test_snapshot_tail_scan PRIVATE
 target_link_libraries(test_snapshot_tail_scan GTest::gtest_main)
 gtest_discover_tests(test_snapshot_tail_scan)
 
+# ---------- test_orphan_tail (#1717) ----------
+# The OC's quick way to the last snapshot of a flight a reboot cut off, before
+# the deferred scan has indexed it: real TR_FlightLog over the fake NAND at
+# both page geometries, checked against the scan-then-tail-scan answer.
+add_executable(test_orphan_tail
+    test_orphan_tail.cpp
+    fakes/fake_nand_backend.cpp
+    ${LIB_DIR}/TR_FlightLog/TR_FlightLog.cpp
+    ${LIB_DIR}/TR_FlightLog/BlockStateBitmap.cpp
+    ${LIB_DIR}/TR_FlightLog/FlightIndex.cpp
+    ${LIB_DIR}/TR_FlightLog/TR_NandBackend_esp.cpp
+    ${LIB_DIR}/TR_FlightLog/NvsBitmapStore.cpp
+    ${LIB_DIR}/CRC/CRC.cpp
+    ${LIB_DIR}/CRC/CRC8.cpp
+    ${LIB_DIR}/CRC/CRC12.cpp
+    ${LIB_DIR}/CRC/CRC16.cpp
+    ${LIB_DIR}/CRC/CRC32.cpp
+    ${LIB_DIR}/CRC/CRC64.cpp
+    ${LIB_DIR}/CRC/CrcFastReverse.cpp
+    ${LIB_DIR}/CRC/FastCRC32.cpp
+)
+target_include_directories(test_orphan_tail PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_FlightLog/include
+    ${LIB_DIR}/TR_LogToFlash
+    ${LIB_DIR}/CRC
+)
+target_link_libraries(test_orphan_tail GTest::gtest_main)
+gtest_discover_tests(test_orphan_tail)
+
 # ---------- test_flight_snapshot_answer ----------
 # The OC's answer to the FC's boot-time GET_FLIGHT_SNAPSHOT: how the FC reads
 # it (flight_snapshot_answer.h, shared) and when the OC may say "no flight"
@@ -1261,6 +1556,55 @@ target_include_directories(test_flight_snapshot_answer PRIVATE
 )
 target_link_libraries(test_flight_snapshot_answer GTest::gtest_main)
 gtest_discover_tests(test_flight_snapshot_answer)
+
+# ---------- test_snapshot_reseed (#1717) ----------
+# The OC's boot re-seed after a reset of its own: the RTC copy of its snapshot
+# cache (snapshot_rtc_copy.h) and what it does with a flight a reboot cut off,
+# found on NAND before the deferred scan indexed it (snapshot_reseed_policy.h).
+add_executable(test_snapshot_reseed
+    test_snapshot_reseed.cpp
+    ${LIB_DIR}/CRC/CRC.cpp
+    ${LIB_DIR}/CRC/CRC8.cpp
+    ${LIB_DIR}/CRC/CRC12.cpp
+    ${LIB_DIR}/CRC/CRC16.cpp
+    ${LIB_DIR}/CRC/CRC32.cpp
+    ${LIB_DIR}/CRC/CRC64.cpp
+    ${LIB_DIR}/CRC/CrcFastReverse.cpp
+    ${LIB_DIR}/CRC/FastCRC32.cpp
+)
+target_include_directories(test_snapshot_reseed PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/CRC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_snapshot_reseed GTest::gtest_main)
+gtest_discover_tests(test_snapshot_reseed)
+
+# ---------- test_landed_clear (#1779) ----------
+# The FC's LANDED snapshot clear is retried until it is in the I2S queue,
+# ahead of END_FLIGHT (landed_sends_policy.h), and the OC, given END_FLIGHT
+# while its cache still reads INFLIGHT, marks the cache and its RTC copy
+# LANDED (snapshot_end_flight_policy.h).
+add_executable(test_landed_clear
+    test_landed_clear.cpp
+    ${LIB_DIR}/CRC/CRC.cpp
+    ${LIB_DIR}/CRC/CRC8.cpp
+    ${LIB_DIR}/CRC/CRC12.cpp
+    ${LIB_DIR}/CRC/CRC16.cpp
+    ${LIB_DIR}/CRC/CRC32.cpp
+    ${LIB_DIR}/CRC/CRC64.cpp
+    ${LIB_DIR}/CRC/CrcFastReverse.cpp
+    ${LIB_DIR}/CRC/FastCRC32.cpp
+)
+target_include_directories(test_landed_clear PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/CRC
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+)
+target_link_libraries(test_landed_clear GTest::gtest_main)
+gtest_discover_tests(test_landed_clear)
 
 # ---------- test_snapshot_replay_filter (#383, #846) ----------
 # Which of the FC's 10 Hz SNAPSHOT_MSG frames the OC keeps: DMA replays are
@@ -1353,6 +1697,21 @@ target_include_directories(test_flight_token_policy PRIVATE
 )
 target_link_libraries(test_flight_token_policy GTest::gtest_main)
 gtest_discover_tests(test_flight_token_policy)
+
+# ---------- test_sim_token_retire_policy (#1781) ----------
+# A sim that the operator stops, or that the landing hold gives up, drops the
+# FC to READY with the flight token still INFLIGHT; a pack pulled then made the
+# next connect power the FC on. The OC remembers a sim's INFLIGHT phase and
+# clears the token at the next READY, after the launch-edge write. Pure header
+# in the OC project, run against the token's tier-2 verdict.
+add_executable(test_sim_token_retire_policy test_sim_token_retire_policy.cpp)
+target_include_directories(test_sim_token_retire_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_sim_token_retire_policy GTest::gtest_main)
+gtest_discover_tests(test_sim_token_retire_policy)
 
 # ---------- test_token_page_policy (#1659) ----------
 # The launch-edge flight-token write must be a plain NVS append, never the
@@ -1459,6 +1818,31 @@ target_include_directories(test_pyro_fault_trip_policy PRIVATE
 )
 target_link_libraries(test_pyro_fault_trip_policy pyro_timing_fc GTest::gtest_main)
 gtest_discover_tests(test_pyro_fault_trip_policy)
+
+# ---------- test_pyro_restore_policy (#1760) ----------
+# A channel that had started to fire when the FC reset is spent: the snapshot
+# records it as started from its settle on (sent on the pass it leaves Idle),
+# and the restore keeps it off. Pinned to the FC's own settle and pulse.
+add_executable(test_pyro_restore_policy test_pyro_restore_policy.cpp)
+target_include_directories(test_pyro_restore_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${LIB_DIR}/../projects/flight_computer/main
+)
+target_link_libraries(test_pyro_restore_policy pyro_timing_fc GTest::gtest_main)
+gtest_discover_tests(test_pyro_restore_policy)
+
+# ---------- test_nav_start_policy (#1762) ----------
+# The navigation filter's start without GNSS on every receiver: a receiver that
+# failed bring-up starts degraded at once, one that answers but never fixes
+# 2 min after boot or when armed; the review's three routes; the old rule.
+add_executable(test_nav_start_policy test_nav_start_policy.cpp)
+target_include_directories(test_nav_start_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main
+)
+target_link_libraries(test_nav_start_policy GTest::gtest_main)
+gtest_discover_tests(test_nav_start_policy)
 
 # ---------- test_flush_iter_ledger (#510) ----------
 # Host-side test for the flush-task per-iteration accounting: section sums,
@@ -1634,8 +2018,15 @@ foreach(BOARD V5 V7 V8 V9 V10 M2)
     target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_BOARD_${BOARD}=1)
     # A board header refuses a build without the driver seams its parts need
     # (flight_computer/CMakeLists.txt sets them for the firmware).
+    # A receiver define each board's FC builds with: the V9's and V10's one
+    # image (TR_GNSS_AUTO_RAW, which drives every receiver; the V9 also flies
+    # other images) and the Beetle V2's PX1105R driver, so the FC's side names
+    # what that FC can report (#1797 compares the two sides' names).
     if(BOARD STREQUAL "V10")
-        target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_MAG_DRIVER_QMC5883P=1)
+        target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_MAG_DRIVER_QMC5883P=1
+            TR_GNSS_DRIVER_AUTO=1 TR_GNSS_AUTO_RAW=1)
+    elseif(BOARD STREQUAL "V9")
+        target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_GNSS_DRIVER_AUTO=1 TR_GNSS_AUTO_RAW=1)
     elseif(BOARD STREQUAL "M2")
         target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_GNSS_DRIVER_PX1105R=1)
     endif()
@@ -1672,6 +2063,17 @@ foreach(BOARD V9 V10 M2)
     target_link_libraries(test_oc_board_map_${BOARD} GTest::gtest_main)
     gtest_discover_tests(test_oc_board_map_${BOARD} TEST_PREFIX "${BOARD}.")
 endforeach()
+# The Tinker-Beetle V3: the M2 map with TR_BEETLE_V3, whose INA230 ALERT drives
+# the hardware arm trip, so no Mask/Enable word may carry CNVR.
+add_executable(test_oc_board_map_M3 test_oc_board_map.cpp)
+target_compile_definitions(test_oc_board_map_M3 PRIVATE TR_BOARD_M2=1 TR_BEETLE_V3=1)
+target_include_directories(test_oc_board_map_M3 PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_oc_board_map_M3 GTest::gtest_main)
+gtest_discover_tests(test_oc_board_map_M3 TEST_PREFIX "M3.")
 
 # ---------- test_test_mode_gate_policy (#1137 item 5) ----------
 add_executable(test_test_mode_gate_policy test_test_mode_gate_policy.cpp)
@@ -1917,6 +2319,37 @@ target_include_directories(test_raw_nav_choice PRIVATE
 )
 target_link_libraries(test_raw_nav_choice GTest::gtest_main)
 gtest_discover_tests(test_raw_nav_choice)
+
+# ---------- test_beetle_v2_raw_floor ----------
+# #1772: the Beetle V2's raw-GNSS filter start check (config.h with TR_BOARD_M2
+# and TR_GNSS_DRIVER_PX1105R; raw_nav_policy.h roomForFlightTask): room for the
+# flight task's stack beside the filter's, not the ESP32-P4's 56 KB floor.
+add_executable(test_beetle_v2_raw_floor test_beetle_v2_raw_floor.cpp)
+target_include_directories(test_beetle_v2_raw_floor PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main
+)
+target_compile_definitions(test_beetle_v2_raw_floor PRIVATE TR_BOARD_M2=1 TR_GNSS_DRIVER_PX1105R=1)
+target_link_libraries(test_beetle_v2_raw_floor GTest::gtest_main)
+gtest_discover_tests(test_beetle_v2_raw_floor)
+
+# ---------- test_sensor_bringup_retry ----------
+# #1773: a sensor's bounded bring-up (TR_Sensor_Collector/sensor_bringup_retry.h):
+# the MMC5983MA tried three times in about 2 s, then given up, where it used to
+# retry forever inside setup_fc.
+add_executable(test_sensor_bringup_retry test_sensor_bringup_retry.cpp)
+target_include_directories(test_sensor_bringup_retry PRIVATE ${LIB_DIR}/TR_Sensor_Collector)
+target_link_libraries(test_sensor_bringup_retry GTest::gtest_main)
+gtest_discover_tests(test_sensor_bringup_retry)
+
+# ---------- test_sensor_core_prio (#1798) ----------
+# The sensor core's task priorities: the raw filter's epoch builder above the
+# idle task and below the filter, every other task in its old order.
+add_executable(test_sensor_core_prio test_sensor_core_prio.cpp)
+target_include_directories(test_sensor_core_prio PRIVATE ${LIB_DIR}/TR_Sensor_Collector)
+target_link_libraries(test_sensor_core_prio GTest::gtest_main)
+gtest_discover_tests(test_sensor_core_prio)
 
 # ---------- test_sdr_board_config ----------
 # The V10's SDR raw-nav image's switches (config.h with TR_BOARD_V10 and
@@ -2249,6 +2682,65 @@ target_include_directories(test_pad_survey PRIVATE
 target_link_libraries(test_pad_survey GTest::gtest_main)
 gtest_discover_tests(test_pad_survey)
 
+# ---------- test_pad_average ----------
+# #1783: the pad average the survey measures against
+# (flight_computer/main/pad_average.h): a sim's reset opens a sim's freeze
+# again with its fixes kept, and restarts a real flight's, a restored flight's
+# or a rig replay's; and the average, its scatter and its span.
+add_executable(test_pad_average test_pad_average.cpp)
+target_include_directories(test_pad_average PRIVATE
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_average.h only
+)
+target_link_libraries(test_pad_average GTest::gtest_main)
+gtest_discover_tests(test_pad_average)
+
+# ---------- test_pad_datum_floor ----------
+# #834 item 4: when the pad datum may back the GNSS main-deploy backstop
+# (flight_computer/main/pad_datum_floor.h, config.h's floor as the V10 board's
+# GNSS-board image builds it): 300 fixes on every receiver, or 30 spanning
+# 30 s from one whose fix comes once a second, the GNSS board, whose 2-minute
+# datum holds about 121 and never armed it; and the snapshot byte that keeps
+# the backstop's own height datum (the receiver's) across a reboot.
+add_executable(test_pad_datum_floor test_pad_datum_floor.cpp)
+target_include_directories(test_pad_datum_floor PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main
+)
+target_compile_definitions(test_pad_datum_floor PRIVATE TR_BOARD_V10=1 TR_MAG_DRIVER_QMC5883P=1
+    TR_GNSS_DRIVER_SDR=1 TR_EPH_CAPACITY=128)
+target_link_libraries(test_pad_datum_floor GTest::gtest_main)
+gtest_discover_tests(test_pad_datum_floor)
+
+# ---------- test_gnss_geoid_policy ----------
+# #1790: the geoid separation each receiver's fix heights take
+# (TR_RocketComputerTypes/gnss_geoid_policy.h: the mosaic-G5's own, a known 0
+# for the PX1105R and the gnss-sdr-dev board, none for the others), and the
+# pad average it lets fill (flight_computer/main/pad_average.h addFix).
+add_executable(test_gnss_geoid_policy test_gnss_geoid_policy.cpp)
+target_include_directories(test_gnss_geoid_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_average.h only
+)
+target_link_libraries(test_gnss_geoid_policy GTest::gtest_main)
+gtest_discover_tests(test_gnss_geoid_policy)
+
+# ---------- test_pad_datum_iono_policy ----------
+# The raw-GNSS filter's height above the pad gets a height datum of its own
+# when its ionosphere (its source, or its model chosen anew) changes on the pad
+# and the change holds, started over once more after the filter has followed
+# it (flight_computer/main/pad_datum_iono_policy.h); the pad datum, modelled
+# beside it, untouched; the cases #1790's review named.
+add_executable(test_pad_datum_iono_policy test_pad_datum_iono_policy.cpp)
+target_include_directories(test_pad_datum_iono_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes              # PAD_IONO_*
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_datum_iono_policy.h
+)
+target_link_libraries(test_pad_datum_iono_policy GTest::gtest_main)
+gtest_discover_tests(test_pad_datum_iono_policy)
+
 # ---------- test_heading_fit ----------
 # gnss_raw::HeadingFit: the heading from thrust against GNSS velocity, as a
 # batch fit on the raw Doppler -- any seed heading and the lateral biases from
@@ -2505,6 +2997,19 @@ target_include_directories(test_main_deploy_gate PRIVATE
 target_link_libraries(test_main_deploy_gate GTest::gtest_main)
 gtest_discover_tests(test_main_deploy_gate)
 
+# ---------- test_pyro_config_gate (#1775) ----------
+# The pyro channel config's acceptance check, shared by the FC (apply, boot
+# load, pad health bits) and the OC (command 34, boot load). Pure header in
+# TR_RocketComputerTypes; the deploy gate shows what the refused altitudes do.
+add_executable(test_pyro_config_gate test_pyro_config_gate.cpp)
+target_include_directories(test_pyro_config_gate PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_KinematicChecks
+)
+target_link_libraries(test_pyro_config_gate GTest::gtest_main)
+gtest_discover_tests(test_pyro_config_gate)
+
 # ---------- test_gnss_ascent_gate (owner's rule 2026-09-26) ----------
 # GNSS is held out of the EKF and the apogee vote from launch until, after
 # burnout, its altitude has agreed with the barometer (or, when the barometer
@@ -2559,6 +3064,36 @@ target_include_directories(test_recovery_arm_gate PRIVATE
 )
 target_link_libraries(test_recovery_arm_gate GTest::gtest_main)
 gtest_discover_tests(test_recovery_arm_gate)
+
+# ---------- test_restored_burnout (#1776) ----------
+# A flight restored from a snapshot with no burnout (the flight token's
+# launch-edge frame, #1717) latches burnout once the recovery arm gate is Open
+# and this boot's own sensors show it past thrust, so a section hanging nose-up
+# under the drogue reaches the apogee vote. Driven with the real kinematic
+# checks, the live burnout detector and the main-deploy gate at 1 kHz.
+add_executable(test_restored_burnout test_restored_burnout.cpp
+    ${LIB_DIR}/TR_KinematicChecks/TR_KinematicChecks.cpp
+)
+target_include_directories(test_restored_burnout PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_KinematicChecks
+)
+target_link_libraries(test_restored_burnout GTest::gtest_main)
+gtest_discover_tests(test_restored_burnout)
+
+# ---------- test_restore_clock (#1777) ----------
+# A restore in flight rebases the flight's times on this boot's start, so the
+# setup before the restore stays in the flight's clock: a time-after-apogee
+# channel still owed fires late only by the snapshot's age and the reset, never
+# early. Driven with the real recovery arm gate and its apogee hand-over.
+add_executable(test_restore_clock test_restore_clock.cpp)
+target_include_directories(test_restore_clock PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${LIB_DIR}/../projects/flight_computer/main
+    ${LIB_DIR}/TR_KinematicChecks
+)
+target_link_libraries(test_restore_clock GTest::gtest_main)
+gtest_discover_tests(test_restore_clock)
 
 # ---------- test_modem_config_ack (#835 item 7) ----------
 add_executable(test_modem_config_ack test_modem_config_ack.cpp)
@@ -2762,6 +3297,22 @@ target_include_directories(test_landed_lockout_policy PRIVATE
 target_link_libraries(test_landed_lockout_policy GTest::gtest_main)
 gtest_discover_tests(test_landed_lockout_policy)
 
+# ---------- test_sim_flag_run (#1774) ----------
+# The OC believes NSF_SIM_ACTIVE only once ten frames in a row carry it. The
+# real CRC and NonSensorData layout make the issue's frame (flags bit 7 and
+# payload byte 6 bit 6 flipped, which the CRC-16 misses), and both OC policies
+# that read the flag, arm consent and the landed lockout, are fed the stream
+# around it. Pure headers in the OC project.
+add_executable(test_sim_flag_run test_sim_flag_run.cpp)
+target_include_directories(test_sim_flag_run PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_I2C_Interface
+)
+target_link_libraries(test_sim_flag_run GTest::gtest_main)
+gtest_discover_tests(test_sim_flag_run)
+
 # ---------- test_fc_reboot_display_policy ----------
 # What the direct BLE link shows while the FC reboots and the OC stays up: a
 # ground state reads as a fresh boot, a flight phase is kept. Another FC-only
@@ -2780,6 +3331,26 @@ gtest_discover_tests(test_fc_reboot_display_policy)
 # registers its own tests in tests_cpp/v9raw/<piece>.cmake, so pieces built at
 # the same time never edit this file. Each .cmake uses LIB_DIR and SHIM_DIR as
 # the targets above do.
+# ---------- test_px1105r_epoch_tag ----------
+# #1771: the PX1105R's raw epochs on the FC's clock, each 0xE5 a sample of the
+# time sync's line at its frame's first byte (Px1105rRawEpoch.h frameStartUs,
+# arrivalUs), through a simulated 921600-baud wire, the real SkyTraq frame
+# parser and GnssTimeSync, the signal count dropping and coming back.
+add_executable(test_px1105r_epoch_tag test_px1105r_epoch_tag.cpp
+    ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqBinary.cpp
+    ${LIB_DIR}/TR_GNSSReceiverLC86_Serial/GnssTimeSync.cpp
+)
+target_include_directories(test_px1105r_epoch_tag PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial
+    ${LIB_DIR}/TR_GNSSReceiverLC86_Serial
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_px1105r_epoch_tag GTest::gtest_main)
+gtest_discover_tests(test_px1105r_epoch_tag)
+
 # ---------- test_skytraq_binary / test_skytraq_link ----------
 # The PX1105R's binary stream (TR_GNSSReceiverPX1105R_Serial/SkyTraqBinary.cpp:
 # framing, resync, the 0xE5 / 0xDF / 0xE7 decoders on its own frames,

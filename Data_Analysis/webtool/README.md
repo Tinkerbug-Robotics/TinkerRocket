@@ -66,7 +66,10 @@ It is the headline read. Summary card (apogee,
   max speed, max thrust acceleration, peak shock, time to apogee, flight time,
   landing distance and bearing), a 3D flight path on satellite imagery, then interactive
   charts running position -> velocity -> acceleration, roll control, apogee
-  detection, stability, per-sensor sample rates and log health. No static
+  detection, stability, per-sensor sample rates and log health. A log with
+  detailed GNSS data (the receiver's own measurement epochs: RTCM3 MSM,
+  Septentrio SBF, SkyTraq 0xE5, or a u-blox satellite list) also gets GNSS
+  Signal: every satellite's C/N0 as a waterfall, the whole log and the ascent. No static
   figures, no raw JSON dump, no parser stats.
 
 ### Flight log
@@ -98,6 +101,21 @@ report and, by default, the flight's own files (the `.bin`, its `.json` and any
 base-station log; the flight's `.csv` is derived from the `.bin` and left out).
 Clearing the site's data deletes them, which is why publishing and CSV export
 exist.
+
+**Regenerate report** runs a saved flight's own files through the analysis the
+page now carries and replaces its report: the way a flight saved before an
+update gets that update. `app.js` owns the one worker and hands the flight log a
+runner (`logui.setAnalyzer`) that sends its progress to the caller's status line
+instead of the Analyze page's panels, waits for the engine (starting it if this
+page never opened Analyze) and for any run already going. `flightlog.applyFacts`
+decides what moves: the log's columns (results, computer, and date and pad when
+the new analysis finds them) take the new analysis, so the entry agrees with the
+report it shows; the flyer's columns stay as typed; the id never moves, since it
+is the store key and the public folder. A published flight is re-published with
+the new report. **Regenerate all reports** does every flight that kept its
+`.bin`, one at a time, and lists any that failed. A flight saved without its
+files cannot be made again; analyzing its files on the Analyze page and saving
+over it does the same thing.
 
 #### Public logs
 

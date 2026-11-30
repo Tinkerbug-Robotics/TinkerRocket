@@ -451,7 +451,7 @@ nonisolated extension SdrAlignStatus {
     var movedText: String? {
         guard onSavedRotation else { return nil }
         if movedDeg > Self.movedWarnDeg {
-            return String(format: "The GNSS board sits %.1f° off its saved mounting: did it move since its faces were measured? Measure the six faces again.", Double(movedDeg))
+            return String(format: "The GNSS board sits %.1f° off its saved mounting. If it moved, measure the six faces again.", Double(movedDeg))
         }
         return String(format: "On the saved mounting, %.2f° off it here", Double(movedDeg))
     }
@@ -459,7 +459,7 @@ nonisolated extension SdrAlignStatus {
     /// Whole and calibrated, but not good enough for the save to go by itself.
     var poorFitText: String? {
         guard isComplete, !isGoodToSave else { return nil }
-        return String(format: "Not saved by itself: %d poses, the worst %.2f° off, the fit %.3f m/s² rms. Measure the faces again, or save it as it is.",
+        return String(format: "Not saved automatically: %d poses, worst %.2f° off, fit %.3f m/s² rms. Measure the faces again, or save it anyway.",
                       poses.count, Double(residDeg), Double(calRms))
     }
 }
@@ -509,6 +509,6 @@ nonisolated extension BoardAlignFlow.Again {
     /// "The flight computer's calibration moved by X +15.60 mg, ...".
     var text: String {
         let parts = (0..<3).map { "\(AccelSixFace.axisNames[$0]) \(AccelCalStatus.mg(Double(move[$0])))" }
-        return "The flight computer's calibration moved (\(parts.joined(separator: ", "))), and the GNSS board calibrates against it: measure the six faces once more for the board."
+        return "The flight computer's calibration moved (\(parts.joined(separator: ", "))). Measure the six faces again for the GNSS board."
     }
 }

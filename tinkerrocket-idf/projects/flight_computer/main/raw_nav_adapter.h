@@ -234,6 +234,7 @@ public:
         mag_ref_ut_ = std::sqrt(ned_uT[0] * ned_uT[0] + ned_uT[1] * ned_uT[1] + ned_uT[2] * ned_uT[2]);
         mag_ref_valid_ = std::isfinite(mag_ref_ut_) && mag_ref_ut_ > 20.0f && mag_ref_ut_ < 70.0f;
         mag_dip_rad_ = std::atan2(ned_uT[2], std::sqrt(ned_uT[0] * ned_uT[0] + ned_uT[1] * ned_uT[1]));
+        mag_suspect_ = false;   // #1788: a new reference, or none: no verdict until the next sample
     }
     bool  getMagReferenceValid() const { return mag_ref_valid_; }
     float getMagReferenceTotal_uT() const { return mag_ref_ut_; }
@@ -263,6 +264,13 @@ public:
         {
             const float mm = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
             mag_suspect_ = std::fabs(mm - mag_ref_ut_) > 0.15f * mag_ref_ut_;
+        }
+        else
+        {
+            // #1788: no model at the pad (a start with no pad datum): the
+            // calibration is the test, as the raw filter refuses a sample
+            // without one (mag_uncal)
+            mag_suspect_ = (mag_flags_ & (gnss_raw::kShadowMagCalibrated | gnss_raw::kShadowMagSim)) == 0;
         }
         if (link_ != nullptr)
         {

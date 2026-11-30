@@ -147,7 +147,7 @@ final class SdrAlignStatusTests: XCTestCase {
         let onRail = golden.with(from: 3, movedDeg: 0.42)
         XCTAssertEqual(onRail.movedText, "On the saved mounting, 0.42° off it here")
         XCTAssertEqual(golden.with(from: 3, movedDeg: 2.5).movedText,
-                       "The GNSS board sits 2.5° off its saved mounting: did it move since its faces were measured? Measure the six faces again.")
+                       "The GNSS board sits 2.5° off its saved mounting. If it moved, measure the six faces again.")
         XCTAssertNil(golden.with(from: 2, movedDeg: 2.5).movedText, "moved is from 3's")
     }
 
@@ -156,7 +156,7 @@ final class SdrAlignStatusTests: XCTestCase {
         XCTAssertFalse(golden.with(calRms: 0.06).isGoodToSave)
         XCTAssertFalse(golden.with(poses: Array(golden.poses.prefix(5))).isGoodToSave)
         XCTAssertEqual(golden.with(residDeg: 1.5).poorFitText,
-                       "Not saved by itself: 6 poses, the worst 1.50° off, the fit 0.012 m/s² rms. Measure the faces again, or save it as it is.")
+                       "Not saved automatically: 6 poses, worst 1.50° off, fit 0.012 m/s² rms. Measure the faces again, or save it anyway.")
         var f = BoardAlignFlow()
         _ = f.take(fresh)
         let r = try XCTUnwrap(f.faceStarting(fresh: true, offsetInUse: [0, 0, 0]))

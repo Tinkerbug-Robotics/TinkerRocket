@@ -160,8 +160,7 @@ fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> 
 
         if (regions.isEmpty()) {
             Text(
-                "No offline areas saved yet. Save imagery for a launch site " +
-                    "while you have signal.",
+                "No offline areas yet. Save a launch site's map while you have signal.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -362,7 +361,7 @@ fun SaveAreaScreen(container: AppContainer, initialCenter: LatLng, onDone: () ->
             }
             if (tooBig) {
                 Text(
-                    "Large download — consider a smaller radius or lower max zoom.",
+                    "Large download. Try a smaller radius or lower max zoom.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.statusWarn,
                 )
@@ -380,8 +379,7 @@ fun SaveAreaScreen(container: AppContainer, initialCenter: LatLng, onDone: () ->
             // 0 MB area — the failure only showed up at the field.
             if (phase == TileDownloader.Phase.FAILED) {
                 Text(
-                    "Download failed — no tiles could be fetched. Check your " +
-                        "connection and try again.",
+                    "Download failed. Check your connection and try again.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )

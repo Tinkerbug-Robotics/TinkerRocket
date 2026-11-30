@@ -17,7 +17,8 @@
 //     SRAM, so a power cycle undoes it and the
 //     next begin() sets it up again;
 //   - GNSSData from 0xDF (its ECEF fix; the height is above the ellipsoid:
-//     the receiver sends no geoid in binary, geoidSeparationM is false);
+//     the receiver sends no geoid in binary, so geoidSeparationM gives a
+//     known 0, #1790);
 //   - every checksum-valid frame, verbatim (A0 A1 through 0D 0A), into a ring
 //     the flight loop logs as GNSS_RTCM_MSG (0x95), as the LC86G's RTCM3 and
 //     the mosaic's SBF;
@@ -39,12 +40,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <sdkconfig.h>
 #include <driver/uart.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/ringbuf.h>
 
 #include <RocketComputerTypes.h>
+#include <gnss_geoid_policy.h>  // TR_RocketComputerTypes: the separation its heights take
 #include <GnssTimeSync.h>      // TR_GNSSReceiverLC86_Serial: the clock line, shared
 #include <MosaicRawEpoch.h>    // TR_GNSSReceiverMosaic_Serial: the Doppler pairs' rule, shared
 #include <RawMeas.h>           // TR_GNSSRaw: gnss_raw::TimedRawEpoch
@@ -54,6 +57,22 @@
 #include "SkyTraqBinary.h"
 #include "SkyTraqLink.h"
 #include "SkyTraqNav.h"
+
+// #1772: on the ESP32-S3 (the Beetle V2's flight computer, the one FC that is
+// not a P4) the driver's large blocks -- the flight log's ring, the raw
+// outputs' queues, their state and the Doppler pairs' -- go to PSRAM where
+// there is some, internal RAM otherwise. The S3's internal RAM is what the raw
+// filter's start and the flight task need (config.h RAW_INTERNAL_PROBE), and
+// only tasks touch these, never an ISR, each send and receive without a wait.
+// The filter itself ran in PSRAM at almost no cost to the flight loop (775
+// against 777 passes a second); these add the flight loop's copy of each
+// logged frame out of PSRAM, unmeasured. The P4 (the V10, V9 and V8 boards)
+// keeps them in internal RAM, as before.
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_IDF_TARGET_ESP32S3
+#define TR_PX1105R_PSRAM_FIRST 1
+#else
+#define TR_PX1105R_PSRAM_FIRST 0
+#endif
 
 class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
 {
@@ -105,20 +124,29 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         bool pollRawFrame(uint8_t* out, size_t cap, size_t& len, uint32_t& time_us);
         uint32_t rawFramesDropped() const { return ring_dropped_ + too_long_ + short_buffer_; }
 
-        // The MCU clock against GPS time from the 0xE5 arrivals (GnssTimeSync,
-        // latency the receiver profile's). takeClockLine: the line each time
+        // The MCU clock against GPS time from the 0xE5 arrivals, each at its
+        // frame's first byte (GnssTimeSync, no latency: the raw filter takes
+        // the receiver profile's epoch_latency_s off itself). takeClockLine: the line each time
         // it moves (about once a second with a fix), for GNSS_CLOCK_MSG.
         const lc86::GnssTimeSync& timeSync() const { return time_sync_; }
         bool takeClockLine(GnssClockData& out);
         uint32_t clockLinesDropped() const { return clock_dropped_; }
 
-        // The receiver's delay from an epoch to the last byte of its 0xE5, s
-        // (GnssTimeSync::Config::latency_s): the receiver profile's
-        // epoch_latency_s. Call before begin().
+        // A latency for the time sync, s: the receiver's delay from an epoch to
+        // the first byte of its 0xE5 (GnssTimeSync::Config::latency_s, there
+        // "the last byte of that epoch's sentence": this driver hands the time
+        // sync the frame's first byte, #1771). Not called: the raw filter
+        // takes the receiver profile's epoch_latency_s off itself
+        // (RawGnssShadow), so setting both would take it off twice. Call
+        // before begin().
         void setEpochLatencyS(double s);
 
-        // No geoid in the receiver's binary output: always false.
-        bool geoidSeparationM(float& sep_m) const { sep_m = 0.0f; return false; }
+        // #1790: no geoid in the receiver's binary output, and this driver
+        // puts its heights on the ellipsoid (the 0xDF ECEF fix converted,
+        // gnssDataFromRcvState): the separation is a known 0
+        // (gnss_geoid_policy.h). It used to say none, and the pad average
+        // dropped every fix.
+        bool geoidSeparationM(float& sep_m) const { return gnss_geoid::separationM(GNSS_TYPE_PX1105R, false, 0.0f, sep_m); }
 
         // The subframes repeat (each satellite's ephemeris every 30 s), so
         // there is nothing to ask for again: present for the callers.
@@ -262,9 +290,12 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
 
         // Frames for the flight log (as the mosaic's ring: aligned storage)
         static constexpr size_t kRingBytes = 24576;
+#if !TR_PX1105R_PSRAM_FIRST
         alignas(8) uint8_t ring_mem_[kRingBytes] = {};
         StaticRingbuffer_t ring_struct_ = {};
+#endif
         RingbufHandle_t   ring_ = nullptr;
+        bool              ring_in_psram_ = false;
         uint8_t           item_[4 + GNSS_SBF_MAX_FRAME] = {};
         uint32_t          ring_dropped_ = 0;
         uint32_t          too_long_ = 0;
@@ -287,9 +318,10 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         // enableRawOutputs().
         struct RawState
         {
-            QueueHandle_t epoch_q = nullptr;     // TimedRawEpoch, internal RAM
+            QueueHandle_t epoch_q = nullptr;     // TimedRawEpoch (PSRAM first on the S3, #1772)
             QueueHandle_t eph_q = nullptr;       // gps_eph_t
             QueueHandle_t fix_q = nullptr;       // gnss_raw::TimedFix
+            bool          q_caps[3] = {};        // each made by xQueueCreateWithCaps (deleted with its own call)
             std::atomic<uint32_t> period_ms{0};
             std::atomic<bool> taking_epochs{false};
             std::atomic<bool> taking_eph{false};

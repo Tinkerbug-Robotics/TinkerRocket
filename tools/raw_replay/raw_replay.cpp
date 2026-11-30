@@ -236,6 +236,7 @@ struct Args
     bool apogee_flag = true;         // kShadowApogee on every tick from the log's apogee flag (--no-apogee-flag: never)
     int dv_imu_free_off = -1;        // --dv-imu-free-off 0|1: the change check in the IMU-free descent (sdr, px1105r: the image's 1)
     double vert_imu_free_release_s = -1.0;   // --vert-imu-free-release-s X: the latch in the IMU-free descent (sdr, px1105r: 1; 0 off)
+    double vert_coast_release_s = -1.0;      // --vert-coast-release-s X: the latch past the boost (every receiver's: 1; 0 off; #1767)
     double apogee_call_s = -1e9;     // --apogee-call-s: the flight computer's apogee call at this flight time (s), as a
                                      //   rig run's console gave it, where the harness's own quorum cannot call one
     double vert_check_mps = -1.0;    // RawGnssShadow::Config::vert_check_mps (20 m/s; 0 off) -- a RAW_REPLAY_VCHECK build
@@ -259,7 +260,11 @@ struct Args
     bool sdr_raw_steps = false;      // an experiment: the board's clock steps left in its ranges (SdrRawEpoch.h)
     std::string sdr_gps_iono;        // --gps-iono a0,..,b3: a GPS Klobuchar set as the board's, for a log made before
                                      // the board sent its own (4001 sub-type 4); "-" takes none, even the board's
-    double px_latency_ms = -1.0;     // --px-latency-ms: the PX1105R's time sync latency (-1: the profile's epoch_latency_s)
+    double px_latency_ms = -1.0;     // --px-latency-ms: the PX1105R's time sync latency (-1: none, as the driver's; the
+                                     //   filter takes the profile's epoch_latency_s off itself)
+    std::string px_stamp = "first";  // --px-stamp first|last: each 0xE5's time-sync sample at its frame's first byte
+                                     //   (the driver's since #1771) or last (before it: an older log as it flew); a
+                                     //   px_events.py file's stamps are taken as they are (META px_latency_ms)
     std::string px_tag = "sync";     // --px-tag sync|line: its epochs placed by its driver's time sync on the frames'
                                      //   arrivals (the firmware's), or on the events file's K line (an ideal tag)
     bool px_glonass = false;         // --glonass 1: the PX1105R's GLONASS L1OF Dopplers as well (Px1105rRawEpoch.h),
@@ -554,6 +559,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--apogee-call-s") a.apogee_call_s = std::atof(val());
         else if (k == "--dv-imu-free-off") a.dv_imu_free_off = std::atoi(val());
         else if (k == "--vert-imu-free-release-s") a.vert_imu_free_release_s = std::atof(val());
+        else if (k == "--vert-coast-release-s") a.vert_coast_release_s = std::atof(val());
         else if (k == "--max-epoch-age-s") a.max_epoch_age_s = std::atof(val());
         else if (k == "--vert-check-mps") a.vert_check_mps = std::atof(val());
         else if (k == "--boost-screen-window-s") a.boost_screen_window_s = std::atof(val());
@@ -567,6 +573,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--receiver" || k == "--profile") a.receiver = val();
         else if (k == "--px-latency-ms") a.px_latency_ms = std::atof(val());
         else if (k == "--px-tag") a.px_tag = val();
+        else if (k == "--px-stamp") a.px_stamp = val();
         else if (k == "--glonass") a.px_glonass = std::atoi(val()) != 0;
         else if (k == "--l5") a.px_l5 = std::atoi(val()) != 0;
         else if (k == "--px-seed-locks") a.px_seed_locks = std::atoi(val()) != 0;
@@ -2109,7 +2116,8 @@ int main(int argc, char** argv)
         {
             // the mosaic's set with the PX1105R's antenna (windup_k 1), its boost and pad settings, and the
             // gnss-sdr-dev image's descent safeguards (--dv-imu-free-off 0, --vert-imu-free-release-s 0 and
-            // --gravity-wgs84 0 fly it without them, as before 2026-11-13)
+            // --gravity-wgs84 0 fly it without them, as before 2026-11-13; --vert-coast-release-s 0 also takes
+            // off the coast release every receiver's set has, #1767)
             applyPx1105rFlightSafeguards(cfg);
             if (a.dv_imu_free_off >= 0)
                 cfg.dv_imu_free_off = a.dv_imu_free_off != 0;
@@ -2119,6 +2127,8 @@ int main(int argc, char** argv)
         else
 #endif
             applyMosaicFlightSafeguards(cfg);
+        if (a.vert_coast_release_s >= 0.0)   // #1767: every receiver's set takes it
+            cfg.vert_coast_release_s = a.vert_coast_release_s;
     }
 #else
     // a build without them (an older tree, or one of RAW_REPLAY_DVCHECK, HDGOBS and ROT off) flies none of the
@@ -2920,11 +2930,20 @@ int main(int argc, char** argv)
     };
 #endif
 #if RAW_REPLAY_PX1105R
-    // the PX1105R's stream (skytraq_feed.h): its driver's chain on the same grid and pairs, its time sync at the
-    // profile's latency (TR_GNSSReceiverPX1105RSerial::setEpochLatencyS, from startRawShadow)
+    // the PX1105R's stream (skytraq_feed.h): its driver's chain on the same grid and pairs. Its time sync takes no
+    // latency, as the driver's (setEpochLatencyS has no caller): the filter takes the profile's epoch_latency_s off
+    // itself (RawGnssShadow), so taking it here as well would take it off twice. --px-latency-ms gives one, for an
+    // events file built with a stand-in (px_events.py --latency-ms).
     rr::SkyTraqFeed::Config pcfg;
     pcfg.fuse_period_ms = fcfg.fuse_period_ms;
-    pcfg.epoch_latency_s = a.px_latency_ms >= 0.0 ? a.px_latency_ms * 1.0e-3 : rx.epoch_latency_s;
+    pcfg.epoch_latency_s = a.px_latency_ms >= 0.0 ? a.px_latency_ms * 1.0e-3 : 0.0;
+    // Each 0xE5's sample at its frame's first byte, as the driver takes it (#1771), from the R line's stamp: an FC
+    // log's is the frame's last byte. Not on a px_events.py file (META px_latency_ms): its stamps are its envelope's
+    // plus its latency, not a frame's last byte, so they are taken as they are; nor with --px-stamp last, the frame's
+    // last byte, as the driver took it before #1771 (an older flight log replayed as it flew).
+    const bool px_events_file = in.meta.count("px_latency_ms") != 0;
+    if (px_events_file || a.px_stamp == "last")
+        pcfg.byte_us = 0.0;
     pcfg.pair = fcfg.pair;
     pcfg.pair_cfg = fcfg.pair_cfg;
     pcfg.glonass = a.px_glonass;
@@ -2943,6 +2962,17 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "--px-tag is sync or line, not %s\n", a.px_tag.c_str());
         return 2;
     }
+    if (px && a.px_stamp != "first" && a.px_stamp != "last")
+    {
+        std::fprintf(stderr, "--px-stamp is first or last, not %s\n", a.px_stamp.c_str());
+        return 2;
+    }
+    if (px)
+        std::fprintf(stderr, "PX1105R time sync: each 0xE5 at %s, latency %.1f ms\n",
+                     px_events_file ? "its R line's stamp (a px_events.py file: its envelope's plus its latency)"
+                     : a.px_stamp == "last" ? "its frame's last byte (--px-stamp last: the driver before #1771)"
+                                            : "its frame's first byte (the driver's, #1771)",
+                     pcfg.epoch_latency_s * 1.0e3);
     // META app_iono (px_events.py --iono): the app's set (a pad calibration or NVS), through the GNSS task's one rule
     // as rawIonoOffer(io, false) takes it -- the rig's sky never broadcasts its own, the V9 rig image injects it
     if (px && in.meta.count("app_iono"))
@@ -5261,8 +5291,8 @@ int main(int argc, char** argv)
                              sh.cfg_.vert_check_mps, sh.cfg_.boost_screen_window_s, list(fw_dropped_t).c_str());
 #endif
 #if RAW_REPLAY_LATCH
-                std::fprintf(ej, "\"vert_latched\": %u, \"vert_imu_free_releases\": %u, ", fs.vert_latched,
-                             fs.vert_imu_free_releases);
+                std::fprintf(ej, "\"vert_latched\": %u, \"vert_imu_free_releases\": %u, \"vert_coast_releases\": %u, ",
+                             fs.vert_latched, fs.vert_imu_free_releases, fs.vert_coast_releases);
 #endif
 #if RAW_REPLAY_DVCHECK
                 {
@@ -5557,7 +5587,7 @@ int main(int argc, char** argv)
                                      "\"breaks_reset\": %u, \"breaks_rebase\": %u, \"breaks_expired\": %u, "
                                      "\"breaks_bias_step\": %u, \"breaks_check_failed\": %u, \"breaks_line_restart\": %u, "
                                      "\"breaks_off_chain\": %u, \"confirmed\": %u, \"edges_off\": %u, "
-                                     "\"edges_off_chain\": %u, \"refs_dropped\": %u, \"jumps_resolved\": %u, "
+                                     "\"checks_edge_off\": %u, \"edges_off_chain\": %u, \"refs_dropped\": %u, \"jumps_resolved\": %u, "
                                      "\"clock_resets\": %u, \"k_unpaired\": %d, \"k_lost\": %d, \"pps_judged\": %u, "
                                      "\"pps_max_us\": %d, \"pps_over\": %u, \"pps_held\": %u}, ",
                                  first_rt, a.time_tag_from_boot ? 1 : 0, a.assume_finetime ? 1 : 0, untimed_not_fine,
@@ -5568,7 +5598,7 @@ int main(int argc, char** argv)
                                  ts.breaks[static_cast<int>(Brk::CHECK_FAILED)],
                                  ts.breaks[static_cast<int>(Brk::LINE_RESTART)],
                                  ts.breaks[static_cast<int>(Brk::OFF_CHAIN)], ts.confirmed, ts.edges_off,
-                                 ts.edges_off_chain, ts.refs_dropped, tc.resolved, tc.resets, k_unpaired, k_lost,
+                                 ts.checks_edge_off, ts.edges_off_chain, ts.refs_dropped, tc.resolved, tc.resets, k_unpaired, k_lost,
                                  ts.pps.checks, ts.pps.max_us, ts.pps.over, ts.pps.held);
                 }
                 // the faults' clock, the pad's zero-velocity updates (with the levelling they hold a static log's
@@ -5698,14 +5728,16 @@ int main(int argc, char** argv)
                      c.full, c.marked_pr, c.marked_rate, sdr_untimed, sdr_fixes, sdr_eph, sdr_eph_pre,
                      sdr_line.valid() ? "valid" : "NOT valid", sdr_line.driftPpm(), sdr_line.lateness90Ms(),
                      sdr_line.envelopeRmsMs(), sdr_line.samples(), sdr_line.restarts());
-        std::fprintf(stderr, "  vertical check: %u epochs dropped, %u latched after them, %u latches the IMU-free mode let go "
-                     "(vert_imu_free_release_s %.2f)\n", sh.stats().vert_dropped, sh.stats().vert_latched,
-                     sh.stats().vert_imu_free_releases, sh.cfg_.vert_imu_free_release_s);
         std::fprintf(stderr, "  gnss-sdr-dev ionosphere: %d of the board's sets (4001 sub-type 4)%s, %d applied%s\n",
                      sdr_iono_frames, a.sdr_gps_iono.empty() || sdr_iono_off ? "" : " + --gps-iono's", sdr_iono_sets,
                      sdr_iono_off ? " (--gps-iono -: none taken)" : (sdr_iono_sets ? "" : ": the filter flew with NONE"));
     }
 #endif
+    // every receiver's (#1767: the mosaic's and the PX1105R's too)
+    std::fprintf(stderr, "  vertical check: %u epochs dropped, %u latched after them, %u latches the IMU-free mode let go "
+                 "(vert_imu_free_release_s %.2f), %u the coast release (vert_coast_release_s %.2f)\n",
+                 sh.stats().vert_dropped, sh.stats().vert_latched, sh.stats().vert_imu_free_releases,
+                 sh.cfg_.vert_imu_free_release_s, sh.stats().vert_coast_releases, sh.cfg_.vert_coast_release_s);
 #if RAW_REPLAY_MOSAIC
     if (cold && !seed_ready)
         std::fprintf(stderr, "WARNING: the cold start never had a position (no PVTGeodetic with a solution, no META "
@@ -5863,16 +5895,17 @@ int main(int argc, char** argv)
             using Brk = mosaic::MosaicTimeTag::Break;
             std::fprintf(stderr, "  time tag chain: breaks %u first, %u receiver clock lost, %u jump count restart, "
                                  "%u expired, %u bias step (last %+.3f ms), %u check failed, %u line restart, %u edge "
-                                 "off the chain; %u confirmed by the 1PPS; %u edges off the line, %u off the chain, "
-                                 "%u references dropped; jumps placed past 256 ms %u; PPS check judged %u (max %d us, "
+                                 "off the chain; %u confirmed by the 1PPS; %u edges off the line (%u checks against "
+                                 "them skipped), %u off the chain, %u references dropped; jumps placed past 256 ms %u; "
+                                 "PPS check judged %u (max %d us, "
                                  "%u over 200 us), held back %u\n",
                          ts.breaks[static_cast<int>(Brk::FIRST)], ts.breaks[static_cast<int>(Brk::RESET)],
                          ts.breaks[static_cast<int>(Brk::REBASE)], ts.breaks[static_cast<int>(Brk::EXPIRED)],
                          ts.breaks[static_cast<int>(Brk::BIAS_STEP)], ts.last_bias_step_ms,
                          ts.breaks[static_cast<int>(Brk::CHECK_FAILED)], ts.breaks[static_cast<int>(Brk::LINE_RESTART)],
-                         ts.breaks[static_cast<int>(Brk::OFF_CHAIN)], ts.confirmed, ts.edges_off, ts.edges_off_chain,
-                         ts.refs_dropped, feed.counts().resolved, ts.pps.checks, ts.pps.max_us, ts.pps.over,
-                         ts.pps.held);
+                         ts.breaks[static_cast<int>(Brk::OFF_CHAIN)], ts.confirmed, ts.edges_off,
+                         ts.checks_edge_off, ts.edges_off_chain, ts.refs_dropped, feed.counts().resolved,
+                         ts.pps.checks, ts.pps.max_us, ts.pps.over, ts.pps.held);
             if (k_unpaired > 0)
                 std::fprintf(stderr, "  clock lines: %d taken with no block pairing their edge seen\n", k_unpaired);
             if (k_lost > 0)

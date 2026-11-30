@@ -1319,8 +1319,8 @@ void TR_GNSSReceiverMosaicSerial::logRawStatus()
     ESP_LOGI(TAG, "mosaic tag: %s%s; holds %lu (first anchor %lu, receiver clock lost %lu, jump count restart %lu, "
                   "anchor expired %lu, bias step %lu (last %+.3f ms), check failed %lu, line restart %lu, edge off "
                   "the chain %lu), released by the 1PPS %lu | since the reference: PVTs %+.3f ms, last edge %+.3f ms "
-                  "(%s); references dropped %lu | edges off the line by over %ld us: %lu (last %+lld us), off the "
-                  "chain: %lu | the line stepped onto its edges %lu times (last %+.3f ms), set aside %lu later edges "
+                  "(%s); references dropped %lu | edges off the line by over %ld us: %lu (last %+lld us; "
+                  "checks against them skipped %lu), off the chain: %lu | the line stepped onto its edges %lu times (last %+.3f ms), set aside %lu later edges "
                   "with no PVT step, restarted %lu times | pairings refused with the link behind: %lu",
              tag.held() ? "HELD after a " : "trusted", tag.held() ? mosaic::MosaicTimeTag::breakName(tag.holdBreak()) : "",
              holds, brk(Break::FIRST), brk(Break::RESET), brk(Break::REBASE), brk(Break::EXPIRED),
@@ -1329,6 +1329,7 @@ void TR_GNSSReceiverMosaicSerial::logRawStatus()
              tag.edgeRefUs() * 1.0e-3, !tag.refHave() ? "no reference" : (tag.onChain() ? "on the chain" : "OFF the chain"),
              static_cast<unsigned long>(t.refs_dropped), static_cast<long>(kPpsOnLineUs),
              static_cast<unsigned long>(t.edges_off), static_cast<long long>(tag.edgeOffLineUs()),
+             static_cast<unsigned long>(t.checks_edge_off),
              static_cast<unsigned long>(t.edges_off_chain), static_cast<unsigned long>(s.line_steps),
              s.line_last_step_ms, static_cast<unsigned long>(s.line_later_refused),
              static_cast<unsigned long>(s.line_restarts), static_cast<unsigned long>(s.pairs_refused_late));

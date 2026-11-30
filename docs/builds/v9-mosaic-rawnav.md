@@ -48,7 +48,11 @@ on the raw filter's state, as on the Beetle. `config.h` refuses a mosaic build t
   out ([`MosaicRawEpoch.h`](../../tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/MosaicRawEpoch.h)).
 - **The time tag.** Each epoch is tagged from the 1PPS line, and is either tagged right or handed over untimed
   ([`MosaicTimeTag.h`](../../tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/MosaicTimeTag.h)). After a
-  slip in the sky the filter flies a few seconds on the IMU and barometer; it never fuses a wrong tag.
+  slip in the sky the filter flies a few seconds on the IMU and barometer; it never fuses a wrong tag. A 1PPS edge
+  stamped late (its interrupt held off, as by a flash write) costs only its own second: one more than 100 us late off
+  the line holds that second untimed and its whole-second check counts neither way (#1794: one 100-200 us late,
+  under the check's 200 us bar for a late edge, started a hold that cost a second more, and two late edges in a row
+  did the same). An edge early off the line, which no held-off interrupt makes, still starts a hold.
 - **The ephemerides.** GPSNav, GALNav and BDSNav, and the ionosphere from GPSIon
   ([`SbfNav.h`](../../tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/SbfNav.h)), into a 128-entry store.
   The receiver is asked to send its navigation blocks again on the pad, at launch and after landing.

@@ -9,10 +9,11 @@ else()
 endif()
 
 set(_ldfrags "")
-# #1600: on the Beetle the raw-GNSS filter is the navigation filter
-# (main/config.h): its EKF and measurement builder run from internal RAM
-# (raw_gnss_iram.lf), the placement measured on the Beetle V1's S3 and kept
-# for the Tinker-Beetle V2 (M2), the same S3 flying the filter on its PX100.
+# #1600: on the Tinker-Beetle V2 (M2) the raw-GNSS filter is the navigation
+# filter (main/config.h): its EKF and measurement builder run from internal RAM
+# (raw_gnss_iram.lf), as measured on the Beetle V1's S3, with the cheaper
+# epoch build the V2 runs among them (#1796), but the EKF's shared-geometry
+# and antenna-lever forms, which stay in flash (see the fragment).
 # Where the filter is built out, nothing references them. The mosaic-only
 # image keeps them in flash until a bench measures the P4
 # (-DTR_RAW_GNSS_IRAM=1, the project CMakeLists.txt).

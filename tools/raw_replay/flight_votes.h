@@ -22,7 +22,8 @@
 //   - the pad reference (ref_alt_m): the receiver's fixes that pass the
 //     start's gate (3-D, 5 satellites, under 2 m/s), then from the filter's
 //     first GNSS-aided state only its own heights (ref_from_nav), averaged
-//     until launch or 2 minutes;
+//     until launch or 2 minutes; beside it the receiver's own height over the
+//     same fixes (ref_rx_alt_m), which GnssAscentGate's GNSS height is from;
 //   - GnssAscentGate::step, then (mosaic) RawVoteGuard::step with the
 //     barometer as GnssAscentGate lets it vouch (baroFusable), then
 //     kinematicChecks with ekf_healthy && !latched;
@@ -55,6 +56,7 @@
 
 #include "BurnoutDetector.h"
 #include "GnssAscentGate.h"
+#include "gnss_fix_policy.h"   // #1763: a record votes only with a usable fix
 #include "ShadowLink.h"
 #include "TR_KinematicChecks.h"
 #include "landing_transition_policy.h"
@@ -227,6 +229,7 @@ public:
             {
                 ref_from_nav_ = true;
                 ref_sum_ = 0.0;
+                ref_rx_sum_ = 0.0;
                 ref_n_ = 0;
             }
             if (gate3 && (!ref_from_nav_ || nav_now))
@@ -234,8 +237,10 @@ public:
                 if (ref_n_ == 0)
                     ref_t0_ms_ = now_ms;
                 ref_sum_ += ref_from_nav_ ? pos_alt_ : fix_.alt_m;
+                ref_rx_sum_ += fix_.alt_m;
                 ref_n_++;
                 ref_alt_ = ref_sum_ / ref_n_;
+                ref_rx_alt_ = ref_rx_sum_ / ref_n_;
                 have_ref_ = true;
                 if (now_ms - ref_t0_ms_ >= cfg_.ref_max_age_ms)
                     ref_frozen_ = true;
@@ -255,10 +260,10 @@ public:
             ga.in_flight = in_flight_;
             ga.burnout = burnout_;
             ga.apogee = apogee_now;
-            ga.gnss_fix_ok = have_fix_ && fix_.fix_mode >= 3 && fix_.num_sats >= cfg_.gnss_min_sats &&
+            ga.gnss_fix_ok = have_fix_ && gnss_fix::usable(fix_.fix_mode, fix_.num_sats, cfg_.gnss_min_sats) &&
                              (t_us - fix_.t_us) < 2000000;
             ga.gnss_fix_id = fix_id_;
-            ga.gnss_agl_m = static_cast<float>(fix_.alt_m - ref_alt_);
+            ga.gnss_agl_m = static_cast<float>(fix_.alt_m - ref_rx_alt_);
             ga.gnss_vel_u_mps = static_cast<float>(fix_.vel_u);
             ga.baro_healthy = baro_healthy;
             ga.baro_locked = mach_locked_;
@@ -294,15 +299,27 @@ public:
             }
         }
         const bool votes_ok = ekf_healthy && !(cfg_.guard && guard_.latched);
+        // #1763: as main.cpp's gps_new_for_kc, a record is new GPS only with a
+        // usable fix (gnss_fix_policy.h); the latest record's, whose velocity is read.
+        const bool fix_votes = fix_new_ && gnss_fix::usable(fix_.fix_mode, fix_.num_sats, cfg_.gnss_min_sats);
+        if (fix_votes)
+        {
+            have_vote_fix_ = true;
+            vote_fix_t_us_ = fix_.t_us;
+        }
         float pos[3] = {0.0f, 0.0f, imu_pos_up};
         float vel[3] = {imu_vel_[0], imu_vel_[1], imu_vel_[2]};
         const bool had_launch = kin_.launch_flag;
         const bool had_apogee = kin_.apogee_flag;
         const bool had_backstop = kin_.apogee_backstop_flag;
         kin_.kinematicChecks(palt_m_, imu_fresh ? acc_norm_ : 0.0f, pos, vel, roll_dps_, baro_new_,
-                             static_cast<float>(fix_.alt_m), fix_new_, rpy_[1], burnout_, mach_locked_,
+                             static_cast<float>(fix_.alt_m), fix_votes, rpy_[1], burnout_, mach_locked_,
                              static_cast<float>(fix_.vel_u), votes_ok, baro_healthy, imu_fresh,
-                             GnssAscentGate::gnssVotes(gate_));
+                             GnssAscentGate::gnssVotes(gate_), /*baro_reading_fresh*/ false,
+                             /*inertial*/ nullptr,
+                             // #1764: main.cpp's argument, no barometer vote once it was judged
+                             // stuck (the replay votes by filter, with no one-sensor call)
+                             GnssAscentGate::baroVotes(gate_));
         baro_new_ = false;
         fix_new_ = false;
         if (!had_launch && kin_.launch_flag)
@@ -320,7 +337,7 @@ public:
             rep_.call_pitch = kin_.pitch_apogee_flag;
             rep_.call_ekf_healthy = votes_ok;
             rep_.call_baro_ok = !mach_locked_ && baro_healthy;
-            rep_.call_gps_ok = GnssAscentGate::gnssVotes(gate_) && have_fix_ && (t_us - fix_.t_us) < 500000;
+            rep_.call_gps_ok = GnssAscentGate::gnssVotes(gate_) && have_vote_fix_ && (t_us - vote_fix_t_us_) < 500000;
             rep_.call_vz = imu_vel_[2];
             rep_.call_pitch_deg = rpy_[1] * 57.29577951f;
             rep_.call_baro_rate = kin_.d_alt_est_;
@@ -454,6 +471,8 @@ private:
     // the receiver
     FixIn fix_;
     bool have_fix_ = false, fix_new_ = false;
+    bool have_vote_fix_ = false;   // a usable fix has voted (#1763): the GPS voter's freshness runs from it
+    int64_t vote_fix_t_us_ = 0;
     uint32_t fix_id_ = 0;
     // the filter as the loop reads it
     float rpy_[3] = {0.0f, 1.57f, 0.0f};
@@ -462,6 +481,7 @@ private:
     // the pad reference
     bool ref_from_nav_ = false, ref_frozen_ = false, have_ref_ = false;
     double ref_sum_ = 0.0, ref_alt_ = 0.0;
+    double ref_rx_sum_ = 0.0, ref_rx_alt_ = 0.0;   // the receiver's own over the same fixes
     uint32_t ref_n_ = 0, ref_t0_ms_ = 0;
 };
 

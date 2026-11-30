@@ -72,8 +72,8 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
 
         if (flights.isEmpty()) {
             Text(
-                "No flights downloaded yet.\n\nConnect to a rocket, open Files, and download a " +
-                    "flight log — it will appear here afterwards, with or without a connection.",
+                "No downloaded flights yet.\n\nConnect to a rocket or base station " +
+                    "and download a flight to see it here.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 16.dp),
             )
@@ -107,9 +107,8 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
             title = { Text("Delete from this phone?") },
             text = {
                 Text(
-                    "\"${doomed.displayName}\" and its CSV will be removed from this " +
-                        "phone. The copy on the rocket is not affected — delete that from " +
-                        "the Files screen while connected.",
+                    "Removes \"${doomed.displayName}\" from this phone only. " +
+                        "This cannot be undone.",
                 )
             },
             confirmButton = {

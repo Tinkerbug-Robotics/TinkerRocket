@@ -310,6 +310,33 @@ TEST(RawGnssMeasStageV9, AnEphemerisDecodedByItsDriverIsFiledAsAnRtcmOneIs)
     EXPECT_EQ(own.stats().eph_bad, 1u);
 }
 
+TEST(RawGnssMeasStageV9, AHealthChangeWithinAnIssueIsTakenFromThen)
+{
+    // #1791: a driver re-sends an issue whose only change is its health (the
+    // PX1105R decodes Galileo's word type 5 on each completion; the mosaic's
+    // GALNav, its health the latest received, at a resend). It counts as
+    // added, and the satellite is refused, or taken again, from then on.
+    RawGnssMeasStage st;
+    gps_eph_t e = orbit(GNSS_SYS_GAL, 11, 0.0);
+    e.toe = e.toc = 100000.0;
+    ASSERT_TRUE(st.addEphemeris(e));
+    ASSERT_TRUE(st.hasEphemeris(GNSS_SYS_GAL, 11, 100000.0));
+    EXPECT_EQ(st.stats().eph_added, 1u);
+
+    gps_eph_t flagged = e;
+    flagged.health = 1;                             // E1-B data validity: working without guarantee
+    EXPECT_TRUE(st.addEphemeris(flagged));
+    EXPECT_EQ(st.stats().eph_added, 2u);
+    EXPECT_FALSE(st.hasEphemeris(GNSS_SYS_GAL, 11, 100000.0));
+    EXPECT_TRUE(st.addEphemeris(flagged));          // the same again: filed, not counted
+    EXPECT_EQ(st.stats().eph_added, 2u);
+
+    EXPECT_TRUE(st.addEphemeris(e));
+    EXPECT_EQ(st.stats().eph_added, 3u);
+    EXPECT_TRUE(st.hasEphemeris(GNSS_SYS_GAL, 11, 100000.0));
+    EXPECT_EQ(st.ephemerisSatellites(), 1);
+}
+
 TEST(RawGnssMeasStageV9, HasEphemerisTakesBeiDouInItsOwnTime)
 {
     // BeiDou's ephemerides keep BeiDou time, 14 s behind GPS: asked at a GPS
@@ -497,6 +524,54 @@ TEST(RawGnssMeasStageV9, AnEpochsDopplersInPairsMarkReachesTheBuiltEpoch)
     // and the mark sits in padding: neither struct grew
     static_assert(sizeof(void*) != 8 || sizeof(gnss_raw::TimedRawEpoch) == 1960,
                   "TimedRawEpoch grew: rr_paired was to fit its padding");
+}
+
+TEST(RawGnssMeasStageV9, EachIonosphereChoiceIsCountedOnEveryBuiltEpoch)
+{
+    // The count the FC's height datum watches (pad_datum_iono_policy.h): on
+    // the epochs both builds make (the lite one is the receiver profiles'
+    // build_lite, offerLite), carried on each so an epoch dropped on its way
+    // loses no choice, and not moved in flight, where nothing is chosen
+    for (bool lite : {false, true})
+    {
+        SCOPED_TRACE(testing::Message() << "lite " << lite);
+        Sky s = sky(12);
+        RawGnssMeasStage::Config c = capCfg(0);
+        c.meas.lite = lite;
+        RawGnssMeasStage st(c);
+        addAll(st, s);
+        auto next = [&s]() {
+            s.e.epoch.tow_s += 0.1;
+            s.e.mcu_us += 100000;
+        };
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(b.iono_choices, 1) << "the first epoch's choice";
+        EXPECT_EQ(b.iono_changed, 1);
+        next();
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(b.iono_choices, 1) << "carried";
+        EXPECT_EQ(b.iono_changed, 0);
+        gnss_raw::ShadowIono io = {};
+        io.raw[0] = 14;
+        io.gps_day = 9000;
+        st.setIono(io);
+        next();
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(b.iono_choices, 2);
+        EXPECT_EQ(b.iono_changed, 1);
+        gnss_raw::ShadowNav flying = navAt(kRxLla);
+        flying.in_flight = 1;
+        io.raw[0] = 15;
+        st.setIono(io);
+        next();
+        ASSERT_TRUE(st.offer(s.e, flying, b));
+        EXPECT_EQ(b.iono_choices, 2) << "nothing chosen in flight";
+        EXPECT_EQ(b.iono_changed, 0);
+    }
+    // the count sits in padding: the built epoch did not grow
+    static_assert(sizeof(void*) != 8 || sizeof(BuiltEpoch) == 8128,
+                  "BuiltEpoch grew: iono_choices was to fit its padding");
 }
 
 TEST(RawGnssMeasStageV9, ASatelliteBuiltLastEpochKeepsItsPlaceWithinThreeDb)
@@ -895,7 +970,10 @@ TEST(RawGnssMeasStageV9, AnEphemerisFarFromTheReceiversTimeIsRefused)
         EXPECT_TRUE(st.addEphemeris(at(GNSS_SYS_BDS, 20, 2440, kTow0 - lim - 10.0)));
         EXPECT_FALSE(st.addEphemeris(at(GNSS_SYS_BDS, 21, 2440, kTow0 + lim - 10.0)));
         EXPECT_TRUE(st.addEphemeris(at(GNSS_SYS_GPS, 8, 0, kTow0)));   // no week from its decoder: not checked
-        EXPECT_EQ(st.stats().eph_bad, 5u);
+        // #1792: and the one filed before the week was named, a week old,
+        // went at that epoch
+        EXPECT_FALSE(st.hasEphemeris(GNSS_SYS_GPS, 1, kTow0));
+        EXPECT_EQ(st.stats().eph_bad, 6u);
         EXPECT_EQ(st.stats().eph_added, 6u);
     }
     {
@@ -917,9 +995,9 @@ TEST(RawGnssMeasStageV9, AnEphemerisFarFromTheReceiversTimeIsRefused)
         EXPECT_EQ(st.stats().eph_bad, 2u);
     }
     {
-        // the RTCM path is the Beetle's as it was, with no such check: the
-        // golden capture's ephemerides (week 2433) are filed with the
-        // receiver at week 2440, where the same ones from a driver are not
+        // #1792: the RTCM path takes the same check now. The golden
+        // capture's ephemerides (week 2433) with the receiver at week 2440:
+        // refused either way (they were filed from RTCM)
         RawGnssMeasStage rtcm, own;
         rtcm.see(epochAt(2440, kTow0));
         own.see(epochAt(2440, kTow0));
@@ -929,13 +1007,222 @@ TEST(RawGnssMeasStageV9, AnEphemerisFarFromTheReceiversTimeIsRefused)
             gps_eph_t e;
             ASSERT_TRUE(gnss_raw::decodeEphemeris(p.bytes, static_cast<size_t>(p.len), 2440, e));
             EXPECT_EQ(e.week, kGoldenWeek);
-            EXPECT_TRUE(rtcm.onEphemeris(p.bytes, static_cast<size_t>(p.len)));
+            EXPECT_FALSE(rtcm.onEphemeris(p.bytes, static_cast<size_t>(p.len)));
             EXPECT_FALSE(own.addEphemeris(e));
         }
-        EXPECT_EQ(rtcm.stats().eph_bad, 0u);
-        EXPECT_EQ(rtcm.ephemerisSatellites(), kGoldenRmEphN);
+        EXPECT_EQ(rtcm.stats().eph_bad, static_cast<uint32_t>(kGoldenRmEphN));
+        EXPECT_EQ(rtcm.ephemerisSatellites(), 0);
         EXPECT_EQ(own.stats().eph_bad, static_cast<uint32_t>(kGoldenRmEphN));
     }
+}
+
+// ------------------------------------------- #1792: RTCM's week, checked
+
+namespace
+{
+
+// A golden RTCM ephemeris with its week, toe and issue set, the fields at
+// their bits (1019: DF076 at 18, DF071 at 48, DF093 at 288; 1046: DF289 at
+// 18, DF290 at 30, DF304 at 294; 1042: DF489 at 18, DF492 at 49, DF505 at
+// 299), checked by decoding it. A BeiDou toe is in BeiDou time.
+struct Rtcm
+{
+    std::vector<uint8_t> bytes;
+    gps_eph_t            e{};
+};
+
+void putBits(std::vector<uint8_t>& b, int pos, int len, uint32_t v)
+{
+    for (int k = 0; k < len; ++k)
+    {
+        const int bit = pos + k;
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (bit % 8));
+        if ((v >> (len - 1 - k)) & 1u)
+            b[bit / 8] |= mask;
+        else
+            b[bit / 8] &= static_cast<uint8_t>(~mask);
+    }
+}
+
+Rtcm rtcmAt(int msg_type, int gps_week, double toe, int iode)
+{
+    const GoldenPayload* g = nullptr;
+    for (int i = 0; i < kGoldenRmEphN && g == nullptr; ++i)
+        if (gnss_raw::rtcmMessageType(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len)) == msg_type)
+            g = &kGoldenRmEph[i];
+    Rtcm r;
+    if (g == nullptr)
+    {
+        ADD_FAILURE() << "no golden " << msg_type;
+        return r;
+    }
+    r.bytes.assign(g->bytes, g->bytes + g->len);
+    if (msg_type == 1019)
+    {
+        putBits(r.bytes, 18, 10, static_cast<uint32_t>(gps_week % 1024));
+        putBits(r.bytes, 48, 8, static_cast<uint32_t>(iode));
+        putBits(r.bytes, 288, 16, static_cast<uint32_t>(toe / 16.0));
+    }
+    else if (msg_type == 1046)
+    {
+        putBits(r.bytes, 18, 12, static_cast<uint32_t>(gps_week - 1024));   // GST week
+        putBits(r.bytes, 30, 10, static_cast<uint32_t>(iode));
+        putBits(r.bytes, 294, 14, static_cast<uint32_t>(toe / 60.0));
+    }
+    else
+    {
+        putBits(r.bytes, 18, 13, static_cast<uint32_t>(gps_week - 1356));   // BDT week
+        putBits(r.bytes, 49, 5, static_cast<uint32_t>(iode));
+        putBits(r.bytes, 299, 17, static_cast<uint32_t>(toe / 8.0));
+    }
+    EXPECT_TRUE(gnss_raw::decodeEphemeris(r.bytes.data(), r.bytes.size(), gps_week, r.e));
+    EXPECT_EQ(r.e.week, gps_week);
+    EXPECT_EQ(r.e.toe, toe);
+    EXPECT_EQ(r.e.iode, iode);
+    return r;
+}
+
+bool send(RawGnssMeasStage& st, const Rtcm& r) { return st.onEphemeris(r.bytes.data(), r.bytes.size()); }
+
+TimedRawEpoch epochOf(uint16_t week, double tow)
+{
+    TimedRawEpoch e;
+    e.epoch.tow_s = tow;
+    e.gps_week = week;
+    return e;
+}
+
+}  // namespace
+
+TEST(RawGnssMeasStageV9, AWeekOldRtcmEphemerisIsRefusedBeforeOrAfterTodays)
+{
+    // #1792: the RTCM path (the GNSS board, the LC86G) filed a copy a week
+    // old as today's, the store goes by second of week alone. Before, both
+    // were kept at the same toe, and the stale copy filed first was the one
+    // selected.
+    for (int type : {1019, 1046, 1042})
+        for (bool stale_first : {true, false})
+        {
+            const Rtcm today = rtcmAt(type, 2440, kTow0, 20);
+            const Rtcm stale = rtcmAt(type, 2439, kTow0, 21);
+            RawGnssMeasStage st;
+            st.see(epochOf(2440, kTow0));
+            if (stale_first)
+            {
+                EXPECT_FALSE(send(st, stale)) << type;
+                EXPECT_TRUE(send(st, today)) << type;
+            }
+            else
+            {
+                EXPECT_TRUE(send(st, today)) << type;
+                EXPECT_FALSE(send(st, stale)) << type;
+            }
+            EXPECT_EQ(st.stats().eph_bad, 1u) << type;
+            const gps_eph_t* sel = st.ephemerides().select(today.e.sys, today.e.prn, kTow0);
+            ASSERT_NE(sel, nullptr) << type;
+            EXPECT_EQ(sel->week, 2440) << type;
+            EXPECT_EQ(st.ephemerides().size(), 1u) << type;
+        }
+}
+
+TEST(RawGnssMeasStageV9, RtcmCopiesSentBeforeTheWeekIsKnownAreCheckedAtTheFirstEpoch)
+{
+    // #1792: a receiver sends its stored copies at its start, before an
+    // epoch names the week. They are filed with nothing to check by; the
+    // first epoch to name it drops the ones weeks old before it picks by them.
+    RawGnssMeasStage st;
+    const Rtcm stale = rtcmAt(1019, 2438, kTow0, 40);   // two weeks old
+    Rtcm stale2 = rtcmAt(1046, 2439, kTow0, 43);        // and another, a week old
+    const Rtcm today = rtcmAt(1046, 2440, kTow0 + 600.0, 41);
+    putBits(stale2.bytes, 12, 6, static_cast<uint32_t>(today.e.prn % 36 + 1));   // DF252: another satellite
+    ASSERT_TRUE(gnss_raw::decodeEphemeris(stale2.bytes.data(), stale2.bytes.size(), 2440, stale2.e));
+    ASSERT_NE(stale2.e.prn, today.e.prn);
+    // filed so that the first to go leaves its slot to the last, stale too
+    EXPECT_TRUE(send(st, stale));
+    EXPECT_TRUE(send(st, today));
+    EXPECT_TRUE(send(st, stale2));
+    EXPECT_EQ(st.ephemerisSatellites(), 3);
+    st.see(epochOf(2440, kTow0));
+    EXPECT_FALSE(st.hasEphemeris(stale.e.sys, stale.e.prn, kTow0)) << "a stale copy, gone";
+    EXPECT_FALSE(st.hasEphemeris(stale2.e.sys, stale2.e.prn, kTow0)) << "and the one beside it";
+    EXPECT_TRUE(st.hasEphemeris(today.e.sys, today.e.prn, kTow0));
+    EXPECT_EQ(st.stats().eph_bad, 2u);
+    EXPECT_EQ(st.ephemerisSatellites(), 1);
+    // and today's copy of the first satellite is filed as it comes
+    EXPECT_TRUE(send(st, rtcmAt(1019, 2440, kTow0, 42)));
+    EXPECT_TRUE(st.hasEphemeris(stale.e.sys, stale.e.prn, kTow0));
+    st.see(epochOf(2440, kTow0 + 1.0));   // the same week: nothing checked again
+    EXPECT_EQ(st.stats().eph_bad, 2u);
+
+    // checked by RTCM's week rule: a copy sent late on Saturday, filed with
+    // no week yet, is kept by a first epoch just past the turn
+    RawGnssMeasStage turn;
+    const Rtcm sent_saturday = rtcmAt(1019, 2440, 0.0, 44);   // for Sunday 00:00
+    EXPECT_TRUE(send(turn, sent_saturday));
+    turn.see(epochOf(2441, 30.0));
+    EXPECT_TRUE(turn.hasEphemeris(sent_saturday.e.sys, sent_saturday.e.prn, 30.0));
+    EXPECT_EQ(turn.stats().eph_bad, 0u);
+}
+
+TEST(RawGnssMeasStageV9, RtcmsWeekIsTheWeekOfTransmission)
+{
+    // DF076, DF289 and DF489 are taken as the week a copy was sent in. A
+    // driver's copy gives the toe's own week, and the same fields from one
+    // are a week off.
+    {
+        // GPS: sent up to 2 h before its toe. The one sent late on Saturday
+        // for Sunday 00:00 carries the old week: today's, before the turn and
+        // after it
+        const Rtcm gps = rtcmAt(1019, 2440, 0.0, 40);
+        RawGnssMeasStage before, after, driver, mid;
+        before.see(epochOf(2440, 604790.0));
+        EXPECT_TRUE(send(before, gps));
+        after.see(epochOf(2441, 30.0));
+        EXPECT_TRUE(send(after, gps));
+        driver.see(epochOf(2440, 604790.0));
+        EXPECT_FALSE(driver.addEphemeris(gps.e));
+        // a toe past the week's first 2 h is no such copy: a week old
+        mid.see(epochOf(2441, 30.0));
+        EXPECT_FALSE(send(mid, rtcmAt(1019, 2440, 7216.0, 41)));
+    }
+    {
+        // Galileo and BeiDou: sent after their toe (#1792's review). One with
+        // a toe late on Saturday, sent after the turn, carries the new week
+        RawGnssMeasStage gal, bds, driver;
+        gal.see(epochOf(2441, 65.0));
+        const Rtcm late_gal = rtcmAt(1046, 2441, 604200.0, 42);
+        EXPECT_TRUE(send(gal, late_gal));
+        bds.see(epochOf(2441, 20.0));
+        EXPECT_TRUE(send(bds, rtcmAt(1042, 2441, 604784.0, 13)));   // BDT, 2 s before the GPS turn
+        driver.see(epochOf(2441, 65.0));
+        EXPECT_FALSE(driver.addEphemeris(late_gal.e));
+        // and not a toe in Sunday's first hours under the old week
+        EXPECT_FALSE(send(gal, rtcmAt(1046, 2440, 600.0, 43)));
+    }
+}
+
+TEST(RawGnssMeasStageV9, AnEpochNamingAnotherWeekChecksWhatWasFiledUnderTheLast)
+{
+    // #1792: a receiver that names a wrong week and then corrects it (a
+    // cold start's stale time): what was filed against the wrong one, a week
+    // off, goes at the epoch that names the right one
+    RawGnssMeasStage st;
+    st.see(epochOf(2439, kTow0));
+    const Rtcm stale = rtcmAt(1019, 2439, kTow0, 40);
+    EXPECT_TRUE(send(st, stale));   // today's, by the week the receiver gave
+    st.see(epochOf(2440, kTow0 + 1.0));
+    EXPECT_FALSE(st.hasEphemeris(stale.e.sys, stale.e.prn, kTow0));
+    EXPECT_EQ(st.stats().eph_bad, 1u);
+
+    // a copy merely hours old at an ordinary week turn is no stale copy: the
+    // store's to replace, kept and not counted
+    RawGnssMeasStage turn;
+    turn.see(epochOf(2440, 604000.0));
+    const Rtcm old = rtcmAt(1046, 2440, 590400.0, 44);   // 3.8 h before the receiver
+    EXPECT_TRUE(send(turn, old));
+    turn.see(epochOf(2441, 3600.0));                      // 5 h after it by now: past 4 h, short of a day
+    EXPECT_EQ(turn.stats().eph_bad, 0u);
+    EXPECT_EQ(turn.ephemerides().size(), 1u);
 }
 
 // ------------------------------------------------------- the store's size

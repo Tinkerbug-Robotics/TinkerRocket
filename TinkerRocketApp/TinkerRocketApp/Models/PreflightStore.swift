@@ -2,7 +2,9 @@
 //  PreflightStore.swift
 //  TinkerRocketApp
 //
-//  Owns the master pre-flight checklist and the per-rocket configs.
+//  Owns the pre-flight Step Menu (`master` in code) and each rocket's
+//  checklist: the steps assigned to it from the menu, in its order, plus the
+//  checked state of the current run (docs/plans/rockets-and-devices.md).
 //
 //  Persistence mirrors RocketProfileStore: JSON files under Application
 //  Support (PreflightChecklist/master.json + one <profile-uuid>.json per
@@ -56,16 +58,83 @@ final class PreflightStore: ObservableObject {
         }
     }
 
-    /// Remove a master step everywhere: from the master, from every
-    /// rocket's exclusion list, order, and checked state.
+    /// Remove a Step Menu step everywhere: from the menu, and from every
+    /// rocket's checklist and checked state.
     func deleteMasterItem(_ id: UUID) {
         mutateMaster { $0.items.removeAll { $0.id == id } }
         for profileId in configs.keys {
             mutateConfig(profileId) { c in
+                c.assignedIds?.removeAll { $0 == id }
                 c.disabledMasterIds.removeAll { $0 == id }
                 c.orderedIds.removeAll { $0 == id }
                 c.checked.removeValue(forKey: id.uuidString)
             }
+        }
+    }
+
+    /// Move a Step Menu step one place up (-1) or down (+1).
+    func moveMasterItem(_ id: UUID, by delta: Int) {
+        mutateMaster { m in
+            guard let i = m.items.firstIndex(where: { $0.id == id }) else { return }
+            let j = i + delta
+            guard m.items.indices.contains(j) else { return }
+            m.items.swapAt(i, j)
+        }
+    }
+
+    // MARK: - A rocket's checklist (assigned from the Step Menu)
+
+    /// Step Menu steps not on this rocket's checklist, in menu order.
+    func unassignedItems(for rocketId: UUID) -> [PreflightItem] {
+        let on = Set(effectiveItems(for: rocketId).map(\.id))
+        return master.items.filter { !on.contains($0.id) }
+    }
+
+    /// Add a Step Menu step to the end of a rocket's checklist.
+    func assign(_ stepId: UUID, to rocketId: UUID) {
+        guard master.items.contains(where: { $0.id == stepId }) else { return }
+        editAssigned(rocketId) { ids in
+            if !ids.contains(stepId) { ids.append(stepId) }
+        }
+    }
+
+    /// Take a step off a rocket's checklist (it stays in the Step Menu).
+    func unassign(_ stepId: UUID, from rocketId: UUID) {
+        editAssigned(rocketId) { $0.removeAll { $0 == stepId } }
+        mutateConfig(rocketId) { $0.checked.removeValue(forKey: stepId.uuidString) }
+    }
+
+    /// Move a step one place up (-1) or down (+1) on a rocket's checklist.
+    func moveAssigned(_ stepId: UUID, by delta: Int, for rocketId: UUID) {
+        editAssigned(rocketId) { ids in
+            guard let i = ids.firstIndex(of: stepId) else { return }
+            let j = i + delta
+            guard ids.indices.contains(j) else { return }
+            ids.swapAt(i, j)
+        }
+    }
+
+    /// Drag-reorder a rocket's checklist (List.onMove offsets).
+    func moveAssigned(fromOffsets: IndexSet, toOffset: Int, for rocketId: UUID) {
+        editAssigned(rocketId) { ids in
+            let moving = fromOffsets.sorted(by: >).map { ids.remove(at: $0) }.reversed()
+            let dest = toOffset - fromOffsets.count(where: { $0 < toOffset })
+            ids.insert(contentsOf: moving, at: max(0, min(dest, ids.count)))
+        }
+    }
+
+    /// Edit a rocket's assigned list, materializing it first from what the
+    /// rocket shows now (the whole menu, for a rocket never customized), and
+    /// dropping ids no longer in the menu.
+    private func editAssigned(_ rocketId: UUID, _ edit: (inout [UUID]) -> Void) {
+        let current = effectiveItems(for: rocketId).map(\.id)
+        mutateConfig(rocketId) { c in
+            var ids = current
+            edit(&ids)
+            c.assignedIds = ids
+            c.disabledMasterIds = []
+            c.extraItems = []
+            c.orderedIds = []
         }
     }
 
@@ -87,64 +156,10 @@ final class PreflightStore: ObservableObject {
         configs[profileId]
     }
 
-    /// This rocket's effective checklist (master minus exclusions + extras).
+    /// This rocket's checklist: its assigned steps in order, or the whole
+    /// Step Menu for a rocket never customized.
     func effectiveItems(for profileId: UUID) -> [PreflightItem] {
         PreflightChecklist.effectiveItems(master: master, config: configs[profileId])
-    }
-
-    func setMasterItem(_ itemId: UUID, enabled: Bool, for profileId: UUID) {
-        mutateConfig(profileId) { c in
-            c.disabledMasterIds.removeAll { $0 == itemId }
-            if !enabled {
-                c.disabledMasterIds.append(itemId)
-                c.checked.removeValue(forKey: itemId.uuidString)
-            }
-        }
-    }
-
-    @discardableResult
-    func addExtraItem(_ item: PreflightItem, for profileId: UUID) -> PreflightItem {
-        mutateConfig(profileId) { $0.extraItems.append(item) }
-        return item
-    }
-
-    func updateExtraItem(_ itemId: UUID, for profileId: UUID,
-                         _ mutate: (inout PreflightItem) -> Void) {
-        mutateConfig(profileId) { c in
-            guard let idx = c.extraItems.firstIndex(where: { $0.id == itemId }) else { return }
-            mutate(&c.extraItems[idx])
-        }
-    }
-
-    func deleteExtraItem(_ itemId: UUID, for profileId: UUID) {
-        mutateConfig(profileId) { c in
-            c.extraItems.removeAll { $0.id == itemId }
-            c.orderedIds.removeAll { $0 == itemId }
-            c.checked.removeValue(forKey: itemId.uuidString)
-        }
-    }
-
-    /// Reorder a rocket's EFFECTIVE list (master steps and extras
-    /// interleaved).  The order is materialized into `orderedIds` over the
-    /// FULL id set — excluded master steps included, holding the slots they
-    /// last had — so a move never erases an excluded step's remembered
-    /// position (re-including restores it) and the first-ever move remembers
-    /// master positions for steps excluded before it.  Steps added later
-    /// append after the ordered block (see PreflightChecklist.applyOrder).
-    func moveEffectiveItems(fromOffsets: IndexSet, toOffset: Int, for profileId: UUID) {
-        var newEffective = effectiveItems(for: profileId)
-        Self.move(&newEffective, fromOffsets: fromOffsets, toOffset: toOffset)
-        let newVisible = newEffective.map(\.id)
-        mutateConfig(profileId) { c in
-            // Full remembered order over every id (ALL master steps + extras),
-            // then rewrite just the visible slots in their new order — hidden
-            // ids keep their exact positions.
-            let all = master.items + c.extraItems
-            let full = PreflightChecklist.applyOrder(all, orderedIds: c.orderedIds).map(\.id)
-            let visible = Set(newVisible)
-            var next = newVisible.makeIterator()
-            c.orderedIds = full.map { visible.contains($0) ? next.next()! : $0 }
-        }
     }
 
     /// SwiftUI's `Array.move(fromOffsets:toOffset:)` semantics without the
@@ -227,6 +242,57 @@ final class PreflightStore: ObservableObject {
             loaded[c.profileId] = c
         }
         configs = loaded
+    }
+
+    /// Once, at app start (TinkerRocketAppApp), with every rocket's id: the
+    /// move to the Step Menu model (docs/plans/rockets-and-devices.md).
+    ///
+    /// - A checklist customized the old way (excluded steps, rocket-only
+    ///   extras, a custom order) becomes an explicit list in the same run
+    ///   order; its extras join the Step Menu with their ids, so ticks still
+    ///   match. Orders are worked out against the menu as it was before any
+    ///   extra joined it (the current menu minus the pending extras), so no
+    ///   rocket picks up another's own steps and a re-run is right too.
+    /// - Every other rocket gets that original menu as its list: exactly what
+    ///   it showed, since from now on a rocket with no list has no steps.
+    /// - The marker is written last; with it set this does nothing.
+    func migrateToStepMenu(rocketIds: [UUID]) {
+        guard !master.stepMenuMigrated else { return }
+        let pending = configs.values.filter(\.needsStepMenuMigration)
+            .sorted { $0.profileId.uuidString < $1.profileId.uuidString }
+
+        let extraIds = Set(pending.flatMap { $0.extraItems.map(\.id) })
+        let original = PreflightMaster(items: master.items.filter { !extraIds.contains($0.id) })
+        let orders = Dictionary(uniqueKeysWithValues: pending.map {
+            ($0.profileId, PreflightChecklist.effectiveItems(master: original, config: $0).map(\.id))
+        })
+
+        let originalIds = original.items.map(\.id)
+        let untouched = Set(rocketIds).union(configs.keys)
+            .filter { orders[$0] == nil && configs[$0]?.assignedIds == nil }
+        for rid in untouched.sorted(by: { $0.uuidString < $1.uuidString }) {
+            mutateConfig(rid) { $0.assignedIds = originalIds }
+        }
+
+        var extras: [PreflightItem] = []
+        for c in pending {
+            for e in c.extraItems where !master.items.contains(where: { $0.id == e.id })
+                && !extras.contains(where: { $0.id == e.id }) {
+                extras.append(e)
+            }
+        }
+        if !extras.isEmpty { mutateMaster { $0.items += extras } }
+
+        for c in pending {
+            var migrated = c
+            migrated.assignedIds = orders[c.profileId] ?? []
+            migrated.disabledMasterIds = []
+            migrated.extraItems = []
+            migrated.orderedIds = []
+            configs[c.profileId] = migrated
+            write(migrated, to: configURL(c.profileId))
+        }
+        mutateMaster { $0.stepMenuMigrated = true }
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) {

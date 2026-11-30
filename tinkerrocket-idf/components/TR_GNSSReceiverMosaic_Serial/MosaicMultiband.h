@@ -420,8 +420,10 @@ inline void mosaicMbEqualHz(MosaicMultibandConfig& c)
 // the wind-up referred with the combiner's own estimate, checked against the gyro's where the driver gives it, the
 // anchor's sigma kept. Each band's lag stays 0: on the 2026-10-24 Goblin boost (7.5 g) the bands lagged their
 // anchors by 0.3-1.7 ms (GPS L2C/L5, Galileo E5b/E6, BeiDou B2a) and 4.8-14 ms (Galileo E5a, BeiDou B1C/B3I);
-// the screen's allowance (screen_lag_s) takes those, and gating the lagging bands out gave back half of what the
-// combination gained on that flight's boost.
+// the screen's allowance (screen_lag_s) takes the fast ones, and gating the lagging bands out gave back half of what
+// the combination gained on that flight's boost. The slow ones it does not take under thrust: the common-offset
+// monitor reads their lag as an offset common to a system's anchors (#1793, open: a lag-aware combination wants each
+// band's lag measured; test_mosaic_multiband SlowBandsUnderThrustTripTheCommonOffsetMonitorToday).
 inline void mosaicMbFlight(MosaicMultibandConfig& c, const float cn0_min_rr[GNSS_SYS_COUNT], double rr_a, double rr_b)
 {
     mosaicMbMeasured(c);

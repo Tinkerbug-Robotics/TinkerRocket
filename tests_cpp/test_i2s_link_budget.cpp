@@ -149,6 +149,16 @@ std::vector<Flight> flights()
     std::vector<Flight> v = sdrFlights();
     for (Flight& f : v) f.gnss_hz = 10.0;
     return v;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    // The PX1105R image (the Tinker-Beetle V2's PX100) under each GNSS log
+    // setting, at the IMU limit it gives: 3840 Hz detailed, the board's own
+    // (7680 on the Beetle) reduced (user 2026-11-30).
+    std::vector<Flight> v;
+    for (uint8_t log : {GNSS_LOG_DETAILED, GNSS_LOG_REDUCED})
+        v.push_back({log == GNSS_LOG_DETAILED ? "PX1105R / PX100, detailed GNSS log" : "PX1105R / PX100, reduced GNSS log",
+                     GNSS_TYPE_PX1105R, (double)imuRateMaxForGnss(config::IMU_RATE_MAX_HZ, GNSS_TYPE_PX1105R, log),
+                     (double)config::GNSS_UPDATE_RATE, log});
+    return v;
 #elif defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
     std::vector<Flight> v = {{"u-blox", GNSS_TYPE_UBLOX, board, (double)config::GNSS_UPDATE_RATE, GNSS_LOG_DETAILED}};
     for (const Flight& f : mosaicFlights((double)config::GNSS_MOSAIC_UPDATE_RATE)) v.push_back(f);
@@ -171,6 +181,19 @@ double gnssRtcmInflow(const Flight& f)
         return meas_hz * meas + f.gnss_hz * gnssSbfBlock(96.0) + 2200.0;
     }
     if (f.gnss == GNSS_TYPE_SDR) return gnssSdrInflow();
+    if (f.gnss == GNSS_TYPE_PX1105R)
+    {
+        // The PX1105R image (the Tinker-Beetle V2's PX100): every SkyTraq
+        // message whole, each with 7 B of its own framing. 0xE5 at 20 Hz,
+        // 14 B + 31 a signal: 36-45 signals measured on the open sky
+        // (2026-09-26, ~1.4 kB), budgeted at 60 (the PX100 tracks L1 and L5);
+        // the 0xDF (81 B) after each; subframes and channel status at a
+        // budgeted 1.5 kB/s. The REDUCED log keeps an 0xE5 a second
+        // (gnss_log_policy.h).
+        const double e5 = 14.0 + 31.0 * 60.0 + 7.0, df = 81.0 + 7.0;
+        const double e5_hz = (f.gnss_log == GNSS_LOG_REDUCED) ? 1.0 : 20.0;
+        return e5_hz * gnssSbfBlock(e5) + 20.0 * gnssSbfBlock(df) + 1500.0;
+    }
     return 0.0;
 }
 
@@ -309,11 +332,15 @@ TEST(I2SLinkBudget, TheDominantStreamIsTheIMU) {
     // Sanity on the shape of the budget: if anything ever outgrows the IMU
     // stream, the tuning advice in config.h (and the bench gauges it names)
     // is pointing at the wrong thing. With the mosaic-G5 its SBF is the other
-    // big stream, about the IMU's size at 3840 Hz, and config.h names both.
+    // big stream, about the IMU's size at 3840 Hz, and config.h names both;
+    // the gnss-sdr-dev board's RTCM3 and the PX1105R's / PX100's SkyTraq are
+    // the same kind of stream.
     for (const Flight& f : flights())
     {
         const double imu = imuBatched(f.imu_hz);
-        const double big = imu + (f.gnss == GNSS_TYPE_MOSAIC || f.gnss == GNSS_TYPE_SDR ? gnssRtcmInflow(f) : 0.0);
+        const bool raw_stream = f.gnss == GNSS_TYPE_MOSAIC || f.gnss == GNSS_TYPE_SDR
+                             || f.gnss == GNSS_TYPE_PX1105R;
+        const double big = imu + (raw_stream ? gnssRtcmInflow(f) : 0.0);
         EXPECT_GT(big, guidedCoastInflow(f) * 0.5) << f.receiver;
     }
 }
@@ -360,6 +387,27 @@ TEST(I2SLinkBudget, TheReducedGnssLogIsAFewKilobytesASecond) {
         reduced.gnss_log  = GNSS_LOG_REDUCED;
         EXPECT_LT(gnssRtcmInflow(reduced), 10000.0) << f.receiver;
         EXPECT_GT(gnssRtcmInflow(detailed), 80000.0) << f.receiver;
+    }
+}
+
+TEST(OcFlashBudget, EveryPx1105rFlightFitsTheDrain) {
+    // The Tinker-Beetle V2's PX100 (user 2026-11-30): the detailed log at
+    // 3840 Hz and the reduced one at the board's 7680, each under 95 % of the
+    // OC's drain (itself an estimate from an earlier board). The detailed log
+    // at 7680 is not flown (imuRateMaxForGnss); printed for the record.
+    for (const Flight& f : flights())
+    {
+        if (f.gnss != GNSS_TYPE_PX1105R) continue;
+        const double used = logInflow(f) / kOcFlashDrainBytesPerSec;
+        std::printf("[ flash budget ] %s at %.0f Hz IMU: %.0f B/s, %.1f %% of the OC's drain\n",
+                    f.receiver, f.imu_hz, logInflow(f), used * 100.0);
+        EXPECT_LT(used, 0.95) << f.receiver << " at " << f.imu_hz << " Hz IMU logs " << logInflow(f)
+                              << " B/s, " << (used * 100.0) << "% of the OC's flash drain";
+        if (f.gnss_log != GNSS_LOG_DETAILED || config::IMU_RATE_MAX_HZ <= f.imu_hz) continue;
+        Flight top = f;
+        top.imu_hz = (double)config::IMU_RATE_MAX_HZ;
+        std::printf("[ flash budget ] (not flown) %s at %.0f Hz IMU: %.0f B/s, %.1f %% of the OC's drain\n",
+                    top.receiver, top.imu_hz, logInflow(top), logInflow(top) / kOcFlashDrainBytesPerSec * 100.0);
     }
 }
 

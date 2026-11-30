@@ -43,7 +43,7 @@ public object TrimAdvisory {
      * stopped. iOS twin uses this same string.
      */
     public const val TEXT: String =
-        "Frame trimmed for link bandwidth — blank values are not sensor failures"
+        "Some values skipped to fit the link. Blanks are not sensor failures."
 
     /**
      * Should the advisory render?

@@ -217,6 +217,12 @@ public data class TelemetryData(
      */
     val gnssHAccM: Int? = null,               // "hacc"
     val state: String = "UNKNOWN",            // "st"
+    /**
+     * #1766: "st" was in the frame. Absent, [state] "UNKNOWN" means no state
+     * yet; present, it is the firmware not naming the state (a newer FC's
+     * state through an older OC or base station, a corrupt byte).
+     */
+    val stateReceived: Boolean = false,
 
     // FC boot progress, emitted ONLY while the FC is still in setup_fc()
     // (the OC gates all three on boot_valid = fc_boot_status_valid &&
@@ -316,6 +322,15 @@ public data class TelemetryData(
     // or base station, so null means "not applicable", never "fine".  Advisory
     // only, like Mag.  iOS `gnss_imu_state`.
     val gnssImuState: Int? = null,            // "gi"
+    // #1755: on AUTO board-to-rocket mounting, whether a still moment on the
+    // pad confirmed the frame lately ("mo"): a plain integer with the
+    // SensorHealth values (0 not applicable, 1 OK: a window in the last 30 s,
+    // 2 degraded: none), NOT part of "h".  0 or absent on a manual mounting
+    // code, off the pad (anything but READY and PRELAUNCH), from older firmware
+    // on either board, and from an older base station, so null means "not
+    // applicable", never "fine".  On a base-station link it updates every 3 s.
+    // Degraded holds "Ready to fly" to amber, never red.  iOS `mount_state`.
+    val mountState: Int? = null,              // "mo"
 
     // Source rocket identity (base station relay only, null for direct BLE)
     val sourceRocketId: Int? = null,          // "rid"
@@ -548,6 +563,10 @@ public data class TelemetryData(
     public val gnssImuHealth: SensorHealth
         get() = SensorHealth.entries.firstOrNull { it.raw == gnssImuState } ?: SensorHealth.NA
 
+    /** #1755: the AUTO mounting's pad confirmation ([mountState]); absent or unknown values read NA. */
+    public val mountHealth: SensorHealth
+        get() = SensorHealth.entries.firstOrNull { it.raw == mountState } ?: SensorHealth.NA
+
     /** #1166: the one quiet advisory line for a hold-up cap that never charged, or null. */
     public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState, scapVoltage)
 
@@ -599,8 +618,8 @@ public data class TelemetryData(
         val detail: String? = null,
     )
 
-    // Core sensors always shown; GNSS IMU and Storage only when reported; a
-    // pyro channel only when configured for the flight (state != NA).
+    // Core sensors always shown; GNSS IMU, Mounting and Storage only when
+    // reported; a pyro channel only when configured for the flight (state != NA).
     public val sensorHealthRows: List<SensorHealthRow>
         get() {
             val rows = mutableListOf(
@@ -613,6 +632,9 @@ public data class TelemetryData(
             )
             if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
                 rows.add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth)))
+            }
+            if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
+                rows.add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
             }
             if (storageHealth != SensorHealth.NA) {
                 rows.add(SensorHealthRow("Storage", storageHealth))
@@ -627,7 +649,7 @@ public data class TelemetryData(
 
     // ── Go/no-go rollup (#303) ────────────────────────────────────────────
     public enum class FlightReadiness {
-        UNKNOWN, READY, CAUTION, NOT_READY;
+        UNKNOWN, READY, CAUTION, NOT_READY, LANDED, LANDED_SIM, IN_FLIGHT;
 
         public val label: String
             get() = when (this) {
@@ -635,6 +657,9 @@ public data class TelemetryData(
                 READY -> "Ready to fly"
                 CAUTION -> "Not ready — check sensors"
                 NOT_READY -> "Do not fly"
+                LANDED -> "Do not fly — LANDED: power-cycle to re-arm"
+                LANDED_SIM -> "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
+                IN_FLIGHT -> "In flight"
             }
     }
 
@@ -642,17 +667,37 @@ public data class TelemetryData(
     // flight-log store, or a configured pyro with no continuity).  Green needs
     // every required item OK — including EKF converged and a GNSS fix.  Mag and
     // the GNSS board's IMU ("gi") are advisory and never gate: neither is read
-    // below.  Storage absent (NA, older firmware) is ignored, not red.  Amber =
-    // anything in between.
+    // below.  Storage absent (NA, older firmware) is ignored, not red.  #1755:
+    // an AUTO mounting not confirmed on the pad lately ("mo" degraded) holds
+    // green back to amber but never turns it red: the frame is most often still
+    // right, and the flight computer's thrust-axis check stands guard in the
+    // boost.  NA (a manual code, off the pad, older firmware or BS) is ignored.
+    // Amber = anything in between.
+    // #1766: and only on the pad. A launch is armed in READY and PRELAUNCH; in
+    // any other state the sensors say nothing about flying. LANDED above all:
+    // the flight computer holds it (#317) until a power-cycle, or a flown-out
+    // sim's ([simActive], NSF_SIM_ACTIVE) until its Stop, and a rocket launched
+    // from it never enters INFLIGHT -- no deployment, no flight log. Its card
+    // said "Ready to fly". INFLIGHT reads "In flight" (grey, no alarm); any
+    // other state, a state the firmware could not name ("UNKNOWN" received)
+    // included, reads "Do not fly". No state received yet: the sensors alone.
     public val flightReadiness: FlightReadiness
         get() {
             if (!hasSensorHealth) return FlightReadiness.UNKNOWN
+            when {
+                state == "READY" || state == "PRELAUNCH" -> {}
+                state == "LANDED" -> return if (simActive) FlightReadiness.LANDED_SIM else FlightReadiness.LANDED
+                state == "INFLIGHT" -> return FlightReadiness.IN_FLIGHT
+                state == "UNKNOWN" && !stateReceived -> {}   // no state yet: the sensors alone
+                else -> return FlightReadiness.NOT_READY
+            }
             val hardFault =
                 listOf(baroHealth, imuHealth, battHealth, storageHealth).contains(SensorHealth.BAD) ||
                     (1..4).any { pyroHealth(it) == SensorHealth.BAD }
             if (hardFault) return FlightReadiness.NOT_READY
             val mustBeOK = mutableListOf(baroHealth, imuHealth, battHealth, ekfHealth, gnssHealth)
             if (storageHealth != SensorHealth.NA) mustBeOK.add(storageHealth)  // #281/#278
+            if (mountHealth != SensorHealth.NA) mustBeOK.add(mountHealth)      // #1755: amber at worst (not in hardFault)
             for (ch in 1..4) {
                 if (pyroHealth(ch) != SensorHealth.NA) mustBeOK.add(pyroHealth(ch))
             }
@@ -902,6 +947,7 @@ public data class TelemetryData(
             numSats = flexInt(json, "nsat") ?: 0,                       // #571
             gnssHAccM = flexInt(json, "hacc"),                          // #552
             state = strictString(json, "st") ?: "UNKNOWN",
+            stateReceived = strictString(json, "st") != null,
             fcBootStepRaw = flexInt(json, "bs"),
             fcBootElapsedMs = flexInt(json, "bt"),
             fcBootDegraded = flexInt(json, "bd") ?: 0,
@@ -949,6 +995,7 @@ public data class TelemetryData(
             pyroStatusBits = flexInt(json, "ps") ?: 0,       // #293: tolerant
             sensorHealth = flexInt(json, "h") ?: 0,                     // #571
             gnssImuState = flexInt(json, "gi"),                         // absent stays null = NA
+            mountState = flexInt(json, "mo"),                           // #1755: absent stays null = NA
             sourceRocketId = flexInt(json, "rid"),           // #571: rid is the demux key
             sourceUnitName = strictString(json, "run"),
             duplicateId = flexInt(json, "dup"),                         // #1650
@@ -1026,6 +1073,21 @@ public fun gnssImuHealthDetail(state: TelemetryData.SensorHealth): String? = whe
     TelemetryData.SensorHealth.NA -> null
 }
 
+/**
+ * #1755: one plain sentence on what the Mounting dot ("mo") means, or null
+ * when the row is hidden (NA). Read out by TalkBack as the dot's state.
+ *
+ * iOS twin: `TelemetryData.mountHealthDetail(_:)`.
+ */
+public fun mountHealthDetail(state: TelemetryData.SensorHealth): String? = when (state) {
+    TelemetryData.SensorHealth.OK ->
+        "The board found which way its nose points from a still moment on the pad in the last 30 s."
+    TelemetryData.SensorHealth.DEGRADED, TelemetryData.SensorHealth.BAD ->
+        "The AUTO mounting has not been confirmed by a still moment on the pad in the last 30 s:" +
+            " let the rocket sit still on the rail, or set a manual mounting code."
+    TelemetryData.SensorHealth.NA -> null
+}
+
 public fun holdupAdvisoryText(state: Int?, scapVolts: Float?): String? = when (HoldupState.fromCode(state)) {
     HoldupState.NOT_CHARGING ->
         if (scapVolts != null) {
@@ -1056,8 +1118,8 @@ public fun pyroFaultAdvisoryText(trips: Int?, peakA: Float?): String? {
         head += if (peakA >= 40.9f) " — pack ≥ 40.9 A (clipped)"
                 else String.format(java.util.Locale.US, " — pack %.1f A", peakA)
     }
-    return head + ", arm consent dropped 250 ms. Shorted e-match or harness:" +
-        " that channel likely did not fire. Inspect before flying."
+    return head + ". A shorted e-match or harness likely kept that channel from firing." +
+        " Inspect before flying."
 }
 
 /**
@@ -1071,8 +1133,8 @@ public fun pyroFaultAdvisoryText(trips: Int?, peakA: Float?): String? {
 public fun pyroOverlapAdvisoryText(channels: Int?): String? {
     if (channels == null || channels <= 2) return null
     val amps = Math.round(channels * 9.6 + 5)
-    return "Pyro config fires $channels channels at once (~$amps A) — over the" +
-        " 30 A fault trip, which would cut them mid-pulse. Stagger the triggers."
+    return "$channels pyro channels fire at once (~$amps A), over the 30 A fault trip," +
+        " so some may not fire. Stagger the triggers."
 }
 
 public fun railAmpsDisplay(amps: Float?): String {

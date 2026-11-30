@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  applyDetails, cleanId, cleanLogin, emptyIndex, flightId, flightPaths, localStamp,
+  applyDetails, applyFacts, canRegenerate, cleanId, cleanLogin, emptyIndex, flightId, flightPaths, localStamp,
   locationSuggestions, motorSuggestions, newEntry, parseMotor, placeName, previousField,
   readme, removeFromIndex, slug, sortEntries, toCSV, upsertIndex,
 } from "../../Data_Analysis/webtool/flightlog.js";
@@ -84,6 +84,44 @@ test("edits change the flyer's columns and leave the log's alone", () => {
   assert.equal(f.created, e.created);
   assert.equal(f.updated, later.toISOString());
   assert.equal(e.motor, "J350W", "the original is not mutated");
+});
+
+test("a regenerated report updates the log's columns and keeps every answer the flyer gave", () => {
+  const saved = newEntry(GOBLIN, {
+    rocket: "Goblin", motor: "J350W-L", locationName: "BARC", locationSource: "log",
+    outcome: "success", notes: "Nominal.",
+  }, NOW, "America/New_York");
+  saved.files = { report: "report.html", data: ["flight_20261024_144610.bin"] };
+  saved.published = { owner: "flyer", at: NOW.toISOString(), data: true };
+  const later = new Date("2026-11-29T13:00:00Z");
+  // A newer analysis: the apogee read differently, a landing distance it no
+  // longer finds, and a liftoff time moved by a second.
+  const facts = { ...GOBLIN, apogee_m: 851.2, landing_distance_m: null, date_utc: "2026-10-24T14:45:11Z" };
+  const e = applyFacts(saved, facts, later);
+  assert.equal(e.results.apogee_m, 851.2);
+  assert.equal(e.results.landing_distance_m, null, "the results match the new report, gaps included");
+  for (const k of ["id", "rocket", "motor", "outcome", "notes", "created", "files", "published", "source_file"]) {
+    assert.deepEqual(e[k], saved[k], `${k} moved`);
+  }
+  assert.equal(e.location.name, "BARC");
+  assert.equal(e.date.utc, "2026-10-24T14:45:11Z");
+  assert.equal(e.date.local, "2026-10-24 10:45", "the local date stays in the zone it was saved in");
+  assert.equal(e.report_made, later.toISOString());
+  assert.equal(saved.results.apogee_m, 844.76, "the saved entry is not mutated");
+});
+
+test("a regenerated report never loses the date or pad that say which flight it is", () => {
+  const saved = newEntry(GOBLIN, { rocket: "Goblin" }, NOW, "UTC");
+  const e = applyFacts(saved, { ...GOBLIN, date_utc: null, pad: null }, NOW);
+  assert.deepEqual(e.date, saved.date);
+  assert.deepEqual(e.location, saved.location);
+});
+
+test("only a flight saved with its own log can be regenerated", () => {
+  assert.equal(canRegenerate({ files: { data: ["flight_20261024_144610.bin", "flight_20261024_144610.json"] } }), true);
+  assert.equal(canRegenerate({ files: { data: ["lora_20261024_140000.bin"] } }), false, "a base-station log is not the flight");
+  assert.equal(canRegenerate({ files: { report: "report.html", data: [] } }), false);
+  assert.equal(canRegenerate({}), false);
 });
 
 test("a pad near an earlier named flight is suggested that name, nearest first", () => {

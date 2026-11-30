@@ -75,7 +75,9 @@
 //     or one against an edge off the chain, starts that count over; one
 //     against an edge that came late (notePpsTag judges it where it was due:
 //     right for a held-off interrupt, wrong for the first edge of a step)
-//     counts neither way. The check runs on those held seconds' tags all the
+//     counts neither way, and so does one against an edge late off the line
+//     (#1794: an edge 100-200 us late, under the late bar, cost a second
+//     more). The check runs on those held seconds' tags all the
 //     same (noteWholeSecond). A release refreshes the reference;
 //   - each 1PPS edge, as it pairs, against the line it moved (notePair): an
 //     edge more than Config::on_line_us off it holds every epoch untimed
@@ -156,6 +158,7 @@ public:
         uint32_t confirmed = 0;          // holds the 1PPS released
         uint32_t pvt_passed = 0;         // PVTGeodetics that could not anchor (pvtAnchorsJumps)
         uint32_t edges_off = 0;          // edges paired more than on_line_us off the line
+        uint32_t checks_edge_off = 0;    // whole-second checks against such an edge, late: neither way (#1794)
         uint32_t edges_off_chain = 0;    // edges paired more than on_line_us off the chain
         uint32_t refs_dropped = 0;       // references dropped as too old
         double   last_bias_step_ms = 0.0;   // the last BIAS_STEP: the PVT's bias less the carried one
@@ -265,11 +268,16 @@ public:
 
         if (ref_have_ && edge_us - ref_mcu_us_ > cfg_.ref_max_age_us)
         {
-            // too old to say where an edge belongs: the 1PPS alone confirms the next chain
+            // too old to say where an edge belongs: the 1PPS alone confirms the
+            // next chain, so a hold under way starts its count over (#1794: the
+            // checks against edges off the line count neither way, so a pass
+            // from before a long run of them would otherwise outlive the drop)
             dropRef();
             st_.refs_dropped++;
             if (!held_)
                 hold(Break::OFF_CHAIN);
+            else
+                passes_ = 0;
         }
         edge_ref_us_ = ref_have_ ? edge_us - refAt(gps_s) : 0;
         const bool on_chain = onChain();
@@ -492,6 +500,22 @@ private:
     {
         if (cand_seq_ != seq_)
             return;
+        // #1794: against an edge late off a valid line (an interrupt held off
+        // by 100-200 us, under notePpsTag's 200 us bar for a late edge, or the
+        // second of two late edges in a row, which notePpsTag never judges
+        // late) the check counts neither way, as one against a late edge does.
+        // It reads the line against the edge and cannot tell which of them
+        // moved; EDGE_OFF holds the second either way, and a real step of the
+        // receiver's time is caught as before (BIAS_STEP, OFF_CHAIN, the check
+        // at the second the line steps onto the new edges). Judged on the
+        // magnitude first, it started a CHECK_FAILED hold that cost a second
+        // more, and reset the count of a hold under way. An edge early off the
+        // line, which no held-off interrupt makes, is judged as before.
+        if (pair_line_valid_ && !edge_ok_ && edge_line_us_ > 0)
+        {
+            st_.checks_edge_off++;
+            return;
+        }
         const int32_t mag = res == (-2147483647 - 1) ? 2147483647 : (res < 0 ? -res : res);
         if (mag > cfg_.on_line_us)
         {
@@ -504,7 +528,8 @@ private:
             return;
         }
         // against an edge off the chain the check sees the line and the
-        // carry, not which GPS time is right: it confirms nothing
+        // carry, not which GPS time is right: it confirms nothing; nor does
+        // one with no valid line, or early off it (edge_ok_ false here)
         if (!onChain() || !edge_ok_)
         {
             passes_ = 0;

@@ -1,19 +1,21 @@
-// raw_nav_policy.h — the mosaic-only image's rules for its one navigation
+// raw_nav_policy.h — the raw-GNSS images' rules for their one navigation
 // filter: when it is not started, when the barometer is locked out at speed,
 // when the receiver is asked to send its navigation blocks again, when a
 // filter that stopped in flight starts again, and when a restored flight's
 // start waits for the barometer (pure, header-only, host-tested)
 //
-// The P4 raw-GNSS images (TR_RAW_NAV_P4: the V8 or V9 with a mosaic-G5, the
-// V10 with the gnss-sdr-dev board, or the V9 or V10 with a PX1105R, where the raw-GNSS filter is the only navigation
-// filter and GpsInsEKF is not built in); the navigation-block resends are the
-// mosaic-only image's alone (TR_RAW_NAV_MOSAIC). main.cpp keeps the state and
-// the clocks; these decide. The Beetle's image does not include this file.
+// The P4 raw-GNSS images (TR_RAW_NAV_P4): the V8 or V9 with a mosaic-G5, the
+// V10 board with the GNSS board, the V9 or V10 board with a PX1105R, the
+// Beetle V2 with its PX100, and the V9 and V10 board's one image while it
+// flies one of those receivers (RAW_ON). The raw-GNSS filter is then the only
+// navigation filter. The navigation-block resends are the mosaic's alone
+// (TR_RAW_NAV_MOSAIC). main.cpp keeps the state and the clocks; these decide.
 //
 // Tested in tests_cpp/test_raw_nav_policy.cpp.
 #ifndef RAW_NAV_POLICY_H
 #define RAW_NAV_POLICY_H
 
+#include <cstddef>
 #include <cstdint>
 
 namespace RawNavPolicy
@@ -90,6 +92,20 @@ inline CrashRecord crashOnProven(CrashRecord r)
     return crashSealed(r);
 }
 
+// #1772: the Beetle V2's start check. Its ESP32-S3's internal RAM is several
+// heaps, and its largest free block is bounded by one of them, so a floor on
+// the largest block before the filter's stacks are made says little. What has
+// to hold is the flight task's: once the filter's two task stacks are out, its
+// 16 KB stack still finds one block, with `slack` over for the tasks' control
+// blocks and alignment, and `margin` more internal RAM free beside it.
+// main.cpp measures it with probe blocks the size of the two stacks, given
+// back before the tasks are made (probes_got: both were had).
+inline bool roomForFlightTask(bool probes_got, size_t largest_after, size_t free_after, size_t flight_stack,
+                              size_t slack, size_t margin)
+{
+    return probes_got && largest_after >= flight_stack + slack && free_after >= flight_stack + slack + margin;
+}
+
 inline bool crashLoop(const CrashRecord& r)
 {
     return crashValid(r) && r.crashes >= kCrashLoopResets;
@@ -126,10 +142,11 @@ inline bool crashLoop(const CrashRecord& r)
 //     in flight leaves its last good state held, carried forward on the IMU
 //     alone and not healthy (RawNavAdapter::setHoldLastGood), and its restart
 //     takes well under a second; a lock still on unhealthy_release_ms after
-//     the filter last read healthy is let go, as a stopped filter on the
-//     Beetle's adapter let it go at once (its velocity then read the start's).
-//     The barometer backstop (Layer 2) never read the lockout, so letting it
-//     go gives up no protection there.
+//     the filter last read healthy is let go. With a healthy IMU the
+//     barometer backstop (Layer 2) waits for the lockout too (#1706), as the
+//     vote's barometer test does, so letting it go lets the barometer back
+//     into both apogee calls at speed: that takes the filter unhealthy for
+//     over a second in a transonic coast.
 //
 // Not in flight (the pad, a sim's reset, after landing) it is off. A barometer
 // test (its climb rate agreeing) was weighed and not taken: the static port
@@ -264,7 +281,12 @@ inline bool edgeResendDue(ResendEdges& st, bool prelaunch, bool landed, uint32_t
 // again from that state through the restore path -- at most kMaxRestarts a
 // flight: a filter that keeps stopping is left held (unhealthy, so it casts
 // no vote) rather than restarted for ever. Once per stop: the restore is
-// pending until the filter runs.
+// pending until the filter runs. The restarted filter keeps the barometer's
+// offset it already has this boot (learned on the pad, or taken at a reboot's
+// restore) and, once frozen, its hold-out's time since launch
+// (RawGnssShadow::start, #1795); with none yet it takes one at its first
+// sample, as a reboot's restore does. The reboot's barometer wait below is a
+// reboot's only.
 inline constexpr uint8_t kMaxRestarts = 3;
 
 inline bool restartDue(bool in_flight, bool stopped_in_flight, bool restore_pending, uint8_t restarts,
