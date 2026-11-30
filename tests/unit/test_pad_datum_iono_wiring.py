@@ -86,11 +86,15 @@ def test_only_imu_pos_up_reads_the_height_datum():
 
 
 def test_the_receivers_heights_keep_the_pad_datum():
-    """The GNSS backstop's AGL and the ascent gate's: the receiver's fix does not move with the raw filter's ionosphere."""
+    """The GNSS backstop's AGL and the ascent gate's: the receiver's fix does not move with the raw filter's ionosphere.
+
+    Both measure from the receiver's own pad height (ref_rx_alt_m, pad_datum_floor.h; its floor and wiring are in
+    tests/unit/test_pad_datum_floor_wiring.py), never from the filter's height datum."""
     src = code()
-    assert "ga.gnss_agl_m = (float)(gnss_latest_si.alt - ref_alt_m);" in src
-    assert "g.gnss_agl_m = (float)(gnss_latest_si.alt - ref_alt_m) +" in src
-    assert "ref_pos_count >= config::MAIN_DEPLOY_REF_MIN_FIXES &&" in src
+    assert "ga.gnss_agl_m = (float)(gnss_latest_si.alt - ref_rx_alt_m);" in src
+    assert "g.gnss_agl_m = (float)(gnss_latest_si.alt - ref_rx_alt_m) +" in src
+    assert "padDatumConverged() &&" in src
+    assert "nav_height" not in block_after(src, "static bool padDatumConverged() {")
 
 
 def test_the_pad_datum_is_as_it_was():
@@ -100,16 +104,17 @@ def test_the_pad_datum_is_as_it_was():
     assert len(re.findall(r"(?<!static bool )ref_pos_frozen = false;", src)) == 1, "a sim's reset"
     assert len(re.findall(r"(?<!static uint32_t )ref_pos_count = 0;", src)) == 2, "the switch and a sim's reset"
     add = block_after(src, "if (!ref_pos_frozen && gnss_gate3_init && ref_take) {")
-    assert ("ref_pos_count++; ref_lat_rad = ref_lat_sum / ref_pos_count; ref_lon_rad = ref_lon_sum / ref_pos_count; "
-            "ref_alt_m = ref_alt_sum / ref_pos_count;") in add
+    assert ("ref_pos_count++; ref_pos_last_time_ms = now_ms; ref_lat_rad = ref_lat_sum / ref_pos_count; "
+            "ref_lon_rad = ref_lon_sum / ref_pos_count; ref_alt_m = ref_alt_sum / ref_pos_count; "
+            "ref_rx_alt_m = ref_rx_alt_sum / ref_pos_count;") in add
     assert "PadDatumIono" not in add
 
 
 def test_the_height_datum_turns_off_wherever_the_pad_datum_starts_over():
     src = code()
     switch = block_after(src, "if (ref_nav_now && !ref_from_nav && !ref_pos_frozen && gnss_gate3_init) {")
-    assert switch.startswith("{ ref_from_nav = true; ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0; ref_pos_count = 0; "
-                             "PadDatumIono::clear(nav_height);"), switch[:200]
+    assert switch.startswith("{ ref_from_nav = true; ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0; ref_rx_alt_sum = 0.0; "
+                             "ref_pos_count = 0; PadDatumIono::clear(nav_height);"), switch[:200]
     assert "PadDatumIono::reset(" not in switch, "the rule keeps watching through the switch"
     reset = block_after(src, "static void resetFlightStateForSim(const char* edge) {")
     assert ("ref_from_nav = false; #if TR_RAW_GNSS_PRIMARY PadDatumIono::reset(datum_iono); "

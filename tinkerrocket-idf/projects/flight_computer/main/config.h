@@ -639,9 +639,11 @@ struct config : board_pins
     // poll task runs at twice this (every 25 ms).
     static constexpr uint16_t GNSS_UPDATE_RATE = 20;
 #elif defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
-    // Not the board's rate (100 epochs a second, 10 fixes): its driver is
-    // read every 25 ms, as on the auto image (gnss_auto_driver.cpp
-    // kSdrPollRateHz), 1.4 kB a read of its 16 kB UART ring.
+    // Not the board's rate (100 epochs a second; its own fix 10 a second until
+    // the first, then once a second in the measurements mode it flies in,
+    // main.cpp gnssFixOnceASecond): its driver is read every 25 ms, as on the
+    // auto image (gnss_auto_driver.cpp kSdrPollRateHz), 1.4 kB a read of its
+    // 16 kB UART ring.
     static constexpr uint16_t GNSS_UPDATE_RATE = 20;
 #elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
     // The PX1105R's 0xE5 raw measurements and 0xDF navigation state, 20 Hz
@@ -1117,6 +1119,11 @@ struct config : board_pins
     // has been measured 132 m off — far past the gate's margin — so a short
     // pad dwell must disqualify the backstop rather than bias it.
     static constexpr uint32_t MAIN_DEPLOY_REF_MIN_FIXES = 300;
+    // The same dwell from a receiver whose fix comes once a second (the GNSS
+    // board's own fix): 300 at the ~10 Hz assumed when the floor was set are
+    // 30 s of pad fixes, and its datum freezes at about 121 (pad_datum_floor.h).
+    static constexpr uint32_t MAIN_DEPLOY_REF_MIN_FIXES_1HZ   = 30;
+    static constexpr uint32_t MAIN_DEPLOY_REF_MIN_SPAN_MS_1HZ = 30000;
 
     // EKF scorecard health (#303): the filter counts as "converged" when its
     // worst-axis attitude and velocity covariance sit below these.  stabilizeP()

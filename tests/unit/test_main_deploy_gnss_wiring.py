@@ -18,6 +18,6 @@ def test_the_gate_is_told_which_fix_and_how_old():
     block = src[src.rindex("MainDeployGate::Inputs& g = main_deploy_in;", 0, step):step]
     assert re.search(r"g\.gnss_fix_id\s*=\s*gnss_latest_si\.time_us;", block)
     assert re.search(r"g\.gnss_fix_age_ms\s*=\s*gnss_age_us / 1000u;", block)
-    # the same age the propagation uses
-    assert re.search(r"g\.gnss_agl_m = \(float\)\(gnss_latest_si\.alt - ref_alt_m\) \+\s*"
+    # the same age the propagation uses; the receiver's own height datum (pad_datum_floor.h)
+    assert re.search(r"g\.gnss_agl_m = \(float\)\(gnss_latest_si\.alt - ref_rx_alt_m\) \+\s*"
                      r"g\.gnss_vel_u_mps \* \(\(float\)gnss_age_us \* 1e-6f\);", block)

@@ -4962,14 +4962,20 @@ struct __attribute__((packed)) FlightSnapshotData
     // Size- and offset-neutral, and every older writer left the high bits 0,
     // which reads "not disproved": the frame as before.  No VERSION bump.
     uint8_t  b2r_mode;
-    // #834 item 4: did ref_alt_m below come from a CONVERGED pad average?
-    // The GNSS main-deploy backstop compares against ref_alt_m, and an
+    // #834 item 4: did the pad datum below come from a CONVERGED pad average?
+    // The GNSS main-deploy backstop measures from it, and an
     // under-converged pad datum has been measured 132 m off — far past the
     // backstop's margin. ref_pos_count cannot be recomputed after a reboot
     // (the accumulator is frozen), so the evidence has to ride the snapshot.
     // Reclaimed from pad2[1]: size- and offset-neutral, and 0 (what every
     // older writer left here) means "no evidence", which disables the
     // backstop — fail-safe, so no VERSION bump is needed.
+    // Bit 0 is that verdict. Bits 1-7: the backstop's own height datum (the
+    // receiver's fix heights over the same pad fixes) less ref_alt_m, signed
+    // whole meters, -64..+63 (0 wherever the datum is the receiver's own;
+    // where it is the raw-GNSS filter's, the 2026-11-21 flight's was -11).
+    // Older writers wrote 0 or 1: the backstop measured from ref_alt_m.
+    // flight_computer/main/pad_datum_floor.h snapshotByte.
     uint8_t  ref_datum_converged;
 
     // --- Flight references ---

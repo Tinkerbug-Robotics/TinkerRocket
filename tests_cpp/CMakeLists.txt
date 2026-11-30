@@ -2671,6 +2671,24 @@ target_include_directories(test_pad_average PRIVATE
 target_link_libraries(test_pad_average GTest::gtest_main)
 gtest_discover_tests(test_pad_average)
 
+# ---------- test_pad_datum_floor ----------
+# #834 item 4: when the pad datum may back the GNSS main-deploy backstop
+# (flight_computer/main/pad_datum_floor.h, config.h's floor as the V10 board's
+# GNSS-board image builds it): 300 fixes on every receiver, or 30 spanning
+# 30 s from one whose fix comes once a second, the GNSS board, whose 2-minute
+# datum holds about 121 and never armed it; and the snapshot byte that keeps
+# the backstop's own height datum (the receiver's) across a reboot.
+add_executable(test_pad_datum_floor test_pad_datum_floor.cpp)
+target_include_directories(test_pad_datum_floor PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main
+)
+target_compile_definitions(test_pad_datum_floor PRIVATE TR_BOARD_V10=1 TR_MAG_DRIVER_QMC5883P=1
+    TR_GNSS_DRIVER_SDR=1 TR_EPH_CAPACITY=128)
+target_link_libraries(test_pad_datum_floor GTest::gtest_main)
+gtest_discover_tests(test_pad_datum_floor)
+
 # ---------- test_gnss_geoid_policy ----------
 # #1790: the geoid separation each receiver's fix heights take
 # (TR_RocketComputerTypes/gnss_geoid_policy.h: the mosaic-G5's own, a known 0

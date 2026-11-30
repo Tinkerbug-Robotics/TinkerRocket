@@ -129,6 +129,7 @@
 #include "servo_pad_policy.h"     // #1770: when the servos relax, with servo control on or off (host-tested)
 #include "pad_average.h"          // the pad survey's pad average; #1783: a sim's reset opens it again (host-tested)
 #include "pad_datum_iono_policy.h" // the raw filter's height datum, started over when its ionosphere changes (host-tested)
+#include "pad_datum_floor.h"      // when the pad datum may back the GNSS main-deploy backstop, on every receiver (host-tested)
 #if TR_RAW_NAV_SDR
 #include "sdr_nav_start_policy.h" // the board's boot check, and its names for the start rule (host-tested)
 #endif
@@ -726,10 +727,17 @@ static uint32_t held_fix_ms = 0;
 static double ref_lat_rad = 0.0, ref_lon_rad = 0.0, ref_alt_m = 0.0;
 static bool have_ref_pos = false;
 static double ref_lat_sum = 0.0, ref_lon_sum = 0.0, ref_alt_sum = 0.0;
+// The GNSS main-deploy backstop's own height datum: the receiver's fix height
+// averaged over the same fixes (count, span and freeze), which the backstop
+// subtracts that receiver's fix from. Once the raw-GNSS filter leads, ref_alt_m
+// is the filter's own height and ~11 m from the receiver's (2026-11-21); until
+// then, and on every other image, ref_alt_m to the bit (pad_datum_floor.h).
+static double ref_rx_alt_sum = 0.0, ref_rx_alt_m = 0.0;
 static uint32_t ref_pos_count = 0;
 static bool ref_pos_frozen = false;
 static constexpr uint32_t REF_POS_MAX_AGE_MS = 120000; // 2 minutes
 static uint32_t ref_pos_first_time_ms = 0;
+static uint32_t ref_pos_last_time_ms = 0;    // the latest fix it took: its span, for the backstop's floor
 // #1600: where the raw-GNSS filter navigates, the average is of its own
 // position once its raw epochs lead (started over then), not the receiver's
 static bool ref_from_nav = false;
@@ -740,6 +748,33 @@ static bool ref_from_nav = false;
 static PadDatumIono::State datum_iono;
 static PadDatumIono::NavHeight nav_height;
 #endif
+
+// The receiver's fix comes once a second: the gnss-sdr-dev board's own fix
+// (4001 sub-type 2) in the measurements mode it flies in, against the
+// u-blox's 18 Hz and the mosaic-G5's and PX1105R's 20 Hz. GnssAscentGate's
+// 500 ms fix gap and the GPS voter's 500 ms freshness never let it qualify or
+// count (V10 pre-flight review), and the pad datum's 300-fix floor never let
+// it back the main-deploy backstop (pad_datum_floor.h).
+static bool gnssFixOnceASecond()
+{
+    return sensor_collector_hw.gnssType() == GNSS_TYPE_SDR
+#if TR_RAW_NAV_AUTO
+        || RAW_IS_SDR   // remembered and flown on before it is heard
+#endif
+        ;
+}
+
+// #834 item 4: whether the pad datum may back the GNSS main-deploy backstop
+// (the backstop's gnss_ok, the snapshot's ref_datum_converged).
+static bool padDatumConverged()
+{
+    static constexpr pad_datum_floor::Floor kFloor = {config::MAIN_DEPLOY_REF_MIN_FIXES,
+                                                      config::MAIN_DEPLOY_REF_MIN_FIXES_1HZ,
+                                                      config::MAIN_DEPLOY_REF_MIN_SPAN_MS_1HZ};
+    return pad_datum_floor::converged(
+        ref_pos_count, pad_datum_floor::spanMs(ref_pos_count, ref_pos_first_time_ms, ref_pos_last_time_ms),
+        gnssFixOnceASecond(), kFloor);
+}
 // The GNSS input the EKF is handed on every tick: the last accepted fix, held
 // unchanged until a newer one arrives.  The loop keeps no "consumed" markers of
 // its own — the filter fuses each fix time_us once — see EkfGnssFeed.h (#1107).
@@ -1316,8 +1351,8 @@ static void buildFlightSnapshot(FlightSnapshotData& snap, uint32_t now_ms, uint8
     snap.ref_alt_m          = ref_alt_m;
     // #834 item 4: record whether that datum came from a converged pad
     // average, so a post-reboot flight knows if the GNSS backstop may use it.
-    snap.ref_datum_converged =
-        (ref_pos_count >= config::MAIN_DEPLOY_REF_MIN_FIXES) ? 1 : 0;
+    // and the backstop's own height datum against ref_alt_m, for the restore
+    snap.ref_datum_converged = pad_datum_floor::snapshotByte(padDatumConverged(), ref_rx_alt_m - ref_alt_m);
 
     // #1762: and whether on a degraded start, which a reboot keeps
     snap.ekf_initialized = nav_start::snapshotFilterByte(ekf_initialized, gnss_absent_flight);
@@ -9566,13 +9601,16 @@ static void setup_fc()
             ref_lat_rad = snap.ref_lat_rad;
             ref_lon_rad = snap.ref_lon_rad;
             ref_alt_m   = snap.ref_alt_m;
+            // the backstop's own height datum: ref_alt_m and the split the
+            // byte carries (0 from every older writer: ref_alt_m, as before)
+            ref_rx_alt_m = snap.ref_alt_m + pad_datum_floor::snapshotSplitM(snap.ref_datum_converged);
             have_ref_pos = true;
             ref_pos_frozen = true;
             // #834 item 4: the accumulator is frozen from here on, so ref_pos_count
             // can never climb again this flight. Re-seed it from the snapshot's
             // convergence evidence, otherwise it stays 0 and the GNSS main-deploy
             // backstop is structurally dead for the whole recovered descent.
-            ref_pos_count = snap.ref_datum_converged
+            ref_pos_count = pad_datum_floor::snapshotConverged(snap.ref_datum_converged)
                                 ? config::MAIN_DEPLOY_REF_MIN_FIXES : 0;
             ground_pressure_found = true;
 
@@ -9995,8 +10033,11 @@ static void resetFlightStateForSim(const char* edge)
     have_ref_pos = false;
     ref_pos_frozen = false;
     ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0;
+    ref_rx_alt_sum = 0.0;
+    ref_rx_alt_m = 0.0;
     ref_pos_count = 0;
     ref_pos_first_time_ms = 0;
+    ref_pos_last_time_ms = 0;
     ref_from_nav = false;
 #if TR_RAW_GNSS_PRIMARY
     PadDatumIono::reset(datum_iono);
@@ -12036,14 +12077,18 @@ static void loop_fc()
                 if (ref_nav_now && !ref_from_nav && !ref_pos_frozen && gnss_gate3_init) {
                     ref_from_nav = true;
                     ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0;
+                    ref_rx_alt_sum = 0.0;
                     ref_pos_count = 0;
                     PadDatumIono::clear(nav_height);   // the pad datum is the filter's own from here
 #if TR_RAW_NAV_P4
                     // once, for the pad checks (G7, G10): from here the datum
                     // is the raw filter's own, and its fix count starts over
                     ESP_LOGI(TAG, "[RAWGNSS] pad datum: the raw filter's own from here (gnss_aided); its average "
-                                  "starts over (the backstop needs %u fixes)",
-                             (unsigned)config::MAIN_DEPLOY_REF_MIN_FIXES);
+                                  "starts over (the backstop needs %u fixes, or %u spanning %u s from a "
+                                  "receiver that fixes once a second)",
+                             (unsigned)config::MAIN_DEPLOY_REF_MIN_FIXES,
+                             (unsigned)config::MAIN_DEPLOY_REF_MIN_FIXES_1HZ,
+                             (unsigned)(config::MAIN_DEPLOY_REF_MIN_SPAN_MS_1HZ / 1000u));
 #endif
                 }
                 const bool ref_take = (!ref_from_nav || ref_nav_now) && !degraded_flying;
@@ -12101,10 +12146,13 @@ static void loop_fc()
                     ref_lat_sum += ref_add[0];
                     ref_lon_sum += ref_add[1];
                     ref_alt_sum += ref_add[2];
+                    ref_rx_alt_sum += ekf_gnss.alt_m;   // the receiver's own, whoever's the datum is
                     ref_pos_count++;
+                    ref_pos_last_time_ms = now_ms;
                     ref_lat_rad = ref_lat_sum / ref_pos_count;
                     ref_lon_rad = ref_lon_sum / ref_pos_count;
                     ref_alt_m   = ref_alt_sum / ref_pos_count;
+                    ref_rx_alt_m = ref_rx_alt_sum / ref_pos_count;
                     have_ref_pos = true;
                     // Freeze after 2 minutes of accumulation
                     if ((now_ms - ref_pos_first_time_ms) >= REF_POS_MAX_AGE_MS) {
@@ -15424,16 +15472,9 @@ static void loop_fc()
             const bool baro_reading_fresh =
                 have_bmp_si && bmp_latest_si.pressure > 0.0f &&
                 (uint32_t)(time_us() - bmp_latest_si.time_us) < BARO_STALE_TIMEOUT_US;
-            // The gnss-sdr-dev board's own fix (4001 sub-type 2) comes once a
-            // second in the measurements mode it flies in, against the u-blox's
-            // 18 Hz: GnssAscentGate's 500 ms fix gap and the GPS voter's 500 ms
-            // freshness never let it qualify or count (V10 pre-flight review).
-            const bool gnss_fix_once_a_second =
-                sensor_collector_hw.gnssType() == GNSS_TYPE_SDR
-#if TR_RAW_NAV_AUTO
-                || RAW_IS_SDR   // remembered and flown on before it is heard
-#endif
-                ;
+            // The gnss-sdr-dev board's own fix comes once a second
+            // (gnssFixOnceASecond): the voter's freshness and count follow it.
+            const bool gnss_fix_once_a_second = gnssFixOnceASecond();
             kinematics.setGpsApogeeFreshMs(gnss_fix_once_a_second ? 1500u : 500u);
             // Two of the board's once-a-second fixes, not four: above the
             // barometer's range GNSS is one of the two sensors left, and four
@@ -15486,7 +15527,11 @@ static void loop_fc()
                 ga.gnss_fix_id    = ((uint32_t)gnss_latest_si.minute * 60u +
                                      gnss_latest_si.second) * 1000u +
                                     gnss_latest_si.milli_second + 1u;
-                ga.gnss_agl_m     = (float)(gnss_latest_si.alt - ref_alt_m);
+                // the receiver's own height datum, as the backstop's: its pad
+                // offset absorbs a split, but a restore starts the gate over
+                // with none (on the raw images it never compares the
+                // filter's own height: ekf_valid is false there)
+                ga.gnss_agl_m     = (float)(gnss_latest_si.alt - ref_rx_alt_m);
                 ga.gnss_vel_u_mps = (float)gnss_latest_si.vel_u;
                 ga.baro_healthy   = baro_healthy;
                 ga.baro_above_range = baro_reading_fresh && baroAboveRange(bmp_latest_si.pressure);
@@ -15818,24 +15863,29 @@ static void loop_fc()
                 g.baro_alt_m       = kinematics.alt_est;
                 g.baro_rate_mps    = kinematics.d_alt_est_;
 
-                // GNSS backstop input.  ref_alt_m is the pad datum (a running
-                // mean of Gate-3 fixes, frozen at launch), so this is AGL in
-                // the same frame as the operator's threshold.  ref_pos_count
-                // is load-bearing, not decorative: an under-converged pad
-                // average has been measured 132 m off, which would sail
-                // straight through the gate's margin and fire the main early.
+                // GNSS backstop input.  ref_rx_alt_m is the receiver's own
+                // height over the pad datum's fixes (a running mean of Gate-3
+                // fixes, frozen at launch), so this is AGL in the same frame
+                // as the operator's threshold, from one receiver's solution
+                // alone: ref_alt_m is the raw-GNSS filter's own height once
+                // it leads, ~11 m from the receiver's (2026-11-21).  Its floor
+                // (padDatumConverged: 300 fixes, or 30 spanning 30 s from a
+                // receiver that fixes once a second) is load-bearing, not
+                // decorative: an under-converged pad average has been
+                // measured 132 m off, which would sail straight through the
+                // gate's margin and fire the main early.
                 constexpr uint32_t GNSS_STALE_TIMEOUT_US = 2000000u;  // 2 s @ ~10 Hz
                 const uint32_t gnss_age_us =
                     (uint32_t)(time_us() - gnss_latest_si.time_us);
                 g.gnss_ok = have_gnss_si && have_ref_pos &&
-                            ref_pos_count >= config::MAIN_DEPLOY_REF_MIN_FIXES &&
+                            padDatumConverged() &&
                             gnss_latest_si.fix_mode >= 3 &&
                             gnss_latest_si.num_sats >= config::GNSS_MIN_SATS &&
                             gnss_age_us < GNSS_STALE_TIMEOUT_US;
                 g.gnss_vel_u_mps = (float)gnss_latest_si.vel_u;
                 // Doppler-propagate the fix to now so receiver latency drops
                 // out of the error budget instead of being paid for in margin.
-                g.gnss_agl_m = (float)(gnss_latest_si.alt - ref_alt_m) +
+                g.gnss_agl_m = (float)(gnss_latest_si.alt - ref_rx_alt_m) +
                                g.gnss_vel_u_mps * ((float)gnss_age_us * 1e-6f);
                 // #1761: which fix, and how old, so the gate can require a run
                 // of consistent fixes before the backstop may fire. The

@@ -151,7 +151,7 @@ struct Inputs {
     // GNSS: the receiver's latest record, whatever the EKF does with it.
     bool     gnss_fix_ok   = false;  // 3-D, enough satellites, fresh
     uint32_t gnss_fix_id   = 0;      // changes once per fix; 0 = none
-    float    gnss_agl_m    = 0.0f;   // alt - ref_alt_m (pad datum)
+    float    gnss_agl_m    = 0.0f;   // alt - the receiver's own pad height (main.cpp ref_rx_alt_m)
     float    gnss_vel_u_mps = 0.0f;  // up-positive
     // Barometer.
     bool     baro_healthy  = false;  // fresh and 25-125 kPa (#257 predicate)
@@ -160,7 +160,8 @@ struct Inputs {
     bool     baro_locked   = false;  // transonic lockout
     float    baro_agl_m    = 0.0f;   // pressure altitude above the pad
     float    baro_rate_mps = 0.0f;   // baro KF rate, up-positive
-    // The EKF's own altitude above the same datum as gnss_agl_m.
+    // The EKF's own altitude above the pad datum (the same datum as
+    // gnss_agl_m's wherever ekf_valid is set: no raw-GNSS filter).
     bool     ekf_valid     = false;
     float    ekf_agl_m     = 0.0f;
 };

@@ -22,7 +22,8 @@
 //   - the pad reference (ref_alt_m): the receiver's fixes that pass the
 //     start's gate (3-D, 5 satellites, under 2 m/s), then from the filter's
 //     first GNSS-aided state only its own heights (ref_from_nav), averaged
-//     until launch or 2 minutes;
+//     until launch or 2 minutes; beside it the receiver's own height over the
+//     same fixes (ref_rx_alt_m), which GnssAscentGate's GNSS height is from;
 //   - GnssAscentGate::step, then (mosaic) RawVoteGuard::step with the
 //     barometer as GnssAscentGate lets it vouch (baroFusable), then
 //     kinematicChecks with ekf_healthy && !latched;
@@ -228,6 +229,7 @@ public:
             {
                 ref_from_nav_ = true;
                 ref_sum_ = 0.0;
+                ref_rx_sum_ = 0.0;
                 ref_n_ = 0;
             }
             if (gate3 && (!ref_from_nav_ || nav_now))
@@ -235,8 +237,10 @@ public:
                 if (ref_n_ == 0)
                     ref_t0_ms_ = now_ms;
                 ref_sum_ += ref_from_nav_ ? pos_alt_ : fix_.alt_m;
+                ref_rx_sum_ += fix_.alt_m;
                 ref_n_++;
                 ref_alt_ = ref_sum_ / ref_n_;
+                ref_rx_alt_ = ref_rx_sum_ / ref_n_;
                 have_ref_ = true;
                 if (now_ms - ref_t0_ms_ >= cfg_.ref_max_age_ms)
                     ref_frozen_ = true;
@@ -259,7 +263,7 @@ public:
             ga.gnss_fix_ok = have_fix_ && gnss_fix::usable(fix_.fix_mode, fix_.num_sats, cfg_.gnss_min_sats) &&
                              (t_us - fix_.t_us) < 2000000;
             ga.gnss_fix_id = fix_id_;
-            ga.gnss_agl_m = static_cast<float>(fix_.alt_m - ref_alt_);
+            ga.gnss_agl_m = static_cast<float>(fix_.alt_m - ref_rx_alt_);
             ga.gnss_vel_u_mps = static_cast<float>(fix_.vel_u);
             ga.baro_healthy = baro_healthy;
             ga.baro_locked = mach_locked_;
@@ -477,6 +481,7 @@ private:
     // the pad reference
     bool ref_from_nav_ = false, ref_frozen_ = false, have_ref_ = false;
     double ref_sum_ = 0.0, ref_alt_ = 0.0;
+    double ref_rx_sum_ = 0.0, ref_rx_alt_ = 0.0;   // the receiver's own over the same fixes
     uint32_t ref_n_ = 0, ref_t0_ms_ = 0;
 };
 
