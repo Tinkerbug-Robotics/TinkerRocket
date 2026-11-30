@@ -1880,6 +1880,10 @@ static_assert(sizeof(RawGnssAttData) == 46,
 //   t = gps_s - gps0_s
 //   mcu_us = mcu0_us + llround((t + a_s + drift * (t - t_ref_s) - latency_s) * 1e6)
 // Valid (GCL_VALID) once it holds 10 s of history; mcuAt answers nothing before.
+// The PX1105R (the V9's and V10's carrier, the Beetle V2's PX100) logs its
+// line from each 0xE5's first byte; on the Beetle V2, latency_s is the delay
+// its 1PPS measured (the line's lag behind GPS time, Px1105rPps.h), and 0
+// elsewhere.
 // A V9 or V10 (the auto images) with TinkerRocket's gnss-sdr-dev board on J1
 // logs the board's line, fitted the same way to its 4001 epochs, each at its
 // latch (the MSMs' tag less the board's sub-ms shift), against when the frame
@@ -4056,11 +4060,13 @@ constexpr const char* gnssLogName(uint8_t setting)
 // mounting it applies to the IMU (b2r), so the setting holds whatever the
 // mounting -- an auto-detected roll clocking included. Unknown (known 0, the
 // default) is the antenna nobody measured: the navigation filter allows for
-// one up to 0.3 m from the IMU (the mosaic-only image's flight safeguards).
-// Known, the mosaic-only image's raw-GNSS filter predicts every Doppler and
+// one up to 0.3 m from the IMU (the raw-GNSS images' flight safeguards).
+// Known, the raw-GNSS filter (every TR_RAW_NAV_P4 image while it flies: the
+// mosaic-G5, the PX1105R, the GNSS board) predicts every Doppler and
 // pseudorange at the antenna (TR_RawGnssEKF.h lever_on), with a few cm of
 // uncertainty on the value. Kept like the GNSS log: the OC stores it and
-// relays it, the FC stores it (every board but the Beetle's) and applies it,
+// relays it, the FC stores it (every board but the Beetle V2's, whose offset
+// is built in) and applies it,
 // never INFLIGHT (one that arrives then is held until the FC is not); both
 // start a fresh board on unknown. The FC reports its own (ConfigReportData
 // v4); the OC's readback serves it once the FC took what was sent and keeps it.
@@ -4806,10 +4812,10 @@ struct __attribute__((packed)) ConfigReportData
     // a prefix; see VERSION.
     uint8_t            camera_type;
     // v4.  The GNSS antenna offset the FC holds (AntennaOffsetConfigData,
-    // BLE cmd 81): the setting in the board's frame that the mosaic-only
-    // image's filter is given on the ground, not the OC's copy of the last
-    // cmd 81 it relayed.  All zero (unknown) with F_ANTENNA_FROM_NVS clear
-    // on the Beetle's FC.  Appended after `camera_type` so a v3 report stays
+    // BLE cmd 81): the setting in the board's frame that the raw-GNSS
+    // filter is given on the ground where it flies, not the OC's copy of the
+    // last cmd 81 it relayed.  All zero (unknown) with F_ANTENNA_FROM_NVS
+    // clear on the Beetle V2's FC.  Appended after `camera_type` so a v3 report stays
     // a prefix; see VERSION.
     AntennaOffsetConfigData antenna;
     // v5.  The guidance tilt limits the FC will latch at (cmd 65's tail) —

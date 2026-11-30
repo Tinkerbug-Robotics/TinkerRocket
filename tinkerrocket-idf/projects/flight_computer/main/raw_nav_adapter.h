@@ -1,11 +1,12 @@
 // raw_nav_adapter.h — GpsInsEKF's face on the raw-GNSS filter's state: the
-// Beetle's navigation filter (#1600, TR_RAW_GNSS_PRIMARY).
+// navigation filter wherever the raw filter flies (#1600, TR_RAW_GNSS_PRIMARY:
+// the Tinker-Beetle V2, and the V8, V9 and V10 boards' raw images).
 //
-// On the Beetle the raw-GNSS filter (RawGnssShadow on core 0, Config::primary)
-// is the only navigation filter; GpsInsEKF does not run. main.cpp's flight
+// There the raw-GNSS filter (RawGnssShadow on core 0, Config::primary) is the
+// only navigation filter; GpsInsEKF does not run. main.cpp's flight
 // logic reads `ekf` everywhere -- the apogee and landing voters, the GNSS
 // ascent gate, the transonic barometer lockout, NonSensorData, the sensor
-// health, the snapshot a reboot restores -- so on the Beetle `ekf` is this:
+// health, the snapshot a reboot restores -- so there `ekf` is this:
 // GpsInsEKF's methods, answered from the raw filter's state, which it
 // publishes every step (ShadowLink::nav; refresh() takes the latest once a
 // loop pass). The calls that would configure or update GpsInsEKF become what
@@ -48,8 +49,8 @@
 // The mosaic-only image (TR_RAW_NAV_MOSAIC: the raw filter is the Goblin's
 // one navigation filter, with no GpsInsEKF to fall back on), and the V10's
 // gnss-sdr-dev image (TR_RAW_NAV_SDR) and the PX1105R image
-// (TR_RAW_NAV_PX1105R) the same way, add, under their own guards so the
-// Beetle's adapter is unchanged: the geoid separation for
+// (TR_RAW_NAV_PX1105R) the same way, add, under their own guards (the
+// retired Beetle V1's adapter had none of them): the geoid separation for
 // the snapshot, whether the filter has run (the transonic lockout), a
 // restore's start height rebased to the barometer and its accelerometer bias,
 // and a stop in flight held over as the last good state, carried forward,
@@ -369,7 +370,7 @@ public:
     // It ends when the filter runs again, or init() starts over on the pad.
     // Only a finite state is held: a last state with a non-finite position,
     // velocity, attitude or bias -- or one the forward has since made so --
-    // is not a good one, and the stop then reads as on the Beetle (the
+    // is not a good one, and the stop then reads as with the hold off (the
     // start's state), with nothing held to restart from.
     void setHoldLastGood(bool on) { hold_last_good_ = on; }
     bool stoppedInFlight() const { return held_; }
@@ -583,7 +584,8 @@ private:
     // read, so no stop can slip in between a check and the read it guards.
     // A last state that is not finite is not held, and a held one that the
     // forward has made so is dropped: the stop is then read in as refresh()
-    // reads it (the Beetle's: the start's state, nothing to restart from).
+    // reads it with the hold off (the start's state, nothing to restart
+    // from).
     void refreshHolding(uint32_t now_us)
     {
         now_us_ = now_us;

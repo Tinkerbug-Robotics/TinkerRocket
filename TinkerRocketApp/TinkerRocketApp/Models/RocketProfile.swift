@@ -226,7 +226,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     /// app never needs the mounting. Unknown (the default) is today's
     /// behavior: the navigation filter allows for an antenna up to 30 cm
     /// away. Unknown always stores zeros, as it goes on the wire. Only the
-    /// mosaic-G5's navigation filter uses it.
+    /// raw-GNSS navigation filter uses it (a mosaic-G5, a PX1105R / PX100 or
+    /// the GNSS board).
     var antennaOffsetKnown: Bool = false
     var antennaXMm: Int16 = 0
     var antennaYMm: Int16 = 0

@@ -136,8 +136,9 @@ public data class RocketProfile(
     // component side). The flight computer rotates it into the rocket frame
     // with its own mounting setting. Unknown (the default) is today's
     // behavior: the filter allows for an antenna up to 30 cm away. Unknown
-    // always stores zeros, as it goes on the wire. Only the mosaic-G5's
-    // navigation filter uses it.
+    // always stores zeros, as it goes on the wire. Only the raw-GNSS
+    // navigation filter uses it (a mosaic-G5, a PX1105R / PX100 or the GNSS
+    // board).
     val antennaOffsetKnown: Boolean = false,
     val antennaXMm: Int = 0,
     val antennaYMm: Int = 0,

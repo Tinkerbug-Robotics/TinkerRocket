@@ -2269,7 +2269,8 @@ internal fun gnssLogModesCaption(receiver: String?, setting: Int, reaches8k: Boo
 /**
  * GNSS antenna offset, cmd 81 (iOS General-tab "GNSS Antenna Offset"
  * section): where the GNSS antenna sits relative to the flight computer's
- * IMU, in the board's own axes, for the mosaic-G5's navigation filter.
+ * IMU, in the board's own axes, for the raw-GNSS navigation filter (a
+ * mosaic-G5, a PX1105R / PX100 or the GNSS board).
  * Unknown is sent at once; Measured only opens the three fields, empty on an
  * Unknown profile, and the offset goes out when they are committed (blur /
  * Done) with all three valid — zeros sent on the switch would tell the
@@ -2429,18 +2430,41 @@ internal fun antennaOffsetCaption(
     if (inflight) return "$text Locked while the rocket is flying."
     if (!haveConfig) return text
     if (reported == null) return "$text Update this rocket’s firmware to use this setting."
+    val note = antennaOffsetReceiverNote(receiver)
     text += when {
         measuredShown && !profile.known -> " Not sent yet: enter all three, then tap Done."
-        reported == profile && reportedByFlightComputer -> " In use by the flight computer."
+        reported == profile && reportedByFlightComputer ->
+            if (note == null) " In use by the flight computer." else " Held by the flight computer."
         reported == profile -> " Sent to the rocket; the flight computer has not reported it yet."
         reportedByFlightComputer -> " The flight computer reports ${reported.label}."
         else -> " The out computer holds ${reported.label}; the flight computer has not reported it yet."
     }
-    if (receiver != null && receiver != "mosaic-G5") {
-        text += " Only the mosaic-G5’s navigation filter uses it; the rocket keeps it for when one does."
-    }
+    note?.let { text += it }
     return text
 }
+
+/** The receivers whose flight filter ignores the offset (see [antennaOffsetReceiverNote]). */
+internal val ANTENNA_UNUSED_RECEIVERS = setOf("u-blox", "LC86G")
+
+/**
+ * iOS `AntennaOffsetCopy.receiverNote`: the raw-GNSS navigation filter takes
+ * the offset, and it flies with a mosaic-G5, a PX1105R / PX100 or the GNSS
+ * board; the filter that flies with a u-blox (GpsInsEKF) or the retired
+ * Beetle V1's LC86G ignores it. It said only the mosaic-G5's used it, and the
+ * V10 board's out computer now names a PX1105R carrier (#1797). A name this
+ * app does not know gets no note: never a guess that the offset is unused.
+ * The name cannot tell an image built without the raw filter (the plain auto
+ * image, which flies GpsInsEKF on a mosaic-G5 and nothing on the GNSS board):
+ * there the offset is kept but not used, and no note says so. Null where the
+ * offset is used or the receiver is not known.
+ */
+internal fun antennaOffsetReceiverNote(receiver: String?): String? =
+    if (receiver in ANTENNA_UNUSED_RECEIVERS) {
+        " This receiver’s navigation filter does not use it; the rocket keeps it for a mosaic-G5, PX100 or " +
+            "GNSS board."
+    } else {
+        null
+    }
 
 /**
  * iOS segmented Picker analog: evenly-split single-select chips.  Labels

@@ -475,6 +475,29 @@ fix on the change's own pass, or a degraded start then, no longer starts the fil
 the old frame's gravity. A second change while a restart pends marks it again. Every
 start sends the raw filter its seed on the next tick.
 
+**On the Beetle V2 the PX100's 1PPS takes the receiver's delay off its epochs (#1771).**
+The PX1105R driver places each raw epoch on the FC's clock by when its 0xE5 frame's first
+byte arrived (`GnssTimeSync`, the arrival line). That line sits late by the receiver's own
+delay from an epoch to its output, which was never measured: every epoch was fused that
+much late, about 3 m/s of velocity error per 30 ms at 10 g in the boost. The Beetle V2
+wires the PX100's 1PPS to GPIO47. Each rising edge is taken to mark a whole GPS second
+once the receiver has a fix. That is SkyTraq's description, assumed, not measured on this
+board. So the line, read at the edge, says how far behind GPS time it sits. The driver
+takes the median of the last eight edges (`Px1105rPps.h`) and sets the line's latency to
+it as the line moves. Every epoch and fix is then placed on its instant, to within the
+line's wander between its one-second refits (0.1 ms in the host test's simulated wire),
+and every `GNSS_CLOCK_MSG` logs the delay as `latency_s`. Edges with no fix, before the
+line is valid, or more than 0.1 s behind their second are refused. A run of edges that
+does not agree within 2 ms is never taken up. Once taken up, the delay is kept if the
+pulses stop. A pulse at a steady offset from the GPS second inside that window would be
+taken as part of the delay, and nothing on board tells it apart: a scope on the pulse
+against the UART, once on a Beetle V2, settles it. The receiver profile's
+`epoch_latency_s` stays 0, or the filter would take it off twice. The V9's and V10's
+PX1105R carrier has no 1PPS on the FC, so its epochs stay late by the delay. A Beetle
+V2's log gives the PX100's, which the carrier's may share (assumed: the same receiver,
+but the delay also holds whatever it sends before the 0xE5, which the message set and
+rate decide).
+
 ## Control
 
 Two mutually exclusive modes, chosen in the app.
