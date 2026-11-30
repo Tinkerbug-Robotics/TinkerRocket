@@ -703,6 +703,17 @@ target_include_directories(test_guided_clock_policy PRIVATE
 target_link_libraries(test_guided_clock_policy GTest::gtest_main)
 gtest_discover_tests(test_guided_clock_policy)
 
+# ---------- test_ublox_link_watch ----------
+# #1787: a u-blox that goes silent is set up again
+# (TR_GNSSReceiverUBlox_Serial/ublox_link_watch.h); a model of the GNSS poll
+# task with a receiver whose supply blips.
+add_executable(test_ublox_link_watch test_ublox_link_watch.cpp)
+target_include_directories(test_ublox_link_watch PRIVATE
+    ${LIB_DIR}/TR_GNSSReceiverUBlox_Serial   # ublox_link_watch.h only
+)
+target_link_libraries(test_ublox_link_watch GTest::gtest_main)
+gtest_discover_tests(test_ublox_link_watch)
+
 # ---------- test_lora_band_policy (#1143) ----------
 # The module's matched band, which IDENTITY reports and nothing enforced.
 add_executable(test_lora_band_policy test_lora_band_policy.cpp)
