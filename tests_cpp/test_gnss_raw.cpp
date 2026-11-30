@@ -243,6 +243,179 @@ TEST(GnssRawEphemerisStore, SelectsTheNearestHealthyEphemeris)
     EXPECT_EQ(store.select(sick.sys, sick.prn, sick.toe), nullptr);
 }
 
+// #1791: a copy of a held issue (same IODE and toe) whose only change is its
+// health. A Galileo satellite's E1-B status travels in word type 5, apart
+// from the IODnav in words 1-4, so a receiver re-sends the issue with the new
+// health. The store dropped it as a repeat: a satellite flagged unhealthy was
+// fused until its next issue (about 10 min for Galileo, up to 2 h for GPS),
+// and one cleared stayed refused as long.
+namespace
+{
+
+const GoldenEph& goldenOf(int msg_type)
+{
+    for (int i = 0; i < kGoldenEphN; ++i)
+        if (kGoldenEph[i].msg_type == msg_type)
+            return kGoldenEph[i];
+    ADD_FAILURE() << "no golden " << msg_type;
+    return kGoldenEph[0];
+}
+
+// the golden payload with `len` bits at bit `pos` set to v, MSB first, decoded
+gps_eph_t decodeWithBits(const GoldenEph& g, int pos, int len, uint32_t v)
+{
+    uint8_t b[96];
+    std::memcpy(b, g.payload, static_cast<size_t>(g.len));
+    for (int k = 0; k < len; ++k)
+    {
+        const int bit = pos + k;
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (bit % 8));
+        if ((v >> (len - 1 - k)) & 1u)
+            b[bit / 8] |= mask;
+        else
+            b[bit / 8] &= static_cast<uint8_t>(~mask);
+    }
+    gps_eph_t e;
+    EXPECT_TRUE(decodeEphemeris(b, static_cast<size_t>(g.len), kNearWeek, e));
+    return e;
+}
+
+}  // namespace
+
+TEST(GnssRawEphemerisStore, ACopyOfAHeldIssueGivesItsHealth)
+{
+    // Galileo through RTCM 1046: DF287 E1-B signal health (2 bits at 499),
+    // DF288 E1-B data validity (bit 501), the rest of the issue unchanged
+    const GoldenEph& g = goldenOf(1046);
+    const gps_eph_t healthy = decodeGolden(g);
+    ASSERT_EQ(healthy.health, 0);
+    const gps_eph_t flagged = decodeWithBits(g, 499, 3, 0x2);   // HS 1: out of service
+    ASSERT_EQ(flagged.health, 2);
+    ASSERT_EQ(flagged.iode, healthy.iode);
+    ASSERT_EQ(flagged.toe, healthy.toe);
+
+    EphemerisStore store;
+    ASSERT_TRUE(store.add(healthy));
+    ASSERT_NE(store.select(g.sys, g.prn, g.toe), nullptr);
+    EXPECT_TRUE(store.add(flagged)) << "a change, not a repeat";
+    EXPECT_EQ(store.select(g.sys, g.prn, g.toe), nullptr) << "flagged: refused from its next epoch";
+    EXPECT_FALSE(store.add(flagged)) << "the same again: a repeat";
+    EXPECT_EQ(store.size(), 1u);
+
+    // and back: cleared within the issue, taken again
+    EXPECT_TRUE(store.add(healthy));
+    ASSERT_NE(store.select(g.sys, g.prn, g.toe), nullptr);
+
+    // the reverse from the start: filed flagged, then cleared
+    EphemerisStore other;
+    ASSERT_TRUE(other.add(flagged));
+    EXPECT_EQ(other.select(g.sys, g.prn, g.toe), nullptr);
+    EXPECT_TRUE(other.add(healthy));
+    EXPECT_NE(other.select(g.sys, g.prn, g.toe), nullptr);
+}
+
+TEST(GnssRawEphemerisStore, AGpsHealthFlipWithinAnIssueIsTakenToo)
+{
+    // GPS through RTCM 1019: DF102, the 6-bit SV health, at bit 480
+    const GoldenEph& g = goldenOf(1019);
+    const gps_eph_t healthy = decodeGolden(g);
+    ASSERT_EQ(healthy.health, 0);
+    const gps_eph_t sick = decodeWithBits(g, 480, 6, 63);
+    ASSERT_EQ(sick.health, 63);
+    EphemerisStore store;
+    ASSERT_TRUE(store.add(healthy));
+    EXPECT_TRUE(store.add(sick));
+    EXPECT_EQ(store.select(g.sys, g.prn, g.toe), nullptr);
+}
+
+TEST(GnssRawEphemerisStore, ACopyGivesItsAccuracyButNotItsOrbitOrClock)
+{
+    // The first copy's orbit and clock are kept: a Galileo F/NAV copy repeats
+    // the I/NAV issue with the (E1,E5a) clock (SbfNav.h refuses it at decode).
+    const GoldenEph& g = goldenOf(1046);
+    const gps_eph_t first = decodeGolden(g);
+    EphemerisStore store;
+    ASSERT_TRUE(store.add(first));
+
+    gps_eph_t other_clock = first;
+    other_clock.af0 += 1e-6;
+    other_clock.tgd = 0.0;
+    EXPECT_FALSE(store.add(other_clock)) << "the same health and accuracy: a repeat";
+    const gps_eph_t* held = store.select(g.sys, g.prn, g.toe);
+    ASSERT_NE(held, nullptr);
+    EXPECT_EQ(held->af0, first.af0);
+    EXPECT_EQ(held->tgd, first.tgd);
+
+    gps_eph_t sisa = other_clock;
+    sisa.ura = first.ura + 3;
+    EXPECT_TRUE(store.add(sisa));
+    held = store.select(g.sys, g.prn, g.toe);
+    ASSERT_NE(held, nullptr);
+    EXPECT_EQ(held->ura, first.ura + 3);
+    EXPECT_EQ(held->af0, first.af0) << "its clock still the first copy's";
+}
+
+TEST(GnssRawEphemerisStore, ALaterIssueFlaggedRefusesTheSatelliteNow)
+{
+    // #1791's review: a GPS issue is broadcast about 2 h before its toe, so
+    // for its first hour the issue before it is still the nearest. That one's
+    // health froze when its broadcast ended; the new one's is the
+    // satellite's now. Before, its flag stood unheeded for up to an hour.
+    const GoldenEph& g = goldenOf(1019);
+    const gps_eph_t a = decodeGolden(g);
+    gps_eph_t b = a;
+    b.toe = a.toe + 7200.0;
+    b.toc = b.toe;
+    b.iode = (a.iode + 1) & 0xFF;
+    b.health = 63;
+    EphemerisStore store;
+    ASSERT_TRUE(store.add(a));
+    ASSERT_NE(store.select(g.sys, g.prn, a.toe + 1000.0), nullptr);
+    ASSERT_TRUE(store.add(b));   // first broadcast about toe_b - 2 h: a still the nearest
+    EXPECT_EQ(store.select(g.sys, g.prn, a.toe + 1000.0), nullptr) << "the new issue's flag, now";
+    EXPECT_EQ(store.select(g.sys, g.prn, b.toe), nullptr);
+    // the new issue healthy: the old one places the satellite as before
+    gps_eph_t b_ok = b;
+    b_ok.health = 0;
+    ASSERT_TRUE(store.add(b_ok));
+    // and another satellite's later issue flagged is no matter of this one's
+    gps_eph_t neighbor = b;
+    neighbor.prn = g.prn % 32 + 1;
+    ASSERT_TRUE(store.add(neighbor));
+    const gps_eph_t* sel = store.select(g.sys, g.prn, a.toe + 1000.0);
+    ASSERT_NE(sel, nullptr);
+    EXPECT_EQ(sel->toe, a.toe);
+    // an earlier issue flagged does not refuse the later one's times
+    EphemerisStore other;
+    gps_eph_t a_sick = a;
+    a_sick.health = 63;
+    ASSERT_TRUE(other.add(a_sick));
+    ASSERT_TRUE(other.add(b_ok));
+    EXPECT_EQ(other.select(g.sys, g.prn, a.toe + 1000.0), nullptr) << "its own flag, still";
+    EXPECT_NE(other.select(g.sys, g.prn, b.toe), nullptr);
+}
+
+TEST(GnssRawEphemerisStore, AHealthChangeReachesOnlyTheIssueItBelongsTo)
+{
+    // two issues held: a flagged copy of the older leaves the newer as it was
+    const GoldenEph& g = goldenOf(1046);
+    const gps_eph_t older = decodeGolden(g);
+    gps_eph_t newer = older;
+    newer.toe = older.toe + 600.0;
+    newer.iode = (older.iode + 1) & 0x3FF;
+    EphemerisStore store;
+    ASSERT_TRUE(store.add(older));
+    ASSERT_TRUE(store.add(newer));
+    gps_eph_t older_flagged = older;
+    older_flagged.health = 1;
+    EXPECT_TRUE(store.add(older_flagged));
+    EXPECT_EQ(store.select(g.sys, g.prn, older.toe), nullptr);
+    const gps_eph_t* n = store.select(g.sys, g.prn, newer.toe);
+    ASSERT_NE(n, nullptr);
+    EXPECT_EQ(n->health, 0);
+    EXPECT_EQ(store.size(), 2u);
+}
+
 TEST(GnssRawEphemerisStore, AFullPoolDropsTheEphemerisFurthestInTime)
 {
     EphemerisStore store;

@@ -43,10 +43,11 @@
 //     frame): only with the receiver's GPS time given (add's gps_s), which
 //     places tb's day. GLONASS strings come only where the receiver is asked
 //     for them (the 0x1E subframe mask's bit 1, SkyTraqLink).
-// Each completion returns the ephemeris again; EphemerisStore::add ignores a
-// repeat (same IODE and toe). counters().issues counts the new ones. A new
-// issue: GPS every 2 h, Galileo every 10 min, BeiDou every hour, GLONASS
-// every 30 min.
+// Each completion returns the ephemeris again; EphemerisStore::add takes only
+// a repeat's (same IODE and toe) health and accuracy (#1791: a Galileo
+// satellite's word type 5 health can change within an issue).
+// counters().issues counts the new ones. A new issue: GPS every 2 h, Galileo
+// every 10 min, BeiDou every hour, GLONASS every 30 min.
 //
 // What is refused, and why:
 //   - GPS at a cutover: IODE (subframe 2), IODE (subframe 3) and IODC's low
