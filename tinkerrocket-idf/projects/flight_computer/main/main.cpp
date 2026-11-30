@@ -980,11 +980,20 @@ static bool antenna_cfg_from_nvs = false;
 static AntennaOffsetConfigData antenna_held = {};
 static bool antenna_held_set = false;
 #elif TR_RAW_NAV_P4
-// A board that keeps no offset (TR_FC_ANTENNA_OFFSET 0) flying the P4 images'
-// raw-GNSS filter -- the Tinker-Beetle V2's PX100: the unknown every board
-// starts on, for good, so the filter predicts at the IMU as it does on any
-// board never told.
-static const AntennaOffsetConfigData antenna_cfg = {};
+// A board that keeps no offset setting (TR_FC_ANTENNA_OFFSET 0) flying the P4
+// images' raw-GNSS filter -- the Tinker-Beetle V2's PX100: its patch antenna
+// is part of the board, so the filter always flies the offset measured on the
+// layout (board_m2.h, GNSS_ANTENNA_OFFSET_MM). Nothing sets or stores it.
+static const AntennaOffsetConfigData antenna_cfg = {
+    1, board_pins::GNSS_ANTENNA_OFFSET_MM[0], board_pins::GNSS_ANTENNA_OFFSET_MM[1],
+    board_pins::GNSS_ANTENNA_OFFSET_MM[2]};
+static_assert(board_pins::GNSS_ANTENNA_OFFSET_MM[0] >= -ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[0] <= ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[1] >= -ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[1] <= ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[2] >= -ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[2] <= ANTENNA_OFFSET_MAX_MM,
+              "board_m2.h: the antenna offset must be one cmd 81 could carry");
 #endif
 #if TR_RAW_NAV_P4
 static void rawAntennaPublish();
@@ -3327,8 +3336,8 @@ static void sendPadContextCal()
     memcpy(rg.g.matrix, rg_m, sizeof(rg_m));
     static_assert(sizeof(rg) == sizeof(PadContextHeader) + sizeof(PadContextHg), "PCX_HG record is packed");
     (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rg), sizeof(rg));
-#if TR_FC_ANTENNA_OFFSET
-    // PCX_ANT: the GNSS antenna's offset (BLE cmd 81), the same in the
+#if TR_FC_ANTENNA_OFFSET || TR_RAW_NAV_P4
+    // PCX_ANT: the GNSS antenna's offset (BLE cmd 81, or the Beetle's built-in one), the same in the
     // filter's frame, and the one the filter flew with; none changes in
     // flight (one sent INFLIGHT is held for the ground), and `used` says
     // whether the filter flew with the setting

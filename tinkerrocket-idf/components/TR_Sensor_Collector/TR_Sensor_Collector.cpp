@@ -1377,7 +1377,9 @@ void SensorCollector::pollGNSSdata(void* parameter)
         const uint32_t gnss_t0 = time_us();
 
         // Non-blocking: parse serial bytes, return true only if a
-        // brand-new NAV-PVT message was fully received.
+        // brand-new NAV-PVT message was fully received.  #1787: except a
+        // u-blox's relink after a silence, which holds this task for seconds
+        // (and the counters below then record it).
         GNSSData gnss_sample = {};
         const bool have_new = self->gnss_receiver.pollNewPVT(gnss_sample);
 
