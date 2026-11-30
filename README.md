@@ -11,7 +11,7 @@ An open source hardware and software full featured flight computer with out of t
 | **Active Control** (Tinker-Mantis) | One to four servos for roll control or flight stabilization. |
 | **Modular Radio** (Tinker-Mantis) | Swappable daughter board for the LoRa radio, shipping with a 22 dBm 900 MHz radio supporting flights up to 30,000 ft. Swap it out for an even higher power radio that communicates over UART. The Tinker-Beetle and Tinker-Base carry a 22 dBm 900 MHz LoRa module on board. |
 | **Modular GNSS** (Tinker-Mantis) | Swappable GNSS daughter board. Start with the u-blox SAM-M10Q module with 18 Hz updates and multiple constellation support. Swap for another GNSS module to meet specific flight requirements. |
-| **Dual-Band GNSS** (Tinker-Beetle) | A SkyTraq PX100 L1 + L5 receiver on the board, with a stacked patch antenna, at 20 Hz. The flight computer navigates on the receiver's raw measurements. |
+| **Dual-Band GNSS** (Tinker-Beetle) | A SkyTraq PX100 L1 + L5 receiver on the board, with a stacked patch antenna. The flight computer navigates on the receiver's raw measurements, which arrive at 10 Hz per satellite. |
 | **Voice Callouts** | Altitude, apogee, max speed and descent rate spoken aloud during the flight. The callouts follow the base station, so they carry on after the rocket is out of Bluetooth range. |
 
 <!-- TODO: add a hero photo, then restore this:
@@ -122,7 +122,7 @@ flowchart TB
 ```
 
 The diagram shows the Tinker-Mantis. On the Tinker-Beetle the flight computer is an
-ESP32-S3, the magnetometer runs at 200 Hz and the GNSS at 20 Hz, and there are no servo or
+ESP32-S3, the magnetometer runs at 200 Hz and the GNSS raw measurements at 10 Hz per satellite, and there are no servo or
 camera outputs.
 
 ## Documentation
@@ -172,7 +172,7 @@ in those slots; the same drivers read either part.
 | **ISM6HG256** | 6-axis IMU | SPI, read from its FIFO | 960 / 1920 / 3840 / 7680 Hz | Low-g: +/-16g, High-g: +/-256g, Gyro: +/-4000 dps |
 | **BMP581** | Barometer | SPI | 500 Hz | 300-1250 hPa |
 | **MMC5983MA** | Magnetometer | SPI | 200 Hz | +/-8 Gauss |
-| **SkyTraq PX100** | GNSS, L1 + L5 | UART | 20 Hz raw measurements and navigation | Patch antenna on the board |
+| **SkyTraq PX100** | GNSS, L1 + L5 | UART | 10 Hz per satellite, raw measurements | Patch antenna on the board |
 | **INA230** | Power monitor | I2C (out computer) | as on the Mantis | Voltage, current |
 
 **IMU logging rate is settable from the app** — "4k Dynamic" (the default: 3840 Hz from
@@ -533,7 +533,7 @@ The main sensor frames, with the rate each is produced at:
 |------|------|------|------|
 | 0xA1 | GNSS | 42 B | 18 Hz |
 | 0x90 | GNSS per-satellite (C/N0, elevation, azimuth, used; 10 + 6·n on the wire) | 202 B | 18 Hz |
-| 0xA2 | ISM6HG256 (IMU) | 22 B | 1920 Hz (default) |
+| 0xA2 | ISM6HG256 (IMU) | 22 B | 3840 Hz, then 960 Hz after deployment (default "4k Dynamic") |
 | 0xA3 | BMP585 (Baro) | 12 B | 500 Hz |
 | 0xA5 | NonSensor (EKF) | 52 B | 500 Hz |
 | 0xA6 | Power | 14 B | 100 Hz |
