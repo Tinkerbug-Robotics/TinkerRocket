@@ -1,7 +1,8 @@
 #pragma once
 
 // The REDUCED GNSS log (GNSS_LOG_REDUCED, RocketComputerTypes.h): which of a
-// mosaic-G5's SBF blocks the FC still logs.
+// mosaic-G5's SBF blocks, or of a PX1105R's / PX100's SkyTraq messages, the
+// FC still logs.
 //
 // The receiver sends MeasEpoch, MeasExtra and PVTGeodetic every 50 ms, its
 // status once a second and its navigation data as it changes. The two raw
@@ -19,10 +20,21 @@
 // second exactly, so a grid that misses the whole second (another rate, a
 // receiver clock that steps) still gives one epoch a second.
 //
-// What is not an SBF block passes: the same record (GNSS_RTCM_MSG) carries
-// the LC86G's RTCM3 on the Beetle. A measurement block with no time yet (TOW
-// do-not-use, before the receiver has GPS time) does not: it cannot be placed
-// in the flight, and the receiver's own microSD card keeps it.
+// The SkyTraq receivers (the PX1105R image, the Tinker-Beetle V2's PX100;
+// user 2026-11-30) send their raw measurements as 0xE5 (~1.4 kB an epoch at
+// 20 Hz on the open sky, 2026-09-26) and their navigation state as 0xDF
+// (~90 B) after each. The reduced log keeps the first 0xE5 of each second of
+// the receiver's time of week and every other message, so the 0xDF stays at
+// 20 Hz as the mosaic's PVTGeodetic does. Each message is logged whole
+// ("A0 A1", length, body, checksum, "0D 0A"); the body's first byte is the
+// message ID, and an 0xE5's time of week is body bytes 5-8, big-endian ms
+// (SkyTraqBinary.cpp decodeRawE5). The receiver keeps that time from power
+// on, so it counts before a fix too.
+//
+// What is neither passes: the same record (GNSS_RTCM_MSG) carries RTCM3 from
+// the gnss-sdr-dev board. An SBF measurement block with no time yet (TOW
+// do-not-use, before the receiver has GPS time) does not: it cannot be
+// placed in the flight, and the receiver's own microSD card keeps it.
 //
 // Pure so the cut is host-tested (tests_cpp/test_gnss_log_policy.cpp), on
 // recorded blocks as well as made-up ones.
@@ -38,6 +50,8 @@ namespace gnss_log
 inline constexpr uint16_t kSbfMeasEpoch = 4027;
 inline constexpr uint16_t kSbfMeasExtra = 4000;
 inline constexpr uint32_t kTowDnu = 4294967295u;   // SBF's TOW do-not-use
+// The SkyTraq message the reduced log thins (SkyTraqBinary.h MSG_EXT_RAW).
+inline constexpr uint8_t kSkyTraqExtRaw = 0xE5;
 
 // The epoch kept last. One for both blocks, so the MeasExtra kept is the
 // MeasEpoch's own epoch.
@@ -45,6 +59,7 @@ struct SbfCut
 {
     uint32_t kept_s   = 0xFFFFFFFFu;   // its GPS second (TOW / 1000)
     uint32_t kept_tow = kTowDnu;       // its time of week, ms
+    uint32_t skytraq_kept_s = 0xFFFFFFFFu;   // the last 0xE5 kept: its second of the week
 };
 
 // True when `frame` (a GNSS_RTCM_MSG frame, whole, before it is split into
@@ -53,8 +68,21 @@ struct SbfCut
 inline bool keep(SbfCut& cut, const uint8_t* frame, size_t len, bool reduced)
 {
     if (!reduced) return true;
+    if (frame == nullptr) return true;
+    // SkyTraq: A0 A1, length u2, body (ID, version, IOD, week u2, TOW u4 ...),
+    // checksum, 0D 0A; big-endian.
+    if (len >= 13 && frame[0] == 0xA0 && frame[1] == 0xA1)
+    {
+        if (frame[4] != kSkyTraqExtRaw) return true;
+        const uint32_t tow = ((uint32_t)frame[9] << 24) | ((uint32_t)frame[10] << 16) |
+                             ((uint32_t)frame[11] << 8) | (uint32_t)frame[12];
+        const uint32_t s = tow / 1000u;
+        if (s == cut.skytraq_kept_s) return false;   // this second's 0xE5 is already in
+        cut.skytraq_kept_s = s;
+        return true;
+    }
     // "$@", CRC u2, ID u2 (block number in bits 0-12), Length u2, TOW u4, WNc u2.
-    if (frame == nullptr || len < 14 || frame[0] != '$' || frame[1] != '@') return true;
+    if (len < 14 || frame[0] != '$' || frame[1] != '@') return true;
     const uint16_t number = (uint16_t)((frame[4] | (frame[5] << 8)) & 0x1FFF);
     if (number != kSbfMeasEpoch && number != kSbfMeasExtra) return true;
 

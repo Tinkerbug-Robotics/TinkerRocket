@@ -2371,6 +2371,9 @@ target_include_directories(test_gnss_log_policy PRIVATE
     ${SHIM_DIR}
     ${LIB_DIR}/TR_RocketComputerTypes
 )
+# Built as the Beetle's out computer is (TR_GNSS_NAMES_PX1105R): the PX1105R /
+# PX100 named, its IMU limit compiled in, and its 0xE5 cut tested beside SBF's.
+target_compile_definitions(test_gnss_log_policy PRIVATE TR_GNSS_NAMES_PX1105R=1)
 target_link_libraries(test_gnss_log_policy GTest::gtest_main)
 gtest_discover_tests(test_gnss_log_policy)
 
