@@ -193,12 +193,25 @@ def test_ios_never_sends_an_unparseable_field_as_zero_nor_a_refused_config():
     send = braced(ble, ble.index("func sendPyroConfig(channels:"))
     assert send.index("guard !PyroTriggerRule.anyRefused(channels) else { return false }") < \
         send.index("sendRawCommand(34, payload: payload)")
-    # The whole-profile push says the pyro config did not go, rather than "Profile matches this rocket".
+    # The whole-profile push sends group by group (ActiveRocketSyncer.send, whose pyro case is the one
+    # sendPyroConfig and says whether it went), and says the pyro config did not go, rather than
+    # "Profile matches this rocket".
     sync = code(read(IOS_SYNCER))
+    group_send = braced(sync, sync.index("static func send(_ group: ConfigGroup"))
+    assert "case .pyro: return device.sendPyroConfig(channels: pyroChannels(profile))" in group_send
+    assert sync.count("device.sendPyroConfig(") == 1
     push = braced(sync, sync.index("func pushProfileToRocket()"))
     held = push.index("if !pyroSent, let ch = PyroTriggerRule.firstRefused(pyro) { "
                       "syncState = .failed(PyroTriggerRule.notSentText(channel: ch)) return }")
-    assert push.index("let pyroSent = device.sendPyroConfig(channels: pyro)") < held < push.index("self.syncState = .synced")
+    sent = push.index("for g in ConfigGroup.allCases where !Self.send(g, profile: profile, to: device) { "
+                      "if g == .pyro { pyroSent = false } }")
+    assert push.index("let pyro = Self.pyroChannels(profile)") < sent < held < push.index("self.syncState = .synced")
+    # The offline queue sent at connect (the rockets-and-devices branch) holds a refused pyro config back
+    # too: it stays owed and the state says it did not go.
+    queue = sync[sync.index("var heldPyroChannel: Int? = nil"):]
+    assert queue.index("let held = pending.filter { !Self.send($0, profile: probe, to: device) }") < \
+        queue.index("store.update(profile.id) { $0.pendingGroups = held.map(\\.rawValue) }") < \
+        queue.index("if let ch = heldPyroChannel { syncState = .failed(PyroTriggerRule.notSentText(channel: ch)) }")
 
 
 def test_android_never_stores_a_nan_entry_nor_sends_a_refused_config():
@@ -212,6 +225,11 @@ def test_android_never_stores_a_nan_entry_nor_sends_a_refused_config():
     held = whole.index("PyroTriggerRule.firstRefused(pyroChannels(profile))?.let { "
                        "_syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) return }")
     assert held < whole.index("_syncState.value = SyncState.Synced")
+    # The offline queue sent at connect holds a refused pyro config back, keeps it owed, and says so.
+    queue = syncer[syncer.index("var heldPyroChannel: Int? = null"):]
+    assert queue.index("heldPyroChannel = PyroTriggerRule.firstRefused(pyroChannels(sendFrom))") < \
+        queue.index("st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.name)) }") < \
+        queue.index("heldPyroChannel?.let { _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) }")
     settings = code(read(KT_SETTINGS))
     field = settings[settings.index('NumField(if (isTime) "Delay" else "Altitude"'):]
     field = field[:field.index("Text(")]
