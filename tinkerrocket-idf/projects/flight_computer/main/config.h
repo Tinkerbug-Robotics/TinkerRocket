@@ -169,9 +169,10 @@ static_assert(board_pins::ISM6HG256_AXIS_SIGN[2] == -1,
 // Beetle's, whose flight computer keeps none (RocketComputerTypes.h,
 // F_ANTENNA_FROM_NVS). The V2 follows the V1, as its out computer's build
 // does (out_computer config.h, TR_OC_ANTENNA_OFFSET): the two processors
-// must agree, or one stages a setting the other never reads back. Its PX100
-// filter flies with the antenna at the IMU, a few centimetres off on this
-// board. It replaced eight per-board checks in main.cpp.
+// must agree, or one stages a setting the other never reads back. Its patch
+// antenna is part of the board, so its PX100 filter always flies the offset
+// measured on the layout (board_m2.h, GNSS_ANTENNA_OFFSET_MM). It replaced
+// eight per-board checks in main.cpp.
 #define TR_FC_ANTENNA_OFFSET (!TR_BOARD_M2)
 
 #if TR_BOARD_V5

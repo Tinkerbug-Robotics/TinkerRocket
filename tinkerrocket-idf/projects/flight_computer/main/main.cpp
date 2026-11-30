@@ -32,6 +32,7 @@
 #include <sensor_staleness_policy.h> // #1137 items 10/12: debounced scorecard staleness
 #include <GroundRefFreeze.h>   // #1108: hold the ground datum while the vehicle is moving
 #include <RecoveryArmGate.h>   // #1176: arming gate for a restored flight
+#include <RestoredBurnout.h>   // #1776: burnout on a restore that has none
 #include <BurnoutDetector.h>      // shared burnout detector (#197/#256)
 #include <DeploymentDetector.h>   // shared recovery-deployment detector
 #include <TR_MagCalibrator.h>
@@ -42,6 +43,7 @@
 #include <RocketComputerTypes.h>
 #include <GuidancePointGate.h>    // #435: pure cmd-28 acceptance gate (host-tested)
 #include <RollProfileGate.h>      // #1115: total wrap180f + roll-profile acceptance gate (host-tested)
+#include <PyroConfigGate.h>       // #1775: pyro trigger acceptance check (host-tested)
 #include <gnss_log_policy.h>      // the REDUCED GNSS log's SBF cut (host-tested)
 #include <TR_OTA_Receiver.h>      // FC-side OTA relay receiver (#8 Phase 4)
 #include <TR_OTA_Backend_esp.h>
@@ -64,11 +66,16 @@
 #include "fc_rescue_policy.h"     // rescue mode: an FC that cannot finish booting still takes an update
 #include "roll_control_mode_policy.h" // #1137 item 6: which roll law runs this tick
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
+#include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
+#include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
+#include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when guidance comes back (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
 #include "pyro_restore_policy.h"    // #1760: a fire that had started is not repeated after a reset
 #include "restore_control_policy.h" // #1769: roll control after a restore waits for a trusted velocity
+#include "restore_clock_policy.h"   // #1777: the restored flight clock counts this boot from its start
+#include "landed_sends_policy.h"    // #1779: the LANDED clear, retried and repeated, and END_FLIGHT
 #include "mount_health_policy.h"    // #1755: the apps' "Mounting" dot: an AUTO frame confirmed on the pad lately
 #include "oc_cmd_dedup.h"        // #1112: dispatch only on the poll pass; bounded config retry
 #include "servo_pin_policy.h"    // servoPinsValid(): a Beetle int -1 pin is unmapped, not GPIO 0xFFFFFFFF
@@ -119,6 +126,8 @@
 #include "gnss_fix_policy.h"      // #1763: only a record with a usable fix is new GPS for the apogee and landing votes (host-tested)
 #include "fin_eject_policy.h"     // #1768: once the eject occurs the fins' pulses and rail are cut for the flight (host-tested)
 #include "servo_pad_policy.h"     // #1770: when the servos relax, with servo control on or off (host-tested)
+#include "pad_average.h"          // the pad survey's pad average; #1783: a sim's reset opens it again (host-tested)
+#include "pad_datum_iono_policy.h" // the raw filter's height datum, started over when its ionosphere changes (host-tested)
 #if TR_RAW_NAV_SDR
 #include "sdr_nav_start_policy.h" // the board's boot check, and its names for the start rule (host-tested)
 #endif
@@ -582,7 +591,9 @@ static OcCmdDedup oc_cmd_dedup;
 // observed THIS boot; one already being served when the FC came up belongs
 // to the previous session and is refused (see oc_cmd_session_gate.h).
 static OcCmdSessionGate oc_cmd_gate;
-static bool end_flight_sent = false;
+// #1779: the LANDED snapshot clear, retried until queued and then repeated, and
+// END_FLIGHT behind it (landed_sends_policy.h).
+static LandedSends::State landed_sends;
 static OutStatusQueryData out_status_query_data = {};
 
 // Active board→rocket mounting orientation.  Phase 1: static from
@@ -704,6 +715,12 @@ static GpsInsEKF ekf;
 #endif
 static TR_KinematicChecks kinematics;
 static bool ekf_initialized = false;
+// #1784 (frame_restart_policy.h): a frame change on the pad that cleared a
+// running filter, and whether the fix the feed holds passed gate 3 (and when),
+// so the filter can start again at once from it
+static FrameRestart::State frame_restart;
+static bool held_fix_gate3 = false;
+static uint32_t held_fix_ms = 0;
 // Launch-site reference position for converting EKF LLA to local ENU.
 // Running average of GNSS fixes on the pad, frozen at launch or after 2 min.
 static double ref_lat_rad = 0.0, ref_lon_rad = 0.0, ref_alt_m = 0.0;
@@ -716,6 +733,13 @@ static uint32_t ref_pos_first_time_ms = 0;
 // #1600: where the raw-GNSS filter navigates, the average is of its own
 // position once its raw epochs lead (started over then), not the receiver's
 static bool ref_from_nav = false;
+#if TR_RAW_GNSS_PRIMARY
+// The raw filter's height above the pad is measured from a height datum of
+// its own once its ionosphere has changed on the pad (pad_datum_iono_policy.h):
+// the rule, and that datum. Everything else keeps the pad datum above.
+static PadDatumIono::State datum_iono;
+static PadDatumIono::NavHeight nav_height;
+#endif
 // The GNSS input the EKF is handed on every tick: the last accepted fix, held
 // unchanged until a newer one arrives.  The loop keeps no "consumed" markers of
 // its own — the filter fuses each fix time_us once — see EkfGnssFeed.h (#1107).
@@ -929,12 +953,13 @@ static uint16_t imu_rate_user_setting = IMU_RATE_DYNAMIC;
 // receiver. Until the receiver is known it is the board's.
 static uint16_t imu_rate_max_hz = config::IMU_RATE_MAX_HZ;
 // The GNSS log setting (BLE cmd 79, NVS "gnsslog"/"set"): every SBF block a
-// mosaic-G5 sends into the log (DETAILED, the default), or PVTGeodetic at
-// 20 Hz with the raw measurements once a second (REDUCED), which leaves the
-// IMU the board's own limit. Nothing else logs SBF, so with any other
-// receiver it changes nothing.
+// mosaic-G5 sends, or every SkyTraq message a PX1105R / PX100 sends, into the
+// log (DETAILED, the default), or the raw measurements once a second and the
+// rest as it comes (REDUCED), which leaves the IMU the board's own limit
+// (gnss_log_policy.h). No other receiver sends a stream it cuts, so with any
+// other receiver it changes nothing.
 static uint8_t gnss_log_setting = GNSS_LOG_DETAILED;
-static gnss_log::SbfCut sbf_log_cut;   // the REDUCED log's place in the SBF stream
+static gnss_log::SbfCut sbf_log_cut;   // the REDUCED log's place in the SBF and SkyTraq streams
 #if TR_FC_ANTENNA_OFFSET
 // The GNSS antenna's offset from the IMU (BLE cmd 81, NVS "antenna"/"ofs"):
 // where the owner measured it, in the board's own frame, or unknown (the
@@ -955,11 +980,20 @@ static bool antenna_cfg_from_nvs = false;
 static AntennaOffsetConfigData antenna_held = {};
 static bool antenna_held_set = false;
 #elif TR_RAW_NAV_P4
-// A board that keeps no offset (TR_FC_ANTENNA_OFFSET 0) flying the P4 images'
-// raw-GNSS filter -- the Tinker-Beetle V2's PX100: the unknown every board
-// starts on, for good, so the filter predicts at the IMU as it does on any
-// board never told.
-static const AntennaOffsetConfigData antenna_cfg = {};
+// A board that keeps no offset setting (TR_FC_ANTENNA_OFFSET 0) flying the P4
+// images' raw-GNSS filter -- the Tinker-Beetle V2's PX100: its patch antenna
+// is part of the board, so the filter always flies the offset measured on the
+// layout (board_m2.h, GNSS_ANTENNA_OFFSET_MM). Nothing sets or stores it.
+static const AntennaOffsetConfigData antenna_cfg = {
+    1, board_pins::GNSS_ANTENNA_OFFSET_MM[0], board_pins::GNSS_ANTENNA_OFFSET_MM[1],
+    board_pins::GNSS_ANTENNA_OFFSET_MM[2]};
+static_assert(board_pins::GNSS_ANTENNA_OFFSET_MM[0] >= -ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[0] <= ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[1] >= -ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[1] <= ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[2] >= -ANTENNA_OFFSET_MAX_MM &&
+                  board_pins::GNSS_ANTENNA_OFFSET_MM[2] <= ANTENNA_OFFSET_MAX_MM,
+              "board_m2.h: the antenna offset must be one cmd 81 could carry");
 #endif
 #if TR_RAW_NAV_P4
 static void rawAntennaPublish();
@@ -1031,6 +1065,9 @@ static GuidanceGatePolicy::Origin guidance_origin = { 0.0f, 0.0f, false };
 // Heading trust for guidance, decided once at launch from the magnetometer's
 // health; false after a reboot in flight, like the origin.
 static bool guidance_heading_trusted = false;
+// #1785: and the frame's, from the board-to-rocket mode launch latched: not
+// AUTO's exact rotation (orient_auto_policy.h). False after a reboot in flight.
+static bool guidance_frame_trusted = false;
 // This tick's guid_flags reasons (GF_*), for the status frames.
 static uint8_t guidance_inhibit_flags = 0;
 static bool ground_test_active = false;
@@ -1052,6 +1089,17 @@ static uint32_t servo_pad_wake_until_ms = 0;
 // boots straight into a recovered flight never sweeps a fin.
 static bool servo_boot_selftest_pending = false;
 static bool prev_sim_active = false;
+// What the OC reads as launch (NSF_LAUNCH): it opens the flight's log on the
+// rising edge (#1780 keys on it too).
+static inline bool nsfLaunchReported()
+{
+    return kinematics.launch_flag || (rocket_state == INFLIGHT);
+}
+// #1780: a sim given up after launch owes the OC an END_FLIGHT to end the
+// sim's log, as the OC ends it itself on a user Stop and LANDED does with its
+// own END_FLIGHT: sent, retried until queued (sim_flight::serviceOcLogEnd),
+// and dropped at the next launch.
+static bool sim_oc_log_end_owed = false;
 // #1104: true from the sim START edge until the next resetFlightStateForSim().
 // The pyro dry-fire gate and the snapshot's sim stamp key on this (OR'd with
 // isSimActive(), see sim_flight::simulated) rather than on isSimActive()
@@ -1158,12 +1206,20 @@ static inline bool enqueueI2STx(uint8_t type, const uint8_t *payload, size_t len
 // about an ordinary flight changes.
 static RecoveryArmGate::State recovery_arm_state;
 static bool     recovery_gate_active = false;
+// #1777: this boot's time of the restore. An OC answer counts as evidence for
+// the LANDED power-hold release only from here (pwr_hold::answerFromMs).
+static uint32_t recovery_restore_ms = 0;
 // Latched once the gate has been Open long enough to hand over the restored
 // apogee. Separate from pyro_apogee_detected on purpose: that is restored
 // normally so the snapshot keeps round-tripping (a second reboot must not read
 // back a flight whose apogee has been erased), and this gates the two trigger
 // conditions that consume it.
 static bool     recovery_apogee_armed = false;
+// #1776: on a restored flight whose snapshot has no burnout (the flight
+// token's launch-edge frame), burnout latches from this boot's own
+// past-thrust evidence (RestoredBurnout.h), so a section hanging nose-up under
+// the drogue still reaches the apogee vote.
+static RestoredBurnout::State restored_burnout_state;
 // #1176 step 6: the operator has asked, over BLE, to end this restored flight.
 // One-shot, consumed by the INFLIGHT case. Set only after the FC itself has
 // checked that the vehicle is demonstrably still — the OC cannot make that
@@ -1336,17 +1392,19 @@ static bool saveFlightSnapshot(uint32_t now_ms)
                         sizeof(snap));
 }
 
-static void clearFlightSnapshot()
+// Whether the clear went into the I2S queue: LANDED retries it until it has
+// (#1779, landed_sends_policy.h).
+static bool clearFlightSnapshot()
 {
-    // Send a snapshot with rocket_state=LANDED so the OC's MRAM holds an
+    // Send a snapshot with rocket_state=LANDED so the OC's stores hold an
     // "invalid for recovery" state.  The recovery path on next boot only
     // restores when state==INFLIGHT, so a LANDED snapshot effectively
     // clears the recovery slot via the same I2S path as normal saves.
     FlightSnapshotData snap = {};
     buildFlightSnapshot(snap, time_ms(), /* override_state = */ (uint8_t)LANDED);
-    (void)enqueueI2STx(SNAPSHOT_MSG,
-                       reinterpret_cast<const uint8_t*>(&snap),
-                       sizeof(snap));
+    return enqueueI2STx(SNAPSHOT_MSG,
+                        reinterpret_cast<const uint8_t*>(&snap),
+                        sizeof(snap));
 }
 
 // ==========================================================================
@@ -1969,8 +2027,7 @@ static void servicePyroChannels(uint32_t now_ms)
                 pyro_apogee_detected &&
                 (!recovery_gate_active || recovery_apogee_armed);
             if (apogee_usable && mode == PYRO_TRIGGER_TIME_AFTER_APOGEE) {
-                const float elapsed_s = (float)(now_ms - pyro_apogee_time_ms) / 1000.0f;
-                if (elapsed_s >= val) should_fire = true;
+                if (RestoreClock::timeAfterApogeeDue(now_ms, pyro_apogee_time_ms, val)) should_fire = true;
             } else if (apogee_usable && mode == PYRO_TRIGGER_ALTITUDE_ON_DESCENT) {
                 // #834 item 4: pressure_alt_m/_rate are a KF estimate that
                 // free-runs at a frozen rate with a dead barometer, so the raw
@@ -2930,14 +2987,9 @@ static void persistOrientSetting(uint8_t setting)
              setting == IMU_ORIENT_AUTO ? "AUTO" : orientCodeName(setting));
 }
 
-// Snap tolerance: a measured nose vector within this angle of a board axis
-// is treated as that axis (covers rail tilt + sensor noise for orthogonal
-// mounts).  Beyond it the board is genuinely mounted off-axis and the
-// exact shortest-arc rotation is used instead.
-static constexpr float ORIENT_SNAP_TOL_DEG   = 15.0f;
-// Leave the active orientation alone while the measured nose stays within
-// this angle of rocket +X — normal rail tilt never causes churn.
-static constexpr float ORIENT_ACCEPT_TOL_DEG = 5.0f;
+// The window's decision, keep, snap or exact, and its angles (5 deg from
+// rocket +X: the frame stands; 20 deg from a board axis: that axis, the
+// steepest rail flown) are orient_auto_policy.h's (#1785).
 
 // One completed pad-gravity window: decide whether the active board→rocket
 // rotation still matches how the rocket is actually sitting on the rail.
@@ -2973,7 +3025,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
     {
         static uint32_t last_warn_ms = 0;
         const uint32_t now_ms = time_ms();
-        if (off_deg > ORIENT_SNAP_TOL_DEG && (now_ms - last_warn_ms) > 10000U)
+        if (off_deg > OrientAuto::kSnapDeg && (now_ms - last_warn_ms) > 10000U)
         {
             last_warn_ms = now_ms;
             ESP_LOGW(TAG, "[ORIENT] pad gravity %.1f° off nose with MANUAL "
@@ -2982,8 +3034,6 @@ static void handleOrientationEstimate(const float up_rocket[3])
         }
         return;
     }
-
-    if (off_deg <= ORIENT_ACCEPT_TOL_DEG) return;  // mapping already right
 
     // Un-rotate the measurement into BOARD frame (transpose = inverse) and
     // re-derive the mapping from scratch.
@@ -2996,22 +3046,27 @@ static void handleOrientationEstimate(const float up_rocket[3])
     const uint8_t code = orientNearestNoseCode(n_board, &residual_deg);
     const int16_t residual_cdeg = (int16_t)lroundf(residual_deg * 100.0f);
 
+    // #1785: keep, snap or exact (orient_auto_policy.h). Within 5 deg of +X
+    // the mapping is already right; within 20 deg of the active snapped axis
+    // the difference is rail tilt; an exact frame gives way to the axis as
+    // soon as it is within 20 deg.
+    const bool active_exact = b2r_active_mode == ORIENT_MODE_AUTO_EXACT;
+    const OrientAuto::Decision decision = OrientAuto::decide(
+        off_deg, residual_deg, code == b2r_active_code && !active_exact, active_exact);
+    if (decision == OrientAuto::Decision::Keep) return;
+
     float R[9];
     uint8_t mode;
-    if (residual_deg <= ORIENT_SNAP_TOL_DEG)
+    if (decision == OrientAuto::Decision::Snap)
     {
-        if (code == b2r_active_code && b2r_active_mode != ORIENT_MODE_AUTO_EXACT)
-        {
-            return;  // same discrete mounting — off_deg was just rail tilt
-        }
         orientCodeToMatrix(code, R);
         mode = ORIENT_MODE_AUTO_SNAP;
     }
     else
     {
-        // Off-orthogonal mounting (or an extreme rail angle — the two are
-        // indistinguishable from gravity alone; the thrust-axis check at
-        // launch is the cross-check).  Use the exact rotation.
+        // Off-orthogonal mounting, or a rail steeper than 20 deg: the two are
+        // indistinguishable from gravity alone. Use the exact rotation;
+        // guidance does not steer in it (#1785).
         if (!orientMatrixFromNoseVector(n_board, R)) return;
         mode = ORIENT_MODE_AUTO_EXACT;
         ESP_LOGW(TAG, "[ORIENT] nose %.1f° from nearest board axis — using "
@@ -3022,11 +3077,13 @@ static void handleOrientationEstimate(const float up_rocket[3])
     applyBoardToRocketRotation(R, code, mode, residual_cdeg);
 
     // EKF attitude/velocity/biases were estimated in the OLD rocket frame.
-    // Re-init from scratch (pad-only path: GNSS gates re-pass within ~1 s
-    // and the gravity init re-aligns attitude in the new frame).
-    if (ekf_initialized)
+    // Re-init from scratch: #1784, at once from the held fix once the start's
+    // gyro ring has refilled in the new frame and the rocket is at rest, else
+    // on the next fix that passes gate 3 (frame_restart_policy.h).
+    if (FrameRestart::marks(frame_restart, ekf_initialized))
     {
         ekf_initialized = false;
+        FrameRestart::frameChanged(frame_restart, millis());
         ESP_LOGI(TAG, "[ORIENT] EKF re-init scheduled after orientation change");
     }
 }
@@ -3279,8 +3336,8 @@ static void sendPadContextCal()
     memcpy(rg.g.matrix, rg_m, sizeof(rg_m));
     static_assert(sizeof(rg) == sizeof(PadContextHeader) + sizeof(PadContextHg), "PCX_HG record is packed");
     (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rg), sizeof(rg));
-#if TR_FC_ANTENNA_OFFSET
-    // PCX_ANT: the GNSS antenna's offset (BLE cmd 81), the same in the
+#if TR_FC_ANTENNA_OFFSET || TR_RAW_NAV_P4
+    // PCX_ANT: the GNSS antenna's offset (BLE cmd 81, or the Beetle's built-in one), the same in the
     // filter's frame, and the one the filter flew with; none changes in
     // flight (one sent INFLIGHT is held for the ground), and `used` says
     // whether the filter flew with the setting
@@ -3648,6 +3705,22 @@ static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms);
 static gnss_raw::ShadowLink raw_shadow_link;
 static gnss_raw::RawGnssShadow* raw_shadow = nullptr;
 static uint32_t raw_shadow_seed_ms = 0;
+
+#if TR_RAW_GNSS_PRIMARY
+// The raw filter's ionosphere now: what takes it out of the measurements
+// (RawGnssShadow::IonoSource) and how many times its model has been chosen,
+// from the pad status its task writes once a second; false before the first,
+// or with no filter. The height datum's (pad_datum_iono_policy.h).
+static bool rawIono(PadDatumIono::Iono& out)
+{
+    gnss_raw::ShadowPadStatus ps;
+    uint32_t seq = 0;
+    if (raw_shadow == nullptr || !raw_shadow_link.pad.read(ps, seq)) return false;
+    out.source = ps.iono_source;
+    out.changes = ps.iono_changes;
+    return true;
+}
+#endif
 // #1626: its epochs are built in a GNSS task of their own, below the filter's
 // (rawGnssMeasTask). Its stage and the built epochs (~6 kB each) are in PSRAM
 // beside the filter; the handoff's indices here, in internal RAM.
@@ -5935,65 +6008,38 @@ static uint16_t pad_cal_gravity_mg = 0;
 static PadCalConfigData pad_cal_iono = {};   // the stored set (iono_gps_day 0: none)
 static bool     pad_cal_status_due = false;  // send at the next pass, not in a second
 
-// The pad average, in metres from its first fix (north, east, ellipsoidal
-// up) so the sums keep their precision over hours on the pad.
-struct PadAverage
-{
-    bool     frozen = false;   // launched
-    uint32_t n = 0;
-    uint32_t first_ms = 0, last_ms = 0;
-    double   lat0 = 0.0, lon0 = 0.0, h0 = 0.0;   // rad, rad, m
-    double   sum[3] = {}, sq[3] = {};
-};
-static PadAverage pad_avg;
-static constexpr double PAD_AVG_R_M = 6378137.0;   // metres per radian; the same both ways
+// The pad average (pad_average.h): frozen at launch; a sim's reset opens a
+// sim's freeze again and restarts any other (#1783).
+static PadAvg::State pad_avg;
 
 static void padAverageRestart()
 {
-    pad_avg = PadAverage();
+    PadAvg::restart(pad_avg);
 }
 
-// One fix that passed the launch-site average's own gate (gnss_gate3_init).
-static void padAverageAdd(double lat_rad, double lon_rad, double alt_msl_m, uint32_t now_ms)
+// Whether the add site takes this pass's fix: the receiver's own (a rig
+// replay's too), never a sim's. The launch freeze reads the same flags.
+static bool padAverageTakesFixes()
+{
+    return PadAvg::takesFixes(sensor_collector.isReplay(), sensor_collector.isSimActive(),
+                              sim_flight_latched);
+}
+
+// One fix that passed the launch-site average's own gate (gnss_gate3_init),
+// its height as the receiver gives it. #1790: the receiver's geoid separation
+// (gnss_geoid_policy.h: the mosaic-G5's own, a known 0 for the PX1105R and the
+// GNSS board) puts it on the ellipsoid; a fix without one is dropped (addFix).
+static void padAverageAdd(double lat_rad, double lon_rad, double alt_m, uint32_t now_ms)
 {
     if (pad_avg.frozen) return;
     float sep = 0.0f;
-    if (!sensor_collector.getGNSSGeoidSeparation(sep)) return;   // where the receiver reports it (the mosaic-G5)
-    const double h = alt_msl_m + (double)sep;
-    if (pad_avg.n == 0)
-    {
-        pad_avg.lat0 = lat_rad;
-        pad_avg.lon0 = lon_rad;
-        pad_avg.h0 = h;
-        pad_avg.first_ms = now_ms;
-    }
-    const double d[3] = {(lat_rad - pad_avg.lat0) * PAD_AVG_R_M,
-                         (lon_rad - pad_avg.lon0) * PAD_AVG_R_M * cos(pad_avg.lat0),
-                         h - pad_avg.h0};
-    for (int i = 0; i < 3; i++)
-    {
-        pad_avg.sum[i] += d[i];
-        pad_avg.sq[i] += d[i] * d[i];
-    }
-    pad_avg.n++;
-    pad_avg.last_ms = now_ms;
+    const bool sep_known = sensor_collector.getGNSSGeoidSeparation(sep);
+    PadAvg::addFix(pad_avg, lat_rad, lon_rad, alt_m, sep_known, sep, now_ms);
 }
 
 static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms)
 {
-    if (pad_avg.n == 0) return false;
-    double mean[3], var = 0.0;
-    for (int i = 0; i < 3; i++)
-    {
-        mean[i] = pad_avg.sum[i] / pad_avg.n;
-        var += pad_avg.sq[i] / pad_avg.n - mean[i] * mean[i];
-    }
-    lla[0] = pad_avg.lat0 + mean[0] / PAD_AVG_R_M;
-    lla[1] = pad_avg.lon0 + mean[1] / (PAD_AVG_R_M * cos(pad_avg.lat0));
-    lla[2] = pad_avg.h0 + mean[2];
-    if (scatter_m) *scatter_m = (float)sqrt(var > 0.0 ? var : 0.0);
-    if (span_ms) *span_ms = pad_avg.last_ms - pad_avg.first_ms;
-    return true;
+    return PadAvg::lla(pad_avg, lla, scatter_m, span_ms);
 }
 
 enum class SensorCalStart : uint8_t { Started, Busy, Refused };
@@ -8789,6 +8835,18 @@ static void setup_fc()
                  pyro_config.ch2_enabled, pyro_config.ch2_trigger_mode, (double)pyro_config.ch2_trigger_value,
                  pyro_config.ch3_enabled, pyro_config.ch3_trigger_mode, (double)pyro_config.ch3_trigger_value,
                  pyro_config.ch4_enabled, pyro_config.ch4_trigger_mode, (double)pyro_config.ch4_trigger_value);
+        // #1775: a record saved before the check (or a corrupted one) is held
+        // as stored, not dropped: dropping it would disable all four channels,
+        // whose health bits then read NA and leave the pad card green. Held,
+        // the failing channel's health bit reads BAD until a config that
+        // passes is sent.
+        const PyroConfigVerdict pyro_nvs_verdict = pyroConfigCheck(pyro_config);
+        if (pyro_nvs_verdict.rc != PYRO_CFG_OK)
+        {
+            ESP_LOGE(TAG, "NVS pyro: channel %u fails the trigger check (%s), held as stored: "
+                          "its pad health reads BAD until a config that passes is sent",
+                     (unsigned)pyro_nvs_verdict.channel, pyroConfigRcName(pyro_nvs_verdict.rc));
+        }
     } else {
         ESP_LOGI(TAG, "NVS pyro: none (all four disabled) — stored=%u bytes, expected=%u",
                  (unsigned)pyro_cfg_sz, (unsigned)sizeof(PyroConfigData));
@@ -9407,9 +9465,22 @@ static void setup_fc()
                 ESP_LOGW(TAG, "[RECOVERY] BENCH: restored a SIM flight -- dry-fire latched, no pyro output");
             }
 #endif
+            // #1783: the pad average stays out of the flight, as from its
+            // launch, and a sim's reset after the landing restarts it
+            // (pad_average.h). After the bench latch: a restored sim's is a sim's
+            PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(sensor_collector.isReplay(),
+                                                               sensor_collector.isSimActive(),
+                                                               sim_flight_latched));
 
-            // Rebase timestamps to new time_ms() epoch
-            launch_time_millis = now_ms - snap.flight_elapsed_ms;
+            // #1777: rebase the flight's times on this boot's start, not on
+            // this moment, so the setup, the receiver's bring-up and the asks
+            // before the restore stay in the flight's clock. It misses only
+            // the snapshot's age, the reset and the start before the timer:
+            // late by those, never early (restore_clock_policy.h).
+            launch_time_millis = RestoreClock::launchMs(snap.flight_elapsed_ms);
+            ESP_LOGW(TAG, "[RECOVERY] flight clock from this boot's start: the %lu ms before the "
+                          "restore count as flight time (#1777)",
+                     (unsigned long)now_ms);
             // The control-authority speed gate is NOT in the snapshot, so it
             // starts shut and has to re-satisfy after a mid-flight reboot.
             // That is deliberate rather than an omission: reboot_recovery
@@ -9427,11 +9498,11 @@ static void setup_fc()
             FinEjectPolicy::reset(fin_eject);
             if (snap.pyro_apogee_detected) {
                 pyro_apogee_detected = true;
-                pyro_apogee_time_ms = launch_time_millis + snap.apogee_elapsed_ms;
+                pyro_apogee_time_ms = RestoreClock::eventMs(launch_time_millis, snap.apogee_elapsed_ms);
             }
             if (snap.burnout_detected) {
                 burnout_detected = true;
-                burnout_time_ms = launch_time_millis + snap.burnout_elapsed_ms;
+                burnout_time_ms = RestoreClock::eventMs(launch_time_millis, snap.burnout_elapsed_ms);
             }
 
             // Restore pyro state (safety-critical: no double-fire). With
@@ -9579,11 +9650,11 @@ static void setup_fc()
                 ESP_LOGW(TAG, "[RECOVERY] the navigation filter's degraded start stands: GNSS stays out of it "
                               "for the flight");
             guidance_enabled = snap.guidance_enabled;
-            // The launch origin and heading trust are not in the snapshot
-            // (it is at the frame ceiling), so guidance_origin and
-            // guidance_heading_trusted keep their boot values -- invalid,
-            // untrusted -- and a guided flight that reboots finishes
-            // roll-only, its status frames saying GF_NO_ORIGIN.
+            // The launch origin and heading and frame trust are not in the
+            // snapshot (it is at the frame ceiling), so guidance_origin,
+            // guidance_heading_trusted and guidance_frame_trusted keep their
+            // boot values -- invalid, untrusted -- and a guided flight that
+            // reboots finishes roll-only, its status frames saying GF_NO_ORIGIN.
             servo_enabled    = (snap.servo_enabled & SNAP_SERVO_ENABLED) != 0;
             // #1768: an eject before the reboot cuts the fins again on the
             // first INFLIGHT pass, whatever detected it.
@@ -9591,7 +9662,7 @@ static void setup_fc()
             if (fin_cut_restored)
                 ESP_LOGW(TAG, "[RECOVERY] past the eject: the fins' pulses and rail stay cut (#1768)");
             landed_actions_done = false;
-            end_flight_sent = false;
+            landed_sends = LandedSends::State{};
 
             // Restore EKF state.  The wire snapshot stores only the
             // diagonal of P (cross-correlations get rebuilt over the
@@ -9623,13 +9694,10 @@ static void setup_fc()
                 // value happens to equal the first post-recovery IMU stamp,
                 // the #440 frozen-timestamp guard drops the tick instead.
                 //
-                // Every other epoch-relative field in this restore is already
-                // rebased — launch_time_millis, apogee and burnout all go
-                // through `now_ms - snap.*` above — which is what makes this
-                // one a missed case rather than a deliberate model of the
-                // reset gap. Modelling that gap would need the snapshot to
-                // carry an elapsed-since-launch form, and the value would
-                // still have to be rebased.
+                // The flight's own times are rebased above, from the
+                // snapshot's elapsed-since-launch form onto this boot's start
+                // (#1777). This one is the filter's step stamp, not a flight
+                // time: it takes this moment, so the first step is ~2 ms.
                 ekf_state.t_prev_us = (uint32_t)time_us();
                 // v5: euler is not on the wire any more. setState() derives it
                 // from the restored quaternion, so leaving it zero here is
@@ -9706,6 +9774,13 @@ static void setup_fc()
             RecoveryArmGate::reset(recovery_arm_state, now_ms);
             recovery_gate_active  = true;
             recovery_apogee_armed = false;
+            recovery_restore_ms   = now_ms;
+            // #1776: and the restored-burnout evidence, from this boot
+            RestoredBurnout::reset(restored_burnout_state);
+            if (!burnout_detected)
+                ESP_LOGW(TAG, "[RECOVERY] the snapshot has no burnout: it latches on the live "
+                              "detector, or on this boot's evidence of being past thrust once the "
+                              "gate opens (#1776)");
 
             // Owner's decision 4: a boot that came up believing a flight is in
             // progress must be UNMISTAKABLE at the prep table, because with a
@@ -9910,17 +9985,43 @@ static void resetFlightStateForSim(const char* edge)
     ground_pressure_found = false;
     GroundRefFreeze::reset(ground_ref_freeze);   // #1108
     out_ready = false;
-    end_flight_sent = false;
+    landed_sends = LandedSends::State{};
     landed_actions_done = false;
     landed_debounce = landing_transition::State{};   // #297, #1137
     kinematics.reset();
     ekf_initialized = false;
+    FrameRestart::started(frame_restart);   // #1784: no frame change pending across a sim's reset
+    held_fix_gate3 = false;
     have_ref_pos = false;
     ref_pos_frozen = false;
     ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0;
     ref_pos_count = 0;
     ref_pos_first_time_ms = 0;
     ref_from_nav = false;
+#if TR_RAW_GNSS_PRIMARY
+    PadDatumIono::reset(datum_iono);
+    PadDatumIono::clear(nav_height);
+#endif
+    // #1783: the pad survey's pad average. A sim's launch froze it on the
+    // fixes from before the sim, which are this pad's: open it again, so it
+    // takes the rail's fixes as it would have with no sim. A real flight's,
+    // or a rig replay's, is a pad the board has left: start it over, as a
+    // reboot would (pad_average.h)
+    switch (PadAvg::simReset(pad_avg))
+    {
+        case PadAvg::AtSimReset::Reopened:
+            ESP_LOGI(TAG, "[PADCAL] sim %s: the pad average a sim's launch froze is open again "
+                          "(%lu fixes from before the sim kept) (#1783)",
+                     edge, (unsigned long)pad_avg.n);
+            break;
+        case PadAvg::AtSimReset::Restarted:
+            ESP_LOGI(TAG, "[PADCAL] sim %s: the pad average a real flight's or a rig replay's "
+                          "launch froze restarted (#1783)", edge);
+            break;
+        case PadAvg::AtSimReset::Unchanged:
+        default:
+            break;
+    }
     ekf_gnss_feed.reset();
     GnssAscentGate::reset(gnss_admit_state);   // back on the pad: GNSS flows, pad offset relearned
 #if TR_RAW_NAV_P4
@@ -9958,6 +10059,7 @@ static void resetFlightStateForSim(const char* edge)
     guidance_active = false;
     guidance_origin = { 0.0f, 0.0f, false };   // the next launch sets its own
     guidance_heading_trusted = false;
+    guidance_frame_trusted = false;
     guidance_inhibit_flags = 0;
     roll_speed_gate_open = false;      // re-arm the control-authority speed gate
     roll_speed_gate_warned = false;
@@ -10152,8 +10254,11 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
         ESP_LOGW(TAG, "[GUIDANCE] Auto-disabled — GNSS-absent degraded flight");
         guidance_enabled = false;
     }
-    // The pad average and the raw-GNSS filter's survey against it stop here
-    pad_avg.frozen = true;
+    // The pad average and the raw-GNSS filter's survey against it stop here.
+    // #1783: the freeze records whose launch it is, for the next sim reset
+    PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(sensor_collector.isReplay(),
+                                                       sensor_collector.isSimActive(),
+                                                       sim_flight_latched));
     // Freeze the ENU reference position at launch
     if (!ref_pos_frozen && have_ref_pos) {
         ref_pos_frozen = true;
@@ -10175,13 +10280,20 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     // off in heading.
     guidance_heading_trusted = GuidanceGatePolicy::launchHeadingTrusted(
         shGet(non_sensor_data.sensor_health, SH_MAG_SHIFT), SH_OK);
+    // #1785: and the frame, as launch latches it: AUTO's exact rotation (an
+    // off-axis mount, or a rail steeper than 20 deg) is not the airframe's,
+    // and the tilt latch would read the airframe's tilt wrong in it
+    guidance_frame_trusted = OrientAuto::guidanceTrustsFrame(b2r_active_mode);
     if (guidance_enabled) {
         ESP_LOGI(TAG, "[GUID] origin = launch point E=%.1f N=%.1f m from the datum%s; "
-                      "heading %s",
+                      "heading %s; frame %s",
                  (double)guidance_origin.e_m, (double)guidance_origin.n_m,
                  guidance_origin.valid ? "" : " (NONE: guidance will not steer)",
                  guidance_heading_trusted ? "trusted"
-                                          : "NOT trusted (magnetometer not OK): guidance will not steer");
+                                          : "NOT trusted (magnetometer not OK): guidance will not steer",
+                 guidance_frame_trusted ? "trusted"
+                                        : "NOT trusted (AUTO's exact rotation: a mount off its axis or a rail "
+                                          "steeper than 20 deg): guidance will not steer");
     }
     // #435: re-convert the Drift-Cast geodetic aim point against the launch
     // point — the receipt-time conversion used the then-current running pad
@@ -10240,6 +10352,8 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     max_alt_m = 0.0f;
     max_speed_mps = 0.0f;
     landed_actions_done = false;
+    landed_sends = LandedSends::State{};             // #1779: with the latch above
+    sim_oc_log_end_owed = false;                     // #1780: not this flight's log to end
     landed_debounce = landing_transition::State{};   // #297, #1137
     // Clear apogee/landing flags so they start clean at launch.
     // launch_flag is intentionally preserved (it got us here).
@@ -11779,6 +11893,7 @@ static void loop_fc()
                 initGyroRing[2][initGyroHead] = ekf_imu.gyro_z;
                 initGyroHead = (initGyroHead + 1) % kInitGyroWin;
                 if (initGyroN < kInitGyroWin) initGyroN++;
+                FrameRestart::sampleTaken(frame_restart);   // #1784: the ring's refill in the new frame
             }
             // #1762 (nav_start_policy.h RestWatch): whether the rocket is at
             // rest, for the restart of a degraded start; every pass
@@ -11882,6 +11997,13 @@ static void loop_fc()
                 gnss_latest_si.num_sats >= config::GNSS_MIN_SATS_INIT &&
                 hacc_init_ok &&
                 gnss_vel_mag < config::GNSS_MAX_VEL_INIT_MPS;
+            // #1784: whether the fix the feed now holds passed gate 3, and when
+            // it came: a frame change can start the filter from it
+            if (gnss_gate1)
+            {
+                held_fix_gate3 = gnss_gate3_init;
+                held_fix_ms = millis();
+            }
 
             if (gnss_gate1)
             {
@@ -11915,6 +12037,7 @@ static void loop_fc()
                     ref_from_nav = true;
                     ref_lat_sum = ref_lon_sum = ref_alt_sum = 0.0;
                     ref_pos_count = 0;
+                    PadDatumIono::clear(nav_height);   // the pad datum is the filter's own from here
 #if TR_RAW_NAV_P4
                     // once, for the pad checks (G7, G10): from here the datum
                     // is the raw filter's own, and its fix count starts over
@@ -11924,6 +12047,44 @@ static void loop_fc()
 #endif
                 }
                 const bool ref_take = (!ref_from_nav || ref_nav_now) && !degraded_flying;
+                // The filter's height moves with its ionosphere (its source:
+                // none, the broadcast set, the pad survey's corrections; or
+                // its model chosen anew), and the pad datum did not. A change
+                // on the pad that holds starts a height datum of the filter's
+                // own, and once more after the filter has followed it, for its
+                // height above the pad alone (pad_datum_iono_policy.h). The
+                // rule watches from the first status, so a change just before
+                // the switch above still gets its second start; it acts once
+                // the datum is the filter's own. Only on the pad.
+                {
+                    const bool on_pad = rocket_state != INFLIGHT && rocket_state != LANDED;
+                    PadDatumIono::Iono iono;
+                    const PadDatumIono::Restart again = (on_pad && rawIono(iono))
+                                                            ? PadDatumIono::step(datum_iono, iono, now_ms)
+                                                            : PadDatumIono::Restart::None;
+                    if (again != PadDatumIono::Restart::None && ref_from_nav) {
+                        PadDatumIono::restart(nav_height);
+                        double lla_now[3];
+                        ekf.getPosEst(lla_now);
+                        ESP_LOGI(TAG, "[RAWGNSS] height datum: %s %s (choice %u), the filter %+.2f m from the pad "
+                                      "datum; its height above the pad is measured from its own average from here",
+                                 again == PadDatumIono::Restart::Settled ? "the raw filter has followed its ionosphere,"
+                                                                         : "the raw filter's ionosphere is now",
+                                 ionoName(iono.source), (unsigned)iono.changes, lla_now[2] - ref_alt_m);
+                    }
+                    // the fixes the pad datum would take, with the filter
+                    // still: a start just before launch takes no boost
+                    if (on_pad && ref_from_nav && gnss_gate3_init && ref_take) {
+                        double nav_lla[3];
+                        float nav_vel[3];
+                        ekf.getPosEst(nav_lla);
+                        ekf.getVelEst(nav_vel);
+                        const float nav_speed = sqrtf(nav_vel[0] * nav_vel[0] + nav_vel[1] * nav_vel[1] +
+                                                      nav_vel[2] * nav_vel[2]);
+                        if (nav_speed < config::GNSS_MAX_VEL_INIT_MPS)
+                            PadDatumIono::take(nav_height, nav_lla[2], now_ms);
+                    }
+                }
 #else
                 const bool ref_take = !degraded_flying;
 #endif
@@ -11955,9 +12116,7 @@ static void loop_fc()
                 // #1600 phase 5: the pad average (see "Pad calibration"), the
                 // same fixes until launch, never a sim's -- but the rig
                 // replay's fixes are the receiver's own.
-                if (gnss_gate3_init && !degraded_flying &&
-                    (sensor_collector.isReplay() ||
-                     (!sensor_collector.isSimActive() && !sim_flight_latched))) {
+                if (gnss_gate3_init && !degraded_flying && padAverageTakesFixes()) {
                     padAverageAdd(ekf_gnss.lat_rad, ekf_gnss.lon_rad, ekf_gnss.alt_m, now_ms);
                 }
             }
@@ -12096,7 +12255,13 @@ static void loop_fc()
                 // on never having seen a fix (!gnss_started — defers to the normal
                 // path if a real/sim fix ever arrives), and on a short settle so an
                 // injected sim fix wins first.
-                const bool normal_init = have_ref_pos && gnss_gate3_init;
+                // #1784 (frame_restart_policy.h): after a frame change on the
+                // pad, the held fix, once it passed gate 3 and is fresh, the
+                // ring has refilled in the new frame and the rocket is at rest
+                const bool frame_init = have_ref_pos &&
+                    FrameRestart::startNow(frame_restart, millis(), held_fix_gate3, held_fix_ms, nav_rest.atRest(),
+                                           nav_start::onThePad(rocket_state), (uint16_t)kInitGyroWin);
+                const bool normal_init = (have_ref_pos && gnss_gate3_init) || frame_init;
                 // #1756: the first pass after a filter flying on fixes was
                 // cleared (a mag-cal exit, an orientation re-snap or setting
                 // change): the start of the receiver's grace
@@ -12118,7 +12283,11 @@ static void loop_fc()
                     normal_init || nav_start::receiverWait(nav_last_usable_fix_ms, nav_reinit_ms, millis()),
                     initGyroN >= 8, (int32_t)(millis() - gnss_absent_dwell_ms) >= 0, millis(),
                     rocket_state, gnss_absent_mode);
-                if (normal_init || degraded_init) {
+                // #1784: no start of any kind while the ring refills after a
+                // frame change: this pass's gravity and the ring are the old
+                // frame's (frame_restart_policy.h holdsStart)
+                const bool frame_hold = FrameRestart::holdsStart(frame_restart, (uint16_t)kInitGyroWin);
+                if (!frame_hold && (normal_init || degraded_init)) {
                     EkfGNSSDataLLA init_gnss = ekf_gnss;
                     if (degraded_init) {
                         // Pad-relative seed: lat/lon 0 (equator — regular, no
@@ -12142,6 +12311,12 @@ static void loop_fc()
                         init_gnss.vel_n_mps = 0.0f;
                         init_gnss.vel_e_mps = 0.0f;
                         init_gnss.vel_d_mps = 0.0f;
+#if TR_RAW_GNSS_PRIMARY
+                        // seeded at the pad datum's height: the filter's
+                        // height above the pad is measured from it again
+                        // (pad_datum_iono_policy.h)
+                        PadDatumIono::clear(nav_height);
+#endif
                     }
                     // #297: seed wBias off the recent-window gyro average rather
                     // than the single live sample (see the ring above).
@@ -12159,6 +12334,16 @@ static void loop_fc()
                         ekf_imu.gyro_z = gsum[2] / initGyroN;
                     }
                     ekf.init(ekf_imu, init_gnss, ekf_mag);
+                    if (frame_init)
+                        ESP_LOGI(TAG, "[EKF] started again after the frame change, from the fix held %lu ms (#1784)",
+                                 (unsigned long)(millis() - held_fix_ms));
+                    FrameRestart::started(frame_restart);
+#if TR_RAW_GNSS_SHADOW
+                    // #1784 (#1626 N3): the new start's seed on the next EKF
+                    // tick, not up to a second later, so the raw filter starts
+                    // over in this frame while the rocket is still on the pad
+                    raw_shadow_seed_ms = 0;
+#endif
 
                     // Pad attitude initialization: quaternion from measured
                     // gravity (any attitude — see quatFromAccelHeading) plus
@@ -12598,7 +12783,13 @@ static void loop_fc()
                 static constexpr double R_EARTH = 6378137.0;
                 double dlat = pos_lla[0] - ref_lat_rad;
                 double dlon = pos_lla[1] - ref_lon_rad;
+#if TR_RAW_GNSS_PRIMARY
+                // the up from the filter's own height datum once it has one
+                // (pad_datum_iono_policy.h); east and north from the pad datum
+                double dalt = pos_lla[2] - PadDatumIono::upDatum(nav_height, ref_alt_m);
+#else
                 double dalt = pos_lla[2] - ref_alt_m;
+#endif
                 double cos_lat = cos(ref_lat_rad);
                 imu_pos[0] = (float)(dlon * (R_EARTH + ref_alt_m) * cos_lat); // East
                 imu_pos[1] = (float)(dlat * (R_EARTH + ref_alt_m));            // North
@@ -13988,6 +14179,13 @@ static void loop_fc()
             else if (out_pending_command == GUIDANCE_DISABLE)
             {
                 guidance_enabled = false;
+                // #1786: #568's falling-edge reset, which the roll-only branch
+                // would skip with guidance_active cleared here (in a sim, or a
+                // restored flight's command window)
+                if (guidance_active)
+                {
+                    servo_control.resetPID();
+                }
                 guidance_active = false;
                 guidance_tilt_inhibited = false;   // clear tilt-limit latch
                 guidance.reset();
@@ -14081,7 +14279,11 @@ static void loop_fc()
                             // yet (the last one, under the manual code, changed
                             // nothing): the "Mounting" dot waits for the next.
                             orient_last_window_ms = 0;
-                            if (ekf_initialized) ekf_initialized = false;
+                            if (FrameRestart::marks(frame_restart, ekf_initialized))
+                            {
+                                ekf_initialized = false;
+                                FrameRestart::frameChanged(frame_restart, millis());   // #1784
+                            }
                             ESP_LOGI(TAG, "[CFG] IMU orientation: AUTO (pad-gravity detect)");
                         }
                         // Persisted even when the active frame did not change:
@@ -14097,7 +14299,11 @@ static void loop_fc()
                         const bool changed = (b2r_active_code != setting) ||
                                              (b2r_active_mode != ORIENT_MODE_MANUAL);
                         applyBoardToRocketOrientation(setting, ORIENT_MODE_MANUAL);
-                        if (changed && ekf_initialized) ekf_initialized = false;
+                        if (changed && FrameRestart::marks(frame_restart, ekf_initialized))
+                        {
+                            ekf_initialized = false;
+                            FrameRestart::frameChanged(frame_restart, millis());   // #1784
+                        }
                         persistOrientSetting(setting);
                         ESP_LOGI(TAG, "[CFG] IMU orientation: MANUAL %s",
                                  orientCodeName(setting));
@@ -14277,23 +14483,47 @@ static void loop_fc()
                                     cfg_payload, sizeof(cfg_payload), cfg_len)
                     && cfg_len >= sizeof(PyroConfigData))
                 {
-                    memcpy(&pyro_config, cfg_payload, sizeof(PyroConfigData));
-                    prefs.begin("pyro", false);
-                    prefs.putBytes("cfg", &pyro_config, sizeof(pyro_config));
-                    prefs.end();
-                    pyro_config_from_nvs = true;
-                    // #1231: the report carries pyro_config, so the app's
-                    // config_pyro tiles are re-drawn from what the FC now
-                    // holds — the echo the #1078 optimistic mirror stood in
-                    // for.  A frame that never lands sends no echo, and the
-                    // tiles then keep showing the FC's previous values,
-                    // which is the divergence made visible.
-                    config_report_dirty = true; log_next_report_send = true;
-                    ESP_LOGI(TAG, "[PYRO CFG] ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
-                             pyro_config.ch1_enabled, pyro_config.ch1_trigger_mode, (double)pyro_config.ch1_trigger_value,
-                             pyro_config.ch2_enabled, pyro_config.ch2_trigger_mode, (double)pyro_config.ch2_trigger_value,
-                             pyro_config.ch3_enabled, pyro_config.ch3_trigger_mode, (double)pyro_config.ch3_trigger_value,
-                             pyro_config.ch4_enabled, pyro_config.ch4_trigger_mode, (double)pyro_config.ch4_trigger_value);
+                    // #1775: check BEFORE adopting or saving. REFUSE, never
+                    // clamp (PyroConfigGate.h): a refused frame keeps the
+                    // previous config, and the report is marked to be re-sent,
+                    // as an accepted frame's is. The OC refuses the same frame
+                    // before relaying it; this is for an OC that does not.
+                    // (Such an OC has already cached the frame, and passes the
+                    // FC's report on to the app only when it changes.)
+                    PyroConfigData incoming;
+                    memcpy(&incoming, cfg_payload, sizeof(PyroConfigData));
+                    const PyroConfigVerdict pyro_verdict = pyroConfigCheck(incoming);
+                    if (pyro_verdict.rc != PYRO_CFG_OK)
+                    {
+                        ESP_LOGW(TAG, "[PYRO CFG] REFUSED (channel %u: %s), keeping the config held: "
+                                      "offered ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+                                 (unsigned)pyro_verdict.channel, pyroConfigRcName(pyro_verdict.rc),
+                                 incoming.ch1_enabled, incoming.ch1_trigger_mode, (double)incoming.ch1_trigger_value,
+                                 incoming.ch2_enabled, incoming.ch2_trigger_mode, (double)incoming.ch2_trigger_value,
+                                 incoming.ch3_enabled, incoming.ch3_trigger_mode, (double)incoming.ch3_trigger_value,
+                                 incoming.ch4_enabled, incoming.ch4_trigger_mode, (double)incoming.ch4_trigger_value);
+                        config_report_dirty = true; log_next_report_send = true;
+                    }
+                    else
+                    {
+                        memcpy(&pyro_config, &incoming, sizeof(PyroConfigData));
+                        prefs.begin("pyro", false);
+                        prefs.putBytes("cfg", &pyro_config, sizeof(pyro_config));
+                        prefs.end();
+                        pyro_config_from_nvs = true;
+                        // #1231: the report carries pyro_config, so the app's
+                        // config_pyro tiles are re-drawn from what the FC now
+                        // holds — the echo the #1078 optimistic mirror stood in
+                        // for.  A frame that never lands sends no echo, and the
+                        // tiles then keep showing the FC's previous values,
+                        // which is the divergence made visible.
+                        config_report_dirty = true; log_next_report_send = true;
+                        ESP_LOGI(TAG, "[PYRO CFG] ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+                                 pyro_config.ch1_enabled, pyro_config.ch1_trigger_mode, (double)pyro_config.ch1_trigger_value,
+                                 pyro_config.ch2_enabled, pyro_config.ch2_trigger_mode, (double)pyro_config.ch2_trigger_value,
+                                 pyro_config.ch3_enabled, pyro_config.ch3_trigger_mode, (double)pyro_config.ch3_trigger_value,
+                                 pyro_config.ch4_enabled, pyro_config.ch4_trigger_mode, (double)pyro_config.ch4_trigger_value);
+                    }
                 }
                 else
                 {
@@ -15659,6 +15889,28 @@ static void loop_fc()
                                           "armed.");
                         }
                     }
+                    // #1776: a restore whose snapshot has no burnout (the
+                    // flight token's launch-edge frame, #1717) latches it once
+                    // the gate is Open and this boot's own sensors show the
+                    // vehicle past thrust: a held barometric descent or free
+                    // fall, with the specific force held under 2 g.  Without
+                    // it, a section hanging nose-up under the drogue reads
+                    // +1 g on its axis, the live detector below never
+                    // latches, and neither the apogee vote nor (with a healthy
+                    // IMU) the barometer backstop ever runs.  Latched here, the
+                    // vote reads it from the next pass, as it reads the live
+                    // detector's.
+                    const RestoredBurnout::Evidence rb =
+                        RestoredBurnout::step(restored_burnout_state, !burnout_detected,
+                                              recovery_arm_state, r);
+                    if (rb != RestoredBurnout::Evidence::None)
+                    {
+                        burnout_detected = true;
+                        burnout_time_ms  = now_ms;
+                        ESP_LOGW(TAG, "[RECOVERY] Burnout latched on this boot's evidence (%s, "
+                                      "under 2 g): the apogee vote runs (#1776)",
+                                 RestoredBurnout::evidenceName(rb));
+                    }
                     // Hand the restored apogee over only once Open has
                     // persisted. Latched: a later lull must not withdraw it
                     // mid-descent.
@@ -16503,6 +16755,7 @@ static void loop_fc()
                         gate_in.have_ref_pos    = have_ref_pos;
                         gate_in.origin_valid    = guidance_origin.valid;
                         gate_in.heading_trusted = guidance_heading_trusted;
+                        gate_in.frame_trusted   = guidance_frame_trusted;   // #1785
                         gate_in.tilt_latched    = guidance_tilt_inhibited;
                         gate_in.speed_mps       = speed;
                         gate_in.min_speed_mps   = pn_min_speed;
@@ -16534,12 +16787,19 @@ static void loop_fc()
                             float quat[4];
                             ekf.getQuaternion(quat);
 
-                            // Guidance dt
+                            // Guidance dt.  #1786: one clock for the guidance
+                            // law and the roll PID below, started over when
+                            // guidance comes back (guidance_active still holds
+                            // the last pass's value, and every pass without
+                            // guidance clears it): the first guided pass after
+                            // a drop-out steps by the loop's period, not by the
+                            // whole outage (guided_clock_policy.h).
                             static uint32_t prev_guidance_us = 0;
+                            const bool guid_resumed = !guidance_active;
                             uint32_t now_us_guid = (uint32_t)esp_timer_get_time();
-                            float guid_dt = (prev_guidance_us > 0)
-                                          ? (float)(now_us_guid - prev_guidance_us) / 1e6f
-                                          : 0.002f;
+                            const float guid_dt = GuidedClock::stepS(
+                                guidance_active, now_us_guid, prev_guidance_us,
+                                (float)flight_loop_period * 1e-6f);
                             prev_guidance_us = now_us_guid;
 
                             // Run PN guidance → ENU acceleration commands
@@ -16587,9 +16847,16 @@ static void loop_fc()
                             pn_last_pitch_fin_deg = pitch_fin;
                             pn_last_yaw_fin_deg   = yaw_fin;
 
-                            // Roll control: standalone PID
+                            // Roll control: standalone PID, on the guidance
+                            // clock.  #1786: when guidance comes back its
+                            // derivative starts over from this rate; its I
+                            // term, the fin trim, is kept.
+                            if (guid_resumed)
+                            {
+                                roll_rate_pid_standalone.restartDerivative(-roll_rate_dps);
+                            }
                             float roll_fin_cmd = roll_rate_pid_standalone.computePID(
-                                config::ROLL_RATE_SET_POINT, -roll_rate_dps);
+                                config::ROLL_RATE_SET_POINT, -roll_rate_dps, guid_dt);
 
                             // 4-fin mix via the configured fin layout (servo→azimuth + reverse)
                             float max_fin = pn_max_fin_deg;
@@ -16689,6 +16956,19 @@ static void loop_fc()
                         guidance_inhibit_flags = GuidanceGatePolicy::GF_HELD;
                     }
                 }
+                else
+                {
+                    // #1786: servo control turned off from the app while
+                    // INFLIGHT (in a sim, or a restored flight's command window:
+                    // a real flight does not poll for commands) drives no fins
+                    // and runs no guidance.  Guidance is not active, so its
+                    // clock and the roll PID's derivative start over if servo
+                    // control comes back on; and, as on a stale IMU, the
+                    // roll-only controller starts clean, not with a step since
+                    // its last call (this clear also skips #568's reset).
+                    servo_control.resetPID();
+                    guidance_active = false;
+                }
                 // #1137 item 8.  ism6_fresh is the live-IMU test; roll_rate_dps
                 // itself is frozen at its last value once the sensor stops
                 // answering, so the veto must not be evaluated on it alone.
@@ -16787,9 +17067,18 @@ static void loop_fc()
                     // direction: the cost is a battery pull, and the cost of
                     // the other error is a rocket that goes silent where it
                     // landed.
+                    //
+                    // #1777: on a flight this boot restored, an answer counts
+                    // only from the restore. The setup polled and asked the OC
+                    // before it, and the restored launch is before this boot's
+                    // start, so those answers would all read as from after
+                    // launch.
+                    const uint32_t answer_from_ms =
+                        pwr_hold::answerFromMs(launch_time_millis, recovery_gate_active,
+                                               recovery_restore_ms);
                     const bool oc_alive_since_launch =
                         pwr_hold::ocAliveSinceLaunch(out_ready, out_ready_last_ms,
-                                                     launch_time_millis);
+                                                     answer_from_ms);
                     if (oc_alive_since_launch)
                     {
                         pwrHoldRelease("landed");
@@ -16798,15 +17087,14 @@ static void loop_fc()
                     {
                         pwr_hold_orphan_keep = true;
                         ESP_LOGE(TAG, "[PWR] LANDED with no OC answer since "
-                                      "launch (out_ready=%d last_ms=%lu launch_ms=%lu) "
+                                      "launch or the restore (out_ready=%d last_ms=%lu from_ms=%lu) "
                                       "— KEEPING the power hold for recovery "
                                       "tracking (battery pull to power off; "
                                       "auto-releases if the OC comes back).",
                                  out_ready ? 1 : 0,
                                  (unsigned long)out_ready_last_ms,
-                                 (unsigned long)launch_time_millis);
+                                 (unsigned long)answer_from_ms);
                     }
-                    clearFlightSnapshot();  // prevent stale recovery on next boot
                     // Relax post-flight to stop the idle holding current (the
                     // MOSFET-less interim of the pad relax); otherwise hold
                     // center as before.  #1768: never re-drive fins whose rail
@@ -16828,17 +17116,18 @@ static void loop_fc()
                     reboot_recovery_telem = false;
                     cameraStop(now_ms, (uint32_t)config::CAMERA_STOP_DELAY_MS);
                 }
-                // Retry END_FLIGHT until enqueue succeeds.  The one-shot
-                // cleanup above is latched, but i2s_tx_queue can transiently
-                // saturate around LANDED entry and a single failed enqueue
-                // would otherwise lose END_FLIGHT forever (#141).
-                if (!end_flight_sent)
-                {
-                    if (enqueueI2STx(END_FLIGHT, nullptr, 0))
-                    {
-                        end_flight_sent = true;
-                    }
-                }
+                // The LANDED snapshot clear, which keeps the OC from serving
+                // this flight to the next boot, then END_FLIGHT behind it. The
+                // one-shot cleanup above is latched, but i2s_tx_queue can
+                // transiently saturate around LANDED entry and a single failed
+                // enqueue would otherwise lose either forever (#141, #1779).
+                // The clear is retried every 20 ms until it is queued, and
+                // then sent again every second for as long as LANDED lasts
+                // (landed_sends_policy.h).
+                LandedSends::service(
+                    landed_sends, now_ms,
+                    [] { return clearFlightSnapshot(); },
+                    [] { return enqueueI2STx(END_FLIGHT, nullptr, 0); });
                 break;
             }
             case MAG_CALIBRATION:
@@ -16981,8 +17270,9 @@ static void loop_fc()
 
         {
             const bool curr_sim_active = sensor_collector.isSimActive();
-            switch (sim_flight::classify(prev_sim_active, curr_sim_active,
-                                         rocket_state == LANDED))
+            const sim_flight::Edge sim_edge =
+                sim_flight::classify(prev_sim_active, curr_sim_active, rocket_state == LANDED);
+            switch (sim_edge)
             {
                 case sim_flight::Edge::Start:
                     resetFlightStateForSim("start");
@@ -16993,6 +17283,15 @@ static void loop_fc()
                                   "treating it as Stop: pyros safed, flight "
                                   "state reset (#1104)",
                              (unsigned)rocket_state);
+                    // #1780: and end the OC's log of it, as a user Stop does
+                    // on the OC and LANDED does with END_FLIGHT, before the
+                    // reset drops the launch the OC opened it on
+                    if (sim_flight::endsOcLog(sim_edge, nsfLaunchReported()))
+                    {
+                        sim_oc_log_end_owed = true;
+                        ESP_LOGW(TAG, "[SIM] given up after launch: END_FLIGHT to the OC "
+                                      "ends the sim's log (#1780)");
+                    }
                     resetFlightStateForSim("ended early");
                     break;
                 case sim_flight::Edge::EndedLanded:   // flown out: hold LANDED
@@ -17000,6 +17299,9 @@ static void loop_fc()
                     break;
             }
             prev_sim_active = curr_sim_active;
+            // #1780: the given-up sim's END_FLIGHT, retried until it is queued
+            sim_flight::serviceOcLogEnd(sim_oc_log_end_owed,
+                                        [] { return enqueueI2STx(END_FLIGHT, nullptr, 0); });
         }
 
         // ---- Sim-mode diagnostic (once per second) ----
@@ -17086,7 +17388,7 @@ static void loop_fc()
         if (kinematics.alt_landed_flag || (rocket_state == LANDED)) non_sensor_data.flags |= NSF_ALT_LANDED;
         if (kinematics.alt_apogee_flag) non_sensor_data.flags |= NSF_ALT_APOGEE;
         if (kinematics.vel_u_apogee_flag) non_sensor_data.flags |= NSF_VEL_APOGEE;
-        if (kinematics.launch_flag || (rocket_state == INFLIGHT)) non_sensor_data.flags |= NSF_LAUNCH;
+        if (nsfLaunchReported()) non_sensor_data.flags |= NSF_LAUNCH;
         if (burnout_detected) non_sensor_data.flags |= NSF_BURNOUT;
         if (guidance_active)  non_sensor_data.flags |= NSF_GUIDANCE;
         // Apogee detector outputs + master vote (#142/#143) plus relocated
@@ -17329,12 +17631,17 @@ static void loop_fc()
             // Per-channel pyro (#303): only configured channels matter.  Carried
             // in sensor_health because LoRaData has no pyro_status, so on a
             // base-station relay this is the only pyro signal.
+            //
+            // #1775 (pyroChannelHealth, PyroConfigGate.h): a channel whose
+            // trigger fails the check reads BAD whatever its continuity, since
+            // it cannot fire when it is needed. The apply path refuses such a
+            // config, so only a record loaded from NVS at boot (saved before
+            // the check, or corrupted) can hold one. The measured-continuity
+            // bits below still say whether its e-match is there.
             for (int i = 0; i < 4; ++i) {
-                SensorHealthState pst = SH_NA;              // not configured -> ignored
-                if (pyroChEnabled(i)) {
-                    pst = !cont_known[i] ? SH_DEGRADED      // configured, not yet tested
-                        : (cont_state[i] ? SH_OK : SH_BAD); // continuity present / none
-                }
+                const SensorHealthState pst =
+                    pyroChannelHealth(pyroChEnabled(i), pyroChMode(i), pyroChValue(i),
+                                      cont_known[i], cont_state[i]);
                 sh = shSet(sh, SH_PYRO_SHIFT[i], pst);
 
                 // Measured continuity, NOT config-gated — the ground-test

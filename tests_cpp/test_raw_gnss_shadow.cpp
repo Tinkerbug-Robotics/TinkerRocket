@@ -622,6 +622,7 @@ TEST(RawGnssShadow, UsesTheBroadcastIonosphereWhileItIsCurrent)
     EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
     EXPECT_DOUBLE_EQ(sh.builder().iono().alpha[0], 14 * 9.313225746154785e-10);
     EXPECT_EQ(sh.stats().last_pad_corrected, 0);
+    EXPECT_EQ(sh.stats().iono_changes, 1u) << "the first epoch's choice";
 
     // a set 31 days old gives way: no pad corrections yet, so nothing
     sh.setIono(goldenIono(kGoldenDay - 31));
@@ -632,6 +633,12 @@ TEST(RawGnssShadow, UsesTheBroadcastIonosphereWhileItIsCurrent)
     EXPECT_FALSE(sh.builder().iono().valid);
     EXPECT_EQ(sh.builder().iono().alpha[0], 0.0);
     EXPECT_EQ(sh.stats().iono_sets, 2u);
+    // each choice counted, for the FC's pad datum, and in the pad status
+    EXPECT_EQ(sh.stats().iono_changes, 2u);
+    gnss_raw::ShadowPadStatus ps;
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_changes, 2u);
+    EXPECT_EQ(ps.iono_source, RawGnssShadow::kIonoNone);
 }
 
 TEST(RawGnssShadow, KeepsItsIonosphereThroughTheFlight)
@@ -646,10 +653,12 @@ TEST(RawGnssShadow, KeepsItsIonosphereThroughTheFlight)
     runGolden(sh, epochs, 0);
     ASSERT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
     // in flight, parameters that would not be used on the pad change nothing
+    const uint32_t changes = sh.stats().iono_changes;
     sh.setIono(goldenIono(kGoldenDay - 90));
     runGolden(sh, epochs, 1, gnss_raw::kShadowInFlight);
     EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
     EXPECT_TRUE(sh.builder().iono().valid);
+    EXPECT_EQ(sh.stats().iono_changes, changes) << "no model chosen in flight";
 }
 
 TEST(RawGnssShadow, SurveysThePadOnlyOnThePadWithALaunchSite)

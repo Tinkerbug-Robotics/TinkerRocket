@@ -12,6 +12,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <TR_NVS.h>
+#include <gnss_geoid_policy.h>   // TR_RocketComputerTypes: the separation each receiver's heights take
 #include <new>
 
 // The mosaic streams ~66 kB/s at 2 Mbaud (the gnss-sdr-dev board up to
@@ -478,7 +479,12 @@ bool TR_GNSSAuto::sendAidFrame(const uint8_t* frame, size_t len)
 
 bool TR_GNSSAuto::geoidSeparationM(float& sep_m) const
 {
-    return type_ == GNSS_TYPE_MOSAIC && mosaic().geoidSeparationM(sep_m);
+    // #1790: by receiver (gnss_geoid_policy.h): the mosaic-G5's own once it
+    // has reported it, a known 0 for the PX1105R and the GNSS board, whose
+    // heights are on the ellipsoid, and none for the u-blox
+    float own = 0.0f;
+    const bool reported = type_ == GNSS_TYPE_MOSAIC && mosaic().geoidSeparationM(own);
+    return gnss_geoid::separationM(type_, reported, own, sep_m);
 }
 
 void TR_GNSSAuto::requestNavResend()

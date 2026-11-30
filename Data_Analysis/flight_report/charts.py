@@ -228,6 +228,145 @@ def trajectory_3d(
     }
 
 
+# C/N0 waterfall colors, weak to strong: dark red to light red, one neutral gray
+# for 30-33 dB-Hz, light blue to dark blue. The RF rig's waterfall scale,
+# unchanged, so a flight reads against the bench and against each other.
+CN0_BOUNDS = list(range(15, 49, 3))             # 15, 18, ... 48 dB-Hz: 11 bins
+CN0_COLORS = [
+    "#741d1c", "#9d2b28", "#c13a35", "#d65a50", "#e8877c",
+    "#a9a79f",
+    "#86b6ef", "#3987e5", "#256abf", "#184f95", "#0d366b",
+]
+# Lane rows: 1/16 dB-Hz is the finest any receiver reports (RTCM3 MSM6/7), so
+# integers in it carry every source exactly. -1 marks an epoch the receiver sent
+# without that satellite.
+CN0_SCALE = 16
+CN0_NONE = -1
+
+
+def cn0_waterfall(
+    chart_id: str,
+    title: str,
+    t: Sequence[float],
+    step_s: float,
+    lanes: list[tuple[str, Sequence[float]]],
+    separators: Sequence[int] = (),
+    panels: Sequence[dict[str, Any]] = (),
+    events: Optional[dict[str, float]] = None,
+    x_range: Optional[tuple[float, float]] = None,
+    note: str = "",
+) -> Optional[dict[str, Any]]:
+    """Per-satellite C/N0 as lanes, one mark per measurement epoch.
+
+    Marked `kind: "waterfall"`: the template draws it with its own renderer,
+    which turns each lane's run of epochs into filled rectangles for the range
+    on screen. An epoch narrower than a pixel is not dropped: each pixel column
+    shows the median C/N0 of the epochs in it, so a lone epoch still marks the
+    lane, and zooming in redraws every epoch as its own mark.
+
+    `lanes` is [(label, C/N0 dB-Hz per epoch, NaN where none)], top first;
+    `separators` the lane indexes a new group starts at (a new system or band).
+    `panels` go above the lanes, top first, on the same time axis: each
+    {"title", "x", "y", "unit", "range", "ticks", "peaks", "kind"} where kind
+    "step" draws the satellite count as a staircase.
+    """
+    ta = np.round(np.asarray(t, dtype=float), TIME_DECIMALS)
+    if ta.size == 0 or not lanes:
+        return None
+    rows = []
+    for label, vals in lanes:
+        v = np.asarray(vals, dtype=float)
+        q = np.where(np.isfinite(v), np.rint(v * CN0_SCALE), CN0_NONE).astype(int)
+        rows.append({"label": label, "q": q.tolist()})
+
+    n = len(rows)
+    lane_px = 14 if n <= 30 else 11 if n <= 60 else 8
+    lanes_px = n * lane_px
+    gap = 16
+    heights = [int(p.get("px", 70)) for p in panels]
+    plot_px = lanes_px + sum(heights) + gap * len(heights)
+    top, bottom = (66 if events else 40), 48
+    layout: dict[str, Any] = {
+        "title": {"text": title, "font": {"size": 14}},
+        "height": plot_px + top + bottom,
+        "margin": {"l": 92, "r": 92, "t": top, "b": bottom},
+        "showlegend": False,
+        "hovermode": "closest",
+        "plot_bgcolor": "#fff",
+        "paper_bgcolor": "#fff",
+        "xaxis": {"title": {"text": "Time (s)"}, "gridcolor": "#eee", "zeroline": False, "anchor": "y"},
+        "yaxis": {
+            "domain": [0.0, lanes_px / plot_px],
+            "range": [n - 0.5, -0.5], "fixedrange": True,
+            "tickmode": "array", "tickvals": list(range(n)), "ticktext": [r["label"] for r in rows],
+            "tickfont": {"family": "ui-monospace, SFMono-Regular, Menlo, monospace", "size": 10},
+            "showgrid": False, "zeroline": False, "ticks": "",
+        },
+    }
+    x0 = float(ta[0] - step_s / 2)
+    x1 = float(ta[-1] + step_s / 2)
+    layout["xaxis"]["range"] = list(x_range) if x_range else [x0, x1]
+    layout["xaxis"]["autorange"] = False
+
+    traces: list[dict[str, Any]] = []
+    annotations: list[dict] = []
+    y = lanes_px
+    for k, (p, h) in enumerate(zip(reversed(list(panels)), reversed(heights))):
+        ax = f"y{len(panels) - k + 1}"
+        y += gap
+        key = "yaxis" + ax[1:]
+        layout[key] = {
+            "domain": [y / plot_px, (y + h) / plot_px], "anchor": "x", "fixedrange": True,
+            "title": {"text": p["title"], "font": {"size": 11}},
+            "gridcolor": "#eee", "zeroline": False,
+        }
+        if p.get("range"):
+            layout[key]["range"] = list(p["range"])
+        if p.get("ticks"):
+            layout[key].update({"tickmode": "array", "tickvals": list(p["ticks"])})
+        xs, ys = _clean(p["x"], p["y"])
+        traces.append({
+            "type": "scatter", "mode": "lines", "name": p["title"], "x": xs, "y": ys,
+            "yaxis": ax, "line": {"width": 1.2, "color": p.get("color", "#52514e"),
+                                  **({"shape": "hv"} if p.get("kind") == "step" else {})},
+            "hovertemplate": f"{p['title']}: %{{y:.4g}}<br>%{{x:{X_HOVER_FORMAT}}}<extra></extra>",
+            "unit": p.get("unit"), "titleBase": p["title"], "axisKey": key,
+        })
+        for px_, label in p.get("peaks", []):
+            annotations.append({"x": round(float(px_), 3), "y": p["range"][1] if p.get("range") else 0,
+                                "xref": "x", "yref": ax, "text": label, "showarrow": False,
+                                "xanchor": "left", "yanchor": "top", "font": {"size": 9, "color": "#52514e"}})
+        y += h
+
+    shapes: list[dict] = []
+    for k in separators:
+        shapes.append({"type": "line", "xref": "paper", "yref": "y", "x0": 0, "x1": 1,
+                       "y0": k - 0.5, "y1": k - 0.5, "line": {"color": "#c3c2b7", "width": 1}})
+    if events:
+        ev_shapes, ev_notes = event_shapes(events)
+        shapes += ev_shapes
+        annotations += ev_notes
+    layout["shapes"] = shapes
+    layout["annotations"] = annotations
+
+    return {
+        "id": chart_id,
+        "title": title,
+        "kind": "waterfall",
+        "t": ta.tolist(),
+        "step": float(step_s),
+        "lanes": rows,
+        "scale": CN0_SCALE,
+        "bounds": CN0_BOUNDS,
+        "colors": CN0_COLORS,
+        "colorbar": {"y": 0.0, "len": lanes_px / plot_px,
+                     "title": "C/N0 (dB-Hz)"},
+        "traces": traces,
+        "layout": layout,
+        "note": note,
+    }
+
+
 def event_shapes(events: dict[str, float]) -> tuple[list[dict], list[dict]]:
     """Vertical marker lines + labels for launch/burnout/apogee/landed.
 

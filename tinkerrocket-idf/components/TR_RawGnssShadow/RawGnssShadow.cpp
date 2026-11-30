@@ -472,6 +472,7 @@ void RawGnssShadow::padStatus(ShadowPadStatus& out) const
     out.settling = sv.settling;
     out.corrected = sv.corrected;
     out.iono_source = ionoSource();
+    out.iono_changes = static_cast<uint16_t>(st_.iono_changes);
     int age = 0;
     out.iono_age_known = ionoAgeDays(age) ? 1 : 0;
     out.iono_age_days = static_cast<int16_t>(age < -32767 ? -32767 : (age > 32767 ? 32767 : age));
@@ -1557,6 +1558,9 @@ void RawGnssShadow::jobChecks(double age, double t)
     // against the other model
     if (built_.iono_changed)
         survey_.reset();
+    // how many times so far, for the FC's height datum: the count each epoch
+    // carries, so an epoch dropped on its way here loses no change
+    st_.iono_changes = built_.iono_choices;
     use_broadcast_ = built_.use_broadcast != 0;
     // each satellite against the IMU since the last epoch (#1508): one that
     // jumped is taken as relocked, its sigma the builder's relock sigma

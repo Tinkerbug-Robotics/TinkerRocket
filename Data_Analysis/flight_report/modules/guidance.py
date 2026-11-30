@@ -62,8 +62,11 @@ def analyze(flight: Flight) -> AnalysisResult:
     status = [r for r in g_all if not r.get("active", True)]
 
     if status:
-        reasons = [k for k in ("tilt_latched", "too_slow", "ekf_not_ok", "no_origin",
-                               "no_heading", "fins_held")
+        # no_heading is either the magnetometer or AUTO's exact frame (#1785):
+        # one bit, so the launch log line says which
+        names = {"no_heading": "no_heading (the magnetometer, or AUTO's exact frame)"}
+        reasons = [names.get(k, k) for k in ("tilt_latched", "too_slow", "ekf_not_ok", "no_origin",
+                                             "no_heading", "fins_held")
                    if any(r.get(k) for r in status)]
         result.warnings.append(
             "Guidance was enabled but not steering for part or all of the flight; "

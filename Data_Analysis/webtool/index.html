@@ -352,9 +352,11 @@
       <div class="panel-head">
         <h2>My flights</h2>
         <span class="units" data-units></span>
+        <button type="button" class="secondary" id="regen-all">Regenerate all reports</button>
         <button type="button" class="secondary" id="export-csv">Export CSV</button>
       </div>
       <p class="hint" id="flights-where">Kept in this browser. Clearing the site's data deletes them, so publish or export the ones you want to keep.</p>
+      <p class="status" id="regen-status" hidden></p>
       <div id="flights-list"></div>
     </section>
     <section class="panel" id="public-panel"></section>
@@ -429,6 +431,7 @@
       <ul>
         <li>Every flight you save is listed on <a href="#/flights">My flights</a>. Click one to see its details and report, edit what you entered, publish it, or delete it.</li>
         <li><b>Export CSV</b> downloads the whole log for a spreadsheet.</li>
+        <li><b>Regenerate report</b>, on a flight's page, makes its report again with the analysis this page now has, so a flight saved before an update gets that update's charts and fixes. It uses the files saved with the flight, so it needs a flight saved with its files (the default). What you entered stays as it is; the numbers read from the log and the report are replaced, and a published flight's public copy is updated too. <b>Regenerate all reports</b> on My flights does every flight that kept its files, one at a time.</li>
         <li>Saved flights live in <b>this browser only</b>. Another computer, another browser, or clearing this site's data won't have them. Publish or export the ones you want to keep.</li>
       </ul>
     </section>

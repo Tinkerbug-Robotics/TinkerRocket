@@ -432,13 +432,27 @@ final class ActiveRocketSyncer: ObservableObject {
         }
         if probe != profile { store.update(profile.id) { $0 = probe } }
 
+        // #1775 meets the offline queue: a pyro config the rocket would
+        // refuse is held back (Self.send sends nothing), stays owed and kept
+        // against the board's later reports like the rest of the queue, and
+        // says so below rather than reading as sent.
+        var heldPyroChannel: Int? = nil
         if !fromExtras {
             if !pending.isEmpty {
-                for g in pending { Self.send(g, profile: probe, to: device) }
+                let held = pending.filter { !Self.send($0, profile: probe, to: device) }
+                let sent = pending.filter { !held.contains($0) }
                 protectedGroups.formUnion(pending)
-                sentOfflineGroups = pending.map(\.label)
+                sentOfflineGroups = sent.map(\.label)
+                if held.contains(.pyro) {
+                    heldPyroChannel = PyroTriggerRule.firstRefused(Self.pyroChannels(probe))
+                }
+                store.markSyncedWithBoard(profile.id)
+                if !held.isEmpty {
+                    store.update(profile.id) { $0.pendingGroups = held.map(\.rawValue) }
+                }
+            } else {
+                store.markSyncedWithBoard(profile.id)
             }
-            store.markSyncedWithBoard(profile.id)
         }
 
         // What the connect-time pass and the late one-shots already said
@@ -452,6 +466,9 @@ final class ActiveRocketSyncer: ObservableObject {
         // "changed" would be noise.  The createdProfileName line covers it.
         syncState = (groups.isEmpty || createdProfileName != nil)
             ? .synced : .adopted(groups)
+        if let ch = heldPyroChannel {
+            syncState = .failed(PyroTriggerRule.notSentText(channel: ch))
+        }
 
         armOrientationAdoptIfNeeded(device: device, cfg: cfg)
         armExtrasAdoptIfNeeded(device: device, cfg: cfg)
@@ -653,7 +670,13 @@ final class ActiveRocketSyncer: ObservableObject {
 
         syncState = .syncing
 
-        for g in ConfigGroup.allCases { Self.send(g, profile: profile, to: device) }
+        // #1775: Self.send holds back a pyro config the rocket would refuse
+        // and says so; everything else goes.
+        let pyro = Self.pyroChannels(profile)
+        var pyroSent = true
+        for g in ConfigGroup.allCases where !Self.send(g, profile: profile, to: device) {
+            if g == .pyro { pyroSent = false }
+        }
         protectedGroups.formUnion(ConfigGroup.allCases)
 
         syncMagCal(profile: profile, device: device)
@@ -664,6 +687,15 @@ final class ActiveRocketSyncer: ObservableObject {
         store.bind(profile.id, toUnitID: device.unitID)
         store.markSyncedWithBoard(profile.id)
 
+        // #1775: sendPyroConfig held back a pyro config the rocket would
+        // refuse (a channel left mid-edit, or one adopted from a record saved
+        // before the check). Everything else went; this says the deployment
+        // settings did not, rather than "Profile matches this rocket".
+        if !pyroSent, let ch = PyroTriggerRule.firstRefused(pyro) {
+            syncState = .failed(PyroTriggerRule.notSentText(channel: ch))
+            return
+        }
+
         // Optimistic, like the rest of the app's config writes (no per-command
         // ack on this link).  Hold "syncing" briefly so the badge is visible.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -672,9 +704,22 @@ final class ActiveRocketSyncer: ObservableObject {
         }
     }
 
+    /// The four pyro channels of `profile`, as sendPyroConfig and
+    /// PyroTriggerRule take them.
+    static func pyroChannels(_ profile: RocketProfile) -> [(enabled: Bool, mode: UInt8, value: Float)] {
+        [
+            (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
+            (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
+            (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
+            (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
+        ]
+    }
+
     /// Send one config group of `profile` to the board: the frames
-    /// pushProfileToRocket sends for it, in the same order.
-    static func send(_ group: ConfigGroup, profile: RocketProfile, to device: BLEDevice) {
+    /// pushProfileToRocket sends for it, in the same order. False only for a
+    /// pyro config the rocket would refuse (#1775), which is not sent.
+    @discardableResult
+    static func send(_ group: ConfigGroup, profile: RocketProfile, to device: BLEDevice) -> Bool {
         switch group {
         case .servo:
             device.sendServoConfig(
@@ -730,13 +775,9 @@ final class ActiveRocketSyncer: ObservableObject {
         case .antennaOffset:
             device.sendAntennaOffsetConfig(profile.antennaOffset)   // and one without cmd 81 this
         case .pyro:
-            device.sendPyroConfig(channels: [
-                (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
-                (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
-                (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
-                (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
-            ])
+            return device.sendPyroConfig(channels: pyroChannels(profile))
         }
+        return true
     }
 
     /// The config group an adoption label belongs to, or nil for a label

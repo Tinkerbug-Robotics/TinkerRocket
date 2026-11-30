@@ -143,6 +143,36 @@ export function applyDetails(entry, details, now = new Date()) {
   return e;
 }
 
+/* A saved flight's report made again from its own files, by whatever version
+   of the analysis the page now carries.
+
+   The log's columns take the new analysis — the results and the computer are
+   what the new report shows, and the two must agree. The flyer's columns stay
+   exactly as typed, and the id never moves: it is the key in this browser's
+   store and the folder in a public log, so a changed liftoff time must not
+   orphan either. Where the new analysis finds no date or no pad at all, the
+   old ones stay: those say which flight this is, not what it did. */
+export function applyFacts(entry, facts, now = new Date()) {
+  const e = structuredClone(entry);
+  const f = facts || {};
+  const fresh = newEntry(f, { rocket: e.rocket }, now, (e.date && e.date.tz) || undefined);
+  if (f.pad) {
+    e.location = { ...e.location, lat: fresh.location.lat, lon: fresh.location.lon, alt_m: fresh.location.alt_m };
+  }
+  if (fresh.date.utc && fresh.date.utc !== (e.date && e.date.utc)) e.date = fresh.date;
+  e.computer = fresh.computer;
+  e.results = fresh.results;
+  e.updated = now.toISOString();
+  e.report_made = now.toISOString();
+  return e;
+}
+
+/* Whether a saved flight still holds the log its report is made from. */
+export function canRegenerate(entry) {
+  return ((entry && entry.files && entry.files.data) || [])
+    .some((name) => /\.bin$/i.test(name) && !/^lora_/i.test(name));
+}
+
 // ---------- where ----------
 
 export function haversineKm(a, b) {

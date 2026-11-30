@@ -377,10 +377,11 @@ INSTANTIATE_TEST_SUITE_P(
 // false. enqueueFrame() then rejected every frame for the rest of the power
 // session while isLoggingActive() kept returning true.
 //
-// Three OC call sites reach endLogging() with no isLoggingActive() guard — the
-// BLE Sim Stop handler, the LoRa uplink cmd 7 handler and the END_FLIGHT frame
-// handler — so an operator ending a flight that never started bricked the
-// logger for the NEXT one, silently.
+// Three OC call sites reached endLogging() with no isLoggingActive() guard —
+// the BLE Sim Stop handler, the LoRa uplink cmd 7 handler and the END_FLIGHT
+// frame handler — so an operator ending a flight that never started bricked
+// the logger for the NEXT one, silently. Since #1782 they go through the OC's
+// flightlogEndIfLogged(); this guard stays as the logger's own layer.
 
 TEST_P(LogToFlashSink, EndLoggingInThePreCreatedStateDoesNotBrickTheLogger)
 {

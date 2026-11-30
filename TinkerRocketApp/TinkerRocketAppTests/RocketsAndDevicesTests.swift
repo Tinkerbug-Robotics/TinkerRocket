@@ -323,6 +323,39 @@ final class RocketsAndDevicesTests: XCTestCase {
         XCTAssertEqual(syncer.sentOfflineGroups, [ConfigGroup.pid.label])
     }
 
+    /// #1775 meets the offline queue: a pyro config the rocket would refuse
+    /// (an altitude trigger under 30 m) is not sent at connect, stays owed,
+    /// and the state says so; the rest of the queue goes.
+    func testAQueuedPyroConfigTheRocketWouldRefuseStaysQueued() throws {
+        let store = makeStore()
+        let r = store.addRocket(name: "Atlas")
+        store.moveBoard("BOARD1", to: r.id)
+        let s = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
+        store.markSyncedWithBoard(s.id)
+        store.updateOffline(s.id) {
+            $0.pidKp = 0.55
+            $0.pyro2Enabled = true
+            $0.pyro2TriggerMode = 1      // altitude on descent
+            $0.pyro2TriggerValue = 10    // under the 30 m the rocket accepts
+        }
+
+        var sent: [UInt8] = []
+        let device = makeRocketDevice { sent.append($0) }
+        let syncer = ActiveRocketSyncer()
+        syncer.attach(device: device, store: store)
+        device.rocketConfig = RocketConfig()
+        device.unitID = "BOARD1"
+        settleMainQueue()
+
+        let after = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
+        XCTAssertEqual(sent, [13], "the PID frame only: the pyro config is held back")
+        XCTAssertEqual(after.pendingGroups, [ConfigGroup.pyro.rawValue], "still owed")
+        XCTAssertEqual(after.pyro2TriggerValue, 10, "the edit is kept, not replaced by the board's")
+        XCTAssertEqual(syncer.sentOfflineGroups, [ConfigGroup.pid.label])
+        let ch = try XCTUnwrap(PyroTriggerRule.firstRefused(ActiveRocketSyncer.pyroChannels(after)))
+        XCTAssertEqual(syncer.syncState, .failed(PyroTriggerRule.notSentText(channel: ch)))
+    }
+
     func testMovingAConnectedBoardSendsTheNewRocketsSettings() throws {
         let store = makeStore()
         let a = store.addRocket(name: "A")

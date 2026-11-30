@@ -68,6 +68,7 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         deployment,
         globe,
         explore,
+        gnss_signal,
         roll,
         apogee,
         sample_rates,
@@ -114,6 +115,11 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         # step out of coast is the master flag latching.
         ("rocket_state",      rocket_state.analyze,      LEVEL_FLIGHT),
         ("stability",         stability.analyze,         LEVEL_FLIGHT),
+        # Only on a log with detailed GNSS data (a receiver's own measurement
+        # epochs, or a satellite list): every satellite's C/N0 as a waterfall.
+        # After the flight's own sections and before the record's health, since
+        # what the receiver could hear is part of how the flight went.
+        ("gnss_signal",       gnss_signal.analyze,       LEVEL_FLIGHT),
         # Late, but on the flight report rather than only in the detailed one:
         # a sensor that logged short makes every number above it thinner than
         # it looks, so it belongs where the numbers are read.

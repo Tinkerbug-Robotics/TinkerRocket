@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.RollWaypoint
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
@@ -450,15 +451,27 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         } ?: result.profile
         if (read != profile) st.update(profile.id) { read }
 
+        // #1775 meets the offline queue: a pyro config the rocket would refuse
+        // is held back (pushGroupFrames sends nothing), stays owed and kept
+        // against the board's later reports like the rest of the queue, and
+        // says so below rather than reading as sent. (iOS, the same.)
+        var heldPyroChannel: Int? = null
         if (!fromExtras) {
-            // Then send the pending groups, in wire order, and nothing is
+            // Then send the pending groups, in wire order, and nothing else is
             // owed: the board holds this set now.  They are protected from
             // the late one-shot adopts for the rest of the attach.
             val sendFrom = boundProfile() ?: read
+            if (ConfigGroup.PYRO in pending) {
+                heldPyroChannel = PyroTriggerRule.firstRefused(pyroChannels(sendFrom))
+            }
+            val sent = if (heldPyroChannel != null) pending - ConfigGroup.PYRO else pending
             pending.forEach { pushGroupFrames(s, sendFrom, it) }
             protectedGroups += pending
-            _sentOfflineGroups.value = pending
+            _sentOfflineGroups.value = sent
             st.markBoardRead(profile.id)
+            if (heldPyroChannel != null) {
+                st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.name)) }
+            }
         }
 
         // What the connect-time pass and the late one-shots already said
@@ -473,6 +486,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         _syncState.value =
             if (groups.isEmpty() || readingNewSet) SyncState.Synced
             else SyncState.Adopted(groups)
+        heldPyroChannel?.let { _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) }
 
         armOrientationAdopt(s, cfg)
         armExtrasAdopt(s, cfg)
@@ -674,9 +688,18 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         // The board holds this whole set now: nothing is owed.
         st.markBoardRead(profile.id)
 
+        // #1775: the PYRO group held back a config the rocket would refuse (a
+        // channel left mid-edit, or one adopted from a record saved before the
+        // check). Everything else went; say the deployment settings did not,
+        // rather than Synced. (iOS pushProfileToRocket, same text.)
+        syncedTimer?.cancel()
+        PyroTriggerRule.firstRefused(pyroChannels(profile))?.let {
+            _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it))
+            return
+        }
+
         // Optimistic (no per-command ack on this link); hold "syncing"
         // briefly so the badge is visible.
-        syncedTimer?.cancel()
         syncedTimer = scope.launch {
             delay(SYNCED_DELAY_MS)
             if (_syncState.value == SyncState.Syncing) _syncState.value = SyncState.Synced
@@ -700,6 +723,13 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         pushGroupFrames(s, profile, group)
         protectedGroups += group
     }
+
+    private fun pyroChannels(profile: RocketProfile): List<PyroChannelConfig> = listOf(
+        PyroChannelConfig(profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
+        PyroChannelConfig(profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
+        PyroChannelConfig(profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
+        PyroChannelConfig(profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
+    )
 
     private fun pushGroupFrames(s: DeviceSession, profile: RocketProfile, group: ConfigGroup) {
         when (group) {
@@ -771,18 +801,20 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 disarmAntennaAdopt()
             }
             ConfigGroup.PYRO -> {
-                val channels = listOf(
-                    PyroChannelConfig(profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
-                    PyroChannelConfig(profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
-                    PyroChannelConfig(profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
-                    PyroChannelConfig(profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
-                )
-                s.sendCommandFrame(Commands.pyroConfig(channels))
-                // iOS applyPyroConfig step 3, from the ONE source the push
-                // used: the firmware never echoes config_pyro after a write,
-                // so without this the dashboard tiles show the last readback
-                // until the next connect.
-                s.mirrorPyroConfig(channels)
+                val channels = pyroChannels(profile)
+                // #1775: never a config the rocket would refuse (iOS
+                // sendPyroConfig holds it back the same way). The out computer
+                // would refuse the frame and keep what it holds, and the mirror
+                // below would first paint the refused value onto the tiles.
+                // Settings shows the channel's range in red meanwhile.
+                if (!PyroTriggerRule.anyRefused(channels)) {
+                    s.sendCommandFrame(Commands.pyroConfig(channels))
+                    // iOS applyPyroConfig step 3, from the ONE source the push
+                    // used: the firmware never echoes config_pyro after a write,
+                    // so without this the dashboard tiles show the last readback
+                    // until the next connect.
+                    s.mirrorPyroConfig(channels)
+                }
             }
         }
     }

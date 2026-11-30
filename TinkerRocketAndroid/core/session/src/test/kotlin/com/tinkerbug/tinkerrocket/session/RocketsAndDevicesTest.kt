@@ -698,6 +698,32 @@ class RocketSyncTest {
     }
 
     /**
+     * #1775 meets the offline queue: a pyro config the rocket would refuse
+     * (an altitude trigger under 30 m) is not sent at connect, stays owed,
+     * and the state says so; the rest of the queue goes. (iOS twin.)
+     */
+    @Test
+    fun aQueuedPyroConfigTheRocketWouldRefuse_staysQueuedAndSaysSo() = runTest {
+        val r = rig()
+        r.store.updateOffline(r.setId) {
+            it.copy(pidKp = 0.5f, pyro2Enabled = true, pyro2TriggerMode = 1, pyro2TriggerValue = 10f)
+        }
+
+        r.connect(this)
+
+        val set = assertNotNull(r.store.profile(r.setId))
+        val config = r.sent().filter { it in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34) }
+        assertEquals(listOf(13), config, "the PID frame only: the pyro config is held back")
+        assertEquals(listOf("PYRO"), set.pendingGroups, "still owed")
+        assertEquals(10f, set.pyro2TriggerValue, "the edit is kept, not replaced by the board's")
+        assertEquals(listOf(ConfigGroup.PID), r.syncer.sentOfflineGroups.value)
+        assertEquals(
+            ActiveRocketSyncer.SyncState.Failed(com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule.notSentText(2)),
+            r.syncer.syncState.value,
+        )
+    }
+
+    /**
      * The board's later reports of what was just sent — the orientation
      * frame, the camera from the flight computer, the #915 report groups —
      * carry its OLD values; for the rest of the attach they do not come back.

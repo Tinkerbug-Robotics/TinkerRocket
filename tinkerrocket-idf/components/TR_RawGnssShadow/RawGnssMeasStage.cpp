@@ -156,9 +156,11 @@ void RawGnssMeasStage::chooseIono(bool in_flight, BuiltEpoch& out)
             use_broadcast_ = use;
             iono_dirty_ = false;
             out.iono_changed = 1;         // the pad survey's residuals were against the other model
+            iono_choices_++;
         }
     }
     out.use_broadcast = use_broadcast_ ? 1 : 0;
+    out.iono_choices = iono_choices_;
 }
 
 void RawGnssMeasStage::begin(const TimedRawEpoch& e, const double* r_approx, bool in_flight, BuiltEpoch& out)
