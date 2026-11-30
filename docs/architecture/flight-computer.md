@@ -270,6 +270,24 @@ were: the receiver's fix does not move with the raw filter's ionosphere, and a r
 datum could rest on a filter re-seeded on the pad. East and north, the reboot snapshot and
 a degraded start keep the pad datum too.
 
+**The RTCM path checks an ephemeris's week too (#1792).** The raw filter's ephemeris store
+places a satellite by second of week alone, so a copy a whole number of weeks old (a
+receiver's stored copy, sent at its start) is taken as today's, and can keep being selected
+over today's copy until the satellite's next issue. The drivers' path (`addEphemeris`: the
+mosaic-G5, the PX1105R/PX100) has refused a toe more than 4 h from the receiver's time since
+#1645; the RTCM path (`onEphemeris`: the GNSS board) filed it. Now both take the same check
+(`eph_week_check.h`). RTCM's week is taken as the week of transmission. A GPS set is sent up
+to 2 h before its toe, so one sent late on Saturday for a toe early on Sunday carries the
+week before; a Galileo or BeiDou set is sent after its toe, so one with a toe late on
+Saturday, sent after the turn, carries the week after. The check allows each. What that lets
+through is hours around the week turn: a GPS copy exactly a week old with a toe in the
+week's first 2 h, and, by any rule that takes RTCM's week as given, a Galileo or BeiDou copy
+sent just after a turn with a toe in the hour before it, a week later. A copy filed before
+any epoch named the week, or under another week, is checked at the first epoch that names
+it, before that epoch places a satellite by it, and goes if it is a day or more off. Whether
+the GNSS board ever sends a stored copy weeks old, and which week its RTCM carries, is not
+measured.
+
 `MAG_CALIBRATION` is a bench-only state entered by app command and refused in
 `INFLIGHT`/`LANDED`. While in it, kinematic checks are skipped, EKF init is inhibited, and
 pyro servicing cannot run — the user is physically tumbling the rocket, and every automatic

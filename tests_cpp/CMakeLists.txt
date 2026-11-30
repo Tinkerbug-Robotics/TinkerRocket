@@ -731,6 +731,17 @@ target_include_directories(test_mag_reference_policy PRIVATE
 target_link_libraries(test_mag_reference_policy GTest::gtest_main)
 gtest_discover_tests(test_mag_reference_policy)
 
+# ---------- test_eph_week_check ----------
+# #1792: whether an ephemeris is the receiver's today, its week counted
+# (TR_RawGnssShadow/eph_week_check.h), RTCM's week of transmission included.
+add_executable(test_eph_week_check test_eph_week_check.cpp)
+target_include_directories(test_eph_week_check PRIVATE
+    ${LIB_DIR}/TR_RawGnssShadow
+    ${LIB_DIR}/TR_GNSSRaw/include
+)
+target_link_libraries(test_eph_week_check GTest::gtest_main)
+gtest_discover_tests(test_eph_week_check)
+
 # ---------- test_lora_band_policy (#1143) ----------
 # The module's matched band, which IDENTITY reports and nothing enforced.
 add_executable(test_lora_band_policy test_lora_band_policy.cpp)

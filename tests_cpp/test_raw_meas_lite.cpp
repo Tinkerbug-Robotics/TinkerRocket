@@ -40,6 +40,10 @@ namespace
 {
 
 constexpr int kNearWeek = 2440;
+// #1792: the golden capture's own GPS week, its ephemerides' and so its
+// epochs': the stage checks a copy's week against the epochs' (2440 here made
+// every one of them a copy seven weeks old)
+constexpr uint16_t kGoldenWeek = 2433;
 
 std::vector<uint8_t> frame(const GoldenPayload& p)
 {
@@ -505,7 +509,7 @@ TEST(RawMeasLite, TheStageBuildsTheSamePicks)
             gnss_raw::TimedRawEpoch te;
             te.epoch = epochAt(eps[1], k);
             te.mcu_us = 1000000 + 100000 * k;
-            te.gps_week = kNearWeek;
+            te.gps_week = kGoldenWeek;
             // a satellite drops out for a while: the cap's picks move
             if (k >= 12 && k < 20 && te.epoch.n > 2)
                 te.epoch.obs[1].has_pr = false;
@@ -766,7 +770,7 @@ TEST(RawMeasLite, TheCapHoldsAPickWaitingForItsSolve)
             gnss_raw::TimedRawEpoch te;
             te.epoch = epochAt(eps[1], k);
             te.mcu_us = 1000000 + 100000 * k;
-            te.gps_week = kNearWeek;
+            te.gps_week = kGoldenWeek;
             ASSERT_TRUE(lite.offer(te, nav, bl));
             SCOPED_TRACE(testing::Message() << "clock " << clock << " epoch " << k);
             uint64_t built[3] = {};
@@ -949,7 +953,7 @@ TEST(RawMeasTropoRate, TheStageTakesTheClimbFromTheNavigationState)
     gnss_raw::TimedRawEpoch te;
     te.epoch = eps[1];
     te.mcu_us = 1000000;
-    te.gps_week = kNearWeek;
+    te.gps_week = kGoldenWeek;
     static gnss_raw::BuiltEpoch bu, bs;
     ASSERT_TRUE(climbing.offer(te, up, bu));
     ASSERT_TRUE(still.offer(te, rest, bs));
