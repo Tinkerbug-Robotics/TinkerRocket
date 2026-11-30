@@ -766,7 +766,8 @@ struct ConnectedDashboardView: View {
             //     battery + power on button ---
             BatteryView(telemetry: device.telemetry, isBaseStation: false)
 
-            if device.telemetry.cam_current != nil || device.telemetry.servo_current != nil {
+            if device.features.railCurrent,
+               device.telemetry.cam_current != nil || device.telemetry.servo_current != nil {
                 RailPowerView(telemetry: device.telemetry)
             }
 
@@ -1047,7 +1048,8 @@ struct ConnectedDashboardView: View {
                 // On SYNCING (searching, no rocket data yet) keep the BS-only
                 // battery so the operator still has a live indicator.
                 showBSOnlyBattery: device.isBaseStation && dataStatus == .syncing,
-                showsCamera: device.features.camera
+                showsCamera: device.features.camera,
+                showsRailCurrent: device.features.railCurrent
             )
 
             if !device.isBaseStation {
@@ -1171,6 +1173,9 @@ struct RocketTelemetryCards: View {
     /// Whether the rocket's board has a camera port (AppFeatures.camera): the
     /// Status card's Camera badge goes when it has none.
     var showsCamera: Bool = true
+    /// Whether the Rail Current card can show (AppFeatures.railCurrent): not
+    /// for a board with no camera and no fin servos.
+    var showsRailCurrent: Bool = true
 
     var body: some View {
         Group {
@@ -1203,7 +1208,7 @@ struct RocketTelemetryCards: View {
                 // #850: rail currents sit with the rest of the live telemetry,
                 // not only on the pre-power-on screen — a stalling servo is a
                 // thing you watch WHILE it is running.
-                if telemetry.cam_current != nil || telemetry.servo_current != nil {
+                if showsRailCurrent, telemetry.cam_current != nil || telemetry.servo_current != nil {
                     RailPowerView(telemetry: telemetry)
                         .opacity(staleOpacity)
                 }

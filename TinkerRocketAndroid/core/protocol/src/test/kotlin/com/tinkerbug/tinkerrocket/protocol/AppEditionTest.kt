@@ -140,4 +140,15 @@ class AppEditionTest {
         assertTrue(AppFeatures(AppEdition.DEV, BoardFamily.MANTIS).antennaOffsetSetting)
         assertTrue(AppFeatures(AppEdition.DEV, null).antennaOffsetSetting)
     }
+
+    /** User 2026-11-30: no Rail Current card without a camera or fins. */
+    @Test
+    fun `the rail current card follows the camera and the fins`() {
+        for (board in listOf(BoardFamily.BEETLE, BoardFamily.MANTIS, null)) {
+            assertFalse(AppFeatures(AppEdition.STORE, board).railCurrent, "$board")
+        }
+        assertFalse(AppFeatures(AppEdition.DEV, BoardFamily.BEETLE).railCurrent)
+        assertTrue(AppFeatures(AppEdition.DEV, BoardFamily.MANTIS).railCurrent)
+        assertTrue(AppFeatures(AppEdition.DEV, null).railCurrent)
+    }
 }

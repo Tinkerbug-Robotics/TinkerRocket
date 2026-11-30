@@ -110,6 +110,11 @@ nonisolated struct AppFeatures: Equatable {
         }
     }
 
+    /// The dashboard's Rail Current card: the camera and servo load currents
+    /// (user 2026-11-30). A board with neither a camera nor fin servos (the
+    /// Beetle) has nothing on those rails.
+    var railCurrent: Bool { camera || finControl }
+
     /// Settings' GNSS Antenna Offset. The Beetle's patch antenna is part of the
     /// board, so its flight computer always flies the offset measured on the
     /// layout (firmware board_m2.h) and has no setting.

@@ -102,6 +102,14 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
         }
 
     /**
+     * The dashboard's Rail Current card: the camera and servo load currents
+     * (user 2026-11-30). A board with neither a camera nor fin servos (the
+     * Beetle) has nothing on those rails.
+     */
+    public val railCurrent: Boolean
+        get() = camera || finControl
+
+    /**
      * Settings' GNSS antenna offset. The Beetle's patch antenna is part of the
      * board, so its flight computer always flies the offset measured on the
      * layout (firmware board_m2.h) and has no setting.

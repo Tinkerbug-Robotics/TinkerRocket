@@ -622,6 +622,7 @@ private fun DeviceDashboardContent(
             directOrientationMode = imuOrientMode,
             directGnssReceiver = identity.fcGnss,
             phoneLocation = phoneLocation,
+            showsRailCurrent = features.railCurrent,
             // #1042: never point the arrow at a rocket other than the
             // focused one — the fix carries its rocketId for this.
             rocketFix = lastFix?.takeIf { it.rocketId == focusRocketId },
@@ -1008,6 +1009,8 @@ internal fun RocketTelemetryCards(
     directGnssReceiver: String? = null,
     phoneLocation: PhoneLocationManager? = null,
     rocketFix: com.tinkerbug.tinkerrocket.session.LastValidRocketFix? = null,
+    /** Whether the Rail Current card can show (AppFeatures.railCurrent). */
+    showsRailCurrent: Boolean = true,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // iOS section order (screenshots 2026-07-31): the summary sits right
@@ -1037,7 +1040,7 @@ internal fun RocketTelemetryCards(
         )
         // #850: rail currents belong with the live telemetry, not only on the
         // pre-power-on screen — a stalling servo is watched WHILE it runs.
-        if (telemetry.camCurrent != null || telemetry.servoCurrent != null) {
+        if (showsRailCurrent && (telemetry.camCurrent != null || telemetry.servoCurrent != null)) {
             RailPowerCard(telemetry)
         }
         // Orientation source is picked strictly by link type (iOS

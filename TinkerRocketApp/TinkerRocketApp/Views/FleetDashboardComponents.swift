@@ -482,7 +482,8 @@ struct RelayRocketSectionView: View {
                     staleOpacity: freshness.cardOpacity,
                     staleAgeSec: freshness.staleAgeSec(now: now),
                     // A relayed rocket names no board: the edition decides.
-                    showsCamera: via.features.camera
+                    showsCamera: via.features.camera,
+                    showsRailCurrent: via.features.railCurrent
                 )
                 // NOT dimmed: the controls still work on a stale rocket, and
                 // a faded button reads as disabled.

@@ -414,6 +414,10 @@ private fun SettingsBody(
                     onDone = { changingRocket = false },
                 )
             }
+            // The rocket's own values (user 2026-11-30: moved up from below
+            // the pyro channels, as iOS moved them to its General tab), under
+            // the rocket they belong to, whatever the flight computer is doing.
+            AppOnlySections(rocket, store, fleetScope)
         }
 
         // #974: which build is this?  Deliberately ABOVE the active-profile
@@ -566,7 +570,6 @@ private fun SettingsBody(
                     )
                 }
             }
-            rocket?.let { AppOnlySections(it, store, fleetScope) }
             return@Column
         }
 
@@ -1156,7 +1159,6 @@ private fun SettingsBody(
                 "and test-fire before flight.",
         )
 
-        rocket?.let { AppOnlySections(it, store, fleetScope) }
     }
 
 }

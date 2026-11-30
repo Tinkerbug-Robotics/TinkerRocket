@@ -145,4 +145,15 @@ final class AppEditionTests: XCTestCase {
         XCTAssertTrue(MountingCopy.caption(manual: true, finControl: true).contains("fin clocking"))
         XCTAssertTrue(MountingCopy.caption(manual: false, finControl: true).contains("fin clocking"))
     }
+
+    /// User 2026-11-30: no Rail Current card (camera and servo load) without
+    /// a camera or fins: the store edition, and a Beetle in the dev edition.
+    func testTheRailCurrentCardFollowsCameraAndFins() {
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertFalse(AppFeatures(edition: .store, board: board).railCurrent, "\(String(describing: board))")
+        }
+        XCTAssertFalse(AppFeatures(edition: .dev, board: .beetle).railCurrent)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: .mantis).railCurrent)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: nil).railCurrent)
+    }
 }

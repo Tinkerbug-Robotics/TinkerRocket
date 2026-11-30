@@ -810,7 +810,6 @@ private struct SettingsContent: View {
             Text("One shared arm switch closes briefly for each fire pulse. Test continuity and test-fire before flight.")
                 .font(.caption).foregroundColor(.secondary)
         }
-        recoverySection
     }
 
     // Recovery descent profile (#191).  These fields live only in the app
@@ -946,6 +945,10 @@ private struct SettingsContent: View {
                 }
             }
         }
+
+        // The rocket's own values (user 2026-11-30: moved here from the Pyro
+        // tab), under the rocket they belong to.
+        recoverySection
 
         // Calibration acts on the connected board itself: not offline.
         if !offline {
