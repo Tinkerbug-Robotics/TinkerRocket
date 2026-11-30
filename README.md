@@ -6,12 +6,12 @@ An open source hardware and software full featured flight computer with out of t
 |---|---|
 | **High-Rate Logging** | Full sensor suite data logging, with the IMU at app-settable rates up to 7,680 Hz. |
 | **Remote Power Switch** | Use the built-in wireless switch to keep the flight computer, which fires the pyro channels, switched off while you install the computer and close up the rocket. Power it up on the pad using the phone app over Bluetooth. |
-| **Four Pyro Channels** | Continuity monitoring and app configurable triggers on every channel. On the Tinker-Mantis they are fully isolated (low and high switched); the Tinker-Beetle's four outputs share a common return. |
+| **Four Pyro Channels** | Continuity monitoring and app configurable triggers on every channel. On the Tinker-Mantis they are fully isolated (low and high switched); the Beetle's four outputs share a common return. |
 | **Camera Control** (Tinker-Mantis) | Control a RunCam Split 4 or 'naked' GoPro, start or stop recording from the flight line before take off. Monitor current usage in the app to ensure everything is recording before you launch. |
 | **Active Control** (Tinker-Mantis) | One to four servos for roll control or flight stabilization. |
-| **Modular Radio** (Tinker-Mantis) | Swappable daughter board for the LoRa radio, shipping with a 22 dBm 900 MHz radio supporting flights up to 30,000 ft. Swap it out for an even higher power radio that communicates over UART. The Tinker-Beetle and Tinker-Base carry the same 22 dBm 900 MHz LoRa radio on board. |
+| **Modular Radio** (Tinker-Mantis) | Swappable daughter board for the LoRa radio, shipping with a 22 dBm 900 MHz radio supporting flights up to 30,000 ft. Swap it out for an even higher power radio that communicates over UART. The Beetle and Tinker-Base carry the same 22 dBm 900 MHz LoRa radio on board. |
 | **Modular GNSS** (Tinker-Mantis) | Swappable GNSS daughter board. Start with the u-blox SAM-M10Q module with 18 Hz updates and multiple constellation support. Swap for another GNSS module to meet specific flight requirements. |
-| **Dual-Band GNSS** (Tinker-Beetle) | A SkyTraq PX100 L1 + L5 receiver on the board, with a stacked patch antenna. The flight computer navigates on the receiver's raw measurements, which arrive at 10 Hz per satellite. |
+| **Dual-Band GNSS** (Beetle) | A SkyTraq PX100 L1 + L5 receiver on the board, with a stacked patch antenna. The flight computer navigates on the receiver's raw measurements, which arrive at 10 Hz per satellite. |
 | **Voice Callouts** | Altitude, apogee, max speed and descent rate spoken aloud during the flight. The callouts follow the base station, so they carry on after the rocket is out of Bluetooth range. |
 
 <!-- TODO: add a hero photo, then restore this:
@@ -22,7 +22,7 @@ An open source hardware and software full featured flight computer with out of t
 | Product | What it is | Board files | Firmware |
 |---|---|---|---|
 | **Tinker-Mantis** | The full-size flight computer: ESP32-P4 flight computer and ESP32-S3 out computer on one board, with a swappable [LoRa daughterboard](hardware/lora-daughterboard/) and [GNSS carrier](hardware/gnss-sam10m8-18mm-hv/) | [`hardware/tinker-mantis/`](hardware/tinker-mantis/) | `flight_computer` + `out_computer` (V9/V10), `radio_board` on the LoRa daughterboard |
-| **Tinker-Beetle** | A reduced-capability flight computer: two ESP32-S3s, LoRa and GNSS on board | [`hardware/tinker-beetle/`](hardware/tinker-beetle/) | `flight_computer` + `out_computer` (M2) |
+| **Beetle** | A reduced-capability flight computer: two ESP32-S3s, LoRa and GNSS on board | [`hardware/tinker-beetle/`](hardware/tinker-beetle/) | `flight_computer` + `out_computer` (M2) |
 | **Tinker-Base** | The ground station for both, with its LoRa radio on board | [`hardware/tinker-base/`](hardware/tinker-base/) | `base_station` |
 
 Firmware for each is released together on `fw-v*` tags; which build belongs to
@@ -38,13 +38,13 @@ The system comprises three physical cooperating components:
 
 | Component | Hardware | Role |
 |-----------|----------|------|
-| **Rocket Computer** — Tinker-Mantis or Tinker-Beetle<br/>([Flight Computer](docs/architecture/flight-computer.md) & [Out Computer](docs/architecture/out-computer.md)) | ESP32-P4 & ESP32-S3 (Tinker-Beetle: two ESP32-S3s) | Power switch, flight control, sensor fusion, data logging, LoRa transmitter, BLE ground link |
+| **Rocket Computer** — Tinker-Mantis or Beetle<br/>([Flight Computer](docs/architecture/flight-computer.md) & [Out Computer](docs/architecture/out-computer.md)) | ESP32-P4 & ESP32-S3 (Beetle: two ESP32-S3s) | Power switch, flight control, sensor fusion, data logging, LoRa transmitter, BLE ground link |
 | **[Base Station](docs/architecture/base-station.md)** — Tinker-Base | ESP32-S3 | LoRa receiver, BLE ground link, LoRa data logging |
 | **[iOS App](docs/architecture/ios-app.md)** and Android app | iPhone · [App Store](https://apps.apple.com/app/id6782041169); Android in [`TinkerRocketAndroid/`](TinkerRocketAndroid/) | Real-time flight data dashboard, flight and LoRa data storage, rocket and downlink configuration. Store and dev editions: [docs/app-editions.md](docs/app-editions.md) |
 
 On the Tinker-Mantis, the onboard computer has both the ESP32-P4 main processor with two cores running at 400 MHz for sensor intake, flight processing, and controls. An ESP32-S3 serves as the BlueTooth Low Energy (BLE) radio as well as high speed data logger and LoRa radio control. To support guidance and control functions, the onboard flight computer runs a 15-state Extended Kalman Filter fusing IMU, barometer, magnetometer, and GNSS data at 500 Hz. Optional roll control or a proportional navigation guidance law commands 1-4 fin-tab servos through cascaded PID controllers with velocity-based gain scheduling. There are four fully programmable pyro channels. There is also an interface to power and control an on board camera, with RunCam Split4 and GoPro support currently implemented.
 
-The Tinker-Beetle splits the same work across two ESP32-S3s. Its out computer runs Bluetooth, the LoRa radio and the flight log; its flight computer runs the IMU, barometer and magnetometer, the four pyro channels, and a navigation filter on the raw measurements of its on-board SkyTraq PX100 L1 + L5 receiver. It has no servo outputs, camera port or expansion connector.
+The Beetle splits the same work across two ESP32-S3s. Its out computer runs Bluetooth, the LoRa radio and the flight log; its flight computer runs the IMU, barometer and magnetometer, the four pyro channels, and a navigation filter on the raw measurements of its on-board SkyTraq PX100 L1 + L5 receiver. It has no servo outputs, camera port or expansion connector.
 
 On plugging in a battery only the out computer (an ESP32-S3) powers up. On the Tinker-Mantis it draws only 1 milli-amp and can stay in this configuration for days on a typical battery, allowing you to close up the rocket without the need for a physical switch at the pad for many uses. Pyro charges are controlled by the flight computer (the ESP32-P4 on the Mantis, the second ESP32-S3 on the Beetle), which remains un-powered on boot of the out computer, providing a level of safety beyond what a single processor switch can provide. Physical switches and/or shunts for air starts and pyro charges are still possible and prudent in many scenarios, so follow all safety regulations and best practices. Power up the main processor using the app before leaving the pad over the BlueTooth connection and control powering up the camera remotely from the base station over LoRa to maximize battery life and reduce camera run time. Control data recording remotely from the base station over LoRa as well, or allow flight data recording to start at launch and end at landing automatically.
 
@@ -121,7 +121,7 @@ flowchart TB
     RX -->|"BLE · Flight"| APP
 ```
 
-The diagram shows the Tinker-Mantis. On the Tinker-Beetle the flight computer is an
+The diagram shows the Tinker-Mantis. On the Beetle the flight computer is an
 ESP32-S3, the magnetometer runs at 200 Hz and the GNSS raw measurements at 10 Hz per satellite, and there are no servo or
 camera outputs.
 
@@ -165,7 +165,7 @@ Two references are generated from source and re-checked in CI, so they cannot dr
 The V9 carries a BMP585 barometer and an IIS2MDC magnetometer (I2C, 100 Hz, +/-50 Gauss)
 in those slots; the same drivers read either part.
 
-**Tinker-Beetle (V2)**
+**Beetle (V2)**
 
 | Sensor | Type | Interface | Rate | Range |
 |--------|------|-----------|------|-------|
@@ -179,7 +179,7 @@ in those slots; the same drivers read either part.
 the pad through boost and coast, then 960 Hz once the recovery deploys), "8k Dynamic"
 (the same with 7680 Hz), or a fixed 1k, 2k, 4k or 8k, which land on the sensor's own
 output rates of 960, 1920, 3840 and 7680 Hz. The 8k rates need a board whose flight
-computer reads the IMU from its FIFO: the Tinker-Beetle, and the Tinker-Mantis V9 and V10
+computer reads the IMU from its FIFO: the Beetle, and the Tinker-Mantis V9 and V10
 (7680 Hz has been benched on a V9, not yet on a V10). The app offers them only where
 the rocket reports it can fly them.
 
@@ -193,7 +193,7 @@ the rocket reports it can fly them.
 ### Control
 
 The servo outputs, camera control and expansion connector are on the Tinker-Mantis. The
-Tinker-Beetle has the four pyro channels only, on a 5-position push-in terminal block (four
+Beetle has the four pyro channels only, on a 5-position push-in terminal block (four
 outputs and a common return).
 
 - **12 GPIO pins** from the ESP32-P4 flight computer exposed. Library included for roll
@@ -309,7 +309,7 @@ has to still produce a report from a real flight log.
 TinkerRocket/
 ├── hardware/                   # KiCad sources, one folder per board
 │   ├── tinker-mantis/          # Tinker-Mantis
-│   ├── tinker-beetle/          # Tinker-Beetle
+│   ├── tinker-beetle/          # Beetle
 │   ├── tinker-base/            # Tinker-Base
 │   ├── lora-daughterboard/     # Tinker-Mantis LoRa radio
 │   ├── gnss-sam10m8-18mm-hv/   # Tinker-Mantis GNSS carrier
@@ -319,8 +319,8 @@ TinkerRocket/
 │
 ├── tinkerrocket-idf/           # ESP-IDF firmware
 │   ├── projects/               # Product-to-build map: projects/README.md
-│   │   ├── flight_computer/    # Flight computer (Tinker-Mantis, Tinker-Beetle)
-│   │   ├── out_computer/       # Out computer (Tinker-Mantis, Tinker-Beetle)
+│   │   ├── flight_computer/    # Flight computer (Tinker-Mantis, Beetle)
+│   │   ├── out_computer/       # Out computer (Tinker-Mantis, Beetle)
 │   │   ├── base_station/       # Base station (Tinker-Base)
 │   │   ├── radio_board/        # LoRa daughterboard
 │   │   └── bench/              # Hardware bring-up tools, never released
@@ -497,12 +497,12 @@ Fifteen GitHub Actions workflows run automatically, each path-filtered to what i
 | Workflow | What it does |
 |----------|--------------|
 | **cpp-tests.yml** | GoogleTest suites — on changes to `tinkerrocket-idf/components/`, `tinkerrocket-idf/projects/`, `tests_cpp/`, or `tests/integration/`. `projects/` is on the list because three suites include policy headers straight out of `projects/*/main` |
-| **firmware-build.yml** | Full ESP-IDF build of `flight_computer`, `out_computer`, `base_station`, `radio_board` and `pyro_channel_test` — 22 jobs, since the board-flagged projects build once per revision, grouped by line: the product builds (Tinker-Mantis V9 and V10, the V9's [mosaic-only raw-GNSS navigation image](docs/builds/v9-mosaic-rawnav.md), Tinker-Beetle `M2`, Tinker-Base V4 and the V3 image its release slot carries until V4 has run on hardware, LoRa), the legacy ones (V5/V7/V8 and the V8's auto and mosaic-only images, base station V2) and the bench tool under `projects/bench/` (Docker: `espressif/idf:v6.0.1`) |
+| **firmware-build.yml** | Full ESP-IDF build of `flight_computer`, `out_computer`, `base_station`, `radio_board` and `pyro_channel_test` — 22 jobs, since the board-flagged projects build once per revision, grouped by line: the product builds (Tinker-Mantis V9 and V10, the V9's [mosaic-only raw-GNSS navigation image](docs/builds/v9-mosaic-rawnav.md), Beetle `M2`, Tinker-Base V4 and the V3 image its release slot carries until V4 has run on hardware, LoRa), the legacy ones (V5/V7/V8 and the V8's auto and mosaic-only images, base station V2) and the bench tool under `projects/bench/` (Docker: `espressif/idf:v6.0.1`) |
 | **sim-tests.yml** | pytest for `tinkerrocket-sim/` and the component sources it binds to |
 | **unit-tests.yml** | pytest for `tests/unit/` and `tests/test_roll_profile_semantics.py` — the Python ports of firmware logic (apogee detector, landing detector, mag-scale auto-select) and the base-station binary log reader, whose field offsets are asserted against the C structs in `RocketComputerTypes.h` |
 | **ios-tests.yml** | XCTest for `TinkerRocketApp/` |
 | **android-tests.yml** | Pure-JVM JUnit for `TinkerRocketAndroid/` (protocol/session/maps modules) against the same golden-vector corpus the C++ and iOS suites consume, then `tools/check_android_tests_ran.py`: every `@Test` the sources declare must appear in the JUnit XML, per module — JUnit 5 silently skips a Kotlin test whose expression body returns non-Unit, and the suite stays green |
-| **firmware-release.yml** | Product firmware and a manifest on `fw-v*` tag push — the four product-line images (the Tinker-Mantis V9 pair, the Tinker-Base and the LoRa daughterboard; the Tinker-Mantis V10 and the Tinker-Beetle V2 are built but not released until each passes bring-up), named for their product. Reads each image's own `esp_app_desc_t` to build the manifest rather than trusting the build matrix, refuses a `flight_computer` image built on the guidance stub, and fails unless all four are present. Manual dry run available, which stops before publishing (#773) |
+| **firmware-release.yml** | Product firmware and a manifest on `fw-v*` tag push — the four product-line images (the Tinker-Mantis V9 pair, the Tinker-Base and the LoRa daughterboard; the Tinker-Mantis V10 and the Beetle V2 are built but not released until each passes bring-up), named for their product. Reads each image's own `esp_app_desc_t` to build the manifest rather than trusting the build matrix, refuses a `flight_computer` image built on the guidance stub, and fails unless all four are present. Manual dry run available, which stops before publishing (#773) |
 | **firmware-release-legacy.yml** | The same, for boards no longer offered, on `fw-legacy-v*` tag push — V7/V8 rocket computers, base station V2. Neither app offers these (both look for `fw-v` tags only); they are for flashing by hand. Published with `--latest=false` |
 | **android-release.yml** | Signed release APK on `android-v*` tag push — JVM suite, then `assembleDevRelease` (the dev edition, see `docs/app-editions.md`) signed from repo secrets, with an `apksigner` gate that fails if the APK came out debug-signed (see `docs/android-release-signing.md`) |
 | **flight-report-tests.yml** | Flight-report tooling — the Python suite, plus a Node job for the Explore panel, whose choice of what to draw is made in JavaScript and so is tested there |
