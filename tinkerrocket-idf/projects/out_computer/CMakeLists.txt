@@ -82,6 +82,16 @@ set(PROJECT_VER "${TR_GIT_SHA}${TR_BOARD_SUFFIX}${TR_BENCH_SUFFIX}${TR_CFGDROP_S
 # a firmware image is installed.
 add_compile_definitions(TR_BOARD_OTA_SUFFIX="${TR_BOARD_SUFFIX}")
 
+# The Tinker-Beetle V2's out computer knows its flight computer's receiver by
+# name: the PX100, which reports itself as the PX1105R (the same SkyTraq
+# binary). Without it the OC names that receiver "none" and offers the apps
+# the board's 8k IMU rates whatever the GNSS log setting, while the FC flies
+# 4k with the detailed log (RocketComputerTypes.h, TR_PX1105R_KNOWN,
+# imuRateMaxForGnss). Project-wide, so every component sees the same rule.
+if(TR_BOARD_M2)
+    add_compile_definitions(TR_GNSS_NAMES_PX1105R=1)
+endif()
+
 # Board revision has to reach sdkconfig, not just the compiler (#822): V9/V10
 # enables the S3RH2's in-package PSRAM and V7/V8 must NOT, because those boards
 # have no PSRAM part and would spend every boot failing to find one. PSRAM is

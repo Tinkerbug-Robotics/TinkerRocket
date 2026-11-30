@@ -988,12 +988,13 @@ static uint16_t imu_rate_user_setting = IMU_RATE_DYNAMIC;
 // receiver. Until the receiver is known it is the board's.
 static uint16_t imu_rate_max_hz = config::IMU_RATE_MAX_HZ;
 // The GNSS log setting (BLE cmd 79, NVS "gnsslog"/"set"): every SBF block a
-// mosaic-G5 sends into the log (DETAILED, the default), or PVTGeodetic at
-// 20 Hz with the raw measurements once a second (REDUCED), which leaves the
-// IMU the board's own limit. Nothing else logs SBF, so with any other
-// receiver it changes nothing.
+// mosaic-G5 sends, or every SkyTraq message a PX1105R / PX100 sends, into the
+// log (DETAILED, the default), or the raw measurements once a second and the
+// rest as it comes (REDUCED), which leaves the IMU the board's own limit
+// (gnss_log_policy.h). No other receiver sends a stream it cuts, so with any
+// other receiver it changes nothing.
 static uint8_t gnss_log_setting = GNSS_LOG_DETAILED;
-static gnss_log::SbfCut sbf_log_cut;   // the REDUCED log's place in the SBF stream
+static gnss_log::SbfCut sbf_log_cut;   // the REDUCED log's place in the SBF and SkyTraq streams
 #if TR_FC_ANTENNA_OFFSET
 // The GNSS antenna's offset from the IMU (BLE cmd 81, NVS "antenna"/"ofs"):
 // where the owner measured it, in the board's own frame, or unknown (the

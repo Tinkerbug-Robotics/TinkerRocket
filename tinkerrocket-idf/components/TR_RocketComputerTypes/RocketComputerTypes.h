@@ -967,13 +967,21 @@ static constexpr uint8_t GNSS_TYPE_LC86G  = 3;   // Quectel LC86G (the Beetle): 
 // TinkerRocket's message 4001, ephemerides), logged and not yet navigated on
 // (gnssTypeGivesFix).
 static constexpr uint8_t GNSS_TYPE_SDR    = 4;
-static constexpr uint8_t GNSS_TYPE_PX1105R = 5;  // SkyTraq PX1105R on the V9's or V10's J1 (its own image): SkyTraq binary
+static constexpr uint8_t GNSS_TYPE_PX1105R = 5;  // SkyTraq PX1105R on the V9's or V10's J1 (its own image), or the Beetle's PX100: SkyTraq binary
 // The PX1105R's name, and its IMU limit below, are compiled into the PX1105R
-// image and the one that flies the raw-GNSS filter on every receiver
-// (TR_GNSS_AUTO_RAW) alone: every other image, the OC's included,
-// keeps exactly the code it had, so an OC names that FC's receiver "none"
-// until it learns the name too.
-#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
+// image (the Tinker-Beetle V2's PX100 speaks the same SkyTraq binary), the
+// one that flies the raw-GNSS filter on every receiver (TR_GNSS_AUTO_RAW),
+// and the Beetle's out computer (TR_GNSS_NAMES_PX1105R, out_computer
+// CMakeLists), which relays the name and the limit to the apps. Every other
+// image, the other OCs included, keeps exactly the code it had, so such an OC
+// names that FC's receiver "none" until it learns the name too.
+#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW) || \
+    (defined(TR_GNSS_NAMES_PX1105R) && TR_GNSS_NAMES_PX1105R)
+#define TR_PX1105R_KNOWN 1
+#else
+#define TR_PX1105R_KNOWN 0
+#endif
+#if TR_PX1105R_KNOWN
 static constexpr uint8_t GNSS_TYPE_LAST_NAMED = GNSS_TYPE_PX1105R;
 #else
 static constexpr uint8_t GNSS_TYPE_LAST_NAMED = GNSS_TYPE_SDR;
@@ -986,7 +994,7 @@ constexpr const char* gnssTypeName(uint8_t type)
          : type == GNSS_TYPE_MOSAIC ? "mosaic-G5"
          : type == GNSS_TYPE_LC86G  ? "LC86G"
          : type == GNSS_TYPE_SDR    ? "gnss-sdr-dev"
-#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
+#if TR_PX1105R_KNOWN
          : type == GNSS_TYPE_PX1105R ? "PX1105R"
 #endif
          : "";
@@ -3964,18 +3972,21 @@ constexpr uint16_t imuRateResolve(uint16_t setting_hz, bool deployed)
 }
 
 // GNSS log detail (GNSS_LOG_CONFIG_MSG payload, BLE cmd 79): what the FC
-// logs of a mosaic-G5's SBF.
-//   DETAILED (the default): every block the receiver sends, as before this
-//     setting. Its raw measurements are about the IMU's size at 3840 Hz, so
-//     the IMU stops there (imuRateMaxForGnss).
-//   REDUCED: PVTGeodetic at 20 Hz, the status and navigation blocks, and the
-//     raw measurements (MeasEpoch, MeasExtra) once a second
-//     (gnss_log_policy.h). The IMU flies the board's own limit, 8k included.
-// The receiver streams the full set either way, to the FC, which parses all
-// of it, and to its own microSD card; only the FC's log is cut. No other
-// receiver has a stream this touches (the u-blox sends no raw data, the
-// LC86G's RTCM3 is ~0.6 kB/s, and the gnss-sdr-dev board's RTCM3 is logged
-// whole), so for them the setting changes nothing.
+// logs of a mosaic-G5's SBF or a PX1105R's / PX100's SkyTraq binary.
+//   DETAILED (the default): every block or message the receiver sends, as
+//     before this setting. The raw measurements are about the IMU's size at
+//     3840 Hz, so the IMU stops there (imuRateMaxForGnss).
+//   REDUCED: the raw measurements once a second (the mosaic's MeasEpoch and
+//     MeasExtra, the SkyTraq 0xE5) and everything else as it comes (the
+//     mosaic's PVTGeodetic at 20 Hz, status and navigation blocks; the
+//     SkyTraq 0xDF navigation state at 20 Hz and the rest) (gnss_log_policy.h).
+//     The IMU flies the board's own limit, 8k included.
+// The receiver streams the full set either way to the FC, which parses all of
+// it (the raw-GNSS filter flies every epoch), and the mosaic to its own
+// microSD card too; only the FC's log is cut. No other receiver has a stream
+// this touches (the u-blox sends no raw data, the LC86G's RTCM3 is
+// ~0.6 kB/s, and the gnss-sdr-dev board's RTCM3 is logged whole), so for them
+// the setting changes nothing.
 // Kept like the IMU rate: the OC stores it and relays it, the FC stores it
 // and applies it (never INFLIGHT), and both start a fresh board on DETAILED.
 static constexpr uint8_t GNSS_LOG_DETAILED = 0;
@@ -4059,15 +4070,17 @@ constexpr bool antennaOffsetValid(const AntennaOffsetConfigData& a)
 // whatever the setting.
 // The PX1105R image logs every 0xE5 and 0xDF at 20 Hz (~30 kB/s on the open
 // sky, 2026-09-26: 1.4 kB a 0xE5), half the mosaic's SBF, but 7680 Hz would
-// still put the log at ~97 % of the drain: it stops at 3840 Hz too, whatever
-// the log setting (the REDUCED log thins SBF alone, gnss_log_policy.h).
+// still put the log at ~97 % of the drain: with the DETAILED log it stops at
+// 3840 Hz too. The REDUCED log keeps an 0xE5 a second (gnss_log_policy.h),
+// so the IMU flies the board's limit, as with the mosaic (user 2026-11-30,
+// for the Tinker-Beetle V2's PX100).
 static constexpr uint16_t IMU_RATE_MAX_HZ_MOSAIC = 3840;
 static constexpr uint16_t IMU_RATE_MAX_HZ_SDR    = 3840;
 constexpr uint16_t imuRateMaxForGnss(uint16_t board_max_hz, uint8_t gnss_type,
                                      uint8_t gnss_log = GNSS_LOG_DETAILED)
 {
-#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
-    if (gnss_type == GNSS_TYPE_PX1105R && board_max_hz > IMU_RATE_MAX_HZ_MOSAIC)
+#if TR_PX1105R_KNOWN
+    if (gnss_type == GNSS_TYPE_PX1105R && gnss_log != GNSS_LOG_REDUCED && board_max_hz > IMU_RATE_MAX_HZ_MOSAIC)
         return IMU_RATE_MAX_HZ_MOSAIC;
 #endif
     return (gnss_type == GNSS_TYPE_MOSAIC && gnss_log != GNSS_LOG_REDUCED &&
