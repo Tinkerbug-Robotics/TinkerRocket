@@ -310,6 +310,33 @@ TEST(RawGnssMeasStageV9, AnEphemerisDecodedByItsDriverIsFiledAsAnRtcmOneIs)
     EXPECT_EQ(own.stats().eph_bad, 1u);
 }
 
+TEST(RawGnssMeasStageV9, AHealthChangeWithinAnIssueIsTakenFromThen)
+{
+    // #1791: a driver re-sends an issue whose only change is its health (the
+    // PX1105R decodes Galileo's word type 5 on each completion; the mosaic's
+    // GALNav, its health the latest received, at a resend). It counts as
+    // added, and the satellite is refused, or taken again, from then on.
+    RawGnssMeasStage st;
+    gps_eph_t e = orbit(GNSS_SYS_GAL, 11, 0.0);
+    e.toe = e.toc = 100000.0;
+    ASSERT_TRUE(st.addEphemeris(e));
+    ASSERT_TRUE(st.hasEphemeris(GNSS_SYS_GAL, 11, 100000.0));
+    EXPECT_EQ(st.stats().eph_added, 1u);
+
+    gps_eph_t flagged = e;
+    flagged.health = 1;                             // E1-B data validity: working without guarantee
+    EXPECT_TRUE(st.addEphemeris(flagged));
+    EXPECT_EQ(st.stats().eph_added, 2u);
+    EXPECT_FALSE(st.hasEphemeris(GNSS_SYS_GAL, 11, 100000.0));
+    EXPECT_TRUE(st.addEphemeris(flagged));          // the same again: filed, not counted
+    EXPECT_EQ(st.stats().eph_added, 2u);
+
+    EXPECT_TRUE(st.addEphemeris(e));
+    EXPECT_EQ(st.stats().eph_added, 3u);
+    EXPECT_TRUE(st.hasEphemeris(GNSS_SYS_GAL, 11, 100000.0));
+    EXPECT_EQ(st.ephemerisSatellites(), 1);
+}
+
 TEST(RawGnssMeasStageV9, HasEphemerisTakesBeiDouInItsOwnTime)
 {
     // BeiDou's ephemerides keep BeiDou time, 14 s behind GPS: asked at a GPS

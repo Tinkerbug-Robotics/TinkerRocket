@@ -51,14 +51,20 @@ public:
     EphemerisStore() { clear(); }
     void clear();
 
-    // File a decoded ephemeris. A repeat of one held (same IODE and toe) is
-    // ignored; a third for a satellite replaces its oldest; with the pool full,
-    // the ephemeris whose toe is furthest from this one's goes. True if it was new.
+    // File a decoded ephemeris. A copy of one held (same IODE and toe) gives
+    // only its health and accuracy (ura): the latest copy's are taken, the
+    // first copy's orbit and clock kept (#1791: a satellite flagged unhealthy
+    // within an issue was fused until its next one, and one cleared stayed
+    // refused); a third for a satellite replaces its oldest; with the pool
+    // full, the ephemeris whose toe is furthest from this one's goes. True if
+    // it was new, or changed a held one's health or accuracy.
     bool add(const gps_eph_t& e);
 
     // The ephemeris to place sys/prn by at time t (s of week in that system's
     // own time, as gnss/eph.h takes it): the one with toe nearest t, if within
-    // kMaxAgeS of it and healthy; nullptr otherwise. Nearest within 2 h is the
+    // kMaxAgeS of it and healthy, and no later issue held for the satellite is
+    // flagged (#1791: the later one is what it broadcasts now); nullptr
+    // otherwise. Nearest within 2 h is the
     // bench prototype's rule (gnss/sim/tinkerrocket_gnss/gnss_raw.py, pick).
     const gps_eph_t* select(int sys, int prn, double t) const;
 

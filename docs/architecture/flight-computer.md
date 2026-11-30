@@ -232,6 +232,25 @@ the GNSS board the turn still costs the survey about 50 s: the board keeps the o
 for some seconds after it (#1722), its epochs are untimed meanwhile, and every satellite
 starts over when they resume.
 
+**A satellite's health follows its latest ephemeris (#1791).** The raw filter's
+ephemeris store keeps each satellite's two latest issues, and the receivers re-send them:
+the GNSS board every 30 s, the PX1105R/PX100 as its subframes complete, and the mosaic-G5
+at each resend the FC asks for (on the pad, at PRELAUNCH, at launch and after landing). A
+copy of a held issue, the same IODE and toe, was dropped as a repeat. But a satellite's
+health can change within an issue (Galileo's E1-B status travels in word type 5, apart from
+the IODnav), so a satellite flagged that way was fused until its next issue, about 10
+minutes for Galileo, and one cleared stayed refused as long. Now a copy's health and
+accuracy replace the held ones; the first copy's orbit, clock and group delay are kept (a
+Galileo F/NAV copy repeats the I/NAV issue with its own clock, and the mosaic's decoder
+refuses it, `SbfNav.h`). And a later issue held for a satellite is the one it broadcasts
+now: flagged, it refuses the satellite though the issue before it is still the nearest. A
+GPS issue is broadcast about 2 hours before its toe, so that flag used to wait up to an
+hour. On the GNSS board a Galileo health change within an issue does not reach the FC yet:
+the board re-sends an issue only when its IODnav or toe changes, which is for its own
+firmware. The mosaic-G5, by its reference guide, drops the measurements of a signal it
+knows is unhealthy, so there the fix's use is the reverse, a satellite cleared within its
+issue.
+
 **The raw filter's height above the pad follows its ionosphere.** Where the raw-GNSS
 filter navigates, the pad datum is the filter's own position, averaged for 2 minutes from
 when it is GNSS-aided and then frozen until launch, and the filter's height above the pad
