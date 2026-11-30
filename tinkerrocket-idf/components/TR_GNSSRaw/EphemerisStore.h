@@ -68,6 +68,28 @@ public:
     // bench prototype's rule (gnss/sim/tinkerrocket_gnss/gnss_raw.py, pick).
     const gps_eph_t* select(int sys, int prn, double t) const;
 
+    // #1792: drop every ephemeris pred is true of; how many went.
+    template <class Pred>
+    size_t removeIf(Pred pred)
+    {
+        size_t gone = 0;
+        for (size_t i = 0; i < used_;)
+        {
+            if (pred(static_cast<const gps_eph_t&>(pool_[i])))
+            {
+                pool_[i] = pool_[used_ - 1];
+                pool_[used_ - 1] = gps_eph_t{};
+                --used_;
+                ++gone;
+            }
+            else
+            {
+                ++i;
+            }
+        }
+        return gone;
+    }
+
     // Satellites of one system (gnss_sys_t) with at least one ephemeris held.
     int satellites(int sys) const;
     size_t size() const { return used_; }

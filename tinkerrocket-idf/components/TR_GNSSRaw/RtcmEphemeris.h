@@ -36,8 +36,11 @@ int fullGpsWeek(int week_mod_1024, int near_gps_week);
 // 1019, 1046 or 1042 message; false for anything else, a short payload, or a
 // BeiDou GEO (PRN 1-5 and 59-63: D2, which gnss/eph.h does not place).
 //
-// `week` becomes the full GPS week of toe: GPS from the 10-bit week and
-// `near_gps_week`, Galileo GST week + 1024, BeiDou BDT week + 1356.
+// `week` becomes the message's week as a full GPS week: GPS from the 10-bit
+// week and `near_gps_week`, Galileo GST week + 1024, BeiDou BDT week + 1356.
+// It is taken as the week of transmission, not of toe (#1792): near the week
+// turn the two can differ by one, and RawGnssMeasStage checks it so
+// (eph_week_check.h).
 // `health` is 0 for usable: GPS the 6-bit SV health, Galileo the E1-B signal
 // health and data validity ((HS << 1) | DVS), BeiDou SatH1. `tgd` is the
 // group delay for the signal the LC86G tracks: GPS TGD, Galileo BGD(E1,E5b)
