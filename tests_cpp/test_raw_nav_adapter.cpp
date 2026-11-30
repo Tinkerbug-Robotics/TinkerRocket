@@ -283,6 +283,53 @@ TEST(RawNavAdapter, EachMagnetometerSampleSaysWhetherItsHardIronIsOut)
     }
 }
 
+TEST(RawNavAdapter, WithNoModelTheCalibrationIsTheVerdict)
+{
+    // #1788: a start with no pad datum hands the adapter no model. Its verdict
+    // (the pad card's Mag) is then the calibration, as the raw filter refuses
+    // a sample without one; a new reference, or none, starts the verdict over.
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    const float none[3] = {0.0f, 0.0f, 0.0f};
+    ekf.setMagReference(none);
+    ASSERT_FALSE(ekf.getMagReferenceValid());
+    EkfMagData m;
+    m.mag_x = 30.0;
+    m.mag_y = 10.0;
+    m.mag_z = 38.0;                               // 49.4 uT
+    ShadowMag got{};
+    const struct
+    {
+        bool cal, sim, suspect;
+    } cases[] = {
+        {false, false, true},                     // no calibration: not fused, amber
+        {true, false, false},
+        {false, true, false},                     // a sim's field: the truth's
+        {false, false, true},
+    };
+    uint32_t t = 1000;
+    for (const auto& c : cases)
+    {
+        ekf.setMagCalibration(c.cal, c.sim);
+        m.time_us = t += 20000;
+        ekf.update(true, EkfIMUData(), EkfGNSSDataLLA(), m);
+        ASSERT_TRUE(link.mag.pop(got));
+        EXPECT_EQ(ekf.getMagCalSuspect(), c.suspect) << c.cal << c.sim;
+    }
+    // a model, and a sample its size fails: suspect; none again: no verdict
+    // until the next sample
+    const float ref[3] = {21.0f, -4.3f, 45.5f};   // 50.3 uT
+    ekf.setMagReference(ref);
+    m.mag_z = 60.0;                               // 68 uT
+    m.time_us = t += 20000;
+    ekf.update(true, EkfIMUData(), EkfGNSSDataLLA(), m);
+    ASSERT_TRUE(ekf.getMagCalSuspect());
+    ekf.setMagCalibration(true, false);
+    ekf.setMagReference(none);
+    EXPECT_FALSE(ekf.getMagCalSuspect());
+}
+
 // ------------------------------------------- brought forward to now (#1626 K2)
 
 namespace

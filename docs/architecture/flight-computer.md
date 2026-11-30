@@ -275,7 +275,7 @@ A 15-state error-state EKF fuses IMU, barometer, magnetometer, and GNSS. The IMU
 converted from the sensor library's FLU convention (X forward, Y left, Z up) to the
 filter's FRD (X forward, Y right, Z down) on the way in.
 
-Three gates are worth knowing:
+These gates are worth knowing:
 
 - **The GNSS vertical is held out of the filter from launch until it qualifies**
   (`GnssAscentGate.h`). The receiver runs its own navigation filter, and under boost that
@@ -330,6 +330,21 @@ Three gates are worth knowing:
   heading set on the pad held through the climb on the gyro, while fusing it in flight
   lost it after the nose burst (#1586 revisits this). All of this needs a calibrated
   magnetometer — an uncalibrated one fails the magnitude check and is not fused at all.
+- **The magnitude check is against the model's field at the pad datum, or none (#1788).**
+  A degraded start before any usable fix (no receiver, one that failed its bring-up, or
+  none usable in time) has no pad datum. Its zeros put the model at 0 N 0 E, 31.8 µT with
+  −30.2° of dip, and a calibrated magnetometer at a mid-latitude site (46–58 µT, a dip of
+  60–67°) failed every sample. It was never fused for the session, and the pad card's
+  Mag went amber. The start now hands both filters no reference when there is no pad
+  datum (`mag_reference_policy.h`), and the zeros also clear one an earlier start set (a
+  sim's site). With no reference both filters keep the legacy 15–80 µT window (the raw
+  filter's seed then carries no size or dip), and both take a heading only from a
+  magnetometer whose stored hard-iron calibration is applied (or a sim's field), as the
+  raw filter always has (#1590). The window alone would pass most of an uncalibrated
+  magnetometer's attitudes. The pad card's Mag is amber when the filter's verdict is
+  cal-suspect: off the model's size with a reference, no calibration without one. The
+  declination with no pad datum is the configured one, 0 by default, so that heading is
+  magnetic, off by the site's declination (about 12° at 35° N 118° W).
 
 Once the landing detector has called it, the rocket itself becomes a measurement. The
 filter fuses a **zero-velocity update** at 10 Hz for as long as the landed verdict holds
