@@ -56,6 +56,7 @@ import com.tinkerbug.tinkerrocket.BuildConfig
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
@@ -291,9 +292,9 @@ private fun SettingsBody(
                 ?: kotlinx.coroutines.flow.flowOf(null)
         f
     }.collectAsState(initial = null)
-    // The connected rocket's mosaic-G5 is logging its detailed data, and that
-    // is what holds the IMU at 4k.
-    val gnssLogHoldsImuAt4k = connected && haveConfig && fcGnss == "mosaic-G5" &&
+    // The connected rocket's mosaic-G5 or PX100 is logging its detailed data,
+    // and that is what holds the IMU at 4k.
+    val gnssLogHoldsImuAt4k = connected && haveConfig && (fcGnss == "mosaic-G5" || fcGnss == "PX1105R") &&
         reportedGnssLog == RocketProfile.GNSS_LOG_DETAILED &&
         (imuRateMaxHz ?: RocketProfile.IMU_RATE_BASELINE_MAX_HZ) <= RocketProfile.IMU_RATE_BASELINE_MAX_HZ
     val inflight by remember(session) {
@@ -668,7 +669,10 @@ private fun SettingsBody(
         }
 
         // ── GNSS Logging (iOS General-tab section, under the rate) ───────
-        GnssLogSection(active.gnssLogSetting, connected, haveConfig, reportedGnssLog, fcGnss, inflight) { v ->
+        // A Beetle's receiver is always its PX100, connected or not.
+        val gnssReceiver = if (connected) fcGnss else if (features.board == BoardFamily.BEETLE) "PX1105R" else null
+        val gnssReaches8k = if (connected) (imuRateMaxHz ?: 0) >= 7680 else features.board == BoardFamily.BEETLE
+        GnssLogSection(active.gnssLogSetting, connected, haveConfig, reportedGnssLog, gnssReceiver, gnssReaches8k, inflight) { v ->
             edit(ConfigGroup.GNSS_LOG) { it.copy(gnssLogSetting = v) }
         }
 
@@ -2097,6 +2101,7 @@ private fun GnssLogSection(
     haveConfig: Boolean,
     reported: Int?,
     receiver: String?,
+    reaches8k: Boolean,
     inflight: Boolean,
     onSelect: (Int) -> Unit,
 ) {
@@ -2104,7 +2109,7 @@ private fun GnssLogSection(
         GatedControls(enabled = !connected || (reported != null && !inflight)) {
             SegmentedPicker(listOf("Detailed", "Reduced"), setting.coerceIn(0, 1), onSelect)
         }
-        Caption(gnssLogCaption(setting, connected, haveConfig, reported, receiver, inflight))
+        Caption(gnssLogCaption(setting, connected, haveConfig, reported, receiver, reaches8k, inflight))
     }
 }
 
@@ -2115,6 +2120,7 @@ private fun gnssLogCaption(
     haveConfig: Boolean,
     reported: Int?,
     receiver: String?,
+    reaches8k: Boolean,
     inflight: Boolean,
 ): String {
     if (connected) {
@@ -2123,23 +2129,30 @@ private fun gnssLogCaption(
             return "Update this rocket’s firmware to use this setting."
         }
     }
-    return gnssLogModesCaption(if (connected) receiver else null)
+    return gnssLogModesCaption(receiver, setting, reaches8k)
 }
 
 /**
- * What Detailed and Reduced mean, after the receiver's IMU rate limit when it
- * has one. Reduced thins only the mosaic-G5's raw measurements
- * (gnss_log_policy.h); the PX1105R and the GNSS board hold the IMU at 4k
- * whatever the setting (imuRateMaxForGnss). iOS twin: SettingsView.gnssLogCaption.
+ * GNSS Logging's caption: for a receiver whose raw data the setting thins
+ * (the mosaic-G5, and the PX1105R / the Beetle's PX100), the IMU limit the
+ * selected setting gives first (user 2026-11-30: Detailed holds the IMU at
+ * 4k, Reduced allows the board's 8k), then what Detailed and Reduced mean.
+ * The GNSS board holds the IMU at 4k whatever the setting (firmware
+ * imuRateMaxForGnss, gnss_log_policy.h). iOS twin: GnssLogCopy.caption.
  */
-internal fun gnssLogModesCaption(receiver: String?): String {
+internal fun gnssLogModesCaption(receiver: String?, setting: Int, reaches8k: Boolean): String {
     val modes = "Detailed logs all of the receiver’s data. Reduced logs its raw measurements once a second."
     return when {
-        receiver == "mosaic-G5" -> "Detailed limits IMU logging to 4k. $modes"
-        receiver == "PX1105R" || receiver == "gnss-sdr-dev" ->
-            "This receiver limits IMU logging to 4k. $modes It logs the same either way."
+        receiver == "mosaic-G5" || receiver == "PX1105R" ->
+            if (setting == RocketProfile.GNSS_LOG_REDUCED) {
+                (if (reaches8k) "Reduced GNSS logging allows IMU logging rate up to 8k. " else "") + modes
+            } else {
+                "Detailed GNSS logging limits IMU logging rate to 4k. $modes"
+            }
+        receiver == "gnss-sdr-dev" ->
+            "This receiver limits IMU logging rate to 4k. $modes It logs the same either way."
         !receiver.isNullOrEmpty() -> "$modes This receiver logs the same either way."
-        else -> "$modes On a mosaic-G5, Detailed limits IMU logging to 4k."
+        else -> "$modes With a mosaic-G5 or PX100, Detailed limits IMU logging rate to 4k."
     }
 }
 

@@ -1180,7 +1180,7 @@ private struct SettingsContent: View {
     private var imuRateFooter: String {
         let rate = profile.imuRateHz
         let peak = RocketProfile.imuRateChoices.first { $0.setting == rate }?.peakHz ?? 0
-        // The mosaic-G5's detailed GNSS log is what holds this rocket at 4k.
+        // The mosaic-G5's or PX100's detailed GNSS log is what holds this rocket at 4k.
         let gnssHint = gnssLogHoldsImuAt4k
             ? " The 8k rates need GNSS Logging set to Reduced." : ""
         if let maxHz = imuRateMaxHz, peak > maxHz {
@@ -1234,10 +1234,10 @@ private struct SettingsContent: View {
         device.rocketConfig?.gnssLogSetting != nil
     }
 
-    /// The connected rocket's mosaic-G5 is logging its detailed data, and
-    /// that is what holds the IMU at 4k.
+    /// The connected rocket's mosaic-G5 or PX100 is logging its detailed
+    /// data, and that is what holds the IMU at 4k.
     private var gnssLogHoldsImuAt4k: Bool {
-        guard device.isConnected, device.fcGnss == "mosaic-G5",
+        guard device.isConnected, device.fcGnss == "mosaic-G5" || device.fcGnss == "PX1105R",
               let cfg = device.rocketConfig, cfg.gnssLogSetting == RocketProfile.gnssLogDetailed
         else { return false }
         return (cfg.imuRateMaxHz ?? RocketProfile.imuRateBaselineMaxHz) <= RocketProfile.imuRateBaselineMaxHz
@@ -1252,7 +1252,12 @@ private struct SettingsContent: View {
                 return "Update this rocket\u{2019}s firmware to use this setting."
             }
         }
-        return GnssLogCopy.caption(receiver: device.isConnected ? device.fcGnss : nil)
+        // A Beetle's receiver is always its PX100, connected or not.
+        let receiver = device.isConnected ? device.fcGnss : (features.board == .beetle ? "PX1105R" : nil)
+        let reaches8k = device.isConnected
+            ? (device.rocketConfig?.imuRateMaxHz ?? 0) >= 7680
+            : features.board == .beetle
+        return GnssLogCopy.caption(receiver: receiver, setting: profile.gnssLogSetting, reaches8k: reaches8k)
     }
 
     private var gnssLogBinding: Binding<UInt8> {
@@ -2512,23 +2517,32 @@ struct FlightComputerNotRunningSection: View {
     }
 }
 
-/// GNSS Logging's caption: what Detailed and Reduced mean, after the receiver's
-/// IMU rate limit when it has one. Reduced thins only the mosaic-G5's raw
-/// measurements (gnss_log_policy.h); the PX1105R and the GNSS board hold the
-/// IMU at 4k whatever the setting (imuRateMaxForGnss). Android twin:
+/// GNSS Logging's caption: for a receiver whose raw data the setting thins
+/// (the mosaic-G5, and the PX1105R / the Beetle's PX100), the IMU limit the
+/// selected setting gives first (user 2026-11-30: Detailed holds the IMU at
+/// 4k, Reduced allows the board's 8k), then what Detailed and Reduced mean.
+/// The GNSS board holds the IMU at 4k whatever the setting (firmware
+/// imuRateMaxForGnss, gnss_log_policy.h). Android twin:
 /// SettingsScreen.gnssLogModesCaption.
 enum GnssLogCopy {
-    static func caption(receiver: String?) -> String {
-        let modes = "Detailed logs all of the receiver\u{2019}s data. Reduced logs its raw measurements once a second."
+    static let modes = "Detailed logs all of the receiver\u{2019}s data. Reduced logs its raw measurements once a second."
+
+    /// - receiver: the flight computer's receiver ("mosaic-G5", "PX1105R",
+    ///   ...), nil when unknown.
+    /// - reaches8k: Reduced gives this board the 8k rates.
+    static func caption(receiver: String?, setting: UInt8, reaches8k: Bool) -> String {
         switch receiver {
-        case "mosaic-G5":
-            return "Detailed limits IMU logging to 4k. " + modes
-        case "PX1105R", "gnss-sdr-dev":
-            return "This receiver limits IMU logging to 4k. " + modes + " It logs the same either way."
+        case "mosaic-G5", "PX1105R":
+            if setting == RocketProfile.gnssLogReduced {
+                return (reaches8k ? "Reduced GNSS logging allows IMU logging rate up to 8k. " : "") + modes
+            }
+            return "Detailed GNSS logging limits IMU logging rate to 4k. " + modes
+        case "gnss-sdr-dev":
+            return "This receiver limits IMU logging rate to 4k. " + modes + " It logs the same either way."
         case let r? where !r.isEmpty:
             return modes + " This receiver logs the same either way."
         default:
-            return modes + " On a mosaic-G5, Detailed limits IMU logging to 4k."
+            return modes + " With a mosaic-G5 or PX100, Detailed limits IMU logging rate to 4k."
         }
     }
 }

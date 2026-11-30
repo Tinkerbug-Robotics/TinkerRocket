@@ -103,20 +103,28 @@ final class GnssLogSettingTests: XCTestCase {
         XCTAssertEqual(rocket.rocketConfig?.gnssLogSetting, RocketProfile.gnssLogReduced)
     }
 
-    // MARK: - The caption (user 2026-11-30: the receiver's rate limit first, then the two modes)
+    // MARK: - The caption (user 2026-11-30: the selected setting's IMU limit first, then the two modes)
 
-    func testTheCaptionPutsAReceiversRateLimitFirst() {
-        let modes = "Detailed logs all of the receiver\u{2019}s data. Reduced logs its raw measurements once a second."
-        XCTAssertEqual(GnssLogCopy.caption(receiver: "mosaic-G5"),
-                       "Detailed limits IMU logging to 4k. " + modes)
-        XCTAssertEqual(GnssLogCopy.caption(receiver: "PX1105R"),
-                       "This receiver limits IMU logging to 4k. " + modes + " It logs the same either way.")
-        XCTAssertEqual(GnssLogCopy.caption(receiver: "gnss-sdr-dev"),
-                       "This receiver limits IMU logging to 4k. " + modes + " It logs the same either way.")
-        XCTAssertEqual(GnssLogCopy.caption(receiver: "u-blox"),
-                       modes + " This receiver logs the same either way.")
-        XCTAssertEqual(GnssLogCopy.caption(receiver: nil),
-                       modes + " On a mosaic-G5, Detailed limits IMU logging to 4k.")
-        XCTAssertEqual(GnssLogCopy.caption(receiver: ""), GnssLogCopy.caption(receiver: nil))
+    func testTheCaptionLeadsWithTheSelectedSettingsLimit() {
+        let modes = GnssLogCopy.modes
+        let detailed = RocketProfile.gnssLogDetailed, reduced = RocketProfile.gnssLogReduced
+        for receiver in ["mosaic-G5", "PX1105R"] {
+            XCTAssertEqual(GnssLogCopy.caption(receiver: receiver, setting: detailed, reaches8k: true),
+                           "Detailed GNSS logging limits IMU logging rate to 4k. " + modes, receiver)
+            XCTAssertEqual(GnssLogCopy.caption(receiver: receiver, setting: reduced, reaches8k: true),
+                           "Reduced GNSS logging allows IMU logging rate up to 8k. " + modes, receiver)
+            // A board whose own top is 4k: Reduced unlocks nothing to name.
+            XCTAssertEqual(GnssLogCopy.caption(receiver: receiver, setting: reduced, reaches8k: false), modes, receiver)
+        }
+        for setting in [detailed, reduced] {
+            XCTAssertEqual(GnssLogCopy.caption(receiver: "gnss-sdr-dev", setting: setting, reaches8k: false),
+                           "This receiver limits IMU logging rate to 4k. " + modes + " It logs the same either way.")
+            XCTAssertEqual(GnssLogCopy.caption(receiver: "u-blox", setting: setting, reaches8k: true),
+                           modes + " This receiver logs the same either way.")
+            XCTAssertEqual(GnssLogCopy.caption(receiver: nil, setting: setting, reaches8k: false),
+                           modes + " With a mosaic-G5 or PX100, Detailed limits IMU logging rate to 4k.")
+            XCTAssertEqual(GnssLogCopy.caption(receiver: "", setting: setting, reaches8k: false),
+                           GnssLogCopy.caption(receiver: nil, setting: setting, reaches8k: false))
+        }
     }
 }
