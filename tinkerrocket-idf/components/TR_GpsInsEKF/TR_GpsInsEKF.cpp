@@ -283,7 +283,11 @@ void GpsInsEKF::updateCore(bool use_ahrs_acc,
             mag_valid = (magMagErr_uT_ <= magMagTolFrac_ * magRefTotal_uT_);
             magCalSuspect_ = !mag_valid;
         } else {
-            mag_valid = (mag_sq >= 225.0f && mag_sq <= 6400.0f);
+            // #1788: no reference (a start with no pad datum): the legacy
+            // window, and the calibration itself once the FC says
+            // (setMagCalibration) -- the only test of it left
+            magCalSuspect_ = magCalKnown_ && !magCalApplied_;
+            mag_valid = !magCalSuspect_ && (mag_sq >= 225.0f && mag_sq <= 6400.0f);
         }
     }
 
@@ -1138,6 +1142,9 @@ void GpsInsEKF::setMagReference(const float ned_uT[3]) {
     // total would either disable the mag forever or accept anything.
     magRefValid_ = std::isfinite(magRefTotal_uT_) &&
                    magRefTotal_uT_ > 20.0f && magRefTotal_uT_ < 70.0f;
+    // #1788: a new reference, or none: no verdict until the next sample
+    magCalSuspect_ = false;
+    magMagErr_uT_  = 0.0f;
 }
 
 void GpsInsEKF::magMeasUpdate(const float aMeas[3], const float magMeas[3],

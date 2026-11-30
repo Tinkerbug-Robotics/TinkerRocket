@@ -69,6 +69,7 @@
 #include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
 #include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when guidance comes back (host-tested)
+#include "mag_reference_policy.h"   // #1788: the magnetometer's reference at the pad datum, or none (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
@@ -349,11 +350,11 @@ static bool    mag_cal_verify_active  = false;
 // offsets indefinitely.
 static constexpr int64_t MAG_CAL_VERIFY_DURATION_US = 60'000'000;
 
-#if TR_RAW_GNSS_PRIMARY
 // #1590: a stored hard-iron calibration is what takes the magnetometer's hard
 // iron out now -- the one NVS kept, applied at boot (applyPendingMagOffset),
-// or one a calibration saved or the app pushed since.  The navigation filter
-// takes no heading from the magnetometer without one.  The collector's flag
+// or one a calibration saved or the app pushed since.  The raw filter takes no
+// heading from the magnetometer without one; #1788: nor does GpsInsEKF when it
+// has no field reference (a start with no pad datum), so every build has it.  The collector's flag
 // alone says only that an offset was asked of it this boot: MAG_CAL_START, a
 // failed verify and a retry write zeros, and ending the first calibration a
 // board ever had "restores" zeros.  So zeros, a session still open (sampling
@@ -374,7 +375,6 @@ static bool magHardIronApplied()
     if (!sensor_collector_hw.iis2mdcHardIronOffset(cx, cy, cz)) return false;
     return cx != 0 || cy != 0 || cz != 0;
 }
-#endif
 
 // Gyro zero-rate bias restored from NVS (#132).  Applied to sensor_collector
 // after begin(), alongside the mag offsets, so a stored sensor cal survives
@@ -12423,24 +12423,30 @@ static void loop_fc()
                         // and accepted one whose field direction was 17° wrong.
                         // Until this lands the filter keeps the legacy window,
                         // so a session that never gets a fix is unchanged.
-                        // (A degraded start without a pad datum still takes
-                        // the field at 0 N 0 E here, as it always has: both
-                        // filters then refuse most of the magnetometer's
-                        // samples, the raw filter having no other window.)
+                        // #1788: at the pad datum only. A start with no fix (a
+                        // degraded start with no datum) took the model at the
+                        // datum's zeros, 0 N 0 E, whose 31.8 uT refused every
+                        // sample of a calibrated magnetometer at a mid-latitude
+                        // site and turned the pad card's Mag amber. With no
+                        // datum the reference is none, and both filters keep
+                        // the legacy 15-80 uT window; handed on either way, so
+                        // a reference an earlier start set (a sim's site) is
+                        // cleared (mag_reference_policy.h).
                         {
                             const double dy = (yr >= 2020 && yr <= 2035)
                                 ? decimal_year_for_wmm : (double)TR_GeoMag::WMM_EPOCH;
                             float ref_ned_uT[3];
-                            TR_GeoMag::fieldNED_uT(ref_lat_rad, ref_lon_rad,
-                                                   ref_alt_m, dy, ref_ned_uT);
+                            MagReference::atPad(have_ref_pos, ref_lat_rad, ref_lon_rad,
+                                                ref_alt_m, dy, ref_ned_uT);
                             ekf.setMagReference(ref_ned_uT);
                             ESP_LOGI(TAG, "[EKF] Mag reference %.1f µT "
                                           "(N %.1f E %.1f D %.1f) %s",
                                      (double)ekf.getMagReferenceTotal_uT(),
                                      (double)ref_ned_uT[0], (double)ref_ned_uT[1],
                                      (double)ref_ned_uT[2],
-                                     ekf.getMagReferenceValid() ? "accepted"
-                                                                : "REJECTED");
+                                     !have_ref_pos ? "none: no pad datum, the 15-80 µT window"
+                                     : ekf.getMagReferenceValid() ? "accepted"
+                                                                  : "REJECTED");
                         }
                     }
                     ekf_initialized = true;
@@ -12514,16 +12520,15 @@ static void loop_fc()
                 // with the IMU alone that drifted a median 14 m/s by admission.
                 ekf.setGnssVerticalHeldOut(
                     !GnssAscentGate::gnssVerticalToEkf(gnss_admit_state));
-#if TR_RAW_GNSS_PRIMARY
                 // #1590: whether the magnetometer's hard iron is out rides
                 // each sample to the raw filter, which takes no heading from
                 // one without: a stored calibration applied, or a sensor
                 // sim's field -- the truth's.  The rig replay (TR_SIM_REPLAY
                 // builds) is a sim from boot (startReplay), its field the
                 // flight's attitude in the field the pad's model gives.
-                RAW_NAV_WHEN(RAW_ON)
+                // #1788: and to GpsInsEKF, which with no field reference (a
+                // start with no pad datum) takes the same rule
                 ekf.setMagCalibration(magHardIronApplied(), sensor_collector.isSimActive());
-#endif
                 // #1762: a degraded start's filter takes no fix from a
                 // receiver that answers (its 0 N 0 E is no place to fuse one
                 // at): it is handed a fix with time 0, which it skips as it
@@ -17580,7 +17585,9 @@ static void loop_fc()
             // A present, fresh magnetometer whose field magnitude does not match
             // the model is not healthy — it is uncalibrated, and it will not be
             // fused.  Amber, on the pad, where it can still be fixed.
-            if (mag_st == SH_OK && ekf.getMagReferenceValid() && ekf.getMagCalSuspect()) {
+            // #1788: with no model (a start with no pad datum) cal-suspect is
+            // the calibration itself, no stored hard iron: not fused either.
+            if (mag_st == SH_OK && ekf.getMagCalSuspect()) {
                 mag_st = SH_DEGRADED;
             }
             // #1773: the board's MMC5983MA wanted but not brought up is a

@@ -1283,6 +1283,59 @@ TEST(RawGnssShadow, ACalibratedMagnetometerIsAHeading)
     EXPECT_LT(headingSigmaDeg(sh), 5.0);
 }
 
+TEST(RawGnssShadow, WithNoModelACalibratedMagnetometerIsStillAHeading)
+{
+    // #1788: a start with no pad datum hands the raw filter no model (the
+    // seed's field_ut 0, no dip). A calibrated magnetometer inside GpsInsEKF's
+    // legacy 15-80 uT window is a heading, as with the model; before, the
+    // start handed on the model at 0 N 0 E (31.8 uT, -30.2 deg of dip) and
+    // every sample here failed its size (counted by the first gate it fails).
+    for (bool fixed : {false, true})
+    {
+        RailPad pad;
+        pad.seed.field_ut = fixed ? 0.0f : 31.8f;
+        pad.seed.dip_rad = fixed ? 0.0f : float(-30.2 * kPi / 180.0);
+        pad.seed.have_dip = fixed ? 0 : 1;
+        const float none[3] = {};
+        RawGnssShadow sh(primaryCfg());
+        pad.run(sh, kT0, 5.0, none, [](double) { return gnss_raw::kShadowMagCalibrated; });
+        if (fixed)
+        {
+            EXPECT_GE(sh.stats().mag_fused, 245u);
+            EXPECT_EQ(sh.stats().mag_suspect, 0u);
+            EXPECT_EQ(sh.stats().mag_dip, 0u);
+            EXPECT_NEAR(headingErrDeg(sh, pad.q_true), 0.0, 1.0);
+        }
+        else
+        {
+            EXPECT_EQ(sh.stats().mag_fused, 0u) << "before: the model at 0 N 0 E";
+            EXPECT_GE(sh.stats().mag_suspect, 245u);
+        }
+    }
+}
+
+TEST(RawGnssShadow, WithNoModelAFieldOutsideTheLegacyWindowIsNoHeading)
+{
+    // #1788: with no model, a field no Earth gives is still refused: a hard
+    // iron along the field that doubles it, to 100.6 uT, past the window's 80,
+    // or leaves a fifth of it, 10.1 uT, short of its 15
+    for (double scale : {2.0, 0.2})
+    {
+        RailPad pad;
+        pad.seed.field_ut = 0.0f;
+        pad.seed.dip_rad = 0.0f;
+        pad.seed.have_dip = 0;
+        const double h_ned[3] = {(scale - 1.0) * pad.b_ned[0], (scale - 1.0) * pad.b_ned[1],
+                                 (scale - 1.0) * pad.b_ned[2]};
+        float h[3];
+        pad.hardIron(h_ned, h);
+        RawGnssShadow sh(primaryCfg());
+        pad.run(sh, kT0, 5.0, h, [](double) { return gnss_raw::kShadowMagCalibrated; });
+        EXPECT_EQ(sh.stats().mag_fused, 0u) << scale;
+        EXPECT_GE(sh.stats().mag_suspect, 245u) << scale;   // counted as off the size
+    }
+}
+
 TEST(RawGnssShadow, ACalibrationAppliedWhileItRunsCountsFromItsFirstSample)
 {
     // Each sample carries whether its hard iron is out, so a calibration the
