@@ -19,7 +19,7 @@
 //  RocketProfile — the complete GUI-editable set — NOT the flight
 //  FlightSettingsData snapshot.  The two are non-overlapping supersets by
 //  design: app-only recovery fields (drogueRateFps, mainRateFps,
-//  mainDeployAltAglFt, ballisticDragK, notes, waypoint metadata) never reach
+//  mainDeployAltAglFt, notes, waypoint metadata) never reach
 //  the flight .bin, and snapshot-only fields (d_lpf_hz, gain-schedule params,
 //  roll_rate_set_point, IMU full-scales) aren't part of the editable profile.
 //  So a field "missing from the export" is intended, not an omission.
@@ -87,11 +87,23 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var notes: String = ""
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
-    /// Hardware ID of the last flight computer this profile was applied to.
-    /// Drives a soft pre-select so connecting a known rocket lands on the
-    /// profile last flown on it.  The user always confirms — no auto-apply
-    /// without a selected active profile.
+    /// The board this settings set is for (docs/plans/rockets-and-devices.md).
+    /// nil = the rocket's starting settings, used for the first board added to
+    /// it. Not exclusive: a board has a settings set in each rocket it flies
+    /// in, but at most one per rocket. (The key predates rockets, when it was
+    /// the one profile bound to a board.)
     var lastUsedUnitID: String? = nil
+    /// The rocket this settings set belongs to. nil only on a profile written
+    /// before rockets existed, until RocketProfileStore migrates it.
+    var rocketId: UUID? = nil
+    /// Config groups (ConfigGroup raw names) edited while the board was not
+    /// connected in this rocket, or owed after the board moved here: sent the
+    /// next time it connects in this rocket, and kept against its readback.
+    var pendingGroups: [String] = []
+    /// When these settings were last read from or sent to the board. nil =
+    /// never: they hold only defaults, so moving the board here reads the
+    /// board rather than overwriting it with them.
+    var boardReadAt: Date? = nil
 
     // MARK: Rocket toggles
     var servoControlEnabled: Bool = true
@@ -315,11 +327,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var mainRateFps: Double = 12.0
     /// Altitude AGL at which the main pyro fires (drogue→main transition).
     var mainDeployAltAglFt: Double = 700.0
-    /// Quadratic drag coefficient k (1/m) for the coast-to-apogee ballistic
-    /// propagation.  Default 5e-4 ≈ terminal velocity ~140 m/s, in the
-    /// ballpark for typical 54–65 mm airframes.  Operator can refine in
-    /// the rocket-edit UI.
-    var ballisticDragK: Double = 5e-4
+    // (ballisticDragK was dropped 2026-11-27: the coast uses coastDragK.
+    // Files that still carry the key decode with it ignored.)
 
     // MARK: Calibration (per physical airframe / board)
     var magCal: MagCalData? = nil
@@ -405,6 +414,9 @@ extension RocketProfile {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? defaults.createdAt
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? defaults.updatedAt
         lastUsedUnitID = try c.decodeIfPresent(String.self, forKey: .lastUsedUnitID)
+        rocketId = try c.decodeIfPresent(UUID.self, forKey: .rocketId)
+        pendingGroups = try c.decodeIfPresent([String].self, forKey: .pendingGroups) ?? []
+        boardReadAt = try c.decodeIfPresent(Date.self, forKey: .boardReadAt)
 
         servoControlEnabled = try c.decodeIfPresent(Bool.self, forKey: .servoControlEnabled) ?? defaults.servoControlEnabled
         gainScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .gainScheduleEnabled) ?? defaults.gainScheduleEnabled
@@ -504,7 +516,6 @@ extension RocketProfile {
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? defaults.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? defaults.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? defaults.mainDeployAltAglFt
-        ballisticDragK = try c.decodeIfPresent(Double.self, forKey: .ballisticDragK) ?? defaults.ballisticDragK
 
         magCal = try c.decodeIfPresent(MagCalData.self, forKey: .magCal)
         sensorCal = try c.decodeIfPresent(SensorCalData.self, forKey: .sensorCal)

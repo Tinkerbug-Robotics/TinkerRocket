@@ -129,4 +129,26 @@ class AppEditionTest {
         assertEquals(listOf("v10", null, "m2"), boards("flight_computer", AppEdition.DEV, "v10"))
         assertEquals(setOf<String?>("m2", "v10"), boards("out_computer", AppEdition.DEV).toSet())
     }
+
+    /** User 2026-11-30: the Beetle flies its built-in antenna offset, so there is no setting for it. */
+    @Test
+    fun `the antenna offset setting is never shown for a Beetle`() {
+        for (board in listOf(BoardFamily.BEETLE, BoardFamily.MANTIS, null)) {
+            assertFalse(AppFeatures(AppEdition.STORE, board).antennaOffsetSetting, "$board")
+        }
+        assertFalse(AppFeatures(AppEdition.DEV, BoardFamily.BEETLE).antennaOffsetSetting)
+        assertTrue(AppFeatures(AppEdition.DEV, BoardFamily.MANTIS).antennaOffsetSetting)
+        assertTrue(AppFeatures(AppEdition.DEV, null).antennaOffsetSetting)
+    }
+
+    /** User 2026-11-30: no Rail Current card without a camera or fins. */
+    @Test
+    fun `the rail current card follows the camera and the fins`() {
+        for (board in listOf(BoardFamily.BEETLE, BoardFamily.MANTIS, null)) {
+            assertFalse(AppFeatures(AppEdition.STORE, board).railCurrent, "$board")
+        }
+        assertFalse(AppFeatures(AppEdition.DEV, BoardFamily.BEETLE).railCurrent)
+        assertTrue(AppFeatures(AppEdition.DEV, BoardFamily.MANTIS).railCurrent)
+        assertTrue(AppFeatures(AppEdition.DEV, null).railCurrent)
+    }
 }

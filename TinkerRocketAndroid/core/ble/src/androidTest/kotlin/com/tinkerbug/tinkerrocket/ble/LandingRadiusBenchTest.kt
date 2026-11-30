@@ -205,12 +205,12 @@ class LandingRadiusBenchTest {
                     val nominal = LandingCast.simulateAscentThenDescent(
                         startLat = lat, startLon = lon, currentAltAglFt = altFt,
                         velE = ve.toDouble(), velN = vn.toDouble(), velU = vu,
-                        profile = profile, dragK = profile.ballisticDragK, wind = null,
+                        profile = profile, dragK = LandingCast.COAST_DRAG_K, wind = null,
                     ).first.lastOrNull()
                     val spread = LandingCast.ascentVelocitySpreadMeters(
                         startLat = lat, startLon = lon, currentAltAglFt = altFt,
                         velE = ve.toDouble(), velN = vn.toDouble(), velU = vu,
-                        profile = profile, dragK = profile.ballisticDragK, wind = null,
+                        profile = profile, dragK = LandingCast.COAST_DRAG_K, wind = null,
                         nominalLanding = nominal, disagreementMps = r.disagreementMps,
                     )
                     if (spread > maxSpread) maxSpread = spread

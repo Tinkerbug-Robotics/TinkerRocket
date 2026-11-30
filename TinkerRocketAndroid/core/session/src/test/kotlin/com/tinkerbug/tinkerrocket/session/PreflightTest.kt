@@ -12,10 +12,11 @@ import kotlin.test.assertTrue
 import kotlin.test.assertNotNull
 
 /**
- * Pre-flight checklist: effective-list composition (live master template +
- * per-rocket diff), auto-step evaluation, progress rollup, the iOS-schema
- * JSON codec, and the file-per-entity store.  Twin of the iOS
- * PreflightChecklistTests / PreflightStoreTests.
+ * Pre-flight checklist: effective-list composition (the Step Menu + each
+ * rocket's assigned steps, and the pre-Step-Menu read the migration uses),
+ * auto-step evaluation, progress rollup, the iOS-schema JSON codec, and the
+ * file-per-entity store.  Twin of the iOS PreflightChecklistTests /
+ * PreflightStoreTests.
  */
 class PreflightTest {
 
@@ -116,6 +117,63 @@ class PreflightTest {
         )
     }
 
+    /**
+     * Nothing assigned (no config, or checked state only): no steps once the
+     * Step Menu migration ran; before it, the whole menu.
+     */
+    @Test
+    fun effectiveList_nothingAssigned_isEmptyOnceMigrated() {
+        val before = PreflightMaster(items = listOf(manual("A"), manual("B")), updatedAtMs = 0)
+        val after = before.copy(stepMenuMigrated = true)
+        val checkedOnly = PreflightRocketConfig(
+            profileId = UUID.randomUUID(),
+            checked = mapOf(before.items[0].id.toString().uppercase() to 1L),
+            updatedAtMs = 0,
+        )
+        for (config in listOf(null, checkedOnly)) {
+            assertTrue(PreflightChecklist.effectiveItems(after, config).isEmpty())
+            assertEquals(
+                listOf("A", "B"),
+                PreflightChecklist.unassignedItems(after, config).map { it.title },
+            )
+            assertEquals(
+                listOf("A", "B"),
+                PreflightChecklist.effectiveItems(before, config).map { it.title },
+            )
+        }
+        // Assigned steps read the same either side of the marker.
+        val assigned = checkedOnly.copy(assignedIds = listOf(before.items[1].id))
+        assertEquals(listOf("B"), PreflightChecklist.effectiveItems(after, assigned).map { it.title })
+        assertEquals(listOf("B"), PreflightChecklist.effectiveItems(before, assigned).map { it.title })
+    }
+
+    @Test
+    fun effectiveList_assignedIdsInOrderSkippingGoneStepsAndRepeats() {
+        val a = manual("A")
+        val b = manual("B")
+        val c = manual("C")
+        val master = PreflightMaster(items = listOf(a, b, c), updatedAtMs = 0)
+        val config = PreflightRocketConfig(
+            profileId = UUID.randomUUID(),
+            assignedIds = listOf(c.id, UUID.randomUUID(), a.id, c.id),
+            updatedAtMs = 0,
+        )
+        assertEquals(
+            listOf("C", "A"),
+            PreflightChecklist.effectiveItems(master, config).map { it.title },
+        )
+        assertEquals(
+            listOf("B"),
+            PreflightChecklist.unassignedItems(master, config).map { it.title },
+        )
+        // An empty assigned list is a rocket customized to no steps, not "the menu".
+        assertTrue(
+            PreflightChecklist.effectiveItems(master, config.copy(assignedIds = emptyList()))
+                .isEmpty(),
+        )
+    }
+
+    /** Pre-Step-Menu read (what the load-time migration materializes). */
     @Test
     fun effectiveList_excludesDisabledAndAppendsExtras() {
         val a = manual("A")
@@ -147,7 +205,7 @@ class PreflightTest {
         )
     }
 
-    // ── Per-rocket ordering ──────────────────────────────────────────────
+    // ── Pre-Step-Menu ordering (read only to migrate) ────────────────────
 
     @Test
     fun orderedIds_reorderAndInterleaveTheEffectiveList() {
@@ -437,6 +495,22 @@ class PreflightTest {
         )
         val decoded = PreflightCodec.decodeMaster(PreflightCodec.encodeMaster(master), 0)
         assertEquals(master, decoded)
+        val migrated = master.copy(stepMenuMigrated = true)
+        assertEquals(migrated, PreflightCodec.decodeMaster(PreflightCodec.encodeMaster(migrated), 0))
+    }
+
+    @Test
+    fun decode_stepMenuMigratedIsLenient() {
+        fun marker(value: String?) = PreflightCodec.decodeMaster(
+            if (value == null) """{"items":[],"updatedAt":0}"""
+            else """{"items":[],"updatedAt":0,"stepMenuMigrated":$value}""",
+            0,
+        )!!.stepMenuMigrated
+        assertFalse(marker(null), "absent: the migration has not run")
+        assertTrue(marker("true"))
+        assertFalse(marker("false"))
+        assertFalse(marker("\"maybe\""))
+        assertFalse(marker("[1]"))
     }
 
     @Test
@@ -444,6 +518,7 @@ class PreflightTest {
         val extra = manual("rail buttons")
         val config = PreflightRocketConfig(
             profileId = UUID.randomUUID(),
+            assignedIds = listOf(UUID.randomUUID(), extra.id),
             disabledMasterIds = listOf(UUID.randomUUID()),
             extraItems = listOf(extra),
             orderedIds = listOf(extra.id, UUID.randomUUID()),
@@ -452,6 +527,37 @@ class PreflightTest {
         )
         val decoded = PreflightCodec.decodeConfig(PreflightCodec.encodeConfig(config), 0)
         assertEquals(config, decoded)
+    }
+
+    @Test
+    fun config_nullAssignedIdsIsOmittedAndEmptyIsKept() {
+        val untouched = PreflightRocketConfig(profileId = UUID.randomUUID(), updatedAtMs = 0)
+        val text = PreflightCodec.encodeConfig(untouched)
+        assertFalse(text.contains("assignedIds"), "nil keys are omitted, as iOS Codable does")
+        assertNull(PreflightCodec.decodeConfig(text, 0)!!.assignedIds)
+
+        val none = untouched.copy(assignedIds = emptyList())
+        assertEquals(
+            emptyList(),
+            PreflightCodec.decodeConfig(PreflightCodec.encodeConfig(none), 0)!!.assignedIds,
+        )
+    }
+
+    @Test
+    fun decode_assignedIdsIsLenientPerElement() {
+        val json = """
+            {"profileId":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+             "assignedIds":["not-a-uuid",42,"11111111-2222-3333-4444-555555555555"],
+             "updatedAt":0}
+        """.trimIndent()
+        val config = PreflightCodec.decodeConfig(json, 0)!!
+        assertEquals(
+            listOf(UUID.fromString("11111111-2222-3333-4444-555555555555")),
+            config.assignedIds,
+        )
+        // Not an array at all: read as never customized, not as an empty list.
+        val garbage = """{"profileId":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE","assignedIds":"x"}"""
+        assertNull(PreflightCodec.decodeConfig(garbage, 0)!!.assignedIds)
     }
 
     /** An iOS-written file (Apple-epoch dates, uppercase UUIDs) decodes. */
@@ -467,6 +573,8 @@ class PreflightTest {
         """.trimIndent()
         val config = PreflightCodec.decodeConfig(json, 0)!!
         assertEquals("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", config.profileId.toString().uppercase())
+        assertNull(config.assignedIds, "a pre-Step-Menu file has no assignedIds")
+        assertTrue(config.needsStepMenuMigration)
         assertEquals(listOf("Rail buttons"), config.extraItems.map { it.title })
         assertTrue(config.isChecked(UUID.fromString("99999999-8888-7777-6666-555555555555")))
         // 776587200 s after 2001-01-01 = 2025-08-11T06:40:00Z.
@@ -506,9 +614,20 @@ class PreflightStoreTest {
 
     private fun makeStore() = PreflightStore(dir, nowMs = { clock++ })
 
+    /** A store past the one-time Step Menu migration, as the app runs. */
+    private fun makeMigratedStore(rocketIds: List<UUID> = emptyList()) =
+        makeStore().also { it.migrateToStepMenu(rocketIds) }
+
+    private fun titles(store: PreflightStore, rocket: UUID) =
+        store.effectiveItems(rocket).map { it.title }
+
+    private fun configFile(rocket: UUID) = File(dir, "${rocket.toString().uppercase()}.json")
+
+    // ── Step Menu ────────────────────────────────────────────────────────
+
     @Test
     fun masterAddEditDeletePersists() {
-        val store = makeStore()
+        val store = makeMigratedStore()
         val item = store.addMasterItem(manualItem("Wadding"))
         store.updateMasterItem(item.id) { it.copy(title = "Recovery wadding") }
 
@@ -519,177 +638,425 @@ class PreflightStoreTest {
         assertTrue(makeStore().master.value.items.isEmpty())
     }
 
+    /** A drag's drop index minus its pickup index, one or several slots. */
     @Test
-    fun masterMovePersistsOrder() {
-        val store = makeStore()
+    fun masterMove_dragReordersAndPersists() {
+        val store = makeMigratedStore()
         val a = store.addMasterItem(manualItem("A"))
         store.addMasterItem(manualItem("B"))
-        val c = store.addMasterItem(manualItem("C"))
-        store.moveMasterItem(a.id, delta = +1)
-        store.moveMasterItem(a.id, delta = +1)
-        assertEquals(listOf("B", "C", "A"), makeStore().master.value.items.map { it.title })
-        // Out-of-range and unknown ids are no-ops, not crashes.
-        store.moveMasterItem(a.id, delta = +1)
-        store.moveMasterItem(c.id, delta = -5)
+        store.addMasterItem(manualItem("C"))
+        val d = store.addMasterItem(manualItem("D"))
+        store.moveMasterItem(a.id, delta = +3)
+        assertEquals(listOf("B", "C", "D", "A"), makeStore().master.value.items.map { it.title })
+        store.moveMasterItem(d.id, delta = -2)
+        assertEquals(listOf("D", "B", "C", "A"), makeStore().master.value.items.map { it.title })
+        store.moveMasterItem(a.id, delta = -1)
+        assertEquals(listOf("D", "B", "A", "C"), makeStore().master.value.items.map { it.title })
+        // Past either end, and unknown ids, are no-ops.
+        store.moveMasterItem(d.id, delta = -1)
+        store.moveMasterItem(a.id, delta = +2)
         store.moveMasterItem(UUID.randomUUID(), delta = -1)
-        assertEquals(listOf("B", "C", "A"), makeStore().master.value.items.map { it.title })
+        assertEquals(listOf("D", "B", "A", "C"), makeStore().master.value.items.map { it.title })
     }
 
-    @Test
-    fun deleteMasterItemScrubsRocketDiffs() {
-        val store = makeStore()
-        val item = store.addMasterItem(manualItem("A"))
-        val rocket = UUID.randomUUID()
-        store.setMasterItem(item.id, enabled = false, profileId = rocket)
-        store.setChecked(item.id, checked = true, profileId = rocket)
-
-        store.deleteMasterItem(item.id)
-        val config = makeStore().config(rocket)!!
-        assertTrue(config.disabledMasterIds.isEmpty())
-        assertTrue(config.checked.isEmpty())
-    }
+    // ── A rocket's checklist ─────────────────────────────────────────────
 
     @Test
-    fun rocketConfigDiffAndEffectiveList() {
-        val store = makeStore()
+    fun newRocket_hasNoSteps() {
+        val store = makeMigratedStore()
         val a = store.addMasterItem(manualItem("A"))
         store.addMasterItem(manualItem("B"))
-        val rocket = UUID.randomUUID()
-
-        store.setMasterItem(a.id, enabled = false, profileId = rocket)
-        store.addExtraItem(manualItem("Rail buttons"), rocket)
+        val noConfig = UUID.randomUUID()
+        val onlyChecks = UUID.randomUUID()
+        store.setChecked(a.id, checked = true, profileId = onlyChecks)
 
         val reloaded = makeStore()
-        assertEquals(
-            listOf("B", "Rail buttons"),
-            reloaded.effectiveItems(rocket).map { it.title },
-        )
-        reloaded.setMasterItem(a.id, enabled = true, profileId = rocket)
-        assertEquals(
-            listOf("A", "B", "Rail buttons"),
-            reloaded.effectiveItems(rocket).map { it.title },
-        )
-        // An untouched rocket just sees the master.
-        assertEquals(
-            listOf("A", "B"),
-            reloaded.effectiveItems(UUID.randomUUID()).map { it.title },
-        )
+        for (rocket in listOf(noConfig, onlyChecks)) {
+            assertTrue(titles(reloaded, rocket).isEmpty())
+            assertEquals(listOf("A", "B"), reloaded.unassignedItems(rocket).map { it.title })
+        }
+        // A step added to the menu later is not added to it either.
+        reloaded.addMasterItem(manualItem("C"))
+        assertTrue(titles(reloaded, noConfig).isEmpty())
     }
 
+    /** Before the migration has run, nothing assigned still reads the old way. */
     @Test
-    fun disablingMasterItemDropsItsCheck() {
+    fun beforeTheMigration_anUntouchedRocketReadsAsTheWholeMenu() {
         val store = makeStore()
         val a = store.addMasterItem(manualItem("A"))
+        val b = store.addMasterItem(manualItem("B"))
         val rocket = UUID.randomUUID()
-        store.setChecked(a.id, checked = true, profileId = rocket)
-        assertTrue(store.isChecked(a.id, rocket))
-
-        store.setMasterItem(a.id, enabled = false, profileId = rocket)
-        // Re-including later must come back UNCHECKED — stale evidence.
-        store.setMasterItem(a.id, enabled = true, profileId = rocket)
-        assertFalse(store.isChecked(a.id, rocket))
+        assertFalse(store.master.value.stepMenuMigrated)
+        assertEquals(listOf("A", "B"), titles(store, rocket))
+        // Its first edit starts from that list.
+        store.unassign(b.id, rocket)
+        assertEquals(listOf(a.id), store.config(rocket)!!.assignedIds)
     }
 
     @Test
-    fun moveEffectiveItemInterleavesExtrasAndPersists() {
-        val store = makeStore()
-        store.addMasterItem(manualItem("A"))
-        store.addMasterItem(manualItem("B"))
-        val rocket = UUID.randomUUID()
-        val extra = store.addExtraItem(manualItem("Extra"), rocket)
-
-        // [A, B, Extra] → move Extra between the master steps.
-        store.moveEffectiveItem(rocket, extra.id, delta = -1)
-        assertEquals(
-            listOf("A", "Extra", "B"),
-            makeStore().effectiveItems(rocket).map { it.title },
-        )
-        // Other rockets keep the default order, and a new master step
-        // appends after the custom-ordered block.
-        assertEquals(listOf("A", "B"), store.effectiveItems(UUID.randomUUID()).map { it.title })
+    fun assign_appendsToTheEnd() {
+        val store = makeMigratedStore()
+        val a = store.addMasterItem(manualItem("A"))
+        val b = store.addMasterItem(manualItem("B"))
         store.addMasterItem(manualItem("C"))
-        assertEquals(
-            listOf("A", "Extra", "B", "C"),
-            store.effectiveItems(rocket).map { it.title },
-        )
-        // Unknown ids and out-of-range deltas are no-ops.
-        store.moveEffectiveItem(rocket, UUID.randomUUID(), delta = +1)
-        store.moveEffectiveItem(rocket, extra.id, delta = -5)
-        assertEquals(
-            listOf("A", "Extra", "B", "C"),
-            store.effectiveItems(rocket).map { it.title },
-        )
+        val rocket = UUID.randomUUID()
+
+        store.assign(b.id, rocket)
+        store.assign(a.id, rocket)
+        assertEquals(listOf("B", "A"), titles(makeStore(), rocket))
+        assertEquals(listOf("C"), store.unassignedItems(rocket).map { it.title })
+
+        // Twice, or a step not in the menu: no-ops, and nothing is written
+        // for a rocket that has no config yet.
+        store.assign(a.id, rocket)
+        store.assign(UUID.randomUUID(), rocket)
+        assertEquals(listOf(b.id, a.id), makeStore().config(rocket)!!.assignedIds)
+        val other = UUID.randomUUID()
+        store.assign(UUID.randomUUID(), other)
+        assertNull(store.config(other))
+        assertFalse(configFile(other).exists())
+    }
+
+    /** Drag reorder: a drop index minus the pickup index, within bounds. */
+    @Test
+    fun moveAssigned_dragReordersWithinBounds() {
+        val store = makeMigratedStore()
+        val steps = listOf("A", "B", "C", "D").map { store.addMasterItem(manualItem(it)) }
+        val (a, b, _, d) = steps
+        val rocket = UUID.randomUUID()
+        steps.forEach { store.assign(it.id, rocket) }
+
+        store.moveAssigned(a.id, delta = +3, rocketId = rocket)
+        assertEquals(listOf("B", "C", "D", "A"), titles(store, rocket))
+        store.moveAssigned(a.id, delta = -2, rocketId = rocket)
+        assertEquals(listOf("B", "A", "C", "D"), titles(makeStore(), rocket))
+        store.moveAssigned(b.id, delta = +1, rocketId = rocket)
+        assertEquals(listOf("A", "B", "C", "D"), titles(makeStore(), rocket))
+
+        // Past either end, and unknown ids, are no-ops.
+        store.moveAssigned(a.id, delta = -1, rocketId = rocket)
+        store.moveAssigned(d.id, delta = +1, rocketId = rocket)
+        store.moveAssigned(b.id, delta = +5, rocketId = rocket)
+        store.moveAssigned(UUID.randomUUID(), delta = +1, rocketId = rocket)
+        assertEquals(listOf("A", "B", "C", "D"), titles(makeStore(), rocket))
+
+        // The menu keeps its own order.
+        assertEquals(listOf("A", "B", "C", "D"), store.master.value.items.map { it.title })
     }
 
     @Test
-    fun excludedStepKeepsItsSlotWhenReIncluded() {
-        val store = makeStore()
+    fun unassign_removesFromThisRocketOnly() {
+        val store = makeMigratedStore()
         val a = store.addMasterItem(manualItem("A"))
-        store.addMasterItem(manualItem("B"))
+        val b = store.addMasterItem(manualItem("B"))
         val rocket = UUID.randomUUID()
-        store.moveEffectiveItem(rocket, a.id, delta = +1)   // [B, A]
+        val other = UUID.randomUUID()
+        for (r in listOf(rocket, other)) {
+            store.assign(a.id, r)
+            store.assign(b.id, r)
+            store.setChecked(a.id, checked = true, profileId = r)
+        }
 
-        store.setMasterItem(a.id, enabled = false, profileId = rocket)
-        assertEquals(listOf("B"), store.effectiveItems(rocket).map { it.title })
-        store.setMasterItem(a.id, enabled = true, profileId = rocket)
-        assertEquals(listOf("B", "A"), store.effectiveItems(rocket).map { it.title })
-    }
+        store.unassign(a.id, rocket)
+        val reloaded = makeStore()
+        assertEquals(listOf("B"), titles(reloaded, rocket))
+        assertEquals(listOf("A"), reloaded.unassignedItems(rocket).map { it.title })
+        assertFalse(reloaded.isChecked(a.id, rocket), "its check goes with it")
+        // It stays in the Step Menu and on every other rocket, checked there.
+        assertEquals(listOf("A", "B"), reloaded.master.value.items.map { it.title })
+        assertEquals(listOf("A", "B"), titles(reloaded, other))
+        assertTrue(reloaded.isChecked(a.id, other))
 
-    /** The review-found hazard: a move must NOT erase an excluded step's slot. */
-    @Test
-    fun reorderWhileExcludedKeepsTheRememberedSlot() {
-        val store = makeStore()
-        val a = store.addMasterItem(manualItem("A"))
-        store.addMasterItem(manualItem("B"))
-        val c = store.addMasterItem(manualItem("C"))
-        val rocket = UUID.randomUUID()
-        store.moveEffectiveItem(rocket, c.id, delta = -1)   // [A, C, B]
-
-        store.setMasterItem(a.id, enabled = false, profileId = rocket)
-        assertEquals(listOf("C", "B"), store.effectiveItems(rocket).map { it.title })
-        // Reorder WHILE A is excluded — A's first-place slot must survive.
-        store.moveEffectiveItem(rocket, c.id, delta = +1)   // visible [B, C]
-        store.setMasterItem(a.id, enabled = true, profileId = rocket)
-        assertEquals(
-            listOf("A", "B", "C"),
-            makeStore().effectiveItems(rocket).map { it.title },
-        )
-    }
-
-    /** First-ever move must remember master positions of already-excluded steps. */
-    @Test
-    fun firstMoveRemembersExcludedMasterPositions() {
-        val store = makeStore()
-        val a = store.addMasterItem(manualItem("A"))
-        store.addMasterItem(manualItem("B"))
-        val c = store.addMasterItem(manualItem("C"))
-        val rocket = UUID.randomUUID()
-
-        store.setMasterItem(a.id, enabled = false, profileId = rocket)
-        store.moveEffectiveItem(rocket, c.id, delta = -1)   // visible [C, B]
-        store.setMasterItem(a.id, enabled = true, profileId = rocket)
-        // A comes back at its master position (first), not appended last.
-        assertEquals(listOf("A", "C", "B"), store.effectiveItems(rocket).map { it.title })
+        // Assigned again, it comes back at the end and UNCHECKED (stale evidence).
+        reloaded.assign(a.id, rocket)
+        assertEquals(listOf("B", "A"), titles(reloaded, rocket))
+        assertFalse(reloaded.isChecked(a.id, rocket))
     }
 
     @Test
-    fun deleteScrubsOrderedIds() {
-        val store = makeStore()
+    fun deleteMasterItem_cascadesToEveryRocket() {
+        val store = makeMigratedStore()
         val a = store.addMasterItem(manualItem("A"))
-        store.addMasterItem(manualItem("B"))
-        val rocket = UUID.randomUUID()
-        val extra = store.addExtraItem(manualItem("Extra"), rocket)
-        store.moveEffectiveItem(rocket, extra.id, delta = -2)   // [Extra, A, B]
+        val b = store.addMasterItem(manualItem("B"))
+        val assigned = UUID.randomUUID()
+        val onlyChecks = UUID.randomUUID()
+        store.assign(b.id, assigned)
+        store.assign(a.id, assigned)
+        store.setChecked(a.id, checked = true, profileId = assigned)
+        store.setChecked(a.id, checked = true, profileId = onlyChecks)
 
         store.deleteMasterItem(a.id)
-        store.deleteExtraItem(extra.id, rocket)
-        assertEquals(1, makeStore().config(rocket)!!.orderedIds.size)
-        assertEquals(listOf("B"), store.effectiveItems(rocket).map { it.title })
+        val reloaded = makeStore()
+        assertEquals(listOf("B"), reloaded.master.value.items.map { it.title })
+        assertEquals(listOf(b.id), reloaded.config(assigned)!!.assignedIds)
+        assertTrue(reloaded.config(assigned)!!.checked.isEmpty())
+        assertTrue(reloaded.config(onlyChecks)!!.checked.isEmpty())
+        assertNull(reloaded.config(onlyChecks)!!.assignedIds)
     }
+
+    @Test
+    fun laterMenuStep_isNotAddedToAnyRocket() {
+        val store = makeMigratedStore()
+        val a = store.addMasterItem(manualItem("A"))
+        val b = store.addMasterItem(manualItem("B"))
+        val rocket = UUID.randomUUID()
+        store.assign(b.id, rocket)
+        store.assign(a.id, rocket)
+
+        store.addMasterItem(manualItem("C"))
+        val reloaded = makeStore()
+        assertEquals(listOf("B", "A"), titles(reloaded, rocket))
+        assertEquals(listOf("C"), reloaded.unassignedItems(rocket).map { it.title })
+    }
+
+    // ── Migration from the pre-Step-Menu diff ────────────────────────────
+
+    /** Writes a pre-Step-Menu master + configs straight to disk. */
+    private fun writeLegacy(master: PreflightMaster, vararg configs: PreflightRocketConfig) {
+        assertFalse(master.stepMenuMigrated)
+        dir.mkdirs()
+        File(dir, "master.json").writeText(PreflightCodec.encodeMaster(master))
+        for (c in configs) {
+            assertNull(c.assignedIds)
+            configFile(c.profileId).writeText(PreflightCodec.encodeConfig(c))
+        }
+    }
+
+    private fun checkedOnly(rocket: UUID, step: PreflightItem) = PreflightRocketConfig(
+        profileId = rocket,
+        checked = mapOf(step.id.toString().uppercase() to 5_000L),
+        updatedAtMs = 0,
+    )
+
+    private fun menuIds(store: PreflightStore) = store.master.value.items.map { it.id }
+
+    private fun markerOnDisk() =
+        PreflightCodec.decodeMaster(File(dir, "master.json").readText(), 0)!!.stepMenuMigrated
+
+    @Test
+    fun migration_excludedExtrasAndCustomOrder_keepRunOrderAndChecks() {
+        val a = manualItem("A")
+        val b = manualItem("B")
+        val c = manualItem("C")
+        val d = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val x = manualItem("Rail buttons")
+        val y = manualItem("Wadding")
+        val master = PreflightMaster(items = listOf(a, b, c, d), updatedAtMs = 0)
+        val rocket = UUID.randomUUID()
+        val legacy = PreflightRocketConfig(
+            profileId = rocket,
+            disabledMasterIds = listOf(b.id),
+            extraItems = listOf(x, y),
+            orderedIds = listOf(y.id, c.id, a.id, x.id),
+            checked = mapOf(a.id.toString().uppercase() to 5_000L, x.id.toString().uppercase() to 6_000L),
+            updatedAtMs = 0,
+        )
+        val before = PreflightChecklist.effectiveItems(master, legacy)
+        assertEquals(listOf("Wadding", "C", "A", "Rail buttons", "Flight logging active"),
+            before.map { it.title })
+        writeLegacy(master, legacy)
+
+        val store = makeStore()
+        // Until the migration runs, an old-shape config reads the old way.
+        assertEquals(before, store.effectiveItems(rocket))
+        assertTrue(store.config(rocket)!!.needsStepMenuMigration)
+
+        store.migrateToStepMenu(listOf(rocket))
+        // The run order and the checks are what the rocket showed before.
+        assertEquals(before, store.effectiveItems(rocket))
+        assertTrue(store.isChecked(a.id, rocket))
+        assertTrue(store.isChecked(x.id, rocket), "an extra keeps its id, so its check still matches")
+        assertEquals(legacy.checked, store.config(rocket)!!.checked)
+        // The extras joined the Step Menu with their ids, at the end.
+        assertEquals(listOf(a.id, b.id, c.id, d.id, x.id, y.id), menuIds(store))
+        // Excluded B is in the menu but not on the rocket.
+        assertEquals(listOf("B"), store.unassignedItems(rocket).map { it.title })
+
+        // Saved: the config holds assignedIds, old fields cleared; the menu
+        // holds the extras and the marker.
+        val onDisk = PreflightCodec.decodeConfig(configFile(rocket).readText(), 0)!!
+        assertEquals(before.map { it.id }, onDisk.assignedIds)
+        assertTrue(onDisk.disabledMasterIds.isEmpty())
+        assertTrue(onDisk.extraItems.isEmpty())
+        assertTrue(onDisk.orderedIds.isEmpty())
+        assertFalse(onDisk.needsStepMenuMigration)
+        val menuOnDisk = PreflightCodec.decodeMaster(File(dir, "master.json").readText(), 0)!!
+        assertEquals(store.master.value.items, menuOnDisk.items)
+        assertTrue(menuOnDisk.stepMenuMigrated)
+        assertEquals(before, makeStore().effectiveItems(rocket))
+    }
+
+    /**
+     * Untouched rockets (no config, checked-only) get exactly the menu they
+     * showed, whether or not another rocket's extras join it.
+     */
+    @Test
+    fun migration_untouchedRocketsKeepTheMenuTheyShowed() {
+        for (withExtras in listOf(true, false)) {
+            dir.deleteRecursively()
+            val a = manualItem("A")
+            val b = manualItem("B")
+            val x = manualItem("X")
+            val customized = UUID.randomUUID()
+            val onlyChecks = UUID.randomUUID()
+            val noConfig = UUID.randomUUID()
+            writeLegacy(
+                PreflightMaster(items = listOf(a, b), updatedAtMs = 0),
+                PreflightRocketConfig(
+                    profileId = customized,
+                    disabledMasterIds = listOf(a.id),
+                    extraItems = if (withExtras) listOf(x) else emptyList(),
+                    updatedAtMs = 0,
+                ),
+                checkedOnly(onlyChecks, a),
+            )
+            // What they show before.
+            makeStore().let { s ->
+                for (r in listOf(onlyChecks, noConfig)) assertEquals(listOf("A", "B"), titles(s, r))
+            }
+
+            makeMigratedStore(listOf(customized, onlyChecks, noConfig))
+            val reloaded = makeStore()
+            for (rocket in listOf(onlyChecks, noConfig)) {
+                assertEquals(listOf(a.id, b.id), reloaded.config(rocket)!!.assignedIds, "extras=$withExtras")
+                assertEquals(listOf("A", "B"), titles(reloaded, rocket))
+            }
+            assertTrue(reloaded.isChecked(a.id, onlyChecks), "the checks are kept")
+            assertEquals(if (withExtras) listOf("B", "X") else listOf("B"), titles(reloaded, customized))
+            // A step added to the menu later is not added to them.
+            reloaded.addMasterItem(manualItem("C"))
+            assertEquals(listOf("A", "B"), titles(reloaded, noConfig))
+        }
+    }
+
+    /**
+     * Each rocket's order comes from the menu as it was before ANY extras
+     * joined it: one rocket's extras must not land on another customized
+     * rocket as menu steps it never excluded.
+     */
+    @Test
+    fun migration_aRocketDoesNotPickUpAnotherRocketsExtras() {
+        val a = manualItem("A")
+        val b = manualItem("B")
+        val x = manualItem("X")
+        val y = manualItem("Y")
+        val master = PreflightMaster(items = listOf(a, b), updatedAtMs = 0)
+        // Fixed ids: configs migrate in id order, and the rocket with extras
+        // going FIRST is the order that would leak them into the next one.
+        val withExtras = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val excluding = UUID.fromString("FFFFFFFF-0000-0000-0000-000000000002")
+        writeLegacy(
+            master,
+            PreflightRocketConfig(profileId = withExtras, extraItems = listOf(x, y), updatedAtMs = 0),
+            PreflightRocketConfig(profileId = excluding, disabledMasterIds = listOf(a.id), updatedAtMs = 0),
+        )
+
+        val store = makeMigratedStore(listOf(withExtras, excluding))
+        assertEquals(listOf("A", "B", "X", "Y"), titles(store, withExtras))
+        assertEquals(listOf("B"), titles(store, excluding))
+        assertEquals(listOf("A", "X", "Y"), store.unassignedItems(excluding).map { it.title })
+    }
+
+    /** The marker is set, and a rocket created afterwards stays empty across launches. */
+    @Test
+    fun migration_setsTheMarkerAndALaterRocketStaysEmpty() {
+        val a = manualItem("A")
+        writeLegacy(PreflightMaster(items = listOf(a), updatedAtMs = 0))
+        val store = makeMigratedStore()
+        assertTrue(store.master.value.stepMenuMigrated)
+        assertTrue(markerOnDisk())
+
+        // Created after the migration: no config, no steps — next launch too,
+        // when the migration is called again with its id.
+        val later = UUID.randomUUID()
+        assertTrue(titles(store, later).isEmpty())
+        val nextLaunch = makeMigratedStore(listOf(later))
+        assertTrue(titles(nextLaunch, later).isEmpty())
+        assertNull(nextLaunch.config(later))
+        assertFalse(configFile(later).exists())
+        // A step added to the menu keeps the marker.
+        nextLaunch.addMasterItem(manualItem("B"))
+        assertTrue(markerOnDisk())
+    }
+
+    /** A second run, in the same store or after a restart, changes nothing. */
+    @Test
+    fun migration_reRunIsANoOp() {
+        val a = manualItem("A")
+        val x = manualItem("X")
+        val rocket = UUID.randomUUID()
+        val untouched = UUID.randomUUID()
+        writeLegacy(
+            PreflightMaster(items = listOf(a), updatedAtMs = 0),
+            PreflightRocketConfig(profileId = rocket, extraItems = listOf(x), updatedAtMs = 0),
+        )
+        val store = makeMigratedStore(listOf(rocket, untouched))
+        val files = dir.listFiles()!!.filter { it.extension == "json" }
+            .associate { it.name to it.readText() }
+        val configsAfter = store.configs.value
+        val menuAfter = store.master.value
+        // Compared disk to disk: the codec's Apple-epoch dates can read back
+        // a millisecond off what is held in memory.
+        val reloadedAfter = makeStore().configs.value
+
+        store.migrateToStepMenu(listOf(rocket, untouched))
+        val again = makeMigratedStore(listOf(rocket, untouched))
+        assertEquals(configsAfter, store.configs.value)
+        assertEquals(menuAfter, store.master.value)
+        assertEquals(reloadedAfter, again.configs.value)
+        assertEquals(
+            files,
+            dir.listFiles()!!.filter { it.extension == "json" }.associate { it.name to it.readText() },
+            "nothing rewritten",
+        )
+        assertEquals(listOf("A", "X"), titles(again, rocket))
+        assertEquals(listOf("A"), titles(again, untouched))
+    }
+
+    /**
+     * A crash after the menu was saved but before the configs and the marker:
+     * the re-run must not add the extras twice, and must still compute the
+     * orders against the menu as it was before the extras joined.
+     */
+    @Test
+    fun migration_reRunAfterACrashBetweenTheFiles() {
+        val a = manualItem("A")
+        val b = manualItem("B")
+        val x = manualItem("X")
+        val withExtras = UUID.randomUUID()
+        val excluding = UUID.randomUUID()
+        val untouched = UUID.randomUUID()
+        writeLegacy(
+            PreflightMaster(items = listOf(a, b, x), updatedAtMs = 0),   // X already joined
+            PreflightRocketConfig(profileId = withExtras, extraItems = listOf(x), updatedAtMs = 0),
+            PreflightRocketConfig(profileId = excluding, disabledMasterIds = listOf(a.id), updatedAtMs = 0),
+        )
+
+        val store = makeMigratedStore(listOf(withExtras, excluding, untouched))
+        assertEquals(listOf(a.id, b.id, x.id), menuIds(store), "X is not added twice")
+        assertEquals(listOf("A", "B", "X"), titles(store, withExtras))
+        assertEquals(listOf("B"), titles(store, excluding))
+        assertEquals(listOf("A", "B"), titles(store, untouched))
+    }
+
+    /** An empty menu: untouched rockets showed nothing, and no file is written for them. */
+    @Test
+    fun migration_withAnEmptyMenu_writesNoFileForUntouchedRockets() {
+        val untouched = UUID.randomUUID()
+        val store = makeMigratedStore(listOf(untouched))
+        assertTrue(markerOnDisk())
+        assertNull(store.config(untouched))
+        assertFalse(configFile(untouched).exists())
+        store.addMasterItem(manualItem("A"))
+        assertTrue(titles(makeStore(), untouched).isEmpty())
+    }
+
+    // ── Run state and files ──────────────────────────────────────────────
 
     @Test
     fun checkedRoundTripAndReset() {
-        val store = makeStore()
+        val store = makeMigratedStore()
         val item = store.addMasterItem(manualItem("A"))
         val rocket = UUID.randomUUID()
 
@@ -706,9 +1073,10 @@ class PreflightStoreTest {
 
     @Test
     fun deleteConfigRemovesFile() {
-        val store = makeStore()
+        val store = makeMigratedStore()
+        val a = store.addMasterItem(manualItem("A"))
         val rocket = UUID.randomUUID()
-        store.addExtraItem(manualItem("X"), rocket)
+        store.assign(a.id, rocket)
         assertEquals(1, makeStore().configs.value.size)
 
         store.deleteConfig(rocket)
@@ -718,31 +1086,38 @@ class PreflightStoreTest {
 
     @Test
     fun corruptConfigFileLosesOneRocketNotTheSet() {
-        val store = makeStore()
+        val store = makeMigratedStore()
+        val a = store.addMasterItem(manualItem("A"))
+        val b = store.addMasterItem(manualItem("B"))
         val rocketA = UUID.randomUUID()
         val rocketB = UUID.randomUUID()
-        store.addExtraItem(manualItem("A"), rocketA)
-        store.addExtraItem(manualItem("B"), rocketB)
+        store.assign(a.id, rocketA)
+        store.assign(b.id, rocketB)
 
-        File(dir, "${rocketA.toString().uppercase()}.json").writeText("not json {")
+        configFile(rocketA).writeText("not json {")
 
         val reloaded = makeStore()
         assertNull(reloaded.config(rocketA))
-        assertEquals(listOf("B"), reloaded.config(rocketB)!!.extraItems.map { it.title })
+        assertEquals(listOf("B"), titles(reloaded, rocketB))
     }
 
     @Test
     fun corruptMasterYieldsEmptyMasterButKeepsConfigs() {
-        val store = makeStore()
+        val store = makeMigratedStore()
         val rocket = UUID.randomUUID()
-        store.addMasterItem(manualItem("A"))
-        store.addExtraItem(manualItem("X"), rocket)
+        val a = store.addMasterItem(manualItem("A"))
+        store.assign(a.id, rocket)
 
         File(dir, "master.json").writeText("garbage")
 
         val reloaded = makeStore()
         assertTrue(reloaded.master.value.items.isEmpty())
-        assertEquals(listOf("X"), reloaded.config(rocket)!!.extraItems.map { it.title })
+        assertEquals(listOf(a.id), reloaded.config(rocket)!!.assignedIds)
+        // The migration runs again (the marker went with the file) and
+        // changes nothing for a rocket with steps assigned.
+        reloaded.migrateToStepMenu(listOf(rocket))
+        assertEquals(listOf(a.id), reloaded.config(rocket)!!.assignedIds)
+        assertTrue(reloaded.master.value.stepMenuMigrated)
     }
 
     private fun manualItem(title: String) = PreflightItem(title = title)

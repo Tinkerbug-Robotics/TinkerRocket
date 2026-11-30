@@ -25,7 +25,7 @@ struct OfflineMapsView: View {
             List {
                 if store.regions.isEmpty {
                     Section {
-                        Text("No offline areas saved yet. Tap ﹢ to download imagery for a launch site while you have signal.")
+                        Text("No offline areas yet. Save a launch site's map while you have signal.")
                             .font(.callout)
                             .foregroundColor(.secondary)
                     }

@@ -322,91 +322,89 @@ class RocketProfileCodecTest {
 
 class RocketProfileStoreTest {
 
-    private class MemActive : ActiveProfileStorage {
-        var id: String? = null
-        override fun loadActiveId() = id
-        override fun saveActiveId(id: String?) { this.id = id }
-    }
-
-    private fun tempStore(active: MemActive = MemActive()): Pair<RocketProfileStore, File> {
+    private fun tempStore(active: MemProfileStorage = MemProfileStorage()): Pair<RocketProfileStore, File> {
         val dir = File.createTempFile("profiles", "").let { f -> f.delete(); File(f.path).apply { mkdirs() } }
         return RocketProfileStore(dir, active) { 1000 } to dir
     }
 
     @Test
     fun addSaveReload_roundTrips() {
-        val active = MemActive()
+        val active = MemProfileStorage()
         val (store, dir) = tempStore(active)
-        val p = store.add("Atlas")
+        val rocket = store.addRocket("Atlas")
+        val p = assertNotNull(store.moveBoard("boardA", rocket.id))
         store.setActive(p.id)
 
         val reloaded = RocketProfileStore(dir, active) { 2000 }
+        assertEquals(listOf("Atlas"), reloaded.rockets.value.map { it.name })
         assertEquals(1, reloaded.profiles.value.size)
-        assertEquals("Atlas", reloaded.profiles.value.single().name)
+        assertEquals(rocket.id, reloaded.profiles.value.single().rocketId)
         assertEquals(p.id, reloaded.activeId.value)
         assertEquals(p.id, reloaded.activeProfile?.id)
+        assertEquals(rocket.id, reloaded.activeRocket?.id)
+        assertEquals(rocket.id, reloaded.rocketOfBoard("boardA")?.id, "the map survives a reload")
     }
 
     @Test
     fun corruptFile_losesOneProfileNotTheSet() {
         val (store, dir) = tempStore()
-        store.add("Good")
+        val rocket = store.addRocket("Good")
+        store.addBoard("boardA", rocket.id)
         File(dir, "${UUID.randomUUID().toString().uppercase()}.json").writeText("{corrupt")
+        File(File(dir, "rockets"), "${UUID.randomUUID().toString().uppercase()}.json").writeText("{corrupt")
 
-        val reloaded = RocketProfileStore(dir, MemActive()) { 0 }
-        assertEquals(listOf("Good"), reloaded.profiles.value.map { it.name })
-    }
-
-    @Test
-    fun delete_removesFileAndClearsActive() {
-        val (store, dir) = tempStore()
-        val p = store.add("Gone")
-        store.setActive(p.id)
-        store.delete(p.id)
-        assertTrue(store.profiles.value.isEmpty())
-        assertNull(store.activeId.value)
-        assertEquals(0, dir.listFiles { f: File -> f.extension == "json" }.orEmpty().size)
+        val reloaded = RocketProfileStore(dir, MemProfileStorage()) { 0 }
+        assertEquals(listOf("Good"), reloaded.rockets.value.map { it.name })
+        assertEquals(1, reloaded.profiles.value.size)
     }
 
     @Test
     fun update_bumpsUpdatedAtAndPersists() {
-        val active = MemActive()
+        val active = MemProfileStorage()
         val (store, dir) = tempStore(active)
-        val p = store.add("Tune")
+        val rocket = store.addRocket("Tune")
+        val p = assertNotNull(store.addBoard("boardA", rocket.id))
         store.update(p.id) { it.copy(pidKp = 0.5f) }
         val reloaded = RocketProfileStore(dir, active) { 0 }
         assertEquals(0.5f, reloaded.profiles.value.single().pidKp)
     }
 
     @Test
-    fun duplicate_dropsTheBoardBindingAndItsCalibrations() {
+    fun duplicate_dropsTheBoardAndItsCalibrations() {
         // #1058: the calibrations are board-specific and must leave with the
-        // board binding, as they do on iOS — a copy that keeps a mag cal
-        // tagged with the source board reports a board mismatch forever.
+        // board, as they do on iOS — a copy that keeps a mag cal tagged with
+        // the source board reports a board mismatch forever.  Now: the first
+        // board's settings become the copy's starting settings, with no board.
         val (store, _) = tempStore()
-        val added = store.add("Kit")
-        store.update(added.id) {
-            it.copy(
-                lastUsedUnitID = "a1b2",
-                magCal = MagCalData(-321, 456, -789, 48.2f, 3.7f, "a1b2", 1_000),
-            )
+        val rocket = store.addRocket("Kit")
+        store.updateRocket(rocket.id) { it.copy(notes = "54 mm", drogueRateFps = 70.0) }
+        val set = assertNotNull(store.moveBoard("a1b2", rocket.id))
+        store.update(set.id) {
+            it.copy(pidKp = 0.3f, magCal = MagCalData(-321, 456, -789, 48.2f, 3.7f, "a1b2", 1_000))
         }
-        val src = assertNotNull(store.profiles.value.firstOrNull { it.id == added.id })
-        val copy = assertNotNull(store.duplicate(src.id))
+        val copy = assertNotNull(store.duplicateRocket(rocket.id))
         assertEquals("Kit copy", copy.name, "iOS naming")
-        assertNull(copy.lastUsedUnitID)
-        assertNull(copy.magCal)
-        assertNull(copy.sensorCal)
-        // The source keeps everything.
-        val reloaded = assertNotNull(store.profiles.value.firstOrNull { it.id == src.id })
-        assertEquals("a1b2", reloaded.magCal?.calibratedOnUnitID)
+        assertEquals("54 mm", copy.notes)
+        assertEquals(70.0, copy.drogueRateFps)
+        assertTrue(store.boardSettings(copy.id).isEmpty(), "no boards in the copy")
+        val starting = assertNotNull(store.startingSettings(copy.id))
+        assertEquals(0.3f, starting.pidKp)
+        assertNull(starting.lastUsedUnitID)
+        assertNull(starting.magCal)
+        assertNull(starting.sensorCal)
+        assertNull(starting.boardReadAtMs)
+        assertTrue(starting.pendingGroups.isEmpty())
+        // The source keeps everything, and the board stays where it was.
+        val source = assertNotNull(store.settings(rocket.id, "a1b2"))
+        assertEquals("a1b2", source.magCal?.calibratedOnUnitID)
+        assertEquals(rocket.id, store.rocketOfBoard("a1b2")?.id)
     }
 
     @Test
     fun duplicateNames_deduped() {
         val (store, _) = tempStore()
-        store.add("Kit")
-        val second = store.add("Kit")
+        store.addRocket("Kit")
+        val second = store.addRocket("Kit")
         assertEquals("Kit 2", second.name)
     }
 }
@@ -444,18 +442,17 @@ class ActiveRocketSyncerTest {
         runCurrent()
 
         val dir = File.createTempFile("prof", "").let { f -> f.delete(); File(f.path).apply { mkdirs() } }
-        val store = RocketProfileStore(
-            dir,
-            object : ActiveProfileStorage {
-                var v: String? = null
-                override fun loadActiveId() = v
-                override fun saveActiveId(id: String?) { v = id }
-            },
-        ) { currentTime }
+        val store = RocketProfileStore(dir, MemProfileStorage()) { currentTime }
         if (makeProfile) {
-            val p = store.add("Atlas Profile")
-            store.update(p.id, mutate)
-            store.setActive(p.id)
+            // The rocket boardA flies in, holding its settings set.  A test
+            // that names the board in [mutate] means a set read from it
+            // before (what was a bound profile); otherwise the set is new,
+            // never read (what was a profile created from the readback).
+            val known = mutate(RocketProfile.makeDefault("probe", 0)).lastUsedUnitID != null
+            val rocket = store.addRocket("Atlas Profile")
+            val set = assertNotNull(store.moveBoard("boardA", rocket.id))
+            store.update(set.id) { mutate(it).copy(boardReadAtMs = if (known) 0L else null) }
+            store.setActive(set.id)
         }
 
         val syncer = ActiveRocketSyncer(backgroundScope)
@@ -465,13 +462,16 @@ class ActiveRocketSyncerTest {
     private fun Rig.sentCommandIds(): List<Int> = fw.commandFrames.map { it[0].toInt() }
 
     /**
-     * #915: connecting is not a command.  A board the app has never seen is
-     * adopted as its own profile and NOTHING flight-affecting is written to
-     * it — only the two cal READs, which ask rather than tell.
+     * #915: connecting is not a command.  A board whose settings set in its
+     * rocket was never read gets the board's own settings read into it, and
+     * NOTHING flight-affecting is written — only the two cal READs, which ask
+     * rather than tell.
      */
     @Test
-    fun connect_writesNoConfig_andAdoptsTheBoardAsItsOwnProfile() = runTest {
+    fun connect_writesNoConfig_andReadsTheBoardIntoItsNewSet() = runTest {
         val r = rig()
+        val setId = assertNotNull(r.store.activeId.value)
+        assertNull(r.store.activeProfile?.boardReadAtMs, "never read")
         r.syncer.attach(r.session, r.store)
         runCurrent()
         assertIs<ActiveRocketSyncer.SyncState.AwaitingSync>(r.syncer.syncState.value)
@@ -484,32 +484,34 @@ class ActiveRocketSyncerTest {
         for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34)) {
             assertTrue(cmd !in sent, "cmd $cmd was pushed on connect (sent: $sent)")
         }
-        // Cal is still READ (a question, not a write) — the profile has none.
+        // Cal is still READ (a question, not a write) — the set has none.
         assertTrue(61 in sent && 63 in sent, "cal reads still go out")
 
-        // The unknown board became its own profile, named from its identity.
+        // The board's set took the board's own settings, and was read now.
+        assertEquals(setId, r.store.activeId.value)
+        assertEquals(setId, r.syncer.boundSettingsId.value)
         assertEquals("boardA", r.store.activeProfile?.lastUsedUnitID)
-        assertEquals("Atlas", r.syncer.createdProfileName.value)
+        assertEquals(0.08f, r.store.activeProfile?.pidKp, "FakeFirmware's kp")
+        assertNotNull(r.store.activeProfile?.boardReadAtMs)
+        assertTrue(r.syncer.sentOfflineGroups.value.isEmpty())
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
     }
 
-    /** A board with a bound profile makes that profile active, silently. */
+    /** A board in a rocket makes its set there active, silently. */
     @Test
-    fun knownBoard_bindsItsOwnProfile_insteadOfPushingTheActiveOne() = runTest {
-        val r = rig()
-        val mine = r.store.add("Atlas").let { p ->
-            r.store.update(p.id) { it.copy(lastUsedUnitID = "boardA", pidKp = 0.5f) }
-            p.id
-        }
-        val other = r.store.activeId.value
-        assertTrue(other != mine, "a different profile starts active")
+    fun knownBoard_bindsItsSetInItsRocket_insteadOfPushingTheActiveOne() = runTest {
+        val r = rig { it.copy(lastUsedUnitID = "boardA", pidKp = 0.5f) }
+        val mine = assertNotNull(r.store.activeId.value)
+        val other = r.store.addRocket("Other")
+        val otherSet = assertNotNull(r.store.moveBoard("boardB", other.id))
+        r.store.setActive(otherSet.id)
 
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
-        assertEquals(mine, r.store.activeId.value, "the board's own profile wins")
-        assertNull(r.syncer.createdProfileName.value, "nothing was created")
+        assertEquals(mine, r.store.activeId.value, "the board's own set wins")
+        assertEquals(2, r.store.profiles.value.size, "nothing was created")
         for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34)) {
             assertTrue(cmd !in r.sentCommandIds(), "binding must not push cmd $cmd")
         }
@@ -863,11 +865,12 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * Switching profiles disarms it: the profile now active was not the one
-     * reconciled at connect, and was just sent to the rocket as it stands.
+     * Moving the board to another rocket disarms it: the set now bound was
+     * not the one the one-shot armed on.  Its new set is read (never read
+     * before), the old one keeps its offset.
      */
     @Test
-    fun railOffAtConnect_aProfileSwitchDisarmsTheLateAntennaAdopt() = runTest {
+    fun railOffAtConnect_aMoveDisarmsTheLateAntennaAdopt() = runTest {
         val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
         val first = assertNotNull(r.store.activeId.value)
         r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
@@ -875,9 +878,10 @@ class ActiveRocketSyncerTest {
         advanceTimeBy(1100)
         runCurrent()
 
-        val second = r.store.add("Backup")
-        r.store.setActive(second.id)
+        val backup = r.store.addRocket("Backup")
+        r.store.moveBoard("boardA", backup.id)
         runCurrent()
+        assertEquals(r.store.settings(backup.id, "boardA")?.id, r.store.activeId.value)
         r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""""))
         runCurrent()
 
@@ -1189,19 +1193,47 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * #915 replaced the "connected but no profile" dead end: a rocket that
-     * reports an identity always ends up with a profile, seeded from its own
-     * settings, so there is something to hold them in.
+     * A board in no rocket waits: nothing is read into a set, nothing is
+     * sent, no set is made, until the user puts it in one — then the connect
+     * goes on from finding its rocket (step 3).
      */
     @Test
-    fun noProfilesAtAll_theBoardStillGetsOne() = runTest {
+    fun aBoardInNoRocket_waits_thenGoesOnWhenPutInOne() = runTest {
         val r = rig(makeProfile = false)
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
-        assertNotNull(r.store.activeProfile)
-        assertEquals("boardA", r.store.activeProfile?.lastUsedUnitID)
+
+        val waiting = assertIs<ActiveRocketSyncer.SyncState.NeedsRocket>(r.syncer.syncState.value)
+        assertEquals("boardA", waiting.unitId)
+        assertEquals("Atlas", waiting.boardName)
+        assertNull(r.syncer.boundSettingsId.value)
+        assertTrue(r.store.profiles.value.isEmpty(), "no set is made for it")
+        assertNull(r.store.activeProfile)
+        val sent = r.sentCommandIds().toSet()
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34, 55, 62)) {
+            assertTrue(cmd !in sent, "cmd $cmd sent to a board in no rocket")
+        }
+        // The one 61 and 63 are the session's connect-time calibration read
+        // (#1629); the syncer's own reads wait with everything else.
+        assertEquals(1, r.sentCommandIds().count { it == 61 })
+        assertEquals(1, r.sentCommandIds().count { it == 63 })
+        r.syncer.pushProfileToRocket()
+        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PID)
+        runCurrent()
+        assertTrue(r.sentCommandIds().none { it == 13 || it == 12 }, "nothing of anybody's is sent")
+
+        // The setup sheet's choice: a new rocket.
+        val rocket = r.store.addRocket("Atlas")
+        r.store.moveBoard("boardA", rocket.id)
+        runCurrent()
+
+        val set = assertNotNull(r.store.settings(rocket.id, "boardA"))
+        assertEquals(set.id, r.store.activeId.value)
+        assertEquals(set.id, r.syncer.boundSettingsId.value)
+        assertEquals(0.08f, r.store.activeProfile?.pidKp, "read from the board")
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
+        assertTrue(r.sentCommandIds().none { it == 13 }, "a new set is read, not sent")
     }
 
     @Test
@@ -1662,19 +1694,37 @@ class ActiveRocketSyncerTest {
         assertEquals(before, r.fw.commandFrames.size)
     }
 
+    /**
+     * Moving the connected board back to a rocket it flew in re-binds it there
+     * and sends that rocket's settings for it (the board still holds the
+     * rocket it just left).  #915 kept "a profile switch pushes" as the one
+     * explicit act; the move is that act now.
+     */
     @Test
-    fun profileSwitch_rePushes() = runTest {
-        val r = rig()
+    fun aMoveWhileAttached_rebinds_andSendsTheSetItHadThere() = runTest {
+        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+        val first = assertNotNull(r.store.activeProfile)
+        val earlier = r.store.addRocket("Earlier")
+        val there = assertNotNull(r.store.addBoard("boardA", earlier.id))
+        r.store.update(there.id) { it.copy(pidKp = 0.5f, boardReadAtMs = 0L) }
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
         val afterFirst = r.fw.commandFrames.size
 
-        val second = r.store.add("Backup")
-        r.store.setActive(second.id)
+        r.store.moveBoard("boardA", earlier.id)
         runCurrent()
-        assertTrue(r.fw.commandFrames.size > afterFirst, "switch re-pushed the profile")
-        assertNull(r.syncer.suggestedProfileId.value, "user chose — hint dropped")
+
+        assertEquals(there.id, r.store.activeId.value)
+        assertEquals(there.id, r.syncer.boundSettingsId.value)
+        val sent = r.sentCommandIds().drop(afterFirst).toSet()
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 34)) {
+            assertTrue(cmd in sent, "cmd $cmd missing from the move's send (sent: $sent)")
+        }
+        assertEquals(0.5f, r.store.activeProfile?.pidKp, "the set it had there stands")
+        assertEquals(ActiveRocketSyncer.ConfigGroup.entries, r.syncer.sentOfflineGroups.value)
+        assertTrue(r.store.activeProfile!!.pendingGroups.isEmpty(), "nothing owed after the send")
+        assertEquals(first.id, r.store.settings(first.rocketId!!, "boardA")?.id, "the old set stays")
     }
 
     // ── #915: the precedence rule (pure) ─────────────────────────────────
@@ -2080,67 +2130,56 @@ class ActiveRocketSyncerTest {
         )
     }
 
-    // -- Binding is exclusive (#915 bench regression) ----------------------
+    // -- A board flies in the rocket the map names (#915 bench regression) --
 
     /**
      * Bench 2026-08-25: assign a second profile to a rocket, connect to a
-     * different rocket, come back — and the selection had reverted. Both
-     * profiles still claimed the board, and the lookup takes the first match
-     * in a list sorted by NAME, so the winner was decided alphabetically
-     * instead of by what the user chose.
+     * different rocket, come back — and the selection had reverted, decided
+     * by name.  Now a board can hold a set in two rockets on purpose; the map
+     * says which one it flies, whatever the names.
      */
     @Test
-    fun assigningASecondProfile_releasesTheFirst() = runTest {
-        val r = rig()
-        val alpha = r.store.add("Alpha")   // sorts FIRST by name
-        val zulu = r.store.add("Zulu")
-        r.store.bind(alpha.id, "BOARD1")
-        r.store.bind(zulu.id, "BOARD1")    // the user's later choice
-
-        assertNull(
-            r.store.profiles.value.first { it.id == alpha.id }.lastUsedUnitID,
-            "the earlier profile must release the board",
-        )
-        assertEquals(
-            "BOARD1",
-            r.store.profiles.value.first { it.id == zulu.id }.lastUsedUnitID,
-        )
-        assertEquals(
-            1, r.store.profiles.value.count { it.lastUsedUnitID == "BOARD1" },
-            "a board is claimed by exactly one profile",
-        )
-    }
-
-    /**
-     * The symptom as reported: come back to the rocket and get the profile you
-     * actually chose, not the alphabetically-earlier one.
-     */
-    @Test
-    fun reconnect_bindsTheChosenProfile_notTheAlphabeticallyFirst() = runTest {
+    fun aBoardInTwoRockets_fliesTheOneTheMapNames() = runTest {
         val r = rig(makeProfile = false)
-        val alpha = r.store.add("Alpha")
-        val zulu = r.store.add("Zulu")
-        r.store.bind(alpha.id, "boardA")
-        r.store.bind(zulu.id, "boardA")    // chosen later, so it wins
-        r.store.setActive(alpha.id)        // simulate being elsewhere
+        val alpha = r.store.addRocket("Alpha")   // sorts FIRST by name
+        val zulu = r.store.addRocket("Zulu")
+        r.store.moveBoard("boardA", alpha.id)
+        val chosen = assertNotNull(r.store.moveBoard("boardA", zulu.id))   // the user's later choice
+        r.store.setActive(r.store.settings(alpha.id, "boardA")?.id)   // simulate being elsewhere
 
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
-        assertEquals(
-            zulu.id, r.store.activeId.value,
-            "the board comes back on the profile the user put on it",
-        )
+        assertEquals(chosen.id, r.store.activeId.value, "the board comes back on the rocket the user put it in")
+        assertNotNull(r.store.settings(alpha.id, "boardA"), "its set in the other rocket stays")
+        assertEquals(listOf("Alpha", "Zulu"), r.store.rocketsContaining("boardA").map { it.name })
     }
 
+    /**
+     * Step 2's fallback: no map entry (a store from before the map) — the
+     * newest set naming the board wins, decided by updatedAt, never by name,
+     * and the map takes it.
+     */
     @Test
-    fun suggestion_pure() {
-        val a = RocketProfile.makeDefault("A", 0).copy(lastUsedUnitID = "u1")
-        val b = RocketProfile.makeDefault("B", 0).copy(lastUsedUnitID = "u2")
-        assertEquals(a.id, ActiveRocketSyncer.suggestedProfile(listOf(a, b), active = b.id, unitId = "u1"))
-        assertNull(ActiveRocketSyncer.suggestedProfile(listOf(a, b), active = a.id, unitId = "u1"))
-        assertNull(ActiveRocketSyncer.suggestedProfile(listOf(a, b), active = null, unitId = ""))
+    fun noMapEntry_theNewestSetNamingTheBoardWins_andSetsTheMap() = runTest {
+        val r = rig(makeProfile = false)
+        val alpha = r.store.addRocket("Alpha")
+        val zulu = r.store.addRocket("Zulu")
+        val a = assertNotNull(r.store.addBoard("boardA", alpha.id))
+        advanceTimeBy(10)
+        val z = assertNotNull(r.store.addBoard("boardA", zulu.id))   // newer
+        advanceTimeBy(10)
+        r.store.setActive(a.id)
+        assertNull(r.store.rocketOfBoard("boardA"))
+
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+
+        assertEquals(z.id, r.store.activeId.value)
+        assertEquals(zulu.id, r.store.rocketOfBoard("boardA")?.id)
+        assertEquals(z.id, r.store.profileBoundTo("boardA")?.id)
     }
 }
 

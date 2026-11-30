@@ -232,8 +232,7 @@ class AccelCalScreenTest {
         compose.onNodeWithText("In use by the flight computer").assertExists()
         // This link's frames are the low-g's 40 bytes: an older flight computer.
         compose.onNodeWithText(
-            "This firmware sends no high-g calibration: update the flight computer and the out " +
-                "computer to calibrate the high-g.",
+            "Update the flight computer and out computer firmware to calibrate the high-g.",
         ).assertExists()
 
         tap("Measure This Face")
@@ -329,8 +328,7 @@ class AccelCalScreenTest {
         powered(fc, state = "LANDED")
         open(session)
         compose.onNodeWithText(
-            "After a flight the flight computer takes no calibration until it restarts: power " +
-                "the rocket off and on.",
+            "Locked after a flight. Power the rocket off and on to calibrate.",
         ).assertExists()
         compose.onNodeWithText("Measure This Face").assertIsNotEnabled()
         assertEquals(emptyList<Int>(), fc.accelCommands)
@@ -370,8 +368,7 @@ class AccelCalScreenTest {
         powered(fc)
         open(session)
         compose.onNodeWithText("Waiting for the rocket's reading…").assertExists()
-        compose.onNodeWithText("You don't pick the face: set the board on a side, and the app sees which one it is.")
-            .assertExists()
+        compose.onNodeWithText("Any order: the app detects which face it's on.").assertExists()
 
         leaningOnPlusY(fc, tiltDeg = 5.0)
         compose.onNodeWithText("On now: +Y UP (left side up), 5° off vertical").assertExists()
@@ -476,7 +473,9 @@ class AccelCalScreenTest {
                 override fun saveActiveId(id: String?) { v = id }
             },
         )
-        val p = store.add("Atlas")
+        // boardA's settings set in its rocket (docs/plans/rockets-and-devices.md).
+        val rocket = store.addRocket("Atlas")
+        val p = checkNotNull(store.moveBoard("boardA", rocket.id))
         store.update(p.id) { it.copy(sensorCal = cal) }
         store.setActive(p.id)
         val syncer = ActiveRocketSyncer(CoroutineScope(Dispatchers.Unconfined))
@@ -516,10 +515,8 @@ class AccelCalScreenTest {
             .assertExists()
         compose.onNodeWithText("Passed: saved with the offset").assertExists()
         compose.onNodeWithText(
-            "The high-g is fitted to the low-g, the more accurate channel on the bench, so the flight " +
-                "computer reads the same acceleration when it switches to the high-g near 16 g. ± is one " +
-                "standard deviation from these faces. The pad calibration keeps this alignment and measures " +
-                "the high-g's offset again on the day.",
+            "Aligns the high-g to the low-g so readings match at the switch to high-g near 16 g; ± is " +
+                "one standard deviation. Pad calibration keeps the alignment and remeasures the high-g offset.",
         ).assertExists()
 
         // The sixth face saved both, with no tap on Save.
@@ -556,15 +553,13 @@ class AccelCalScreenTest {
         open(session)
         compose.onNodeWithText("High-g alignment in use: X +1.000 %, Y +0.000 %, Z +0.000 %").assertExists()
         compose.onNodeWithText(
-            "Removes the offset and the high-g alignment from the flight computer, which then uses the " +
-                "low-g reading as it is and the high-g with its bias alone.",
+            "Removes the offset and high-g alignment from the flight computer.",
         ).assertExists()
         tap("Clear the Stored Calibration…")
         compose.onNodeWithText("Clear the stored calibration?").assertExists()
         compose.onNodeWithText(
-            "The flight computer goes back to the low-g reading as it is and to the high-g without its " +
-                "alignment (it keeps the high-g's bias until the next pad calibration). You can measure and " +
-                "save again at any time.",
+            "The flight computer goes back to the raw low-g reading and drops the high-g alignment. " +
+                "The high-g bias stays until the next pad calibration.",
         ).assertExists()
         assertEquals("nothing is sent before the confirmation", listOf(77), fc.accelCommands)
         compose.onNodeWithText("Clear Calibration").performClick()

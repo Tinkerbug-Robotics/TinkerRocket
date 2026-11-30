@@ -88,7 +88,7 @@ class LoraSectionsTest {
         // only one of them leaves the other unexplained. iOS prints it in both
         // footers for the same reason.
         compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
-        compose.onAllNodesWithText("Base station is not connected over BLE.")
+        compose.onAllNodesWithText("Base station is not connected.")
             .assertCountEquals(2)
     }
 

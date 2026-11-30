@@ -75,7 +75,7 @@ struct FlightDetailView: View {
                     Text("Source")
                 } footer: {
                     if flight.source == nil {
-                        Text("Downloaded before the app recorded which computer a flight came from.")
+                        Text("Downloaded with an older app that didn't record the source.")
                     }
                 }
             }
@@ -159,7 +159,7 @@ struct FlightDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Are you sure you want to delete \"\(flight.displayTitle)\"? This cannot be undone.")
+            Text("Removes \"\(flight.displayTitle)\" from this phone only. This cannot be undone.")
         }
     }
 

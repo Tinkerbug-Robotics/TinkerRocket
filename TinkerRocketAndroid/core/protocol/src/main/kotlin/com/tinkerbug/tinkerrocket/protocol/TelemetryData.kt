@@ -1118,8 +1118,8 @@ public fun pyroFaultAdvisoryText(trips: Int?, peakA: Float?): String? {
         head += if (peakA >= 40.9f) " — pack ≥ 40.9 A (clipped)"
                 else String.format(java.util.Locale.US, " — pack %.1f A", peakA)
     }
-    return head + ", arm consent dropped 250 ms. Shorted e-match or harness:" +
-        " that channel likely did not fire. Inspect before flying."
+    return head + ". A shorted e-match or harness likely kept that channel from firing." +
+        " Inspect before flying."
 }
 
 /**
@@ -1133,8 +1133,8 @@ public fun pyroFaultAdvisoryText(trips: Int?, peakA: Float?): String? {
 public fun pyroOverlapAdvisoryText(channels: Int?): String? {
     if (channels == null || channels <= 2) return null
     val amps = Math.round(channels * 9.6 + 5)
-    return "Pyro config fires $channels channels at once (~$amps A) — over the" +
-        " 30 A fault trip, which would cut them mid-pulse. Stagger the triggers."
+    return "$channels pyro channels fire at once (~$amps A), over the 30 A fault trip," +
+        " so some may not fire. Stagger the triggers."
 }
 
 public fun railAmpsDisplay(amps: Float?): String {

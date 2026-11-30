@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -128,6 +129,14 @@ fun DashboardScreen(
                     fleetScope = container.fleetScope,
                     onBack = { onTool(null) },
                 )
+            }
+            return
+        }
+        // docs/plans/rockets-and-devices.md: the Rockets screens, from the
+        // header's rocket button; the connected rocket's sync section on top.
+        "rockets" -> {
+            if (container != null) {
+                RocketsNavigator(container = container, session = session, onBack = { onTool(null) })
             }
             return
         }
@@ -275,6 +284,22 @@ private fun DeviceDashboardContent(
                 syncer?.let {
                     val syncState by it.syncState.collectAsState()
                     SyncStateLine(syncState)
+                }
+                // docs/plans/rockets-and-devices.md: the rocket this board flies
+                // in; opens the Rockets screen with its sync section on top.
+                if (profileStore != null && container != null) {
+                    val map by profileStore.rocketOfBoardMap.collectAsState()
+                    val rocketList by profileStore.rockets.collectAsState()
+                    val rocketName = map[identity.unitId]?.let { rid -> rocketList.firstOrNull { it.id == rid }?.name }
+                    TextButton(
+                        onClick = { onTool("rockets") },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            rocketName?.let { "Rocket: $it ›" } ?: "Rockets ›",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
             // Voice + disconnect moved to ConnectedTopBar (iOS toolbar
@@ -565,8 +590,8 @@ private fun DeviceDashboardContent(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Rocket power", style = MaterialTheme.typography.titleMedium)
                 when {
-                    !hasTelemetry -> Text("Waiting for telemetry — power state unknown")
-                    poweringOn -> Text("Powering on… (flushing flight log)")
+                    !hasTelemetry -> Text("Power state unknown until telemetry arrives.")
+                    poweringOn -> Text("Powering on…")
                     telemetry.pwrPinOn -> Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -597,6 +622,7 @@ private fun DeviceDashboardContent(
             directOrientationMode = imuOrientMode,
             directGnssReceiver = identity.fcGnss,
             phoneLocation = phoneLocation,
+            showsRailCurrent = features.railCurrent,
             // #1042: never point the arrow at a rocket other than the
             // focused one — the fix carries its rocketId for this.
             rocketFix = lastFix?.takeIf { it.rocketId == focusRocketId },
@@ -621,7 +647,7 @@ private fun DeviceDashboardContent(
                             color = tr.statusWarn,
                         )
                         Text(
-                            "This flight is simulated — the rocket is not moving.",
+                            "Simulated flight. The rocket is not moving.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -645,9 +671,8 @@ private fun DeviceDashboardContent(
                         color = tr.statusWarn,
                     )
                     Text(
-                        "This version of Tinker Rocket supports the Tinker-Beetle. " +
-                            "This rocket's flight computer is a different board, so its " +
-                            "settings and tools for that board are not shown.",
+                        "This app supports the Tinker-Beetle only. " +
+                            "Settings and tools for this flight computer are hidden.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -672,8 +697,7 @@ private fun DeviceDashboardContent(
                             color = tr.statusWarn,
                         )
                         Text(
-                            "The fins are being driven by the flight controller. " +
-                                "Keep clear.",
+                            "Fins move with live sensors. Keep clear.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -985,6 +1009,8 @@ internal fun RocketTelemetryCards(
     directGnssReceiver: String? = null,
     phoneLocation: PhoneLocationManager? = null,
     rocketFix: com.tinkerbug.tinkerrocket.session.LastValidRocketFix? = null,
+    /** Whether the Rail Current card can show (AppFeatures.railCurrent). */
+    showsRailCurrent: Boolean = true,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // iOS section order (screenshots 2026-07-31): the summary sits right
@@ -1014,7 +1040,7 @@ internal fun RocketTelemetryCards(
         )
         // #850: rail currents belong with the live telemetry, not only on the
         // pre-power-on screen — a stalling servo is watched WHILE it runs.
-        if (telemetry.camCurrent != null || telemetry.servoCurrent != null) {
+        if (showsRailCurrent && (telemetry.camCurrent != null || telemetry.servoCurrent != null)) {
             RailPowerCard(telemetry)
         }
         // Orientation source is picked strictly by link type (iOS
@@ -1177,7 +1203,7 @@ internal fun DirectionToRocketCard(
                 !permission && approximateOnly -> {
                     Text(
                         "Precise location is off. Approximate location can be " +
-                            "about a kilometer out, too far to walk to the rocket by.",
+                            "~1 km out, too far to find the rocket.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1187,8 +1213,7 @@ internal fun DirectionToRocketCard(
                 }
                 !permission -> {
                     Text(
-                        "Location permission is needed to show direction " +
-                            "and distance to the rocket.",
+                        "Allow location to show direction and distance to the rocket.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1254,6 +1279,8 @@ private fun SyncStateLine(state: com.tinkerbug.tinkerrocket.session.ActiveRocket
             "profile: reading rocket" to tr.statusWarn
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NoProfile ->
             "profile: none active" to MaterialTheme.colorScheme.onSurfaceVariant
+        is com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NeedsRocket ->
+            "rocket: none — choose one" to tr.statusWarn
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.Syncing ->
             "profile: sending…" to MaterialTheme.colorScheme.onSurfaceVariant
         com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.Synced ->
@@ -1792,16 +1819,15 @@ internal fun StorageCard(
             }
             if (bsUnmounted) {
                 Text(
-                    "Base station storage is not mounted — nothing will be logged. " +
+                    "Storage not mounted, so nothing is logged. " +
                         "Power-cycle the base station.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.orientWarn,
                 )
             } else if (bsOnFallbackFlash) {
                 Text(
-                    "External NAND not mounted — logging to internal flash. " +
-                        "Capacity is ~2 MB instead of 512 MB. Power-cycle the base " +
-                        "station before flying.",
+                    "External NAND not mounted. Logging to internal flash " +
+                        "(~2 MB, not 512 MB). Power-cycle the base station before flying.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.orientWarn,
                 )
@@ -1920,9 +1946,8 @@ private fun GnssAbsentBanner() {
             )
         }
         Text(
-            "Flying on baro + IMU only: no position or ground track, landing " +
-                "prediction and guidance are off. Apogee, deployment and " +
-                "landing detection are unaffected.",
+            "No position, landing prediction or guidance. " +
+                "Apogee, deployment and landing detection still work.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -2208,9 +2233,8 @@ private fun SignalCard(
                 // protocol.
                 telemetry.sizeDrops?.takeIf { it > 0 }?.let { drops ->
                     Text(
-                        "Protocol mismatch: $drops packets dropped — the rocket " +
-                            "and base station were flashed from different builds; " +
-                            "re-flash both",
+                        "Protocol mismatch: $drops packets dropped. " +
+                            "Flash the rocket and base station from the same build.",
                         style = MaterialTheme.typography.bodySmall,
                         // #1093: caution rung, matching iOS's orange + triangle
                         // rather than a hard red error for a protocol mismatch.
@@ -2229,10 +2253,9 @@ private fun SignalCard(
 internal fun netidDropsLine(drops: Int?, trackingHealthy: Boolean): Pair<String, Boolean>? {
     val n = drops?.takeIf { it > 0 } ?: return null
     return if (trackingHealthy) {
-        "Hearing $n packets from other networks (another pair nearby is normal)" to false
+        "Hearing $n packets from other networks. Normal if another pair is nearby." to false
     } else {
-        "NetID mismatch: $n packets dropped — a device is on the wrong network ID " +
-            "(see Settings ▸ Network)" to true
+        "Network ID mismatch: $n packets dropped. Check Settings ▸ Network." to true
     }
 }
 

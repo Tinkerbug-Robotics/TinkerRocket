@@ -129,8 +129,7 @@ class BoardAlignTest {
         assertEquals("On the saved mounting, 0.42° off it here", BoardAlign.moved(golden.copy(from = 3, movedDeg = 0.42f)))
         assertFalse(BoardAlign.movedWarns(golden.copy(from = 3, movedDeg = 0.42f)))
         assertEquals(
-            "The GNSS board sits 2.5° off its saved mounting: did it move since its faces were measured? " +
-                "Measure the six faces again.",
+            "The GNSS board sits 2.5° off its saved mounting. If it moved, measure the six faces again.",
             BoardAlign.moved(golden.copy(from = 3, movedDeg = 2.5f)),
         )
         assertTrue(BoardAlign.movedWarns(golden.copy(from = 3, movedDeg = 2.5f)))
@@ -143,8 +142,8 @@ class BoardAlignTest {
         assertFalse(golden.copy(calRms = 0.06f).isGoodToSave)
         assertFalse(golden.copy(poses = golden.poses.take(5)).isGoodToSave)
         assertEquals(
-            "Not saved by itself: 6 poses, the worst 1.50° off, the fit 0.012 m/s² rms. Measure the faces again, " +
-                "or save it as it is.",
+            "Not saved automatically: 6 poses, worst 1.50° off, fit 0.012 m/s² rms. Measure the faces again, " +
+                "or save it anyway.",
             BoardAlign.poorFit(golden.copy(residDeg = 1.5f)),
         )
         val f = BoardAlign.Flow()

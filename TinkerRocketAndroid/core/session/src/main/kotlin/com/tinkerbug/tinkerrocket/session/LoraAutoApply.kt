@@ -35,10 +35,9 @@ public enum class LoraApplyRefusal {
     public val message: String
         get() = when (this) {
             NOT_BASE_STATION -> "Connect to the base station first."
-            NOT_CONNECTED -> "Base station is not connected over BLE."
-            CONFIG_MISSING -> "Waiting for base-station config readback."
-            NO_ROCKET_PRESENT ->
-                "No rocket has beaconed recently — power it on and wait for it to show up."
+            NOT_CONNECTED -> "Base station is not connected."
+            CONFIG_MISSING -> "Waiting for the base station's settings."
+            NO_ROCKET_PRESENT -> "No rocket heard recently. Power it on and wait for it to appear."
         }
 }
 

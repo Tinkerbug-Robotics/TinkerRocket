@@ -608,7 +608,7 @@ struct FlightTrajectoryView: View {
                     Image(systemName: "location.slash")
                         .font(.system(size: 48))
                         .foregroundColor(.secondary)
-                    Text("No GPS data in this flight")
+                    Text("No position data in this log")
                         .font(.headline)
                         .foregroundColor(.secondary)
                 }

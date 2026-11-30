@@ -168,10 +168,9 @@ fun FinLayoutEditor(
             rollReverse.size == 4 && rollReverse.all { it },
         ) { v -> onSetRollReverse(List(4) { v }) }
         Text(
-            "Use this when the rocket rolls the wrong way — it flips roll on all " +
-                "four fins at once. The per-fin Reverse roll below is only for a " +
-                "single mis-linked servo: flipping one fin makes it fight the other " +
-                "three (weaker roll, same direction) rather than reversing roll.",
+            "Flips roll on all four fins: use it when the rocket rolls the wrong way. " +
+                "The per-fin toggle below is only for one mis-linked servo; flipping a " +
+                "single fin weakens roll instead of reversing it.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

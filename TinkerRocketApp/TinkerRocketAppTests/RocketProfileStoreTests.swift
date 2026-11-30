@@ -258,7 +258,6 @@ final class RocketProfileStoreTests: XCTestCase {
         p.drogueRateFps = 55.0
         p.mainRateFps = 14.0
         p.mainDeployAltAglFt = 600.0
-        p.ballisticDragK = 0.00072
         p.magCal = MagCalData(offsetX: -5, offsetY: 6, offsetZ: 7,
                               fieldR_uT: 49.5, residualUT: 1.5,
                               calibratedOnUnitID: "DEAD::BEEF",
@@ -308,7 +307,6 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(p.drogueRateFps, 60.0)
         XCTAssertEqual(p.mainRateFps, 12.0)
         XCTAssertEqual(p.mainDeployAltAglFt, 700.0)
-        XCTAssertEqual(p.ballisticDragK, 5e-4)
     }
 
     // MARK: - Migration

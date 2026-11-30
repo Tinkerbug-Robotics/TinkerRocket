@@ -116,10 +116,10 @@ final class SettingsNavigationTests: XCTestCase {
         let root = await host(SettingsView(device: opened)
             .environmentObject(fleet)
             .environmentObject(store))
-        // The General tab: the tab picker, Rocket, Calibration, IMU Mounting,
-        // IMU Logging Rate, GNSS Logging, GNSS Antenna Offset, Radio, then
-        // Firmware: Version, "Update firmware…".
-        try await open(row: IndexPath(item: 1, section: 8), expecting: "Firmware update", in: root)
+        // The General tab: the tab picker, Rocket, Recovery, Calibration, IMU
+        // Mounting, IMU Logging Rate, GNSS Logging, GNSS Antenna Offset, Radio,
+        // then Firmware: Version, "Update firmware…".
+        try await open(row: IndexPath(item: 1, section: 9), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
         let rebuilt = LinkedDevice(link)
@@ -150,7 +150,7 @@ final class SettingsNavigationTests: XCTestCase {
         let root = await host(SettingsView(device: oc)
             .environmentObject(fleet)
             .environmentObject(store))
-        try await open(row: IndexPath(item: 1, section: 8), expecting: "Firmware update", in: root)
+        try await open(row: IndexPath(item: 1, section: 9), expecting: "Firmware update", in: root)
 
         feed(oc, railOn: true, state: "INITIALIZATION")
         await settle()
@@ -197,9 +197,9 @@ final class SettingsNavigationTests: XCTestCase {
         let root = await host(SettingsView(device: rocket)
             .environmentObject(fleet)
             .environmentObject(store))
-        // Calibration: the board's four status rows and their note (#1629),
-        // Magnetometer Calibration, its note, Pad Calibration.
-        try await open(row: IndexPath(item: 7, section: 2), expecting: "Pad Calibration", in: root)
+        // Calibration (after Rocket and Recovery): the board's four status rows
+        // and their note (#1629), Magnetometer Calibration, its note, Pad Calibration.
+        try await open(row: IndexPath(item: 7, section: 3), expecting: "Pad Calibration", in: root)
     }
 
     /// The six-face accelerometer calibration (#1629) sits under the pad
@@ -218,7 +218,7 @@ final class SettingsNavigationTests: XCTestCase {
         // Calibration: the board's four status rows and their note (#1629),
         // Magnetometer Calibration, its note, Pad Calibration, its note, then
         // Accelerometer Calibration (Six Faces).
-        try await open(row: IndexPath(item: 9, section: 2), expecting: "Accelerometer Calibration", in: root)
+        try await open(row: IndexPath(item: 9, section: 3), expecting: "Accelerometer Calibration", in: root)
     }
 
     // MARK: - Hosting
@@ -271,6 +271,11 @@ final class SettingsNavigationTests: XCTestCase {
               row.item < form.numberOfItems(inSection: row.section) else {
             return XCTFail("Settings has no row \(row) for \(title); its sections moved")
         }
+        // Bring the row on screen first: the Form builds only the rows it
+        // shows, and a tap on one past the window's bottom does nothing.
+        form.scrollToItem(at: row, at: .centeredVertically, animated: false)
+        form.layoutIfNeeded()
+        await settle(0.1)
         form.selectItem(at: row, animated: false, scrollPosition: [])
         form.delegate?.collectionView?(form, didSelectItemAt: row)
         let deadline = Date().addingTimeInterval(5)

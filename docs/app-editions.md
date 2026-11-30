@@ -13,6 +13,7 @@ The iOS and Android apps build as two editions from the same `main`:
 | iOS build | `Store` configuration, scheme **TinkerRocketApp Store** | `Debug` / `Release`, scheme **TinkerRocketApp** |
 | Android build | `store` flavor (`:app:bundleStoreRelease`) | `dev` flavor (`:app:assembleDevDebug`, `:app:assembleDevRelease`) |
 | Ships through | App Store; Google Play | Xcode / TestFlight internal testing; GitHub release APK |
+| iOS devices | iPhone only | iPhone only |
 
 The dev edition keeps the IDs the apps always had. Every phone that already has the
 app updates in place and keeps its flights, rocket profiles and offline map tiles.
@@ -92,6 +93,8 @@ edition APK, as before. The store edition's Play upload is not wired into CI yet
 
 - **App Store Connect:** create the app record for `TinkerbugRobotics.TinkerRocket`.
   Automatic signing registers the bundle ID on the first archive.
+  The app is iPhone only (`TARGETED_DEVICE_FAMILY = 1`), so the listing needs iPhone
+  screenshots only. An iPad can still run it in iPhone mode.
 - **Google Play:** create the app for `com.tinkerbug.rocket`. It is a new package that no
   phone has sideloaded, so Play may generate its signing key.
 - **App Review needs to see the app work.** Reviewers have no Beetle. The Virtual Rocket

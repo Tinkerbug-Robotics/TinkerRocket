@@ -669,6 +669,8 @@ private fun RelayRocketSection(
             // Latched per rocket by (network, rocket): a LOST rocket keeps
             // pointing at where it was last heard.
             rocketFix = subject.key?.let { fixes[it] },
+            // A relayed rocket names no board: the edition decides.
+            showsRailCurrent = rememberFeatures(section.baseStation.session).railCurrent,
         )
         RocketStatusCards(
             telemetry, isBaseStation = true, dataStatus = dataStatus, dataAgeMs = ageMs,

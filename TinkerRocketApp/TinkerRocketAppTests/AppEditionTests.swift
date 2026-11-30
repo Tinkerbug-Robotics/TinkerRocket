@@ -67,6 +67,18 @@ final class AppEditionTests: XCTestCase {
         XCTAssertTrue(AppFeatures(edition: .dev, board: nil).camera)
     }
 
+    /// User 2026-11-30: the Beetle flies its built-in antenna offset, so the
+    /// setting is gone wherever the rocket is (or may be) a Beetle.
+    func testTheAntennaOffsetSettingIsNeverShownForABeetle() {
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertFalse(AppFeatures(edition: .store, board: board).antennaOffsetSetting,
+                           "\(String(describing: board))")
+        }
+        XCTAssertFalse(AppFeatures(edition: .dev, board: .beetle).antennaOffsetSetting)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: .mantis).antennaOffsetSetting)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: nil).antennaOffsetSetting)
+    }
+
     func testStoreEditionSupportsTheBeetleOnly() {
         XCTAssertTrue(AppFeatures(edition: .store, board: .beetle).boardSupported)
         XCTAssertFalse(AppFeatures(edition: .store, board: .mantis).boardSupported)
@@ -124,5 +136,24 @@ final class AppEditionTests: XCTestCase {
     func testDevCatalogIsUnchanged() {
         XCTAssertEqual(boards("flight_computer", .dev, provisioned: "v10"), ["v10", nil, "m2"])
         XCTAssertEqual(Set(boards("out_computer", .dev)), Set(["m2", "v10"]))
+    }
+
+    /// User 2026-11-30: no fins, no fin clocking (the Beetle).
+    func testMountingCaptionsDropFinClockingWithoutFins() {
+        XCTAssertEqual(MountingCopy.caption(manual: true, finControl: false), "Set the board axis that points to the nose.")
+        XCTAssertEqual(MountingCopy.caption(manual: false, finControl: false), "Finds the nose axis from gravity on the pad.")
+        XCTAssertTrue(MountingCopy.caption(manual: true, finControl: true).contains("fin clocking"))
+        XCTAssertTrue(MountingCopy.caption(manual: false, finControl: true).contains("fin clocking"))
+    }
+
+    /// User 2026-11-30: no Rail Current card (camera and servo load) without
+    /// a camera or fins: the store edition, and a Beetle in the dev edition.
+    func testTheRailCurrentCardFollowsCameraAndFins() {
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertFalse(AppFeatures(edition: .store, board: board).railCurrent, "\(String(describing: board))")
+        }
+        XCTAssertFalse(AppFeatures(edition: .dev, board: .beetle).railCurrent)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: .mantis).railCurrent)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: nil).railCurrent)
     }
 }

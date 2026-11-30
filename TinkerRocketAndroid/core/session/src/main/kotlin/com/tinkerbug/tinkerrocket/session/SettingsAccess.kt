@@ -95,23 +95,19 @@ public object FlightComputerNotice {
 
     public fun explanation(bootStepReported: Boolean, rescue: Boolean, noFlightLoop: Boolean = false): String = when {
         !bootStepReported ->
-            "The flight computer hasn't reported in yet. Its settings unlock once it is " +
-                "running. The radio, network ID and firmware below are on the out computer " +
-                "and work now."
+            "The flight computer hasn't reported yet. Its settings unlock once it's running. " +
+                "The radio, network ID and firmware below still work."
         noFlightLoop ->
-            "It finished starting, but its flight loop did not start: this firmware image " +
-                "leaves it too little memory. It sends no data and answers no settings, a " +
-                "power cycle boots the same way, and a flight computer update from the app " +
-                "can't reach it. Flash a different image to the flight computer over USB. The " +
-                "radio and network ID below are on the out computer and work now."
+            "Its flight loop didn't start: this firmware leaves it too little memory. A power " +
+                "cycle won't help, and the app's update can't reach it. Flash a different image " +
+                "over USB. The radio and network ID below still work."
         rescue ->
-            "Its last boots did not finish, so it started only what a firmware update " +
-                "needs. Update the flight computer from Firmware below, or power-cycle the " +
-                "rocket to try a normal boot. Its settings come back once it boots normally."
+            "Its last boots failed, so it started only what a firmware update needs. Update " +
+                "the flight computer from Firmware below, or power-cycle the rocket to try a " +
+                "normal boot."
         else ->
-            "The settings stored on the flight computer unlock once it finishes starting. " +
-                "The radio, network ID and firmware below are on the out computer and work " +
-                "now. If it is stuck, you can still try a flight computer update: the update " +
-                "tells you whether the flight computer answered."
+            "Its settings unlock once it finishes starting. The radio, network ID and " +
+                "firmware below still work. If it's stuck, try a flight computer update; it " +
+                "shows whether the flight computer answered."
     }
 }

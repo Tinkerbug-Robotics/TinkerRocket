@@ -84,7 +84,7 @@ struct AccelCalibrationView: View {
         case "INFLIGHT":
             return "Not while the rocket is flying."
         case "LANDED":
-            return "After a flight the flight computer takes no calibration until it restarts: power the rocket off and on."
+            return "Locked after a flight. Power the rocket off and on to calibrate."
         case "MAG_CAL":
             return "Not while a magnetometer calibration is running."
         default:
@@ -159,7 +159,7 @@ struct AccelCalibrationView: View {
             Button("Clear Mounting", role: .destructive) { runBoard(board.request(SdrAlignCommand.opClear)) }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The GNSS board forgets its mounting and its accelerometer calibration, the saved ones too. Until the faces are measured again it finds only its tilt on the pad.")
+            Text("Erases the GNSS board's saved mounting and accelerometer calibration. Until you measure the faces again, it finds only its tilt on the pad.")
         }
         .confirmationDialog(highGStored ? "Clear the stored calibration?" : "Clear the stored offset?",
                             isPresented: $confirmClear, titleVisibility: .visible) {
@@ -169,8 +169,8 @@ struct AccelCalibrationView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text(highGStored
-                 ? "The flight computer goes back to the low-g reading as it is and to the high-g without its alignment (it keeps the high-g's bias until the next pad calibration). You can measure and save again at any time."
-                 : "The flight computer goes back to the accelerometer's reading as it is. You can measure and save again at any time.")
+                 ? "The flight computer goes back to the raw low-g reading and drops the high-g alignment. The high-g bias stays until the next pad calibration."
+                 : "The flight computer goes back to the raw accelerometer reading.")
         }
     }
 
@@ -181,9 +181,9 @@ struct AccelCalibrationView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Six-Face Accelerometer Calibration")
                     .font(.headline)
-                Text("On the pad the flight computer finds level from gravity, and a small accelerometer offset looks just like a small tilt. In flight, with GNSS correcting the attitude, that false tilt becomes a heading error in the boost.")
+                Text("On the pad, a small accelerometer offset looks like a tilt. In flight, that false tilt becomes a heading error in the boost.")
                     .font(.subheadline).foregroundColor(.secondary)
-                Text("Turning each axis straight up and then straight down separates the two: gravity flips sign, the offset does not. Do it once per flight computer; the offset is stored on the board.")
+                Text("Measuring each axis straight up and straight down separates offset from tilt. Do it once per flight computer; the offset is stored on the board.")
                     .font(.subheadline).foregroundColor(.secondary)
             }
             .padding(.vertical, 4)
@@ -213,7 +213,7 @@ struct AccelCalibrationView: View {
                         .font(.caption).foregroundColor(.secondary)
                     }
                 } else {
-                    Label("This firmware sends no high-g calibration: update the flight computer and the out computer to calibrate the high-g.",
+                    Label("Update the flight computer and out computer firmware to calibrate the high-g.",
                           systemImage: "info.circle")
                         .font(.caption).foregroundColor(.secondary)
                 }
@@ -223,7 +223,7 @@ struct AccelCalibrationView: View {
                     Text("Reading the flight computer…")
                 }
             } else if flow.readAnswered == false {
-                Label("No answer. This flight computer's firmware may not have the six-face calibration: update it, or read again.",
+                Label("No answer. The firmware may be too old for this calibration: update it, or read again.",
                       systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
                 Button("Read Again") { run(flow.read()) }
@@ -244,8 +244,8 @@ struct AccelCalibrationView: View {
         let live = device.accelLiveFace
         return Section("Six Faces") {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Board axes: +X points forward (to the nose when the board is mounted nose-forward), +Y to the left, +Z up out of the component side. Set the board, or the whole rocket, on each face and hold it still for 3 s. Any order: the app tells the face from the reading. After the sixth face, the app saves the calibration to the flight computer by itself.")
-                Text("You don't pick the face: set the board on a side, and the app sees which one it is.")
+                Text("Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out of the component side. Set the board or rocket on each face and hold it still for 3 s. Saves automatically after the sixth face.")
+                Text("Any order: the app detects which face it's on.")
             }
             .font(.caption).foregroundColor(.secondary)
             liveRow(live)
@@ -403,7 +403,7 @@ struct AccelCalibrationView: View {
         } header: {
             Text("Offset")
         } footer: {
-            Text("The scale is shown for information; only the offset is saved.")
+            Text("Only the offset is saved; the scale is for reference.")
         }
     }
 
@@ -423,8 +423,8 @@ struct AccelCalibrationView: View {
             if let w = flow.lastHighGWrite, w.write == .clear { highGWriteReportRows(w) }
         } footer: {
             Text(highGStored
-                 ? "Removes the offset and the high-g alignment from the flight computer, which then uses the low-g reading as it is and the high-g with its bias alone."
-                 : "Removes the offset from the flight computer, which then uses the accelerometer's reading as it is.")
+                 ? "Removes the offset and high-g alignment from the flight computer."
+                 : "Removes the offset from the flight computer.")
         }
     }
 
@@ -473,7 +473,7 @@ struct AccelCalibrationView: View {
         } header: {
             Text("High-g Accelerometer")
         } footer: {
-            Text("The high-g is fitted to the low-g, the more accurate channel on the bench, so the flight computer reads the same acceleration when it switches to the high-g near 16 g. ± is one standard deviation from these faces. The pad calibration keeps this alignment and measures the high-g's offset again on the day.")
+            Text("Aligns the high-g to the low-g so readings match at the switch to high-g near 16 g; ± is one standard deviation. Pad calibration keeps the alignment and remeasures the high-g offset.")
         }
     }
 
@@ -558,7 +558,7 @@ struct AccelCalibrationView: View {
         } header: {
             Text("GNSS Board IMU")
         } footer: {
-            Text("The GNSS board on the flight computer has its own IMU. The same six faces find how it is mounted and calibrate its accelerometer against the flight computer's: hold each face still for 3 s while the board pairs the readings. The first face starts the board afresh; its saved mounting stays until the new one is saved, after the flight computer's.")
+            Text("The same six faces find the GNSS board IMU's mounting and calibrate its accelerometer. Its saved mounting stays until the new one is saved.")
         }
     }
 

@@ -159,10 +159,10 @@ final class AutoApplyRefusalTests: XCTestCase {
         XCTAssertEqual(BLEDevice.AutoApplyRefusal.notBaseStation.rawValue,
                        "Connect to the base station first.")
         XCTAssertEqual(BLEDevice.AutoApplyRefusal.notConnected.rawValue,
-                       "Base station is not connected over BLE.")
+                       "Base station is not connected.")
         XCTAssertEqual(BLEDevice.AutoApplyRefusal.configMissing.rawValue,
-                       "Waiting for base-station config readback.")
+                       "Waiting for the base station's settings.")
         XCTAssertEqual(BLEDevice.AutoApplyRefusal.noRocketPresent.rawValue,
-                       "No rocket has beaconed recently — power it on and wait for it to show up.")
+                       "No rocket heard recently. Power it on and wait for it to appear.")
     }
 }

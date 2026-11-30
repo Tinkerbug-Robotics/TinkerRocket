@@ -1078,20 +1078,20 @@ class TelemetryDataTest {
         assertEquals(1, one.pyroFaultTrips)
         assertEquals(34.2f, one.pyroFaultPeakA!!, 0.001f)
         assertEquals(
-            "Pyro fault-current trip — pack 34.2 A, arm consent dropped 250 ms." +
-                " Shorted e-match or harness: that channel likely did not fire. Inspect before flying.",
+            "Pyro fault-current trip — pack 34.2 A." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
             one.pyroFaultAdvisoryText,
         )
         // 40.9 is the INA230's ceiling: say clipped, not a measurement.
         assertEquals(
-            "Pyro fault-current trip ×3 — pack ≥ 40.9 A (clipped), arm consent dropped 250 ms." +
-                " Shorted e-match or harness: that channel likely did not fire. Inspect before flying.",
+            "Pyro fault-current trip ×3 — pack ≥ 40.9 A (clipped)." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
             decodeOk("""{"pft":3,"pfa":40.9}""").pyroFaultAdvisoryText,
         )
         // "pft" as a float, no "pfa": the flexInt tolerance, and no amps clause.
         assertEquals(
-            "Pyro fault-current trip ×2, arm consent dropped 250 ms." +
-                " Shorted e-match or harness: that channel likely did not fire. Inspect before flying.",
+            "Pyro fault-current trip ×2." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
             decodeOk("""{"pft":2.0}""").pyroFaultAdvisoryText,
         )
         // A zero count is no trip.
@@ -1101,13 +1101,13 @@ class TelemetryDataTest {
     @Test
     fun pyroFault_overlapAdvisoryOnlyAboveTwo() {
         assertEquals(
-            "Pyro config fires 3 channels at once (~34 A) — over the 30 A fault trip," +
-                " which would cut them mid-pulse. Stagger the triggers.",
+            "3 pyro channels fire at once (~34 A), over the 30 A fault trip," +
+                " so some may not fire. Stagger the triggers.",
             decodeOk("""{"pfo":3}""").pyroOverlapAdvisoryText,
         )
         assertEquals(
-            "Pyro config fires 4 channels at once (~43 A) — over the 30 A fault trip," +
-                " which would cut them mid-pulse. Stagger the triggers.",
+            "4 pyro channels fire at once (~43 A), over the 30 A fault trip," +
+                " so some may not fire. Stagger the triggers.",
             decodeOk("""{"pfo":4}""").pyroOverlapAdvisoryText,
         )
         // Two is inside the trip's cover: nothing to say even if it arrives.
