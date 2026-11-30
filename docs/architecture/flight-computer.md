@@ -643,6 +643,30 @@ It lists the few commands that deliberately do not retry (the OTA begin and the 
 ground tests, which are not settings and whose failure the operator sees) and any gap
 still being fixed.
 
+**A setting changed on the pad can stop both cores for an NVS erase (#1799).** Most of the
+FC's config commands (servo, PID, pyro, guidance, orientation, IMU rate and others), the
+calibration applies and the pad calibration write NVS as they land, and they all run in
+`PRELAUNCH`, the automatic outdoor ground state where settings get changed. NVS skips a
+value that has not changed, so an app's resync of the same settings writes nothing. A
+changed value that fills the current page makes NVS reclaim a page and erase a 4 KB
+sector: the partition is five pages of 126 entries, and a used board keeps one free. No
+flight image sets `CONFIG_SPI_FLASH_AUTO_SUSPEND`, so for the whole erase IDF turns the
+flash cache off on both cores. The flight task, which issues the write, waits, and core 0
+spins with its non-IRAM interrupts masked, so the IMU task cannot drain the ISM6HG256's
+FIFO. That FIFO holds 511 words: about 44 ms at 3,840 Hz and 22 ms at 7,680 Hz. An erase
+longer than that loses the oldest samples, counted as `ovr` on the `[IMU FIFO]` console
+line. A sector erase takes about 45 ms, and up to 400 ms, by the W25Q128JV's datasheet;
+a V5 OC's flash measured 59-65 ms (#1659). On the pad that is a short gap in still data.
+If ignition fell inside the erase, launch would be detected late by up to the erase time,
+and the start of the boost would be missing from the IMU log and the filters (#1730 is the
+flight task's own share of a config pass). That takes a changed setting landing on an
+erase at ignition, and an erase follows a few percent of changed settings, so the writes
+stay as they are. Deferring them to `READY` or `LANDED` would lose every change made on
+the pad to a reboot before then, a power cycle or an in-flight restore among them: nothing
+re-sends the FC's settings after it reboots. Change settings before the countdown, not
+during it. Each board's erase time, and so how much IMU data it costs, is not measured;
+the bench check is the `ovr` counter across a forced NVS page reclaim.
+
 **Attitude drifts on the pad and that is not a bug.** Sitting vertical puts the vehicle
 at an Euler-angle singularity, so roll and yaw trade off against each other freely while
 the quaternion stays perfectly steady. Read the quaternion, not the Euler triple, when
