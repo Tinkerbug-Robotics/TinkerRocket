@@ -22,10 +22,13 @@
 //   - every checksum-valid frame, verbatim (A0 A1 through 0D 0A), into a ring
 //     the flight loop logs as GNSS_RTCM_MSG (0x95), as the LC86G's RTCM3 and
 //     the mosaic's SBF;
-//   - the MCU clock against GPS time from when each 0xE5 arrives, without a
-//     1PPS (the carrier's J3 pin 5 is the receiver's RXD2, an input, which
-//     this driver never touches): the LC86G's GnssTimeSync, logged as
-//     GNSS_CLOCK_MSG (0x9D);
+//   - the MCU clock against GPS time from when each 0xE5 arrives: the LC86G's
+//     GnssTimeSync, logged as GNSS_CLOCK_MSG (0x9D). With no 1PPS (the V9's
+//     and V10's carrier: its J3 pin 5 is the receiver's RXD2, an input,
+//     which this driver never touches) the line is late by the receiver's
+//     own delay to its output. On the Beetle V2, whose PX100's 1PPS reaches
+//     GPIO47 (setPpsPin), each pulse measures how far behind GPS time the
+//     line sits, and the line takes that off (Px1105rPps.h, #1771);
 //   - with enableRawOutputs() (the PX1105R image, whose navigation filter is
 //     the raw-GNSS filter): each 0xE5 on the filter's fused grid as a
 //     TimedRawEpoch (Px1105rRawEpoch.h), its Dopplers in pairs with the epoch
@@ -53,6 +56,7 @@
 #include <RawMeas.h>           // TR_GNSSRaw: gnss_raw::TimedRawEpoch
 #include <CodeBridge.h>        // TR_GNSSRaw: the L5-band codes moved onto the L1 band's (TR_RAW_L5)
 #include "gnss/eph.h"
+#include "Px1105rPps.h"
 #include "Px1105rRawEpoch.h"
 #include "SkyTraqBinary.h"
 #include "SkyTraqLink.h"
@@ -84,10 +88,13 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
          *  need not branch on the driver (#837 item 6). */
         uint8_t otpState() const { return gnss_otp::NOT_M10; }
 
-        // No 1PPS reaches the FC on this carrier (J3 pin 5 is the receiver's
-        // RXD2): accepted for the callers' sake and ignored. The pin is never
-        // touched.
-        void setPpsPin(int8_t pin) { (void)pin; }
+        // The GPIO the receiver's 1PPS reaches, or -1 for none (the default).
+        // The Beetle V2's GPIO47 (board_m2.h, config.h GNSS_PPS_PIN). NEVER
+        // the V9's or V10's J1 pin 5 with the PX1105R carrier: there it is
+        // the receiver's RXD2, an input (config.h leaves GNSS_PPS_PIN -1 for
+        // them, and the one image's auto driver passes the pin only to the
+        // mosaic's driver). Call before begin(), which sets the pin up.
+        void setPpsPin(int8_t pin) { pps_pin_ = pin; }
 
         // How long begin() looks for the receiver: 30 s unless set.
         void setBeginTimeoutMs(uint32_t ms) { begin_timeout_ms_ = ms; }
@@ -125,9 +132,11 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         uint32_t rawFramesDropped() const { return ring_dropped_ + too_long_ + short_buffer_; }
 
         // The MCU clock against GPS time from the 0xE5 arrivals, each at its
-        // frame's first byte (GnssTimeSync, no latency: the raw filter takes
-        // the receiver profile's epoch_latency_s off itself). takeClockLine: the line each time
-        // it moves (about once a second with a fix), for GNSS_CLOCK_MSG.
+        // frame's first byte (GnssTimeSync). Its latency is 0 with no 1PPS
+        // (the raw filter takes the receiver profile's epoch_latency_s, also
+        // 0, off itself); with one, the delay the 1PPS measured, set as the
+        // line moves (Px1105rPps.h). takeClockLine: the line each time it
+        // moves (about once a second with a fix), for GNSS_CLOCK_MSG.
         const lc86::GnssTimeSync& timeSync() const { return time_sync_; }
         bool takeClockLine(GnssClockData& out);
         uint32_t clockLinesDropped() const { return clock_dropped_; }
@@ -137,8 +146,9 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         // "the last byte of that epoch's sentence": this driver hands the time
         // sync the frame's first byte, #1771). Not called: the raw filter
         // takes the receiver profile's epoch_latency_s off itself
-        // (RawGnssShadow), so setting both would take it off twice. Call
-        // before begin().
+        // (RawGnssShadow), so setting both would take it off twice; and with
+        // a 1PPS the driver sets the line's latency itself, from the pulse,
+        // over whatever this set. Call before begin().
         void setEpochLatencyS(double s);
 
         // #1790: no geoid in the receiver's binary output, and this driver
@@ -258,6 +268,13 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         void rawE5(const uint8_t* body, size_t len, int64_t end_us);
         void rawDf(const skytraq::RcvState& s, int64_t end_us);
         void rawNav(const uint8_t* body, size_t len);
+        // the 1PPS (Px1105rPps.h): set up in begin(); the edges taken after
+        // each time-sync sample, in the poll task (line_moved: the sample
+        // moved the line, so its latency may be set)
+        void setupPps();
+        static void ppsIsr(void* arg);
+        void notePps(bool line_moved);
+        void ppsUnmute();
 
         uart_port_t _uartPort;
         uint8_t     rx_pin_ = 0;
@@ -313,6 +330,21 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         // The receiver's clock from 0xDF (also without the raw outputs: the
         // time sync needs the bias)
         px1105r::Px1105rClock clk_ = {};
+
+        // The 1PPS: edges stamped by the interrupt, taken by the poll task
+        // (as the mosaic driver's)
+        int8_t            pps_pin_ = -1;
+        bool              pps_set_up_ = false;
+        static constexpr uint32_t kPpsRing = 8;
+        volatile int64_t  pps_edges_[kPpsRing] = {};
+        std::atomic<uint32_t> pps_head_{0};      // written by the interrupt only
+        uint32_t          pps_tail_ = 0;         // read by the poll task only
+        volatile int64_t  pps_last_isr_us_ = 0;
+        volatile uint32_t pps_glitches_ = 0;     // edges too soon after the last
+        volatile uint32_t pps_burst_ = 0;
+        volatile bool     pps_muted_ = false;    // interrupt off after a burst of glitches
+        int64_t           pps_muted_at_us_ = 0;
+        px1105r::PpsLatency pps_;
 
         // The raw outputs: everything they keep is in one block allocated by
         // enableRawOutputs().

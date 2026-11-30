@@ -26,7 +26,10 @@ Nothing here has run on hardware yet. Host tests on the receiver's own captures 
   first byte (#1771), since the frame's own wire time (7-15 ms for 20-45 signals at 921600 baud) moves with the
   signal count. The receiver's own delay from an epoch to the start of its 0xE5 is **not calibrated** (0). Every epoch is placed late by it, which in boost is
   acceleration × delay of velocity error (30 ms at 10 g ≈ 3 m/s). To measure it, put a scope on the PPS LED
-  (D1/R1) and the receiver's TXD (J3 pin 2).
+  (D1/R1) and the receiver's TXD (J3 pin 2). The Tinker-Beetle V2 measures it on its own: its PX100's 1PPS reaches
+  GPIO47, and the driver sets its line's latency to the delay each pulse measures (`Px1105rPps.h`, #1771). Its log's
+  `GNSS_CLOCK_MSG` `latency_s`, and the driver's 30 s `PX1105R 1PPS` console line, give the number, if the
+  PX100 module's delay is the carrier's.
 - **Measurements** (`Px1105rRawEpoch.h`):
   - one L1-band signal per system: GPS L1 C/A, Galileo E1, BeiDou B1I (MEO/IGSO);
   - the code is fused once a second and the Doppler every 100 ms, the mosaic's design;
@@ -106,6 +109,6 @@ are in the session scratchpad's `px_replay/final/`.
 
 - The setup against the real receiver. The order and payloads follow the rig's tools, which used them through a
   bridge on the TinkerNav PX1105R, but never this sequence from the FC.
-- The 0xE5 delay (latency), above.
+- The 0xE5 delay (latency), above: a Tinker-Beetle V2 measures it once one is built (its 1PPS line and log).
 - The filter with a real flight IMU and the PX1105R together (the replay's IMU is simulated).
 - Flight. Its antenna wind-up is taken as 1 cycle a turn (an RHCP patch facing up the nose: unmeasured).
