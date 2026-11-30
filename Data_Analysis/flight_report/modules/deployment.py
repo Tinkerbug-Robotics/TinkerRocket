@@ -29,7 +29,7 @@ if str(_PARENT) not in sys.path:
 from plot_flight_data_mini import get_array, pressure_to_altitude  # noqa: E402
 
 from ..charts import COLORS, chart, trace
-from ..events import markers, pyro_fires
+from ..events import ascent_events, markers, pyro_fires
 from ..flight import Flight
 from ..maps import track_map
 from ..registry import AnalysisResult
@@ -100,7 +100,12 @@ def _pyro_config(sidecar) -> dict[int, bool]:
     return enabled
 
 
-def _pyro_report(ns, fires, apogee_s, sidecar, result) -> dict[str, str]:
+def _ascent_line(a: dict) -> str:
+    """What a staging or air-start channel was set for, in the flyer's words."""
+    return f"{a['kind']}, set for {a['set_s']:.2f} s after {'launch' if a['mode'] == 2 else 'burnout'}"
+
+
+def _pyro_report(ns, fires, apogee_s, sidecar, result, ascent=None) -> dict[str, str]:
     """Per-channel fire time and continuity, with warnings for real faults.
 
     Only an *enabled* channel that failed to fire is a fault. Disabled channels
@@ -111,7 +116,14 @@ def _pyro_report(ns, fires, apogee_s, sidecar, result) -> dict[str, str]:
     fired, not when the log's fired bit rose at the end of the 0.2 s firing
     pulse. The card's coast time ends at the same instant when a pyro was the
     ejection, so the two cannot disagree by the pulse.
+
+    `ascent` is events.ascent_events(), keyed by channel: the channels set for
+    staging or air start. Theirs fire on the way up, so a fire is said against
+    what it was set for rather than against apogee. One that never fired was
+    held by the flight computer's lockouts, which is a warning, but a
+    different one from a deployment that did not fire.
     """
+    ascent = ascent or {}
     out: dict[str, str] = {}
     if not ns:
         return out
@@ -127,7 +139,27 @@ def _pyro_report(ns, fires, apogee_s, sidecar, result) -> dict[str, str]:
         had_continuity = any(bool(r.get(cont_key)) for r in ns)
         is_on = enabled.get(ch)
 
-        if fire_t is not None:
+        a = ascent.get(ch)
+        if fire_t is not None and a is not None:
+            fired_any = True
+            out[f"Pyro {ch}"] = f"fired at {fire_t:.2f} s ({_ascent_line(a)})"
+            if not had_continuity:
+                result.warnings.append(
+                    f"Pyro {ch} ({a['kind']}) fired but never reported continuity — check the "
+                    "igniter and its wiring; it may not have lit."
+                )
+        elif a is not None:
+            state = "continuity present" if had_continuity else "NO continuity"
+            out[f"Pyro {ch}"] = f"enabled but did not fire ({_ascent_line(a)}; {state})"
+            result.warnings.append(
+                f"Pyro {ch} ({a['kind']}) was enabled but never fired. The flight computer holds "
+                "a staging or air-start channel when the nose passed its tilt lockout after launch, "
+                "the rocket was under 15 m up or climbing under 15 m/s when it came due, apogee "
+                "came first, or the flight was resumed after a reboot; its console log names which."
+                + ("" if had_continuity else
+                   " It also never reported continuity — the igniter was probably not connected.")
+            )
+        elif fire_t is not None:
             fired_any = True
             rel = f" ({fire_t - apogee_s:+.2f} s vs apogee)" if apogee_s is not None else ""
             out[f"Pyro {ch}"] = f"fired at {fire_t:.2f} s{rel}"
@@ -209,7 +241,8 @@ def analyze(flight: Flight) -> AnalysisResult:
             )
 
     # --- 2. What did the pyro channels do? ----------------------------------
-    metrics.update(_pyro_report(ns, pyro_fires(flight), ev["apogee"], flight.sidecar, result))
+    ascent = {a["channel"]: a for a in ascent_events(flight)}
+    metrics.update(_pyro_report(ns, pyro_fires(flight), ev["apogee"], flight.sidecar, result, ascent))
 
     # --- 3. How did it come down? -------------------------------------------
     if t is not None and ev["apogee"] is not None and ev["landed"] is not None:
