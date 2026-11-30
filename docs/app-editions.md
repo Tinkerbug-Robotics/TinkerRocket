@@ -95,6 +95,19 @@ edition APK, as before. The store edition's Play upload is not wired into CI yet
   Automatic signing registers the bundle ID on the first archive.
   The app is iPhone only (`TARGETED_DEVICE_FAMILY = 1`), so the listing needs iPhone
   screenshots only. An iPad can still run it in iPhone mode.
+- **Privacy manifest:** `TinkerRocketApp/TinkerRocketApp/PrivacyInfo.xcprivacy` says no
+  tracking and no collected data, and gives the reasons for the two required-reason APIs
+  the app calls: UserDefaults (`CA92.1`, its own settings) and file timestamps (`C617.1`,
+  its own cached files; `3B52.1`, a firmware file the user picks). `PrivacyManifestTests`
+  fails when the source starts or stops using an API in a category. In App Store Connect,
+  answer the App Privacy questions to match: no data collected. The app has no account,
+  analytics or crash reporter. Its web requests (the wind forecast, which sends the
+  launch site's coordinates to Open-Meteo; map tiles; firmware releases; broadcast
+  ephemeris) are answered at once, and nothing is sent to Tinkerbug.
+- **Export compliance:** `Info.plist` sets `ITSAppUsesNonExemptEncryption` to false. The
+  app hashes firmware with SHA-256 and uses the system's HTTPS and Bluetooth, which are
+  all exempt, so an upload asks no encryption question. Set it to true and file the
+  export paperwork if the app ever adds its own encryption.
 - **Google Play:** create the app for `com.tinkerbug.rocket`. It is a new package that no
   phone has sideloaded, so Play may generate its signing key.
 - **App Review needs to see the app work.** Reviewers have no Beetle. The Virtual Rocket
