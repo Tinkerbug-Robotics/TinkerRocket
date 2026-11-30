@@ -8,7 +8,7 @@
 //  One codebase, two editions (docs/app-editions.md):
 //
 //    store  The App Store app, TinkerbugRobotics.TinkerRocket, "Tinker Rocket".
-//           Supports the Tinker-Beetle only, the first flight computer
+//           Supports the Beetle only, the first flight computer
 //           released. Built by the Store configuration (the "TinkerRocketApp
 //           Store" scheme), which sets TR_STORE.
 //    dev    Every board. Debug and Release, TinkerbugRobotics.TinkerRocketApp,
@@ -41,9 +41,9 @@ nonisolated enum AppEdition: Equatable {
 }
 
 /// The family a board revision names, from its letter
-/// (board_identity::revCodeToString): "M2 (Tinker-Beetle V2)", "M3", "V10".
+/// (board_identity::revCodeToString): "M2", "M2 (asserted)", "M3", "V10".
 nonisolated enum BoardFamily: Equatable {
-    /// The M family: the Tinker-Beetle (M2 = Beetle V2, M3 = Beetle V3).
+    /// The M family: the Beetle (M2 = Beetle V2, M3 = Beetle V3).
     case beetle
     /// The V family: the Mantis (V10, V11) and the V boards before it (V9).
     case mantis

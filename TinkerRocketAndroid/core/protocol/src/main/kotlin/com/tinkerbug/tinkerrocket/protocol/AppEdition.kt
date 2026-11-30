@@ -7,7 +7,7 @@ package com.tinkerbug.tinkerrocket.protocol
  * One codebase, two editions (docs/app-editions.md):
  *
  *   STORE  The Play Store app, com.tinkerbug.rocket, "Tinker Rocket".
- *          Supports the Tinker-Beetle only, the first flight computer
+ *          Supports the Beetle only, the first flight computer
  *          released. The `store` product flavor (BuildConfig.TR_STORE).
  *   DEV    Every board. The `dev` flavor, com.tinkerbug.tinkerrocket,
  *          "Tinker Rocket Dev": the app already sideloaded on the bench
@@ -26,9 +26,9 @@ package com.tinkerbug.tinkerrocket.protocol
 
 public enum class AppEdition { STORE, DEV }
 
-/** The family a board revision names, from its letter: "M2 (Tinker-Beetle V2)", "M3", "V10". */
+/** The family a board revision names, from its letter: "M2", "M2 (asserted)", "M3", "V10". */
 public enum class BoardFamily {
-    /** The M family: the Tinker-Beetle (M2 = Beetle V2, M3 = Beetle V3). */
+    /** The M family: the Beetle (M2 = Beetle V2, M3 = Beetle V3). */
     BEETLE,
 
     /** The V family: the Mantis (V10, V11) and the V boards before it (V9). */

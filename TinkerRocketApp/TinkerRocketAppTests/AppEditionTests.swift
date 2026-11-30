@@ -10,7 +10,7 @@ final class AppEditionTests: XCTestCase {
 
     func testRevisionLetterNamesTheFamily() {
         XCTAssertEqual(BoardFamily(revision: "M2"), .beetle)
-        XCTAssertEqual(BoardFamily(revision: "M2 (Tinker-Beetle V2)"), .beetle)
+        XCTAssertEqual(BoardFamily(revision: "M2 (asserted)"), .beetle)
         XCTAssertEqual(BoardFamily(revision: "m3"), .beetle)
         XCTAssertEqual(BoardFamily(revision: "V10"), .mantis)
         XCTAssertEqual(BoardFamily(revision: " v9 "), .mantis)

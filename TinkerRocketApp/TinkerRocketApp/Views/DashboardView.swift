@@ -1837,7 +1837,7 @@ struct UnsupportedBoardBannerView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Flight computer not supported")
                     .font(.subheadline.weight(.semibold))
-                Text("This app supports the Tinker-Beetle only. "
+                Text("This app supports the Beetle only. "
                      + "Settings and tools for this flight computer are hidden.")
                     .font(.caption)
                     .foregroundColor(.secondary)
