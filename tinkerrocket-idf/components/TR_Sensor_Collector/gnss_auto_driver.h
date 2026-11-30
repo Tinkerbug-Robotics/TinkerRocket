@@ -88,6 +88,9 @@ public:
     // with the u-blox. pollRawFrame gives the gnss-sdr-dev board's RTCM3
     // frames too.
     bool pollRawFrame(uint8_t* out, size_t cap, size_t& len, uint32_t& time_us);
+    // #1800: the frames the driver pollRawFrame takes from lost, since boot
+    // (0 with a u-blox or none)
+    uint32_t rawFramesDropped() const;
     // The receiver's clock line: the mosaic's from its 1PPS, the
     // gnss-sdr-dev board's from its epochs (every auto image: the flight
     // image stamps its phase frames by it, a bench image its script's).

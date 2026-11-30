@@ -47,11 +47,19 @@ TEST(RocketComputerTypes, KnownSizes) {
     // Deliberately NOT a byte in NonSensorData — see FcStatusData.
     // #1409: v2 appends the V10's hold-up cap voltage; v1 (5 B) stays the
     // length decoders and the out computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    7u);
+    // #1800: v3 appends the FC's own log losses (four u32 counts); v2 (7 B)
+    // stays a length decoders and the out computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    23u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
+    EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
+    EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
+    EXPECT_EQ(offsetof(FcStatusData, i2s_drops), 7u);
+    EXPECT_EQ(offsetof(FcStatusData, i2s_send_fails), 11u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_frame_drops), 15u);
+    EXPECT_EQ(offsetof(FcStatusData, raw_rec_drops), 19u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
     EXPECT_EQ(sizeof(LoRaSlowData),   23u);  // #850: 1-of-6 slots; v6: + status
@@ -192,6 +200,60 @@ TEST(FcStatusScap1409, NoSenseOrAV1FrameSaysNothing) {
     const auto v1 = fcStatusBytes(FCS_SCAP_SENSE, 2500);
     EXPECT_EQ(fcStatusScapReport(v1.data(), FC_STATUS_V1_SIZE, nullptr), FC_SCAP_ABSENT);
     EXPECT_EQ(fcStatusScapReport(nullptr, sizeof(FcStatusData), nullptr), FC_SCAP_ABSENT);
+}
+
+TEST(FcStatusScap1409, AV2FrameStillCarriesItsReading) {
+    // #1800: a v2 frame (an FC image from before the drop counts) is 7 bytes,
+    // and its V_SCAP is read as before
+    const auto b = fcStatusBytes(FCS_SCAP_SENSE, 2487);
+    uint16_t mv = 0;
+    EXPECT_EQ(fcStatusScapReport(b.data(), FC_STATUS_V2_SIZE, &mv), FC_SCAP_VOLTS);
+    EXPECT_EQ(mv, 2487u);
+    EXPECT_EQ(fcStatusScapReport(b.data(), FC_STATUS_V2_SIZE - 1, &mv), FC_SCAP_ABSENT);
+}
+
+// #1800: the FC's own log losses, counts since its boot, in v3
+TEST(FcStatusDrops1800, AV3FrameCarriesTheCounts) {
+    FcStatusData d{};
+    d.time_us = 7u;
+    d.flags = FCS_CAMERA_ENGAGED;
+    d.i2s_drops = 70000u;          // past 16 bits
+    d.i2s_send_fails = 9u;
+    d.gnss_frame_drops = 3u;
+    d.raw_rec_drops = 0x01020304u;
+    std::vector<uint8_t> b(sizeof d);
+    memcpy(b.data(), &d, sizeof d);
+    FcStatusDrops out;
+    ASSERT_TRUE(fcStatusDrops(b.data(), b.size(), &out));
+    EXPECT_EQ(out.i2s, 70000u);
+    EXPECT_EQ(out.i2s_send, 9u);
+    EXPECT_EQ(out.gnss_frames, 3u);
+    EXPECT_EQ(out.raw_recs, 0x01020304u);
+    // the bytes as the wire has them: little-endian, packed after scap_mv
+    EXPECT_EQ(b[7], 0x70);
+    EXPECT_EQ(b[8], 0x11);
+    EXPECT_EQ(b[9], 0x01);
+    EXPECT_EQ(b[11], 0x09);
+    EXPECT_EQ(b[15], 0x03);
+    EXPECT_EQ(b[19], 0x04);
+    EXPECT_EQ(b[22], 0x01);
+    // a later version that appends still reads here
+    b.push_back(0xAA);
+    FcStatusDrops later;
+    ASSERT_TRUE(fcStatusDrops(b.data(), b.size(), &later));
+    EXPECT_EQ(later.raw_recs, 0x01020304u);
+}
+
+TEST(FcStatusDrops1800, AV1OrV2FrameHasNone) {
+    const auto b = fcStatusBytes(FCS_CAMERA_ENGAGED, 2487);
+    FcStatusDrops out;
+    out.i2s = 99;
+    EXPECT_FALSE(fcStatusDrops(b.data(), FC_STATUS_V2_SIZE, &out));
+    EXPECT_FALSE(fcStatusDrops(b.data(), FC_STATUS_V3_SIZE - 1, &out));
+    EXPECT_FALSE(fcStatusDrops(b.data(), FC_STATUS_V1_SIZE, &out));
+    EXPECT_FALSE(fcStatusDrops(nullptr, sizeof(FcStatusData), &out));
+    EXPECT_EQ(out.i2s, 99u);   // untouched
+    EXPECT_TRUE(fcStatusDrops(b.data(), sizeof(FcStatusData), nullptr));
 }
 
 // The gnss-sdr-dev board's IMU aiding (FCS_GNSS_IMU_*, a SensorHealthState in

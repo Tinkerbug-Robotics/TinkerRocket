@@ -1629,6 +1629,18 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // frame (5 bytes, an FC image from before #1409) is still a valid frame:
 // the out computer takes the flags and has no V_SCAP from it, and the
 // decoders accept both lengths (FC_STATUS_V1_SIZE).
+//
+// v3 (#1800) appends the flight computer's own log losses, each a count since
+// its boot: the records enqueueI2STx() found the I2S queue full for (or too
+// long for it), the records the I2S sender took off the queue and failed to
+// write, the frames the GNSS receiver's driver lost before they reached the
+// flight loop (its log ring full, a frame too long or cut short), and the
+// raw-GNSS filter task's records the queue refused (some of the first). They
+// were counted only on the console, so a hole across every stream in a log
+// looked like a sensor stall, and a lost one-record GNSS frame left no trace
+// at all. Counts, not events: a dropped status frame loses nothing, the next
+// one carries them. 16 bytes at 5 Hz (test_i2s_link_budget). v1 and v2 frames
+// stay valid: no counts.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -1636,12 +1648,50 @@ typedef struct __attribute__((packed))
     uint8_t  flags;     // FCS_* bits below
     uint16_t scap_mv;   // v2: V_SCAP in mV (after the divider), meaningful only
                         // with FCS_SCAP_SENSE; FCS_SCAP_NO_READING = none
+    uint32_t i2s_drops;        // v3: FC records the I2S queue refused, since boot
+    uint32_t i2s_send_fails;   // v3: FC records the I2S sender failed to write, since boot
+    uint32_t gnss_frame_drops; // v3: GNSS frames the receiver's driver lost, since boot (0: none logged)
+    uint32_t raw_rec_drops;    // v3: raw-GNSS filter records the queue refused, since boot (0: no filter)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 7,
-              "FcStatusData must be 7 bytes");
-static constexpr size_t FC_STATUS_V1_SIZE = 5;   // time_us + flags, before #1409
+static_assert(sizeof(FcStatusData) == 23,
+              "FcStatusData must be 23 bytes");
+static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
+static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
+static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
+static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
+              "FcStatusData v3 only appends: v2 is its first FC_STATUS_V2_SIZE bytes");
+static_assert(FC_STATUS_V3_SIZE == offsetof(FcStatusData, raw_rec_drops) + sizeof(uint32_t),
+              "FcStatusData v3 ends at its last count: a v4 only appends");
+
+// A decoder's side (the host tests; the OC passes the frame through to its log
+// and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
+// FC image from before #1800), which has none. Gated on v3's length, not the
+// struct's, so a later version that appends still reads here.
+struct FcStatusDrops
+{
+    uint32_t i2s = 0;
+    uint32_t i2s_send = 0;
+    uint32_t gnss_frames = 0;
+    uint32_t raw_recs = 0;
+};
+static inline bool fcStatusDrops(const uint8_t* payload, size_t len, FcStatusDrops* out)
+{
+    if (payload == nullptr || len < FC_STATUS_V3_SIZE) return false;
+    auto u32 = [payload](size_t o) {   // little-endian, as packed
+        return (uint32_t)payload[o] | ((uint32_t)payload[o + 1] << 8) | ((uint32_t)payload[o + 2] << 16) |
+               ((uint32_t)payload[o + 3] << 24);
+    };
+    if (out != nullptr)
+    {
+        out->i2s = u32(offsetof(FcStatusData, i2s_drops));
+        out->i2s_send = u32(offsetof(FcStatusData, i2s_send_fails));
+        out->gnss_frames = u32(offsetof(FcStatusData, gnss_frame_drops));
+        out->raw_recs = u32(offsetof(FcStatusData, raw_rec_drops));
+    }
+    return true;
+}
 
 // "Engaged", deliberately wider than "recording": the rail is up and the start
 // sequence is running from the moment of the request, but camera_recording only
@@ -1741,7 +1791,8 @@ enum FcScapReport : uint8_t
 };
 static inline uint8_t fcStatusScapReport(const uint8_t* payload, size_t len, uint16_t* mv_out)
 {
-    if (payload == nullptr || len < sizeof(FcStatusData)) return FC_SCAP_ABSENT;
+    // v2's length: a v2 frame (an FC from before #1800) carries it as v3 does
+    if (payload == nullptr || len < FC_STATUS_V2_SIZE) return FC_SCAP_ABSENT;
     const uint8_t flags = payload[offsetof(FcStatusData, flags)];
     if ((flags & FCS_SCAP_SENSE) == 0) return FC_SCAP_ABSENT;
     const size_t o = offsetof(FcStatusData, scap_mv);   // little-endian, as packed

@@ -1410,6 +1410,8 @@ CATALOG_EMPTY_ON_EVERY_FIXTURE = {
     "FcStatus.fc_raw_votes_withheld",
     # #1409: the V10's hold-up cap voltage, FcStatusData v2 — the same frame.
     "FcStatus.scap_v",
+    # #1800: the FC's own log losses, FcStatusData v3 — the same frame.
+    "FcStatus.i2s_drops", "FcStatus.i2s_send_fails", "FcStatus.gnss_frame_drops", "FcStatus.raw_rec_drops",
 }
 
 
