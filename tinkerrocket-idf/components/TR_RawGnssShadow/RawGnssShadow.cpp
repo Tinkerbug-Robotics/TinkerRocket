@@ -197,6 +197,13 @@ void RawGnssShadow::applyMag(double t, const float acc[3])
             return;
         }
     }
+    else if (mm < cfg_.mag_legacy_min_ut || mm > cfg_.mag_legacy_max_ut)
+    {
+        // #1788: no model at the pad (a start with no pad datum): GpsInsEKF's
+        // legacy window, so a field no Earth gives is still no heading
+        st_.mag_suspect++;
+        return;
+    }
     // The dip: the field's part along the accelerometer's down, as an angle
     // below the horizontal, against the model's (#1590). A hard iron the size
     // test passes has to lie across the field, and that tips the field's

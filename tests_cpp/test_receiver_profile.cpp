@@ -251,7 +251,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2224,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2240,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -1365,6 +1365,8 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(c.still_rate_rps, 0.05);
     EXPECT_FALSE(c.primary);
     EXPECT_EQ(c.mag_field_tol, 0.15);
+    EXPECT_EQ(c.mag_legacy_min_ut, 15.0);   // #1788: with no model, GpsInsEKF's legacy window
+    EXPECT_EQ(c.mag_legacy_max_ut, 80.0);
     EXPECT_EQ(c.mag_dip_tol_deg, 6.0);
     EXPECT_EQ(c.max_bridge_s, 5.0);
     EXPECT_EQ(c.pad_context_delay_s, 6.0);

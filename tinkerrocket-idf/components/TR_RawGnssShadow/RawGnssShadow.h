@@ -90,7 +90,9 @@
 // whether a stored calibration is applied, or the field is a sim's
 // (ShadowMag::flags); any other is refused and counted (mag_uncal), as is one
 // off the model's size (mag_suspect, #1304) or, against the accelerometer's
-// down, off the model's dip (mag_dip, mag_dip_tol_deg).
+// down, off the model's dip (mag_dip, mag_dip_tol_deg). With no model at the
+// pad (a start with no pad datum, #1788) one outside GpsInsEKF's legacy 15-80
+// uT window is refused as off the size (mag_suspect), and the dip is not taken.
 // It learns the barometer's offset with or without a fix of its own (a flight
 // without GNSS has the barometer and the IMU). A seed marked restore -- a
 // flight the flight computer restored after a reboot -- starts it in flight,
@@ -621,6 +623,10 @@ public:
         double   still_rate_rps  = 0.05;      //   still: rotating slower than this, the force g's size
         bool     primary         = false;     // the navigation filter (above)
         double   mag_field_tol   = 0.15;      // a field this far off the model's size is no heading (#1304)
+        // #1788: with no model at the pad (the seed's field_ut 0: a start with
+        // no pad datum), a field outside GpsInsEKF's legacy window is no heading
+        double   mag_legacy_min_ut = 15.0;
+        double   mag_legacy_max_ut = 80.0;
         // A field whose dip -- its angle below the horizontal, the
         // accelerometer's down the vertical -- is further than this from the
         // model's is no heading either (#1590; 0: not checked). What a
@@ -959,7 +965,7 @@ public:
         uint32_t mags = 0;                 // samples seen
         uint32_t mag_fused = 0;            //   taken as a heading
         uint32_t mag_uncal = 0;            //   refused: no stored hard-iron calibration applied (#1590)
-        uint32_t mag_suspect = 0;          //   refused: not the model's size
+        uint32_t mag_suspect = 0;          //   refused: not the model's size (with no model, outside 15-80 uT, #1788)
         uint32_t mag_dip = 0;              //   refused: not the model's dip (mag_dip_tol_deg)
         float    mag_dip_err_deg = 0.0f;   // the last sample the dip was taken of: its dip less the model's
         uint32_t restores = 0;             // starts in flight from a restored flight

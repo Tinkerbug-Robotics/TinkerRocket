@@ -714,6 +714,23 @@ target_include_directories(test_ublox_link_watch PRIVATE
 target_link_libraries(test_ublox_link_watch GTest::gtest_main)
 gtest_discover_tests(test_ublox_link_watch)
 
+# ---------- test_mag_reference_policy ----------
+# #1788: the magnetometer's reference field is the model's at the pad datum, or
+# none (flight_computer/main/mag_reference_policy.h); a degraded start with the
+# real GpsInsEKF and TR_GeoMag.
+add_executable(test_mag_reference_policy test_mag_reference_policy.cpp
+    ${LIB_DIR}/TR_GpsInsEKF/TR_GpsInsEKF.cpp
+    ${LIB_DIR}/TR_GeoMag/TR_GeoMag.cpp
+)
+target_include_directories(test_mag_reference_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_GpsInsEKF
+    ${LIB_DIR}/TR_GeoMag
+    ${LIB_DIR}/../projects/flight_computer/main   # mag_reference_policy.h
+)
+target_link_libraries(test_mag_reference_policy GTest::gtest_main)
+gtest_discover_tests(test_mag_reference_policy)
+
 # ---------- test_lora_band_policy (#1143) ----------
 # The module's matched band, which IDENTITY reports and nothing enforced.
 add_executable(test_lora_band_policy test_lora_band_policy.cpp)
