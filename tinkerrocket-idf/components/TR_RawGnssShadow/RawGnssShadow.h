@@ -80,7 +80,8 @@
 // the vertical. Once the landing detector has called it, zero velocity, 10
 // times a second (#1418).
 //
-// The navigation filter (Config::primary: the Beetle, TR_RAW_GNSS_PRIMARY).
+// The navigation filter (Config::primary, TR_RAW_GNSS_PRIMARY: every image that
+// flies the raw filter).
 // There GpsInsEKF does not run, and the seed is no filter's state, only where
 // to start: the receiver's pad position, an attitude from the accelerometer,
 // the still gyro's mean, the declination and the field's size at the pad. So
@@ -156,7 +157,7 @@
 // headings 40-118 deg off.
 //
 // Act's launch prior: the heading's 1-sigma from the launch edge on. The
-// magnetometer's heading, calibrated, is good to about 4-5 deg on the Beetle
+// magnetometer's heading, calibrated, is good to about 4-5 deg on the Beetle V1
 // in its flight configuration (10 until that is measured again); a wider
 // prior only lets a thin boost epoch throw a right heading about -- in the
 // offline replay a 3-satellite epoch moved one 10-15 deg at a 30 deg prior
@@ -393,11 +394,11 @@
 //     the next one rather than skipping the second. gnss_aided still means a
 //     pseudorange fused within 2 s;
 //   - a Doppler refused the EKF's reject_persist_rr epochs running is let in
-//     (30 at 10 Hz: the Beetle's 3 s);
+//     (30 at 10 Hz: the Beetle V1's 3 s);
 //   - the Doppler's stress takes the IMU's peak over rr_dyn_window_s (1 s,
 //     the LC86G's epoch), not the 0.1 s since the epoch before: the largest
 //     any epoch within the window carried, so a loop still settling after
-//     burnout is weighted as the Beetle weighs it for the whole second,
+//     burnout is weighted as the Beetle V1 weighed it for the whole second,
 //     however the thrust fell before it;
 //   - the levelling's steady test takes epochs LevelGate's min_dt_s apart, and
 //     the heading fit one epoch a heading_fit_period_s (its 64 would fill in
@@ -523,7 +524,7 @@
 //
 // Rate. It steps at most every min_step_s (25 Hz), on the time-weighted mean
 // of the flight filter's ticks since its last step: the flight filter ticks
-// 150-400 times a second on the Beetle, and every step this filter takes on
+// 150-400 times a second on the Beetle V1, and every step this filter takes on
 // core 0 is code fetched through the cache and flash bus the flight loop on
 // core 1 shares (2026-10-13, at IDF's DIO and 16 KB cache: stepping on every
 // tick cost the flight loop 10 % of its rate; see main.cpp for the cost now).
@@ -602,7 +603,7 @@ public:
         // descent navigates by the attitude, and the IMU-coupled filter lost
         // it there on three of the 2026-10-24 flights: a shock or a fast roll
         // the covariance could not follow, then a tilt the Dopplers could not
-        // pull back (the Beetle, 301 and 663 m off), or a vertical the held-out
+        // pull back (the Beetle V1, 301 and 663 m off), or a vertical the held-out
         // barometer and the vertical check's latch let run (the Goblin, -740 m).
         bool     descent_imu_free = false;
         // and only while something holds its velocity: raw measurements or
@@ -634,7 +635,7 @@ public:
         // accelerometer's down the vertical -- is further than this from the
         // model's is no heading either (#1590; 0: not checked). What a
         // calibrated QMC5883P's direction can be off by, worst case: 1 uT of
-        // hard iron the calibration left, at the ~45 uT the Beetle flies in,
+        // hard iron the calibration left, at the ~45 uT the Beetle V1 flew in,
         // 1.3 deg; about 1 deg of axis non-orthogonality; the soft iron a
         // hard-iron calibration leaves, a few % between axes (3 %: 0.9 deg);
         // the accelerometer as the vertical (mag_tilt_sigma_mps2's 0.05 m/s^2:
@@ -643,10 +644,10 @@ public:
         // axis) 0.4 deg rms, 1.2 at three sigma: 5.2. 6 passes all of it.
         // Simulated at random attitudes in the fields of New Jersey and New
         // Mexico (1 uT, 2 % gains, 1 deg, 0.3 deg, 0.5 uT), no sample was
-        // past 5.5 deg; with the gains the Beetle's bench fit found left
+        // past 5.5 deg; with the gains the Beetle V1's bench fit found left
         // uncorrected (1.07/0.99/0.94), up to 0.03 % were past 6. The hard
         // iron the size test lets through mostly tips the dip far more: of
-        // the attitudes where an uncalibrated Beetle's 40 uT passes it and
+        // the attitudes where an uncalibrated Beetle V1's 40 uT passes it and
         // reads a heading over 10 deg off (16-18 %), this leaves a sixth to
         // a quarter (3-4 %). It cannot see a hard iron that only turns the
         // field about the vertical -- size and dip both kept -- so it does
@@ -773,7 +774,7 @@ public:
                                                  //   (180: any heading; 0: dv_att_allow_deg alone)
         // A receiver fused faster than 1 Hz (below; the mosaic-G5's profile
         // sets them, ReceiverProfileApply.h). 0 or false: an epoch at a time,
-        // as the Beetle's LC86G flies.
+        // as the retired Beetle V1's LC86G flew.
         double   pr_period_s = 0.0;              // the pseudoranges fused once in each this long of GPS time
         double   rr_dyn_window_s = 0.0;          // the Doppler's stress (meas.rr_dyn_sigma) on the IMU's peak over
                                                  //   this long, not only since the epoch before
@@ -796,7 +797,7 @@ public:
         double   restore_att_sigma_deg = 0.0;
         bool     restore_seed_bias = false;
         // An antenna away from the IMU by an offset nobody measured (above:
-        // the turning body). 0: off, the Beetle's filter exactly.
+        // the turning body). 0: off, the retired Beetle V1's filter exactly.
         double   rot_lever_axial_m = 0.0;     // its offset along the nose at most, m
         double   rot_lever_radial_m = 0.0;    //   and across it, m: each Doppler's sigma takes rotLeverSigma
         double   rot_lever_min_rps = 0.0;     //   on an epoch whose rate across the nose reached this, rad/s
@@ -813,7 +814,7 @@ public:
         double   antenna_min_rps = 0.0;          // on the Dopplers from this rate across the nose, rad/s (0: any)
         uint8_t  antenna_att_mode = 1;           // the EKF's lever_att_mode when known (LeverAttMode: observe)
         // The carrier wind-up (above: the spinning body; RawGnssWindup.h). 0
-        // or false: off, the Beetle's filter and the V9 mosaic image as flown.
+        // or false: off, the retired Beetle V1's filter and the V9 mosaic image as flown.
         double   windup_k = 0.0;              // cycles a turn about the boresight (the nose) each Doppler and
                                               //   carrier rate carries, taken off from the gyro (0: off; the
                                               //   Goblin's helix 0.99, spin rig 10/16)

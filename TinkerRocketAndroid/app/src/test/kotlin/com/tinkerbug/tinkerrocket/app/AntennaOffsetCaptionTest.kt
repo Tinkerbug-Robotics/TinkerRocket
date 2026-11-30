@@ -92,12 +92,36 @@ class AntennaOffsetCaptionTest {
 
     @Test
     fun another_receiver_keeps_it_for_later() {
-        val text = caption(receiver = "SAM-M10Q")
+        val text = caption(receiver = "u-blox")
         assertTrue(text.endsWith(
-            " In use by the flight computer. Only the mosaic-G5’s navigation filter uses it; " +
-                "the rocket keeps it for when one does.",
+            " Held by the flight computer. This receiver’s navigation filter does not use it; the rocket " +
+                "keeps it for a mosaic-G5, PX100 or GNSS board.",
         ))
-        assertFalse("Only the mosaic-G5" in caption(receiver = null))
+        assertFalse("In use" in text)
+        assertFalse("does not use it" in caption(receiver = null))
+        assertFalse("does not use it" in caption(receiver = ""))
+    }
+
+    @Test
+    fun every_raw_nav_receiver_uses_it() {
+        // #1797's follow-up: the PX1105R / PX100 and the GNSS board fly the
+        // raw-GNSS filter too, which takes the offset; it said only the
+        // mosaic-G5's
+        for (receiver in listOf("mosaic-G5", "PX1105R", "gnss-sdr-dev")) {
+            assertNull(receiver, antennaOffsetReceiverNote(receiver))
+            assertTrue(receiver, caption(receiver = receiver).endsWith(" In use by the flight computer."))
+        }
+        for (receiver in listOf("u-blox", "LC86G")) {
+            assertTrue(receiver, antennaOffsetReceiverNote(receiver) != null)
+        }
+    }
+
+    @Test
+    fun a_receiver_this_app_does_not_know_is_no_guess() {
+        // a newer out computer may name a receiver this app has never heard
+        // of: it may well fly the raw filter, so no note says otherwise
+        assertNull(antennaOffsetReceiverNote("Quectel-LG290P"))
+        assertTrue(caption(receiver = "Quectel-LG290P").endsWith(" In use by the flight computer."))
     }
 
     @Test
