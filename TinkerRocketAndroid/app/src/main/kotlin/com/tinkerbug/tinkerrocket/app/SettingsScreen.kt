@@ -673,13 +673,16 @@ private fun SettingsBody(
         }
 
         // ── GNSS Antenna Offset (iOS General-tab section, under the log) ─
-        val antennaLocked = connected && (reportedAntenna == null || inflight)
-        AntennaOffsetSection(
-            active.antennaOffset, connected, haveConfig, reportedAntenna, antennaReportedByFc, fcGnss, inflight,
-        ) { o ->
-            // Locked (in flight, or firmware without it): keep it in the
-            // profile, but nothing goes to the rocket.
-            edit(if (antennaLocked) null else ConfigGroup.ANTENNA_OFFSET) { it.withAntennaOffset(o) }
+        // Not on the Beetle: its antenna offset is built in (AppFeatures).
+        if (features.antennaOffsetSetting) {
+            val antennaLocked = connected && (reportedAntenna == null || inflight)
+            AntennaOffsetSection(
+                active.antennaOffset, connected, haveConfig, reportedAntenna, antennaReportedByFc, fcGnss, inflight,
+            ) { o ->
+                // Locked (in flight, or firmware without it): keep it in the
+                // profile, but nothing goes to the rocket.
+                edit(if (antennaLocked) null else ConfigGroup.ANTENNA_OFFSET) { it.withAntennaOffset(o) }
+            }
         }
 
         // Boards with a camera port only (AppFeatures.camera).

@@ -67,6 +67,18 @@ final class AppEditionTests: XCTestCase {
         XCTAssertTrue(AppFeatures(edition: .dev, board: nil).camera)
     }
 
+    /// User 2026-11-30: the Beetle flies its built-in antenna offset, so the
+    /// setting is gone wherever the rocket is (or may be) a Beetle.
+    func testTheAntennaOffsetSettingIsNeverShownForABeetle() {
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertFalse(AppFeatures(edition: .store, board: board).antennaOffsetSetting,
+                           "\(String(describing: board))")
+        }
+        XCTAssertFalse(AppFeatures(edition: .dev, board: .beetle).antennaOffsetSetting)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: .mantis).antennaOffsetSetting)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: nil).antennaOffsetSetting)
+    }
+
     func testStoreEditionSupportsTheBeetleOnly() {
         XCTAssertTrue(AppFeatures(edition: .store, board: .beetle).boardSupported)
         XCTAssertFalse(AppFeatures(edition: .store, board: .mantis).boardSupported)

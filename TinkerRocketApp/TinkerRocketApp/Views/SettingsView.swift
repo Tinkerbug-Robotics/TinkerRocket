@@ -1056,7 +1056,10 @@ private struct SettingsContent: View {
 
         gnssLogSection
 
-        antennaOffsetSection
+        // Not on the Beetle: its antenna offset is built in (AppFeatures).
+        if features.antennaOffsetSetting {
+            antennaOffsetSection
+        }
 
         // The radio and the firmware are the connected board's own state.
         if !offline {

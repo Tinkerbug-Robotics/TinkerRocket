@@ -110,6 +110,16 @@ nonisolated struct AppFeatures: Equatable {
         }
     }
 
+    /// Settings' GNSS Antenna Offset. The Beetle's patch antenna is part of the
+    /// board, so its flight computer always flies the offset measured on the
+    /// layout (firmware board_m2.h) and has no setting.
+    var antennaOffsetSetting: Bool {
+        switch edition {
+        case .store: return false
+        case .dev:   return board != .beetle
+        }
+    }
+
     /// Whether this edition supports the rocket at all. The store edition
     /// supports the Beetle only; an unknown board gets the benefit of the
     /// doubt, because a Beetle reads as unknown until its identity arrives.

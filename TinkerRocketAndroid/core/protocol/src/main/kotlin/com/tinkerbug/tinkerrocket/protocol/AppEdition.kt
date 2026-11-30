@@ -102,6 +102,17 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
         }
 
     /**
+     * Settings' GNSS antenna offset. The Beetle's patch antenna is part of the
+     * board, so its flight computer always flies the offset measured on the
+     * layout (firmware board_m2.h) and has no setting.
+     */
+    public val antennaOffsetSetting: Boolean
+        get() = when (edition) {
+            AppEdition.STORE -> false
+            AppEdition.DEV -> board != BoardFamily.BEETLE
+        }
+
+    /**
      * Whether this edition supports the rocket at all. The store edition
      * supports the Beetle only; an unknown board gets the benefit of the
      * doubt, because a Beetle reads as unknown until its identity arrives.
