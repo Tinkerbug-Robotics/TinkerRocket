@@ -5587,7 +5587,7 @@ int main(int argc, char** argv)
                                      "\"breaks_reset\": %u, \"breaks_rebase\": %u, \"breaks_expired\": %u, "
                                      "\"breaks_bias_step\": %u, \"breaks_check_failed\": %u, \"breaks_line_restart\": %u, "
                                      "\"breaks_off_chain\": %u, \"confirmed\": %u, \"edges_off\": %u, "
-                                     "\"edges_off_chain\": %u, \"refs_dropped\": %u, \"jumps_resolved\": %u, "
+                                     "\"checks_edge_off\": %u, \"edges_off_chain\": %u, \"refs_dropped\": %u, \"jumps_resolved\": %u, "
                                      "\"clock_resets\": %u, \"k_unpaired\": %d, \"k_lost\": %d, \"pps_judged\": %u, "
                                      "\"pps_max_us\": %d, \"pps_over\": %u, \"pps_held\": %u}, ",
                                  first_rt, a.time_tag_from_boot ? 1 : 0, a.assume_finetime ? 1 : 0, untimed_not_fine,
@@ -5598,7 +5598,7 @@ int main(int argc, char** argv)
                                  ts.breaks[static_cast<int>(Brk::CHECK_FAILED)],
                                  ts.breaks[static_cast<int>(Brk::LINE_RESTART)],
                                  ts.breaks[static_cast<int>(Brk::OFF_CHAIN)], ts.confirmed, ts.edges_off,
-                                 ts.edges_off_chain, ts.refs_dropped, tc.resolved, tc.resets, k_unpaired, k_lost,
+                                 ts.checks_edge_off, ts.edges_off_chain, ts.refs_dropped, tc.resolved, tc.resets, k_unpaired, k_lost,
                                  ts.pps.checks, ts.pps.max_us, ts.pps.over, ts.pps.held);
                 }
                 // the faults' clock, the pad's zero-velocity updates (with the levelling they hold a static log's
@@ -5895,16 +5895,17 @@ int main(int argc, char** argv)
             using Brk = mosaic::MosaicTimeTag::Break;
             std::fprintf(stderr, "  time tag chain: breaks %u first, %u receiver clock lost, %u jump count restart, "
                                  "%u expired, %u bias step (last %+.3f ms), %u check failed, %u line restart, %u edge "
-                                 "off the chain; %u confirmed by the 1PPS; %u edges off the line, %u off the chain, "
-                                 "%u references dropped; jumps placed past 256 ms %u; PPS check judged %u (max %d us, "
+                                 "off the chain; %u confirmed by the 1PPS; %u edges off the line (%u checks against "
+                                 "them skipped), %u off the chain, %u references dropped; jumps placed past 256 ms %u; "
+                                 "PPS check judged %u (max %d us, "
                                  "%u over 200 us), held back %u\n",
                          ts.breaks[static_cast<int>(Brk::FIRST)], ts.breaks[static_cast<int>(Brk::RESET)],
                          ts.breaks[static_cast<int>(Brk::REBASE)], ts.breaks[static_cast<int>(Brk::EXPIRED)],
                          ts.breaks[static_cast<int>(Brk::BIAS_STEP)], ts.last_bias_step_ms,
                          ts.breaks[static_cast<int>(Brk::CHECK_FAILED)], ts.breaks[static_cast<int>(Brk::LINE_RESTART)],
-                         ts.breaks[static_cast<int>(Brk::OFF_CHAIN)], ts.confirmed, ts.edges_off, ts.edges_off_chain,
-                         ts.refs_dropped, feed.counts().resolved, ts.pps.checks, ts.pps.max_us, ts.pps.over,
-                         ts.pps.held);
+                         ts.breaks[static_cast<int>(Brk::OFF_CHAIN)], ts.confirmed, ts.edges_off,
+                         ts.checks_edge_off, ts.edges_off_chain, ts.refs_dropped, feed.counts().resolved,
+                         ts.pps.checks, ts.pps.max_us, ts.pps.over, ts.pps.held);
             if (k_unpaired > 0)
                 std::fprintf(stderr, "  clock lines: %d taken with no block pairing their edge seen\n", k_unpaired);
             if (k_lost > 0)

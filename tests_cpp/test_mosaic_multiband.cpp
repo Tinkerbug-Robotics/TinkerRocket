@@ -1900,6 +1900,79 @@ TEST(MosaicMultiband, TheDriftGuardAllowsForAcceleration)
     EXPECT_EQ(drift, 0) << "rows the guard dropped of " << rows;
 }
 
+TEST(MosaicMultiband, SlowBandsUnderThrustTripTheCommonOffsetMonitorToday)
+{
+    // #1793, open: a record of what the combiner does today, for a lag-aware change to turn. The bands lag their
+    // anchors under a line-of-sight acceleration a (on the 2026-10-24 Goblin boost, 0.3-1.7 ms for GPS L2C/L5,
+    // Galileo E5b/E6, BeiDou B2a and 4.8-14 ms for Galileo E5a, BeiDou B1C/B3I), each reading about a x its lag
+    // less, and every lag is 0 in the flight config. 3 GPS, 4 Galileo and 4 BeiDou satellites, the slow bands
+    // 10 or 14 ms behind and the others 1 ms; a share (0.4-0.95) of 73 m/s^2 for 2 s, then -10 m/s^2; the gyro's
+    // wind-up (0). The common-offset monitor reads the slow bands' lag as an offset common to a system's anchors,
+    // and DROP takes that system's Dopplers: BeiDou's (two slow bands of three) from 10 ms, Galileo's (one of
+    // three) at 14 ms. GPS, with no slow band, keeps every row.
+    //
+    // Leaving the flagged bands out of the monitor alone (the issue's smaller step) was tried and not taken. Here
+    // it kept Galileo at 14 ms but lost all of BeiDou to the drift guard and the vote instead. Replayed on the
+    // Goblin's own 10/24 flight, nothing tripped in the boost on either code, and in the coast it kept about 200 more
+    // GPS and BeiDou Dopplers but made the coast velocity worse against the receiver's PVT (rms N/E/D 0.15/0.22/0.54
+    // -> 0.30/0.15/0.59 m/s): the monitor's coast trips there look like the lag's bias caught.
+    const std::vector<SatSpec> ss = {
+        {5, 5, 0, {3, 4}, -350.0},            {6, 6, 0, {3, 4}, 125.25},            {7, 7, 0, {3, 4}, 610.5},
+        {70 + 11, 11, 17, {20, 21, 19}, 462.5}, {70 + 12, 12, 17, {20, 21, 19}, -95.0},
+        {70 + 13, 13, 17, {20, 21, 19}, 240.0}, {70 + 14, 14, 17, {20, 21, 19}, -310.0},
+        {140 + 20, 20, 28, {14, 30, 13}, -583.25}, {140 + 21, 21, 28, {14, 30, 13}, 77.0},
+        {140 + 22, 22, 28, {14, 30, 13}, 391.5},   {140 + 23, 23, 28, {14, 30, 13}, -205.0},
+    };
+    const double share[11] = {0.95, 0.80, 0.55, 0.90, 0.70, 0.40, 0.85, 0.60, 0.75, 0.50, 0.65};
+    for (double slow_ms : {10.0, 14.0})
+    {
+        SCOPED_TRACE(slow_ms);
+        auto lagMs = [&](uint8_t sig) { return (sig == 20 || sig == 13 || sig == 30) ? slow_ms : 1.0; };
+        Mb m;
+        m.cfg = defaults();
+        m.cfg.w_src = MosaicMbWSrc::GYRO;
+        m.wext = {true, 0.0f};
+        Gauss g(31);
+        std::vector<double> dR(ss.size(), 0.0);
+        const int pad = 200;   // 10 s on the pad first
+        int system[GNSS_SYS_COUNT] = {}, voted[GNSS_SYS_COUNT] = {}, kept[GNSS_SYS_COUNT] = {},
+            rows[GNSS_SYS_COUNT] = {};
+        for (int k = 0; k < pad + 160; ++k)
+        {
+            const double t = (k - pad) * 0.05;
+            const double a = t < 0.0 ? 0.0 : (t < 2.0 ? 73.0 : -10.0);
+            for (size_t s = 0; s < ss.size(); ++s)
+                dR[s] += a * share[s] * 0.05;
+            auto err = [&](int s, uint8_t sig) {
+                return noiseAt(g, m.cfg, sig, isAnchorSig(sig) ? 140 : 132) -
+                       (isAnchorSig(sig) ? 0.0 : a * share[s] * lagMs(sig) * 1.0e-3);
+            };
+            RawEpoch ep;
+            ASSERT_TRUE(m.grid(epoch(kTow0 + 50 * k, buildSkyOf(ss, 0.0, err, nullptr, &dR)), ep));
+            if (k < pad)
+                continue;
+            for (size_t s = 0; s < ss.size(); ++s)
+            {
+                const int sys = ss[s].master == 0 ? GNSS_SYS_GPS : ss[s].master == 17 ? GNSS_SYS_GAL : GNSS_SYS_BDS;
+                const MosaicMbRow r = m.out.row[cellOfSat(ep, ss[s])];
+                rows[sys]++;
+                system[sys] += r == MosaicMbRow::SYSTEM;
+                voted[sys] += r == MosaicMbRow::VOTED;
+                kept[sys] += r == MosaicMbRow::COMBINED || r == MosaicMbRow::ALONE || r == MosaicMbRow::EPOCH;
+            }
+        }
+        for (int sys : {GNSS_SYS_GPS, GNSS_SYS_GAL, GNSS_SYS_BDS})
+            std::printf("[slow bands %.0f ms] system %d: %d rows, %d dropped as a system, %d voted out, %d kept\n",
+                        slow_ms, sys, rows[sys], system[sys], voted[sys], kept[sys]);
+        EXPECT_EQ(kept[GNSS_SYS_GPS], rows[GNSS_SYS_GPS]);
+        EXPECT_GT(system[GNSS_SYS_BDS], rows[GNSS_SYS_BDS] / 4);    // today: over a quarter of BeiDou's rows
+        if (slow_ms >= 14.0)
+            EXPECT_GT(system[GNSS_SYS_GAL], rows[GNSS_SYS_GAL] / 4);  // and at the range's top, Galileo's
+        else
+            EXPECT_EQ(system[GNSS_SYS_GAL], 0);
+    }
+}
+
 TEST(MosaicMultiband, AFaultCommonToEveryAnchorGoesAnchorOnlyAsTheImagesRowsWould)
 {
     // The review's third defect: every satellite's anchor +0.3 m/s from 2 s (a fault common to the L1 band). The
