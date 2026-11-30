@@ -458,6 +458,17 @@ it needs the same treatment (#524).
 proof the FC is alive and clocking I2S — before joining the bus. Bringing it up earlier
 raced FC boot.
 
+**The OC reads the FC's receiver from the FC's own table (#1797).** The FC names its
+receiver in its identity push, and the OC turns that name back into a receiver type
+(`gnssTypeFromName`) to report it to the apps as `fc_gnss` and to set the IMU limit it
+reports as `irmax` (`imuRateMaxForGnss`). Both come from `RocketComputerTypes.h`, and the
+PX1105R's entries there were compiled only into the images that drive one and, later, the
+Beetle V2's OC. So the V10 board's OC read the one image's PX1105R carrier as no receiver
+and offered the apps 8k IMU rates the FC flies at 3840 Hz. Every image now has every
+receiver's name and limit, and `test_imu_rate_board_parity` builds that header once as the
+FC does and once as the OC does, for each board, and compares the two. If you add a
+receiver, give it a name and a limit there for every build, not behind a driver define.
+
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and
 deliberately behave differently. Wiping identity is what caused the #133-era regression
 where the base station came back with a different network id and the filter silently

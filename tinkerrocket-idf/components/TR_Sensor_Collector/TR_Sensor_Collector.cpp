@@ -12,6 +12,7 @@
 #include "ism6_whoami.h"
 #include "axis_sign.h"
 #include "sensor_bringup_retry.h"   // #1773: a bounded bring-up
+#include "sensor_core_prio.h"      // #1798: the sensor core's task priorities
 
 static const char* SC_TAG = "SENSORS";
 
@@ -874,7 +875,7 @@ void SensorCollector::startPollingTask(uint8_t imu_execution_core)
         "Poll IMU Data",     // Task name
         8096,                // Stack size
         this,                // Task parameter (pass 'this' pointer)
-        4,                   // Task priority (above I2C sender at 2)
+        SensorCorePrio::kImuPoll,   // above everything else on the core (sensor_core_prio.h)
         &pollIMUTaskHandle,  // Task handle
         imu_execution_core); // Core to run on
 
@@ -900,7 +901,7 @@ void SensorCollector::startPollingTask(uint8_t imu_execution_core)
         "Poll GNSS Data",    // Task name
         kGnssPollStack,      // Stack size (GNSS serial parsing only)
         this,                // Task parameter
-        3,                   // Priority (above I2C sender at 2, below IMU at 4)
+        SensorCorePrio::kGnssPoll,  // above the I2S sender, below the IMU (sensor_core_prio.h)
         &pollGNSSTaskHandle, // Task handle
         imu_execution_core); // Same core — keeps Serial1 single-threaded
 
@@ -912,7 +913,7 @@ void SensorCollector::startPollingTask(uint8_t imu_execution_core)
             "Poll Mag Data",     // Task name
             4096,                // Stack size
             this,                // Task parameter
-            3,                   // Below the IMU (4), which preempts a blocked I2C read
+            SensorCorePrio::kMagPoll,   // below the IMU, which preempts a blocked I2C read
             &pollMagTaskHandle,  // Task handle
             imu_execution_core); // Same core as the other sensor tasks
     }

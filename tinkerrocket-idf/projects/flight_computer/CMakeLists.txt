@@ -295,7 +295,7 @@ foreach(_v ${_tr_mosaic_rawnav_hooks})
     endif()
 endforeach()
 # Bench: the raw-GNSS filter's EKF and measurement builder in internal RAM
-# (main/raw_gnss_iram.lf, the Beetle's placement) on another board too:
+# (main/raw_gnss_iram.lf, the Tinker-Beetle V2's placement) on another board too:
 # -DTR_RAW_GNSS_IRAM=1 on the mosaic-only image, to measure what the P4's
 # PSRAM-and-flash fetches cost it. main/CMakeLists.txt places the fragment.
 if(DEFINED TR_RAW_GNSS_IRAM)

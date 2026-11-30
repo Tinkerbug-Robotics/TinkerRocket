@@ -49,7 +49,7 @@ epochs (unused today), and is logged; nothing it computes reaches `GpsInsEKF`, t
 deployment until flights have validated it.
 
 - **All of it on core 0, in a task of its own** (phase 4 changed this; core 1 was the first plan).
-  The task runs at priority 1, below the sensors and the I2S sender. It does the ephemeris decode into
+  The task runs at priority 1 (2 since #1798), below the sensors and the I2S sender. It does the ephemeris decode into
   a store; the satellite positions and clocks, troposphere and ionosphere (double precision); the
   per-satellite noise; and the 19-state filter in float, in the flight filter's error-state form.
   The flight loop on core 1 only copies each EKF tick's IMU input into a lock-free ring and, once a
@@ -337,7 +337,7 @@ V9 keeps GpsInsEKF on the SAM-M10Q's fix.
   - **On the rig (r15)** the oldest state the loop read was 12-15 ms old in every phase. That remainder is the IMU's own
     delivery, which GpsInsEKF in the loop had too. The logged navigation state matched the filter's own accuracy.
   - **A state 0.2 s old is not healthy**, even if the filter's task republishes it every pass (#1626 N4).
-- **Each epoch is built in a GNSS task of its own** (#1626): `RawGnssMeasStage`, on core 0 at priority 0, so it runs
+- **Each epoch is built in a GNSS task of its own** (#1626): `RawGnssMeasStage`, on core 0 at priority 0 (1 since #1798, above the idle task), so it runs
   only while the filter's task sleeps.
   - The build is about two-thirds of an epoch's cost (~2 ms a satellite). It needs only a rough receiver position,
     which the task takes from the filter's published state.
@@ -401,7 +401,7 @@ velocities). CPU is measured in phase 4.
 **On the flight computer:**
 - **`TR_RawGnssShadow`** runs `TR_RawGnssEKF`. `RawGnssShadow` is pure and host-tested; `ShadowLink`
   is the core-1-to-core-0 handoff.
-- **The task:** `main.cpp`, section "Raw-GNSS shadow filter", core 0, priority 1. It is on wherever
+- **The task:** `main.cpp`, section "Raw-GNSS shadow filter", core 0, priority 1 (2 since #1798). It is on wherever
   the LC86G driver is; `-DTR_RAW_GNSS_SHADOW=0` builds without it.
 - **The LC86G driver** hands over each MSM7 epoch with its GPS instant on the MCU clock (its
   `GnssTimeSync`), and each GPS, Galileo and BeiDou ephemeris, through queues. While a sensor sim

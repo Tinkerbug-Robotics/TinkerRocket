@@ -968,24 +968,13 @@ static constexpr uint8_t GNSS_TYPE_LC86G  = 3;   // Quectel LC86G (the Beetle): 
 // (gnssTypeGivesFix).
 static constexpr uint8_t GNSS_TYPE_SDR    = 4;
 static constexpr uint8_t GNSS_TYPE_PX1105R = 5;  // SkyTraq PX1105R on the V9's or V10's J1 (its own image), or the Beetle's PX100: SkyTraq binary
-// The PX1105R's name, and its IMU limit below, are compiled into the PX1105R
-// image (the Tinker-Beetle V2's PX100 speaks the same SkyTraq binary), the
-// one that flies the raw-GNSS filter on every receiver (TR_GNSS_AUTO_RAW),
-// and the Beetle's out computer (TR_GNSS_NAMES_PX1105R, out_computer
-// CMakeLists), which relays the name and the limit to the apps. Every other
-// image, the other OCs included, keeps exactly the code it had, so such an OC
-// names that FC's receiver "none" until it learns the name too.
-#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW) || \
-    (defined(TR_GNSS_NAMES_PX1105R) && TR_GNSS_NAMES_PX1105R)
-#define TR_PX1105R_KNOWN 1
-#else
-#define TR_PX1105R_KNOWN 0
-#endif
-#if TR_PX1105R_KNOWN
+// #1797: every image knows every name and IMU limit here, whatever receiver
+// driver it builds. The PX1105R's were compiled only into the images that
+// drive one and the Beetle V2's OC, so the V10 board's OC named the one
+// image's PX1105R carrier "none" and offered the apps 8k IMU rates the FC
+// flies at 3840 Hz. An FC and an OC must read these alike
+// (test_imu_rate_board_parity compares them, built as each side is).
 static constexpr uint8_t GNSS_TYPE_LAST_NAMED = GNSS_TYPE_PX1105R;
-#else
-static constexpr uint8_t GNSS_TYPE_LAST_NAMED = GNSS_TYPE_SDR;
-#endif
 
 // The name each type goes by on the wire and on screen ("" for NONE).
 constexpr const char* gnssTypeName(uint8_t type)
@@ -994,9 +983,7 @@ constexpr const char* gnssTypeName(uint8_t type)
          : type == GNSS_TYPE_MOSAIC ? "mosaic-G5"
          : type == GNSS_TYPE_LC86G  ? "LC86G"
          : type == GNSS_TYPE_SDR    ? "gnss-sdr-dev"
-#if TR_PX1105R_KNOWN
          : type == GNSS_TYPE_PX1105R ? "PX1105R"
-#endif
          : "";
 }
 
@@ -4079,10 +4066,8 @@ static constexpr uint16_t IMU_RATE_MAX_HZ_SDR    = 3840;
 constexpr uint16_t imuRateMaxForGnss(uint16_t board_max_hz, uint8_t gnss_type,
                                      uint8_t gnss_log = GNSS_LOG_DETAILED)
 {
-#if TR_PX1105R_KNOWN
     if (gnss_type == GNSS_TYPE_PX1105R && gnss_log != GNSS_LOG_REDUCED && board_max_hz > IMU_RATE_MAX_HZ_MOSAIC)
         return IMU_RATE_MAX_HZ_MOSAIC;
-#endif
     return (gnss_type == GNSS_TYPE_MOSAIC && gnss_log != GNSS_LOG_REDUCED &&
             board_max_hz > IMU_RATE_MAX_HZ_MOSAIC)
                ? IMU_RATE_MAX_HZ_MOSAIC

@@ -134,7 +134,7 @@ def test_the_tasks_have_the_stacks_the_floor_counts():
     src = code(read(MAIN))
     assert 'xTaskCreatePinnedToCore(rawShadowTask, "Raw GNSS", config::RAW_FILTER_STACK_B,' in src
     assert '"flight", config::FLIGHT_TASK_STACK_B, nullptr, configMAX_PRIORITIES - 1, &flight_task, 1)' in src
-    assert 'config::RAW_MEAS_STACK_B, nullptr, 0, &raw_meas_task,' in src
+    assert 'config::RAW_MEAS_STACK_B, nullptr, SensorCorePrio::kRawMeas, &raw_meas_task,' in src   # #1798's level
 
 
 def test_the_beetle_v2_starts_the_filter_only_with_room_for_the_flight_task():

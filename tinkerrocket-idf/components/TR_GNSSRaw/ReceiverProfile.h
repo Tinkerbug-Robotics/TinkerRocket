@@ -25,7 +25,7 @@
 //
 // Header-only and pure: the profiles are built where they are asked for (on
 // the flight computer, once at start, in flash), not in the builder's archive
-// (TR_GNSSRaw runs from internal RAM on the Beetle, raw_gnss_iram.lf).
+// (TR_GNSSRaw runs from internal RAM on the Tinker-Beetle V2, raw_gnss_iram.lf).
 #ifndef GNSS_RECEIVER_PROFILE_H
 #define GNSS_RECEIVER_PROFILE_H
 

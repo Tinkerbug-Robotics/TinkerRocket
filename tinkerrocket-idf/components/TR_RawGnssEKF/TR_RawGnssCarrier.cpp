@@ -1359,8 +1359,10 @@ T RawGnssEKF<T>::hdgObsScaleNow(double age_s) const
 
 // The antenna's offset (TR_RawGnssEKF.h lever_on): set where the owner's
 // setting changes, on the ground. Here, in flash, with the rest of the lever's
-// code: the Beetle never turns it on, and its per-step code in internal RAM
-// keeps only the calls.
+// code: the Beetle V1 never turned it on, and its per-step code in internal
+// RAM keeps only the calls. The Tinker-Beetle V2 flies its built-in offset
+// always, so on the V2 that code runs from flash each step (#1796: placement
+// left to its bench measurement).
 template <typename T>
 void RawGnssEKF<T>::setLever(bool on, const double b_m[3], uint8_t att_mode)
 {

@@ -1,9 +1,9 @@
 // RawMeasBuilderLite.cpp — RawMeasBuilder's cheaper build (Config::lite, see
 // RawMeasBuilder.h): next()'s measurements with each satellite's atmosphere
 // kept for a period, its orbit solved on a phase of its own, and the noise
-// with one exp. Apart from the rest of the builder so that on the Beetle,
-// where the builder runs from internal RAM (raw_gnss_iram.lf) and lite is
-// off, this stays in flash.
+// with one exp. In a file of its own so that a link map can place it apart
+// from the rest of the builder; the Tinker-Beetle V2, which runs it ten times
+// a second, has both in internal RAM (raw_gnss_iram.lf, #1796).
 #include "RawMeasBuilder.h"
 
 #include <cmath>

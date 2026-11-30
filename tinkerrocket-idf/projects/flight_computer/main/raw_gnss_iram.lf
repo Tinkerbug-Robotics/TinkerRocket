@@ -1,9 +1,15 @@
 # #1600: the raw-GNSS filter's EKF (TR_RawGnssEKF) and measurement builder
-# (TR_GNSSRaw) run from internal RAM on the Beetle, where the filter is the
-# navigation filter (main/CMakeLists.txt). Through the flash cache, which core
-# 1's flight loop keeps full, a step took 2.4 ms and an epoch 4.4 ms a
-# satellite; from internal RAM 1.4 ms and 3.0 ms, the filter's share of core 0
-# 22 -> 17 % on the pad (rig replay r7/r8, 2026-10-13). 33 KB of internal RAM.
+# (TR_GNSSRaw) run from internal RAM on the Tinker-Beetle V2, where the filter
+# is the navigation filter (main/CMakeLists.txt). On the Beetle V1's S3, through
+# the flash cache, which core 1's flight loop keeps full, a step took 2.4 ms and
+# an epoch 4.4 ms a satellite; from internal RAM 1.4 ms and 3.0 ms, the filter's
+# share of core 0 22 -> 17 % on the pad (rig replay r7/r8, 2026-10-13). The
+# Beetle V2 flies its PX100 on the PX1105R image's profile: the cheaper epoch
+# build (build_lite), ten epochs a second (#1796). That profile also shares an
+# epoch's geometry among its updates (share_los) and the V2 always flies its
+# antenna's offset (the lever): the EKF's forms for both are in
+# TR_RawGnssCarrier, in flash below, and the ones it does not use stay in
+# internal RAM. Their placement is left to the V2's bench measurement.
 # libm is not mapped (with IDF v6's picolibc, ldgen does not see libm.a): the
 # builder's double-precision functions stay in flash.
 [mapping:raw_gnss_iram_ekf]
@@ -18,10 +24,16 @@ entries:
 [mapping:raw_gnss_iram_meas]
 archive: libTR_GNSSRaw.a
 entries:
+    # every epoch's build with it: the cheaper build the Beetle V2 runs
+    # (RawMeasBuilderLite, 9.0 KB), and the builder's own (RawMeasBuilder,
+    # 4.5 KB), whose epoch notes, lock ages and zenith delay rate the cheaper
+    # build calls too; with the decoder below out, 3.3 KB more internal RAM
+    # than before (the M2 image: 130,663 B of DIRAM left at link, 2026-11-30) (#1796: the Beetle V1's placement, which the V2 took
+    # over, left the cheaper build in flash, as the V1 never ran it)
     * (noflash)
     # but the carrier range rate's ends, once a satellite an epoch: in flash
     RawMeasCarrier (default)
-    # and the cheaper epoch build, which the Beetle does not use (its
-    # profile's build_lite is off): in flash, on a TR_RAW_GNSS_IRAM bench
-    # image of the mosaic too
-    RawMeasBuilderLite (default)
+    # and the RTCM ephemeris decoder, once an ephemeris: in flash, 5.7 KB of
+    # internal RAM spared (the PX100 sends no RTCM; the GNSS board's
+    # ephemerides come every 30 s a satellite)
+    RtcmEphemeris (default)

@@ -11,6 +11,7 @@
 #include <TR_Sensor_Collector.h>
 #include <imu_drain_window.h>     // #1191: mean + worst-sample stats over each IMU drain pass
 #include <hg_cal_math.h>          // the high-g's six-face alignment to the low-g (HG_CAL_*)
+#include <sensor_core_prio.h>     // #1798: the sensor core's task priorities
 #include <TR_Sensor_Collector_Sim.h>
 #include <TR_I2C_Interface.h>
 #include <TR_I2S_Stream.h>
@@ -3989,8 +3990,9 @@ static void rawIonoOffer(const gnss_raw::ShadowIono& io, bool from_rx, gnss_raw:
 }
 #endif
 
-// Core 0, priority 0 -- below the filter's task, so it runs only while that
-// one sleeps (#1626): each raw epoch the receiver sends, built into the
+// Core 0, above idle and below the filter's task (SensorCorePrio::kRawMeas,
+// #1798), so it runs only while that one sleeps (#1626), and no longer
+// shares every tick with the idle task: each raw epoch the receiver sends, built into the
 // measurements the filter fuses (RawGnssMeasStage) at the filter's published
 // position. The build is two-thirds of an epoch's cost (~2 ms a satellite on
 // the Beetle); here it never holds up a filter step, and the filter fuses the
@@ -5639,8 +5641,8 @@ static void startRawShadow()
     RAW_NAV_WHEN(!RAW_IS_SDR)
     sensor_collector.setGNSSRawEpochPeriodMs((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0));
 #endif
-    if (xTaskCreatePinnedToCore(rawShadowTask, "Raw GNSS", config::RAW_FILTER_STACK_B, nullptr, 1, nullptr,
-                                config::SENSOR_CORE) != pdPASS)
+    if (xTaskCreatePinnedToCore(rawShadowTask, "Raw GNSS", config::RAW_FILTER_STACK_B, nullptr,
+                                SensorCorePrio::kRawFilter, nullptr, config::SENSOR_CORE) != pdPASS)
     {
         ESP_LOGE(TAG, "[RAWGNSS] task not created: shadow filter off");
 #if TR_RAW_NAV_P4
@@ -5659,23 +5661,24 @@ static void startRawShadow()
     // 6 KB: SBF decoding and a 128-entry store's eviction (512 B of it) on
     // top of the Beetle's 2 KB peak (the gnss-sdr-dev image's RTCM3
     // ephemerides into the same store: the same)
-    if (xTaskCreatePinnedToCore(rawGnssMeasTask, "GNSS meas", config::RAW_MEAS_STACK_B, nullptr, 0, &raw_meas_task,
-                                config::SENSOR_CORE) != pdPASS)
+    if (xTaskCreatePinnedToCore(rawGnssMeasTask, "GNSS meas", config::RAW_MEAS_STACK_B, nullptr,
+                                SensorCorePrio::kRawMeas, &raw_meas_task, config::SENSOR_CORE) != pdPASS)
 #else
     // 4 KB: it peaked under 2 KB of 6 on the rig (r14)
-    if (xTaskCreatePinnedToCore(rawGnssMeasTask, "GNSS meas", 4096, nullptr, 0, &raw_meas_task,
-                                config::SENSOR_CORE) != pdPASS)
+    if (xTaskCreatePinnedToCore(rawGnssMeasTask, "GNSS meas", 4096, nullptr, SensorCorePrio::kRawMeas,
+                                &raw_meas_task, config::SENSOR_CORE) != pdPASS)
 #endif
     {
         ESP_LOGE(TAG, "[RAWGNSS] GNSS task not created: no raw epochs");
     }
-    ESP_LOGI(TAG, "[RAWGNSS] %s on core %u, priority 1, %.0f steps/s (%u B in %s; %u B internal left, largest "
-                  "block %u B); its epochs built in the GNSS task, priority 0 (%u B stage, %u B epochs)",
+    ESP_LOGI(TAG, "[RAWGNSS] %s on core %u, priority %u, %.0f steps/s (%u B in %s; %u B internal left, largest "
+                  "block %u B); its epochs built in the GNSS task, priority %u (%u B stage, %u B epochs)",
              cfg.primary ? "NAVIGATION filter" : "shadow filter", (unsigned)config::SENSOR_CORE,
-             1.0 / cfg.min_step_s, (unsigned)n, where,
+             (unsigned)SensorCorePrio::kRawFilter, 1.0 / cfg.min_step_s, (unsigned)n, where,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-             (unsigned)sizeof(gnss_raw::RawGnssMeasStage), (unsigned)(2 * sizeof(gnss_raw::BuiltEpoch)));
+             (unsigned)SensorCorePrio::kRawMeas, (unsigned)sizeof(gnss_raw::RawGnssMeasStage),
+             (unsigned)(2 * sizeof(gnss_raw::BuiltEpoch)));
 #if TR_RAW_GNSS_PRIMARY
     ekf.attach(&raw_shadow_link);
 #endif
@@ -8257,18 +8260,19 @@ static void setup_fc()
         while (1) { delay_ms(1000); }
     }
     // I2S sender runs on the SAME core as sensor collection (Core 0).
-    // Priority 2: below pollIMUdata (4) so sensor SPI reads are never
-    // delayed, but above pollGNSSdata (1).  This frees Core 1 entirely
-    // for flight task (flight logic + EKF) — eliminating the CPU contention
-    // that caused rate regressions when the sender preempted flight task at
-    // priority 3, or queue overflow at priority 1 (round-robin starvation).
+    // SensorCorePrio::kI2sSender (sensor_core_prio.h): below the IMU, GNSS and
+    // magnetometer polls, above the raw-GNSS filter and its builder, and alone
+    // at its level. This frees Core 1 entirely for flight task (flight logic +
+    // EKF) — eliminating the CPU contention that caused rate regressions when
+    // the sender preempted flight task at priority 3 on that core, or queue
+    // overflow when it shared a level and time-sliced (round-robin starvation).
     // Core 0 budget: ~20% sensor SPI + ~53% I2S send + ~3% GNSS ≈ 76%.
     const uint8_t i2s_sender_core = config::SENSOR_CORE;  // Core 0
     xTaskCreatePinnedToCore(i2sSenderTask,
                             "I2S Sender",
                             4096,
                             nullptr,
-                            2,
+                            SensorCorePrio::kI2sSender,
                             &i2s_sender_task_handle,
                             i2s_sender_core);
 
@@ -18385,11 +18389,12 @@ extern "C" void app_main(void)
     }
     // #1409: the V10's hold-up cap sense, once a second (setup_fc took the
     // first reading). After the flight task, like every task here. Low
-    // priority on the sensor core, beside the GNSS poll: a few hundred us a
-    // second, preempted by the IMU poll and the I2S sender. No logging in it,
+    // priority on the sensor core, beside the raw-GNSS filter
+    // (SensorCorePrio::kScapSense): a few hundred us a second, preempted by
+    // the IMU poll and the I2S sender. No logging in it,
     // so 2.5 KB is plenty.
     if (scap_sense_ready &&
-        xTaskCreatePinnedToCore(scapSenseTask, "V_SCAP", 2560, nullptr, 1, nullptr,
+        xTaskCreatePinnedToCore(scapSenseTask, "V_SCAP", 2560, nullptr, SensorCorePrio::kScapSense, nullptr,
                                 config::SENSOR_CORE) != pdPASS)
     {
         // A frozen boot reading would pass for a live one: say no reading.
@@ -18399,7 +18404,7 @@ extern "C" void app_main(void)
 #ifdef TR_BENCH_MB_BLOCKS
     // After the flight task, never before it: its 12 KB stack once took the
     // block the flight task needed (Beetle bench image, 2026-10-26).
-    xTaskCreatePinnedToCore(mbBenchTask, "mb_bench", 12 * 1024, nullptr, 3, nullptr, 0);
+    xTaskCreatePinnedToCore(mbBenchTask, "mb_bench", 12 * 1024, nullptr, SensorCorePrio::kGnssPoll, nullptr, 0);
 #endif
 #if TR_RAW_NAV_P4
     // its stack headroom on the raw filter's 5-s console line (the restore,

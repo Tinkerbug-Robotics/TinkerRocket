@@ -306,10 +306,11 @@ TEST(GnssLogImuLimit, ThePx100IsHeldAt3840WithTheDetailedLogOnly)
     EXPECT_EQ(imuRateMaxForGnss(7680, GNSS_TYPE_PX1105R, 2), 3840);
 }
 
-TEST(GnssLogImuLimit, TheBeetlesOcKnowsThePx100ByName)
+TEST(GnssLogImuLimit, EveryBuildKnowsThePx100ByName)
 {
-    // TR_GNSS_NAMES_PX1105R: the name the FC's identity push carries reads
-    // back as the PX1105R, so the OC's "irmax" follows the log setting.
+    // #1797: built with no receiver define, as every OC is: the name the FC's
+    // identity push carries reads back as the PX1105R, so the OC's "irmax"
+    // follows the log setting.
     EXPECT_EQ(gnssTypeFromName("PX1105R"), GNSS_TYPE_PX1105R);
     EXPECT_STREQ(gnssTypeName(GNSS_TYPE_PX1105R), "PX1105R");
 }
