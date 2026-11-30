@@ -2071,7 +2071,7 @@ private fun imuRateCaption(rate: Int, maxHz: Int?, gnssLogHoldsImuAt4k: Boolean 
                 "recovery deploys, so the log doesn’t fill under canopy."
         RocketProfile.IMU_RATE_DYNAMIC_8K ->
             "Logs at 8k (7680 Hz) through boost and coast, then 1k (960 Hz) once " +
-                "recovery deploys. Fills the log twice as fast as 4k Dynamic until then."
+                "recovery deploys. Fills the log twice as fast as 4k Dynamic until recovery deployment."
         else ->
             "IMU samples logged per second (960, 1920, 3840 or 7680 Hz). Higher rates " +
                 "catch more shock and vibration and fill the log faster; control is " +

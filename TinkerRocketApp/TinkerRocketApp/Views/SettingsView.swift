@@ -1190,7 +1190,7 @@ private struct SettingsContent: View {
         case RocketProfile.imuRateDynamic:
             return "Logs at 4k (3840 Hz) through boost and coast, then 1k (960 Hz) once recovery deploys, so the log doesn\u{2019}t fill under canopy."
         case RocketProfile.imuRateDynamic8k:
-            return "Logs at 8k (7680 Hz) through boost and coast, then 1k (960 Hz) once recovery deploys. Fills the log twice as fast as 4k Dynamic until then."
+            return "Logs at 8k (7680 Hz) through boost and coast, then 1k (960 Hz) once recovery deploys. Fills the log twice as fast as 4k Dynamic until recovery deployment."
         default:
             return "IMU samples logged per second (960, 1920, 3840 or 7680 Hz). Higher rates catch more shock and vibration and fill the log faster; control is unaffected. Applies on the pad, never mid-flight."
         }
