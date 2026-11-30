@@ -51,4 +51,12 @@ class GnssLogCaptionTest {
             assertEquals("$r", true, gnssLogSectionShown(r))
         }
     }
+
+    /** User 2026-11-30: no fins, no fin clocking (the Beetle). Same text as iOS MountingCopy. */
+    @Test fun mountingCaptionsDropFinClockingWithoutFins() {
+        assertEquals("Set the board axis that points to the nose.", mountingCaption(manual = true, finControl = false))
+        assertEquals("Finds the nose axis from gravity on the pad.", mountingCaption(manual = false, finControl = false))
+        assertEquals(true, mountingCaption(manual = true, finControl = true).contains("fin clocking"))
+        assertEquals(true, mountingCaption(manual = false, finControl = true).contains("fin clocking"))
+    }
 }

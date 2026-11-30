@@ -633,21 +633,19 @@ private fun SettingsBody(
                         { a -> edit(ConfigGroup.IMU_ORIENT) { it.copy(imuOrientSetting = a * 4 + code % 4) } },
                         Modifier.weight(1f),
                     )
-                    DropdownField(
-                        "Fin clocking", listOf("0°", "90°", "180°", "270°"), code % 4,
-                        { c -> edit(ConfigGroup.IMU_ORIENT) { it.copy(imuOrientSetting = (code / 4) * 4 + c) } },
-                        Modifier.weight(1f),
-                    )
+                    // Fins only (AppFeatures.finControl): with none, the
+                    // clocking lines nothing up; the stored value is kept.
+                    if (features.finControl) {
+                        DropdownField(
+                            "Fin clocking", listOf("0°", "90°", "180°", "270°"), code % 4,
+                            { c -> edit(ConfigGroup.IMU_ORIENT) { it.copy(imuOrientSetting = (code / 4) * 4 + c) } },
+                            Modifier.weight(1f),
+                        )
+                    }
                 }
-                Caption(
-                    "Set the board axis that points to the nose and the fin clocking. " +
-                        "Required for roll control or guidance.",
-                )
+                Caption(mountingCaption(manual = true, finControl = features.finControl))
             } else {
-                Caption(
-                    "Finds the nose axis from gravity on the pad. It can’t find fin clocking, " +
-                        "so don’t use it for roll control or guidance.",
-                )
+                Caption(mountingCaption(manual = false, finControl = features.finControl))
             }
             session?.let { ActiveOrientRow(it) }
         }
@@ -2143,6 +2141,20 @@ private fun gnssLogCaption(
  * The GNSS board holds the IMU at 4k whatever the setting (firmware
  * imuRateMaxForGnss, gnss_log_policy.h). iOS twin: GnssLogCopy.caption.
  */
+/**
+ * IMU Mounting's captions. Fin clocking only matters where there are fins to
+ * line up (AppFeatures.finControl); the Beetle has none (user 2026-11-30), so
+ * it sets the nose axis alone. iOS twin: MountingCopy.caption.
+ */
+internal fun mountingCaption(manual: Boolean, finControl: Boolean): String = when {
+    manual && finControl ->
+        "Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance."
+    manual -> "Set the board axis that points to the nose."
+    finControl ->
+        "Finds the nose axis from gravity on the pad. It can’t find fin clocking, so don’t use it for roll control or guidance."
+    else -> "Finds the nose axis from gravity on the pad."
+}
+
 /**
  * GNSS Logging is hidden for a u-blox (user 2026-11-30): it sends no raw data,
  * so the setting changes nothing. An unknown receiver shows it. iOS twin:

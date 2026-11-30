@@ -1020,15 +1020,19 @@ private struct SettingsContent: View {
                         Text(["+X", "-X", "+Y", "-Y", "+Z", "-Z"][i]).tag(i)
                     }
                 }
-                Picker("Fin clocking", selection: clockingBinding) {
-                    ForEach(0..<4, id: \.self) { i in
-                        Text(["0\u{00B0}", "90\u{00B0}", "180\u{00B0}", "270\u{00B0}"][i]).tag(i)
+                // Fins only (AppFeatures.finControl): with none, the clocking
+                // lines nothing up; the stored value is left as it is.
+                if features.finControl {
+                    Picker("Fin clocking", selection: clockingBinding) {
+                        ForEach(0..<4, id: \.self) { i in
+                            Text(["0\u{00B0}", "90\u{00B0}", "180\u{00B0}", "270\u{00B0}"][i]).tag(i)
+                        }
                     }
                 }
-                Text("Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance.")
+                Text(MountingCopy.caption(manual: true, finControl: features.finControl))
                     .font(.caption).foregroundColor(.secondary)
             } else {
-                Text("Finds the nose axis from gravity on the pad. It can\u{2019}t find fin clocking, so don\u{2019}t use it for roll control or guidance.")
+                Text(MountingCopy.caption(manual: false, finControl: features.finControl))
                     .font(.caption).foregroundColor(.secondary)
             }
 
@@ -2552,6 +2556,24 @@ enum GnssLogCopy {
             return modes + " This receiver logs the same either way."
         default:
             return modes + " With a mosaic-G5 or PX100, Detailed limits IMU logging rate to 4k."
+        }
+    }
+}
+
+/// IMU Mounting's captions. Fin clocking only matters where there are fins to
+/// line up (AppFeatures.finControl); the Beetle has none (user 2026-11-30), so
+/// it sets the nose axis alone. Android twin: SettingsScreen.mountingCaption.
+enum MountingCopy {
+    static func caption(manual: Bool, finControl: Bool) -> String {
+        switch (manual, finControl) {
+        case (true, true):
+            return "Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance."
+        case (true, false):
+            return "Set the board axis that points to the nose."
+        case (false, true):
+            return "Finds the nose axis from gravity on the pad. It can\u{2019}t find fin clocking, so don\u{2019}t use it for roll control or guidance."
+        case (false, false):
+            return "Finds the nose axis from gravity on the pad."
         }
     }
 }

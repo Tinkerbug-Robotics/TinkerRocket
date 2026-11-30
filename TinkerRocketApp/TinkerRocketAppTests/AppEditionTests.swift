@@ -137,4 +137,12 @@ final class AppEditionTests: XCTestCase {
         XCTAssertEqual(boards("flight_computer", .dev, provisioned: "v10"), ["v10", nil, "m2"])
         XCTAssertEqual(Set(boards("out_computer", .dev)), Set(["m2", "v10"]))
     }
+
+    /// User 2026-11-30: no fins, no fin clocking (the Beetle).
+    func testMountingCaptionsDropFinClockingWithoutFins() {
+        XCTAssertEqual(MountingCopy.caption(manual: true, finControl: false), "Set the board axis that points to the nose.")
+        XCTAssertEqual(MountingCopy.caption(manual: false, finControl: false), "Finds the nose axis from gravity on the pad.")
+        XCTAssertTrue(MountingCopy.caption(manual: true, finControl: true).contains("fin clocking"))
+        XCTAssertTrue(MountingCopy.caption(manual: false, finControl: true).contains("fin clocking"))
+    }
 }
