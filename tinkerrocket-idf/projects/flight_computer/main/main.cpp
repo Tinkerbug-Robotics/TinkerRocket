@@ -12,6 +12,7 @@
 #include <imu_drain_window.h>     // #1191: mean + worst-sample stats over each IMU drain pass
 #include <hg_cal_math.h>          // the high-g's six-face alignment to the low-g (HG_CAL_*)
 #include <sensor_core_prio.h>     // #1798: the sensor core's task priorities
+#include "gnss_log_drain_policy.h"   // #1801: the GNSS log frames a pass takes, by the I2S queue's depth
 #include <TR_Sensor_Collector_Sim.h>
 #include <TR_I2C_Interface.h>
 #include <TR_I2S_Stream.h>
@@ -432,7 +433,8 @@ uint32_t last_non_sensor_tx_time_us = 0;
 uint32_t non_sensor_tx_period_us = (uint32_t)(1000000UL / config::NON_SENSOR_UPDATE_RATE);
 
 uint32_t i2s_tx_ok = 0;
-uint32_t i2s_tx_fail = 0;
+// #1800: written by the sender, read by the flight loop for FC_STATUS_MSG
+std::atomic<uint32_t> i2s_tx_fail{0};
 int i2s_last_tx_err = ESP_OK;
 uint32_t i2c_query_ok = 0;
 uint32_t i2c_query_fail = 0;
@@ -449,8 +451,12 @@ uint32_t i2s_tx_gnss_ok = 0;
 uint32_t i2s_tx_gnss_fail = 0;
 uint32_t i2s_tx_ns_ok = 0;
 uint32_t i2s_tx_ns_fail = 0;
-uint32_t i2s_tx_enqueue_ok = 0;
-uint32_t i2s_tx_enqueue_drop = 0;
+// #1800: incremented from both cores (the flight loop's records and the
+// raw-GNSS filter task's), so atomic; the drop count also rides FC_STATUS_MSG.
+std::atomic<uint32_t> i2s_tx_enqueue_ok{0};
+std::atomic<uint32_t> i2s_tx_enqueue_drop{0};
+// #1800: the raw-GNSS filter task's records the queue refused, since boot
+static std::atomic<uint32_t> raw_rec_drops{0};
 
 // --- Loop timing instrumentation ---
 static uint32_t lt_ekf_total_us = 0;
@@ -2312,7 +2318,7 @@ static inline esp_err_t i2sSendWithStats(uint8_t type, const uint8_t *payload, s
     }
     else
     {
-        i2s_tx_fail++;
+        i2s_tx_fail.fetch_add(1, std::memory_order_relaxed);
         i2s_last_tx_err = (int)err;
         switch (type)
         {
@@ -2333,7 +2339,7 @@ static inline bool enqueueI2STx(uint8_t type, const uint8_t *payload, size_t len
 {
     if (i2s_tx_queue == nullptr || len > MAX_PAYLOAD || len > 0xFF)
     {
-        i2s_tx_enqueue_drop++;
+        i2s_tx_enqueue_drop.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
@@ -2347,12 +2353,12 @@ static inline bool enqueueI2STx(uint8_t type, const uint8_t *payload, size_t len
 
     if (xQueueSend(i2s_tx_queue, &msg, 0) == pdTRUE)
     {
-        i2s_tx_enqueue_ok++;
+        i2s_tx_enqueue_ok.fetch_add(1, std::memory_order_relaxed);
         if (type == SNAPSHOT_MSG) i2s_snap_queued.fetch_add(1);   // #1760
         return true;
     }
 
-    i2s_tx_enqueue_drop++;
+    i2s_tx_enqueue_drop.fetch_add(1, std::memory_order_relaxed);
     return false;
 }
 
@@ -4342,7 +4348,7 @@ static void rawShadowTask(void*)
     int64_t pad_t0 = win_t0;
     int64_t pcx_t0 = win_t0;   // the last pad-context record written
     int64_t busy_us = 0;
-    uint32_t imu0 = 0, steps0 = 0, recs = 0, rec_drops = 0;
+    uint32_t imu0 = 0, steps0 = 0, recs = 0;
     int flag_prints = 0;
     uint64_t step_sum0 = 0;
     uint32_t nav_step_n = 0;
@@ -4442,13 +4448,13 @@ static void rawShadowTask(void*)
             if (sh.takeLog(rec))
             {
                 if (enqueueI2STx(RAW_GNSS_EKF_MSG, (const uint8_t*)&rec, sizeof(rec))) recs++;
-                else rec_drops++;
+                else raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
             }
             RawGnssAttData att;   // its attitude 1-sigma and IMU biases, same tick
             if (sh.takeAttLog(att))
             {
                 if (enqueueI2STx(RAW_GNSS_ATT_MSG, (const uint8_t*)&att, sizeof(att))) recs++;
-                else rec_drops++;
+                else raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
             }
         }
 #if TR_RAW_NAV_P4
@@ -4560,14 +4566,14 @@ static void rawShadowTask(void*)
             {
                 pcx_t0 = a0;
                 if (enqueueI2STx(PAD_CONTEXT_MSG, pcx, pcx_len)) recs++;
-                else rec_drops++;
+                else raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
             }
         }
         HeadingFitData hfit;   // the heading from thrust, each fit (~1 Hz in flight)
         while (sh.takeHeadingLog(hfit))
         {
             if (enqueueI2STx(HEADING_FIT_MSG, (const uint8_t*)&hfit, sizeof(hfit))) recs++;
-            else rec_drops++;
+            else raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
             if (hfit.flags & HFT_HANDED_NOW)
                 ESP_LOGW(TAG, "[RAWGNSS] heading handed over: turned %+.1f deg (fit 1-sigma %.1f deg, %u epochs)",
                          hfit.turn_cdeg * 0.01, hfit.sigma_cdeg * 0.01, (unsigned)hfit.n);
@@ -4576,7 +4582,7 @@ static void rawShadowTask(void*)
         while (sh.takeCheckLog(chk))
         {
             if (enqueueI2STx(GNSS_CHECK_MSG, (const uint8_t*)&chk, sizeof(chk))) recs++;
-            else rec_drops++;
+            else raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
             // a flagged fix, on the console too (a few per report window)
             if (chk.verdict == GCK_FLAGGED && flag_prints < 5)
             {
@@ -4637,7 +4643,7 @@ static void rawShadowTask(void*)
                      (double)sh.survey().summary().pad_offset_m,
                      sh.survey().summary().pad_ok ? "" : " (not vouched for)",
                      100.0 * (double)busy_us * 1e-6 / win_s, (unsigned long)recs,
-                     (unsigned long)rec_drops, (unsigned long)raw_shadow_link.imu.dropped(),
+                     (unsigned long)raw_rec_drops.load(std::memory_order_relaxed), (unsigned long)raw_shadow_link.imu.dropped(),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
             if (sh.config().ekf.cr_mode != gnss_raw::kCarrierOff)
@@ -11435,9 +11441,12 @@ static void loop_fc()
     // REDUCED GNSS log, which keeps the raw measurements once a second
     // (gnss_log_policy.h).  Log-only.  A frame longer than one payload goes
     // as consecutive parts (gnssRtcmParts).
-    // Bounded per pass so a backlog from boot drains over a few passes rather
-    // than in one burst into the I2S queue.  Static buffers: ~1.3 kB (~3.5 kB
-    // on the mosaic build and the V9 image) off this task's stack.
+    // Bounded per pass, and taken only while the I2S queue is shallow
+    // (gnss_log_drain_policy.h, #1801): a backlog from boot or behind a stall
+    // waits in the driver's ring and leaves it as the link takes the queue,
+    // rather than filling the queue in one burst ahead of the IMU's records.
+    // Static buffers: ~1.3 kB (~3.5 kB on the mosaic build and the V9 image)
+    // off this task's stack.
     {
 #if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || \
     (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R)
@@ -11449,8 +11458,10 @@ static void loop_fc()
         static uint8_t rtcm_record[MAX_PAYLOAD];
         size_t   frame_len = 0;
         uint32_t frame_us  = 0;
-        for (int i = 0; i < 8 && sensor_collector.getGNSSRtcmFrame(rtcm_frame, sizeof(rtcm_frame),
-                                                                   frame_len, frame_us); i++)
+        for (int i = 0; i < GnssLogDrain::kFramesPerPass &&
+                        GnssLogDrain::mayTake(i2s_tx_queue != nullptr ? (uint32_t)uxQueueMessagesWaiting(i2s_tx_queue) : 0u) &&
+                        sensor_collector.getGNSSRtcmFrame(rtcm_frame, sizeof(rtcm_frame), frame_len, frame_us);
+             i++)
         {
 #if ((defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)) && !(defined(TR_BENCH_SDR_AID) && TR_BENCH_SDR_AID)
             sdrAidNoteBoardFrame(rtcm_frame, frame_len);   // the gnss-sdr-dev board's fix: the attitude's place
@@ -17785,6 +17796,11 @@ static void loop_fc()
                     fc_status.flags  |= FCS_SCAP_SENSE;
                     fc_status.scap_mv = (uint16_t)scap_field.load(std::memory_order_relaxed);
                 }
+                // #1800: the FC's own log losses, counts since boot (v3)
+                fc_status.i2s_drops = i2s_tx_enqueue_drop.load(std::memory_order_relaxed);
+                fc_status.i2s_send_fails = i2s_tx_fail.load(std::memory_order_relaxed);
+                fc_status.gnss_frame_drops = sensor_collector_hw.getGNSSFramesDropped();
+                fc_status.raw_rec_drops = raw_rec_drops.load(std::memory_order_relaxed);
                 uint8_t fc_status_buf[sizeof(FcStatusData)];
                 memcpy(fc_status_buf, &fc_status, sizeof(fc_status_buf));
                 (void)enqueueI2STx(FC_STATUS_MSG,
@@ -17906,10 +17922,10 @@ static void loop_fc()
                           (unsigned long)pt.ism6_queue_drops,
                           (unsigned long)sensor_collector_hw.getBmp585StaleIrqDrops());
             ESP_LOGI(TAG, "[GAP DIAG] i2s enqueue ok/drop=%lu/%lu tx ok/fail=%lu/%lu last_err=%d q_free=%u",
-                          (unsigned long)i2s_tx_enqueue_ok,
-                          (unsigned long)i2s_tx_enqueue_drop,
+                          (unsigned long)i2s_tx_enqueue_ok.load(std::memory_order_relaxed),
+                          (unsigned long)i2s_tx_enqueue_drop.load(std::memory_order_relaxed),
                           (unsigned long)i2s_tx_ok,
-                          (unsigned long)i2s_tx_fail,
+                          (unsigned long)i2s_tx_fail.load(std::memory_order_relaxed),
                           i2s_last_tx_err,
                           (unsigned)(i2s_tx_queue ? uxQueueSpacesAvailable(i2s_tx_queue) : 0));
             ESP_LOGI(TAG, "[GAP DIAG] getOutReady_max=%lu us  query ok/fail=%lu/%lu",

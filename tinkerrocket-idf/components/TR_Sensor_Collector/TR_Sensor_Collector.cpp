@@ -1590,6 +1590,20 @@ bool SensorCollector::getGNSSRtcmFrame(uint8_t* out, size_t cap, size_t& len,
 #endif
 }
 
+uint32_t SensorCollector::getGNSSFramesDropped() const
+{
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) \
+    || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR) || (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R)
+    // the same driver getGNSSRtcmFrame takes its frames from. Its counters
+    // are plain uint32_t, written by the GNSS poll task and read here from
+    // the flight loop: an aligned 32-bit load is whole on the S3 and the P4,
+    // and a count a pass behind is the next status frame's.
+    return gnss_receiver.rawFramesDropped();
+#else
+    return 0;
+#endif
+}
+
 void SensorCollector::setGNSSPpsPin(int8_t pin)
 {
 #if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)

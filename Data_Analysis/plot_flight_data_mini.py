@@ -271,7 +271,7 @@ MSG_EXPECTED_LEN = {
     MSG_MMC5983MA:         16,
     MSG_IIS2MDC:           10,   # IIS2MDCData (new PCB rev)
     MSG_SNAPSHOT:          224,  # FlightSnapshotData (v2-v5 are all 224 B; version gates meaning, not size)
-    MSG_FC_STATUS:        (5, 7),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409)
+    MSG_FC_STATUS:        (5, 7, 23),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800)
     MSG_NON_SENSOR:        None,  # 42 (legacy) or 43 (with pyro_status byte)
     MSG_POWER:            (10, 14),  # #850: v2 appends cam_ma + servo_ma
     MSG_START_LOGGING:     None,  # variable / no payload
@@ -1495,6 +1495,81 @@ def pressure_to_altitude(p_pa, p0=101325.0):
 
 
 # ---------- Binary parser ----------
+# #1800: FcStatus v3's counts, each since the flight computer's boot
+FC_DROP_FIELDS = (
+    ("i2s_drops", "records the I2S queue refused"),
+    ("i2s_send_fails", "records the I2S sender failed to write"),
+    ("gnss_frame_drops", "GNSS frames the receiver's driver lost"),
+    ("raw_rec_drops", "raw-GNSS filter records the queue refused"),
+)
+FC_TIME_WRAP_US = 1 << 32
+
+
+def fc_log_loss_steps(rows, merge_s=1.0):
+    """Where FcStatus v3's drop counts step: (t0_us, t1_us, field, before, after), one per run of steps of
+    a field no more than merge_s apart. before is None for a count already above 0 at the log's first frame
+    (lost before it). The flight computer's reboot starts its counts over: its time going back (other than
+    the uint32 wrap, ~71.6 min after its boot) or a count going down. After one, a count above 0 is a step
+    from 0, and no run continues across it. v1 and v2 rows (no counts) are skipped."""
+    steps = []
+    last = {}
+    open_run = {}   # field -> index in steps of its run still open
+    last_t = None
+    for r in rows:
+        t = r["time_us"]
+        rebooted = False
+        if last_t is not None and t < last_t:
+            # back in time: the uint32 wrap if it was near the top and is now near 0, else a reboot
+            rebooted = not (last_t > FC_TIME_WRAP_US * 3 // 4 and t < FC_TIME_WRAP_US // 4)
+        wrapped = last_t is not None and t < last_t and not rebooted
+        last_t = t
+        if rebooted:
+            open_run.clear()
+        for field, _ in FC_DROP_FIELDS:
+            v = r.get(field)
+            if v is None:
+                continue
+            p = last.get(field)
+            last[field] = v
+            if p is None:
+                if v:
+                    steps.append([t, t, field, None, v])
+                open_run.pop(field, None)
+                continue
+            if rebooted or v < p:   # the FC rebooted: its counts start over
+                p = 0
+                open_run.pop(field, None)
+            if v == p:
+                continue
+            i = open_run.get(field)
+            if (i is not None and steps[i][3] is not None and not wrapped and t >= steps[i][1]
+                    and (t - steps[i][1]) * 1e-6 <= merge_s):
+                steps[i][1] = t
+                steps[i][4] = v
+            else:
+                steps.append([t, t, field, p, v])
+                open_run[field] = len(steps) - 1
+    return [tuple(s) for s in steps]
+
+
+def print_fc_log_losses(rows):
+    have = [r for r in rows if r.get("i2s_drops") is not None]
+    if not have:
+        return
+    names = dict(FC_DROP_FIELDS)
+    steps = fc_log_loss_steps(have)
+    print("  Flight computer log losses (FcStatus v3, #1800):")
+    if not steps:
+        print("    none: no record or GNSS frame lost on the flight computer's side")
+    for t0, t1, field, before, after in steps:
+        if before is None:
+            print(f"    {t0 * 1e-6:10.3f} s  {names[field]}: {after:,} before the log's first status frame")
+        else:
+            span = f"{t0 * 1e-6:10.3f} s" if t1 == t0 else f"{t0 * 1e-6:10.3f}-{t1 * 1e-6:.3f} s"
+            print(f"    {span}  {names[field]}: +{after - before:,} ({after:,} since boot)")
+    print()
+
+
 def parse_binary_file(filepath):
     """
     Parse a binary log file from the TinkerRocket Mini (OutComputer).
@@ -1976,7 +2051,7 @@ def parse_binary_file(filepath):
                         "servo_a":  (fields[5] / 1000.0) if v2 else None,
                     })
 
-            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7):
+            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23):
                 # #1154 item 4: the FC's ACTUAL camera state, as distinct from
                 # the out computer's camera_recording_requested, which is only
                 # what it last asked for. The two disagreeing is the whole
@@ -1984,7 +2059,7 @@ def parse_binary_file(filepath):
                 # its own and, before this, said so to nobody.
                 t_us, fcs_flags = struct.unpack_from('<I B', payload, 0)
                 scap_v = None
-                if msg_len == 7:
+                if msg_len >= 7:
                     # #1409 (v2): the hold-up supercap voltage where the sense
                     # line is the flight computer's (Tinker-Mantis V10/V11),
                     # read once a second and repeated in every frame. Only
@@ -1993,6 +2068,12 @@ def parse_binary_file(filepath):
                     (scap_mv,) = struct.unpack_from('<H', payload, 5)
                     if (fcs_flags & FCS_SCAP_SENSE) and scap_mv != FCS_SCAP_NO_READING:
                         scap_v = scap_mv / 1000.0
+                # #1800 (v3): the FC's own log losses, each a count since its
+                # boot: records the I2S queue refused, records its sender
+                # failed to write, GNSS frames its driver lost, raw-GNSS
+                # filter records the queue refused. None on v1 and v2 frames.
+                drops = (struct.unpack_from('<IIII', payload, 7) if msg_len >= 23
+                         else (None, None, None, None))
                 records["FcStatus"].append({
                     "time_us": t_us,
                     # "Engaged" is wider than "recording": true from the moment
@@ -2013,6 +2094,10 @@ def parse_binary_file(filepath):
                     # an AUTO mounting's pad confirmation (FCS_MOUNT_*): 0 not
                     # reported, 1 a still window in the last 30 s, 2 none
                     "mount": (fcs_flags & FCS_MOUNT_MASK) >> FCS_MOUNT_SHIFT,
+                    "i2s_drops": drops[0],
+                    "i2s_send_fails": drops[1],
+                    "gnss_frame_drops": drops[2],
+                    "raw_rec_drops": drops[3],
                 })
             elif msg_type == MSG_SNAPSHOT and msg_len == SNAPSHOT_LEN:
                 # #752: the FC's crash-recovery snapshot, 10 Hz through INFLIGHT.
@@ -3371,6 +3456,8 @@ def main(filepath=BINARY_FILE, output_dir=OUTPUT_DIR, show_plots=SHOW_PLOTS,
     print_gnss_sbf_summary(records["GNSS_RTCM"])
     # The PX1105R's SkyTraq frames, the same way
     print_gnss_skytraq_summary(records["GNSS_RTCM"])
+    # #1800: where the flight computer lost records or GNSS frames of its own
+    print_fc_log_losses(records["FcStatus"])
 
     # Print sensor configuration
     print("  Sensor configuration:")

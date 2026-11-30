@@ -1987,6 +1987,24 @@ foreach(BOARD V5 V7 V8 V9 V10 M2)
     target_link_libraries(test_i2s_link_budget_${BOARD} GTest::gtest_main)
     gtest_discover_tests(test_i2s_link_budget_${BOARD} TEST_PREFIX "${BOARD}.")
 endforeach()
+# The V9's and V10's one image (-DTR_GNSS_AUTO_RAW=1): it finds a PX1105R
+# carrier too, whose stream the plain auto image never carries.
+foreach(BOARD V9 V10)
+    add_executable(test_i2s_link_budget_${BOARD}_RAW test_i2s_link_budget.cpp)
+    target_include_directories(test_i2s_link_budget_${BOARD}_RAW PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${SHIM_DIR}
+        ${LIB_DIR}/TR_RocketComputerTypes
+        ${LIB_DIR}/../projects/flight_computer/main
+    )
+    target_compile_definitions(test_i2s_link_budget_${BOARD}_RAW PRIVATE TR_BOARD_${BOARD}=1 TR_GNSS_DRIVER_AUTO=1
+        TR_GNSS_AUTO_RAW=1)
+    if(BOARD STREQUAL "V10")
+        target_compile_definitions(test_i2s_link_budget_${BOARD}_RAW PRIVATE TR_MAG_DRIVER_QMC5883P=1)
+    endif()
+    target_link_libraries(test_i2s_link_budget_${BOARD}_RAW GTest::gtest_main)
+    gtest_discover_tests(test_i2s_link_budget_${BOARD}_RAW TEST_PREFIX "${BOARD}_RAW.")
+endforeach()
 # The V9 flying a mosaic-G5 (-DTR_GNSS_MOSAIC=1): its SBF stream on the same link,
 # at the IMU limit the mosaic sets (imuRateMaxForGnss).
 add_executable(test_i2s_link_budget_V9_MOSAIC test_i2s_link_budget.cpp)

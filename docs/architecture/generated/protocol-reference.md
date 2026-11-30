@@ -200,6 +200,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `BaseStationStorageStatsData` | 26 |
 | `GnssCheckData` | 24 |
 | `PyroConfigData` | 24 |
+| `FcStatusData` | 23 |
 | `LoRaSlowData` | 23 |
 | `LoRaSlowData` | 23 |
 | `ISM6HG256Data` | 22 |
@@ -231,7 +232,6 @@ that changes size fails the build rather than corrupting a log silently.
 | `GuidanceTiltLimitData` | 8 |
 | `ServoTestAnglesData` | 8 |
 | `AntennaOffsetConfigData` | 7 |
-| `FcStatusData` | 7 |
 | `LoRaFrameHeader` | 7 |
 | `PadContextHeader` | 7 |
 | `GNSSSatBlock` | 6 |

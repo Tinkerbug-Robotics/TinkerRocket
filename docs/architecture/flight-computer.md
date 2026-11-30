@@ -613,6 +613,25 @@ clock, and a new begin supersedes a session that is still open (#1116). Left ope
 flipped link means no telemetry out, the navigation filter paused and the flight loop
 throttled, with no way back short of a battery pull.
 
+**Every record takes one entry of the I2S queue, and the log says what it lost (#1800,
+#1801).** The flight loop and the raw-GNSS filter task post every log record to a
+512-entry queue without waiting, and the sender drains it at the link's rate. A record
+that finds the queue full is dropped. Those drops, the records the sender failed to
+write, and the frames a GNSS driver lost before the loop took them were counted only on
+the console, so a hole in a log read as a sensor stall. Now `FcStatusData` v3 carries four
+counts since the FC's boot, 5 times a second: the records the queue refused, the records
+the sender failed to write, the GNSS frames the driver lost, and which of the refused
+records were the raw filter's. `plot_flight_data_mini.py` prints where they step (an FC
+reboot, its time going back, starts them over). The likeliest way to fill the queue was the GNSS receiver's log ring drained at
+once after the boot or a stall, a burst the link's average rates never showed: with
+the GNSS board on the V10 board, about 520 of the 512 entries by the link-budget test's
+model, with the IMU sent as a partial batch every loop pass. So the loop now takes a
+GNSS log frame only while fewer than 64 records wait in the queue
+(`gnss_log_drain_policy.h`): the backlog waits in the ring instead, and the same model
+peaks at 53-56 % of the queue for every receiver. A ring that overflows behind a long
+stall is the driver's count. In steady flight the queue holds a handful of records and
+nothing changes. The model is the test's, not a measurement.
+
 **I2C carries commands in.** The FC is master and polls the Out Computer every 250 ms,
 reading a combined `[status][optional config]` response of exactly 96 bytes. The protocol
 is pipelined — read the previous query's response, then send the next query — so the Out
