@@ -38,7 +38,7 @@ interrupt-driven, and why that poll is skipped entirely in flight.
 | **Outputs** | 1–4 fin servos, 4 pyro channels, camera control, status LED |
 | **Talks to the OC** | I2S out (telemetry, master TX) + I2C out (command poll, master) |
 
-## Two cores, five tasks
+## Two cores and their tasks
 
 This is the FC's defining structure, and it is the opposite arrangement from the Out
 Computer. Sensor acquisition gets its own core so that nothing the flight loop does can
@@ -48,10 +48,12 @@ starve it.
 flowchart LR
     subgraph C0["Core 0 — sensor core"]
         direction TB
-        IMU["Poll IMU Data<br/>prio 4, 8 KB"]
-        GNSS["Poll GNSS Data<br/>prio 3, 4 KB"]
-        MAG["Poll Mag Data<br/>prio 3, 4 KB"]
-        SEND["I2S Sender<br/>prio 2, 4 KB"]
+        IMU["Poll IMU Data<br/>prio 5, 8 KB"]
+        GNSS["Poll GNSS Data<br/>prio 4, 4-8 KB"]
+        MAG["Poll Mag Data<br/>prio 4, 4 KB"]
+        SEND["I2S Sender<br/>prio 3, 4 KB"]
+        RAW["Raw GNSS (raw images)<br/>prio 2"]
+        MEAS["GNSS meas (raw images)<br/>prio 1"]
     end
     subgraph C1["Core 1 — flight core"]
         direction TB
@@ -77,6 +79,34 @@ now fails the Docs workflow on that order. If the flight task still cannot be cr
 `app_main` reports boot step `FCB_NO_FLIGHT_LOOP` (65) every 500 ms, and the apps say the
 flight computer is not running instead of "Flight computer ready". A bench image built with
 `-DTR_TEST_NO_FLIGHT_LOOP=1` starves the flight task on purpose to show it.
+
+**The raw images' two tasks sit below the I2S sender (#1798).** Where the raw-GNSS filter
+flies (the V8, V9 and V10 board's raw images, the Beetle V2), its own task ("Raw
+GNSS") and its epoch builder ("GNSS meas") run on core 0 too, the builder below the filter
+so that it runs only while the filter sleeps. The builder was at priority 0, the idle
+task's level. With time slicing on and the idle task never yielding (IDF v6.0), the two
+alternated every tick, so by #1798's model of the scheduler the builder had about half of
+the time the core had left, and its `build_us` read about twice its CPU time. It is now one level above idle, and every task
+above it moved up one level with it, so each keeps its order and its company: the I2S
+sender alone at its level above the filter, V_SCAP beside the filter, the GNSS and
+magnetometer polls together under the IMU. The levels are in one header,
+`TR_Sensor_Collector/sensor_core_prio.h`. One relation did change: the main task, which
+finishes `setup_fc()` on core 0 at priority 1, used to time-slice with the filter and now
+sits below it, beside the builder, from the filter's start to the end of setup (a restored
+flight's recovery included). The new layout's effect on `build_us`, the epoch age at close,
+I2S drops and a recovery boot's setup time has not been measured, on either the P4 or an S3.
+
+On the Beetle V2 the filter and the builder run from internal RAM (`raw_gnss_iram.lf`),
+the placement measured on the Beetle V1's S3. That placement kept the cheaper epoch build
+(`RawMeasBuilderLite`) in flash, since the V1's profile never ran it; the V2 flies the
+PX1105R image's profile, which builds lite ten times a second. The cheaper build is now
+in internal RAM with the rest of the builder, and the RTCM ephemeris decoder, which the
+PX100 never feeds, is back in flash (#1796): 3.3 KB more internal RAM in all, which the
+first board's boot-time memory line has to show room for. The EKF has the same mismatch,
+left for now: the V2's profile shares an epoch's geometry among its updates and it always
+flies its antenna's offset, and the EKF's code for both stays in flash while the forms it
+does not use stay in internal RAM. How much core 0 any of this costs on the S3 is not
+measured: no Beetle V2 has been built.
 
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold

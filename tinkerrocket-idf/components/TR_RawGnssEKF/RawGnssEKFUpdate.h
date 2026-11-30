@@ -1,11 +1,13 @@
 // RawGnssEKFUpdate.h -- TR_RawGnssEKF's epoch units, beginGnssRaw and
 // updateGnssRawPart (TR_RawGnssEKF.h), the one source of both their forms:
-// kShare false, today's, instantiated by TR_RawGnssEKF.cpp (each update, in
-// internal RAM on the Beetle), and kShare true, with the epoch's geometry
+// kShare false, instantiated by TR_RawGnssEKF.cpp (in internal RAM where
+// raw_gnss_iram.lf applies), and kShare true, with the epoch's geometry
 // shared by its units (RawGnssEKFParams::share_los), instantiated by
-// TR_RawGnssCarrier.cpp with the rest of that geometry: in flash, so the
-// Beetle, which never turns share_los on, keeps none of it in internal RAM
-// (raw_gnss_iram.lf). The filter's own beginGnssRaw and updateGnssRawPart
+// TR_RawGnssCarrier.cpp with the rest of that geometry, in flash. The Beetle
+// V1 never turned share_los on; the Tinker-Beetle V2 flies it on (the mosaic
+// profile's set), so on the V2 the form it runs is the one in flash and the
+// one in internal RAM goes unused (#1796: placement left to its bench
+// measurement). The filter's own beginGnssRaw and updateGnssRawPart
 // take one or the other as share_los stands. Internal: not part of the
 // filter's interface; those two sources include it, each instantiating its
 // own form (TR_RawGnssEKF.cpp declares the other extern).

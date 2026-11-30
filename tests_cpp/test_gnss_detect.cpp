@@ -1468,13 +1468,15 @@ TEST(GnssType, OnlyTheBoardGivesNoFix)
 
 TEST(GnssType, NamesRoundTrip)
 {
-    for (uint8_t t : {GNSS_TYPE_UBLOX, GNSS_TYPE_MOSAIC, GNSS_TYPE_LC86G, GNSS_TYPE_SDR})
+    // #1797: every build names every receiver, the PX1105R too
+    for (uint8_t t : {GNSS_TYPE_UBLOX, GNSS_TYPE_MOSAIC, GNSS_TYPE_LC86G, GNSS_TYPE_SDR, GNSS_TYPE_PX1105R})
     {
         EXPECT_STRNE(gnssTypeName(t), "");
         EXPECT_EQ(gnssTypeFromName(gnssTypeName(t)), t);
     }
     EXPECT_STREQ(gnssTypeName(GNSS_TYPE_SDR), "gnss-sdr-dev");
-    EXPECT_STREQ(gnssTypeName(GNSS_TYPE_SDR + 1), "");   // past the last type
+    EXPECT_STREQ(gnssTypeName(GNSS_TYPE_PX1105R), "PX1105R");
+    EXPECT_STREQ(gnssTypeName(GNSS_TYPE_PX1105R + 1), "");   // past the last type
     EXPECT_STREQ(gnssTypeName(GNSS_TYPE_NONE), "");
     EXPECT_EQ(gnssTypeFromName(""), GNSS_TYPE_NONE);
     EXPECT_EQ(gnssTypeFromName(nullptr), GNSS_TYPE_NONE);

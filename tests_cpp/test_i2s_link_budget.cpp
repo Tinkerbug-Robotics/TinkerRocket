@@ -181,7 +181,6 @@ double gnssRtcmInflow(const Flight& f)
         return meas_hz * meas + f.gnss_hz * gnssSbfBlock(96.0) + 2200.0;
     }
     if (f.gnss == GNSS_TYPE_SDR) return gnssSdrInflow();
-#if TR_PX1105R_KNOWN
     if (f.gnss == GNSS_TYPE_PX1105R)
     {
         // The PX1105R image (the Tinker-Beetle V2's PX100): every SkyTraq
@@ -195,7 +194,6 @@ double gnssRtcmInflow(const Flight& f)
         const double e5_hz = (f.gnss_log == GNSS_LOG_REDUCED) ? 1.0 : 20.0;
         return e5_hz * gnssSbfBlock(e5) + 20.0 * gnssSbfBlock(df) + 1500.0;
     }
-#endif
     return 0.0;
 }
 
@@ -341,10 +339,7 @@ TEST(I2SLinkBudget, TheDominantStreamIsTheIMU) {
     {
         const double imu = imuBatched(f.imu_hz);
         const bool raw_stream = f.gnss == GNSS_TYPE_MOSAIC || f.gnss == GNSS_TYPE_SDR
-#if TR_PX1105R_KNOWN
-                             || f.gnss == GNSS_TYPE_PX1105R
-#endif
-            ;
+                             || f.gnss == GNSS_TYPE_PX1105R;
         const double big = imu + (raw_stream ? gnssRtcmInflow(f) : 0.0);
         EXPECT_GT(big, guidedCoastInflow(f) * 0.5) << f.receiver;
     }

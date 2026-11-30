@@ -2018,8 +2018,15 @@ foreach(BOARD V5 V7 V8 V9 V10 M2)
     target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_BOARD_${BOARD}=1)
     # A board header refuses a build without the driver seams its parts need
     # (flight_computer/CMakeLists.txt sets them for the firmware).
+    # A receiver define each board's FC builds with: the V9's and V10's one
+    # image (TR_GNSS_AUTO_RAW, which drives every receiver; the V9 also flies
+    # other images) and the Beetle V2's PX1105R driver, so the FC's side names
+    # what that FC can report (#1797 compares the two sides' names).
     if(BOARD STREQUAL "V10")
-        target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_MAG_DRIVER_QMC5883P=1)
+        target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_MAG_DRIVER_QMC5883P=1
+            TR_GNSS_DRIVER_AUTO=1 TR_GNSS_AUTO_RAW=1)
+    elseif(BOARD STREQUAL "V9")
+        target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_GNSS_DRIVER_AUTO=1 TR_GNSS_AUTO_RAW=1)
     elseif(BOARD STREQUAL "M2")
         target_compile_definitions(imu_cap_fc_${BOARD} PRIVATE TR_GNSS_DRIVER_PX1105R=1)
     endif()
@@ -2336,6 +2343,14 @@ target_include_directories(test_sensor_bringup_retry PRIVATE ${LIB_DIR}/TR_Senso
 target_link_libraries(test_sensor_bringup_retry GTest::gtest_main)
 gtest_discover_tests(test_sensor_bringup_retry)
 
+# ---------- test_sensor_core_prio (#1798) ----------
+# The sensor core's task priorities: the raw filter's epoch builder above the
+# idle task and below the filter, every other task in its old order.
+add_executable(test_sensor_core_prio test_sensor_core_prio.cpp)
+target_include_directories(test_sensor_core_prio PRIVATE ${LIB_DIR}/TR_Sensor_Collector)
+target_link_libraries(test_sensor_core_prio GTest::gtest_main)
+gtest_discover_tests(test_sensor_core_prio)
+
 # ---------- test_sdr_board_config ----------
 # The V10's SDR raw-nav image's switches (config.h with TR_BOARD_V10 and
 # TR_GNSS_DRIVER_SDR, as its CMake sets them) and the receiver profile it flies
@@ -2399,9 +2414,6 @@ target_include_directories(test_gnss_log_policy PRIVATE
     ${SHIM_DIR}
     ${LIB_DIR}/TR_RocketComputerTypes
 )
-# Built as the Beetle's out computer is (TR_GNSS_NAMES_PX1105R): the PX1105R /
-# PX100 named, its IMU limit compiled in, and its 0xE5 cut tested beside SBF's.
-target_compile_definitions(test_gnss_log_policy PRIVATE TR_GNSS_NAMES_PX1105R=1)
 target_link_libraries(test_gnss_log_policy GTest::gtest_main)
 gtest_discover_tests(test_gnss_log_policy)
 
