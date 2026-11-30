@@ -999,9 +999,11 @@ static gnss_log::SbfCut sbf_log_cut;   // the REDUCED log's place in the SBF and
 #if TR_FC_ANTENNA_OFFSET
 // The GNSS antenna's offset from the IMU (BLE cmd 81, NVS "antenna"/"ofs"):
 // where the owner measured it, in the board's own frame, or unknown (the
-// default). Kept on every board but the Beetle's, so a setting survives a
-// change of image; only the mosaic-only image's raw-GNSS filter uses it,
-// turned into its frame by the mounting the IMU is turned by
+// default). Kept on every board but the Beetle V2's (its offset is built in),
+// so a setting survives a change of image; only the raw-GNSS filter uses it,
+// on every TR_RAW_NAV_P4 image while it flies (RAW_ON: the mosaic-G5, the
+// PX1105R and the GNSS board), turned into its frame by the mounting the IMU
+// is turned by
 // (rawAntennaPublish, again whenever the mounting changes).
 static AntennaOffsetConfigData antenna_cfg = {};
 // True once antenna_cfg is a stored record -- loaded from NVS at boot, or a
@@ -3558,7 +3560,8 @@ static void serviceConfigReport()
 
 #if TR_FC_ANTENNA_OFFSET
 // A checked GNSS antenna offset (BLE cmd 81) made the FC's: kept in NVS,
-// given to the mosaic-only image's filter (which takes it on the ground) and
+// given to the raw-GNSS filter where it flies (TR_RAW_NAV_P4 and RAW_ON; it
+// takes it on the ground) and
 // reported to the OC, whose readback serves the report. Never INFLIGHT: one
 // that arrives then waits in antenna_held for serviceAntennaHeld.
 static void applyAntennaConfig(const AntennaOffsetConfigData& a)

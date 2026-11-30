@@ -196,8 +196,8 @@ public object BleCommandId {
      * flight computer refuses a component outside -2000..2000 mm, keeps the
      * rest in its NVS, rotates it into the rocket frame with its own mounting
      * setting, and reports it as the config readback's `antk`/`antx`/`anty`/
-     * `antz`. Only the mosaic-G5's navigation filter uses it. Firmware that
-     * predates it ignores it.
+     * `antz`. Only the raw-GNSS navigation filter uses it (a mosaic-G5, a
+     * PX1105R / PX100 or the GNSS board). Firmware that predates it ignores it.
      */
     public const val ANTENNA_OFFSET: Int = 81
 
