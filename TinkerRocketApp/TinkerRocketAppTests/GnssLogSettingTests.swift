@@ -102,4 +102,21 @@ final class GnssLogSettingTests: XCTestCase {
         // The cached readback follows at once, like the other config senders.
         XCTAssertEqual(rocket.rocketConfig?.gnssLogSetting, RocketProfile.gnssLogReduced)
     }
+
+    // MARK: - The caption (user 2026-11-30: the receiver's rate limit first, then the two modes)
+
+    func testTheCaptionPutsAReceiversRateLimitFirst() {
+        let modes = "Detailed logs all of the receiver\u{2019}s data. Reduced logs its raw measurements once a second."
+        XCTAssertEqual(GnssLogCopy.caption(receiver: "mosaic-G5"),
+                       "Detailed limits IMU logging to 4k. " + modes)
+        XCTAssertEqual(GnssLogCopy.caption(receiver: "PX1105R"),
+                       "This receiver limits IMU logging to 4k. " + modes + " It logs the same either way.")
+        XCTAssertEqual(GnssLogCopy.caption(receiver: "gnss-sdr-dev"),
+                       "This receiver limits IMU logging to 4k. " + modes + " It logs the same either way.")
+        XCTAssertEqual(GnssLogCopy.caption(receiver: "u-blox"),
+                       modes + " This receiver logs the same either way.")
+        XCTAssertEqual(GnssLogCopy.caption(receiver: nil),
+                       modes + " On a mosaic-G5, Detailed limits IMU logging to 4k.")
+        XCTAssertEqual(GnssLogCopy.caption(receiver: ""), GnssLogCopy.caption(receiver: nil))
+    }
 }

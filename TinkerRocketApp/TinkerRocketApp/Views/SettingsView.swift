@@ -1249,14 +1249,7 @@ private struct SettingsContent: View {
                 return "Update this rocket\u{2019}s firmware to use this setting."
             }
         }
-        var text = profile.gnssLogSetting == RocketProfile.gnssLogReduced
-            ? "Reduced: the mosaic-G5\u{2019}s position at 20 Hz and raw measurements at 1 Hz, leaving room for the 8k IMU rates."
-            : "Detailed: all of the mosaic-G5\u{2019}s data at 20 Hz. This limits the IMU to 4k."
-        text += " The receiver\u{2019}s own microSD card keeps everything either way."
-        if device.isConnected, let receiver = device.fcGnss, receiver != "mosaic-G5" {
-            text = "This rocket has a \(receiver), not a mosaic-G5, so this has no effect. " + text
-        }
-        return text
+        return GnssLogCopy.caption(receiver: device.isConnected ? device.fcGnss : nil)
     }
 
     private var gnssLogBinding: Binding<UInt8> {
@@ -2513,5 +2506,26 @@ struct FlightComputerNotRunningSection: View {
             return "Its last boots failed, so it started only what a firmware update needs. Update the flight computer from Firmware below, or power-cycle the rocket to try a normal boot."
         }
         return "Its settings unlock once it finishes starting. The radio, network ID and firmware below still work. If it's stuck, try a flight computer update; it shows whether the flight computer answered."
+    }
+}
+
+/// GNSS Logging's caption: what Detailed and Reduced mean, after the receiver's
+/// IMU rate limit when it has one. Reduced thins only the mosaic-G5's raw
+/// measurements (gnss_log_policy.h); the PX1105R and the GNSS board hold the
+/// IMU at 4k whatever the setting (imuRateMaxForGnss). Android twin:
+/// SettingsScreen.gnssLogModesCaption.
+enum GnssLogCopy {
+    static func caption(receiver: String?) -> String {
+        let modes = "Detailed logs all of the receiver\u{2019}s data. Reduced logs its raw measurements once a second."
+        switch receiver {
+        case "mosaic-G5":
+            return "Detailed limits IMU logging to 4k. " + modes
+        case "PX1105R", "gnss-sdr-dev":
+            return "This receiver limits IMU logging to 4k. " + modes + " It logs the same either way."
+        case let r? where !r.isEmpty:
+            return modes + " This receiver logs the same either way."
+        default:
+            return modes + " On a mosaic-G5, Detailed limits IMU logging to 4k."
+        }
     }
 }

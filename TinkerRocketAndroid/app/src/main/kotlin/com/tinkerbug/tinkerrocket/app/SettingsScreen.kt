@@ -2120,17 +2120,24 @@ private fun gnssLogCaption(
             return "Update this rocket’s firmware to use this setting."
         }
     }
-    var text = if (setting == RocketProfile.GNSS_LOG_REDUCED) {
-        "Reduced: the mosaic-G5’s position at 20 Hz and raw measurements at 1 Hz, leaving " +
-            "room for the 8k IMU rates."
-    } else {
-        "Detailed: all of the mosaic-G5’s data at 20 Hz. This limits the IMU to 4k."
+    return gnssLogModesCaption(if (connected) receiver else null)
+}
+
+/**
+ * What Detailed and Reduced mean, after the receiver's IMU rate limit when it
+ * has one. Reduced thins only the mosaic-G5's raw measurements
+ * (gnss_log_policy.h); the PX1105R and the GNSS board hold the IMU at 4k
+ * whatever the setting (imuRateMaxForGnss). iOS twin: SettingsView.gnssLogCaption.
+ */
+internal fun gnssLogModesCaption(receiver: String?): String {
+    val modes = "Detailed logs all of the receiver’s data. Reduced logs its raw measurements once a second."
+    return when {
+        receiver == "mosaic-G5" -> "Detailed limits IMU logging to 4k. $modes"
+        receiver == "PX1105R" || receiver == "gnss-sdr-dev" ->
+            "This receiver limits IMU logging to 4k. $modes It logs the same either way."
+        !receiver.isNullOrEmpty() -> "$modes This receiver logs the same either way."
+        else -> "$modes On a mosaic-G5, Detailed limits IMU logging to 4k."
     }
-    text += " The receiver’s own microSD card keeps everything either way."
-    if (connected && receiver != null && receiver != "mosaic-G5") {
-        text = "This rocket has a $receiver, not a mosaic-G5, so this has no effect. " + text
-    }
-    return text
 }
 
 /**
