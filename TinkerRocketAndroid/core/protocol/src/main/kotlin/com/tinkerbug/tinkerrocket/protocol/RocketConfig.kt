@@ -233,6 +233,17 @@ public data class RocketConfig(
     val pyro4Enabled: Boolean = false,
     val pyro4TriggerMode: Int = 0,
     val pyro4TriggerValue: Float = 0.0f,
+    /**
+     * The ascent channels' tilt lockouts, whole degrees ("p<n>t", config_pyro
+     * only).  The rocket reports one only for a channel in an ascent mode
+     * (2, 3), so null = never reported, and a frame without the key keeps
+     * the value held here: a channel in a recovery mode has no lockout the
+     * rocket reads, and the profile keeps its own.
+     */
+    val pyro1MaxTiltDeg: Int? = null,           // u8, "p1t"
+    val pyro2MaxTiltDeg: Int? = null,
+    val pyro3MaxTiltDeg: Int? = null,
+    val pyro4MaxTiltDeg: Int? = null,
     // --- #915 config report ---
     // null in all three cases means "this rocket does not report it", which is
     // a real answer the UI shows as unverifiable — never a reason to invent a
@@ -491,6 +502,10 @@ public data class ConfigMessage(
             pyro4Enabled = previous?.pyro4Enabled ?: d.pyro4Enabled,
             pyro4TriggerMode = previous?.pyro4TriggerMode ?: d.pyro4TriggerMode,
             pyro4TriggerValue = previous?.pyro4TriggerValue ?: d.pyro4TriggerValue,
+            pyro1MaxTiltDeg = previous?.pyro1MaxTiltDeg,
+            pyro2MaxTiltDeg = previous?.pyro2MaxTiltDeg,
+            pyro3MaxTiltDeg = previous?.pyro3MaxTiltDeg,
+            pyro4MaxTiltDeg = previous?.pyro4MaxTiltDeg,
             pyroSource = previous?.pyroSource ?: d.pyroSource,                       // #1231
             pyroStoredOnFlightComputer = previous?.pyroStoredOnFlightComputer,
             // #915: the config report rides its own frames, so a `config`
@@ -567,6 +582,12 @@ public data class ConfigPyroMessage(
     val p4e: Boolean? = null,
     val p4m: Long? = null,
     val p4v: Float? = null,
+    /** The tilt lockouts, `"p<n>t"`: sent only for a channel in an ascent
+     *  mode (staging / air start), whose `"p<n>v"` then has 2 decimals. */
+    val p1t: Long? = null,
+    val p2t: Long? = null,
+    val p3t: Long? = null,
+    val p4t: Long? = null,
     /** #1231 `"src"`: "fc" / "oc"; null on an OC that predates the key. */
     val src: String? = null,
     /** #1231 `"fnv"`: FC-sourced only — the FC's copy is a stored record. */
@@ -579,11 +600,15 @@ public data class ConfigPyroMessage(
     /**
      * Port of the iOS `"type":"config_pyro"` handler: base is [previous] (or
      * a fresh default when no config exists yet), pyro fields overridden only
-     * where present.  Modes are clamped to u8 (iOS traps — see NOTES).
+     * where present.  Modes are clamped to u8 (iOS traps — see NOTES).  A
+     * tilt lockout, too; one the frame does not carry (a recovery channel's,
+     * or an out computer's that predates the ascent modes) keeps the value
+     * held, never 0.
      */
     public fun applyTo(previous: RocketConfig?): RocketConfig {
         val base = previous ?: RocketConfig()
         fun mode(v: Long?, current: Int): Int = (v ?: current.toLong()).coerceIn(0, 0xFF).toInt()
+        fun tilt(v: Long?, current: Int?): Int? = v?.coerceIn(0, 0xFF)?.toInt() ?: current
         // #1231: no key = an OC that predates it, which is NOT the same as the
         // OC's cache — only "oc" positively says the FC was not consulted.
         val source = PyroConfigSource.fromWire(src)
@@ -605,6 +630,10 @@ public data class ConfigPyroMessage(
             pyro4Enabled = p4e ?: base.pyro4Enabled,
             pyro4TriggerMode = mode(p4m, base.pyro4TriggerMode),
             pyro4TriggerValue = p4v ?: base.pyro4TriggerValue,
+            pyro1MaxTiltDeg = tilt(p1t, base.pyro1MaxTiltDeg),
+            pyro2MaxTiltDeg = tilt(p2t, base.pyro2MaxTiltDeg),
+            pyro3MaxTiltDeg = tilt(p3t, base.pyro3MaxTiltDeg),
+            pyro4MaxTiltDeg = tilt(p4t, base.pyro4MaxTiltDeg),
             pyroSource = source,
             pyroStoredOnFlightComputer = if (source == PyroConfigSource.FLIGHT_COMPUTER) fnv else null,
             cameraType = if (camSet) camt!!.coerceIn(0, 0xFF).toInt() else base.cameraType,
@@ -627,6 +656,10 @@ public data class ConfigPyroMessage(
             p4e = JsonBridging.nsBool(json, "p4e"),
             p4m = JsonBridging.nsInt(json, "p4m"),
             p4v = JsonBridging.parseFloatIos(json, "p4v"),
+            p1t = JsonBridging.nsInt(json, "p1t"),
+            p2t = JsonBridging.nsInt(json, "p2t"),
+            p3t = JsonBridging.nsInt(json, "p3t"),
+            p4t = JsonBridging.nsInt(json, "p4t"),
             src = JsonBridging.nsString(json, "src"),
             fnv = JsonBridging.nsBool(json, "fnv"),
             camt = JsonBridging.nsInt(json, "camt"),

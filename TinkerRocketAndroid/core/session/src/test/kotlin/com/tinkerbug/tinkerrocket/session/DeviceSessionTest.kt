@@ -198,7 +198,7 @@ class DeviceSessionTest {
         runCurrent()
         val channels = List(4) { i ->
             com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
-                enabled = i == 1, mode = 1, value = 42f,
+                enabled = i == 1, mode = 1, value = 42f, maxTiltDeg = 10 + i,
             )
         }
 
@@ -220,6 +220,11 @@ class DeviceSessionTest {
         assertTrue(cfg.pyro2Enabled)
         assertEquals(42f, cfg.pyro4TriggerValue)
         assertEquals(1, cfg.pyro3TriggerMode)
+        // And the tilt lockouts, cmd 34's tail.
+        assertEquals(
+            listOf(10, 11, 12, 13),
+            listOf(cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg),
+        )
     }
 
     /** #1231: the mirror yields to the flight computer's own echo. */

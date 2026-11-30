@@ -484,7 +484,8 @@ enum PreflightChecklist {
 
     /// Pyro channels (1–4) enabled in the profile — the set continuity and
     /// arming are judged against.
-    /// `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent.
+    /// `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent,
+    /// 2/3 = time after launch/burnout (staging, air start: not deployments).
     private static let triggerAltitudeOnDescent: UInt8 = 1
 
     private static func triggerMode(_ p: RocketProfile, channel: Int) -> UInt8 {
@@ -509,9 +510,16 @@ enum PreflightChecklist {
     /// never touches the barometer, and apogee detection is a baro-independent
     /// quorum (#257). Advisory only — never a block. Nil when no channel is
     /// enabled: the pyro checklist items already cover that.
+    ///
+    /// An ascent channel (time after launch or after burnout: a motor igniter
+    /// or a separation charge) is not a deployment channel, so it neither
+    /// clears the advisory nor counts toward it; with only ascent channels
+    /// enabled there is no deployment channel to judge, and nil, as with none.
     static func deploymentRedundancyAdvisory(_ p: RocketProfile?) -> String? {
         guard let p = p else { return nil }
-        let channels = enabledPyroChannels(p)
+        let channels = enabledPyroChannels(p).filter {
+            !PyroTriggerRule.isAscent(triggerMode(p, channel: $0))
+        }
         guard !channels.isEmpty else { return nil }
         guard channels.allSatisfy({ triggerMode(p, channel: $0) == triggerAltitudeOnDescent })
         else { return nil }

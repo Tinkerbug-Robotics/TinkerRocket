@@ -316,6 +316,17 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var pyro4Enabled: Bool = false
     var pyro4TriggerMode: UInt8 = 0
     var pyro4TriggerValue: Float = 0.0
+    // Each channel's tilt lockout (cmd 34's tail, PyroAscentConfigData): the
+    // largest angle of the nose from vertical the flight may reach between
+    // launch and the fire, LATCHED (one moment over it and the channel never
+    // fires that flight). Whole degrees; the rocket accepts 1-45 and reads it
+    // only for an ascent mode (2 = time after launch, 3 = time after
+    // burnout: staging, air start), but each channel's is sent whatever its
+    // mode. Reported back in config_pyro ("p<n>t") for an ascent channel.
+    var pyro1MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro2MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro3MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro4MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
 
     // MARK: Recovery (issue #156) — descent profile for landing-point
     // prediction and drift-cast.  Stored per-airframe so different rockets
@@ -512,6 +523,10 @@ extension RocketProfile {
         pyro4Enabled = try c.decodeIfPresent(Bool.self, forKey: .pyro4Enabled) ?? defaults.pyro4Enabled
         pyro4TriggerMode = try c.decodeIfPresent(UInt8.self, forKey: .pyro4TriggerMode) ?? defaults.pyro4TriggerMode
         pyro4TriggerValue = try c.decodeIfPresent(Float.self, forKey: .pyro4TriggerValue) ?? defaults.pyro4TriggerValue
+        pyro1MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro1MaxTiltDeg) ?? defaults.pyro1MaxTiltDeg
+        pyro2MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro2MaxTiltDeg) ?? defaults.pyro2MaxTiltDeg
+        pyro3MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro3MaxTiltDeg) ?? defaults.pyro3MaxTiltDeg
+        pyro4MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro4MaxTiltDeg) ?? defaults.pyro4MaxTiltDeg
 
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? defaults.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? defaults.mainRateFps

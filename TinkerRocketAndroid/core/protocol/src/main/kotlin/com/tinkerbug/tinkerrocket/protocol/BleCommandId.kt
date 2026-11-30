@@ -59,7 +59,7 @@ public object BleCommandId {
     public const val ROLL_CTRL_CONFIG: Int = 31    // RollControlConfigData 20 B
     public const val GUIDANCE_ENABLE: Int = 32     // [bool]
     public const val CAMERA_CONFIG: Int = 33       // CameraConfigData 1 B
-    public const val PYRO_CONFIG: Int = 34         // PyroConfigData 24 B
+    public const val PYRO_CONFIG: Int = 34         // PyroConfigFrame 28 B (24 B PyroConfigData + 4 tilt lockouts)
     public const val PYRO_CONT_TEST: Int = 35      // [ch]
     public const val PYRO_FIRE_TEST: Int = 36      // [ch]
     public const val SET_NAME: Int = 40            // utf8, firmware rejects > 20 B

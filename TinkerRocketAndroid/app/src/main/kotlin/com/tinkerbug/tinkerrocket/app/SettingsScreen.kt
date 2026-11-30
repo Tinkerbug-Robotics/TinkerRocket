@@ -1104,7 +1104,8 @@ private fun SettingsBody(
         //    triple-write: profile → syncer cmd-34 push → rocketConfig
         //    mirror, so the dashboard tiles update without a readback. ─────
         PyroChannelSection(
-            1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue, session,
+            1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue,
+            active.pyro1MaxTiltDeg, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1Enabled = v) }
@@ -1115,9 +1116,13 @@ private fun SettingsBody(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MaxTiltDeg = v) }
+            },
         )
         PyroChannelSection(
-            2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue, session,
+            2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue,
+            active.pyro2MaxTiltDeg, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2Enabled = v) }
@@ -1128,9 +1133,13 @@ private fun SettingsBody(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MaxTiltDeg = v) }
+            },
         )
         PyroChannelSection(
-            3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue, session,
+            3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue,
+            active.pyro3MaxTiltDeg, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3Enabled = v) }
@@ -1141,9 +1150,13 @@ private fun SettingsBody(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MaxTiltDeg = v) }
+            },
         )
         PyroChannelSection(
-            4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue, session,
+            4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue,
+            active.pyro4MaxTiltDeg, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4Enabled = v) }
@@ -1153,6 +1166,9 @@ private fun SettingsBody(
             },
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4TriggerValue = v) }
+            },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MaxTiltDeg = v) }
             },
         )
         Caption(
@@ -1872,11 +1888,17 @@ private fun NumField(
     )
 }
 
+/** The trigger menu, in `PyroTriggerMode` order: index = mode. */
+private val PYRO_TRIGGER_LABELS = listOf(
+    "Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout",
+)
+
 /**
  * iOS Pyro-tab channel section: Enabled toggle; when enabled, the trigger
- * picker + unit-aware value field (canonical storage: seconds for mode 0,
- * METERS for mode 1 — entered/shown in the display unit, #160) + the iOS
- * explainer caption; then the continuity test controls.
+ * picker + unit-aware value field (canonical storage: seconds for modes 0, 2
+ * and 3, METERS for mode 1 — entered/shown in the display unit, #160) + the
+ * iOS explainer caption; for an ascent mode (staging, air start) the tilt
+ * lockout too; then the continuity test controls.
  */
 @Composable
 private fun PyroChannelSection(
@@ -1884,23 +1906,32 @@ private fun PyroChannelSection(
     enabled: Boolean,
     mode: Int,
     value: Float,
+    maxTiltDeg: Int,
     session: DeviceSession?,
     onTestFire: ((Int) -> Unit)?,
     onEnabled: (Boolean) -> Unit,
     onMode: (Int) -> Unit,
     onValue: (Float) -> Unit,
+    onTilt: (Int) -> Unit,
 ) {
     Section("Pyro Channel $channel") {
         ToggleRow("Enabled", enabled, onChange = onEnabled)
         if (enabled) {
-            val isTime = mode == 0
-            SegmentedPicker(
-                listOf("Time after apogee", "Altitude on descent"),
-                if (isTime) 0 else 1,
-            ) { onMode(it) }
+            // Seconds for every mode but altitude on descent.
+            val isTime = PyroTriggerRule.isTime(mode)
+            val ascent = PyroTriggerRule.isAscent(mode)
+            // Four triggers no longer fit a segmented row (the #1485 rate
+            // menu's reason), so a menu. Re-picking the same one sends
+            // nothing, as the segmented row did.
+            DropdownField(
+                "Trigger", PYRO_TRIGGER_LABELS, mode,
+                { if (it != mode) onMode(it) }, Modifier.fillMaxWidth(),
+            )
             val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
+            val imperial = units == com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
+            // An ascent delay is read back to 0.01 s, so it is shown so.
             val display =
-                if (isTime) String.format(Locale.ROOT, "%.1f", value)
+                if (isTime) String.format(Locale.ROOT, if (ascent) "%.2f" else "%.1f", value)
                 else String.format(
                     Locale.ROOT, "%.0f",
                     UnitFormatter.altitudeValue(value.toDouble(), units),
@@ -1925,26 +1956,64 @@ private fun PyroChannelSection(
                     }
                 }
                 Text(
-                    if (isTime) "s after apogee"
-                    else "${UnitFormatter.altitudeUnit(units)} on descent",
+                    when (mode) {
+                        PyroTriggerRule.MODE_TIME_AFTER_APOGEE -> "s after apogee"
+                        PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "s after launch"
+                        PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "s after burnout"
+                        else -> "${UnitFormatter.altitudeUnit(units)} on descent"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Caption(
-                if (isTime) "Fires this many seconds after apogee."
-                else "Fires when the rocket descends through this altitude (AGL).",
+                when (mode) {
+                    PyroTriggerRule.MODE_TIME_AFTER_APOGEE -> "Fires this many seconds after apogee."
+                    PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "Fires this many seconds after launch."
+                    PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "Fires this many seconds after the first burnout."
+                    else -> "Fires when the rocket descends through this altitude (AGL)."
+                },
             )
             // #1775: red, and the pyro config held back (the syncer's PYRO
             // push), while this channel's saved trigger is one the rocket
             // refuses: a channel switched to altitude before its value is set,
             // or a value typed outside the range.
             Text(
-                PyroTriggerRule.rangeText(mode, units == com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL),
+                PyroTriggerRule.rangeText(mode, imperial),
                 style = MaterialTheme.typography.bodySmall,
-                color = if (PyroTriggerRule.accepts(mode, value)) MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (PyroTriggerRule.acceptsValue(mode, value)) MaterialTheme.colorScheme.onSurfaceVariant
                         else MaterialTheme.colorScheme.error,
             )
+            if (ascent) {
+                // The tilt lockout, latched: one moment past it after launch
+                // and the channel never fires that flight. Whole degrees; an
+                // entry that is not one stores nothing, and one the rocket
+                // refuses is stored and shown red, as the delay is (#1775).
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NumField(
+                        "Max tilt", maxTiltDeg.toString(), Modifier.weight(1f),
+                        keyboard = KeyboardType.Number,
+                    ) { s ->
+                        PyroTriggerRule.tiltEntry(s)?.let(onTilt)
+                    }
+                    Text(
+                        "°",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    PyroTriggerRule.tiltRangeText(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsTilt(maxTiltDeg)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                Caption(PyroTriggerRule.ascentExplanation(imperial))
+            }
         }
         session?.let { PyroTestControls(it, channel, onTestFire) }
     }

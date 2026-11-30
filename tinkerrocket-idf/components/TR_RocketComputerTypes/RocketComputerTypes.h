@@ -3473,7 +3473,7 @@ static constexpr uint8_t GUIDANCE_TELEM_MSG       = 0xCA;
 static constexpr uint8_t CAMERA_CONFIG_PENDING    = 0xCB;
 static constexpr uint8_t CAMERA_CONFIG_MSG        = 0xCC;
 static constexpr uint8_t PYRO_CONFIG_PENDING      = 0xCD;
-static constexpr uint8_t PYRO_CONFIG_MSG          = 0xCE;
+static constexpr uint8_t PYRO_CONFIG_MSG          = 0xCE;  // OC→FC: 28-byte PyroConfigFrame (PyroConfigData + ascent tilt lockouts)
 static constexpr uint8_t PYRO_CONT_TEST           = 0xCF;  // momentary arm → read continuity → disarm
 static constexpr uint8_t PYRO_FIRE_TEST            = 0xD0;  // test-fire a pyro channel from app
 static constexpr uint8_t IIS2MDC_MSG          = 0xD1;  // new-PCB IIS2MDC magnetometer raw frame
@@ -3618,7 +3618,7 @@ static constexpr uint8_t LOG_BUFFER_STATS_MSG = 0xE2;  // OC→self: 52-byte Log
 // the I2S telemetry stream exists, which is the whole point — see
 // FcBootStatusData above.  Stops once the FC enters loop_fc().
 static constexpr uint8_t FC_BOOT_STATUS_MSG   = 0xFA;  // FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only
-static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 209-byte ConfigReportData, everything the app's config
+static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 213-byte ConfigReportData, everything the app's config
                                                       // readback cannot otherwise see (#915).  PUSHED, not requested —
                                                       // see the struct comment.  0xFC/0xFD have since gone to the base
                                                       // station's own log records: 0xA0-0xFD is FULL.  New codes open
@@ -4146,11 +4146,24 @@ constexpr uint16_t imuRateSettingClamp(uint16_t setting_hz, uint16_t max_hz)
     return best != 0 ? best : setting_hz;
 }
 
-// Pyro trigger modes
+// Pyro trigger modes.  0 and 1 are recovery events, serviced from apogee on.
+// 2 and 3 are ascent events (staging, air start): a motor igniter or a
+// separation charge, fired a delay after launch or after burnout, only before
+// apogee and only while the ascent lockouts pass (PyroAscentPolicy.h).
+// Firmware older than modes 2 and 3 refuses a config that uses them
+// (PyroConfigGate.h), so it keeps the config it holds.
 enum PyroTriggerMode : uint8_t {
     PYRO_TRIGGER_TIME_AFTER_APOGEE    = 0,
     PYRO_TRIGGER_ALTITUDE_ON_DESCENT  = 1,
+    PYRO_TRIGGER_TIME_AFTER_LAUNCH    = 2,   // value: seconds after the launch is detected
+    PYRO_TRIGGER_TIME_AFTER_BURNOUT   = 3,   // value: seconds after the first burnout
 };
+
+// An ascent event (staging, air start): fired before apogee, never after.
+inline constexpr bool pyroTriggerIsAscent(uint8_t mode)
+{
+    return mode == PYRO_TRIGGER_TIME_AFTER_LAUNCH || mode == PYRO_TRIGGER_TIME_AFTER_BURNOUT;
+}
 
 // Pyro channel configuration — 4 channels × (enabled, mode, value) = 24 bytes
 typedef struct __attribute__((packed))
@@ -4169,6 +4182,40 @@ typedef struct __attribute__((packed))
     float    ch4_trigger_value;
 } PyroConfigData;
 static_assert(sizeof(PyroConfigData) == 24, "PyroConfigData must be 24 bytes");
+
+// The per-channel settings an ascent channel (modes 2 and 3) needs beyond its
+// delay: the tilt lockout, the largest angle of the nose from vertical the
+// flight may reach between launch and the fire and still have the channel
+// fire.  Latched: once the IMU's tilt passes it, the channel never fires that
+// flight (PyroAscentPolicy.h).  Whole degrees, 1 to PYRO_ASCENT_MAX_TILT_DEG;
+// 0 is "not set", which an older app's frame carries and the check refuses
+// for an ascent channel.  Ignored for a recovery channel (modes 0 and 1).
+//
+// Its own struct rather than fields on PyroConfigData: that struct is
+// embedded mid-ConfigReportData and mid-FlightSettingsData, where growing it
+// would move every block after it.  The report carries this one at its end
+// instead (v6).
+typedef struct __attribute__((packed))
+{
+    uint8_t max_tilt_deg[4];   // channels 1-4
+} PyroAscentConfigData;
+static_assert(sizeof(PyroAscentConfigData) == 4, "PyroAscentConfigData must be 4 bytes");
+
+// The BLE cmd 34 payload and the OC->FC PYRO_CONFIG_MSG: PyroConfigData, then
+// the ascent settings APPENDED at offset 24, so the 24-byte frame stays a
+// byte-exact prefix (the GuidanceConfigFrame pattern).  An app that predates
+// the ascent modes sends 24 bytes; the OC zero-fills the tail before checking
+// and relaying it, and such an app has no ascent mode to send.  An FC older
+// than this frame behind a newer OC finds no 24-byte frame (its length check)
+// and keeps its config: flash both boards.
+typedef struct __attribute__((packed))
+{
+    PyroConfigData       config;
+    PyroAscentConfigData ascent;
+} PyroConfigFrame;
+static_assert(sizeof(PyroConfigFrame) == 28, "PyroConfigFrame must be 28 bytes");
+static_assert(offsetof(PyroConfigFrame, ascent) == sizeof(PyroConfigData),
+              "the 24-byte PyroConfigData must stay a prefix of the frame");
 
 // Packed config data structures for BLE → I2C relay
 typedef struct __attribute__((packed))
@@ -4687,15 +4734,15 @@ struct __attribute__((packed)) ConfigReportData
 {
     // v1 (#915): 169 bytes, through `roll`.  v2 (#1231): + `pyro`, 193
     // bytes.  v3 (#1472): + `camera_type`, 194 bytes.  v4 (BLE cmd 81): +
-    // `antenna`, 201 bytes.  v5: + `guidance_tilt`, 209 bytes.  Each version
-    // is a byte-exact PREFIX of the next — the OC accepts all five and
-    // simply has nothing FC-sourced to serve for the groups an older sender
-    // lacks.
+    // `antenna`, 201 bytes.  v5: + `guidance_tilt`, 209 bytes.  v6: +
+    // `pyro_ascent`, 213 bytes.  Each version is a byte-exact PREFIX of the
+    // next — the OC accepts all six and simply has nothing FC-sourced to
+    // serve for the groups an older sender lacks.
     // An OC OLDER than its FC refuses the newer version outright (it will
-    // not reinterpret a layout it does not know), so a v5 FC behind a
-    // pre-v5 OC has no report at all until the OC is updated — the OTA
+    // not reinterpret a layout it does not know), so a v6 FC behind a
+    // pre-v6 OC has no report at all until the OC is updated — the OTA
     // relay updates the OC first, which is the order that never hits this.
-    static constexpr uint8_t VERSION = 5;
+    static constexpr uint8_t VERSION = 6;
 
     // flags bit positions
     // bit 0: retired (was F_SOUNDS, piezo sounds enabled).  Never set by
@@ -4770,9 +4817,14 @@ struct __attribute__((packed)) ConfigReportData
     // pair it will fly.  Not inside `guidance`: see GuidanceTiltLimitData.
     // Appended after `antenna` so a v4 report stays a prefix; see VERSION.
     GuidanceTiltLimitData   guidance_tilt;
+    // v6.  The ascent channels' tilt lockouts (cmd 34's tail) the FC holds
+    // beside `pyro`, live.  Not inside `pyro`: see PyroAscentConfigData.
+    // Appended after `guidance_tilt` so a v5 report stays a prefix; see
+    // VERSION.
+    PyroAscentConfigData    pyro_ascent;
 };
-static_assert(sizeof(ConfigReportData) == 209,
-              "ConfigReportData layout check (v5: v4 201 + guidance_tilt 8)");
+static_assert(sizeof(ConfigReportData) == 213,
+              "ConfigReportData layout check (v6: v5 209 + pyro_ascent 4)");
 // Nested-struct starts are wire ABI: the OC parses this by memcpy of the
 // whole thing, so a member reordered here silently reinterprets every field
 // after it.
@@ -4783,12 +4835,13 @@ static_assert(offsetof(ConfigReportData, servo) == 8 &&
               offsetof(ConfigReportData, pyro) == 169 &&
               offsetof(ConfigReportData, camera_type) == 193 &&
               offsetof(ConfigReportData, antenna) == 194 &&
-              offsetof(ConfigReportData, guidance_tilt) == 201,
+              offsetof(ConfigReportData, guidance_tilt) == 201 &&
+              offsetof(ConfigReportData, pyro_ascent) == 209,
               "ConfigReportData member order is wire ABI");
 // The OC copies an older report by these lengths, so each must equal the
 // whole of that version's layout — v1 is everything before `pyro`, v2
 // everything before `camera_type`, v3 everything before `antenna`, v4
-// everything before `guidance_tilt`.
+// everything before `guidance_tilt`, v5 everything before `pyro_ascent`.
 static_assert(offsetof(ConfigReportData, pyro) == 169,
               "v1 ConfigReportData must remain a byte-exact prefix of v2");
 static_assert(offsetof(ConfigReportData, camera_type) == 193,
@@ -4797,6 +4850,8 @@ static_assert(offsetof(ConfigReportData, antenna) == 194,
               "v3 ConfigReportData must remain a byte-exact prefix of v4");
 static_assert(offsetof(ConfigReportData, guidance_tilt) == 201,
               "v4 ConfigReportData must remain a byte-exact prefix of v5");
+static_assert(offsetof(ConfigReportData, pyro_ascent) == 209,
+              "v5 ConfigReportData must remain a byte-exact prefix of v6");
 
 // --- Log Buffer Stats Data (OC self-emitted, ~1 Hz while logging) -----------
 // Snapshot of the OC's ring-buffer health written into the flight log so the

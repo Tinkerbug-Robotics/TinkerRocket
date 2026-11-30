@@ -1037,15 +1037,28 @@ void buildCommands(Builder& b) {
     b.add("commands", "cmd33_camera_1.bin", cmd(33, bytesOf(CameraConfigData{2})),
           Json().u("cmd", 33).u("camera_type", 2).done(), "CameraConfigData (2 = RunCam)");
 
-    b.add("commands", "cmd34_pyro_24.bin", cmd(34, bytesOf(canonicalPyro())),
-          Json().u("cmd", 34)
-              .raw("channels",
-                   "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5},"
-                   "{\"enabled\": 1, \"mode\": 1, \"value\": 150},"
-                   "{\"enabled\": 0, \"mode\": 0, \"value\": 0},"
-                   "{\"enabled\": 1, \"mode\": 0, \"value\": 8.75}]")
-              .done(),
-          "PyroConfigData: 4 x {en u8, mode u8, value f32}");
+    {
+        // Staging / air start: ch3 after burnout, ch4 after launch, each with
+        // its tilt lockout in the tail; ch1/ch2 the usual drogue and main.
+        PyroConfigFrame f{};
+        f.config = canonicalPyro();
+        f.config.ch3_enabled = 1; f.config.ch3_trigger_mode = PYRO_TRIGGER_TIME_AFTER_BURNOUT;
+        f.config.ch3_trigger_value = 1.25f;
+        f.config.ch4_enabled = 1; f.config.ch4_trigger_mode = PYRO_TRIGGER_TIME_AFTER_LAUNCH;
+        f.config.ch4_trigger_value = 0.75f;
+        f.ascent.max_tilt_deg[0] = 20; f.ascent.max_tilt_deg[1] = 20;
+        f.ascent.max_tilt_deg[2] = 25; f.ascent.max_tilt_deg[3] = 15;
+        b.add("commands", "cmd34_pyro_28.bin", cmd(34, bytesOf(f)),
+              Json().u("cmd", 34)
+                  .raw("channels",
+                       "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5, \"max_tilt_deg\": 20},"
+                       "{\"enabled\": 1, \"mode\": 1, \"value\": 150, \"max_tilt_deg\": 20},"
+                       "{\"enabled\": 1, \"mode\": 3, \"value\": 1.25, \"max_tilt_deg\": 25},"
+                       "{\"enabled\": 1, \"mode\": 2, \"value\": 0.75, \"max_tilt_deg\": 15}]")
+                  .done(),
+              "PyroConfigFrame: PyroConfigData 4 x {en u8, mode u8, value f32} (24 B, a prefix) + "
+              "4 x u8 tilt lockout (deg) at 24; modes 2/3 = after launch/burnout (staging, air start)");
+    }
 
     b.add("commands", "cmd40_setname.bin", cmd(40, strBytes("RollyPolly III")),
           Json().u("cmd", 40).str("name", "RollyPolly III").u("payload_len", 14).done(),

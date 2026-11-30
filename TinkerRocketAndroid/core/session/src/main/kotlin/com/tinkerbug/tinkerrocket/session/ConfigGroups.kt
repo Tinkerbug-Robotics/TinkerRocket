@@ -82,7 +82,9 @@ public object ConfigGroups {
                 a.pyro3Enabled == b.pyro3Enabled && a.pyro3TriggerMode == b.pyro3TriggerMode &&
                 a.pyro3TriggerValue == b.pyro3TriggerValue &&
                 a.pyro4Enabled == b.pyro4Enabled && a.pyro4TriggerMode == b.pyro4TriggerMode &&
-                a.pyro4TriggerValue == b.pyro4TriggerValue
+                a.pyro4TriggerValue == b.pyro4TriggerValue &&
+                a.pyro1MaxTiltDeg == b.pyro1MaxTiltDeg && a.pyro2MaxTiltDeg == b.pyro2MaxTiltDeg &&
+                a.pyro3MaxTiltDeg == b.pyro3MaxTiltDeg && a.pyro4MaxTiltDeg == b.pyro4MaxTiltDeg
     }
 
     /** [to] with every field of [g] taken from [from]; nothing else changes. */
@@ -139,6 +141,8 @@ public object ConfigGroups {
             pyro3TriggerValue = from.pyro3TriggerValue,
             pyro4Enabled = from.pyro4Enabled, pyro4TriggerMode = from.pyro4TriggerMode,
             pyro4TriggerValue = from.pyro4TriggerValue,
+            pyro1MaxTiltDeg = from.pyro1MaxTiltDeg, pyro2MaxTiltDeg = from.pyro2MaxTiltDeg,
+            pyro3MaxTiltDeg = from.pyro3MaxTiltDeg, pyro4MaxTiltDeg = from.pyro4MaxTiltDeg,
         )
     }
 

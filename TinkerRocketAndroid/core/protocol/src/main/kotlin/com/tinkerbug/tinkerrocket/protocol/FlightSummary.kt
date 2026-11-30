@@ -501,7 +501,8 @@ public data class PyroSettings(
 
 public data class PyroChannelSettings(
     val enabled: Boolean,
-    /** "time_after_apogee" (value = seconds) or "altitude_on_descent" (value = meters AGL). */
+    /** "time_after_apogee" (value = seconds), "altitude_on_descent" (value = meters AGL),
+     *  or the ascent modes "time_after_launch" / "time_after_burnout" (value = seconds). */
     val triggerMode: String,
     val triggerValue: Double,
 ) {
@@ -515,7 +516,15 @@ public data class PyroChannelSettings(
         public fun from(enabled: Boolean, mode: Int, value: Float): PyroChannelSettings =
             PyroChannelSettings(
                 enabled = enabled,
-                triggerMode = if (mode == 1) "altitude_on_descent" else "time_after_apogee",
+                // The names the flight report uses (flight_settings.py
+                // PYRO_MODES). A mode the firmware does not define reads as
+                // time after apogee, as it always has.
+                triggerMode = when (mode) {
+                    PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT -> "altitude_on_descent"
+                    PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "time_after_launch"
+                    PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "time_after_burnout"
+                    else -> "time_after_apogee"
+                },
                 triggerValue = sigFig(value),
             )
     }

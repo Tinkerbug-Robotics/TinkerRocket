@@ -585,6 +585,36 @@ TEST(RocketComputerTypes, GuidanceConfigFrame_Layout) {
     EXPECT_EQ(f.tilt.tilt_limit_coast_deg, 0.0f);
 }
 
+TEST(RocketComputerTypes, PyroConfigFrame_Layout) {
+    // cmd 34 / PYRO_CONFIG_MSG since the ascent modes: the 24-byte
+    // PyroConfigData, then one tilt lockout byte per channel at 24, so the
+    // 24-byte frame stays a byte-exact prefix.
+    EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
+    EXPECT_EQ(sizeof(PyroConfigFrame), 28u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, config), 0u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, ascent), 24u);
+    // Fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 28 + 2 = 46.
+    EXPECT_LE(10u + 4u + 1u + 1u + sizeof(PyroConfigFrame) + 2u, 96u);
+
+    // A 24-byte frame from an older app, as the OC relays it: copied into a
+    // zeroed frame, the config intact and every tilt lockout 0 ("not set").
+    PyroConfigData c{};
+    c.ch2_enabled = 1; c.ch2_trigger_mode = PYRO_TRIGGER_ALTITUDE_ON_DESCENT; c.ch2_trigger_value = 150.0f;
+    uint8_t buf[sizeof(PyroConfigFrame)] = {};
+    memcpy(buf, &c, sizeof(c));
+    PyroConfigFrame f;
+    memcpy(&f, buf, sizeof(f));
+    EXPECT_EQ(f.config.ch2_enabled, 1u);
+    EXPECT_FLOAT_EQ(f.config.ch2_trigger_value, 150.0f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(f.ascent.max_tilt_deg[i], 0u) << i;
+
+    // The trigger modes are wire values.
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_APOGEE, 0u);
+    EXPECT_EQ(PYRO_TRIGGER_ALTITUDE_ON_DESCENT, 1u);
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_LAUNCH, 2u);
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_BURNOUT, 3u);
+}
+
 TEST(RocketComputerTypes, GuidanceLawCodes_MatchGuidanceLibrary) {
     // Wire codes mirror TR_GuidancePN::Mode by value.  The library is not
     // linked into the host test build, so this pins the wire side only; the
@@ -1386,9 +1416,10 @@ TEST(LoraMinValidSnrDb, AcceptsGenuineBorderlinePackets) {
 // field after it — and the app would then display the result as VERIFIED,
 // which is worse than the "cannot verify" state this frame exists to remove.
 TEST(RocketComputerTypes, ConfigReportData_Layout) {
-    // v5: v4's 201 bytes (v3's 194 + the 7-byte GNSS antenna offset) + the
-    // 8-byte guidance tilt limits.
-    EXPECT_EQ(sizeof(ConfigReportData), 209u);
+    // v6: v5's 209 bytes (v4's 201 + the 8-byte guidance tilt limits) + the
+    // 4-byte ascent tilt lockouts.
+    EXPECT_EQ(ConfigReportData::VERSION, 6u);
+    EXPECT_EQ(sizeof(ConfigReportData), 213u);
     // Rides the same I2S frame path as everything else FC→OC.
     EXPECT_LE(sizeof(ConfigReportData), MAX_PAYLOAD);
 
@@ -1430,6 +1461,12 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // config_tilt for it.
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt),    201u);
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt) + sizeof(GuidanceTiltLimitData),
+              offsetof(ConfigReportData, pyro_ascent));
+    // v6: appended AFTER guidance_tilt, so a v5 report is a byte-exact prefix
+    // of v6 — the OC copies a v5 frame by exactly this many bytes and serves
+    // no tilt lockouts for it (such an FC refuses the ascent modes).
+    EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent),      209u);
+    EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent) + sizeof(PyroAscentConfigData),
               sizeof(ConfigReportData));
 
     // The starts are the running sum of the nested sizes — spelled out so a
@@ -1442,6 +1479,7 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(sizeof(PyroConfigData),     24u);
     EXPECT_EQ(sizeof(AntennaOffsetConfigData), 7u);
     EXPECT_EQ(sizeof(GuidanceTiltLimitData), 8u);
+    EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
 
     // Flag bits are wire ABI: the OC reads F_ORIENT_FROM_NVS to decide
     // whether to leave the FC's orientation alone or re-push its own, and
@@ -1455,13 +1493,13 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(ConfigReportData::F_PYRO_FROM_NVS,    2u);
     EXPECT_EQ(ConfigReportData::F_CAMERA_FROM_NVS,  3u);
     EXPECT_EQ(ConfigReportData::F_ANTENNA_FROM_NVS, 4u);
-    EXPECT_EQ(ConfigReportData::VERSION,            5u);
+    EXPECT_EQ(ConfigReportData::VERSION,            6u);
 }
 
 // The OC accepts every older report by copying the length that version
 // implies (its CONFIG_REPORT_MSG handler): each is the whole of the next
-// version's prefix, and a v5 report copied whole carries the antenna and the
-// tilt limits at the offsets the FC wrote them.
+// version's prefix, and a v6 report copied whole carries the antenna, the
+// tilt limits and the ascent tilt lockouts at the offsets the FC wrote them.
 TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     ConfigReportData r;
     memset(&r, 0, sizeof(r));
@@ -1474,14 +1512,24 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     r.antenna.z_mm  = 2000;
     r.guidance_tilt.tilt_limit_boost_deg = 25.0f;
     r.guidance_tilt.tilt_limit_coast_deg = 32.5f;
+    r.pyro_ascent.max_tilt_deg[2] = 25;
+    r.pyro_ascent.max_tilt_deg[3] = 15;
     uint8_t wire[sizeof(ConfigReportData)];
     memcpy(wire, &r, sizeof(r));
 
-    // a v5 OC reading the whole frame
+    // a v6 OC reading the whole frame
+    ConfigReportData v6 = {};
+    memcpy(&v6, wire, sizeof(v6));
+    EXPECT_EQ(v6.pyro_ascent.max_tilt_deg[2], 25u);
+    EXPECT_EQ(v6.pyro_ascent.max_tilt_deg[3], 15u);
+
+    // a v5 sender's frame, copied by v5's length: the guidance tilt limits
+    // arrive, the ascent tilt lockouts stay the zeros the OC never serves
     ConfigReportData v5 = {};
-    memcpy(&v5, wire, sizeof(v5));
+    memcpy(&v5, wire, offsetof(ConfigReportData, pyro_ascent));
     EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_boost_deg, 25.0f);
     EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_coast_deg, 32.5f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(v5.pyro_ascent.max_tilt_deg[i], 0u) << i;
 
     // a v4 sender's frame, copied by v4's length: the antenna arrives, the
     // tilt limits stay the zeros the OC never serves
