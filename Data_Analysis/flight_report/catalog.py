@@ -1325,6 +1325,60 @@ _P(
         "is gone, so a falling trace is a hold-up event; ~1 s resolution cannot time a short one.",
 )
 _P(
+    "FcStatus.i2s_drops", "FC records dropped (I2S queue)",
+    kind=KIND_COUNTER,
+    note=
+        "Records the flight computer's I2S queue refused (full, or a payload too long for it), "
+        "counted since the FC's boot and carried in every 5 Hz FC_STATUS_MSG (FcStatusData v3, "
+        "#1800). Every stream goes through that queue, so a step here is almost always a hole in "
+        "the log on the FC's side: IMU batches, NonSensor, barometer, GNSS frames and filter "
+        "records alike.",
+    caution=
+        "A count, not an event: a step tells when (to within 200 ms) and how many, not which "
+        "records. A few senders retry a refused record (the landed snapshot clear and END_FLIGHT, "
+        "the GNSS board's align status), so their refusals count without a hole. Starts over at "
+        "an FC reboot. None on logs from before FcStatusData v3. The out computer's own "
+        "receive-side losses are LogBufferStats', not these.",
+)
+_P(
+    "FcStatus.i2s_send_fails", "FC records lost on the I2S write",
+    kind=KIND_COUNTER,
+    note=
+        "Records the I2S sender took off the queue and then failed to write (a timeout, a short "
+        "write, the link not running), counted since the FC's boot (#1800). Each is a record "
+        "missing from the log, as a refused one is; together with i2s_drops they are every "
+        "record the FC's side lost.",
+    caution=
+        "Starts over at an FC reboot. None on logs from before FcStatusData v3. During an OTA the "
+        "link is turned around and nothing is sent, so nothing counts here then.",
+)
+_P(
+    "FcStatus.gnss_frame_drops", "FC GNSS frames lost (driver)",
+    kind=KIND_COUNTER,
+    note=
+        "Frames the GNSS receiver's driver lost before the flight loop logged them: its log ring "
+        "full, a frame too long, or one cut short (#1800). Counted since the FC's boot. A frame "
+        "that fits in one GNSS_RTCM record leaves no gap marker of its own when lost, so this is "
+        "the only witness for it.",
+    caution=
+        "0 on a receiver that logs no frames (the u-blox) and on images with none. Starts over at "
+        "an FC reboot. None on logs from before FcStatusData v3. Frames the driver handed over "
+        "and the I2S queue then refused are in i2s_drops instead. Behind a long stall the ring "
+        "can also overflow with frames the log would have cut anyway (the REDUCED GNSS log, a "
+        "sensor sim), so a step is an upper bound on frames the log lost.",
+)
+_P(
+    "FcStatus.raw_rec_drops", "FC raw-filter records dropped",
+    kind=KIND_COUNTER,
+    note=
+        "The raw-GNSS filter task's records (its state, attitude, pad context and the like) "
+        "the I2S queue refused, counted since the FC's boot (#1800). They are also in "
+        "i2s_drops; this says which of those were the filter's.",
+    caution=
+        "0 on images with no raw-GNSS filter. Starts over at an FC reboot. None on logs from "
+        "before FcStatusData v3.",
+)
+_P(
     "NonSensor.shock_gate_trips", "EKF shock-gate trips",
     kind=KIND_COUNTER,
     note=

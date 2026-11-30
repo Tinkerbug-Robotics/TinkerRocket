@@ -261,6 +261,10 @@ public:
     // call it until it returns false.  `cap` must be GNSS_SBF_MAX_FRAME
     // (mosaic-G5; the V9 and V10 images) where the mosaic may be found.
     bool getGNSSRtcmFrame(uint8_t* out, size_t cap, size_t& len, uint32_t& time_us);
+    // #1800: the frames getGNSSRtcmFrame's driver lost before the flight loop
+    // took them (its ring full, a frame too long or cut short), since boot; 0
+    // where no receiver logs frames (a u-blox, none). FC_STATUS_MSG carries it.
+    uint32_t getGNSSFramesDropped() const;
     // mosaic-G5 only (no-ops elsewhere): the pin its 1PPS reaches and its
     // navigation rate, set before begin() (on the V9 image the pin is touched
     // only once the mosaic is found); and a request to send every navigation
