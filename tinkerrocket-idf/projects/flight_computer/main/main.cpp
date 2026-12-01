@@ -46,6 +46,7 @@
 #include <GuidancePointGate.h>    // #435: pure cmd-28 acceptance gate (host-tested)
 #include <RollProfileGate.h>      // #1115: total wrap180f + roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>       // #1775: pyro trigger acceptance check (host-tested)
+#include <PyroAscentPolicy.h>     // staging / air start: when an ascent channel fires (host-tested)
 #include <gnss_log_policy.h>      // the REDUCED GNSS log's SBF cut (host-tested)
 #include <TR_OTA_Receiver.h>      // FC-side OTA relay receiver (#8 Phase 4)
 #include <TR_OTA_Backend_esp.h>
@@ -1176,6 +1177,12 @@ static PyroConfigData pyro_config = {};  // zeroed = all four disabled
 // the app can tell "all four deliberately disabled" from "never been told":
 // on the wire the two are the same 24 bytes.
 static bool pyro_config_from_nvs = false;
+// The ascent channels' tilt lockouts (PyroConfigFrame's tail), beside
+// pyro_config and written with it: by the config frame, and by the boot load
+// from its own NVS key ("pyro"/"asc"), so the 24-byte "cfg" record stays
+// readable by firmware that predates it.  Zero = not set, which the config
+// check refuses for an ascent channel.
+static PyroAscentConfigData pyro_ascent_config = {};
 
 // ==========================================================================
 // SECTION: Pyro channel state
@@ -1225,6 +1232,13 @@ static uint32_t      pyro_last_fire_ms      = 0;
 // pulse's first pass, not its end as pyro_fired_this_flight is; a restore sets
 // it from the spent channels.  Flight task only.
 static bool          pyro_charge_fired      = false;
+// The ascent channels' lockout latches (PyroAscentPolicy.h), per flight:
+// reset in enterInflight(), which every launch and every sim's launch passes
+// through. A restored flight starts from these zeros and locks every ascent
+// channel out on its first pass. Flight task only.
+static PyroAscent::Channel pyro_ascent_ch[4] = {};
+// Each channel's lockout already logged this flight (a lockout is logged once).
+static bool          pyro_ascent_logged[4]  = { false, false, false, false };
 
 // PRELAUNCH-edge continuity check: on the new PCB the CONT divider is fed
 // from VPP (always on) and is independent of the shared ARM rail, so we
@@ -1737,12 +1751,32 @@ static inline float pyroChValue(int ch_idx)
     }
     return 0.0f;
 }
+// The channel's tilt lockout, deg (ascent modes only; 0 = not set).
+static inline uint8_t pyroChTilt(int ch_idx)
+{
+    return (ch_idx >= 0 && ch_idx < 4) ? pyro_ascent_config.max_tilt_deg[ch_idx] : 0;
+}
+// Staging or air start: fired before apogee, never after (PyroAscentPolicy.h).
+static inline bool pyroChAscent(int ch_idx)
+{
+    return pyroTriggerIsAscent(pyroChMode(ch_idx));
+}
+// An enabled ascent channel this flight: the deployment detector waits for
+// apogee on such a flight (a separation's shock and a sustainer's thrust are
+// not a deployment).
+static bool pyroAnyAscentEnabled()
+{
+    for (int i = 0; i < 4; ++i)
+        if (pyroChEnabled(i) && pyroChAscent(i)) return true;
+    return false;
+}
 
 // A charge still to come: an enabled channel not yet triggered, or any channel
-// mid-pulse (ArmSettle or Firing). Both trigger modes wait for apogee, so after
+// mid-pulse (ArmSettle or Firing). Both recovery modes wait for apogee, so after
 // it this is a deployment still owed. #1753: Idle alone is not enough -- on the
 // pass a late main triggers it is already in ArmSettle, and the timeout used to
-// safe it on that same pass.
+// safe it on that same pass. An ascent channel still Idle is never owed: it is
+// locked out from apogee, which is the only time the timeout asks.
 static FlightTimeoutPolicy::Channel pyroTimeoutChannel(PyroChState st)
 {
     switch (st) {
@@ -1756,7 +1790,8 @@ static FlightTimeoutPolicy::Channel pyroTimeoutChannel(PyroChState st)
 static bool pyroDeploymentWaiting()
 {
     for (int i = 0; i < 4; ++i)
-        if (FlightTimeoutPolicy::owed(pyroChEnabled(i), pyroTimeoutChannel(pyro_ch[i].state)))
+        if (FlightTimeoutPolicy::owed(pyroChEnabled(i) && !pyroChAscent(i),
+                                      pyroTimeoutChannel(pyro_ch[i].state)))
             return true;
     return false;
 }
@@ -2039,6 +2074,23 @@ static void servicePyroChannels(uint32_t now_ms)
     bool pulse_done[4]  = { false, false, false, false };
     bool left_idle[4]   = { false, false, false, false };   // #1760
 
+    // Staging and air start (PyroAscentPolicy.h): what an ascent channel's
+    // lockouts read this pass. The IMU's own attitude, climb and height
+    // (InertialVertical), not the navigation filter's: healthy only from a
+    // launch off a still pad, never on a restored flight. A frame the thrust
+    // axis disproved (#1755) has no nose to take a tilt from. Read before the
+    // spinlock; stepped inside it with the channel's state.
+    PyroAscent::Inputs ascent_in;
+    ascent_in.restored_flight  = recovery_gate_active;
+    ascent_in.apogee           = pyro_apogee_detected || kinematics.apogee_flag;
+    ascent_in.since_launch_ms  = (uint32_t)(now_ms - launch_time_millis);
+    ascent_in.burnout          = burnout_detected;
+    ascent_in.since_burnout_ms = burnout_detected ? (uint32_t)(now_ms - burnout_time_ms) : 0u;
+    ascent_in.imu_healthy      = inertial_vert.healthy() && !orient_frame_disproved;
+    ascent_in.tilt_deg         = PyroAscent::tiltFromPitchDeg(inertial_vert.pitchRad());
+    ascent_in.speed_up_mps     = inertial_vert.vzUp();
+    ascent_in.height_m         = inertial_vert.heightM();
+
     portENTER_CRITICAL(&pyro_spinlock);
 
     for (int i = 0; i < 4; ++i) {
@@ -2084,6 +2136,15 @@ static void servicePyroChannels(uint32_t now_ms)
                 if (src != MainDeployGate::Source::None) {
                     should_fire         = true;
                     main_deploy_last_src = src;
+                }
+            } else if (pyroTriggerIsAscent(mode)) {
+                // Staging / air start: its delay after launch or burnout, before
+                // apogee, never on a restored flight, the tilt latched under the
+                // channel's lockout from launch, and the hard height and climb
+                // floors when it is due. Locked out is for the flight.
+                if (PyroAscent::step(pyro_ascent_ch[i], mode, val, pyroChTilt(i), ascent_in) ==
+                    PyroAscent::Verdict::Fire) {
+                    should_fire = true;
                 }
             }
             if (should_fire) {
@@ -2196,7 +2257,35 @@ static void servicePyroChannels(uint32_t now_ms)
     }
 
     for (int i = 0; i < 4; ++i) {
-        if (just_fired[i]) {
+        // Staging / air start: say once why an ascent channel will not fire.
+        const PyroAscent::Lockout lock = pyro_ascent_ch[i].lockout;
+        if (lock != PyroAscent::Lockout::None && !pyro_ascent_logged[i]) {
+            pyro_ascent_logged[i] = true;
+            const PyroAscent::Channel& a = pyro_ascent_ch[i];
+            ESP_LOGE(TAG, "[PYRO] CH%d (%s) LOCKED OUT for the flight at T+%.2f s: %s "
+                          "(tilt %.1f deg, max seen %.1f, lockout %u; height %.1f m, climb %.1f m/s "
+                          "when due; floors %.0f m, %.0f m/s)",
+                     i + 1,
+                     pyroChMode(i) == PYRO_TRIGGER_TIME_AFTER_LAUNCH ? "after launch" : "after burnout",
+                     (double)((float)ascent_in.since_launch_ms * 1e-3f),
+                     PyroAscent::lockoutName(lock),
+                     (double)(lock == PyroAscent::Lockout::Tilt ? a.tilt_at_lock : ascent_in.tilt_deg),
+                     (double)a.max_tilt_seen, (unsigned)pyroChTilt(i),
+                     (double)a.height_at_due, (double)a.speed_at_due,
+                     (double)PYRO_ASCENT_MIN_HEIGHT_M, (double)PYRO_ASCENT_MIN_SPEED_UP_MPS);
+        }
+        if (just_fired[i] && pyroChAscent(i)) {
+            // Not an eject: the fins keep their power (#1768) and the
+            // deployment detector keeps waiting for apogee.
+            const PyroAscent::Channel& a = pyro_ascent_ch[i];
+            ESP_LOGW(TAG, "[PYRO] CH%d %s (%s %.2f s) at T+%.2f s: tilt %.1f deg (max seen %.1f, "
+                          "lockout %u), height %.1f m, climb %.1f m/s",
+                     i + 1, dry ? "DRY-FIRED (sim)" : "FIRED",
+                     pyroChMode(i) == PYRO_TRIGGER_TIME_AFTER_LAUNCH ? "after launch" : "after burnout",
+                     (double)pyroChValue(i), (double)((float)ascent_in.since_launch_ms * 1e-3f),
+                     (double)ascent_in.tilt_deg, (double)a.max_tilt_seen, (unsigned)pyroChTilt(i),
+                     (double)a.height_at_due, (double)a.speed_at_due);
+        } else if (just_fired[i]) {
             pyro_charge_fired = true;   // #1768: the eject, for the fins' power cut
             // #834 item 4: record WHICH source authorised the deploy. On the
             // GNSS backstop pressure_alt_m is a free-running estimate and is
@@ -3489,6 +3578,8 @@ static void buildConfigReport(ConfigReportData &r)
     // #1231: the live struct servicePyroChannels() reads, not a copy of the
     // last frame — the whole point is that the two can differ.
     r.pyro = pyro_config;
+    // v6: and the ascent channels' tilt lockouts beside it.
+    r.pyro_ascent = pyro_ascent_config;
 
     // #1472: the type cameraStart() dispatches on, for the same reason.
     r.camera_type = runtime_camera_type;
@@ -3521,7 +3612,7 @@ static void sendConfigReport()
                       "bias=[%d,%d,%d,%d] fin=[%.0f,%.0f,%.0f,%.0f] rev=0x%X/0x%X "
                       "guid=%s wp=%u "
                       "pyro(%s)=[%u/%u/%.1f %u/%u/%.1f %u/%u/%.1f %u/%u/%.1f] "
-                      "cam(%s)=%s",
+                      "tilt=[%u %u %u %u] cam(%s)=%s",
                  b2r_setting == IMU_ORIENT_AUTO ? "AUTO" : orientCodeName(b2r_setting),
                  b2r_setting_from_nvs ? "nvs" : "dflt",
                  (int)r.servo.bias_us[0], (int)r.servo.bias_us[1],
@@ -3536,6 +3627,8 @@ static void sendConfigReport()
                  r.pyro.ch2_enabled, r.pyro.ch2_trigger_mode, (double)r.pyro.ch2_trigger_value,
                  r.pyro.ch3_enabled, r.pyro.ch3_trigger_mode, (double)r.pyro.ch3_trigger_value,
                  r.pyro.ch4_enabled, r.pyro.ch4_trigger_mode, (double)r.pyro.ch4_trigger_value,
+                 (unsigned)r.pyro_ascent.max_tilt_deg[0], (unsigned)r.pyro_ascent.max_tilt_deg[1],
+                 (unsigned)r.pyro_ascent.max_tilt_deg[2], (unsigned)r.pyro_ascent.max_tilt_deg[3],
                  camera_type_from_nvs ? "nvs" : "dflt",
                  r.camera_type == CAM_TYPE_GOPRO ? "GoPro" :
                  r.camera_type == CAM_TYPE_RUNCAM ? "RunCam" : "None");
@@ -8878,17 +8971,27 @@ static void setup_fc()
     if (pyro_cfg_sz == sizeof(PyroConfigData)) {
         prefs.getBytes("cfg", &pyro_config, sizeof(pyro_config));
         pyro_config_from_nvs = true;   // #1231
-        ESP_LOGI(TAG, "NVS pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+        // The ascent tilt lockouts, saved beside it since the ascent modes. A
+        // record from before them has none: zero, which the check refuses for
+        // an ascent channel (and such a record has none).
+        if (prefs.getBytesLength("asc") == sizeof(PyroAscentConfigData))
+            prefs.getBytes("asc", &pyro_ascent_config, sizeof(pyro_ascent_config));
+        ESP_LOGI(TAG, "NVS pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  tilt=[%u %u %u %u]",
                  pyro_config.ch1_enabled, pyro_config.ch1_trigger_mode, (double)pyro_config.ch1_trigger_value,
                  pyro_config.ch2_enabled, pyro_config.ch2_trigger_mode, (double)pyro_config.ch2_trigger_value,
                  pyro_config.ch3_enabled, pyro_config.ch3_trigger_mode, (double)pyro_config.ch3_trigger_value,
-                 pyro_config.ch4_enabled, pyro_config.ch4_trigger_mode, (double)pyro_config.ch4_trigger_value);
+                 pyro_config.ch4_enabled, pyro_config.ch4_trigger_mode, (double)pyro_config.ch4_trigger_value,
+                 (unsigned)pyro_ascent_config.max_tilt_deg[0], (unsigned)pyro_ascent_config.max_tilt_deg[1],
+                 (unsigned)pyro_ascent_config.max_tilt_deg[2], (unsigned)pyro_ascent_config.max_tilt_deg[3]);
         // #1775: a record saved before the check (or a corrupted one) is held
         // as stored, not dropped: dropping it would disable all four channels,
         // whose health bits then read NA and leave the pad card green. Held,
         // the failing channel's health bit reads BAD until a config that
         // passes is sent.
-        const PyroConfigVerdict pyro_nvs_verdict = pyroConfigCheck(pyro_config);
+        PyroConfigFrame pyro_nvs_frame;
+        pyro_nvs_frame.config = pyro_config;
+        pyro_nvs_frame.ascent = pyro_ascent_config;
+        const PyroConfigVerdict pyro_nvs_verdict = pyroConfigCheck(pyro_nvs_frame);
         if (pyro_nvs_verdict.rc != PYRO_CFG_OK)
         {
             ESP_LOGE(TAG, "NVS pyro: channel %u fails the trigger check (%s), held as stored: "
@@ -10458,6 +10561,10 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     pyro_apogee_time_ms  = 0;
     pyro_fired_this_flight = false;   // #1753: the timeout's after-fire hold is per flight
     pyro_charge_fired = false;        // #1768: no eject yet
+    for (int i = 0; i < 4; ++i) {     // staging / air start: every lockout clear
+        PyroAscent::reset(pyro_ascent_ch[i]);
+        pyro_ascent_logged[i] = false;
+    }
     fin_cut_restored = false;
     pyro_edge_snapshot_owed = false;  // #1760: a frame owed to a previous flight is not this one's
     pyro_last_fire_ms      = 0;
@@ -14549,11 +14656,15 @@ static void loop_fc()
             else if (out_pending_command == PYRO_CONFIG_PENDING)
             {
                 delay_ms(1);
-                uint8_t cfg_payload[sizeof(PyroConfigData)];
+                // PyroConfigFrame: the 24-byte PyroConfigData, then the ascent
+                // channels' tilt lockouts. An OC that predates the tail sends
+                // 24 bytes, which this length check does not find: the FC keeps
+                // its config (flash both boards).
+                uint8_t cfg_payload[sizeof(PyroConfigFrame)];
                 size_t  cfg_len = 0;
-                if (readConfigFrame(PYRO_CONFIG_MSG, sizeof(PyroConfigData),
+                if (readConfigFrame(PYRO_CONFIG_MSG, sizeof(PyroConfigFrame),
                                     cfg_payload, sizeof(cfg_payload), cfg_len)
-                    && cfg_len >= sizeof(PyroConfigData))
+                    && cfg_len >= sizeof(PyroConfigFrame))
                 {
                     // #1775: check BEFORE adopting or saving. REFUSE, never
                     // clamp (PyroConfigGate.h): a refused frame keeps the
@@ -14562,25 +14673,36 @@ static void loop_fc()
                     // before relaying it; this is for an OC that does not.
                     // (Such an OC has already cached the frame, and passes the
                     // FC's report on to the app only when it changes.)
-                    PyroConfigData incoming;
-                    memcpy(&incoming, cfg_payload, sizeof(PyroConfigData));
-                    const PyroConfigVerdict pyro_verdict = pyroConfigCheck(incoming);
+                    PyroConfigFrame incoming_frame;
+                    memcpy(&incoming_frame, cfg_payload, sizeof(PyroConfigFrame));
+                    const PyroConfigData& incoming = incoming_frame.config;
+                    const PyroConfigVerdict pyro_verdict = pyroConfigCheck(incoming_frame);
                     if (pyro_verdict.rc != PYRO_CFG_OK)
                     {
                         ESP_LOGW(TAG, "[PYRO CFG] REFUSED (channel %u: %s), keeping the config held: "
-                                      "offered ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+                                      "offered ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f "
+                                      "tilt=[%u %u %u %u]",
                                  (unsigned)pyro_verdict.channel, pyroConfigRcName(pyro_verdict.rc),
                                  incoming.ch1_enabled, incoming.ch1_trigger_mode, (double)incoming.ch1_trigger_value,
                                  incoming.ch2_enabled, incoming.ch2_trigger_mode, (double)incoming.ch2_trigger_value,
                                  incoming.ch3_enabled, incoming.ch3_trigger_mode, (double)incoming.ch3_trigger_value,
-                                 incoming.ch4_enabled, incoming.ch4_trigger_mode, (double)incoming.ch4_trigger_value);
+                                 incoming.ch4_enabled, incoming.ch4_trigger_mode, (double)incoming.ch4_trigger_value,
+                                 (unsigned)incoming_frame.ascent.max_tilt_deg[0],
+                                 (unsigned)incoming_frame.ascent.max_tilt_deg[1],
+                                 (unsigned)incoming_frame.ascent.max_tilt_deg[2],
+                                 (unsigned)incoming_frame.ascent.max_tilt_deg[3]);
                         config_report_dirty = true; log_next_report_send = true;
                     }
                     else
                     {
                         memcpy(&pyro_config, &incoming, sizeof(PyroConfigData));
+                        memcpy(&pyro_ascent_config, &incoming_frame.ascent, sizeof(PyroAscentConfigData));
                         prefs.begin("pyro", false);
                         prefs.putBytes("cfg", &pyro_config, sizeof(pyro_config));
+                        // Its own key: the 24-byte "cfg" record stays readable by
+                        // firmware that predates the ascent modes (which then
+                        // refuses an ascent channel in it).
+                        prefs.putBytes("asc", &pyro_ascent_config, sizeof(pyro_ascent_config));
                         prefs.end();
                         pyro_config_from_nvs = true;
                         // #1231: the report carries pyro_config, so the app's
@@ -14590,11 +14712,14 @@ static void loop_fc()
                         // tiles then keep showing the FC's previous values,
                         // which is the divergence made visible.
                         config_report_dirty = true; log_next_report_send = true;
-                        ESP_LOGI(TAG, "[PYRO CFG] ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+                        ESP_LOGI(TAG, "[PYRO CFG] ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f "
+                                      "tilt=[%u %u %u %u]",
                                  pyro_config.ch1_enabled, pyro_config.ch1_trigger_mode, (double)pyro_config.ch1_trigger_value,
                                  pyro_config.ch2_enabled, pyro_config.ch2_trigger_mode, (double)pyro_config.ch2_trigger_value,
                                  pyro_config.ch3_enabled, pyro_config.ch3_trigger_mode, (double)pyro_config.ch3_trigger_value,
-                                 pyro_config.ch4_enabled, pyro_config.ch4_trigger_mode, (double)pyro_config.ch4_trigger_value);
+                                 pyro_config.ch4_enabled, pyro_config.ch4_trigger_mode, (double)pyro_config.ch4_trigger_value,
+                                 (unsigned)pyro_ascent_config.max_tilt_deg[0], (unsigned)pyro_ascent_config.max_tilt_deg[1],
+                                 (unsigned)pyro_ascent_config.max_tilt_deg[2], (unsigned)pyro_ascent_config.max_tilt_deg[3]);
                     }
                 }
                 else
@@ -16019,11 +16144,22 @@ static void loop_fc()
                     config::DEPLOY_LAUNCH_LOCKOUT_MS,
                 };
                 const uint32_t t_since_launch = now_ms - launch_time_millis;
+                // Staging / air start: on a flight with an ascent channel the
+                // detector waits for apogee. A separation charge's shock and
+                // baro step, or a sustainer's thrust after the first burnout,
+                // would otherwise read as a deployment: the dynamic IMU rate
+                // stepped down for the sustainer's boost, the SDR told it is
+                // under a canopy. Held as under thrust, so no partial count
+                // carries into apogee.
+                const bool deploy_watch =
+                    burnout_detected &&
+                    !(pyroAnyAscentEnabled() &&
+                      !(kinematics.apogee_flag || pyro_apogee_detected));
                 if (tr::deploymentDetectStep(deployment_state, kDeployCfg,
                                              t_since_launch, accel_norm,
                                              pressure_altitude_m, bmp_new_for_kf,
                                              kinematics.d_alt_est_,
-                                             burnout_detected))
+                                             deploy_watch))
                 {
                     deployment_detected = true;
                     deployment_time_ms  = now_ms;
@@ -17717,7 +17853,7 @@ static void loop_fc()
             for (int i = 0; i < 4; ++i) {
                 const SensorHealthState pst =
                     pyroChannelHealth(pyroChEnabled(i), pyroChMode(i), pyroChValue(i),
-                                      cont_known[i], cont_state[i]);
+                                      cont_known[i], cont_state[i], pyroChTilt(i));
                 sh = shSet(sh, SH_PYRO_SHIFT[i], pst);
 
                 // Measured continuity, NOT config-gated — the ground-test

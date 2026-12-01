@@ -387,6 +387,15 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 0)])))
     }
 
+    /// Staging / air start: an ascent channel (mode 2 or 3) is not a
+    /// deployment channel, so it neither clears the advisory nor raises it.
+    func testAnAscentChannelIsNotADeploymentChannel() {
+        XCTAssertNotNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 1), (true, 2)])))
+        XCTAssertNotNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 3), (true, 1)])))
+        XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 2), (true, 3)])))
+        XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 2), (true, 0)])))
+    }
+
     func testAdvisoryIsSilentWithNoChannelsAndNoProfile() {
         XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([])))
         XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(nil))

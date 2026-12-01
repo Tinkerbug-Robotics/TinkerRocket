@@ -1865,6 +1865,11 @@ public class DeviceSession(
                 pyro4Enabled = channels[3].enabled,
                 pyro4TriggerMode = channels[3].mode,
                 pyro4TriggerValue = channels[3].value,
+                // The tilt lockouts went in the same frame (its tail).
+                pyro1MaxTiltDeg = channels[0].maxTiltDeg,
+                pyro2MaxTiltDeg = channels[1].maxTiltDeg,
+                pyro3MaxTiltDeg = channels[2].maxTiltDeg,
+                pyro4MaxTiltDeg = channels[3].maxTiltDeg,
             )
         }
     }

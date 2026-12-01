@@ -92,17 +92,23 @@ OC_HANDLER = between(OC, "else if (ble_cmd == 34)", "else if (ble_cmd == 35)")
 
 def test_the_fc_checks_a_frame_before_it_adopts_or_saves_it():
     assert "#include <PyroConfigGate.h>" in read(FC_MAIN)
-    check = FC_HANDLER.index("const PyroConfigVerdict pyro_verdict = pyroConfigCheck(incoming);")
-    assert FC_HANDLER.index("memcpy(&incoming, cfg_payload, sizeof(PyroConfigData));") < check
+    # The whole PyroConfigFrame: the 24-byte config and the ascent tilt lockouts, checked together.
+    assert ("readConfigFrame(PYRO_CONFIG_MSG, sizeof(PyroConfigFrame), cfg_payload, sizeof(cfg_payload), cfg_len)"
+            in FC_HANDLER)
+    check = FC_HANDLER.index("const PyroConfigVerdict pyro_verdict = pyroConfigCheck(incoming_frame);")
+    assert FC_HANDLER.index("memcpy(&incoming_frame, cfg_payload, sizeof(PyroConfigFrame));") < check
     refuse, accept = branches(FC_HANDLER, "if (pyro_verdict.rc != PYRO_CFG_OK)")
     # Refused: nothing adopted or saved, and the report re-sent so the tiles show what the FC holds.
-    for forbidden in ("pyro_config", "putBytes", "pyro_config_from_nvs"):
+    for forbidden in ("pyro_config", "pyro_ascent_config", "putBytes", "pyro_config_from_nvs"):
         assert forbidden not in refuse, forbidden
     assert "config_report_dirty = true;" in refuse
     assert "pyroConfigRcName(pyro_verdict.rc)" in refuse
-    # Accepted: adopted from the checked copy, then saved.
+    # Accepted: adopted from the checked copy, then saved: "cfg" stays the 24-byte record older firmware reads.
     adopt = accept.index("memcpy(&pyro_config, &incoming, sizeof(PyroConfigData));")
-    assert adopt < accept.index('prefs.putBytes("cfg", &pyro_config, sizeof(pyro_config));')
+    adopt_asc = accept.index("memcpy(&pyro_ascent_config, &incoming_frame.ascent, sizeof(PyroAscentConfigData));")
+    save = accept.index('prefs.putBytes("cfg", &pyro_config, sizeof(pyro_config));')
+    save_asc = accept.index('prefs.putBytes("asc", &pyro_ascent_config, sizeof(pyro_ascent_config));')
+    assert adopt < save and adopt_asc < save_asc
     assert "config_report_dirty = true;" in accept
 
 
@@ -114,47 +120,125 @@ def test_the_fc_writes_pyro_config_only_from_the_checked_frame_and_the_boot_load
         'getBytes("cfg", &pyro_config, sizeof(pyro_config));',
         "memcpy(&pyro_config, &incoming, sizeof(PyroConfigData));",
     ], writes
+    # And the ascent tilt lockouts beside it, from the same two places.
+    asc = re.findall(r"memcpy\(&pyro_ascent_config\b[^;]*;|getBytes\(\"asc\", &pyro_ascent_config[^;]*;|"
+                     r"\bpyro_ascent_config\s*=[^=][^;]*;|\bpyro_ascent_config\.\w+(?:\[[^]]*\])?\s*=[^=][^;]*;", FC)
+    assert asc == [
+        "pyro_ascent_config = {};",
+        'getBytes("asc", &pyro_ascent_config, sizeof(pyro_ascent_config));',
+        "memcpy(&pyro_ascent_config, &incoming_frame.ascent, sizeof(PyroAscentConfigData));",
+    ], asc
 
 
 def test_the_fc_boot_load_checks_the_record_and_holds_it():
     load = between(FC, 'size_t pyro_cfg_sz = prefs.getBytesLength("cfg");', "prefs.end();")
     got = load.index('prefs.getBytes("cfg", &pyro_config, sizeof(pyro_config));')
-    check = load.index("const PyroConfigVerdict pyro_nvs_verdict = pyroConfigCheck(pyro_config);")
-    assert got < check
+    got_asc = load.index('prefs.getBytes("asc", &pyro_ascent_config, sizeof(pyro_ascent_config));')
+    check = load.index("const PyroConfigVerdict pyro_nvs_verdict = pyroConfigCheck(pyro_nvs_frame);")
+    assert got < check and got_asc < check
+    assert load.index("pyro_nvs_frame.ascent = pyro_ascent_config;") < check
     # Held as stored: dropping it would disable all four, whose health bits then read NA.
     assert "pyro_config = {}" not in load and "memset(&pyro_config" not in load
 
 
 def test_the_pad_health_bit_is_the_shared_rule():
-    # pyroChannelHealth (host-tested) reads BAD for an enabled channel whose trigger fails, whatever its continuity.
+    # pyroChannelHealth (host-tested) reads BAD for an enabled channel whose trigger fails, whatever its
+    # continuity; an ascent channel's tilt lockout is part of its trigger.
     loop = between(FC, "for (int i = 0; i < 4; ++i) { const SensorHealthState pst =",
                    "sh = shSet(sh, SH_PYRO_SHIFT[i], pst);")
-    assert ("pyroChannelHealth(pyroChEnabled(i), pyroChMode(i), pyroChValue(i), cont_known[i], cont_state[i]);"
-            in loop)
+    assert ("pyroChannelHealth(pyroChEnabled(i), pyroChMode(i), pyroChValue(i), cont_known[i], cont_state[i], "
+            "pyroChTilt(i));" in loop)
     assert FC.count("SH_PYRO_SHIFT[i]") == 1
 
 
 def test_the_oc_checks_command_34_before_its_cache_its_nvs_and_the_fc_see_it():
     assert "#include <PyroConfigGate.h>" in read(OC_MAIN)
-    copy = OC_HANDLER.index("memcpy(&pcfg, payload, sizeof(pcfg));")
-    assert copy < OC_HANDLER.index("const PyroConfigVerdict verdict = pyroConfigCheck(pcfg);")
+    # A 24-byte frame from an older app is zero-filled to the 28-byte PyroConfigFrame before the check.
+    assert "PyroConfigFrame frame = {};" in OC_HANDLER
+    copy = OC_HANDLER.index("memcpy(&frame, payload, plen < sizeof(frame) ? plen : sizeof(frame));")
+    assert copy < OC_HANDLER.index("const PyroConfigVerdict verdict = pyroConfigCheck(frame);")
     refuse, accept = branches(OC_HANDLER, "if (verdict.rc != PYRO_CFG_OK)")
     for forbidden in ("cfg_pyro_", "setPendingCommandWithConfig", "putBytes"):
         assert forbidden not in refuse, forbidden
     assert "sendPyroConfigReadback();" in refuse
     for needed in ("cfg_pyro_enabled[i] = en[i];",
-                   "setPendingCommandWithConfig(PYRO_CONFIG_PENDING, PYRO_CONFIG_MSG, &pcfg, sizeof(pcfg));",
-                   'prefs.putBytes("cfg", &pcfg, sizeof(pcfg));'):
+                   "cfg_pyro_max_tilt[i] = frame.ascent.max_tilt_deg[i];",
+                   "setPendingCommandWithConfig(PYRO_CONFIG_PENDING, PYRO_CONFIG_MSG, &frame, sizeof(frame));",
+                   'prefs.putBytes("cfg", &pcfg, sizeof(pcfg));',
+                   'prefs.putBytes("asc", &frame.ascent, sizeof(frame.ascent));'):
         assert needed in accept, needed
     # The only relay of a pyro config to the FC, and the only writes of the cache outside the boot load.
     assert OC.count("setPendingCommandWithConfig(PYRO_CONFIG_PENDING") == 1
     assert len(re.findall(r"cfg_pyro_trigger_value\[i\]\s*=", OC)) == 2
+    assert len(re.findall(r"cfg_pyro_max_tilt\[i\]\s*=", OC)) == 2
 
 
 def test_the_oc_boot_load_checks_the_record():
     load = between(OC, 'size_t pyro_sz = prefs.getBytesLength("cfg");', "prefs.end();")
     assert load.index('prefs.getBytes("cfg", &pcfg, sizeof(pcfg));') < \
-        load.index("const PyroConfigVerdict nvs_verdict = pyroConfigCheck(pcfg);")
+        load.index('prefs.getBytes("asc", &nvs_frame.ascent, sizeof(nvs_frame.ascent));') < \
+        load.index("const PyroConfigVerdict nvs_verdict = pyroConfigCheck(nvs_frame);")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Staging / air start (PyroAscentPolicy.h, host-tested in tests_cpp/test_pyro_ascent_policy.cpp): how the FC wires
+# an ascent channel into the flight.
+# ---------------------------------------------------------------------------------------------------------------
+
+SERVICE = braced(FC, FC.index("static void servicePyroChannels(uint32_t now_ms)"))
+
+
+def test_an_ascent_channel_leaves_idle_only_through_the_policy_and_the_restore_barrier():
+    idle = SERVICE[SERVICE.index("if (ch.state == PyroChState::Idle && pyroChEnabled(i) &&"):]
+    idle = braced(idle, 0)
+    assert "(!recovery_gate_active || RecoveryArmGate::armingPermitted(recovery_arm_state))" in \
+        SERVICE[SERVICE.index("if (ch.state == PyroChState::Idle && pyroChEnabled(i) &&"):][:200]
+    branch = idle[idle.index("} else if (pyroTriggerIsAscent(mode)) {"):]
+    assert ("if (PyroAscent::step(pyro_ascent_ch[i], mode, val, pyroChTilt(i), ascent_in) == "
+            "PyroAscent::Verdict::Fire) { should_fire = true; }") in branch
+
+
+def test_the_ascent_lockouts_read_the_imus_own_estimate_and_never_a_restored_flight():
+    inputs = between(SERVICE, "PyroAscent::Inputs ascent_in;", "portENTER_CRITICAL(&pyro_spinlock);")
+    for needed in ("ascent_in.restored_flight = recovery_gate_active;",
+                   "ascent_in.apogee = pyro_apogee_detected || kinematics.apogee_flag;",
+                   "ascent_in.imu_healthy = inertial_vert.healthy() && !orient_frame_disproved;",
+                   "ascent_in.tilt_deg = PyroAscent::tiltFromPitchDeg(inertial_vert.pitchRad());",
+                   "ascent_in.speed_up_mps = inertial_vert.vzUp();",
+                   "ascent_in.height_m = inertial_vert.heightM();"):
+        assert needed in inputs, needed
+
+
+def test_an_ascent_fire_is_not_the_eject():
+    # #1768: the fins' power is cut at the eject; a staging or air-start fire is not one.
+    fired = SERVICE[SERVICE.index("if (just_fired[i] && pyroChAscent(i)) {"):]
+    ascent, other = branches(fired, "if (just_fired[i] && pyroChAscent(i))")
+    assert "pyro_charge_fired" not in ascent
+    assert "pyro_charge_fired = true;" in other
+    assert FC.count("pyro_charge_fired = true;") == 1
+
+
+def test_the_deployment_detector_waits_for_apogee_on_a_flight_with_an_ascent_channel():
+    assert ("const bool deploy_watch = burnout_detected && !(pyroAnyAscentEnabled() && "
+            "!(kinematics.apogee_flag || pyro_apogee_detected));") in FC
+    step = FC[FC.index("if (tr::deploymentDetectStep(deployment_state, kDeployCfg,"):]
+    assert step[:step.index("))") + 2].endswith("kinematics.d_alt_est_, deploy_watch))")
+
+
+def test_an_idle_ascent_channel_never_holds_the_flight_timeout():
+    assert ("FlightTimeoutPolicy::owed(pyroChEnabled(i) && !pyroChAscent(i), "
+            "pyroTimeoutChannel(pyro_ch[i].state))") in FC
+
+
+def test_the_ascent_latches_reset_at_launch():
+    enter = braced(FC, FC.index("static void enterInflight(uint32_t now_ms, const char* from_state)"))
+    assert "PyroAscent::reset(pyro_ascent_ch[i]); pyro_ascent_logged[i] = false;" in enter
+
+
+def test_the_readback_carries_an_ascent_channels_tilt():
+    rb = braced(OC, OC.index("static void sendPyroConfigReadback()"))
+    assert 'static const char* PT_KEYS[4] = { "p1t", "p2t", "p3t", "p4t" };' in rb
+    assert "if (ascent) { p += \",\\\"\"; p += PT_KEYS[i]; p += \"\\\":\"; p += itos(a.max_tilt_deg[i]); }" in rb
 
 
 def test_the_apps_bounds_are_the_firmwares():
@@ -170,6 +254,28 @@ def test_the_apps_bounds_are_the_firmwares():
     # The log's rule names say the same numbers.
     assert '"delay outside 0-%d s"' % max_delay in GATE_SRC
     assert '"altitude below %d m"' % min_alt in GATE_SRC
+
+
+def test_the_apps_ascent_bounds_are_the_firmwares():
+    # Staging / air start: the delay and tilt-lockout bounds the apps check before sending, and the hard floors
+    # (not settings) their help text states, are the firmware's (PyroConfigGate.h).
+    max_delay = c_float(GATE_SRC, "PYRO_ASCENT_MAX_DELAY_S")
+    min_height = c_float(GATE_SRC, "PYRO_ASCENT_MIN_HEIGHT_M")
+    min_climb = c_float(GATE_SRC, "PYRO_ASCENT_MIN_SPEED_UP_MPS")
+    max_tilt = int(re.search(r"inline constexpr uint8_t PYRO_ASCENT_MAX_TILT_DEG\s*=\s*([0-9]+);", GATE_SRC).group(1))
+    assert (max_delay, max_tilt, min_height, min_climb) == (60.0, 45, 15.0, 15.0)
+    swift = read(IOS_RULE)
+    assert float(re.search(r"static let maxAscentDelaySeconds: Float = ([0-9.]+)", swift).group(1)) == max_delay
+    assert int(re.search(r"static let maxTiltDegrees: UInt8 = ([0-9]+)", swift).group(1)) == max_tilt
+    assert float(re.search(r"static let ascentMinHeightMeters: Float = ([0-9.]+)", swift).group(1)) == min_height
+    assert float(re.search(r"static let ascentMinClimbMps: Float = ([0-9.]+)", swift).group(1)) == min_climb
+    kotlin = read(KT_RULE)
+    assert float(re.search(r"const val MAX_ASCENT_DELAY_S: Float = ([0-9.]+)f", kotlin).group(1)) == max_delay
+    assert int(re.search(r"const val MAX_TILT_DEG: Int = ([0-9]+)", kotlin).group(1)) == max_tilt
+    assert float(re.search(r"const val ASCENT_MIN_HEIGHT_M: Float = ([0-9.]+)f", kotlin).group(1)) == min_height
+    assert float(re.search(r"const val ASCENT_MIN_CLIMB_MPS: Float = ([0-9.]+)f", kotlin).group(1)) == min_climb
+    assert '"ascent delay outside 0-%d s"' % max_delay in GATE_SRC
+    assert '"tilt lockout not 1-%d deg"' % max_tilt in GATE_SRC
 
 
 def test_ios_never_sends_an_unparseable_field_as_zero_nor_a_refused_config():

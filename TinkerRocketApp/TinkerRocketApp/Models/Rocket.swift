@@ -197,6 +197,10 @@ enum ConfigGroup: String, CaseIterable, Codable {
             dst.pyro4Enabled = src.pyro4Enabled
             dst.pyro4TriggerMode = src.pyro4TriggerMode
             dst.pyro4TriggerValue = src.pyro4TriggerValue
+            dst.pyro1MaxTiltDeg = src.pyro1MaxTiltDeg
+            dst.pyro2MaxTiltDeg = src.pyro2MaxTiltDeg
+            dst.pyro3MaxTiltDeg = src.pyro3MaxTiltDeg
+            dst.pyro4MaxTiltDeg = src.pyro4MaxTiltDeg
         }
     }
 

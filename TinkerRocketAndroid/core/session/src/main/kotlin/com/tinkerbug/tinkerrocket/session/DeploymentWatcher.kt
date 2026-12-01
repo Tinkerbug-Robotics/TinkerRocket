@@ -100,6 +100,8 @@ public data class RecoveryProfile(
                 Triple(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
                 Triple(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
             ).filter { (enabled, mode, value) ->
+                // Mode 1 only: an ascent channel (time after launch or
+                // burnout: staging, air start) is never the main.
                 enabled && mode == ALTITUDE_ON_DESCENT_MODE && value > 0f
             }.maxOfOrNull { it.third.toDouble() },
         )
