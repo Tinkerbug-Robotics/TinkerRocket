@@ -616,6 +616,9 @@ the same divider was already 1 %. With all three at 1 % the worst case puts the 
 6.85-7.07 V and 10.4-10.8 V, against about 7.0 V and 10.6 V nominal. `R136`, the TPS61094's
 charge-current code resistor, is 22 k (1 %) in place of 22.1 k: the chip picks one of 16 fixed codes,
 and 22 k sits 0.45 % from the 22.1 k (100 mA) code while the codes either side are 27-30 % away.
+`C56`, the 0 ohm link between the TCXO (`Y3`) and the PX100's TCXO_I, is gone (2026-12-01): the TCXO
+drives TCXO_I directly, as in SkyTraq's reference and on the PX100 carriers, which boot and track that
+way. There is no longer a spot for a DC-cut capacitor there.
 Check on the first article that USB enumerates and flashes on both processors.
 
 **This board is `V1`.** The title block carries `(rev "V1")` and the back

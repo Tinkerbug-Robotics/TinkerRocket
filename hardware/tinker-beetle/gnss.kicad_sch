@@ -5040,7 +5040,7 @@
 		)
 		(uuid "0bf50fc5-894f-4647-8eab-ffde8c695e05")
 	)
-	(text "Y3: Epson TG2016SMN 26 MHz (X1G0054410304), +/-0.5 ppm, the\nstand-in for the unstocked TG2520SMN (same family and data),\n2.0 x 1.6 mm centred on the 2520 lands. Fed by the\nPX100's own TCXO LDO (pin 3). Its long side is the\ng-sensitive X axis (0.4 ppb/g typ): keep it across the\nthrust axis (board x). C56 is a 0 ohm link: the TCXO drives TCXO_I\ndirectly, as in SkyTraq's reference (refit 1 nF if the clock fails).\nY5: 32.768 kHz, no load capacitors."
+	(text "Y3: Epson TG2016SMN 26 MHz (X1G0054410304), +/-0.5 ppm, the\nstand-in for the unstocked TG2520SMN (same family and data),\n2.0 x 1.6 mm centred on the 2520 lands. Fed by the\nPX100's own TCXO LDO (pin 3). Its long side is the\ng-sensitive X axis (0.4 ppb/g typ): keep it across the\nthrust axis (board x). The TCXO drives TCXO_I directly, as in\nSkyTraq's reference and the PX100 carriers (C56, its 0 ohm link, removed 2026-12-01).\nY5: 32.768 kHz, no load capacitors."
 		(exclude_from_sim no)
 		(at 110.49 205.74 0)
 		(effects
@@ -8246,108 +8246,16 @@
 			)
 		)
 	)
-	(symbol
-		(lib_id "Device:R_Small")
-		(at 142.24 157.48 90)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "34388b6d-2c46-4485-acac-64d0e62db1f8")
-		(property "Reference" "C56"
-			(at 142.24 153.035 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
+	(wire
+		(pts
+			(xy 139.7 157.48) (xy 144.78 157.48)
 		)
-		(property "Value" "0"
-			(at 142.24 154.94 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
+		(stroke
+			(width 0)
+			(type default)
 		)
-		(property "Footprint" "Capacitor_SMD:C_0402_1005Metric"
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "RC0402JR-070RL"
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Yageo"
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "fd781374-34fe-45fa-af67-b9ba0ea90096")
-		)
-		(pin "2"
-			(uuid "47c0f9ce-fe1b-4650-8f13-8bec4962be2b")
-		)
-		(instances
-			(project "tinker-beetle"
-				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
-					(reference "C56")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
+		(uuid "681109f1-23f4-4482-81f7-cba4acede665")
+	)	(symbol
 		(lib_id "Device:C_Small")
 		(at 157.48 129.54 270)
 		(unit 1)
