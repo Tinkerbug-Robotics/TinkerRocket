@@ -724,11 +724,13 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         protectedGroups += group
     }
 
-    private fun pyroChannels(profile: RocketProfile): List<PyroChannelConfig> = listOf(
-        PyroChannelConfig(profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
-        PyroChannelConfig(profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
-        PyroChannelConfig(profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
-        PyroChannelConfig(profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
+    // Each channel's tilt lockout rides along whatever its mode (cmd 34's
+    // tail); the rule and the rocket read it only for an ascent mode.
+    private fun pyroChannels(p: RocketProfile): List<PyroChannelConfig> = listOf(
+        PyroChannelConfig(p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue, p.pyro1MaxTiltDeg),
+        PyroChannelConfig(p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue, p.pyro2MaxTiltDeg),
+        PyroChannelConfig(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue, p.pyro3MaxTiltDeg),
+        PyroChannelConfig(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue, p.pyro4MaxTiltDeg),
     )
 
     private fun pushGroupFrames(s: DeviceSession, profile: RocketProfile, group: ConfigGroup) {
@@ -1282,10 +1284,18 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 Triple(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
                 Triple(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
             )
+            // The tilt lockouts: config_pyro carries one only for a channel in
+            // an ascent mode, so null (never reported) leaves the profile's.
+            val rocketTilt =
+                listOf(cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg)
+            val profileTilt = listOf(p.pyro1MaxTiltDeg, p.pyro2MaxTiltDeg, p.pyro3MaxTiltDeg, p.pyro4MaxTiltDeg)
             for (i in 0..3) {
+                // An ascent channel's delay crosses the wire at 2 decimals.
+                val decimals = if (PyroTriggerRule.isAscent(rocketPyro[i].second)) 2 else 1
                 if (profilePyro[i].first != rocketPyro[i].first ||
                     profilePyro[i].second != rocketPyro[i].second ||
-                    !same(profilePyro[i].third, rocketPyro[i].third, 1)
+                    !same(profilePyro[i].third, rocketPyro[i].third, decimals) ||
+                    (rocketTilt[i] != null && rocketTilt[i] != profileTilt[i])
                 ) {
                     changed += "Pyro ${i + 1}"
                 }
@@ -1303,6 +1313,10 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 pyro4Enabled = rocketPyro[3].first,
                 pyro4TriggerMode = rocketPyro[3].second,
                 pyro4TriggerValue = rocketPyro[3].third,
+                pyro1MaxTiltDeg = rocketTilt[0] ?: profileTilt[0],
+                pyro2MaxTiltDeg = rocketTilt[1] ?: profileTilt[1],
+                pyro3MaxTiltDeg = rocketTilt[2] ?: profileTilt[2],
+                pyro4MaxTiltDeg = rocketTilt[3] ?: profileTilt[3],
             )
 
             // ── The #915 firmware follow-up groups ─────────────────────────

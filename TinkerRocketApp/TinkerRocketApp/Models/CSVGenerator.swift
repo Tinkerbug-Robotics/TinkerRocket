@@ -1010,14 +1010,28 @@ nonisolated struct PyroSettings: Codable, Sendable {
 
 nonisolated struct PyroChannelSettings: Codable, Sendable {
     let enabled: Bool
-    /// "time_after_apogee" (value = seconds) or "altitude_on_descent" (value = meters AGL).
+    /// "time_after_apogee" (value = seconds), "altitude_on_descent" (value =
+    /// meters AGL), or an ascent mode (staging, air start; value = seconds):
+    /// "time_after_launch", "time_after_burnout" (the names
+    /// Data_Analysis/flight_report/flight_settings.py uses).
     let trigger_mode: String
     let trigger_value: Double
 
     init(enabled: Bool, mode: UInt8, value: Float) {
         self.enabled = enabled
-        self.trigger_mode = mode == 1 ? "altitude_on_descent" : "time_after_apogee"
+        self.trigger_mode = Self.modeName(mode)
         self.trigger_value = sigFig(value)
+    }
+
+    /// Firmware `PyroTriggerMode`. Any other byte reads as time after apogee,
+    /// as every mode but 1 always did here.
+    static func modeName(_ mode: UInt8) -> String {
+        switch mode {
+        case 1: return "altitude_on_descent"
+        case 2: return "time_after_launch"
+        case 3: return "time_after_burnout"
+        default: return "time_after_apogee"
+        }
     }
 }
 

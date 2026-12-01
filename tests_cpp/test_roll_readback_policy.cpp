@@ -77,7 +77,7 @@ TEST(RollReadbackPolicy, NothingOfTheFcsWithoutARailAReportOrTheByte)
     in.report_valid = false;
     EXPECT_FALSE(serveFc(in));
     in = current();
-    in.report_has_roll = false;   // a 209-byte report: its zero is not a setting
+    in.report_has_roll = false;   // a 213-byte report: its zero is not a setting
     EXPECT_FALSE(serveFc(in));
 }
 

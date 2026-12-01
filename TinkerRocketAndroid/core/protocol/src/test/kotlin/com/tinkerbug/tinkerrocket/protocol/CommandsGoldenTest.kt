@@ -64,7 +64,7 @@ class CommandsGoldenTest {
         "cmd31_rollctl_20.bin",
         "cmd31_rollctl_legacy_16.bin",
         "cmd33_camera_1.bin",
-        "cmd34_pyro_24.bin",
+        "cmd34_pyro_28.bin",
         "cmd40_setname.bin",
         "cmd41_setnid.bin",
         "cmd42_setrid.bin",
@@ -242,17 +242,39 @@ class CommandsGoldenTest {
     }
 
     @Test
-    fun `cmd34 pyro config`() {
-        val s = side("cmd34_pyro_24.bin")
+    fun `cmd34 pyro config 28 bytes`() {
+        val s = side("cmd34_pyro_28.bin")
         val channels = s["channels"]!!.jsonArray.map {
             val c = it.jsonObject
             PyroChannelConfig(
                 enabled = c.i("enabled") != 0,
                 mode = c.i("mode"),
                 value = c.f("value"),
+                maxTiltDeg = c.i("max_tilt_deg"),
             )
         }
-        assertMatchesFixture("cmd34_pyro_24.bin", Commands.pyroConfig(channels))
+        // The fixture: a recovery pair, then staging (time after burnout) and
+        // air start (time after launch) with their own tilt lockouts.
+        assertEquals(listOf(0, 1, 3, 2), channels.map { it.mode })
+        val built = Commands.pyroConfig(channels)
+        assertEquals(29, built.size, "PyroConfigFrame must be 1+28 bytes")
+        assertMatchesFixture("cmd34_pyro_28.bin", built)
+        // The tilt lockouts sit after the 24-byte PyroConfigData (frame
+        // offsets 25-28 behind the cmd byte), one u8 per channel.
+        assertEquals(listOf(20, 20, 25, 15), built.drop(25).map { it.toInt() and 0xFF })
+        // And every one passes the rule the rocket applies.
+        assertNull(PyroTriggerRule.firstRefused(channels))
+    }
+
+    @Test
+    fun `cmd34 tilt lockouts clamp to the u8 rather than wrap`() {
+        val built = Commands.pyroConfig(
+            listOf(
+                PyroChannelConfig(false, 0, 1f, 300), PyroChannelConfig(false, 0, 1f, -4),
+                PyroChannelConfig(false, 0, 1f, 255), PyroChannelConfig(false, 0, 1f, 0),
+            ),
+        )
+        assertEquals(listOf(255, 0, 255, 0), built.drop(25).map { it.toInt() and 0xFF })
     }
 
     @Test

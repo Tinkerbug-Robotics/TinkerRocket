@@ -69,6 +69,33 @@ class PreflightTest {
         )
     }
 
+    /**
+     * An ascent channel (time after launch / burnout: staging, air start) is
+     * not a deployment: it neither clears the advisory nor makes one.
+     */
+    @Test
+    fun advisory_ascentChannelsAreNotDeployments() {
+        for (ascent in listOf(2, 3)) {
+            assertNotNull(
+                PreflightChecklist.deploymentRedundancyAdvisory(
+                    profileWith(true to 1, true to ascent, false to 0, false to 0),
+                ),
+                "mode $ascent",
+            )
+            assertNull(
+                PreflightChecklist.deploymentRedundancyAdvisory(
+                    profileWith(true to ascent, false to 0, false to 0, false to 0),
+                ),
+                "mode $ascent",
+            )
+        }
+        assertNull(
+            PreflightChecklist.deploymentRedundancyAdvisory(
+                profileWith(true to 1, true to 2, true to 0, false to 0),
+            ),
+        )
+    }
+
     @Test
     fun advisory_isSilentWithNoChannelsAndNoProfile() {
         // "No deployment configured" is a different statement — the pyro

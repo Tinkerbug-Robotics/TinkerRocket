@@ -72,7 +72,7 @@ this list is CI-enforced for uniqueness.
 | `0xCB` | `CAMERA_CONFIG_PENDING` | OC → FC |  |
 | `0xCC` | `CAMERA_CONFIG_MSG` | FC → OC |  |
 | `0xCD` | `PYRO_CONFIG_PENDING` | OC → FC |  |
-| `0xCE` | `PYRO_CONFIG_MSG` | FC → OC |  |
+| `0xCE` | `PYRO_CONFIG_MSG` | OC → FC | OC→FC: 28-byte PyroConfigFrame (PyroConfigData + ascent tilt lockouts) |
 | `0xCF` | `PYRO_CONT_TEST` | — | momentary arm → read continuity → disarm |
 | `0xD0` | `PYRO_FIRE_TEST` | — | test-fire a pyro channel from app |
 | `0xD1` | `IIS2MDC_MSG` | FC → OC | new-PCB IIS2MDC magnetometer raw frame |
@@ -118,7 +118,7 @@ this list is CI-enforced for uniqueness.
 | `0xF4` | `I2C_TX_RESYNC` | — |  |
 | `0xF9` | `LORA_UPLINK_MSG` | OC → log | OC→self: 13-byte LoRaUplinkData, one per uplink decode, straight to the log |
 | `0xFA` | `FC_BOOT_STATUS_MSG` | FC → OC | FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only |
-| `0xFB` | `CONFIG_REPORT_MSG` | FC → OC | FC→OC: 210-byte ConfigReportData, everything the app's config |
+| `0xFB` | `CONFIG_REPORT_MSG` | FC → OC | FC→OC: 214-byte ConfigReportData, everything the app's config |
 | `0x90` | `GNSS_SAT_MSG` | FC → OC | FC→OC over I2S: GNSSSatData, per-satellite C/N0 at every GNSS |
 | `0x91` | `RECOVERY_END_PENDING` | OC → FC |  |
 | `0x93` | `ISM6_BATCH_MSG` | FC → OC | FC→OC over I2S: a count byte, then that many ISM6HG256Data records |
@@ -151,7 +151,7 @@ this list is CI-enforced for uniqueness.
 | `0x89` | `SDR_ALIGN_CMD_PENDING` | OC → FC | OC→FC: payload follows as SDR_ALIGN_CMD_MSG |
 | `0x8A` | `SDR_ALIGN_CMD_MSG` | OC → FC | OC→FC: 2-byte SdrAlignCmdData payload |
 
-> 54 of these 122 codes carry no comment in the header,
+> 53 of these 122 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant
@@ -166,7 +166,7 @@ that changes size fails the build rather than corrupting a log silently.
 |--------|-------|
 | `FlightSnapshotData` | 224 |
 | `FlightSettingsData` | 223 |
-| `ConfigReportData` | 210 |
+| `ConfigReportData` | 214 |
 | `GNSSSatData` | 202 |
 | `PadContextNav` | 124 |
 | `AccelCalStatusFrame` | 114 |
@@ -197,6 +197,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `MagCalStatusData` | 36 |
 | `PadContextAnt` | 33 |
 | `HeadingFitData` | 32 |
+| `PyroConfigFrame` | 28 |
 | `BaseStationStorageStatsData` | 26 |
 | `GnssCheckData` | 24 |
 | `PyroConfigData` | 24 |
@@ -239,6 +240,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `Vec3i16` | 6 |
 | `GnssRtcmHeader` | 5 |
 | `FcBootStatusData` | 4 |
+| `PyroAscentConfigData` | 4 |
 | `ServoReplayData` | 4 |
 | `i24le_t` | 3 |
 | `ImuRateConfigData` | 2 |
@@ -292,7 +294,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 31 |  | Roll control config (RollControlConfigData, 20 B): [use_angle_control:1][pad:1][roll_delay_ms:2]… |
 | 32 |  | Guidance enable/disable: [enabled:1] |
 | 33 |  | Camera type config: [camera_type:1] |
-| 34 |  | Pyro config: 4 × {enabled:1, mode:1, value:4f} = 24 bytes |
+| 34 |  | Pyro config: PyroConfigFrame = 4 × {enabled:1, mode:1, value:4f} (24 bytes), then the ascent channels' tilt… |
 | 35 |  | Pyro continuity test — 1 byte payload: channel (1..4) |
 | 36 |  | Pyro test fire — 1 byte payload: channel (1..4) |
 | 40 |  | Set unit name — payload is UTF-8 string, max 20 bytes |

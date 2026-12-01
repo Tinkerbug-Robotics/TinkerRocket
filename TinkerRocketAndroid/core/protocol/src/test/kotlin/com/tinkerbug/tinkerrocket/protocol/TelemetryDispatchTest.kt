@@ -577,6 +577,56 @@ class TelemetryDispatchTest {
         assertEquals(GuidanceTilt(25f, 32.5f), after.guidanceTilt)
     }
 
+    // ── ascent channels' tilt lockouts (config_pyro "p<n>t") ─────────────
+
+    @Test
+    fun `config_pyro carries an ascent channel's tilt lockout`() {
+        // The OC's frame for the golden config: p<n>t only for the ascent
+        // channels (modes 2 and 3), whose delay then has 2 decimals.
+        val cfg = pyro(
+            """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":2.5,"p2e":true,"p2m":1,"p2v":150.0,""" +
+                """"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,""" +
+                """"src":"fc","fnv":true}""",
+            previous = null,
+        )
+        assertEquals(3, cfg.pyro3TriggerMode)
+        assertEquals(1.25f, cfg.pyro3TriggerValue)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(2, cfg.pyro4TriggerMode)
+        assertEquals(0.75f, cfg.pyro4TriggerValue)
+        assertEquals(15, cfg.pyro4MaxTiltDeg)
+        // A recovery channel has none to report.
+        assertNull(cfg.pyro1MaxTiltDeg)
+        assertNull(cfg.pyro2MaxTiltDeg)
+    }
+
+    @Test
+    fun `config_pyro without p_t keeps the tilt held, never 0`() {
+        var cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25}""", previous = null)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        // The channel switched to a recovery mode (no key), or an out
+        // computer that predates the ascent modes: the value held stays.
+        cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":0,"p3v":1.0}""", cfg)
+        assertEquals(0, cfg.pyro3TriggerMode)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        // A reported 0 (a v5 flight computer's) is what the rocket holds.
+        cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":0}""", cfg)
+        assertEquals(0, cfg.pyro3MaxTiltDeg)
+        // A fractional or string value is not a tilt: the held one stays.
+        cfg = pyro("""{"type":"config_pyro","p3t":30}""", cfg)
+        cfg = pyro("""{"type":"config_pyro","p3t":30.5}""", cfg)
+        cfg = pyro("""{"type":"config_pyro","p3t":"31"}""", cfg)
+        assertEquals(30, cfg.pyro3MaxTiltDeg)
+    }
+
+    @Test
+    fun `a config rebuild keeps the reported tilt lockouts`() {
+        var cfg = pyro("""{"type":"config_pyro","p4e":true,"p4m":2,"p4v":0.75,"p4t":15}""", previous = null)
+        cfg = config("""{"type":"config","shz":333}""", cfg)
+        assertEquals(15, cfg.pyro4MaxTiltDeg)
+        assertEquals(2, cfg.pyro4TriggerMode)
+    }
+
     @Test
     fun `config then config_pyro then config keeps both sides`() {
         // The real connect-time sequence: OC pushes config, then config_pyro,

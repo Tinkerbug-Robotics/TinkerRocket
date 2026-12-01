@@ -137,6 +137,43 @@ class RocketProfileCodecTest {
         assertEquals(32.5f, decoded.pnTiltLimitCoastDeg)
     }
 
+    /**
+     * A profile saved before the ascent modes (staging, air start) has no
+     * tilt keys: each channel gets the default lockout, 20 deg.
+     */
+    @Test
+    fun pyroTiltLockouts_defaultOnAnOldRecord_andRoundTrip() {
+        val old = RocketProfileCodec.decode(
+            """{"name":"Old","pyro3Enabled":true,"pyro3TriggerMode":0,"pyro3TriggerValue":2.0}""",
+            nowMs = 0,
+        )
+        assertNotNull(old)
+        assertEquals(
+            listOf(20, 20, 20, 20),
+            listOf(old.pyro1MaxTiltDeg, old.pyro2MaxTiltDeg, old.pyro3MaxTiltDeg, old.pyro4MaxTiltDeg),
+        )
+        assertEquals(2f, old.pyro3TriggerValue)
+
+        val edited = RocketProfile.makeDefault("Atlas", nowMs = 0).copy(
+            pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
+            pyro4Enabled = true, pyro4TriggerMode = 2, pyro4TriggerValue = 0.75f, pyro4MaxTiltDeg = 15,
+        )
+        val decoded = RocketProfileCodec.decode(RocketProfileCodec.encode(edited), nowMs = 0)
+        assertNotNull(decoded)
+        assertEquals(3, decoded.pyro3TriggerMode)
+        assertEquals(1.25f, decoded.pyro3TriggerValue)
+        assertEquals(25, decoded.pyro3MaxTiltDeg)
+        assertEquals(2, decoded.pyro4TriggerMode)
+        assertEquals(15, decoded.pyro4MaxTiltDeg)
+        assertEquals(20, decoded.pyro1MaxTiltDeg)
+
+        // Clamped to the u8 the frame carries; a refused value stays refused.
+        val wide = RocketProfileCodec.decode("""{"name":"W","pyro1MaxTiltDeg":300,"pyro2MaxTiltDeg":-3}""", nowMs = 0)
+        assertNotNull(wide)
+        assertEquals(255, wide.pyro1MaxTiltDeg)
+        assertEquals(0, wide.pyro2MaxTiltDeg)
+    }
+
     @Test
     fun missingName_failsDecode() {
         assertNull(RocketProfileCodec.decode("""{"pidKp":0.5}""", nowMs = 0))
@@ -193,7 +230,7 @@ class RocketProfileCodecTest {
         // matches modes with ==) silently never fires.
         val decoded = RocketProfileCodec.decode(
             """{"name":"Legacy","cameraType":5,"imuOrientSetting":30,"imuRateHz":500,
-               "pyro1TriggerMode":2,"pyro2TriggerMode":1}""",
+               "pyro1TriggerMode":7,"pyro2TriggerMode":1,"pyro3TriggerMode":-1}""",
             nowMs = 0,
         )
         assertNotNull(decoded)
@@ -205,15 +242,18 @@ class RocketProfileCodecTest {
         // record path.
         assertEquals(RocketProfile.IMU_ORIENT_AUTO, decoded.imuOrientSetting)
         assertEquals(0, decoded.imuRateHz)           // off the ODR whitelist -> the DYNAMIC default (#1046)
-        assertEquals(1, decoded.pyro1TriggerMode)    // clamped into 0..1
+        // Clamped into the RECOVERY modes 0..1, as before the ascent modes:
+        // a corrupt mode never becomes a motor igniter or separation charge.
+        assertEquals(1, decoded.pyro1TriggerMode)
         assertEquals(1, decoded.pyro2TriggerMode)    // valid, untouched
+        assertEquals(0, decoded.pyro3TriggerMode)
     }
 
     @Test
     fun validEnumInts_surviveDecodeUnchanged() {
         val decoded = RocketProfileCodec.decode(
             """{"name":"OK","cameraType":1,"imuOrientSetting":255,"imuRateHz":3840,
-               "pyro1TriggerMode":0}""",
+               "pyro1TriggerMode":0,"pyro2TriggerMode":2,"pyro3TriggerMode":3}""",
             nowMs = 0,
         )
         assertNotNull(decoded)
@@ -221,6 +261,9 @@ class RocketProfileCodecTest {
         assertEquals(0xFF, decoded.imuOrientSetting)  // pad auto-detect
         assertEquals(3840, decoded.imuRateHz)
         assertEquals(0, decoded.pyro1TriggerMode)
+        // The ascent modes (time after launch, time after burnout).
+        assertEquals(2, decoded.pyro2TriggerMode)
+        assertEquals(3, decoded.pyro3TriggerMode)
     }
 
     @Test
@@ -955,6 +998,100 @@ class ActiveRocketSyncerTest {
         r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
         runCurrent()
         assertEquals(1, r.fw.commandFrames.drop(sent).count { it[0].toInt() == BleCommandId.PYRO_CONFIG })
+    }
+
+    /**
+     * cmd 34 is the 28-byte PyroConfigFrame: every channel's tilt lockout
+     * after the 24-byte config, whatever its mode, and the cached readback
+     * mirrors them with the rest of the channel.
+     */
+    @Test
+    fun pyroPush_carriesEachChannelsTiltLockout() = runTest {
+        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+
+        // Edited after the connect, which took the rocket's channels.
+        val id = assertNotNull(r.store.activeId.value)
+        r.store.update(id) {
+            it.copy(
+                pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
+                pyro4MaxTiltDeg = 33,
+            )
+        }
+        val sent = r.fw.commandFrames.size
+        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        runCurrent()
+        val frame = r.fw.commandFrames.drop(sent).single()
+        assertEquals(BleCommandId.PYRO_CONFIG, frame[0].toInt())
+        assertEquals(29, frame.size)
+        assertEquals(3, frame[1 + 2 * 6 + 1].toInt())   // channel 3's mode byte
+        assertEquals(listOf(20, 20, 25, 33), frame.drop(25).map { it.toInt() and 0xFF })
+        val cfg = assertNotNull(r.session.rocketConfig.value)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(33, cfg.pyro4MaxTiltDeg)
+    }
+
+    /** An ascent channel with no tilt lockout the rocket takes is held back. */
+    @Test
+    fun pyroPush_anAscentChannelsRefusedTiltIsHeldBack() = runTest {
+        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+
+        val id = assertNotNull(r.store.activeId.value)
+        r.store.update(id) {
+            it.copy(pyro2Enabled = true, pyro2TriggerMode = 2, pyro2TriggerValue = 0.5f, pyro2MaxTiltDeg = 50)
+        }
+        val sent = r.fw.commandFrames.size
+        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        runCurrent()
+        assertTrue(r.fw.commandFrames.drop(sent).none { it[0].toInt() == BleCommandId.PYRO_CONFIG })
+
+        r.store.update(id) { it.copy(pyro2MaxTiltDeg = 45) }
+        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        runCurrent()
+        assertEquals(1, r.fw.commandFrames.drop(sent).count { it[0].toInt() == BleCommandId.PYRO_CONFIG })
+    }
+
+    /** config_pyro's "p<n>t" lands in the profile at connect, with the channel. */
+    @Test
+    fun connect_adoptsAnAscentChannelsReportedTilt() = runTest {
+        val r = rig { it.copy(lastUsedUnitID = "boardA", pyro1MaxTiltDeg = 33) }
+        r.fw.configPyroJson =
+            """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":1.0,"p2e":false,"p2m":1,"p2v":100.0,""" +
+                """"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,""" +
+                """"src":"fc","fnv":true}"""
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+
+        val p = assertNotNull(r.store.activeProfile)
+        assertEquals(3, p.pyro3TriggerMode)
+        assertEquals(1.25f, p.pyro3TriggerValue)
+        assertEquals(25, p.pyro3MaxTiltDeg)
+        assertEquals(2, p.pyro4TriggerMode)
+        assertEquals(0.75f, p.pyro4TriggerValue)
+        assertEquals(15, p.pyro4MaxTiltDeg)
+        // Channel 1 is a recovery channel: no p1t, so the profile keeps its own.
+        assertEquals(33, p.pyro1MaxTiltDeg)
+        assertTrue("Pyro 3" in r.adoptedGroups() && "Pyro 4" in r.adoptedGroups(), "${r.adoptedGroups()}")
+    }
+
+    /** An out computer that predates the ascent modes sends no "p<n>t": nothing changes. */
+    @Test
+    fun connect_withoutReportedTilts_keepsTheProfiles() = runTest {
+        val r = rig { it.copy(lastUsedUnitID = "boardA", pyro3MaxTiltDeg = 25, pyro4MaxTiltDeg = 15) }
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+
+        val p = assertNotNull(r.store.activeProfile)
+        assertEquals(25, p.pyro3MaxTiltDeg)
+        assertEquals(15, p.pyro4MaxTiltDeg)
+        assertNull(r.session.rocketConfig.value?.pyro3MaxTiltDeg)
     }
 
     /**
@@ -1922,6 +2059,41 @@ class ActiveRocketSyncerTest {
         )
         val r = ActiveRocketSyncer.adopt(p, cfg)
         assertEquals(listOf("Pyro 1", "Pyro 3"), r.changed)
+    }
+
+    /** "p<n>t" reported: adopted, and the channel named; not reported: left alone. */
+    @Test
+    fun pyroTilt_isAdoptedWhenReported_andLeftAloneWhenNot() {
+        val p = RocketProfile.makeDefault("x", 0).copy(pyro3MaxTiltDeg = 33)
+        val kept = ActiveRocketSyncer.adopt(p, matchingConfig())
+        assertEquals(emptyList(), kept.changed)
+        assertEquals(33, kept.profile.pyro3MaxTiltDeg)
+
+        val staging = p.copy(pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f)
+        val cfg = matchingConfig().copy(
+            pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
+        )
+        val taken = ActiveRocketSyncer.adopt(staging, cfg)
+        assertEquals(listOf("Pyro 3"), taken.changed)
+        assertEquals(25, taken.profile.pyro3MaxTiltDeg)
+        // Agreeing: no change.
+        assertEquals(emptyList(), ActiveRocketSyncer.adopt(taken.profile, cfg).changed)
+        // Kept for a group sent this attach.
+        val held = ActiveRocketSyncer.adopt(staging, cfg, keep = setOf(ActiveRocketSyncer.ConfigGroup.PYRO))
+        assertEquals(emptyList(), held.changed)
+        assertEquals(33, held.profile.pyro3MaxTiltDeg)
+    }
+
+    /** An ascent delay crosses the wire at 2 decimals, so it is compared at 2. */
+    @Test
+    fun ascentDelay_isComparedAtTwoDecimals() {
+        val cfg = matchingConfig().copy(
+            pyro4Enabled = true, pyro4TriggerMode = 2, pyro4TriggerValue = 0.75f, pyro4MaxTiltDeg = 20,
+        )
+        val air = RocketProfile.makeDefault("x", 0).copy(pyro4Enabled = true, pyro4TriggerMode = 2)
+        assertEquals(listOf("Pyro 4"), ActiveRocketSyncer.adopt(air.copy(pyro4TriggerValue = 0.72f), cfg).changed)
+        assertEquals(emptyList(), ActiveRocketSyncer.adopt(air.copy(pyro4TriggerValue = 0.7504f), cfg).changed)
+        assertEquals(0.75f, ActiveRocketSyncer.adopt(air.copy(pyro4TriggerValue = 0.72f), cfg).profile.pyro4TriggerValue)
     }
 
     @Test

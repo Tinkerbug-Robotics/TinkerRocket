@@ -390,8 +390,8 @@ rocket.
   timing, roll control's angle mode and gates, and IMU rate — and both apps
   adopt all of it on connect, so the same loss paths apply. Servo-enable (#1158)
   and the gain schedule come from the FC since #1708 (`ConfigReportData`'s
-  `roll_ctrl`, 210 bytes, still version 5 and told apart by length; "sensrc" /
-  "gssrc"), which leaves 14 bytes, not enough for the rest.
+  `roll_ctrl`, 214 bytes, still version 6 and told apart by length; "sensrc" /
+  "gssrc"), which leaves 10 bytes, not enough for the rest.
 
 ### Bench validation — owed
 

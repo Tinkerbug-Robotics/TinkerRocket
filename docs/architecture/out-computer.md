@@ -217,8 +217,8 @@ which copy it is ("fc" or "oc"). They used to be the OC's copy of the last comma
 22 it relayed, so an FC that never got one, or applied a different one, read as the
 operator's choice, and both apps took it into the rocket's profile on connect. The FC's
 config report now ends with a byte carrying both as it flies them; it is still version
-5, told apart by its length (210 bytes), so an OC from before it, which reads the first
-209, still takes the rest of the report from an FC flashed on its own. A command the OC
+6, told apart by its length (214 bytes), so an OC from before it, which reads the first
+213, still takes the rest of the report from an FC flashed on its own. A command the OC
 sends for either is settled once none for that setting is queued, being served, or
 still on its way to the FC (it reads each response one poll late), and a report
 arrives: confirmed if the report holds its value, given up if not (the FC refused it,

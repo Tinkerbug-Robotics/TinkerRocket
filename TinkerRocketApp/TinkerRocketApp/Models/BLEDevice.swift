@@ -1306,11 +1306,18 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
-    /// 4-channel pyro config. Each tuple is (enabled, trigger_mode, trigger_value).
-    /// Wire layout (24 bytes): 4 × {u8 enabled, u8 mode, f32 value}.
+    /// 4-channel pyro config. Each tuple is (enabled, trigger_mode,
+    /// trigger_value, max_tilt_deg).
+    /// Wire layout (PyroConfigFrame, 28 bytes): 4 × {u8 enabled, u8 mode,
+    /// f32 value} (the 24-byte PyroConfigData, unchanged), then the four
+    /// channels' tilt lockouts, u8 each, APPENDED at offset 24 (staging / air
+    /// start). Every channel's lockout is sent whatever its mode; the rocket
+    /// reads it only for an ascent mode. An out computer that predates the
+    /// tail reads the first 24 bytes and refuses an ascent mode; a newer one
+    /// zero-fills a 24-byte frame, so the tail is never optional here.
     /// Returns false, sending nothing, for a config the rocket would refuse.
     @discardableResult
-    func sendPyroConfig(channels: [(enabled: Bool, mode: UInt8, value: Float)]) -> Bool {
+    func sendPyroConfig(channels: [PyroChannelConfig]) -> Bool {
         precondition(channels.count == 4, "pyro config requires exactly 4 channels")
         // #1775: every caller comes through here (the dashboard sheet, Settings,
         // the whole-profile push), so this is the one place a config the rocket
@@ -1325,7 +1332,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             var v = ch.value
             payload.append(Data(bytes: &v, count: 4))
         }
-        sendRawCommand(34, payload: payload)
+        // --- appended tilt lockouts (offset 24, PyroAscentConfigData) ---
+        for ch in channels { payload.append(ch.maxTiltDeg) }
+        #if DEBUG
+        assert(payload.count == 28, "PyroConfigFrame must be 28 bytes, built \(payload.count)")
+        #endif
+        sendRawCommand(34, payload: payload)   // PyroConfigFrame = 28 bytes
         // #1078: mirror the write into the cache, like every other config
         // sender that owns a cached field (sendImuRateConfig,
         // sendImuOrientationConfig). This was the one exception, and the
@@ -1364,6 +1376,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pyro4Enabled = channels[3].enabled
             cfg.pyro4TriggerMode = channels[3].mode
             cfg.pyro4TriggerValue = channels[3].value
+            cfg.pyro1MaxTiltDeg = channels[0].maxTiltDeg
+            cfg.pyro2MaxTiltDeg = channels[1].maxTiltDeg
+            cfg.pyro3MaxTiltDeg = channels[2].maxTiltDeg
+            cfg.pyro4MaxTiltDeg = channels[3].maxTiltDeg
             rocketConfig = cfg
         }
         return true
@@ -2714,6 +2730,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.pyro4Enabled = existing.pyro4Enabled
                 cfg.pyro4TriggerMode = existing.pyro4TriggerMode
                 cfg.pyro4TriggerValue = existing.pyro4TriggerValue
+                cfg.pyro1MaxTiltDeg = existing.pyro1MaxTiltDeg
+                cfg.pyro2MaxTiltDeg = existing.pyro2MaxTiltDeg
+                cfg.pyro3MaxTiltDeg = existing.pyro3MaxTiltDeg
+                cfg.pyro4MaxTiltDeg = existing.pyro4MaxTiltDeg
                 cfg.pyroSource = existing.pyroSource                                  // #1231
                 cfg.pyroStoredOnFlightComputer = existing.pyroStoredOnFlightComputer
                 // #1472: once config_pyro has said where the camera type came
@@ -2756,6 +2776,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pyro4Enabled = dict["p4e"] as? Bool ?? cfg.pyro4Enabled
             cfg.pyro4TriggerMode = UInt8(dict["p4m"] as? Int ?? Int(cfg.pyro4TriggerMode))
             cfg.pyro4TriggerValue = parseFloat(dict["p4v"]) ?? cfg.pyro4TriggerValue
+            // Staging / air start: a channel in an ascent mode (p<n>m 2 or 3)
+            // also carries its tilt lockout, "p<n>t" (whole degrees), and its
+            // delay to 0.01 s.  A recovery channel has no key, and neither
+            // does firmware from before the ascent modes: the value already
+            // held stays (never reset to 0 or to a default).
+            cfg.pyro1MaxTiltDeg = (dict["p1t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltDeg
+            cfg.pyro2MaxTiltDeg = (dict["p2t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltDeg
+            cfg.pyro3MaxTiltDeg = (dict["p3t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltDeg
+            cfg.pyro4MaxTiltDeg = (dict["p4t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltDeg
             // #1231: where these came from.  No key = an OC that predates it,
             // which is NOT the same as the OC's cache: only "oc" positively
             // says the flight computer was not consulted.

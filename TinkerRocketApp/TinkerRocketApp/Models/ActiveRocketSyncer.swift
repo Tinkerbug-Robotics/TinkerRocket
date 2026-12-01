@@ -705,13 +705,13 @@ final class ActiveRocketSyncer: ObservableObject {
     }
 
     /// The four pyro channels of `profile`, as sendPyroConfig and
-    /// PyroTriggerRule take them.
-    static func pyroChannels(_ profile: RocketProfile) -> [(enabled: Bool, mode: UInt8, value: Float)] {
+    /// PyroTriggerRule take them, each with its tilt lockout.
+    static func pyroChannels(_ profile: RocketProfile) -> [PyroChannelConfig] {
         [
-            (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
-            (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
-            (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
-            (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
+            (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue, profile.pyro1MaxTiltDeg),
+            (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue, profile.pyro2MaxTiltDeg),
+            (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue, profile.pyro3MaxTiltDeg),
+            (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue, profile.pyro4MaxTiltDeg),
         ]
     }
 
@@ -958,27 +958,31 @@ final class ActiveRocketSyncer: ObservableObject {
             changed.append(groupAntennaOffset)
         }
 
-        let pyro: [(Bool, UInt8, Float)] = [
-            (cfg.pyro1Enabled, cfg.pyro1TriggerMode, cfg.pyro1TriggerValue),
-            (cfg.pyro2Enabled, cfg.pyro2TriggerMode, cfg.pyro2TriggerValue),
-            (cfg.pyro3Enabled, cfg.pyro3TriggerMode, cfg.pyro3TriggerValue),
-            (cfg.pyro4Enabled, cfg.pyro4TriggerMode, cfg.pyro4TriggerValue),
-        ]
-        let profilePyro: [(Bool, UInt8, Float)] = [
-            (p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue),
-            (p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue),
-            (p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
-            (p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
-        ]
-        for i in 0..<4 where profilePyro[i].0 != pyro[i].0
-            || profilePyro[i].1 != pyro[i].1
-            || !same(profilePyro[i].2, pyro[i].2, decimals: 1) {
+        // Staging / air start: the tilt lockout is adopted only where the
+        // rocket reports it, a channel in an ascent mode ("p<n>t"); anywhere
+        // else the profile keeps its own, as the rocket neither reads nor
+        // reports it there.  The profile's tilt is the "not reported" stand-in.
+        let profilePyro = Self.pyroChannels(p)
+        let reportedTilt = [cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg]
+        var pyro = cfg.pyroChannels { profilePyro[$0 - 1].maxTiltDeg }
+        for i in 0..<4 where !PyroTriggerRule.isAscent(pyro[i].mode) || reportedTilt[i] == nil {
+            pyro[i].maxTiltDeg = profilePyro[i].maxTiltDeg
+        }
+        // An ascent channel's delay crosses the wire to 0.01 s, a recovery
+        // channel's to 0.1.
+        for i in 0..<4 where profilePyro[i].enabled != pyro[i].enabled
+            || profilePyro[i].mode != pyro[i].mode
+            || !same(profilePyro[i].value, pyro[i].value,
+                     decimals: PyroTriggerRule.isAscent(pyro[i].mode) ? 2 : 1)
+            || profilePyro[i].maxTiltDeg != pyro[i].maxTiltDeg {
             changed.append("Pyro \(i + 1)")
         }
         p.pyro1Enabled = pyro[0].0; p.pyro1TriggerMode = pyro[0].1; p.pyro1TriggerValue = pyro[0].2
         p.pyro2Enabled = pyro[1].0; p.pyro2TriggerMode = pyro[1].1; p.pyro2TriggerValue = pyro[1].2
         p.pyro3Enabled = pyro[2].0; p.pyro3TriggerMode = pyro[2].1; p.pyro3TriggerValue = pyro[2].2
         p.pyro4Enabled = pyro[3].0; p.pyro4TriggerMode = pyro[3].1; p.pyro4TriggerValue = pyro[3].2
+        p.pyro1MaxTiltDeg = pyro[0].3; p.pyro2MaxTiltDeg = pyro[1].3
+        p.pyro3MaxTiltDeg = pyro[2].3; p.pyro4MaxTiltDeg = pyro[3].3
 
         // ── The #915 firmware follow-up groups ─────────────────────────────
         // Each is nil on a rocket that cannot report it (pre-report firmware,
