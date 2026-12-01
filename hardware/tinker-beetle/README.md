@@ -610,6 +610,9 @@ series resistors), `R25` (the LNA feed, now about 0.24 V across it), `R3` (the U
 filter), `R21` (the trip transistor's collector into the arming FET's gate) and `R132` (`Q12`'s base,
 which already has 2.2 k inside). `C160`, the 915 MHz trap's L5-side capacitor, is 5 pF instead of
 5.1 pF: at 1176 MHz the trap still looks like about 450 ohm to the L5 path (330 ohm with 5.1 pF).
+`R45` (7.15 k in the eFuse's undervoltage/overvoltage divider) is a standard 1 % part,
+RC0402FR-077K15L, in place of the 0.1 % RT0402BRD077K15L: `R44` in the same divider is already 1 %,
+and a 1 % `R45` moves the 7.0 V cutoff by at most 0.28 % and the 10.6 V cutoff by 0.06 %.
 Check on the first article that USB enumerates and flashes on both processors.
 
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
