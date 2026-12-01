@@ -12472,7 +12472,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "5.1 pF"
+		(property "Value" "5 pF"
 			(at 99.06 95.25 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12516,7 +12516,7 @@
 				)
 			)
 		)
-		(property "MPN" "GJM1555C1H5R1WB01"
+		(property "MPN" "GRM1555C1H5R0CA01D"
 			(at 96.52 93.98 0)
 			(hide yes)
 			(show_name no)
@@ -12538,7 +12538,7 @@
 				)
 			)
 		)
-		(property "Dist" ""
+		(property "Dist" "LCSC"
 			(at 96.52 93.98 0)
 			(hide yes)
 			(show_name no)
@@ -12549,7 +12549,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "C88934"
 			(at 96.52 93.98 0)
 			(hide yes)
 			(show_name no)

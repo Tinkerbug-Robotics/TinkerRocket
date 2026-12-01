@@ -34344,7 +34344,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Value" "5.1 pF"
+		(property "Value" "5 pF"
 			(at 0 -1.16 90)
 			(layer "B.Fab")
 			(hide yes)
@@ -34381,7 +34381,7 @@
 				(justify mirror)
 			)
 		)
-		(property "MPN" "GJM1555C1H5R1WB01"
+		(property "MPN" "GRM1555C1H5R0CA01D"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -34409,7 +34409,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Dist" ""
+		(property "Dist" "LCSC"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -34423,7 +34423,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "C88934"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "B.Fab")

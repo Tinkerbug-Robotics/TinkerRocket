@@ -603,13 +603,14 @@ colors and 0.3 mA for the red from 3.3 V (estimates from typical forward voltage
 The 11-27 note above was wrong about `D11`: its color does not matter for the GPIO45 strap. GPIO45
 drives the anode through `R71` and the cathode goes to GND, so the LED can only pull the pin down.
 
-**2026-11-30: two values moved to reels on hand** (owner). `R137` / `R138`, the `VBUCK_OK` divider,
+**2026-11-30: three values moved to reels on hand** (owner). `R137` / `R138`, the `VBUCK_OK` divider,
 go from 100 k / 360 k to 49.9 k / 180 k: the same 0.783 ratio, so the flight computer's readings do
 not change. All eight 22 ohm parts become 27 ohm: `R38`/`R39` and `R112`/`R113` (the USB data-line
 series resistors), `R25` (the LNA feed, now about 0.24 V across it), `R3` (the USB switch's supply
 filter), `R21` (the trip transistor's collector into the arming FET's gate) and `R132` (`Q12`'s base,
-which already has 2.2 k inside). Check on the first article that USB enumerates and flashes on both
-processors.
+which already has 2.2 k inside). `C160`, the 915 MHz trap's L5-side capacitor, is 5 pF instead of
+5.1 pF: at 1176 MHz the trap still looks like about 450 ohm to the L5 path (330 ohm with 5.1 pF).
+Check on the first article that USB enumerates and flashes on both processors.
 
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
 silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the
