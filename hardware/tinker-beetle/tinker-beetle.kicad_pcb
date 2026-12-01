@@ -68895,7 +68895,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Value" "22.1 k"
+		(property "Value" "22 k"
 			(at 0 -1.17 0)
 			(layer "B.Fab")
 			(hide yes)
@@ -68932,7 +68932,7 @@
 				(justify mirror)
 			)
 		)
-		(property "MPN" "RC0402FR-0722K1L"
+		(property "MPN" "RC0402FR-0722KL"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "B.Fab")
