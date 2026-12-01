@@ -89,8 +89,10 @@ right edge where the AANI was, its body 0.45 mm from the edge, with fixing pad 3
 and feed pad 4 on the edge side and the feed toward the radio, as on the V9.
 Fixing pads 1-3 are left unconnected. The match is Molex's L network on the
 existing pi footprints: `L1` 4.3 nH (`LQW15AN4N3C00D`, the V9's part) to ground,
-`R148` 0 Ω in the series position that was `C7` (5.1 pF), and `C12` still DNP as
-the antenna-side tuning slot. Molex's reference is a 100 x 40 mm two-layer
+and `C12` still DNP as the antenna-side tuning slot. The series position that was
+`C7` (5.1 pF) held `R148`, a 0 Ω link, until 2026-12-01; now the feed track runs
+straight from `U14` to the via that takes `LNA_IN` to `U15`, with `L1` on that via.
+Molex's reference is a 100 x 40 mm two-layer
 board with the antenna at a corner, so check the match with a VNA on the first
 article.
 
@@ -619,6 +621,12 @@ and 22 k sits 0.45 % from the 22.1 k (100 mA) code while the codes either side a
 `C56`, the 0 ohm link between the TCXO (`Y3`) and the PX100's TCXO_I, is gone (2026-12-01): the TCXO
 drives TCXO_I directly, as in SkyTraq's reference and on the PX100 carriers, which boot and track that
 way. There is no longer a spot for a DC-cut capacitor there.
+`R148`, the 0 ohm series link in the BLE antenna match, is gone too (2026-12-01). On the bottom copper the
+feed now runs 1.7 mm from `U14`'s feed pad to the `LNA_IN` via, where `L1` connects, instead of
+6.8 mm around through `R148`. `C12`'s unfitted pad stays on a 2.8 mm branch off the feed: an open
+stub that small is about 0.3 pF to ground at 2.44 GHz (estimated, not measured), and it is still the
+antenna-side tuning slot. There is no longer a series slot in the BLE match: the Molex antenna has
+worked well on earlier boards (the V9 flew it), and the Beetle's BLE link only needs short range.
 Check on the first article that USB enumerates and flashes on both processors.
 
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
