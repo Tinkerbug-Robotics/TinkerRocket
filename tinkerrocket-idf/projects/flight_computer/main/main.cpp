@@ -1239,6 +1239,14 @@ static uint32_t      pyro_apogee_time_ms  = 0;
 // after-fire hold (flight_timeout_policy.h). Flight task only.
 static bool          pyro_fired_this_flight = false;
 static uint32_t      pyro_last_fire_ms      = 0;
+// The flight timeout's descent hold (flight_timeout_policy.h descending()):
+// the last pass of this flight on which a fusable barometer or a checked GNSS
+// fix said the rocket was still coming down. Set in the sensor block, where
+// the barometer's verdict is in scope; read by the INFLIGHT timeout. Flight
+// task only.
+static bool          timeout_descent_seen    = false;
+static uint32_t      timeout_last_descent_ms = 0;
+static bool          timeout_descent_hold_logged = false;   // the one log line past the base
 // #1768: a deployment charge has started its fire this flight (a dry fire in a
 // sim included): an eject, for the fins' power cut (fin_eject).  Set on the
 // pulse's first pass, not its end as pyro_fired_this_flight is; a restore sets
@@ -10599,6 +10607,9 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     fin_cut_restored = false;
     pyro_edge_snapshot_owed = false;  // #1760: a frame owed to a previous flight is not this one's
     pyro_last_fire_ms      = 0;
+    timeout_descent_seen    = false;  // the timeout's descent hold is per flight too
+    timeout_last_descent_ms = 0;
+    timeout_descent_hold_logged = false;
     // #382: re-arm the per-flight settings snapshot (#165) —
     // without this only the first flight/sim per boot emitted
     // FlightSettingsData, so sim runs #2+ in one boot had no
@@ -16086,6 +16097,30 @@ static void loop_fc()
 
                 MainDeployGate::step(main_deploy_state, g);
 
+                // The flight timeout's descent hold, from the same verdicts:
+                // still coming down holds the flight open past the 600 s base
+                // (flight_timeout_policy.h, the Traveller benchmark). The
+                // barometer counts only while fusable -- healthy includes
+                // fresh, so the altitude filter's prediction between samples
+                // is never taken for a descent -- and not through the
+                // transonic lockout; GNSS only through the backstop's checks.
+                if (rocket_state == INFLIGHT)
+                {
+                    const FlightTimeoutPolicy::Descent dsc{
+                        GnssAscentGate::baroFusable(gnss_admit_state, baro_healthy) && !mach_locked_out,
+                        kinematics.alt_est,
+                        kinematics.d_alt_est_,
+                        g.gnss_ok,
+                        g.gnss_agl_m,
+                        g.gnss_vel_u_mps,
+                    };
+                    if (FlightTimeoutPolicy::descending(dsc))
+                    {
+                        timeout_descent_seen    = true;
+                        timeout_last_descent_ms = now_ms;
+                    }
+                }
+
                 // #1176: step the recovery arming interlock from the same
                 // block, on the same already-computed health predicates.
                 // Only meaningful on a boot that restored a flight.
@@ -17275,16 +17310,36 @@ static void loop_fc()
                 // is done, and the bound holds FlightTimeoutPolicy::kAfterFireMs
                 // past the last pulse (#1753: the main used to be safed on the
                 // pass it triggered, and a late main that did fire was followed
-                // by LANDED in the air). The ceiling is what the OC's silent-FC
-                // hold and snapshot serve-TTL (inflight_refusal_policy.h
-                // kMaxFlightTimeMs) match.
+                // by LANDED in the air). After apogee a rocket still coming
+                // down holds it open too, kDescentHoldMs past the last such
+                // reading (the Traveller benchmark: drogue only, touchdown
+                // T+658 s, was declared LANDED 2.1 km up at T+600 s). The
+                // ceiling is what the OC's silent-FC hold and snapshot
+                // serve-TTL (inflight_refusal_policy.h kMaxFlightTimeMs) match.
                 const FlightTimeoutPolicy::In timeout_in{
                     pyro_apogee_detected,
                     pyroDeploymentWaiting(),
                     pyro_fired_this_flight,
                     pyro_last_fire_ms - launch_time_millis,
+                    timeout_descent_seen,
+                    timeout_last_descent_ms - launch_time_millis,
                 };
-                if (FlightTimeoutPolicy::expired(now_ms - launch_time_millis, timeout_in))
+                const uint32_t flight_elapsed_ms = now_ms - launch_time_millis;
+                if (!timeout_descent_hold_logged && flight_elapsed_ms > FlightTimeoutPolicy::kBaseMs &&
+                    !FlightTimeoutPolicy::expired(flight_elapsed_ms, timeout_in))
+                {
+                    timeout_descent_hold_logged = true;
+                    ESP_LOGI(TAG, "[TIMEOUT] past the %u s base at T+%.1f s: held open to T+%.1f s (%s)",
+                             (unsigned)(FlightTimeoutPolicy::kBaseMs / 1000U),
+                             (double)((float)flight_elapsed_ms * 1e-3f),
+                             (double)((float)FlightTimeoutPolicy::limitMs(timeout_in) * 1e-3f),
+                             pyroDeploymentWaiting() ? "a channel is owed"
+                             : (timeout_descent_seen &&
+                                timeout_last_descent_ms - launch_time_millis + FlightTimeoutPolicy::kDescentHoldMs
+                                    >= flight_elapsed_ms) ? "still descending"
+                                                          : "after the last pulse");
+                }
+                if (FlightTimeoutPolicy::expired(flight_elapsed_ms, timeout_in))
                 {
                     pyroSafeAll();
                     rocket_state = LANDED;
