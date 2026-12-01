@@ -47,6 +47,7 @@
 #include <RollProfileGate.h>      // #1115: total wrap180f + roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>       // #1775: pyro trigger acceptance check (host-tested)
 #include <PyroAscentPolicy.h>     // staging / air start: when an ascent channel fires (host-tested)
+#include <PidConfigGate.h>        // #1727: roll PID config acceptance gate (host-tested)
 #include <gnss_log_policy.h>      // the REDUCED GNSS log's SBF cut (host-tested)
 #include <TR_OTA_Receiver.h>      // FC-side OTA relay receiver (#8 Phase 4)
 #include <TR_OTA_Backend_esp.h>
@@ -68,6 +69,7 @@
 #include "fc_ota_session_policy.h" // #1116: the FC's own exit from an OTA image session nobody ends
 #include "fc_rescue_policy.h"     // rescue mode: an FC that cannot finish booting still takes an update
 #include "roll_control_mode_policy.h" // #1137 item 6: which roll law runs this tick
+#include "roll_tuning_bounds.h"   // #1727: the roll/guidance tuning bounds, frame and NVS alike (host-tested)
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
 #include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
@@ -1157,6 +1159,16 @@ static bool sim_flight_latched = false;
 // Roll profile: (time, angle) waypoints for cascaded angle controller
 static RollProfileData roll_profile = {};  // zeroed → num_waypoints = 0 (rate-only)
 static Preferences prefs;
+// #1727: a stored tuning value, taken only within the bounds its config frame
+// takes it within (roll_tuning_bounds.h); otherwise the compiled default, with
+// a line saying so. A missing key reads as the default, which is in bounds.
+static float nvsTuning(Preferences& p, const char* key, float dflt, bool (*ok)(float))
+{
+    const float v = p.getFloat(key, dflt);
+    if (ok(v)) return v;
+    ESP_LOGW(TAG, "NVS %s=%.4f out of range - using %.4f", key, (double)v, (double)dflt);
+    return dflt;
+}
 static uint32_t last_heartbeat_ms = 0;
 static bool blue_led_flash_active = false;
 static uint32_t blue_led_flash_end_ms = 0;
@@ -1227,6 +1239,14 @@ static uint32_t      pyro_apogee_time_ms  = 0;
 // after-fire hold (flight_timeout_policy.h). Flight task only.
 static bool          pyro_fired_this_flight = false;
 static uint32_t      pyro_last_fire_ms      = 0;
+// The flight timeout's descent hold (flight_timeout_policy.h descending()):
+// the last pass of this flight on which a fusable barometer or a checked GNSS
+// fix said the rocket was still coming down. Set in the sensor block, where
+// the barometer's verdict is in scope; read by the INFLIGHT timeout. Flight
+// task only.
+static bool          timeout_descent_seen    = false;
+static uint32_t      timeout_last_descent_ms = 0;
+static bool          timeout_descent_hold_logged = false;   // the one log line past the base
 // #1768: a deployment charge has started its fire this flight (a dry fire in a
 // sim included): an eject, for the fins' power cut (fin_eject).  Set on the
 // pulse's first pass, not its end as pyro_fired_this_flight is; a restore sets
@@ -8572,10 +8592,26 @@ static void setup_fc()
         float kd = prefs.getFloat("kd", config::KD);
         float mincmd = prefs.getFloat("mincmd", config::MIN_CMD);
         float maxcmd = prefs.getFloat("maxcmd", config::MAX_CMD);
-        applyRollPidGains(kp, ki, kd, mincmd, maxcmd);  // #268: both roll PIDs
-        ESP_LOGI(TAG, "NVS PID: kp=%.4f ki=%.4f kd=%.4f min=%.1f max=%.1f",
-                      (double)kp, (double)ki, (double)kd,
-                      (double)mincmd, (double)maxcmd);
+        // #1727: the frame's gate, at boot too. A stored set that is not a
+        // roll tune (written before the gate, or corrupt) is refused whole and
+        // the compiled gains the PIDs were built with fly.
+        const PidConfigRc pid_rc = pidConfigRc(kp, ki, kd, mincmd, maxcmd);
+        if (pid_rc == PID_CONFIG_OK)
+        {
+            applyRollPidGains(kp, ki, kd, mincmd, maxcmd);  // #268: both roll PIDs
+            ESP_LOGI(TAG, "NVS PID: kp=%.4f ki=%.4f kd=%.4f min=%.1f max=%.1f",
+                          (double)kp, (double)ki, (double)kd,
+                          (double)mincmd, (double)maxcmd);
+        }
+        else
+        {
+            ESP_LOGW(TAG, "NVS PID REFUSED (%s): kp=%.4f ki=%.4f kd=%.4f min=%.1f max=%.1f "
+                          "- flying the compiled kp=%.4f ki=%.4f kd=%.4f min=%.1f max=%.1f",
+                          pidConfigRcName(pid_rc), (double)kp, (double)ki, (double)kd,
+                          (double)mincmd, (double)maxcmd,
+                          (double)config::KP, (double)config::KI, (double)config::KD,
+                          (double)config::MIN_CMD, (double)config::MAX_CMD);
+        }
     }
     gain_sched_enabled      = prefs.getBool("gs", config::GAIN_SCHEDULE_ENABLED);
     use_angle_control       = prefs.getBool("ac", config::USE_ANGLE_CONTROL);
@@ -8589,16 +8625,19 @@ static void setup_fc()
                       (double)roll_min_speed_mps);
         roll_min_speed_mps = 0.0f;
     }
-    kp_angle_rate_cap_dps   = prefs.getFloat("rcap", config::KP_ANGLE_RATE_CAP_DPS);
-    kp_angle_outer          = prefs.getFloat("kpang", config::KP_ANGLE);
-    integral_sep_threshold_dps = prefs.getFloat("iwind", config::INTEGRAL_SEP_THRESHOLD_DPS);
+    // #1727: each stored tuning value within the bounds its config frame
+    // takes it within (roll_tuning_bounds.h), or the compiled default flies.
+    kp_angle_rate_cap_dps   = nvsTuning(prefs, "rcap", config::KP_ANGLE_RATE_CAP_DPS, roll_tuning::rateCapOk);
+    kp_angle_outer          = nvsTuning(prefs, "kpang", config::KP_ANGLE, roll_tuning::kpAngleOk);
+    integral_sep_threshold_dps = nvsTuning(prefs, "iwind", config::INTEGRAL_SEP_THRESHOLD_DPS,
+                                           roll_tuning::integralSepOk);
     applyRollPidSepThreshold(integral_sep_threshold_dps);  // #268: both roll PIDs
     guidance_enabled        = prefs.getBool("guid_en", config::GUIDANCE_ENABLED);
-    pn_nav_gain       = prefs.getFloat("gng", config::PN_NAV_GAIN);
-    pn_max_accel      = prefs.getFloat("gma", config::PN_MAX_ACCEL_MPS2);
-    pn_accel_to_fin   = prefs.getFloat("gaf", config::PN_ACCEL_TO_FIN_DEG);
-    pn_max_fin_deg    = prefs.getFloat("gmf", config::PN_MAX_FIN_DEG);
-    pn_min_speed      = prefs.getFloat("gms", config::PN_MIN_SPEED_MPS);
+    pn_nav_gain       = nvsTuning(prefs, "gng", config::PN_NAV_GAIN, roll_tuning::navGainOk);
+    pn_max_accel      = nvsTuning(prefs, "gma", config::PN_MAX_ACCEL_MPS2, roll_tuning::maxAccelOk);
+    pn_accel_to_fin   = nvsTuning(prefs, "gaf", config::PN_ACCEL_TO_FIN_DEG, roll_tuning::accelToFinOk);
+    pn_max_fin_deg    = nvsTuning(prefs, "gmf", config::PN_MAX_FIN_DEG, roll_tuning::maxFinOk);
+    pn_min_speed      = nvsTuning(prefs, "gms", config::PN_MIN_SPEED_MPS, roll_tuning::minSpeedOk);
     pn_coast_delay_ms = prefs.getUShort("gcd", config::PN_COAST_DELAY_MS);
     pn_target_mode    = prefs.getUChar("gtm", config::PN_TARGET_MODE);
     // #568: whitelist the NVS-loaded mode exactly like the command path does
@@ -8617,8 +8656,8 @@ static void setup_fc()
     // cmd-65 reject path / sim reset revert to (see pn_profile_target_*).
     pn_profile_target_e = pn_target_e;
     pn_profile_target_n = pn_target_n;
-    pn_kp_pos       = prefs.getFloat("gkp", config::PN_KP_POS_PER_S2);
-    pn_kd_vel       = prefs.getFloat("gkd", config::PN_KD_VEL_PER_S);
+    pn_kp_pos       = nvsTuning(prefs, "gkp", config::PN_KP_POS_PER_S2, roll_tuning::kpPosOk);
+    pn_kd_vel       = nvsTuning(prefs, "gkd", config::PN_KD_VEL_PER_S, roll_tuning::kdVelOk);
     pn_guidance_law = prefs.getUChar("glw", config::GUIDANCE_LAW_DEFAULT);
     if (pn_guidance_law > GUIDE_LAW_MAX) {          // corrupt/forward NVS record
         ESP_LOGW(TAG, "[GUID CFG] stored law %u unknown — falling back to PN",
@@ -10575,6 +10614,9 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     fin_cut_restored = false;
     pyro_edge_snapshot_owed = false;  // #1760: a frame owed to a previous flight is not this one's
     pyro_last_fire_ms      = 0;
+    timeout_descent_seen    = false;  // the timeout's descent hold is per flight too
+    timeout_last_descent_ms = 0;
+    timeout_descent_hold_logged = false;
     // #382: re-arm the per-flight settings snapshot (#165) —
     // without this only the first flight/sim per boot emitted
     // FlightSettingsData, so sim runs #2+ in one boot had no
@@ -13421,16 +13463,30 @@ static void loop_fc()
                                   (double)cfg.kp, (double)cfg.ki, (double)cfg.kd,
                                   (double)cfg.min_cmd, (double)cfg.max_cmd);
 
-                    applyRollPidGains(cfg.kp, cfg.ki, cfg.kd, cfg.min_cmd, cfg.max_cmd);  // #268
+                    // #1727: REJECT, never clamp (PidConfigGate.h). A NaN gain
+                    // or limits that do not straddle 0 pin all four fins from
+                    // the first INFLIGHT control tick, and nothing on the pad
+                    // shows it; the previous gains keep flying, unsaved over.
+                    const PidConfigRc pid_rc =
+                        pidConfigRc(cfg.kp, cfg.ki, cfg.kd, cfg.min_cmd, cfg.max_cmd);
+                    if (pid_rc != PID_CONFIG_OK)
+                    {
+                        ESP_LOGE(TAG, "[PID CFG] REJECTED (%s). Not applied, not saved - "
+                                      "the previous gains stand.", pidConfigRcName(pid_rc));
+                    }
+                    else
+                    {
+                        applyRollPidGains(cfg.kp, cfg.ki, cfg.kd, cfg.min_cmd, cfg.max_cmd);  // #268
 
-                    prefs.begin("servo", false);
-                    prefs.putFloat("kp", cfg.kp);
-                    prefs.putFloat("ki", cfg.ki);
-                    prefs.putFloat("kd", cfg.kd);
-                    prefs.putFloat("mincmd", cfg.min_cmd);
-                    prefs.putFloat("maxcmd", cfg.max_cmd);
-                    prefs.end();
-                    ESP_LOGI(TAG, "[PID CFG] Saved to NVS");
+                        prefs.begin("servo", false);
+                        prefs.putFloat("kp", cfg.kp);
+                        prefs.putFloat("ki", cfg.ki);
+                        prefs.putFloat("kd", cfg.kd);
+                        prefs.putFloat("mincmd", cfg.min_cmd);
+                        prefs.putFloat("maxcmd", cfg.max_cmd);
+                        prefs.end();
+                        ESP_LOGI(TAG, "[PID CFG] Saved to NVS");
+                    }
                 }
                 else
                 {
@@ -15071,14 +15127,14 @@ static void loop_fc()
                     roll_delay_ms     = rc.roll_delay_ms;
                     // Outer-loop rate cap: a positive, sane value overrides the
                     // firmware default; <=0 (or garbage) leaves it unchanged.
-                    if (rc.kp_angle_rate_cap_dps > 0.0f && rc.kp_angle_rate_cap_dps <= 2000.0f)
+                    if (roll_tuning::rateCapOk(rc.kp_angle_rate_cap_dps))
                         kp_angle_rate_cap_dps = rc.kp_angle_rate_cap_dps;
                     // Outer angle-loop P-gain: a positive, sane value overrides.
-                    if (rc.kp_angle > 0.0f && rc.kp_angle <= 100.0f)
+                    if (roll_tuning::kpAngleOk(rc.kp_angle))
                         kp_angle_outer = rc.kp_angle;
                     // Integral-separation anti-windup threshold: >=0 applies it
                     // to the live PID (0 disables); <0 (or garbage) leaves it.
-                    if (rc.integral_sep_threshold_dps >= 0.0f && rc.integral_sep_threshold_dps <= 2000.0f)
+                    if (roll_tuning::integralSepOk(rc.integral_sep_threshold_dps))
                     {
                         integral_sep_threshold_dps = rc.integral_sep_threshold_dps;
                         applyRollPidSepThreshold(integral_sep_threshold_dps);  // #268: both roll PIDs
@@ -15136,11 +15192,13 @@ static void loop_fc()
                     memcpy(&tilt, cfg_payload + offsetof(GuidanceConfigFrame, tilt), sizeof(tilt));
                     guidance_enabled = (g.enable != 0);
                     // Positive/sane values override; out-of-range leaves the default.
-                    if (g.nav_gain         > 0.0f && g.nav_gain         <= 20.0f)  pn_nav_gain     = g.nav_gain;
-                    if (g.max_accel_mps2   > 0.0f && g.max_accel_mps2   <= 200.0f) pn_max_accel    = g.max_accel_mps2;
-                    if (g.accel_to_fin_deg > 0.0f && g.accel_to_fin_deg <= 100.0f) pn_accel_to_fin = g.accel_to_fin_deg;
-                    if (g.max_fin_deg      > 0.0f && g.max_fin_deg      <= 60.0f)  pn_max_fin_deg  = g.max_fin_deg;
-                    if (g.min_speed_mps   >= 0.0f && g.min_speed_mps   <= 200.0f)  pn_min_speed    = g.min_speed_mps;
+                    // #1727: the bounds live in roll_tuning_bounds.h, which the
+                    // boot's NVS load asks too.
+                    if (roll_tuning::navGainOk(g.nav_gain))            pn_nav_gain     = g.nav_gain;
+                    if (roll_tuning::maxAccelOk(g.max_accel_mps2))     pn_max_accel    = g.max_accel_mps2;
+                    if (roll_tuning::accelToFinOk(g.accel_to_fin_deg)) pn_accel_to_fin = g.accel_to_fin_deg;
+                    if (roll_tuning::maxFinOk(g.max_fin_deg))          pn_max_fin_deg  = g.max_fin_deg;
+                    if (roll_tuning::minSpeedOk(g.min_speed_mps))      pn_min_speed    = g.min_speed_mps;
                     if (g.target_alt_m     > 0.0f)                                 pn_target_alt   = g.target_alt_m;
                     pn_coast_delay_ms = g.coast_delay_ms;
                     // Station-keep PD gains (#534).  Same convention as above:
@@ -15151,10 +15209,10 @@ static void loop_fc()
                     // default kp (hopelessly overdamped).  Anything past these is
                     // a typo, not a tune.  kd == 0 is REJECTED on purpose: an
                     // undamped PD regulator oscillates.
-                    if (g.kp_pos_per_s2 > 0.0f && g.kp_pos_per_s2 <= 10.0f) pn_kp_pos = g.kp_pos_per_s2;
+                    if (roll_tuning::kpPosOk(g.kp_pos_per_s2)) pn_kp_pos = g.kp_pos_per_s2;
                     else ESP_LOGW(TAG, "[GUID CFG] kp %.3f out of (0,10] — keeping %.3f",
                                        (double)g.kp_pos_per_s2, (double)pn_kp_pos);
-                    if (g.kd_vel_per_s  > 0.0f && g.kd_vel_per_s  <= 10.0f) pn_kd_vel = g.kd_vel_per_s;
+                    if (roll_tuning::kdVelOk(g.kd_vel_per_s)) pn_kd_vel = g.kd_vel_per_s;
                     else ESP_LOGW(TAG, "[GUID CFG] kd %.3f out of (0,10] — keeping %.3f",
                                        (double)g.kd_vel_per_s, (double)pn_kd_vel);
                     // Law: an UNKNOWN value must never select an undefined law.
@@ -16052,6 +16110,30 @@ static void loop_fc()
                 g.gnss_fix_age_ms = gnss_age_us / 1000u;
 
                 MainDeployGate::step(main_deploy_state, g);
+
+                // The flight timeout's descent hold, from the same verdicts:
+                // still coming down holds the flight open past the 600 s base
+                // (flight_timeout_policy.h, the Traveller benchmark). The
+                // barometer counts only while fusable -- healthy includes
+                // fresh, so the altitude filter's prediction between samples
+                // is never taken for a descent -- and not through the
+                // transonic lockout; GNSS only through the backstop's checks.
+                if (rocket_state == INFLIGHT)
+                {
+                    const FlightTimeoutPolicy::Descent dsc{
+                        GnssAscentGate::baroFusable(gnss_admit_state, baro_healthy) && !mach_locked_out,
+                        kinematics.alt_est,
+                        kinematics.d_alt_est_,
+                        g.gnss_ok,
+                        g.gnss_agl_m,
+                        g.gnss_vel_u_mps,
+                    };
+                    if (FlightTimeoutPolicy::descending(dsc))
+                    {
+                        timeout_descent_seen    = true;
+                        timeout_last_descent_ms = now_ms;
+                    }
+                }
 
                 // #1176: step the recovery arming interlock from the same
                 // block, on the same already-computed health predicates.
@@ -17242,16 +17324,36 @@ static void loop_fc()
                 // is done, and the bound holds FlightTimeoutPolicy::kAfterFireMs
                 // past the last pulse (#1753: the main used to be safed on the
                 // pass it triggered, and a late main that did fire was followed
-                // by LANDED in the air). The ceiling is what the OC's silent-FC
-                // hold and snapshot serve-TTL (inflight_refusal_policy.h
-                // kMaxFlightTimeMs) match.
+                // by LANDED in the air). After apogee a rocket still coming
+                // down holds it open too, kDescentHoldMs past the last such
+                // reading (the Traveller benchmark: drogue only, touchdown
+                // T+658 s, was declared LANDED 2.1 km up at T+600 s). The
+                // ceiling is what the OC's silent-FC hold and snapshot
+                // serve-TTL (inflight_refusal_policy.h kMaxFlightTimeMs) match.
                 const FlightTimeoutPolicy::In timeout_in{
                     pyro_apogee_detected,
                     pyroDeploymentWaiting(),
                     pyro_fired_this_flight,
                     pyro_last_fire_ms - launch_time_millis,
+                    timeout_descent_seen,
+                    timeout_last_descent_ms - launch_time_millis,
                 };
-                if (FlightTimeoutPolicy::expired(now_ms - launch_time_millis, timeout_in))
+                const uint32_t flight_elapsed_ms = now_ms - launch_time_millis;
+                if (!timeout_descent_hold_logged && flight_elapsed_ms > FlightTimeoutPolicy::kBaseMs &&
+                    !FlightTimeoutPolicy::expired(flight_elapsed_ms, timeout_in))
+                {
+                    timeout_descent_hold_logged = true;
+                    ESP_LOGI(TAG, "[TIMEOUT] past the %u s base at T+%.1f s: held open to T+%.1f s (%s)",
+                             (unsigned)(FlightTimeoutPolicy::kBaseMs / 1000U),
+                             (double)((float)flight_elapsed_ms * 1e-3f),
+                             (double)((float)FlightTimeoutPolicy::limitMs(timeout_in) * 1e-3f),
+                             pyroDeploymentWaiting() ? "a channel is owed"
+                             : (timeout_descent_seen &&
+                                timeout_last_descent_ms - launch_time_millis + FlightTimeoutPolicy::kDescentHoldMs
+                                    >= flight_elapsed_ms) ? "still descending"
+                                                          : "after the last pulse");
+                }
+                if (FlightTimeoutPolicy::expired(flight_elapsed_ms, timeout_in))
                 {
                     pyroSafeAll();
                     rocket_state = LANDED;

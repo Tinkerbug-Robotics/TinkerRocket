@@ -522,6 +522,18 @@ neutral for the whole flight — burnout, apogee and every pyro channel are dete
 outside the servo branch, so recovery is unaffected. That is the safe failure, and the
 firmware logs a warning once if the gate is still shut five seconds after launch.
 
+**The roll PID's gains and limits are checked, and a non-finite fin command is neutral
+(#1727).** The app's PID config (kp, ki, kd and the command limits) went into both roll
+PIDs and NVS unchecked, from the config frame and again at every boot. Limits entered the
+wrong way round (min above max) held a fixed deflection on all four fins, and a NaN passed
+every clamp to the servo, where the float-to-int cast, as the 11-24 review's compile for
+the P4 reads, puts every servo on its minimum pulse (not run on a board). Both showed only in INFLIGHT, or in the ground roll test. Now a config with a
+non-finite value, a negative gain, or limits that are not min < 0 < max within 90° is
+refused whole, with the previous gains kept (`PidConfigGate.h`, which the OC's cache
+asks too). The boot also loads each roll and guidance tuning value through the bounds
+its config frame uses (`roll_tuning_bounds.h`), and `setServoAngles` drives a
+non-finite angle as 0°, the calibrated fin-zero, whatever its source.
+
 **Guidance** adds a proportional-navigation law on top. It is gated on the *same* two
 activation gates, which is the subtle part: guidance begins after **launch**, not after
 burnout. To keep guidance out of the boost phase, set `roll_delay` to approximately the

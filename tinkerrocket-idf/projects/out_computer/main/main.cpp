@@ -118,6 +118,7 @@ static inline std::string itos(int v)
 #include <RollProfileGate.h>    // #1115: shared roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>     // #1775: shared pyro trigger acceptance check (host-tested)
 #include <ServoConfigGate.h>    // #1141 item 3: shared servo-config acceptance gate (host-tested)
+#include <PidConfigGate.h>      // #1727: shared roll PID config acceptance gate (host-tested)
 #include <TR_INA230.h>
 #include <TR_FlightLog.h>
 #include <SnapshotTailScan.h>   // #846: boot re-seed of the snapshot cache
@@ -744,6 +745,15 @@ static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
     // silently lost the first. cmdQueueSameOperation() folds the channel byte
     // into the key for exactly those commands; a repeat tap on the same
     // channel still collapses, which is what the flood protection is for.
+    //
+    // #1708: the two halves of an on/off setting (roll control, the gain
+    // schedule, guidance, the camera) are one operation too, and for those
+    // the queued tap is taken out and the new one appended below, as the
+    // newest command: the FC gets the last choice, after anything queued
+    // before it (a guidance config's enable byte included). Keyed on the id
+    // alone, a DISABLE replaced an earlier DISABLE in its slot, ahead of the
+    // ENABLE between them, and the FC applied the operator's earlier choice
+    // last.
     const uint8_t entry_sel = (entry.cfg_len > 0) ? entry.cfg[0] : 0U;
     for (size_t i = 0; i < cmd_queue_count; i++)
     {
@@ -751,6 +761,11 @@ static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
         const uint8_t q_sel = (q.cfg_len > 0) ? q.cfg[0] : 0U;
         if (cmdQueueSameOperation(q.cmd, q_sel, entry.cmd, entry_sel))
         {
+            if (cmdQueueIsOnOffSetting(entry.cmd))
+            {
+                cmdQueueRemoveAt(cmd_queue, cmd_queue_head, cmd_queue_count, i);
+                break;   // a setting holds one slot, so no other match; appended below
+            }
             q.cfg_type = entry.cfg_type;
             q.cfg_len  = entry.cfg_len;
             if (entry.cfg_len > 0) memcpy(q.cfg, entry.cfg, entry.cfg_len);
@@ -904,6 +919,12 @@ static void retireOneShotCommandsForFcBoot()
     }
 }
 static bool camera_recording_requested = false;
+// #1708: a cmd-8 power-off or an OTA reboot is waiting for the FC to close the
+// camera's file (defined with the two waits, below). A camera START is refused
+// meanwhile: the queue now takes the camera's start and stop as one setting,
+// so a start would replace the stop those waits queued, and the rail would
+// drop on a camera still recording.
+static bool cameraCloseHeld();
 // #383: camera/logging uplinks refused because the rocket was INFLIGHT
 // (FC skips I2C polls in flight — the command could never be delivered).
 static uint32_t uplink_inflight_refusals = 0;
@@ -1780,9 +1801,14 @@ static int16_t cfg_servo_bias1 = 0;
 static int16_t cfg_servo_hz    = 50;
 static int16_t cfg_servo_min   = 1000;
 static int16_t cfg_servo_max   = 2000;
-static float   cfg_pid_kp  = 0.04f;
-static float   cfg_pid_ki  = 0.001f;
-static float   cfg_pid_kd  = 0.0003f;
+// #1727: the FC's compiled gains (flight_computer config.h KP..MAX_CMD), what
+// it flies with nothing stored or a stored set refused; they were RP IV's
+// 0.04 / 0.001 / 0.0003, which the FC dropped at #267, so a rocket never sent
+// a PID config read back gains it was not flying.
+// tests/unit/test_roll_command_wiring.py holds the two together.
+static float   cfg_pid_kp  = 0.12f;
+static float   cfg_pid_ki  = 0.01f;
+static float   cfg_pid_kd  = 0.0f;
 static float   cfg_pid_min = -20.0f;
 static float   cfg_pid_max = 20.0f;
 static bool    cfg_servo_enabled = true;
@@ -8244,12 +8270,31 @@ static void cacheServoConfig(const uint8_t* payload, size_t len)
     }
 }
 
-// Cache PID config to NVS
-static void cachePIDConfig(const uint8_t* payload, size_t len)
+// Cache PID config to NVS. True when cached; the caller relays it to the FC
+// only then.
+static bool cachePIDConfig(const uint8_t* payload, size_t len)
 {
-    if (len < 20) return;
+    if (len < 20) return false;
     PIDConfigData pc;
     memcpy(&pc, payload, sizeof(pc));
+    // #1727, the OUT-computer half. The FC refuses a PID config that is not a
+    // roll tune (a NaN, a negative gain, limits that do not straddle 0) and
+    // keeps flying the previous gains. Refused here too, whole, as the roll
+    // profile and the pyro config are: not cached (the cmd-20 readback, which
+    // both apps adopt on attach) and not relayed. Relayed, it would replace a
+    // good config still queued for the FC (the queue keeps one per command)
+    // while this cache kept the good one, and the readback would show gains
+    // the FC never got.
+    const PidConfigRc rc = pidConfigRc(pc.kp, pc.ki, pc.kd, pc.min_cmd, pc.max_cmd);
+    if (rc != PID_CONFIG_OK)
+    {
+        ESP_LOGE("CFG", "PID config REJECTED (%s): Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f] — "
+                        "not relayed, not cached, not saved. The readback keeps Kp=%.4f "
+                        "Ki=%.4f Kd=%.4f [%.1f,%.1f].",
+                 pidConfigRcName(rc), pc.kp, pc.ki, pc.kd, pc.min_cmd, pc.max_cmd,
+                 cfg_pid_kp, cfg_pid_ki, cfg_pid_kd, cfg_pid_min, cfg_pid_max);
+        return false;
+    }
     cfg_pid_kp = pc.kp; cfg_pid_ki = pc.ki; cfg_pid_kd = pc.kd;
     cfg_pid_min = pc.min_cmd; cfg_pid_max = pc.max_cmd;
     prefs.begin("pid", false);
@@ -8261,6 +8306,38 @@ static void cachePIDConfig(const uint8_t* payload, size_t len)
     prefs.end();
     ESP_LOGI("CFG", "PID config cached: Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f]",
         pc.kp, pc.ki, pc.kd, pc.min_cmd, pc.max_cmd);
+    return true;
+}
+
+// The PID cache and the gain-schedule flag from the OC's NVS ("pid": kp, ki,
+// kd, mn, mx, gs -- what cachePIDConfig() and cmd 22 write). #1727: the five
+// PID values are taken only together and only if the FC would take them
+// (PidConfigGate.h); a stored set it would refuse (older firmware cached
+// anything) keeps the values the cache holds, so the readback never serves
+// gains the FC is not flying.
+static void loadPidCache()
+{
+    prefs.begin("pid", false);
+    const float kp = prefs.getFloat("kp", cfg_pid_kp);
+    const float ki = prefs.getFloat("ki", cfg_pid_ki);
+    const float kd = prefs.getFloat("kd", cfg_pid_kd);
+    const float mn = prefs.getFloat("mn", cfg_pid_min);
+    const float mx = prefs.getFloat("mx", cfg_pid_max);
+    cfg_gain_sched = prefs.getBool("gs", cfg_gain_sched);
+    prefs.end();
+    const PidConfigRc rc = pidConfigRc(kp, ki, kd, mn, mx);
+    if (rc == PID_CONFIG_OK)
+    {
+        cfg_pid_kp = kp; cfg_pid_ki = ki; cfg_pid_kd = kd;
+        cfg_pid_min = mn; cfg_pid_max = mx;
+    }
+    else
+    {
+        ESP_LOGW("CFG", "NVS PID cache refused (%s): Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f] — "
+                        "keeping Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f]",
+                 pidConfigRcName(rc), kp, ki, kd, mn, mx,
+                 cfg_pid_kp, cfg_pid_ki, cfg_pid_kd, cfg_pid_min, cfg_pid_max);
+    }
 }
 
 // Cache roll control config to NVS
@@ -8466,7 +8543,12 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         // Falls back to toggle if no payload (legacy compat).
         bool want_on = (payload_len >= 1) ? (payload[0] != 0)
                                           : !camera_recording_requested;
-        if (want_on != camera_recording_requested || !camera_state_known)
+        if (want_on && cameraCloseHeld())
+        {
+            ESP_LOGW("LORA", "UPLINK Camera START refused: a power-off or reboot is "
+                             "waiting for the camera to close its file (#1708)");
+        }
+        else if (want_on != camera_recording_requested || !camera_state_known)
         {
             camera_state_known = true;   // #825: see the BLE cmd-1 twin
             camera_recording_requested = want_on;
@@ -8827,10 +8909,13 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     }
     else if (cmd == 13 && payload_len >= 20)
     {
-        // PID config from BaseStation: relay to FlightComputer + cache
-                setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
-        cachePIDConfig(payload, payload_len);
-        ESP_LOGI("LORA", "UPLINK PID config queued for RocketComputer");
+        // PID config from BaseStation: cache + relay to FlightComputer, only
+        // a config the FC would take (#1727: cachePIDConfig logs a refusal)
+        if (cachePIDConfig(payload, payload_len))
+        {
+            setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
+            ESP_LOGI("LORA", "UPLINK PID config queued for RocketComputer");
+        }
     }
     else if (cmd == 14 && payload_len >= 1)
     {
@@ -11591,15 +11676,8 @@ void initPeripherals()
         ESP_LOGI("CFG", "NVS Servo cache: bias=%d hz=%d min=%d max=%d",
             cfg_servo_bias1, cfg_servo_hz, cfg_servo_min, cfg_servo_max);
 
-        // Load cached PID config from NVS
-        prefs.begin("pid", false);
-        cfg_pid_kp  = prefs.getFloat("kp",  cfg_pid_kp);
-        cfg_pid_ki  = prefs.getFloat("ki",  cfg_pid_ki);
-        cfg_pid_kd  = prefs.getFloat("kd",  cfg_pid_kd);
-        cfg_pid_min = prefs.getFloat("mn",  cfg_pid_min);
-        cfg_pid_max = prefs.getFloat("mx",  cfg_pid_max);
-        cfg_gain_sched = prefs.getBool("gs", cfg_gain_sched);
-        prefs.end();
+        // Load cached PID config from NVS (#1727: refused whole if the FC would refuse it)
+        loadPidCache();
         ESP_LOGI("CFG", "NVS PID cache: Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f] GS=%s",
             cfg_pid_kp, cfg_pid_ki, cfg_pid_kd, cfg_pid_min, cfg_pid_max,
             cfg_gain_sched ? "ON" : "OFF");
@@ -12238,15 +12316,9 @@ static void setup_oc()
         // initPeripherals() then read the flag with THIS corrupted value as
         // its default, so a rocket that never had cmd 22 pushed reported gain
         // scheduling OFF for the whole session. Same keys and same
-        // current-value defaults as initPeripherals() now.
-        prefs.begin("pid", false);
-        cfg_pid_kp     = prefs.getFloat("kp", cfg_pid_kp);
-        cfg_pid_ki     = prefs.getFloat("ki", cfg_pid_ki);
-        cfg_pid_kd     = prefs.getFloat("kd", cfg_pid_kd);
-        cfg_pid_min    = prefs.getFloat("mn", cfg_pid_min);
-        cfg_pid_max    = prefs.getFloat("mx", cfg_pid_max);
-        cfg_gain_sched = prefs.getBool("gs", cfg_gain_sched);
-        prefs.end();
+        // current-value defaults as initPeripherals() now (one reader since
+        // #1727, which also refuses a stored set the FC would refuse).
+        loadPidCache();
 
         prefs.begin("guid", false);
         cfg_guidance_en = prefs.getBool("en", false);
@@ -12721,6 +12793,10 @@ static void executePowerOff()
 // the camera off or POWER_OFF_CAMERA_WAIT_MS runs out.
 static bool     ota_camera_hold          = false;  // cleared when no reboot is due
 static uint32_t ota_camera_hold_since_ms = 0;
+static bool cameraCloseHeld()
+{
+    return power_off_after_camera || ota_camera_hold;
+}
 static bool holdOtaRestartForCamera()
 {
     if (!ota_camera_hold)
@@ -13610,6 +13686,11 @@ static void loop_oc()
                 ESP_LOGW("BLE", "Camera command refused: rocket is INFLIGHT "
                                 "(the FC cannot receive it until landing) (#1147)");
             }
+            else if (want_on && cameraCloseHeld())
+            {
+                ESP_LOGW("BLE", "Camera START refused: a power-off or reboot is waiting "
+                                "for the camera to close its file (#1708)");
+            }
             else if (want_on != camera_recording_requested || !camera_state_known)
             {
                 // #825: after a boot rail restore the flag is a guess (our
@@ -14403,9 +14484,19 @@ static void loop_oc()
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= 20)
             {
-                                setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
-                cachePIDConfig(payload, plen);
-                ESP_LOGI("BLE", "PID config queued for RocketComputer");
+                // #1727: cached and relayed only if the FC would take it.
+                if (cachePIDConfig(payload, plen))
+                {
+                    setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
+                    ESP_LOGI("BLE", "PID config queued for RocketComputer");
+                }
+                else
+                {
+                    // The apps write what they sent into their copy of the
+                    // rocket's config before any answer; the readback puts
+                    // back what the rocket holds.
+                    config_readback_dirty = true;
+                }
             }
         }
         else if (ble_cmd == 14)

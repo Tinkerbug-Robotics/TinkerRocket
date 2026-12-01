@@ -183,7 +183,16 @@ commands snapshot their config payload at enqueue time (so a later push cannot c
 an in-flight one), a repeated command id replaces the queued payload in place rather
 than flooding the queue (self-applying settings sliders stay bounded), and pyro test
 commands jump to the front so a manual test keeps its immediacy instead of waiting
-behind a profile sync. One idle poll is served between commands so the FC's dedup
+behind a profile sync. The two halves of an on/off setting (roll control, the gain
+schedule, guidance and the camera) count as one command there (#1708): a tap takes the
+queued tap of that setting out, whichever half it was, and goes to the tail, so the FC
+gets the last choice after everything queued before it (a guidance config carries an
+enable byte too). Keyed on the id alone, the 11-18 review's host model of this queue
+showed taps off, on, off with the rail off leaving the FC on, saved to its NVS, while
+the readback said off (not run on a board). The start and stop of a sequence (the sim,
+the ground test, a servo test) stay apart, and a camera start is refused while a
+power-off or OTA reboot waits for the camera to close its file, or it would replace
+their stop. One idle poll is served between commands so the FC's dedup
 filter sees a reset edge between back-to-back identical ids. A fourth quirk is from
 #1116: the two commands that end an FC OTA image session (finish, abort) have two slots
 held in reserve, because they are the FC's only way out of its flipped, slave-RX image
@@ -195,7 +204,11 @@ works by design — the whole sync drains in order once the FC boots.
 
 Two configs are checked here before they are queued, so a bad one never reaches the
 FC's NVS: the roll profile (#1115, `RollProfileGate.h`) and the pyro channel config
-(#1775, `PyroConfigGate.h`, command 34). A pyro config with an enabled channel that
+(#1775, `PyroConfigGate.h`, command 34). So is the roll PID config (#1727,
+`PidConfigGate.h`, command 13): one the FC would refuse is neither relayed nor cached,
+the app is sent the readback again, and a stored cache the FC would refuse is not
+loaded at boot. The cache starts from the FC's compiled gains, which the FC flies with
+none stored. A pyro config with an enabled channel that
 cannot fire when needed is refused whole. Neither the OC's cache nor its NVS takes it,
 and the pyro readback is re-sent, so the app's tiles show what the rocket holds. The FC
 checks it again on its own apply path (see the flight computer doc's Pyro section).
