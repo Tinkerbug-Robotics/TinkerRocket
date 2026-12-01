@@ -319,6 +319,15 @@ struct RocketConfig {
     var pyro4Enabled: Bool = false
     var pyro4TriggerMode: UInt8 = 0
     var pyro4TriggerValue: Float = 0.0
+    /// Each channel's tilt lockout, whole degrees (config_pyro "p<n>t", or
+    /// the last cmd 34 mirrored here).  nil = not reported: the readback
+    /// carries it only for a channel in an ascent mode (2/3), and firmware
+    /// from before the ascent modes never.  Once known it is kept until the
+    /// next report of it, never reset; RocketProfile holds the editable copy.
+    var pyro1MaxTiltDeg: UInt8? = nil
+    var pyro2MaxTiltDeg: UInt8? = nil
+    var pyro3MaxTiltDeg: UInt8? = nil
+    var pyro4MaxTiltDeg: UInt8? = nil
 
     // MARK: - #915 config report
     // nil in all three cases means "this rocket does not report it", which is
@@ -347,6 +356,19 @@ struct RocketConfig {
     var pyroStoredOnFlightComputer: Bool? = nil
     /// True when the pyro tiles show what the flight computer will fire on.
     var pyroIsFlightComputerSourced: Bool { pyroSource == .flightComputer }
+
+    /// The four channels as sendPyroConfig and PyroTriggerRule take them.  A
+    /// tilt lockout not reported (`pyroNMaxTiltDeg` nil) is
+    /// `fallbackTilt(channel 1-4)`: a recovery channel's, which the rocket
+    /// neither reads nor reports, still has to be sent.
+    func pyroChannels(fallbackTilt: (Int) -> UInt8) -> [PyroChannelConfig] {
+        [
+            (pyro1Enabled, pyro1TriggerMode, pyro1TriggerValue, pyro1MaxTiltDeg ?? fallbackTilt(1)),
+            (pyro2Enabled, pyro2TriggerMode, pyro2TriggerValue, pyro2MaxTiltDeg ?? fallbackTilt(2)),
+            (pyro3Enabled, pyro3TriggerMode, pyro3TriggerValue, pyro3MaxTiltDeg ?? fallbackTilt(3)),
+            (pyro4Enabled, pyro4TriggerMode, pyro4TriggerValue, pyro4MaxTiltDeg ?? fallbackTilt(4)),
+        ]
+    }
 
     /// True when `cameraType` is the mode the flight computer will drive
     /// (#1472) — the only camera type the profile may adopt.

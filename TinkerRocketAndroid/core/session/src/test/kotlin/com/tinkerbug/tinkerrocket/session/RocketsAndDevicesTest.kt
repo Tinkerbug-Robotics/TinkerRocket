@@ -511,6 +511,11 @@ class ConfigGroupsTest {
         "pyro4Enabled" to (ConfigGroup.PYRO to { p -> p.copy(pyro4Enabled = true) }),
         "pyro4TriggerMode" to (ConfigGroup.PYRO to { p -> p.copy(pyro4TriggerMode = 1) }),
         "pyro4TriggerValue" to (ConfigGroup.PYRO to { p -> p.copy(pyro4TriggerValue = 3f) }),
+        // cmd 34's tail: the ascent channels' tilt lockouts.
+        "pyro1MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro1MaxTiltDeg = 30) }),
+        "pyro2MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro2MaxTiltDeg = 30) }),
+        "pyro3MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro3MaxTiltDeg = 30) }),
+        "pyro4MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro4MaxTiltDeg = 30) }),
     )
 
     private val base = RocketProfile.makeDefault("base", 0)

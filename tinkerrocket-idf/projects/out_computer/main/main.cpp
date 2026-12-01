@@ -1981,6 +1981,8 @@ static bool settleStagedAntenna(const AntennaOffsetConfigData& reported, Antenna
 static bool    cfg_pyro_enabled[4]      = { false, false, false, false };
 static uint8_t cfg_pyro_trigger_mode[4] = { 0, 0, 0, 0 };
 static float   cfg_pyro_trigger_value[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+// The ascent channels' tilt lockouts (PyroConfigFrame's tail), deg; 0 = not set.
+static uint8_t cfg_pyro_max_tilt[4]      = { 0, 0, 0, 0 };
 // #1231: the cache as the wire struct, so it can be compared byte-for-byte
 // against the FC's reported copy and fed to the same readback builder.
 static PyroConfigData pyroCacheAsData()
@@ -1991,6 +1993,12 @@ static PyroConfigData pyroCacheAsData()
     c.ch3_enabled = cfg_pyro_enabled[2] ? 1U : 0U; c.ch3_trigger_mode = cfg_pyro_trigger_mode[2]; c.ch3_trigger_value = cfg_pyro_trigger_value[2];
     c.ch4_enabled = cfg_pyro_enabled[3] ? 1U : 0U; c.ch4_trigger_mode = cfg_pyro_trigger_mode[3]; c.ch4_trigger_value = cfg_pyro_trigger_value[3];
     return c;
+}
+static PyroAscentConfigData pyroAscentCacheAsData()
+{
+    PyroAscentConfigData a = {};
+    for (int i = 0; i < 4; ++i) a.max_tilt_deg[i] = cfg_pyro_max_tilt[i];
+    return a;
 }
 // "e/m/v e/m/v e/m/v e/m/v", the shape the FC's own [PYRO CFG] line uses.
 static void formatPyroCfg(char* buf, size_t n, const PyroConfigData& c)
@@ -2271,6 +2279,9 @@ static bool             fc_config_report_has_antenna = false;
 // False for a v1-v4 report, which has no `guidance_tilt` — its zeros are not
 // limits the FC holds, so no config_tilt frame is sent for it.
 static bool             fc_config_report_has_guidance_tilt = false;
+// False for a v1-v5 report, which has no `pyro_ascent` — such an FC refuses
+// the ascent modes, so it holds no tilt lockout to show.
+static bool             fc_config_report_has_pyro_ascent = false;
 // #1149 item 3: the same treatment last_query_cfg got, for the same reason.
 // This 209-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
 // prio 6) and was read field-by-field by loop_oc (core 1, prio 5) through a
@@ -2282,7 +2293,8 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
                                                     bool* has_pyro_out = nullptr,
                                                     bool* has_camera_out = nullptr,
                                                     bool* has_antenna_out = nullptr,
-                                                    bool* has_guidance_tilt_out = nullptr)
+                                                    bool* has_guidance_tilt_out = nullptr,
+                                                    bool* has_pyro_ascent_out = nullptr)
 {
     portENTER_CRITICAL(&fc_config_report_mux);
     const ConfigReportData snap = fc_config_report;
@@ -2291,12 +2303,14 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     const bool has_camera = fc_config_report_has_camera;
     const bool has_antenna = fc_config_report_has_antenna;
     const bool has_guidance_tilt = fc_config_report_has_guidance_tilt;
+    const bool has_pyro_ascent = fc_config_report_has_pyro_ascent;
     portEXIT_CRITICAL(&fc_config_report_mux);
     if (valid_out) *valid_out = valid;
     if (has_pyro_out) *has_pyro_out = has_pyro;
     if (has_camera_out) *has_camera_out = has_camera;
     if (has_antenna_out) *has_antenna_out = has_antenna;
     if (has_guidance_tilt_out) *has_guidance_tilt_out = has_guidance_tilt;
+    if (has_pyro_ascent_out) *has_pyro_ascent_out = has_pyro_ascent;
     return snap;
 }
 static volatile bool    fc_config_report_dirty = false;
@@ -5571,7 +5585,8 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         // + the live deployment configuration), which is a prefix of v3
         // (#1472, 194 bytes: + the camera type), which is a prefix of v4
         // (201 bytes: + the GNSS antenna offset), which is a prefix of v5
-        // (209 bytes: + the guidance tilt limits), so an older sender is still
+        // (209 bytes: + the guidance tilt limits), which is a prefix of v6
+        // (213 bytes: + the ascent tilt lockouts), so an older sender is still
         // accepted — with nothing to serve for the blocks it lacks — rather
         // than refused.  The FC image is relayed through the OC, so an OC
         // updated ahead of its FC is the normal OTA order; refusing an older
@@ -5581,6 +5596,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         constexpr size_t kV2Bytes   = offsetof(ConfigReportData, camera_type);
         constexpr size_t kV3Bytes   = offsetof(ConfigReportData, antenna);
         constexpr size_t kV4Bytes   = offsetof(ConfigReportData, guidance_tilt);
+        constexpr size_t kV5Bytes   = offsetof(ConfigReportData, pyro_ascent);
         constexpr size_t kVersionAt = offsetof(ConfigReportData, version);
         const uint8_t ver = (payload_len > kVersionAt) ? payload[kVersionAt] : 0xFF;
         ConfigReportData incoming = {};
@@ -5588,9 +5604,19 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         bool has_camera = false;
         bool has_antenna = false;
         bool has_guidance_tilt = false;
+        bool has_pyro_ascent = false;
         if (ver == ConfigReportData::VERSION && payload_len >= sizeof(ConfigReportData))
         {
             memcpy(&incoming, payload, sizeof(incoming));
+            has_pyro = true;
+            has_camera = true;
+            has_antenna = true;
+            has_guidance_tilt = true;
+            has_pyro_ascent = true;
+        }
+        else if (ver == 5U && payload_len >= kV5Bytes)
+        {
+            memcpy(&incoming, payload, kV5Bytes);   // pyro_ascent stays zeroed, and is never served
             has_pyro = true;
             has_camera = true;
             has_antenna = true;
@@ -5652,6 +5678,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         fc_config_report_has_camera = has_camera;
         fc_config_report_has_antenna = has_antenna;
         fc_config_report_has_guidance_tilt = has_guidance_tilt;
+        fc_config_report_has_pyro_ascent = has_pyro_ascent;
         portEXIT_CRITICAL(&fc_config_report_mux);
         if (changed) fc_config_report_dirty = true;
 
@@ -5668,16 +5695,27 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         {
             static bool diverged = false;
             const PyroConfigData cache = pyroCacheAsData();
-            const bool differs = memcmp(&cache, &incoming.pyro, sizeof(cache)) != 0;
+            // The tilt lockouts count only where both sides have them: a v5
+            // FC has none, and refuses every ascent channel anyway.
+            const PyroAscentConfigData asc_cache = pyroAscentCacheAsData();
+            const bool differs = memcmp(&cache, &incoming.pyro, sizeof(cache)) != 0 ||
+                                 (has_pyro_ascent &&
+                                  memcmp(&asc_cache, &incoming.pyro_ascent, sizeof(asc_cache)) != 0);
             if (differs && (!diverged || changed))
             {
                 char fc_s[64], oc_s[64];
                 formatPyroCfg(fc_s, sizeof(fc_s), incoming.pyro);
                 formatPyroCfg(oc_s, sizeof(oc_s), cache);
                 ESP_LOGW("CFG", "FC deployment config differs from OC cache — "
-                                "FC(%s)=[%s] OC=[%s]; the app is shown the FC's",
+                                "FC(%s)=[%s] tilt=[%u %u %u %u] OC=[%s] tilt=[%u %u %u %u]; "
+                                "the app is shown the FC's",
                          (incoming.flags & (1U << ConfigReportData::F_PYRO_FROM_NVS)) ? "nvs" : "dflt",
-                         fc_s, oc_s);
+                         fc_s,
+                         (unsigned)incoming.pyro_ascent.max_tilt_deg[0], (unsigned)incoming.pyro_ascent.max_tilt_deg[1],
+                         (unsigned)incoming.pyro_ascent.max_tilt_deg[2], (unsigned)incoming.pyro_ascent.max_tilt_deg[3],
+                         oc_s,
+                         (unsigned)asc_cache.max_tilt_deg[0], (unsigned)asc_cache.max_tilt_deg[1],
+                         (unsigned)asc_cache.max_tilt_deg[2], (unsigned)asc_cache.max_tilt_deg[3]);
             }
             else if (!differs && diverged)
             {
@@ -7817,12 +7855,23 @@ static CameraReadback cameraReadback()
 // but the boot-time rail restore (#825) is one path where rail state and
 // cache disagree for a moment — and "FC not running" must never be served
 // as "FC confirms".
+//
+// Staging / air start: an ascent channel (p<n>m 2 or 3) also carries its tilt
+// lockout, "p<n>t" (whole degrees), from the same source as the rest of the
+// channel, and its delay to 0.01 s (a recovery channel's stays at 0.1). Only
+// for ascent channels: the frame is already near the notify size, and a
+// recovery channel has no use for one. An app that predates the ascent modes
+// ignores the key.
 static void sendPyroConfigReadback()
 {
-    bool valid = false, has_pyro = false;
-    const ConfigReportData r = snapshotConfigReport(&valid, &has_pyro);
+    bool valid = false, has_pyro = false, has_pyro_ascent = false;
+    const ConfigReportData r = snapshotConfigReport(&valid, &has_pyro, nullptr, nullptr, nullptr,
+                                                    &has_pyro_ascent);
     const bool from_fc = pwr_pin_on && valid && has_pyro;
     const PyroConfigData c = from_fc ? r.pyro : pyroCacheAsData();
+    // A v5 FC has no tilt lockouts, and refuses every ascent mode: zero.
+    const PyroAscentConfigData a = from_fc ? (has_pyro_ascent ? r.pyro_ascent : PyroAscentConfigData{})
+                                           : pyroAscentCacheAsData();
     const uint8_t en[4]   = { c.ch1_enabled,       c.ch2_enabled,
                               c.ch3_enabled,       c.ch4_enabled };
     const uint8_t mode[4] = { c.ch1_trigger_mode,  c.ch2_trigger_mode,
@@ -7833,10 +7882,15 @@ static void sendPyroConfigReadback()
     static const char* PE_KEYS[4] = { "p1e", "p2e", "p3e", "p4e" };
     static const char* PM_KEYS[4] = { "p1m", "p2m", "p3m", "p4m" };
     static const char* PV_KEYS[4] = { "p1v", "p2v", "p3v", "p4v" };
+    static const char* PT_KEYS[4] = { "p1t", "p2t", "p3t", "p4t" };
     for (int i = 0; i < 4; ++i) {
+        const bool ascent = pyroTriggerIsAscent(mode[i]);
         p += ",\""; p += PE_KEYS[i]; p += "\":"; p += en[i] ? "true" : "false";
         p += ",\""; p += PM_KEYS[i]; p += "\":"; p += itos(mode[i]);
-        p += ",\""; p += PV_KEYS[i]; p += "\":"; p += fmtf(val[i], 1);
+        p += ",\""; p += PV_KEYS[i]; p += "\":"; p += fmtf(val[i], ascent ? 2 : 1);
+        if (ascent) {
+            p += ",\""; p += PT_KEYS[i]; p += "\":"; p += itos(a.max_tilt_deg[i]);
+        }
     }
     p += ",\"src\":\""; p += from_fc ? "fc" : "oc"; p += "\"";
     if (from_fc) {
@@ -10478,11 +10532,19 @@ static void loadCachedPeripheralConfigFromNvs()
             cfg_pyro_trigger_mode[i]  = mode[i];
             cfg_pyro_trigger_value[i] = val[i];
         }
+        // The ascent tilt lockouts, in their own key beside "cfg" (as the FC
+        // keeps them). A record from before the ascent modes has none.
+        PyroConfigFrame nvs_frame = pyroConfigFrame(pcfg);
+        if (prefs.getBytesLength("asc") == sizeof(PyroAscentConfigData))
+        {
+            prefs.getBytes("asc", &nvs_frame.ascent, sizeof(nvs_frame.ascent));
+            for (int i = 0; i < 4; ++i) cfg_pyro_max_tilt[i] = nvs_frame.ascent.max_tilt_deg[i];
+        }
         // #1775: kept as stored. The cache is the last config this OC relayed,
         // and only the rail-off readback and the overlap warning read it; the
         // FC flies its own copy, whose pad health bit reads BAD for a channel
         // like this.
-        const PyroConfigVerdict nvs_verdict = pyroConfigCheck(pcfg);
+        const PyroConfigVerdict nvs_verdict = pyroConfigCheck(nvs_frame);
         if (nvs_verdict.rc != PYRO_CFG_OK)
         {
             ESP_LOGW("CFG", "NVS Pyro: channel %u fails the trigger check (%s); the FC refuses such a config",
@@ -10490,11 +10552,13 @@ static void loadCachedPeripheralConfigFromNvs()
         }
     }
     prefs.end();
-    ESP_LOGI("CFG", "NVS Pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+    ESP_LOGI("CFG", "NVS Pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  tilt=[%u %u %u %u]",
              cfg_pyro_enabled[0], cfg_pyro_trigger_mode[0], (double)cfg_pyro_trigger_value[0],
              cfg_pyro_enabled[1], cfg_pyro_trigger_mode[1], (double)cfg_pyro_trigger_value[1],
              cfg_pyro_enabled[2], cfg_pyro_trigger_mode[2], (double)cfg_pyro_trigger_value[2],
-             cfg_pyro_enabled[3], cfg_pyro_trigger_mode[3], (double)cfg_pyro_trigger_value[3]);
+             cfg_pyro_enabled[3], cfg_pyro_trigger_mode[3], (double)cfg_pyro_trigger_value[3],
+             (unsigned)cfg_pyro_max_tilt[0], (unsigned)cfg_pyro_max_tilt[1],
+             (unsigned)cfg_pyro_max_tilt[2], (unsigned)cfg_pyro_max_tilt[3]);
 }
 
 // The memory bus (SPI2): the NAND's, and on the mini the radio's too (#1484).
@@ -14724,13 +14788,18 @@ static void loop_oc()
 #endif
         else if (ble_cmd == 34)
         {
-            // Pyro config: 4 × {enabled:1, mode:1, value:4f} = 24 bytes
+            // Pyro config: PyroConfigFrame = 4 × {enabled:1, mode:1, value:4f}
+            // (24 bytes), then the ascent channels' tilt lockouts (4 × u8). An
+            // app that predates the ascent modes sends the 24 bytes; the tail
+            // is zero-filled, which refuses an ascent channel (it has none to
+            // send) and leaves a recovery channel as it was.
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= sizeof(PyroConfigData)) {
-                PyroConfigData pcfg;
-                memcpy(&pcfg, payload, sizeof(pcfg));
-                const PyroConfigVerdict verdict = pyroConfigCheck(pcfg);
+                PyroConfigFrame frame = {};
+                memcpy(&frame, payload, plen < sizeof(frame) ? plen : sizeof(frame));
+                const PyroConfigData& pcfg = frame.config;
+                const PyroConfigVerdict verdict = pyroConfigCheck(frame);
                 if (verdict.rc != PYRO_CFG_OK) {
                     // #1775: refuse it HERE, so the bad config reaches neither this
                     // cache, this NVS nor the FC (which checks it again). REFUSE,
@@ -14739,12 +14808,16 @@ static void loop_oc()
                     // readback is re-sent now: the tiles then show what the rocket
                     // holds, from the FC's report or this cache.
                     ESP_LOGW("BLE", "Pyro config REFUSED (channel %u: %s), not relayed or saved: "
-                                    "ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+                                    "ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  "
+                                    "tilt=[%u %u %u %u] (%u-byte frame)",
                              (unsigned)verdict.channel, pyroConfigRcName(verdict.rc),
                              pcfg.ch1_enabled, pcfg.ch1_trigger_mode, (double)pcfg.ch1_trigger_value,
                              pcfg.ch2_enabled, pcfg.ch2_trigger_mode, (double)pcfg.ch2_trigger_value,
                              pcfg.ch3_enabled, pcfg.ch3_trigger_mode, (double)pcfg.ch3_trigger_value,
-                             pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value);
+                             pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value,
+                             (unsigned)frame.ascent.max_tilt_deg[0], (unsigned)frame.ascent.max_tilt_deg[1],
+                             (unsigned)frame.ascent.max_tilt_deg[2], (unsigned)frame.ascent.max_tilt_deg[3],
+                             (unsigned)plen);
                     sendPyroConfigReadback();
                 } else {
                     const uint8_t en[4]   = { pcfg.ch1_enabled,      pcfg.ch2_enabled,
@@ -14757,20 +14830,26 @@ static void loop_oc()
                         cfg_pyro_enabled[i]       = en[i];
                         cfg_pyro_trigger_mode[i]  = mode[i];
                         cfg_pyro_trigger_value[i] = val[i];
+                        cfg_pyro_max_tilt[i]      = frame.ascent.max_tilt_deg[i];
                     }
-                    // Queue for FC via I2C
-                    setPendingCommandWithConfig(PYRO_CONFIG_PENDING, PYRO_CONFIG_MSG, &pcfg, sizeof(pcfg));
-                    // Persist to NVS
+                    // Queue for FC via I2C: the whole 28-byte frame
+                    setPendingCommandWithConfig(PYRO_CONFIG_PENDING, PYRO_CONFIG_MSG, &frame, sizeof(frame));
+                    // Persist to NVS: "cfg" stays the 24-byte record older
+                    // firmware reads; the tilt lockouts go in their own key.
                     Preferences prefs;
                     prefs.begin("pyro", false);
                     size_t written = prefs.putBytes("cfg", &pcfg, sizeof(pcfg));
+                    written += prefs.putBytes("asc", &frame.ascent, sizeof(frame.ascent));
                     prefs.end();
-                    ESP_LOGI("BLE", "Pyro config: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f (NVS wrote %u bytes)",
+                    ESP_LOGI("BLE", "Pyro config: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  "
+                                    "tilt=[%u %u %u %u] (%u-byte app frame, NVS wrote %u bytes)",
                              pcfg.ch1_enabled, pcfg.ch1_trigger_mode, (double)pcfg.ch1_trigger_value,
                              pcfg.ch2_enabled, pcfg.ch2_trigger_mode, (double)pcfg.ch2_trigger_value,
                              pcfg.ch3_enabled, pcfg.ch3_trigger_mode, (double)pcfg.ch3_trigger_value,
                              pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value,
-                             (unsigned)written);
+                             (unsigned)frame.ascent.max_tilt_deg[0], (unsigned)frame.ascent.max_tilt_deg[1],
+                             (unsigned)frame.ascent.max_tilt_deg[2], (unsigned)frame.ascent.max_tilt_deg[3],
+                             (unsigned)plen, (unsigned)written);
                 }
             } else {
                 ESP_LOGW("BLE", "Pyro config: payload too short (%u < %u)",

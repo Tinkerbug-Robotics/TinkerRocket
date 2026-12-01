@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -380,7 +381,8 @@ public object PreflightChecklist {
         if (p.pyro4Enabled) add(4)
     }
 
-    /** `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent. */
+    /** `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent
+     *  (2 and 3, time after launch / burnout, are ascent events). */
     private const val TRIGGER_ALTITUDE_ON_DESCENT = 1
 
     private fun triggerModeOf(p: RocketProfile, channel: Int): Int = when (channel) {
@@ -406,10 +408,15 @@ public object PreflightChecklist {
      * quorum (#257). Advisory only — never a block (the quiet-advisory rule).
      * Null when no channel is enabled: "no deployment configured" is a
      * different statement, and the pyro checklist items already say it.
+     *
+     * An ascent channel (time after launch / burnout: staging, air start) is
+     * not a deployment: it fires before apogee or not at all, so it neither
+     * clears the advisory nor counts as a deployment channel.
      */
     public fun deploymentRedundancyAdvisory(p: RocketProfile?): String? {
         val profile = p ?: return null
         val channels = enabledPyroChannels(profile)
+            .filterNot { PyroTriggerRule.isAscent(triggerModeOf(profile, it)) }
         if (channels.isEmpty()) return null
         if (channels.any { triggerModeOf(profile, it) != TRIGGER_ALTITUDE_ON_DESCENT }) return null
         return "Every enabled deployment channel fires on altitude. If the barometer and GNSS are both lost the rocket has no way to release its main — add a time-after-apogee channel so one failure is not the whole recovery."

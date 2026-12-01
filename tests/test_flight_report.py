@@ -1298,6 +1298,172 @@ def test_imu_rate_reads_in_the_apps_words() -> None:
     assert rate(960, False) == "1k (960 Hz)"
 
 
+# ---------------------------------------------------------------------------
+# Staging and air start
+#
+# Pyro trigger modes 2 (seconds after launch) and 3 (seconds after the first
+# burnout) fire a motor igniter or a separation charge on the way up, never
+# after apogee. The report used to take the first pyro fire as the ejection, and
+# the first jolt after burnout as the charge, so a staged flight's separation or
+# sustainer lighting would have been its ejection. No log small enough for the
+# repo flew one, so these set a channel's mode in the sample flight's own
+# settings frames, fire it, and draw the jolt or the burn into its IMU.
+# ---------------------------------------------------------------------------
+
+
+def _set_pyro(flight, ch: int, mode: int, value: float) -> None:
+    """Enable pyro `ch` in every settings frame the log carries, at `mode` and `value`."""
+    import struct
+
+    frames = flight.config["flight_settings_frames"]
+    at = 76 + (ch - 1) * 6
+    for i, raw in enumerate(frames):
+        frames[i] = raw[:at] + struct.pack("<BBf", 1, mode, value) + raw[at + 6:]
+
+
+def _push(flight, lo: float, hi: float, x_g: float) -> None:
+    """Body X reads `x_g` from `lo` to `hi` s, the other axes 0, on both parts."""
+    g = 9.80665
+    for r in flight.records["ISM6HG256"]:
+        s = (r["time_us"] - flight.t0_us) / 1e6
+        if lo <= s <= hi:
+            r["low_acc_x"] = r["high_acc_x"] = x_g * g
+            r["low_acc_y"] = r["high_acc_y"] = r["low_acc_z"] = r["high_acc_z"] = 0.0
+
+
+def _staged(fire_after_burnout: float = 0.5):
+    """The sample flight with pyro 3 set for staging and fired as set: its fired
+    bit rises the 0.2 s pulse after the fire. Returns (flight, before, fired)."""
+    from flight_report import events
+    from flight_report.flight import Flight
+
+    whole = Flight.from_bin(SAMPLE_BIN)
+    whole.load()
+    before = events.measured(whole)
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    _set_pyro(flight, 3, 3, fire_after_burnout)
+    fired = _fire(flight, 3, before["burnout"] + fire_after_burnout + 0.2) - 0.2
+    return flight, before, fired
+
+
+def test_a_separation_charge_is_not_the_ejection() -> None:
+    """Pyro 3 set for staging separates the stages 0.5 s after burnout: a 25 g shock.
+
+    The ejection stays with the sample flight's motor ejection, its coast time
+    and hint with it. The card shows the staging fire where it fired, the
+    deployment section says what it was set for, and nothing warns. The same fire
+    on a channel set for recovery is still taken as the ejection: the mode is
+    what makes the difference.
+    """
+    from flight_report import events
+    from flight_report.flight import Flight
+    from flight_report.modules import deployment
+    from flight_report.summary import compute_summary
+
+    flight, before, fired = _staged()
+    _push(flight, fired + 0.010, fired + 0.020, -25.0)
+
+    ev = events.measured(flight)
+    assert ev["ejection"] == before["ejection"], "the separation was taken for the ejection"
+    assert ev["burnout"] == before["burnout"]
+    assert events.ejection_channel(flight) is None
+    assert events.ascent_modes(flight) == {3: 3}
+    (a,) = events.ascent_events(flight)
+    assert a["kind"] == "staging" and a["fired"] == pytest.approx(fired)
+    assert a["lit"] is None and a["out"] is None
+    assert events.phase_at(flight, fired + 0.015) == "at staging"
+
+    cells = {c["label"]: c for c in compute_summary(flight)}
+    assert cells["Staging"]["q"].value == pytest.approx(fired - ev["launch"])
+    assert cells["Staging"]["hint"] == "pyro 3 firing, set for 0.50 s after burnout · no thrust after it"
+    assert cells["Coast time"]["q"].value == pytest.approx(before["ejection"] - before["burnout"])
+    assert cells["Coast time"]["hint"] == "burnout to ejection, found in the accelerometer"
+    assert cells["Burn time"]["hint"] == "first motion to thrust ending"
+
+    result = deployment.analyze(flight)
+    assert result.metrics["Pyro 3"] == f"fired at {fired:.2f} s (staging, set for 0.50 s after burnout)"
+    assert not [w for w in result.warnings if "Pyro 3" in w]
+
+    # The same fire and shock, on a channel set for recovery: the ejection.
+    recovery = Flight.from_bin(SAMPLE_BIN)
+    recovery.load()
+    _fire(recovery, 3, before["burnout"] + 0.7)
+    _push(recovery, fired + 0.010, fired + 0.020, -25.0)
+    assert events.measured(recovery)["ejection"] == pytest.approx(fired)
+    assert events.ejection_channel(recovery) == 3
+
+
+def test_a_sustainer_lighting_is_not_the_ejection_and_the_coast_starts_at_its_burnout() -> None:
+    """Pyro 3 lights a sustainer 0.5 s after burnout: a 12 g kick and 2 s at 3 g.
+
+    The kick clears both of the charge search's bars, so the search starts
+    once the sustainer has burned out. The ejection stays with the motor
+    ejection; the coast is counted from the sustainer's burnout, and the card
+    says so. The burn reads "under thrust" and its end "at burnout".
+    """
+    from flight_report import events
+    from flight_report.summary import compute_summary
+
+    flight, before, fired = _staged()
+    lit, out = fired + 0.30, fired + 2.30
+    _push(flight, lit, out, 3.0)
+    _push(flight, lit, lit + 0.010, 12.0)
+
+    ev = events.measured(flight)
+    assert ev["ejection"] == before["ejection"], "the sustainer lighting was taken for the ejection"
+    assert ev["burnout"] == before["burnout"], "the first motor's burnout is still the burnout"
+    (a,) = events.ascent_events(flight)
+    assert a["lit"] == pytest.approx(lit, abs=0.003)
+    assert a["out"] == pytest.approx(out, abs=0.003)
+
+    assert events.phase_at(flight, fired + 0.1) == "at staging"
+    assert events.phase_at(flight, fired + 1.5) == "under thrust"
+    assert events.phase_at(flight, a["out"] + 0.01) == "at burnout"
+    assert events.phase_at(flight, a["out"] + 1.0) == "in coast"
+
+    cells = {c["label"]: c for c in compute_summary(flight)}
+    assert cells["Burn time"]["hint"] == "first motion to the first motor's burnout"
+    assert cells["Staging"]["hint"] == (f"pyro 3 firing, set for 0.50 s after burnout · "
+                                        f"thrust after it until {a['out'] - ev['launch']:.2f} s")
+    assert cells["Coast time"]["q"].value == pytest.approx(before["ejection"] - a["out"])
+    assert cells["Coast time"]["hint"] == "last burnout to ejection, found in the accelerometer"
+
+
+def test_an_air_start_the_flight_computer_held_is_a_warning_not_a_time() -> None:
+    """Pyro 4 set for an air start 1 s after launch, which never fired.
+
+    The flight computer holds one when a lockout trips (tilt, height, climb,
+    apogee, a resumed flight). No cell on the card, since it has no time; the
+    deployment section says what it was set for and warns, naming the
+    lockouts, as it warns for a deployment that did not fire.
+    """
+    from flight_report import events
+    from flight_report.flight import Flight
+    from flight_report.modules import deployment
+    from flight_report.summary import compute_summary
+
+    whole = Flight.from_bin(SAMPLE_BIN)
+    whole.load()
+    before = events.measured(whole)
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    _set_pyro(flight, 4, 2, 1.0)
+
+    assert events.measured(flight) == before
+    (a,) = events.ascent_events(flight)
+    assert a["kind"] == "air start" and a["fired"] is None
+    assert not [c for c in compute_summary(flight) if c["label"].startswith("Air start")]
+
+    result = deployment.analyze(flight)
+    assert result.metrics["Pyro 4"] == ("enabled but did not fire "
+                                        "(air start, set for 1.00 s after launch; NO continuity)")
+    (warning,) = [w for w in result.warnings if w.startswith("Pyro 4")]
+    assert "tilt lockout" in warning and "15 m" in warning and "not connected" in warning
+
+
 def test_flight_settings_frame_decodes_every_version() -> None:
     """The decoder reads what a frame's length covers and nothing more.
 
