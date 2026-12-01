@@ -14185,7 +14185,7 @@
 				)
 			)
 		)
-		(property "Value" "10 k"
+		(property "Value" "5.11 k"
 			(at 276.225 133.35 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -14228,7 +14228,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0710KL"
+		(property "MPN" "RC0402FR-075K11L"
 			(at 272.415 133.35 0)
 			(hide yes)
 			(show_name no)
@@ -18971,7 +18971,7 @@
 				)
 			)
 		)
-		(property "Value" "10 k"
+		(property "Value" "5.11 k"
 			(at 264.795 133.985 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19014,7 +19014,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0710KL"
+		(property "MPN" "RC0402FR-075K11L"
 			(at 260.985 133.985 0)
 			(hide yes)
 			(show_name no)

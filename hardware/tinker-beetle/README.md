@@ -591,6 +591,14 @@ part numbers changed: every footprint, pad and net is the same, so the layout ne
   `L12`'s 74 ohm, inside its 2 % tolerance. This is the one point where the L1 path departs from
   the AT2659S data sheet and from the PX100 carrier.
 
+**2026-11-30: LED colors and LED resistors** (owner). `D7` (PPS) is white XL-1005UWC, `D10` (`IND_1`)
+blue XL-1005UBC and `D11` (`IND_2`) red NCD0402R1, the red LED the Mantis and LoRa use; `D6` and `D8`
+stay green. All five series resistors (`R65`, `R66`, `R68`, `R70`, `R71`) go from 10 k to 5.11 k, the
+board's other common value, which about doubles each LED's current: roughly 0.15 mA for the InGaN
+colors and 0.3 mA for the red from 3.3 V (estimates from typical forward voltages, not measured).
+The 11-27 note above was wrong about `D11`: its color does not matter for the GPIO45 strap. GPIO45
+drives the anode through `R71` and the cathode goes to GND, so the LED can only pull the pin down.
+
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
 silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the
 board from one place and cannot drift from the documentation.
