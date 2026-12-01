@@ -823,3 +823,56 @@ TEST_F(ServoControlTest, NonFiniteSpeedKeepsTheLastScheduledGains) {
     servo.controlWithGainSchedule(10.0f, std::numeric_limits<float>::infinity());
     EXPECT_NEAR(servo.getRollCmdDeg(), scheduled, 1e-4f);
 }
+
+// ---------- #1727: a non-finite fin command is neutral, not an end stop ----------
+// A NaN passed every clamp on the way to the servo (constrain() is a ternary on
+// < and >), and the float-to-int cast in usFromFinDeg turned it into an end
+// stop: on the P4, INT_MAX, which wraps negative and saturates every servo to
+// its minimum pulse; on this host, 0, the minimum pulse plus the bias.  Either
+// way a full deflection for as long as the command stays NaN.
+
+TEST(ServoControlNonFinite, ANanOrInfiniteFinAngleIsNeutralOnEveryServo) {
+    // Biases on every servo and an asymmetric fin calibration, so neutral is
+    // neither the pulse midpoint nor the same pulse on every servo.
+    TR_ServoControl s{1, 2, 3, 4,
+                      10, -10, 20, 0,
+                      50, 1000, 2000,
+                      KP, KI, KD, MIN_CMD, MAX_CMD};
+    setMockMicros(0);
+    s.begin();
+    ASSERT_TRUE(s.setFinCalibration(-30.0f, 10.0f));
+    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    s.setServoAngles(zero);
+    // fin-zero: 1000 + 30/40 of 1000 us, plus each bias
+    const int neutral[4] = {1760, 1740, 1770, 1750};
+    for (int i = 0; i < 4; ++i) ASSERT_EQ(s.getServoPulseUs(i), neutral[i]) << "servo " << i;
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const float bad[4] = {nan, -nan, inf, -inf};
+    s.setServoAngles(bad);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(s.getServoPulseUs(i), neutral[i]) << "servo " << i;
+
+    // A finite command next to a NaN still drives its own servo.
+    const float mixed[4] = {5.0f, nan, -5.0f, nan};
+    s.setServoAngles(mixed);
+    EXPECT_EQ(s.getServoPulseUs(0), 1000 + 875 + 10);   // 35/40 of the span
+    EXPECT_EQ(s.getServoPulseUs(1), neutral[1]);
+    EXPECT_EQ(s.getServoPulseUs(2), 1000 + 625 + 20);   // 25/40
+    EXPECT_EQ(s.getServoPulseUs(3), neutral[3]);
+}
+
+TEST_F(ServoControlTest, ANanGainHoldsTheFinsNeutralNotAtAnEndStop) {
+    // What a NaN kp from the app did before the PID config gate: P = NaN *
+    // error is a NaN command from the first control tick on, through the
+    // roll clamp and the roll-reverse sign (-NaN is a NaN).
+    servo.setRollReverseMask(0x5);
+    servo.setPIDGains(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f);
+    tick();
+    servo.control(10.0f);
+    // the fixture's fin calibration is its command limits, [-60, 60]: 0 deg is 1500 us
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(servo.getServoPulseUs(i), 1500) << "servo " << i;
+    tick();
+    servo.controlWithGainSchedule(10.0f, 30.0f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(servo.getServoPulseUs(i), 1500) << "servo " << i;
+}
