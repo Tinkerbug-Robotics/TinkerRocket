@@ -146,6 +146,15 @@ public data class RocketConfig(
     val pidMaxCmd: Float = 20.0f,               // "pmx"
     val servoEnabled: Boolean = true,           // "sen"
     val gainScheduleEnabled: Boolean = true,    // "gs"
+    /** #1708: true when [servoEnabled] / [gainScheduleEnabled] are the flight
+     *  computer's own ("sensrc" / "gssrc":"fc"). False for the out
+     *  computer's copy of the last cmd 14 / cmd 22 it relayed ("oc": the rail
+     *  off, a command still on its way, or a flight computer too old to
+     *  report it), which the flight computer may not hold; an out computer
+     *  that predates the keys reads the same. Only the flight computer's is
+     *  adopted into the profile. */
+    val servoEnabledFromFlightComputer: Boolean = false,   // "sensrc"
+    val gainScheduleFromFlightComputer: Boolean = false,   // "gssrc"
     val useAngleControl: Boolean = false,       // "ac"
     val rollDelayMs: Int = 0,                   // u16, "rdly"
     /**
@@ -395,6 +404,8 @@ public data class ConfigMessage(
     val pmx: Float? = null,
     val sen: Boolean? = null,
     val gs: Boolean? = null,
+    val sensrc: String? = null,   // #1708
+    val gssrc: String? = null,
     val ac: Boolean? = null,
     val rdly: Long? = null,
     val rmspd: Float? = null,
@@ -453,6 +464,8 @@ public data class ConfigMessage(
             pidMaxCmd = pmx ?: d.pidMaxCmd,
             servoEnabled = sen ?: d.servoEnabled,
             gainScheduleEnabled = gs ?: d.gainScheduleEnabled,
+            servoEnabledFromFlightComputer = sensrc == "fc",
+            gainScheduleFromFlightComputer = gssrc == "fc",
             useAngleControl = ac ?: d.useAngleControl,
             rollDelayMs = (rdly ?: d.rollDelayMs.toLong()).coerceIn(0, 0xFFFF).toInt(),
             // Absent on firmware built before the speed gate — keep whatever the
@@ -536,6 +549,8 @@ public data class ConfigMessage(
             pmx = JsonBridging.parseFloatIos(json, "pmx"),
             sen = JsonBridging.nsBool(json, "sen"),
             gs = JsonBridging.nsBool(json, "gs"),
+            sensrc = JsonBridging.nsString(json, "sensrc"),
+            gssrc = JsonBridging.nsString(json, "gssrc"),
             ac = JsonBridging.nsBool(json, "ac"),
             rdly = JsonBridging.nsInt(json, "rdly"),
             rmspd = JsonBridging.parseFloatIos(json, "rmspd"),

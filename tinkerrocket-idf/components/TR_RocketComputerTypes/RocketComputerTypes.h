@@ -3622,7 +3622,7 @@ static constexpr uint8_t LOG_BUFFER_STATS_MSG = 0xE2;  // OC→self: 52-byte Log
 // the I2S telemetry stream exists, which is the whole point — see
 // FcBootStatusData above.  Stops once the FC enters loop_fc().
 static constexpr uint8_t FC_BOOT_STATUS_MSG   = 0xFA;  // FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only
-static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 213-byte ConfigReportData, everything the app's config
+static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 214-byte ConfigReportData, everything the app's config
                                                       // readback cannot otherwise see (#915).  PUSHED, not requested —
                                                       // see the struct comment.  0xFC/0xFD have since gone to the base
                                                       // station's own log records: 0xA0-0xFD is FULL.  New codes open
@@ -4719,7 +4719,11 @@ static_assert(sizeof(FlightSettingsData) == 223,
 // RunCam mode by an OC copy the FC never agreed to.  Since v4 also the GNSS
 // antenna offset the FC holds (BLE cmd 81), for the same reason: the
 // readback's "antk".."antz" were the OC's cache, so a setting the FC never
-// applied (or an FC whose NVS was erased) still read as the rocket's.
+// applied (or an FC whose NVS was erased) still read as the rocket's.  Since
+// #1708 also whether roll control and the gain schedule are on: the
+// readback's "sen" and "gs" were the OC's cache of the last cmd 14 / cmd 22
+// it relayed, so an FC that never got one, or one that applied a different
+// one, was invisible to the app.
 //
 // Why not extend FlightSettingsData: that struct is 219 bytes against a
 // MAX_PAYLOAD of 224, and the fin layout plus the guidance parameters need
@@ -4741,13 +4745,19 @@ struct __attribute__((packed)) ConfigReportData
     // v1 (#915): 169 bytes, through `roll`.  v2 (#1231): + `pyro`, 193
     // bytes.  v3 (#1472): + `camera_type`, 194 bytes.  v4 (BLE cmd 81): +
     // `antenna`, 201 bytes.  v5: + `guidance_tilt`, 209 bytes.  v6: +
-    // `pyro_ascent`, 213 bytes.  Each version is a byte-exact PREFIX of the
-    // next — the OC accepts all six and simply has nothing FC-sourced to
-    // serve for the groups an older sender lacks.
-    // An OC OLDER than its FC refuses the newer version outright (it will
-    // not reinterpret a layout it does not know), so a v6 FC behind a
-    // pre-v6 OC has no report at all until the OC is updated — the OTA
-    // relay updates the OC first, which is the order that never hits this.
+    // `pyro_ascent`, 213 bytes; since #1708 + `roll_ctrl`, 214 bytes, STILL
+    // VERSION 6.  Each version is a byte-exact PREFIX of the next — the OC
+    // accepts all six and simply has nothing FC-sourced to serve for the
+    // groups an older sender lacks.
+    // An OC OLDER than its FC refuses a newer version outright (it will not
+    // reinterpret a layout it does not know), so a v6 FC behind a pre-v6 OC
+    // has no report at all until the OC is updated — the OTA relay updates
+    // the OC first, which is the order that never hits this.  `roll_ctrl` is
+    // told apart by the frame's length instead, so it adds no such step: a
+    // v6 OC from before it takes any version-6 frame of 213 bytes or more
+    // and reads the first 213, so an FC flashed on its own (USB) still
+    // reports to it.  A later field appended here can do the same while the
+    // OC's version-6 test is `>=`.
     static constexpr uint8_t VERSION = 6;
 
     // flags bit positions
@@ -4783,6 +4793,12 @@ struct __attribute__((packed)) ConfigReportData
     // by the Beetle's FC (TR_BOARD_M2, as the V1's before it), which keeps no
     // antenna offset.
     static constexpr uint8_t F_ANTENNA_FROM_NVS = 4;
+
+    // #1708: `roll_ctrl` bit positions.  The FC's LIVE settings, the
+    // ones its control loop reads: servo_enabled (forced off on a board with
+    // no servo pins, whatever its NVS says) and gain_sched_enabled.
+    static constexpr uint8_t RC_SERVO_ENABLED = 0;   // roll control (cmd 14)
+    static constexpr uint8_t RC_GAIN_SCHED    = 1;   // the gain schedule (cmd 22)
 
     uint32_t time_us;              // micros() at build — first, so the generic
                                    // frame parser's "timestamp = first 4
@@ -4828,9 +4844,14 @@ struct __attribute__((packed)) ConfigReportData
     // Appended after `guidance_tilt` so a v5 report stays a prefix; see
     // VERSION.
     PyroAscentConfigData    pyro_ascent;
+    // #1708.  Whether roll control and the gain schedule are on, as the FC
+    // flies them: bits RC_* above.  Appended after `pyro_ascent`, so a
+    // 213-byte version-6 report is a prefix; present when the frame is 214
+    // bytes or more (see VERSION).
+    uint8_t                 roll_ctrl;
 };
-static_assert(sizeof(ConfigReportData) == 213,
-              "ConfigReportData layout check (v6: v5 209 + pyro_ascent 4)");
+static_assert(sizeof(ConfigReportData) == 214,
+              "ConfigReportData layout check (v6 213 + #1708's roll_ctrl 1)");
 // Nested-struct starts are wire ABI: the OC parses this by memcpy of the
 // whole thing, so a member reordered here silently reinterprets every field
 // after it.
@@ -4842,12 +4863,14 @@ static_assert(offsetof(ConfigReportData, servo) == 8 &&
               offsetof(ConfigReportData, camera_type) == 193 &&
               offsetof(ConfigReportData, antenna) == 194 &&
               offsetof(ConfigReportData, guidance_tilt) == 201 &&
-              offsetof(ConfigReportData, pyro_ascent) == 209,
+              offsetof(ConfigReportData, pyro_ascent) == 209 &&
+              offsetof(ConfigReportData, roll_ctrl) == 213,
               "ConfigReportData member order is wire ABI");
 // The OC copies an older report by these lengths, so each must equal the
 // whole of that version's layout — v1 is everything before `pyro`, v2
 // everything before `camera_type`, v3 everything before `antenna`, v4
-// everything before `guidance_tilt`, v5 everything before `pyro_ascent`.
+// everything before `guidance_tilt`, v5 everything before `pyro_ascent`, a
+// v6 from before #1708 everything before `roll_ctrl`.
 static_assert(offsetof(ConfigReportData, pyro) == 169,
               "v1 ConfigReportData must remain a byte-exact prefix of v2");
 static_assert(offsetof(ConfigReportData, camera_type) == 193,
@@ -4858,6 +4881,8 @@ static_assert(offsetof(ConfigReportData, guidance_tilt) == 201,
               "v4 ConfigReportData must remain a byte-exact prefix of v5");
 static_assert(offsetof(ConfigReportData, pyro_ascent) == 209,
               "v5 ConfigReportData must remain a byte-exact prefix of v6");
+static_assert(offsetof(ConfigReportData, roll_ctrl) == 213,
+              "a 213-byte v6 ConfigReportData must remain a byte-exact prefix (#1708)");
 
 // --- Log Buffer Stats Data (OC self-emitted, ~1 Hz while logging) -----------
 // Snapshot of the OC's ring-buffer health written into the flight log so the

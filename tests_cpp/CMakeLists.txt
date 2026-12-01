@@ -1406,6 +1406,21 @@ target_include_directories(test_cmd_queue_dedupe_policy PRIVATE
 target_link_libraries(test_cmd_queue_dedupe_policy GTest::gtest_main)
 gtest_discover_tests(test_cmd_queue_dedupe_policy)
 
+# ---------- test_roll_readback_policy ----------
+# #1708: which copy of roll control ("sen") and the gain schedule ("gs") the
+# OC's config readback serves -- the FC's own from its config report once
+# nothing the OC staged for the setting is still on its way, the OC's cache
+# otherwise (out_computer/main/roll_readback_policy.h, pure; the test takes the
+# command ids and report bits from RocketComputerTypes.h).
+add_executable(test_roll_readback_policy test_roll_readback_policy.cpp)
+target_include_directories(test_roll_readback_policy PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_roll_readback_policy GTest::gtest_main)
+gtest_discover_tests(test_roll_readback_policy)
+
 # ---------- test_cmd_queue_session_policy (#1105) ----------
 # The OC relay queue and its serving slot outlive the FC, and the slot advances
 # only on polls it receives, so an FC reset inside a repeat window froze it on

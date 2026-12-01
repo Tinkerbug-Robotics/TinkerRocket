@@ -261,6 +261,28 @@ class TelemetryDispatchTest {
     }
 
     @Test
+    fun `config roll control and gain schedule say whose they are`() {
+        // #1708: "sensrc" / "gssrc": "fc" when "sen" / "gs" are the flight
+        // computer's own, "oc" for the out computer's copy of the last cmd 14
+        // / cmd 22 it relayed. Only "fc" counts; absent is an out computer
+        // that predates the keys.
+        val both = config("""{"type":"config","sen":false,"sensrc":"fc","gs":true,"gssrc":"oc"}""")
+        assertFalse(both.servoEnabled)
+        assertTrue(both.servoEnabledFromFlightComputer)
+        assertTrue(both.gainScheduleEnabled)
+        assertFalse(both.gainScheduleFromFlightComputer)
+
+        val absent = config("""{"type":"config","sen":false,"gs":false}""")
+        assertFalse(absent.servoEnabledFromFlightComputer)
+        assertFalse(absent.gainScheduleFromFlightComputer)
+
+        assertFalse(config("""{"type":"config","sen":true,"sensrc":"FC"}""").servoEnabledFromFlightComputer)
+        assertFalse(config("""{"type":"config","gs":true,"gssrc":1}""").gainScheduleFromFlightComputer)
+        // A fresh readback says it again: the source never carries over.
+        assertFalse(config("""{"type":"config","sen":true}""", previous = both).servoEnabledFromFlightComputer)
+    }
+
+    @Test
     fun `config antenna offset says whose report it is`() {
         // "antsrc": "fc" when the four keys are the flight computer's own
         // report, "oc" when they are the out computer's copy of the last

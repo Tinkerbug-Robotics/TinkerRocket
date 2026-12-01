@@ -247,6 +247,15 @@ struct RocketConfig {
     var pidMaxCmd: Float = 20.0
     var servoEnabled: Bool = true
     var gainScheduleEnabled: Bool = true
+    /// #1708: true when `servoEnabled` / `gainScheduleEnabled` are the flight
+    /// computer's own ("sensrc" / "gssrc":"fc"). False for the out computer's
+    /// copy of the last cmd 14 / cmd 22 it relayed ("oc": the rail off, a
+    /// command still on its way, or a flight computer too old to report it),
+    /// which the flight computer may not hold; an out computer that predates
+    /// the keys reads the same. Only the flight computer's is adopted into
+    /// the profile.
+    var servoEnabledFromFlightComputer: Bool = false
+    var gainScheduleFromFlightComputer: Bool = false
     var useAngleControl: Bool = false
     var rollDelayMs: UInt16 = 0
     /// Control-authority speed gate (m/s): roll control and guidance wait for

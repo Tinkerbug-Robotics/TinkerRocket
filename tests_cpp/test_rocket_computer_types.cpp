@@ -1417,9 +1417,10 @@ TEST(LoraMinValidSnrDb, AcceptsGenuineBorderlinePackets) {
 // which is worse than the "cannot verify" state this frame exists to remove.
 TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // v6: v5's 209 bytes (v4's 201 + the 8-byte guidance tilt limits) + the
-    // 4-byte ascent tilt lockouts.
+    // 4-byte ascent tilt lockouts = 213, + #1708's 1-byte roll-control flags
+    // = 214, still version 6 (told apart by length).
     EXPECT_EQ(ConfigReportData::VERSION, 6u);
-    EXPECT_EQ(sizeof(ConfigReportData), 213u);
+    EXPECT_EQ(sizeof(ConfigReportData), 214u);
     // Rides the same I2S frame path as everything else FC→OC.
     EXPECT_LE(sizeof(ConfigReportData), MAX_PAYLOAD);
 
@@ -1467,6 +1468,13 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // no tilt lockouts for it (such an FC refuses the ascent modes).
     EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent),      209u);
     EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent) + sizeof(PyroAscentConfigData),
+              offsetof(ConfigReportData, roll_ctrl));
+    // #1708: appended AFTER pyro_ascent, so a 213-byte v6 report is a
+    // byte-exact prefix — the OC copies such a frame by exactly this many
+    // bytes and serves its own cache for "sen" and "gs", and an OC from
+    // before #1708 reads a 214-byte frame's first 213 bytes as it always did.
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl),        213u);
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl) + sizeof(uint8_t),
               sizeof(ConfigReportData));
 
     // The starts are the running sum of the nested sizes — spelled out so a
@@ -1493,13 +1501,19 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(ConfigReportData::F_PYRO_FROM_NVS,    2u);
     EXPECT_EQ(ConfigReportData::F_CAMERA_FROM_NVS,  3u);
     EXPECT_EQ(ConfigReportData::F_ANTENNA_FROM_NVS, 4u);
+    // Still 6 with #1708's roll_ctrl: an OC from before it takes a version-6
+    // frame of 213 bytes or more, so an FC flashed alone still reports to it.
     EXPECT_EQ(ConfigReportData::VERSION,            6u);
+    // #1708: the roll_ctrl byte's bits, which the OC reads for "sen" and "gs".
+    EXPECT_EQ(ConfigReportData::RC_SERVO_ENABLED,   0u);
+    EXPECT_EQ(ConfigReportData::RC_GAIN_SCHED,      1u);
 }
 
 // The OC accepts every older report by copying the length that version
 // implies (its CONFIG_REPORT_MSG handler): each is the whole of the next
 // version's prefix, and a v6 report copied whole carries the antenna, the
-// tilt limits and the ascent tilt lockouts at the offsets the FC wrote them.
+// tilt limits and the ascent tilt lockouts at the offsets the FC wrote them,
+// and a 214-byte one the roll byte (#1708).
 TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     ConfigReportData r;
     memset(&r, 0, sizeof(r));
@@ -1514,14 +1528,25 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     r.guidance_tilt.tilt_limit_coast_deg = 32.5f;
     r.pyro_ascent.max_tilt_deg[2] = 25;
     r.pyro_ascent.max_tilt_deg[3] = 15;
+    r.roll_ctrl = (uint8_t)(1U << ConfigReportData::RC_GAIN_SCHED);   // roll control off, gain schedule on
     uint8_t wire[sizeof(ConfigReportData)];
     memcpy(wire, &r, sizeof(r));
 
-    // a v6 OC reading the whole frame
-    ConfigReportData v6 = {};
-    memcpy(&v6, wire, sizeof(v6));
-    EXPECT_EQ(v6.pyro_ascent.max_tilt_deg[2], 25u);
-    EXPECT_EQ(v6.pyro_ascent.max_tilt_deg[3], 15u);
+    // an OC reading the whole 214-byte frame
+    ConfigReportData full = {};
+    memcpy(&full, wire, sizeof(full));
+    EXPECT_EQ(full.pyro_ascent.max_tilt_deg[2], 25u);
+    EXPECT_EQ(full.pyro_ascent.max_tilt_deg[3], 15u);
+    EXPECT_EQ((unsigned)full.roll_ctrl, 2u);
+
+    // a 213-byte v6 frame (an FC from before #1708), or an OC from before it
+    // reading a 214-byte one's first 213: the ascent tilt lockouts arrive,
+    // the roll byte stays the zero this OC never serves
+    ConfigReportData v6only = {};
+    memcpy(&v6only, wire, offsetof(ConfigReportData, roll_ctrl));
+    EXPECT_EQ(v6only.pyro_ascent.max_tilt_deg[2], 25u);
+    EXPECT_EQ(v6only.pyro_ascent.max_tilt_deg[3], 15u);
+    EXPECT_EQ((unsigned)v6only.roll_ctrl, 0u);
 
     // a v5 sender's frame, copied by v5's length: the guidance tilt limits
     // arrive, the ascent tilt lockouts stay the zeros the OC never serves

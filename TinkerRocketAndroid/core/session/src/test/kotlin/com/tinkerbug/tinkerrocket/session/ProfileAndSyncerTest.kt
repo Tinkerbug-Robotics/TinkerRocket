@@ -1878,6 +1878,8 @@ class ActiveRocketSyncerTest {
             pidKp = p.pidKp, pidKi = p.pidKi, pidKd = p.pidKd,
             pidMinCmd = p.pidMinCmd, pidMaxCmd = p.pidMaxCmd,
             servoEnabled = p.servoControlEnabled,
+            servoEnabledFromFlightComputer = true,   // #1708: current firmware, rail up
+            gainScheduleFromFlightComputer = true,
             gainScheduleEnabled = p.gainScheduleEnabled,
             useAngleControl = p.useAngleControl, rollDelayMs = p.rollDelayMs,
             rateCapDps = p.rateCapDps, kpAngle = p.kpAngle,
@@ -2103,6 +2105,43 @@ class ActiveRocketSyncerTest {
         assertEquals(
             emptyList(), ActiveRocketSyncer.adopt(first.profile, cfg).changed,
         )
+    }
+
+    @Test
+    fun adoption_takesOnlyTheFlightComputersRollControlAndGainSchedule() {
+        // #1708: "sensrc" / "gssrc":"oc" (or absent) is the out computer's
+        // copy of the last cmd 14 / cmd 22, which the FC may not hold.
+        val p = RocketProfile.makeDefault("x", 0).copy(servoControlEnabled = true, gainScheduleEnabled = true)
+        val oc = matchingConfig().copy(
+            servoEnabled = false, gainScheduleEnabled = false,
+            servoEnabledFromFlightComputer = false, gainScheduleFromFlightComputer = false,
+        )
+        val kept = ActiveRocketSyncer.adopt(p, oc)
+        assertFalse(kept.changed.contains(ActiveRocketSyncer.GROUP_SERVO_CONTROL))
+        assertFalse(kept.changed.contains(ActiveRocketSyncer.GROUP_GAIN_SCHEDULE))
+        assertTrue(kept.profile.servoControlEnabled)
+        assertTrue(kept.profile.gainScheduleEnabled)
+
+        val fc = oc.copy(servoEnabledFromFlightComputer = true, gainScheduleFromFlightComputer = true)
+        val taken = ActiveRocketSyncer.adopt(p, fc)
+        assertTrue(taken.changed.contains(ActiveRocketSyncer.GROUP_SERVO_CONTROL))
+        assertTrue(taken.changed.contains(ActiveRocketSyncer.GROUP_GAIN_SCHEDULE))
+        assertFalse(taken.profile.servoControlEnabled)
+        assertFalse(taken.profile.gainScheduleEnabled)
+    }
+
+    @Test
+    fun adoption_eachRollSettingFollowsItsOwnSource() {
+        val p = RocketProfile.makeDefault("x", 0).copy(servoControlEnabled = true, gainScheduleEnabled = true)
+        val cfg = matchingConfig().copy(
+            servoEnabled = false, gainScheduleEnabled = false,
+            servoEnabledFromFlightComputer = true, gainScheduleFromFlightComputer = false,
+        )
+        val r = ActiveRocketSyncer.adopt(p, cfg)
+        assertTrue(r.changed.contains(ActiveRocketSyncer.GROUP_SERVO_CONTROL))
+        assertFalse(r.changed.contains(ActiveRocketSyncer.GROUP_GAIN_SCHEDULE))
+        assertFalse(r.profile.servoControlEnabled)
+        assertTrue(r.profile.gainScheduleEnabled)
     }
 
     // -- #915 firmware config report (pure) --------------------------------

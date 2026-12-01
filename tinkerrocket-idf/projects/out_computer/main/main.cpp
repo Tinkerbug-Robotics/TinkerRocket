@@ -99,6 +99,7 @@ static inline std::string itos(int v)
 #if TR_OC_ANTENNA_OFFSET
 #include "antenna_readback_policy.h"  // whose GNSS antenna offset the config readback serves
 #endif
+#include "roll_readback_policy.h"     // #1708: whose roll control / gain schedule the readback serves (every board)
 
 #include <TR_I2C_Interface.h>
 #include <TR_I2S_Stream.h>
@@ -623,6 +624,11 @@ static bool ina_guard = false;
 static constexpr float INA230_R_SHUNT_OHM = 0.002f;     // 2 mOhm
 static constexpr float INA230_CURRENT_LSB_A = 0.001f;    // 1 mA/bit
 static volatile uint8_t pending_out_command = 0U;  // command currently being SERVED to the FC
+// #1708: the command whose last delivery was just staged, until the poll after
+// the idle gap. The FC reads each response one poll late, so a command whose
+// serving slot has cleared is still on its way for a poll or two; the
+// readback's settle (roll_readback_policy.h) counts it as still with the OC.
+static volatile uint8_t retiring_out_command = 0U;
 
 // ==========================================================================
 // SECTION: FC command queue (OC -> FC over I2C)
@@ -2282,8 +2288,12 @@ static bool             fc_config_report_has_guidance_tilt = false;
 // False for a v1-v5 report, which has no `pyro_ascent` — such an FC refuses
 // the ascent modes, so it holds no tilt lockout to show.
 static bool             fc_config_report_has_pyro_ascent = false;
+// False for a report without `roll_ctrl` (v1-v5, or a 213-byte v6 from
+// before #1708) — its zero would otherwise read as roll control and the gain
+// schedule off.
+static bool             fc_config_report_has_roll_ctrl = false;
 // #1149 item 3: the same treatment last_query_cfg got, for the same reason.
-// This 209-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
+// This 214-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
 // prio 6) and was read field-by-field by loop_oc (core 1, prio 5) through a
 // reference held across dozens of statements and three String builds. The
 // parser strictly preempts loopTask, so a config readback could mix two report
@@ -2294,7 +2304,8 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
                                                     bool* has_camera_out = nullptr,
                                                     bool* has_antenna_out = nullptr,
                                                     bool* has_guidance_tilt_out = nullptr,
-                                                    bool* has_pyro_ascent_out = nullptr)
+                                                    bool* has_pyro_ascent_out = nullptr,
+                                                    bool* has_roll_ctrl_out = nullptr)
 {
     portENTER_CRITICAL(&fc_config_report_mux);
     const ConfigReportData snap = fc_config_report;
@@ -2304,6 +2315,7 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     const bool has_antenna = fc_config_report_has_antenna;
     const bool has_guidance_tilt = fc_config_report_has_guidance_tilt;
     const bool has_pyro_ascent = fc_config_report_has_pyro_ascent;
+    const bool has_roll_ctrl = fc_config_report_has_roll_ctrl;
     portEXIT_CRITICAL(&fc_config_report_mux);
     if (valid_out) *valid_out = valid;
     if (has_pyro_out) *has_pyro_out = has_pyro;
@@ -2311,6 +2323,7 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     if (has_antenna_out) *has_antenna_out = has_antenna;
     if (has_guidance_tilt_out) *has_guidance_tilt_out = has_guidance_tilt;
     if (has_pyro_ascent_out) *has_pyro_ascent_out = has_pyro_ascent;
+    if (has_roll_ctrl_out) *has_roll_ctrl_out = has_roll_ctrl;
     return snap;
 }
 static volatile bool    fc_config_report_dirty = false;
@@ -2364,6 +2377,86 @@ static AntennaReadback antennaReadback()
 // sent it on every 5 s report.
 static volatile bool ant_heal_sent = false;
 #endif
+
+// #1708: roll control (cmd 14, "sen") and the gain schedule (cmd 22, "gs") in
+// the readback: the FC's own from its config report (roll_ctrl) when it is current,
+// the OC's cache (cfg_servo_enabled, cfg_gain_sched) otherwise
+// (roll_readback_policy.h has the rule). A command the OC staged for a
+// setting, and the value staged, stand unconfirmed until a report carries the
+// value, or the command has left the OC (none queued, none being served) and
+// a report still does not. The antenna's locking (ant_unconfirmed): set on
+// loop_oc after the enqueue, settled by the report's handler on the I2S
+// parser task, every access one critical section on cmd_queue_mux.
+enum RollSettingId : uint8_t { ROLL_SET_SERVO = 0, ROLL_SET_GAIN_SCHED = 1, ROLL_SET_COUNT = 2 };
+static RollReadbackPolicy::Stage roll_stage[ROLL_SET_COUNT] = {
+    {SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE, ConfigReportData::RC_SERVO_ENABLED, "roll control", false, false},
+    {GAIN_SCHED_ENABLE, GAIN_SCHED_DISABLE, ConfigReportData::RC_GAIN_SCHED,    "gain schedule", false, false},
+};
+
+// Relay cmd 14 / cmd 22 to the FC, and mark it unconfirmed after the enqueue
+// (stageAntennaConfig has why that order).
+static void stageRollSetting(RollSettingId id, bool on)
+{
+    RollReadbackPolicy::Stage& st = roll_stage[id];
+    setPendingCommand(on ? st.on_cmd : st.off_cmd);
+    portENTER_CRITICAL(&cmd_queue_mux);
+    st.staged      = on;
+    st.unconfirmed = true;
+    portEXIT_CRITICAL(&cmd_queue_mux);
+}
+
+static bool rollUnconfirmed(RollSettingId id)
+{
+    portENTER_CRITICAL(&cmd_queue_mux);
+    const bool u = roll_stage[id].unconfirmed;
+    portEXIT_CRITICAL(&cmd_queue_mux);
+    return u;
+}
+
+// The report's handler, with a report that carries roll_ctrl: settles each
+// staged command once nothing for its setting is left with the OC
+// (RollReadbackPolicy::settle). Returns the settings it gave up on, whose
+// value the report does not hold, as a bit per RollSettingId, for the log.
+static uint8_t settleStagedRoll(uint8_t reported)
+{
+    uint8_t gave_up = 0;
+    portENTER_CRITICAL(&cmd_queue_mux);
+    for (uint8_t id = 0; id < ROLL_SET_COUNT; id++)
+    {
+        if (RollReadbackPolicy::settle(roll_stage[id], reported, cmd_queue, cmd_queue_head,
+                                       cmd_queue_count, pending_out_command, retiring_out_command)
+            == RollReadbackPolicy::Settle::GAVE_UP)
+        {
+            gave_up |= (uint8_t)(1U << id);
+        }
+    }
+    portEXIT_CRITICAL(&cmd_queue_mux);
+    return gave_up;
+}
+
+// The value the readback serves for a setting, and whether it is the FC's.
+// The unconfirmed flag is read before the report, for the reason
+// antennaReadback() gives.
+struct RollReadback
+{
+    bool on;
+    bool from_fc;
+};
+static RollReadback rollReadback(RollSettingId id)
+{
+    RollReadbackPolicy::Inputs in;
+    in.staged_unconfirmed = rollUnconfirmed(id);
+    bool valid = false, has_roll = false;
+    const ConfigReportData r = snapshotConfigReport(&valid, nullptr, nullptr, nullptr, nullptr, nullptr, &has_roll);
+    in.rail_on         = pwr_pin_on;
+    in.report_valid    = valid;
+    in.report_has_roll = has_roll;
+    RollReadback rb;
+    rb.from_fc = RollReadbackPolicy::serveFc(in);
+    const bool cache = (id == ROLL_SET_SERVO) ? cfg_servo_enabled : cfg_gain_sched;
+    rb.on = rb.from_fc ? RollReadbackPolicy::reportedOn(r.roll_ctrl, roll_stage[id].bit) : cache;
+    return rb;
+}
 
 // FC's guidance-target echo (#435), mirrored from the v5 status query and
 // re-published as a compact "guid_target" JSON frame whenever it changes —
@@ -4246,6 +4339,9 @@ static void queueOutStatusResponse(bool ready)
         }
         else
         {
+            // #1708: the poll after the idle gap; the FC has read the last
+            // delivery by now and applied it.
+            retiring_out_command = 0U;
             portENTER_CRITICAL(&cmd_queue_mux);
             if (cmd_queue_count > 0)
             {
@@ -4418,6 +4514,7 @@ static void queueOutStatusResponse(bool ready)
                 ESP_LOGW("OC", "[TEST] cfgdrop hook disarmed — the armed command was retired");
             }
 #endif
+            retiring_out_command = cmd;   // before the slot clears: never neither (#1708)
             pending_out_command = 0U;
             serving_cfg_len = 0;
             serving_cfg_type = 0;
@@ -5586,8 +5683,10 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         // (#1472, 194 bytes: + the camera type), which is a prefix of v4
         // (201 bytes: + the GNSS antenna offset), which is a prefix of v5
         // (209 bytes: + the guidance tilt limits), which is a prefix of v6
-        // (213 bytes: + the ascent tilt lockouts), so an older sender is still
-        // accepted — with nothing to serve for the blocks it lacks — rather
+        // (213 bytes: + the ascent tilt lockouts; 214 since #1708: + roll
+        // control and the gain schedule, still version 6 and told apart by
+        // the length, see ConfigReportData::VERSION), so an older sender is
+        // still accepted — with nothing to serve for the blocks it lacks — rather
         // than refused.  The FC image is relayed through the OC, so an OC
         // updated ahead of its FC is the normal OTA order; refusing an older
         // report would put every #915 group back on the app's can't-verify
@@ -5597,6 +5696,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         constexpr size_t kV3Bytes   = offsetof(ConfigReportData, antenna);
         constexpr size_t kV4Bytes   = offsetof(ConfigReportData, guidance_tilt);
         constexpr size_t kV5Bytes   = offsetof(ConfigReportData, pyro_ascent);
+        constexpr size_t kV6Bytes   = offsetof(ConfigReportData, roll_ctrl);   // v6 before its roll_ctrl tail
         constexpr size_t kVersionAt = offsetof(ConfigReportData, version);
         const uint8_t ver = (payload_len > kVersionAt) ? payload[kVersionAt] : 0xFF;
         ConfigReportData incoming = {};
@@ -5605,9 +5705,13 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         bool has_antenna = false;
         bool has_guidance_tilt = false;
         bool has_pyro_ascent = false;
-        if (ver == ConfigReportData::VERSION && payload_len >= sizeof(ConfigReportData))
+        bool has_roll_ctrl = false;
+        if (ver == ConfigReportData::VERSION && payload_len >= kV6Bytes)
         {
-            memcpy(&incoming, payload, sizeof(incoming));
+            // #1708: roll_ctrl when the frame is long enough for it; a 213-byte
+            // v6 sender's stays zeroed, and is never served.
+            has_roll_ctrl = payload_len >= sizeof(ConfigReportData);
+            memcpy(&incoming, payload, has_roll_ctrl ? sizeof(incoming) : kV6Bytes);
             has_pyro = true;
             has_camera = true;
             has_antenna = true;
@@ -5671,6 +5775,9 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
 #if TR_OC_ANTENNA_OFFSET
         const AntennaReadback ant_was = antennaReadback();
 #endif
+        // #1708: "sen" and "gs" as the readback served them before this report.
+        const RollReadback servo_was = rollReadback(ROLL_SET_SERVO);
+        const RollReadback gs_was    = rollReadback(ROLL_SET_GAIN_SCHED);
         portENTER_CRITICAL(&fc_config_report_mux);   // #1149 item 3
         fc_config_report = incoming;
         fc_config_report_valid = true;
@@ -5679,8 +5786,55 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         fc_config_report_has_antenna = has_antenna;
         fc_config_report_has_guidance_tilt = has_guidance_tilt;
         fc_config_report_has_pyro_ascent = has_pyro_ascent;
+        fc_config_report_has_roll_ctrl = has_roll_ctrl;
         portEXIT_CRITICAL(&fc_config_report_mux);
         if (changed) fc_config_report_dirty = true;
+
+        // #1708: roll control and the gain schedule. The report settles a
+        // command the OC staged (confirmed when it carries the value, given up
+        // on once the command has left the OC and the FC still reports
+        // otherwise: it refused it, or never got it), then the FC's copy is
+        // compared with the cache, logged when they part and once when they
+        // meet again; the cache is not overwritten from here. "sen" and "gs"
+        // ride the "config" frame, which a report change does not re-send on
+        // its own, so the whole readback goes again when what either says
+        // moves (the antenna's path, below).
+        if (has_roll_ctrl)
+        {
+            const uint8_t gave_up = settleStagedRoll(incoming.roll_ctrl);
+            static bool roll_diverged[ROLL_SET_COUNT] = {false, false};
+            for (uint8_t id = 0; id < ROLL_SET_COUNT; id++)
+            {
+                const RollReadbackPolicy::Stage& st = roll_stage[id];
+                const bool fc_on = RollReadbackPolicy::reportedOn(incoming.roll_ctrl, st.bit);
+                const bool cache = (id == ROLL_SET_SERVO) ? cfg_servo_enabled : cfg_gain_sched;
+                if (gave_up & (1U << id))
+                {
+                    ESP_LOGW("CFG", "FC reports %s %s, not the %s the OC last staged: it refused it, "
+                                    "never got it, or a later command undid it",
+                             st.name, fc_on ? "ON" : "OFF", fc_on ? "OFF" : "ON");
+                }
+                const bool differs = fc_on != cache;
+                if (differs && (!roll_diverged[id] || changed))
+                {
+                    ESP_LOGW("CFG", "FC %s differs from OC cache — FC=%s OC=%s; the app is shown the %s",
+                             st.name, fc_on ? "ON" : "OFF", cache ? "ON" : "OFF",
+                             rollReadback((RollSettingId)id).from_fc ? "FC's" : "OC's");
+                }
+                else if (!differs && roll_diverged[id])
+                {
+                    ESP_LOGI("CFG", "FC %s matches OC cache again", st.name);
+                }
+                roll_diverged[id] = differs;
+            }
+        }
+        {
+            const RollReadback servo_now = rollReadback(ROLL_SET_SERVO);
+            const RollReadback gs_now    = rollReadback(ROLL_SET_GAIN_SCHED);
+            if (servo_now.on != servo_was.on || servo_now.from_fc != servo_was.from_fc ||
+                gs_now.on != gs_was.on || gs_now.from_fc != gs_was.from_fc)
+                config_readback_dirty = true;
+        }
 
         // #1231: the one place both copies of the deployment configuration
         // are in hand.  Compared on EVERY report, logged when a divergence
@@ -7944,8 +8098,15 @@ static void sendCurrentConfig()
     j += ",\"kd\":";  j += fmtf(cfg_pid_kd, 4);
     j += ",\"pmn\":"; j += fmtf(cfg_pid_min, 1);
     j += ",\"pmx\":"; j += fmtf(cfg_pid_max, 1);
-    j += ",\"sen\":"; j += cfg_servo_enabled ? "true" : "false";
-    j += ",\"gs\":";  j += cfg_gain_sched ? "true" : "false";
+    // #1708: the FC's own when its report is current, the OC's cache otherwise
+    // (rollReadback, roll_readback_policy.h), and which: "sensrc" / "gssrc"
+    // "fc" or "oc". The apps take only the FC's into the profile.
+    const RollReadback rb_servo = rollReadback(ROLL_SET_SERVO);
+    const RollReadback rb_gs    = rollReadback(ROLL_SET_GAIN_SCHED);
+    j += ",\"sen\":"; j += rb_servo.on ? "true" : "false";
+    j += ",\"sensrc\":"; j += rb_servo.from_fc ? "\"fc\"" : "\"oc\"";
+    j += ",\"gs\":";  j += rb_gs.on ? "true" : "false";
+    j += ",\"gssrc\":"; j += rb_gs.from_fc ? "\"fc\"" : "\"oc\"";
     j += ",\"ac\":";  j += cfg_use_angle_ctrl ? "true" : "false";
     j += ",\"rdly\":"; j += itos(cfg_roll_delay_ms);
     // Control-authority speed gate, m/s (0 = off, time delay only).
@@ -8767,7 +8928,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         prefs.begin("servo", false);
         prefs.putBool("sen", enabled);
         prefs.end();
-        setPendingCommand(enabled ? SERVO_CTRL_ENABLE : SERVO_CTRL_DISABLE);
+        stageRollSetting(ROLL_SET_SERVO, enabled);   // #1708: the readback waits for the FC's report
         ESP_LOGI("LORA", "UPLINK Servo control: %s (saved to NVS)", enabled ? "ENABLE" : "DISABLE");
     }
     else if (cmd == 22 && payload_len >= 1)
@@ -8775,7 +8936,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         // Gain schedule enable/disable from BaseStation
         bool enabled = (payload[0] != 0);
         cfg_gain_sched = enabled;
-        setPendingCommand(enabled ? GAIN_SCHED_ENABLE : GAIN_SCHED_DISABLE);
+        stageRollSetting(ROLL_SET_GAIN_SCHED, enabled);   // #1708
         ESP_LOGI("LORA", "UPLINK Gain schedule: %s", enabled ? "ENABLE" : "DISABLE");
     }
     else if (cmd == 31 && payload_len >= ROLL_CTRL_CONFIG_LEN_V1)
@@ -14361,15 +14522,15 @@ static void loop_oc()
                 // and the next push sent cmd 14 ENABLE, silently re-arming fin
                 // control the operator had deliberately disabled.
                 //
-                // Adoption from the FC is not available: ConfigReportData's
-                // flags are only F_ORIENT_FROM_NVS, (#1231)
-                // F_PYRO_FROM_NVS and (#1472) F_CAMERA_FROM_NVS, and the
-                // F_SERVO_ENABLED bit lives in FlightSettingsData, which the
-                // OC classifies log-only.
+                // #1708: the FC's config report now carries its own setting
+                // (roll_ctrl), and the readback serves that once nothing staged
+                // here is still on its way ("sensrc":"fc", rollReadback); this
+                // cache answers with the rail off, before a report, and while a
+                // command is on its way ("oc"). The apps take only the FC's.
                 prefs.begin("servo", false);
                 prefs.putBool("sen", enabled);
                 prefs.end();
-                setPendingCommand(enabled ? SERVO_CTRL_ENABLE : SERVO_CTRL_DISABLE);
+                stageRollSetting(ROLL_SET_SERVO, enabled);   // #1708: the readback waits for the FC's report
                 ESP_LOGI("BLE", "Servo control: %s (pending for RocketComputer, saved to NVS)",
                               enabled ? "ENABLE" : "DISABLE");
             }
@@ -14412,7 +14573,7 @@ static void loop_oc()
             if (plen >= 1) {
                 bool enabled = (payload[0] != 0);
                 cfg_gain_sched = enabled;
-                setPendingCommand(enabled ? GAIN_SCHED_ENABLE : GAIN_SCHED_DISABLE);
+                stageRollSetting(ROLL_SET_GAIN_SCHED, enabled);   // #1708
                 // Cache in OutComputer NVS for config readback
                 prefs.begin("pid", false);
                 prefs.putBool("gs", enabled);
