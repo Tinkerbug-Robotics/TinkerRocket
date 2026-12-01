@@ -387,9 +387,11 @@ rocket.
 
 - `camfnv` is on the wire but no app shows it yet.
 - The rest of the `config` frame is still the OC's cache — PID gains, servo
-  timing, servo-enable, gain schedule, roll control and IMU rate — and both apps
-  adopt all of it on connect, so the same loss paths apply (#1158 was servo-enable).
-  `ConfigReportData` has 30 bytes left, not enough for all of them.
+  timing, roll control's angle mode and gates, and IMU rate — and both apps
+  adopt all of it on connect, so the same loss paths apply. Servo-enable (#1158)
+  and the gain schedule come from the FC since #1708 (`ConfigReportData`'s
+  `roll_ctrl`, 210 bytes, still version 5 and told apart by length; "sensrc" /
+  "gssrc"), which leaves 14 bytes, not enough for the rest.
 
 ### Bench validation — owed
 

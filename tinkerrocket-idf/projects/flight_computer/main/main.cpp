@@ -3493,6 +3493,13 @@ static void buildConfigReport(ConfigReportData &r)
     // #1472: the type cameraStart() dispatches on, for the same reason.
     r.camera_type = runtime_camera_type;
 
+    // #1708: roll control and the gain schedule as the control loop reads
+    // them -- servo_enabled is forced off on a board with no servo pins,
+    // whatever NVS says -- so the app's "sen" and "gs" can be the FC's own
+    // instead of the OC's copy of the last command it relayed.
+    if (servo_enabled)      r.roll_ctrl |= (1U << ConfigReportData::RC_SERVO_ENABLED);
+    if (gain_sched_enabled) r.roll_ctrl |= (1U << ConfigReportData::RC_GAIN_SCHED);
+
 #if TR_FC_ANTENNA_OFFSET
     // The GNSS antenna offset the FC holds and gives its filter, not one held
     // INFLIGHT for the ground (that one is reported once it is applied).
@@ -13333,6 +13340,9 @@ static void loop_fc()
                     // would run a control law that moves nothing while the
                     // flight log records servo control as on. Not saved to NVS
                     // either — boot forces the flag off here whatever NVS says.
+                    // #1708: a report now, so the OC settles the ENABLE it
+                    // staged and the app is shown the OFF this board flies.
+                    config_report_dirty = true; log_next_report_send = true;
                     ESP_LOGW(TAG, "Servo control ENABLE ignored: no servo pins on this board");
                 }
                 else
@@ -13345,6 +13355,7 @@ static void loop_fc()
                     prefs.begin("rocket", false);
                     prefs.putBool("servo_en", true);
                     prefs.end();
+                    config_report_dirty = true; log_next_report_send = true;   // #1708: the report carries it
                     ESP_LOGI(TAG, "Servo control ENABLED (saved to NVS)");
                 }
             }
@@ -13362,6 +13373,7 @@ static void loop_fc()
                 prefs.begin("rocket", false);
                 prefs.putBool("servo_en", false);
                 prefs.end();
+                config_report_dirty = true; log_next_report_send = true;   // #1708: the report carries it
                 ESP_LOGI(TAG, "Servo control DISABLED (saved to NVS)");
             }
             else if (out_pending_command == SIM_CONFIG_PENDING)
@@ -14228,6 +14240,7 @@ static void loop_fc()
                 prefs.begin("servo", false);
                 prefs.putBool("gs", true);
                 prefs.end();
+                config_report_dirty = true; log_next_report_send = true;   // #1708: the report carries it
                 ESP_LOGI(TAG, "[CFG] Gain scheduling ENABLED");
             }
             else if (out_pending_command == GAIN_SCHED_DISABLE)
@@ -14237,6 +14250,7 @@ static void loop_fc()
                 prefs.begin("servo", false);
                 prefs.putBool("gs", false);
                 prefs.end();
+                config_report_dirty = true; log_next_report_send = true;   // #1708: the report carries it
                 ESP_LOGI(TAG, "[CFG] Gain scheduling DISABLED");
             }
             else if (out_pending_command == GUIDANCE_ENABLE)

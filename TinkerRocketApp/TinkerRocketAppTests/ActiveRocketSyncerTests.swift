@@ -33,6 +33,8 @@ final class ActiveRocketSyncerTests: XCTestCase {
         c.pidMinCmd = p.pidMinCmd; c.pidMaxCmd = p.pidMaxCmd
         c.servoEnabled = p.servoControlEnabled
         c.gainScheduleEnabled = p.gainScheduleEnabled
+        c.servoEnabledFromFlightComputer = true   // #1708: current firmware, rail up
+        c.gainScheduleFromFlightComputer = true
         c.useAngleControl = p.useAngleControl
         c.rollDelayMs = p.rollDelayMs
         c.rollMinSpeedMps = p.rollMinSpeedMps

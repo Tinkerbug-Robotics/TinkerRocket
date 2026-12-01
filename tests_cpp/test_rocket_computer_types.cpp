@@ -1386,9 +1386,9 @@ TEST(LoraMinValidSnrDb, AcceptsGenuineBorderlinePackets) {
 // field after it — and the app would then display the result as VERIFIED,
 // which is worse than the "cannot verify" state this frame exists to remove.
 TEST(RocketComputerTypes, ConfigReportData_Layout) {
-    // v5: v4's 201 bytes (v3's 194 + the 7-byte GNSS antenna offset) + the
-    // 8-byte guidance tilt limits.
-    EXPECT_EQ(sizeof(ConfigReportData), 209u);
+    // v5: v4's 201 bytes + the 8-byte guidance tilt limits = 209, + #1708's
+    // 1-byte roll-control flags = 210, still version 5 (told apart by length).
+    EXPECT_EQ(sizeof(ConfigReportData), 210u);
     // Rides the same I2S frame path as everything else FC→OC.
     EXPECT_LE(sizeof(ConfigReportData), MAX_PAYLOAD);
 
@@ -1429,7 +1429,14 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // v5 — the OC copies a v4 frame by exactly this many bytes and serves no
     // config_tilt for it.
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt),    201u);
+    // #1708: appended AFTER guidance_tilt, so a 209-byte v5 report is a
+    // byte-exact prefix — the OC copies such a frame by exactly this many
+    // bytes and serves its own cache for "sen" and "gs", and an OC from
+    // before #1708 reads a 210-byte frame's first 209 bytes as it always did.
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl),        209u);
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt) + sizeof(GuidanceTiltLimitData),
+              offsetof(ConfigReportData, roll_ctrl));
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl) + sizeof(uint8_t),
               sizeof(ConfigReportData));
 
     // The starts are the running sum of the nested sizes — spelled out so a
@@ -1455,7 +1462,12 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(ConfigReportData::F_PYRO_FROM_NVS,    2u);
     EXPECT_EQ(ConfigReportData::F_CAMERA_FROM_NVS,  3u);
     EXPECT_EQ(ConfigReportData::F_ANTENNA_FROM_NVS, 4u);
+    // Still 5 with #1708's roll_ctrl: an OC from before it takes a version-5
+    // frame of 209 bytes or more, so an FC flashed alone still reports to it.
     EXPECT_EQ(ConfigReportData::VERSION,            5u);
+    // #1708: the roll_ctrl byte's bits, which the OC reads for "sen" and "gs".
+    EXPECT_EQ(ConfigReportData::RC_SERVO_ENABLED,   0u);
+    EXPECT_EQ(ConfigReportData::RC_GAIN_SCHED,      1u);
 }
 
 // The OC accepts every older report by copying the length that version
@@ -1474,8 +1486,22 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     r.antenna.z_mm  = 2000;
     r.guidance_tilt.tilt_limit_boost_deg = 25.0f;
     r.guidance_tilt.tilt_limit_coast_deg = 32.5f;
+    r.roll_ctrl = (uint8_t)(1U << ConfigReportData::RC_GAIN_SCHED);   // roll control off, gain schedule on
     uint8_t wire[sizeof(ConfigReportData)];
     memcpy(wire, &r, sizeof(r));
+
+    // an OC reading the whole 210-byte frame
+    ConfigReportData full = {};
+    memcpy(&full, wire, sizeof(full));
+    EXPECT_EQ((unsigned)full.roll_ctrl, 2u);
+
+    // a 209-byte v5 frame (an FC from before #1708), or an OC from before it
+    // reading a 210-byte one's first 209: the tilt limits arrive, the roll
+    // byte stays the zero this OC never serves
+    ConfigReportData v5only = {};
+    memcpy(&v5only, wire, offsetof(ConfigReportData, roll_ctrl));
+    EXPECT_FLOAT_EQ(v5only.guidance_tilt.tilt_limit_coast_deg, 32.5f);
+    EXPECT_EQ((unsigned)v5only.roll_ctrl, 0u);
 
     // a v5 OC reading the whole frame
     ConfigReportData v5 = {};

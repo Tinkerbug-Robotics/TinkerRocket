@@ -1170,12 +1170,19 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 changed += GROUP_PID_GAINS
             }
 
-            if (p.servoControlEnabled != cfg.servoEnabled) {
+            // #1708: only the flight computer's own roll control and gain
+            // schedule ("sensrc" / "gssrc":"fc"), by the camera's #1472 rule.
+            // Anything else is the out computer's copy of the last cmd 14 /
+            // cmd 22 it relayed, which the flight computer may not hold;
+            // adopting it let a connect write that into the profile while the
+            // flight computer flew something else, and let rail-off and
+            // rail-on connects flip the profile between the two copies.
+            if (cfg.servoEnabledFromFlightComputer && p.servoControlEnabled != cfg.servoEnabled) {
                 p = p.copy(servoControlEnabled = cfg.servoEnabled)
                 changed += GROUP_SERVO_CONTROL
             }
 
-            if (p.gainScheduleEnabled != cfg.gainScheduleEnabled) {
+            if (cfg.gainScheduleFromFlightComputer && p.gainScheduleEnabled != cfg.gainScheduleEnabled) {
                 p = p.copy(gainScheduleEnabled = cfg.gainScheduleEnabled)
                 changed += GROUP_GAIN_SCHEDULE
             }

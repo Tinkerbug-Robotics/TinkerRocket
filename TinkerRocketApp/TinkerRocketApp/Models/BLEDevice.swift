@@ -1074,6 +1074,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(14, payload: Data([enabled ? 0x01 : 0x00]))
         if var cfg = rocketConfig {
             cfg.servoEnabled = enabled
+            cfg.servoEnabledFromFlightComputer = false   // #1708: what was sent, not yet the FC's
             rocketConfig = cfg
         }
     }
@@ -1082,6 +1083,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(22, payload: Data([enabled ? 0x01 : 0x00]))
         if var cfg = rocketConfig {
             cfg.gainScheduleEnabled = enabled
+            cfg.gainScheduleFromFlightComputer = false   // #1708: what was sent, not yet the FC's
             rocketConfig = cfg
         }
     }
@@ -2648,6 +2650,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pidMaxCmd = parseFloat(dict["pmx"]) ?? cfg.pidMaxCmd
             cfg.servoEnabled = dict["sen"] as? Bool ?? cfg.servoEnabled
             cfg.gainScheduleEnabled = dict["gs"] as? Bool ?? cfg.gainScheduleEnabled
+            // #1708: whose copy each is; absent (an older out computer) = its own.
+            cfg.servoEnabledFromFlightComputer = dict["sensrc"] as? String == "fc"
+            cfg.gainScheduleFromFlightComputer = dict["gssrc"] as? String == "fc"
             cfg.useAngleControl = dict["ac"] as? Bool ?? cfg.useAngleControl
             cfg.rollDelayMs = UInt16(dict["rdly"] as? Int ?? Int(cfg.rollDelayMs))
             // "rmspd" is absent on firmware built before the speed gate; keep

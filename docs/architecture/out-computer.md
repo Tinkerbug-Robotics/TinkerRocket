@@ -211,6 +211,23 @@ independently: a one-shot is executed only on a 0 → cmd edge observed since it
 boot, and the idle poll between commands guarantees every command issued to a live
 session has one.
 
+The config readback's roll control and gain schedule ("sen", "gs") are the FC's own once
+nothing the OC sent for them is still on its way (#1708), and "sensrc" / "gssrc" say
+which copy it is ("fc" or "oc"). They used to be the OC's copy of the last command 14 /
+22 it relayed, so an FC that never got one, or applied a different one, read as the
+operator's choice, and both apps took it into the rocket's profile on connect. The FC's
+config report now ends with a byte carrying both as it flies them; it is still version
+5, told apart by its length (210 bytes), so an OC from before it, which reads the first
+209, still takes the rest of the report from an FC flashed on its own. A command the OC
+sends for either is settled once none for that setting is queued, being served, or
+still on its way to the FC (it reads each response one poll late), and a report
+arrives: confirmed if the report holds its value, given up if not (the FC refused it,
+as a board with no servo pins does, never got it, or a later command undid it). Until
+then, and with the rail off or no report carrying the byte, the OC's copy answers
+(`roll_readback_policy.h`, after the antenna offset's rule). The apps take only "fc" into
+the profile. Nothing is sent back to an FC that has lost its setting: its default is
+what it will fly, and the readback shows it, with a log line naming the difference.
+
 ## The flight log
 
 Logging is a session with an explicit lifecycle: `prepareLogFile()` →
