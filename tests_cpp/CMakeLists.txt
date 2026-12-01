@@ -158,6 +158,28 @@ target_include_directories(test_servo_config_gate PRIVATE
 target_link_libraries(test_servo_config_gate GTest::gtest_main)
 gtest_discover_tests(test_servo_config_gate)
 
+# ---------- test_pid_config_gate ----------
+# #1727: PidConfigGate.h is header-only and shared by BOTH computers (the FC
+# applies and saves the roll PID config, the OC caches it for the readback);
+# these tests pin the rule both refuse by.
+add_executable(test_pid_config_gate test_pid_config_gate.cpp)
+target_include_directories(test_pid_config_gate PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_pid_config_gate GTest::gtest_main)
+gtest_discover_tests(test_pid_config_gate)
+
+# ---------- test_roll_tuning_bounds ----------
+# #1727: the bounds the FC takes the roll and guidance tuning values within,
+# from the config frames and the boot's NVS load alike
+# (flight_computer/main/roll_tuning_bounds.h, pure).
+add_executable(test_roll_tuning_bounds test_roll_tuning_bounds.cpp)
+target_include_directories(test_roll_tuning_bounds PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+)
+target_link_libraries(test_roll_tuning_bounds GTest::gtest_main)
+gtest_discover_tests(test_roll_tuning_bounds)
+
 # ---------- test_rocket_computer_types ----------
 add_executable(test_rocket_computer_types test_rocket_computer_types.cpp)
 target_include_directories(test_rocket_computer_types PRIVATE
@@ -1371,8 +1393,10 @@ gtest_discover_tests(test_dedup_reboot_policy)
 # collapses a re-pushed command onto the queued one so a settings slider can't
 # flood it; that is wrong for PYRO_CONT_TEST / PYRO_FIRE_TEST, whose payload is
 # a channel byte, so two channels merged and the earlier test was lost with no
-# ack to report it. cmd_queue_dedupe_policy.h is pure apart from the shared
-# command-id constants.
+# ack to report it. #1708: the two halves of an on/off setting (roll control,
+# gain schedule, guidance, camera) are one operation, so the FC gets the last
+# tap. cmd_queue_dedupe_policy.h is pure apart from the shared command-id
+# constants.
 add_executable(test_cmd_queue_dedupe_policy test_cmd_queue_dedupe_policy.cpp)
 target_include_directories(test_cmd_queue_dedupe_policy PRIVATE
     ${SHIM_DIR}
