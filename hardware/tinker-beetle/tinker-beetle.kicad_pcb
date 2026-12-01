@@ -56276,7 +56276,7 @@
 				(justify mirror)
 			)
 		)
-		(property "MPN" "RT0402BRD0713K7L"
+		(property "MPN" "RC0402FR-0713K7L"
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "B.Fab")
