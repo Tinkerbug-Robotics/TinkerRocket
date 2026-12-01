@@ -73,11 +73,12 @@
 
   .controls { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin-top: 1rem; }
   .controls label { color: var(--muted); font-size: .9rem; }
-  input[type="text"], input[type="password"], select {
+  input[type="text"], input[type="password"], input[type="email"], select {
     background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
     border-radius: 8px; padding: .45rem .7rem; font-size: .95rem;
   }
   input[type="text"] { width: 12rem; }
+  input[type="email"] { width: 16rem; }
   button, a.button {
     background: var(--accent); color: #0b1017; font-weight: 600; border: 0;
     border-radius: 8px; padding: .5rem 1rem; font-size: .95rem; cursor: pointer;
@@ -149,7 +150,7 @@
     border-radius: 8px; padding: .45rem .7rem; font: inherit; font-size: .95rem;
     min-height: 4.5rem; resize: vertical;
   }
-  input[type="text"]:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input[type="text"]:focus, input[type="email"]:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   .chips { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .4rem; }
   .chip { background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
           border-radius: 999px; padding: .15rem .65rem; font-size: .82rem; cursor: pointer; font-weight: 500; }
@@ -244,6 +245,12 @@
   .pilot .what { color: var(--muted); font-size: .8rem; }
   .pilot-head { display: flex; gap: .9rem; align-items: center; margin-bottom: 1rem; }
   .pilot-head .avatar { width: 56px; height: 56px; }
+  .initial { width: 40px; height: 40px; border-radius: 50%; flex: none; display: flex; align-items: center;
+    justify-content: center; background: var(--accent); color: #fff; font-weight: 700; }
+  .initial.big { width: 56px; height: 56px; font-size: 1.4rem; }
+  details > summary { cursor: pointer; color: var(--accent); }
+  details.leave { margin-top: 1rem; font-size: .9rem; }
+  details.leave summary { color: var(--muted); }
   @media (max-width: 700px) {
     .form-grid { grid-template-columns: 1fr; gap: .25rem; }
     .form-grid > label { padding-top: .5rem; }
@@ -270,7 +277,7 @@
        would be false. -->
   <p class="tagline">
     Your flight log is analyzed entirely in your browser and is never uploaded
-    unless you publish it. The recovery map loads map imagery from
+    unless you save it to your account or publish it. The recovery map loads map imagery from
     OpenStreetMap, and naming the launch site asks OpenStreetMap for the
     nearest town, which reveals the launch area to that service; everything
     else works offline.
@@ -319,7 +326,7 @@
   <section class="panel" id="log-panel" hidden>
     <div class="panel-head">
       <h2>Add to your flight log</h2>
-      <span class="hint">Optional. Saved in this browser; publish it if you want others to see it. <a href="#/help/log">Help</a></span>
+      <span class="hint"><span id="log-where">Optional. Saved in this browser; publish it if you want others to see it.</span> <a href="#/help/log">Help</a></span>
     </div>
     <form id="log-form" autocomplete="off"></form>
   </section>
@@ -359,6 +366,7 @@
       <p class="status" id="regen-status" hidden></p>
       <div id="flights-list"></div>
     </section>
+    <section class="panel" id="account-panel" hidden></section>
     <section class="panel" id="public-panel"></section>
   </div>
 
@@ -367,9 +375,9 @@
   <div class="view" id="view-pilots" hidden>
     <section class="panel">
       <div class="panel-head"><h2>Public flight logs</h2></div>
-      <p class="hint">Flyers who publish their TinkerRocket log. Each log lives in its owner's GitHub repository named <code>tinkerrocket-flight-log</code>.</p>
+      <p class="hint">Flyers who make their TinkerRocket flights public: from a TinkerRocket account (shown as <i>@name</i>), or from their own GitHub repository named <code>tinkerrocket-flight-log</code>.</p>
       <form class="row" id="pilot-lookup">
-        <input type="text" id="pilot-name" placeholder="GitHub username" aria-label="GitHub username">
+        <input type="text" id="pilot-name" placeholder="@name or GitHub username" aria-label="Public name or GitHub username">
         <button type="submit" class="secondary">Open log</button>
       </form>
       <div id="pilots-list" style="margin-top:1rem"></div>
@@ -389,7 +397,8 @@
         <li><a href="#/help/analyze">Analyze a flight</a></li>
         <li><a href="#/help/log">Add it to your log</a></li>
         <li><a href="#/help/flights">My flights</a></li>
-        <li><a href="#/help/publish">Publish a public log</a></li>
+        <li><a href="#/help/account">Your account</a></li>
+        <li><a href="#/help/publish">Publish to GitHub</a></li>
         <li><a href="#/help/browse">Browse and share</a></li>
         <li><a href="#/help/trouble">If something goes wrong</a></li>
       </ul>
@@ -402,7 +411,7 @@
         <li>On <a href="#/">Analyze a flight</a>, drop the files in (one flight at a time), type the rocket's name, and press <b>Generate report</b>.</li>
         <li>The report appears below in under a minute. <b>Download report</b> saves it as one file that opens anywhere, offline included.</li>
       </ol>
-      <p>The analysis runs in your browser. Your files are not uploaded anywhere unless you publish the flight. The first visit downloads the analysis engine (about 25 MB), which the browser then keeps.</p>
+      <p>The analysis runs in your browser. Your files are not uploaded anywhere unless you save the flight to your account or publish it. The first visit downloads the analysis engine (about 25 MB), which the browser then keeps.</p>
     </section>
 
     <section class="panel" id="help-log">
@@ -432,13 +441,39 @@
         <li>Every flight you save is listed on <a href="#/flights">My flights</a>. Click one to see its details and report, edit what you entered, publish it, or delete it.</li>
         <li><b>Export CSV</b> downloads the whole log for a spreadsheet.</li>
         <li><b>Regenerate report</b>, on a flight's page, makes its report again with the analysis this page now has, so a flight saved before an update gets that update's charts and fixes. It uses the files saved with the flight, so it needs a flight saved with its files (the default). What you entered stays as it is; the numbers read from the log and the report are replaced, and a published flight's public copy is updated too. <b>Regenerate all reports</b> on My flights does every flight that kept its files, one at a time.</li>
-        <li>Saved flights live in <b>this browser only</b>. Another computer, another browser, or clearing this site's data won't have them. Publish or export the ones you want to keep.</li>
+        <li>Signed out, saved flights live in <b>this browser only</b>. Another computer, another browser, or clearing this site's data won't have them. Sign in to keep them in your account, or export the ones you want to keep.</li>
+      </ul>
+    </section>
+
+    <section class="panel" id="help-account">
+      <h2>Your account</h2>
+      <p>A TinkerRocket account keeps your flights on the TinkerRocket server, so they are on every device you sign in on and survive clearing your browser. Any flight can be made public with one button.</p>
+      <h3>Signing in</h3>
+      <ol>
+        <li>On <a href="#/flights">My flights</a>, type your email and press <b>Email me a code</b>. A new address makes a new account.</li>
+        <li>Type the code from the email and press <b>Sign in</b>. There is no password. A code works once and expires after an hour.</li>
+        <li>To make flights public, pick a <b>public name</b>, such as <i>@chris-p</i>. Public logs and your shared links show it. Your email is never shown.</li>
+      </ol>
+      <h3>Saving and syncing</h3>
+      <ul>
+        <li>Signed in, the save form after a report has <i>Save to my account</i> ticked. The report and the flight's files go to your account and stay in this browser too.</li>
+        <li>Flights saved before you signed in show as <i>this browser only</i>. <b>Send … to your account</b> on My flights uploads them.</li>
+        <li>On another device, sign in and My flights lists everything. Opening a flight fetches its report. Its log files are fetched only when needed, for example by <b>Regenerate report</b> or <b>Download flight files</b>.</li>
+        <li>An edit or a regenerated report on one device reaches the others the next time the flight is opened there.</li>
+      </ul>
+      <h3>Making a flight public</h3>
+      <p>On a flight's page, <b>Make public</b> lists it under your public name on <a href="#/pilots">Public logs</a>, and <b>Copy public link</b> gives an address anyone can open. A public flight shows its report, including the GPS track and the launch site, and the details you entered. Its log files stay private unless you press <b>Share its files</b>. <b>Make private</b> takes it down again.</p>
+      <h3>Removing things</h3>
+      <ul>
+        <li><b>Remove from account</b> on a flight's page deletes the account's copy and keeps the one in this browser.</li>
+        <li><b>Delete</b> on a flight's page deletes it from your account and this browser.</li>
+        <li><b>Delete my account</b>, at the bottom of the account panel, deletes the account, every flight in it and every file on the server. Copies in this browser stay.</li>
       </ul>
     </section>
 
     <section class="panel" id="help-publish">
-      <h2>Publish a public log</h2>
-      <p>Publishing lets anyone see your flights under Public logs, and gives each flight a link you can send. There is no TinkerRocket account: your log is stored on GitHub, in a repository you own. You set it up once, from the <b>Public flight log</b> panel on <a href="#/flights">My flights</a>.</p>
+      <h2>Publish to GitHub</h2>
+      <p>The other way to share flights: your log is stored on GitHub, in a repository you own, and needs no TinkerRocket account. Publishing lists your flights under Public logs and gives each flight a link you can send. A <a href="#/help/account">TinkerRocket account</a> does the same with less set-up; this way suits anyone who wants their log in a repository of their own. You set it up once, from the <b>Public flight log</b> panel on <a href="#/flights">My flights</a> (under <i>Or publish to a GitHub repository of your own</i> when accounts are on).</p>
       <ol>
         <li><b>Type your GitHub username.</b> Every link after this one is made for your account. (No account? <a href="https://github.com/signup" target="_blank" rel="noopener">Sign up</a>; it is free.)</li>
         <li><b>Create the repository.</b> The link opens GitHub's form with the name <code>tinkerrocket-flight-log</code> filled in. Keep it <i>Public</i>, turn on <i>Add README</i>, and press <i>Create repository</i>.</li>
@@ -492,6 +527,7 @@
     <a href="https://pyodide.org" style="color:var(--accent)">Pyodide</a> (Python compiled to WebAssembly).
   </footer>
 </main>
+<script src="cloud-config.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

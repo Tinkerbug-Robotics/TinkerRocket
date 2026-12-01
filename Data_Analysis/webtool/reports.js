@@ -83,7 +83,7 @@ export async function showLocalReport(body, stem, { frame, open, download }) {
    and no tab of its own but is just as safe. `raw` points the worker at a
    local stand-in for raw.githubusercontent.com, and only works on localhost. */
 export async function publicReportUrl(login, path, raw) {
-  if (!(await publicRouteReady())) return null;
+  if (!(await publicRouteReady(1))) return null;
   const url = new URL(
     `public-report/${encodeURIComponent(login)}/${path.split("/").map(encodeURIComponent).join("/")}`,
     location.href);
@@ -91,21 +91,36 @@ export async function publicReportUrl(login, path, raw) {
   return url.toString();
 }
 
+/* The same for a report in a TinkerRocket account's public log, served by
+   the worker from the account's file bucket under the same sandbox header.
+   `cloud` points the worker at a local stand-in (dev/mock_supabase.py), and
+   only works on localhost. */
+export async function accountReportUrl(owner, id, cloud) {
+  if (!(await publicRouteReady(2))) return null;
+  const url = new URL(`account-report/${encodeURIComponent(owner)}/${encodeURIComponent(id)}/report.html`, location.href);
+  if (cloud) url.searchParams.set("cloud", cloud);
+  return url.toString();
+}
+
+/* The routes the worker in front of the page serves, as a number: 1 serves
+   GitHub logs' reports, 2 accounts' too. 0 when there is none. */
 async function pingPublicRoute() {
   try {
     const ping = await fetch("public-report/ping", { cache: "no-store" });
-    return ping.status === 204 && !!ping.headers.get("X-TinkerRocket-Public-Report");
+    if (ping.status !== 204) return 0;
+    return Number(ping.headers.get("X-TinkerRocket-Public-Report")) || 0;
   } catch (err) {
-    return false;
+    return 0;
   }
 }
 
-/* Whether the worker in front of the page serves public reports. The first
-   visit after a deploy can still be answered by the previous worker, which
-   does not, so that case asks for the new one and waits briefly for it. */
-async function publicRouteReady() {
+/* Whether the worker in front of the page serves public reports, at least
+   `version` of them. The first visit after a deploy can still be answered by
+   the previous worker, which may not, so that case asks for the new one and
+   waits briefly for it. */
+async function publicRouteReady(version) {
   if (!(await swControlling())) return false;
-  if (await pingPublicRoute()) return true;
+  if ((await pingPublicRoute()) >= version) return true;
   try {
     const reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return false;
@@ -119,5 +134,5 @@ async function publicRouteReady() {
   } catch (err) {
     return false;
   }
-  return pingPublicRoute();
+  return (await pingPublicRoute()) >= version;
 }

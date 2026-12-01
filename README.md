@@ -54,7 +54,7 @@ Finally, manage the flight data intuitively by uploading from the flight compute
 
 ## Data Analysis
 
-**[Analyze a flight in your browser →](https://tinkerbug-robotics.github.io/TinkerRocket/)**
+**[Analyze a flight in your browser →](https://flights.tinkerbugrobotics.com/)**
 
 Drop a flight log in and get a report back: the trajectory in 3D on satellite
 imagery, then altitude, velocity and acceleration, roll control, how apogee was
@@ -62,7 +62,8 @@ detected and by which sensor, stability, deployment and descent rates, the radio
 link, and a panel that will plot any of the ~84 logged channels against time or
 against each other.
 
-The log never leaves your machine. The page runs this repository's own
+The analysis runs on your machine: the log is uploaded only if you sign in and
+save the flight to your TinkerRocket account, or publish it. The page runs this repository's own
 `flight_report` Python package in the browser through
 [Pyodide](https://pyodide.org) — the same code the CLI runs, so a report
 generated on the site and one generated locally are the same report. There is a

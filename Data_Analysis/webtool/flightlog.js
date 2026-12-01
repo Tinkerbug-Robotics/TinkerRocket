@@ -424,6 +424,100 @@ export function readme(index, siteUrl) {
   return lines.join("\n");
 }
 
+// ---------- TinkerRocket accounts ----------
+
+/* A flyer's public name in an account, or null: lowercase letters, digits
+   and dashes, 2 to 30 long, the same rule the database checks. Shown and
+   linked with an "@" in front (#/pilots/@<handle>), which is what keeps it
+   apart from a GitHub login in the same place. */
+export function cleanHandle(text) {
+  const s = String(text || "").trim().replace(/^@/, "").toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{1,29}$/.test(s) ? s : null;
+}
+
+/* The entry as the account keeps it: this browser's bookkeeping stripped,
+   which says where the copy lives, not what the flight was. */
+export function accountEntry(entry) {
+  const e = structuredClone(entry);
+  delete e.published;
+  delete e.keepData;
+  delete e.cloud;
+  return e;
+}
+
+/* The flight's liftoff as a time the database can sort by, or null. A date
+   read from a file name carries no zone, and guessing one would misplace the
+   flight by hours, so those sort last. */
+export function flownAt(entry) {
+  const iso = entry && entry.date && entry.date.utc;
+  return iso && /Z$|[+-]\d{2}:\d{2}$/.test(iso) && !isNaN(new Date(iso)) ? iso : null;
+}
+
+/* The row the account stores for an entry. */
+export function accountRow(entry, { isPublic = false, shareData = false } = {}) {
+  return {
+    id: entry.id,
+    entry: accountEntry(entry),
+    is_public: !!isPublic,
+    share_data: !!shareData && ((entry.files && entry.files.data) || []).length > 0,
+    flown_at: flownAt(entry),
+  };
+}
+
+/* Every file of a flight, by its name in the account: "report.html" and
+   "data/<name>". */
+export function accountFiles(entry) {
+  const out = [];
+  if (entry && entry.files && entry.files.report) out.push(entry.files.report);
+  for (const n of (entry && entry.files && entry.files.data) || []) out.push(`data/${n}`);
+  return out;
+}
+
+/* What saving `entry` over the account's copy `prev` must move: files to send
+   and files to delete. The report is sent when asked (it was made again) or
+   when the account has none; a log file only when the account lacks it,
+   since its bytes never change once saved. */
+export function accountChanges(entry, prev, { replaceReport = false } = {}) {
+  const have = new Set(prev ? accountFiles(prev) : []);
+  const want = accountFiles(entry);
+  const send = want.filter((n) => (n === (entry.files && entry.files.report)
+    ? replaceReport || !have.has(n) : !have.has(n)));
+  const keep = new Set(want);
+  const drop = [...have].filter((n) => !keep.has(n));
+  return { send, drop };
+}
+
+/* Whether the account holds a newer copy of a flight than this browser: it
+   was edited, or its report made again, somewhere else. */
+export function accountIsNewer(local, row) {
+  if (!row || !row.entry) return false;
+  if (!local) return true;
+  const a = row.entry.updated || "";
+  const b = local.updated || "";
+  return a > b || (row.entry.report_made || "") > (local.report_made || "");
+}
+
+/* My flights, signed in: this browser's flights and the account's, each
+   once. Where both hold a flight the newer copy is shown; `where` says which
+   copies exist ("both", "browser" or "account") and `cloud` carries the
+   account's public switch, so the list needs no other lookups. */
+export function mergeWithAccount(local, rows) {
+  const byId = new Map();
+  for (const e of local || []) byId.set(e.id, { ...e, where: "browser", cloud: null });
+  for (const r of rows || []) {
+    if (!r || !r.entry || !cleanId(r.id)) continue;
+    const cloud = { public: !!r.is_public, data: !!r.share_data, updated_at: r.updated_at || null };
+    const mine = byId.get(r.id);
+    if (!mine) {
+      byId.set(r.id, { ...r.entry, id: r.id, where: "account", cloud });
+    } else {
+      const base = accountIsNewer(mine, r) ? { ...r.entry, id: r.id, published: mine.published } : mine;
+      byId.set(r.id, { ...base, where: "both", cloud });
+    }
+  }
+  return sortEntries([...byId.values()]);
+}
+
 /* A GitHub login, or null. Checked before it goes into a URL path. */
 export function cleanLogin(text) {
   const s = String(text || "").trim().replace(/^@/, "");

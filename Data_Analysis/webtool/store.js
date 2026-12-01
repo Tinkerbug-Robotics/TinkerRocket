@@ -8,8 +8,10 @@
    the log. `blobs` holds the files under "<id>/<name>" keys, read only when a
    flight is opened, so listing a hundred flights never touches a gigabyte.
 
-   Nothing here leaves the machine. Publishing reads from this store and sends
-   to the flyer's own repository; see github.js. */
+   Nothing here leaves the machine. Saving to an account (cloud.js) and
+   publishing to GitHub (github.js) read from this store and send from it.
+   Signed in, it also holds flights fetched back from the account: the entry
+   and report when opened, a log file only when something needs it. */
 
 const DB_NAME = "tinkerrocket-flightlog";
 const DB_VERSION = 1;
@@ -60,8 +62,15 @@ export async function getFlight(id) {
   return request(d.transaction("flights").objectStore("flights").get(id));
 }
 
+/* What is stored: the entry without `where`, which My flights adds to say
+   which copies exist and is true only of the moment it was drawn. */
+function stored(entry) {
+  const { where, ...rest } = entry;
+  return rest;
+}
+
 export function putFlight(entry) {
-  return tx(["flights"], "readwrite", (t) => { t.objectStore("flights").put(entry); });
+  return tx(["flights"], "readwrite", (t) => { t.objectStore("flights").put(stored(entry)); });
 }
 
 /* An entry and its files in one transaction, so a saved flight never exists
@@ -71,8 +80,13 @@ export function saveFlight(entry, files) {
   return tx(["flights", "blobs"], "readwrite", (t) => {
     const blobs = t.objectStore("blobs");
     for (const f of files) blobs.put(f.blob, `${entry.id}/${f.name}`);
-    t.objectStore("flights").put(entry);
+    t.objectStore("flights").put(stored(entry));
   });
+}
+
+/* One file of a saved flight, fetched back from the account. */
+export function putBlob(id, name, blob) {
+  return tx(["blobs"], "readwrite", (t) => { t.objectStore("blobs").put(blob, `${id}/${name}`); });
 }
 
 export async function getBlob(id, name) {
