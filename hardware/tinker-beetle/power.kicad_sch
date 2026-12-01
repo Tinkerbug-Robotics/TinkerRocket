@@ -16438,7 +16438,7 @@
 				)
 			)
 		)
-		(property "Value" "100 k"
+		(property "Value" "49.9 k"
 			(at 212.725 41.275 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16481,7 +16481,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-07100KL"
+		(property "MPN" "RC0402FR-0749K9L"
 			(at 208.915 40.64 0)
 			(hide yes)
 			(show_name no)
@@ -20459,7 +20459,7 @@
 				)
 			)
 		)
-		(property "Value" "360 k"
+		(property "Value" "180 k"
 			(at 212.09 49.53 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -20502,7 +20502,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-07360KL"
+		(property "MPN" "RC0402FR-07180KL"
 			(at 208.915 48.26 0)
 			(hide yes)
 			(show_name no)

@@ -5702,7 +5702,7 @@
 				)
 			)
 		)
-		(property "Value" "22"
+		(property "Value" "27"
 			(at 241.3 93.98 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5745,7 +5745,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 241.935 92.075 0)
 			(hide yes)
 			(show_name no)
@@ -7414,7 +7414,7 @@
 				)
 			)
 		)
-		(property "Value" "22"
+		(property "Value" "27"
 			(at 225.425 84.455 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7457,7 +7457,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 226.06 81.915 0)
 			(hide yes)
 			(show_name no)

@@ -2927,7 +2927,7 @@
 				)
 			)
 		)
-		(property "Value" "22"
+		(property "Value" "27"
 			(at 181.61 30.48 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2970,7 +2970,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 183.515 31.115 0)
 			(hide yes)
 			(show_name no)

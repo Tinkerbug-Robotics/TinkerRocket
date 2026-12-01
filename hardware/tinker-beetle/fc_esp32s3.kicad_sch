@@ -2832,7 +2832,7 @@
 		)
 		(uuid "3a4e0060-4dd4-4733-b611-86d657423542")
 	)
-	(text "Strapping Pins:\nGPIO 0  (internal pull up) - boot button SW2\nGPIO 3  (JTAG selection) - carries VBUCK_OK, held at\n        0.78 x V_BUCK by R137/R138\nGPIO 45 (internal pull down) - drives IND_2 (D11, red)\n        through R71 5.11 k to GND, so it cannot lift the strap\nGPIO 46 (pull down at boot) - R111 10 k to GND\n\nGPIO48 drives IND_1 (D10, blue). UART0: GPIO43 (TX) is free,\nGPIO44 carries FC_ARM. The console is the USB Serial/JTAG\non GPIO19/20.\n"
+	(text "Strapping Pins:\nGPIO 0  (internal pull up) - boot button SW2\nGPIO 3  (JTAG selection) - carries VBUCK_OK, held at\n        0.78 x V_BUCK by R137/R138\nGPIO 45 (internal pull down) - drives IND_2 (D11, blue)\n        through R71 5.11 k to GND, so it cannot lift the strap\nGPIO 46 (pull down at boot) - R111 10 k to GND\n\nGPIO48 drives IND_1 (D10, red). UART0: GPIO43 (TX) is free,\nGPIO44 carries FC_ARM. The console is the USB Serial/JTAG\non GPIO19/20.\n"
 		(exclude_from_sim no)
 		(at 214.63 123.825 0)
 		(effects
@@ -5056,7 +5056,7 @@
 				)
 			)
 		)
-		(property "Value" "Blue"
+		(property "Value" "Red"
 			(at 258.445 105.7275 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5110,7 +5110,7 @@
 				)
 			)
 		)
-		(property "MPN" "XL-1005UBC"
+		(property "MPN" "NCD0402R1"
 			(at 254 104.14 0)
 			(hide yes)
 			(show_name no)
@@ -5121,7 +5121,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Xinglight"
+		(property "Mfr" "NationStar"
 			(at 254 104.14 0)
 			(hide yes)
 			(show_name no)
@@ -6451,7 +6451,7 @@
 				)
 			)
 		)
-		(property "Value" "22"
+		(property "Value" "27"
 			(at 201.295 106.68 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6494,7 +6494,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 201.295 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -7667,7 +7667,7 @@
 				)
 			)
 		)
-		(property "Value" "22"
+		(property "Value" "27"
 			(at 210.185 104.14 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7710,7 +7710,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 210.185 107.95 0)
 			(hide yes)
 			(show_name no)
@@ -9593,7 +9593,7 @@
 				)
 			)
 		)
-		(property "Value" "Red"
+		(property "Value" "Blue"
 			(at 273.05 105.7275 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9647,7 +9647,7 @@
 				)
 			)
 		)
-		(property "MPN" "NCD0402R1"
+		(property "MPN" "XL-1005UBC"
 			(at 268.605 104.14 0)
 			(hide yes)
 			(show_name no)
@@ -9658,7 +9658,7 @@
 				)
 			)
 		)
-		(property "Mfr" "NationStar"
+		(property "Mfr" "Xinglight"
 			(at 268.605 104.14 0)
 			(hide yes)
 			(show_name no)

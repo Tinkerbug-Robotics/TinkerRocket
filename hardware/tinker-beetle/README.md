@@ -247,7 +247,8 @@ unpowered while the out computer boots.
 
 **The flight computer's GPIO3 did not stay bare, and this file said it had
 until 2026-08-30.** The supercap hold-up rework landed `VBUCK_OK` on it, through
-the `R137` 100 k / `R138` 360 k divider off `V_BUCK` (`R138` was 1 M until #1000
+the `R137` 49.9 k / `R138` 180 k divider off `V_BUCK` (100 k / 360 k until 2026-11-30, the same
+0.783 ratio from a stocked 180 k reel; `R138` was 1 M until #1000
 lowered it to put the node inside ADC range; GPIO3 is `ADC1_CH2` and `C152`
 100 nF sits across the tap). That keeps the property the
 move was made for — the pad has a defined level at reset, set by a passive
@@ -592,12 +593,23 @@ part numbers changed: every footprint, pad and net is the same, so the layout ne
   the AT2659S data sheet and from the PX100 carrier.
 
 **2026-11-30: LED colors and LED resistors** (owner). `D7` (PPS) is white XL-1005UWC, `D10` (`IND_1`)
-blue XL-1005UBC and `D11` (`IND_2`) red NCD0402R1, the red LED the Mantis and LoRa use; `D6` and `D8`
-stay green. All five series resistors (`R65`, `R66`, `R68`, `R70`, `R71`) go from 10 k to 5.11 k, the
+red NCD0402R1, the red LED the Mantis and LoRa use, and `D11` (`IND_2`) blue XL-1005UBC; `D6` and `D8`
+stay green. `D10` and `D11` follow the firmware's names: GPIO48 (`RED_LED_PIN`) is the steady power
+light and GPIO45 (`BLUE_LED_PIN`) the blinking heartbeat, so the heartbeat is blue on the V2 and the
+V3 alike (the V2's `D10` is green). All five series resistors (`R65`, `R66`, `R68`, `R70`, `R71`) go
+from 10 k to 5.11 k, the
 board's other common value, which about doubles each LED's current: roughly 0.15 mA for the InGaN
 colors and 0.3 mA for the red from 3.3 V (estimates from typical forward voltages, not measured).
 The 11-27 note above was wrong about `D11`: its color does not matter for the GPIO45 strap. GPIO45
 drives the anode through `R71` and the cathode goes to GND, so the LED can only pull the pin down.
+
+**2026-11-30: two values moved to reels on hand** (owner). `R137` / `R138`, the `VBUCK_OK` divider,
+go from 100 k / 360 k to 49.9 k / 180 k: the same 0.783 ratio, so the flight computer's readings do
+not change. All eight 22 ohm parts become 27 ohm: `R38`/`R39` and `R112`/`R113` (the USB data-line
+series resistors), `R25` (the LNA feed, now about 0.24 V across it), `R3` (the USB switch's supply
+filter), `R21` (the trip transistor's collector into the arming FET's gate) and `R132` (`Q12`'s base,
+which already has 2.2 k inside). Check on the first article that USB enumerates and flashes on both
+processors.
 
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
 silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the
