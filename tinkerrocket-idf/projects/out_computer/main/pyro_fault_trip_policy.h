@@ -432,11 +432,12 @@ struct ChannelCfg
 };
 
 // How far apart two triggers of the same mode can be and still put both
-// channels in Firing together. Time after apogee: the pulses overlap when the
-// starts are under settle + pulse apart. Altitude on descent: settle + pulse
-// at up to ~100 m/s of ballistic descent is ~21 m; 25 m covers it. Mixed
-// modes can coincide too, but only by the flight's luck, not by the config,
-// so they are not counted.
+// channels in Firing together. Time after apogee (and the ascent modes, time
+// after launch and after burnout): the pulses overlap when the starts are
+// under settle + pulse apart. Altitude on descent: settle + pulse at up to
+// ~100 m/s of ballistic descent is ~21 m; 25 m covers it. Mixed modes can
+// coincide too, but only by the flight's luck, not by the config, so they
+// are not counted.
 inline constexpr float kTimeOverlapS   = (float)(kFcArmSettleMs + kFcFireMs) / 1000.0f;
 inline constexpr float kAltOverlapM    = 25.0f;
 inline constexpr uint8_t kModeTime     = 0;   // PYRO_TRIGGER_TIME_AFTER_APOGEE

@@ -398,8 +398,17 @@ public object Commands {
 
     // ------------------------------------------------------------------ pyro
 
-    /** cmd 34 — PyroConfigData, 24 B: 4 × `[enabled u8][mode u8][value f32]`.
-     *  Exactly 4 channels required (iOS preconditions). */
+    /**
+     * cmd 34 — PyroConfigFrame, 28 B: PyroConfigData, 4 ×
+     * `[enabled u8][mode u8][value f32]` (24 B, unchanged), then the ascent
+     * channels' tilt lockouts, 4 × `max_tilt_deg u8` at offset 24
+     * (PyroAscentConfigData).  Every channel's tilt is sent, whatever its
+     * mode: the rocket reads it only for an ascent mode (2, 3).  Exactly 4
+     * channels required (iOS preconditions).  The out computer zero-fills a
+     * 24-byte frame from an older app, which refuses an ascent channel (no
+     * tilt lockout) and leaves a recovery channel as it was; firmware that
+     * predates the ascent modes refuses a config that uses them.
+     */
     public fun pyroConfig(channels: List<PyroChannelConfig>): ByteArray {
         require(channels.size == 4) { "pyro config requires exactly 4 channels" }
         return frame(BleCommandId.PYRO_CONFIG) {
@@ -408,6 +417,9 @@ public object Commands {
                 u8(ch.mode)
                 f32(ch.value)
             }
+            // --- appended: the ascent tilt lockouts (offset 24) ---
+            // Clamped to the u8 rather than wrapped: 300 must not go out as 44.
+            for (ch in channels) u8(ch.maxTiltDeg.coerceIn(0, 0xFF))
         }
     }
 
@@ -674,11 +686,14 @@ public data class RollWaypoint(
 )
 
 /** One cmd-34 pyro channel: `mode` is the firmware trigger-mode enum,
- *  `value` its threshold (units depend on mode). */
+ *  `value` its threshold (units depend on mode), `maxTiltDeg` its tilt
+ *  lockout, whole degrees from vertical, read by the rocket only for an
+ *  ascent mode ([PyroTriggerRule.isAscent]). */
 public data class PyroChannelConfig(
     val enabled: Boolean,
     val mode: Int,
     val value: Float,
+    val maxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
 )
 
 /**

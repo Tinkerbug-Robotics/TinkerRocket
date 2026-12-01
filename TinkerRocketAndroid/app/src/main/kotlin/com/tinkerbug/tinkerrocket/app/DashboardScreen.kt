@@ -70,6 +70,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 
 /**
  * Phase 3 dashboard slice — the pad-ops core: identity header, staleness
@@ -794,16 +795,18 @@ private fun DeviceDashboardContent(
                 }
             }
 
-            // iOS triggerDescription: mode 0 = seconds after apogee; else
+            // iOS triggerDescription: mode 0 = seconds after apogee; 2 and 3
+            // (staging, air start) seconds after launch / burnout; else
             // altitude, stored in meters, shown in the display unit with no
             // space before the unit ("150m on descent" / "492ft on descent").
             fun triggerText(mode: Int, value: Float): String =
-                if (mode == 0) String.format(Locale.ROOT, "%.1fs after apogee", value)
-                else String.format(
-                    Locale.ROOT, "%.0f%s on descent",
-                    UnitFormatter.altitudeValue(value.toDouble(), units),
-                    UnitFormatter.altitudeUnit(units),
-                )
+                PyroTriggerRule.triggerText(mode, value) { m ->
+                    String.format(
+                        Locale.ROOT, "%.0f%s",
+                        UnitFormatter.altitudeValue(m.toDouble(), units),
+                        UnitFormatter.altitudeUnit(units),
+                    )
+                }
 
             @Composable
             fun tile(ch: Int, cont: Boolean, fired: Boolean, modifier: Modifier) {

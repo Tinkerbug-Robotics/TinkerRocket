@@ -222,10 +222,11 @@ a defined level at reset.
 
 **The flight computer's GPIO3 is not a bare pad, and this document said it was
 until 2026-08-30.** The supercap hold-up rework put `VBUCK_OK` on it — the
-`R137` 100 k / `R138` 360 k divider off `V_BUCK`, which the flight computer reads
+`R137` 49.9 k / `R138` 180 k divider off `V_BUCK` (100 k / 360 k until 2026-11-30, the same
+ratio), which the flight computer reads
 (`R138` was drawn as 1 M and became 360 k under #1000 so the node lands inside
 ADC range — GPIO3 is `ADC1_CH2`. The node sits at 2.71 V with the buck up and
-2.39 V on cap energy, from a 78 kΩ source with `C152` 100 nF across it.)
+2.39 V on cap energy, from a 39 kΩ source with `C152` 100 nF across it.)
 to tell "buck present" from "riding the cap". That is a *better* state than bare,
 not a worse one: the divider gives the strapping pad a defined level at reset
 the same way `R34` does on the out computer, and it is a passive network rather
@@ -504,7 +505,7 @@ left GPIO26) carries over verbatim.
 | `MAG_CS` | 1 | V2: the magnetometer (`U3`, now an MMC5983MA) is on the `SENS_*` SPI bus with the IMU and baro, on its own chip select; `R118` (10 k, like `R4`/`R5`) pulls it up to `V_MCU_SWTCH`. On V1.0.x GPIO1/2 were `MAG_SDA`/`MAG_SCL` (I2C to the QMC5883P, pull-ups `R117`/`R118`) — the magnetometer had moved off the OC's power-monitor bus onto ours, where the driver lives |
 | `FC_EN_HOLD` | 17 | self-hold into `D9`. **Deliberately not GPIO3**, and **must stay in GPIO0–21** — the in-flight latch needs the RTC hold (`SOC_RTCIO_PIN_COUNT = 22`); above GPIO21 `gpio_hold_en` still returns `ESP_OK` but degrades to deep-sleep-only |
 | `Net-(U32-GPIO19)` / `Net-(U32-GPIO20)` | 19, 20 | USB-Serial-JTAG, through the `U1` mux — the console and flashing path |
-| `IND_1` / `IND_2` | 48 (V2), 45 | LED drives, driven high to light. `IND_1` → `R70` → `D10` **green**: on V2 from GPIO48 (pad 36, since 2026-11-22; see *V2 moves `IND_1`* below), before that on `U0TXD`, GPIO43 (red on V1.0.x; weak reset pull-up, ~73 µA — dark, and the green die's higher knee keeps it darker still); `IND_2` → `R71` → `D11` **blue** on the VDD_SPI strap, safe only because a blue die behind 10 k cannot pull it high — keep a high-Vf colour here |
+| `IND_1` / `IND_2` | 48 (V2), 45 | LED drives, driven high to light. `IND_1` → `R70` (5.11 k) → `D10` **red** (since 2026-11-30; the steady power light, the firmware's `RED_LED_PIN`): on V2 from GPIO48 (pad 36, since 2026-11-22; see *V2 moves `IND_1`* below), before that on `U0TXD`, GPIO43 (red on V1.0.x; weak reset pull-up, ~73 µA — dark, and the green die's higher knee keeps it darker still); `IND_2` → `R71` (5.11 k) → `D11` **blue** (the blinking heartbeat, the firmware's `BLUE_LED_PIN`; see README *The revision*) on the VDD_SPI strap. Any color is safe there: GPIO45 drives the anode through `R71` and the cathode goes to GND, so the LED can only pull the pin down. Only a pull-up on GPIO45 (an LED wired from a rail into the pin, for example) would select 1.8 V |
 | `VBUCK_OK` | 3 | hold-up status, `R137`/`R138` divider off `V_BUCK`, read as ADC1_CH2 — see the GPIO3 correction above |
 
 

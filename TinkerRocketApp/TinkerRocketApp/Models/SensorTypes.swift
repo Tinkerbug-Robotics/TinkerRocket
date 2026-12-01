@@ -206,7 +206,7 @@ nonisolated struct FlightSettingsData {
 
     // 4 pyro channels (new PCB). Arrays indexed 0..3 → channels 1..4.
     let pyro_enabled: [Bool]
-    let pyro_trigger_mode: [UInt8]   // 0 = time-after-apogee, 1 = altitude-on-descent
+    let pyro_trigger_mode: [UInt8]   // 0 = time-after-apogee, 1 = altitude-on-descent, 2 = time-after-launch, 3 = time-after-burnout
     let pyro_trigger_value: [Float]
 
     let fw_git_sha: String

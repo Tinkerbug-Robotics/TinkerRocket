@@ -59,7 +59,8 @@ public data class FlightSettingsData(
 
     // 4 pyro channels (new PCB). Lists indexed 0..3 → channels 1..4.
     val pyroEnabled: List<Boolean>,
-    val pyroTriggerMode: List<Int>,    // u8: 0 = time-after-apogee, 1 = altitude-on-descent
+    val pyroTriggerMode: List<Int>,    // u8: 0 = time-after-apogee, 1 = altitude-on-descent,
+                                       // 2 = time-after-launch, 3 = time-after-burnout (ascent)
     val pyroTriggerValue: List<Float>,
 
     val fwGitSha: String,        // 12-byte NUL-terminated char array

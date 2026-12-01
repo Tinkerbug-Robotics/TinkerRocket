@@ -3028,6 +3028,19 @@ target_include_directories(test_pyro_config_gate PRIVATE
 target_link_libraries(test_pyro_config_gate GTest::gtest_main)
 gtest_discover_tests(test_pyro_config_gate)
 
+# ---------- test_pyro_ascent_policy (staging / air start) ----------
+# When an ascent pyro channel (time after launch or after burnout) fires: its
+# delay, before apogee, never on a restored flight, the latched tilt lockout
+# and the hard height and climb floors; and the config check for those modes.
+# Pure headers in TR_RocketComputerTypes.
+add_executable(test_pyro_ascent_policy test_pyro_ascent_policy.cpp)
+target_include_directories(test_pyro_ascent_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_pyro_ascent_policy GTest::gtest_main)
+gtest_discover_tests(test_pyro_ascent_policy)
+
 # ---------- test_gnss_ascent_gate (owner's rule 2026-09-26) ----------
 # GNSS is held out of the EKF and the apogee vote from launch until, after
 # burnout, its altitude has agreed with the barometer (or, when the barometer

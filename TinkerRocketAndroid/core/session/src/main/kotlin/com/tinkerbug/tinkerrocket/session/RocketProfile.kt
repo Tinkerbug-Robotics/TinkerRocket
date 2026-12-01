@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -184,6 +185,14 @@ public data class RocketProfile(
     val pyro4Enabled: Boolean = false,
     val pyro4TriggerMode: Int = 0,
     val pyro4TriggerValue: Float = 0.0f,
+    // Each channel's tilt lockout, whole degrees from vertical (cmd 34's
+    // tail): an ascent channel (time after launch / burnout: staging, air
+    // start) never fires that flight once the nose passes it.  Sent for every
+    // channel, read by the rocket only for an ascent mode.  1-45 accepted.
+    val pyro1MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val pyro2MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val pyro3MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val pyro4MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
 
     // Recovery (#156)
     val drogueRateFps: Double = 60.0,
@@ -401,6 +410,10 @@ public object RocketProfileCodec {
         put("pyro4Enabled", JsonPrimitive(p.pyro4Enabled))
         put("pyro4TriggerMode", JsonPrimitive(p.pyro4TriggerMode))
         put("pyro4TriggerValue", JsonPrimitive(p.pyro4TriggerValue))
+        put("pyro1MaxTiltDeg", JsonPrimitive(p.pyro1MaxTiltDeg))
+        put("pyro2MaxTiltDeg", JsonPrimitive(p.pyro2MaxTiltDeg))
+        put("pyro3MaxTiltDeg", JsonPrimitive(p.pyro3MaxTiltDeg))
+        put("pyro4MaxTiltDeg", JsonPrimitive(p.pyro4MaxTiltDeg))
         put("drogueRateFps", JsonPrimitive(p.drogueRateFps))
         put("mainRateFps", JsonPrimitive(p.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(p.mainDeployAltAglFt))
@@ -567,17 +580,24 @@ public object RocketProfileCodec {
             pyro1Enabled = o.bool("pyro1Enabled") ?: d.pyro1Enabled,
             // Same normalization: the FC matches trigger mode with ==, so an
             // out-of-range mode is a channel that silently never fires.
-            pyro1TriggerMode = (o.int("pyro1TriggerMode") ?: d.pyro1TriggerMode).coerceIn(0, 1),
+            pyro1TriggerMode = pyroMode(o.int("pyro1TriggerMode") ?: d.pyro1TriggerMode),
             pyro1TriggerValue = o.float("pyro1TriggerValue") ?: d.pyro1TriggerValue,
             pyro2Enabled = o.bool("pyro2Enabled") ?: d.pyro2Enabled,
-            pyro2TriggerMode = (o.int("pyro2TriggerMode") ?: d.pyro2TriggerMode).coerceIn(0, 1),
+            pyro2TriggerMode = pyroMode(o.int("pyro2TriggerMode") ?: d.pyro2TriggerMode),
             pyro2TriggerValue = o.float("pyro2TriggerValue") ?: d.pyro2TriggerValue,
             pyro3Enabled = o.bool("pyro3Enabled") ?: d.pyro3Enabled,
-            pyro3TriggerMode = (o.int("pyro3TriggerMode") ?: d.pyro3TriggerMode).coerceIn(0, 1),
+            pyro3TriggerMode = pyroMode(o.int("pyro3TriggerMode") ?: d.pyro3TriggerMode),
             pyro3TriggerValue = o.float("pyro3TriggerValue") ?: d.pyro3TriggerValue,
             pyro4Enabled = o.bool("pyro4Enabled") ?: d.pyro4Enabled,
-            pyro4TriggerMode = (o.int("pyro4TriggerMode") ?: d.pyro4TriggerMode).coerceIn(0, 1),
+            pyro4TriggerMode = pyroMode(o.int("pyro4TriggerMode") ?: d.pyro4TriggerMode),
             pyro4TriggerValue = o.float("pyro4TriggerValue") ?: d.pyro4TriggerValue,
+            // A profile saved before the ascent modes has no tilt keys: the
+            // default.  Clamped to the u8 the frame carries (#1054); one the
+            // rocket refuses stays, and Settings shows it in red.
+            pyro1MaxTiltDeg = (o.int("pyro1MaxTiltDeg") ?: d.pyro1MaxTiltDeg).coerceIn(0, 0xFF),
+            pyro2MaxTiltDeg = (o.int("pyro2MaxTiltDeg") ?: d.pyro2MaxTiltDeg).coerceIn(0, 0xFF),
+            pyro3MaxTiltDeg = (o.int("pyro3MaxTiltDeg") ?: d.pyro3MaxTiltDeg).coerceIn(0, 0xFF),
+            pyro4MaxTiltDeg = (o.int("pyro4MaxTiltDeg") ?: d.pyro4MaxTiltDeg).coerceIn(0, 0xFF),
             drogueRateFps = o.dbl("drogueRateFps") ?: d.drogueRateFps,
             mainRateFps = o.dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
@@ -617,6 +637,13 @@ public object RocketProfileCodec {
 
     private fun JsonObject.int(k: String) =
         (this[k] as? JsonPrimitive)?.let { runCatching { it.int }.getOrNull() }
+
+    /**
+     * A stored trigger mode, 0-3.  One outside that is clamped into the
+     * RECOVERY modes, as it was before the ascent modes (0 or 1): a corrupt
+     * mode must never become a motor igniter or a separation charge.
+     */
+    private fun pyroMode(m: Int): Int = if (m in 0..3) m else m.coerceIn(0, 1)
 
     private fun JsonObject.float(k: String) =
         (this[k] as? JsonPrimitive)?.let { runCatching { it.float }.getOrNull() }

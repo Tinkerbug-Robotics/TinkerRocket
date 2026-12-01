@@ -219,9 +219,9 @@
  "size": 2,
  "notes": "CameraConfigData (2 = RunCam)"},
  {
- "file": "commands/cmd34_pyro_24.bin",
- "size": 25,
- "notes": "PyroConfigData: 4 x {en u8, mode u8, value f32}"},
+ "file": "commands/cmd34_pyro_28.bin",
+ "size": 29,
+ "notes": "PyroConfigFrame: PyroConfigData 4 x {en u8, mode u8, value f32} (24 B, a prefix) + 4 x u8 tilt lockout (deg) at 24; modes 2/3 = after launch/burnout (staging, air start)"},
  {
  "file": "commands/cmd40_setname.bin",
  "size": 15,

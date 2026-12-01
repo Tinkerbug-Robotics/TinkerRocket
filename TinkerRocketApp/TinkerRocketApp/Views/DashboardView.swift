@@ -3051,13 +3051,10 @@ struct PyroChannelsView: View {
         .cornerRadius(8)
     }
 
+    /// An ascent channel (staging, air start) shows its own trigger
+    /// ("1.25s after burnout"): it is not a deployment.
     func triggerDescription(mode: UInt8, value: Float) -> String {
-        if mode == 0 {
-            return String(format: "%.1fs after apogee", value)
-        }
-        // Altitude on descent: stored in meters, shown in the display unit.
-        let alt = UnitFormatter.metersToDisplay(Double(value), system: unitSystem)
-        return String(format: "%.0f%@ on descent", alt, UnitFormatter.altitudeUnit(unitSystem))
+        PyroTriggerRule.triggerDescription(mode: mode, value: value, unitSystem: unitSystem)
     }
 }
 
@@ -3069,13 +3066,18 @@ struct PyroConfigSheet: View {
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
 
     @State private var enabled: Bool = false
-    @State private var triggerMode: Int = 0  // 0=time, 1=altitude
+    // 0 = time after apogee, 1 = altitude on descent, 2 = time after launch,
+    // 3 = time after burnout (PyroTriggerRule).
+    @State private var triggerMode: Int = 0
     @State private var triggerValue: String = ""
+    // Staging / air start: the channel's tilt lockout, whole degrees.
+    @State private var tiltText: String = ""
     // #1775: the trigger as it was loaded, so text left unchanged sends the
     // stored value rather than a re-parse of its rounded display.
     @State private var loadedMode: Int = 0
     @State private var loadedValue: Float = 0
     @State private var loadedText: String = ""
+    @State private var loadedTilt: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
 
     /// #1775: what Save would send for the value, nil when it cannot be sent.
     private var pendingValue: Float? {
@@ -3085,17 +3087,27 @@ struct PyroConfigSheet: View {
                                     loadedValue: loadedValue)
     }
 
+    /// What Save would send for the tilt lockout, nil when it is not a number.
+    private var pendingTilt: UInt8? {
+        PyroTriggerRule.tiltToSend(text: tiltText)
+    }
+
+    private var isAscent: Bool { PyroTriggerRule.isAscent(UInt8(clamping: triggerMode)) }
+
+    /// A channel's tilt lockout where the rocket has reported none (a
+    /// recovery channel's, which it neither reads nor reports): the active
+    /// profile's, as the whole-profile push would send it.
+    private func fallbackTilt(_ ch: Int) -> UInt8 {
+        guard let p = store.activeProfile else { return PyroTriggerRule.defaultMaxTiltDeg }
+        return ActiveRocketSyncer.pyroChannels(p)[ch - 1].maxTiltDeg
+    }
+
     /// #1775: another enabled channel the rocket holds with a trigger it
     /// refuses (a config saved before the check). Save sends all four, and the
     /// rocket refuses the whole frame, so that one must be set first.
     private var otherRefusedChannel: Int? {
         guard let cfg = device.rocketConfig else { return nil }
-        let held: [(enabled: Bool, mode: UInt8, value: Float)] = [
-            (cfg.pyro1Enabled, cfg.pyro1TriggerMode, cfg.pyro1TriggerValue),
-            (cfg.pyro2Enabled, cfg.pyro2TriggerMode, cfg.pyro2TriggerValue),
-            (cfg.pyro3Enabled, cfg.pyro3TriggerMode, cfg.pyro3TriggerValue),
-            (cfg.pyro4Enabled, cfg.pyro4TriggerMode, cfg.pyro4TriggerValue),
-        ]
+        let held = cfg.pyroChannels(fallbackTilt: fallbackTilt)
         return (1...4).first { ch in
             ch != channel && PyroTriggerRule.anyRefused([held[ch - 1]])
         }
@@ -3107,7 +3119,11 @@ struct PyroConfigSheet: View {
         if otherRefusedChannel != nil { return false }
         guard enabled else { return true }
         guard let v = pendingValue else { return false }
-        return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v)
+        guard isAscent else {
+            return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v)
+        }
+        guard let tilt = pendingTilt else { return false }
+        return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v, maxTiltDeg: tilt)
     }
 
     private var captionText: String {
@@ -3121,6 +3137,13 @@ struct PyroConfigSheet: View {
         return (enabled && pendingValue == nil) ? "Enter a number. " + range : range
     }
 
+    /// The tilt lockout's caption, red while it holds Save off.
+    private var tiltCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let tilt = pendingTilt else { return false }
+        return PyroTriggerRule.acceptsTilt(tilt)
+    }
+
     var body: some View {
         NavigationView {
             Form {
@@ -3129,10 +3152,13 @@ struct PyroConfigSheet: View {
                 Picker("Trigger", selection: $triggerMode) {
                     Text("Time after apogee").tag(0)
                     Text("Altitude on descent").tag(1)
+                    Text("Time after launch").tag(2)
+                    Text("Time after burnout").tag(3)
                 }
 
                 HStack {
-                    Text(triggerMode == 0 ? "Delay (s)" : "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))")
+                    Text(PyroTriggerRule.isAltitude(UInt8(clamping: triggerMode))
+                         ? "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))" : "Delay (s)")
                     Spacer()
                     TextField("Value", text: $triggerValue)
                         .keyboardType(.decimalPad)
@@ -3145,6 +3171,25 @@ struct PyroConfigSheet: View {
                 Text(captionText)
                     .font(.caption)
                     .foregroundColor(canSave ? .secondary : .red)
+
+                // Staging / air start: the tilt lockout. These rows change
+                // with the trigger picker only, never while a field is typed in.
+                if isAscent {
+                    HStack {
+                        Text("Max tilt (\u{00B0})")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $tiltText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.tiltRangeText)
+                        .font(.caption)
+                        .foregroundColor(tiltCaptionOK ? .secondary : .red)
+                    Text(PyroTriggerRule.ascentHelpText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
             .navigationTitle("Pyro Channel \(channel)")
             .navigationBarTitleDisplayMode(.inline)
@@ -3191,12 +3236,19 @@ struct PyroConfigSheet: View {
         case 4: loadedValue = cfg.pyro4TriggerValue
         default: break
         }
+        if (1...4).contains(channel) {
+            loadedTilt = cfg.pyroChannels(fallbackTilt: fallbackTilt)[channel - 1].maxTiltDeg
+        }
+        tiltText = String(loadedTilt)
     }
 
-    /// Time stays in seconds; altitude is stored in meters but shown/edited
-    /// in the display unit.
+    /// Time stays in seconds (two decimals for an ascent delay, as the rocket
+    /// reads it back); altitude is stored in meters but shown/edited in the
+    /// display unit.
     private func formatTriggerValue(_ v: Float, mode: Int) -> String {
-        if mode == 0 { return String(format: "%.1f", v) }
+        let m = UInt8(clamping: mode)
+        if PyroTriggerRule.isAscent(m) { return String(format: "%.2f", v) }
+        if !PyroTriggerRule.isAltitude(m) { return String(format: "%.1f", v) }
         return String(format: "%.0f", UnitFormatter.metersToDisplay(Double(v), system: unitSystem))
     }
 
@@ -3206,33 +3258,36 @@ struct PyroConfigSheet: View {
         // keeps its stored value: it is never read, and never sent as 0.
         guard canSave else { return }
         let val = pendingValue ?? loadedValue
+        // A disabled channel's, or a recovery channel's, tilt text that does
+        // not parse keeps the stored lockout, as the value does.
+        let tilt = pendingTilt ?? loadedTilt
         guard var cfg = device.rocketConfig else { return }
         switch channel {
         case 1:
             cfg.pyro1Enabled = enabled
             cfg.pyro1TriggerMode = UInt8(triggerMode)
             cfg.pyro1TriggerValue = val
+            cfg.pyro1MaxTiltDeg = tilt
         case 2:
             cfg.pyro2Enabled = enabled
             cfg.pyro2TriggerMode = UInt8(triggerMode)
             cfg.pyro2TriggerValue = val
+            cfg.pyro2MaxTiltDeg = tilt
         case 3:
             cfg.pyro3Enabled = enabled
             cfg.pyro3TriggerMode = UInt8(triggerMode)
             cfg.pyro3TriggerValue = val
+            cfg.pyro3MaxTiltDeg = tilt
         case 4:
             cfg.pyro4Enabled = enabled
             cfg.pyro4TriggerMode = UInt8(triggerMode)
             cfg.pyro4TriggerValue = val
+            cfg.pyro4MaxTiltDeg = tilt
         default: return
         }
         device.rocketConfig = cfg
-        device.sendPyroConfig(channels: [
-            (cfg.pyro1Enabled, cfg.pyro1TriggerMode, cfg.pyro1TriggerValue),
-            (cfg.pyro2Enabled, cfg.pyro2TriggerMode, cfg.pyro2TriggerValue),
-            (cfg.pyro3Enabled, cfg.pyro3TriggerMode, cfg.pyro3TriggerValue),
-            (cfg.pyro4Enabled, cfg.pyro4TriggerMode, cfg.pyro4TriggerValue),
-        ])
+        let channels = cfg.pyroChannels(fallbackTilt: fallbackTilt)
+        device.sendPyroConfig(channels: channels)
         // Persist pyro config to the active rocket profile too (#132) so the
         // connect-time syncer doesn't push a stale value back over this edit.
         if let id = store.activeId {
@@ -3249,6 +3304,10 @@ struct PyroConfigSheet: View {
                 $0.pyro4Enabled = cfg.pyro4Enabled
                 $0.pyro4TriggerMode = cfg.pyro4TriggerMode
                 $0.pyro4TriggerValue = cfg.pyro4TriggerValue
+                $0.pyro1MaxTiltDeg = channels[0].maxTiltDeg
+                $0.pyro2MaxTiltDeg = channels[1].maxTiltDeg
+                $0.pyro3MaxTiltDeg = channels[2].maxTiltDeg
+                $0.pyro4MaxTiltDeg = channels[3].maxTiltDeg
             }
         }
     }
