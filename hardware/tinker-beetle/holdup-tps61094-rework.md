@@ -292,6 +292,9 @@ arrived as the cap died.
    level. At 360 kΩ it is 0.783 ×: **2.71 V** with the buck up, **2.39 V** once the
    boost takes over — a 325 mV step the FC sees immediately instead of waiting
    seconds for a threshold crossing.
+   *2026-11-30, Beetle:* the divider is now `R137` 49.9 k / `R138` 180 k, the same
+   0.783 ratio from a stocked 180 k reel, so these readings do not change. The
+   source is 39 kΩ, and `V_BUCK` drains through ~230 k instead of ~460 k.
 
 Verified: `VBUCK_OK` is now `R137`/`R138`/`U32` GPIO3 only, GPIO34 falls out as
 unconnected, ERC total unchanged at 808 (+1 spare-pin notice, −1 off-grid from the

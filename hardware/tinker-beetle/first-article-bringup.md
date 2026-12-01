@@ -39,7 +39,7 @@ the table says so, which needs a breakout or a probe on the receptacle tongue.
 | 1.6 | Resistance | VBUS pad to ground | not a short | Stop. Find the short before applying power. |
 | 1.7 | Resistance | +3V3 to ground | not a short | Stop. |
 | 1.8 | Continuity | J6 D+ to U1 pin 1, J6 D- to U1 pin 2 | under 1 ohm | Same signal-row fault as 1.4 |
-| 1.9 | Continuity | U1 pins 9 and 10 through R38/R39 to the out computer's USB pins | under 1 ohm | Open at the multiplexer or the series resistors |
+| 1.9 | Continuity | U1 pins 9 and 10 through R38/R39 to the out computer's USB pins | about 27 ohm (R38/R39 are the 27 ohm series resistors) | Open at the multiplexer or the series resistors |
 
 **If 1.1 and 1.2 read 5.11 k**, the board presents a correct termination and the fault is
 the cable, the port, or the plug not seating. Go to step 2 and also do step 5.
