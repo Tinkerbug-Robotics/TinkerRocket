@@ -7320,7 +7320,7 @@
 		)
 		(uuid "96b68b04-df05-4061-b9b1-166c0d0f02d9")
 	)
-	(text "Supercap hold-up: U47 charges the cap to\n2.5 V at 100 mA, bypasses V_BUCK to +3V3 in normal\noperation, and boosts from the cap to a flat 3.0 V.\nOSEL/VCHG/ICHG are 1% code resistors: \n3.09k = 3.0 V out\n6.65k = 2.5 V termination (bounded by VIN - 800 mV)\n22.1k = 100 mA charge.\n3.0 V not 3.3 so the cap always charges: VBYPASS is\n150 mV worst case against V_BUCK 3.465 V.\nHold: ~8.5 s @190 mA, ~5 s @300 mA (2 F,\n2.5 -> ~0.9 V floor, eta 0.9, flat 3.0 V out).\nVBUCK_OK (100k/360k off V_BUCK)\nINVERTED: HIGH = buck present, LOW = riding the cap.\nEN/MODE to VIN = auto buck/boost.  Keep L11 and C141\ntight to U47."
+	(text "Supercap hold-up: U47 charges the cap to\n2.5 V at 100 mA, bypasses V_BUCK to +3V3 in normal\noperation, and boosts from the cap to a flat 3.0 V.\nOSEL/VCHG/ICHG are 1% code resistors: \n3.09k = 3.0 V out\n6.65k = 2.5 V termination (bounded by VIN - 800 mV)\n22k = 100 mA charge (reads as the 22.1k code).\n3.0 V not 3.3 so the cap always charges: VBYPASS is\n150 mV worst case against V_BUCK 3.465 V.\nHold: ~8.5 s @190 mA, ~5 s @300 mA (2 F,\n2.5 -> ~0.9 V floor, eta 0.9, flat 3.0 V out).\nVBUCK_OK (100k/360k off V_BUCK)\nINVERTED: HIGH = buck present, LOW = riding the cap.\nEN/MODE to VIN = auto buck/boost.  Keep L11 and C141\ntight to U47."
 		(exclude_from_sim no)
 		(at 288.29 100.33 0)
 		(effects
@@ -12337,7 +12337,7 @@
 				)
 			)
 		)
-		(property "MPN" "RT0402BRD0713K7L"
+		(property "MPN" "RC0402FR-0713K7L"
 			(at 51.435 179.07 0)
 			(hide yes)
 			(show_name no)
@@ -15416,7 +15416,7 @@
 				)
 			)
 		)
-		(property "MPN" "RT0402BRD077K15L"
+		(property "MPN" "RC0402FR-077K15L"
 			(at 51.435 166.37 0)
 			(hide yes)
 			(show_name no)
@@ -18355,7 +18355,7 @@
 				)
 			)
 		)
-		(property "Value" "22.1 k"
+		(property "Value" "22 k"
 			(at 273.05 56.515 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -18398,7 +18398,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722K1L"
+		(property "MPN" "RC0402FR-0722KL"
 			(at 268.605 55.245 0)
 			(hide yes)
 			(show_name no)

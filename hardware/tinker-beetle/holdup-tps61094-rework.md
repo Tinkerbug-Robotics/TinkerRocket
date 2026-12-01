@@ -29,7 +29,7 @@ V_HOLD and V_UVLO_EN are gone. Added: U47 TPS61094DSSR (WSON-12), the boost
 inductor — drawn as `L7`, **`L11` on the board and in the netlist** — 2.2 µH
 (XGL4020-222ME class, Isat ≥ 4 A — *now the SRP4020FA-2R2M, see* L11 inductor
 *below*), R134 3.09 k (OSEL → VOUT 3.0 V), R135 6.65 k
-(VCHG → 2.5 V), R136 22.1 k (ICHG → 100 mA) — all three 1%, values straight from
+(VCHG → 2.5 V), R136 22.1 k (ICHG → 100 mA; a 22 k 1 % part since 2026-11-30, the same code) — all three 1%, values straight from
 the datasheet §8.2.4 reference design — C141 10 µF at VIN, C142 10 µF ceramic at
 V_SCAP (the prismatic cap's ~190 mΩ ESR needs a local ceramic for the 1 MHz boost
 pulses), and the VBUCK_OK divider R137 100 k / R138 1 M (R138 became 360 k under #1000,

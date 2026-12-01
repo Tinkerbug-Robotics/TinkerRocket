@@ -152,7 +152,7 @@ the +X side of the pads). On the board it points up the board as V1's did,
 with its + leg (`V_SCAP`) on the right, nearer `U47`; turning the 10 mm
 footprint round would have put + on the left. As placed it lies over the GNSS
 shield (`SH1`), which is also on the back. The charge settings are the Mantis's
-already (`R135` 6.65 k, `R136` 22.1 k), so only the hold time changes: about
+already (`R135` 6.65 k, `R136` 22.1 k, a 22 k part since 2026-11-30), so only the hold time changes: about
 8.5 s at 190 mA and 5 s at 300 mA, against 21 s and 13.6 s, and it charges in
 about 50 s instead of two minutes. The cell's 280 mOhm DC resistance (the HV1020
 is about 40) trims the high-current end.
@@ -603,13 +603,23 @@ colors and 0.3 mA for the red from 3.3 V (estimates from typical forward voltage
 The 11-27 note above was wrong about `D11`: its color does not matter for the GPIO45 strap. GPIO45
 drives the anode through `R71` and the cathode goes to GND, so the LED can only pull the pin down.
 
-**2026-11-30: two values moved to reels on hand** (owner). `R137` / `R138`, the `VBUCK_OK` divider,
+**2026-11-30: three values moved to reels on hand** (owner). `R137` / `R138`, the `VBUCK_OK` divider,
 go from 100 k / 360 k to 49.9 k / 180 k: the same 0.783 ratio, so the flight computer's readings do
 not change. All eight 22 ohm parts become 27 ohm: `R38`/`R39` and `R112`/`R113` (the USB data-line
 series resistors), `R25` (the LNA feed, now about 0.24 V across it), `R3` (the USB switch's supply
 filter), `R21` (the trip transistor's collector into the arming FET's gate) and `R132` (`Q12`'s base,
-which already has 2.2 k inside). Check on the first article that USB enumerates and flashes on both
-processors.
+which already has 2.2 k inside). `C160`, the 915 MHz trap's L5-side capacitor, is 5 pF instead of
+5.1 pF: at 1176 MHz the trap still looks like about 450 ohm to the L5 path (330 ohm with 5.1 pF).
+`R45` and `R85` (7.15 k and 13.7 k in the eFuse's undervoltage/overvoltage divider) are standard
+1 % parts, RC0402FR-077K15L and RC0402FR-0713K7L, in place of the 0.1 % RT0402BRD parts; `R44` in
+the same divider was already 1 %. With all three at 1 % the worst case puts the cutoffs at
+6.85-7.07 V and 10.4-10.8 V, against about 7.0 V and 10.6 V nominal. `R136`, the TPS61094's
+charge-current code resistor, is 22 k (1 %) in place of 22.1 k: the chip picks one of 16 fixed codes,
+and 22 k sits 0.45 % from the 22.1 k (100 mA) code while the codes either side are 27-30 % away.
+`C56`, the 0 ohm link between the TCXO (`Y3`) and the PX100's TCXO_I, is gone (2026-12-01): the TCXO
+drives TCXO_I directly, as in SkyTraq's reference and on the PX100 carriers, which boot and track that
+way. There is no longer a spot for a DC-cut capacitor there.
+Check on the first article that USB enumerates and flashes on both processors.
 
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
 silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the
