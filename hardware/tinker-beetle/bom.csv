@@ -38,7 +38,7 @@
 "37";"L5, L6";"IND_VLS3012CX-2R2M-1";"2";"VLS3012CX-2R2M-1";"VLS3012CX-2R2M-1";"TDK";"Fit"
 "38";"L7";"L_0402_1005Metric";"1";"12 nH";"LQW15AN12NG80D";"Murata";"Fit"
 "39";"L8";"L_0603_1608Metric";"1";"2.2 uH";"LQM18PN2R2MFRL";"Murata";"Fit"
-"40";"L11";"IND_SRP4020FA-2R2M";"1";"2.2 uH";"SRP4020FA-2R2M";"Bourns";"Fit"
+"40";"L11";"IND_XRIM404020S2R2MGCA";"1";"2.2 uH";"XRIM404020S2R2MGCA";"XR (Xiangru)";"Fit"
 "41";"L12";"L_0402_1005Metric";"1";"7.5 nH";"LQW15AN7N5G00D";"Murata";"Fit"
 "42";"L13";"L_0402_1005Metric";"1";"9.1 nH";"LQW15AN9N1G00D";"Murata";"Fit"
 "43";"L14";"L_0402_1005Metric";"1";"10 nH";"LQW15AN10NG80D";"Murata";"Fit"
