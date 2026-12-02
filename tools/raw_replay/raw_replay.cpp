@@ -2493,6 +2493,7 @@ int main(int argc, char** argv)
     sdr_tcfg.latency_s = a.sdr_latency_ms * 1.0e-3;
     std::unique_ptr<lc86::GnssTimeSync> sdr_linep(new lc86::GnssTimeSync(sdr_tcfg));
     lc86::GnssTimeSync& sdr_line = *sdr_linep;
+    sdr_rtcm::WeekCarry sdr_week_carry;   // #1722: the week across its turn, as the driver carries it
     std::unique_ptr<sdr_rtcm::SdrEpoch> sdr_ep(new sdr_rtcm::SdrEpoch());
     int sdr_untimed = 0, sdr_fixes = 0, sdr_eph = 0, sdr_eph_pre = 0;
     // The ionosphere, as the image's GNSS task takes it (raw_iono_rule.h): the board's 4001 sub-type 4 as the
@@ -4278,6 +4279,7 @@ int main(int argc, char** argv)
                     }
                     if (sdr_rtcm::decodeTrEpoch(f, n, rec))
                     {
+                        rec.week = sdr_week_carry.apply(rec.week, rec.tow_ms);   // #1722, as the driver
                         if (sdr_iono_arg_due && rec.week != 0)
                         {
                             sdr_iono_arg_due = false;

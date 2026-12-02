@@ -257,10 +257,13 @@ by subtracting raw times of week, which wrap from 604800 to 0 at the week turn (
 Sunday: late Saturday afternoon on the US West Coast, evening in the East). A satellite
 tracked across the turn read a span of about -604800 s and was unusable for the rest of
 its pass, so the survey corrected nothing until satellites relocked. The span now uses
-the survey's wrap-safe difference, as its relock test and averaging step already did. On
-the GNSS board the turn still costs the survey about 50 s: the board keeps the old week
-for some seconds after it (#1722), its epochs are untimed meanwhile, and every satellite
-starts over when they resume.
+the survey's wrap-safe difference, as its relock test and averaging step already did. The
+GNSS board keeps the old week for at least 6 s after the turn, until it decodes the new one.
+That used to leave its epochs untimed for 16-22 s, and every satellite in the survey started
+over when they resumed (about 50 s). The FC now carries the week across the turn
+(`sdr_rtcm::WeekCarry`, #1722): its driver for the clock line and the fix's date, the epoch
+assembler and the replay tool all do so. Its epochs stay timed through the turn in the host
+test of the driver's path; the survey's cost there has not been re-measured.
 
 **A satellite's health follows its latest ephemeris (#1791).** The raw filter's
 ephemeris store keeps each satellite's two latest issues, and the receivers re-send them:

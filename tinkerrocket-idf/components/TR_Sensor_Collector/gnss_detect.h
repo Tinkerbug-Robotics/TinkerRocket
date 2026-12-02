@@ -285,6 +285,7 @@ private:
 
     void enterProbe(size_t i, uint32_t now_ms);
     void finish(uint8_t type, Proof proof, uint32_t now_ms);
+    void mosaicText(Proof proof);   // #1725: a prompt or a command reply
     void push(Action::Kind kind, uint32_t baud, const uint8_t* data, size_t len);
 
     Plan       plan_;
@@ -294,6 +295,10 @@ private:
     uint32_t   now_ms_ = 0;        // for the sink, which is called from feed()
     uint32_t   baud_ = 0;
     bool       nmea_ = false;      // an NMEA sentence this probe
+    // #1725: a mosaic's prompt or reply heard at the board's baud, held to
+    // the probe's end; and whether a CRC-checked RTCM3 frame came this probe
+    Proof      mosaic_text_ = Proof::NONE;
+    bool       rtcm_seen_ = false;
     bool       done_ = true;
     uint8_t    found_ = GNSS_TYPE_NONE;
     Proof      proof_ = Proof::NONE;
