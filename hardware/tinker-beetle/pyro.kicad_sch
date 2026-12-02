@@ -2866,6 +2866,17 @@
 		)
 		(uuid "fe25af54-78ab-44d7-8fbb-645fbfde69f2")
 	)
+	(text "U9 desaturation latch (R151):\nin a short U9 drops out of full enhancement; when\nits VDS passes ~0.9 V (0.65 V hot) Q16 turns it off,\nand PYRO_GND holds Q16 on until every FIRE line is\nlow. Firmware still has to cut 11-30 A faults (OC\ncurrent rule) and fire one channel at a time.\nSee design-review-2026-12-01.md, item 1."
+		(exclude_from_sim no)
+		(at 220.98 128.27 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "e1fc06ff-8e60-4834-8f6e-2d34b25ffb2a")
+	)
 	(junction
 		(at 262.255 60.96)
 		(diameter 0)
@@ -3135,6 +3146,12 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "fcffbf7d-4d3b-4c64-b8fb-0c9ab4ebe9d7")
+	)
+	(junction
+		(at 217.17 104.14)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "25976de4-2614-4758-a4f0-3c3ea9fb3b0f")
 	)
 	(wire
 		(pts
@@ -4476,6 +4493,26 @@
 		)
 		(uuid "fff9bab8-d6e8-4c1b-9d63-1055f5904831")
 	)
+	(wire
+		(pts
+			(xy 217.17 104.14) (xy 217.17 105.41)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f829a0df-169c-4aa7-a578-eccbf47527cb")
+	)
+	(wire
+		(pts
+			(xy 217.17 113.03) (xy 217.17 115.57)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "db3d41f0-d919-4c00-b122-e676ee963616")
+	)
 	(label "ARM_GATE"
 		(at 226.06 92.075 0)
 		(effects
@@ -5291,6 +5328,30 @@
 		(uuid "ff3a9825-a913-4825-80d0-1439f98bd3b0")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 34.8125 74.93 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "PYRO_GND"
+		(shape input)
+		(at 217.17 115.57 270)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "c370bf7b-92e6-4477-a012-5c86aecde4cd")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 217.17 128.3524 90)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11275,6 +11336,109 @@
 			(project "tinker-beetle"
 				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/ee020e52-8fb6-47c9-8c1d-1763f5da7dda"
 					(reference "#PWR065")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Device:R_US")
+		(at 217.17 109.22 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "af2756c5-9511-4773-b31c-2ec410e2125d")
+		(property "Reference" "R151"
+			(at 219.71 107.95 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "22 k"
+			(at 219.71 110.49 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
+			(at 217.17 109.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 217.17 109.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "U9 desaturation latch: PYRO_GND (U9 drain) to Q16 input; place by U9 and J2 pin 1"
+			(at 217.17 109.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "RC0402FR-0722KL"
+			(at 217.17 109.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Mfr" "Yageo"
+			(at 217.17 109.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "d4539380-09bc-444d-804b-9478163ac9d6")
+		)
+		(pin "2"
+			(uuid "e16e5468-3b9c-4ec3-9133-1fbf050d936b")
+		)
+		(instances
+			(project "tinker-beetle"
+				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/ee020e52-8fb6-47c9-8c1d-1763f5da7dda"
+					(reference "R151")
 					(unit 1)
 				)
 			)
