@@ -45,6 +45,11 @@ _SHIM_SRC = _HERE / "_deployment_detector_shim.cpp"
 _BOARD_DEFINES = ("-DTR_BOARD_V9=1",)
 
 G_MS2 = 9.80665
+# tr_deploy_shipped_cfg's two banks (_deployment_detector_shim.cpp). The shim
+# writes every slot, so a caller's array shorter than these is overrun: share
+# them, never repeat the numbers.
+CFG_FLOATS = 5
+CFG_UINTS = 6
 NSF_BURNOUT = 1 << 4
 NSF2_DEPLOYED = 1 << 7
 
@@ -116,8 +121,8 @@ class Detector:
             ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_ubyte),
             ctypes.POINTER(ctypes.c_ubyte)]
 
-        f = (ctypes.c_float * 5)()
-        u = (ctypes.c_uint * 6)()
+        f = (ctypes.c_float * CFG_FLOATS)()
+        u = (ctypes.c_uint * CFG_UINTS)()
         self._lib.tr_deploy_shipped_cfg(f, u)
         self.shipped = {
             "shock_ms2": f[0], "baro_step_m": f[1],
