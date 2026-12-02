@@ -41163,7 +41163,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Value" "TPD1E0B04DPYR"
+		(property "Value" "TPD1E0B04DPYR-TP"
 			(at 0 -1.25 270)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -41177,7 +41177,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Datasheet" "https://www.ti.com/lit/ds/symlink/tpd1e0b04.pdf"
+		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/0e949c415936ff0e32763aae8752c02e.pdf?productCode=C5182093"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -41205,7 +41205,7 @@
 				(justify mirror)
 			)
 		)
-		(property "MPN" "TPD1E0B04DPYR"
+		(property "MPN" "TPD1E0B04DPYR-TP"
 			(at 0 0 90)
 			(layer "B.SilkS")
 			(hide yes)
@@ -41218,7 +41218,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Mfr" "Texas Instruments"
+		(property "Mfr" "TECH PUBLIC"
 			(at 0 0 90)
 			(layer "B.SilkS")
 			(hide yes)
@@ -41244,7 +41244,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Dist_PN" "C1975594"
+		(property "Dist_PN" "C5182093"
 			(at 0 0 90)
 			(layer "B.SilkS")
 			(hide yes)

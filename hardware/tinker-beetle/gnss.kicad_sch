@@ -15852,7 +15852,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "TPD1E0B04DPYR"
+		(property "Value" "TPD1E0B04DPYR-TP"
 			(at 35.56 74.93 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15874,7 +15874,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.ti.com/lit/ds/symlink/tpd1e0b04.pdf"
+		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/0e949c415936ff0e32763aae8752c02e.pdf?productCode=C5182093"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
@@ -15896,7 +15896,7 @@
 				)
 			)
 		)
-		(property "MPN" "TPD1E0B04DPYR"
+		(property "MPN" "TPD1E0B04DPYR-TP"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
@@ -15907,7 +15907,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Texas Instruments"
+		(property "Mfr" "TECH PUBLIC"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
@@ -15929,7 +15929,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" "C1975594"
+		(property "Dist_PN" "C5182093"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
