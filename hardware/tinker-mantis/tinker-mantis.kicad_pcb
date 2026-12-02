@@ -39976,7 +39976,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -39989,7 +39989,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
