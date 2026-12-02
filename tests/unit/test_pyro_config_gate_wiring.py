@@ -219,10 +219,15 @@ def test_an_ascent_fire_is_not_the_eject():
 
 
 def test_the_deployment_detector_waits_for_apogee_on_a_flight_with_an_ascent_channel():
-    assert ("const bool deploy_watch = burnout_detected && !(pyroAnyAscentEnabled() && "
-            "!(kinematics.apogee_flag || pyro_apogee_detected));") in FC
+    # #1881; and on every other flight, for a quiet coast (#1733). tr::deploymentWatching is host-tested in
+    # tests_cpp/test_deployment_detector.cpp.
+    assert ("const bool deploy_watch = tr::deploymentWatching(deployment_state, kDeployCfg, burnout_detected, "
+            "kinematics.apogee_flag || pyro_apogee_detected, pyroAnyAscentEnabled(), accel_norm);") in FC
+    assert ("config::DEPLOY_LAUNCH_LOCKOUT_MS, config::DEPLOY_COAST_QUIET_MS2, "
+            "config::DEPLOY_COAST_QUIET_COUNT, };") in FC
     step = FC[FC.index("if (tr::deploymentDetectStep(deployment_state, kDeployCfg,"):]
     assert step[:step.index("))") + 2].endswith("kinematics.d_alt_est_, deploy_watch))")
+    assert FC.count("tr::deploymentDetectStep(") == 1
 
 
 def test_an_idle_ascent_channel_never_holds_the_flight_timeout():

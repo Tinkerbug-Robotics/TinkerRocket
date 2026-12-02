@@ -182,8 +182,8 @@ stateDiagram-v2
 
 `READY → PRELAUNCH` is the gate that says the vehicle is genuinely ready to fly: the
 Out Computer is answering, and GNSS has held a fix with at least four satellites for
-three seconds. Entering `PRELAUNCH` freezes the barometric ground reference and runs a
-pyro continuity check.
+three seconds. Entering `PRELAUNCH` slows the barometric ground reference to a follower
+of the pad's pressure (see below) and runs a pyro continuity check.
 
 The `READY → INFLIGHT` edge is the honest one. If launch is detected without those gates
 met — no GNSS lock, Out Computer not answering — the FC does not refuse to fly. It
@@ -691,11 +691,19 @@ the squib rail at boot. `safePyroOutputInit()` exists for exactly this: it pre-l
 output register to 0, detaches any peripheral signal, selects plain GPIO on the IO MUX,
 and only then enables drive, so the pad goes from high-Z straight to driving low.
 
-**The barometric ground reference freezes at `PRELAUNCH`, and it has to.** If it kept
-updating, the pressure ratio would stay near 1.0, computed altitude would stay near zero,
-the filtered altitude rate would never cross the launch threshold, and launch detection
-would deadlock. The reference tracks through `INITIALIZATION` and `READY` — typically ten
-seconds or more — so it is well settled by then.
+**The barometric ground reference only follows slowly in `PRELAUNCH`, and it has to.**
+Through `INITIALIZATION` and `READY` it is re-seeded from every steady sample. If it kept
+doing that, the pressure ratio would stay near 1.0, computed altitude would stay near
+zero, and the launch detector's baro-confirmed climb could never see the boost. But
+frozen at `PRELAUNCH` entry, as it used to be, an hour on the pad flew the weather's
+drift as an altitude error: 1.5 hPa is about 12 m on the main's height (#1732). So in
+`PRELAUNCH` it is a first-order follower with a 60 s time constant
+(`GroundRefFreeze::trackedDatum`): within a pascal or two of the weather, within half a
+metre three minutes after a carry to the pad, and still during a launch's first half
+second. In every pre-flight state `GroundRefFreeze` also holds it while the pressure
+moves faster than handling can move it, so the boost never drags the reference up with
+it (#1108). Before `PRELAUNCH` the hold rolls the reference back to the pre-motion
+pressure; in `PRELAUNCH` the follower's value already is the pad's, and it keeps it.
 
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC

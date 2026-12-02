@@ -60,6 +60,23 @@ constexpr int      HISTORY     = 12;       // 12 x 25 ms > WINDOW_US
 constexpr int      END_SAMPLES = 3;        // entries averaged at each end of the window
 constexpr uint32_t RESUME_STEADY_US = 1000000u;  // under the bar this long before tracking resumes
 
+// #1732: the datum on the armed pad.  PRELAUNCH used to freeze the reference
+// at its entry (#297), so the launch detector's baro-confirmed climb could see
+// the boost: a reference re-seeded from every sample reads 0 m and 0 m/s
+// whatever the vehicle does.  But PRELAUNCH comes 3 s after a good fix,
+// usually at the prep table, and the pad wait can run an hour or more: the
+// weather's drift (1.5 hPa in 90 minutes is about 12 m) and the walk to the
+// pad then flew as an AGL error, and a main set for 150 m fired near 138 m.
+// So in PRELAUNCH a Track verdict moves the reference only part of the way, a
+// first-order follower with PAD_TRACK_TAU_S: it follows weather (about a
+// pascal a minute) within a pascal or two, follows a carry to the pad within
+// three time constants, and over a launch's first half second, before the
+// hold, moves by about a tenth of a pascal.  The hold is unchanged, but in
+// PRELAUNCH its edge keeps the follower's value (heldDatum): the rollback is
+// the pressure from a quarter second before the edge, which on a soft boost is
+// already a metre or so up the rail, while the follower is still the pad's.
+constexpr float    PAD_TRACK_TAU_S = 60.0f;
+
 enum class Verdict : uint8_t {
     Track      = 0,   // rate under the bar: the reference may follow this sample
     FreezeEdge = 1,   // first sample over the bar: hold, and roll back to rollback_pa
@@ -75,6 +92,12 @@ struct State {
     uint32_t last_over_us = 0;    // last sample whose window rate was over the bar
     float    rollback_pa = 0.0f;  // the pre-motion pressure; valid from FreezeEdge on
     float    rate_pa_s   = 0.0f;  // last computed rate, for logging
+    uint32_t track_t_us  = 0;     // the last sample trackedDatum() saw
+    bool     track_valid = false;
+    double   pad_pa      = 0.0;   // the PRELAUNCH follower's own value: in a float
+                                  // near 101 kPa (a 0.008 Pa step) its 60 s steps,
+                                  // thousandths of a pascal, round away, and it
+                                  // stalls ~56 Pa (~5 m) behind the pad
 };
 
 inline void reset(State& st) { st = State{}; }
@@ -143,6 +166,39 @@ inline Verdict step(State& st, uint32_t t_us, float p_pa)
     // A hold in force stays in force through this branch: with the sticky
     // rule it can only be released by a steady second, never by a gap.
     return st.frozen ? Verdict::Frozen : Verdict::Track;
+}
+
+// The reference a Track verdict moves to.  `follow` (INITIALIZATION, READY,
+// MAG_CALIBRATION): this sample, as before.  Otherwise (PRELAUNCH, #1732): a
+// step of the follower, by the time since the last sample seen here, so a
+// sample presented again on the next pass moves nothing.  That time is
+// capped at WINDOW_US: after a hold, or a gap in the barometer, the reference
+// does not jump.
+inline float trackedDatum(State& st, float datum_pa, uint32_t t_us, float p_pa, bool follow)
+{
+    uint32_t dt_us = st.track_valid ? (uint32_t)(t_us - st.track_t_us) : 0u;
+    st.track_t_us  = t_us;
+    st.track_valid = true;
+    if (follow || !(datum_pa > 0.0f))
+    {
+        st.pad_pa = p_pa;
+        return p_pa;
+    }
+    // The datum moved by something else (a hold's edge, a restore): follow on
+    // from it.
+    if ((float)st.pad_pa != datum_pa) st.pad_pa = datum_pa;
+    if (dt_us > WINDOW_US) dt_us = WINDOW_US;
+    const double a = (double)dt_us * 1e-6 / (double)PAD_TRACK_TAU_S;
+    st.pad_pa += a * ((double)p_pa - st.pad_pa);
+    return (float)st.pad_pa;
+}
+
+// The reference on a hold's edge (FreezeEdge).  `follow`: the rollback, since
+// the reference has been following the climb up to this sample.  Otherwise
+// (PRELAUNCH): the follower's value, which the climb has barely moved.
+inline float heldDatum(const State& st, float datum_pa, bool follow)
+{
+    return (follow || !(datum_pa > 0.0f)) ? st.rollback_pa : datum_pa;
 }
 
 }  // namespace GroundRefFreeze

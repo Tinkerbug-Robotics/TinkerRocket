@@ -8110,7 +8110,11 @@ static bool fcRescueTryEnter()
     {
         ESP_LOGI(TAG, "[RESCUE] asking the out computer for a flight in progress "
                       "(the [RECOVERY] lines that follow are that ask)");
-        oc.flight_to_resume = fcAskOcForFlightSnapshot().valid;
+        // #1726: a definitive answer either way. Reads that all fail or come
+        // back torn leave both false, and the boot stays normal.
+        const OcSnapshotAnswer ask = fcAskOcForFlightSnapshot();
+        oc.flight_to_resume = ask.valid;
+        oc.said_no_flight   = ask.answered_no_flight;
     }
     if (!mayEnterRescue(fc_rescue_boot, oc))
     {
@@ -8118,8 +8122,10 @@ static bool fcRescueTryEnter()
         ESP_LOGW(TAG, "[RESCUE] rescue mode refused: %s. Booting normally.",
                  !oc.answered ? "the out computer is not answering, so it could not "
                                 "relay an update and may be holding a flight"
-                              : "the out computer holds a flight in progress, which "
-                                "the normal boot resumes");
+                 : oc.flight_to_resume ? "the out computer holds a flight in progress, which "
+                                         "the normal boot resumes"
+                                       : "the out computer gave no answer to the flight ask, "
+                                         "so it may be holding a flight");
         return false;
     }
 
@@ -10549,10 +10555,12 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     // #297: do NOT re-capture ground pressure here.  launch_flag
     // lags real liftoff, so bmp_latest_si is already a few m up and
     // would bias AGL (and the ALTITUDE_ON_DESCENT main-deploy height)
-    // low for the whole flight.  Keep the reference frozen from
+    // low for the whole flight.  Keep the reference from
     // READY/PRELAUNCH — the baro path stops updating ground_pressure_pa
-    // once state leaves INIT/READY/MAG_CAL, so it's already the last
-    // on-pad value here.
+    // once state leaves INIT/READY/MAG_CAL/PRELAUNCH, so it's already the
+    // last on-pad value here (in PRELAUNCH a slow follower of the pad's
+    // pressure, held by GroundRefFreeze once the boost moves it, #1732; from
+    // READY rolled back to the pre-motion pressure, #1108).
     max_alt_m = 0.0f;
     max_speed_mps = 0.0f;
     landed_actions_done = false;
@@ -11865,19 +11873,20 @@ static void loop_fc()
             // Track ground pressure continuously through pre-flight phases so the
             // reference is the last steady-state reading before launch, not just
             // the first noisy sample taken right after sensor init.
-            // Freeze the reference once we enter PRELAUNCH: if we kept updating,
-            // the ratio bmp/ground would always be ~1.0, pressure_altitude_m would
-            // stay ~0, the Kalman-filtered altitude rate would never exceed the
-            // 1.0 m/s launch threshold, and launch detection would deadlock.
-            // The pad pressure is well-established by the time PRELAUNCH is entered
-            // (updated through INITIALIZATION + READY, typically 10+ seconds).
+            // In PRELAUNCH it only follows slowly (#1732,
+            // GroundRefFreeze::trackedDatum): re-seeded from every sample, the
+            // ratio bmp/ground would always be ~1.0, pressure_altitude_m would
+            // stay ~0, and the launch detector's baro-confirmed climb could
+            // never see the boost (#297).  Frozen at PRELAUNCH entry, as it was,
+            // an hour on the pad flew the weather's drift as an AGL error.
             // No isSimActive() guard here: the state check is sufficient, and
             // letting sim data flow through the same path ensures the freeze
             // logic is tested in simulation.
             if (bmp_latest_si.pressure > 0.0f &&
                 (rocket_state == INITIALIZATION ||
                  rocket_state == READY ||
-                 rocket_state == MAG_CALIBRATION))
+                 rocket_state == MAG_CALIBRATION ||
+                 rocket_state == PRELAUNCH))
             {
                 // #1108: hold the datum while the pressure is moving faster
                 // than weather or handling can move it.  A launch from READY
@@ -11892,12 +11901,17 @@ static void loop_fc()
                                               bmp_latest_si.pressure))
                 {
                     case GroundRefFreeze::Verdict::Track:
-                        ground_pressure_pa = bmp_latest_si.pressure;
+                        ground_pressure_pa = GroundRefFreeze::trackedDatum(
+                            ground_ref_freeze, ground_pressure_pa,
+                            bmp_latest_si.time_us, bmp_latest_si.pressure,
+                            /*follow=*/rocket_state != PRELAUNCH);
                         ground_pressure_found = true;
                         break;
                     case GroundRefFreeze::Verdict::FreezeEdge:
                     {
-                        ground_pressure_pa = ground_ref_freeze.rollback_pa;
+                        ground_pressure_pa = GroundRefFreeze::heldDatum(
+                            ground_ref_freeze, ground_pressure_pa,
+                            /*follow=*/rocket_state != PRELAUNCH);
                         ground_pressure_found = true;
                         // A gusty pad can trip this now and then; say so at
                         // most every 10 s rather than once per hold.
@@ -11906,7 +11920,7 @@ static void loop_fc()
                         {
                             last_hold_log_ms = now_ms;
                             ESP_LOGW(TAG, "[BARO] ground reference held: pressure moving "
-                                          "%.0f Pa/s before PRELAUNCH (#1108)",
+                                          "%.0f Pa/s on the pad (#1108)",
                                      (double)ground_ref_freeze.rate_pa_s);
                         }
                         break;
@@ -16238,19 +16252,22 @@ static void loop_fc()
                     config::DEPLOY_CANOPY_MPS,
                     config::DEPLOY_CANOPY_COUNT,
                     config::DEPLOY_LAUNCH_LOCKOUT_MS,
+                    config::DEPLOY_COAST_QUIET_MS2,
+                    config::DEPLOY_COAST_QUIET_COUNT,
                 };
                 const uint32_t t_since_launch = now_ms - launch_time_millis;
-                // Staging / air start: on a flight with an ascent channel the
-                // detector waits for apogee. A separation charge's shock and
-                // baro step, or a sustainer's thrust after the first burnout,
-                // would otherwise read as a deployment: the dynamic IMU rate
-                // stepped down for the sustainer's boost, the SDR told it is
-                // under a canopy. Held as under thrust, so no partial count
-                // carries into apogee.
-                const bool deploy_watch =
-                    burnout_detected &&
-                    !(pyroAnyAscentEnabled() &&
-                      !(kinematics.apogee_flag || pyro_apogee_detected));
+                // #1733: before apogee the detector watches only once the
+                // coast has gone quiet (tr::deploymentWatching): a hard
+                // supersonic coast's drag and port noise read as a deployment
+                // at burnout. On a flight with an ascent channel it waits for
+                // apogee (#1881): a separation charge's shock and baro step,
+                // or a sustainer's thrust after the first burnout, would read
+                // as one too. Held as under thrust, so no partial count
+                // carries into the watch.
+                const bool deploy_watch = tr::deploymentWatching(
+                    deployment_state, kDeployCfg, burnout_detected,
+                    kinematics.apogee_flag || pyro_apogee_detected,
+                    pyroAnyAscentEnabled(), accel_norm);
                 if (tr::deploymentDetectStep(deployment_state, kDeployCfg,
                                              t_since_launch, accel_norm,
                                              pressure_altitude_m, bmp_new_for_kf,
@@ -17508,6 +17525,16 @@ static void loop_fc()
                                      (double)climb_m,
                                      (unsigned)(now_ms - mag_cal_climb_since_ms));
                             magCalEndSession("launch during calibration");
+                            // #1731: this climb IS the launch. The detector is
+                            // skipped for this whole state, so launch_flag is
+                            // still false, and the apogee vote and the baro
+                            // backstop both need it: a motor that burns out
+                            // before this fires, with a coast under 2 g, would
+                            // otherwise never latch it, and the flight would
+                            // get no apogee, drogue or main. Latched here as
+                            // the reboot restore does; launch_path stays None
+                            // ("set outside the detector" at INFLIGHT entry).
+                            kinematics.launch_flag = true;
                             enterInflight(now_ms, "MAG_CALIBRATION");
                             break;
                         }

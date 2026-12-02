@@ -48,8 +48,10 @@ def _shipped(so: Path) -> bytes:
     lib = ctypes.CDLL(str(so))
     lib.tr_deploy_shipped_cfg.argtypes = [
         ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_uint)]
-    f = (ctypes.c_float * 4)()
-    u = (ctypes.c_uint * 5)()
+    # The tool's own bank sizes: the shim writes every slot (#1733 added one to
+    # each, and an array sized here by hand was overrun).
+    f = (ctypes.c_float * rdd.CFG_FLOATS)()
+    u = (ctypes.c_uint * rdd.CFG_UINTS)()
     lib.tr_deploy_shipped_cfg(f, u)
     return bytes(f) + bytes(u)
 
