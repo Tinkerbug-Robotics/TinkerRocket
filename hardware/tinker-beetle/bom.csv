@@ -16,7 +16,7 @@
 "15";"C130";"Supercap_Radial_D8.0mm_L12.0mm_P3.50mm_Horizontal";"1";"CXHP2R7205R-TW";"CXHP2R7205R-TW";"CDA (Zhifengwei)";"Fit"
 "16";"C160";"C_0402_1005Metric";"1";"5 pF";"GRM1555C1H5R0CA01D";"Murata";"Fit"
 "17";"CR3";"TVS-SP05_LTF";"1";"SP0503BAHTG";"SP0503BAHTG";"Littelfuse";"Fit"
-"18";"CR4";"SODFL3617X108N";"1";"SMF10A";"SMF10A";"PTTC";"Fit"
+"18";"CR4";"SODFL3617X108N";"1";"SMF10A";"SMF10A";"Jingdao Microelectronics";"Fit"
 "19";"D1, D2, D3, D4, D9, D12, D13, D14";"SOD-523_0P9X1P3_ONS";"8";"BAT54XV2T1G";"BAT54XV2T1G";"onsemi";"Fit"
 "20";"D5";"Texas_DPY0002A_0.6x1mm_P0.65mm";"1";"TPD1E0B04DPYR";"TPD1E0B04DPYR";"Texas Instruments";"Fit"
 "21";"D6, D8";"LED_0402_1005Metric";"2";"Green";"XL-1005UGC";"Xinglight";"Fit"

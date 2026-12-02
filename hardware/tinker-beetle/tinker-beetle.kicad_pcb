@@ -4011,7 +4011,7 @@
 				)
 			)
 		)
-		(property "Datasheet" ""
+		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/e2079ce6902d97aebf17ffdc9542d2e7.pdf?productCode=C353245"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -4046,7 +4046,7 @@
 				)
 			)
 		)
-		(property "Mfr" "PTTC"
+		(property "Mfr" "Jingdao Microelectronics"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -4072,7 +4072,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" "C5444308"
+		(property "Dist_PN" "C353245"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
