@@ -11,7 +11,8 @@ boards drawn for JLC04161H-3313; V3 is 6-layer, JLC06161H-3313. It is a bench an
 **State (2026-11-25):** V3 is released: tag `gnss-px100-18mm-hv-v3.0.0`, with the JLC gerbers and a hand-placement
 package (BOM, placement map, positions) on the GitHub release of that name. It carries the Tinker-Beetle V2's GNSS
 section on 6 layers; *V3 front end* below lists what changed. V4 is in work: the title blocks and silkscreen read V4,
-and nothing else has changed yet. V2 was ordered (JLC, HASL, plotted 2026-11-03) and two boards are built, but it was
+and the shield is now Leader Tech's SMS-202-F frame and SMS-202-C cover (2026-12-02, *Part choices*); nothing else has
+changed yet. V2 was ordered (JLC, HASL, plotted 2026-11-03) and two boards are built, but it was
 never tagged; its as-ordered files and gerbers are kept locally in `gnss-px100-18mm-hv-backups/V2-as-ordered-2026-11-03/`
 (git-ignored). The paragraphs after this one describe V1 and V2.
 
@@ -285,7 +286,7 @@ noise figure at L1 on 3313. The modeled system noise figure is about 3.1 dB (L1)
 | Y2 | Seiko SC-32S 12.5 pF (C97606) | RTC crystal, no load capacitors (as the reference and the TinkerNav) |
 | D7 | onsemi NSR0320MW2T1G (C48192) | the reference's DCDC_OUT Schottky clamp, in SOD-323 |
 | L16 | Murata LQM18PN2R2MFRL (C337910) | the reference's 2.2 µH core inductor |
-| SH1, SH2 | Laird (DuPont) BMI-S-202-F frame + BMI-S-202-C cover (DigiKey 903-1051-1-ND + 903-1014-ND, $1.02 + $0.68; in stock 2026-10-23) | two-piece shield: a 16.5 × 16.5 mm solder-on frame on a 17.3 mm pad ring (about 15.3 mm inside) with a snap-on cover that comes off for rework and rig tests. The frame goes on by hand after inspection, the cover after the first sky test. Back on the Laird on 2026-10-22 at the owner's request, after a spell on the one-piece Masach MS148-20S-NS (16.1 mm ring, 13.1 mm inside, not removable) |
+| SH1, SH2 | Leader Tech SMS-202-F frame + SMS-202-C cover (DigiKey 1798-1179-1-ND + 1798-1178-ND, $0.81 + $0.30 each, $0.54 + $0.20 at 700; 2026-12-02) | two-piece shield: a 16.51 × 16.51 × 3.60 mm solder-on frame on a 17.3 mm pad ring (about 15.3 mm inside) with a 17.07 mm snap-on cover, 3.81 mm over the board, that comes off for rework and rig tests. The frame goes on by hand after inspection, the cover after the first sky test. Leader Tech's land (a 17.32 mm ring of 0.99 mm pads) is the Laird's within 0.02 mm. Laird's BMI-S-202-F + -C (903-1051-1-ND + 903-1014-ND) until 2026-12-02, which fits the same pads; keep frame and cover from one maker. Before that, a spell on the one-piece Masach MS148-20S-NS (16.1 mm ring, 13.1 mm inside, not removable) |
 
 **Larger parts?** Asked 2026-10-22. Nothing suitable is stocked: low-current GNSS LNAs that cover L1 and L5 all come in
 ≈ 1 mm packages (BGA855N6 0.7 × 1.1); the 2 × 2 mm wideband LNAs in stock (QPL9503, QPL9547, MAAL-011078) draw
