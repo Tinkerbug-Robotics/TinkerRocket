@@ -1863,7 +1863,9 @@ gtest_discover_tests(test_supply_status_policy)
 # trips and two channels firing together never do; the hold-off is pinned to
 # the FC's own PYRO_ARM_SETTLE_MS / PYRO_FIRE_DURATION_MS (pyro_timing_fc.cpp,
 # its own library because both projects have a config.h); a dead INA230 never
-# holds consent low; SOL owns the alert pin while consent is up (#1409).
+# holds consent low; SOL owns the alert pin while consent is up (#1409). Since
+# 2026-12-02 it also trips on sustained current (18 A x 2 or 11 A x 5 polls),
+# and the FC's PYRO_PULSE_GAP_MS is pinned to outlast the hold-off.
 add_library(pyro_timing_fc STATIC pyro_timing_fc.cpp)
 target_include_directories(pyro_timing_fc PRIVATE
     ${SHIM_DIR}
@@ -1878,6 +1880,19 @@ target_include_directories(test_pyro_fault_trip_policy PRIVATE
 )
 target_link_libraries(test_pyro_fault_trip_policy pyro_timing_fc GTest::gtest_main)
 gtest_discover_tests(test_pyro_fault_trip_policy)
+
+# ---------- test_pyro_sequence_policy (Beetle V3 U9 latch, 2026-12-02) ----------
+# One pyro channel at a time: a channel whose trigger is met is queued, and
+# starts its settle only when no channel is in its settle or pulse and
+# PYRO_PULSE_GAP_MS after the last pulse ended. Load-bearing rows: at most one
+# FIRE high, ARM up before every FIRE and down only after it, nothing queued
+# is dropped, a lone channel is not delayed. Run on the FC's own timing.
+add_executable(test_pyro_sequence_policy test_pyro_sequence_policy.cpp)
+target_include_directories(test_pyro_sequence_policy PRIVATE
+    ${LIB_DIR}/../projects/flight_computer/main
+)
+target_link_libraries(test_pyro_sequence_policy pyro_timing_fc GTest::gtest_main)
+gtest_discover_tests(test_pyro_sequence_policy)
 
 # ---------- test_pyro_restore_policy (#1760) ----------
 # A channel that had started to fire when the FC reset is spent: the snapshot

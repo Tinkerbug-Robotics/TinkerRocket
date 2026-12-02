@@ -6,3 +6,4 @@
 
 uint32_t fcPyroArmSettleMs() { return config::PYRO_ARM_SETTLE_MS; }
 uint32_t fcPyroFireDurationMs() { return config::PYRO_FIRE_DURATION_MS; }
+uint32_t fcPyroPulseGapMs() { return config::PYRO_PULSE_GAP_MS; }

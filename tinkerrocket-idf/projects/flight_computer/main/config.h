@@ -992,16 +992,26 @@ struct config : board_pins
     // bound a shorted match: the fire loop runs straight from the pack with
     // nothing limiting current, ~60-115 A on 2S, past the channel FET's and
     // Q11's single-pulse IDM in well under 200 ms (#1553, layout review
-    // 2026-09-29 D1). What bounds it is the OC's fault-current trip, which
-    // drops arm consent on an INA230 over-limit (out_computer
-    // pyro_fault_trip_policy.h, whose hold-off is pinned to this value and
-    // PYRO_ARM_SETTLE_MS by test_pyro_fault_trip_policy), and the per-channel
-    // fuse of #1554. Shortening the pulse toward the all-fire time cuts the
+    // 2026-09-29 D1). On a real pack U9 often limits a short itself to
+    // 11-30 A, under the 30 A limit (Beetle V3 review 2026-12-01, item 1).
+    // What bounds it is the OC's fault-current trip, which drops arm consent
+    // on an INA230 reading of 30 A, or 18 A for 2 ms, or 11 A for 5 ms
+    // (out_computer pyro_fault_trip_policy.h, whose hold-off is pinned to this
+    // value and PYRO_ARM_SETTLE_MS by test_pyro_fault_trip_policy), the Beetle
+    // V3's U9 desat latch (R151), and the per-channel fuse of #1554. Shortening the pulse toward the all-fire time cuts the
     // copper's fault energy in proportion but not the first-millisecond peak.
     static constexpr uint32_t PYRO_FIRE_DURATION_MS    = 200;
     // Time between raising ARM and pulsing FIRE, giving the upstream arming
     // FET its turn-on settle margin. Consumed ONLY by the fire paths.
     static constexpr uint32_t PYRO_ARM_SETTLE_MS       = 10;
+    // One channel at a time (Beetle V3 review, design-review-2026-12-01,
+    // items 1 and 21): a channel's ARM settle starts no sooner than this after
+    // the last pulse ended (its FIRE low). Longer than the out computer's
+    // 250 ms fault-trip hold-off, so a channel queued behind a shorted one
+    // finds consent back up; on the Beetle V3 it also lets the U9 desat latch
+    // (R151) release before the next FIRE. Pinned against the out computer's
+    // kFcPulseGapMs by test_pyro_fault_trip_policy.
+    static constexpr uint32_t PYRO_PULSE_GAP_MS        = 260;
     // V5 only (PYRO_CONT_NEEDS_ARM): how long the arm is up before a pad
     // continuity read, so the VN5E160's supply and its off-state open-load
     // diagnostic settle. 10 ms is what the V5-era firmware used (0908dc8c).

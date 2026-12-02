@@ -5083,6 +5083,7 @@ static void pyroFaultGuard(bool on)
 
     portENTER_CRITICAL(&pyro_fault_mux);
     pyro_fault_guard = on;
+    resetRuns(pyro_fault);   // a sustained run never spans two guards
     if (!on)
     {
         // An edge the task has not reached yet is still a trip. Left as a
@@ -5097,9 +5098,11 @@ static void pyroFaultGuard(bool on)
     portEXIT_CRITICAL(&pyro_fault_mux);
     if (on && pyro_fault_task != nullptr) xTaskNotifyGive(pyro_fault_task);
 
-    ESP_LOGI("PYRO", "fault-current trip %s (limit %ld A, %s)",
+    ESP_LOGI("PYRO", "fault-current trip %s (limit %ld A; sustained %ld A x %u or %ld A x %u polls; %s)",
              on ? "ARMED: INA230 at 140 us, SOL" : "stood down: INA230 back to its normal config",
              (long)kTripThresholdA,
+             (long)kSustainHighA, (unsigned)kSustainHighPolls,
+             (long)kSustainLowA, (unsigned)kSustainLowPolls,
              kAlertWired ? "INA_ALERT edge + 1 ms shunt poll" : "1 ms shunt poll, no alert pin");
 }
 
@@ -5160,13 +5163,18 @@ static void servicePyroFaultTrip(uint32_t now_ms)
     if (report_trip)
     {
         const int16_t da = countsToDeciAmps(ev.peak_counts);
-        ESP_LOGE("PYRO", "FAULT-CURRENT TRIP #%u: pack at %d.%d A%s (limit %ld A) with "
-                         "consent up for a %s; OC_ARM_EN dropped by the %s. Held low "
-                         "%lu ms so the shorted channel's pulse ends, then re-armed",
+        ESP_LOGE("PYRO", "FAULT-CURRENT TRIP #%u: pack at %d.%d A%s (limit %ld A; sustained "
+                         "%ld A x %u or %ld A x %u polls) with consent up for a %s; OC_ARM_EN "
+                         "dropped by the %s. Held low %lu ms so the shorted channel's pulse "
+                         "ends, then re-armed",
                  (unsigned)index, da / 10, da % 10,
                  ev.peak_counts >= 32767 ? " (clipped)" : "", (long)kTripThresholdA,
+                 (long)kSustainHighA, (unsigned)kSustainHighPolls,
+                 (long)kSustainLowA, (unsigned)kSustainLowPolls,
                  armConsentReasonName(ev.reason),
-                 ev.source == (uint8_t)Source::Alert ? "INA_ALERT edge" : "shunt poll",
+                 ev.source == (uint8_t)Source::Alert     ? "INA_ALERT edge"
+                 : ev.source == (uint8_t)Source::Sustained ? "shunt poll (sustained current)"
+                                                           : "shunt poll",
                  (unsigned long)kHoldOffMs);
         pyroFaultLogRecord(ev, index, PYRO_FAULT_PHASE_TRIP, 0);
     }
@@ -5178,17 +5186,19 @@ static void servicePyroFaultTrip(uint32_t now_ms)
                          "OC_ARM_EN follows the arm rule again%s",
                  (unsigned)index, (unsigned long)held_ms, da / 10, da % 10,
                  ev.peak_counts >= 32767 ? ", clipped" : "",
-                 still_over ? ". The shunt still reads over the limit with U9 open, so it "
-                               "is taken as a bad measurement: the poll ignores it until "
-                               "a reading is under the limit" : "");
+                 still_over ? ". The shunt still reads over the sustained floor with U9 "
+                               "open, so it is taken as a bad measurement: the poll ignores "
+                               "it until a reading is under the floor" : "");
         pyroFaultLogRecord(ev, index, PYRO_FAULT_PHASE_RELEASE, held_ms);
     }
 }
 
-// The concurrency warning (owner decision, 2026-10-04): the live pyro config,
-// as the config readback reports it, against what the 30 A limit covers.
-// Advisory only — it reaches the console and telemetry ("pfo") and refuses
-// nothing.
+// Coinciding triggers in the live pyro config, as the config readback reports
+// it. Until 2026-12-02 this warned when a config could put more channels in
+// Firing at once than the 30 A limit covers (owner decision, 2026-10-04). The
+// FC now fires one channel at a time (pyro_fault_trip_policy.h), so it is a
+// console note that such channels fire in turn, and telemetry's "pfo" reads 0.
+// Refuses nothing.
 static void servicePyroOverlap()
 {
     bool valid = false, has_pyro = false;
@@ -5203,20 +5213,21 @@ static void servicePyroOverlap()
     const uint8_t n = PyroFaultTrip::maxConcurrentChannels(ch);
     if (n == pyro_fault_overlap) return;
     pyro_fault_overlap = n;
-    if (PyroFaultTrip::concurrencyWarning(n))
+    if (n > 1)
     {
-        ESP_LOGW("PYRO", "pyro config can fire %u channels at once: ~%ld A against the "
-                         "%ld A fault-current trip, which would drop consent mid-pulse and "
-                         "lose them. Stagger the triggers (> %.2f s or > %.0f m apart)",
+        ESP_LOGI("PYRO", "pyro config has %u channels whose triggers coincide (< %.2f s or "
+                         "< %.0f m apart): the FC fires them in turn, each pulse at least "
+                         "%lu ms after the last ended, so the last fires up to ~%lu ms late",
                  (unsigned)n,
-                 (long)((n * PyroFaultTrip::kChannelDrawMilliA + PyroFaultTrip::kBoardDrawMilliA) / 1000),
-                 (long)PyroFaultTrip::kTripThresholdA,
-                 (double)PyroFaultTrip::kTimeOverlapS, (double)PyroFaultTrip::kAltOverlapM);
+                 (double)PyroFaultTrip::kTimeOverlapS, (double)PyroFaultTrip::kAltOverlapM,
+                 (unsigned long)PyroFaultTrip::kFcPulseGapMs,
+                 (unsigned long)PyroFaultTrip::queuedDelayMs(n));
     }
 }
 
-// #1553: the trip and the concurrency warning into the app telemetry. Boards
-// without a consent stage leave every field at its "absent" default.
+// #1553: the trip and the concurrency warning (0 since 2026-12-02) into the
+// app telemetry. Boards without a consent stage leave every field at its
+// "absent" default.
 static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
 {
     if constexpr (config::ARM_CONSENT_PIN >= 0)

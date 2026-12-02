@@ -38,7 +38,9 @@
 //
 // Pure so it is host-testable (tests_cpp/test_pyro_ascent_policy.cpp). The
 // FC's servicePyroChannels() steps it once per pass for each enabled Idle
-// channel in an ascent mode, and moves the channel to ArmSettle on Fire.
+// channel in an ascent mode and queues the channel on Fire; while it waits
+// for its turn (one channel at a time) queued() keeps the every-pass lockouts
+// on it, and a lockout then sends it back to Idle, never to fire.
 
 #include <cmath>
 #include <stdint.h>
@@ -114,17 +116,11 @@ inline bool due(uint8_t mode, float delay_s, const Inputs& in)
     return false;
 }
 
-// One pass for one enabled channel still Idle. Latches its lockout.
-inline Verdict step(Channel& c, uint8_t mode, float delay_s, uint8_t max_tilt_deg,
-                    const Inputs& in)
+// The lockouts read on every pass up to the fire: a restored flight, apogee,
+// the attitude and the tilt. Latches the first that trips.
+inline void everyPass(Channel& c, uint8_t max_tilt_deg, const Inputs& in)
 {
-    if (c.lockout != Lockout::None)
-        return Verdict::LockedOut;
-
-    if (!pyroTriggerIsAscent(mode) ||
-        pyroTriggerRc(mode, delay_s, max_tilt_deg) != PYRO_CFG_OK)
-        c.lockout = Lockout::Config;
-    else if (in.restored_flight)
+    if (in.restored_flight)
         c.lockout = Lockout::Restored;
     else if (in.apogee)
         c.lockout = Lockout::Apogee;
@@ -139,6 +135,20 @@ inline Verdict step(Channel& c, uint8_t mode, float delay_s, uint8_t max_tilt_de
             c.tilt_at_lock = in.tilt_deg;
         }
     }
+}
+
+// One pass for one enabled channel still Idle. Latches its lockout.
+inline Verdict step(Channel& c, uint8_t mode, float delay_s, uint8_t max_tilt_deg,
+                    const Inputs& in)
+{
+    if (c.lockout != Lockout::None)
+        return Verdict::LockedOut;
+
+    if (!pyroTriggerIsAscent(mode) ||
+        pyroTriggerRc(mode, delay_s, max_tilt_deg) != PYRO_CFG_OK)
+        c.lockout = Lockout::Config;
+    else
+        everyPass(c, max_tilt_deg, in);
     if (c.lockout != Lockout::None)
         return Verdict::LockedOut;
 
@@ -154,6 +164,19 @@ inline Verdict step(Channel& c, uint8_t mode, float delay_s, uint8_t max_tilt_de
     if (c.lockout != Lockout::None)
         return Verdict::LockedOut;
     return Verdict::Fire;
+}
+
+// One pass for a channel step() has said Fire for that waits its turn: the
+// FC fires one channel at a time (flight_computer pyro_sequence_policy.h), so
+// a second channel on the same delay starts its settle up to 470 ms later, a
+// fourth up to 1.4 s later. "Every pass from launch to the fire" still holds
+// for the tilt, the attitude and apogee while it waits: Fire while they stay
+// clear, LockedOut (latched) once one trips. The floors were read when the
+// delay ran and are not read again.
+inline Verdict queued(Channel& c, uint8_t max_tilt_deg, const Inputs& in)
+{
+    if (c.lockout == Lockout::None) everyPass(c, max_tilt_deg, in);
+    return c.lockout != Lockout::None ? Verdict::LockedOut : Verdict::Fire;
 }
 
 inline const char* lockoutName(Lockout l)

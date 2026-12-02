@@ -415,8 +415,9 @@ struct TelemetryData: Codable {
     /// #1553: the live pyro config can fire more channels at once than the
     /// 30 A trip covers (2), so a clean multi-channel event could trip and
     /// lose those pulses.  ~9.6 A per e-match plus ~5 A of board.  Advisory
-    /// only — the fix is to stagger the triggers.  Android twin:
-    /// `pyroOverlapAdvisoryText(Int?)`.
+    /// only — the fix is to stagger the triggers.  Firmware from 2026-12-02
+    /// on fires one channel at a time and never sends "pfo", so this shows
+    /// only for older firmware.  Android twin: `pyroOverlapAdvisoryText(Int?)`.
     var pyroOverlapAdvisoryText: String? {
         guard let n = pyro_overlap, n > 2 else { return nil }
         let amps = Int((Double(n) * 9.6 + 5).rounded())
