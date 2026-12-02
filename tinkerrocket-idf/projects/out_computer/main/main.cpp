@@ -83,6 +83,7 @@ static inline std::string itos(int v)
 #include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot
 #include "cmd_queue_admit_policy.h"   // #1116: two slots held back for OTA_FINISH/ABORT
 #include "inflight_refusal_policy.h"  // #1162: INFLIGHT gates hold through a silent FC
+#include "restore_radio_defer_policy.h" // #1715: a restore boot hears the FC before the radio
 #include "logger_retry_policy.h"      // #1228: retrying a flight logger that failed to come up
 #include "storage_health_policy.h"    // #281/#278, #1235 items 3/4: the storage go/no-go verdict
 #include "landed_lockout_policy.h"    // #317, #1235 item 5: no new log session after LANDED
@@ -119,6 +120,7 @@ static inline std::string itos(int v)
 #include <PyroConfigGate.h>     // #1775: shared pyro trigger acceptance check (host-tested)
 #include <ServoConfigGate.h>    // #1141 item 3: shared servo-config acceptance gate (host-tested)
 #include <PidConfigGate.h>      // #1727: shared roll PID config acceptance gate (host-tested)
+#include <UplinkAddressPolicy.h> // #1724: pyro tests must name one rocket (host-tested)
 #include <TR_INA230.h>
 #include <TR_FlightLog.h>
 #include <SnapshotTailScan.h>   // #846: boot re-seed of the snapshot cache
@@ -1030,6 +1032,10 @@ static inline bool loraSessionRtcUsable()
 // while every other initPeripherals call runs from loop_oc on core 1. Set in
 // setup, consumed by the first loop_oc iteration.
 static bool boot_rail_restore_init_pending = false;
+// #1715: a restore boot's LoRa radio bring-up, run from loop_oc once the FC
+// has been heard (or RestoreRadioDefer::kMaxDeferMs has passed).
+static bool     lora_radio_deferred          = false;
+static uint32_t lora_radio_deferred_since_ms = 0;
 
 static bool pwr_pin_on = false;
 // #846: the latest FC FlightSnapshotData WIRE frame, cached in plain RAM.
@@ -4882,6 +4888,7 @@ static void ocOtaTxFeederTask(void *)
 struct InflightHold
 {
     bool     refuse;
+    bool     restore_wait;   // #1723: a restore boot that has not heard the FC yet
     uint32_t fc_age_ms;      // since the last NonSensorData frame
     uint32_t hold_left_ms;   // silent-FC hold remaining (0 once expired)
 };
@@ -4895,6 +4902,10 @@ static InflightHold inflightHold()
     InflightHold h;
     h.refuse       = InflightRefusalPolicy::refuse(latest_rocket_state == INFLIGHT,
                                                    fc_fresh, inflight_age);
+    // #1723: for the power-off and the self-OTA only; arm consent reads
+    // `refuse` alone and waits for the FC's own word.
+    h.restore_wait = InflightRefusalPolicy::refuseAwaitingFc(
+        boot_rail_restored || boot_token_restore, latest_non_sensor_valid, now_ms);
     h.fc_age_ms    = fc_age_ms;
     h.hold_left_ms = InflightRefusalPolicy::holdRemainingMs(inflight_age);
     return h;
@@ -5338,7 +5349,12 @@ static bool ocOtaSelfFlashPermitted(void* /*ctx*/)
                  (unsigned long)hold.fc_age_ms,
                  (unsigned long)(hold.hold_left_ms / 1000U));
     }
-    return !hold.refuse;
+    else if (hold.restore_wait)
+    {
+        ESP_LOGW("BLE", "OC self-OTA REFUSED: this boot restored a flight and the FC "
+                        "has not been heard yet (#1723)");
+    }
+    return !hold.refuse && !hold.restore_wait;
 }
 
 // #383: OTA_BEGIN handoff from the NimBLE host task to the loop task —
@@ -6032,17 +6048,21 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             // revolution, interleaved with fresh traffic. DedupRebootPolicy
             // tells them apart: only a backstep that PERSISTS (no fresh frame
             // for 100 ms) is a reboot; a lone stale frame between fresh ones is
-            // dropped as a replay without touching the baselines. Also covers a
-            // uint32 µs wrap (~71 min) gracefully (wrap = sustained backstep).
+            // dropped as a replay without touching the baselines. A uint32 µs
+            // wrap (71.6 min after the FC boots) resets them at once (#1719).
             static constexpr uint32_t REBOOT_BACKSTEP_US = 10'000'000;  // 10 s
             static DedupRebootPolicy reboot_policy;  // 100 ms > 2 TX ring revolutions
             const bool far_backstep =
                 (time_us != 0 && max_time_us > REBOOT_BACKSTEP_US &&
                  time_us < (max_time_us - REBOOT_BACKSTEP_US));
-            switch (reboot_policy.onFrame(far_backstep, millis()))
+            const bool wrapped =
+                DedupRebootPolicy::isWrap(time_us, max_time_us, REBOOT_BACKSTEP_US);
+            switch (reboot_policy.onFrame(far_backstep, wrapped, millis()))
             {
                 case DedupRebootPolicy::Action::RESET_BASELINE:
-                    ESP_LOGW("DEDUP", "FC reboot confirmed (ts=%lu << max=%lu, sustained); resetting baseline",
+                    ESP_LOGW("DEDUP", "FC %s (ts=%lu << max=%lu); resetting baseline",
+                             wrapped ? "clock wrapped at 2^32 us (#1719)"
+                                     : "reboot confirmed (sustained backstep)",
                              (unsigned long)time_us, (unsigned long)max_time_us);
                     prev_time_ism6 = prev_time_bmp = prev_time_mmc = prev_time_iis2mdc =
                         prev_time_gnss = prev_time_ns = prev_time_pwr = prev_time_guid = 0;
@@ -8533,6 +8553,16 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         ESP_LOGW("LORA", "UPLINK cmd=%u refused: rocket INFLIGHT (undeliverable"
                          " until landing; %lu refused so far)",
                  cmd, (unsigned long)uplink_inflight_refusals);
+        return;
+    }
+
+    // #1724: the pyro continuity test and test fire act on this rocket's
+    // channels only when the uplink names this rocket, never on a broadcast.
+    if (UplinkAddressPolicy::refuseOnRocket(cmd, target_rid, rocket_id))
+    {
+        ESP_LOGW("LORA", "UPLINK cmd=%u refused: addressed to rid %u, not this "
+                         "rocket (%u); a pyro test must name one rocket (#1724)",
+                 cmd, (unsigned)target_rid, (unsigned)rocket_id);
         return;
     }
 
@@ -11502,7 +11532,66 @@ static bool initLoggingSubsystem()
     return logger_ok;
 }
 
-void initPeripherals()
+// #1715: the LoRa radio's bring-up, out of initPeripherals() so a restore boot
+// can run it after the FC has been heard (the UART modem's probe alone can
+// take 2.5 s, and loop_oc, the only task that raises arm consent, waits for
+// it). Both backends refuse every call until their begin() has succeeded, so
+// loop_oc's radio services are safe to run before it.
+static void initLoRaRadio()
+{
+    bool radio_ok = false;
+    if (config::USE_UART_RADIO_MODEM)
+    {
+        // V8: LoRa daughterboard over UART (#409/#410). NVS-restored
+        // modulation params are pushed to the modem; pins/baud from the
+        // board header (baud must match projects/radio_board).
+        UartModemBackend::Config mcfg = {};
+        mcfg.uart.tx_pin = config::LORA_UART_TX_PIN;
+        mcfg.uart.rx_pin = config::LORA_UART_RX_PIN;
+        mcfg.act_pin = config::LORA_ACT_PIN;
+        mcfg.preamble_len = config::LORA_PREAMBLE_LEN;
+        mcfg.crc_on = config::LORA_CRC_ON;
+        mcfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
+        mcfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
+        radio_ok = lora_modem_backend.begin(mcfg, lora_freq_mhz, lora_sf,
+                                            lora_bw_khz, lora_cr,
+                                            lora_tx_power, config::DEBUG);
+    }
+    else
+    {
+        TR_LoRa_Comms::Config lora_cfg = {};
+        lora_cfg.enabled = config::USE_LORA_RADIO;
+        lora_cfg.cs_pin = config::LORA_CS_PIN;
+        lora_cfg.dio1_pin = config::LORA_DIO1_PIN;
+        lora_cfg.rst_pin = config::LORA_RST_PIN;
+        lora_cfg.busy_pin = config::LORA_BUSY_PIN;
+        lora_cfg.spi_sck = config::LORA_SPI_SCK;
+        lora_cfg.spi_miso = config::LORA_SPI_MISO;
+        lora_cfg.spi_mosi = config::LORA_SPI_MOSI;
+        // #1484: a radio on the memory bus's pins joins that bus as a
+        // second device (EspHal::spiBegin() treats an already-initialised
+        // host as shared). A second host on the same pins would re-route
+        // the pads and cut the NAND off. V7's radio has pins of its own.
+        if (config::LORA_ON_MEMORY_BUS) beginMemoryBus();
+        lora_cfg.spi_host = config::LORA_ON_MEMORY_BUS ? SPI2_HOST : SPI3_HOST;
+        lora_cfg.freq_mhz = lora_freq_mhz;
+        lora_cfg.spreading_factor = lora_sf;
+        lora_cfg.bandwidth_khz = lora_bw_khz;
+        lora_cfg.coding_rate = lora_cr;
+        lora_cfg.preamble_len = config::LORA_PREAMBLE_LEN;
+        lora_cfg.tx_power_dbm = lora_tx_power;
+        lora_cfg.crc_on = config::LORA_CRC_ON;
+        lora_cfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
+        lora_cfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
+        radio_ok = lora_direct_backend.begin(lora_cfg, config::DEBUG);
+    }
+    if (!radio_ok)
+    {
+        ESP_LOGE("PWR", "LoRa init failed");
+    }
+}
+
+void initPeripherals(bool restore_boot = false)
 {
     if (peripherals_initialized)
     {
@@ -11707,55 +11796,24 @@ void initPeripherals()
 
     if (config::USE_LORA_RADIO)
     {
-        bool radio_ok = false;
-        if (config::USE_UART_RADIO_MODEM)
+        if (restore_boot)
         {
-            // V8: LoRa daughterboard over UART (#409/#410). NVS-restored
-            // modulation params are pushed to the modem; pins/baud from the
-            // board header (baud must match projects/radio_board).
-            UartModemBackend::Config mcfg = {};
-            mcfg.uart.tx_pin = config::LORA_UART_TX_PIN;
-            mcfg.uart.rx_pin = config::LORA_UART_RX_PIN;
-            mcfg.act_pin = config::LORA_ACT_PIN;
-            mcfg.preamble_len = config::LORA_PREAMBLE_LEN;
-            mcfg.crc_on = config::LORA_CRC_ON;
-            mcfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
-            mcfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
-            radio_ok = lora_modem_backend.begin(mcfg, lora_freq_mhz, lora_sf,
-                                                lora_bw_khz, lora_cr,
-                                                lora_tx_power, config::DEBUG);
+            // #1715: after an OC reset in flight, arm consent stays low until
+            // loop_oc has seen the FC say INFLIGHT. initPeripherals() runs on
+            // loop_oc, so the radio's probe here would hold consent low for up
+            // to 2.5 s more, and a backup charge the FC fires then meets an
+            // open arm stage and is spent. The I2S parser starts first; the
+            // radio comes up from loop_oc once the FC has been heard
+            // (RestoreRadioDefer).
+            lora_radio_deferred          = true;
+            lora_radio_deferred_since_ms = millis();
+            ESP_LOGW("PWR", "#1715: restore boot -- LoRa radio deferred until the "
+                            "FC is heard (at most %u ms)",
+                     (unsigned)RestoreRadioDefer::kMaxDeferMs);
         }
         else
         {
-            TR_LoRa_Comms::Config lora_cfg = {};
-            lora_cfg.enabled = config::USE_LORA_RADIO;
-            lora_cfg.cs_pin = config::LORA_CS_PIN;
-            lora_cfg.dio1_pin = config::LORA_DIO1_PIN;
-            lora_cfg.rst_pin = config::LORA_RST_PIN;
-            lora_cfg.busy_pin = config::LORA_BUSY_PIN;
-            lora_cfg.spi_sck = config::LORA_SPI_SCK;
-            lora_cfg.spi_miso = config::LORA_SPI_MISO;
-            lora_cfg.spi_mosi = config::LORA_SPI_MOSI;
-            // #1484: a radio on the memory bus's pins joins that bus as a
-            // second device (EspHal::spiBegin() treats an already-initialised
-            // host as shared). A second host on the same pins would re-route
-            // the pads and cut the NAND off. V7's radio has pins of its own.
-            if (config::LORA_ON_MEMORY_BUS) beginMemoryBus();
-            lora_cfg.spi_host = config::LORA_ON_MEMORY_BUS ? SPI2_HOST : SPI3_HOST;
-            lora_cfg.freq_mhz = lora_freq_mhz;
-            lora_cfg.spreading_factor = lora_sf;
-            lora_cfg.bandwidth_khz = lora_bw_khz;
-            lora_cfg.coding_rate = lora_cr;
-            lora_cfg.preamble_len = config::LORA_PREAMBLE_LEN;
-            lora_cfg.tx_power_dbm = lora_tx_power;
-            lora_cfg.crc_on = config::LORA_CRC_ON;
-            lora_cfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
-            lora_cfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
-            radio_ok = lora_direct_backend.begin(lora_cfg, config::DEBUG);
-        }
-        if (!radio_ok)
-        {
-            ESP_LOGE("PWR", "LoRa init failed");
+            initLoRaRadio();
         }
     }
 
@@ -12829,7 +12887,8 @@ static void servicePowerOffAfterCamera()
     const bool engaged = fcCameraEngagedNow();
     if (engaged && waited < POWER_OFF_CAMERA_WAIT_MS) return;
     power_off_after_camera = false;
-    if (inflightHold().refuse)
+    const InflightHold hold = inflightHold();
+    if (hold.refuse || hold.restore_wait)   // #1723: a restore boot not yet heard from the FC
     {
         ESP_LOGW("PWR", "Deferred power off CANCELLED: rocket is INFLIGHT");
         return;
@@ -12853,7 +12912,7 @@ static void loop_oc()
     {
         boot_rail_restore_init_pending = false;
         vTaskDelay(1);  // feed watchdog before long init
-        initPeripherals();
+        initPeripherals(/*restore_boot=*/true);   // #1715: the radio after the FC's word
         if (ina230_ok) ina230ConfigureForRailOn();
         // #1129: the budget is NOT cleared here any more.
         //
@@ -12963,6 +13022,22 @@ static void loop_oc()
     // on time. Outside the pwr_pin_on gate so consent can drop whatever the
     // rail is doing.
     serviceArmConsent();
+
+    // #1715: a restore boot's deferred radio bring-up, once the FC has been
+    // heard. Consent is serviced again first: the parser task can land the
+    // FC's first frame between the call above and here, and the probe below
+    // holds this task for up to 2.5 s.
+    if (lora_radio_deferred &&
+        RestoreRadioDefer::due(latest_non_sensor_valid,
+                               millis() - lora_radio_deferred_since_ms))
+    {
+        lora_radio_deferred = false;
+        serviceArmConsent();
+        ESP_LOGW("PWR", "#1715: restore boot -- %s at %lu ms, state %d; LoRa radio up now",
+                 latest_non_sensor_valid ? "FC heard" : "FC still silent",
+                 (unsigned long)millis(), (int)latest_rocket_state);
+        initLoRaRadio();
+    }
 
     // #398 item 3: drain one paced config-readback frame (if any) per pass.
     // Outside the pwr_pin_on gate so connect-time readback (low-power mode)
@@ -14329,8 +14404,13 @@ static void loop_oc()
             // INFLIGHT is always refused, a silent one until no flight could
             // remain.
             const InflightHold hold = inflightHold();
-            const bool refuse_off = !want_on && was_on && hold.refuse;
-            if (refuse_off)
+            const bool refuse_off = !want_on && was_on && (hold.refuse || hold.restore_wait);
+            if (refuse_off && !hold.refuse)
+            {
+                ESP_LOGW("BLE", "Power off REFUSED: this boot restored a flight and "
+                                "the FC has not been heard yet (#1723)");
+            }
+            else if (refuse_off)
             {
                 ESP_LOGW("BLE", "Power off REFUSED: rocket is INFLIGHT "
                                 "(FC frame %lu ms ago, silent-FC hold %lu s left)",

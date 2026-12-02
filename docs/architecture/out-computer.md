@@ -275,7 +275,9 @@ that was itself a sim flight (since #1766 a flown-out sim's held `LANDED` carrie
 until its Stop). The
 FC leaving `LANDED` on its own is not enough: its `post_flight_lockout` is plain RAM, so
 an FC-only reset walks it back to `PRELAUNCH` with the OC still up, and the OC holds the
-lockout through that (#1235).
+lockout through that (#1235). `LANDED` itself counts only once ten frames in a row say it
+(#1729): one pad frame that a link error the CRC missed turned into `LANDED` would otherwise
+latch the lockout, and the launch that followed would go unlogged.
 
 **A request to end the log ends only a flight that logged (#1782).** The `PRELAUNCH`
 pre-create opens the next flight's session and erases its pre-allocation, but nothing is
@@ -477,6 +479,17 @@ idempotent will fight you.
 command handler: NAND, the log ring, LoRa, I2C, I2S, plus log recovery. There is no telemetry
 and no BLE responsiveness while it runs. That latency is the reason the app shows a
 spinner rather than appearing to hang.
+
+**A restore boot hears the FC before it starts the radio (#1715).** After an OC reset in
+flight, arm consent (`OC_ARM_EN`, in series with the FC's arm) stays low until `loop_oc` has
+parsed an `INFLIGHT` frame, and a charge the FC fires before then is spent into an open arm
+stage. The LoRa modem's probe alone held `loop_oc` for up to 2.5 s of that. So on a restore
+boot `initPeripherals()` starts the I2S parser without the radio, and `loop_oc` brings the
+radio up once the FC has been heard (or after 3 s), servicing consent first
+(`restore_radio_defer_policy.h`). Consent still waits for the FC's own word. The boot log's
+"#1715: restore boot -- FC heard at N ms" line is where a bench restore reads the window
+that is left. Until that first frame, a restore boot also refuses the BLE power-off and the
+self-OTA (#1723): the OC knows a flight may be in progress before it knows the phase.
 
 **A download with the rail off used to leave the link fast.** The slow-parameter
 request only fires on the connect edge, so an idle-time download would switch to the

@@ -123,3 +123,76 @@ TEST(DedupRebootPolicy, ReusableAfterConfirm)
     EXPECT_EQ(p.onFrame(true, 300), Action::DROP_REPLAY);
     EXPECT_EQ(p.onFrame(true, 400), Action::RESET_BASELINE);
 }
+
+// ---------------------------------------------------------------------------
+// #1719: the FC's 32-bit microsecond clock wraps 71.6 min after it boots
+// ---------------------------------------------------------------------------
+namespace {
+constexpr uint32_t kBackstepUs = 10'000'000;   // main.cpp REBOOT_BACKSTEP_US
+
+// The OC's per-frame decision as main.cpp makes it: the high-water mark, the
+// far-backstep test, the wrap test and the policy. Returns the frames dropped.
+struct Link {
+    DedupRebootPolicy p;
+    uint32_t max_time_us = 0;
+    int dropped = 0, resets = 0;
+    void frame(uint32_t time_us, uint32_t now_ms) {
+        const bool far = time_us != 0 && max_time_us > kBackstepUs &&
+                         time_us < max_time_us - kBackstepUs;
+        const bool wrapped = DedupRebootPolicy::isWrap(time_us, max_time_us, kBackstepUs);
+        switch (p.onFrame(far, wrapped, now_ms)) {
+            case DedupRebootPolicy::Action::DROP_REPLAY: dropped++; return;
+            case DedupRebootPolicy::Action::RESET_BASELINE: resets++; max_time_us = 0; break;
+            case DedupRebootPolicy::Action::PROCEED: break;
+        }
+        if (time_us > max_time_us) max_time_us = time_us;
+    }
+};
+}  // namespace
+
+TEST(DedupRebootPolicy, WrapIsTheTopOfTheClockMeetingItsBottom)
+{
+    EXPECT_TRUE(DedupRebootPolicy::isWrap(1000u, 0xFFFFFFFFu - 1000u, kBackstepUs));
+    EXPECT_TRUE(DedupRebootPolicy::isWrap(0u, 0xFFFFFFFFu, kBackstepUs));
+    // The high-water mark well below the top: a reboot, confirmed the slow way.
+    EXPECT_FALSE(DedupRebootPolicy::isWrap(1000u, 0xFFFFFFFFu - 20'000'000u, kBackstepUs));
+    // The new frame already 10 s or more into the new period: not a wrap.
+    EXPECT_FALSE(DedupRebootPolicy::isWrap(kBackstepUs, 0xFFFFFFFFu - 1000u, kBackstepUs));
+}
+
+TEST(DedupRebootPolicy, AFlightThroughTheWrapLosesNoFrames)
+{
+    // Frames every 2 ms from 50 ms before the wrap to 300 ms after it.
+    Link l;
+    uint32_t now_ms = 4'294'000;
+    for (int64_t t = (int64_t)0x100000000LL - 50'000; t < (int64_t)0x100000000LL + 300'000;
+         t += 2'000, now_ms += 2)
+        l.frame((uint32_t)t, now_ms);
+    EXPECT_EQ(l.dropped, 0) << "before #1719 the 100 ms confirmation dropped ~50 frames";
+    EXPECT_EQ(l.resets, 1);
+}
+
+TEST(DedupRebootPolicy, AReplayedPreWrapFrameAfterTheWrapCostsNothing)
+{
+    // An FC sender underrun re-delivers a descriptor from before the wrap.
+    Link l;
+    uint32_t now_ms = 0;
+    for (uint32_t t = 0xFFFFFFFFu - 40'000; t < 0xFFFFFFFFu - 2'000; t += 2'000, now_ms += 2)
+        l.frame(t, now_ms);
+    for (uint32_t t = 0; t < 100'000; t += 2'000, now_ms += 2) {
+        l.frame(t, now_ms);
+        if (t == 20'000) l.frame(0xFFFFFFFFu - 10'000, now_ms);   // the replay
+    }
+    EXPECT_EQ(l.dropped, 0);
+}
+
+TEST(DedupRebootPolicy, ARebootFarFromTheWrapStillNeedsItsConfirmation)
+{
+    Link l;
+    uint32_t now_ms = 0;
+    for (uint32_t t = 0; t < 60'000'000u; t += 1'000'000, now_ms += 1000) l.frame(t, now_ms);
+    const int before = l.dropped;
+    for (uint32_t t = 1'000; t < 200'000; t += 2'000, now_ms += 2) l.frame(t, now_ms);
+    EXPECT_GT(l.dropped - before, 0) << "a reboot is still confirmed over 100 ms";
+    EXPECT_EQ(l.resets, 1);
+}
