@@ -27,8 +27,8 @@ Deleted per board: U40, U42, U44, U45, R120 (V10 also R128 — its second 33 R),
 R127 (ST pullup), C134, C136 (CT caps), C137, C138 (V_HOLD decoupling); nets
 V_HOLD and V_UVLO_EN are gone. Added: U47 TPS61094DSSR (WSON-12), the boost
 inductor — drawn as `L7`, **`L11` on the board and in the netlist** — 2.2 µH
-(XGL4020-222ME class, Isat ≥ 4 A — *now the SRP4020FA-2R2M, see* L11 inductor
-*below*), R134 3.09 k (OSEL → VOUT 3.0 V), R135 6.65 k
+(XGL4020-222ME class, Isat ≥ 4 A — *then the Bourns SRP4020FA-2R2M, and since 2026-12-01 the XR
+XRIM404020S2R2MGCA, see the two* L11 inductor *sections below*), R134 3.09 k (OSEL → VOUT 3.0 V), R135 6.65 k
 (VCHG → 2.5 V), R136 22.1 k (ICHG → 100 mA; a 22 k 1 % part since 2026-11-30, the same code) — all three 1%, values straight from
 the datasheet §8.2.4 reference design — C141 10 µF at VIN, C142 10 µF ceramic at
 V_SCAP (the prismatic cap's ~190 mΩ ESR needs a local ceramic for the 1 MHz boost
@@ -490,6 +490,8 @@ zones. The Mantis `R65` pad moves from `V_BUCK` to `+3V3`.
 
 ## L11 inductor: Bourns SRP4020FA-2R2M on a corrected land (2026-09-27 — both boards, schematic only)
 
+*Superseded 2026-12-01: L11 is the XR XRIM404020S2R2MGCA on a longer land, see the next section.*
+
 **Why it changed.** The Coilcraft 4020 family is hard to buy. Mouser does not
 list the XGL4020 at all, and its XFL4020-222MEC had 132 pieces on a 40-week lead
 (2026-09-27). Digi-Key carries the family only as marketplace listings with no
@@ -525,3 +527,42 @@ the SRP4020FA. That footprint and its model are deleted.
 **Built boards.** The mini V1.0.0/V1.0.1 artwork carries the old land.
 Inspect L11's joints on any of those boards that were assembled.
 
+## L11 inductor: XR XRIM404020S2R2MGCA from LCSC stock (2026-12-01 — both boards)
+
+**Why it changed.** LCSC had 25 SRP4020FA-2R2M on 2026-12-01, at $1.51 each for 100. The XR
+part is a molded metal-powder inductor of the same 4.1 mm size; LCSC had 9,340, at $0.158 for 150
+and $0.133 for 500. Most of LCSC's stocked 4 × 4 mm 2.2 µH parts are wound on ferrite drums, the
+kind of core rejected above, so they were not candidates.
+
+| | SRP4020FA-2R2M (was) | XRIM404020S2R2MGCA (now) |
+|---|---|---|
+| Core | metal powder | metal powder, molded |
+| DCR typ / max | 21.4 / 23.5 mΩ | 30 / 36 mΩ |
+| Isat, 30 % drop | 6.0 A | 9.5 A typ (8.5 A in the data sheet's limit column) |
+| Irms, 40 °C rise | 8.0 A | 5.5 A typ (5.0 A limit column) |
+| Body | 4.1 × 4.1 × 1.9 mm | 4.1 × 4.1 × 2.0 mm max |
+| Terminals | 0.88 × 3.4 mm, 1.6 mm gap | 1.4 mm deep across the full 4.1 mm width, 1.3 mm gap |
+
+At the 3.1 A peak the XR data sheet's curve reads about 2.1-2.15 µH, a 2-5 % drop, against about
+10 % for the Bourns part (both read from the data sheet curves, not measured). The cost is
+resistance: 12.5 mΩ more at the worst case. In backup that is about 20 mW more loss on the Beetle
+(about 1.3 A in L11 at the 0.9 V cap floor with a 0.3 A load) and about 40 mW on the Mantis at 0.7 A
+and its 1.5 V floor, up to 85 mW if the boost sits at its 2.6 A limit: roughly 2-4 % of the output,
+so a few percent off the hold-up time (estimates, not measured).
+
+**The land.** `IND_XRIM404020S2R2MGCA` has 1.5 × 3.4 mm pads at ±1.3 mm: 4.1 mm overall with a
+1.1 mm gap, which is XR's Recommend Land Pattern in length (A 4.10, B 1.10), at the Bourns land's
+3.4 mm height instead of XR's 4.1 mm. On the Beetle a V_SCAP track and via run 0.1 mm below L11's
+pad 1; XR's full height would short them, so a taller land needs that corner rerouted first. On
+this land the XR terminals are on copper over their full 1.4 mm length and 3.4 of their 4.1 mm
+width, 83 % of each terminal against 74 % on the Bourns land; 0.35 mm of each terminal's sides
+overhangs. The Bourns terminals still sit fully on the pads, so either part can be fitted, and the
+`IND_SRP4020FA-2R2M` footprint stays in the library. The courtyard (±2.4 mm) and silk did not
+change. The 3D model is drawn by `3dmodels/IND_XRIM404020S2R2MGCA.build.py`.
+
+**Board changes.** Each pad grew 0.1 mm in length, 0.05 mm at the gap and 0.15 mm at the outer
+end. Zones refilled on both boards. The Beetle's DRC is unchanged (36 items, 0 unconnected, 0
+parity). The Mantis has one new warning: pad 2's outer edge now touches the "k" of the
+`Tinker Rocket V11` silk text by about 0.1 mm, and the fab trims silk off pads.
+
+**First article.** Look at L11's joints, where the terminal sides overhang the pads.

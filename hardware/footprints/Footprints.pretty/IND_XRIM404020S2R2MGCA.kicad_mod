@@ -1,0 +1,114 @@
+(footprint "IND_XRIM404020S2R2MGCA"
+	(version 20240108)
+	(generator "manual")
+	(generator_version "1.0")
+	(layer "F.Cu")
+	(descr "XR (Dongguan Xiangru) XRIM404020S2R2MGCA molded metal-powder power inductor, 4.1x4.1x2.0mm max; bottom terminals 1.4mm deep across the full 4.1mm width, 1.3mm gap. Land: pads 1.5x3.4mm, 4.1mm overall (1.1mm gap), the XR datasheet Recommend Land Pattern in length (A 4.10, B 1.10) but 3.4mm tall instead of its 4.1mm, the Bourns SRP4020FA land height, which is all the Beetle routing next to L11 allows. The XR terminals are on copper over their full length and 3.4 of their 4.1mm width; Bourns SRP4020FA terminals (0.88x3.4mm, 1.6mm gap) sit fully on these pads")
+	(tags "inductor XRIM404020 molded 4040 SRP4020FA")
+	(attr smd)
+	(fp_text reference "REF**"
+		(at 0 -3.1 0)
+		(layer "F.SilkS")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(fp_text value "IND_XRIM404020S2R2MGCA"
+		(at 0 3.1 0)
+		(layer "F.Fab")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(fp_line
+		(start -2.05 -2.05)
+		(end 2.05 -2.05)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+	)
+	(fp_line
+		(start 2.05 -2.05)
+		(end 2.05 2.05)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+	)
+	(fp_line
+		(start 2.05 2.05)
+		(end -2.05 2.05)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+	)
+	(fp_line
+		(start -2.05 2.05)
+		(end -2.05 -2.05)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+	)
+	(fp_line
+		(start -2.16 -2.16)
+		(end 2.16 -2.16)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+	)
+	(fp_line
+		(start -2.16 2.16)
+		(end 2.16 2.16)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+	)
+	(fp_rect
+		(start -2.4 -2.4)
+		(end 2.4 2.4)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill none)
+		(layer "F.CrtYd")
+	)
+	(pad "1" smd rect
+		(at -1.3 0)
+		(size 1.5 3.4)
+		(layers "F.Cu" "F.Paste" "F.Mask")
+	)
+	(pad "2" smd rect
+		(at 1.3 0)
+		(size 1.5 3.4)
+		(layers "F.Cu" "F.Paste" "F.Mask")
+	)
+	(model "${KIPRJMOD}/../3dmodels/IND_XRIM404020S2R2MGCA.step"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+)
