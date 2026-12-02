@@ -107,21 +107,28 @@ class Detector:
         self._lib.tr_deploy_run.argtypes = [
             ctypes.c_float, ctypes.c_uint, ctypes.c_float, ctypes.c_uint,
             ctypes.c_float, ctypes.c_float, ctypes.c_uint, ctypes.c_uint,
+            ctypes.c_float, ctypes.c_uint, ctypes.c_int,
             ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_float),
             ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_ubyte),
             ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_ubyte),
-            ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int,
+            ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_ubyte),
+            ctypes.c_int,
             ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_ubyte),
             ctypes.POINTER(ctypes.c_ubyte)]
 
-        f = (ctypes.c_float * 4)()
-        u = (ctypes.c_uint * 5)()
+        f = (ctypes.c_float * 5)()
+        u = (ctypes.c_uint * 6)()
         self._lib.tr_deploy_shipped_cfg(f, u)
         self.shipped = {
             "shock_ms2": f[0], "baro_step_m": f[1],
             "ballistic_mps": f[2], "canopy_mps": f[3],
+            "coast_quiet_ms2": f[4],
             "shock_count": u[0], "coincidence_ms": u[1],
             "canopy_count": u[2], "launch_lockout_ms": u[3],
+            "coast_quiet_count": u[5],
+            # 1: the flight loop's watch gate (#1733) in front of the detector;
+            # 0: burnout alone, the input before it.
+            "gate": 1,
         }
         self.loop_hz = u[4]
 
@@ -138,8 +145,10 @@ class Detector:
             ctypes.c_float(cfg["ballistic_mps"]), ctypes.c_float(cfg["canopy_mps"]),
             ctypes.c_uint(int(cfg["canopy_count"])),
             ctypes.c_uint(int(cfg["launch_lockout_ms"])),
+            ctypes.c_float(cfg["coast_quiet_ms2"]), ctypes.c_uint(int(cfg["coast_quiet_count"])),
+            ctypes.c_int(int(cfg["gate"])),
             ticks.t, ticks.acc, ticks.palt, ticks.new_baro,
-            ticks.rate, ticks.burnout, ticks.stop, ticks.n,
+            ticks.rate, ticks.burnout, ticks.apogee, ticks.stop, ticks.n,
             ctypes.byref(out_t), ctypes.byref(out_reason), ctypes.byref(out_ballistic))
         return (out_t.value if latched else None,
                 out_reason.value, bool(out_ballistic.value))
@@ -152,7 +161,7 @@ class Detector:
 class Ticks:
     """One entry per reconstructed flight-loop iteration, as ctypes arrays."""
 
-    __slots__ = ("t", "acc", "palt", "new_baro", "rate", "burnout", "stop", "n", "py")
+    __slots__ = ("t", "acc", "palt", "new_baro", "rate", "burnout", "apogee", "stop", "n", "py")
 
     def __init__(self, rows):
         self.n = len(rows)
@@ -164,6 +173,7 @@ class Ticks:
         self.rate = (ctypes.c_float * self.n)(*[r[4] for r in rows])
         self.burnout = (ctypes.c_ubyte * self.n)(*[r[5] for r in rows])
         self.stop = (ctypes.c_ubyte * self.n)(*[r[6] for r in rows])
+        self.apogee = (ctypes.c_ubyte * self.n)(*[r[7] for r in rows])
 
 
 def pressure_to_altitude_firmware(p_pa: float, p_ground: float) -> float:
@@ -210,6 +220,7 @@ def build_ticks(records, loop_hz: int):
     new_baro = False
     rate = 0.0
     burnout = False
+    apogee = False
     landed = False
     last_tick_us = None
     rows = []
@@ -221,6 +232,7 @@ def build_ticks(records, loop_hz: int):
         if kind == 1:
             rate = r["baro_alt_rate"]
             burnout = bool(r["flags"] & NSF_BURNOUT)
+            apogee = apogee or bool(r["apogee_flag"])
             landed = landed or bool(r["alt_landed"])
             continue
         if t_us < launch_us:
@@ -231,7 +243,7 @@ def build_ticks(records, loop_hz: int):
         acc = firmware_accel_norm(r)
         rows.append(((t_us - launch_us) // 1000, acc, palt,
                      1 if new_baro else 0, rate, 1 if burnout else 0,
-                     1 if landed else 0))
+                     1 if landed else 0, 1 if apogee else 0))
         new_baro = False
 
     def first(pred):

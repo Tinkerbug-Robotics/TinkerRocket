@@ -579,6 +579,38 @@ TEST_F(KinematicChecksTest, Apogee_WithBurnout_DetectsApogee) {
     EXPECT_TRUE(kc.apogee_flag);
 }
 
+// #1731: the mag-cal launch failsafe enters INFLIGHT once the barometer has
+// shown 30 m of climb for a second, with the detector skipped until then (and
+// reset at MAG_CAL_START).  On a short burn the motor is out by then, and in a
+// coast under 2 g neither launch path (>20 m/s^2 for 50 passes, >3 g for
+// 250 ms) ever latches: no launch_flag, so no apogee vote and no backstop, and
+// no drogue or main.  The failsafe latches launch_flag itself, as the reboot
+// restore does; the same coast then calls apogee on the way down.
+TEST_F(KinematicChecksTest, Launch_LatchedByTheCaller_GentleCoast_StillCallsApogee) {
+    for (bool caller_latches : {false, true}) {
+        SCOPED_TRACE(caller_latches ? "failsafe latches launch_flag" : "before #1731");
+        kc.reset();
+        if (caller_latches) kc.launch_flag = true;
+        // Coasting up from +30 m, 1.5 g of drag, burnout already latched.
+        for (int i = 0; i < 80; i++) {
+            setMockMillis(i * 2);
+            callFlight(30.0f + i, 1.5f * 9.81f, 10.0f, 0.0f, 0.0f, false, 1.0f, /*burnout*/true);
+        }
+        for (int i = 0; i < 50; i++) {
+            setMockMillis(160 + i * 2);
+            callFlight(110.0f + i, 1.0f * 9.81f, 10.0f, 0.0f, 0.0f, false, 1.0f, /*burnout*/true);
+        }
+        // Over the top and down.
+        for (int i = 0; i < 50; i++) {
+            setMockMillis(260 + i * 2);
+            const float alt = 160.0f - i * 2;
+            callFlight(alt, 0.5f * 9.81f, -10.0f, 0.0f, alt, true, -0.2f, /*burnout*/true);
+        }
+        EXPECT_EQ(kc.launch_flag, caller_latches) << "the detector never latches in this coast";
+        EXPECT_EQ(kc.apogee_flag, caller_latches);
+    }
+}
+
 // #262: GPS is now a voter (re-enabled after the GNSS dynamic-model fix), but a
 // single concurring sensor must still never fire the master — the floor-of-2
 // quorum holds.  Drive ONLY GPS descending (others say still-ascending): the

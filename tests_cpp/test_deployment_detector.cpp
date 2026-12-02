@@ -10,6 +10,7 @@
 // that must hold across configs (see the *_Swept and *_Param tests).
 
 #include <gtest/gtest.h>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 #include "DeploymentDetector.h"
@@ -31,6 +32,8 @@ tr::DeploymentConfig baseConfig()
     c.canopy_mps        = 10.0f;
     c.canopy_count      = 200;
     c.launch_lockout_ms = 1000;
+    c.coast_quiet_ms2   = 2.0f * G;
+    c.coast_quiet_count = 100;
     return c;
 }
 
@@ -510,6 +513,182 @@ TEST(DeploymentDetector, AltitudeDriftDuringLockoutIsNotAStep)
     EXPECT_EQ(run(st, cfg, 0, s), 0u);
     EXPECT_FALSE(st.baro_step_seen);
     EXPECT_FALSE(st.detected);
+}
+
+// --------------------------------------------------------------------------
+// #1733: when the detector watches (tr::deploymentWatching)
+// --------------------------------------------------------------------------
+
+// Drives the detector with the flight loop's watch gate in front of it: burnout
+// latched throughout, apogee called from sample `apogee_at` on (never if
+// negative), and an ascent channel enabled or not.  Returns the latch time or 0.
+uint32_t runWatched(tr::DeploymentState& st, const tr::DeploymentConfig& cfg,
+                    uint32_t t_start_ms, const std::vector<Sample>& samples,
+                    long apogee_at, bool ascent_channel)
+{
+    uint32_t fired_at = 0;
+    uint32_t t = t_start_ms;
+    for (size_t i = 0; i < samples.size(); ++i, ++t) {
+        const Sample& e = samples[i];
+        const bool apogee = apogee_at >= 0 && (long)i >= apogee_at;
+        const bool watch = tr::deploymentWatching(st, cfg, /*burnout*/ true, apogee,
+                                                  ascent_channel, e.acc_ms2);
+        if (tr::deploymentDetectStep(st, cfg, t, e.acc_ms2, e.palt_m, e.new_baro,
+                                     e.palt_rate, watch) && fired_at == 0)
+            fired_at = t;
+    }
+    return fired_at;
+}
+
+// A high-drag Mach 1.7 coast from burnout (the V10 review's harness case):
+// drag alone holds the specific force at 16 g, fading as the rocket slows, and
+// the static port's noise at that dynamic pressure jitters the raw altitude by
+// metres between barometer samples (a new one every 4 ms); both fade with the
+// dynamic pressure.  Climbing throughout, so the slow path never arms.
+std::vector<Sample> hardCoast(size_t n)
+{
+    std::vector<Sample> out;
+    out.reserve(n);
+    float palt = 1500.0f;
+    for (size_t i = 0; i < n; ++i) {
+        const float q = (1.0f - (float)i / (float)n) * (1.0f - (float)i / (float)n);
+        Sample s;
+        s.acc_ms2   = 16.0f * G * q + 0.2f * G;
+        s.new_baro  = (i % 4 == 0);
+        s.palt_m    = palt + 3.0f * q * ((i / 4) % 2 == 0 ? 1.0f : -1.0f);
+        s.palt_rate = 400.0f * std::sqrt(q);
+        out.push_back(s);
+        palt += 0.4f * std::sqrt(q);   // ~400 m/s at burnout, 1 ms per iteration
+    }
+    return out;
+}
+
+// A charge's two signatures together: a 40 g shock and a 12 m step.
+void appendCharge(std::vector<Sample>& s, float at_m)
+{
+    for (int i = 0; i < 5; ++i) {
+        Sample e;
+        e.acc_ms2   = 40.0f * G;
+        e.palt_m    = at_m + 12.0f;
+        e.palt_rate = 0.0f;
+        s.push_back(e);
+    }
+}
+
+TEST(DeploymentDetector, Watching_NeverUnderThrust_AlwaysFromApogee)
+{
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    for (bool apogee : {false, true})
+        for (bool ascent : {false, true})
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, false, apogee, ascent, 0.0f));
+    EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, true, false, 16.0f * G));
+    EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, true, true, 16.0f * G));
+}
+
+TEST(DeploymentDetector, Watching_OpensOnceTheCoastHasBeenQuiet_Swept)
+{
+    for (uint16_t count : {1, 50, 100, 400}) {
+        auto cfg = baseConfig();
+        cfg.coast_quiet_count = count;
+        tr::DeploymentState st;
+        // Loud, then quiet for one pass short of the count: still closed.
+        for (int i = 0; i < 1000; ++i)
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 3.0f * G));
+        for (int i = 0; i + 1 < count; ++i)
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 1.0f * G)) << count;
+        // One loud pass restarts the count.
+        EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 2.5f * G));
+        for (int i = 0; i + 1 < count; ++i)
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 1.0f * G)) << count;
+        EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, false, false, 1.0f * G)) << count;
+        // Latched for the flight: a later loud pass does not close it.
+        EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, false, false, 20.0f * G));
+        // A new flight starts closed.
+        tr::deploymentReset(st);
+        EXPECT_FALSE(st.coast_quiet);
+        EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 3.0f * G));
+    }
+}
+
+TEST(DeploymentDetector, Watching_AnAscentChannelWaitsForApogee)
+{
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    for (int i = 0; i < 1000; ++i)
+        EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, /*ascent*/ true, 0.5f * G));
+    EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, true, /*ascent*/ true, 0.5f * G));
+}
+
+TEST(DeploymentDetector, HardSupersonicCoast_FromBurnoutAlone_LatchesAtBurnout)
+{
+    // Why there is a gate: watched from burnout alone (the input before
+    // #1733), the coast's drag and port noise latch "shock+baro" at once.
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    const uint32_t burnout_ms = 2303;
+    const uint32_t fired = run(st, cfg, burnout_ms, hardCoast(8000));
+    ASSERT_NE(fired, 0u);
+    EXPECT_LT(fired - burnout_ms, 20u);
+    EXPECT_EQ(st.reason & tr::kDeployReasonShockBaro, tr::kDeployReasonShockBaro);
+}
+
+TEST(DeploymentDetector, HardSupersonicCoast_WatchedOnceQuiet_OnlyTheEjectionLatches)
+{
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    const uint32_t burnout_ms = 2303;
+    std::vector<Sample> s = hardCoast(8000);
+    const size_t coast_n = s.size();
+    // Apogee called after the coast; then the drogue's charge, from a barometer
+    // whose history carries across (no step comes from the join).
+    const float top_m = s.back().palt_m;
+    std::vector<Sample> top = coast(200, top_m, -2.0f);
+    s.insert(s.end(), top.begin(), top.end());
+    appendCharge(s, top_m);
+    const uint32_t fired = runWatched(st, cfg, burnout_ms, s, (long)coast_n, /*ascent*/ false);
+    ASSERT_NE(fired, 0u);
+    EXPECT_GE(fired, burnout_ms + coast_n + 200) << "latched in the coast, at " << fired - burnout_ms
+                                                 << " ms after burnout";
+    EXPECT_TRUE(st.coast_quiet) << "the coast went quiet before apogee";
+    EXPECT_EQ(st.reason & tr::kDeployReasonShockBaro, tr::kDeployReasonShockBaro);
+}
+
+TEST(DeploymentDetector, MotorEjectionBeforeTheApogeeCall_IsStillSeen)
+{
+    // A gentle coast; the motor's own charge fires before the FC calls apogee.
+    // That latch, with the apogee call, is the eject that cuts the fins' power
+    // (#1768), so the watch must be open for it.
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    std::vector<Sample> s = coast(5000, 900.0f, 5.0f);
+    const float at_m = s.back().palt_m;
+    appendCharge(s, at_m);
+    const uint32_t burnout_ms = 3000;
+    const uint32_t fired = runWatched(st, cfg, burnout_ms, s, /*apogee never*/ -1, /*ascent*/ false);
+    ASSERT_NE(fired, 0u);
+    EXPECT_GE(fired, burnout_ms + 5000);
+    EXPECT_EQ(st.reason & tr::kDeployReasonShockBaro, tr::kDeployReasonShockBaro);
+}
+
+TEST(DeploymentDetector, AscentChannel_SeparationInTheCoastIsNotADeployment)
+{
+    // #1881: a separation charge in a quiet coast, on a flight with an ascent
+    // channel, waits for apogee; the drogue's charge after it latches.
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    std::vector<Sample> s = coast(3000, 900.0f, 30.0f);
+    appendCharge(s, s.back().palt_m);                       // the separation
+    std::vector<Sample> up = coast(3000, s.back().palt_m, 10.0f);
+    s.insert(s.end(), up.begin(), up.end());
+    const size_t apogee_at = s.size();
+    std::vector<Sample> top = coast(300, s.back().palt_m, -2.0f);
+    s.insert(s.end(), top.begin(), top.end());
+    appendCharge(s, s.back().palt_m);                       // the drogue
+    const uint32_t burnout_ms = 3000;
+    const uint32_t fired = runWatched(st, cfg, burnout_ms, s, (long)apogee_at, /*ascent*/ true);
+    ASSERT_NE(fired, 0u);
+    EXPECT_GE(fired, burnout_ms + apogee_at + 300) << "latched at the separation";
 }
 
 }  // namespace

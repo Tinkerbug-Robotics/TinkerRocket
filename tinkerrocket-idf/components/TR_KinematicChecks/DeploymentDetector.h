@@ -70,6 +70,10 @@ struct DeploymentConfig
 
     // Both paths
     uint32_t launch_lockout_ms; // no detection this soon after launch
+
+    // When the caller watches before apogee (deploymentWatching, #1733)
+    float    coast_quiet_ms2;   // |specific force| under this = a quiet coast
+    uint16_t coast_quiet_count; // consecutive loop iterations required
 };
 
 // Caller-owned state; persists across calls for one flight.  Reset it for a
@@ -95,9 +99,59 @@ struct DeploymentState
     // SLOW path
     bool     ballistic    = false;
     uint16_t canopy_count = 0;
+
+    // deploymentWatching's latch (#1733): the coast has gone quiet
+    bool     coast_quiet       = false;
+    uint16_t coast_quiet_count = 0;
 };
 
 inline void deploymentReset(DeploymentState& st) { st = DeploymentState{}; }
+
+// #1733: when the detector may watch: the caller's `burnout_detected` input
+// below.  After burnout, once the coast has gone quiet or the FC has called
+// apogee; on a flight with a staging or air-start channel, from apogee only.
+//
+// From burnout alone, a hard supersonic coast reads as a deployment to both
+// fast-path features at once.  Drag by itself holds the specific force over
+// the shock bar (16 g at burnout on a high-drag Mach 1.7 boost in the V10
+// review's harness), and the static port's noise at that dynamic pressure
+// steps the raw altitude by more than the baro bar.  The review's run latched
+// "shock+baro" 3 ms after burnout: the dynamic IMU rate stepped down for the
+// coast, apogee and ejection, and NSF2_DEPLOYED set for the whole flight.
+//
+// So the watch opens once the specific force has stayed under
+// coast_quiet_ms2 (2 g) for coast_quiet_count passes, latched for the flight.
+// Drag and port noise both scale with dynamic pressure: under 2 g of drag the
+// noise is an eighth of burnout's on that boost, well under the baro bar, and
+// nothing but a real event reaches the 8 g shock bar.  A coast that starts
+// quiet (most flights) opens it 100 ms after burnout.  The watch is not held
+// to apogee: a motor's own ejection charge, which can fire before the FC
+// calls apogee, is still seen when it happens, and with the apogee call that
+// is the eject that cuts the fins' power (#1768).
+//
+// #1881: on a flight with an ascent channel, a separation charge's shock and
+// baro step, or a sustainer's thrust after the first burnout, would read as a
+// deployment in a quiet coast, so there the watch opens at apogee.
+inline bool deploymentWatching(DeploymentState& st, const DeploymentConfig& cfg,
+                               bool burnout_detected, bool apogee_called,
+                               bool ascent_channel, float acc_mag_ms2)
+{
+    if (!burnout_detected) return false;
+    if (apogee_called) return true;
+    if (ascent_channel) return false;
+    if (!st.coast_quiet)
+    {
+        if (acc_mag_ms2 < cfg.coast_quiet_ms2)
+        {
+            if (++st.coast_quiet_count >= cfg.coast_quiet_count) st.coast_quiet = true;
+        }
+        else
+        {
+            st.coast_quiet_count = 0;
+        }
+    }
+    return st.coast_quiet;
+}
 
 // Advance the detector by one flight-loop iteration.
 //

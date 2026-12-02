@@ -1507,6 +1507,16 @@ struct config : board_pins
     // a short-burn motor whose burnout latches while the airframe is still in
     // the high-vibration part of the flight.
     static constexpr uint32_t DEPLOY_LAUNCH_LOCKOUT_MS = 1000;
+    //
+    // #1733: before apogee the detector watches only once the coast is quiet:
+    // under 2 g for ~100 ms, latched (tr::deploymentWatching).  A hard
+    // supersonic coast's drag (16 g at burnout on a Mach 1.7 boost) and the
+    // static port's noise at that dynamic pressure otherwise meet both fast
+    // features at burnout.  The coasts we fly are ~1-2 g, so this opens about
+    // 100 ms after burnout on them.
+    static constexpr float    DEPLOY_COAST_QUIET_G     = 2.0f;
+    static constexpr float    DEPLOY_COAST_QUIET_MS2   = DEPLOY_COAST_QUIET_G * 9.80665f;
+    static constexpr uint16_t DEPLOY_COAST_QUIET_COUNT = 100;   // ~100 ms
 
     // ### Ground Test ###
     // Attitude-hold gain: virtual accel command per unit tilt (m/s² per rad)
