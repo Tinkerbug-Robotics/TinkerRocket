@@ -327,6 +327,8 @@ void Detector::enterProbe(size_t i, uint32_t now_ms)
     i_ = i;
     t0_ = now_ms;
     nmea_ = false;
+    mosaic_text_ = Proof::NONE;
+    rtcm_seen_ = false;
     ubx_.reset();
     parser_.reset();
     rtcm_.reset();
@@ -382,7 +384,11 @@ Action Detector::poll(uint32_t now_ms)
 {
     if (!done_ && q_n_ == 0 && elapsed(now_ms, t0_, plan_.probes[i_].listen_ms))
     {
-        if (nmea_)
+        if (mosaic_text_ != Proof::NONE && !rtcm_seen_)
+        {
+            finish(GNSS_TYPE_MOSAIC, mosaic_text_, now_ms);   // #1725: no RTCM3 beside it
+        }
+        else if (nmea_)
         {
             finish(GNSS_TYPE_UBLOX, Proof::NMEA, now_ms);
         }
@@ -448,7 +454,7 @@ void Detector::onLine(const char* line, size_t index)
     // "$R: <command>", "$R? <why>", "$R; <command>": Reference Guide 3.1.3.
     if (line[0] == '$' && line[1] == 'R' && (line[2] == ':' || line[2] == '?' || line[2] == ';'))
     {
-        finish(GNSS_TYPE_MOSAIC, Proof::REPLY, now_ms_);
+        mosaicText(Proof::REPLY);
         return;
     }
     // NMEA at 115200 is the PX1105R's as likely as a u-blox's when the plan
@@ -461,7 +467,31 @@ void Detector::onPrompt(const char* port, size_t index)
 {
     (void)port;
     (void)index;
-    if (!done_) finish(GNSS_TYPE_MOSAIC, Proof::PROMPT, now_ms_);
+    mosaicText(Proof::PROMPT);
+}
+
+// #1725: a prompt or a command reply is text, with no check of its own, and
+// the SBF parser reads every byte at every baud. The gnss-sdr-dev board's
+// binary RTCM3 at 2 Mbaud forms one now and then ("COM1>", "$R: "): about
+// one boot in 10^4 with its own hint, ~0.2 % with none or a u-blox's and
+// ~1.3 % with the PX1105R's (a Monte Carlo over its frames; none in 3000
+// recorded ones). Taken as the mosaic, that boot flew with no GNSS, and the
+// mosaic hint it left made later boots look for the board only while it
+// streams. So the text counts only on a probe that asked a mosaic (its CR
+// went out), and at the board's baud only at the probe's end, when no frame
+// whose CRC-24Q checks came in the same window: a mosaic answering a CR
+// sends none, the board streams them, and its 4001 proves it first. An SBF
+// block, which has its own CRC, still proves the mosaic on any probe.
+void Detector::mosaicText(Proof proof)
+{
+    if (done_) return;
+    if (plan_.probes[i_].asks != GNSS_TYPE_MOSAIC) return;   // nothing asked a mosaic
+    if (baud_ != kSdrBaud)
+    {
+        finish(GNSS_TYPE_MOSAIC, proof, now_ms_);
+        return;
+    }
+    if (mosaic_text_ == Proof::NONE) mosaic_text_ = proof;   // held to the probe's end
 }
 
 // ── What the gnss-sdr-dev board sends ───────────────────────────────────
@@ -469,6 +499,7 @@ void Detector::onPrompt(const char* port, size_t index)
 void Detector::onFrame(const uint8_t* frame, size_t len, size_t after)
 {
     (void)after;
+    rtcm_seen_ = true;   // #1725: any frame whose CRC checks, the board's or not
     // Its MSM7 and ephemerides are standard RTCM3 that another receiver could
     // send; TinkerRocket's own message is the board's alone.
     if (!done_ && sdr_rtcm::messageNumber(frame, len) == sdr_rtcm::kTrMessage)
@@ -631,6 +662,12 @@ void BringUp::driverResult(bool ok)
     if (step_ == Step::BEGIN_MOSAIC)
     {
         active_ = ok ? GNSS_TYPE_MOSAIC : GNSS_TYPE_NONE;
+        // #1725: a mosaic proven and then not brought up was not one to
+        // remember: the next boot starts from what this one started with
+        // (a remembered mosaic stays remembered; one that never answers is
+        // forgotten by detected() as before). A restored flight's hint never
+        // changes (#1765).
+        if (!ok && !restored_) hint_ = hint_in_;
         step_ = Step::DONE;
         return;
     }

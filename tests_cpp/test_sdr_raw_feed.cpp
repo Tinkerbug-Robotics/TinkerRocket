@@ -298,6 +298,7 @@ struct FeedRun
     std::vector<gnss_raw::TimedRawEpoch> epochs;
     std::vector<uint32_t> tow;      // each one's tag
     int samples = 0, late = 0;
+    uint32_t restarts = 0;          // the line's, at the end
 };
 
 // The recorded ten epochs re-timed into `n` consecutive ones from the first's
@@ -305,11 +306,16 @@ struct FeedRun
 // GPS time; every `late_every`th record marked late by the board. Fed as the
 // driver feeds them: each 4001 to the line first (lineSampleOf), then every
 // frame to the assembler, each epoch handed over placed (timedEpochOf).
+// #1722: from `tow0` (wrapping at the week's end), the records keeping the old
+// week for `stale_ms` past the turn, as the board does; `carry` the driver's
+// week carry on the line's records (the assembler carries its own).
 FeedRun driverPath(int n, int64_t delay_us, const SdrEpochAssembler::Config& cfg, int late_every = 0,
-               int32_t shift_ns = 0)
+               int32_t shift_ns = 0, uint32_t tow0 = kSdrStreamFirstEpochTow, uint32_t stale_ms = 0,
+               bool carry = true)
 {
     const auto fs = frames();
     lc86::GnssTimeSync line;
+    WeekCarry wc;
     SdrEpochAssembler a(cfg);
     std::unique_ptr<SdrEpoch> e(new SdrEpoch());
     FeedRun r;
@@ -317,8 +323,9 @@ FeedRun driverPath(int n, int64_t delay_us, const SdrEpochAssembler::Config& cfg
     for (int k = 0; k < n; k++)
     {
         const int src = k % 10;   // the recorded epoch it repeats
-        const uint32_t dt = static_cast<uint32_t>(10 * (k - src));
-        const uint32_t tow = kSdrStreamFirstEpochTow + 10U * static_cast<uint32_t>(k);
+        const uint64_t at = static_cast<uint64_t>(tow0) + 10U * static_cast<uint64_t>(k);   // unwrapped
+        const uint32_t tow = static_cast<uint32_t>(at % 604800000U);
+        const uint32_t dt = (tow + 604800000U - (kSdrStreamFirstEpochTow + 10U * src)) % 604800000U;
         const int64_t arrive = t0 + static_cast<int64_t>(10 * k) * 1000 + delay_us;
         std::vector<std::vector<uint8_t>> epoch_frames;
         for (int j = 0; j < 3; j++) epoch_frames.push_back(retimeMsm(fs[5 + 4 * src + j], dt));
@@ -326,6 +333,7 @@ FeedRun driverPath(int n, int64_t delay_us, const SdrEpochAssembler::Config& cfg
         EXPECT_TRUE(decodeTrEpoch(fs[8 + 4 * src].data(), fs[8 + 4 * src].size(), rec));
         rec.tow_ms = tow;
         rec.shift_ns = shift_ns;
+        if (at >= 604800000U && at - 604800000U >= stale_ms) rec.week++;   // the board's week, once it has it
         const bool late = late_every > 0 && k % late_every == late_every - 1;
         epoch_frames.push_back(record(rec, true, late));
         for (const auto& f : epoch_frames)
@@ -333,6 +341,7 @@ FeedRun driverPath(int n, int64_t delay_us, const SdrEpochAssembler::Config& cfg
             TrEpoch r1;
             if (decodeTrEpoch(f.data(), f.size(), r1))
             {
+                if (carry) r1.week = wc.apply(r1.week, r1.tow_ms);   // as the driver (#1722)
                 double g = 0.0;
                 if (lineSampleOf(f.data(), f.size(), r1, g))
                 {
@@ -352,6 +361,7 @@ FeedRun driverPath(int n, int64_t delay_us, const SdrEpochAssembler::Config& cfg
             }
         }
     }
+    r.restarts = line.restarts();
     return r;
 }
 
@@ -544,4 +554,76 @@ TEST(SdrRawFeed, UtcAcrossAMonthAndAYear)
     EXPECT_EQ(d.month, 1);
     EXPECT_EQ(d.day, 1);
     EXPECT_EQ(d.hour, 0);
+}
+
+// ── #1722: the GPS week's turn ──────────────────────────────────────────
+
+TEST(SdrWeekCarry, TheTurnIsCarriedUntilTheBoardsWeekMoves)
+{
+    WeekCarry c;
+    const uint16_t w = 2443;
+    EXPECT_EQ(c.apply(w, 604799900u), w);
+    EXPECT_EQ(c.apply(w, 604799990u), w);
+    // The turn: the board's time of week wraps, its week does not yet.
+    EXPECT_EQ(c.apply(w, 0u), w + 1);
+    EXPECT_TRUE(c.carrying());
+    for (uint32_t t = 10; t < 6000; t += 10) EXPECT_EQ(c.apply(w, t), w + 1) << t;
+    // Meanwhile the fix's date, by the same state.
+    EXPECT_EQ(c.carried(w, 3000u), w + 1);
+    // The board decodes the new week: its own number from here on.
+    EXPECT_EQ(c.apply(w + 1, 6000u), w + 1);
+    EXPECT_FALSE(c.carrying());
+    EXPECT_EQ(c.apply(w + 1, 6010u), w + 1);
+    EXPECT_EQ(c.carried(w + 1, 6010u), w + 1);
+    EXPECT_EQ(c.carries(), 1u);
+}
+
+TEST(SdrWeekCarry, NothingElseIsATurn)
+{
+    WeekCarry c;
+    // Small steps back (a re-sent record, a late one) and the week moving on
+    // time are not the turn.
+    EXPECT_EQ(c.apply(2443, 500000u), 2443);
+    EXPECT_EQ(c.apply(2443, 499990u), 2443);
+    EXPECT_EQ(c.apply(2443, 200000000u), 2443);
+    EXPECT_EQ(c.apply(2444, 10u), 2444);   // a board whose week turned with its time
+    EXPECT_EQ(c.apply(2444, 20u), 2444);
+    // A board with no week yet (0) is never carried.
+    WeekCarry z;
+    z.apply(0, 604799990u);
+    EXPECT_EQ(z.apply(0, 10u), 0);
+    EXPECT_EQ(c.carries() + z.carries(), 0u);
+}
+
+TEST(SdrRawFeed, AWeekTurnWithTheBoardsWeekStaleKeepsTheLineAndEveryEpoch)
+{
+    // 30 s of the board at 100 Hz, fused at 10 Hz, from 15 s before the turn;
+    // its records keep the old week for 6 s past it, as the board does until
+    // it decodes the new one.
+    SdrEpochAssembler::Config c;
+    c.fuse_period_ms = 100;
+    const uint32_t tow0 = 604800000U - 15000U;
+    const FeedRun r = driverPath(3000, 3000, c, 0, 0, tow0, 6000);
+    EXPECT_EQ(r.restarts, 0u);
+    size_t first_timed = r.epochs.size();
+    for (size_t i = 0; i < r.epochs.size(); i++)
+    {
+        const gnss_raw::TimedRawEpoch& t = r.epochs[i];
+        const bool after = r.tow[i] < 302400000U;
+        EXPECT_EQ(t.gps_week, after ? 2444 : 2443) << i;
+        if (t.mcu_us == 0) { EXPECT_EQ(first_timed, r.epochs.size()) << "untimed after timed, at " << i; continue; }
+        if (first_timed == r.epochs.size()) first_timed = i;
+        if (i > first_timed && r.epochs[i - 1].mcu_us != 0)
+            EXPECT_NEAR(static_cast<double>(t.mcu_us - r.epochs[i - 1].mcu_us), 100000.0, 50.0) << i;
+    }
+    EXPECT_LT(first_timed, 120u);   // the line's first 10 s, then every epoch through the turn
+
+    // Without the carry the line takes the stale week: it restarts, and
+    // epochs after the turn go untimed (the 16-22 s outage the issue found).
+    const FeedRun bare = driverPath(3000, 3000, c, 0, 0, tow0, 6000, /*carry=*/false);
+    EXPECT_GE(bare.restarts, 1u);
+    int untimed_after = 0;
+    for (size_t i = 0; i < bare.epochs.size(); i++)
+        if (bare.tow[i] < 302400000U && bare.epochs[i].mcu_us == 0) untimed_after++;
+    EXPECT_GT(untimed_after, 50);
 }
