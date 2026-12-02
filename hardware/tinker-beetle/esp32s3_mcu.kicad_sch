@@ -5497,7 +5497,7 @@
 				)
 			)
 		)
-		(property "Value" "2.2 nH"
+		(property "Value" "2 nH"
 			(at 257.175 38.1 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5540,7 +5540,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN2N2C10"
+		(property "MPN" "LQG15HS2N0S02D"
 			(at 257.175 40.64 0)
 			(hide yes)
 			(show_name no)
@@ -10768,7 +10768,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 142.24 57.785 0)
 			(hide yes)
 			(show_name no)
@@ -10779,7 +10779,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 142.24 57.785 0)
 			(hide yes)
 			(show_name no)

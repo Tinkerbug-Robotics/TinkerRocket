@@ -232,7 +232,7 @@
 				)
 			)
 		)
-		(property "Value" "2.2 nH"
+		(property "Value" "2 nH"
 			(at 0 1.17 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -266,7 +266,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN2N2C10"
+		(property "MPN" "LQG15HS2N0S02D"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -15181,7 +15181,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -15194,7 +15194,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -16052,7 +16052,7 @@
 				)
 			)
 		)
-		(property "Value" "2.2 nH"
+		(property "Value" "2 nH"
 			(at 0 1.17 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -16086,7 +16086,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN2N2C10"
+		(property "MPN" "LQG15HS2N0S02D"
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -27391,7 +27391,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -27404,7 +27404,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")

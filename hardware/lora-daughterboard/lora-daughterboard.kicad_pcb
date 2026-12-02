@@ -12090,7 +12090,7 @@
 				(justify mirror)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -12104,7 +12104,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "B.Fab")
