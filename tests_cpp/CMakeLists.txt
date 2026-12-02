@@ -169,6 +169,17 @@ target_include_directories(test_pid_config_gate PRIVATE
 target_link_libraries(test_pid_config_gate GTest::gtest_main)
 gtest_discover_tests(test_pid_config_gate)
 
+# ---------- test_uplink_address_policy ----------
+# #1724: UplinkAddressPolicy.h is header-only and shared by the out computer
+# (which runs a pyro test only when the uplink names it) and the base station
+# (which never relays one to the broadcast id).
+add_executable(test_uplink_address_policy test_uplink_address_policy.cpp)
+target_include_directories(test_uplink_address_policy PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_uplink_address_policy GTest::gtest_main)
+gtest_discover_tests(test_uplink_address_policy)
+
 # ---------- test_roll_tuning_bounds ----------
 # #1727: the bounds the FC takes the roll and guidance tuning values within,
 # from the config frames and the boot's NVS load alike
@@ -1778,6 +1789,16 @@ target_include_directories(test_inflight_refusal_policy PRIVATE
 )
 target_link_libraries(test_inflight_refusal_policy GTest::gtest_main)
 gtest_discover_tests(test_inflight_refusal_policy)
+
+# ---------- test_restore_radio_defer_policy ----------
+# #1715: on a restore boot the OC brings its LoRa radio up after the FC is
+# heard, so the radio's probe cannot hold arm consent low.
+add_executable(test_restore_radio_defer_policy test_restore_radio_defer_policy.cpp)
+target_include_directories(test_restore_radio_defer_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_restore_radio_defer_policy GTest::gtest_main)
+gtest_discover_tests(test_restore_radio_defer_policy)
 
 # ---------- test_arm_consent_policy (#1168) ----------
 # When the OC raises OC_ARM_EN, its half of the Beetle's two-processor pyro

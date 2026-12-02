@@ -67,6 +67,7 @@
 #include <TR_BQ27Z746.h>
 #include <TR_INA230.h>            // Tinker-Base V2 cell-current monitor (U24, board_v5.h)
 #include <RocketComputerTypes.h>
+#include <UplinkAddressPolicy.h>   // #1724: never relay a pyro test to every rocket
 #include <JsonEscape.h>           // #1155 item 4: unit name in the identity readback
 // #1155 item 11: the queue's packet bound and the rocket's receive buffer are
 // the same number, or a command the queue accepts is one the rocket drops.
@@ -6866,9 +6867,20 @@ static void loop_bs()
             uint8_t inner_cmd  = payload[1];
             const uint8_t* inner_payload = (plen > 2) ? &payload[2] : nullptr;
             size_t inner_len = (plen > 2) ? (plen - 2) : 0;
-            buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);
-            ESP_LOGI(TAG, "[BLE->UPLINK] Relay cmd=%u -> rid=%u (%u bytes)",
-                     inner_cmd, target_rid, (unsigned)inner_len);
+            // #1724: a pyro continuity test or test fire goes to one rocket,
+            // never to the broadcast id every rocket on the network accepts.
+            if (UplinkAddressPolicy::refuseRelay(inner_cmd, target_rid))
+            {
+                ESP_LOGW(TAG, "[BLE->UPLINK] Relay cmd=%u to rid=%u REFUSED: a pyro "
+                              "test must name one rocket (#1724)",
+                         inner_cmd, target_rid);
+            }
+            else
+            {
+                buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);
+                ESP_LOGI(TAG, "[BLE->UPLINK] Relay cmd=%u -> rid=%u (%u bytes)",
+                         inner_cmd, target_rid, (unsigned)inner_len);
+            }
         }
     }
     else if (ble_cmd == BLE_BS_CMD_FREQ_SCAN)

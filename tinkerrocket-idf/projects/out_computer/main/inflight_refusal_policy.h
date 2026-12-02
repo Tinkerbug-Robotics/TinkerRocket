@@ -65,6 +65,27 @@ inline uint32_t holdRemainingMs(uint32_t inflight_age_ms)
     return inflight_age_ms < kMaxFlightTimeMs ? kMaxFlightTimeMs - inflight_age_ms : 0;
 }
 
+// #1723: the first seconds of a restore boot. After an OC reset in flight the
+// OC knows nothing of the flight until the FC's first NonSensorData frame
+// lands: latest_rocket_state is INITIALIZATION, so refuse() above is false. The
+// deferred peripheral bring-up runs first (the 500 ms boot delay, the NAND
+// re-seed and, before #1715, the LoRa modem's probe of up to 2.5 s), so that
+// window lasts one to three seconds, and a cmd-8 power-off from a phone that
+// reconnected to the fresh advertising went through: it clears the flight
+// token, and the next boot idles with the rail off, no log, no downlink and
+// arm consent low for the rest of the flight.
+//
+// The OC does know the boot is a restore (the rail came back from RTC memory,
+// or the flight token said a flight was in progress). Until the FC has been
+// heard, a restore boot is treated as possibly mid-flight, bounded by the same
+// flight time as a silent FC (an FC that never speaks again has no flight
+// left to protect after it). Callers apply it to the power-off and the
+// self-OTA, not to arm consent: consent waits for the FC's own word.
+inline bool refuseAwaitingFc(bool restore_boot, bool fc_frame_seen, uint32_t ms_since_boot)
+{
+    return restore_boot && !fc_frame_seen && ms_since_boot < kMaxFlightTimeMs;
+}
+
 // #1147 items 8 and 9: WHICH commands the INFLIGHT rule covers.
 //
 // The #383 rule was written into processUplinkCommand's refusal list and never

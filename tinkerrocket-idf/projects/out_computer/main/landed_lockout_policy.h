@@ -52,6 +52,15 @@
 // landing, and an FC reset after it would then clear the lockout. A real sim
 // carries the flag from its Start for seconds before PRELAUNCH, so (a) and (b)
 // clear as before.
+//
+// #1729: and LANDED itself counts only once SimFlagRun::kFrames frames in a row
+// have said it. The same CRC lets one corrupt pad frame read LANDED with no sim
+// flag; acted on, that latched the lockout, and only a sim could clear it, so
+// the launch's auto-start and the PRELAUNCH pre-create were refused and the
+// flight went unlogged. A real landing is LANDED for good (the FC stays there
+// until it is reset), so ten frames in a row cost it 20 ms. The CRC itself is
+// kept (owner's decision, 2026-12-01): changing it is a wire-format change on
+// both computers.
 namespace LandedLockout {
 
 struct State
@@ -61,14 +70,18 @@ struct State
     bool        flight_was_sim = false;   // NSF_SIM_ACTIVE seen in the current INFLIGHT phase
     RocketState prev           = INITIALIZATION;
     SimFlagRun::Run flag;                 // #1774: the flag's run of frames
+    SimFlagRun::Run landed;               // #1729: LANDED's run of frames (same rule)
 };
 
 // Feed every NonSensorData frame's rocket_state and its NSF_SIM_ACTIVE bit, in
-// arrival order, once each. Returns the new `locked`. The flag counts only once
-// SimFlagRun::kFrames frames in a row have carried it.
+// arrival order, once each. Returns the new `locked`. The flag, and LANDED,
+// count only once SimFlagRun::kFrames frames in a row have carried them.
 inline bool step(State& s, RocketState state, bool sim_flag_bit)
 {
     const bool sim_active = SimFlagRun::step(s.flag, sim_flag_bit);
+    // #1729: a LANDED frame short of its run changes nothing yet: `prev`
+    // keeps the phase before it, so the run's last frame is the edge.
+    if (!SimFlagRun::step(s.landed, state == LANDED) && state == LANDED) return s.locked;
     if (state == INFLIGHT)
     {
         if (s.prev != INFLIGHT) s.flight_was_sim = false; // a fresh flight
