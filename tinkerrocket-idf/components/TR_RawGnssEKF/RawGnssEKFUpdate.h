@@ -127,6 +127,14 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
                 if (ekf_update::median(dev, nr) < p_.drift_step_spread_mps)
                 {
                     clk_d_ += T(med);
+                    // #1626 E4: and the bias by the same step times the
+                    // epoch's age, so the bias at the epoch (b_e above, clk_b_
+                    // less the drift's run back to it) is what it was: only
+                    // the drift was measured. Without it a -71 m/s step at a
+                    // 0.1-0.25 s age moved every pseudorange 7-18 m, enough to
+                    // push an epoch into E3's refusals. initClockFrom does
+                    // the same (clk_b_ = b0 + d0 * age).
+                    clk_b_ += med * age_s;
                     st.drift_step_mps = med;
                 }
             }

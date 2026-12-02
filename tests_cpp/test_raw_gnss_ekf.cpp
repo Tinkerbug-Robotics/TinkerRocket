@@ -6,6 +6,7 @@
 // the port reproduces the bench prototype on the bench flights is shown by the
 // gnss repo's tc_ekf_cocom.py, mode ins-cpp, through tinkerrocket_sim._rawgnss.)
 #include <gtest/gtest.h>
+#include <limits>
 
 #include <array>
 
@@ -414,6 +415,63 @@ TEST(RawGnssEKF, TakesAClockStepEverySatelliteAgreesOn)
     EXPECT_EQ(st.used_pr + st.used_rr, 20);
     EXPECT_NEAR(f.clockBias(), clk.bias, 1.0);
     EXPECT_NEAR(f.clockDrift(), clk.drift, 0.05);
+}
+
+TEST(RawGnssEKF, ADriftStepLeavesTheBiasAtTheEpoch)
+{
+    // #1626 E4: an epoch 0.2 s old (the clock unit runs after the build, as
+    // slicing has it), and the receiver's frequency stepping 100 m/s at it.
+    // The bias at the epoch did not move; only the drift was measured. Before
+    // the fix the step moved it by -100 * 0.2 = -20 m, common to every
+    // pseudorange.
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    const double age = 0.2;
+
+    imuSecond(f);                             // the filter's time: a second on
+    clk.tick(1.0 - age);                      // the epoch's: 0.2 s before it
+    clk.drift += 100.0;
+    auto m = measure(sky, r, v, clk);
+    const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()), age);
+    EXPECT_NEAR(st.drift_step_mps, 100.0, 0.5);
+    EXPECT_EQ(st.clock_step_m, 0.0) << "no bias step was measured";
+    EXPECT_EQ(st.rejected_pr, 0);
+    EXPECT_EQ(st.used_pr, 10);
+    EXPECT_NEAR(f.clockBias() - double(f.clockDrift()) * age, clk.bias, 1.0) << "the bias at the epoch";
+    EXPECT_NEAR(double(f.clockDrift()), clk.drift, 0.5);
+}
+
+TEST(RawGnssEKF, ANanInnovationIsRefusedNotFused)
+{
+    // #1626 E7: a NaN innovation failed `y^2 / S > gate` and so passed; the
+    // state went NaN and the filter stopped for the flight. (The parser
+    // guards pr and rr with isfinite; this is the update's own guard.)
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    m[3].pr = std::numeric_limits<double>::quiet_NaN();
+    m[5].rr = std::numeric_limits<double>::quiet_NaN();
+    const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+    EXPECT_GE(st.rejected_pr, 1);
+    EXPECT_GE(st.rejected_rr, 1);
+    EXPECT_EQ(st.used_pr, 9);
+    EXPECT_EQ(st.used_rr, 9);
+    double e[3];
+    ecefOf(f, e);
+    for (int a = 0; a < 3; ++a) EXPECT_TRUE(std::isfinite(e[a])) << a;
+    EXPECT_TRUE(std::isfinite(f.clockBias()));
+    EXPECT_TRUE(std::isfinite(double(f.clockDrift())));
+    EXPECT_LT(dist(e, r), 5.0);
 }
 
 TEST(RawGnssEKF, RefusesOneBadSatelliteThenLetsItBackIn)

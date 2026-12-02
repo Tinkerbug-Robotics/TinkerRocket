@@ -865,7 +865,12 @@ int RawGnssEKF<T>::scalarUpdate(const int* hidx, const T* hval, int hn, T y, T R
     const T Sinv = T(1) / S;
     if (nis)
         *nis = y * y * Sinv;
-    if (gate > T(0) && y * y * Sinv > gate)
+    // #1626 E7: a NaN innovation failed `y * y * Sinv > gate` and so passed,
+    // and with the gate off (0) nothing tested it at all: the state went NaN
+    // and the filter stopped for the flight. Refused like any other.
+    if (!std::isfinite(static_cast<double>(y)))
+        return 0;
+    if (gate > T(0) && !(y * y * Sinv <= gate))
         return 0;
 
     T K[N];

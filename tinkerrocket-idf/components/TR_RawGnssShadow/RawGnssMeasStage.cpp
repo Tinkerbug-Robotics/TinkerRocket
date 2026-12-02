@@ -179,7 +179,10 @@ void RawGnssMeasStage::chooseIono(bool in_flight, BuiltEpoch& out)
     if (!in_flight)
     {
         int age = 0;
-        const bool use = have_iono_ && (!ionoAgeDays(age) || age <= cfg_.iono_max_age_days);
+        // #1626 T5: a set dated after the receiver's date is not today's either
+        // (on the rig the NVS set was from a pad 45 days after the scenario's
+        // sky, and its Klobuchar was applied to that sky)
+        const bool use = have_iono_ && (!ionoAgeDays(age) || (age >= 0 && age <= cfg_.iono_max_age_days));
         if (iono_dirty_ || use != use_broadcast_)
         {
             builder_.setIono(use ? RawMeasBuilder::ionoFromBroadcast(iono_in_.raw) : gps_iono_t{});

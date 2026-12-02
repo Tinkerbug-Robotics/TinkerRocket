@@ -599,6 +599,33 @@ TEST(RawGnssShadow, TheBroadcastBytesAreTheDaysKlobuchar)
     }
 }
 
+TEST(RawGnssShadow, AnIonosphereDatedAfterTheReceiversDateGivesWay)
+{
+    // #1626 T5: on the rig the NVS set was from a pad calibration 45 days
+    // after the scenario's sky, and its age (-45 days) passed `age <= 30`.
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    RawGnssShadow sh(everyTick());
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    sh.onSeed(goldenSeed(kT0, false));
+    feedStill(sh, kT0, kT0 + 5000);
+    ASSERT_TRUE(sh.running());
+    sh.setIono(goldenIono(kGoldenDay + 45));
+    runGolden(sh, epochs, 0);
+    int age = 0;
+    ASSERT_TRUE(sh.ionoAgeDays(age));
+    EXPECT_EQ(age, -45);
+    EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoNone);
+    EXPECT_FALSE(sh.builder().iono().valid);
+    // today's set is taken
+    sh.setIono(goldenIono(kGoldenDay));
+    runGolden(sh, epochs, 1);
+    ASSERT_TRUE(sh.ionoAgeDays(age));
+    EXPECT_EQ(age, 0);
+    EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
+}
+
 TEST(RawGnssShadow, UsesTheBroadcastIonosphereWhileItIsCurrent)
 {
     std::vector<TimedRawEpoch> epochs = goldenEpochs();
@@ -2190,6 +2217,45 @@ TEST(RawGnssShadow, DriftingWithTheWindKeepsTheBarometer)
     EXPECT_GT(std::hypot(v[0], v[1]), 25.0f);
     EXPECT_EQ(sh.stats().baro_held, 0u);
     EXPECT_GE(sh.stats().baro_fused - fused, 25u);
+}
+
+TEST(RawGnssShadow, AFastDescentKeepsTheBarometerAFastClimbDoesNot)
+{
+    // #1626 N5: the static port's error is held out while climbing fast, not
+    // in a fast drogue descent: there the barometer was out from apogee to
+    // T+30 s, just as the receiver might lose the sky. Free fall for 3 s in
+    // flight (30 m/s down, 3-4 m of port error by the model), then the same
+    // climbing.
+    for (int climb = 0; climb < 2; ++climb)
+    {
+        RawGnssShadow sh(primaryCfg());
+        sh.onSeed(padSeed(kT0));
+        int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+        const uint32_t fused = sh.stats().baro_fused;
+        const uint32_t held = sh.stats().baro_held;
+        for (int64_t k = t; k < t + 3000000; k += 5000)
+        {
+            ShadowImu s = still(k, gnss_raw::kShadowInFlight);
+            s.acc[2] += climb ? static_cast<float>(-kG) : static_cast<float>(kG);   // 1 g up, or none
+            const double tau = (k - t) * 1e-6;
+            if ((k - t) % 100000 == 0)
+                sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(k),
+                                               static_cast<float>((climb ? 0.5 : -0.5) * kG * tau * tau)});
+            sh.onImu(s, k);
+        }
+        const float* v = sh.filter().velNed();
+        if (climb)
+        {
+            EXPECT_LT(v[2], -20.0f);
+            EXPECT_GT(sh.stats().baro_held - held, 0u) << "climbing fast: held out";
+        }
+        else
+        {
+            EXPECT_GT(v[2], 20.0f);
+            EXPECT_EQ(sh.stats().baro_held - held, 0u) << "descending fast: kept";
+            EXPECT_GE(sh.stats().baro_fused - fused, 25u);
+        }
+    }
 }
 
 TEST(RawGnssShadow, OnThePadWithNoSatellitesZeroVelocityHoldsItStill)

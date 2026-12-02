@@ -755,6 +755,8 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
         hidx[hn] = kClkDrift;
         hval[hn++] = T(1);
         const T y = T(mi.rr - (pred_rate + static_cast<double>(clk_d_)));
+        if (!std::isfinite(static_cast<double>(y)))
+            continue;                     // #1626 E7: never into the fit (scalarUpdate refuses it too)
         // lever_on: the update's lever terms, fused or considered (R below takes them)
         T r_lev = T(0);
         if (p_.lever_on)
