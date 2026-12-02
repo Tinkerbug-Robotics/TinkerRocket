@@ -33,7 +33,7 @@ interrupt-driven, and why that poll is skipped entirely in flight.
 | **Source** | one file, [`projects/flight_computer/main/main.cpp`](../../tinkerrocket-idf/projects/flight_computer/main/main.cpp) (~7,350 lines) |
 | **Navigation** | [section map](generated/flight-computer-map.md) — 28 sections, 12 of them inside `loop_fc` |
 | **Flight loop** | 1000 Hz |
-| **Estimator** | 15-state error-state EKF at 500 Hz (loop rate ÷ `EKF_DECIMATION`) |
+| **Estimator** | One of two, by build and receiver (see [Estimation](#estimation)): GpsInsEKF, a 15-state error-state EKF at 500 Hz (loop rate ÷ `EKF_DECIMATION`), on a u-blox's fix; or the raw-GNSS filter, its own task on core 0 stepping at 100 Hz, on a raw receiver's measurements |
 | **Sensors** | IMU 960/1920/3840/7680 Hz (app-settable; default "4k Dynamic", 3840 Hz to deployment then 960; 7680 only where the board reads the IMU from its FIFO), barometer 500 Hz, magnetometer 100 Hz (V8 IIS2MDC; 200 Hz on older MMC5983MA boards), GNSS 18 Hz |
 | **Outputs** | 1–4 fin servos, 4 pyro channels, camera control, status LED |
 | **Talks to the OC** | I2S out (telemetry, master TX) + I2C out (command poll, master) |
@@ -151,8 +151,9 @@ the flight logic inside is gated to `FLIGHT_LOOP_UPDATE_RATE` (1000 Hz).
    path.
 2. **Publish magnetometer calibration status**, if a calibration is running.
 3. **Compute pressure altitude.** The ground reference tracks continuously through the
-   pre-flight states and then *freezes* at `PRELAUNCH` — see Gotchas.
-4. **Update the EKF** (every other pass, so 500 Hz).
+   pre-flight states, and only slowly once in `PRELAUNCH` (#1732) — see Gotchas.
+4. **Update the EKF** (every other pass, so 500 Hz; on the raw images, take the raw-GNSS
+   filter's latest state instead, see [Estimation](#estimation)).
 5. **Poll the Out Computer over I2C** for a pending command — skipped in flight.
 6. **Dispatch that command** — roughly 60 handlers, the largest block in the file. It
    runs only on a pass that polled: it is the tail of the poll transaction, so between
@@ -341,7 +342,36 @@ profile the same way on every board.
 
 ## Estimation
 
-A 15-state error-state EKF fuses IMU, barometer, magnetometer, and GNSS. The IMU feed is
+**Each image flies one navigation filter of two (#1626 K9).** Which one depends on the
+build and, on the one image, on the receiver this boot finds:
+- **The raw-GNSS filter** (`RawGnssShadow` running `RawGnssEKF`) fuses the IMU, the
+  barometer, the magnetometer and the receiver's raw measurements: pseudoranges,
+  Dopplers and, where configured, carrier phase. It flies on:
+  - the mosaic-G5 image (V8, V9);
+  - the V10 board's GNSS-board image;
+  - the PX1105R image (V9, V10);
+  - the Beetle with its PX100;
+  - the one image (`-DTR_GNSS_AUTO_RAW=1`), when this boot's receiver gives measurements
+    (`raw_nav_auto.h`, `rawNavChoice`: the one found, or with none found the one
+    remembered).
+  It runs in its own task ("Raw GNSS") on core 0 and steps at 100 Hz. Its epoch builder
+  ("GNSS meas") runs one level below it, and each epoch's work is cut into slices so that
+  neither holds the core (see the task note above). GpsInsEKF does not run there.
+- **GpsInsEKF**, described below, fuses the receiver's own fix. It flies wherever the
+  receiver gives no measurements: the u-blox, and the one image when it finds a u-blox,
+  or finds nothing and remembers nothing it could fly the raw filter on.
+
+The flight logic reads the navigation filter the same way in both cases, through `ekf`.
+On the raw images that is `RawNavAdapter` (`raw_nav_adapter.h`). It answers GpsInsEKF's
+methods from the state the raw filter publishes, carried forward through each IMU tick
+since then (#1626 K2). It reads healthy only while the filter runs and that state is
+fresh (N4). On the one image `ekf` holds both filters and hands each call to the one this
+boot chose. On the raw images step 4 of the loop pass (above) takes the raw filter's
+latest state rather than stepping a filter itself. The raw filter's task posts its own
+records to the flight log through the same I2S queue as the loop (see "Every record takes
+one entry of the I2S queue" below).
+
+GpsInsEKF, a 15-state error-state EKF, fuses IMU, barometer, magnetometer, and GNSS. The IMU feed is
 converted from the sensor library's FLU convention (X forward, Y left, Z up) to the
 filter's FRD (X forward, Y right, Z down) on the way in.
 

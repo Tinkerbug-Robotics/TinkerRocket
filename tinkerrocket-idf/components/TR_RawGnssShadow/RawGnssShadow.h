@@ -55,7 +55,8 @@
 // The ionosphere (phase 5). A pad calibration brings the GPS broadcast
 // (Klobuchar) parameters from the app, with the date of the navigation file
 // they came from (setIono; NVS keeps them across boots). They are used while
-// they are no older than iono_max_age_days by the receiver's date. Otherwise,
+// they are no older than iono_max_age_days by the receiver's date, and not
+// dated after it (#1626 T5). Otherwise,
 // and without them, the pad survey's per-satellite corrections are: on the
 // pad, against the launch site (PadSurvey.h), and frozen at liftoff -- when the
 // raw measurements vouch for the launch site (the receiver's fix can be
@@ -593,7 +594,7 @@ public:
         double   baro_offset_min_s = 10.0;    // and is used once it has had this long
         bool     baro_pad_fuse   = true;      // on the pad: fused (false: only its offset learned, the height left
                                               //   to the pseudoranges, the pad's zero velocity holding the vertical)
-        double   baro_hold_port_m = 2.0;      // in flight: held out while that error at the vertical speed is above this
+        double   baro_hold_port_m = 2.0;      // in flight, climbing: held out while that error at the vertical speed is above this
         double   baro_hold_max_s  = 30.0;     //   but no longer than this after launch
         // The descent without the IMU (off by default): from the apogee call
         // (kShadowApogee in flight) to the next start, the filter's IMU-free

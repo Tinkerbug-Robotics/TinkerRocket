@@ -335,9 +335,14 @@ void RawGnssShadow::applyBaro(double t, uint8_t imu_flags)
     // longer than baro_hold_max_s after launch, so a wrong speed cannot keep
     // the barometer out for good. Never in the IMU-free descent: the
     // barometer is the vertical's one reference then, and its speed the
-    // barometer's own and GNSS's.
+    // barometer's own and GNSS's. And only while climbing (#1626 N5): a 23-30
+    // m/s drogue descent, with 3-4 m of port error, held it out from apogee to
+    // T+30 s, just when the opening shock had disturbed the attitude and the
+    // receiver may have lost the sky (the rig's r2 drifted 70 m in 20 s
+    // without it), and the vertical stepped when it came back.
     const double vd = static_cast<double>(v[2]);
-    if (in_flight && !ekf_.imuFree() && cfg_.baro_port_k * 0.5 * rho * vd * vd > cfg_.baro_hold_port_m
+    if (in_flight && !ekf_.imuFree() && vd < 0.0
+        && cfg_.baro_port_k * 0.5 * rho * vd * vd > cfg_.baro_hold_port_m
         && t - baro_launch_t_ < cfg_.baro_hold_max_s)
     {
         st_.baro_held++;

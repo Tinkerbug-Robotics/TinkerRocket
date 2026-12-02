@@ -20,7 +20,8 @@
 //
 // The ionosphere. Chosen for each epoch built on the pad and kept through
 // the flight: the GPS broadcast parameters a pad calibration brought while
-// they are no older than iono_max_age_days by the receiver's date, else none
+// they are no older than iono_max_age_days by the receiver's date, and not dated
+// after it (#1626 T5), else none
 // (the filter then takes the pad survey's corrections). A built epoch says
 // which, and when the choice changed: the pad survey starts over then.
 //
