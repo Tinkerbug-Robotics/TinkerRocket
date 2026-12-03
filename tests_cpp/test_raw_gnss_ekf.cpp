@@ -509,6 +509,139 @@ TEST(RawGnssEKF, RefusesOneBadSatelliteThenLetsItBackIn)
     EXPECT_LT(dist(r0, r), 5.0);              // let in once, inflated: metres, not 200
 }
 
+TEST(RawGnssEKF, OneBadFirstDopplerNoLongerSetsTheDriftForTheRest)
+{
+    // #1626 E2. At the flight's clk_drift_psd (100 m^2/s^3) the drift's
+    // variance is back near 100 (m/s)^2 at each 1 Hz epoch, so the first
+    // Doppler fused sets the drift with a gain near 1. Satellite 0 -- first in
+    // the receiver's order -- 1 m/s off: fused first, it takes the drift, half
+    // the others are refused against it and the rest pull the velocity (1.0-
+    // 1.5 m/s off here, three epochs running). Fused nearest the epoch's
+    // median first (screenRangeRates, then orderRangeRates, as the shadow's
+    // screen does), it is fused last and refused, the nine used, the velocity
+    // and drift what they were. Three epochs (the fourth would let it in:
+    // reject_persist).
+    RawGnssEKFParams p = quietParams();
+    p.clk_drift_psd = 100.0;
+    Clock clk;
+    RawGnssEKF<double> fit = converged<double>(10, clk, p);
+    RawGnssEKF<double> rx = fit;
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    for (int e = 0; e < 3; ++e)
+    {
+        imuSecond(fit);
+        imuSecond(rx);
+        clk.tick(1.0);
+        auto m = measure(sky, r, v, clk);
+        m[0].rr += 1.0;
+        const int n = static_cast<int>(m.size());
+        RawGnssStats sf;
+        ASSERT_TRUE(fit.beginGnssRaw(m.data(), n, 0.0, sf));
+        fit.screenRangeRates(m.data(), n, 0.0, sf);
+        fit.orderRangeRates(n);
+        EXPECT_EQ(fit.fuseIndex(n - 1), 0) << "epoch " << e;   // furthest from the median: fused last
+        fit.updateGnssRawPart(m.data(), 0, n, 0.0, sf);
+        EXPECT_EQ(sf.rejected_rr, 1) << "epoch " << e;
+        EXPECT_EQ(sf.used_rr, 9) << "epoch " << e;
+        EXPECT_NEAR(double(fit.clockDrift()), clk.drift, 0.05) << "epoch " << e;
+        for (int a = 0; a < 3; ++a)
+            EXPECT_NEAR(double(fit.velNed()[a]), 0.0, 0.05) << "epoch " << e << ", axis " << a;
+        // the receiver's order (updateGnssRaw keeps it): E2 as it was (5
+        // refused, the velocity 1.0-1.5 m/s off)
+        const RawGnssStats sr = rx.updateGnssRaw(m.data(), n);
+        EXPECT_GE(sr.rejected_rr, 3) << "epoch " << e;
+        const double vrx = std::sqrt(double(rx.velNed()[0]) * double(rx.velNed()[0])
+                                     + double(rx.velNed()[1]) * double(rx.velNed()[1])
+                                     + double(rx.velNed()[2]) * double(rx.velNed()[2]));
+        EXPECT_GT(vrx, 0.5) << "epoch " << e;
+    }
+}
+
+TEST(RawGnssEKF, TheMediansOrderHoldsWithHalfTheEpochBad)
+{
+    // Ten Dopplers, four of them 20 m/s off, two each way: the median is the
+    // good six's, and they are fused first; the four are refused.
+    RawGnssEKFParams p = quietParams();
+    p.clk_drift_psd = 100.0;
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk, p);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    const double offs[4] = {20.0, -20.0, 20.0, -20.0};
+    for (int i = 0; i < 4; ++i)
+        m[static_cast<size_t>(i)].rr += offs[i];
+    const int n = static_cast<int>(m.size());
+    RawGnssStats st;
+    ASSERT_TRUE(f.beginGnssRaw(m.data(), n, 0.0, st));
+    f.screenRangeRates(m.data(), n, 0.0, st);
+    f.orderRangeRates(n);
+    for (int k = 0; k < 6; ++k)
+        EXPECT_GE(f.fuseIndex(k), 4) << k;
+    f.updateGnssRawPart(m.data(), 0, n, 0.0, st);
+    EXPECT_EQ(st.rejected_rr, 4);
+    EXPECT_EQ(st.used_rr, 6);
+    EXPECT_NEAR(double(f.clockDrift()), clk.drift, 0.05);
+}
+
+TEST(RawGnssEKF, TheMediansOrderIsTheReceiversUnderThreeDopplersOrWithTheOptionOff)
+{
+    // Two Dopplers: no median to rank by, the receiver's order. Off
+    // (rr_median_order false), the same. And beginGnssRaw sets it back.
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(5, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    m[0].rr += 1.0;
+    const int n = static_cast<int>(m.size());
+    RawGnssStats st;
+    {
+        RawGnssEKF<double> a = f;
+        ASSERT_TRUE(a.beginGnssRaw(m.data(), n, 0.0, st));
+        a.screenRangeRates(m.data(), n, 0.0, st);
+        a.orderRangeRates(n);
+        EXPECT_NE(a.fuseIndex(0), 0);
+        EXPECT_EQ(a.fuseIndex(n - 1), 0);
+        ASSERT_TRUE(a.beginGnssRaw(m.data(), n, 0.0, st));
+        for (int k = 0; k < n; ++k)
+            EXPECT_EQ(a.fuseIndex(k), k);
+    }
+    {
+        RawGnssEKF<double> a = f;
+        auto m2 = m;
+        for (int i = 2; i < n; ++i)
+            m2[static_cast<size_t>(i)].has_rr = false;
+        ASSERT_TRUE(a.beginGnssRaw(m2.data(), n, 0.0, st));
+        a.screenRangeRates(m2.data(), n, 0.0, st);
+        a.orderRangeRates(n);
+        for (int k = 0; k < n; ++k)
+            EXPECT_EQ(a.fuseIndex(k), k);
+    }
+    {
+        RawGnssEKF<double> a = f;
+        RawGnssEKFParams p = f.params();
+        p.rr_median_order = false;
+        a.setParams(p);
+        ASSERT_TRUE(a.beginGnssRaw(m.data(), n, 0.0, st));
+        a.screenRangeRates(m.data(), n, 0.0, st);
+        a.orderRangeRates(n);
+        for (int k = 0; k < n; ++k)
+            EXPECT_EQ(a.fuseIndex(k), k);
+    }
+}
+
 TEST(RawGnssEKF, AppliesALateEpochAtItsOwnTime)
 {
     // A receiver climbing at constant velocity; its epochs reach the filter

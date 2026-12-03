@@ -675,6 +675,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     st.screen_rr = st.screen_refused = 0;
     st.screen_fit_n = 0;
     vfit_valid_ = false;
+    vfit_n_ = 0;
     st.screen_dv_down_mps = 0.0f;
     st.screen_fit_out = 0;
     // the rows in the filter's own scratch, not on the task's stack (1.8 KB free on the rig)
@@ -768,6 +769,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
             Hf[nfit][3] = 1.0;
             yf[nfit] = mi.rr - (pred_rate + static_cast<double>(clk_d_));
             sf[nfit] = mi.sigma_rr > 0.0f ? static_cast<double>(mi.sigma_rr) : 1.0;
+            vfit_idx_[nfit] = static_cast<uint8_t>(i);
             nfit++;
         }
         const double s_r = static_cast<double>(mi.sigma_rr);
@@ -792,6 +794,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
         if (!(S > T(0)) || (gate > T(0) && y * y * (T(1) / S) > gate))
             st.screen_refused++;
     }
+    vfit_n_ = nfit;
     // the fit: four unknowns, so four Dopplers at least
     int nin = 0, nout = 0;
     double x[4];
@@ -803,6 +806,55 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     for (int i = 0; i < 4; ++i)
         vfit_x_[i] = x[i];
     vfit_valid_ = true;
+}
+
+// #1626 E2's order (TR_RawGnssEKF.h): the median of the screen's Doppler
+// innovations at the prior, the epoch's common part; each row's distance from
+// it in its own 1-sigmas, sorted nearest first (an insertion sort, stable:
+// equal ones keep the receiver's order). Then the satellites with no screened
+// row -- no Doppler, the L5 band, GLONASS -- in the receiver's order.
+template <typename T>
+void RawGnssEKF<T>::orderRangeRates(int n)
+{
+    ord_n_ = 0;
+    if (!p_.rr_median_order || vfit_n_ < 3 || n <= 0)
+        return;
+    if (n > RawEpoch::kMaxObs)
+        n = RawEpoch::kMaxObs;
+    float z[RawEpoch::kMaxObs];           // the innovations sorted, then the rows' distances in order
+    for (int j = 0; j < vfit_n_; ++j)
+    {
+        const float y = static_cast<float>(vfit_y_[j]);
+        int p = j;
+        for (; p > 0 && z[p - 1] > y; --p)
+            z[p] = z[p - 1];
+        z[p] = y;
+    }
+    const int h = vfit_n_ / 2;
+    const double med = (vfit_n_ % 2) ? double(z[h]) : 0.5 * (double(z[h - 1]) + double(z[h]));
+    uint64_t taken = 0;
+    int k = 0;
+    for (int j = 0; j < vfit_n_; ++j)
+    {
+        const int i = vfit_idx_[j];
+        if (i >= n || (taken >> i) & 1u)
+            continue;
+        const float zj = static_cast<float>(std::fabs(vfit_y_[j] - med) / vfit_s_[j]);
+        int p = k;
+        for (; p > 0 && z[p - 1] > zj; --p)
+        {
+            z[p] = z[p - 1];
+            ord_[p] = ord_[p - 1];
+        }
+        z[p] = zj;
+        ord_[p] = static_cast<uint8_t>(i);
+        taken |= uint64_t(1) << i;
+        k++;
+    }
+    for (int i = 0; i < n; ++i)
+        if (!((taken >> i) & 1u))
+            ord_[k++] = static_cast<uint8_t>(i);
+    ord_n_ = n;
 }
 
 // The vertical check's fit (screenRangeRates): rows H (velocity NED, clock
@@ -1607,6 +1659,7 @@ void RawGnssEKF<T>::attExactBlocks(const T w_b[3], T dt, T Ra[3][3], T Ga[3][3])
     template void RawGnssEKF<T>::fuseCarrier(const RawMeas*, RawGnssStats&);                                     \
     template void RawGnssEKF<T>::endCarrier(RawGnssStats&);                                                      \
     template void RawGnssEKF<T>::screenRangeRates(const RawMeas*, int, double, RawGnssStats&) const;           \
+    template void RawGnssEKF<T>::orderRangeRates(int);                                                           \
     template bool RawGnssEKF<T>::fitVelocityClock(const double[][4], const double*, const double*, const bool*, int, \
                                                   double[4]);                                                   \
     template bool RawGnssEKF<T>::verticalFit(const double[][4], const double*, const double*, bool*, int, double[4],  \

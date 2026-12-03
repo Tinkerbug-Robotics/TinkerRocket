@@ -2259,11 +2259,15 @@ void RawGnssShadow::jobDvCheck(double age)
 // vertical is too far off is dropped (closeJob). Then a boost epoch, fitted or
 // not: half or more of its Dopplers refused, it is dropped; else the filter is
 // copied, and the epoch worked through on the copy a satellite a unit
-// (jobScreenDry).
+// (jobScreenDry). The screen's Dopplers also set the order the epoch is
+// fused in (#1626 E2, orderRangeRates): those nearest the epoch's median
+// first, so the clock drift is theirs and not one bad satellite's. The dry
+// run's copy takes the same order.
 void RawGnssShadow::jobScreen(double age)
 {
     RawGnssStats& rs = job_.rs;
     ekf_.screenRangeRates(built_.meas, built_.n, age, rs);
+    ekf_.orderRangeRates(built_.n);
     // after a vertical drop, an epoch is dropped too unless its fit is back
     // within vert_release_mps: too thin to fit, it is not
     bool reanchored = false;

@@ -4503,6 +4503,7 @@ struct ScreenFlight
     double vrelease = -1.0;
     std::vector<double> tail_down;
     std::vector<int> tail_keep;
+    bool rr_median_order = true;    // RawGnssEKFParams::rr_median_order (#1626 E2)
 };
 
 struct ScreenRun
@@ -4545,6 +4546,7 @@ ScreenRun flyScreen(const ScreenFlight& o)
     // leave the tilt 5.7 deg unsure, the boost's velocity 10 m/s, and the
     // gate four times what it is on a real pad
     cfg.ekf.p0_abias = 0.02;
+    cfg.ekf.rr_median_order = o.rr_median_order;
     RawGnssShadow sh(cfg);
     for (int i = 0; i < kGoldenRmEphN; ++i)
         sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
@@ -4798,6 +4800,46 @@ TEST(RawGnssShadow, TheScreenAtZeroGJudgesEveryEpochBeforeTheApogeeCall)
     EXPECT_EQ(late.st.boost_dropped, 0u);
     EXPECT_FALSE(late.bad.screen_dropped);
     EXPECT_GT(late.bad.used_pr, 0);
+}
+
+TEST(RawGnssShadow, OneBadFirstDopplerIsRefusedNotTheRest)
+{
+    // #1626 E2 through the shadow's job, the vertical check on (the
+    // firmware's 20 m/s; its screen sets the order): in the coast, the epoch's
+    // first Doppler in the receiver's order 10 m/s off. Nearest the epoch's
+    // median first (orderRangeRates), it is fused last and refused, the rest
+    // used, the attitude as true. In the receiver's order (rr_median_order
+    // off) it is fused first and takes the drift (clk_drift_psd 100: a gain
+    // near 1): at T+4 the other 14 are refused against it; at T+3 the rest
+    // pass and it turns the attitude 2.7 deg. (1-3 m/s off, the gate after
+    // the boost passes it in either order, and the order changes nothing.)
+    ScreenFlight o;
+    o.screen = RawGnssShadow::kScreenOff;
+    o.vcheck = 20.0;
+    o.offs = {10.0};
+    for (double bad_s : {3.0, 4.0})
+    {
+        o.bad_s = bad_s;
+        o.rr_median_order = true;
+        const ScreenRun run = flyScreen(o);
+        ASSERT_TRUE(run.bad_closed) << "T+" << bad_s;
+        EXPECT_FALSE(run.bad.screen_dropped) << "T+" << bad_s;
+        ASSERT_GE(run.bad.screen_rr, 10) << "T+" << bad_s;
+        EXPECT_EQ(run.bad.rejected_rr, 1) << "T+" << bad_s;
+        EXPECT_EQ(run.bad.used_rr, run.bad.screen_rr - 1) << "T+" << bad_s;
+        EXPECT_LT(attErrDeg(run.q_end, run.q_true), 0.1) << "T+" << bad_s;   // 0.000-0.007
+        o.rr_median_order = false;
+        const ScreenRun off = flyScreen(o);
+        ASSERT_TRUE(off.bad_closed) << "T+" << bad_s;
+        EXPECT_EQ(off.bad.screen_rr, run.bad.screen_rr) << "T+" << bad_s;
+        if (bad_s == 4.0)
+        {
+            EXPECT_GE(off.bad.rejected_rr, off.bad.screen_rr - 3);              // 14 of 15
+            EXPECT_LE(off.bad.used_rr, 3);
+        }
+        else
+            EXPECT_GT(attErrDeg(off.q_end, off.q_true), 1.0);                  // 2.7 deg
+    }
 }
 
 TEST(RawGnssShadow, TheVerticalCheckDropsAStaleEpoch)
