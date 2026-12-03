@@ -1102,12 +1102,14 @@ class TelemetryDataTest {
     fun pyroFault_overlapAdvisoryOnlyAboveTwo() {
         assertEquals(
             "3 pyro channels fire at once (~34 A), over the 30 A fault trip," +
-                " so some may not fire. Stagger the triggers.",
+                " so some may not fire. Stagger deployment triggers." +
+                " Never stagger an air start: light no more than two igniters at once.",
             decodeOk("""{"pfo":3}""").pyroOverlapAdvisoryText,
         )
         assertEquals(
             "4 pyro channels fire at once (~43 A), over the 30 A fault trip," +
-                " so some may not fire. Stagger the triggers.",
+                " so some may not fire. Stagger deployment triggers." +
+                " Never stagger an air start: light no more than two igniters at once.",
             decodeOk("""{"pfo":4}""").pyroOverlapAdvisoryText,
         )
         // Two is inside the trip's cover: nothing to say even if it arrives.

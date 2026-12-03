@@ -478,7 +478,7 @@ TEST(PyroAscentStep, AFlightWithBothKindsLightsTheAirStartAndTheSustainer)
 }
 
 // ---------------------------------------------------------------------------
-// Waiting its turn (one channel at a time, 2026-12-02)
+// Waiting its turn (one group at a time, 2026-12-02)
 // ---------------------------------------------------------------------------
 
 TEST(PyroAscentQueued, StaysClearWhileTheVehicleStaysUpright)

@@ -72,19 +72,23 @@
 // clips always trips. Worst-case legitimate draw is N x 9.6 A + ~5 A of servo,
 // camera and logic: 2 channels ~24 A clears 30 A, 3 channels ~34 A does NOT.
 //
-// ### One channel at a time (2026-12-02) ###
+// ### One group at a time; air starts together (2026-12-02) ###
 // Until 2026-12-02 the FC moved every channel whose trigger was met on the
 // same pass to Firing together, so two channels with the same apogee delay
 // fired as a pair, and the OC warned when a config could put 3 or more in
-// Firing at once. The sustained tiers make most pairs a fault (two e-matches
-// and the board usually draw 11 A or more), and on the Beetle V3 a channel the latch holds
-// off blocks any channel that overlaps it. So the FC now fires one channel at
-// a time, the next pulse at least kFcPulseGapMs after the last one ended
-// (flight_computer config.h PYRO_PULSE_GAP_MS, pinned by the tests), and the
-// warning has nothing left to warn about: concurrencyWarning() is false for
-// every config, so telemetry's "pfo" reads 0. maxConcurrentChannels() still
-// counts the channels whose triggers coincide, for the console note that
-// they will fire in turn.
+// Firing at once. The sustained tiers make most deployment pairs a fault (two
+// e-matches and the board usually draw 11 A or more), and on the Beetle V3 a
+// short the latch cuts takes any channel that overlaps it. So the FC now fires
+// its channels in groups, one at a time, the next group's settle at least
+// kFcPulseGapMs after the last pulse ended (flight_computer
+// pyro_sequence_policy.h; config.h PYRO_PULSE_GAP_MS, pinned by the tests). A
+// recovery channel is a group of its own. Ascent channels (staging, air start)
+// met on one pass are one group and fire together, because an air start is
+// never staggered (owner rule, 2026-12-02); for their pulse the sustained
+// tiers stand down ("Air start and staging" below). The warning has nothing
+// left to warn about: concurrencyWarning() is false for every config, so
+// telemetry's "pfo" reads 0. The console notes what the config implies
+// (maxConcurrentChannels(), maxAscentTogether(), ascentGroupsTooClose()).
 //
 // ### A missing measurement never holds consent low ###
 // The trip is protection layered on the arm, not part of it. An INA230 that is
@@ -147,14 +151,17 @@ static_assert((kMaxConcurrentChannels + 1) * kChannelDrawMilliA + kBoardDrawMill
 // U9 at or below 119 C, Q11 at or below 143 C, the channel FET at or below
 // 107 C over 756 shorts, 648 welded e-matches and a mistaken 3S pack.
 //
-// What it costs a legitimate fire (one channel at a time, see below). A J-Tek
+// What it costs a legitimate fire (one recovery channel at a time, see the
+// header; an ascent pulse has the tiers down, "Air start and staging"). A J-Tek
 // e-match is 1.0 Ohm mean, SD 0.09 Ohm, all-fire energy 4 mJ (datasheet). On a
 // 2S pack the model never lost a single e-match of 0.6 Ohm or more; the tiers
 // cut loads of 0.4-0.6 Ohm at about 4.6 ms (51 of 252 legit loads at 1.5 A of
 // board draw), and a single 0.4-0.5 Ohm igniter on a soft pack (0.30-0.35 Ohm)
 // can be lost (modeled: 1 to 6 of 72 cases). Low-resistance motor igniters, and
-// two e-matches in parallel on one channel, are the loads at risk, so the
-// manual has to forbid parallel e-matches. The Mantis V10 drew 1.3 A median and
+// two e-matches in parallel on one channel, are the loads at risk on a
+// DEPLOYMENT channel, so the manual has to forbid parallel e-matches there. An
+// ascent channel's pulse has the tiers down (below), so an air start may put
+// two igniters on one channel. The Mantis V10 drew 1.3 A median and
 // 5.5 A at most through the 11-21 flight, servos included (measured, 10 ms
 // samples), so the board alone stays well under 11 A. A failed read breaks a
 // run, like a reading under the tier: a missing measurement never holds
@@ -193,6 +200,81 @@ inline constexpr uint32_t kMaxHoldMs     = 2 * kHoldOffMs;
 inline constexpr uint32_t kFcPulseGapMs  = 260;
 static_assert(kFcPulseGapMs > kHoldOffMs,
               "a pulse starting inside a trip's hold-off finds consent down and is lost");
+
+// ---- Air start and staging: the tiers stand down (2026-12-02) -----------------
+//
+// An air start is never staggered (owner rule, 2026-12-02): its igniters light
+// together, as ascent channels the FC fires as one group (flight_computer
+// pyro_sequence_policy.h) or as two igniters on one channel. Two J-Tek
+// e-matches at 8.4 V draw about 10.8-13.9 A, a pair at the low end of the
+// spread about 19 A (modeled), and the board up to 5.5 A more (measured, V10
+// 11-21 flight): inside both sustained tiers, which would cut the pair a few
+// ms in. So while the FC's snapshot records an enabled ascent channel (time
+// after launch or after burnout) as started, the sustained tiers do not
+// count. The 30 A limit still trips, and on the Beetle V3 the latch still
+// cuts a short that pulls U9 out of full enhancement; a short of 11-30 A that
+// U9 carries fully on runs the pulse's 200 ms. That is the price of lighting
+// the pair together; two igniters at once is the tested limit, and the manual
+// says so (the firmware cannot count igniters).
+//
+// The FC sends that snapshot before the channel's FET turns on (#1760), so the
+// tiers are down before its current flows. Each channel gets one lift of
+// kAscentLiftMs at most, given back only when a snapshot records it as not
+// started (the next flight): a snapshot stuck on "started", or an FC that
+// keeps reporting one, cannot keep the tiers down. The lift ends early on the
+// first snapshot with no enabled ascent channel started. If the snapshot never
+// comes (a stalled link: the FC fires anyway kFcMaxPulseWaitMs into its
+// settle) the tiers stay up and can cut the pair.
+
+// FlightSnapshotData pyroN_fired: the channel is in its settle or pulse
+// (flight_computer pyro_restore_policy.h kStarted; 0 = not started, 1 = fired).
+inline constexpr uint8_t  kSnapNotStarted   = 0;
+inline constexpr uint8_t  kSnapStarted      = 2;
+// The longest the FC's settle waits for that snapshot (pyro_restore_policy.h
+// kMaxPulseWaitMs). Both pinned by test_pyro_fault_trip_policy.
+inline constexpr uint32_t kFcMaxPulseWaitMs = 150;
+// From the snapshot to the pulse's end at the latest: the settle's longest
+// wait, the pulse, and 50 ms for the two loops.
+inline constexpr uint32_t kAscentLiftMs     = kFcMaxPulseWaitMs + kFcFireMs + 50;
+static_assert(kAscentLiftMs == 400, "150 ms settle wait + 200 ms pulse + 50 ms");
+static_assert(kAscentLiftMs < kFcArmSettleMs + kFcFireMs + kFcPulseGapMs,
+              "a lift ends before the next group can start its pulse");
+
+struct AscentLift
+{
+    uint8_t  given    = 0;       // channels whose lift has been used (bit i = channel i)
+    bool     active   = false;   // the tiers are down
+    uint32_t since_ms = 0;
+};
+
+// One snapshot from the FC. `started`: the enabled ascent channels it records
+// as started; `not_started`: every channel it records as not started. Returns
+// the channels whose lift starts with it, for the log.
+inline uint8_t ascentSnapshot(AscentLift& l, uint8_t started, uint8_t not_started,
+                              uint32_t now_ms)
+{
+    l.given &= (uint8_t)~not_started;
+    const uint8_t fresh = (uint8_t)(started & ~l.given);
+    if (fresh != 0)
+    {
+        l.given   |= fresh;
+        l.active   = true;
+        l.since_ms = now_ms;
+    }
+    else if (started == 0)
+    {
+        l.active = false;
+    }
+    return fresh;
+}
+
+// Are the sustained tiers down at now_ms? Wrap-safe: the window ends
+// kAscentLiftMs after it began, and a lift past it is cleared.
+inline bool tiersLifted(AscentLift& l, uint32_t now_ms)
+{
+    if (l.active && (uint32_t)(now_ms - l.since_ms) >= kAscentLiftMs) l.active = false;
+    return l.active;
+}
 
 // ---- INA230 configuration -----------------------------------------------------
 
@@ -484,8 +566,11 @@ inline OverLimit overLimitSeen(State& s, uint32_t now_ms, int16_t counts,
 // Stores the reading for the re-arm, turns an edge into a trip, then judges
 // the reading: over the limit at once, or a sustained tier over consecutive
 // polls. Runs count only while no trip holds, so each trip starts them again.
+// `tiers` false (an ascent pulse, tiersLifted()) leaves the limit alone and
+// stands the sustained tiers down: no run counts through it.
 inline OverLimit pollShunt(State& s, Reading& latest, bool& alert_edge,
-                           bool ok, int16_t raw, uint32_t now_ms, uint8_t reason)
+                           bool ok, int16_t raw, uint32_t now_ms, uint8_t reason,
+                           bool tiers = true)
 {
     latest.valid  = ok;
     latest.counts = ok ? raw : 0;
@@ -511,7 +596,7 @@ inline OverLimit pollShunt(State& s, Reading& latest, bool& alert_edge,
     {
         merge(overLimitSeen(s, now_ms, raw, reason, Source::Poll));
     }
-    else if (!s.holding && sustainedOver(s, raw))
+    else if (tiers && !s.holding && sustainedOver(s, raw))
     {
         merge(overLimitSeen(s, now_ms, raw, reason, Source::Sustained));
     }
@@ -519,7 +604,7 @@ inline OverLimit pollShunt(State& s, Reading& latest, bool& alert_edge,
     {
         notePeak(s, raw);
     }
-    if (s.holding) resetRuns(s);
+    if (s.holding || !tiers) resetRuns(s);
     if (!overFloor(raw)) noteUnderLimit(s);
     return r;
 }
@@ -539,33 +624,40 @@ struct ChannelCfg
     float   value   = 0.0f;   // s after apogee, or m AGL on descent
 };
 
-// How far apart two triggers of the same mode can be and still have put both
-// channels in Firing together before the FC fired one at a time; the console
-// now notes such channels as fired in turn. Time after apogee (and the ascent modes, time
-// after launch and after burnout): the pulses overlap when the starts are
-// under settle + pulse apart. Altitude on descent: settle + pulse at up to
-// ~100 m/s of ballistic descent is ~21 m; 25 m covers it. Mixed modes can
-// coincide too, but only by the flight's luck, not by the config, so they
-// are not counted.
+// How far apart two recovery triggers of the same mode can be and still have
+// put both channels in Firing together before the FC fired one group at a
+// time; the console now notes such channels as fired in turn. Time after
+// apogee: the pulses overlap when the starts are under settle + pulse apart.
+// Altitude on descent: settle + pulse at up to ~100 m/s of ballistic descent
+// is ~21 m; 25 m covers it. Mixed modes can coincide too, but only by the
+// flight's luck, not by the config, so they are not counted.
 inline constexpr float kTimeOverlapS   = (float)(kFcArmSettleMs + kFcFireMs) / 1000.0f;
 inline constexpr float kAltOverlapM    = 25.0f;
 inline constexpr uint8_t kModeTime     = 0;   // PYRO_TRIGGER_TIME_AFTER_APOGEE
 inline constexpr uint8_t kModeAltitude = 1;   // PYRO_TRIGGER_ALTITUDE_ON_DESCENT
+inline constexpr uint8_t kModeLaunch   = 2;   // PYRO_TRIGGER_TIME_AFTER_LAUNCH
+inline constexpr uint8_t kModeBurnout  = 3;   // PYRO_TRIGGER_TIME_AFTER_BURNOUT
+
+inline bool ascentMode(uint8_t mode)
+{
+    return mode == kModeLaunch || mode == kModeBurnout;
+}
 
 inline float overlapWindow(uint8_t mode)
 {
     return mode == kModeAltitude ? kAltOverlapM : kTimeOverlapS;
 }
 
-// The largest number of enabled channels this config can have in Firing at
-// once: for each channel, the same-mode channels whose trigger falls in
-// [value, value + window). 0 when none is enabled.
+// The largest number of enabled RECOVERY channels whose triggers coincide:
+// for each, the same-mode channels whose trigger falls in [value, value +
+// window). The FC fires them in turn. Ascent channels are counted by
+// maxAscentTogether(). 0 when none is enabled.
 inline uint8_t maxConcurrentChannels(const ChannelCfg ch[4])
 {
     uint8_t best = 0;
     for (int i = 0; i < 4; ++i)
     {
-        if (!ch[i].enabled) continue;
+        if (!ch[i].enabled || ascentMode(ch[i].mode)) continue;
         const float w = overlapWindow(ch[i].mode);
         uint8_t n = 0;
         for (int j = 0; j < 4; ++j)
@@ -579,17 +671,59 @@ inline uint8_t maxConcurrentChannels(const ChannelCfg ch[4])
     return best;
 }
 
-// The FC fires one channel at a time (file header, "One channel at a time"),
-// so no config puts two channels in Firing together and nothing is left to
-// warn about. Kept, and false for every count, so telemetry's "pfo" keeps its
+// The largest number of enabled ascent channels set to one trigger (the same
+// mode and delay): the FC fires them together. More than two is past the
+// two-igniter limit even with one igniter each.
+inline uint8_t maxAscentTogether(const ChannelCfg ch[4])
+{
+    uint8_t best = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        if (!ch[i].enabled || !ascentMode(ch[i].mode)) continue;
+        uint8_t n = 0;
+        for (int j = 0; j < 4; ++j)
+            if (ch[j].enabled && ch[j].mode == ch[i].mode && ch[j].value == ch[i].value) n++;
+        if (n > best) best = n;
+    }
+    return best;
+}
+
+// The least time between two groups' FIRE (settle + pulse + gap): two ascent
+// groups set closer fire this far apart, the later one late.
+inline constexpr float kGroupSpacingS =
+    (float)(kFcArmSettleMs + kFcFireMs + kFcPulseGapMs) / 1000.0f;
+
+// Two enabled ascent channels of one mode set to different delays closer than
+// kGroupSpacingS: the later one fires late, by up to that much. Different is
+// any difference: the FC groups channels met on the same pass, and delays a
+// few ms apart are met a few passes apart.
+inline bool ascentGroupsTooClose(const ChannelCfg ch[4])
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        if (!ch[i].enabled || !ascentMode(ch[i].mode)) continue;
+        for (int j = i + 1; j < 4; ++j)
+        {
+            if (!ch[j].enabled || ch[j].mode != ch[i].mode) continue;
+            const float d = ch[j].value > ch[i].value ? ch[j].value - ch[i].value
+                                                      : ch[i].value - ch[j].value;
+            if (d > 0.0f && d < kGroupSpacingS) return true;
+        }
+    }
+    return false;
+}
+
+// The FC fires recovery channels one at a time and an air start's channels
+// together with the tiers down (file header), so no config is left to warn
+// about. Kept, and false for every count, so telemetry's "pfo" keeps its
 // meaning for the apps: 0 is "nothing to warn about".
 inline bool concurrencyWarning(uint8_t /*max_concurrent*/)
 {
     return false;
 }
 
-// How late the last of n channels whose triggers coincide fires, in ms: each
-// one before it takes its settle, its pulse and the gap.
+// How late the last of n recovery channels whose triggers coincide fires, in
+// ms: each one before it takes its settle, its pulse and the gap.
 inline uint32_t queuedDelayMs(uint8_t n)
 {
     return n > 1 ? (uint32_t)(n - 1) * (kFcArmSettleMs + kFcFireMs + kFcPulseGapMs) : 0;

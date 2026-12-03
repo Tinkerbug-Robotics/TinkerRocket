@@ -1865,7 +1865,8 @@ gtest_discover_tests(test_supply_status_policy)
 # its own library because both projects have a config.h); a dead INA230 never
 # holds consent low; SOL owns the alert pin while consent is up (#1409). Since
 # 2026-12-02 it also trips on sustained current (18 A x 2 or 11 A x 5 polls),
-# and the FC's PYRO_PULSE_GAP_MS is pinned to outlast the hold-off.
+# except during an air start or staging pulse, and the FC's PYRO_PULSE_GAP_MS
+# is pinned to outlast the hold-off.
 add_library(pyro_timing_fc STATIC pyro_timing_fc.cpp)
 target_include_directories(pyro_timing_fc PRIVATE
     ${SHIM_DIR}
@@ -1882,11 +1883,13 @@ target_link_libraries(test_pyro_fault_trip_policy pyro_timing_fc GTest::gtest_ma
 gtest_discover_tests(test_pyro_fault_trip_policy)
 
 # ---------- test_pyro_sequence_policy (Beetle V3 U9 latch, 2026-12-02) ----------
-# One pyro channel at a time: a channel whose trigger is met is queued, and
-# starts its settle only when no channel is in its settle or pulse and
-# PYRO_PULSE_GAP_MS after the last pulse ended. Load-bearing rows: at most one
-# FIRE high, ARM up before every FIRE and down only after it, nothing queued
-# is dropped, a lone channel is not delayed. Run on the FC's own timing.
+# One group at a time: a deployment channel alone, the ascent channels met on
+# one pass together (an air start is never staggered). A queued group starts
+# its settle only when no channel is in its settle or pulse and
+# PYRO_PULSE_GAP_MS after the last pulse ended. Load-bearing rows: a group's
+# FIREs rise and fall on the same pass, two groups' FIREs are never high
+# together, ARM up before every FIRE and down only after it, nothing queued is
+# dropped, a lone group is not delayed. Run on the FC's own timing.
 add_executable(test_pyro_sequence_policy test_pyro_sequence_policy.cpp)
 target_include_directories(test_pyro_sequence_policy PRIVATE
     ${LIB_DIR}/../projects/flight_computer/main

@@ -1200,7 +1200,7 @@ static PyroAscentConfigData pyro_ascent_config = {};
 // ==========================================================================
 // SECTION: Pyro channel state
 // ==========================================================================
-// Idle, Queued (trigger met, waiting for the bus: one channel at a time,
+// Idle, Queued (trigger met, waiting for the bus: one group at a time,
 // pyro_sequence_policy.h), ArmSettle, Firing, Done.
 using PyroChState = PyroSequence::ChState;
 
@@ -1233,7 +1233,7 @@ struct PyroChRuntime {
 };
 
 static PyroChRuntime pyro_ch[4] = {};
-// One channel at a time: when this flight's last pulse ended. Under
+// One group at a time: when this flight's last pulse ended. Under
 // pyro_spinlock; reset with the channels in enterInflight().
 static PyroSequence::Bus pyro_bus = {};
 static bool          pyro_arm_pin_state   = false;   // last value driven onto PYRO_ARM_PIN (and its gang)
@@ -2064,7 +2064,7 @@ static void pyroPrelaunchContTest(uint32_t /*now_ms*/)
 
 // Called each main-loop tick during INFLIGHT (and benign elsewhere — no
 // channel will leave Idle until an enabled trigger fires). Drives the
-// per-channel Queued → ArmSettle → Firing → Done state machine, one channel
+// per-channel Queued → ArmSettle → Firing → Done state machine, one group
 // at a time (pyro_sequence_policy.h), and computes the global ARM-pin level
 // from the union of all channel demands.
 // #1760: a snapshot is owed to the OC since a channel left Idle (loop task only).
@@ -2120,6 +2120,38 @@ static void servicePyroChannels(uint32_t now_ms)
     ascent_in.height_m         = inertial_vert.heightM();
 
     portENTER_CRITICAL(&pyro_spinlock);
+
+    // Settle → pulse (pyro_sequence_policy.h): the channels in their settle
+    // are one group, and it goes on the pass every one of them may — after
+    // the settle, and (#1760) not before the OC holds the snapshot that
+    // records the channel as started: the sender has written it into the DMA
+    // ring and a ring's time has passed, so a fire whose own short resets the
+    // FC is never repeated. Capped (kMaxPulseWaitMs): a stalled link never
+    // holds a deployment back longer. The snapshot count and the ring time
+    // are read once, so two channels of an air-start pair never see
+    // different values on one pass and are never a pass apart.
+    bool group_fires = false;
+    {
+        const uint32_t snap_written = i2s_snap_written.load();
+        const uint32_t ring_ms      = i2s_stream.txRingUs() / 1000u + 1u;
+        PyroChState    st[4];
+        bool           may[4] = { false, false, false, false };
+        for (int i = 0; i < 4; ++i) {
+            PyroChRuntime& ch = pyro_ch[i];
+            st[i] = ch.state;
+            if (ch.state != PyroChState::ArmSettle) continue;
+            if (ch.edge_seq != 0 && !ch.edge_on_wire &&
+                (int32_t)(snap_written - ch.edge_seq) >= 0) {
+                ch.edge_on_wire = true;
+                ch.edge_wire_ms = now_ms;
+            }
+            may[i] = PyroRestorePolicy::pulseMayStart(now_ms - ch.phase_start_ms,
+                                                      config::PYRO_ARM_SETTLE_MS,
+                                                      ch.edge_on_wire, now_ms - ch.edge_wire_ms,
+                                                      ring_ms);
+        }
+        group_fires = PyroSequence::groupMayFire(st, may);
+    }
 
     for (int i = 0; i < 4; ++i) {
         PyroChRuntime& ch = pyro_ch[i];
@@ -2191,7 +2223,7 @@ static void servicePyroChannels(uint32_t now_ms)
             ch.state = PyroChState::Idle;
         }
 
-        // ArmSettle → Firing once the settle elapses.
+        // ArmSettle → Firing, the group together (group_fires, above).
         // SIM DRY-FIRE: during a simulated flight the full state machine
         // runs — states, fired flags, telemetry, deployment logging — but
         // the FIRE pin is never driven HIGH, so charges connected on a
@@ -2199,21 +2231,7 @@ static void servicePyroChannels(uint32_t now_ms)
         // the only protection. PYRO_FIRE_TEST (the explicit user ground
         // test) is deliberately NOT gated — that command means "energize
         // this channel now" regardless of sim state.
-        // #1760: and not before the OC holds the snapshot that records this
-        // channel as started — the sender has written it into the DMA ring
-        // and a ring's time has passed — so a fire whose own short resets the
-        // FC is never repeated. Capped (kMaxPulseWaitMs): a stalled link
-        // never holds a deployment back longer.
-        if (ch.state == PyroChState::ArmSettle && ch.edge_seq != 0 && !ch.edge_on_wire &&
-            (int32_t)(i2s_snap_written.load() - ch.edge_seq) >= 0) {
-            ch.edge_on_wire = true;
-            ch.edge_wire_ms = now_ms;
-        }
-        if (ch.state == PyroChState::ArmSettle &&
-            PyroRestorePolicy::pulseMayStart(now_ms - ch.phase_start_ms,
-                                             config::PYRO_ARM_SETTLE_MS,
-                                             ch.edge_on_wire, now_ms - ch.edge_wire_ms,
-                                             i2s_stream.txRingUs() / 1000u + 1u)) {
+        if (ch.state == PyroChState::ArmSettle && group_fires) {
             if (!dry) {
                 gpio_set_level((gpio_num_t)PYRO_FIRE_PINS[i], 1);
             }
@@ -2233,28 +2251,35 @@ static void servicePyroChannels(uint32_t now_ms)
         }
     }
 
-    // Queued → ArmSettle, one channel at a time (pyro_sequence_policy.h): only
+    // Queued → ArmSettle, one group at a time (pyro_sequence_policy.h): only
     // while no channel is in its settle or pulse, and PYRO_PULSE_GAP_MS after
-    // the last pulse ended, so a channel queued behind a shorted one finds the
-    // OC's consent back up and the Beetle V3's U9 latch released. A lone
-    // channel starts on the pass its trigger is met, as before. Its settle
-    // starts here, so its #1760 edge snapshot is owed from here.
+    // the last pulse ended, so a group queued behind a shorted one finds the
+    // OC's consent back up and the Beetle V3's U9 latch released. A recovery
+    // channel is a group of its own; ascent channels met on the same pass are
+    // one group and start together, as an air start must (never staggered).
+    // A lone group starts on the pass its trigger is met, as before. The
+    // settle starts here, so the #1760 edge snapshot is owed from here: one
+    // snapshot records every channel of the group as started, which is also
+    // what tells the OC to stand its sustained tiers down for an ascent pulse.
     {
         PyroChState st[4];
         uint32_t    queued_ms[4];
+        bool        ascent[4];
         for (int i = 0; i < 4; ++i) {
             st[i]        = pyro_ch[i].state;
             queued_ms[i] = pyro_ch[i].queued_ms;
+            ascent[i]    = pyroChAscent(i);
         }
-        const int next = PyroSequence::dispatch(st, queued_ms, pyro_bus, now_ms,
-                                                config::PYRO_PULSE_GAP_MS);
-        if (next >= 0) {
-            PyroChRuntime& ch = pyro_ch[next];
+        const uint8_t group = PyroSequence::dispatch(st, queued_ms, ascent, pyro_bus, now_ms,
+                                                     config::PYRO_PULSE_GAP_MS);
+        for (int i = 0; i < 4; ++i) {
+            if ((group & (1u << i)) == 0) continue;
+            PyroChRuntime& ch = pyro_ch[i];
             ch.state          = PyroChState::ArmSettle;
             ch.phase_start_ms = now_ms;
             ch.edge_seq       = 0;
             ch.edge_on_wire   = false;
-            left_idle[next]   = true;
+            left_idle[i]      = true;
         }
     }
 

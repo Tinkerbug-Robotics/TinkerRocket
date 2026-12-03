@@ -39,8 +39,9 @@
 // Pure so it is host-testable (tests_cpp/test_pyro_ascent_policy.cpp). The
 // FC's servicePyroChannels() steps it once per pass for each enabled Idle
 // channel in an ascent mode and queues the channel on Fire; while it waits
-// for its turn (one channel at a time) queued() keeps the every-pass lockouts
-// on it, and a lockout then sends it back to Idle, never to fire.
+// for its turn (one group at a time; ascent channels met on one pass fire
+// together) queued() keeps the every-pass lockouts on it, and a lockout then
+// sends it back to Idle, never to fire.
 
 #include <cmath>
 #include <stdint.h>
@@ -167,10 +168,12 @@ inline Verdict step(Channel& c, uint8_t mode, float delay_s, uint8_t max_tilt_de
 }
 
 // One pass for a channel step() has said Fire for that waits its turn: the
-// FC fires one channel at a time (flight_computer pyro_sequence_policy.h), so
-// a second channel on the same delay starts its settle up to 470 ms later, a
-// fourth up to 1.4 s later. "Every pass from launch to the fire" still holds
-// for the tilt, the attitude and apogee while it waits: Fire while they stay
+// FC fires one group at a time (flight_computer pyro_sequence_policy.h).
+// Ascent channels met on one pass are one group and go together, but a group
+// can wait for an earlier one: a second air-start pair set closer than 470 ms
+// to the first starts its settle up to 470 ms after it. "Every pass from
+// launch to the fire" still holds for the tilt, the attitude and apogee while
+// it waits: Fire while they stay
 // clear, LockedOut (latched) once one trips. The floors were read when the
 // delay ran and are not read again.
 inline Verdict queued(Channel& c, uint8_t max_tilt_deg, const Inputs& in)

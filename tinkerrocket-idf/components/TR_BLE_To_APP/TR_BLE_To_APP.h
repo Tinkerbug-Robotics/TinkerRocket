@@ -82,9 +82,10 @@ public:
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the
         // live pyro config can fire at once, emitted ("pfo") only when it is
-        // more than the 30 A trip covers. Since 2026-12-02 the FC fires one
-        // channel at a time, so the OC leaves "pfo" at 0 and never emits it;
-        // older firmware still can. All absent on boards without a consent
+        // more than the 30 A trip covers. Since 2026-12-02 the FC fires
+        // deployment channels one at a time and an air start's together with
+        // the sustained tiers down, so the OC leaves "pfo" at 0 and never
+        // emits it; older firmware still can. All absent on boards without a consent
         // stage (V7/V8/V9), which have no trip.
         uint16_t pyro_fault_trips  = 0;
         float    pyro_fault_peak_a = NAN;
