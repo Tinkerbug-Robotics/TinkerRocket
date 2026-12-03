@@ -31,6 +31,9 @@ and placed on the board, in the same change that adds this file. Item 21 now lis
 the latch needs, and item 30 a check of the latch on every board. The rest of this review is still the
 c8248c2b snapshot.
 
+**Update, 2026-12-03.** The item-21 firmware rules are in main (#1900, b630fc52), changed by the
+owner's rule that an air start is never staggered. See item 21.
+
 ## How it was checked
 
 **Source data.** Pin maps came from `kicad-cli` netlist exports of origin/main. Geometry came from the
@@ -156,8 +159,8 @@ the bulk caps, CR4, the INA230 timing, the 1 ms poll and U19.
   self-biased short and a legitimate soft-pack fire, and in some cases none.
 
 **Decision, 2026-12-02: the desaturation latch.** The owner chose it on 12-02, and `R151` is drawn
-and placed. It only works together with the firmware rules in item 21, and none of those is written
-yet. Every figure in this section is modeled unless it says measured. The designs, models and checks
+and placed. It only works together with the firmware rules in item 21, which are in main since #1900
+(2026-12-03). Every figure in this section is modeled unless it says measured. The designs, models and checks
 behind it were a separate design pass on 12-02: each fix was designed, then re-modeled independently,
 attacked for failure cases and checked for fit and sourcing.
 
@@ -542,6 +545,11 @@ resistor. It is not drawn there yet.
     channel that overlaps it, so two channels with the same trigger fire about 460 ms apart. Today every
     channel whose trigger is met on the same pass fires together. Check this against the staging and
     air-start modes (PR #1881); I have not.
+  - **2026-12-03, as built in #1900.** The owner's rule: an air start is never staggered. Deployment
+    channels fire one at a time, 470 ms apart. Ascent channels whose triggers are met on the same pass
+    fire together, and the out computer's 18 A and 11 A tiers stand down for that pulse; the 30 A trip
+    and the latch stay. At most two igniters at once. Still open: such a pair on a pack softer than
+    about 0.3 Ω can trip the latch (see "Lost fires it causes" under item 1).
   - Raise the arm before any fire line, and drop it only after the last one is low.
 - Optional: log a latch event. A connected channel that is not firing reads open while armed and firing
   only if U9 is off. The firing channel's own continuity cannot show it, because its P-FET holds it high

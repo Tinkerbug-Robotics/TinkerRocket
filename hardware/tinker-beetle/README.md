@@ -332,10 +332,19 @@ gate low on an INA230 `ALERT` trip.
   trips.
 
 It is half the fix: partial shorts that leave `U9` fully on (about 17–30 A) still
-need the out computer's current rule. The flight computer also has to fire one
-channel at a time, at least 260 ms apart. Neither is written yet; see items 21 and
-30 of the review. Neither the latch nor the rules have been bench-tested. A
-non-flight V10 has the same stage and can take `R151` as a bodge first.
+need the out computer's current rule (item 21 of the review). That rule and the
+flight computer's firing order are in the firmware since #1900 (2026-12-03):
+- Deployment channels fire one at a time, 0.47 s apart.
+- An air start's channels fire together, never staggered. The out computer's
+  sustained-current rule stands down for that pulse; the 30 A trip and the latch
+  stay.
+- At most two igniters fire at once.
+
+Open before the V3 order: in the model, two igniters fired together on a pack
+softer than about 0.3 Ω sag `VBAT_CON` enough to trip the latch, and that fire is
+lost. Neither the latch nor the rules have been bench-tested; item 30 of the review
+is the check. A non-flight V10 has the same stage and can take `R151` as a bodge
+first.
 
 **2026-09-02: the window watchdog is gone.** The 2026-08-28 rework had a
 supervisor on the flight computer's `CHIP_PU` that reset it whenever GPIO8
