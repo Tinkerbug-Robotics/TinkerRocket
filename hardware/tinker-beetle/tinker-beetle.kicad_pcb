@@ -67924,11 +67924,11 @@
 			)
 		)
 	)
-	(footprint "Footprints:Laird_Technologies_BMI-S-202-F_16.50x16.50mm"
+	(footprint "Footprints:LeaderTech_SMS-202-F_16.51x16.51mm"
 		(layer "B.Cu")
 		(uuid "dfa2eb4a-12a6-41db-b27a-7f6f0f279bcf")
 		(at 79.43 130.105)
-		(descr "Laird Technologies BMI-S-202-F Shielding Cabinet Two Piece SMD 16.50x16.50mm. Copy of KiCad's RF_Shielding footprint, unchanged but for its 3D models: KiCad does not ship this model, so it points at the repo's frame (16.50 x 16.50 x 3.60 mm, DigiKey) and the fitted BMI-S-202-C cover, http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf")
+		(descr "Leader Tech SMS-202-F shield frame, two-piece, SMD, 16.51x16.51mm. The land of KiCad's Laird_Technologies_BMI-S-202-F footprint, unchanged: Leader Tech's SMS-202 trace pattern (a 17.32 mm ring of 0.99 mm pads with the same corner L-pads and gaps) matches it within 0.02 mm. 3D models: the repo's SMS-202-F frame and the fitted SMS-202-C cover, https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528")
 		(tags "Shielding Cabinet")
 		(property "Reference" "SH1"
 			(at 0 9.6 180)
@@ -67942,7 +67942,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Value" "BMI-S-202-F"
+		(property "Value" "SMS-202-F"
 			(at 0 -9.6 180)
 			(layer "B.Fab")
 			(uuid "8a62e767-19b6-46c4-b73f-7bc4b19b0e9e")
@@ -67954,7 +67954,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Datasheet" "http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf"
+		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528"
 			(at 0 0 180)
 			(layer "B.Fab")
 			(hide yes)
@@ -67966,7 +67966,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Description" "Two-piece RF shield frame over the GNSS front end; cover is SH2 (BMI-S-202-C), snapped on after the patch pin is soldered and the front end tuned"
+		(property "Description" "Two-piece RF shield frame over the GNSS front end; cover is SH2 (SMS-202-C), snapped on after the patch pin is soldered and the front end tuned"
 			(at 0 0 180)
 			(layer "B.Fab")
 			(hide yes)
@@ -67978,7 +67978,7 @@
 				(justify mirror)
 			)
 		)
-		(property "MPN" "BMI-S-202-F"
+		(property "MPN" "SMS-202-F"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -67992,7 +67992,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Mfr" "Laird (DuPont)"
+		(property "Mfr" "Leader Tech"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -68020,7 +68020,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "1798-1179-1-ND"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "B.Fab")
@@ -68034,7 +68034,7 @@
 				(justify mirror)
 			)
 		)
-		(property ki_fp_filters "Laird*BMI-S-202*")
+		(property ki_fp_filters "LeaderTech*SMS-202*")
 		(path "/668eabf5-e267-5970-84d5-0d65f171b9e0/9b3f1f45-ed07-4a9b-8d45-3a9791d6bf3c")
 		(sheetname "/GNSS/")
 		(sheetfile "gnss.kicad_sch")
@@ -68316,7 +68316,7 @@
 			(uuid "daf2f5cc-3182-42f5-9062-68cbe6b00142")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/../3dmodels/Laird_Technologies_BMI-S-202-F_16.50x16.50mm.step"
+		(model "${KIPRJMOD}/../3dmodels/LeaderTech_SMS-202-F_16.51x16.51mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -68327,7 +68327,7 @@
 				(xyz 0 0 0)
 			)
 		)
-		(model "${KIPRJMOD}/../../3dmodels/Laird_Technologies_BMI-S-202-F_16.50x16.50mm.step"
+		(model "${KIPRJMOD}/../../3dmodels/LeaderTech_SMS-202-F_16.51x16.51mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -68338,7 +68338,7 @@
 				(xyz 0 0 0)
 			)
 		)
-		(model "${KIPRJMOD}/../3dmodels/Laird_Technologies_BMI-S-202-C_16.96x16.96mm.step"
+		(model "${KIPRJMOD}/../3dmodels/LeaderTech_SMS-202-C_17.07x17.07mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -68349,7 +68349,7 @@
 				(xyz 0 0 0)
 			)
 		)
-		(model "${KIPRJMOD}/../../3dmodels/Laird_Technologies_BMI-S-202-C_16.96x16.96mm.step"
+		(model "${KIPRJMOD}/../../3dmodels/LeaderTech_SMS-202-C_17.07x17.07mm.step"
 			(offset
 				(xyz 0 0 0)
 			)

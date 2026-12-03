@@ -1513,7 +1513,9 @@ struct config : board_pins
     // SLOW path — descent-rate collapse (the canopy signature).
     // Arm above 18 m/s, confirm sustained below 10 m/s. Drogue descent runs
     // 25-30 m/s and a main 5-7 m/s, so the gap is wide; the 200 ms dwell
-    // rejects the momentary rate wobble at inflation.
+    // rejects the momentary rate wobble at inflation. It arms only once the
+    // FC has called apogee (#1896): the baro rate's dip at burnout armed it
+    // in the coast on two 05-17 flights.
     static constexpr float    DEPLOY_BALLISTIC_MPS    = 18.0f;
     static constexpr float    DEPLOY_CANOPY_MPS       = 10.0f;
     static constexpr uint16_t DEPLOY_CANOPY_COUNT     = 200;    // ~200 ms

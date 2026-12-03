@@ -109,8 +109,10 @@ Bourns FDP2009N122157H4 diplexer (`FL1`) -> one LNA per band (`U12` AT2659S on L
 behind a 915 MHz trap, `L14` + `C159` to ground with `C160` across, for the board's own LoRa
 transmitter, which the diplexer's low-band port passes) -> the band SAWs (`FL2` B39162B9621P810, `FL3` TA2471A) -> SkyTraq's L-matches ->
 the PX100, with its 26 MHz TCXO (`Y3`), 32.768 kHz crystal (`Y5`), DC/DC parts
-and decoupling, under a one-piece Laird BMI-S-102 shield (`SH1`; since 2026-11-20 it replaces the two-piece
-BMI-S-202-F frame and cover on the same land pattern, so it no longer opens).
+and decoupling, under a two-piece shield: the Leader Tech SMS-202-F frame (`SH1`), reflowed with the back, and its
+snap-on SMS-202-C cover (`SH2`), fitted by hand once AE1's pin is soldered and the front end tuned; it comes off for
+rework. Until 2026-12-02 the pair was Laird's BMI-S-202-F and -C on the same land. Leader Tech's costs about 35% less
+per board at reel quantities (DigiKey, 700-1,400 boards), and its drawing gives the frame's window, which Laird's does not.
 Left off from the carrier: its supply (LDO, header, ferrites; the receiver runs
 from `V_MCU_SWTCH`, as the LC86G did), the antenna-bias network and jumper (the
 patch is passive, so ANT_BIAS, pin 9, is open), the active-antenna bypass

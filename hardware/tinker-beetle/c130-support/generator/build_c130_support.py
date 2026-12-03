@@ -24,7 +24,8 @@ PED_H = 1.7                   # pedestal height = can standoff; tallest part und
 SLEEVE_H = 8.0                # grip length above the pedestal (two thirds of the can)
 MARGIN = 0.30                 # pedestal clearance to part courtyards and pads (TPU swells ~0.1)
 TALL_CLEAR = 0.30             # ring clearance to parts taller than the pedestal
-COVER_SKIRT = 0.23            # BMI-S-202-C cover overhangs the -F frame by this much per side
+COVER_SKIRT = 0.23            # added round SH1's 17.8 mm courtyard for the cover (the Laird BMI-S-202-C's skirt);
+                              # the real covers, Laird 16.96 mm and Leader Tech SMS-202-C 17.07 mm, sit inside that
 MIN_FEATURE = 0.8             # narrowest printable pedestal finger
 ENTRY_CHAMFER = 0.6           # lead-in on the sleeve's top inner edge
 NOTCH_W, NOTCH_D = 1.4, 1.0   # polarity notch in the rim, on the + lead's side (+x)

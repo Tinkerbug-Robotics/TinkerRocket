@@ -141,11 +141,13 @@ B3. PROFILE WITHIN U5'S LIMITS (PX100-5C-01A, J-STD-020
     ITS FLOOR LIFE IS UNKNOWN, BAKE PER J-STD-033 BEFORE THE
     BACK PASS.
 
-B4. SH1 IS A TWO-PIECE SHIELD. THE BMI-S-202-F FRAME IS
-    REFLOWED IN THE BACK PASS. THE BMI-S-202-C COVER (SH2) IS
+B4. SH1 IS A TWO-PIECE SHIELD. THE SMS-202-F FRAME IS
+    REFLOWED IN THE BACK PASS. THE SMS-202-C COVER (SH2) IS
     NOT FITTED UNTIL B5 AND B7 ARE DONE. WHILE THE COVER IS
     OFF, INSPECT THE PARTS INSIDE THE FRAME (0402 TOMBSTONES,
-    U5, U12, U13, FL1-FL3).
+    U5, U12, U13, FL1-FL3). FRAME AND COVER ARE BOTH LEADER
+    TECH: DO NOT PAIR EITHER WITH A LAIRD BMI-S-202 PART (THE
+    TWO MAKERS' COVERS ARE DIFFERENT SIZES).
 
 B5. AE1 (25 mm GNSS PATCH, FRONT, 18 g) IS FITTED BY HAND
     AFTER BOTH PASSES: PIN AND ADHESIVE MOUNT. ITS 0.8 mm PIN
@@ -239,14 +241,17 @@ models). The patch antenna is the exception at 18 g, which is why it is hand-fit
 **B4, B5, B7 — the two-piece shield exists for the patch pin.** AE1's pin is soldered on the back,
 2.4 mm inside the shield. A one-piece lid would seal that joint, the tuning pads and the L5
 amplifier's input before they could be made or checked. The frame goes on in the reflow; the cover
-goes on by hand once the pin is soldered and the front end is tuned. The project's 3D model assumes
-a 1 mm lip on the frame, which would leave the 2.2 mm pad only about 0.135 mm clear of the window;
-Laird does not draw the lip, so measure a real frame first (Still open).
+goes on by hand once the pin is soldered and the front end is tuned. Leader Tech's SMS-202 drawing
+puts the frame's window edge 0.99 mm in from its outside face, which leaves the 2.2 mm pad about
+0.35 mm clear of the window; the pick-up bridge's arms run on the frame's centerlines, 2.7 mm from
+the pad. Those are drawing figures, not a measured frame (Still open). The Laird BMI-S-202-F used
+until 2026-12-02 has no drawing of its top: the 3D model's assumed 1 mm lip left only 0.135 mm.
 
 **B8 — C130 stands clear of the shield.** Lying down, its can covered the shield, so the cover
 could not come off while C130 was fitted. Standing on its own two holes in the TPU support, it sits
 2.0 mm over the low parts round the holes (C6 at 1.33 mm is the tallest) and 0.30 mm outside the
-cover's outline. `c130-support/README.md` has the fit check against the board's 3D export, and the
+cover outline the fit check models (SH1's 17.8 mm courtyard plus 0.23 mm), so about 0.9 mm from the
+17.07 mm SMS-202-C itself. `c130-support/README.md` has the fit check against the board's 3D export, and the
 board's C130 3D model shows it standing. The price is height: the back grows from J2's 12.8 mm to
 14.0 mm, or 15.5 mm at the can's length tolerance.
 
@@ -254,8 +259,8 @@ board's C130 3D model shows it standing. The price is height: the back grows fro
 
 ## Still open
 
-- **Frame window against the patch pin pad (B5).** Measure the BMI-S-202-F frames on the PX100
-  carrier V2 before buying. The 0.135 mm figure comes from the 3D model's assumed 1 mm lip.
+- **Frame window against the patch pin pad (B5).** Leader Tech's drawing leaves the 2.2 mm pad
+  about 0.35 mm clear of the SMS-202-F's window edge. Check it on a real frame before buying reels.
 - **J8 paste apertures (B6).** The shared `Footprints:CON-SMA-EDGE-S` footprint pastes all five
   pads, two of them on the face opposite the connector. Strip them in the library or give this
   board its own variant, then drop the masking instruction.
