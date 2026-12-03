@@ -286,11 +286,13 @@ TEST(BsBoardMapV5, Ina230CalIsExactAndInRange) {
     EXPECT_GT(0.08192 / config::CELL_INA230_SHUNT_OHM, 1.0);
 }
 
-// The divider stays, as the fallback: same nets as V1.
-TEST(BsBoardMapV5, KeepsTheDividerAsTheFallback) {
-    EXPECT_EQ(config::BATT_VSENSE_GPIO, 1);
-    EXPECT_FLOAT_EQ(config::BATT_VSENSE_DIVIDER, 2.0f);
-    EXPECT_EQ(config::BATT_VSENSE_ATTEN_DB, 12);
+// No divider since 2026-12-02: R44, R46 and C30 are off the board and GPIO1
+// (pad 6) is a no-connect, so the firmware must not read it. The INA230 is
+// the cell's only source.
+TEST(BsBoardMapV5, HasNoCellDividerTheIna230ReadsTheCell) {
+    EXPECT_EQ(config::BATT_VSENSE_GPIO, -1);
+    EXPECT_TRUE(config::HAS_CELL_INA230);
+    EXPECT_FALSE(config::HAS_FUEL_GAUGE);
 }
 
 #else  // V1 / V2 — gauged boards
@@ -341,12 +343,13 @@ TEST(BsBoardMapAll, CellIna230OnlyOnAGaugelessBoardWithABus) {
 }
 
 // True on every board: the two must agree, or main.cpp's `if constexpr`
-// selects a path the hardware cannot serve.
+// selects a path the hardware cannot serve. A gauge-less board needs a
+// divider or the cell INA230 (the Tinker-Base V2 has only the INA230).
 TEST(BsBoardMapAll, GaugeFlagAndDividerAreConsistent) {
     if (config::HAS_FUEL_GAUGE) {
         EXPECT_EQ(config::BATT_VSENSE_GPIO, -1);
     } else {
-        EXPECT_GE(config::BATT_VSENSE_GPIO, 0)
-            << "no gauge AND no divider would leave the battery unreadable";
+        EXPECT_TRUE(config::BATT_VSENSE_GPIO >= 0 || config::HAS_CELL_INA230)
+            << "no gauge, no divider AND no INA230 would leave the battery unreadable";
     }
 }
