@@ -1587,8 +1587,10 @@ _P(
     kind=KIND_ENUM,
     note=
         "Wire version of the snapshot struct: 2 four-channel pyro, 3 adds the board-to-rocket "
-        "orientation, 4 adds the sim_flight flag. All three are 224 bytes — later versions reclaimed "
-        "padding, so the version gates MEANING, not layout.",
+        "orientation, 4 adds the sim_flight flag, 5 puts the flight maxima (and, on the raw-GNSS "
+        "filter's images, the geoid separation) where the Euler angles were, 6 makes the height the "
+        "raw-GNSS filter's above the ellipsoid on its images. All are 224 bytes — later versions "
+        "reclaimed padding, so the version gates MEANING, not layout.",
     caution=
         "A constant per flight, so it plots as a flat line; it is here to explain why b2r_* and "
         "sim_flight are empty on an older log, not to be plotted.",

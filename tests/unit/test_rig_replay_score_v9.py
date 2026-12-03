@@ -544,5 +544,19 @@ class ScoreV9RunRulesTest(unittest.TestCase):
         r3 = score_run(self.d, "iono_old", console(self.cols, self.t_apo, self.t_land), self.files)
         self.assertIn("before the RIG REPLAY ionosphere line", r3["ionosphere"]["flag"])
 
+
+class ScoreV9RawLineTest(unittest.TestCase):
+    def test_the_5_s_raw_line_reads_with_and_without_the_far_count(self):
+        # #1626 N3: the line names the navigation filter's steps far from its seed since; older consoles have none
+        tail = (" | imu 486/s, step 552 us (max 2168) | epochs 747: applied 242, no time 504, idle 0, stale 3 | last: "
+                "11 meas, pr 0+0 rej, rr 11+0 rej, age 81 ms, build 20585 us, update 6019 us (max 43711/8588) | eph 11 "
+                "sats, 0 tracked without | from flight filter N 0.2 E 0.3 D 0.2 m | iono none (0 days) | pad survey 2 "
+                "settling, 0 corrected (rms 0.00 m), 0 used, raw puts the pad 0.0 m off (not vouched for) | busy 16.7% "
+                "of core 0 (wall: with preemption)")
+        for head in ("[RAWGNSS] running (starts 1, stops 0, last 0)", "[RAWGNSS] running (starts 1, stops 0, last 0, far 12)"):
+            m = score_v9.RX_RAW5.search(head + tail)
+            self.assertIsNotNone(m, head)
+            self.assertEqual(m.group(1, 2, 3, 4, 5), ("running", "1", "0", "0", "486"))
+
 if __name__ == "__main__":
     unittest.main()
