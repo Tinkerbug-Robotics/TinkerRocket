@@ -286,17 +286,23 @@ void RawGnssShadow::applyBaro(double t, uint8_t imu_flags)
     }
     // In flight, frozen: what was learned however short the pad was (a
     // sim's 5 s, a start just before launch), or with nothing learned -- a
-    // flight restored after a reboot -- this sample at the filter's own
-    // height. A restart in flight keeps what this boot learned (start(),
-    // #1795). A flight without the barometer has an unbounded vertical.
+    // flight restored after a reboot -- the pad's height its seed gave (the
+    // barometer reads above the pad), else this sample at the filter's own
+    // height. That height is the snapshot's when the restore could not rebase
+    // it on a barometer (main.cpp rawRestoreSeedReady): as old as the reboot,
+    // tens of meters to over 100 m under a drogue, and frozen in for the rest
+    // of the flight (#1626 N1). The hold-out is timed from the launch the seed
+    // gave, not from the restore. A restart in flight keeps what this boot
+    // learned (start(), #1795). A flight without the barometer has an
+    // unbounded vertical.
     if (in_flight && !baro_frozen_)
     {
         if (!baro_seen_)
-            baro_offset_ = ekf_.lla()[2] - h_baro;
+            baro_offset_ = restore_pad_ ? restore_pad_h_ : ekf_.lla()[2] - h_baro;
         baro_seen_ = true;
         baro_learn_s_ = std::fmax(baro_learn_s_, cfg_.baro_offset_min_s);
         baro_frozen_ = true;
-        baro_launch_t_ = t;
+        baro_launch_t_ = restore_launch_ ? restore_launch_t_ : t;
     }
     if (baro_learn_s_ < cfg_.baro_offset_min_s)
         return;                           // on the pad: not learned long enough yet
@@ -702,8 +708,12 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     }
     if (!running_)
     {
-        // from the pad; the navigation filter also from a restored flight
-        if (have_seed_ && (seed_.on_pad || (cfg_.primary && seed_.restore)))
+        // From the pad, on a tick that says ground; the navigation filter also
+        // from a restored flight. The seed comes once a second, so its on-pad
+        // flag can lag the launch by up to a second: from it a start in boost
+        // took the pad's velocity, about 0, and the vertical was short by the
+        // speed at the restart from there on (#1626 N3).
+        if (have_seed_ && ((seed_.on_pad && !(s.flags & kShadowInFlight)) || (cfg_.primary && seed_.restore)))
         {
             const double ts = static_cast<double>(unwrap32(seed_.time_us, time64_us)) * 1.0e-6;
             if (std::fabs(t - ts) <= cfg_.seed_max_age_s)
@@ -900,8 +910,20 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
         const double dd = lla[2] - seed_.lla[2];
         if (dn * dn + de * de + dd * dd > cfg_.pad_reset_m * cfg_.pad_reset_m)
         {
-            stop(kStopFar);
-            return;
+            // The navigation filter's seed is the receiver's fix at its init,
+            // never updated: with that fix 500 m off, the raw epochs pulling
+            // the filter to the truth stopped it, and it started again from
+            // the same fix, over and over (#1626 N3). Counted, not stopped. The
+            // shadow starts again from the flight filter's next seed.
+            if (cfg_.primary)
+            {
+                st_.far_steps++;
+            }
+            else
+            {
+                stop(kStopFar);
+                return;
+            }
         }
     }
 
@@ -940,6 +962,19 @@ void RawGnssShadow::start(double t)
     // magnetometer to settle.
     restored_ = cfg_.primary && !seed_.on_pad && seed_.restore;
     start_gen_ = seed_.start_gen;
+    // A reboot's restore: the pad's height and the launch (applyBaro), kept
+    // here because the seed is overwritten each second (#1626 N1)
+    restore_pad_ = restored_ && seed_.has_pad_height && std::isfinite(seed_.pad_height_m);
+    restore_pad_h_ = restore_pad_ ? seed_.pad_height_m : 0.0;
+    restore_launch_ = restored_ && seed_.has_since_launch && std::isfinite(seed_.since_launch_s)
+                      && seed_.since_launch_s >= 0.0f;
+    restore_launch_t_ = 0.0;
+    if (restore_launch_)
+    {
+        const double ts =
+            static_cast<double>(unwrap32(seed_.time_us, static_cast<int64_t>(t * 1.0e6))) * 1.0e-6;
+        restore_launch_t_ = ts - static_cast<double>(seed_.since_launch_s);
+    }
     fit_.reset();
     fit_ground_ = !restored_;
     fit_flight_ = false;

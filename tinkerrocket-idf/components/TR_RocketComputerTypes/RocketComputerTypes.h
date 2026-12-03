@@ -5017,12 +5017,20 @@ static_assert(sizeof(GuidanceTelemData) == 19, "GuidanceTelemData must be 19 byt
 struct __attribute__((packed)) FlightSnapshotData
 {
     static constexpr uint32_t MAGIC   = 0xF1A75A7E;  // distinct from old NVS magic (0xF1A7C0DE)
-    static constexpr uint8_t  VERSION = 5;           // v2: 4-channel pyro layout, no per-channel ARM
+    static constexpr uint8_t  VERSION = 6;           // v2: 4-channel pyro layout, no per-channel ARM
                                                      // v3: board→rocket orientation (b2r_*)
                                                      // v4: sim_flight flag (reclaimed from pad)
                                                      // v5: max_alt_m + max_speed_mps
                                                      //     (reclaimed from ekf_euler, same offsets;
                                                      //      size stays 224, meaning changes)
+                                                     // v6: layout unchanged; where the raw-GNSS
+                                                     //     filter is the navigation filter,
+                                                     //     ekf_pos_rrm[2] is its height above the
+                                                     //     ellipsoid (GpsInsEKF's was above the
+                                                     //     geoid). A v5 frame from an older image,
+                                                     //     still held by the OC across a reflash,
+                                                     //     is refused, not restored off by the
+                                                     //     geoid separation (#1626 K11)
 
     // --- Header ---
     uint32_t magic;
@@ -5154,12 +5162,14 @@ struct __attribute__((packed)) FlightSnapshotData
     // onward, because max_alt_m/max_speed_mps restart at 0 on boot.
     float    max_alt_m;           // v5 (was ekf_euler[0])
     float    max_speed_mps;       // v5 (was ekf_euler[1])
-    // v5 (was ekf_euler[2]). The mosaic-only image (TR_RAW_NAV_MOSAIC) writes
-    // the receiver's geoid separation here, m: its raw-GNSS filter keeps heights
+    // v5 (was ekf_euler[2]). Every image whose navigation filter is the
+    // raw-GNSS filter (TR_RAW_NAV_P4: the mosaic, the GNSS board, the PX1105R)
+    // writes the receiver's geoid separation here, m: that filter keeps heights
     // above the ellipsoid (ekf_pos_rrm[2] is one) and turns them to MSL with it,
     // and a reboot in flight may have no receiver to ask (a crash boot leaves
-    // the mosaic out). 0 = not recorded: every other image writes 0, and the
-    // restore then keeps whatever separation it has.
+    // the mosaic out). 0 = not recorded (GpsInsEKF's images, and the receivers
+    // that give heights with no separation): the restore then keeps whatever
+    // separation it has.
     float    reserved_v5;
 
     // Board→rocket quaternion ×10000 (v3) — authoritative rotation,

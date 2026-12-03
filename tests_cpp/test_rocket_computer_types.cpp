@@ -1669,7 +1669,10 @@ TEST(RocketComputerTypes, FlightSnapshotData_Layout) {
     // I2S frame size across FC + OC + mini. Exact-equality version gates in
     // both restore paths mean a v4 frame is refused, which is required here:
     // the same twelve bytes mean something different now.
-    EXPECT_EQ(FlightSnapshotData::VERSION, 5u);
+    // v6 (#1626 K11): the layout is v5's; ekf_pos_rrm[2] is the raw-GNSS
+    // filter's height above the ellipsoid where it is the navigation filter.
+    // The same gates refuse a v5 frame an older image left in the OC.
+    EXPECT_EQ(FlightSnapshotData::VERSION, 6u);
 
     EXPECT_EQ(offsetof(FlightSnapshotData, magic),               0u);
     EXPECT_EQ(offsetof(FlightSnapshotData, version),             4u);

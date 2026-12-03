@@ -4114,6 +4114,20 @@ static inline void rawShadowPublishSeed(uint32_t time_us, bool on_pad)
     // The navigation filter: where and how it starts (or the flight it
     // restores), its north and the field's size (raw_nav_adapter.h)
     ekf.startSeed(s);
+#if TR_RAW_NAV_P4
+    // A restored flight (#1626 N1): the barometer reads above the pad, so its
+    // offset is the pad's height -- the restored reference, turned by the
+    // restored separation, as rawRestoreSeedReady's rebase takes it: the
+    // height above the pad (less ref_alt_m) is then the barometer's own,
+    // whatever the reference -- and its hold-out is timed from the launch.
+    if (s.restore)
+    {
+        s.has_pad_height = 1;
+        s.pad_height_m = ref_alt_m + (double)ekf.geoidSeparation();
+        s.has_since_launch = 1;
+        s.since_launch_s = (float)(uint32_t)(now_ms - launch_time_millis) * 1e-3f;
+    }
+#endif
 #else
     double pos[3];
     float vel[3], q[4], wb[3];
@@ -4808,7 +4822,7 @@ static void rawShadowTask(void*)
                 de = (lla[1] - seed.lla[1]) * 6.371e6 * cos(seed.lla[0]);
                 dd = seed.lla[2] - lla[2];
             }
-            ESP_LOGI(TAG, "[RAWGNSS] %s (starts %lu, stops %lu, last %u) | imu %.0f/s, step %.0f us "
+            ESP_LOGI(TAG, "[RAWGNSS] %s (starts %lu, stops %lu, last %u, far %lu) | imu %.0f/s, step %.0f us "
                           "(max %lu) | epochs %lu: applied %lu, no time %lu, idle %lu, stale %lu | last: "
                           "%d meas, pr %d+%d rej, rr %d+%d rej, age %.0f ms, build %lu us, update %lu us "
                           "(max %lu/%lu) | eph %d sats, %d tracked without | from flight filter N %.1f E %.1f "
@@ -4816,7 +4830,7 @@ static void rawShadowTask(void*)
                           "%d used, raw puts the pad %.1f m off%s | busy %.1f%% of core 0 (wall: with preemption) "
                           "| log %lu, dropped %lu, ring drops %lu | internal heap %u B free, min %u B",
                      sh.running() ? "running" : "waiting", (unsigned long)st.starts,
-                     (unsigned long)st.stops, (unsigned)st.last_stop,
+                     (unsigned long)st.stops, (unsigned)st.last_stop, (unsigned long)st.far_steps,
                      (double)(st.imu - imu0) / win_s, step_avg, (unsigned long)st.step_us_max,
                      (unsigned long)st.epochs, (unsigned long)st.epochs_applied,
                      (unsigned long)st.epochs_untimed, (unsigned long)st.epochs_idle,
@@ -12429,11 +12443,18 @@ static void loop_fc()
 
 #if TR_RAW_GNSS_PRIMARY
             // #1600: the raw-GNSS filter's latest state, and the receiver's
-            // geoid separation its heights are turned by (raw_nav_adapter.h)
+            // geoid separation its heights are turned by (raw_nav_adapter.h).
+            // In flight it is the one the pad reference froze with (#1626 N1):
+            // the heights above the pad are measured against that reference,
+            // so a separation that moves after launch (the mosaic's own, as
+            // the rocket moves) moves them, and the snapshot's (a reboot's
+            // restore) is the flight's. Taken in flight only with none yet.
             RAW_NAV_WHEN(RAW_ON)
             {
                 float sep = 0.0f;
-                if (sensor_collector.getGNSSGeoidSeparation(sep)) ekf.setGeoidSeparation(sep);
+                if (sensor_collector.getGNSSGeoidSeparation(sep) &&
+                    (rocket_state != INFLIGHT || ekf.geoidSeparation() == 0.0f))
+                    ekf.setGeoidSeparation(sep);
                 ekf.refresh(time_us());
             }
 #endif

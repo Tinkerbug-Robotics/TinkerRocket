@@ -191,8 +191,10 @@ between the cell's + terminal and VCC, so it reads the cell's net current: charg
 the BQ21040 one way, the base station's draw the other. `bs_cell_current.h` turns its
 registers into the cell's own voltage (bus + shunt drop) and a current in the base
 station's convention, **positive when charging**, the same as the gauges'. The SoC is
-still the voltage curve's. If the INA230 does not answer, or has not finished its first
-2.25 s averaging window, the divider supplies the voltage and the current is NaN.
+still the voltage curve's. Its cell divider (R44, R46, C30) came off on 2026-12-02, so the
+INA230 is the only source: if it does not answer, or has not finished its first 2.25 s
+averaging window, the voltage, SoC and current are NaN. A board with a divider still
+falls back to it (`BATT_VSENSE_GPIO >= 0`).
 
 The superseded boards (flags 1, 2) carry a gauge — MAX17205G, BQ27Z746 or MAX17303, probed
 at runtime — and `maintainBatteryFets()` keeps the BQ27Z746's protection FETs enabled: it
