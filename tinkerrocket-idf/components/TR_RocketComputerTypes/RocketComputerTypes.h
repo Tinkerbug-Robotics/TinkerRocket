@@ -3786,8 +3786,9 @@ static constexpr uint8_t LORA_UPLINK_MSG     = 0xF9;  // OC→self: 13-byte LoRa
 
 // --- Pyro fault-current trip log record (PYRO_FAULT_TRIP_MSG payload) -------
 // #1553: OC self-emitted, two per trip, straight into the flight log. The OC
-// drops arm consent when the INA230 reads the pack over the trip limit while
-// consent is up — a shorted e-match or harness mid-pulse — and re-arms once
+// drops arm consent when the INA230 reads the pack over the trip limit, or
+// over a sustained-current tier for long enough, while consent is up — a
+// shorted e-match or harness mid-pulse — and re-arms once
 // the shorted channel's pulse is over (out_computer pyro_fault_trip_policy.h).
 // A channel that did nothing in flight leaves no other trace of why.
 //
@@ -3801,7 +3802,8 @@ typedef struct __attribute__((packed))
     uint16_t trip_index;    // 1 for the first trip this boot
     uint16_t held_ms;       // phase 2: how long consent was held low; 0 in phase 1
     uint8_t  reason;        // ArmConsentPolicy::Reason up at the trip: 1 fire test, 2 flight
-    uint8_t  source;        // 1 shunt poll, 2 INA_ALERT edge
+    uint8_t  source;        // 1 shunt poll, 2 INA_ALERT edge, 3 shunt poll on
+                            // sustained current (18 A x 2 or 11 A x 5 polls)
     uint8_t  phase;         // PYRO_FAULT_PHASE_* below
 } PyroFaultTripData;
 static_assert(sizeof(PyroFaultTripData) == 13, "PyroFaultTripData must be 13 bytes");

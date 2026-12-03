@@ -58,6 +58,11 @@ def test_decode_synthetic_payload():
     assert (clipped["reason_name"], clipped["source_name"], clipped["phase_name"]) == (
         "fire test", "INA_ALERT edge", "release")
 
+    # Source 3 (2026-12-02): the poll's sustained-current tiers, 11 A for 5 ms.
+    sustained = pfd.decode_pyro_fault_trip(trip(2, 8800, 3, 0, 2, 3, 1))
+    assert sustained["peak_a"] == 11.0
+    assert sustained["source_name"] == "shunt poll (sustained current)"
+
     assert pfd.decode_pyro_fault_trip(b"\x00" * 12) is None
     assert pfd.decode_pyro_fault_trip(b"\x00" * 14) is None
 

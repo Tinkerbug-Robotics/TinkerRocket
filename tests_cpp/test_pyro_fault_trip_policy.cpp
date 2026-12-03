@@ -2,18 +2,26 @@
 // harness shorted mid-pulse, then re-arms so a later channel can still fire.
 //
 // The load-bearing rows:
-//   - a hard short (60-115 A, which clips the INA230 at 40.96 A) always trips,
-//     and one or two channels firing together never do;
+//   - a hard short (60-115 A, which clips the INA230 at 40.96 A) always trips
+//     at once, and one or two channels firing together never reach 30 A;
+//   - a sustained short under 30 A (U9 self-biased, or a partial short) trips
+//     on 18 A for 2 polls or 11 A for 5, and one e-match on the bench's worst
+//     draw never does (design-review-2026-12-01, items 1 and 21);
 //   - the hold-off outlasts the FC's settle + pulse on the shorted channel,
 //     wherever in it the trip landed, and is pinned to the FC's own config.h;
 //   - after the hold-off consent comes back (the main still fires), unless the
-//     pack still reads over the limit; a dead INA230 never holds it low;
+//     pack still reads over the 11 A floor; a dead INA230 never holds it low;
+//   - the FC's gap between pulses outlasts the hold-off, pinned to its config.h;
 //   - while consent is up SOL owns the INA230's alert pin; #1409's function
 //     only gets it while consent is down;
 //   - where ALERT drives the hardware arm trip (Beetle V3, Mantis V11) no
 //     Mask/Enable word the OC writes carries CNVR, at boot, in the guard or
 //     outside it, and SOL is still armed in the guard;
-//   - a config that can put 3+ channels in Firing at once is flagged;
+//   - no config is flagged any more: the FC fires deployment channels one at a
+//     time and an air start's together;
+//   - while the FC's snapshot records an ascent channel (air start, staging)
+//     as started, the sustained tiers stand down, once per channel per flight
+//     and 400 ms at most; the 30 A limit stays;
 //   - after a stuck reading's release the poll leaves the pin alone, so consent
 //     is not chopped at the loop rate (#1757). OcPin below drives the pin the
 //     way main.cpp's poll task, loop_oc and the INA_ALERT ISR do.
@@ -25,6 +33,10 @@
 
 uint32_t fcPyroArmSettleMs();      // pyro_timing_fc.cpp
 uint32_t fcPyroFireDurationMs();
+uint32_t fcPyroPulseGapMs();
+uint32_t fcPyroMaxPulseWaitMs();
+uint8_t  fcSnapNotStarted();
+uint8_t  fcSnapStarted();
 
 using namespace PyroFaultTrip;
 
@@ -68,7 +80,7 @@ TEST(PyroFaultTripThreshold, OneOrTwoChannelsFiringNeverTrip) {
     EXPECT_FALSE(overLimit(-32768));
 }
 
-TEST(PyroFaultTripThreshold, ThreeChannelsCanTripWhichIsWhyTheWarningExists) {
+TEST(PyroFaultTripThreshold, ThreeChannelsWouldReachTheInstantLimit) {
     const float board = kBoardDrawMilliA / 1000.0f;
     const float match = kChannelDrawMilliA / 1000.0f;
     EXPECT_TRUE(overLimit(amps(board + 3.0f * match)));
@@ -94,6 +106,26 @@ TEST(PyroFaultTripTiming, MirrorsTheFlightComputersFireTiming) {
     EXPECT_EQ(kFcFireMs, fcPyroFireDurationMs())
         << "flight_computer config.h PYRO_FIRE_DURATION_MS changed: update kFcFireMs "
            "(the hold-off must outlast the pulse)";
+    EXPECT_EQ(kFcPulseGapMs, fcPyroPulseGapMs())
+        << "flight_computer config.h PYRO_PULSE_GAP_MS changed: update kFcPulseGapMs "
+           "(the gap must outlast the hold-off)";
+}
+
+TEST(PyroFaultTripTiming, TheAscentLiftReadsTheFlightComputersSnapshot) {
+    EXPECT_EQ(kFcMaxPulseWaitMs, fcPyroMaxPulseWaitMs())
+        << "pyro_restore_policy.h kMaxPulseWaitMs changed: update kFcMaxPulseWaitMs "
+           "(the lift must outlast the settle's wait and the pulse)";
+    EXPECT_EQ(kSnapNotStarted, fcSnapNotStarted());
+    EXPECT_EQ(kSnapStarted, fcSnapStarted())
+        << "pyro_restore_policy.h kStarted changed: the OC would never see an ascent pulse";
+    EXPECT_GE(kAscentLiftMs, kFcMaxPulseWaitMs + kFcFireMs);
+}
+
+TEST(PyroFaultTripTiming, TheNextPulseStartsAfterATripsHoldOff) {
+    // A trip lands during a pulse (a short draws only while FIRE is high), so
+    // at the latest as the pulse ends. Its hold-off is over before the FC
+    // starts the next channel's settle, so that channel finds consent up.
+    EXPECT_GT(kFcPulseGapMs, kHoldOffMs);
 }
 
 TEST(PyroFaultTripTiming, HoldOffOutlastsTheWholePulseWhereverTheTripLands) {
@@ -170,13 +202,29 @@ TEST(PyroFaultTripRearm, HeldForTheHoldOffThenReleased) {
     EXPECT_TRUE(pinHigh(true, s.holding)) << "the main must still be able to fire";
 }
 
-TEST(PyroFaultTripRearm, DoesNotReArmWhileThePackStillReadsOverTheLimit) {
+TEST(PyroFaultTripRearm, DoesNotReArmWhileThePackStillReadsOverTheFloor) {
     State s;
     onOverLimit(s, 0, 32767, kFlight, Source::Poll);
     EXPECT_TRUE(stillHolding(s, kHoldOffMs, reading(35.0f)));
     EXPECT_TRUE(stillHolding(s, kMaxHoldMs - 1, reading(41.0f)));
-    EXPECT_FALSE(stillHolding(s, kMaxHoldMs - 1, reading(29.0f)));
-    EXPECT_FALSE(s.implausible) << "it came back under the limit: a real trip";
+    EXPECT_TRUE(stillHolding(s, kMaxHoldMs - 1, reading(29.0f)))
+        << "under the instant limit but over the sustained floor: still holds";
+    EXPECT_TRUE(stillHolding(s, kMaxHoldMs - 1, reading(11.0f)));
+    EXPECT_FALSE(stillHolding(s, kMaxHoldMs - 1, reading(10.9f)));
+    EXPECT_FALSE(s.implausible) << "it came back under the floor: a real trip";
+}
+
+// A reading stuck between the floor and the limit is no more the fire loop
+// than one stuck over the limit: let go at kMaxHoldMs, and the poll's tiers
+// stand down on it, or they would start a fresh trip a few polls later.
+TEST(PyroFaultTripRearm, AReadingStuckUnderTheLimitButOverTheFloorLetsGoToo) {
+    State s;
+    ASSERT_TRUE(onOverLimit(s, 0, amps(15.0f), kFlight, Source::Sustained));
+    EXPECT_TRUE(stillHolding(s, kMaxHoldMs - 1, reading(15.0f)));
+    EXPECT_FALSE(stillHolding(s, kMaxHoldMs, reading(15.0f)));
+    EXPECT_TRUE(s.implausible);
+    EXPECT_FALSE(onOverLimit(s, kMaxHoldMs + 5, amps(15.0f), kFlight, Source::Sustained));
+    EXPECT_EQ(s.trips, 1u);
 }
 
 // V10 pre-flight review (2026-11-18): past the hold-off U9 is open, so a
@@ -301,17 +349,17 @@ TEST(PyroFaultTripPoll, OverLimitSeenDropsExactlyWhileATripHolds) {
     // Every state the poll or an edge can meet: the pin drops iff a trip holds after it.
     for (int implausible = 0; implausible < 2; ++implausible)
         for (int holding = 0; holding < 2; ++holding)
-            for (Source src : {Source::Poll, Source::Alert})
+            for (Source src : {Source::Poll, Source::Alert, Source::Sustained})
             {
                 State s;
                 s.implausible = implausible != 0;
                 if (holding) { s.holding = true; s.current.at_ms = 0; }
                 const OverLimit r = overLimitSeen(s, 10, 32767, kFlight, src);
                 EXPECT_EQ(r.drop_pin, s.holding);
-                EXPECT_EQ(r.drop_pin, holding || !(implausible && src == Source::Poll))
+                EXPECT_EQ(r.drop_pin, holding || !(implausible && src != Source::Alert))
                     << "implausible=" << implausible << " holding=" << holding
                     << " src=" << (int)src;
-                EXPECT_EQ(r.started, !holding && !(implausible && src == Source::Poll));
+                EXPECT_EQ(r.started, !holding && !(implausible && src != Source::Alert));
             }
 }
 
@@ -359,6 +407,146 @@ TEST(PyroFaultTripPoll, AReadingUnderTheLimitMakesThePollTripAgain) {
     const OverLimit r = pollShunt(s, latest, edge, true, 32767, kMaxHoldMs + 2, kFlight);
     EXPECT_TRUE(r.started);
     EXPECT_TRUE(r.drop_pin);
+}
+
+// ---------------------------------------------------------------------------
+// Sustained current (design-review-2026-12-01, items 1 and 21)
+// ---------------------------------------------------------------------------
+//
+// Most shorts on a real 2S pack settle at 11-30 A (U9 self-biased, or a
+// partial short with U9 fully on) and never reach the 30 A limit. The poll
+// cuts them on 18 A for 2 consecutive polls or 11 A for 5.
+
+namespace {
+// n polls of `a` amps from t0, 1 ms apart; what the last one returned.
+OverLimit pollRun(State& s, Reading& latest, float a, int n, uint32_t t0)
+{
+    bool edge = false;
+    OverLimit r;
+    for (int i = 0; i < n; ++i)
+        r = pollShunt(s, latest, edge, true, amps(a), t0 + (uint32_t)i, kFlight);
+    return r;
+}
+}  // namespace
+
+TEST(PyroFaultTripSustained, EighteenAmpsHeldTwoMsTrips) {
+    State s; Reading latest;
+    EXPECT_FALSE(pollRun(s, latest, 18.0f, 1, 1000).started);
+    EXPECT_EQ(s.trips, 0u);
+    const OverLimit r = pollRun(s, latest, 18.0f, 1, 1001);
+    EXPECT_TRUE(r.started);
+    EXPECT_TRUE(r.drop_pin);
+    EXPECT_EQ(s.last.source, (uint8_t)Source::Sustained);
+    EXPECT_EQ(s.last.at_ms, 1001u);
+    EXPECT_EQ(s.last.peak_counts, amps(18.0f));
+}
+
+TEST(PyroFaultTripSustained, ElevenAmpsHeldFiveMsTrips) {
+    State s; Reading latest;
+    EXPECT_FALSE(pollRun(s, latest, 11.0f, 4, 1000).started);
+    EXPECT_EQ(s.trips, 0u);
+    const OverLimit r = pollRun(s, latest, 11.0f, 1, 1004);
+    EXPECT_TRUE(r.started);
+    EXPECT_TRUE(r.drop_pin);
+    EXPECT_EQ(s.last.source, (uint8_t)Source::Sustained);
+    EXPECT_EQ(s.last.at_ms, 1004u);
+}
+
+TEST(PyroFaultTripSustained, JustUnderTheHighTierWaitsForTheFifthPoll) {
+    State s; Reading latest;
+    EXPECT_FALSE(pollRun(s, latest, 17.9f, 4, 1000).started);
+    EXPECT_TRUE(pollRun(s, latest, 17.9f, 1, 1004).started);
+}
+
+TEST(PyroFaultTripSustained, JustUnderTheFloorNeverTrips) {
+    State s; Reading latest;
+    pollRun(s, latest, 10.9f, 10000, 1000);
+    EXPECT_EQ(s.trips, 0u);
+    EXPECT_FALSE(s.holding);
+}
+
+TEST(PyroFaultTripSustained, ASampleUnderTheFloorRestartsTheRun) {
+    State s; Reading latest;
+    pollRun(s, latest, 12.0f, 4, 1000);
+    pollRun(s, latest, 5.0f, 1, 1004);
+    EXPECT_FALSE(pollRun(s, latest, 12.0f, 4, 1005).started) << "the run restarted at 1005";
+    EXPECT_TRUE(pollRun(s, latest, 12.0f, 1, 1009).started);
+}
+
+TEST(PyroFaultTripSustained, AFailedReadRestartsTheRun) {
+    // A missing measurement never counts toward holding consent low.
+    State s; Reading latest; bool edge = false;
+    pollRun(s, latest, 12.0f, 4, 1000);
+    EXPECT_FALSE(pollShunt(s, latest, edge, false, 0, 1004, kFlight).started);
+    EXPECT_FALSE(pollRun(s, latest, 12.0f, 4, 1005).started);
+    EXPECT_TRUE(pollRun(s, latest, 12.0f, 1, 1009).started);
+}
+
+TEST(PyroFaultTripSustained, ADipUnderTheHighTierRestartsOnlyThatRun) {
+    // 18, 12, 18, 12, 18: never two 18 A polls in a row, but five over 11 A.
+    State s; Reading latest;
+    EXPECT_FALSE(pollRun(s, latest, 18.0f, 1, 1000).started);
+    EXPECT_FALSE(pollRun(s, latest, 12.0f, 1, 1001).started);
+    EXPECT_FALSE(pollRun(s, latest, 18.0f, 1, 1002).started);
+    EXPECT_FALSE(pollRun(s, latest, 12.0f, 1, 1003).started);
+    EXPECT_TRUE(pollRun(s, latest, 18.0f, 1, 1004).started);
+}
+
+TEST(PyroFaultTripSustained, ARunDoesNotCarryOverATrip) {
+    // Four polls at 12 A, then a hard short: one instant trip. After the
+    // release a 12 A poll starts a new run; it is not the fifth.
+    State s; Reading latest;
+    pollRun(s, latest, 12.0f, 4, 1000);
+    ASSERT_TRUE(pollRun(s, latest, 41.0f, 1, 1004).started);
+    EXPECT_EQ(s.last.source, (uint8_t)Source::Poll);
+    pollRun(s, latest, 0.5f, 1, 1005);
+    ASSERT_FALSE(stillHolding(s, 1004 + kHoldOffMs, latest));
+    EXPECT_FALSE(pollRun(s, latest, 12.0f, 4, 1004 + kHoldOffMs + 1).started);
+    EXPECT_EQ(s.trips, 1u);
+}
+
+TEST(PyroFaultTripSustained, NoRunCountsWhileATripHolds) {
+    // Readings over the floor inside the hold-off raise the event's peak and
+    // nothing else; a run starts only once the trip has let go.
+    State s; Reading latest;
+    ASSERT_TRUE(pollRun(s, latest, 41.0f, 1, 1000).started);
+    pollRun(s, latest, 20.0f, 100, 1001);
+    EXPECT_EQ(s.run_high, 0);
+    EXPECT_EQ(s.run_low, 0);
+    EXPECT_EQ(s.trips, 1u);
+}
+
+TEST(PyroFaultTripSustained, ResetRunsStartsBothAfresh) {
+    State s; Reading latest;
+    pollRun(s, latest, 18.5f, 1, 1000);
+    EXPECT_EQ(s.run_high, 1);
+    EXPECT_EQ(s.run_low, 1);
+    resetRuns(s);   // main.cpp's pyroFaultGuard, whenever the guard changes
+    EXPECT_EQ(s.run_high, 0);
+    EXPECT_EQ(s.run_low, 0);
+    EXPECT_FALSE(pollRun(s, latest, 18.5f, 1, 1001).started);
+}
+
+TEST(PyroFaultTripSustained, AnImplausibleReadingStandsTheTiersDownToo) {
+    // After a stuck reading's release (#1757) a reading over the floor trips
+    // nothing and leaves the pin alone, however long it lasts; the runs
+    // saturate rather than wrap. A reading under the floor makes the
+    // measurement the pack's again, and the tiers count afresh.
+    State s = releasedImplausible();
+    Reading latest; bool edge = false;
+    for (uint32_t t = 0; t < 1000; ++t)
+    {
+        const OverLimit r =
+            pollShunt(s, latest, edge, true, amps(15.0f), kMaxHoldMs + 1 + t, kFlight);
+        EXPECT_FALSE(r.started);
+        EXPECT_FALSE(r.drop_pin);
+    }
+    EXPECT_EQ(s.run_low, 0xFF);
+    EXPECT_EQ(s.trips, 1u);
+    pollRun(s, latest, 1.0f, 1, kMaxHoldMs + 2000);
+    EXPECT_FALSE(s.implausible);
+    EXPECT_FALSE(pollRun(s, latest, 12.0f, 4, kMaxHoldMs + 2001).started);
+    EXPECT_TRUE(pollRun(s, latest, 12.0f, 1, kMaxHoldMs + 2005).started);
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +751,76 @@ TEST(PyroFaultTripPin, AFailedInaNeverTouchesThePin) {
     EXPECT_TRUE(oc.level);
 }
 
+TEST(PyroFaultTripPin, OneEmatchAtTheBenchsWorstDrawNeverTrips) {
+    // The bench's worst e-match (9.6 A) over the V10's measured median board
+    // draw (1.3 A, 11-21 flight), for the whole 200 ms pulse.
+    const float legit = kChannelDrawMilliA / 1000.0f + 1.3f;
+    ASSERT_LT(amps(legit), kSustainLowCounts);
+    for (uint32_t loop_ms : {1u, 5u})
+        for (bool loop_first : {true, false})
+        {
+            OcPin oc;
+            drive(oc, 3000, loop_ms, 0, loop_first, [legit](uint32_t t) -> int32_t {
+                return (t >= 1000 && t < 1200) ? amps(legit) : amps(1.3f);
+            });
+            EXPECT_EQ(oc.s.trips, 0u);
+            EXPECT_EQ(oc.drops, 0);
+            EXPECT_TRUE(oc.level);
+        }
+}
+
+TEST(PyroFaultTripPin, AShortUnderThirtyAmpsIsCutAndTheMainStillFires) {
+    // The drogue's harness shorts and U9 holds it at 14 A (the V10 and the
+    // Beetle V2, which have no desat latch); it draws only while consent is
+    // up. Cut on the fifth poll, consent back after the hold-off, and the
+    // main's e-match then fires clean at the bench's worst draw.
+    for (uint32_t loop_ms : {1u, 5u})
+        for (bool loop_first : {true, false})
+        {
+            OcPin oc;
+            const PinRun r = drive(oc, 3000, loop_ms, 0, loop_first, [&oc](uint32_t t) -> int32_t {
+                if (t >= 1000 && t < 1200) return oc.level ? amps(14.0f) : amps(1.3f);
+                if (t >= 2000 && t < 2200) return amps(10.9f);
+                return amps(1.3f);
+            });
+            SCOPED_TRACE(::testing::Message() << "loop " << loop_ms << " ms"
+                                              << (loop_first ? ", loop first" : ", poll first"));
+            EXPECT_EQ(oc.s.trips, 1u);
+            EXPECT_EQ(oc.s.last.source, (uint8_t)Source::Sustained);
+            EXPECT_EQ(oc.s.last.at_ms, 1004u) << "5 ms of 14 A";
+            EXPECT_FALSE(oc.s.implausible);
+            EXPECT_GE(r.released_at, 1004u + kHoldOffMs);
+            EXPECT_LT(r.released_at, 1004u + kHoldOffMs + loop_ms);
+            EXPECT_EQ(r.high_ms_while_held, 0);
+            EXPECT_EQ(oc.drops, 1);
+            EXPECT_TRUE(oc.level);
+        }
+}
+
+TEST(PyroFaultTripPin, AReadingStuckUnderTheLimitNoLongerChopsConsentEither) {
+    // A failed INA230 or sense joint that reads 15 A from t = 1 s on: one
+    // sustained trip, held to kMaxHoldMs, then consent stays up.
+    for (uint32_t loop_ms : {1u, 2u, 5u, 10u})
+        for (uint32_t phase = 0; phase < loop_ms; ++phase)
+            for (bool loop_first : {true, false})
+            {
+                OcPin oc;
+                const PinRun r = drive(oc, 4000, loop_ms, phase, loop_first,
+                                  [](uint32_t t) -> int32_t { return t >= 1000 ? amps(15.0f) : amps(0.5f); });
+                SCOPED_TRACE(::testing::Message() << "loop " << loop_ms << " ms, phase " << phase
+                                                  << (loop_first ? ", loop first" : ", poll first"));
+                EXPECT_EQ(oc.s.trips, 1u);
+                EXPECT_TRUE(oc.s.implausible);
+                EXPECT_GE(r.released_at, 1004u + kMaxHoldMs);
+                EXPECT_LT(r.released_at, 1004u + kMaxHoldMs + loop_ms);
+                EXPECT_EQ(r.high_ms_while_held, 0);
+                EXPECT_EQ(r.drops_after_release, 0) << "consent chopped after the release";
+                EXPECT_EQ(r.low_ms_after_release, 0);
+                EXPECT_EQ(oc.drops, 1);
+                EXPECT_TRUE(oc.level);
+            }
+}
+
 // ---------------------------------------------------------------------------
 // INA230 configuration
 // ---------------------------------------------------------------------------
@@ -742,7 +1000,139 @@ TEST(PyroFaultTripArmTrip, BoardsWithoutTheTripWriteWhatTheyAlwaysHave) {
 }
 
 // ---------------------------------------------------------------------------
-// The concurrency warning
+// Air start and staging: the tiers stand down (owner rule 2026-12-02)
+// ---------------------------------------------------------------------------
+//
+// An air start's igniters light together. Two J-Tek e-matches and the board
+// draw 11-25 A (modeled), inside both tiers, so while the FC's snapshot
+// records an ascent channel as started the tiers do not count. The 30 A limit
+// does.
+
+namespace {
+// n polls of `a` amps from t0, 1 ms apart, with the lift's verdict each poll.
+OverLimit pollLifted(State& s, Reading& latest, AscentLift& l, float a, int n, uint32_t t0)
+{
+    bool edge = false;
+    OverLimit r;
+    for (int i = 0; i < n; ++i)
+    {
+        const uint32_t t = t0 + (uint32_t)i;
+        r = pollShunt(s, latest, edge, true, amps(a), t, kFlight, !tiersLifted(l, t));
+    }
+    return r;
+}
+constexpr uint8_t kCh1 = 1u << 0, kCh2 = 1u << 1, kCh3 = 1u << 2, kCh4 = 1u << 3;
+}  // namespace
+
+TEST(PyroFaultTripAscentLift, AnAirStartPairFiresThroughWithTheTiersDown) {
+    // Channels 1 and 2 started (the #1760 snapshot, before the FETs turn on):
+    // 10 ms settle, then 200 ms of a pair at 14 A plus 5.5 A of board.
+    State s; Reading latest; AscentLift l;
+    EXPECT_EQ(ascentSnapshot(l, kCh1 | kCh2, kCh3 | kCh4, 1000), kCh1 | kCh2);
+    pollLifted(s, latest, l, 1.5f, 10, 1000);
+    pollLifted(s, latest, l, 19.5f, 200, 1010);
+    EXPECT_EQ(s.trips, 0u) << "the tiers would have cut it at 1011";
+    EXPECT_FALSE(s.holding);
+}
+
+TEST(PyroFaultTripAscentLift, WithoutTheLiftThePairIsCut) {
+    State s; Reading latest; AscentLift l;
+    pollLifted(s, latest, l, 19.5f, 200, 1010);
+    EXPECT_EQ(s.trips, 1u);
+    EXPECT_EQ(s.last.source, (uint8_t)Source::Sustained);
+    EXPECT_EQ(s.last.at_ms, 1011u);
+}
+
+TEST(PyroFaultTripAscentLift, TheLimitStillTripsAHardShort) {
+    State s; Reading latest; AscentLift l;
+    ascentSnapshot(l, kCh1, 0, 1000);
+    const OverLimit r = pollLifted(s, latest, l, 35.0f, 1, 1012);
+    EXPECT_TRUE(r.started);
+    EXPECT_TRUE(r.drop_pin);
+    EXPECT_EQ(s.last.source, (uint8_t)Source::Poll);
+}
+
+TEST(PyroFaultTripAscentLift, TheLiftEndsAfterItsWindow) {
+    // An FC that reports the channel started for ever, or a lost snapshot:
+    // the tiers are back kAscentLiftMs after the lift began.
+    State s; Reading latest; AscentLift l;
+    ascentSnapshot(l, kCh1, 0, 1000);
+    AscentLift probe = l;   // tiersLifted() clears a lift past its window
+    EXPECT_TRUE(tiersLifted(probe, 1000 + kAscentLiftMs - 1));
+    EXPECT_FALSE(tiersLifted(probe, 1000 + kAscentLiftMs));
+    pollLifted(s, latest, l, 14.0f, (int)kAscentLiftMs, 1000);
+    EXPECT_EQ(s.trips, 0u);
+    pollLifted(s, latest, l, 14.0f, 5, 1000 + kAscentLiftMs);
+    EXPECT_EQ(s.trips, 1u) << "a 14 A short past the window is cut on the 5th poll";
+    EXPECT_EQ(s.last.at_ms, 1000 + kAscentLiftMs + 4);
+}
+
+TEST(PyroFaultTripAscentLift, LaterSnapshotsOfTheSameChannelDoNotExtendIt) {
+    AscentLift l;
+    EXPECT_EQ(ascentSnapshot(l, kCh1, kCh2 | kCh3 | kCh4, 1000), kCh1);
+    for (uint32_t t = 1100; t < 2000; t += 100)
+        EXPECT_EQ(ascentSnapshot(l, kCh1, kCh2 | kCh3 | kCh4, t), 0u);
+    EXPECT_FALSE(tiersLifted(l, 1000 + kAscentLiftMs));
+}
+
+TEST(PyroFaultTripAscentLift, ItEndsOnTheFirstSnapshotWithNoAscentChannelStarted) {
+    AscentLift l;
+    ascentSnapshot(l, kCh1 | kCh2, 0, 1000);
+    EXPECT_TRUE(tiersLifted(l, 1100));
+    ascentSnapshot(l, 0, 0, 1230);   // the pair reads fired
+    EXPECT_FALSE(tiersLifted(l, 1231));
+}
+
+TEST(PyroFaultTripAscentLift, TheNextGroupGetsItsOwnLift) {
+    // Opposing pairs: channels 1+3, then 2+4 470 ms later.
+    AscentLift l;
+    ascentSnapshot(l, kCh1 | kCh3, kCh2 | kCh4, 1000);
+    ascentSnapshot(l, 0, kCh2 | kCh4, 1300);
+    EXPECT_FALSE(tiersLifted(l, 1301));
+    EXPECT_EQ(ascentSnapshot(l, kCh2 | kCh4, 0, 1470), kCh2 | kCh4);
+    EXPECT_TRUE(tiersLifted(l, 1471));
+}
+
+TEST(PyroFaultTripAscentLift, AChannelGetsItsLiftBackOnlyWhenItReadsNotStarted) {
+    // The next flight (or the bench's sim before it) starts every channel at 0.
+    AscentLift l;
+    ascentSnapshot(l, kCh1, 0, 1000);
+    ascentSnapshot(l, 0, 0, 1300);                      // fired
+    EXPECT_EQ(ascentSnapshot(l, kCh1, 0, 1400), 0u);    // started again, same flight: no
+    EXPECT_FALSE(tiersLifted(l, 1401));
+    ascentSnapshot(l, 0, kCh1, 60000);                  // a new flight
+    EXPECT_EQ(ascentSnapshot(l, kCh1, 0, 61000), kCh1);
+    EXPECT_TRUE(tiersLifted(l, 61001));
+}
+
+TEST(PyroFaultTripAscentLift, NoRunCountsThroughTheLift) {
+    // Four polls at 12 A before the lift, then the lift: the run does not
+    // resume after it, so one 12 A poll past the window trips nothing.
+    State s; Reading latest; AscentLift l;
+    pollLifted(s, latest, l, 12.0f, 4, 1000);
+    ascentSnapshot(l, kCh1, 0, 1004);
+    pollLifted(s, latest, l, 12.0f, 10, 1004);
+    ascentSnapshot(l, 0, 0, 1014);
+    EXPECT_FALSE(pollLifted(s, latest, l, 12.0f, 1, 1015).started);
+    EXPECT_EQ(s.trips, 0u);
+}
+
+TEST(PyroFaultTripAscentLift, ItIsWrapSafe) {
+    AscentLift l;
+    ascentSnapshot(l, kCh1, 0, 0xFFFFFFFFu - 100u);
+    EXPECT_TRUE(tiersLifted(l, 200u));                  // 301 ms on
+    EXPECT_FALSE(tiersLifted(l, kAscentLiftMs - 101u)); // 400 ms on
+}
+
+TEST(PyroFaultTripAscentLift, ARecoverySnapshotNeverLifts) {
+    // started holds ascent channels only; a drogue in its pulse is not one.
+    AscentLift l;
+    EXPECT_EQ(ascentSnapshot(l, 0, kCh2 | kCh3 | kCh4, 1000), 0u);
+    EXPECT_FALSE(tiersLifted(l, 1001));
+}
+
+// ---------------------------------------------------------------------------
+// Coinciding triggers (the concurrency warning until 2026-12-02)
 // ---------------------------------------------------------------------------
 
 TEST(PyroFaultTripConcurrency, NothingEnabledIsZero) {
@@ -764,11 +1154,23 @@ TEST(PyroFaultTripConcurrency, RedundantPairIsTwoAndCleared) {
     EXPECT_FALSE(concurrencyWarning(maxConcurrentChannels(c)));
 }
 
-TEST(PyroFaultTripConcurrency, ThreeOnOneTriggerIsWarned) {
+TEST(PyroFaultTripConcurrency, ThreeOnOneTriggerAreCountedButNoLongerWarned) {
+    // Until 2026-12-02 this was the warning's case. The FC now fires the three
+    // recovery channels in turn, so nothing is ever in Firing with another:
+    // telemetry's "pfo" reads 0 and the console only notes the delay.
     const ChannelCfg c[4] = { ch(true, kModeTime, 2.0f), ch(true, kModeTime, 2.0f),
                               ch(true, kModeTime, 2.0f), ch(true, kModeAltitude, 150.0f) };
     EXPECT_EQ(maxConcurrentChannels(c), 3u);
-    EXPECT_TRUE(concurrencyWarning(maxConcurrentChannels(c)));
+    EXPECT_FALSE(concurrencyWarning(maxConcurrentChannels(c)));
+    for (uint8_t n = 0; n <= 4; ++n) EXPECT_FALSE(concurrencyWarning(n));
+}
+
+TEST(PyroFaultTripConcurrency, QueuedChannelsFireSettlePulseAndGapApart) {
+    EXPECT_EQ(queuedDelayMs(0), 0u);
+    EXPECT_EQ(queuedDelayMs(1), 0u);
+    EXPECT_EQ(queuedDelayMs(2), kFcArmSettleMs + kFcFireMs + kFcPulseGapMs);
+    EXPECT_EQ(queuedDelayMs(2), 470u);
+    EXPECT_EQ(queuedDelayMs(4), 3u * 470u);
 }
 
 TEST(PyroFaultTripConcurrency, AllFourOnOneAltitudeIsFour) {
@@ -800,6 +1202,42 @@ TEST(PyroFaultTripConcurrency, MixedModesAreNotCounted) {
     const ChannelCfg c[4] = { ch(true, kModeTime, 1.0f), ch(true, kModeTime, 1.0f),
                               ch(true, kModeAltitude, 1.0f), ch(false, 0, 0.0f) };
     EXPECT_EQ(maxConcurrentChannels(c), 2u);
+}
+
+TEST(PyroFaultTripConcurrency, AscentChannelsAreNotCountedAsRecoveryCoincidences) {
+    const ChannelCfg c[4] = { ch(true, kModeLaunch, 1.0f), ch(true, kModeLaunch, 1.0f),
+                              ch(true, kModeBurnout, 1.0f), ch(true, kModeTime, 1.0f) };
+    EXPECT_EQ(maxConcurrentChannels(c), 1u);
+}
+
+TEST(PyroFaultTripConcurrency, AscentChannelsOnOneTriggerAreCounted) {
+    const ChannelCfg pair[4] = { ch(true, kModeLaunch, 1.5f), ch(true, kModeLaunch, 1.5f),
+                                 ch(true, kModeTime, 1.0f), ch(true, kModeAltitude, 150.0f) };
+    EXPECT_EQ(maxAscentTogether(pair), 2u);
+    const ChannelCfg three[4] = { ch(true, kModeBurnout, 0.5f), ch(true, kModeBurnout, 0.5f),
+                                  ch(true, kModeBurnout, 0.5f), ch(true, kModeTime, 1.0f) };
+    EXPECT_EQ(maxAscentTogether(three), 3u);
+    const ChannelCfg mixed[4] = { ch(true, kModeLaunch, 1.5f), ch(true, kModeBurnout, 1.5f),
+                                  ch(false, kModeLaunch, 1.5f), ch(true, kModeTime, 1.5f) };
+    EXPECT_EQ(maxAscentTogether(mixed), 1u) << "another mode, a disabled channel, a recovery one";
+    const ChannelCfg none[4] = {};
+    EXPECT_EQ(maxAscentTogether(none), 0u);
+}
+
+TEST(PyroFaultTripConcurrency, AscentGroupsSetCloserThanTheSpacingAreNoted) {
+    EXPECT_FLOAT_EQ(kGroupSpacingS, 0.47f);
+    const ChannelCfg close[4] = { ch(true, kModeBurnout, 1.0f), ch(true, kModeBurnout, 1.2f),
+                                  ch(true, kModeBurnout, 1.0f), ch(true, kModeBurnout, 1.2f) };
+    EXPECT_TRUE(ascentGroupsTooClose(close));
+    const ChannelCfg nearly[4] = { ch(true, kModeLaunch, 2.0f), ch(true, kModeLaunch, 2.01f),
+                                   ch(false, 0, 0.0f), ch(false, 0, 0.0f) };
+    EXPECT_TRUE(ascentGroupsTooClose(nearly)) << "10 ms apart is two groups, 470 ms apart";
+    const ChannelCfg apart[4] = { ch(true, kModeBurnout, 1.0f), ch(true, kModeBurnout, 1.5f),
+                                  ch(true, kModeBurnout, 1.0f), ch(true, kModeBurnout, 1.5f) };
+    EXPECT_FALSE(ascentGroupsTooClose(apart));
+    const ChannelCfg one[4] = { ch(true, kModeLaunch, 2.0f), ch(true, kModeLaunch, 2.0f),
+                                ch(true, kModeBurnout, 2.1f), ch(true, kModeTime, 2.1f) };
+    EXPECT_FALSE(ascentGroupsTooClose(one)) << "one trigger; another mode; a recovery channel";
 }
 
 TEST(PyroFaultTripConcurrency, DisabledChannelsAreNotCounted) {

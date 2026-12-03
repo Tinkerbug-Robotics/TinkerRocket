@@ -79,6 +79,7 @@
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
 #include "pyro_restore_policy.h"    // #1760: a fire that had started is not repeated after a reset
+#include "pyro_sequence_policy.h"   // one pyro channel at a time (Beetle V3 U9 latch, 2026-12-02)
 #include "restore_control_policy.h" // #1769: roll control after a restore waits for a trusted velocity
 #include "restore_clock_policy.h"   // #1777: the restored flight clock counts this boot from its start
 #include "landed_sends_policy.h"    // #1779: the LANDED clear, retried and repeated, and END_FLIGHT
@@ -1199,12 +1200,9 @@ static PyroAscentConfigData pyro_ascent_config = {};
 // ==========================================================================
 // SECTION: Pyro channel state
 // ==========================================================================
-enum class PyroChState : uint8_t {
-    Idle,       // no fire requested
-    ArmSettle,  // ARM raised by this channel; waiting PYRO_ARM_SETTLE_MS
-    Firing,     // FIRE pin HIGH; waiting PYRO_FIRE_DURATION_MS
-    Done,       // fired; latched, prevents re-fire this flight
-};
+// Idle, Queued (trigger met, waiting for the bus: one group at a time,
+// pyro_sequence_policy.h), ArmSettle, Firing, Done.
+using PyroChState = PyroSequence::ChState;
 
 // #1760: the channel as the flight snapshot records it.
 static PyroRestorePolicy::Phase pyroPhase(PyroChState s)
@@ -1214,6 +1212,8 @@ static PyroRestorePolicy::Phase pyroPhase(PyroChState s)
     case PyroChState::ArmSettle: return PyroRestorePolicy::Phase::Settling;
     case PyroChState::Firing:    return PyroRestorePolicy::Phase::Firing;
     case PyroChState::Done:      return PyroRestorePolicy::Phase::Done;
+    // Queued has not started: no ARM, no current. A restore leaves it Idle
+    // and the recovery gate judges its trigger again.
     default:                     return PyroRestorePolicy::Phase::Idle;
     }
 }
@@ -1221,6 +1221,7 @@ static PyroRestorePolicy::Phase pyroPhase(PyroChState s)
 struct PyroChRuntime {
     PyroChState state          = PyroChState::Idle;
     uint32_t    phase_start_ms = 0;     // millis when current state began
+    uint32_t    queued_ms      = 0;     // millis when its trigger was met (Queued)
     bool        cont_known     = false; // true after first cont read post-power-on
     bool        cont           = false; // last reading: true = closed (load present)
     // #1760, while in ArmSettle: the snapshot recording this channel as
@@ -1232,6 +1233,9 @@ struct PyroChRuntime {
 };
 
 static PyroChRuntime pyro_ch[4] = {};
+// One group at a time: when this flight's last pulse ended. Under
+// pyro_spinlock; reset with the channels in enterInflight().
+static PyroSequence::Bus pyro_bus = {};
 static bool          pyro_arm_pin_state   = false;   // last value driven onto PYRO_ARM_PIN (and its gang)
 static bool          pyro_apogee_detected = false;
 static uint32_t      pyro_apogee_time_ms  = 0;
@@ -1801,6 +1805,9 @@ static FlightTimeoutPolicy::Channel pyroTimeoutChannel(PyroChState st)
 {
     switch (st) {
         case PyroChState::Idle:      return FlightTimeoutPolicy::Channel::Idle;
+        // Queued: its trigger is met and it waits only for the bus, so it is
+        // owed exactly like one mid-pulse.
+        case PyroChState::Queued:
         case PyroChState::ArmSettle:
         case PyroChState::Firing:    return FlightTimeoutPolicy::Channel::Pulsing;
         case PyroChState::Done:      return FlightTimeoutPolicy::Channel::Done;
@@ -1962,7 +1969,7 @@ static void pyroSafeAll()
         // PRELAUNCH->INFLIGHT edge already resets channels for a new flight.
         // Reboot recovery restores Done from the snapshot for the same reason.
         if (pyro_ch[i].state != PyroChState::Done) {
-            pyro_ch[i].state = PyroChState::Idle;
+            pyro_ch[i].state = PyroChState::Idle;   // a Queued channel too
         }
         pyro_ch[i].phase_start_ms = 0;
     }
@@ -2057,8 +2064,9 @@ static void pyroPrelaunchContTest(uint32_t /*now_ms*/)
 
 // Called each main-loop tick during INFLIGHT (and benign elsewhere — no
 // channel will leave Idle until an enabled trigger fires). Drives the
-// per-channel ArmSettle → Firing → Done state machine and computes the
-// global ARM-pin level from the union of all channel demands.
+// per-channel Queued → ArmSettle → Firing → Done state machine, one group
+// at a time (pyro_sequence_policy.h), and computes the global ARM-pin level
+// from the union of all channel demands.
 // #1760: a snapshot is owed to the OC since a channel left Idle (loop task only).
 static bool pyro_edge_snapshot_owed = false;
 
@@ -2113,10 +2121,42 @@ static void servicePyroChannels(uint32_t now_ms)
 
     portENTER_CRITICAL(&pyro_spinlock);
 
+    // Settle → pulse (pyro_sequence_policy.h): the channels in their settle
+    // are one group, and it goes on the pass every one of them may — after
+    // the settle, and (#1760) not before the OC holds the snapshot that
+    // records the channel as started: the sender has written it into the DMA
+    // ring and a ring's time has passed, so a fire whose own short resets the
+    // FC is never repeated. Capped (kMaxPulseWaitMs): a stalled link never
+    // holds a deployment back longer. The snapshot count and the ring time
+    // are read once, so two channels of an air-start pair never see
+    // different values on one pass and are never a pass apart.
+    bool group_fires = false;
+    {
+        const uint32_t snap_written = i2s_snap_written.load();
+        const uint32_t ring_ms      = i2s_stream.txRingUs() / 1000u + 1u;
+        PyroChState    st[4];
+        bool           may[4] = { false, false, false, false };
+        for (int i = 0; i < 4; ++i) {
+            PyroChRuntime& ch = pyro_ch[i];
+            st[i] = ch.state;
+            if (ch.state != PyroChState::ArmSettle) continue;
+            if (ch.edge_seq != 0 && !ch.edge_on_wire &&
+                (int32_t)(snap_written - ch.edge_seq) >= 0) {
+                ch.edge_on_wire = true;
+                ch.edge_wire_ms = now_ms;
+            }
+            may[i] = PyroRestorePolicy::pulseMayStart(now_ms - ch.phase_start_ms,
+                                                      config::PYRO_ARM_SETTLE_MS,
+                                                      ch.edge_on_wire, now_ms - ch.edge_wire_ms,
+                                                      ring_ms);
+        }
+        group_fires = PyroSequence::groupMayFire(st, may);
+    }
+
     for (int i = 0; i < 4; ++i) {
         PyroChRuntime& ch = pyro_ch[i];
 
-        // Idle → ArmSettle when trigger satisfied.
+        // Idle → Queued when trigger satisfied; the bus below starts it.
         //
         // #1176: on a boot that RESTORED a flight, nothing may leave Idle until
         // RecoveryArmGate has seen live evidence from this boot's own sensors
@@ -2168,15 +2208,22 @@ static void servicePyroChannels(uint32_t now_ms)
                 }
             }
             if (should_fire) {
-                ch.state          = PyroChState::ArmSettle;
-                ch.phase_start_ms = now_ms;
-                ch.edge_seq       = 0;
-                ch.edge_on_wire   = false;
-                left_idle[i]      = true;
+                ch.state     = PyroChState::Queued;
+                ch.queued_ms = now_ms;
             }
         }
 
-        // ArmSettle → Firing once the settle elapses.
+        // Staging / air start while it waits its turn: the tilt, the attitude
+        // and apogee still lock it out on every pass up to the fire
+        // (PyroAscent::queued). Locked out, it goes back to Idle, where
+        // step() answers LockedOut for the rest of the flight.
+        if (ch.state == PyroChState::Queued && pyroTriggerIsAscent(pyroChMode(i)) &&
+            PyroAscent::queued(pyro_ascent_ch[i], pyroChTilt(i), ascent_in) ==
+                PyroAscent::Verdict::LockedOut) {
+            ch.state = PyroChState::Idle;
+        }
+
+        // ArmSettle → Firing, the group together (group_fires, above).
         // SIM DRY-FIRE: during a simulated flight the full state machine
         // runs — states, fired flags, telemetry, deployment logging — but
         // the FIRE pin is never driven HIGH, so charges connected on a
@@ -2184,21 +2231,7 @@ static void servicePyroChannels(uint32_t now_ms)
         // the only protection. PYRO_FIRE_TEST (the explicit user ground
         // test) is deliberately NOT gated — that command means "energize
         // this channel now" regardless of sim state.
-        // #1760: and not before the OC holds the snapshot that records this
-        // channel as started — the sender has written it into the DMA ring
-        // and a ring's time has passed — so a fire whose own short resets the
-        // FC is never repeated. Capped (kMaxPulseWaitMs): a stalled link
-        // never holds a deployment back longer.
-        if (ch.state == PyroChState::ArmSettle && ch.edge_seq != 0 && !ch.edge_on_wire &&
-            (int32_t)(i2s_snap_written.load() - ch.edge_seq) >= 0) {
-            ch.edge_on_wire = true;
-            ch.edge_wire_ms = now_ms;
-        }
-        if (ch.state == PyroChState::ArmSettle &&
-            PyroRestorePolicy::pulseMayStart(now_ms - ch.phase_start_ms,
-                                             config::PYRO_ARM_SETTLE_MS,
-                                             ch.edge_on_wire, now_ms - ch.edge_wire_ms,
-                                             i2s_stream.txRingUs() / 1000u + 1u)) {
+        if (ch.state == PyroChState::ArmSettle && group_fires) {
             if (!dry) {
                 gpio_set_level((gpio_num_t)PYRO_FIRE_PINS[i], 1);
             }
@@ -2214,6 +2247,39 @@ static void servicePyroChannels(uint32_t now_ms)
             ch.state          = PyroChState::Done;
             ch.phase_start_ms = 0;
             pulse_done[i]     = true;
+            PyroSequence::pulseEnded(pyro_bus, now_ms);
+        }
+    }
+
+    // Queued → ArmSettle, one group at a time (pyro_sequence_policy.h): only
+    // while no channel is in its settle or pulse, and PYRO_PULSE_GAP_MS after
+    // the last pulse ended, so a group queued behind a shorted one finds the
+    // OC's consent back up and the Beetle V3's U9 latch released. A recovery
+    // channel is a group of its own; ascent channels met on the same pass are
+    // one group and start together, as an air start must (never staggered).
+    // A lone group starts on the pass its trigger is met, as before. The
+    // settle starts here, so the #1760 edge snapshot is owed from here: one
+    // snapshot records every channel of the group as started, which is also
+    // what tells the OC to stand its sustained tiers down for an ascent pulse.
+    {
+        PyroChState st[4];
+        uint32_t    queued_ms[4];
+        bool        ascent[4];
+        for (int i = 0; i < 4; ++i) {
+            st[i]        = pyro_ch[i].state;
+            queued_ms[i] = pyro_ch[i].queued_ms;
+            ascent[i]    = pyroChAscent(i);
+        }
+        const uint8_t group = PyroSequence::dispatch(st, queued_ms, ascent, pyro_bus, now_ms,
+                                                     config::PYRO_PULSE_GAP_MS);
+        for (int i = 0; i < 4; ++i) {
+            if ((group & (1u << i)) == 0) continue;
+            PyroChRuntime& ch = pyro_ch[i];
+            ch.state          = PyroChState::ArmSettle;
+            ch.phase_start_ms = now_ms;
+            ch.edge_seq       = 0;
+            ch.edge_on_wire   = false;
+            left_idle[i]      = true;
         }
     }
 
@@ -2246,8 +2312,7 @@ static void servicePyroChannels(uint32_t now_ms)
     // remains unpowered while the state machine sequences.
     bool any_demand = false;
     for (int i = 0; i < 4; ++i) {
-        if (pyro_ch[i].state == PyroChState::ArmSettle ||
-            pyro_ch[i].state == PyroChState::Firing) {
+        if (PyroSequence::holdsBus(pyro_ch[i].state)) {
             any_demand = true;
             break;
         }
@@ -10648,7 +10713,9 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     for (int i = 0; i < 4; ++i) {
         pyro_ch[i].state          = PyroChState::Idle;
         pyro_ch[i].phase_start_ms = 0;
+        pyro_ch[i].queued_ms      = 0;
     }
+    pyro_bus = {};                     // no pulse yet this flight
     portEXIT_CRITICAL(&pyro_spinlock);
     ESP_LOGI(TAG, "[STATE] %s -> INFLIGHT (ground_p=%.0f)",
                   from_state, (double)ground_pressure_pa);

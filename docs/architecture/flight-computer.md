@@ -644,6 +644,50 @@ delay longer than the descent never fires, because the triggers are serviced onl
   bit reads BAD whatever its continuity, until a config that passes is sent. The
   measured-continuity bits still report the e-match.
 
+### Who fires when: deployments in turn, an air start together (2026-12-02)
+
+The Out Computer cuts arm consent on 30 A, and on sustained current: 18 A for 2 ms or
+11 A for 5 ms (`pyro_fault_trip_policy.h`). On the Beetle V3 the U9 latch also cuts a short
+that pulls U9 out of full enhancement. Two e-matches firing together, plus the board,
+usually draw 11 A or more, so the FC fires its channels in groups, one group at a time
+(`pyro_sequence_policy.h`):
+
+- **A deployment channel (time after apogee, altitude on descent) fires alone.** A drogue
+  and its backup set to the same trigger fire 470 ms apart (10 ms settle, 200 ms pulse,
+  260 ms gap), so a short on the first cannot take the second, and the second finds consent
+  back up after a trip on the first.
+- **Air start and staging channels (time after launch, time after burnout) set to the same
+  trigger fire together.** An air start is never staggered: igniters lit at different
+  times give asymmetric thrust. The FC starts the group's settle on one pass and raises
+  every FIRE on one pass. The snapshot it sends as the group starts (#1760) tells the Out
+  Computer, which stands its sustained tiers down for that pulse (400 ms at most, once per
+  channel per flight). The 30 A limit stays, and so does the V3's latch.
+
+Limits that follow, for whoever sets up a flight:
+
+- **Two igniters at once at most.** That is two channels on one trigger with one igniter
+  each, or one channel with two igniters in parallel. Two J-Tek e-matches at 8.4 V draw
+  about 11-14 A, about 19 A at the low end of their resistance spread, plus up to 5.5 A of
+  board (the pair modeled, the board measured on the V10's 11-21 flight). A third igniter
+  can reach the 30 A limit. The firmware cannot count igniters. It does not refuse three
+  channels on one trigger (it fires them together); the Out Computer's console notes it.
+- **Air-start groups at least 0.47 s apart.** Two groups (an opposing pair after another,
+  say) set closer than that still fire each pair together, but the later pair fires
+  0.47 s after the earlier one, not at its set time. The Out Computer's console notes a
+  config that does this. Channels count as one group only when their triggers are met on
+  the same pass: set them to the same mode and the same delay.
+- **Two igniters on one deployment channel are at risk.** A deployment pulse keeps the
+  tiers, and a pair draws 11 A or more. Use one e-match per deployment channel.
+- **A ground fire test keeps the tiers.** Testing a channel with two igniters can trip the
+  11 A rule and lose the pulse. Test each igniter on its own channel.
+- **Beetle V3: a pair on a soft pack can trip the latch** (modeled: a pack over about
+  0.3 Ω sags VBAT_CON to about 4 V, pulling U9 out of full enhancement). The V10's pack
+  measured 0.19 Ω. Open: a hardware decision for the V3 latch before the V3 is ordered.
+
+None of this has fired on a board yet: it is host-tested
+(`test_pyro_sequence_policy`, `test_pyro_fault_trip_policy`), and the currents are the
+review's model except where marked measured.
+
 ### The energy store is NOT inert on USB-only power
 
 Accepted as-built on V9, 2026-09-09 (#669). Do not connect e-matches during a

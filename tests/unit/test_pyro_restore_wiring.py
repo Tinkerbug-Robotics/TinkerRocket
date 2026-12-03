@@ -81,16 +81,26 @@ def test_the_restore_keeps_a_started_or_fired_channel_off():
 
 
 def test_the_pulse_waits_for_the_frame_that_records_it():
+    # Since 2026-12-02 (pyro_sequence_policy.h) a channel's own verdict is may[i], and the channels in their
+    # settle go to Firing together, on the pass every one of them may (an air-start pair is never a pass apart).
     fn = code(body(read(), "static void servicePyroChannels(uint32_t now_ms)"))
-    gate = re.search(r"if \(ch\.state == PyroChState::ArmSettle &&\s*PyroRestorePolicy::pulseMayStart\(now_ms - ch\.phase_start_ms,\s*"
-                     r"config::PYRO_ARM_SETTLE_MS,\s*ch\.edge_on_wire, now_ms - ch\.edge_wire_ms,\s*"
-                     r"i2s_stream\.txRingUs\(\) / 1000u \+ 1u\)\) \{", fn)
+    ring = re.search(r"const uint32_t ring_ms\s*= i2s_stream\.txRingUs\(\) / 1000u \+ 1u;", fn)
+    may = re.search(r"may\[i\] = PyroRestorePolicy::pulseMayStart\(now_ms - ch\.phase_start_ms,\s*"
+                    r"config::PYRO_ARM_SETTLE_MS,\s*ch\.edge_on_wire, now_ms - ch\.edge_wire_ms,\s*"
+                    r"ring_ms\);", fn)
+    assert ring and may and ring.start() < may.start(), "a settling channel's verdict does not wait for the frame"
+    group = re.search(r"group_fires = PyroSequence::groupMayFire\(st, may\);", fn)
+    assert group and may.start() < group.start()
+    gate = re.search(r"if \(ch\.state == PyroChState::ArmSettle && group_fires\) \{", fn)
     assert gate, "ArmSettle -> Firing does not wait for the frame"
+    assert group.start() < gate.start()
     assert fn.count("ch.state          = PyroChState::Firing;") == 1, "another way into Firing"
     assert gate.start() < fn.index("ch.state          = PyroChState::Firing;")
-    seen = re.search(r"\(int32_t\)\(i2s_snap_written\.load\(\) - ch\.edge_seq\) >= 0\) \{\s*ch\.edge_on_wire = true;\s*"
+    written = re.search(r"const uint32_t snap_written = i2s_snap_written\.load\(\);", fn)
+    seen = re.search(r"\(int32_t\)\(snap_written - ch\.edge_seq\) >= 0\) \{\s*ch\.edge_on_wire = true;\s*"
                      r"ch\.edge_wire_ms = now_ms;", fn)
-    assert seen and seen.start() < gate.start(), "the frame being written is not noticed before the gate"
+    assert written and seen and written.start() < seen.start() < may.start(), \
+        "the frame being written is not noticed before the gate"
     # the frame is recorded against every channel still settling without one
     tail = fn[fn.index("pyro_edge_snapshot_owed = false;"):]
     assert re.search(r"const uint32_t seq = i2s_snap_queued\.load\(\);", tail)
