@@ -187,6 +187,12 @@ struct RawGnssEKFParams
     // epoch's median first (orderRangeRates, after screenRangeRates); off:
     // the receiver's order, as before
     bool   rr_median_order       = true;
+    // #1626 E3: a common pseudorange error under clock_step_m that the gate
+    // would refuse (the epoch's median past it on the median row's own
+    // innovation variance, the rows agreeing to within kRecenterSpread of
+    // their sigma) re-centers the bias on the median, as clock_step_m's step
+    // does; off: only past clock_step_m, as before (beginGnssRaw)
+    bool   clock_recenter        = true;
     // The Doppler is the range rate this long before the epoch's tag (LC86G
     // MSM7, fitted against the rig's truth in boost and coast, 2026-10-12)
     double rr_lag_s       = 0.0555;
@@ -419,7 +425,8 @@ struct RawGnssStats
     int    used_pr = 0, used_rr = 0;
     int    rejected_pr = 0, rejected_rr = 0;
     int    clock_jump_ms = 0;          // a whole-millisecond clock step taken
-    double clock_step_m = 0.0;         // a common pseudorange step that was not
+    double clock_step_m = 0.0;         // a common pseudorange step taken that was not (past
+                                       // clock_step_m, or past the gate: clock_recenter, #1626 E3)
     double drift_step_mps = 0.0;       // a common range-rate step
     float  nis_max = 0.0f;             // largest NIS among the updates applied
     // the carrier range rates (beginCarrier, fuseCarrier)
@@ -915,6 +922,12 @@ private:
     void   stabilize();
     void   symmetrize();
     T      hph(const int* hidx, const T* hval, int hn) const;
+    // A pseudorange's row (u_ned: the line of sight, NED; the epoch age_s
+    // old: the position and bias then, now less velocity and drift times
+    // age) and its variance, as the update fuses it; beginGnssRaw's re-center
+    // (#1626 E3) takes the same. Returns the row's length.
+    int    prRow(const RawMeas& m, const T u_ned[3], double age_s, int* hidx, T* hval) const;
+    T      prVariance(const RawMeas& m) const;
     // kmask: the states the gain may move (bit i, state i); the rest keep
     // their estimate and, Joseph form, a consistent covariance. att_axis: the
     // gain's attitude and gyro-bias rows projected onto this body-frame unit

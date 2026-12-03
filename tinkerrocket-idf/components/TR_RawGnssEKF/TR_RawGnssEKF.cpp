@@ -838,6 +838,43 @@ T RawGnssEKF<T>::hph(const int* hidx, const T* hval, int hn) const
     return s;
 }
 
+template <typename T>
+int RawGnssEKF<T>::prRow(const RawMeas& m, const T u_ned[3], double age_s, int* hidx, T* hval) const
+{
+    int hn = 0;
+    for (int a = 0; a < 3; ++a)
+    {
+        hidx[hn] = kPos + a;
+        hval[hn++] = -u_ned[a];
+    }
+    hidx[hn] = kClkBias;
+    hval[hn++] = T(1);
+    if (m.sys == GNSS_SYS_GAL || m.sys == GNSS_SYS_BDS)
+    {
+        hidx[hn] = m.sys == GNSS_SYS_GAL ? kIsbGal : kIsbBds;
+        hval[hn++] = T(1);
+    }
+    if (age_s > 0.0)
+    {
+        // the position and clock bias then: now less velocity and drift times age
+        for (int a = 0; a < 3; ++a)
+        {
+            hidx[hn] = kVel + a;
+            hval[hn++] = T(age_s) * u_ned[a];
+        }
+        hidx[hn] = kClkDrift;
+        hval[hn++] = T(-age_s);
+    }
+    return hn;
+}
+
+template <typename T>
+T RawGnssEKF<T>::prVariance(const RawMeas& m) const
+{
+    const double s_w = static_cast<double>(m.sigma_pr), s_c = static_cast<double>(m.sigma_pr_corr);
+    return T(s_w * s_w + s_c * s_c * ekf_geom::corrInflation(t_ - lastUpdOf(m, 0), static_cast<double>(m.tau_pr)));
+}
+
 // One scalar measurement (H sparse: hval at columns hidx), innovation y,
 // variance R. gate > 0: refused, nothing changed, when y^2 / S exceeds it.
 // att scales the gain's attitude rows. Joseph form exploiting the rank-1 K H
