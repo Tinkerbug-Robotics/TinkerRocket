@@ -44,6 +44,9 @@ struct Sample {
     bool  new_baro     = true;
     float palt_rate    = 0.0f;
     bool  burnout      = true;
+    // The FC's apogee call (#1896: the slow path arms only from it).  Called by
+    // default: the slow-path cases below model descents after apogee.
+    bool  apogee       = true;
 };
 
 // Drives the detector at 1 kHz (1 ms per iteration) from t_start_ms, returning
@@ -55,7 +58,7 @@ uint32_t run(tr::DeploymentState& st, const tr::DeploymentConfig& cfg,
     uint32_t t = t_start_ms;
     for (const Sample& s : samples) {
         if (tr::deploymentDetectStep(st, cfg, t, s.acc_ms2, s.palt_m,
-                                     s.new_baro, s.palt_rate, s.burnout)
+                                     s.new_baro, s.palt_rate, s.burnout, s.apogee)
             && fired_at == 0) {
             fired_at = t;
         }
@@ -349,6 +352,31 @@ TEST(DeploymentDetector, SlowPath_ZeroCanopyCount_StillNeedsASlowSample)
     EXPECT_FALSE(st.detected);
 }
 
+// #1896: the slow path arms only from the FC's apogee call.  A short descent
+// at or below ballistic_mps (24 ms, as on the 11-21 65 mm Roll Control, whose
+// real descent was that brief before its canopy) followed by a canopy: it arms
+// when the call comes before the dip or inside it, and not when the call comes
+// after it or never.
+TEST(DeploymentDetector, SlowPath_ArmsOnlyFromTheApogeeCall_Swept)
+{
+    constexpr long kDipAt = 500, kDipMs = 24;
+    for (long call_at : {0L, kDipAt + 6, kDipAt + kDipMs, 2000L, -1L}) {
+        const auto cfg = baseConfig();
+        tr::DeploymentState st;
+        auto s = coast(kDipAt, 400.0f, -12.0f);
+        auto dip = coast(kDipMs, s.back().palt_m, -20.0f);
+        s.insert(s.end(), dip.begin(), dip.end());
+        auto under = coast(cfg.canopy_count + 300, s.back().palt_m, -5.0f);
+        s.insert(s.end(), under.begin(), under.end());
+        for (long i = 0; i < (long)s.size(); ++i)
+            s[i].apogee = call_at >= 0 && i >= call_at;
+
+        const bool arms = call_at >= 0 && call_at < kDipAt + kDipMs;
+        EXPECT_EQ(run(st, cfg, 5000, s) != 0u, arms) << "call at sample " << call_at;
+        EXPECT_EQ(st.ballistic, arms) << "call at sample " << call_at;
+    }
+}
+
 // --------------------------------------------------------------------------
 // Gating
 // --------------------------------------------------------------------------
@@ -437,7 +465,7 @@ TEST(DeploymentDetector, RisingEdgeFiresExactlyOnce)
     uint32_t t = 5000;
     for (const Sample& x : s) {
         if (tr::deploymentDetectStep(st, cfg, t, x.acc_ms2, x.palt_m,
-                                     x.new_baro, x.palt_rate, x.burnout)) {
+                                     x.new_baro, x.palt_rate, x.burnout, x.apogee)) {
             ++edges;
         }
         ++t;
@@ -521,7 +549,8 @@ TEST(DeploymentDetector, AltitudeDriftDuringLockoutIsNotAStep)
 
 // Drives the detector with the flight loop's watch gate in front of it: burnout
 // latched throughout, apogee called from sample `apogee_at` on (never if
-// negative), and an ascent channel enabled or not.  Returns the latch time or 0.
+// negative) and passed to both, as the flight loop does, and an ascent channel
+// enabled or not.  Returns the latch time or 0.
 uint32_t runWatched(tr::DeploymentState& st, const tr::DeploymentConfig& cfg,
                     uint32_t t_start_ms, const std::vector<Sample>& samples,
                     long apogee_at, bool ascent_channel)
@@ -534,7 +563,7 @@ uint32_t runWatched(tr::DeploymentState& st, const tr::DeploymentConfig& cfg,
         const bool watch = tr::deploymentWatching(st, cfg, /*burnout*/ true, apogee,
                                                   ascent_channel, e.acc_ms2);
         if (tr::deploymentDetectStep(st, cfg, t, e.acc_ms2, e.palt_m, e.new_baro,
-                                     e.palt_rate, watch) && fired_at == 0)
+                                     e.palt_rate, watch, apogee) && fired_at == 0)
             fired_at = t;
     }
     return fired_at;
@@ -689,6 +718,79 @@ TEST(DeploymentDetector, AscentChannel_SeparationInTheCoastIsNotADeployment)
     const uint32_t fired = runWatched(st, cfg, burnout_ms, s, (long)apogee_at, /*ascent*/ true);
     ASSERT_NE(fired, 0u);
     EXPECT_GE(fired, burnout_ms + apogee_at + 300) << "latched at the separation";
+}
+
+// #1896, from the 2026-05-17 V2 flight: just after burnout the static port's
+// reading snaps back, and the filtered rate is at or below -18 m/s for 0.13 s
+// (to -21.4) while the rocket climbs; then it climbs on to apogee at T+6.25 s,
+// and the charge comes at T+6.71 s.  Watched as the flight loop watches (the
+// quiet coast opens the watch 100 ms after burnout).  The dip armed the slow
+// path, the climb counted as a canopy, and it latched "descent-collapse" at
+// T+1.44 s.  Now nothing latches before the charge.
+TEST(DeploymentDetector, SlowPath_BurnoutDipThenTheClimb_IsNoCanopy)
+{
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    constexpr uint32_t kBurnoutMs = 818, kApogeeMs = 6247, kChargeMs = 6707;
+
+    // Rate by time since launch, piecewise linear: +55 m/s; at or below -18
+    // from T+0.993 s to T+1.127 s, -21.4 at T+1.047 s; back through -10 at
+    // T+1.23 s and 0 at T+1.27 s; up to +45 at T+1.6 s, easing to 0 at apogee
+    // and -5 at the charge.
+    auto rateAt = [](float t_ms) -> float {
+        static const float kT[] = {0.0f, 940.0f, 993.0f, 1047.0f, 1127.0f, 1230.0f,
+                                   1270.0f, 1600.0f, 6247.0f, 6707.0f};
+        static const float kV[] = {55.0f, 55.0f, -18.0f, -21.4f, -18.0f, -10.0f,
+                                   0.0f, 45.0f, 0.0f, -5.0f};
+        for (int i = 1; i < 10; ++i)
+            if (t_ms < kT[i])
+                return kV[i - 1] + (kV[i] - kV[i - 1]) * (t_ms - kT[i - 1]) / (kT[i] - kT[i - 1]);
+        return kV[9];
+    };
+    std::vector<Sample> s;
+    float palt = 30.0f;
+    for (uint32_t t = kBurnoutMs; t < kChargeMs; ++t) {
+        Sample e;
+        e.acc_ms2   = 0.5f * G;      // the V2's coast
+        e.palt_rate = rateAt((float)t);
+        e.palt_m    = palt;
+        s.push_back(e);
+        palt += e.palt_rate * 0.001f;
+    }
+    appendCharge(s, palt);
+
+    const uint32_t fired = runWatched(st, cfg, kBurnoutMs, s,
+                                      (long)(kApogeeMs - kBurnoutMs), /*ascent*/ false);
+    ASSERT_NE(fired, 0u);
+    EXPECT_GE(fired, kChargeMs) << "latched in the coast, at T+" << fired << " ms";
+    EXPECT_EQ(st.reason, tr::kDeployReasonShockBaro);
+    EXPECT_TRUE(st.coast_quiet);
+}
+
+// From the 2026-11-01 SM-2 flight, which went unstable and turned down under
+// thrust: the rate is already at -26 m/s at burnout (T+1.06 s), the FC calls
+// apogee at T+1.10 s, and the canopy (with a swing to +8.7 m/s) slows it; the
+// FC logged NSF2_DEPLOYED at T+1.40 s.  A real descent right after burnout,
+// after the call, still latches the slow path.
+TEST(DeploymentDetector, SlowPath_ADescentAfterTheCall_RightAfterBurnout_StillLatches)
+{
+    const auto cfg = baseConfig();
+    tr::DeploymentState st;
+    constexpr uint32_t kBurnoutMs = 1062, kApogeeMs = 1096;
+    std::vector<Sample> s = coast(105, 30.0f, -26.0f);       // to T+1.167 s
+    auto slowing = coast(40, s.back().palt_m, -12.0f);
+    s.insert(s.end(), slowing.begin(), slowing.end());
+    auto swing = coast(60, s.back().palt_m, 8.7f);
+    s.insert(s.end(), swing.begin(), swing.end());
+    auto under = coast(600, s.back().palt_m, -5.0f);
+    s.insert(s.end(), under.begin(), under.end());
+
+    const uint32_t fired = runWatched(st, cfg, kBurnoutMs, s,
+                                      (long)(kApogeeMs - kBurnoutMs), /*ascent*/ false);
+    ASSERT_NE(fired, 0u);
+    EXPECT_EQ(st.reason, tr::kDeployReasonDescentCollapse);
+    EXPECT_GE(fired, 1300u);
+    EXPECT_LE(fired, 1500u);
 }
 
 }  // namespace

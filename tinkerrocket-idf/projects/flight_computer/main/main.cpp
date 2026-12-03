@@ -16264,15 +16264,19 @@ static void loop_fc()
                 // or a sustainer's thrust after the first burnout, would read
                 // as one too. Held as under thrust, so no partial count
                 // carries into the watch.
+                // #1896: the descent-collapse path arms only from the same
+                // apogee call (both inputs latch for the flight, and a restore
+                // boot restores apogee_flag), so the baro dip at burnout cannot
+                // arm it in the coast.
+                const bool apogee_called = kinematics.apogee_flag || pyro_apogee_detected;
                 const bool deploy_watch = tr::deploymentWatching(
-                    deployment_state, kDeployCfg, burnout_detected,
-                    kinematics.apogee_flag || pyro_apogee_detected,
+                    deployment_state, kDeployCfg, burnout_detected, apogee_called,
                     pyroAnyAscentEnabled(), accel_norm);
                 if (tr::deploymentDetectStep(deployment_state, kDeployCfg,
                                              t_since_launch, accel_norm,
                                              pressure_altitude_m, bmp_new_for_kf,
                                              kinematics.d_alt_est_,
-                                             deploy_watch))
+                                             deploy_watch, apogee_called))
                 {
                     deployment_detected = true;
                     deployment_time_ms  = now_ms;
