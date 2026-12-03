@@ -183,6 +183,10 @@ struct RawGnssEKFParams
     double clock_step_spread_m   = 200.0;
     double drift_step_mps        = 10.0;
     double drift_step_spread_mps = 2.0;
+    // #1626 E2: fuse the epoch's satellites with the Dopplers nearest the
+    // epoch's median first (orderRangeRates, after screenRangeRates); off:
+    // the receiver's order, as before
+    bool   rr_median_order       = true;
     // The Doppler is the range rate this long before the epoch's tag (LC86G
     // MSM7, fitted against the rig's truth in boost and coast, 2026-10-12)
     double rr_lag_s       = 0.0555;
@@ -749,6 +753,29 @@ public:
     // in). How many were gated and
     // refused, in st.screen_rr and st.screen_refused; nothing else changes.
     void screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st) const;
+    // #1626 E2: the order updateGnssRawPart fuses the epoch's n satellites
+    // in, from screenRangeRates' rows (call it after the screen, before any
+    // update): the screened Dopplers first, nearest the median of their
+    // innovations (in their own 1-sigmas) first, then every other satellite
+    // in the receiver's order. At clk_drift_psd 100 the drift's variance is
+    // back near 100 (m/s)^2 at each 1 Hz epoch, so the first Doppler fused
+    // sets the drift with a gain near 1: in the receiver's order a bad first
+    // one took the drift, and the rest were refused against it or pulled the
+    // velocity its way (the host tests: 1 m/s off, 5 of 9 refused and the
+    // velocity 1.0-1.5 m/s off; 10 m/s off in a coast, 14 of 15 refused or
+    // the attitude 2.7 deg off); a first one that stays bad was never
+    // refused. Fused first, one that agrees with the rest sets the drift, and
+    // the bad one is refused against it. The median holds with up to half the
+    // epoch bad. Not the vertical check's fit: its velocity is free, and
+    // under thrust (each Doppler's sigma ~5 m/s) it took four of eight 20 m/s
+    // off into a velocity 35 m/s wrong and kept seven within a sigma. A bad
+    // one the gate passes even last (1-3 m/s off after a boost, its sigma
+    // wide) is fused either way: the order is no tighter gate. Under three
+    // screened Dopplers, or rr_median_order off: the receiver's order.
+    // beginGnssRaw sets the receiver's order back, so updateGnssRaw keeps it.
+    void orderRangeRates(int n);
+    // the satellite updateGnssRawPart fuses k-th (orderRangeRates)
+    int fuseIndex(int k) const { return k < ord_n_ ? static_cast<int>(ord_[k]) : k; }
     // the vertical check's fit leaves out a Doppler this many of its own 1-sigmas off the rest's fit
     static constexpr double kVertOutlier = 4.0;
     static bool fitVelocityClock(const double H[][4], const double* y, const double* s, const bool* in, int n,
@@ -998,6 +1025,12 @@ private:
     mutable bool   vfit_in_[RawEpoch::kMaxObs] = {};
     mutable double vfit_x_[4] = {};       // screenRangeRates' last fit (lastVelocityFit)
     mutable bool   vfit_valid_ = false;
+    mutable uint8_t vfit_idx_[RawEpoch::kMaxObs] = {};   // each row's satellite, its index in the epoch
+    mutable int    vfit_n_ = 0;           //   and the rows (orderRangeRates)
+    // orderRangeRates: the satellite fused k-th, over the first ord_n_ (0: the receiver's order)
+    uint8_t ord_[RawEpoch::kMaxObs] = {};
+    int     ord_n_ = 0;
+    static_assert(RawEpoch::kMaxObs <= 64, "orderRangeRates marks the satellites in a 64-bit mask");
 
     Hist   hist_[kHist] = {};
     // lever_on: each history entry's antenna offset C r (0-2) and velocity

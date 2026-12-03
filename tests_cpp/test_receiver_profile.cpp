@@ -111,6 +111,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.clock_step_spread_m, b.clock_step_spread_m);
     EXPECT_EQ(a.drift_step_mps, b.drift_step_mps);
     EXPECT_EQ(a.drift_step_spread_mps, b.drift_step_spread_mps);
+    EXPECT_EQ(a.rr_median_order, b.rr_median_order);
     EXPECT_EQ(a.rr_lag_s, b.rr_lag_s);
     EXPECT_EQ(a.rr_lag_l5_s, b.rr_lag_l5_s);
     for (int k = 0; k < gnss_raw::kProfileSys; ++k)
@@ -243,7 +244,9 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // bridge_sigma_m, the EKF's rr_lag_l5_s and l5_carrier_hz[], each in its
 // comparator above; the shadow's Config grew only by the builder's and the
 // EKF's, which it holds: no field of its own.)
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 600,
+// (2026-12-03: RawGnssEKFParams::rr_median_order, #1626 E2, in expectSameEkf;
+// the shadow's Config grew by it alone.)
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
               "RawMeasBuilder::Config changed: add the field to expectSameBuilder, then update this size");
@@ -251,7 +254,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2240,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2248,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -308,6 +311,7 @@ TEST(ReceiverProfile, TheLc86gProfileIsWhatTheFilterFlewWith)
     EXPECT_EQ(e.clock_step_spread_m, 200.0);
     EXPECT_EQ(e.drift_step_mps, 10.0);
     EXPECT_EQ(e.drift_step_spread_mps, 2.0);
+    EXPECT_TRUE(e.rr_median_order);                  // #1626 E2: every receiver's
     EXPECT_EQ(e.p0_clk_bias, 30.0);
     EXPECT_EQ(e.p0_clk_drift, 5.0);
     EXPECT_EQ(e.p0_isb, 30.0);

@@ -51,6 +51,7 @@ template <typename T>
 template <bool kShare>
 bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGnssStats& st)
 {
+    ord_n_ = 0;                           // the receiver's order until orderRangeRates
     if (age_s < 0.0)
         age_s = 0.0;
     if (!clk_ready_ && !initClockFrom(m, n, age_s))
@@ -173,8 +174,8 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
     const double tau5 = tau + p_.rr_lag_l5_s;
     T dp_l5[3], dv_l5[3];
     bool have_l5 = false;
-    for (int i = i0; i < i1 && !have_l5; ++i)
-        have_l5 = m[i].band == kBandL5 && m[i].has_rr;
+    for (int k = i0; k < i1 && !have_l5; ++k)
+        have_l5 = m[fuseIndex(k)].band == kBandL5 && m[fuseIndex(k)].has_rr;
     if (have_l5 && p_.rr_lag_l5_s > 0.0)
         historyChange(age_s + tau5, dv_l5, dp_l5);
     // lever_on: the antenna, not the IMU, at the epoch and the Doppler's instant
@@ -203,8 +204,10 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
     if (hdg_scaled)
         gnssAttAxis(hvert);
     const T* hdg_axis = hdg_scaled ? hvert : nullptr;
-    for (int i = i0; i < i1; ++i)
+    // [i0, i1) in orderRangeRates' order where it set one (#1626 E2), else the receiver's
+    for (int k = i0; k < i1; ++k)
     {
+        const int i = fuseIndex(k);
         const RawMeas& mi = m[i];
         // GPS, Galileo, BeiDou; GLONASS's Dopplers (its pseudorange never comes: GnssSignalProfile::pr_fused);
         // the L5 band's GPS, Galileo and BeiDou (rowKept)
