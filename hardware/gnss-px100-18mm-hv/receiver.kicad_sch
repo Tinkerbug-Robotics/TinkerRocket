@@ -641,7 +641,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Custom:BMI-S-202-C"
+		(symbol "Custom:SMS-202-C"
 			(exclude_from_sim no)
 			(in_bom yes)
 			(on_board no)
@@ -657,7 +657,7 @@
 					)
 				)
 			)
-			(property "Value" "BMI-S-202-C"
+			(property "Value" "SMS-202-C"
 				(at 0 3.302 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -678,7 +678,7 @@
 					)
 				)
 			)
-			(property "Datasheet" "http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf"
+			(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -689,7 +689,7 @@
 					)
 				)
 			)
-			(property "Description" "Snap-on COVER for the BMI-S-202-F shield frame (BOM line only, fitted by hand after assembly)"
+			(property "Description" "Snap-on COVER for the SMS-202-F shield frame, 17.07 x 17.07 x 2.01 mm, vented; 3.81 mm over the board when fitted (BOM line only, fitted by hand after assembly)"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -700,7 +700,7 @@
 					)
 				)
 			)
-			(property "MPN" "BMI-S-202-C"
+			(property "MPN" "SMS-202-C"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -711,7 +711,7 @@
 					)
 				)
 			)
-			(property "Mfr" "Laird (DuPont)"
+			(property "Mfr" "Leader Tech"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -733,7 +733,7 @@
 					)
 				)
 			)
-			(property "Dist_PN" ""
+			(property "Dist_PN" "1798-1178-ND"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -755,7 +755,7 @@
 					)
 				)
 			)
-			(symbol "BMI-S-202-C_0_1"
+			(symbol "SMS-202-C_0_1"
 				(rectangle
 					(start -5.08 2.54)
 					(end 5.08 -2.54)
@@ -778,7 +778,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Custom:BMI-S-202-F"
+		(symbol "Custom:SMS-202-F"
 			(pin_names
 				(hide yes)
 			)
@@ -797,7 +797,7 @@
 					)
 				)
 			)
-			(property "Value" "BMI-S-202-F"
+			(property "Value" "SMS-202-F"
 				(at 0 3.302 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -807,7 +807,7 @@
 					)
 				)
 			)
-			(property "Footprint" "RF_Shielding:Laird_Technologies_BMI-S-202-F_16.50x16.50mm"
+			(property "Footprint" "Footprints:LeaderTech_SMS-202-F_16.51x16.51mm"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -818,7 +818,7 @@
 					)
 				)
 			)
-			(property "Datasheet" "http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf"
+			(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -829,7 +829,7 @@
 					)
 				)
 			)
-			(property "Description" "Board-level shield FRAME, two-piece, 16.50 x 16.50 mm, solder-on; takes the snap-on BMI-S-202-C cover"
+			(property "Description" "Board-level shield FRAME, two-piece, 16.51 x 16.51 x 3.60 mm, solder-on; takes the snap-on SMS-202-C cover. Same land as the Laird BMI-S-202-F"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -840,7 +840,7 @@
 					)
 				)
 			)
-			(property "MPN" "BMI-S-202-F"
+			(property "MPN" "SMS-202-F"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -851,7 +851,7 @@
 					)
 				)
 			)
-			(property "Mfr" "Laird (DuPont)"
+			(property "Mfr" "Leader Tech"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -873,7 +873,7 @@
 					)
 				)
 			)
-			(property "Dist_PN" ""
+			(property "Dist_PN" "1798-1179-1-ND"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -895,7 +895,7 @@
 					)
 				)
 			)
-			(property "ki_fp_filters" "Laird*BMI-S-202*"
+			(property "ki_fp_filters" "LeaderTech*SMS-202*"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -906,7 +906,7 @@
 					)
 				)
 			)
-			(symbol "BMI-S-202-F_0_1"
+			(symbol "SMS-202-F_0_1"
 				(rectangle
 					(start -5.08 2.54)
 					(end 5.08 -2.54)
@@ -927,7 +927,7 @@
 					)
 				)
 			)
-			(symbol "BMI-S-202-F_1_1"
+			(symbol "SMS-202-F_1_1"
 				(pin passive line
 					(at 0 -5.08 90)
 					(length 2.54)
@@ -5499,7 +5499,7 @@
 		)
 		(uuid "48351a74-a600-4469-ba78-9cecf759b4c4")
 	)
-	(text "SH1 + SH2: Laird BMI-S-202-F frame (16.5 x 16.5 mm, about 15 mm\ninside its pads) with the snap-on BMI-S-202-C cover. Solder the frame\nafter inspection; snap the cover on after the first sky test,\nand off again for rework. Keep J3 and the regulators outside\nits 17.3 mm pad ring. The one-piece BMI-S-102 of the Beetle V2\nfits the same pads (no rework access)."
+	(text "SH1 + SH2: Leader Tech SMS-202-F frame (16.51 x 16.51 mm, about 15 mm\ninside its pads) with the snap-on SMS-202-C cover. Solder the frame\nafter inspection; snap the cover on after the first sky test,\nand off again for rework. Keep J3 and the regulators outside\nits 17.3 mm pad ring. The Laird BMI-S-202-F/-C pair fits the\nsame pads (frame and cover from one maker)."
 		(exclude_from_sim no)
 		(at 312.42 132.08 0)
 		(effects
@@ -10553,7 +10553,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Custom:BMI-S-202-F")
+		(lib_id "Custom:SMS-202-F")
 		(at 335.28 152.4 0)
 		(unit 1)
 		(body_style 1)
@@ -10573,7 +10573,7 @@
 				)
 			)
 		)
-		(property "Value" "BMI-S-202-F"
+		(property "Value" "SMS-202-F"
 			(at 335.28 149.098 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -10583,7 +10583,7 @@
 				)
 			)
 		)
-		(property "Footprint" "RF_Shielding:Laird_Technologies_BMI-S-202-F_16.50x16.50mm"
+		(property "Footprint" "Footprints:LeaderTech_SMS-202-F_16.51x16.51mm"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -10616,7 +10616,7 @@
 				)
 			)
 		)
-		(property "MPN" "BMI-S-202-F"
+		(property "MPN" "SMS-202-F"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -10627,7 +10627,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Laird (DuPont)"
+		(property "Mfr" "Leader Tech"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -10649,7 +10649,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "1798-1179-1-ND"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -14210,7 +14210,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Custom:BMI-S-202-C")
+		(lib_id "Custom:SMS-202-C")
 		(at 355.6 152.4 0)
 		(unit 1)
 		(body_style 1)
@@ -14230,7 +14230,7 @@
 				)
 			)
 		)
-		(property "Value" "BMI-S-202-C"
+		(property "Value" "SMS-202-C"
 			(at 355.6 149.098 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -14273,7 +14273,7 @@
 				)
 			)
 		)
-		(property "MPN" "BMI-S-202-C"
+		(property "MPN" "SMS-202-C"
 			(at 355.6 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -14284,7 +14284,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Laird (DuPont)"
+		(property "Mfr" "Leader Tech"
 			(at 355.6 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -14306,7 +14306,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "1798-1178-ND"
 			(at 355.6 152.4 0)
 			(hide yes)
 			(show_name no)

@@ -4952,8 +4952,14 @@ static TaskHandle_t           pyro_fault_task       = nullptr;
 // The consent reason a trip is recorded against. serviceArmConsent sets it
 // BEFORE the pin can go up; arm_consent_reason itself only moves after.
 static volatile uint8_t       pyro_fault_reason     = 0;
-// maxConcurrentChannels() of the live pyro config (loop_oc, servicePyroOverlap).
+// What servicePyroOverlap last noted of the live pyro config (loop_oc): the
+// recovery coincidences, the ascent channels on one trigger, and ascent groups
+// set too close, packed in a byte.
 static uint8_t                pyro_fault_overlap    = 0;
+// Air start and staging (pyro_fault_trip_policy.h): the sustained tiers stand
+// down while the FC's snapshot records an ascent channel as started. Under
+// pyro_fault_mux: the snapshot handler writes it, the poll task reads it.
+static PyroFaultTrip::AscentLift pyro_ascent_lift;
 
 // The ISR's pin. -1 on a board without consent never reaches the ISR (it is
 // not installed), but the shift inside gpio_ll_set_level must still compile.
@@ -5014,10 +5020,12 @@ static void pyroFaultTask(void*)
         const uint32_t now_ms = millis();
 
         // The reading, an alert edge and the pin: pollShunt() (the policy
-        // header, host-tested), applied under the lock.
+        // header, host-tested), applied under the lock. The sustained tiers
+        // stand down while an air start or staging pulse is on.
         portENTER_CRITICAL(&pyro_fault_mux);
+        const bool tiers = !tiersLifted(pyro_ascent_lift, now_ms);
         pyroFaultApplyLocked(pollShunt(pyro_fault, pyro_fault_reading, pyro_fault_alert_edge,
-                                       ok, raw, now_ms, pyro_fault_reason));
+                                       ok, raw, now_ms, pyro_fault_reason, tiers));
         portEXIT_CRITICAL(&pyro_fault_mux);
 
         ulTaskNotifyTake(pdTRUE, 1);   // the next tick, or at once on an alert edge
@@ -5083,6 +5091,7 @@ static void pyroFaultGuard(bool on)
 
     portENTER_CRITICAL(&pyro_fault_mux);
     pyro_fault_guard = on;
+    resetRuns(pyro_fault);   // a sustained run never spans two guards
     if (!on)
     {
         // An edge the task has not reached yet is still a trip. Left as a
@@ -5097,9 +5106,12 @@ static void pyroFaultGuard(bool on)
     portEXIT_CRITICAL(&pyro_fault_mux);
     if (on && pyro_fault_task != nullptr) xTaskNotifyGive(pyro_fault_task);
 
-    ESP_LOGI("PYRO", "fault-current trip %s (limit %ld A, %s)",
+    ESP_LOGI("PYRO", "fault-current trip %s (limit %ld A; sustained %ld A x %u or %ld A x %u polls, "
+                     "not during an air start or staging pulse; %s)",
              on ? "ARMED: INA230 at 140 us, SOL" : "stood down: INA230 back to its normal config",
              (long)kTripThresholdA,
+             (long)kSustainHighA, (unsigned)kSustainHighPolls,
+             (long)kSustainLowA, (unsigned)kSustainLowPolls,
              kAlertWired ? "INA_ALERT edge + 1 ms shunt poll" : "1 ms shunt poll, no alert pin");
 }
 
@@ -5160,13 +5172,18 @@ static void servicePyroFaultTrip(uint32_t now_ms)
     if (report_trip)
     {
         const int16_t da = countsToDeciAmps(ev.peak_counts);
-        ESP_LOGE("PYRO", "FAULT-CURRENT TRIP #%u: pack at %d.%d A%s (limit %ld A) with "
-                         "consent up for a %s; OC_ARM_EN dropped by the %s. Held low "
-                         "%lu ms so the shorted channel's pulse ends, then re-armed",
+        ESP_LOGE("PYRO", "FAULT-CURRENT TRIP #%u: pack at %d.%d A%s (limit %ld A; sustained "
+                         "%ld A x %u or %ld A x %u polls) with consent up for a %s; OC_ARM_EN "
+                         "dropped by the %s. Held low %lu ms so the shorted channel's pulse "
+                         "ends, then re-armed",
                  (unsigned)index, da / 10, da % 10,
                  ev.peak_counts >= 32767 ? " (clipped)" : "", (long)kTripThresholdA,
+                 (long)kSustainHighA, (unsigned)kSustainHighPolls,
+                 (long)kSustainLowA, (unsigned)kSustainLowPolls,
                  armConsentReasonName(ev.reason),
-                 ev.source == (uint8_t)Source::Alert ? "INA_ALERT edge" : "shunt poll",
+                 ev.source == (uint8_t)Source::Alert     ? "INA_ALERT edge"
+                 : ev.source == (uint8_t)Source::Sustained ? "shunt poll (sustained current)"
+                                                           : "shunt poll",
                  (unsigned long)kHoldOffMs);
         pyroFaultLogRecord(ev, index, PYRO_FAULT_PHASE_TRIP, 0);
     }
@@ -5178,45 +5195,112 @@ static void servicePyroFaultTrip(uint32_t now_ms)
                          "OC_ARM_EN follows the arm rule again%s",
                  (unsigned)index, (unsigned long)held_ms, da / 10, da % 10,
                  ev.peak_counts >= 32767 ? ", clipped" : "",
-                 still_over ? ". The shunt still reads over the limit with U9 open, so it "
-                               "is taken as a bad measurement: the poll ignores it until "
-                               "a reading is under the limit" : "");
+                 still_over ? ". The shunt still reads over the sustained floor with U9 "
+                               "open, so it is taken as a bad measurement: the poll ignores "
+                               "it until a reading is under the floor" : "");
         pyroFaultLogRecord(ev, index, PYRO_FAULT_PHASE_RELEASE, held_ms);
     }
 }
 
-// The concurrency warning (owner decision, 2026-10-04): the live pyro config,
-// as the config readback reports it, against what the 30 A limit covers.
-// Advisory only — it reaches the console and telemetry ("pfo") and refuses
-// nothing.
-static void servicePyroOverlap()
+// The live pyro config, as the trip and the console read it: the FC's own
+// report while its rail is up and the report is whole, else this OC's cache.
+static PyroConfigData pyroTripConfig()
 {
     bool valid = false, has_pyro = false;
     const ConfigReportData r = snapshotConfigReport(&valid, &has_pyro);
-    const PyroConfigData   c = (pwr_pin_on && valid && has_pyro) ? r.pyro : pyroCacheAsData();
+    return (pwr_pin_on && valid && has_pyro) ? r.pyro : pyroCacheAsData();
+}
+
+// Coinciding triggers in the live pyro config. Until 2026-12-02 this warned
+// when a config could put more channels in Firing at once than the 30 A limit
+// covers (owner decision, 2026-10-04). The FC now fires recovery channels one
+// at a time and an air start's channels together, with the sustained tiers
+// down (pyro_fault_trip_policy.h), so these are console notes, and
+// telemetry's "pfo" reads 0. Refuses nothing.
+static void servicePyroOverlap()
+{
+    const PyroConfigData c = pyroTripConfig();
     const PyroFaultTrip::ChannelCfg ch[4] = {
         { c.ch1_enabled != 0, c.ch1_trigger_mode, c.ch1_trigger_value },
         { c.ch2_enabled != 0, c.ch2_trigger_mode, c.ch2_trigger_value },
         { c.ch3_enabled != 0, c.ch3_trigger_mode, c.ch3_trigger_value },
         { c.ch4_enabled != 0, c.ch4_trigger_mode, c.ch4_trigger_value },
     };
-    const uint8_t n = PyroFaultTrip::maxConcurrentChannels(ch);
-    if (n == pyro_fault_overlap) return;
-    pyro_fault_overlap = n;
-    if (PyroFaultTrip::concurrencyWarning(n))
+    const uint8_t n         = PyroFaultTrip::maxConcurrentChannels(ch);
+    const uint8_t together  = PyroFaultTrip::maxAscentTogether(ch);
+    const bool    too_close = PyroFaultTrip::ascentGroupsTooClose(ch);
+    // One byte for the three, so a change to any is noted once.
+    const uint8_t key = (uint8_t)(n | (together << 3) | (too_close ? 0x80u : 0u));
+    if (key == pyro_fault_overlap) return;
+    pyro_fault_overlap = key;
+    if (n > 1)
     {
-        ESP_LOGW("PYRO", "pyro config can fire %u channels at once: ~%ld A against the "
-                         "%ld A fault-current trip, which would drop consent mid-pulse and "
-                         "lose them. Stagger the triggers (> %.2f s or > %.0f m apart)",
+        ESP_LOGI("PYRO", "pyro config has %u recovery channels whose triggers coincide (< %.2f s or "
+                         "< %.0f m apart): the FC fires them in turn, each pulse at least "
+                         "%lu ms after the last ended, so the last fires up to ~%lu ms late",
                  (unsigned)n,
-                 (long)((n * PyroFaultTrip::kChannelDrawMilliA + PyroFaultTrip::kBoardDrawMilliA) / 1000),
-                 (long)PyroFaultTrip::kTripThresholdA,
-                 (double)PyroFaultTrip::kTimeOverlapS, (double)PyroFaultTrip::kAltOverlapM);
+                 (double)PyroFaultTrip::kTimeOverlapS, (double)PyroFaultTrip::kAltOverlapM,
+                 (unsigned long)PyroFaultTrip::kFcPulseGapMs,
+                 (unsigned long)PyroFaultTrip::queuedDelayMs(n));
+    }
+    if (together > 2)
+    {
+        ESP_LOGW("PYRO", "pyro config has %u air start / staging channels on one trigger: the FC "
+                         "fires them together, which is past the two-igniter limit",
+                 (unsigned)together);
+    }
+    if (too_close)
+    {
+        ESP_LOGW("PYRO", "pyro config has air start / staging channels of one mode set less than "
+                         "%.2f s apart: the later group fires %.2f s after the earlier one, not "
+                         "when it is set",
+                 (double)PyroFaultTrip::kGroupSpacingS, (double)PyroFaultTrip::kGroupSpacingS);
     }
 }
 
-// #1553: the trip and the concurrency warning into the app telemetry. Boards
-// without a consent stage leave every field at its "absent" default.
+// Air start and staging (pyro_fault_trip_policy.h): from each snapshot the FC
+// sends, which enabled ascent channels it records as started. The first
+// snapshot with one stands the sustained tiers down for that pulse; the #1760
+// snapshot reaches here before the channel's FET turns on.
+static void pyroAscentLiftFromSnapshot(const FlightSnapshotData& snap)
+{
+    if constexpr (config::ARM_CONSENT_PIN >= 0)
+    {
+        const PyroConfigData c = pyroTripConfig();
+        const uint8_t fired[4] = { snap.pyro1_fired, snap.pyro2_fired,
+                                   snap.pyro3_fired, snap.pyro4_fired };
+        uint8_t started = 0, not_started = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            const PyroConfigChannel ch = pyroConfigChannel(c, i);
+            if (fired[i] == PyroFaultTrip::kSnapNotStarted) not_started |= (uint8_t)(1u << i);
+            if (ch.enabled && pyroTriggerIsAscent(ch.mode) && fired[i] == PyroFaultTrip::kSnapStarted)
+                started |= (uint8_t)(1u << i);
+        }
+        const uint32_t now_ms = millis();
+        portENTER_CRITICAL(&pyro_fault_mux);
+        const uint8_t fresh = PyroFaultTrip::ascentSnapshot(pyro_ascent_lift, started,
+                                                            not_started, now_ms);
+        portEXIT_CRITICAL(&pyro_fault_mux);
+        if (fresh != 0)
+        {
+            ESP_LOGI("PYRO", "air start / staging: CH%s%s%s%s started; sustained-current tiers "
+                             "down for its pulse (%lu ms at most), the %ld A limit stays",
+                     (fresh & 1u) ? " 1" : "", (fresh & 2u) ? " 2" : "",
+                     (fresh & 4u) ? " 3" : "", (fresh & 8u) ? " 4" : "",
+                     (unsigned long)PyroFaultTrip::kAscentLiftMs,
+                     (long)PyroFaultTrip::kTripThresholdA);
+        }
+    }
+    else
+    {
+        (void)snap;
+    }
+}
+
+// #1553: the trip and the concurrency warning (0 since 2026-12-02) into the
+// app telemetry. Boards without a consent stage leave every field at its
+// "absent" default.
 static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
 {
     if constexpr (config::ARM_CONSENT_PIN >= 0)
@@ -5228,8 +5312,7 @@ static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
         portEXIT_CRITICAL(&pyro_fault_mux);
         t.pyro_fault_trips  = trips;
         t.pyro_fault_peak_a = trips != 0 ? (float)peak / (float)PyroFaultTrip::kCountsPerAmp : NAN;
-        t.pyro_overlap      = PyroFaultTrip::concurrencyWarning(pyro_fault_overlap)
-                                  ? pyro_fault_overlap : 0;
+        t.pyro_overlap      = 0;   // concurrencyWarning() is false for every config
     }
     else
     {
@@ -6729,6 +6812,14 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                         case ground_baseline::Verdict::NotInflight:
                             break;
                     }
+                }
+                // Air start and staging: the tiers stand down for an ascent
+                // channel's pulse. This frame included: the one the FC sends
+                // as a channel starts (#1760), before its FET turns on.
+                {
+                    FlightSnapshotData snap = {};
+                    memcpy(&snap, payload, sizeof(snap));
+                    pyroAscentLiftFromSnapshot(snap);
                 }
                 // #846: RAM cache first — the store that actually serves
                 // GET_FLIGHT_SNAPSHOT now. Same #383 guard protects it.

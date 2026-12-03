@@ -476,3 +476,61 @@ TEST(PyroAscentStep, AFlightWithBothKindsLightsTheAirStartAndTheSustainer)
     EXPECT_EQ(s.first, Verdict::Fire);
     EXPECT_EQ(s.second, 3500u);
 }
+
+// ---------------------------------------------------------------------------
+// Waiting its turn (one group at a time, 2026-12-02)
+// ---------------------------------------------------------------------------
+
+TEST(PyroAscentQueued, StaysClearWhileTheVehicleStaysUpright)
+{
+    Channel c;
+    ASSERT_EQ(PyroAscent::step(c, kLaunch, 1.0f, 20, climb(1000)), Verdict::Fire);
+    for (uint32_t t = 1010; t <= 2400; t += 10)
+        EXPECT_EQ(PyroAscent::queued(c, 20, climb(t)), Verdict::Fire) << t;
+    EXPECT_EQ(c.lockout, Lockout::None);
+}
+
+TEST(PyroAscentQueued, OnePassOverTheTiltWhileWaitingLocksItOut)
+{
+    Channel c;
+    ASSERT_EQ(PyroAscent::step(c, kLaunch, 1.0f, 20, climb(1000)), Verdict::Fire);
+    Inputs over = climb(1200);
+    over.tilt_deg = 22.0f;
+    EXPECT_EQ(PyroAscent::queued(c, 20, over), Verdict::LockedOut);
+    EXPECT_EQ(c.lockout, Lockout::Tilt);
+    EXPECT_FLOAT_EQ(c.tilt_at_lock, 22.0f);
+    EXPECT_EQ(PyroAscent::queued(c, 20, climb(1210)), Verdict::LockedOut) << "latched";
+    EXPECT_EQ(PyroAscent::step(c, kLaunch, 1.0f, 20, climb(1220)), Verdict::LockedOut)
+        << "back in Idle it never fires";
+}
+
+TEST(PyroAscentQueued, ApogeeOrNoAttitudeWhileWaitingLocksItOut)
+{
+    Channel a;
+    ASSERT_EQ(PyroAscent::step(a, kBurnout, 0.5f, 20, climb(2500)), Verdict::Fire);
+    Inputs at_apogee = climb(2600);
+    at_apogee.apogee = true;
+    EXPECT_EQ(PyroAscent::queued(a, 20, at_apogee), Verdict::LockedOut);
+    EXPECT_EQ(a.lockout, Lockout::Apogee);
+
+    Channel b;
+    ASSERT_EQ(PyroAscent::step(b, kBurnout, 0.5f, 20, climb(2500)), Verdict::Fire);
+    Inputs lost = climb(2600);
+    lost.imu_healthy = false;
+    EXPECT_EQ(PyroAscent::queued(b, 20, lost), Verdict::LockedOut);
+    EXPECT_EQ(b.lockout, Lockout::AttitudeLost);
+}
+
+TEST(PyroAscentQueued, TheFloorsAreNotReadAgainWhileWaiting)
+{
+    // Read once when the delay ran (TheFloorsAreReadOnlyWhenDue): a climb that
+    // falls under the floor while the channel waits does not lock it out.
+    Channel c;
+    ASSERT_EQ(PyroAscent::step(c, kLaunch, 1.0f, 20, climb(1000)), Verdict::Fire);
+    Inputs slow = climb(1400);
+    slow.speed_up_mps = 5.0f;
+    slow.height_m     = 10.0f;
+    EXPECT_EQ(PyroAscent::queued(c, 20, slow), Verdict::Fire);
+    EXPECT_FLOAT_EQ(c.speed_at_due, 80.0f);
+    EXPECT_FLOAT_EQ(c.height_at_due, 100.0f);
+}

@@ -202,12 +202,18 @@ static TR_MAX17205G fuel_gauge(config::MAX17205_ADDR);
 static TR_BQ27Z746  bq_gauge(config::BQ27Z746_ADDR);
 // Tinker-Base V2 (HAS_CELL_INA230): the INA230 on the cell. Present = it
 // answered and took its configuration at boot. Until its first averaging
-// window completes its registers still hold the power-on zeros, so the
-// divider stands in until the conversion-ready flag has been seen once.
+// window completes its registers still hold the power-on zeros, so nothing
+// is taken from it until the conversion-ready flag has been seen once: the
+// board's divider stands in if it has one (BATT_VSENSE_GPIO >= 0), else
+// the cell reads NaN. The V2 has none since 2026-12-02.
 static TR_INA230 cell_ina(config::CELL_INA230_ADDR);
 static bool      cell_ina_present   = false;
 static bool      cell_ina_converted = false;
 static bool      bs_current_from_ina = false;   // this poll's numbers came from the INA230
+// What the cell falls back to when the INA230 cannot be read.
+static constexpr const char* kCellFallback =
+    config::BATT_VSENSE_GPIO >= 0 ? "voltage from the Volt_Read divider, no current"
+                                  : "no divider on this board: no cell voltage or current";
 
 // ==========================================================================
 // SECTION: Peripheral objects and board hardware
@@ -1477,13 +1483,13 @@ static constexpr INA230_ConvTime CELL_INA230_CT  = INA230_ConvTime::CT_1100us;
 static constexpr uint16_t INA230_MASK_CVRF = 1u << 3;   // Mask/Enable: conversion ready
 
 // Bring the INA230 up on the bus main.cpp just created. Any failure leaves
-// cell_ina_present false, and updateBattery() reads the divider instead.
+// cell_ina_present false, and updateBattery() falls back (kCellFallback).
 static void initCellIna230()
 {
     if (i2c_master_probe(i2c_bus, config::CELL_INA230_ADDR, 50 /* ms */) != ESP_OK)
     {
-        ESP_LOGW(TAG, "[BATT] No INA230 at 0x%02X on the cell — voltage from the Volt_Read divider, no current",
-                 config::CELL_INA230_ADDR);
+        ESP_LOGW(TAG, "[BATT] No INA230 at 0x%02X on the cell — %s",
+                 config::CELL_INA230_ADDR, kCellFallback);
         return;
     }
 
@@ -1504,9 +1510,8 @@ static void initCellIna230()
                                         config::CELL_INA230_CURRENT_LSB_A, cal_want);
     if (!ok || cal_read != cal_want)
     {
-        ESP_LOGW(TAG, "[BATT] INA230 at 0x%02X answered but did not configure (CAL 0x%04X, want 0x%04X) — "
-                      "voltage from the Volt_Read divider, no current",
-                 config::CELL_INA230_ADDR, cal_read, cal_want);
+        ESP_LOGW(TAG, "[BATT] INA230 at 0x%02X answered but did not configure (CAL 0x%04X, want 0x%04X) — %s",
+                 config::CELL_INA230_ADDR, cal_read, cal_want, kCellFallback);
         return;
     }
 
@@ -1580,8 +1585,10 @@ static void updateBattery()
     {
         // No gauge on this board. The Tinker-Base V2 has an INA230 on the cell
         // and reads it first; when it is absent, has not finished its first
-        // averaging window, or stops answering, the divider is the source, as
-        // it is on every other gauge-less board (#835 item 2).
+        // averaging window, or stops answering, the divider is the source on a
+        // board that has one, as on every other gauge-less board (#835 item 2).
+        // The V2 has none (2026-12-02): readBatteryVolts() is NaN there, and so
+        // is the cell until the INA230 answers.
         CellInaRead ina = CellInaRead::Failed;
         float ina_v = NAN, ina_ma = NAN;
         if (cell_ina_present) ina = readCellIna230(ina_v, ina_ma);
@@ -1592,7 +1599,7 @@ static void updateBattery()
             bs_current = ina_ma;
         } else {
             bs_voltage = readBatteryVolts();
-            bs_current = NAN;   // the divider has no current
+            bs_current = NAN;   // a divider has no current; NaN with no divider too
         }
 
         // Say it when the INA230 drops out or comes back, not every poll. The
@@ -1605,7 +1612,7 @@ static void updateBattery()
                     ESP_LOGI(TAG, "[BATT] cell from the INA230: %.3f V, %+.0f mA",
                              (double)bs_voltage, (double)bs_current);
                 else
-                    ESP_LOGW(TAG, "[BATT] INA230 read failed — voltage from the Volt_Read divider, no current");
+                    ESP_LOGW(TAG, "[BATT] INA230 read failed — %s", kCellFallback);
                 last_ok = now_ok;
             }
         }
@@ -2889,7 +2896,8 @@ static void printStats()
         // Tinker-Base V2: + is charging, - is the base station running on the cell.
         ESP_LOGI(TAG, "[BATT] %.3f V | %.0f%% SoC (est from voltage) | %+.0f mA | from %s",
                  (double)bs_voltage, (double)bs_soc, (double)bs_current,
-                 bs_current_from_ina ? "INA230" : "Volt_Read divider");
+                 bs_current_from_ina ? "INA230"
+                                     : (config::BATT_VSENSE_GPIO >= 0 ? "Volt_Read divider" : "nothing (no INA230 reading)"));
     }
 
     // Hop diagnostics (#105).  hop_active=Y/N is the live link state; the
@@ -5124,7 +5132,7 @@ static void setup_bs()
         }
         else if (config::HAS_CELL_INA230)
         {
-            initCellIna230();   // on failure the divider below stands in
+            initCellIna230();   // on failure: the divider below if the board has one, else NaN
         }
         else if (i2c_master_probe(i2c_bus, config::BQ27Z746_ADDR, pdMS_TO_TICKS(50)) == ESP_OK)
         {

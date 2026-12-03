@@ -371,6 +371,11 @@ def replay(path: str, loop_hz_override: int | None, do_sweep: bool, verbose: boo
         if apo is not None:
             print(f"      {latch_ms - apo:+.0f} ms relative to the firmware's apogee flag")
     print(f"      descent-collapse path armed: {'yes' if ballistic else 'NO (never ballistic)'}")
+    if not logged.get("has_apogee_flags"):
+        # #1896: that path arms only from the FC's apogee call, and this log
+        # does not record one, so the replay cannot arm it.
+        print("      (log predates the apogee_flags byte: no apogee call, so the "
+              "descent-collapse path cannot arm)")
 
     # The firmware's own latch, when the flight was flown with the detector.
     if logged.get("deployed_ms") is not None:

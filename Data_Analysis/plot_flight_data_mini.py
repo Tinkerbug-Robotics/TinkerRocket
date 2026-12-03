@@ -1212,7 +1212,7 @@ PYRO_FAULT_COUNTS_PER_A = 800.0
 PYRO_FAULT_CLIPPED_COUNTS = 32767
 PYRO_FAULT_PHASE_TRIP, PYRO_FAULT_PHASE_RELEASE = 1, 2
 PYRO_FAULT_REASONS = {1: "fire test", 2: "flight"}           # ArmConsentPolicy::Reason
-PYRO_FAULT_SOURCES = {1: "shunt poll", 2: "INA_ALERT edge"}
+PYRO_FAULT_SOURCES = {1: "shunt poll", 2: "INA_ALERT edge", 3: "shunt poll (sustained current)"}
 PYRO_FAULT_PHASES = {PYRO_FAULT_PHASE_TRIP: "trip", PYRO_FAULT_PHASE_RELEASE: "release"}
 
 

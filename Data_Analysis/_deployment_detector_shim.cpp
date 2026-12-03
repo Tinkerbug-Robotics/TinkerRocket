@@ -62,6 +62,9 @@ void tr_deploy_shipped_cfg(float* f, unsigned* u)
 // gate: 1 = the flight loop's watch (tr::deploymentWatching, #1733) in front of
 // the detector, from the logged burnout and apogee flags, with no ascent
 // channel (no logged flight flew one); 0 = burnout alone, the input before.
+// Either way the logged apogee flag is the detector's apogee call, which arms
+// its descent-collapse path (#1896): a log that predates the apogee_flags byte
+// carries none, so on it that path never arms.
 int tr_deploy_run(float shock_ms2, unsigned shock_count,
                   float baro_step_m, unsigned coincidence_ms,
                   float ballistic_mps, float canopy_mps, unsigned canopy_count,
@@ -100,7 +103,8 @@ int tr_deploy_run(float shock_ms2, unsigned shock_count,
                                      /*ascent_channel*/ false, acc_ms2[i])
             : burnout[i] != 0;
         if (tr::deploymentDetectStep(st, cfg, t_ms[i], acc_ms2[i], palt_m[i],
-                                     new_baro[i] != 0, rate_mps[i], watch))
+                                     new_baro[i] != 0, rate_mps[i], watch,
+                                     apogee[i] != 0))
         {
             *out_t      = st.detected_ms;
             *out_reason = st.reason;

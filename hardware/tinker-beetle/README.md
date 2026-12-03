@@ -109,8 +109,10 @@ Bourns FDP2009N122157H4 diplexer (`FL1`) -> one LNA per band (`U12` AT2659S on L
 behind a 915 MHz trap, `L14` + `C159` to ground with `C160` across, for the board's own LoRa
 transmitter, which the diplexer's low-band port passes) -> the band SAWs (`FL2` B39162B9621P810, `FL3` TA2471A) -> SkyTraq's L-matches ->
 the PX100, with its 26 MHz TCXO (`Y3`), 32.768 kHz crystal (`Y5`), DC/DC parts
-and decoupling, under a one-piece Laird BMI-S-102 shield (`SH1`; since 2026-11-20 it replaces the two-piece
-BMI-S-202-F frame and cover on the same land pattern, so it no longer opens).
+and decoupling, under a two-piece shield: the Leader Tech SMS-202-F frame (`SH1`), reflowed with the back, and its
+snap-on SMS-202-C cover (`SH2`), fitted by hand once AE1's pin is soldered and the front end tuned; it comes off for
+rework. Until 2026-12-02 the pair was Laird's BMI-S-202-F and -C on the same land. Leader Tech's costs about 35% less
+per board at reel quantities (DigiKey, 700-1,400 boards), and its drawing gives the frame's window, which Laird's does not.
 Left off from the carrier: its supply (LDO, header, ferrites; the receiver runs
 from `V_MCU_SWTCH`, as the LC86G did), the antenna-bias network and jumper (the
 patch is passive, so ANT_BIAS, pin 9, is open), the active-antenna bypass
@@ -649,6 +651,17 @@ stub that small is about 0.3 pF to ground at 2.44 GHz (estimated, not measured),
 antenna-side tuning slot. There is no longer a series slot in the BLE match: the Molex antenna has
 worked well on earlier boards (the V9 flew it), and the Beetle's BLE link only needs short range.
 Check on the first article that USB enumerates and flashes on both processors.
+
+**2026-12-02: the out computer's 32 kHz crystal is the 12.5 pF part again.** `Y1` goes from Abracon's
+ABS07-32.768KHZ-9-T (9 pF load) to the ABS07-32.768KHZ-T (12.5 pF load), the part `Y5` (the PX100's
+RTC crystal) already uses, and its load caps `C19`/`C21` go from 12 pF to 22 pF (Samsung
+CL05C220JB5NNNC). This is the pairing the Tinker-Base and the Mantis use on their out computers, and
+the one this board had until the V2 work of 2026-10-30: two 22 pF in series is 11 pF, and the pins
+and this layout's traces add about 2-3 pF (the 2026-09-21 review's estimate), against the crystal's
+12.5 pF. Same footprint and land, so only part fields changed. The Beetle keeps the same number of
+part lines (the 22 pF joins, the 9 pF crystal leaves), the crystal costs about $0.23 less, and the
+Beetle and the Tinker-Base now share the crystal and the cap. Check on the first article that the
+out computer's boot log shows no 32 kHz crystal fallback warning.
 
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
 silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the

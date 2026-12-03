@@ -871,11 +871,13 @@ final class SizeDropDecodeTests: XCTestCase {
         let three = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pfo": 3}"#.utf8))
         XCTAssertEqual(three.pyroOverlapAdvisoryText,
                        "3 pyro channels fire at once (~34 A), over the 30 A fault trip,"
-                       + " so some may not fire. Stagger the triggers.")
+                       + " so some may not fire. Stagger deployment triggers."
+                       + " Never stagger an air start: light no more than two igniters at once.")
         let four = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pfo": 4}"#.utf8))
         XCTAssertEqual(four.pyroOverlapAdvisoryText,
                        "4 pyro channels fire at once (~43 A), over the 30 A fault trip,"
-                       + " so some may not fire. Stagger the triggers.")
+                       + " so some may not fire. Stagger deployment triggers."
+                       + " Never stagger an air start: light no more than two igniters at once.")
         // Two is inside the trip's cover: nothing to say even if it arrives.
         let two = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pfo": 2}"#.utf8))
         XCTAssertNil(two.pyroOverlapAdvisoryText)

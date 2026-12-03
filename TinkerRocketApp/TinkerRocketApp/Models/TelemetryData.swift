@@ -415,13 +415,17 @@ struct TelemetryData: Codable {
     /// #1553: the live pyro config can fire more channels at once than the
     /// 30 A trip covers (2), so a clean multi-channel event could trip and
     /// lose those pulses.  ~9.6 A per e-match plus ~5 A of board.  Advisory
-    /// only — the fix is to stagger the triggers.  Android twin:
-    /// `pyroOverlapAdvisoryText(Int?)`.
+    /// only — the fix is to stagger deployment triggers; an air start is never
+    /// staggered (owner rule 2026-12-02), so there the fix is two igniters at
+    /// most.  Firmware from 2026-12-02 on fires deployment channels one at a
+    /// time and an air start's together, and never sends "pfo", so this shows
+    /// only for older firmware.  Android twin: `pyroOverlapAdvisoryText(Int?)`.
     var pyroOverlapAdvisoryText: String? {
         guard let n = pyro_overlap, n > 2 else { return nil }
         let amps = Int((Double(n) * 9.6 + 5).rounded())
         return "\(n) pyro channels fire at once (~\(amps) A), over the 30 A fault trip,"
-            + " so some may not fire. Stagger the triggers."
+            + " so some may not fire. Stagger deployment triggers."
+            + " Never stagger an air start: light no more than two igniters at once."
     }
     func pyroHealth(channel: Int) -> SensorHealth {   // channel 1...4; .na = not configured
         guard (1...4).contains(channel) else { return .na }
