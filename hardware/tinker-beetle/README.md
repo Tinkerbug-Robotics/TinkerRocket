@@ -316,6 +316,36 @@ revision routes it, and adds a fuse per channel (#1554). Three or more channels
 firing at once can reach 30 A legitimately, so stagger triggers that would
 coincide; the app warns when a config can do that.
 
+**2026-12-02: a desaturation latch on `U9` (`R151`).** The 2026-12-01 review
+(item 1 of [`design-review-2026-12-01.md`](design-review-2026-12-01.md)) found that
+most shorts never reach the 30 A trip. `U9`'s gate is fed from `VBAT_CON`, so in a
+short its drive sags with the pack. `U9` then limits the current itself at about
+11–30 A, taking 19–82 W for the whole 200 ms pulse against about 23 W rated
+(modeled). `R151` (22 k, the same part as `R136`) runs from `PYRO_GND`, which is
+`U9`'s drain, into `Q16`'s input. That is the transistor that already pulls `U9`'s
+gate low on an INA230 `ALERT` trip.
+- Once `U9`'s drain-source voltage passes about 0.9 V (0.65 V hot, 1.0 V cold),
+  `Q16` turns `U9` off. Modeled, a hard short is cut in about 6–17 µs.
+- `PYRO_GND` then rises toward the pack through the fault and holds `Q16` on until
+  every fire line is low. The latch releases 40–55 µs after.
+- In a good fire `U9` stays fully on at tens of millivolts, so the latch never
+  trips.
+
+It is half the fix: partial shorts that leave `U9` fully on (about 17–30 A) still
+need the out computer's current rule (item 21 of the review). That rule and the
+flight computer's firing order are in the firmware since #1900 (2026-12-03):
+- Deployment channels fire one at a time, 0.47 s apart.
+- An air start's channels fire together, never staggered. The out computer's
+  sustained-current rule stands down for that pulse; the 30 A trip and the latch
+  stay.
+- At most two igniters fire at once.
+
+Open before the V3 order: in the model, two igniters fired together on a pack
+softer than about 0.3 Ω sag `VBAT_CON` enough to trip the latch, and that fire is
+lost. Neither the latch nor the rules have been bench-tested; item 30 of the review
+is the check. A non-flight V10 has the same stage and can take `R151` as a bodge
+first.
+
 **2026-09-02: the window watchdog is gone.** The 2026-08-28 rework had a
 supervisor on the flight computer's `CHIP_PU` that reset it whenever GPIO8
 stopped toggling. It was removed from the schematic and the board (`U46`,
