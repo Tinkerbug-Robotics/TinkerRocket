@@ -5292,7 +5292,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "12 pF"
+		(property "Value" "22 pF"
 			(at 118.745 87.63 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5336,7 +5336,7 @@
 				)
 			)
 		)
-		(property "MPN" "CL05C120JB5NNNC"
+		(property "MPN" "CL05C220JB5NNNC"
 			(at 118.745 85.09 0)
 			(hide yes)
 			(show_name no)
@@ -5962,7 +5962,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "12 pF"
+		(property "Value" "22 pF"
 			(at 107.315 76.835 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6006,7 +6006,7 @@
 				)
 			)
 		)
-		(property "MPN" "CL05C120JB5NNNC"
+		(property "MPN" "CL05C220JB5NNNC"
 			(at 107.315 74.295 0)
 			(hide yes)
 			(show_name no)
@@ -8395,7 +8395,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "ABS07-32.768KHZ-9-T"
+		(property "Value" "ABS07-32.768KHZ-T"
 			(at 123.19 76.8349 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8429,7 +8429,7 @@
 				)
 			)
 		)
-		(property "Description" "Crystal 32.768 kHz, 9 pF CL, 70 kOhm ESR max; loaded by C19/C21 12 pF"
+		(property "Description" "Crystal 32.768 kHz, 12.5 pF CL, 70 kOhm ESR max; loaded by C19/C21 22 pF"
 			(at 120.65 75.565 0)
 			(hide yes)
 			(show_name no)
@@ -8440,7 +8440,7 @@
 				)
 			)
 		)
-		(property "MPN" "ABS07-32.768KHZ-9-T"
+		(property "MPN" "ABS07-32.768KHZ-T"
 			(at 120.65 75.565 0)
 			(hide yes)
 			(show_name no)

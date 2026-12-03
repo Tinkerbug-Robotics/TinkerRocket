@@ -631,6 +631,17 @@ antenna-side tuning slot. There is no longer a series slot in the BLE match: the
 worked well on earlier boards (the V9 flew it), and the Beetle's BLE link only needs short range.
 Check on the first article that USB enumerates and flashes on both processors.
 
+**2026-12-02: the out computer's 32 kHz crystal is the 12.5 pF part again.** `Y1` goes from Abracon's
+ABS07-32.768KHZ-9-T (9 pF load) to the ABS07-32.768KHZ-T (12.5 pF load), the part `Y5` (the PX100's
+RTC crystal) already uses, and its load caps `C19`/`C21` go from 12 pF to 22 pF (Samsung
+CL05C220JB5NNNC). This is the pairing the Tinker-Base and the Mantis use on their out computers, and
+the one this board had until the V2 work of 2026-10-30: two 22 pF in series is 11 pF, and the pins
+and this layout's traces add about 2-3 pF (the 2026-09-21 review's estimate), against the crystal's
+12.5 pF. Same footprint and land, so only part fields changed. The Beetle keeps the same number of
+part lines (the 22 pF joins, the 9 pF crystal leaves), the crystal costs about $0.23 less, and the
+Beetle and the Tinker-Base now share the crystal and the cap. Check on the first article that the
+out computer's boot log shows no 32 kHz crystal fallback warning.
+
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
 silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the
 board from one place and cannot drift from the documentation.
