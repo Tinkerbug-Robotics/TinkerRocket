@@ -520,8 +520,11 @@
 // bound (none by default), not the whole rate.
 //
 // Stopping. A sensor sim, a hole in the IMU longer than max_gap_s, a state
-// that is not finite, or (on the pad) one pad_reset_m from the flight
-// filter's stops it; it starts again from the next pad seed.
+// that is not finite, or (on the pad, the shadow) one pad_reset_m from the
+// flight filter's stops it; it starts again from the next pad seed, on a tick
+// that says ground. The navigation filter's seed is the receiver's first fix,
+// never updated: one pad_reset_m from it is counted (Stats::far_steps), not a
+// stop (#1626 N3).
 //
 // Rate. It steps at most every min_step_s (25 Hz), on the time-weighted mean
 // of the flight filter's ticks since its last step: the flight filter ticks
@@ -580,7 +583,8 @@ public:
         double   resync_period_s = 1.0;   // the pad attitude retaken this often
         double   seed_max_age_s  = 2.0;   // a seed older than this is not started from
         double   max_gap_s       = 0.5;   // an IMU hole longer than this stops it
-        double   pad_reset_m     = 500.0; // on the pad, this far from the flight filter stops it
+        double   pad_reset_m     = 500.0; // on the pad, this far from the flight filter stops the shadow
+                                          // (the navigation filter: counted, Stats::far_steps)
         uint16_t default_week    = 2440;  // until an epoch names the GPS week (2026-10)
         int      iono_max_age_days = 30;  // broadcast parameters older than this give way to the pad survey
         PadSurvey::Config survey;
@@ -914,6 +918,7 @@ public:
         uint32_t imu_repeats = 0;       //   with the previous one's time (skipped)
         uint32_t starts = 0, stops = 0;
         uint8_t  last_stop = kStopNone;
+        uint32_t far_steps = 0;         // the navigation filter's steps on the pad pad_reset_m from its seed
         uint32_t epochs = 0;            // raw epochs seen
         uint32_t epochs_untimed = 0;    //   with no MCU time yet
         uint32_t epochs_idle = 0;       //   while not running
@@ -1306,6 +1311,12 @@ private:
     bool          baro_frozen_ = false; //   frozen at launch
     double        baro_launch_t_ = 0.0; //   then, the filter time
     bool          baro_seen_ = false;   //   a sample has gone into it
+    // A reboot's restore (#1626 N1), from its seed: the barometer's offset is
+    // set from the pad's height, and the hold-out timed from launch
+    bool          restore_pad_ = false; // the seed's pad height is in hand
+    double        restore_pad_h_ = 0.0; //   it, m above the ellipsoid
+    bool          restore_launch_ = false;   // the seed's time since launch is in hand
+    double        restore_launch_t_ = 0.0;   //   the launch, filter time
     double        last_baro_t_ = -1.0;  // the filter time the last sample was applied
     double        next_zupt_t_ = 0.0;   // landed: the next zero-velocity update is due
     ShadowMag     mag_ = {};            // the latest magnetometer sample, not yet applied

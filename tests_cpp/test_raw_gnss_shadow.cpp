@@ -2025,6 +2025,154 @@ TEST(RawGnssShadow, ARestartAfterTheImuClockRanBackKeepsTheTimeSinceLaunch)
     EXPECT_NEAR(sh.stats().baro_offset_m, offset_pad, 1e-9);
 }
 
+TEST(RawGnssShadow, ARebootsRestoreSetsTheBarometersOffsetFromThePad)
+{
+    // #1626 N1: a reboot's restore that could not rebase its height on a
+    // barometer (the transonic lockout, or none in 3 s) starts at the
+    // snapshot's, as old as the reboot: here 80 m high, a drogue's 4 s at
+    // 20 m/s. The offset was taken from that height and kept the 80 m to
+    // landing. The pad's height in the seed (the restored reference turned by
+    // the restored separation) takes it out. Without one, the old rule: the
+    // filter's own height at the first sample.
+    const double h_pad = 1400.0;
+    for (int with_pad = 0; with_pad < 2; ++with_pad)
+    {
+        SCOPED_TRACE(with_pad ? "the pad's height in the seed" : "none in the seed");
+        RawGnssShadow sh(restoreCfg());
+        VerticalTruth tr;
+        tr.h = 500.0;
+        tr.v = -20.0;
+        ShadowSeed seed = padSeed(kT0, 32.99 * kPi / 180.0, -106.97 * kPi / 180.0, h_pad + tr.h + 80.0);
+        seed.on_pad = 0;
+        seed.restore = 1;
+        seed.vel_ned[2] = static_cast<float>(-tr.v);
+        seed.has_pad_height = static_cast<uint8_t>(with_pad);
+        seed.pad_height_m = h_pad;
+        sh.onSeed(seed);
+        flyVertical(sh, tr, kT0, 15.0, 0.0, true, h_pad);
+        ASSERT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().restores, 1u);
+        EXPECT_EQ(sh.stats().baro_offset_frozen, 1);
+        const double err = sh.filter().lla()[2] - (h_pad + tr.h);
+        std::printf("restore 80 m high, %s: offset %.1f m, height %+.1f m off after 15 s\n",
+                    with_pad ? "the pad's height" : "no pad height", sh.stats().baro_offset_m, err);
+        if (with_pad)
+        {
+            EXPECT_NEAR(sh.stats().baro_offset_m, h_pad, 1e-9);
+            EXPECT_LT(std::fabs(err), 5.0);
+        }
+        else
+        {
+            EXPECT_NEAR(sh.stats().baro_offset_m, h_pad + 80.0, 5.0);
+        }
+    }
+}
+
+TEST(RawGnssShadow, ARebootsRestoreKeepsTheBarometersHoldOutTimedFromLaunch)
+{
+    // #1626 N1: a reboot 35 s after launch, still climbing at 60 m/s near
+    // 3 km up (a high flight's coast): the hold-out's 30 s from launch are
+    // past, so the barometer is fused at once. Timed from the restore, it was
+    // held out for the rest of the climb. A reboot 10 s after launch is held
+    // as before.
+    const double h_pad = 1400.0;
+    for (double since : {35.0, 10.0})
+    {
+        SCOPED_TRACE(since);
+        RawGnssShadow sh(restoreCfg());
+        VerticalTruth tr;
+        tr.h = 3000.0;
+        tr.v = 60.0;
+        ShadowSeed seed = padSeed(kT0, 32.99 * kPi / 180.0, -106.97 * kPi / 180.0, h_pad + tr.h);
+        seed.on_pad = 0;
+        seed.restore = 1;
+        seed.vel_ned[2] = static_cast<float>(-tr.v);
+        seed.has_pad_height = 1;
+        seed.pad_height_m = h_pad;
+        seed.has_since_launch = 1;
+        seed.since_launch_s = static_cast<float>(since);
+        sh.onSeed(seed);
+        flyVertical(sh, tr, kT0, 3.0, -kG, true, h_pad);
+        ASSERT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().restores, 1u);
+        if (since > RawGnssShadow::Config{}.baro_hold_max_s)
+        {
+            EXPECT_EQ(sh.stats().baro_held, 0u);
+            EXPECT_GE(sh.stats().baro_fused, 25u);
+        }
+        else
+        {
+            EXPECT_GE(sh.stats().baro_held, 25u);
+            EXPECT_EQ(sh.stats().baro_fused, 0u);
+        }
+    }
+}
+
+TEST(RawGnssShadow, AnOnPadSeedStartsItOnlyOnATickThatSaysGround)
+{
+    // #1626 N3: the seed comes once a second, so its on-pad flag lags the
+    // launch by up to a second. A filter not running in that second (stopped
+    // in boost) does not start from it on a tick in flight, where it took the
+    // pad's velocity, about 0, and its vertical was short by the speed from
+    // there on. The next tick on the ground starts it.
+    for (bool primary : {true, false})
+    {
+        SCOPED_TRACE(primary ? "the navigation filter" : "the shadow");
+        RawGnssShadow sh(primary ? primaryCfg() : RawGnssShadow::Config{});
+        sh.onSeed(padSeed(kT0));
+        const int64_t t = feedFlight(sh, kT0, 0.5, 40.0f, gnss_raw::kShadowInFlight, false);
+        EXPECT_FALSE(sh.running());
+        EXPECT_EQ(sh.stats().starts, 0u);
+        feedStill(sh, t, t + 100000);
+        EXPECT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().starts, 1u);
+    }
+}
+
+TEST(RawGnssShadow, FarFromItsSeedTheNavigationFilterRunsOnAndTheShadowStops)
+{
+    // #1626 N3: on the pad the navigation filter's seed is the receiver's
+    // first fix, never updated (RawNavAdapter::startSeed). With that fix 500 m
+    // or more off, the raw epochs pulling the filter to the truth stopped it,
+    // and it started again from the same fix, over and over. Here the filter
+    // and its seed come 600 m apart (the seed moves; the distance is the
+    // same). The navigation filter runs on and counts the steps. The shadow,
+    // whose seed is the flight filter's state, stops and starts again from
+    // it.
+    for (bool primary : {true, false})
+    {
+        SCOPED_TRACE(primary ? "the navigation filter" : "the shadow");
+        RawGnssShadow::Config cfg = primary ? primaryCfg() : RawGnssShadow::Config{};
+        cfg.resync_period_s = 1.0e9;              // the shadow takes no state from the seed (as with a fix of its own)
+        RawGnssShadow sh(cfg);
+        ShadowSeed seed = padSeed(kT0);
+        sh.onSeed(seed);
+        feedStill(sh, kT0, kT0 + 1000000);
+        ASSERT_TRUE(sh.running());
+        const double lat0 = sh.filter().lla()[0];
+        seed.lla[0] += 600.0 / 6.371e6;
+        seed.time_us = static_cast<uint32_t>(kT0 + 1000000);
+        sh.onSeed(seed);
+        feedStill(sh, kT0 + 1000000, kT0 + 2000000);
+        EXPECT_TRUE(sh.running());
+        if (primary)
+        {
+            EXPECT_EQ(sh.stats().stops, 0u);
+            EXPECT_EQ(sh.stats().starts, 1u);
+            EXPECT_GE(sh.stats().far_steps, 50u);
+            EXPECT_NEAR(sh.filter().lla()[0], lat0, 1.0 / 6.371e6);   // where it was, not the seed
+        }
+        else
+        {
+            EXPECT_EQ(sh.stats().stops, 1u);
+            EXPECT_EQ(sh.stats().last_stop, RawGnssShadow::kStopFar);
+            EXPECT_EQ(sh.stats().starts, 2u);
+            EXPECT_EQ(sh.stats().far_steps, 0u);
+            EXPECT_NEAR(sh.filter().lla()[0], seed.lla[0], 1.0 / 6.371e6);
+        }
+    }
+}
+
 TEST(RawGnssShadow, ANewStartOnThePadLearnsTheBarometersOffsetAgain)
 {
     // #1795 keeps the offset only for a restore: the flight computer starting

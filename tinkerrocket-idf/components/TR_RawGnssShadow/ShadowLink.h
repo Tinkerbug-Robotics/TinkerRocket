@@ -92,6 +92,15 @@ struct ShadowSeed
     // a tilt takes up what the pad had learned
     uint8_t  has_accel_bias;
     float    accel_bias[3];    // m/s^2, body FRD
+    // A reboot's restore (#1626 N1): the pad's height, m above the ellipsoid
+    // (the restored pad reference, turned by the restored geoid separation),
+    // the barometer's offset is set from in place of the snapshot's stale
+    // height; and the time since launch, s, its hold-out is timed from in
+    // place of the restore
+    uint8_t  has_pad_height;
+    double   pad_height_m;
+    uint8_t  has_since_launch;
+    float    since_launch_s;
 };
 
 // The raw filter's navigation state, every step (core 0 -> core 1): what the
