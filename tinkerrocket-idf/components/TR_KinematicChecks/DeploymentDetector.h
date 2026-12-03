@@ -35,6 +35,21 @@
 //         and it survives a charge whose shock or pressure signature the FC
 //         missed.  Costs ~1-2 s of canopy inflation before it fires.
 //
+//         It arms only once the FC has called apogee (#1896): a ballistic
+//         descent comes after apogee, and before it the filtered baro rate
+//         dips on things that are not one.  At burnout the static port's
+//         reading snaps back by several meters while the rocket climbs: on
+//         the 2026-05-17 V2 flight the rate was at or below -18 m/s for
+//         0.13 s (to -21.4) just after burnout, which armed the path, and the
+//         climb after it (any rate over -canopy_mps counted) latched "under
+//         canopy" 4.8 s before the apogee call.  The 05-17 Rolly Polly 54 mm did the same, its dip reaching
+//         -54 m/s for 0.24 s.  Neither the dip's length nor its depth tells
+//         it from a real one: the 11-21 65 mm Roll Control's real descent sat
+//         at or below -18 m/s for 24 ms before its canopy.  Nor can the canopy
+//         count leave out a climb: a charge's pressure pulse drives the
+//         filtered rate upward (to +484 m/s on one flight) for 200-300 ms,
+//         and real latches count it.
+//
 // Known limits, deliberately not papered over:
 //   * On a single-deploy flight that goes straight to main at apogee, descent
 //     may never reach the ballistic threshold, so the SLOW path never arms and
@@ -43,6 +58,13 @@
 //     where descent rate genuinely does collapse.  Harmless for the logging
 //     step-down; consumers needing a strict "recovery deployed" reading should
 //     stop stepping the detector at LANDED, as the flight loop does.
+//   * Before the apogee call only the FAST path watches.  A motor's ejection
+//     before the FC calls apogee that the FAST path misses is seen by the SLOW
+//     path only if a ballistic descent follows the call, or not at all; on a
+//     flight where the FC never calls apogee the SLOW path never arms.  In the
+//     logged flights that record the call, the SLOW path armed before it only
+//     on a charge's own pressure pulse (six flights, each latched by the FAST
+//     path 4-18 ms earlier) or on the burnout dip above.
 
 namespace tr {
 
@@ -168,7 +190,10 @@ inline bool deploymentWatching(DeploymentState& st, const DeploymentConfig& cfg,
 //   palt_rate_mps     : filtered altitude rate (negative = descending).
 //   burnout_detected  : motor cutoff latched.  Gates both paths — under thrust
 //                       the airframe is already shaking and climbing, and
-//                       nothing has deployed.
+//                       nothing has deployed.  The flight loop passes
+//                       deploymentWatching's verdict here.
+//   apogee_called     : the FC has called apogee (latched for the flight).
+//                       The SLOW path arms only once it is set (#1896).
 //
 // Counts are in flight-loop iterations (~1 kHz), not IMU samples, matching
 // LANDING_IMPACT_COUNT in TR_KinematicChecks — the loop calls this once per
@@ -181,7 +206,8 @@ inline bool deploymentDetectStep(DeploymentState& st, const DeploymentConfig& cf
                                  float acc_mag_ms2,
                                  float palt_m, bool new_baro,
                                  float palt_rate_mps,
-                                 bool burnout_detected)
+                                 bool burnout_detected,
+                                 bool apogee_called)
 {
     if (st.detected) return false;
 
@@ -233,7 +259,8 @@ inline bool deploymentDetectStep(DeploymentState& st, const DeploymentConfig& cf
     }
 
     // --- SLOW path: descent-rate collapse ---
-    if (palt_rate_mps <= -cfg.ballistic_mps)
+    // Armed only from the apogee call (#1896): see the header comment.
+    if (apogee_called && palt_rate_mps <= -cfg.ballistic_mps)
     {
         st.ballistic = true;
     }
