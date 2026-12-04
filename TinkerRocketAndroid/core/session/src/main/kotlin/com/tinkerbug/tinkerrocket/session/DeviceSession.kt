@@ -1574,6 +1574,35 @@ public class DeviceSession(
     }
 
     /**
+     * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
+     * power exactly as the base station reports them. iOS twin:
+     * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only
+     * caller; the user picks the channel there.
+     *
+     * One cmd 10 to the base station is the whole job: the firmware relays it
+     * to every tracked rocket on the OLD channel, switches, listens 5 s for
+     * every rocket it was hearing, and commits or rolls back (#71). So this
+     * returns "sent", not "applied", and there is no local echo; the readback
+     * the base station sends after the commit or the rollback is the truth.
+     *
+     * Refused, without sending, when [loraApplyRefusal] has a reason, and when
+     * the channel's bandwidth would spill outside 902–928 MHz
+     * ([ScanChannelPick.fitsBand]): the screen only offers channels that fit,
+     * but the base station does not range-check cmd 10 itself.
+     */
+    public fun autoApplyFrequency(freqMHz: Float): Boolean {
+        if (loraApplyRefusal() != null) return false
+        val cfg = _rocketConfig.value ?: return false
+        val bw = cfg.loraBwKHz ?: return false
+        val sf = cfg.loraSF ?: return false
+        val cr = cfg.loraCR ?: return false
+        val pwr = cfg.loraTxPower ?: return false
+        if (!ScanChannelPick.fitsBand(freqMHz, bw)) return false
+        sendCommandFrame(Commands.loraConfig(freqMHz, bw, sf, cr, pwr))
+        return true
+    }
+
+    /**
      * #1271: acknowledge that a launch was lost to a phone-IO blind window.
      *
      * Deliberately does NOT locally clear `rocketStorage.blindLaunch`. Echoing
