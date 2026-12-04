@@ -732,6 +732,12 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
         gyro_sum_[i] += w * static_cast<double>(s.gyro[i]);
     }
     t_tick_ = t;
+    if (s.flags & (kShadowGyroRailed | kShadowAccelRailed))
+    {
+        st_.shock_trips++;
+        shock_step_ = true;
+        shock_t_ = t;
+    }
     if (t - t_prev_ < cfg_.min_step_s - 1.0e-6)   // a microsecond's slack: 4 x 5 ms is 0.02 s
         return;
     const double span = t - t_prev_;
@@ -752,8 +758,14 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
         if (wn > dv_w_peak_)
             dv_w_peak_ = wn;
     }
+    // #1190, #1626 N9: a railed tick in the step, or one up to shock_settle_s
+    // before its end: the step's rate is not the body's, so the attitude holds
+    const bool shock_hold = shock_step_ || t - shock_t_ < cfg_.shock_settle_s;
+    shock_step_ = false;
+    if (shock_hold)
+        st_.shock_held++;
     const int64_t c0 = now();
-    ekf_.propagate(acc, gyro, static_cast<float>(span));
+    ekf_.propagate(acc, gyro, static_cast<float>(span), shock_hold);
     if (static_cast<double>(ekf_.gExcess()) + 1.0 > cfg_.boost_screen_g)
         boost_seen_t_ = ekf_.time();      // the boost screen's window (startJob)
     t_prev_ = t;
@@ -1034,6 +1046,8 @@ void RawGnssShadow::start(double t)
     t_tick_ = t;
     for (int i = 0; i < 3; ++i)
         acc_sum_[i] = gyro_sum_[i] = 0.0;
+    shock_step_ = false;                  // a hold belongs to the run that tripped it
+    shock_t_ = -1.0e9;
     last_resync_t_ = t;
     next_log_t_ = t;
     job_.active = false;

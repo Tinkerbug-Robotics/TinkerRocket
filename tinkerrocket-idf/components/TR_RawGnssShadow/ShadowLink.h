@@ -40,6 +40,12 @@ static constexpr uint8_t kShadowApogee   = 0x10;  // the flight computer has cal
                                                   //   latched for the flight, restored after a reboot)
 static constexpr uint8_t kShadowPrelaunch = 0x20; // rocket_state is PRELAUNCH: on the pad, the launch can come any
                                                   //   tick (the mosaic-only image's; the cap governor's hold)
+// #1190, #1626 N9: a raw sample behind this tick had a gyro axis, or a
+// high-g accelerometer axis, at its rail (the flight filter's
+// EkfIMUData::gyro_railed / accel_railed). The rate the tick carries is then
+// not the body's: RawGnssShadow holds the attitude (Config::shock_settle_s).
+static constexpr uint8_t kShadowGyroRailed  = 0x40;
+static constexpr uint8_t kShadowAccelRailed = 0x80;
 
 // A magnetometer sample (body FRD, uT): the flight filter's input. The raw
 // filter takes it as a heading on the ground where it is the navigation

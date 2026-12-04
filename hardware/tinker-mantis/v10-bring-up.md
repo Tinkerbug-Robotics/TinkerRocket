@@ -156,7 +156,7 @@ These came from #1211, the firmware bench-validation backlog, closed on 2026-12-
 - [ ] **#1175 — roll control and guidance gated on airspeed as well as time** (PR #1175). #1211 item 11.
 - [ ] **#1191 — the EKF and the roll controller get the mean of the drained IMU samples** (PR #1214). #1211 item 12.
 - [ ] **#1215 — a token boot the FC declined now shows a cue** (merged ee5c10cd; #1176 decision 4, from #1188). #1211 item 13.
-- [ ] **#1190 — the EKF holds its attitude through a saturated gyro or accelerometer axis** (PR #1217, merged 0d46a9f). #1211 item 14.
+- [ ] **#1190 — the EKF holds its attitude through a saturated gyro or accelerometer axis** (PR #1217, merged 0d46a9f; the raw-GNSS filter's images too since #1626 N9). #1211 item 14.
 - [ ] **#1162 — the cmd-8 power-off and self-OTA refusals hold through a silent FC** (PR #1222). #1211 item 15.
 - [ ] **#909 — V9 camera control: RunCam UART and the GoPro shutter through the new 1 k series resistors** (split out of #847; the FC camera path shipped in `bd7ddf1` and PR #801, both bench-proven on V8, which has no R30/R32 and switches the camera's ground instead of its V+). #1211 item 16.
 - [ ] **PR #1468: every path that cuts the camera's power closes the GoPro file first, and the finalize wait goes from 10 s to 15 s** (merged `2aef6f81` on 2026-09-22). #1211 item 17.

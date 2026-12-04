@@ -197,6 +197,7 @@ void RawGnssEKF<T>::init(const double lla[3], const T v_ned[3], const T q[4], do
     rate_peak_ = rate_across_peak_ = T(0);
     att_hold_ = false;
     imu_free_ = false;
+    shock_held_s_ = T(0);
     t_ = t0;
     // hdg_obs_mode: no push and no boost yet (applied or not stays the shadow's)
     fh_ew_[0] = fh_ew_[1] = T(0);
@@ -477,7 +478,7 @@ void RawGnssEKF<T>::gravityNed(T g[3]) const
 }
 
 template <typename T>
-void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
+void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_hold)
 {
     // the pre-propagation attitude, as the flight filter
     T Tn2b[3][3], Tb2n[3][3];
@@ -493,13 +494,15 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
     T w[3], f_b[3], a_b[3];
     for (int i = 0; i < 3; ++i)
         w[i] = gyro[i] - wb_[i];
+    // wq: the rate the state turns by; none through a shock hold (#1626 N9)
+    const T wq[3] = {shock_hold ? T(0) : w[0], shock_hold ? T(0) : w[1], shock_hold ? T(0) : w[2]};
     // th: the rotation over the step. #1626 E6: the specific force is the
     // step's mean, so it turns to NED at the step's middle, not its start:
     // over a constant rate the body turns it by th x f / 2 in the mean
     // (Tb2n (f + th x f / 2), first order in th). At the start's attitude a
     // 15 g boost pitching over at 0.2 rad/s ran 0.15 m/s^2 off across the
     // nose at 10 ms steps.
-    const T th[3] = {w[0] * dt, w[1] * dt, w[2] * dt};
+    const T th[3] = {wq[0] * dt, wq[1] * dt, wq[2] * dt};
     for (int i = 0; i < 3; ++i)
         f_b[i] = acc[i] - ab_[i];
     {
@@ -574,7 +577,21 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
             rate_across_peak_ = across;
     }
 
-    propagateCovariance(Tb2n, f_b, w, g[2], dt);
+    propagateCovariance(Tb2n, f_b, wq, g[2], dt);
+    if (shock_hold)
+    {
+        // the rotation the hold may have missed: a hold of T seconds ends
+        // (sigma T / 2)^2 wider, grown from the last step's T to this one's
+        const T t0 = shock_held_s_;
+        shock_held_s_ += dt;
+        const T s = T(0.5 * kShockHoldRateSigma);
+        const T add = s * s * (shock_held_s_ * shock_held_s_ - t0 * t0);
+        for (int i = kAtt; i < kAtt + 3; ++i)
+            P_[i][i] += add;
+        stabilize();   // a hold that never ends still stops at the attitude's cap
+    }
+    else
+        shock_held_s_ = T(0);
     clk_b_ += static_cast<double>(clk_d_) * static_cast<double>(dt);
     t_ += static_cast<double>(dt);
     if (p_.hdg_obs_mode != kHdgObsOff)
@@ -594,7 +611,7 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
     }
     pushHistory(dt, a_ned_);
     if (p_.lever_on)
-        pushLever(w);
+        pushLever(wq);
     // the carrier's noise grows with the roll rate (body x, the nose): its
     // mean size until the next screen
     if (p_.cr_mode != kCarrierOff)

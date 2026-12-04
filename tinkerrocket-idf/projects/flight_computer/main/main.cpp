@@ -4081,9 +4081,13 @@ static inline void rawShadowPushImu(const EkfIMUData& imu, bool level, bool in_f
     s.gyro[0] = (float)imu.gyro_x * kDeg2Rad;
     s.gyro[1] = (float)imu.gyro_y * kDeg2Rad;
     s.gyro[2] = (float)imu.gyro_z * kDeg2Rad;
+    // #1190, #1626 N9: and the shock gate's verdicts on the raw samples
+    // behind it, which the raw filter holds its attitude through
     s.flags = (uint8_t)((level ? gnss_raw::kShadowLevel : 0) | (in_flight ? gnss_raw::kShadowInFlight : 0)
                         | (sim ? gnss_raw::kShadowSim : 0) | (landed ? gnss_raw::kShadowLanded : 0)
-                        | (apogee ? gnss_raw::kShadowApogee : 0));
+                        | (apogee ? gnss_raw::kShadowApogee : 0)
+                        | (imu.gyro_railed ? gnss_raw::kShadowGyroRailed : 0)
+                        | (imu.accel_railed ? gnss_raw::kShadowAccelRailed : 0));
 #if TR_RAW_NAV_P4 && !(defined(TR_BENCH_RAW_CAP_PAD) && TR_BENCH_RAW_CAP_PAD)
     // the satellite cap's governor holds the floor from PRELAUNCH (CapGovernor.h):
     // the epochs built for the launch's first jobs are the floor's
@@ -5499,6 +5503,9 @@ static void startRawShadow()
     // second for the flight loop (#1600; the step's cost in the [RAWGNSS] line)
     cfg.primary = true;
     cfg.min_step_s = 0.01;
+    // #1190, #1626 N9: the shock gate's settle window, as the adapter's
+    // (setShockGateSettle) and GpsInsEKF's
+    cfg.shock_settle_s = (double)config::EKF_SHOCK_SETTLE_MS * 1.0e-3;
     // and an epoch worked a slice a step, so the state the flight loop reads
     // keeps up while a sky is built and fused (RawGnssShadow::workJob): in one
     // pass 14 satellites held it 40 ms on the rig (r9), a sky of 30 ~90 ms
