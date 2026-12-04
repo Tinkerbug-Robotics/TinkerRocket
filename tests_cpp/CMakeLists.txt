@@ -1715,6 +1715,24 @@ target_include_directories(test_runcam_probe_policy PRIVATE
 target_link_libraries(test_runcam_probe_policy GTest::gtest_main)
 gtest_discover_tests(test_runcam_probe_policy)
 
+# ---------- test_gopro_close_policy (2026-12-04) ----------
+# The GoPro's shutter presses closed on the camera rail's current: the start
+# never presses a camera that records on its own, the stop presses only a
+# recording one and keeps the gate up until it has stopped. Decisions,
+# properties, and an end-to-end model with the OC's verdict
+# (out_computer/main/cam_draw_policy.h). Built against the V10's config.h; the
+# FC's main dir comes first so "config.h" is the FC's, not the OC's.
+add_executable(test_gopro_close_policy test_gopro_close_policy.cpp)
+target_include_directories(test_gopro_close_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_compile_definitions(test_gopro_close_policy PRIVATE TR_BOARD_V10=1 TR_MAG_DRIVER_QMC5883P=1)
+target_link_libraries(test_gopro_close_policy GTest::gtest_main)
+gtest_discover_tests(test_gopro_close_policy)
+
 # ---------- test_rail_restore_policy (#825) ----------
 # OC boot rail re-assert decision: fault reset restores, the deliberate
 # power-off reboot stands down. Pure header in the OC project.

@@ -1867,6 +1867,33 @@ TEST(RocketComputerTypes, OutStatusByte_CameraBits) {
             }
 }
 
+// 2026-12-04: bit 4, a GoPro's recording draw (cam_draw_policy.h), for the
+// FC's GoPro start and stop. Never without DRAWING, so never without MONITORED
+// or READY; the four-argument form is unchanged.
+TEST(RocketComputerTypes, OutStatusByte_CameraRecordingDrawBit) {
+    EXPECT_EQ(OUT_STATUS_CAM_REC_DRAW_BIT, 0x10u);
+    EXPECT_EQ(outStatusByte(true, false, true, true),        0x0Du);
+    EXPECT_EQ(outStatusByte(true, false, true, true, false), 0x0Du);
+    EXPECT_EQ(outStatusByte(true, false, true, true, true),  0x1Du);
+    EXPECT_EQ(outStatusByte(true, true,  true, true, true),  0x1Fu);
+    EXPECT_EQ(outStatusByte(true, false, true, false, true), 0x05u);   // not drawing: drops
+    EXPECT_EQ(outStatusByte(true, false, false, true, true), 0x01u);   // no monitor: drops
+    for (bool tok : {false, true})
+        for (bool mon : {false, true})
+            for (bool draw : {false, true})
+                for (bool rec : {false, true}) {
+                    EXPECT_EQ(outStatusByte(false, tok, mon, draw, rec), 0u);
+                    const uint8_t b = outStatusByte(true, tok, mon, draw, rec);
+                    EXPECT_EQ((b & OUT_STATUS_CAM_REC_DRAW_BIT) != 0, mon && draw && rec);
+                    EXPECT_EQ((b & OUT_STATUS_CAM_DRAWING_BIT) != 0, mon && draw);
+                    EXPECT_NE(b, 0u);
+                }
+    // The bit does not collide with the others.
+    EXPECT_EQ(OUT_STATUS_CAM_REC_DRAW_BIT &
+                  (OUT_STATUS_READY_BIT | OUT_STATUS_TOKEN_POWERED_BIT |
+                   OUT_STATUS_CAM_MONITORED_BIT | OUT_STATUS_CAM_DRAWING_BIT), 0);
+}
+
 TEST(RocketComputerTypes, OutStatusQuery_MagType_V6) {
     EXPECT_EQ(sizeof(OutStatusQueryData), 42u);  // v6: +mag_type (v5 was 41: #435)
     // The zeroed default must decode as the big board's chip — every pre-v6
