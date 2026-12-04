@@ -18,6 +18,37 @@ enum PyroTestState {
     case done
 }
 
+/// What a failed recording does to a pyro test, by when it fails.
+///
+/// A failure used to end the test on the spot, wherever it came. After the
+/// fire that skipped the end of the post-fire window: the base-station
+/// continuity re-test was never sent, and the rocket logging T-5 started
+/// stayed on until the screen was closed.
+enum RecordingFailureStep: Equatable {
+    /// Before T-0: the test ends with no fire. Stop the logging T-5 started.
+    case endBeforeFire
+    /// After the fire, with the post-fire window still running: let the
+    /// window run out. Its end stops the logging (so the log still covers
+    /// the fire), sends the continuity re-test, and then goes to the done
+    /// screen, since there is no recording left to wait on.
+    case finishPostFireWindow
+    /// The window has already ended and was waiting on this recording.
+    /// Also a recording stopped by SAFE, as before.
+    case showDone
+
+    static func forFailure(in state: PyroTestState,
+                           postFireSecondsLeft: Int) -> RecordingFailureStep {
+        switch state {
+        case .countdown:
+            return .endBeforeFire
+        case .recording where postFireSecondsLeft > 0:
+            return .finishPostFireWindow
+        default:
+            return .showDone
+        }
+    }
+}
+
 // MARK: - Tick Counter (ObservableObject so SwiftUI can observe it)
 
 @MainActor
@@ -147,16 +178,27 @@ struct PyroTestView: View {
                             DispatchQueue.main.async {
                                 videoOutcome = .failed
                                 errorMessage = error?.localizedDescription ?? "Recording failed"
-                                // Before T-0 a failed recording ends the test
-                                // with no fire. Stop the logging T-5 started as
-                                // well: it used to stay on until the screen
-                                // closed. After the fire this is left alone, so
-                                // the log still covers the fire.
-                                if state == .countdown {
+                                switch RecordingFailureStep.forFailure(
+                                    in: state,
+                                    postFireSecondsLeft: recordSecondsRemaining) {
+                                case .endBeforeFire:
+                                    // No fire. Stop the logging T-5 started as
+                                    // well: it used to stay on until the
+                                    // screen closed.
                                     stopRecordingAndLogging()
+                                    state = .done
+                                    ticker.stop()
+                                case .finishPostFireWindow:
+                                    // The fire has gone out. Keep the window
+                                    // running; its end stops the logging,
+                                    // sends the continuity re-test, and goes
+                                    // to the done screen, because no recording
+                                    // is left to wait on.
+                                    cameraRecording = false
+                                case .showDone:
+                                    state = .done
+                                    ticker.stop()
                                 }
-                                state = .done
-                                ticker.stop()
                             }
                         }
                     }
@@ -245,7 +287,8 @@ struct PyroTestView: View {
                         device.sendPyroContTest(channel: UInt8(channel))
                     }
                     // A recorded test reaches .done when its save comes back
-                    // (saveToPhotoLibrary). With no camera there is no save
+                    // (saveToPhotoLibrary). With no camera, or a recording
+                    // that already failed during the window, there is no save
                     // to wait for, so go there now — otherwise the screen
                     // sits on the post-fire countdown at 0s for good.
                     if !cameraRecording {
