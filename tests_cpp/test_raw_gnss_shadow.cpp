@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <random>
@@ -2231,6 +2232,61 @@ TEST(RawGnssShadow, TheNavigationFilterFliesASimAndStartsOverOnANewStart)
     feedStill(sh, kT0 + 500000, kT0 + 600000);
     EXPECT_TRUE(sh.running());
     EXPECT_EQ(sh.stats().starts, 2u);
+}
+
+TEST(RawGnssShadow, ARailedTickHoldsTheAttitudeThroughItsSettleWindow)
+{
+    // #1190, #1626 N9: 40 ms of ticks whose raw samples railed (4500 dps on
+    // the pitch axis), then 30 ms of ring-down the drain window did not flag
+    // (10 rad/s): the attitude holds through both, and through shock_settle_s
+    // after the last railed tick. A turn after that turns it. The same ticks
+    // unflagged turn it by most of a turn.
+    for (const uint8_t rail : {uint8_t(0), gnss_raw::kShadowGyroRailed, gnss_raw::kShadowAccelRailed})
+    {
+        RawGnssShadow sh(primaryCfg());
+        sh.onSeed(padSeed(kT0));
+        feedStill(sh, kT0, kT0 + 500000);
+        ASSERT_TRUE(sh.running());
+        const int64_t t0 = kT0 + 500000;
+        auto feed = [&](int64_t from, int64_t to, float wy, uint8_t extra) {
+            for (int64_t t = from; t < to; t += 5000)
+            {
+                ShadowImu s = still(t, gnss_raw::kShadowInFlight | extra);
+                s.gyro[1] = wy;
+                sh.onImu(s, t);
+            }
+        };
+        float q0[4];
+        std::memcpy(q0, sh.filter().quat(), sizeof q0);
+        const float p0 = sh.filter().P(6, 6);
+        feed(t0, t0 + 40000, 78.5f, rail);                        // railed: 8 ticks, the last at +35 ms
+        feed(t0 + 40000, t0 + 70000, 10.0f, 0);                   // the ring-down
+        feed(t0 + 70000, t0 + 100000, 0.0f, 0);                   // quiet, past the settle window (+85 ms)
+        const float* q1 = sh.filter().quat();
+        const double held_deg = 2.0 * std::acos(std::fmin(1.0, std::fabs(double(q0[0]) * q1[0] + double(q0[1]) * q1[1]
+                                                                          + double(q0[2]) * q1[2] + double(q0[3]) * q1[3])))
+                                * 180.0 / kPi;
+        if (rail == 0)
+        {
+            EXPECT_GT(held_deg, 90.0);                            // unflagged: integrated in full
+            EXPECT_EQ(sh.stats().shock_trips, 0u);
+            EXPECT_EQ(sh.stats().shock_held, 0u);
+            continue;
+        }
+        EXPECT_LT(held_deg, 0.1) << int(rail);
+        EXPECT_EQ(sh.stats().shock_trips, 8u);
+        // the 10 ms steps ending from the first railed tick to +85 ms
+        EXPECT_GE(sh.stats().shock_held, 8u);
+        EXPECT_LE(sh.stats().shock_held, 9u);
+        EXPECT_GT(sh.filter().P(6, 6) - p0, 0.5f * 0.25f * 1.745f * 1.745f * 0.08f * 0.08f);   // (sigma T / 2)^2, T >= 80 ms
+        float q2[4];
+        std::memcpy(q2, sh.filter().quat(), sizeof q2);
+        feed(t0 + 100000, t0 + 200000, 1.0f, 0);                  // released: 0.1 rad
+        const float* q3 = sh.filter().quat();
+        const double turn = 2.0 * std::acos(std::fmin(1.0, std::fabs(double(q2[0]) * q3[0] + double(q2[1]) * q3[1]
+                                                                       + double(q2[2]) * q3[2] + double(q2[3]) * q3[3])));
+        EXPECT_NEAR(turn, 0.1, 0.011) << int(rail);
+    }
 }
 
 TEST(RawGnssShadow, TheNavigationFilterStepsOverAHoleTheShadowStopsAt)

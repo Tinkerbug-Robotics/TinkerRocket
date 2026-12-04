@@ -659,6 +659,14 @@ public:
         // not stand in for the calibration.
         double   mag_dip_tol_deg = 6.0;
         double   max_bridge_s    = 5.0;       // the navigation filter bridges an IMU hole this long
+        // #1190, #1626 N9: a step with a tick whose raw samples had a gyro or
+        // accelerometer axis at its rail (kShadowGyroRailed, kShadowAccelRailed),
+        // and each step ending within this long after the last such tick, holds
+        // the attitude (RawGnssEKF::propagate's shock_hold). GpsInsEKF's settle
+        // window (main.cpp sets both from config::EKF_SHOCK_SETTLE_MS): it
+        // bridges the gaps between rail samples inside one burst (22.5 ms at
+        // most on 2026-08-29) and the ring-down after the last (~11 ms).
+        double   shock_settle_s  = 0.05;
         double   pad_context_delay_s = 6.0;   // the pad context is written from this long after launch
         bool     external_build = false;      // the epochs come built (onBuilt): a GNSS task builds them
         // the heading from thrust (above)
@@ -980,6 +988,8 @@ public:
         float    mag_dip_err_deg = 0.0f;   // the last sample the dip was taken of: its dip less the model's
         uint32_t restores = 0;             // starts in flight from a restored flight
         uint32_t gaps_bridged = 0;         // IMU holes the navigation filter stepped over
+        uint32_t shock_trips = 0;          // IMU ticks with a gyro or accelerometer axis at its rail (#1626 N9)
+        uint32_t shock_held = 0;           //   steps whose attitude was held for them (shock_settle_s)
         uint32_t pad_contexts = 0;         // launches the pad context was taken at
         // the heading from thrust
         uint32_t heading_seeds = 0;        // still pad steps it was seeded at
@@ -1295,6 +1305,8 @@ private:
     double        t_prev_ = 0.0;        // the last step
     double        t_tick_ = 0.0;        // the last IMU tick
     double        acc_sum_[3] = {};     // the ticks since the last step, time-weighted
+    bool          shock_step_ = false;  // a railed tick since the last step (shock_settle_s)
+    double        shock_t_ = -1.0e9;    // the last railed tick
     double        gyro_sum_[3] = {};
     double        last_resync_t_ = 0.0;
     double        next_log_t_ = 0.0;

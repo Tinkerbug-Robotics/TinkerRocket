@@ -701,7 +701,19 @@ public:
     void setAccelBias(const T ab[3]);
 
     // IMU time update: specific force (m/s^2) and rate (rad/s), body FRD.
-    void propagate(const T acc[3], const T gyro[3], T dt);
+    // shock_hold (#1190, #1626 N9; RawGnssShadow decides it): a gyro or
+    // accelerometer axis behind the step was at its rail, or was within the
+    // settle window, so its rate is not the body's. The attitude is held: the
+    // step turns neither it nor the specific force, the covariance's rotation
+    // block is the identity's and the antenna's lever takes no rate. Velocity,
+    // position and the covariance carry on, and the attitude's variance grows
+    // by (kShockHoldRateSigma T / 2)^2 over a hold of T seconds (half-angle
+    // units: q = q^ (x) [1, a]) -- the rotation that may have gone unseen.
+    // The rate checks that only widen (takeRatePeak, the carrier's roll
+    // noise) still take the gyro's.
+    void propagate(const T acc[3], const T gyro[3], T dt, bool shock_hold = false);
+    // the attitude's 1-sigma rate assumed through a shock hold (GpsInsEKF's SHOCK_HOLD_RATE_SIGMA)
+    static constexpr double kShockHoldRateSigma = 100.0 * 3.14159265358979323846 / 180.0;   // rad/s
     // Gravity-reference update on the pad (GpsInsEKF::accelMeasUpdate), and
     // in flight where the shadow levels. With level_heading_free (the
     // default) it never turns the heading or shrinks its variance.
@@ -1016,6 +1028,7 @@ private:
     bool   fuse_pr_ = true;      // setFusePr
     bool   att_hold_ = false;    // setAttHold
     bool   imu_free_ = false;    // setImuFree
+    T      shock_held_s_ = 0;    // propagate's shock_hold: how long the attitude has been held
     T      q_cv_ = 0;            // imu_free_acc_psd
     bool   track_rate_ = false;  // setTrackRate
     T      a_ned_[3] = {};

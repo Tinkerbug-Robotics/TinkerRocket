@@ -472,6 +472,65 @@ TEST(RawNavAdapter, ItCarriesTheStateForwardAsTheRawFilterWould)
     EXPECT_GT(std::fabs(v[2] - v0[2]), 5.0f);
 }
 
+TEST(RawNavAdapter, AShockHoldsTheForwardsAttitudeAsTheRawFilterDoes)
+{
+    // #1190, #1626 N9: 15 g along the nose with ticks 5-8 railed (4500 dps
+    // across the nose) and the settle window after them (50 ms from the last,
+    // +20 ms: ticks 9-27): the forward holds its attitude through them, as
+    // the raw filter's propagate does with shock_hold, and counts them for
+    // the shock gate's log line and amber health. Tick 28 turns it again.
+    const uint32_t t0 = 9000000;
+    gnss_raw::RawGnssEKF<float> f{gnss_raw::RawGnssEKFParams{}};
+    const double lla0[3] = {32.99 * kDeg, -106.97 * kDeg, 1800.0};
+    const float v0[3] = {5.0f, -3.0f, -80.0f};
+    const float q0[4] = {0.70710678f, 0.0f, 0.70710678f, 0.0f};   // nose up
+    f.init(lla0, v0, q0, t0 * 1e-6);
+    ShadowNav n{};
+    n.time_us = t0;
+    for (int i = 0; i < 3; ++i)
+    {
+        n.lla[i] = f.lla()[i];
+        n.vel_ned[i] = f.velNed()[i];
+    }
+    for (int i = 0; i < 4; ++i)
+        n.quat[i] = f.quat()[i];
+    n.running = 1;
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    ekf.setShockGateSettle(50000);
+    link.nav.write(n);
+    ekf.refresh(t0 + 500);
+    const float acc[3] = {147.1f, 0.3f, -0.2f};
+    const float calm[3] = {0.0f, 0.2f, 0.0f};
+    const float railed[3] = {0.0f, 78.5f, -78.5f};
+    for (int i = 1; i <= 40; ++i)                 // 100 ms of ticks
+    {
+        const bool rail = i >= 5 && i <= 8;
+        const bool hold = i >= 5 && i <= 27;
+        const float* w = i >= 5 && i <= 12 ? railed : calm;   // 9-12: the ring-down, unflagged
+        gnss_raw::ShadowImu s = tick(t0 + i * 2500, acc, w);
+        if (rail)
+            s.flags = gnss_raw::kShadowGyroRailed;
+        f.propagate(acc, w, 0.0025f, hold);
+        ekf.noteImu(s);
+        EXPECT_EQ(ekf.shockGateHeld(), hold) << i;
+    }
+    ekf.refresh(t0 + 100500);
+    float v[3], q[4];
+    ekf.getVelEst(v);
+    ekf.getQuaternion(q);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(v[i], f.velNed()[i], 2e-3f) << i;
+    const float dot = std::fabs(q[0] * f.quat()[0] + q[1] * f.quat()[1] + q[2] * f.quat()[2] + q[3] * f.quat()[3]);
+    EXPECT_GT(dot, 1.0f - 1e-6f);                 // the same attitude
+    EXPECT_EQ(ekf.shockGateTrips(), 4u);
+    EXPECT_EQ(ekf.shockGateHoldTicks(), 23u);
+    // and the calm pitch before and after the hold turned it: 4 + 13 ticks at 0.2 rad/s
+    const float dq0 = std::fabs(q[0] * q0[0] + q[1] * q0[1] + q[2] * q0[2] + q[3] * q0[3]);
+    EXPECT_NEAR(2.0f * std::acos(std::fmin(1.0f, dq0)), 0.2f * 17 * 0.0025f, 1e-3f);
+}
+
 TEST(RawNavAdapter, ANewStateFromTheFilterStartsTheForwardOver)
 {
     // Each state the filter publishes already holds the ticks up to its own:

@@ -1149,6 +1149,59 @@ TEST(RawGnssEKF, TheSpecificForceTurnsAtTheStepsMiddle)
     EXPECT_LT(std::sqrt(dv), 0.005);
 }
 
+TEST(RawGnssEKF, AShockHoldTurnsNeitherTheAttitudeNorTheForce)
+{
+    // #1190, #1626 N9: 100 ms of a railed gyro (4500 dps on two axes, as the
+    // 2026-08-29 nose burst) under 15 g, held: the state is the one a still
+    // gyro gives, and only the attitude's variance differs, by the hold's
+    // (sigma T / 2)^2. The rate checks that widen still see the gyro.
+    RawGnssEKF<double> held(quietParams()), still(quietParams()), turned(quietParams());
+    const double v0[3] = {0.0, 0.0, -50.0};
+    initLevel(held, kLla0, v0);
+    initLevel(still, kLla0, v0);
+    initLevel(turned, kLla0, v0);
+    held.setTrackRate(true);
+    const double acc[3] = {147.1, 3.0, -2.0};
+    const double railed[3] = {78.5, -78.5, 10.0};
+    const double none[3] = {0.0, 0.0, 0.0};
+    const int n = 20;
+    const double dt = 0.005;
+    for (int i = 0; i < n; ++i)
+    {
+        held.propagate(acc, railed, dt, true);
+        still.propagate(acc, none, dt);
+        turned.propagate(acc, railed, dt);
+    }
+    double dq = 0.0;
+    for (int i = 0; i < 4; ++i)
+        dq += held.quat()[i] * still.quat()[i];
+    EXPECT_GT(std::fabs(dq), 1.0 - 1e-12);                       // the same attitude
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_NEAR(held.velNed()[i], still.velNed()[i], 1e-9) << i;
+        EXPECT_NEAR(held.lla()[i], still.lla()[i], i < 2 ? 1e-15 : 1e-9) << i;
+    }
+    const double s = 0.5 * RawGnssEKF<double>::kShockHoldRateSigma * n * dt;
+    for (int i = 6; i < 9; ++i)
+        EXPECT_NEAR(held.P(i, i) - still.P(i, i), s * s, 1e-9 * s * s) << i;
+    double all = 0.0, across = 0.0;
+    held.takeRatePeak(all, across);
+    EXPECT_NEAR(all, std::sqrt(2.0 * 78.5 * 78.5 + 100.0), 1e-9);
+    // and unheld the same gyro turns it: 11.2 rad about one axis, 81 deg from
+    // where it started
+    double dt_q = 0.0;
+    for (int i = 0; i < 4; ++i)
+        dt_q += turned.quat()[i] * still.quat()[i];
+    EXPECT_LT(std::fabs(dt_q), std::cos(0.5 * 60.0 * kPi / 180.0));
+    // a step without the hold starts its clock over
+    held.propagate(acc, none, dt);
+    held.propagate(acc, railed, dt, true);
+    still.propagate(acc, none, dt);
+    still.propagate(acc, none, dt);
+    const double s1 = 0.5 * RawGnssEKF<double>::kShockHoldRateSigma * dt;
+    EXPECT_NEAR(held.P(6, 6) - still.P(6, 6), s * s + s1 * s1, 1e-9 * s * s);
+}
+
 TEST(RawGnssEKF, PredictsADopplerThatLagsItsTag)
 {
     // 2 g of upward acceleration; the receiver reports the range rate 55.5 ms

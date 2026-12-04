@@ -41,6 +41,15 @@
 // starts it over (refresh); a tick on its own carries it one more. A state
 // older than the ticks kept here is read as published (forwardShort).
 //
+// A shock (#1190, #1626 N9): a tick whose raw samples had a gyro or
+// accelerometer axis at its rail (kShadowGyroRailed, kShadowAccelRailed),
+// and each within the settle window after one (setShockGateSettle), turns
+// neither the attitude nor the specific force here, as the raw filter holds
+// its own (RawGnssShadow::Config::shock_settle_s). The trips, the held ticks
+// and whether the last was held are counted here, from the ticks main.cpp
+// hands on, as GpsInsEKF counted its updates: the shock gate's log line and
+// amber health read them.
+//
 // Healthy (isHealthy) while the raw filter runs, its state is finite, it has
 // published within kMaxStaleUs, and the state it published is no older than
 // that either (#1626 N4): a filter that has stopped stepping -- republishing
@@ -157,6 +166,19 @@ public:
             k.acc[i] = s.acc[i];
             k.gyro[i] = s.gyro[i];
         }
+        // #1190, #1626 N9: the shock gate, at the tick's own time
+        if (s.flags & (gnss_raw::kShadowGyroRailed | gnss_raw::kShadowAccelRailed))
+        {
+            shock_trips_++;
+            shock_armed_ = true;
+            shock_trip_us_ = s.time_us;
+        }
+        else if (shock_armed_ && (uint32_t)(s.time_us - shock_trip_us_) >= shock_settle_us_)
+            shock_armed_ = false;   // the settle window is over
+        k.hold = shock_armed_;
+        shock_held_ = shock_armed_;
+        if (shock_armed_)
+            shock_hold_ticks_++;
         imu_head_ = (imu_head_ + 1) % kTicks;
         if (imu_n_ < kTicks)
             imu_n_++;
@@ -179,7 +201,7 @@ public:
 
     // ---------------------------------------------------- configuration
 
-    void setShockGateSettle(uint32_t) {}
+    void setShockGateSettle(uint32_t settle_us) { shock_settle_us_ = settle_us; }
     void setAttitudeCovariance(float, float) {}   // the raw filter's own start covariance
     void setGpsNoiseScale(float) {}               // it takes no receiver fix
     void setNoseFirstFlight(bool) {}
@@ -203,6 +225,9 @@ public:
         start_q_[0] = 1.0f;
         start_q_[1] = start_q_[2] = start_q_[3] = 0.0f;
         restore_pending_ = false;
+        // a hold belongs to the run that tripped it (GpsInsEKF's init)
+        shock_armed_ = shock_held_ = false;
+        shock_trips_ = shock_hold_ticks_ = 0;
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
         has_start_ab_ = false;
         if (held_)
@@ -543,11 +568,12 @@ public:
     }
 #endif
 
-    // The raw filter has no shock gate, canopy mode or gyro-bias gate: none trips.
+    // The shock gate (above): ticks that tripped it, ticks held, and the last.
+    uint32_t shockGateTrips() const { return shock_trips_; }
+    uint32_t shockGateHoldTicks() const { return shock_hold_ticks_; }
+    bool     shockGateHeld() const { return shock_held_; }
+    // The raw filter has no canopy mode or gyro-bias gate: neither trips.
     bool     underCanopy() const { return false; }
-    uint32_t shockGateTrips() const { return 0; }
-    uint32_t shockGateHoldTicks() const { return 0; }
-    bool     shockGateHeld() const { return false; }
     uint32_t gyroBiasGateTrips() const { return 0; }
     uint32_t gyroBiasClipCount() const { return 0; }
     float gyroBiasMaxDps() const
@@ -658,6 +684,7 @@ private:
         uint32_t t_us;
         float    acc[3];    // specific force, body FRD, m/s^2
         float    gyro[3];   // body FRD, rad/s
+        bool     hold;      // the shock gate holds the attitude through it
     };
 
     void block(int i0, float (&r)[3]) const
@@ -708,6 +735,7 @@ private:
     // with the force turned by half the tick's rotation, #1626 E6); the
     // attitude is then turned by the rate over the tick (a rotation vector,
     // exact for a constant rate); the velocity, then the position from it.
+    // A tick the shock gate holds turns by no rate (#1626 N9).
     void forwardTick(const Tick& k)
     {
         const float dt = (float)(int32_t)(k.t_us - fwd_t_us_) * 1.0e-6f;
@@ -717,8 +745,9 @@ private:
         const float M[3][3] = {{1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y + w * z), 2.0f * (x * z - w * y)},
                                {2.0f * (x * y - w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + w * x)},
                                {2.0f * (x * z + w * y), 2.0f * (y * z - w * x), 1.0f - 2.0f * (x * x + y * y)}};
-        const float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * dt, (k.gyro[1] - nav_.gyro_bias[1]) * dt,
-                             (k.gyro[2] - nav_.gyro_bias[2]) * dt};
+        const float wdt = k.hold ? 0.0f : dt;
+        const float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * wdt, (k.gyro[1] - nav_.gyro_bias[1]) * wdt,
+                             (k.gyro[2] - nav_.gyro_bias[2]) * wdt};
         float f0[3], f[3], a[3];
         for (int i = 0; i < 3; ++i)
             f0[i] = k.acc[i] - nav_.accel_bias[i];
@@ -778,6 +807,13 @@ private:
     double   inv_rn_ = 0.0, inv_re_cos_ = 0.0;
     uint32_t fwd_short_ = 0;
     uint32_t now_us_ = 0;
+    // the shock gate (#1190, #1626 N9)
+    uint32_t shock_settle_us_ = 50000;   // setShockGateSettle (config::EKF_SHOCK_SETTLE_MS)
+    uint32_t shock_trip_us_ = 0;
+    bool     shock_armed_ = false;
+    bool     shock_held_ = false;
+    uint32_t shock_trips_ = 0;
+    uint32_t shock_hold_ticks_ = 0;
     float    sep_m_ = 0.0f;
     // the start
     double   start_lla_[3] = {};
