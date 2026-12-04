@@ -75,17 +75,26 @@ TEST(GoProClosePolicy, EntryPressesOnlyARecordingCamera)
     EXPECT_EQ(entry(Draw::Unknown, false), Entry::NoPress);
 }
 
-TEST(GoProClosePolicy, ATakenPressClosesAtTheOldFinalize)
+TEST(GoProClosePolicy, ATakenPressPowersOffTheSettleAfterTheRecordingDrawEnds)
 {
     Close c;
     begin(c, 1000);
     notePress(c, 1200);
-    // Off the recording draw at once: held to the floor, 15 s after the press.
+    // Still at recording draw to 2.5 s, idle from 2.6 s: the power-off is
+    // settle_ms after 2.6 s, not tied to the press.
     Reason why;
-    for (uint32_t t = 1300; t < 1200 + kT.floor_ms; t += 100)
+    for (uint32_t t = 1300; t <= 2500; t += 100)
+        ASSERT_EQ(step(c, Draw::Recording, t, kT, &why), Step::Hold) << t;
+    for (uint32_t t = 2600; t < 2600 + kT.settle_ms; t += 100)
         ASSERT_EQ(step(c, Draw::Idle, t, kT, &why), Step::Hold) << t;
-    EXPECT_EQ(step(c, Draw::Idle, 1200 + kT.floor_ms, kT, &why), Step::PowerOff);
+    EXPECT_EQ(step(c, Draw::Idle, 2600 + kT.settle_ms, kT, &why), Step::PowerOff);
     EXPECT_EQ(why, Reason::Closed);
+}
+
+TEST(GoProClosePolicy, TheSettleIsTenSeconds)
+{
+    // Owner 12-04: power off 10 s after the recording current ends.
+    EXPECT_EQ(config::GOPRO_CLOSE_SETTLE_MS, 10000u);
 }
 
 TEST(GoProClosePolicy, StillRecordingIsPressedAgainOnce)
@@ -112,13 +121,14 @@ TEST(GoProClosePolicy, SettleRestartsOnEveryRecordingPass)
     begin(c, 0);
     notePress(c, 200);
     notePress(c, 10400);
-    // Idle from 26 s, a recording blip at 27 s, idle again: the settle counts
-    // from the blip's end, not from 26 s.
-    EXPECT_EQ(step(c, Draw::Idle, 26000, kT), Step::Hold);
-    EXPECT_EQ(step(c, Draw::Recording, 27000, kT), Step::Hold);
-    EXPECT_EQ(step(c, Draw::Idle, 27100, kT), Step::Hold);
-    EXPECT_EQ(step(c, Draw::Idle, 27100 + kT.settle_ms - 1, kT), Step::Hold);
-    EXPECT_EQ(step(c, Draw::Idle, 27100 + kT.settle_ms, kT), Step::PowerOff);
+    // Idle from 12 s, a recording blip at 13 s, idle again: the settle counts
+    // from the blip's end, not from 12 s.
+    EXPECT_EQ(step(c, Draw::Idle, 12000, kT), Step::Hold);
+    EXPECT_EQ(step(c, Draw::Recording, 13000, kT), Step::Hold);
+    EXPECT_EQ(step(c, Draw::Idle, 13100, kT), Step::Hold);
+    EXPECT_EQ(step(c, Draw::Idle, 12000 + kT.settle_ms, kT), Step::Hold);
+    EXPECT_EQ(step(c, Draw::Idle, 13100 + kT.settle_ms - 1, kT), Step::Hold);
+    EXPECT_EQ(step(c, Draw::Idle, 13100 + kT.settle_ms, kT), Step::PowerOff);
 }
 
 TEST(GoProClosePolicy, NoPressEntryWaitsTheSettleOnly)
@@ -174,7 +184,8 @@ TEST(GoProClosePolicy, TimesWrapWithMillis)
     begin(c, t0);
     notePress(c, t0 + 200);
     EXPECT_EQ(step(c, Draw::Idle, t0 + 300, kT), Step::Hold);
-    EXPECT_EQ(step(c, Draw::Idle, t0 + 200 + kT.floor_ms, kT), Step::PowerOff);
+    EXPECT_EQ(step(c, Draw::Idle, t0 + 300 + kT.settle_ms - 1, kT), Step::Hold);
+    EXPECT_EQ(step(c, Draw::Idle, t0 + 300 + kT.settle_ms, kT), Step::PowerOff);
 }
 
 TEST(GoProClosePolicy, TheOcHoldCoversTheLongestStop)
@@ -184,16 +195,18 @@ TEST(GoProClosePolicy, TheOcHoldCoversTheLongestStop)
               config::GOPRO_MIN_RECORD_MS + config::GOPRO_CLOSE_CAP_MS + config::GOPRO_STOP_PULSE_MS);
     EXPECT_LE(worstCaseMs(config::GOPRO_MIN_RECORD_MS, config::GOPRO_STOP_PULSE_MS, kT) + 2200u,
               CAMERA_CLOSE_WAIT_MS);
-    // The floor is the old fixed finalize; the cap leaves room for a re-press
-    // and a full floor after it.
+    // The blind wait is the old fixed finalize. The cap leaves room for a
+    // re-press and then either a full blind wait, or 5 s for the camera to
+    // stop plus the full settle.
     EXPECT_EQ(kT.floor_ms, config::GOPRO_FINALIZE_MS);
-    EXPECT_GE(kT.cap_ms, kT.repress_ms + config::GOPRO_STOP_PULSE_MS + kT.floor_ms + kT.settle_ms);
+    EXPECT_GE(kT.cap_ms, kT.repress_ms + config::GOPRO_STOP_PULSE_MS + kT.floor_ms);
+    EXPECT_GE(kT.cap_ms, kT.repress_ms + config::GOPRO_STOP_PULSE_MS + 5000u + kT.settle_ms);
     EXPECT_GE(config::GOPRO_AUTO_START_WAIT_MS, config::GOPRO_BOOT_MS);
 }
 
 // ── 2. Properties over random verdict traces ────────────────────────────────
 
-TEST(GoProClosePolicy, RandomTraces_NoStopShorterThanBefore_CapHolds)
+TEST(GoProClosePolicy, RandomTraces_PowerOffOnlyAfterTheSettleOrTheBlindWait_CapHolds)
 {
     std::mt19937 rng(20261204);
     for (int run = 0; run < 3000; ++run)
@@ -208,6 +221,8 @@ TEST(GoProClosePolicy, RandomTraces_NoStopShorterThanBefore_CapHolds)
         uint32_t next_change = 0;
         uint32_t presses = c.presses;
         bool off = false;
+        bool in_idle = false;       // Idle on every pass since idle_start
+        uint32_t idle_start = 0;
         for (uint32_t ms = 300; ms <= kT.cap_ms + 1000 && !off; ms += 100)
         {
             if (ms >= next_change)
@@ -216,6 +231,8 @@ TEST(GoProClosePolicy, RandomTraces_NoStopShorterThanBefore_CapHolds)
                 next_change = ms + 100 + rng() % 6000;
             }
             const uint32_t now = t0 + ms;
+            if (d != Draw::Idle) in_idle = false;
+            else if (!in_idle) { in_idle = true; idle_start = now; }
             Reason why;
             const Step s = step(c, d, now, kT, &why);
             if (s == Step::Press)
@@ -224,20 +241,32 @@ TEST(GoProClosePolicy, RandomTraces_NoStopShorterThanBefore_CapHolds)
                 notePress(c, now + 200);
                 ++presses;
                 ms += 200;
+                in_idle = false;
             }
             else if (s == Step::PowerOff)
             {
                 off = true;
                 ASSERT_LE(ms, kT.cap_ms + 300u);
-                if (why != Reason::Cap && c.presses > 0)
-                {
-                    // Never sooner after a press than the old fixed finalize.
-                    ASSERT_GE(now - c.last_press_ms, kT.floor_ms) << run;
-                }
                 if (why == Reason::Closed)
                 {
-                    ASSERT_EQ(d, Draw::Idle);
+                    // Idle on every pass for the whole settle, since the
+                    // last press too.
+                    ASSERT_EQ(d, Draw::Idle) << run;
+                    ASSERT_TRUE(in_idle) << run;
+                    ASSERT_GE(now - idle_start, kT.settle_ms) << run;
+                    if (c.presses > 0) ASSERT_GT(idle_start, c.last_press_ms - 1) << run;
                 }
+                else if (why == Reason::Blind)
+                {
+                    ASSERT_EQ(d, Draw::Unknown) << run;
+                    if (c.presses > 0) ASSERT_GE(now - c.last_press_ms, kT.floor_ms) << run;
+                }
+                else
+                {
+                    ASSERT_EQ(why, Reason::Cap) << run;
+                }
+                // Never at recording draw except at the cap.
+                if (d == Draw::Recording) ASSERT_EQ(why, Reason::Cap) << run;
             }
         }
         ASSERT_TRUE(off) << run;
@@ -269,6 +298,7 @@ struct Camera
     bool     closing = false;
     uint32_t close_done_ms = 0;
     bool     auto_done = false;
+    uint32_t rec_end_ms = 0;           // a press last ended a recording here
     int clips = 0, closed = 0, cut = 0, presses_seen = 0;
 
     void power(bool on, uint32_t now)
@@ -293,6 +323,7 @@ struct Camera
         {
             if (never_stops) return;
             recording = false;
+            rec_end_ms = now;
             closing = true;
             close_done_ms = now + close_ms;
         }
@@ -484,8 +515,9 @@ TEST(GoProCloseEndToEnd, PlainBones_PressedOnAfterTheWindow_StoppedAndClosed)
     EXPECT_EQ(r.cam.clips, 1);
     EXPECT_EQ(r.cam.closed, 1);
     EXPECT_EQ(r.cam.cut, 0);
-    EXPECT_GE(r.gate_off_ms - r.stop_cmd_ms, config::GOPRO_FINALIZE_MS);
-    EXPECT_LE(r.gate_off_ms - r.stop_cmd_ms, config::GOPRO_FINALIZE_MS + 1000u);
+    // 10 s after the recording current ends, plus the OC debounce and poll.
+    EXPECT_GE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS);
+    EXPECT_LE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS + 1000u);
 }
 
 TEST(GoProCloseEndToEnd, BonesThatRecordsOnPower_NeverPressedOff)
@@ -503,6 +535,8 @@ TEST(GoProCloseEndToEnd, BonesThatRecordsOnPower_NeverPressedOff)
         EXPECT_EQ(r.cam.clips, 1) << auto_ms;
         EXPECT_EQ(r.cam.closed, 1) << auto_ms;
         EXPECT_EQ(r.cam.cut, 0) << auto_ms;
+        EXPECT_GE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS) << auto_ms;
+        EXPECT_LE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS + 1000u) << auto_ms;
     }
 }
 
@@ -533,7 +567,9 @@ TEST(GoProCloseEndToEnd, AMissedStopPressIsPressedAgain)
     EXPECT_EQ(x.cam.closed, 1);
     EXPECT_EQ(x.cam.cut, 0);
     EXPECT_GE(x.gate_off_ms - x.stop_cmd_ms,
-              config::GOPRO_REPRESS_MS + config::GOPRO_FINALIZE_MS);
+              config::GOPRO_REPRESS_MS + config::GOPRO_CLOSE_SETTLE_MS);
+    EXPECT_GE(x.gate_off_ms - x.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS);
+    EXPECT_LE(x.gate_off_ms - x.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS + 1000u);
 }
 
 TEST(GoProCloseEndToEnd, ACameraThatNeverStopsIsCutAtTheCap)

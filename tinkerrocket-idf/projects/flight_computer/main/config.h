@@ -908,7 +908,9 @@ struct config : board_pins
     static constexpr uint16_t GOPRO_STOP_PULSE_MS  = 200;    // stop press width (separate knob)
     // 15 s, up from 10 s: a bench run ended with a large, corrupted file, and
     // closing a long recording is the step whose cost grows with the file.
-    static constexpr uint32_t GOPRO_FINALIZE_MS    = 15000;  // stop press -> gate off (file close)
+    // Since 2026-12-04 this fixed wait applies only with no rail verdict; with
+    // one the gate drops GOPRO_CLOSE_SETTLE_MS after the recording draw ends.
+    static constexpr uint32_t GOPRO_FINALIZE_MS    = 15000;  // no verdict: stop press -> gate off
     // Start-press release -> earliest stop press.  The press is a TOGGLE and
     // the camera takes a moment to get a recording under way; a stop press
     // that lands inside that window (a stop, sim reset or power-off right
@@ -918,16 +920,18 @@ struct config : board_pins
     // 2026-12-04: the GoPro start and stop are closed on the camera rail's
     // current (gopro_close_policy.h).  The OC reports a GoPro's recording
     // draw, and the FC presses only when the camera is recording and keeps the
-    // gate up until it has stopped.  GOPRO_FINALIZE_MS stays the floor after
-    // the last press, so no stop is shorter than before; these only lengthen
-    // one whose camera is still recording.  With no monitor the stop is exactly
-    // the old one.  Rolly Polly V's 11-21 clip lost its index to a power cut
-    // while it was still recording.
+    // gate up until GOPRO_CLOSE_SETTLE_MS after the camera leaves its
+    // recording draw.  With no monitor the stop is exactly the old one
+    // (GOPRO_FINALIZE_MS after the press).  Rolly Polly V's 11-21 clip lost
+    // its index to a power cut while it was still recording.
     // With a monitor, the start press waits up to this long after gate-up for
     // a camera that starts recording on its own (GoPro Labs wake-on-power plus
     // a boot command); it never presses one that does.  11-21: 3-12 s.
     static constexpr uint32_t GOPRO_AUTO_START_WAIT_MS = 15000;
-    static constexpr uint32_t GOPRO_CLOSE_SETTLE_MS  = 3000;   // off the recording draw this long first
+    // Owner 12-04: power off 10 s after the recording current ends.  The OC's
+    // 0.5 s debounce and the 250 ms poll put the FC's view of the end up to
+    // ~0.8 s behind the rail, so the gate drops ~10.5-10.8 s after it.
+    static constexpr uint32_t GOPRO_CLOSE_SETTLE_MS  = 10000;  // recording draw ended -> gate off
     static constexpr uint32_t GOPRO_REPRESS_MS       = 10000;  // still recording this long after a press: press again
     static constexpr uint32_t GOPRO_CLOSE_CAP_MS     = 35000;  // stop -> gate off, whatever the camera does
     static constexpr uint8_t  GOPRO_MAX_STOP_PRESSES = 2;      // the stop press and one retry

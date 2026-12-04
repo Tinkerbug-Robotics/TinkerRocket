@@ -18,7 +18,7 @@
 // (OUT_STATUS_CAM_REC_DRAW_BIT; out_computer/main/cam_draw_policy.h: 0.59-1.09 A
 // recording, 0.17-0.35 A idle). With it the FC presses only when the camera is
 // recording, presses once more if a stop press did not take, and drops the gate
-// only after the camera has been off its recording draw for a settle time:
+// a settle time (10 s, owner 12-04) after the camera leaves its recording draw:
 //
 //   start  — a camera that reaches recording draw on its own (a Bones set by
 //            GoPro Labs to wake and record on power) is never pressed: the
@@ -26,8 +26,7 @@
 //            decide_ms to start by itself.
 //   stop   — at the stop (after the start press's hold-back): recording draw ->
 //            press; idle -> no press (a press would START a recording).
-//   close  — then, every pass: hold until the draw has been idle for settle_ms,
-//            and at least floor_ms (the old fixed finalize) after the last press;
+//   close  — then, every pass: hold until the draw has been idle for settle_ms;
 //            still recording repress_ms after a press -> press again, up to
 //            max_presses; at cap_ms from the stop -> power off whatever it does.
 //
@@ -92,8 +91,8 @@ inline StartStep startStep(Draw d, uint32_t since_gate_ms, uint32_t boot_ms,
 
 // ── Stop ──
 struct Timing {
-    uint32_t floor_ms;     // last press released -> earliest power-off (GOPRO_FINALIZE_MS)
-    uint32_t settle_ms;    // off the recording draw this long before the power-off
+    uint32_t floor_ms;     // no verdict: last press released -> power-off (GOPRO_FINALIZE_MS)
+    uint32_t settle_ms;    // verdict: off the recording draw this long -> power-off
     uint32_t repress_ms;   // still recording this long after a press: press again
     uint32_t cap_ms;       // the close began -> power off, whatever the camera does
     uint8_t  max_presses;  // stop presses per stop, the first included
@@ -145,7 +144,7 @@ enum class Step : uint8_t {
 // Why a PowerOff came, for the log.
 enum class Reason : uint8_t {
     None,
-    Closed,     // off its recording draw for settle_ms, and floor_ms since the last press
+    Closed,     // off its recording draw for settle_ms
     Blind,      // no verdict: floor_ms since the last press (or no press at all)
     Cap,        // cap_ms from the stop: the camera may still be recording
 };
@@ -190,8 +189,9 @@ inline Step step(Close& c, Draw d, uint32_t now_ms, const Timing& t,
             return Step::Press;
         return Step::Hold;
     case Draw::Idle:
+        // The rail is the camera's own word that it has stopped: settle_ms
+        // after it leaves its recording draw, whenever the last press was.
         if ((uint32_t)(now_ms - c.idle_since_ms) < t.settle_ms) return Step::Hold;
-        if (c.presses > 0 && since_press < t.floor_ms) return Step::Hold;
         if (why) *why = Reason::Closed;
         return Step::PowerOff;
     }

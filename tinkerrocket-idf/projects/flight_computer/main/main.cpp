@@ -6846,8 +6846,8 @@ static void runcamUartAttach()
 
 // ── GoPro presses closed on the camera rail (gopro_close_policy.h) ──
 static constexpr GoProClosePolicy::Timing kGoProClose = {
-    config::GOPRO_FINALIZE_MS,      // floor after the last press
-    config::GOPRO_CLOSE_SETTLE_MS,  // off the recording draw this long
+    config::GOPRO_FINALIZE_MS,      // no verdict: last press -> power-off
+    config::GOPRO_CLOSE_SETTLE_MS,  // recording draw ended -> power-off
     config::GOPRO_REPRESS_MS,       // still recording: press again
     config::GOPRO_CLOSE_CAP_MS,     // power off whatever the camera does
     config::GOPRO_MAX_STOP_PRESSES,
@@ -7091,9 +7091,10 @@ static inline void serviceCameraStop(uint32_t now_ms)
     {
         goproShutterRelease();
         GoProClosePolicy::notePress(gopro_close, now_ms);
-        ESP_LOGI(TAG, "GoPro stop press %u released — power-off once the camera is off its "
-                      "recording draw, at least %lu ms from now (file finalize)",
-                 (unsigned)gopro_close.presses, (unsigned long)config::GOPRO_FINALIZE_MS);
+        ESP_LOGI(TAG, "GoPro stop press %u released — power-off %lu ms after the camera leaves "
+                      "its recording draw (%lu ms from now with no rail verdict)",
+                 (unsigned)gopro_close.presses, (unsigned long)config::GOPRO_CLOSE_SETTLE_MS,
+                 (unsigned long)config::GOPRO_FINALIZE_MS);
         camera_stop_phase = CameraStopPhase::GoProFinalize;
         camera_stop_due_ms = now_ms + kGoProPollMs;
     }
@@ -7101,8 +7102,8 @@ static inline void serviceCameraStop(uint32_t now_ms)
     {
         // Keep the gate up until the camera has closed its file
         // (gopro_close_policy.h, step): off its recording draw for
-        // GOPRO_CLOSE_SETTLE_MS and GOPRO_FINALIZE_MS after the last press;
-        // a press that did not take is pressed again; GOPRO_CLOSE_CAP_MS from
+        // GOPRO_CLOSE_SETTLE_MS; a press that did not take is pressed again;
+        // GOPRO_CLOSE_CAP_MS from
         // the stop it goes regardless.  With no verdict: GOPRO_FINALIZE_MS
         // after the last press, as before.  A gate already off needs nothing.
         const GoProClosePolicy::Draw d = goproDraw(now_ms);
