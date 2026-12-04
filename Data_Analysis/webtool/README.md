@@ -3,7 +3,9 @@
 Runs the repository's `flight_report` Python package **unmodified, entirely in the
 browser** via [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly).
 Users drag in a flight's files and get the full HTML report — nothing to install,
-no server-side processing, flight data never leaves their machine.
+no server-side processing. Flight data leaves their machine only when they save
+it to a TinkerRocket account or publish it (see [Accounts](#accounts)). Served at
+https://flights.tinkerbugrobotics.com/ (GitHub Pages, custom domain).
 
 ## How it works
 
@@ -193,6 +195,50 @@ report tries to read the framing page's storage, and it should say "blocked".
 
 `Flight.metadata` is still not read by any module; the log keeps the flyer's
 answers in the entry instead.
+
+#### Accounts
+
+A flyer can also keep their log in a **TinkerRocket account**: a Supabase
+project (`supabase/`), reached from the page with plain `fetch` (`cloud.js`,
+no SDK). Sign-in is an emailed code, with no password and no GitHub. It is off
+until `cloud-config.js` names the project; set-up is in
+[supabase/README.md](supabase/README.md).
+
+- **Signed in, every save goes to both places.** The account holds the
+  entry (the same JSON a GitHub log's index holds) in a `flights` row, and
+  the report and files in a private bucket under
+  `<user id>/<flight id>/`. Files go up before the row, so a row never names a
+  report that is not there; a log file goes up once, since its bytes never
+  change, and the report again only when it was made again
+  (`flightlog.accountChanges`).
+- **This browser is a copy.** My flights lists the account's flights and
+  this browser's, each once (`flightlog.mergeWithAccount`), and says which
+  copies exist. Opening a flight brings the two into step (`syncFlight`):
+  the account's copy when it is newer (edited or regenerated elsewhere), this
+  browser's sent up when it is. A flight opened on a new device fetches its
+  report; its log files come only when something needs them (Regenerate,
+  Download flight files).
+- **Public is a switch, enforced by the database.** A flight is private
+  until **Make public**; its report is then readable by anyone, its log files
+  only after **Share its files**, and only once the owner has a public name
+  (`#/pilots/@<name>`, the `@` keeping it apart from GitHub logins in the
+  same route). The page never decides who may read what: the migration's row
+  and storage policies do, and they hold against any client.
+- **Reports stay walled off.** An account's public report is served by the
+  service worker at `account-report/<user id>/<flight id>/report.html`,
+  fetched from the bucket as a visitor would and answered under the same
+  sandbox header as a GitHub log's (the ping now answers `2`). Without the
+  worker it falls back to the same sandboxed `srcdoc` frame.
+- **The GitHub log stays.** Connected flyers keep publishing as before; for
+  new ones its set-up folds under *Or publish to a GitHub repository of your
+  own*. Public logs lists both.
+
+`dev/mock_supabase.py` answers every call the page makes from memory, with
+the database's rules written again in Python and a seeded `@alice` whose
+report tries to read the framing page's storage (it must say "blocked").
+Point the page at it with
+`localStorage.setItem("tr.dev.cloud", JSON.stringify({url: "http://127.0.0.1:8653", key: "dev"}))`.
+It tests the page, not the SQL.
 
 ### Acceleration on the card
 
