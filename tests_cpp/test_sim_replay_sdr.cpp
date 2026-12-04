@@ -69,8 +69,8 @@ TEST(ReplayClockSdrLine, ABoardLineFollowsThePadAndFreezesBeforeIgnition)
 {
     ReplayClock clk;
     clk.reset(hotshotHeader());
-    // The board's first fix 48 s into the scene, its line valid 10 s later
-    // (T-62 s); the V10 up 30 s before the scene, its crystal 17 ppm fast
+    // The board's first fix 48 s into the scene, its line valid by T-62 s;
+    // the V10 up 30 s before the scene, its crystal 17 ppm fast
     const double drift = 17e-6;
     const int64_t mcu_ign_us = 180'000'000;   // ignition on the MCU, as the line puts it
     const GnssClockData line = boardLine(kIgnitionGps, mcu_ign_us, drift);

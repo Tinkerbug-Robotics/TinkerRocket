@@ -3487,6 +3487,12 @@ static void sendFlightSettings()
                        sizeof(s));
 }
 
+// The clock line in force at launch (PCX_CLOCK): the last GNSS_CLOCK_MSG the
+// flight loop logged before it went INFLIGHT (the clock drain below keeps it).
+// None after a reboot in flight: that boot starts INFLIGHT.
+static GnssClockData pad_clock_line = {};
+static bool          pad_clock_held = false;
+
 // The pad context's calibrations (PAD_CONTEXT_MSG, PCX_CAL): what this flight
 // flew with that the logged counts do not carry, for a replay.  Once, beside
 // the launch+5 s settings copy; the raw-GNSS task writes the rest from +6 s.
@@ -3590,6 +3596,24 @@ static void sendPadContextCal()
     static_assert(sizeof(rn) == sizeof(PadContextHeader) + sizeof(PadContextAnt), "PCX_ANT record is packed");
     (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rn), sizeof(rn));
 #endif
+    // PCX_CLOCK: the clock line in force at launch, which the log's pre-launch
+    // ring can miss (#1626 T9); none held, none written
+    if (pad_clock_held)
+    {
+        struct __attribute__((packed))
+        {
+            PadContextHeader h;
+            GnssClockData    c;
+        } rk = {};
+        rk.h.time_us = r.h.time_us;
+        rk.h.kind    = PCX_CLOCK;
+        rk.h.part    = 0;
+        rk.h.parts   = 1;
+        rk.c         = pad_clock_line;
+        static_assert(sizeof(rk) == sizeof(PadContextHeader) + sizeof(GnssClockData), "PCX_CLOCK record is packed");
+        static_assert(sizeof(rk) <= MAX_PAYLOAD, "PCX_CLOCK record fits one I2S frame payload");
+        (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rk), sizeof(rk));
+    }
 }
 
 // ==========================================================================
@@ -11750,8 +11774,9 @@ static void loop_fc()
     // one of the two. The flight image's sender keeps the last VALID line,
     // and when it came (sdr_phase::Sender::noteLine, host-tested), so a
     // restart of the line (five epochs off it) does not stop the phase for
-    // the 10 s it takes to be valid again, mid-flight; the bench takes each
-    // record, as its P1 runs did.
+    // the 4 s it takes to be valid again, mid-flight; the bench takes each
+    // record, as its P1 runs did. The last one logged before INFLIGHT goes
+    // into the pad context (PCX_CLOCK).
     {
         GnssClockData clk;
 #if defined(TR_BENCH_SDR_AID) && TR_BENCH_SDR_AID
@@ -11760,6 +11785,11 @@ static void loop_fc()
         while (sensor_collector_hw.getGNSSClockLine(clk))
         {
             (void)enqueueI2STx(GNSS_CLOCK_MSG, reinterpret_cast<const uint8_t*>(&clk), sizeof(clk));
+            if (rocket_state != INFLIGHT)
+            {
+                pad_clock_line = clk;   // the line in force at launch, for the pad context (PCX_CLOCK)
+                pad_clock_held = true;
+            }
 #if (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) && !(defined(TR_RAW_NAV_RIG_REPLAY) && TR_RAW_NAV_RIG_REPLAY)
             // #1600 the rig replay with the gnss-sdr-dev board, whose driver
             // hands no timed fix: its line puts this instant in GPS time,

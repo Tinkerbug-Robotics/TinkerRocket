@@ -3318,6 +3318,11 @@ TEST(RocketComputerTypes, HighGCalStructsKeepTheirWireSizes) {
     EXPECT_LE(sizeof(PadContextHeader) + sizeof(PadContextAnt), MAX_PAYLOAD);
     EXPECT_NE(PCX_ANT, PCX_HG);
     EXPECT_NE(PCX_ANT, PCX_EPH);
+    // the clock line in force at launch (#1626 T9): GNSS_CLOCK_MSG's record as it is
+    EXPECT_EQ(PCX_CLOCK, 9u);
+    for (uint8_t k : {PCX_CAL, PCX_NAV, PCX_COV, PCX_SURVEY, PCX_EPH, PCX_ACC, PCX_HG, PCX_ANT})
+        EXPECT_NE(PCX_CLOCK, k);
+    EXPECT_LE(sizeof(PadContextHeader) + sizeof(GnssClockData), MAX_PAYLOAD);
     // the OC stages config payloads behind its status frame in one 96-byte read
     EXPECT_LE(sizeof(HighGCalApplyData), 76u);
 }

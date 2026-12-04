@@ -841,9 +841,18 @@ def decode_imu_temp(payload):
 # a line fitted to when each $PQTMPVT arrived), each time the line moves -- a
 # new GPS second filed, or a restart. A record flagged "pps" was fitted to the
 # receiver's 1PPS edges instead (the V9's mosaic-G5). Every raw epoch and fix
-# the flight placed on the IMU's clock went through it, so gnss_clock_mcu_us()
-# on the latest record logged before an epoch's last frame places it exactly
-# as the flight did.
+# the flight placed on the IMU's clock went through it, so the line in force
+# when an epoch's last frame arrived places it exactly as the flight did.
+# Two traps (#1626 T9):
+#   - "In force" is the latest record by time_us, not by log order. The flight
+#     loop takes up to 8 GNSS frames a pass before it drains the clock queue,
+#     and a backlog of frames waits for the link, so a line can be logged
+#     after frames that arrived after it took effect.
+#   - mcu0_us is esp_timer's full 64 bits; every record's time_us is its low
+#     32. They part by 2**32 us once the flight computer has been up 71.6 min
+#     (a long wait on the pad), and the line is never re-referenced while it
+#     runs, so a line started at boot carries the boot's mcu0_us. Compare with
+#     the log's stamps through gnss_clock_logged_us(), not gnss_clock_mcu_us().
 FMT_GNSS_CLOCK = '<I I I q d d d d f f I H B B'
 SIZE_OF_GNSS_CLOCK = struct.calcsize(FMT_GNSS_CLOCK)  # 68
 # GCL_* in RocketComputerTypes.h. "pps" (GCL_PPS): the line was fitted to the
@@ -882,7 +891,9 @@ def decode_gnss_clock(payload):
 def gnss_clock_mcu_us(rec, gps_s):
     """The MCU micros of a GPS instant (week * 604800 + time of week, s) on a
     decoded GnssClockData line, as GnssTimeSync::mcuAt computes it (C's llround:
-    half away from zero). None if the line was not valid yet."""
+    half away from zero): esp_timer's full 64 bits, as the line's mcu0_us. None
+    if the line was not valid yet. Against the log's stamps, which are 32 bits:
+    gnss_clock_logged_us()."""
     if not rec["valid"]:
         return None
     t = gps_s - float(rec["gps0_s"])
@@ -891,8 +902,31 @@ def gnss_clock_mcu_us(rec, gps_s):
     return rec["mcu0_us"] + int(math.copysign(math.floor(abs(x) + 0.5), x))
 
 
+def gnss_clock_wraps(rec):
+    """How many times esp_timer's low 32 bits (every record's time_us) had
+    wrapped against the line's mcu0_us (all 64 bits) when this record was
+    logged: mcu0_us - wraps * 2**32 is on the log's clock. The line's anchor
+    (its newest second, t_ref_s) is within seconds of the record, so the
+    record's own 64-bit time is the time_us + k * 2**32 nearest it. 0 for a
+    line not started (its references are 0)."""
+    if not rec["started"]:
+        return 0
+    anchor_us = rec["mcu0_us"] + (rec["t_ref_s"] + rec["a_s"] - rec["latency_s"]) * 1.0e6
+    return round((anchor_us - rec["time_us"]) / FC_TIME_WRAP_US)
+
+
+def gnss_clock_logged_us(rec, gps_s):
+    """gnss_clock_mcu_us() on the log's clock: the low 32 bits of esp_timer
+    that every record's time_us is, unwrapped about this record's own time_us
+    (so near a wrap it can be just under 0 or past 2**32). What to compare
+    with the log's stamps: an epoch's arrival, a fix's time_us. None if the
+    line was not valid yet."""
+    mcu = gnss_clock_mcu_us(rec, gps_s)
+    return None if mcu is None else mcu - gnss_clock_wraps(rec) * FC_TIME_WRAP_US
+
+
 # PAD_CONTEXT_MSG (0x9E): the pad, written once after launch -- the log's
-# pre-launch ring keeps only about a second before ignition, and none of this
+# pre-launch ring keeps 1.5-2 s before INFLIGHT, and none of this
 # changes in flight. A 7-byte header (time_us when written, kind, part, parts)
 # then one kind's body: "cal", the calibrations the flight flew with that the
 # logged counts do not carry (the flight loop, launch + 5 s); from + 6 s the
@@ -907,11 +941,14 @@ def gnss_clock_mcu_us(rec, gps_s):
 # beside them, the GNSS antenna's offset from the IMU (BLE cmd 81) set on the
 # flight, in the board's frame and in the filter's, whether the navigation
 # filter flew with it, and the offset that filter did fly with (an earlier one
-# while a setting sent just before launch waits for the ground in it).
+# while a setting sent just before launch waits for the ground in it); "clock",
+# beside them, the GPS-to-MCU line (GnssClockData) in force when the flight
+# loop went in flight, which the log's pre-launch ring can miss (#1626 T9).
 # join_pad_context() puts a launch's records back together.
 FMT_PAD_CONTEXT_HDR = '<I B B B'
 PAD_CONTEXT_HDR_LEN = struct.calcsize(FMT_PAD_CONTEXT_HDR)   # 7
-PAD_CONTEXT_KINDS = {1: "cal", 2: "nav", 3: "cov", 4: "survey", 5: "eph", 6: "acc", 7: "hg", 8: "ant"}
+PAD_CONTEXT_KINDS = {1: "cal", 2: "nav", 3: "cov", 4: "survey", 5: "eph", 6: "acc", 7: "hg", 8: "ant",
+                     9: "clock"}
 FMT_PCX_CAL = '<3h 3f 3h B f 3i'
 SIZE_OF_PCX_CAL = struct.calcsize(FMT_PCX_CAL)               # 41
 FMT_PCX_ACC = '<B 3f'
@@ -983,6 +1020,11 @@ def decode_pad_context(payload):
             "applied_known":  bool(f[8]),   # the navigation filter started and had a known offset on
             "applied_body_m": f[9:12],      # that offset, the one it flew with: body FRD (unknown: 0)
         })
+    elif name == "clock":
+        line = decode_gnss_clock(body)    # its own time_us: when the line took effect
+        if line is None:
+            return None
+        rec["line"] = line
     elif name == "nav":
         if len(body) != SIZE_OF_PCX_NAV:
             return None
@@ -1044,7 +1086,8 @@ def join_pad_context(recs, launch=0):
     """The decoded PadContext records of a log -> its launch-th launch's pad
     context (from 0), or None if there is no such launch.
 
-    {"cal", "acc", "hg", "ant", "nav", "cov", "survey", "eph_frames", "missing"}: "cov" the 19x19
+    {"cal", "acc", "hg", "ant", "clock", "nav", "cov", "survey", "eph_frames", "missing"}: "clock" the
+    decoded GnssClockData in force at launch (its record's "line"); "cov" the 19x19
     covariance (symmetric, nested lists) and "survey" the summary with every
     correction, each None unless all its parts arrived (a part of one is not
     it); "eph_frames" each ephemeris that arrived, a whole RTCM3 frame, for a
@@ -1057,11 +1100,13 @@ def join_pad_context(recs, launch=0):
     for r in recs:
         k = r["kind"]
         if not launches or k == "cal" or (k == "nav" and launches[-1]["nav"] is not None):
-            launches.append({"cal": None, "acc": None, "hg": None, "ant": None, "nav": None, "cov": {}, "survey": {},
-                             "eph": [], "parts": {}})
+            launches.append({"cal": None, "acc": None, "hg": None, "ant": None, "clock": None, "nav": None, "cov": {},
+                             "survey": {}, "eph": [], "parts": {}})
         cur = launches[-1]
         if k in ("cal", "nav", "acc", "hg", "ant"):
             cur[k] = r
+        elif k == "clock":
+            cur[k] = r["line"]
         elif k == "eph":
             cur["eph"].append(r)
         else:
@@ -1087,8 +1132,8 @@ def join_pad_context(recs, launch=0):
         s0 = cur["survey"][0]
         survey = {k: s0[k] for k in ("tracked", "settling", "corrected", "pad_ok", "rms_m", "pad_offset_m")}
         survey["corrections"] = [c for p in sorted(cur["survey"]) for c in cur["survey"][p]["corrections"]]
-    out = {"cal": cur["cal"], "acc": cur["acc"], "hg": cur["hg"], "ant": cur["ant"], "nav": cur["nav"], "cov": cov,
-           "survey": survey, "eph_frames": [r["frame"] for r in cur["eph"]]}
+    out = {"cal": cur["cal"], "acc": cur["acc"], "hg": cur["hg"], "ant": cur["ant"], "clock": cur["clock"],
+           "nav": cur["nav"], "cov": cov, "survey": survey, "eph_frames": [r["frame"] for r in cur["eph"]]}
     out["missing"] = [k for k in ("cal", "nav", "cov", "survey") if out[k] is None]
     if cur["eph"] and len(cur["eph"]) < cur["eph"][0]["parts"]:
         out["missing"].append("eph")

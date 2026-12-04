@@ -19,9 +19,10 @@ receiver sent the epoch without that satellite.
 
 Time. Each epoch carries the receiver's own GPS time stamp. Where the log has
 the flight computer's GPS-to-MCU clock line (GnssClock, 0x9D) the stamp goes
-through it, the same mapping the firmware uses (gnss_clock_mcu_us), so an epoch
-sits on the log clock where the receiver measured it rather than where its bytes
-arrived. Without a line the epochs keep their own spacing and take the median
+through it, the same mapping the firmware uses, on the log's 32-bit clock
+(gnss_clock_logged_us: the line's own reference is 64 bits, #1626 T9), so an
+epoch sits on the log clock where the receiver measured it rather than where its
+bytes arrived. Without a line the epochs keep their own spacing and take the median
 arrival offset, which leaves them late by the link's typical latency (tens of ms)
 but never reorders or bunches them.
 """
@@ -41,7 +42,7 @@ if str(_PARENT) not in sys.path:
     sys.path.insert(0, str(_PARENT))
 
 from plot_flight_data_mini import (  # noqa: E402
-    gnss_clock_mcu_us,
+    gnss_clock_logged_us,
     join_gnss_rtcm,
     sbf_block_number,
     skytraq_frame_body,
@@ -507,7 +508,7 @@ def _clock_times(lines: list[dict], key_ms: np.ndarray, arr_us: np.ndarray) -> O
         line = lines[j]
         tow_s = k / 1000.0
         week = round((float(line["gps0_s"]) - tow_s) / 604800.0)
-        mcu = gnss_clock_mcu_us(line, week * 604800.0 + tow_s)
+        mcu = gnss_clock_logged_us(line, week * 604800.0 + tow_s)
         if mcu is None:
             return None
         out[i] = mcu
