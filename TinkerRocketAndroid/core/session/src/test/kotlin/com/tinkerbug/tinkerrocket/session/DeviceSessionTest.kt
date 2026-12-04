@@ -1021,6 +1021,75 @@ class DeviceSessionTest {
         assertFalse(h.session.isScanning.value)
     }
 
+    // ── Frequency Scan: apply the picked channel (cmd 10) ───────────────
+
+    /** A base station with its readback in and a rocket heard just now. */
+    private fun TestScope.liveBaseStation(): Harness {
+        // The identity readback is what makes a session a base station.
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson =
+                """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        return h
+    }
+
+    @Test
+    fun autoApplyFrequency_sendsOneCmd10_withThePickAndTheCurrentModulation() = runTest {
+        // iOS ScanChannelPickTests.test_apply_sends_one_cmd10_with_the_pick_and_the_current_modulation.
+        val h = liveBaseStation()
+        assertNull(h.session.loraApplyRefusal())
+        val before = h.fw.commandFrames.size
+        assertTrue(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        val sent = h.fw.commandFrames.drop(before)
+        assertEquals(1, sent.size)
+        // Default readback: BW250 SF8 CR5 17 dBm, all kept.
+        assertContentEquals(Commands.loraConfig(920.5f, 250f, 8, 5, 17), sent.single())
+        // "Sent", not "applied": the readback after the commit is the truth.
+        assertEquals(915.0f, h.session.rocketConfig.value?.loraFreqMHz)
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesAChannelThatLeavesTheBand() = runTest {
+        // The screen never offers these, but the base station does not
+        // range-check cmd 10, so the send path refuses them too.
+        val h = liveBaseStation()
+        val before = h.fw.commandFrames.size
+        for (f in listOf(902.0f, 927.9f, 928.0f, 868.0f, Float.NaN)) {
+            assertFalse(h.session.autoApplyFrequency(f), "$f")
+        }
+        runCurrent()
+        assertEquals(before, h.fw.commandFrames.size)
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesWhenNoRocketWasHeard() = runTest {
+        val h = liveBaseStation()
+        advanceTimeBy(LoraAutoApply.MAX_BEACON_AGE_MS + 1)
+        runCurrent()
+        // Ignore the connect-time traffic that lands while the clock runs.
+        val before = h.fw.commandFrames.count { it[0].toInt() == BleCommandId.LORA_CONFIG }
+        assertEquals(LoraApplyRefusal.NO_ROCKET_PRESENT, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        assertEquals(before, h.fw.commandFrames.count { it[0].toInt() == BleCommandId.LORA_CONFIG })
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesOnARocketLink() = runTest {
+        val h = startedSession(type = BleDeviceType.ROCKET)
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(LoraApplyRefusal.NOT_BASE_STATION, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        assertTrue(h.fw.commandFrames.none { it[0].toInt() == BleCommandId.LORA_CONFIG })
+    }
+
     // ── #435 guidance echo round-trip ────────────────────────────────────
 
     @Test

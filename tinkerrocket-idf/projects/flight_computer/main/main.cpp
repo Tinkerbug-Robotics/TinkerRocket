@@ -11205,7 +11205,7 @@ static void sdrAidBenchStep(const GnssClockData& line)
 // so the phase stops, the board's last request lapses 2.5 s after the last
 // frame, and it runs its quiet loops for the rest of that flight. After a
 // power-on, a brownout or a software restart the phase comes back once the
-// board's line is valid again (about 10 s of its epochs).
+// board's line is valid again (about 4 s of its epochs).
 //
 // The senders, the cue and the rest detector live at file scope: the
 // clock-line drain hands the phase sender each record (sdr_phase_sender.

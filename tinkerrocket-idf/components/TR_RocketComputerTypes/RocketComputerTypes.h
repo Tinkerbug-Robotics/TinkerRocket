@@ -1879,7 +1879,8 @@ static_assert(sizeof(RawGnssAttData) == 46,
 // places them exactly as the flight did:
 //   t = gps_s - gps0_s
 //   mcu_us = mcu0_us + llround((t + a_s + drift * (t - t_ref_s) - latency_s) * 1e6)
-// Valid (GCL_VALID) once it holds 10 s of history; mcuAt answers nothing before.
+// Valid (GCL_VALID) once it holds 4 s of history (10 s before #1626 T3);
+// mcuAt answers nothing before.
 // The PX1105R (the V9's and V10's carrier, the Beetle V2's PX100) logs its
 // line from each 0xE5's first byte; on the Beetle V2, latency_s is the delay
 // its 1PPS measured (the line's lag behind GPS time, Px1105rPps.h), and 0
@@ -1909,7 +1910,7 @@ typedef struct __attribute__((packed))
 } GnssClockData;
 static_assert(sizeof(GnssClockData) == 68,
               "GnssClockData must be 68 bytes");
-static constexpr uint8_t GCL_VALID   = 0x01;  // the line answers (mcuAt): 10 s of history
+static constexpr uint8_t GCL_VALID   = 0x01;  // the line answers (mcuAt): 4 s of history
 static constexpr uint8_t GCL_STARTED = 0x02;  // a sample has started the history
 // The line's samples are 1PPS edges on an MCU pin, each paired with its GPS
 // second, not sentence arrivals (the mosaic-G5 on the V9: J1 pin 5). An edge

@@ -99,30 +99,44 @@ static inline bool rocketFresh(const RocketView& r, uint32_t now_ms,
     return r.active && (now_ms - r.last_seen_ms) <= fresh_window_ms;
 }
 
-// #902: pick the slot to evict when all are full.
+// Three-rocket limit: the tracker entry a NEW rocket may take, or -1.
 //
-// This was `if (r.last_seen_ms < oldest_ms)` on absolute millis() — not
-// wrap-safe.  ~49.7 days after boot millis() returns to 0, and for the whole
-// window after that the FRESHEST rocket (small post-wrap value) reads as the
-// oldest and gets evicted while one last heard days ago (huge pre-wrap value)
-// is kept.  Compare AGE: `now - then` is correct across the wrap, which is the
-// rule this header already states for rocketFresh above.
+// An empty entry first. Otherwise only the entry of a rocket that has gone
+// quiet: not heard for more than quiet_ms, and not in flight (its INFLIGHT
+// safety timer armed and not yet expired: a rocket out of range near apogee
+// must still have its entry when it comes back down). The oldest such entry;
+// -1 when every entry holds a live rocket, and then the newcomer is turned
+// away, never a live rocket.
 //
-// Ties go to the lowest index, matching the old scan's behaviour.
+// Before, a full tracker evicted the oldest entry outright. One rocket too
+// many then made the followed rockets evict each other at packet rate, each
+// losing its seq, log state, duplicate check and transmit slot every time,
+// and a rocket on the pad could push out one in flight.
+//
+// #902: ages, not absolute millis(), so the choice is right across the
+// ~49.7-day wrap (a raw `<` on timestamps picks the FRESHEST rocket after it).
+// Ties go to the lowest index.
 template <typename RocketArray>
-static inline int evictOldestIndex(const RocketArray& rockets, int count,
-                                   uint32_t now_ms)
+static inline int replaceableIndex(const RocketArray& rockets, int count,
+                                   uint32_t now_ms, uint32_t quiet_ms,
+                                   uint32_t inflight_safety_ms)
 {
+    for (int i = 0; i < count; i++) {
+        if (!rockets[i].active) return i;
+    }
+    int idx = -1;
     uint32_t oldest_age = 0;
-    int oldest_idx = 0;
     for (int i = 0; i < count; i++) {
         const uint32_t age = now_ms - rockets[i].last_seen_ms;
-        if (age > oldest_age) {
+        if (age <= quiet_ms) continue;
+        const uint32_t entry = rockets[i].inflight_entry_ms;
+        if (entry != 0 && (now_ms - entry) < inflight_safety_ms) continue;
+        if (idx < 0 || age > oldest_age) {
             oldest_age = age;
-            oldest_idx = i;
+            idx = i;
         }
     }
-    return oldest_idx;
+    return idx;
 }
 
 // #901: may a cmd-10 LoRa reconfigure COMMIT?

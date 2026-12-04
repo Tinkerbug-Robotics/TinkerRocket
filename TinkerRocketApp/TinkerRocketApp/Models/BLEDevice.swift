@@ -915,6 +915,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// station's transactional Cmd 10 handler (issue #71) will commit the
     /// new frequency only after verifying the rocket joined the new
     /// channel, so a missed relay rolls back instead of stranding.
+    ///
+    /// Also refuses a channel whose bandwidth would spill outside 902–928 MHz
+    /// at the current BW (`ScanChannelPick.fitsBand`).  The Frequency Scan
+    /// screen only offers channels that fit, but the base station does not
+    /// range-check cmd 10 itself, so a caller that skips the screen must
+    /// not be able to push one either.
     @discardableResult
     func autoApplyFrequency(_ freqMHz: Float) -> Bool {
         if let refusal = autoApplyRefusalReason() {
@@ -926,6 +932,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               let sf = cfg.loraSF,
               let cr = cfg.loraCR,
               let pwr = cfg.loraTxPower else { return false }
+        guard ScanChannelPick.fitsBand(freqMHz: freqMHz, bwKHz: bw) else {
+            print("[FREQ] Auto-apply refused: \(freqMHz) MHz at BW\(bw) leaves 902-928 MHz")
+            return false
+        }
 
         // Send a single Cmd 10 to the base station carrying the new config.
         // The base station (firmware) now owns the relay + verify handshake:
@@ -3342,7 +3352,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // pendingAutoApply false, so the chart just sits there for review.
         if pendingAutoApply {
             pendingAutoApply = false
-            if let quiet = samples.min(by: { $0.rssiDbm < $1.rssiDbm }) {
+            // Same pick the Frequency Scan screen recommends: the quietest
+            // channel whose bandwidth fits inside 902-928 MHz.
+            if let bw = rocketConfig?.loraBwKHz,
+               let quiet = ScanChannelPick.recommended(samples, bwKHz: bw) {
                 print("[FREQ] Auto-applying quietest channel: \(quiet.freqMHz) MHz (\(quiet.rssiDbm) dBm)")
                 // #1096: latch the flag only when the apply actually lands, so
                 // FrequencyScanView's "a quiet channel was auto-selected" banner
