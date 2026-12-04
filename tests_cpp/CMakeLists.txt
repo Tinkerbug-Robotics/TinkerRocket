@@ -785,6 +785,17 @@ target_include_directories(test_lora_band_policy PRIVATE
 target_link_libraries(test_lora_band_policy GTest::gtest_main)
 gtest_discover_tests(test_lora_band_policy)
 
+# ---------- test_lora_rendezvous_policy ----------
+# Fixed Channel after a one-sided restart: when the base station looks for a
+# restarted rocket on rendezvous, and when a rocket stays there. Header-only.
+add_executable(test_lora_rendezvous_policy test_lora_rendezvous_policy.cpp)
+target_include_directories(test_lora_rendezvous_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_rendezvous_policy GTest::gtest_main)
+gtest_discover_tests(test_lora_rendezvous_policy)
+
 # ---------- test_lora_modulation_policy (#1128) ----------
 # The LLCC68's SF-window-follows-bandwidth rule, which is what makes the order
 # of reconfigure()'s rollback part of its correctness. Header-only.

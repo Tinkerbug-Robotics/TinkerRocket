@@ -396,7 +396,10 @@ case where the two ends disagree about what channel they are on:
 - **Rendezvous** (#71): after 15 s of silence the rocket starts hopping briefly to a
   factory rendezvous channel on a duty cycle (10 s on, 20 s back), giving the base
   station's scan a guaranteed meeting point even when the saved frequencies differ by
-  more than the scan range. Suppressed in flight.
+  more than the scan range. Suppressed in flight. An uplink heard during a visit, other
+  than a cmd 10, means the base station itself is on rendezvous (it restarted, and every
+  power-on starts there), so the rocket makes rendezvous its session channel instead of
+  going back (`rocketAdoptRendezvousOnUplink`); a cmd 10 still names its own channel.
 - **Hop fallback** (#40/#41): the equivalent for the frequency-hopping mode.
 
 **"LoRa off" mutes the transmitter, not the radio.** A per-rocket setting (BLE

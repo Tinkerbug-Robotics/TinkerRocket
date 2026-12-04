@@ -132,7 +132,12 @@ mechanisms, each catching a different failure:
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.
-  Both are suppressed while the **flight frequency lock** holds — see below.
+  Both are suppressed while the **flight frequency lock** holds — see below. In Fixed
+  Channel only Phase A runs, and only while the session channel is not the rendezvous
+  preset (a channel picked after a scan): that is where a rocket that restarted, or was
+  switched on later, comes up (`bsSilenceRecoveryAllowed` in the shared header). On the
+  rendezvous preset itself recovery stays off, as it always has. A noise scan pauses
+  recovery until it ends.
 - **Transactional reconfigure** — changing frequency is a two-sided commit. The Base
   Station does not simply retune and hope; it confirms the rocket followed, and rolls
   back to the old frequency if not.
@@ -221,7 +226,11 @@ matter what either side has stored (#136). Commits still write through to NVS du
 session for BLE readback — but those values **do not drive boot configuration**. If you
 are wondering why your saved frequency did not survive a reboot: it was not supposed to.
 The one exception since #150 is `hopdis` (fixed vs. hopping), which is user-selected and
-does honour NVS.
+does honour NVS. So a channel picked after a scan lasts until either end restarts: a
+rocket that restarts alone is found on rendezvous by silence recovery and moved back to
+the session channel; a Base Station that restarts alone stays on rendezvous, and the
+rocket, hearing it there on a rendezvous visit, stays too (see the out computer's
+rendezvous section).
 
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and on
 purpose. Wiping identity is what caused the #133-era regression: the Base Station came

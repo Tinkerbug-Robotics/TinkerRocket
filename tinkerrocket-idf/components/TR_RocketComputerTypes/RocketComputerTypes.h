@@ -275,6 +275,86 @@ static constexpr float   LORA_FACTORY_RENDEZVOUS_BW_KHZ = 250.0f;
 static constexpr uint8_t LORA_FACTORY_RENDEZVOUS_CR     = 5;
 static constexpr int8_t  LORA_FACTORY_RENDEZVOUS_TX_DBM = 12;
 
+// Uplink cmd 10: retune to [freq:4f][bw:4f][sf:1][cr:1][txpwr:1].
+static constexpr uint8_t LORA_CMD_RECONFIGURE = 10;
+
+// ----------------------------------------------------------------------------
+// Fixed Channel after a one-sided restart
+// ----------------------------------------------------------------------------
+// Both ends start every power-on on the rendezvous preset above (#136), and
+// only a cmd 10 moves them off it, so a channel picked after a Frequency Scan
+// lasts until one of them restarts. Before these rules, in Fixed Channel:
+//
+//   * Rocket restarted alone: it came up on the rendezvous preset while the
+//     base station stayed on the picked channel, and the base station's
+//     silence recovery was switched off in Fixed Channel, so nothing went
+//     to look for it. The link stayed down until the base station restarted
+//     too.
+//   * Base station restarted alone: it came up on the rendezvous preset; the
+//     rocket, still on the picked channel, visits the rendezvous channel
+//     after 15 s without an uplink, heard the base station there, and the
+//     uplink sent it straight back to the picked channel. The link came and
+//     went every 30 s.
+//
+// The two rules below close both cases with the machinery each end already
+// has. The base station keeps the session (a rocket restart returns to the
+// picked channel); a base-station restart returns both ends to the
+// rendezvous preset, as a power-on of both always did.
+
+// Is this channel and modulation the rendezvous preset? Transmit power is
+// left out: it does not decide whether two radios decode each other. NaN
+// fails the frequency test, so a corrupt config never counts as rendezvous.
+static inline bool loraIsRendezvousPreset(float freq_mhz, uint8_t sf,
+                                          float bw_khz, uint8_t cr)
+{
+    const float df  = freq_mhz - LORA_FACTORY_RENDEZVOUS_MHZ;
+    const float dbw = bw_khz   - LORA_FACTORY_RENDEZVOUS_BW_KHZ;
+    return df >= -0.001f && df <= 0.001f &&
+           dbw >= -0.5f  && dbw <= 0.5f &&
+           sf == LORA_FACTORY_RENDEZVOUS_SF &&
+           cr == LORA_FACTORY_RENDEZVOUS_CR;
+}
+
+// Base station: may silence recovery run? Its Phase A dwells on the
+// rendezvous preset and relays a cmd 10 back to the session channel when it
+// hears a rocket there. While hopping that has always run. In Fixed Channel
+// it runs only when the session is somewhere else, because only then can a
+// rocket that restarted (or was switched on later) sit where the base
+// station is not listening. On the rendezvous preset itself the visit
+// would be a no-op, which is why #136/#150 switched it off. Phase B (the
+// ±2 MHz grid) stays hopping-only: a fixed-channel rocket is either on the
+// session channel or on rendezvous, never in between.
+static inline bool bsSilenceRecoveryAllowed(bool hop_disabled,
+                                            bool session_is_rendezvous)
+{
+    return !hop_disabled || !session_is_rendezvous;
+}
+
+// Rocket: an uplink from our base station has just arrived. Should the
+// rocket make the rendezvous preset its session channel instead of going
+// back to its saved one?
+//
+// Yes when the uplink was heard during a slow-rendezvous visit (the radio
+// was on the rendezvous preset), the saved channel is somewhere else, and
+// the uplink was not a cmd 10. Hearing the base station there means it is
+// listening there: it restarted onto the rendezvous preset. Going back to
+// the saved channel would lose it again.
+//
+// A cmd 10 names its own channel (that is how the base station's recovery
+// moves a rocket back to the session channel), so it always wins. Never
+// while locked for flight or hopping: the visit does not run then, and the
+// session channel must not move under either.
+static inline bool rocketAdoptRendezvousOnUplink(bool heard_during_rendezvous_visit,
+                                                 bool saved_is_rendezvous,
+                                                 uint8_t uplink_cmd,
+                                                 bool freq_locked_for_flight,
+                                                 bool hop_active)
+{
+    return heard_during_rendezvous_visit && !saved_is_rendezvous &&
+           uplink_cmd != LORA_CMD_RECONFIGURE &&
+           !freq_locked_for_flight && !hop_active;
+}
+
 // Number of channels available for a given LoRa bandwidth.  Returns 0 if
 // the BW would not fit a single channel inside the band.
 static inline uint8_t loraChannelCount(float bw_khz)

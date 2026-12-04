@@ -1622,6 +1622,13 @@ static bool    hop_needs_retune_  = false;
 // here because serviceLoRa() runs long before rendezvous_state is defined;
 // see the definition next to that state machine.
 static bool rendezvousOwnsRadio();
+// True during a slow-rendezvous visit (the radio parked on the rendezvous
+// preset for a window).  serviceLoRaUplink reads it before it runs an uplink
+// (a cmd 10 retunes the radio) to decide whether the base station was heard
+// on rendezvous; rendezvousAdoptMeetingPoint() then keeps the rocket there.
+// Both are defined with the state machine.
+static bool rendezvousVisiting();
+static void rendezvousAdoptMeetingPoint();
 // Link mode (#106 origin, user-facing since #150): when true, hopping is
 // suppressed even in PRELAUNCH/INFLIGHT/LANDED and we stay on
 // lora_freq_mhz.  Set by the BS via LORA_CMD_SET_HOP_DISABLED (cmd 17),
@@ -8605,6 +8612,54 @@ static void applyTxSlotAdjust(const uint8_t* payload, uint8_t target_rid)
     }
 }
 
+// Make a channel + modulation the rocket's session config, the one it returns
+// to after a rendezvous visit and reports to the app.  The caller has already
+// put the radio on it.  Shared by uplink cmd 10 and the slow-rendezvous
+// "base station is on rendezvous" adoption (rocketAdoptRendezvousOnUplink) so
+// the two cannot drift: RAM copy, NVS, the skip-mask rule, the RTC session
+// stamp and the slot unlock all move together.
+static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
+                                    uint8_t cr, int8_t tx_power)
+{
+    const float old_bw = lora_bw_khz;
+    lora_freq_mhz = freq_mhz;
+    lora_bw_khz   = bw_khz;
+    lora_sf        = sf;
+    lora_cr        = cr;
+    lora_tx_power  = tx_power;
+
+    prefs.begin("lora", false);
+    prefs.putFloat("freq",  lora_freq_mhz);
+    prefs.putFloat("bw",    lora_bw_khz);
+    prefs.putUChar("sf",    lora_sf);
+    prefs.putUChar("cr",    lora_cr);
+    prefs.putChar("txpwr",  lora_tx_power);
+    // BW change invalidates the channel-set skip-mask (#40/#41
+    // phase 3): the mask is sized for the OLD hop table.  The
+    // BS will re-push after its own state settles + a new scan.
+    if (old_bw != lora_bw_khz)
+    {
+        skip_mask_n_        = 0;
+        channel_set_bw_khz_ = 0.0f;
+        for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
+        prefs.remove("chset_n");
+        prefs.remove("chset_bw");
+        prefs.remove("chset_mask");
+        ESP_LOGI("LORA", "UPLINK [CHSET] BW changed — skip-mask invalidated");
+    }
+    prefs.end();
+
+    // #1147 item 7: this is the session channel the BS is on.  Stamp it in
+    // RTC memory so an in-flight reboot resumes here instead of on the
+    // rendezvous preset the BS is not listening on.
+    loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
+                        lora_cr, lora_tx_power);
+
+    // A new modulation changes every frame's airtime: the slots the
+    // base station laid out no longer hold until it re-measures.
+    loraSlotUnlock("LoRa session config changed");
+}
+
 static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t payload_len,
                                  uint8_t target_rid)
 {
@@ -8872,47 +8927,13 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
 
         if (lora_comms.reconfigure(new_freq, new_sf, new_bw, new_cr, new_pwr))
         {
-            const float old_bw = lora_bw_khz;
-            lora_freq_mhz = new_freq;
-            lora_bw_khz   = new_bw;
-            lora_sf        = new_sf;
-            lora_cr        = new_cr;
-            lora_tx_power  = new_pwr;
-
-            prefs.begin("lora", false);
-            prefs.putFloat("freq",  lora_freq_mhz);
-            prefs.putFloat("bw",    lora_bw_khz);
-            prefs.putUChar("sf",    lora_sf);
-            prefs.putUChar("cr",    lora_cr);
-            prefs.putChar("txpwr",  lora_tx_power);
-            // BW change invalidates the channel-set skip-mask (#40/#41
-            // phase 3): the mask is sized for the OLD hop table.  The
-            // BS will re-push after its own state settles + a new scan.
-            if (old_bw != lora_bw_khz)
-            {
-                skip_mask_n_        = 0;
-                channel_set_bw_khz_ = 0.0f;
-                for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
-                prefs.remove("chset_n");
-                prefs.remove("chset_bw");
-                prefs.remove("chset_mask");
-                ESP_LOGI("LORA", "UPLINK [CHSET] BW changed — skip-mask invalidated");
-            }
-            prefs.end();
-
-            // #1147 item 7: this is the session channel the BS just moved us
-            // to.  Stamp it in RTC memory so an in-flight reboot resumes here
-            // instead of on the rendezvous preset the BS is not listening on.
-            loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
-                                lora_cr, lora_tx_power);
+            // RAM, NVS, skip-mask, RTC session stamp (#1147 item 7) and the
+            // slot unlock, in one place shared with the rendezvous adoption.
+            loraCommitSessionConfig(new_freq, new_bw, new_sf, new_cr, new_pwr);
 
             ESP_LOGI("LORA", "UPLINK LoRa reconfigured + saved: %.1f MHz SF%u BW%.0f CR%u %d dBm",
                           (double)lora_freq_mhz, (unsigned)lora_sf,
                           (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power);
-
-            // A new modulation changes every frame's airtime: the slots the
-            // base station laid out no longer hold until it re-measures.
-            loraSlotUnlock("LoRa retune, cmd 10");
 
             // #569: reconfigure() leaves the radio in STANDBY (it clears
             // rx_mode_ internally and does not re-enter RX). Every other
@@ -9348,11 +9369,25 @@ static void serviceLoRaUplink()
                 uint8_t payload_len = rx_buf[5];
                 if (rx_len >= (size_t)(6 + payload_len))
                 {
+                    // Read before the command runs: a cmd 10 retunes the radio.
+                    const bool heard_on_visit = rendezvousVisiting();
                     logUplinkRx(ls, cmd, LORA_UL_ACCEPTED);
                     processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid);
                     lora_uplink_rx_count++;
                     last_uplink_rx_ms = millis();
                     if (hop_active_) hop_session_uplink_count++;
+                    // Our base station reached us on the rendezvous preset, so
+                    // that is where it is listening (it restarted, #136): stay
+                    // there rather than go back to the saved channel and lose
+                    // it again.  Rule: rocketAdoptRendezvousOnUplink().
+                    if (rocketAdoptRendezvousOnUplink(
+                            heard_on_visit,
+                            loraIsRendezvousPreset(lora_freq_mhz, lora_sf,
+                                                   lora_bw_khz, lora_cr),
+                            cmd, freq_locked_for_flight, hop_active_))
+                    {
+                        rendezvousAdoptMeetingPoint();
+                    }
                 }
                 else
                 {
@@ -9409,6 +9444,15 @@ static void serviceLoRaUplink()
 // LANDED/READY).  Allowed from any other state — including INITIALIZATION,
 // so a rocket whose FlightComputer hasn't booted yet can still surface
 // itself on the rendezvous channel.
+//
+// An uplink heard DURING a visit (anything but a cmd 10) means the base
+// station itself is on the rendezvous preset — it restarted onto it — so the
+// rocket stays there instead of going back to its saved channel
+// (rendezvousAdoptMeetingPoint, rule rocketAdoptRendezvousOnUplink in
+// RocketComputerTypes.h).  A base station that is only visiting rendezvous
+// for its own silence recovery relays a cmd 10 to its session channel as soon
+// as it hears us there, and that cmd 10 moves us whether or not some other
+// uplink got there first.
 
 enum class RocketRendezvousState : uint8_t {
     IDLE,
@@ -9425,6 +9469,10 @@ static RocketRendezvousState rendezvous_state = RocketRendezvousState::IDLE;
 static bool rendezvousOwnsRadio()
 {
     return rendezvous_state != RocketRendezvousState::IDLE;
+}
+static bool rendezvousVisiting()
+{
+    return rendezvous_state == RocketRendezvousState::ON_RENDEZVOUS;
 }
 static uint32_t rendezvous_phase_start_ms = 0;
 
@@ -9499,6 +9547,29 @@ static void rendezvousExit(const char* why)
     rendezvous_state = RocketRendezvousState::IDLE;
     ESP_LOGI("OC", "[RENDEZVOUS] Exit (%s); back on saved mode %.2f MHz SF%u",
              why, (double)lora_freq_mhz, (unsigned)lora_sf);
+}
+
+// The base station reached us during a rendezvous visit with something other
+// than a cmd 10: it is listening on the rendezvous preset, i.e. it restarted
+// (#136 puts every power-on there) while we kept a channel picked after a
+// Frequency Scan.  Make rendezvous the session config — exactly what a
+// power-on of both ends would give — and leave the visit.  Before this the
+// exit went back to the old channel, the base station lost us again, and the
+// link came and went every 30 s.  A later cmd 10 moves us as usual.
+static void rendezvousAdoptMeetingPoint()
+{
+    const float old_freq = lora_freq_mhz;
+    loraCommitSessionConfig(LORA_FACTORY_RENDEZVOUS_MHZ,
+                            LORA_FACTORY_RENDEZVOUS_BW_KHZ,
+                            LORA_FACTORY_RENDEZVOUS_SF,
+                            LORA_FACTORY_RENDEZVOUS_CR,
+                            LORA_FACTORY_RENDEZVOUS_TX_DBM);
+    ESP_LOGW("OC", "[RENDEZVOUS] Base station heard on rendezvous: session %.2f -> %.2f MHz SF%u",
+             (double)old_freq, (double)lora_freq_mhz, (unsigned)lora_sf);
+    // The radio is already on this mode; the exit retunes to the same values
+    // and retries next loop if the radio is mid-TX (saved now equals
+    // rendezvous, so a second uplink in between adopts nothing more).
+    rendezvousExit("base station is on rendezvous");
 }
 
 static void serviceRocketRendezvous()
