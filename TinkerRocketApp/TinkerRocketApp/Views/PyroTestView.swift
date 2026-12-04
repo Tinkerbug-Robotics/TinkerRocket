@@ -128,7 +128,6 @@ struct PyroTestView: View {
                 secondsRemaining -= 1
                 // Start recording + logging at T-5
                 if secondsRemaining == 5 {
-                    cameraRecording = true
                     // #385: cmd 23 is a TOGGLE — the blind send used to STOP
                     // logging right before the fire when a session was already
                     // running (fire event not recorded), then restart it after.
@@ -141,7 +140,7 @@ struct PyroTestView: View {
                         device.setRocketLoggingForTest(on: true)
                         startedLoggingForTest = true
                     }
-                    camera.startRecording { url, error in
+                    let recordingStarted = camera.startRecording { url, error in
                         if let url = url {
                             saveToPhotoLibrary(url: url)
                         } else {
@@ -152,6 +151,15 @@ struct PyroTestView: View {
                                 ticker.stop()
                             }
                         }
+                    }
+                    // No camera to record with (the simulator, or camera
+                    // access denied): the countdown and the fire go ahead
+                    // without video. No REC badge, and the done screen says
+                    // no video was recorded instead of waiting for a save
+                    // that will never come.
+                    cameraRecording = recordingStarted
+                    if !recordingStarted {
+                        videoOutcome = .notRecorded
                     }
                 }
                 // Fire at T-0
@@ -227,6 +235,13 @@ struct PyroTestView: View {
                     if device.isBaseStation,
                        device.focusRocketID == latchedTargetRID {
                         device.sendPyroContTest(channel: UInt8(channel))
+                    }
+                    // A recorded test reaches .done when its save comes back
+                    // (saveToPhotoLibrary). With no camera there is no save
+                    // to wait for, so go there now — otherwise the screen
+                    // sits on the post-fire countdown at 0s for good.
+                    if !cameraRecording {
+                        state = .done
                     }
                 }
             default:
@@ -343,12 +358,23 @@ struct PyroTestView: View {
         case .recording:
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 12, height: 12)
-                    Text("REC")
-                        .font(.title3.weight(.bold))
-                        .foregroundColor(.red)
+                    if cameraRecording {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 12, height: 12)
+                        Text("REC")
+                            .font(.title3.weight(.bold))
+                            .foregroundColor(.red)
+                    } else {
+                        // No camera: never show REC for a video that is not
+                        // being recorded.
+                        Image(systemName: "video.slash.fill")
+                            .font(.title3.weight(.bold))
+                            .foregroundColor(.white.opacity(0.7))
+                        Text("NO VIDEO")
+                            .font(.title3.weight(.bold))
+                            .foregroundColor(.white.opacity(0.7))
+                    }
                 }
                 Text("\(recordSecondsRemaining)s")
                     .font(.system(size: 80, weight: .bold, design: .rounded))
@@ -494,7 +520,7 @@ struct PyroTestView: View {
                 }
 
             case .recording:
-                Text("Recording...")
+                Text(cameraRecording ? "Recording..." : "Fire command sent")
                     .font(.headline)
                     .foregroundColor(.white.opacity(0.7))
             }
@@ -532,14 +558,18 @@ struct PyroTestView: View {
     /// (#838 item 2). #560 is why the logging half is conditional: cmd 23 is
     /// a TOGGLE, and blind-toggling here stopped an operator's pre-existing
     /// session. The camera stops regardless.
+    ///
+    /// The two halves are checked separately: with no camera, T-5 starts the
+    /// logging but no recording, and that logging must still be stopped.
     private func stopRecordingAndLogging() {
-        guard cameraRecording else { return }
         if startedLoggingForTest {
             device.setRocketLoggingForTest(on: false)
             startedLoggingForTest = false
         }
-        camera.stopRecording()
-        cameraRecording = false
+        if cameraRecording {
+            camera.stopRecording()
+            cameraRecording = false
+        }
     }
 
     private func saveToPhotoLibrary(url: URL) {
@@ -569,17 +599,10 @@ struct PyroTestView: View {
 
     private func cancelAll() {
         ticker.stop()
-        if cameraRecording {
-            // #560: only stop logging if THIS test started it (see safeRocket) —
-            // otherwise navigating away / dismissing mid-test toggles off an
-            // operator's pre-existing log. Stop the camera regardless.
-            if startedLoggingForTest {
-                device.setRocketLoggingForTest(on: false)
-                startedLoggingForTest = false
-            }
-            camera.stopRecording()
-            cameraRecording = false
-        }
+        // #560: only stop logging if THIS test started it (see safeRocket) —
+        // otherwise navigating away / dismissing mid-test toggles off an
+        // operator's pre-existing log. Stop the camera regardless.
+        stopRecordingAndLogging()
     }
 }
 
@@ -595,31 +618,37 @@ struct PyroTestView: View {
 enum VideoOutcome: Equatable {
     case saved
     case failed
+    /// No camera to record with (the simulator, or camera access denied).
+    /// The test still counts down and fires; there is just no video.
+    case notRecorded
 }
 
 extension Optional where Wrapped == VideoOutcome {
     /// nil = still saving.
     var headline: String {
         switch self {
-        case .some(.saved):  return "Video Saved"
-        case .some(.failed): return "Video save failed"
-        case .none:          return "Saving video…"
+        case .some(.saved):       return "Video Saved"
+        case .some(.failed):      return "Video save failed"
+        case .some(.notRecorded): return "No video — camera unavailable"
+        case .none:               return "Saving video…"
         }
     }
 
     var iconName: String {
         switch self {
-        case .some(.saved):  return "checkmark.circle.fill"
-        case .some(.failed): return "exclamationmark.circle.fill"
-        case .none:          return "arrow.triangle.2.circlepath"
+        case .some(.saved):       return "checkmark.circle.fill"
+        case .some(.failed):      return "exclamationmark.circle.fill"
+        case .some(.notRecorded): return "video.slash.fill"
+        case .none:               return "arrow.triangle.2.circlepath"
         }
     }
 
     var tint: Color {
         switch self {
-        case .some(.saved):  return .green
-        case .some(.failed): return .orange
-        case .none:          return .secondary
+        case .some(.saved):       return .green
+        case .some(.failed):      return .orange
+        case .some(.notRecorded): return .orange
+        case .none:               return .secondary
         }
     }
 }
@@ -752,12 +781,31 @@ class SlowMoCameraManager: NSObject, AVCaptureFileOutputRecordingDelegate {
         }
     }
 
-    func startRecording(completion: @escaping (URL?, Error?) -> Void) {
+    /// True when the movie output is in the session and has an active,
+    /// enabled video connection. configure() returns early when there is no
+    /// camera input (the simulator, or camera access denied), so the output
+    /// is never added, and AVCaptureMovieFileOutput.startRecording then
+    /// raises an Objective-C exception ("No active/enabled connections")
+    /// that aborts the app.
+    var canRecord: Bool {
+        guard session.outputs.contains(movieOutput),
+              let connection = movieOutput.connection(with: .video) else {
+            return false
+        }
+        return connection.isActive && connection.isEnabled
+    }
+
+    /// Starts a recording and returns true, or returns false without
+    /// recording when there is no camera to record with (see canRecord).
+    /// On false the completion is never called.
+    func startRecording(completion: @escaping (URL?, Error?) -> Void) -> Bool {
+        guard canRecord else { return false }
         self.completion = completion
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("mov")
         movieOutput.startRecording(to: tempURL, recordingDelegate: self)
+        return true
     }
 
     func stopRecording() {
