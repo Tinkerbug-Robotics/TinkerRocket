@@ -147,6 +147,14 @@ struct PyroTestView: View {
                             DispatchQueue.main.async {
                                 videoOutcome = .failed
                                 errorMessage = error?.localizedDescription ?? "Recording failed"
+                                // Before T-0 a failed recording ends the test
+                                // with no fire. Stop the logging T-5 started as
+                                // well: it used to stay on until the screen
+                                // closed. After the fire this is left alone, so
+                                // the log still covers the fire.
+                                if state == .countdown {
+                                    stopRecordingAndLogging()
+                                }
                                 state = .done
                                 ticker.stop()
                             }
@@ -537,6 +545,11 @@ struct PyroTestView: View {
         // the whole of #838 item 2: a second test that aborted still wore the
         // first one's green checkmark.
         videoOutcome = nil
+        // Per-run as well. The end of the post-fire window stops the camera
+        // but leaves this set, so a second test on the same screen showed
+        // REC from T-10, five seconds before its recording starts. FIRE is
+        // only offered once the last recording has stopped.
+        cameraRecording = false
         state = .countdown
         secondsRemaining = 10
         ticker.start()
