@@ -210,7 +210,7 @@ struct DeviceManagerView: View {
     struct ConflictBadge: Equatable {
         let text: String
         /// Same rocket ID: the base station cannot tell the two apart and pyro
-        /// commands are blocked.
+        /// testing is blocked.
         let severe: Bool
     }
 

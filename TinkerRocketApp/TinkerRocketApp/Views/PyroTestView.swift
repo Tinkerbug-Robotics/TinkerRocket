@@ -554,7 +554,7 @@ struct PyroTestView: View {
                         .foregroundColor(.orange)
                 }
                 if idShared {
-                    Label("Two rockets may be using this rocket ID — pyro commands are blocked",
+                    Label("Two rockets may be using this rocket ID — pyro testing is blocked",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.headline)
                         .foregroundColor(.red)

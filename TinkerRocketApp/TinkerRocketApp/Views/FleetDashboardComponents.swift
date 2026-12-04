@@ -273,7 +273,7 @@ struct RocketSectionHeader: View {
         guard let key = subject.key,
               subject.relays.contains(where: { $0.remote.duplicateIDSuspected(now: now) })
         else { return nil }
-        return "Two rockets may be using rocket ID \(key.rocketID), so pyro commands are blocked. "
+        return "Two rockets may be using rocket ID \(key.rocketID), so pyro testing is blocked. "
             + "Give one a different ID in My Devices."
     }
 
