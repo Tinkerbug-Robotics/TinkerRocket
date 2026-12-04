@@ -3590,6 +3590,9 @@ static void serviceLoRaTransaction()
 // While in flight (freqLockedForFlight()) recovery is fully disabled —
 // momentary silence during flight is expected (SNR dips) and hopping would
 // guarantee we lose the rest of the telemetry stream.
+// In Fixed Channel it runs only while the session channel is not the
+// rendezvous preset (Phase A only), to bring back a rocket that restarted
+// onto rendezvous — see bsSilenceRecoveryAllowed() in RocketComputerTypes.h.
 
 enum class RecoveryState : uint8_t {
     IDLE,
@@ -3707,20 +3710,31 @@ static void recoveryPushRocketHome()
 
 static void serviceRecovery()
 {
-    // #136/#150: in fixed mode the recovery state machine is redundant —
-    // both ends are pinned to LORA_FACTORY_RENDEZVOUS at boot, so Phase
-    // A's reconfigure is a no-op and the post-Phase-A "push rocket home"
-    // cmd 10 just blasts redundant TX retries at a rocket that's already
-    // on the right channel.  Since #150 this gate is live policy, not a
-    // placeholder: recovery runs whenever the user selects hopping mode
-    // (where the two ends genuinely can lose each other), and stays
-    // suppressed in fixed mode.
-    if (lora_hop_disabled)
+    // #136/#150: in fixed mode ON THE RENDEZVOUS PRESET the recovery state
+    // machine is redundant — both ends start there at every power-on, so
+    // Phase A's reconfigure is a no-op and the "push rocket home" cmd 10
+    // just blasts redundant TX retries at a rocket that's already on the
+    // right channel.  But once a cmd 10 has moved the session off it (a
+    // channel picked after a Frequency Scan), a rocket that restarts, or is
+    // switched on later, comes up on rendezvous where we are not listening:
+    // Phase A is then the only way to find it and move it back.  Hopping
+    // mode keeps running recovery as before.  Rule and both restart cases:
+    // bsSilenceRecoveryAllowed() in RocketComputerTypes.h.
+    if (!bsSilenceRecoveryAllowed(lora_hop_disabled,
+                                  loraIsRendezvousPreset(lora_freq_mhz, lora_sf,
+                                                         lora_bw_khz, lora_cr)))
     {
         if (recovery_state != RecoveryState::IDLE)
-            recoveryEnd("hop disabled — recovery suppressed");
+            recoveryEnd("fixed channel on rendezvous — recovery suppressed");
         return;
     }
+    // A noise scan owns the radio until the driver's finishScan() puts it
+    // back on the frequency it was last configured to.  Don't start or step
+    // recovery under it: a retune mid-scan would cut the sweep short, and
+    // the freeze leaves the radio where recovery last put it, so the state
+    // still matches when the scan ends.  (Before Fixed Channel could recover,
+    // only a hopping-mode BS with no rocket heard could hit this.)
+    if (scan_passes_remaining_ != 0) return;
     // While locked for flight, or while actively hopping with the rocket,
     // accept silence — neither is a recovery scenario.  In flight, momentary
     // SNR dips look like silence; while hopping (#40 / #41), the recovery
@@ -3774,8 +3788,10 @@ static void serviceRecovery()
                 // configured channel — walking the BS off-frequency only
                 // hides the rocket from us during the very window it's
                 // beaconing.  Just end the recovery cycle; next silence
-                // tick will start another Phase A dwell on rendezvous,
-                // which is the only place a fixed-channel rocket can be.
+                // tick will start another Phase A dwell on rendezvous.
+                // A fixed-channel rocket is either on our session channel
+                // (and will be heard there) or, after a restart, on
+                // rendezvous — never in between.
                 if (lora_hop_disabled)
                 {
                     recoveryEnd("hop disabled — skipping Phase B scan");
