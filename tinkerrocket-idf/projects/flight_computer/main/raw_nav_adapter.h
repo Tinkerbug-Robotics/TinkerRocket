@@ -34,8 +34,9 @@
 // state the loop reads is the published one carried forward through the ticks
 // since: each tick a strapdown step as the raw filter takes its own
 // (TR_RawGnssEKF::propagate) -- the attitude turned by the body rate less the
-// gyro bias, the specific force less the accelerometer bias turned to NED with
-// gravity added, the velocity, then the position from it. Its biases and
+// gyro bias, the specific force less the accelerometer bias turned to NED at
+// the tick's middle attitude with gravity added, the velocity, then the
+// position from it. Its biases and
 // covariance are the filter's, as published. A new state from the filter
 // starts it over (refresh); a tick on its own carries it one more. A state
 // older than the ticks kept here is read as published (forwardShort).
@@ -703,9 +704,10 @@ private:
     }
 
     // One tick, as the raw filter steps (TR_RawGnssEKF::propagate): the
-    // attitude at its start turns the specific force; the attitude is then
-    // turned by the rate over the tick (a rotation vector, exact for a constant
-    // rate); the velocity, then the position from it.
+    // attitude at the tick's middle turns the specific force (the start's,
+    // with the force turned by half the tick's rotation, #1626 E6); the
+    // attitude is then turned by the rate over the tick (a rotation vector,
+    // exact for a constant rate); the velocity, then the position from it.
     void forwardTick(const Tick& k)
     {
         const float dt = (float)(int32_t)(k.t_us - fwd_t_us_) * 1.0e-6f;
@@ -715,14 +717,17 @@ private:
         const float M[3][3] = {{1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y + w * z), 2.0f * (x * z - w * y)},
                                {2.0f * (x * y - w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + w * x)},
                                {2.0f * (x * z + w * y), 2.0f * (y * z - w * x), 1.0f - 2.0f * (x * x + y * y)}};
-        float f[3], a[3];
+        const float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * dt, (k.gyro[1] - nav_.gyro_bias[1]) * dt,
+                             (k.gyro[2] - nav_.gyro_bias[2]) * dt};
+        float f0[3], f[3], a[3];
         for (int i = 0; i < 3; ++i)
-            f[i] = k.acc[i] - nav_.accel_bias[i];
+            f0[i] = k.acc[i] - nav_.accel_bias[i];
+        f[0] = f0[0] + 0.5f * (th[1] * f0[2] - th[2] * f0[1]);
+        f[1] = f0[1] + 0.5f * (th[2] * f0[0] - th[0] * f0[2]);
+        f[2] = f0[2] + 0.5f * (th[0] * f0[1] - th[1] * f0[0]);
         for (int i = 0; i < 3; ++i)
             a[i] = M[0][i] * f[0] + M[1][i] * f[1] + M[2][i] * f[2];
         a[2] += kGravity;
-        const float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * dt, (k.gyro[1] - nav_.gyro_bias[1]) * dt,
-                             (k.gyro[2] - nav_.gyro_bias[2]) * dt};
         const float ang = std::sqrt(th[0] * th[0] + th[1] * th[1] + th[2] * th[2]);
         float dq[4];
         if (ang > 1e-8f)

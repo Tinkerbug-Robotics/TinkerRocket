@@ -1125,6 +1125,30 @@ TEST(RawGnssEKF, ALateEpochWithAVelocityErrorLandsWhereItWouldOnTime)
         EXPECT_NEAR(late.velNed()[i], on_time.velNed()[i], 0.005);
 }
 
+TEST(RawGnssEKF, TheSpecificForceTurnsAtTheStepsMiddle)
+{
+    // #1626 E6: 15 g along the nose, pitching over at 0.2 rad/s, for 2 s in
+    // 10 ms steps (the navigation filter's), against 0.1 ms steps (the same
+    // integration, its error 100 x smaller). The force is the step's mean, so
+    // it turns to NED at the step's middle; at the start's attitude it ran
+    // th x f / 2 off each step, 0.15 m/s^2 across the nose.
+    RawGnssEKF<double> coarse(quietParams()), fine(quietParams());
+    const double v0[3] = {0.0, 0.0, -50.0};
+    initLevel(coarse, kLla0, v0);
+    initLevel(fine, kLla0, v0);
+    const double acc[3] = {147.1, 0.0, 0.0};
+    const double gyro[3] = {0.0, 0.2, 0.0};
+    for (int i = 0; i < 200; ++i)
+        coarse.propagate(acc, gyro, 0.01);
+    for (int i = 0; i < 20000; ++i)
+        fine.propagate(acc, gyro, 0.0001);
+    double dv = 0.0;
+    for (int i = 0; i < 3; ++i)
+        dv += (coarse.velNed()[i] - fine.velNed()[i]) * (coarse.velNed()[i] - fine.velNed()[i]);
+    // measured: 0.0002 m/s; 0.29 m/s at the start's attitude
+    EXPECT_LT(std::sqrt(dv), 0.005);
+}
+
 TEST(RawGnssEKF, PredictsADopplerThatLagsItsTag)
 {
     // 2 g of upward acceleration; the receiver reports the range rate 55.5 ms

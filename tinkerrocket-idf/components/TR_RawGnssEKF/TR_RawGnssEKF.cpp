@@ -493,15 +493,25 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
     T w[3], f_b[3], a_b[3];
     for (int i = 0; i < 3; ++i)
         w[i] = gyro[i] - wb_[i];
+    // th: the rotation over the step. #1626 E6: the specific force is the
+    // step's mean, so it turns to NED at the step's middle, not its start:
+    // over a constant rate the body turns it by th x f / 2 in the mean
+    // (Tb2n (f + th x f / 2), first order in th). At the start's attitude a
+    // 15 g boost pitching over at 0.2 rad/s ran 0.15 m/s^2 off across the
+    // nose at 10 ms steps.
+    const T th[3] = {w[0] * dt, w[1] * dt, w[2] * dt};
     for (int i = 0; i < 3; ++i)
-    {
         f_b[i] = acc[i] - ab_[i];
-        a_b[i] = f_b[i] + (Tn2b[i][0] * g[0] + Tn2b[i][1] * g[1] + Tn2b[i][2] * g[2]);
+    {
+        const T f_m[3] = {f_b[0] + T(0.5) * (th[1] * f_b[2] - th[2] * f_b[1]),
+                          f_b[1] + T(0.5) * (th[2] * f_b[0] - th[0] * f_b[2]),
+                          f_b[2] + T(0.5) * (th[0] * f_b[1] - th[1] * f_b[0])};
+        for (int i = 0; i < 3; ++i)
+            a_b[i] = f_m[i] + (Tn2b[i][0] * g[0] + Tn2b[i][1] * g[1] + Tn2b[i][2] * g[2]);
     }
 
     // attitude: rotation vector, exact for a constant rate over the step
     {
-        const T th[3] = {w[0] * dt, w[1] * dt, w[2] * dt};
         const T ang = std::sqrt(th[0] * th[0] + th[1] * th[1] + th[2] * th[2]);
         T dq[4];
         if (ang > T(1e-8))
