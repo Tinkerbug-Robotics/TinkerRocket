@@ -2893,12 +2893,55 @@ bool RawGnssShadow::takeAttLog(RawGnssAttData& out)
 static_assert(RawGnssEKF<float>::N == PCX_COV_N, "PCX_COV carries the filter's whole covariance");
 static_assert(EphemerisFrames::kMaxPayload + EphemerisFrames::kFrameOverhead <= PCX_EPH_MAX_FRAME,
               "a held ephemeris, framed, must fit one PCX_EPH record");
+static_assert(RawEpoch::kMaxObs <= 255, "PCX_NAV's epoch_meas and epoch_fused are a byte");
+
+RawGnssShadow::EpochInState RawGnssShadow::epochInState() const
+{
+    EpochInState e;
+    // the phases up to kJobClock build and check it without touching the
+    // state (a heading hand-over at kJobHeadingFit turns the attitude, but
+    // only in flight: never at the launch tick, which comes before it)
+    if (!job_.active || job_.phase <= kJobClock)
+        return e;
+    switch (job_.phase)
+    {
+    case kJobScreen:
+    case kJobScreenDry:
+        e.stage = PCE_CLOCK;
+        break;
+    case kJobFuse:
+        e.stage = PCE_FUSING;
+        break;
+    case kJobCarrier:
+    case kJobCarrierFuse:
+        e.stage = PCE_CARRIER;
+        break;
+    default:
+        e.stage = PCE_CLOSING;
+        break;
+    }
+    e.tow_ms = static_cast<uint32_t>(std::llround(std::fmod(built_.tow_s, 604800.0) * 1000.0));
+    e.meas = static_cast<uint8_t>(built_.n);
+    e.fused = static_cast<uint8_t>(job_.fused);
+    return e;
+}
 
 void RawGnssShadow::capturePadContext(uint32_t tick_us)
 {
     PadContextNav& n = pcx_nav_;
     std::memset(&n, 0, sizeof(n));
     n.filter_time_us = tick_us;
+    // the state as this tick finds it: at the filter's last step (this tick's
+    // is still to come; the step's IMU stamp, not the filter's own sum of its
+    // float steps), and part-way through an epoch if it was working one
+    // (#1626 K6)
+    if (running_)
+        n.state_time_us = static_cast<uint32_t>(static_cast<uint64_t>(std::llround(t_prev_ * 1.0e6)));
+    const EpochInState ep = epochInState();
+    n.epoch_stage = ep.stage;
+    n.epoch_tow_ms = ep.tow_ms;
+    n.epoch_meas = ep.meas;
+    n.epoch_fused = ep.fused;
     const double* lla = ekf_.lla();
     const float* v = ekf_.velNed();
     const float* q = ekf_.quat();
@@ -2932,7 +2975,8 @@ void RawGnssShadow::capturePadContext(uint32_t tick_us)
     n.iono_source = ionoSource();
     n.flags = static_cast<uint8_t>((running_ ? PCN_RUNNING : 0) | (ekf_.clockReady() ? PCN_CLOCK : 0)
                                    | (baro_seen_ ? PCN_BARO : 0) | (have_iono_ ? PCN_IONO : 0)
-                                   | (decl ? PCN_DECLINATION : 0) | (cfg_.primary ? PCN_PRIMARY : 0));
+                                   | (decl ? PCN_DECLINATION : 0) | (cfg_.primary ? PCN_PRIMARY : 0)
+                                   | (ep.stage != PCE_NONE ? PCN_MID_EPOCH : 0));
     // the covariance's upper triangle, row by row
     int k = 0;
     for (int i = 0; i < PCX_COV_N; ++i)
