@@ -1910,7 +1910,7 @@ TEST(SdrPhase, NothingWithoutAValidLineMovedInTheLast600s)
     uint8_t b[kMaxFrame];
     const GnssClockData line = validLine();
     const int64_t t = 700000000;   // us
-    // No valid line (before the board's first 10 s): nothing, and nothing
+    // No valid line (before the board's first 4 s): nothing, and nothing
     // used up
     GnssClockData none = line;
     none.flags = GCL_STARTED;
@@ -2098,7 +2098,7 @@ TEST(SdrPhase, ARestartOfTheLineDoesNotStopThePhase)
 {
     // The drain hands the sender every record the driver gives (main.cpp):
     // a valid line, then a restart of it in the boost (five epochs off it:
-    // records that are not valid for the 10 s the new history takes), then
+    // records that are not valid for the 4 s the new history takes), then
     // the new valid line. The phase goes on at its pace through the restart,
     // stamped off the old line, and off the new one from the first frame
     // after it came; the stamps stay tq 5 (the line is never 100 s old).

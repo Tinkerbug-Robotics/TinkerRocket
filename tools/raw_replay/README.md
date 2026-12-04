@@ -800,7 +800,8 @@ python3 tools/raw_replay/extract.py --sdr OC_LOG run.events
 build/raw_replay_mosaic --in run.events --out run.csv --receiver sdr [--gnss-only-from-s X] [--cut-from-s X --cut-to-s Y]
 ```
 
-`extract.py --sdr` writes no S, A, P, F, V or K lines (a cold start on the pad from the board's own fix), each frame
+`extract.py --sdr` writes no S, A, P or V lines (a cold start on the pad from the board's own fix; the F and K lines
+ride along, but the replay places the board's epochs on a line it fits to their arrivals itself, as the driver did), each frame
 as an R line at its arrival, and every ephemeris the log carries once more at the start, marked preload (the board
 repeats each every 30 s; a log's first seconds would have none). Use `raw_replay_mosaic` (128 ephemerides, as the
 mosaic-only image).
@@ -1274,6 +1275,21 @@ harness for each log, its logs in `../replay/rf_oc/`), and the timing checks `ta
   the driver's own clock line (0x9D) and built by a `RawGnssMeasStage` at the filter's published position, as the GNSS
   task does; ephemerides from the pad context first, then the flight's own; the satellites the filter finds jumped go
   back to the stage.
+- The clock lines (K), as `extract.py` writes them (#1626 T9):
+  - Each is in force from its record's `time_us`, and the events sort by time, not by log order. The flight loop
+    takes up to 8 GNSS frames a pass before it drains the clock queue, and a backlog of frames waits for the link, so a
+    line can be logged after frames that arrived after it.
+  - A line's reference `mcu0_us` is `esp_timer`'s full 64 bits, while every record's `time_us` is its low 32. They part
+    by 2^32 us once the flight computer has been up 71.6 min, and a line that never restarted keeps the reference it
+    took at boot. So the K line carries `mcu0_us` moved onto the log's clock: the line's anchor (its newest second) is
+    within seconds of the record, which says how many wraps apart they are (`plot_flight_data_mini.gnss_clock_wraps`).
+    Without that, every epoch past the wrap would land 71.6 min away. Other tools compare a line with the log's stamps
+    through `gnss_clock_logged_us`.
+  - The pad context's line in force at launch (`PCX_CLOCK`) comes first where the log lost it. One is logged each time
+    the line moves, about once a second, and the log keeps 1.5-2 s before INFLIGHT, so every flight to 2026-11-21 held
+    it already (one or two lines before INFLIGHT); it is lost only where the line stopped moving for longer just before
+    launch. It goes in from its own time, or from just before the log's first IMU sample where it is older. Logs from
+    before it have no such record.
 - Epoch timing: each epoch reaches the filter when the on-board filter closed it (its logged age, less 20 ms for the
   slices before the close). The Beetle took 30-220 ms per epoch; handing them over as they arrived made them ~110 ms
   younger than on board.
@@ -1289,7 +1305,7 @@ harness for each log, its logs in `../replay/rf_oc/`), and the timing checks `ta
 
 - The epoch's work is done in one step, not a slice a step; the receiver's fix checks (FixCheck, report-only) are not
   fed; the pad survey's corrections are not restored (every rig run used the broadcast ionosphere).
-- Logs without a clock line use the first logged line for the epochs before it, or, with none at all, the frame's
+- Epochs before the first logged line use that line (or the pad context's, above), or, with none at all, the frame's
   arrival plus 25 ms (what the line sat at on r20-r25).
 
 ## How faithful it is

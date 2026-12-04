@@ -1909,8 +1909,10 @@ static_assert(sizeof(RawGnssAttData) == 46,
 // each time that line moves -- a new GPS second filed, or a restart: about
 // once a second while the receiver has a fix.  Everything that places a raw
 // epoch or a fix on the IMU's clock goes through it, so a replay that places
-// them by the latest line logged before each epoch's last frame arrived
-// places them exactly as the flight did:
+// them by the line in force when each epoch's last frame arrived places them
+// exactly as the flight did. In force by time_us, not by log order: the flight
+// loop takes up to 8 GNSS frames a pass before it drains this queue, so a line
+// can be logged after frames that arrived after it took effect (#1626 T9).
 //   t = gps_s - gps0_s
 //   mcu_us = mcu0_us + llround((t + a_s + drift * (t - t_ref_s) - latency_s) * 1e6)
 // Valid (GCL_VALID) once it holds 4 s of history (10 s before #1626 T3);
@@ -1930,7 +1932,9 @@ typedef struct __attribute__((packed))
     uint32_t time_us;      // FC micros the line took effect: the backdated end of the $PQTMPVT that moved it
     uint32_t seq;          // line changes since boot (GnssTimeSync::lineSeq): a gap is a record lost
     uint32_t gps0_s;       // the line's GPS reference: whole seconds, week * 604800 + time of week
-    int64_t  mcu0_us;      // its MCU reference: esp_timer, us
+    int64_t  mcu0_us;      // its MCU reference: esp_timer, us, all 64 bits -- time_us is the low 32, so they part by
+                           // 2^32 us after 71.6 min of uptime; the line keeps the reference it started with (a line
+                           // that never restarted: from boot), so a replay moves it onto time_us's clock (#1626 T9)
     double   a_s;          // the envelope's MCU - GPS at t_ref_s, s from the references
     double   t_ref_s;      // that anchor, s after gps0_s
     double   drift;        // d(MCU - GPS) / d(GPS): the MCU crystal (x 1e6: ppm)
@@ -1957,16 +1961,18 @@ static constexpr uint8_t GCL_STARTED = 0x02;  // a sample has started the histor
 static constexpr uint8_t GCL_PPS     = 0x04;
 
 // ── PAD_CONTEXT_MSG (0x9E): the pad, written once after launch ──────────────
-// The log's pre-launch ring keeps about 0.5-1 s before ignition, so what was
-// set on the pad never reached a flight log: the calibrations in use, the
+// The log's pre-launch ring keeps 1.5-2 s before INFLIGHT (the flights to
+// 2026-11-21), so what was set on the pad never reached a flight log: the
+// calibrations in use, the
 // raw-GNSS filter's state and covariance as it left, the broadcast ionosphere
 // a pad calibration brought, the pad survey's corrections -- and most of the
 // broadcast ephemerides, which the receiver sends one a second. A replay had
 // to guess them. None of it changes in flight, so it is written once after
 // launch, when the out computer's ring has drained: the flight loop's
-// calibrations beside its settings copy at +5 s, the raw-GNSS task's records
-// from +6 s, paced (config::PAD_CONTEXT_PERIOD_MS), the last of them every
-// ephemeris the filter holds.
+// calibrations (and the clock line in force at launch) beside its settings
+// copy at +5 s, the raw-GNSS task's records from +6 s, paced
+// (config::PAD_CONTEXT_PERIOD_MS), the last of them every ephemeris the
+// filter holds.
 // VARIABLE length: PadContextHeader + its kind's body (sizeof, or the
 // *WireSize helpers for the parts).
 typedef struct __attribute__((packed))
@@ -1985,6 +1991,18 @@ static constexpr uint8_t PCX_EPH    = 5;  // a broadcast ephemeris: a whole RTCM
 static constexpr uint8_t PCX_ACC    = 6;  // PadContextAcc, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_HG     = 7;  // PadContextHg, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_ANT    = 8;  // PadContextAnt, from the flight loop beside PCX_CAL
+static constexpr uint8_t PCX_CLOCK  = 9;  // GnssClockData, from the flight loop beside PCX_CAL
+
+// PCX_CLOCK: the GPS-to-MCU clock line (GNSS_CLOCK_MSG's GnssClockData, its
+// own time_us when the line took effect) in force when the flight loop went
+// INFLIGHT: the last one it logged before. One is logged each time the line
+// moves, about once a second, and the log keeps 1.5-2 s before INFLIGHT (one
+// or two lines on each flight to 2026-11-21), so it misses this one only where
+// the line stopped moving for longer just before launch. Then a replay places
+// the epochs before the next logged line by this one, not by a later one
+// (#1626 T9). None after a reboot in
+// flight (the loop never logged one before INFLIGHT) or on a board with no
+// line (a u-blox).
 
 // PCX_CAL: what the flight flew with that the logged counts do not carry.
 typedef struct __attribute__((packed))

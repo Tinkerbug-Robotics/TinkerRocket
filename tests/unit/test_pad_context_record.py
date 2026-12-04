@@ -120,7 +120,8 @@ def test_decode_each_kind():
 
 def test_malformed_is_not_decoded():
     assert pfd.decode_pad_context(b"\x00" * 6) is None
-    assert pfd.decode_pad_context(header(9)) is None                  # no such kind
+    assert pfd.decode_pad_context(header(10)) is None                 # no such kind
+    assert pfd.decode_pad_context(header(9)) is None                  # a clock line, without its 68 bytes
     assert pfd.decode_pad_context(header(2, 1, 1) + nav()[7:]) is None  # part past parts
     assert pfd.decode_pad_context(header(2, 0, 0) + nav()[7:]) is None
     assert pfd.decode_pad_context(cal()[:-1]) is None
@@ -372,3 +373,53 @@ def test_the_mmc_offset_comes_off_before_scaling():
     assert abs(pfd.decode_mmc_centered(raw, -34406) - 50.0) < 1e-9
     assert abs(pfd.decode_mmc_centered(raw) - (8192 - 34406) * pfd.MMC_UT_PER_COUNT) < 1e-9
     assert pfd.decode_mmc_centered(131072) == 0.0
+
+
+def clock(time_us=6_000_000, line_us=4_998_000, seq=611, flags=0x03) -> bytes:
+    # PCX_CLOCK: the GPS-to-MCU line (GnssClockData) in force when the flight loop went in flight
+    return header(9, time_us=time_us) + struct.pack(
+        "<I I I q d d d d f f I H B B", line_us, seq, 2440 * 604800 + 345600, 36_000_000,
+        0.012, 4_460.0, 8e-6, 0.0, 0.2, 3.0, 4000, 0, 64, flags)
+
+
+def test_decode_the_clock_line_in_force_at_launch():
+    # #1626 T9: beside PCX_CAL -- the log's pre-launch ring can end after the last line logged on the pad
+    assert pfd.PAD_CONTEXT_KINDS[9] == "clock"
+    r = pfd.decode_pad_context(clock())
+    assert (r["kind"], r["time_us"]) == ("clock", 6_000_000)       # the record's: when it was written
+    ln = r["line"]
+    assert ln["time_us"] == 4_998_000 and ln["seq"] == 611          # the line's own: when it took effect
+    assert ln["mcu0_us"] == 36_000_000 and ln["t_ref_s"] == 4_460.0 and ln["valid"]
+    assert pfd.decode_pad_context(clock()[:-1]) is None
+    assert pfd.decode_pad_context(clock() + b"\x00") is None
+    ctx = pfd.join_pad_context([pfd.decode_pad_context(p) for p in [cal(), acc(), hg(), ant(), clock()] + launch()[1:]])
+    assert ctx["clock"]["seq"] == 611 and ctx["clock"]["time_us"] == 4_998_000
+    assert ctx["missing"] == []
+    # a log from before it, or a board with no line (a u-blox), or a reboot in flight: none, and nothing missing
+    old = pfd.join_pad_context([pfd.decode_pad_context(p) for p in launch()])
+    assert old["clock"] is None and old["missing"] == []
+    # each launch its own
+    two = [pfd.decode_pad_context(p) for p in [cal(), clock(seq=611)] + launch()[1:]
+           + [cal(80_000_000), clock(80_000_000, seq=1200)] + launch(90_000_000)[1:]]
+    assert pfd.join_pad_context(two, 0)["clock"]["seq"] == 611
+    assert pfd.join_pad_context(two, 1)["clock"]["seq"] == 1200
+
+
+def test_the_flight_loop_writes_the_line_it_logged_before_inflight():
+    # main.cpp is not host-built: the drain keeps each line it logs while not in flight, and the pad context's
+    # calibrations write the one kept, if any, as PCX_CLOCK
+    import re
+    src = (REPO_ROOT / "tinkerrocket-idf" / "projects" / "flight_computer" / "main" / "main.cpp").read_text()
+    src = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", src, flags=re.S))
+    flat = re.sub(r"\s+", " ", src)
+    drain = re.search(r"while \(sensor_collector_hw\.getGNSSClockLine\(clk\)\) \{(.*?)\}", flat)
+    assert drain, "the clock drain"
+    body = drain.group(1)
+    assert body.index("enqueueI2STx(GNSS_CLOCK_MSG") < body.index("pad_clock_line = clk")
+    assert re.search(r"if \(rocket_state != INFLIGHT\) \{ pad_clock_line = clk; pad_clock_held = true;", body)
+    cal_fn = re.search(r"static void sendPadContextCal\(\)\s*\{(.*?)\n\}", src, flags=re.S)
+    assert cal_fn
+    fn = re.sub(r"\s+", " ", cal_fn.group(1))
+    assert re.search(r"if \(pad_clock_held\) \{.*?kind = PCX_CLOCK;.*?\.c = pad_clock_line;.*?"
+                     r"enqueueI2STx\(PAD_CONTEXT_MSG", fn)
+    assert flat.count("pad_clock_held = true") == 1                  # nothing else marks one held

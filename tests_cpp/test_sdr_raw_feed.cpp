@@ -617,7 +617,7 @@ TEST(SdrRawFeed, AWeekTurnWithTheBoardsWeekStaleKeepsTheLineAndEveryEpoch)
         if (i > first_timed && r.epochs[i - 1].mcu_us != 0)
             EXPECT_NEAR(static_cast<double>(t.mcu_us - r.epochs[i - 1].mcu_us), 100000.0, 50.0) << i;
     }
-    EXPECT_LT(first_timed, 120u);   // the line's first 10 s, then every epoch through the turn
+    EXPECT_LT(first_timed, 120u);   // the line's first 4 s, then every epoch through the turn
 
     // Without the carry the line takes the stale week: it restarts, and
     // epochs after the turn go untimed (the 16-22 s outage the issue found).
