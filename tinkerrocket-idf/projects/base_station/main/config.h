@@ -92,6 +92,11 @@ struct config : board_pins
     // entry is never retired, only evicted, so a rocket renumbered or switched
     // off would hold its slot for the session). Held slots stay held in flight.
     static constexpr uint32_t TX_SLOT_STALE_MS         = 30000;
+    // The tracker follows at most three rockets, one per slot. A fourth is
+    // turned away until a followed rocket has been silent this long (and is not
+    // in flight); then it takes that rocket's tracker entry. One minute, like
+    // the app's "lost".
+    static constexpr uint32_t TRACKER_REPLACE_QUIET_MS = 60000;
     // The UART radio modem has no RX-done stamp, so a frame's time is the loop's
     // — late by the link transfer and the loop — and so is every gap-gate
     // prediction from it. That much more clear air before its predicted starts.

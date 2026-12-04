@@ -679,36 +679,70 @@ TEST(BsLogPolicy, OlderThreeDigitNamesStillParse) {
     EXPECT_EQ(n, 42u);
 }
 
-// ── #902: evict the OLDEST, including across the millis() wrap ────────────
+// ── Three-rocket limit + #902: the tracker entry a new rocket may take ────
 namespace {
-struct FakeRocket { bool active = true; uint32_t last_seen_ms = 0; };
+struct FakeRocket { bool active = true; uint32_t last_seen_ms = 0;
+                    uint32_t inflight_entry_ms = 0; };
+constexpr uint32_t kQuiet  = 60000;            // TRACKER_REPLACE_QUIET_MS
+constexpr uint32_t kSafety = 20u * 60 * 1000;  // LOG_INFLIGHT_SAFETY_MS
 }
 
-TEST(BsLogPolicy, EvictsTheOldestSlotNormally) {
-    FakeRocket r[4];
-    r[0].last_seen_ms = 5000; r[1].last_seen_ms = 1000;
-    r[2].last_seen_ms = 9000; r[3].last_seen_ms = 7000;
-    EXPECT_EQ(bs_log_policy::evictOldestIndex(r, 4, 10000), 1);
+// Three-rocket limit: an empty entry is taken before anything else.
+TEST(BsLogPolicy, ReplaceableTakesAnEmptyEntryFirst) {
+    FakeRocket r[3];
+    r[0].last_seen_ms = 1000; r[2].last_seen_ms = 1000;
+    r[1].active = false;
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, 500000, kQuiet, kSafety), 1);
 }
 
-// THE regression: the freshest rocket must not be evicted across the wrap.
-TEST(BsLogPolicy, DoesNotEvictTheFreshestRocketAcrossTheWrap) {
-    FakeRocket r[4];
-    // now has just wrapped past 0. Slot 3 was heard 10 ms ago (post-wrap);
-    // the others are pre-wrap and genuinely old.
+// THE regression: three live rockets and a fourth. The old rule evicted the
+// oldest, so the four took turns evicting each other at packet rate.
+TEST(BsLogPolicy, ReplaceableNeverTakesALiveRocket) {
+    FakeRocket r[3];
+    r[0].last_seen_ms = 100000; r[1].last_seen_ms = 141000; r[2].last_seen_ms = 159500;
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, 160000, kQuiet, kSafety), -1)
+        << "every rocket was heard within the last minute: the newcomer is turned away";
+}
+
+TEST(BsLogPolicy, ReplaceableTakesTheOldestQuietRocket) {
+    FakeRocket r[3];
+    r[0].last_seen_ms = 50000; r[1].last_seen_ms = 10000; r[2].last_seen_ms = 190000;
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, 200000, kQuiet, kSafety), 1);
+    // Exactly at the window is still live.
+    FakeRocket q[1]; q[0].last_seen_ms = 140000;
+    EXPECT_EQ(bs_log_policy::replaceableIndex(q, 1, 200000, kQuiet, kSafety), -1);
+}
+
+// A rocket out of range near apogee keeps its entry for the whole in-flight
+// safety window, however long it is silent; after that it is fair game.
+TEST(BsLogPolicy, ReplaceableKeepsARocketInFlight) {
+    FakeRocket r[3];
+    r[0].last_seen_ms = 300000; r[1].last_seen_ms = 290000; r[2].last_seen_ms = 100000;
+    r[2].inflight_entry_ms = 90000;
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, 300000, kQuiet, kSafety), -1)
+        << "silent 200 s but in flight 210 s: still followed";
+    const uint32_t after = 90000 + kSafety;
+    r[0].last_seen_ms = after; r[1].last_seen_ms = after;
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, after, kQuiet, kSafety), 2);
+}
+
+// #902: the freshest rocket must not read as the oldest across the wrap.
+TEST(BsLogPolicy, ReplaceableIsWrapSafe) {
+    FakeRocket r[3];
     const uint32_t now = 10;
-    r[0].last_seen_ms = 0xFFFFFF00u;   // ~4 s before the wrap
-    r[1].last_seen_ms = 0xF0000000u;   // much older
-    r[2].last_seen_ms = 0xFFFFFFF0u;   // ~0.3 s before the wrap
-    r[3].last_seen_ms = 0u;            // 10 ms ago — the FRESHEST
-    EXPECT_EQ(bs_log_policy::evictOldestIndex(r, 4, now), 1)
-        << "a raw `<` on absolute millis picks slot 3, the freshest";
+    r[0].last_seen_ms = 0xFFFFFF00u;   // ~0.3 s before the wrap: live
+    r[1].last_seen_ms = 0xF0000000u;   // days ago: quiet
+    r[2].last_seen_ms = 0u;            // 10 ms ago: the freshest
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, now, kQuiet, kSafety), 1)
+        << "a raw `<` on absolute millis picks slot 2, the freshest";
+    r[1].last_seen_ms = 0xFFFFFFF0u;   // now all three are live
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, now, kQuiet, kSafety), -1);
 }
 
-TEST(BsLogPolicy, EvictTiesGoToTheLowestIndex) {
-    FakeRocket r[4];
+TEST(BsLogPolicy, ReplaceableTiesGoToTheLowestIndex) {
+    FakeRocket r[3];
     for (auto& x : r) x.last_seen_ms = 1234;
-    EXPECT_EQ(bs_log_policy::evictOldestIndex(r, 4, 5000), 0);
+    EXPECT_EQ(bs_log_policy::replaceableIndex(r, 3, 500000, kQuiet, kSafety), 0);
 }
 
 // ── #901: a fleet reconfigure commits only when the fleet followed ────────

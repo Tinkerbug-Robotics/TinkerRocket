@@ -1,7 +1,7 @@
 # Base Station
 
 The Base Station is the ground half of the link. It sits on the field with an antenna,
-listens for LoRa telemetry from up to four rockets at once, logs every packet to a CSV
+listens for LoRa telemetry from up to three rockets at once, logs every packet to a CSV
 on flash, relays what it hears to your phone over Bluetooth, and sends commands back up
 to the rocket. It is the only board in the system that is not on the vehicle, and the
 only one you can walk over to and pick up mid-flight.
@@ -36,7 +36,7 @@ entirely** so it can be tested without hardware.
 | **Source** | [`projects/base_station/main/main.cpp`](../../tinkerrocket-idf/projects/base_station/main/main.cpp) (~5,200 lines) + seven policy headers |
 | **Navigation** | [section map](generated/base-station-map.md) — 22 sections, 6 inside `loop_bs` |
 | **Execution** | one task, `bs_loop`, priority 5, 8 KB stack, core 1 |
-| **Listens** | LoRa 915 MHz, up to 4 rockets tracked simultaneously |
+| **Listens** | LoRa 915 MHz, up to 3 rockets tracked simultaneously, one per transmit slot |
 | **Stores** | CSV per flight — on SPIFFS (9.94 MB of the 16 MB boot NOR) on the current board; the earlier boards mount an external NAND as FAT |
 | **Talks to your phone** | BLE GATT, 20 commands |
 | **Board** | **Tinker-Base** — built as `TR_BS_BOARD=4`, not yet run on hardware. The full base station it forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
@@ -110,8 +110,13 @@ decodes before they are counted as proof of life.
 
 ## The tracker
 
-Up to **four rockets** are tracked at once, each slot holding last-known telemetry,
-RSSI/SNR, position, and unit name. One rocket is *focused*: the app's dashboard shows it,
+Up to **three rockets** are tracked at once, one per transmit slot, each slot holding
+last-known telemetry, RSSI/SNR, position, and unit name. A fourth live rocket is turned away
+whole (no CSV row, no BLE forward, no focus) and counted in `lora_tracker_full_drops`; it
+takes a slot only once a followed rocket has been silent for `TRACKER_REPLACE_QUIET_MS`
+(1 min) and is not in flight (`bs_log_policy::replaceableIndex`). A full tracker used to
+evict its oldest entry, so one rocket too many made the followed rockets evict each other
+at packet rate. One rocket is *focused*: the app's dashboard shows it,
 and the focus is sticky rather than following whichever packet arrived last.
 
 Logging is decoupled from focus. You can watch one rocket while recording another, which
