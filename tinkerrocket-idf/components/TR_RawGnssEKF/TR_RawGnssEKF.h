@@ -902,13 +902,15 @@ private:
     // attitude error, and a heading 10 deg off turns a 1.5 m/s swing by
     // 0.26 m/s -- and hn is returned as it was.
     int    leverRows(const T u_ned[3], const LeverEpoch& lv, int* hidx, T* hval, int hn, T& R) const;
+    // An entry: the IMU's own velocity increment over its span (no filter
+    // correction in it), the span's acceleration taken as constant.
+    // historyChange builds the displacement back from it and the velocity as
+    // it stands (#1626 E5: the entries once held the filter's own velocities
+    // times dt, which a velocity correction since never moved).
     struct Hist
     {
         double t;      // end of the entry's span, filter time
         T      dv[3];  // NED velocity increment over the span
-        T      dp[3];  // NED displacement over it
-        T      ex[3];  // the carrier's: how far that displacement (each step's end velocity times
-                       // its length) runs past the velocity's own path, sum of a dt^2 / 2
     };
 
     void   gravityNed(T g[3]) const;
@@ -985,8 +987,6 @@ private:
     T      attGate() const;
     void   pushHistory(T dt, const T a_ned[3]);
     bool   historyChange(double tau, T dv[3], T dp[3]) const;
-    // The carrier's: the history's excess (ex) over the last tau.
-    void   historyExcess(double tau, double ex[3]) const;
     void   receiverState(double r[3], double v[3], double Tm[3][3]) const;
     // An epoch in pairs (setRrPaired): m's own range acceleration
     // (satRangeAccel at L and the receiver's velocity v, ECEF), m being the
@@ -1102,7 +1102,8 @@ private:
         double t = 0.0;            // the epoch's filter time; the rest written when it is taken
         double r[3];
         double d_ned[3];
-        double ex[3];              // the integration's excess to then (cr_ex_ back-dated), NED
+        double ex[3];              // the integration's excess when it was taken (cr_ex_), NED: the
+                                   // back-dated r carries the excess since the epoch (crSnapshot)
     };
     CrSnap      cr_cur_;           // this epoch's (beginGnssRaw)
     CrSnap      cr_prev_;          // the epoch before's (endCarrier)

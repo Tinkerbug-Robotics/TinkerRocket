@@ -1027,10 +1027,33 @@ void nedToBody(const float q[4], const double v[3], float out[3])
         out[i] = float(M[i][0] * v[0] + M[i][1] * v[1] + M[i][2] * v[2]);
 }
 
+// The angle between two attitudes: the rotation of the one relative to the
+// other, each normalized in double first. A float quaternion's norm is 1 only
+// to ~1e-7, and 2 acos of their dot product near 1 read that as 0.02-0.05 deg
+// between two attitudes the same bit for bit (0.0168 deg on gcc's rounding of
+// the boost screen's flights, under its 0.01 deg bounds); the relative
+// rotation's own axis part is exactly 0 for them.
 double attErrDeg(const float a[4], const float b[4])
 {
-    const double d = std::fabs(double(a[0]) * b[0] + double(a[1]) * b[1] + double(a[2]) * b[2] + double(a[3]) * b[3]);
-    return 2.0 * std::acos(std::min(1.0, d)) * 180.0 / kPi;
+    double p[4], q[4], np = 0.0, nq = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        np += double(a[i]) * a[i];
+        nq += double(b[i]) * b[i];
+    }
+    np = std::sqrt(np);
+    nq = std::sqrt(nq);
+    for (int i = 0; i < 4; ++i)
+    {
+        p[i] = a[i] / np;
+        q[i] = b[i] / nq;
+    }
+    // conj(p) (x) q
+    const double w = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3];
+    const double x = p[0] * q[1] - q[0] * p[1] - (p[2] * q[3] - p[3] * q[2]);
+    const double y = p[0] * q[2] - q[0] * p[2] - (p[3] * q[1] - p[1] * q[3]);
+    const double z = p[0] * q[3] - q[0] * p[3] - (p[1] * q[2] - p[2] * q[1]);
+    return 2.0 * std::atan2(std::sqrt(x * x + y * y + z * z), std::fabs(w)) * 180.0 / kPi;
 }
 
 }  // namespace
