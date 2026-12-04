@@ -378,6 +378,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// removes us), and a strong link would form a retain cycle.
     weak var fleet: BLEFleet?
 
+    /// The OTA session of a device with no peripheral, made and kept by
+    /// `BLEFleet.otaSession(for:)`. A linked device's session lives on the
+    /// fleet instead, keyed by peripheral, so it survives the reconnect that
+    /// replaces this instance. Not @Published: it is set while a view body is
+    /// being built.
+    var peripheralLessOTASession: OTASession?
+
     // Flight voice announcer, set by `BLEFleet.routeAnnouncer` on the
     // foreground base station only.  Typed as a protocol so dispatch tests
     // can inject a spy without touching AVAudioSession.

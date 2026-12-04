@@ -7,9 +7,10 @@ import CryptoKit
 /// load file → SHA-256 → OTA_BEGIN → chunk pump → OTA_FINISH →
 /// wait for reboot → wait for reconnect → compare new fw vs pre-flash fw.
 ///
-/// Lifetime: owned by BLEDevice as a lazy property — survives view churn
-/// across the post-OTA disconnect/reconnect so FirmwareUpdateView can pick
-/// up the final state when the user navigates back. Call reset() to clear
+/// Lifetime: owned by BLEFleet per peripheral (`BLEFleet.otaSession(for:)`) —
+/// survives view churn across the post-OTA disconnect/reconnect so
+/// FirmwareUpdateView can pick up the final state when the user navigates
+/// back. A device with no peripheral keeps its own. Call reset() to clear
 /// for the next run.
 ///
 /// Per design doc §5 (docs/plans/08-ota-firmware-update.md).

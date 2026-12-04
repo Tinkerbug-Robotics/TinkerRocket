@@ -10,6 +10,7 @@
 // epoch's and the ephemeris store's capacities.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <type_traits>
@@ -1308,6 +1309,50 @@ TEST(ReceiverProfile, TheMosaicFlightProfileIsTheOwnersSetAndNothingElse)
     EXPECT_FALSE(def.ekf.rr_float);
     EXPECT_EQ(def.ekf.rr_pair_lag_s, 0.0);
     EXPECT_EQ(def.sat_cap, 0);
+}
+
+TEST(ReceiverProfile, EveryImagesHistoryFloorIsUnderItsStep)
+{
+    // #1626 E8: RawGnssShadow spaces the IMU history to reach its oldest
+    // epoch (withHistoryReach). On every image's set, layered as main.cpp
+    // layers them, that spacing is under the navigation filter's 10 ms step
+    // (main.cpp min_step_s), so the history is still an entry a step there:
+    // the flight images are as they were.
+    auto shadowFor = [](GnssReceiverProfile p, int image) {
+        if (image == 1)
+            gnss_raw::applyMosaicFlightProfile(p);
+        if (image == 2)
+            gnss_raw::applySdrFlightProfile(p);
+        if (image == 3)
+            gnss_raw::applyPx1105rFlightProfile(p);
+        RawGnssShadow::Config c;
+        c.primary = true;
+        c.min_step_s = 0.01;
+        gnss_raw::applyReceiverProfile(p, c);
+        if (image == 1)
+            gnss_raw::applyMosaicFlightSafeguards(c);
+        if (image == 2)
+        {
+            gnss_raw::applySdrDopplerMeans(p, c);
+            gnss_raw::applySdrFlightSafeguards(c);
+        }
+        if (image == 3)
+            gnss_raw::applyPx1105rFlightSafeguards(c);
+        return RawGnssShadow::withHistoryReach(c);
+    };
+    const RawGnssShadow::Config lc = shadowFor(gnss_raw::lc86gProfile(), 0);
+    const RawGnssShadow::Config mo = shadowFor(gnss_raw::mosaicG5Profile(), 1);
+    const RawGnssShadow::Config sd = shadowFor(gnss_raw::sdrDevProfile(), 2);
+    const RawGnssShadow::Config px = shadowFor(gnss_raw::px1105rProfile(), 3);
+    for (const RawGnssShadow::Config* c : {&lc, &mo, &sd, &px})
+    {
+        EXPECT_GE(c->ekf.hist_spacing_s, 0.004);
+        EXPECT_LT(c->ekf.hist_spacing_s, 0.008);   // 2 ms under the step: a step 10 ms less its jitter
+        const double back = std::max(c->max_epoch_age_s, c->epoch_job_max_s) + c->ekf.rr_lag_s
+                          + c->ekf.rr_pair_lag_s + c->ekf.rr_dyn_lag_s + c->ekf.rr_lag_l5_s;
+        EXPECT_GE(126.0 * c->ekf.hist_spacing_s, back);
+    }
+    EXPECT_EQ(mo.ekf.hist_spacing_s, 0.004);       // the mosaic's 0.3 s reaches inside the default
 }
 
 TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)

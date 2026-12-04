@@ -109,13 +109,30 @@ class BLEFleet: NSObject, ObservableObject {
     /// state on FirmwareUpdateView gets wiped by the post-OTA reboot's
     /// disconnect cycle. Keyed by peripheral.identifier (stable across
     /// reconnect for the same physical device).
-    @Published var otaSessions: [UUID: OTASession] = [:]
+    ///
+    /// Not @Published: FirmwareUpdateView's body creates the session, and a
+    /// publish from inside a body re-runs that body. Nothing observes the map;
+    /// the screen observes the session it gets back.
+    private(set) var otaSessions: [UUID: OTASession] = [:]
 
     /// Get-or-create the OTA driver for `device`. The same OTASession
     /// instance is returned across reconnects for the same peripheral.
+    ///
+    /// A device with no peripheral (the Virtual Rocket, the offline stand-in
+    /// a rocket's board settings open on) has no reconnect to survive, so it
+    /// keeps one session on the instance itself. The session finds no link,
+    /// so a flash on it fails at OTA_BEGIN, before a byte is sent. It used to
+    /// be keyed by a fresh UUID: every call made a new session, the publish
+    /// re-ran the screen's body, and that call made the next one, so the
+    /// screen hung at ~98 % CPU on the Virtual Rocket (2026-12-04).
     @MainActor
     func otaSession(for device: BLEDevice) -> OTASession {
-        let id = device.peripheralID ?? UUID()  // transient if no peripheral yet
+        guard let id = device.peripheralID else {
+            if let own = device.peripheralLessOTASession { return own }
+            let session = OTASession(linkLookup: { nil })
+            device.peripheralLessOTASession = session
+            return session
+        }
         if let existing = otaSessions[id] { return existing }
         let session = OTASession(fleet: self, peripheralID: id)
         otaSessions[id] = session
