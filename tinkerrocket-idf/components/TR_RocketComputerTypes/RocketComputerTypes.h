@@ -2142,7 +2142,13 @@ typedef struct __attribute__((packed))
 static_assert(sizeof(PadContextAnt) == 33, "PadContextAnt must be 33 bytes");
 
 // PCX_NAV: the raw-GNSS filter at the IMU tick the flight computer called
-// INFLIGHT, and what it had taken from the pad.
+// INFLIGHT, and what it had taken from the pad. The state is the filter's as
+// that tick found it: at its last step (state_time_us, up to a step before the
+// tick), and, where it was working an epoch a slice a step (epoch_slice_us),
+// part-way through it -- that epoch's clock and some of its measurements in,
+// the rest still to come (PCN_MID_EPOCH, #1626 K6). A replay that starts from
+// it fuses only what the epoch_* fields say is left. Logs written before the
+// two were added (124 bytes) end at flags.
 typedef struct __attribute__((packed))
 {
     uint32_t filter_time_us;     // that tick (RawGnssEkfData's clock)
@@ -2162,14 +2168,31 @@ typedef struct __attribute__((packed))
     uint16_t iono_gps_day;       // its navigation file's date, days since 1980-01-06 (0: none)
     uint8_t  iono_source;        // what took the ionosphere out: 0 neither, 1 the broadcast, 2 the pad survey
     uint8_t  flags;              // PCN_* below
+    uint32_t state_time_us;      // the state's own instant: the filter's last step, at or before filter_time_us
+                                 // (the same clock; 0 with the filter not running)
+    uint32_t epoch_tow_ms;       // with PCN_MID_EPOCH: the epoch's GPS time of week, ms (RawGnssEkfData's
+                                 // epoch_tow); else 0
+    uint8_t  epoch_meas;         //   its measurements as built (one a signal: its pseudorange and range rate)
+    uint8_t  epoch_fused;        //   of them in the state: the first epoch_fused in the filter's own order
+    uint8_t  epoch_stage;        //   PCE_* below: what of it the state holds
 } PadContextNav;
-static_assert(sizeof(PadContextNav) == 124, "PadContextNav must be 124 bytes");
+static_assert(sizeof(PadContextNav) == 135, "PadContextNav must be 135 bytes");
+static constexpr size_t PCX_NAV_V1_SIZE = 124;   // to flags: a log written before state_time_us and epoch_*
 static constexpr uint8_t PCN_RUNNING     = 0x01;  // the filter was running
 static constexpr uint8_t PCN_CLOCK       = 0x02;  // its receiver clock was set
 static constexpr uint8_t PCN_BARO        = 0x04;  // it had a barometer offset (baro_offset_m)
 static constexpr uint8_t PCN_IONO        = 0x08;  // it held a broadcast ionosphere (iono)
 static constexpr uint8_t PCN_DECLINATION = 0x10;  // its seed carried a declination and field size
 static constexpr uint8_t PCN_PRIMARY     = 0x20;  // it was the navigation filter (TR_RAW_GNSS_PRIMARY)
+static constexpr uint8_t PCN_MID_EPOCH   = 0x40;  // its state held part of an epoch (epoch_*)
+// epoch_stage: how far the epoch's work had gone. Its clock step goes in
+// first, then its measurements one at a time, then (bench carrier fuse mode
+// only) its carrier rates; the close after that changes no state.
+static constexpr uint8_t PCE_NONE    = 0;  // none of an epoch: no job, or one not yet at its clock
+static constexpr uint8_t PCE_CLOCK   = 1;  // its clock step only: being screened, no measurement yet
+static constexpr uint8_t PCE_FUSING  = 2;  // its clock and epoch_fused of its epoch_meas measurements
+static constexpr uint8_t PCE_CARRIER = 3;  // its clock and every measurement; its carrier rates still to come
+static constexpr uint8_t PCE_CLOSING = 4;  // all the state will take of it (a dropped epoch: its clock only)
 
 // PCX_COV: that filter's covariance at the same tick, the upper triangle of
 // its 19 error states (TR_RawGnssEKF.h: position, velocity, attitude

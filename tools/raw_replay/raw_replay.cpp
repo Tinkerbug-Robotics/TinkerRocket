@@ -3232,7 +3232,10 @@ int main(int argc, char** argv)
     }
     // PNAV: 0 the launch tick, 1-3 lla, 4-6 velocity, 7-10 quaternion, 11-13 accelerometer bias, 14-16 gyro
     // bias, 17 clock bias, 18 drift, 19-20 Galileo and BeiDou offsets, 21 the barometer's offset, 22
-    // declination, 23 field, 24-31 the broadcast ionosphere, 32 its day, 33 the ionosphere's source, 34 flags
+    // declination, 23 field, 24-31 the broadcast ionosphere, 32 its day, 33 the ionosphere's source, 34 flags;
+    // then (#1626 K6; -1 each from an older log) 35 the state's own instant (its last step, at or before the
+    // tick), 36 the epoch it held part of (GPS time of week, ms), 37 its measurements, 38 those in the state,
+    // 39 the stage (PCE_*). Nothing here starts from that state; a replay that did would fuse only the rest.
     if (have_pnav && (static_cast<int>(in.pnav[34]) & 0x08))
     {
         ShadowIono io{};
@@ -3249,6 +3252,11 @@ int main(int argc, char** argv)
     if (iono_source == 2)
         std::fprintf(stderr, "WARNING: this flight's ionosphere was the pad survey's: not restored, the replay "
                              "flies without it\n");
+    if (have_pnav && in.pnav.size() >= 40 && in.pnav[39] > 0.0)
+        std::fprintf(stderr, "pad context: its state (%.1f ms before the launch tick) was part-way through the "
+                             "epoch at tow %.3f s: stage %d, %d of %d measurements in\n",
+                     (in.pnav[0] - in.pnav[35]) * 1.0e-3, in.pnav[36] * 1.0e-3, static_cast<int>(in.pnav[39]),
+                     static_cast<int>(in.pnav[38]), static_cast<int>(in.pnav[37]));
 
     // ---- the start: the first pad record, turned by the magnetometer's error difference (a cold start has none:
     // its seed is made on the pad below, once the receiver has a fix)

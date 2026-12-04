@@ -2963,6 +2963,8 @@ TEST(RawGnssShadow, WritesThePadContextOnceFromSixSecondsAfterLaunch)
     // the filter as it is at the launch tick, before the tick steps it
     const auto& f = sh.filter();
     const double lla[3] = {f.lla()[0], f.lla()[1], f.lla()[2]};
+    const double f_time = f.time();
+    EXPECT_EQ(sh.epochInState().stage, PCE_NONE);   // its epochs all closed: none part-way
     float q[4];
     for (int i = 0; i < 4; ++i)
         q[i] = f.quat()[i];
@@ -3010,6 +3012,16 @@ TEST(RawGnssShadow, WritesThePadContextOnceFromSixSecondsAfterLaunch)
     for (int i = 0; i < 4; ++i)
         EXPECT_EQ(nav.quat[i], q[i]);
     EXPECT_EQ(nav.flags, PCN_RUNNING | PCN_CLOCK | PCN_IONO | PCN_DECLINATION | PCN_PRIMARY);
+    // #1626 K6: no epoch part-way; the state at the filter's last step, 10 ms before the launch tick (the
+    // tick between did not step: min_step_s 0.01 on 5 ms ticks), which is the filter's own time (its sum of
+    // steps, to its float rounding; both on the log's 32-bit clock)
+    EXPECT_EQ(nav.epoch_stage, PCE_NONE);
+    EXPECT_EQ(nav.epoch_tow_ms, 0u);
+    EXPECT_EQ(nav.epoch_meas, 0);
+    EXPECT_EQ(nav.epoch_fused, 0);
+    EXPECT_EQ(nav.state_time_us, static_cast<uint32_t>(t_edge - 10000));
+    const int64_t f_us = std::llround(f_time * 1.0e6);
+    EXPECT_LE(std::abs(static_cast<int32_t>(static_cast<uint32_t>(f_us) - nav.state_time_us)), 50);
     EXPECT_EQ(nav.iono_gps_day, kGoldenDay);
     EXPECT_EQ(nav.iono[0], 14);
     EXPECT_EQ(nav.iono[7], -5);
@@ -3067,6 +3079,147 @@ TEST(RawGnssShadow, WritesThePadContextOnceFromSixSecondsAfterLaunch)
     t = feedFlight(sh, t, 1.0, 20.0f, gnss_raw::kShadowInFlight, false);
     EXPECT_EQ(sh.stats().pad_contexts, 2u);
     EXPECT_FALSE(drainPadContext(sh, static_cast<uint32_t>(t + 6000000)).empty());
+}
+
+namespace
+{
+
+// #1626 K6: the navigation filter working the golden epochs a slice a step
+// (each unit of the work 1 ms on the fake clock: about 3 a slice), the first
+// one closed on the pad and the second just handed over, 20 ms late.
+std::unique_ptr<RawGnssShadow> slicedGoldenToSecondEpoch(std::vector<TimedRawEpoch>& epochs)
+{
+    RawGnssShadow::Config cfg = goldenStill();
+    cfg.primary = true;
+    cfg.min_step_s = 0.01;
+    cfg.epoch_slice_us = 2500.0;
+    std::unique_ptr<RawGnssShadow> shp(new RawGnssShadow(cfg));
+    RawGnssShadow& sh = *shp;
+    g_fake_us = 0;
+    sh.setClock(fakeClock);
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    sh.onSeed(goldenSeed(kT0, false));
+    feedStill(sh, kT0, kT0 + 1000000);
+    if (!sh.running())
+        return nullptr;
+    int64_t t = kT0 + 1000000;
+    feedStill(sh, t, epochs[0].mcu_us + 20000);
+    t = epochs[0].mcu_us + 20000;
+    sh.onEpoch(epochs[0]);
+    while (sh.stats().epochs_applied == 0 && t < epochs[0].mcu_us + 400000)
+    {
+        feedStill(sh, t, t + 5000);
+        t += 5000;
+    }
+    if (sh.stats().epochs_applied != 1 || sh.epochInState().stage != PCE_NONE)
+        return nullptr;
+    feedStill(sh, t, epochs[1].mcu_us + 20000);
+    sh.onEpoch(epochs[1]);
+    return shp;
+}
+
+}  // namespace
+
+TEST(RawGnssShadow, AnEpochIsInTheStateFromItsClockOnInOrder)
+{
+    // #1626 K6: worked a slice a step, the second golden epoch is in the
+    // state from its clock step on, its measurements one at a time, and none
+    // of it is "part-way" once it closes.
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    std::unique_ptr<RawGnssShadow> shp = slicedGoldenToSecondEpoch(epochs);
+    ASSERT_TRUE(shp);
+    RawGnssShadow& sh = *shp;
+    EXPECT_EQ(sh.epochInState().stage, PCE_NONE);   // handed over, not yet at its clock
+    uint8_t stage = PCE_NONE, fused = 0;
+    int fusing_ticks = 0;
+    for (int64_t t = epochs[1].mcu_us + 20000; sh.stats().epochs_applied == 1 && t < epochs[1].mcu_us + 400000;
+         t += 5000)
+    {
+        sh.onImu(still(t), t);
+        const RawGnssShadow::EpochInState e = sh.epochInState();
+        if (e.stage == PCE_NONE)
+            continue;                     // before its clock, or closed (below)
+        EXPECT_GE(e.stage, stage) << "back a stage at " << t;
+        EXPECT_GE(e.fused, fused) << "fewer in at " << t;
+        EXPECT_LE(e.fused, e.meas);
+        EXPECT_EQ(e.tow_ms, static_cast<uint32_t>(std::llround(epochs[1].epoch.tow_s * 1000.0)));
+        EXPECT_NE(e.stage, PCE_CARRIER);  // no carrier rates fused (the flight images' mode)
+        if (e.stage == PCE_FUSING)
+            fusing_ticks++;
+        if (e.stage == PCE_CLOSING)
+            EXPECT_EQ(e.fused, e.meas);   // all of it in, the close still to run
+        stage = e.stage;
+        fused = e.fused;
+    }
+    EXPECT_EQ(sh.stats().epochs_applied, 2u);
+    EXPECT_GE(fusing_ticks, 3) << "its measurements went in over several steps";
+    EXPECT_EQ(sh.epochInState().stage, PCE_NONE);
+    EXPECT_EQ(sh.epochInState().fused, 0);
+}
+
+TEST(RawGnssShadow, ThePadContextSaysHowFarThroughAnEpochItsStateWas)
+{
+    // #1626 K6: the navigation filter works an epoch a slice a step, so the
+    // launch tick can find its state with the epoch's clock step and some of
+    // its measurements in, the rest still to come. The record says so: the
+    // epoch, its measurements, how many were in, and the instant the state
+    // was at (its last step, before the tick). A replay that started from it
+    // and fused the whole epoch again would count those twice.
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    std::unique_ptr<RawGnssShadow> shp = slicedGoldenToSecondEpoch(epochs);
+    ASSERT_TRUE(shp);
+    RawGnssShadow& sh = *shp;
+    int64_t t = epochs[1].mcu_us + 20000;
+    // a tick at a time until its measurements are part-way in
+    int64_t last_step = -1;
+    RawGnssShadow::EpochInState mid;
+    for (; t < epochs[1].mcu_us + 400000; t += 5000)
+    {
+        const uint32_t steps = sh.stats().step_n;
+        sh.onImu(still(t), t);
+        if (sh.stats().step_n != steps)
+            last_step = t;
+        mid = sh.epochInState();
+        if (mid.stage == PCE_FUSING && mid.fused > 0 && mid.fused < mid.meas)
+            break;
+    }
+    ASSERT_EQ(mid.stage, PCE_FUSING) << "never caught part-way";
+    ASSERT_EQ(sh.stats().epochs_applied, 1u);
+    ASSERT_GE(last_step, epochs[1].mcu_us);
+
+    // the next tick is the launch tick: the record takes the state before
+    // that tick's own step
+    t += 5000;
+    const uint32_t launch = static_cast<uint32_t>(t);
+    const double clk_at = sh.filter().clockBias();
+    const double lla_at = sh.filter().lla()[0];
+    feedFlight(sh, t, 6.5, 0.0f, gnss_raw::kShadowInFlight, false);
+    EXPECT_EQ(sh.stats().pad_contexts, 1u);
+    EXPECT_EQ(sh.stats().epochs_applied, 2u) << "the epoch closed in flight";
+    const std::vector<PadContextRec> recs = drainPadContext(sh, static_cast<uint32_t>(t + 6500000));
+    ASSERT_FALSE(recs.empty());
+    ASSERT_EQ(recs[0].h.kind, PCX_NAV);
+    ASSERT_EQ(recs[0].body.size(), sizeof(PadContextNav));
+    PadContextNav nav;
+    std::memcpy(&nav, recs[0].body.data(), sizeof(nav));
+    EXPECT_EQ(nav.filter_time_us, launch);
+    EXPECT_EQ(nav.state_time_us, static_cast<uint32_t>(last_step));
+    EXPECT_GT(launch - nav.state_time_us, 0u);
+    EXPECT_LE(launch - nav.state_time_us, 10000u);   // a step (min_step_s) at most before the tick
+    EXPECT_TRUE(nav.flags & PCN_MID_EPOCH);
+    EXPECT_EQ(nav.epoch_stage, PCE_FUSING);
+    EXPECT_EQ(nav.epoch_tow_ms, static_cast<uint32_t>(std::llround(epochs[1].epoch.tow_s * 1000.0)));
+    EXPECT_EQ(nav.epoch_meas, mid.meas);
+    EXPECT_EQ(nav.epoch_fused, mid.fused);
+    EXPECT_GT(nav.epoch_fused, 0);
+    EXPECT_LT(nav.epoch_fused, nav.epoch_meas);
+    EXPECT_GE(nav.epoch_meas, kGoldenRmMeasN - 1);
+    // the state is the one that held them: its clock and position as the tick found them
+    EXPECT_EQ(nav.clk_bias_m, clk_at);
+    EXPECT_EQ(nav.lla[0], lla_at);
 }
 
 TEST(RawGnssShadow, ARestoredFlightWritesNoPadContext)

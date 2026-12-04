@@ -931,7 +931,8 @@ def gnss_clock_logged_us(rec, gps_s):
 # then one kind's body: "cal", the calibrations the flight flew with that the
 # logged counts do not carry (the flight loop, launch + 5 s); from + 6 s the
 # raw-GNSS filter at the launch tick -- "nav" its state and what it took from
-# the pad, "cov" its covariance (the upper triangle of its 19 error states, in
+# the pad (the state at the filter's last step before that tick, and part-way
+# through an epoch where it was working one: #1626 K6), "cov" its covariance (the upper triangle of its 19 error states, in
 # four parts), "survey" the pad survey's corrections (in parts) -- and "eph",
 # each broadcast ephemeris it held as a whole RTCM3 frame, one a record; "acc",
 # beside "cal", the low-g accelerometer's hand-calibrated offset (#1629), which
@@ -957,10 +958,14 @@ FMT_PCX_HG = '<B 9f'
 SIZE_OF_PCX_HG = struct.calcsize(FMT_PCX_HG)                 # 37
 FMT_PCX_ANT = '<B 3h 3f B B 3f'
 SIZE_OF_PCX_ANT = struct.calcsize(FMT_PCX_ANT)               # 33
-FMT_PCX_NAV = '<I 3d 3f 4f 3f 3f d 6f 8b H B B'
-SIZE_OF_PCX_NAV = struct.calcsize(FMT_PCX_NAV)               # 124
+FMT_PCX_NAV_V1 = '<I 3d 3f 4f 3f 3f d 6f 8b H B B'
+SIZE_OF_PCX_NAV_V1 = struct.calcsize(FMT_PCX_NAV_V1)         # 124: a log from before #1626 K6
+FMT_PCX_NAV = FMT_PCX_NAV_V1 + ' I I B B B'
+SIZE_OF_PCX_NAV = struct.calcsize(FMT_PCX_NAV)               # 135
 PCX_NAV_FLAGS = {"running": 0x01, "clock_set": 0x02, "has_baro": 0x04, "has_iono": 0x08,
-                 "has_declination": 0x10, "primary": 0x20}
+                 "has_declination": 0x10, "primary": 0x20, "mid_epoch": 0x40}
+# epoch_stage (PCE_*): how far the filter's work on the epoch in its state had gone at the launch tick
+PCX_EPOCH_STAGES = {0: "none", 1: "clock", 2: "fusing", 3: "carrier", 4: "closing"}
 PCX_IONO_SOURCES = {0: "none", 1: "broadcast", 2: "pad survey"}
 PCX_COV_N = 19                                               # position, velocity, attitude
 PCX_COV_VALUES = PCX_COV_N * (PCX_COV_N + 1) // 2            # half-angle, biases, clock, ISBs: 190
@@ -1026,9 +1031,9 @@ def decode_pad_context(payload):
             return None
         rec["line"] = line
     elif name == "nav":
-        if len(body) != SIZE_OF_PCX_NAV:
+        if len(body) not in (SIZE_OF_PCX_NAV, SIZE_OF_PCX_NAV_V1):
             return None
-        f = struct.unpack(FMT_PCX_NAV, body)
+        f = struct.unpack(FMT_PCX_NAV if len(body) == SIZE_OF_PCX_NAV else FMT_PCX_NAV_V1, body)
         rec.update({
             "filter_time_us":  f[0],          # the launch tick (RawGnssEkf's clock)
             "lat_rad":         f[1],
@@ -1052,6 +1057,19 @@ def decode_pad_context(payload):
         })
         for flag, bit in PCX_NAV_FLAGS.items():
             rec[flag] = bool(f[34] & bit)
+        # #1626 K6: the state's own instant, and the epoch it held part of. A log from before them: None (not
+        # known: its state may have been part-way through one too)
+        if len(f) > 35:
+            rec.update({
+                "state_time_us": f[35],       # the filter's last step, at or before filter_time_us (0: not running)
+                "epoch_tow_ms":  f[36],       # with mid_epoch: that epoch's GPS time of week, ms
+                "epoch_meas":    f[37],       #   its measurements as built
+                "epoch_fused":   f[38],       #   of them in the state (the first, in the filter's own order)
+                "epoch_stage":   PCX_EPOCH_STAGES.get(f[39], str(f[39])),
+            })
+        else:
+            rec.update({"state_time_us": None, "epoch_tow_ms": None, "epoch_meas": None, "epoch_fused": None,
+                        "epoch_stage": None, "mid_epoch": None})
     elif name == "cov":
         hdr = struct.calcsize(FMT_PCX_COV_HDR)
         if len(body) < hdr:

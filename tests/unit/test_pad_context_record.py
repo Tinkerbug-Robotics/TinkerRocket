@@ -54,6 +54,12 @@ def nav(time_us=7_000_000, flags=0x2F) -> bytes:
         17037, 1, flags)
 
 
+def nav_k6(state_time_us=5_118_456, tow_ms=584_638_200, meas=14, fused=6, stage=2, flags=0x6F,
+           time_us=7_000_000) -> bytes:
+    """The record as #1626 K6 writes it: the older one, then the state's instant and the epoch it held part of."""
+    return nav(time_us, flags) + struct.pack("<IIBBB", state_time_us, tow_ms, meas, fused, stage)
+
+
 def cov(part: int, first: int, n: int, parts: int = 4) -> bytes:
     return header(3, part, parts) + struct.pack(f"<HBB{n}f", first, n, 0, *[float(first + i) for i in range(n)])
 
@@ -87,7 +93,8 @@ def test_registered_as_variable_length():
     assert pfd.MSG_PAD_CONTEXT == 0x9E
     assert pfd.MSG_NAMES[0x9E] == "PadContext"
     assert pfd.MSG_EXPECTED_LEN[0x9E] is None
-    assert (pfd.PAD_CONTEXT_HDR_LEN, pfd.SIZE_OF_PCX_CAL, pfd.SIZE_OF_PCX_NAV) == (7, 41, 124)
+    assert (pfd.PAD_CONTEXT_HDR_LEN, pfd.SIZE_OF_PCX_CAL, pfd.SIZE_OF_PCX_NAV) == (7, 41, 135)
+    assert pfd.SIZE_OF_PCX_NAV_V1 == 124                              # a log from before #1626 K6
     assert pfd.PCX_COV_VALUES == 190
 
 
@@ -403,6 +410,47 @@ def test_decode_the_clock_line_in_force_at_launch():
            + [cal(80_000_000), clock(80_000_000, seq=1200)] + launch(90_000_000)[1:]]
     assert pfd.join_pad_context(two, 0)["clock"]["seq"] == 611
     assert pfd.join_pad_context(two, 1)["clock"]["seq"] == 1200
+
+
+def test_decode_where_the_state_was_in_its_epoch():
+    # #1626 K6: the launch tick can find the navigation filter part-way through an epoch it works a slice a step;
+    # the record says which, how far, and the instant the state was at (its last step)
+    n = pfd.decode_pad_context(nav_k6())
+    assert n["filter_time_us"] == 5_123_456 and n["state_time_us"] == 5_118_456
+    assert n["mid_epoch"] and n["primary"] and n["running"]
+    assert (n["epoch_tow_ms"], n["epoch_meas"], n["epoch_fused"], n["epoch_stage"]) == (584_638_200, 14, 6, "fusing")
+    assert n["lat_rad"] == 0.5759 and n["iono_gps_day"] == 17037             # the rest where it was
+    # none part-way: the flag clear, the stage "none"
+    n = pfd.decode_pad_context(nav_k6(tow_ms=0, meas=0, fused=0, stage=0, flags=0x2F))
+    assert not n["mid_epoch"] and n["epoch_stage"] == "none" and n["state_time_us"] == 5_118_456
+    for stage, name in ((1, "clock"), (3, "carrier"), (4, "closing")):
+        assert pfd.decode_pad_context(nav_k6(stage=stage))["epoch_stage"] == name
+    # a log from before: not known (its state may have been part-way too), and nothing else changes
+    old = pfd.decode_pad_context(nav())
+    assert old["state_time_us"] is None and old["mid_epoch"] is None and old["epoch_stage"] is None
+    assert old["filter_time_us"] == 5_123_456 and old["clk_bias_m"] == 12345.678
+    # one byte short of either: not decoded
+    assert pfd.decode_pad_context(nav_k6()[:-1]) is None
+    # a launch joins the same either way
+    ctx = pfd.join_pad_context([pfd.decode_pad_context(p) for p in [cal(), nav_k6()] + launch()[2:]])
+    assert ctx["missing"] == [] and ctx["nav"]["epoch_fused"] == 6
+
+
+def test_the_replay_extractor_writes_where_the_state_was_in_its_epoch():
+    # tools/raw_replay/extract.py: PNAV's values 35-39, the state's instant on the log's clock and the epoch; -1
+    # each from a log written before the record carried them
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "raw_replay_extract", Path(__file__).resolve().parents[2] / "tools" / "raw_replay" / "extract.py")
+    ex = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ex)
+    n = pfd.decode_pad_context(nav_k6())
+    assert ex.pnav_k6(n, 5_000_000) == [5_118_456, 584_638_200, 14, 6, 2]
+    # past the 32-bit wrap, unwrapped as the launch tick is
+    assert ex.pnav_k6(n, 5_000_000 + (1 << 32))[0] == 5_118_456 + (1 << 32)
+    assert ex.pnav_k6(pfd.decode_pad_context(nav()), 5_000_000) == [-1] * 5
+    # a filter not running: no instant
+    assert ex.pnav_k6(pfd.decode_pad_context(nav_k6(state_time_us=0, stage=0, flags=0)), 5_000_000)[0] == 0
 
 
 def test_the_flight_loop_writes_the_line_it_logged_before_inflight():

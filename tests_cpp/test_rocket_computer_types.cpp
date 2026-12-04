@@ -3219,7 +3219,7 @@ TEST(PadContextRecord, TheKindsAreTheSizesTheDecodersRead)
     EXPECT_EQ(offsetof(PadContextCal, mag_offset_set), 24u);
     EXPECT_EQ(offsetof(PadContextCal, cal_gravity_mps2), 25u);
     EXPECT_EQ(offsetof(PadContextCal, mmc_offset_counts), 29u);
-    EXPECT_EQ(sizeof(PadContextNav), 124u);
+    EXPECT_EQ(sizeof(PadContextNav), 135u);
     EXPECT_EQ(offsetof(PadContextNav, lla), 4u);
     EXPECT_EQ(offsetof(PadContextNav, quat), 40u);
     EXPECT_EQ(offsetof(PadContextNav, clk_bias_m), 80u);
@@ -3227,6 +3227,19 @@ TEST(PadContextRecord, TheKindsAreTheSizesTheDecodersRead)
     EXPECT_EQ(offsetof(PadContextNav, iono), 112u);
     EXPECT_EQ(offsetof(PadContextNav, iono_gps_day), 120u);
     EXPECT_EQ(offsetof(PadContextNav, flags), 123u);
+    // #1626 K6: after flags, so a log from before ends there (PCX_NAV_V1_SIZE)
+    EXPECT_EQ(offsetof(PadContextNav, state_time_us), PCX_NAV_V1_SIZE);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_tow_ms), 128u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_meas), 132u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_fused), 133u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_stage), 134u);
+    // the flag is a bit of its own, and the stages in the order the work goes
+    for (uint8_t b : {PCN_RUNNING, PCN_CLOCK, PCN_BARO, PCN_IONO, PCN_DECLINATION, PCN_PRIMARY})
+        EXPECT_EQ(PCN_MID_EPOCH & b, 0) << int(b);
+    EXPECT_EQ(PCE_NONE, 0);
+    EXPECT_LT(PCE_CLOCK, PCE_FUSING);
+    EXPECT_LT(PCE_FUSING, PCE_CARRIER);
+    EXPECT_LT(PCE_CARRIER, PCE_CLOSING);
     EXPECT_EQ(sizeof(PadSurveyEntry), 6u);
     EXPECT_EQ(offsetof(PadContextSurvey, rms_m), 4u);
     EXPECT_EQ(offsetof(PadContextSurvey, n), 12u);

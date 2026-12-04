@@ -18,7 +18,8 @@ What the flight computer's raw task was handed, rebuilt from the log:
   V  the same fixes as the flight loop's GPS voter gets them: fix mode, satellites, height, velocity N E U
      (raw_replay's apogee quorum, --quorum; ignored otherwise)
   S  the start: the raw filter's own state at the log's first record (0x96 + 0x9B)
-  P  the pad context (0x9E): its state at the launch tick, covariance, ephemerides, ionosphere
+  P  the pad context (0x9E): its state at the launch tick, covariance, ephemerides, ionosphere; PNAV ends with
+     the state's own instant (its last step) and the epoch it held part of, if any (#1626 K6)
 
 With --sbf (a V8/V9 log with the mosaic-G5, whose raw filter left no records of its own yet): no S, A or P
 lines -- raw_replay starts the filter on the pad itself (--cold-start) -- and R carries the receiver's SBF blocks
@@ -425,7 +426,7 @@ def start_lines(recs, args, t_ref, pcx, gp):
              *n["quat"], *n["acc_bias_mps2"], *n["gyro_bias_rps"], n["clk_bias_m"], n["clk_drift_mps"],
              n["isb_gal_m"], n["isb_bds_m"], n["baro_offset_m"], n["declination_rad"], n["field_ut"],
              *n["iono"], n["iono_gps_day"], {"none": 0, "broadcast": 1, "pad survey": 2}.get(n["iono_source"], 0),
-             n["flags"]])))
+             n["flags"], *pnav_k6(n, t_ref)])))
         if pcx["cov"] is not None:
             C = pcx["cov"]
             lines.append("PCOV " + " ".join(repr(float(C[i][j])) for i in range(19) for j in range(i, 19)))
@@ -479,6 +480,18 @@ def sbf_signal_counts(blocks):
                 at += sb2
     return n_meas, counts
 DEFAULT_BLOB = os.path.join(HERE, "..", "replay", "sim_replay.bin")
+
+
+def pnav_k6(n, t_ref):
+    """PNAV's values 35-39 (#1626 K6): the state's own instant (on the log's clock, unwrapped as the rest), then
+    the epoch it held part of -- its GPS time of week (ms), its measurements, those in the state, and the stage
+    (PCE_*: 0 none, 1 its clock, 2 fusing, 3 its carrier rates still to come, 4 closing). -1 each from a log
+    written before the record carried them."""
+    if n.get("state_time_us") is None:
+        return [-1] * 5
+    st = int(unwrap([n["state_time_us"]], t_ref)[0]) if n["state_time_us"] else 0
+    stage = {v: k for k, v in P.PCX_EPOCH_STAGES.items()}.get(n["epoch_stage"], -1)
+    return [st, n["epoch_tow_ms"], n["epoch_meas"], n["epoch_fused"], stage]
 
 
 def k_line(r, tu, at=None):

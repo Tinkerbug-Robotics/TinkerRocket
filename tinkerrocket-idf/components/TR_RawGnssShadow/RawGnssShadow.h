@@ -1218,6 +1218,18 @@ public:
     // The last epoch's measurements (none while the next one is being built
     // over them).
     const RawMeas* lastMeasurements(int& n) const { n = job_.active ? 0 : st_.last_meas; return built_.meas; }
+    // The epoch the filter's state holds part of now (#1626 K6): worked a
+    // slice a step, an epoch is in the state from its clock step on, its
+    // measurements one at a time. stage PCE_* (RocketComputerTypes.h);
+    // PCE_NONE, and the rest 0, when the state holds none of one.
+    struct EpochInState
+    {
+        uint8_t  stage = 0;
+        uint32_t tow_ms = 0;   // its GPS time of week
+        uint8_t  meas = 0;     // its measurements as built
+        uint8_t  fused = 0;    // of them in the state, in the filter's own order
+    };
+    EpochInState epochInState() const;
     // What takes the ionosphere out now.
     uint8_t ionoSource() const;
     bool haveIono() const { return have_iono_; }
