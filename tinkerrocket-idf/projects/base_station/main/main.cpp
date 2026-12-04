@@ -3325,7 +3325,9 @@ static constexpr uint32_t TXN_VERIFY_WINDOW_MS = 5000;  // Listen 5 s on NEW
 static constexpr uint32_t TXN_MAX_RELAY_MS     = 3000;  // Upper bound on relay phase
 
 /// Begin a transactional LoRa reconfigure.  Returns false (and leaves the
-/// BS config unchanged, BLE readback sent) if the preconditions fail.
+/// BS config unchanged, BLE readback sent) if the preconditions fail: the
+/// frequency is locked for flight, hopping is active, a transaction is already
+/// running, or the new channel does not fit inside the ISM band.
 static bool startLoRaTransaction(float new_freq, float new_bw,
                                  uint8_t new_sf, uint8_t new_cr, int8_t new_pwr)
 {
@@ -3344,6 +3346,22 @@ static bool startLoRaTransaction(float new_freq, float new_bw,
     if (lora_txn_state != LoRaTxnState::IDLE)
     {
         ESP_LOGW(TAG, "[TXN] Refused: transaction already in progress");
+        sendCurrentConfig();
+        return false;
+    }
+    if (!loraChannelInIsmBand(new_freq, new_bw))
+    {
+        // A BLE cmd 10 carries any float, and nothing downstream stopped one.
+        // The out computer refuses only outside its 850-930 MHz matching
+        // network, so e.g. 902.000 MHz at BW250 (half the channel below 902
+        // MHz) was relayed, applied by every rocket and committed to NVS on
+        // both ends. Outside 850-930 the rocket refused, and this radio still
+        // retuned and listened off-band for the verify window before rolling
+        // back. Refuse before the relay goes out; the readback snaps the app
+        // back. The apps offer only channels that pass this same check.
+        ESP_LOGW(TAG, "[TXN] Refused: %.3f MHz at BW%.0f leaves %.0f-%.0f MHz",
+                 (double)new_freq, (double)new_bw,
+                 (double)LORA_BAND_LO_MHZ, (double)LORA_BAND_HI_MHZ);
         sendCurrentConfig();
         return false;
     }

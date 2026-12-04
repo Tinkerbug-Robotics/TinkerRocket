@@ -305,6 +305,40 @@ static inline float loraChannelMHz(float bw_khz, uint8_t idx)
     return min_f + spacing * (float)idx;
 }
 
+// Slack on the ISM edges for Float rounding: a scan grid point is built in
+// float as start + step*i and can land a few tens of Hz off the exact value.
+// 100 Hz absorbs that and is far below any channel width or scan step.
+static constexpr double LORA_ISM_EDGE_SLACK_MHZ = 0.0001;
+
+// Does a channel centred at freq_mhz, bw_khz wide, lie wholly inside the US ISM
+// band (LORA_BAND_LO_MHZ..LORA_BAND_HI_MHZ)? Centres 902 + BW/2 .. 928 - BW/2,
+// so 902.125 .. 927.875 MHz at BW250.
+//
+// The fixed-channel twin of the hop table above: loraChannelMHz() never puts a
+// centre closer than BW/2 to either edge, and a channel picked by hand must not
+// either. The base station checks every cmd-10 transaction against this before
+// it relays or retunes, because a BLE request carries any float. The iOS and
+// Android Frequency Scan screens offer only channels that pass it
+// (ScanChannelPick.fitsBand: same edges, same slack, same double arithmetic),
+// so a channel the app offers is never one the base station refuses.
+//
+// Stricter than loraFreqInBand() (the 850-930 MHz matching network), so any
+// frequency this accepts the out computer accepts too.
+//
+// A refusal predicate, not a clamp, for the reason given at loraFreqInBand().
+// NaN fails every comparison below, so a NaN frequency or bandwidth is out, as
+// are zero, negative and infinite values.
+static inline bool loraChannelInIsmBand(float freq_mhz, float bw_khz)
+{
+    if (!(bw_khz > 0.0f)) return false;   // also NaN
+    const double f    = (double)freq_mhz;
+    const double half = (double)bw_khz / 2000.0;
+    const double lo   = (double)LORA_BAND_LO_MHZ + half;
+    const double hi   = (double)LORA_BAND_HI_MHZ - half;
+    if (lo > hi) return false;            // wider than the band (or infinite)
+    return f >= lo - LORA_ISM_EDGE_SLACK_MHZ && f <= hi + LORA_ISM_EDGE_SLACK_MHZ;
+}
+
 // ============================================================================
 // Channel-set selection from pre-launch scan (#40 / #41 phase 3)
 // ============================================================================
