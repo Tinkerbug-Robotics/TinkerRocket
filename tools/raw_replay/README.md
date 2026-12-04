@@ -816,8 +816,9 @@ clock steps go back into every pseudorange, phase and the time of week (its 4001
 a millisecond phase of their own). Since 2026-11-12 the replay runs the V10 image's own lines (`SdrRawFeed.h`, the
 driver's): each 4001's latch (its tag less its sub-ms shift; a record the board marks late left out) goes on the
 clock line (`GnssTimeSync`: the V1 board has no 1PPS), and each epoch handed over is placed on it at its tag,
-`--sdr-latency-ms` taken off as the board's output delay (uncalibrated: 0); until the line is valid (10 s of history)
-the epochs are untimed. Each fused epoch's Dopplers are the means of the board's ten epochs since the last
+`--sdr-latency-ms` taken off as the board's output delay (uncalibrated: 0); until the line is valid (4 s of history;
+`--line-min-span-s 10` places them as the images before #1626 T3 did) the epochs are untimed. Each fused epoch's
+Dopplers are the means of the board's ten epochs since the last
 (`SdrRawEpoch.h` SdrDopplerMean, the image's `applySdrFlightProfile`), taken 45 ms back; `--rr-pair-avg 0` flies
 each epoch's own. The board's first valid fix seeds the cold start (ellipsoidal height, no geoid).
 `--sdr-raw-steps` leaves the clock steps in, as an experiment. The board's GPS ionosphere (4001 sub-type 4, since

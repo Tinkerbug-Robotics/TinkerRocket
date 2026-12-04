@@ -370,7 +370,8 @@ FeedRun driverPath(int n, int64_t delay_us, const SdrEpochAssembler::Config& cfg
 TEST(SdrRawFeed, EpochsAreUntimedUntilTheLineThenAtTheirTags)
 {
     // 20 s of the board at 100 Hz, fused at 10 Hz with the means, each record
-    // 3 ms after its tag: the line answers after its 10 s, and from then every
+    // 3 ms after its tag: the line answers once its seconds span 4 s (#1626
+    // T3; it was 10 s), and from then every
     // epoch's GPS instant (its tag) sits on the MCU clock 3 ms late -- the
     // board's delay, uncalibrated (latency_s 0)
     SdrEpochAssembler::Config c;
@@ -398,9 +399,9 @@ TEST(SdrRawFeed, EpochsAreUntimedUntilTheLineThenAtTheirTags)
         EXPECT_NEAR(t.epoch.tow_s - t.tag_dtr_ms * 1.0e-3, r.tow[i] * 1.0e-3, 1e-6);
         EXPECT_NEAR(t.tag_dtr_ms, 2591783.819 / kC * 1.0e3, 1e-4);
     }
-    EXPECT_GT(untimed, 90);   // the line's first 10 s
-    EXPECT_LT(untimed, 110);
-    EXPECT_GT(timed, 90);
+    EXPECT_GE(untimed, 40);   // the line's first 4-5 s (the first second starts 0.33 s in)
+    EXPECT_LE(untimed, 50);
+    EXPECT_GT(timed, 150);
     EXPECT_EQ(with_means, 199);   // all but the first two: 330 has no window behind it, 400 seven (340 .. 400)
 }
 

@@ -17,7 +17,7 @@
 // applied with its age: the receiver is taken back to the epoch by the IMU's
 // own velocity history, however late the epoch arrived. One later than
 // max_epoch_age_s, past that history, is dropped. An epoch with no MCU time
-// yet (the time sync wants 10 s of fixes) only counts for the satellites'
+// yet (the time sync wants 4 s of samples) only counts for the satellites'
 // relock ages.
 //
 // Built elsewhere (Config::external_build, #1626). On the flight computer the

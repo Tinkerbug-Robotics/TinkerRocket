@@ -4,7 +4,7 @@
 //
 // The board's driver hands no timed fix: the flight loop drains the
 // GPS-to-MCU line its RTCM epochs build (GnssClockData, about once a second
-// once it is valid, 10 s of epochs after the board's first fix), and each
+// once it is valid, 4 s of epochs after the board's first fix), and each
 // record puts the drain's own instant in GPS time (lc86::gnssClockGpsAt),
 // which SensorCollectorSim::replayNoteTime hands the clock as a fix. These pin
 // that those records follow the pad and freeze the clock as the LC86G's fixes
