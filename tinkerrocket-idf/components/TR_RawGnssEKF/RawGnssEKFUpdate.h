@@ -264,6 +264,14 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
     LeverEpoch lv;
     if (p_.lever_on)
         leverBack(age_s, tau, dp_e, dv_e, dv_l, lv);
+    // #1626 E5: the displacement back to the epoch is the velocity as it
+    // stands times the age, less the IMU's part (historyChange), so each
+    // satellite takes it at the velocity the satellites before it left: a
+    // correction dv moves the epoch's receiver by -age dv, as the row has it
+    // (velocity's +age u). v0: the velocity dp_e was formed at.
+    T v0[3];
+    for (int a = 0; a < 3; ++a)
+        v0[a] = v_[a];
 
     const T att = attGate();
     T vert[3];                            // the vertical in the body frame (att_gate_vertical)
@@ -303,6 +311,9 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
         // this satellite's own pseudorange update moves the receiver by
         // metres at most, turning its line of sight by ~1e-7 rad).
         double r[3], v[3], Tm[3][3], r_e[3], v_e[3];
+        T dp_s[3];
+        for (int a = 0; a < 3; ++a)
+            dp_s[a] = dp_e[a] + (v_[a] - v0[a]) * T(age_s);
         ekf_geom::Los L;
         if constexpr (kShare)
         {
@@ -314,7 +325,7 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
             {
                 double sp = 0.0;
                 for (int k = 0; k < 3; ++k)
-                    sp += Tm[k][a] * static_cast<double>(dp_e[k]);
+                    sp += Tm[k][a] * static_cast<double>(dp_s[k]);
                 r_e[a] = r[a] - sp;
             }
             L.rho = losOf(m, 0, i, t_ - age_s, r_e, L.u, L.vs);
@@ -323,7 +334,7 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
         else
         {
             receiverState(r, v, Tm);
-            ekf_geom::backDate(r, v, Tm, dp_e, dv_e, r_e, v_e);
+            ekf_geom::backDate(r, v, Tm, dp_s, dv_e, r_e, v_e);
             ekf_geom::lineOfSight(mi, r_e, v_e, L);
         }
         T u_ned[3];

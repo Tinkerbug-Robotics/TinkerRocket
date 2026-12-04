@@ -1025,6 +1025,106 @@ TEST(RawGnssEKF, AnEpochFusedInPartsBetweenStepsLandsAtItsOwnTime)
         EXPECT_NEAR(parts.velNed()[i], truth.velNed()[i], 0.05);
 }
 
+TEST(RawGnssEKF, AVelocityCorrectionMovesTheEpochItBackDatesTo)
+{
+    // #1626 E5: the pseudorange row has the epoch's receiver move by
+    // dp - age dv when the state moves by dp, dv. The back-dated receiver
+    // (receiverEcefAt) does too, so the satellites after a correction see it
+    // where the row put it. It took the filter's past velocities, which no
+    // correction moves: it moved by dp alone, age x dv off.
+    for (const bool share : {false, true})
+    {
+        const double vel[3] = {30.0, -20.0, -50.0};
+        RawGnssEKFParams p = quietParams();
+        p.share_los = share;
+        RawGnssEKF<double> truth(p), f(p);
+        initLevel(truth, kLla0, vel);
+        const double v_err[3] = {vel[0] + 2.0, vel[1] - 2.0, vel[2] + 2.0};
+        initLevel(f, kLla0, v_err);
+        const auto sky = makeSky(kLla0);
+        Clock clk;
+        imuSecond(truth);
+        imuSecond(f);
+        clk.tick(1.0);
+        double r[3], v[3];
+        truth.receiverEcef(r, v);
+        const auto m = measure(sky, r, v, clk);
+        const int n = static_cast<int>(m.size());
+        const double age = 0.5;
+        imuSecond(f, nullptr, 100);           // the epoch reaches it 0.5 s late
+        RawGnssStats st;
+        ASSERT_TRUE(f.beginGnssRaw(m.data(), n, age, st));
+        double r0[3], v0[3], re0[3], ve0[3];
+        f.receiverEcef(r0, v0);
+        f.receiverEcefAt(age, re0, ve0);
+        f.updateGnssRawPart(m.data(), 0, 2, age, st);
+        ASSERT_EQ(st.used_rr, 2);
+        double r1[3], v1[3], re1[3], ve1[3];
+        f.receiverEcef(r1, v1);
+        f.receiverEcefAt(age, re1, ve1);
+        double dv = 0.0, want[3];
+        for (int a = 0; a < 3; ++a)
+        {
+            dv += (v1[a] - v0[a]) * (v1[a] - v0[a]);
+            want[a] = re0[a] + (r1[a] - r0[a]) - age * (v1[a] - v0[a]);
+        }
+        // the two Dopplers move it 0.69 m/s; the old back-dating 0.34 m off
+        EXPECT_GT(std::sqrt(dv), 0.3) << "share_los " << share;
+        EXPECT_LT(dist(re1, want), 1e-6) << "share_los " << share;
+    }
+}
+
+TEST(RawGnssEKF, ALateEpochWithAVelocityErrorLandsWhereItWouldOnTime)
+{
+    // One epoch, 2 m/s of velocity error on each axis: fused on time, or
+    // 0.5 s late at its own age. Each satellite's Doppler corrects the
+    // velocity; the later satellites take the epoch's receiver back by the
+    // velocity as corrected (#1626 E5), so the late epoch lands where the
+    // one on time does, carried 0.5 s by the IMU.
+    const double vel[3] = {30.0, -20.0, -50.0};
+    RawGnssEKFParams p = quietParams();
+    // the attitude and the IMU biases known: no correction to them for the
+    // half second to carry differently (a tilt the epoch put right on time
+    // turns the velocity over it, at g)
+    p.p0_att = p.p0_hdg = 1e-6;
+    p.p0_abias = p.p0_wbias = 1e-6;
+    RawGnssEKF<double> truth(p), on_time(p), late(p);
+    initLevel(truth, kLla0, vel);
+    const double v_err[3] = {vel[0] + 2.0, vel[1] - 2.0, vel[2] + 2.0};
+    double lla_err[3] = {kLla0[0] + 8.0 / 6.37e6, kLla0[1], kLla0[2] + 5.0};
+    initLevel(on_time, lla_err, v_err);
+    initLevel(late, lla_err, v_err);
+    const auto sky = makeSky(kLla0);
+    Clock clk;
+    imuSecond(truth);
+    imuSecond(on_time);
+    imuSecond(late);
+    clk.tick(1.0);
+    double r[3], v[3];
+    truth.receiverEcef(r, v);
+    const auto m = measure(sky, r, v, clk);
+    const int n = static_cast<int>(m.size());
+    const RawGnssStats so = on_time.updateGnssRaw(m.data(), n);
+    imuSecond(on_time, nullptr, 100);
+    imuSecond(late, nullptr, 100);
+    const RawGnssStats sl = late.updateGnssRaw(m.data(), n, 0.5);
+    imuSecond(truth, nullptr, 100);
+    EXPECT_EQ(so.used_pr, n);
+    EXPECT_EQ(sl.used_pr, n);
+    double rt[3], ro[3], rl[3];
+    ecefOf(truth, rt);
+    ecefOf(on_time, ro);
+    ecefOf(late, rl);
+    EXPECT_EQ(so.used_rr, n);
+    EXPECT_EQ(sl.used_rr, n);
+    // measured: 2.3 mm apart; 1.38 m with the epoch back-dated by the past
+    // velocities (1.28 m from the truth, the one on time 0.17 m)
+    EXPECT_LT(dist(rl, ro), 0.02);
+    EXPECT_LT(dist(rl, rt), 0.3);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(late.velNed()[i], on_time.velNed()[i], 0.005);
+}
+
 TEST(RawGnssEKF, PredictsADopplerThatLagsItsTag)
 {
     // 2 g of upward acceleration; the receiver reports the range rate 55.5 ms

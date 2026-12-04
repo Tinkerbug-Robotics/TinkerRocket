@@ -67,14 +67,16 @@ void bodyToNed(const T q[4], T C[3][3])
 
 // This epoch's receiver, age_s back: now less the history's displacement
 // since (NED, into ECEF by the present frame: beginGnssRaw's back-dating),
-// and the integration's excess to then. Corrections from here move it
-// (inject).
+// and the integration's excess as it stands. That displacement is the path's
+// own (historyChange), so the position taken back by it keeps the excess the
+// integration gathered since the epoch: the excess to set against it is
+// today's, not the epoch's (crEnds takes the change between two snapshots).
+// Corrections from here move it (inject).
 template <typename T>
 void RawGnssEKF<T>::crSnapshot(double age_s, const T dp_e[3])
 {
-    double r[3], v[3], Tm[3][3], ex[3];
+    double r[3], v[3], Tm[3][3];
     receiverState(r, v, Tm);
-    historyExcess(age_s, ex);
     for (int i = 0; i < 3; ++i)
     {
         double sp = 0.0;
@@ -82,44 +84,10 @@ void RawGnssEKF<T>::crSnapshot(double age_s, const T dp_e[3])
             sp += Tm[k][i] * static_cast<double>(dp_e[k]);
         cr_cur_.r[i] = r[i] - sp;
         cr_cur_.d_ned[i] = 0.0;
-        cr_cur_.ex[i] = cr_ex_[i] - ex[i];
+        cr_cur_.ex[i] = cr_ex_[i];
     }
     cr_cur_.t = t_ - age_s;
     cr_cur_.valid = true;
-}
-
-// The integration excess over the last tau: whole entries' and the part of
-// the one tau falls in after it (a step's excess grows as the square of its
-// time: (1 - w)^2 of it). Past the history: the last acceleration's.
-template <typename T>
-void RawGnssEKF<T>::historyExcess(double tau, double ex[3]) const
-{
-    for (int i = 0; i < 3; ++i)
-        ex[i] = 0.0;
-    if (tau <= 0.0)
-        return;
-    const double t0 = t_ - tau;
-    auto at = [&](int k) -> const Hist& { return hist_[(hhead_ + kHist - hn_ + k) % kHist]; };
-    if (hn_ > 1 && at(0).t <= t0 && at(hn_ - 1).t >= t_ - 1e-9)
-    {
-        double s[3] = {0.0, 0.0, 0.0};
-        for (int k = hn_ - 1; k > 0; --k)
-        {
-            const Hist& b = at(k);
-            const Hist& a = at(k - 1);
-            if (a.t <= t0)
-            {
-                const double w = b.t > a.t ? (t0 - a.t) / (b.t - a.t) : 0.0;
-                for (int i = 0; i < 3; ++i)
-                    ex[i] = s[i] + (1.0 - w) * (1.0 - w) * static_cast<double>(b.ex[i]);
-                return;
-            }
-            for (int i = 0; i < 3; ++i)
-                s[i] += static_cast<double>(b.ex[i]);
-        }
-    }
-    for (int i = 0; i < 3; ++i)
-        ex[i] = 0.5 * static_cast<double>(a_ned_[i]) * tau * tau;
 }
 
 // One carrier rate with the epoch's common rate c on the augmented state
@@ -1649,7 +1617,6 @@ void RawGnssEKF<T>::attExactBlocks(const T w_b[3], T dt, T Ra[3][3], T Ga[3][3])
 // Each member here, for both scalars (TR_RawGnssEKF.cpp instantiates the rest).
 #define TR_RAW_GNSS_CARRIER_INSTANTIATE(T)                                                                        \
     template void RawGnssEKF<T>::crSnapshot(double, const T[3]);                                                 \
-    template void RawGnssEKF<T>::historyExcess(double, double[3]) const;                                         \
     template int RawGnssEKF<T>::carrierUpdate(const int*, const T*, int, T, T, T, const T*, T[RawGnssEKF<T>::N], \
                                               T&, T*);                                                           \
     template void RawGnssEKF<T>::crEnds(const double[3][3], double[3], double[3]) const;                         \

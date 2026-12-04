@@ -1241,46 +1241,38 @@ template <typename T>
 void RawGnssEKF<T>::pushHistory(T dt, const T a_ned[3])
 {
     // the carrier's integration excess, this step's: a dt^2 / 2
-    const bool cr = p_.cr_mode != kCarrierOff;
-    T ex[3] = {};
-    if (cr)
+    if (p_.cr_mode != kCarrierOff)
         for (int i = 0; i < 3; ++i)
-        {
-            ex[i] = T(0.5) * a_ned[i] * dt * dt;
-            cr_ex_[i] += static_cast<double>(ex[i]);
-        }
+            cr_ex_[i] += static_cast<double>(T(0.5) * a_ned[i] * dt * dt);
     if (hn_ > 0 && (t_ - hopen_) < p_.hist_spacing_s)
     {
         Hist& e = hist_[(hhead_ + kHist - 1) % kHist];
         e.t = t_;
         for (int i = 0; i < 3; ++i)
-        {
             e.dv[i] += a_ned[i] * dt;
-            e.dp[i] += v_[i] * dt;
-        }
-        if (cr)
-            for (int i = 0; i < 3; ++i)
-                e.ex[i] += ex[i];
         return;
     }
     hopen_ = hn_ > 0 ? hist_[(hhead_ + kHist - 1) % kHist].t : t_ - static_cast<double>(dt);
     Hist& e = hist_[hhead_];
     e.t = t_;
     for (int i = 0; i < 3; ++i)
-    {
         e.dv[i] = a_ned[i] * dt;
-        e.dp[i] = v_[i] * dt;
-        e.ex[i] = ex[i];
-    }
     hhead_ = (hhead_ + 1) % kHist;
     if (hn_ < kHist)
         hn_++;
 }
 
-// v(now) - v(now - tau) and p(now) - p(now - tau), NED, from the IMU's own
-// increments (no filter corrections in them), interpolated within an entry
-// (tc_ekf.py velocity_change). Where the history does not reach back that
-// far: the last acceleration and the velocity times tau, and false.
+// v(now) - v(now - tau) and p(now) - p(now - tau), NED: the velocity change
+// from the IMU's own increments (no filter corrections in them), interpolated
+// within an entry (tc_ekf.py velocity_change); the displacement the velocity
+// as it stands less what the IMU added since each instant, each entry's
+// acceleration constant (as imuMotion builds its own). #1626 E5: the
+// displacement was the filter's past velocities times dt, so a velocity
+// correction earlier in the epoch (an earlier satellite's) moved the state
+// but not the epoch it was back-dated to, where the update's row (velocity's
+// +age u) has it move by -age dv: later satellites saw the epoch's receiver
+// age x the corrections off. Where the history does not reach back that far:
+// the last acceleration's, and false.
 template <typename T>
 bool RawGnssEKF<T>::historyChange(double tau, T dv[3], T dp[3]) const
 {
@@ -1292,32 +1284,40 @@ bool RawGnssEKF<T>::historyChange(double tau, T dv[3], T dp[3]) const
     auto at = [&](int k) -> const Hist& { return hist_[(hhead_ + kHist - hn_ + k) % kHist]; };
     if (hn_ > 1 && at(0).t <= t0 && at(hn_ - 1).t >= t_ - 1e-9)
     {
-        T sv[3] = {}, sp[3] = {};
+        // sv: the velocity the IMU added from each entry's start to now; D:
+        // its integral over [t0, now] (the velocity still to come at s, over
+        // an entry V after it plus its own d * (b.t - s) / len)
+        T sv[3] = {};
+        double D[3] = {0.0, 0.0, 0.0};
         for (int k = hn_ - 1; k > 0; --k)
         {
             const Hist& b = at(k);
             const Hist& a = at(k - 1);
-            if (a.t <= t0)
-            {
-                const T w = b.t > a.t ? T((t0 - a.t) / (b.t - a.t)) : T(0);
-                for (int i = 0; i < 3; ++i)
-                {
-                    dv[i] = sv[i] + (T(1) - w) * b.dv[i];
-                    dp[i] = sp[i] + (T(1) - w) * b.dp[i];
-                }
-                return true;
-            }
+            const bool last = a.t <= t0;
+            const double len = b.t - a.t;
+            const double seg = last ? b.t - t0 : len;
+            const T w = last && len > 0.0 ? T((t0 - a.t) / len) : T(0);
             for (int i = 0; i < 3; ++i)
             {
-                sv[i] += b.dv[i];
-                sp[i] += b.dp[i];
+                const T d = (T(1) - w) * b.dv[i];
+                D[i] += (static_cast<double>(sv[i]) + 0.5 * static_cast<double>(d)) * seg;
+                sv[i] += d;
+            }
+            if (last)
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    dv[i] = sv[i];
+                    dp[i] = T(static_cast<double>(v_[i]) * tau - D[i]);
+                }
+                return true;
             }
         }
     }
     for (int i = 0; i < 3; ++i)
     {
         dv[i] = a_ned_[i] * T(tau);
-        dp[i] = v_[i] * T(tau);
+        dp[i] = T(static_cast<double>(v_[i]) * tau - 0.5 * static_cast<double>(a_ned_[i]) * tau * tau);
     }
     return false;
 }
