@@ -788,7 +788,11 @@ private:
         fwd_t_us_ = k.t_us;
     }
 
-    static constexpr float kGravity = 9.807f;   // the raw filter's (gravity_wgs84 off: the flight filter's G_NOMINAL)
+    // The raw filter's constant gravity (gravity_wgs84 off). With it on (the
+    // SDR and PX1105R images) the filter's normal gravity is within 0.06 m/s^2
+    // of this below 10 km: under 2 cm/s over the longest forward (kTicks,
+    // 0.29 s), which each state the filter publishes starts again from.
+    static constexpr float kGravity = 9.807f;
 
     gnss_raw::ShadowLink* link_ = nullptr;
     gnss_raw::ShadowNav nav_ = {};

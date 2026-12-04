@@ -97,8 +97,22 @@ CapGovernor::Config RawGnssShadow::capGovConfig(const Config& c)
     return g;
 }
 
+RawGnssShadow::Config RawGnssShadow::withHistoryReach(const Config& c)
+{
+    Config r = c;
+    const RawGnssEKFParams& e = c.ekf;
+    const double back = std::max(c.max_epoch_age_s, c.epoch_job_max_s) + e.rr_lag_s + e.rr_pair_lag_s
+                      + e.rr_dyn_lag_s + e.rr_lag_l5_s + kHistoryReachSlackS;
+    // every entry but the newest spans hist_spacing_s or more, and the oldest
+    // entry's start is not kept: the ring reaches (kHist - 2) spacings
+    const double spacing = back / (RawGnssEKF<float>::kHist - 2);
+    if (r.ekf.hist_spacing_s < spacing)
+        r.ekf.hist_spacing_s = spacing;
+    return r;
+}
+
 RawGnssShadow::RawGnssShadow(const Config& cfg)
-    : cfg_(cfg), ekf_(cfg.ekf), stage_(stageConfig(cfg)), survey_(cfg.survey), satcheck_(cfg.sat_check),
+    : cfg_(withHistoryReach(cfg)), ekf_(cfg_.ekf), stage_(stageConfig(cfg)), survey_(cfg.survey), satcheck_(cfg.sat_check),
       fixcheck_(cfg.fix_check), level_gate_(cfg.level), fit_(cfg.heading_fit), gov_(capGovConfig(cfg))
 {
     // the turning body's allowances read the filter's rate; without them it

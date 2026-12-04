@@ -171,6 +171,30 @@ TEST(ImuMotion, IsRefusedOutsideTheHistory)
     EXPECT_TRUE(f.imuMotion(101.5, 102.0, dv, dp));
 }
 
+TEST(ImuMotion, TheHistoryReachesItsSpacingAtAnyStepRate)
+{
+    // #1626 E8: steps go into an entry until it spans hist_spacing_s, so an
+    // entry is the fewest whole steps that span it, and a step longer than
+    // the spacing is an entry of its own: the 128 entries reach back 126
+    // entries at the least, 128 at the most. They went in only while the
+    // entry stayed under the spacing: 1 and 2 ms steps gave 4 ms entries,
+    // 3 ms steps 3 ms entries (0.38 s), with 4.5 ms asked.
+    const double spacing = 0.0045;
+    const double acc[3] = {0.0, 0.0, -kG}, gyro[3] = {0.0, 0.0, 0.0};
+    for (const double step : {0.001, 0.002, 0.003, 0.005, 0.01})
+    {
+        RawGnssEKF<double> f = filterAt(100.0, spacing);
+        const int n = static_cast<int>(3.0 / step + 0.5);
+        for (int k = 0; k < n; ++k)
+            f.propagate(acc, gyro, step);
+        const double entry = std::ceil(spacing / step) * step;   // 5, 6, 6, 5 and 10 ms
+        const double t = f.time();
+        double dv[3], dp[3];
+        EXPECT_TRUE(f.imuMotion(t - 126.0 * entry, t, dv, dp)) << step;
+        EXPECT_FALSE(f.imuMotion(t - 128.0 * entry, t, dv, dp)) << step;
+    }
+}
+
 // ----------------------------------------------------------- SatJumpCheck
 
 TEST(SatJumpCheck, AClockStepAndAConsistentPositionErrorAreNotJumps)
