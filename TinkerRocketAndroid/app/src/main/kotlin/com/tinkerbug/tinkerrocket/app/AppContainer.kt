@@ -495,9 +495,10 @@ class UnitStore(app: Application) {
     private val prefs = app.getSharedPreferences("display_units", Context.MODE_PRIVATE)
 
     private val _system = kotlinx.coroutines.flow.MutableStateFlow(
-        when (prefs.getString("unitSystem", "metric")) {
-            "imperial" -> com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
-            else -> com.tinkerbug.tinkerrocket.session.UnitSystem.METRIC
+        // Feet until the user picks metric (iOS UnitSystem.current does the same).
+        when (prefs.getString("unitSystem", "imperial")) {
+            "metric" -> com.tinkerbug.tinkerrocket.session.UnitSystem.METRIC
+            else -> com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
         },
     )
     val system: kotlinx.coroutines.flow.StateFlow<com.tinkerbug.tinkerrocket.session.UnitSystem> =
