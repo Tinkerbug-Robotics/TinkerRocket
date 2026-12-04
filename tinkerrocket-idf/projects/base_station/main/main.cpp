@@ -164,6 +164,11 @@ static uint32_t lora_low_snr_drops = 0;
 // drifts from the BS default (forced to 0 at boot, see #136).
 static uint32_t lora_netid_mismatch_drops = 0;
 
+// Three-rocket limit: telemetry from a fourth live rocket, turned away whole
+// (no tracker entry, CSV row, BLE forward or focus) so the three followed keep
+// their state. Counted and logged so a missing rocket is attributable.
+static uint32_t lora_tracker_full_drops = 0;
+
 // #150 (Seam B finding): the counter is lifetime-cumulative, so the app's
 // mismatch banner keyed on "drops > 0" never cleared after the link healed.
 // Report drops over BLE only while they are RECENT — the banner then
@@ -1052,8 +1057,10 @@ static uint32_t hop_mode_resync_count_     = 0;
 static constexpr uint32_t HOP_DISABLE_DRAIN_MAX_MS = 1500;
 static uint32_t hop_disable_drain_deadline_ms = 0;
 
-// Per-rocket tracker (replaces single last_decoded for multi-rocket support)
-static constexpr int MAX_TRACKED_ROCKETS = 4;
+// Per-rocket tracker (replaces single last_decoded for multi-rocket support).
+// One rocket per transmit slot: a fourth would have no slot and collide with
+// the others, so it is turned away instead (findOrAllocRocket).
+static constexpr int MAX_TRACKED_ROCKETS = LORA_TX_SLOT_COUNT;   // 3
 
 // ==========================================================================
 // SECTION: Multi-rocket tracker
@@ -1181,35 +1188,42 @@ static void claimTrackerSlot(int i, uint8_t rid)
     tracked_rockets[i].last_seen_ms = millis();
 }
 
+static void buildRocketViews(bs_log_policy::RocketView out[MAX_TRACKED_ROCKETS]);
+
+/// The tracker entry a rocket not yet followed may take, or -1 when all three
+/// hold live rockets (bs_log_policy::replaceableIndex has the rule).
+static int replaceableTrackerSlot(uint32_t now_ms)
+{
+    bs_log_policy::RocketView views[MAX_TRACKED_ROCKETS];
+    buildRocketViews(views);
+    return bs_log_policy::replaceableIndex(views, MAX_TRACKED_ROCKETS, now_ms,
+                                           config::TRACKER_REPLACE_QUIET_MS,
+                                           config::LOG_INFLIGHT_SAFETY_MS);
+}
+
+/// May a packet from `rid` be followed? Yes if it is followed already or the
+/// tracker has an entry it may take; no for a fourth live rocket.
+static bool trackerAdmits(uint8_t rid)
+{
+    return slotOfRid(rid) >= 0 || replaceableTrackerSlot(millis()) >= 0;
+}
+
 /// Find or allocate a tracker slot for a given rocket_id.
-/// Returns index, or -1 if all slots full.
+/// Returns index, or -1 when the tracker is full of live rockets: the
+/// newcomer is turned away rather than a followed rocket evicted.
 static int findOrAllocRocket(uint8_t rid) {
-    int free_slot = -1;
-    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++) {
-        if (tracked_rockets[i].active && tracked_rockets[i].rocket_id == rid)
-            return i;
-        if (!tracked_rockets[i].active && free_slot < 0)
-            free_slot = i;
+    const int have = slotOfRid(rid);
+    if (have >= 0) return have;
+    const int idx = replaceableTrackerSlot(millis());
+    if (idx < 0) return -1;
+    if (tracked_rockets[idx].active) {
+        ESP_LOGW(TAG, "[RX] Tracker full: rocket %u (silent %lu s) replaced by rocket %u",
+                 (unsigned)tracked_rockets[idx].rocket_id,
+                 (unsigned long)((millis() - tracked_rockets[idx].last_seen_ms) / 1000),
+                 (unsigned)rid);
     }
-    if (free_slot >= 0) {
-        claimTrackerSlot(free_slot, rid);
-        return free_slot;
-    }
-    // All slots full — evict oldest.
-    //
-    // #902: this compared the absolute millis() timestamps with a raw `<`,
-    // which is not wrap-safe.  ~49.7 days after boot millis() wraps to 0, and
-    // for the whole window after that the FRESHEST rocket (a small post-wrap
-    // value) compares as the oldest and gets evicted, while a rocket last
-    // heard days ago (a huge pre-wrap value) is kept.  Compare AGE instead —
-    // `now - then` is correct across the wrap, which is the rule
-    // bs_log_policy.h already documents for exactly this reason.
-    const int oldest_idx = bs_log_policy::evictOldestIndex(
-        tracked_rockets, MAX_TRACKED_ROCKETS, millis());
-    ESP_LOGW(TAG, "[RX] Tracker full: rocket %u evicted for rocket %u",
-             (unsigned)tracked_rockets[oldest_idx].rocket_id, (unsigned)rid);
-    claimTrackerSlot(oldest_idx, rid);
-    return oldest_idx;
+    claimTrackerSlot(idx, rid);
+    return idx;
 }
 
 // Snapshot the tracked slots for the aggregate log-close / freq-lock
@@ -5808,6 +5822,21 @@ static void loop_bs()
                              (unsigned long)lora_netid_mismatch_drops);
                 }
             }
+            // Three-rocket limit: the tracker follows one rocket per transmit
+            // slot. A fourth live rocket is turned away here, before it can
+            // claim an entry, focus or a log row; it is followed once one of
+            // the three has gone quiet (bs_log_policy::replaceableIndex).
+            else if (!trackerAdmits(decoded.rocket_id))
+            {
+                lora_tracker_full_drops++;
+                if (lora_tracker_full_drops == 1 || lora_tracker_full_drops % 100 == 0)
+                {
+                    ESP_LOGW(TAG, "[RX] Drop: rocket %u, already following %d rockets "
+                                  "(%lu dropped)",
+                             (unsigned)decoded.rocket_id, MAX_TRACKED_ROCKETS,
+                             (unsigned long)lora_tracker_full_drops);
+                }
+            }
             else
             {
                 last_packet_ms = millis();  // netid-matched proof of life (#384)
@@ -6282,8 +6311,8 @@ static void loop_bs()
         // logging_active gate below — the lock outlives the log file, and a
         // lock that only decayed while a file happened to be open would be
         // the same bug in a smaller box.  Cheap enough to run unthrottled:
-        // buildRocketViews is 4 x 5 scalar copies (MAX_TRACKED_ROCKETS = 4)
-        // and each aggregate is at most 4 compares, against a loop_bs that
+        // buildRocketViews is 3 x 6 scalar copies (MAX_TRACKED_ROCKETS = 3)
+        // and each aggregate is at most 3 compares, against a loop_bs that
         // vTaskDelay(1)s at 1 kHz.
         // #835 item 6 residual: also CLEAR the underlying per-rocket latch
         // once its telemetry has gone stale, not just the aggregate.
