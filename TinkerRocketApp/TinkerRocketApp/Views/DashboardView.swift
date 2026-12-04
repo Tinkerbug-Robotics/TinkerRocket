@@ -115,7 +115,7 @@ struct DashboardView: View {
     @StateObject private var locationManager = LocationManager()
     @EnvironmentObject private var profileStore: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var activeSheet: DashboardSheet?
     /// The board whose "which rocket" prompt the user dismissed.
     @State private var dismissedWhichRocketFor: String?
@@ -2410,7 +2410,7 @@ struct IMURow: View {
     let decimals: Int
     // Acceleration rows convert to g in imperial; gyro (°/s) stays as-is.
     var isAcceleration: Bool = false
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     private var displayUnit: String {
         isAcceleration ? UnitFormatter.accelerationUnit(unitSystem) : unit
@@ -2863,7 +2863,7 @@ struct PyroChannelsView: View {
     static let unboundRelayPyroNote =
         "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them."
 
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var showPyroSheet = false
     @State private var editingChannel: Int = 1
     @State private var contTestChannel: Int = 0   // 0 = none, 1 = CH1, 2 = CH2
@@ -3063,7 +3063,7 @@ struct PyroConfigSheet: View {
     @EnvironmentObject var store: RocketProfileStore
     let channel: Int
     @Environment(\.dismiss) var dismiss
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var enabled: Bool = false
     // 0 = time after apogee, 1 = altitude on descent, 2 = time after launch,
@@ -3661,7 +3661,7 @@ struct SignalStrengthView: View {
     /// #390: true while the BS is live-tracking its focused rocket — the
     /// netid-drops line renders as info instead of a warning then.
     var trackingHealthy: Bool = false
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
         VStack(spacing: 10) {

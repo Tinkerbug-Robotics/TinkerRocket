@@ -27,7 +27,7 @@ struct PadCalibrationView: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject var store: RocketProfileStore
     @ObservedObject private var ionosphere = IonosphereStore.shared
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     /// The phone's side of a start, until the rocket's frames take over.
     private enum Start: Equatable {

@@ -143,7 +143,7 @@ struct FlightLogsView: View {
 
 struct FlightLogRow: View {
     let flight: CachedFlight
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
         HStack(spacing: 12) {

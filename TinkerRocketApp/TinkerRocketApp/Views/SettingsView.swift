@@ -77,7 +77,7 @@ private struct SettingsContent: View {
     // dashboard (front screen); this is read here only to show/edit the pyro
     // "altitude on descent" field in the chosen unit.  Display-layer only —
     // logs, exports, and the wire protocol stay SI.
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     // Editable string fields — parsed on focus loss, not per keystroke.
     @State private var sBias1 = ""

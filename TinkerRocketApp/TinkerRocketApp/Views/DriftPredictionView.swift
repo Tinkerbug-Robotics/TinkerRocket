@@ -17,7 +17,7 @@ import CoreLocation
 struct DriftPredictionView: View {
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var store: RocketProfileStore
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     /// The rocket last used here.
     @AppStorage("dp_rocketId") private var savedRocketId: String = ""
