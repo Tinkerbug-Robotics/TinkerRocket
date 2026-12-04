@@ -50,11 +50,24 @@
 // drift (about 30 s), exact samples give the line a provisional one from the
 // seconds it holds (a median of slopes, from kProvisionalBins seconds on),
 // so it does not run flat: an edge is good to microseconds, and a flat line
-// parts from them by the crystal's ppm every second (0.15 ms by the time it
-// is valid at the V9's 16 ppm). driftFitted() still waits for the blocks.
+// parts from them by the crystal's ppm every second (0.16 ms after 10 s at
+// the V9's 16 ppm). driftFitted() still waits for the blocks.
 // The LC86G's sentence stamps sit up to a poll above the line, which the
 // envelope is there to sort out, and a minute of them is too short for a
 // slope: it leaves exact_step_s at 0.
+//
+// The line answers once its seconds span Config::min_span_s, 4 s (#1626
+// T3). It used to wait 10 s, and after a flight computer reboot in flight
+// that left the raw filter without GNSS for those 10 s, a short flight's whole
+// boost and coast. A young line puts an instant a little later on the MCU
+// clock than a line through the whole log does. On the GNSS board's samples
+// from the 2026-11-21 flight, the line restarted at each second: 0.9 ms later
+// at the median and 1.2 ms at most in its first seconds, against 0.6 ms and
+// 0.85 ms in the seconds after it used to start answering, at 10 s.
+// From five seconds on it is the line it would have been anyway (the same
+// seconds held). 1PPS edges, exact to microseconds, are within the crystal's
+// drift over those few seconds. On the pad nothing moves, so a millisecond in
+// the epochs' MCU time changes nothing there.
 //
 // Pure and host-testable (tests_cpp/test_gnss_time_sync.cpp).
 #ifndef GNSS_TIME_SYNC_H
@@ -69,6 +82,8 @@ namespace lc86
 class GnssTimeSync
 {
 public:
+    static constexpr double kMinSpanS = 4.0;   // Config::min_span_s's default, s (#1626 T3: was 10)
+
     struct Config
     {
         // The receiver's delay from a GPS epoch to the last byte of that
@@ -80,6 +95,9 @@ public:
         // fitted, a sample this far off the line counts toward a step that
         // moves the history, s. 0: off.
         double exact_step_s = 0.0;
+        // History before answering: seconds spanning this much (valid(); see
+        // the top of this file), s.
+        double min_span_s = kMinSpanS;
     };
 
     static constexpr int    kBins       = 64;     // GPS seconds with samples: about a minute
@@ -87,7 +105,6 @@ public:
     static constexpr int    kStepCount  = 5;      // samples in a row off the line to restart
     static constexpr int    kExactStepCount = 3;  // exact samples in a row, one step apart, to move the history
     static constexpr int    kProvisionalBins = 5; // exact samples: seconds held before a provisional drift
-    static constexpr double kMinSpanS   = 10.0;   // history before answering, s
     static constexpr double kNearS      = 1.0e-3; // seconds this close to the line count as on it
     static constexpr int    kBlocks     = 60;     // drift baseline: 10 minutes of ...
     static constexpr double kBlockS     = 10.0;   // ... 10 s blocks
@@ -109,7 +126,7 @@ public:
     // (see the top of this file); false sets it aside.
     bool addSample(double gps_s, int64_t mcu_us, bool may_step_later = true);
 
-    // Enough history to answer: seconds spanning kMinSpanS.
+    // Enough history to answer: seconds spanning Config::min_span_s.
     bool valid() const;
 
     // The MCU time (us) of a GPS instant; the GPS time of an MCU instant.

@@ -256,6 +256,10 @@ struct Args
     // the gnss-sdr-dev board (--receiver sdr, a RAW_REPLAY_SDR build): its epochs placed by their arrivals with this
     // output delay taken off (GnssTimeSync's latency_s: uncalibrated, 0), and its marks obeyed unless kept
     double sdr_latency_ms = 0.0;
+    // the clock line's history before it answers, s, on the lines the replay builds itself (the board's, and the
+    // PX1105R's with --px-tag sync): the image's own (GnssTimeSync::kMinSpanS, 4 s) unless given; 10 places the
+    // epochs as the images before #1626 T3 did
+    double line_min_span_s = -1.0;
     bool sdr_keep_marked = false;
     bool sdr_raw_steps = false;      // an experiment: the board's clock steps left in its ranges (SdrRawEpoch.h)
     std::string sdr_gps_iono;        // --gps-iono a0,..,b3: a GPS Klobuchar set as the board's, for a log made before
@@ -429,6 +433,7 @@ void usage()
                  "  [--truth-t0-tow X]\n"
                  "  the mosaic-G5 (a RAW_REPLAY_MOSAIC build): [--receiver lc86g|mosaic|sdr|px1105r] [--cold-start] [--unaided]\n"
                  "  the gnss-sdr-dev board (--receiver sdr): [--sdr-latency-ms X] [--sdr-keep-marked] [--sdr-raw-steps]\n"
+                 "  the clock lines the replay builds (--receiver sdr; px1105r --px-tag sync): [--line-min-span-s X]\n"
                  "  [--gps-iono a0,a1,a2,a3,b0,b1,b2,b3|-]\n"
                  "  [--dv-imu-free-off 0|1]\n"
                  "  (px1105r: the PX1105R image -- the mosaic's design on the PX1105R's profile, flight profile and\n"
@@ -584,6 +589,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--px-seed-locks") a.px_seed_locks = std::atoi(val()) != 0;
         else if (k == "--cold-start") a.cold_start = true;
         else if (k == "--sdr-latency-ms") a.sdr_latency_ms = std::atof(val());
+        else if (k == "--line-min-span-s") a.line_min_span_s = std::atof(val());
         else if (k == "--sdr-keep-marked") a.sdr_keep_marked = true;
         else if (k == "--sdr-raw-steps") a.sdr_raw_steps = true;
         else if (k == "--gps-iono") a.sdr_gps_iono = val();
@@ -2501,6 +2507,8 @@ int main(int argc, char** argv)
     int sdr_late = 0;
     lc86::GnssTimeSync::Config sdr_tcfg;
     sdr_tcfg.latency_s = a.sdr_latency_ms * 1.0e-3;
+    if (a.line_min_span_s >= 0.0)
+        sdr_tcfg.min_span_s = a.line_min_span_s;
     std::unique_ptr<lc86::GnssTimeSync> sdr_linep(new lc86::GnssTimeSync(sdr_tcfg));
     lc86::GnssTimeSync& sdr_line = *sdr_linep;
     sdr_rtcm::WeekCarry sdr_week_carry;   // #1722: the week across its turn, as the driver carries it
@@ -2951,6 +2959,8 @@ int main(int argc, char** argv)
     rr::SkyTraqFeed::Config pcfg;
     pcfg.fuse_period_ms = fcfg.fuse_period_ms;
     pcfg.epoch_latency_s = a.px_latency_ms >= 0.0 ? a.px_latency_ms * 1.0e-3 : 0.0;
+    if (a.line_min_span_s >= 0.0)
+        pcfg.line_min_span_s = a.line_min_span_s;
     if (px && a.px_latency_ms < 0.0 && a.px_tag == "sync")
     {
         // a Beetle V2 log (#1771): its driver's line carried the delay its 1PPS measured, logged in each K line
