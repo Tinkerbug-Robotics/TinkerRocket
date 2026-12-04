@@ -2633,11 +2633,12 @@ static void initRailCurrentAdc()
 static constexpr uint32_t RAIL_AMPS_PERIOD_MS = 100;
 
 // CENJARS 11-01: the camera rail's running/dark verdict (cam_draw_policy.h),
-// for the FC's RunCam start. Written by the power sampler at each 10 Hz rail
+// for the FC's RunCam start, and since 2026-12-04 a GoPro's recording draw, for
+// the FC's GoPro start and stop. Written by the power sampler at each 10 Hz rail
 // read and read by the status serve, so it crosses tasks as one atomic byte
 // plus the read's time: a verdict older than CAM_DRAW_FRESH_MS (a stalled
 // sampler, an INA fault) is reported as not monitored rather than as stale.
-static CamDrawPolicy::Debounce cam_draw;
+static CamDrawPolicy::RailVerdict cam_draw;
 static std::atomic<uint8_t>  cam_draw_bits{0};   // OUT_STATUS_CAM_* bits
 static std::atomic<uint32_t> cam_draw_ms{0};     // millis() of the read behind them
 static constexpr uint32_t CAM_DRAW_FRESH_MS = 1000;
@@ -3025,8 +3026,9 @@ static bool commitPowerSample(float bus_v, float current_a)
         cam_draw.update(cam_a);
         cam_draw_ms.store(rail_now_ms, std::memory_order_relaxed);
         cam_draw_bits.store(
-            (uint8_t)((cam_draw.monitored() ? OUT_STATUS_CAM_MONITORED_BIT : 0) |
-                      (cam_draw.drawing()   ? OUT_STATUS_CAM_DRAWING_BIT   : 0)),
+            (uint8_t)((cam_draw.monitored()     ? OUT_STATUS_CAM_MONITORED_BIT : 0) |
+                      (cam_draw.drawing()       ? OUT_STATUS_CAM_DRAWING_BIT   : 0) |
+                      (cam_draw.recordingDraw() ? OUT_STATUS_CAM_REC_DRAW_BIT  : 0)),
             std::memory_order_release);
     }
     psi.cam_current   = cam_a;
@@ -4405,11 +4407,14 @@ static void queueOutStatusResponse(bool ready)
     // so this is additive on the wire.
     // CENJARS 11-01: bits 2-3 carry the camera rail's running/dark verdict for
     // the FC's RunCam start; an older FC reads `!= 0` and never sees them.
+    // 2026-12-04: bit 4, a GoPro's recording draw, for the FC's GoPro start
+    // and stop (gopro_close_policy.h).
     const uint8_t cam_bits = camDrawStatusBits(millis());
     uint8_t payload[OUT_STATUS_PAYLOAD_BYTES] = {
         outStatusByte(ready, boot_token_powered,
                       (cam_bits & OUT_STATUS_CAM_MONITORED_BIT) != 0,
-                      (cam_bits & OUT_STATUS_CAM_DRAWING_BIT) != 0),
+                      (cam_bits & OUT_STATUS_CAM_DRAWING_BIT) != 0,
+                      (cam_bits & OUT_STATUS_CAM_REC_DRAW_BIT) != 0),
         cmd, (cmd != 0U) ? cmd_serve_epoch : (uint8_t)0 };
     size_t frame_len = 0;
     if (!TR_I2C_Interface::packMessage(OUT_STATUS_RESPONSE,
@@ -12847,10 +12852,12 @@ static bool fcCameraEngagedNow()
 
 // Longest a power-off or an OTA reboot waits for the FC to close the camera's
 // file.  Both drop the FC rail, which is a hard power cut to the camera.  The
-// FC's GoPro stop can be held up to 3 s after a fresh start press, then a
-// 200 ms press and a 15 s finalize (a RunCam needs ~5.5 s), plus the
-// command's trip through the FC dispatch queue.
-static constexpr uint32_t POWER_OFF_CAMERA_WAIT_MS = 25000;
+// FC's GoPro stop can be held up to 3 s after a fresh start press, then keeps
+// the gate up until the camera is off its recording draw, at least 15 s after
+// the last press and at most 35 s from the stop (a RunCam needs ~5.5 s), plus
+// the command's trip through the FC dispatch queue.  Shared with the FC, which
+// static_asserts its stops fit (RocketComputerTypes.h).
+static constexpr uint32_t POWER_OFF_CAMERA_WAIT_MS = CAMERA_CLOSE_WAIT_MS;
 
 // A cmd-8 power-off waiting on the camera (see the cmd-8 handler).
 static bool     power_off_after_camera          = false;

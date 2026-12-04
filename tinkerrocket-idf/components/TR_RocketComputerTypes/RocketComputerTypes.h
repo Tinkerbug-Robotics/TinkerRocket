@@ -1206,6 +1206,21 @@ static constexpr uint8_t OUT_STATUS_TOKEN_POWERED_BIT = 0x02;
 // Never without READY, and DRAWING never without MONITORED.
 static constexpr uint8_t OUT_STATUS_CAM_MONITORED_BIT = 0x04;
 static constexpr uint8_t OUT_STATUS_CAM_DRAWING_BIT   = 0x08;
+// Bit 4 (2026-12-04): the camera rail draws what a GoPro draws while it
+// RECORDS (0.59-1.09 A in the logs, against 0.17-0.35 A booted and idle), for
+// the last half second. The FC closes its GoPro start and stop on it: a shutter
+// press is a toggle with no other feedback, so without this a missed press, or
+// a camera that was already recording, ran straight into the power cut. A
+// RunCam records at 0.10-0.32 A and never sets it. Never without DRAWING (so
+// never without MONITORED or READY); an older FC never sees it.
+static constexpr uint8_t OUT_STATUS_CAM_REC_DRAW_BIT  = 0x10;
+
+// The longest the OC holds a power-off or an OTA reboot for the FC to close
+// the camera's file. Either one drops the FC rail, which is a hard power cut to
+// the camera. Shared so the two ends cannot drift: the FC static_asserts that
+// its longest GoPro stop (gopro_close_policy.h worstCaseMs, about 38 s) and its
+// RunCam stop fit inside, with room for the command's trip to the FC.
+static constexpr uint32_t CAMERA_CLOSE_WAIT_MS = 42000;
 
 // Payload width of OUT_STATUS_RESPONSE: [status byte][pending cmd][serve epoch].
 //
@@ -1229,13 +1244,16 @@ static constexpr size_t OUT_STATUS_PAYLOAD_BYTES = 3;
 static constexpr size_t OUT_STATUS_FRAME_BYTES = 4 + 1 + 1 + OUT_STATUS_PAYLOAD_BYTES + 2;
 static inline uint8_t outStatusByte(bool ready, bool token_powered,
                                     bool cam_monitored = false,
-                                    bool cam_drawing = false)
+                                    bool cam_drawing = false,
+                                    bool cam_rec_draw = false)
 {
     if (!ready) return 0;
+    const bool drawing = cam_monitored && cam_drawing;
     return (uint8_t)(OUT_STATUS_READY_BIT |
                      (token_powered ? OUT_STATUS_TOKEN_POWERED_BIT : 0) |
                      (cam_monitored ? OUT_STATUS_CAM_MONITORED_BIT : 0) |
-                     ((cam_monitored && cam_drawing) ? OUT_STATUS_CAM_DRAWING_BIT : 0));
+                     (drawing ? OUT_STATUS_CAM_DRAWING_BIT : 0) |
+                     ((drawing && cam_rec_draw) ? OUT_STATUS_CAM_REC_DRAW_BIT : 0));
 }
 
 // ### Data Structures ###

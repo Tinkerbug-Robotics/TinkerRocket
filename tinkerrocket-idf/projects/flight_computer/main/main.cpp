@@ -63,6 +63,7 @@
 #include "pwr_hold_policy.h"     // #848: boot reconciliation decision table
 #include "boot_cue_policy.h"     // #1188: boot LED cue decision table
 #include "runcam_probe_policy.h" // CENJARS 11-01: the RunCam readiness probe never waits on the loop
+#include "gopro_close_policy.h"  // 2026-12-04: GoPro presses closed on the camera rail's current
 #include "pwr_hold_release_policy.h" // #1137 item 9: the LANDED hold-release test
 #include "sim_flight_policy.h"   // #1104: sim edge rule + latched dry-fire predicate (TR_Sensor_Collector_Sim)
 #include "oc_cmd_session_gate.h" // #1105: no replay of one-shot commands across an FC boot
@@ -855,14 +856,20 @@ static CameraStartPhase camera_start_phase = CameraStartPhase::Idle;
 // GoPro mode.  Latching the type at arm time makes that race structurally
 // impossible; cameraWindDown() handles the type edge itself.
 static uint8_t camera_seq_type = CAM_TYPE_NONE;
-// Did the GoPro start press actually go out?  A shutter press is a TOGGLE, so
-// a stop that presses without a start having pressed would START a recording
-// rather than end one.  Set when the start press is asserted, cleared when a
+// Is the GoPro assumed to be recording — did the start press go out, or did
+// the start see the camera begin recording on its own?  A shutter press is a
+// TOGGLE, so a stop that presses without either would START a recording
+// rather than end one.  It is what the stop goes by when the OC's rail
+// verdict is missing (gopro_close_policy.h, entry).  Set when the start press
+// is asserted or the start finds the camera recording, cleared when a
 // sequence is armed or abandoned.
 static bool gopro_start_pressed = false;
 // When the start press was released — the stop press waits until
 // GOPRO_MIN_RECORD_MS after it (config.h).
 static uint32_t gopro_start_released_ms = 0;
+// 2026-12-04: the GoPro stop's close — presses, the settle, the cap — closed
+// on the OC's recording-draw verdict (gopro_close_policy.h).
+static GoProClosePolicy::Close gopro_close;
 static uint32_t camera_start_due_ms = 0;
 static uint32_t camera_start_power_ms = 0;       // when RUNCAM_PWR_PIN went high
 static uint32_t camera_probe_deadline_ms = 0;    // stop polling, record blind
@@ -1326,9 +1333,11 @@ static BootCuePolicy::Cue boot_cue_active = BootCuePolicy::Cue::None;
 // CENJARS 11-01: the OC's camera-rail verdict (OUT_STATUS_CAM_*_BIT) from the
 // last status poll, and when it landed. serviceCameraStart() judges a RunCam
 // that never answers by it: running -> record blind, dark -> power-cycle
-// (runcam_probe_policy.h, silentAction).
+// (runcam_probe_policy.h, silentAction). 2026-12-04: and a GoPro's recording
+// draw, which the GoPro start and stop close on (gopro_close_policy.h).
 static bool     oc_cam_monitored = false;
 static bool     oc_cam_drawing   = false;
+static bool     oc_cam_rec_draw  = false;
 static bool     oc_cam_seen      = false;
 static uint32_t oc_cam_ms        = 0;
 
@@ -1336,6 +1345,7 @@ static inline void noteOcCamBits(uint8_t status, uint32_t now_ms)
 {
     oc_cam_monitored = (status & OUT_STATUS_CAM_MONITORED_BIT) != 0;
     oc_cam_drawing   = oc_cam_monitored && (status & OUT_STATUS_CAM_DRAWING_BIT) != 0;
+    oc_cam_rec_draw  = oc_cam_drawing && (status & OUT_STATUS_CAM_REC_DRAW_BIT) != 0;
     oc_cam_seen      = true;
     oc_cam_ms        = now_ms;
 }
@@ -6834,6 +6844,51 @@ static void runcamUartAttach()
                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
 }
 
+// ── GoPro presses closed on the camera rail (gopro_close_policy.h) ──
+static constexpr GoProClosePolicy::Timing kGoProClose = {
+    config::GOPRO_FINALIZE_MS,      // floor after the last press
+    config::GOPRO_CLOSE_SETTLE_MS,  // off the recording draw this long
+    config::GOPRO_REPRESS_MS,       // still recording: press again
+    config::GOPRO_CLOSE_CAP_MS,     // power off whatever the camera does
+    config::GOPRO_MAX_STOP_PRESSES,
+};
+// How often the GoPro start's decide window and the stop's close look at the
+// verdict.  The OC's verdict moves at most every 250 ms poll.
+static constexpr uint32_t kGoProPollMs = 100;
+// The longest a due GoPro stop keeps the gate up, with room for the poll
+// cadence.  The OC's power-off / OTA hold (CAMERA_CLOSE_WAIT_MS) must outlast
+// it plus the command's trip here, or it cuts the rail under a closing file;
+// the RunCam stop (resends then RUNCAM_FINALIZE_MS) must fit as well.
+static constexpr uint32_t kCameraStopWorstMs =
+    GoProClosePolicy::worstCaseMs(config::GOPRO_MIN_RECORD_MS, config::GOPRO_STOP_PULSE_MS,
+                                  kGoProClose) + 2U * kGoProPollMs;
+static_assert(kCameraStopWorstMs + 2000U <= CAMERA_CLOSE_WAIT_MS,
+              "the OC's camera hold must outlast the FC's longest GoPro stop");
+static_assert((uint32_t)config::RUNCAM_STOP_RESENDS * config::RUNCAM_RECORD_RESEND_MS +
+                  config::RUNCAM_RECORD_RESEND_MS + config::RUNCAM_FINALIZE_MS + 2000U
+                  <= CAMERA_CLOSE_WAIT_MS,
+              "the OC's camera hold must outlast the FC's RunCam stop");
+
+// What the OC's rail monitor says about the camera right now.  Stale after
+// RunCamProbePolicy::kCamVerdictMaxAgeMs (six lost polls), and then Unknown:
+// every GoPro decision falls back to the open-loop one.
+static GoProClosePolicy::Draw goproDraw(uint32_t now_ms)
+{
+    return GoProClosePolicy::drawOf(
+        RunCamProbePolicy::camVerdictFresh(oc_cam_seen, oc_cam_ms, now_ms),
+        oc_cam_monitored, oc_cam_rec_draw);
+}
+
+static const char* goproDrawName(GoProClosePolicy::Draw d)
+{
+    switch (d)
+    {
+    case GoProClosePolicy::Draw::Recording: return "recording draw";
+    case GoProClosePolicy::Draw::Idle:      return "not recording";
+    default:                                return "no rail verdict";
+    }
+}
+
 // ── Generic camera start/stop (dispatches based on runtime_camera_type) ──
 static void cameraStart(uint32_t now_ms)
 {
@@ -6858,8 +6913,10 @@ static void cameraStart(uint32_t now_ms)
         camera_start_power_ms = now_ms;
         camera_start_phase = CameraStartPhase::GoProSettle;
         camera_start_due_ms = now_ms + config::GOPRO_GATE_SETTLE_MS;
-        ESP_LOGI(TAG, "Camera START (GoPro) — gate ON, shutter press in %lu ms",
-                 (unsigned long)config::GOPRO_BOOT_MS);
+        ESP_LOGI(TAG, "Camera START (GoPro) — gate ON, shutter press from %lu ms "
+                      "(up to %lu ms if the camera may start by itself)",
+                 (unsigned long)config::GOPRO_BOOT_MS,
+                 (unsigned long)config::GOPRO_AUTO_START_WAIT_MS);
     }
     else if (runtime_camera_type == CAM_TYPE_RUNCAM)
     {
@@ -6955,11 +7012,10 @@ static inline void serviceCameraStop(uint32_t now_ms)
     {
         if (camera_seq_type == CAM_TYPE_GOPRO)
         {
-            // Nothing to press if the gate never came up, or if the start
-            // press never went out — pressing now would START a recording
-            // instead of ending one.  Fall through to the tidy-up so nothing
-            // is left latched on either way.
-            if (!camera_gate_on || !gopro_start_pressed)
+            GoProClosePolicy::begin(gopro_close, now_ms);
+            // Nothing to press if the gate never came up.  Fall through to the
+            // tidy-up so nothing is left latched.
+            if (!camera_gate_on)
             {
                 camera_stop_phase = CameraStopPhase::GoProFinalize;
                 camera_stop_due_ms = now_ms;
@@ -6968,16 +7024,31 @@ static inline void serviceCameraStop(uint32_t now_ms)
             // Too soon after the start press and the camera may swallow this
             // one — hold it back (config.h, GOPRO_MIN_RECORD_MS).
             const uint32_t since_start = now_ms - gopro_start_released_ms;
-            if (since_start < config::GOPRO_MIN_RECORD_MS)
+            if (gopro_start_pressed && since_start < config::GOPRO_MIN_RECORD_MS)
             {
                 camera_stop_due_ms = gopro_start_released_ms + config::GOPRO_MIN_RECORD_MS;
                 ESP_LOGI(TAG, "GoPro stop press held %lu ms — too soon after the start press",
                          (unsigned long)(config::GOPRO_MIN_RECORD_MS - since_start));
                 return;
             }
+            // Press only a camera that is recording (gopro_close_policy.h,
+            // entry): pressing an idle one would START a recording into the
+            // power cut.  Recording draw -> press; idle -> no press; no
+            // verdict -> press if the start pressed or saw it recording.
+            const GoProClosePolicy::Draw d = goproDraw(now_ms);
+            if (GoProClosePolicy::entry(d, gopro_start_pressed) ==
+                GoProClosePolicy::Entry::NoPress)
+            {
+                ESP_LOGI(TAG, "GoPro stop: no stop press — camera %s%s",
+                         goproDrawName(d),
+                         gopro_start_pressed ? "" : ", no start press went out");
+                camera_stop_phase = CameraStopPhase::GoProFinalize;
+                camera_stop_due_ms = now_ms;
+                return;
+            }
             goproShutterAssert();
-            ESP_LOGI(TAG, "GoPro stop press asserted (%u ms)",
-                     (unsigned)config::GOPRO_STOP_PULSE_MS);
+            ESP_LOGI(TAG, "GoPro stop press asserted (%u ms, %s)",
+                     (unsigned)config::GOPRO_STOP_PULSE_MS, goproDrawName(d));
             camera_stop_phase = CameraStopPhase::GoProStopPress;
             camera_stop_due_ms = now_ms + config::GOPRO_STOP_PULSE_MS;
         }
@@ -7019,19 +7090,61 @@ static inline void serviceCameraStop(uint32_t now_ms)
     else if (camera_stop_phase == CameraStopPhase::GoProStopPress)
     {
         goproShutterRelease();
-        ESP_LOGI(TAG, "GoPro stop press released — power-off in %lu ms (file finalize)",
-                 (unsigned long)config::GOPRO_FINALIZE_MS);
+        GoProClosePolicy::notePress(gopro_close, now_ms);
+        ESP_LOGI(TAG, "GoPro stop press %u released — power-off once the camera is off its "
+                      "recording draw, at least %lu ms from now (file finalize)",
+                 (unsigned)gopro_close.presses, (unsigned long)config::GOPRO_FINALIZE_MS);
         camera_stop_phase = CameraStopPhase::GoProFinalize;
-        camera_stop_due_ms = now_ms + config::GOPRO_FINALIZE_MS;
+        camera_stop_due_ms = now_ms + kGoProPollMs;
     }
     else if (camera_stop_phase == CameraStopPhase::GoProFinalize)
     {
+        // Keep the gate up until the camera has closed its file
+        // (gopro_close_policy.h, step): off its recording draw for
+        // GOPRO_CLOSE_SETTLE_MS and GOPRO_FINALIZE_MS after the last press;
+        // a press that did not take is pressed again; GOPRO_CLOSE_CAP_MS from
+        // the stop it goes regardless.  With no verdict: GOPRO_FINALIZE_MS
+        // after the last press, as before.  A gate already off needs nothing.
+        const GoProClosePolicy::Draw d = goproDraw(now_ms);
+        GoProClosePolicy::Reason why = GoProClosePolicy::Reason::Blind;
+        const GoProClosePolicy::Step st = camera_gate_on
+            ? GoProClosePolicy::step(gopro_close, d, now_ms, kGoProClose, &why)
+            : GoProClosePolicy::Step::PowerOff;
+        if (st == GoProClosePolicy::Step::Hold)
+        {
+            camera_stop_due_ms = now_ms + kGoProPollMs;
+            return;
+        }
+        if (st == GoProClosePolicy::Step::Press)
+        {
+            goproShutterAssert();
+            ESP_LOGW(TAG, "GoPro still at recording draw %lu ms after the %s — stop press %u",
+                     (unsigned long)(now_ms - gopro_close.last_press_ms),
+                     gopro_close.presses ? "last stop press" : "stop",
+                     (unsigned)(gopro_close.presses + 1U));
+            camera_stop_phase = CameraStopPhase::GoProStopPress;
+            camera_stop_due_ms = now_ms + config::GOPRO_STOP_PULSE_MS;
+            return;
+        }
+        if (why == GoProClosePolicy::Reason::Cap && d == GoProClosePolicy::Draw::Recording)
+            ESP_LOGE(TAG, "GoPro STILL at recording draw %lu ms after the stop (%u press%s) "
+                          "— powering off anyway; its file will not be closed",
+                     (unsigned long)(now_ms - gopro_close.start_ms),
+                     (unsigned)gopro_close.presses, gopro_close.presses == 1 ? "" : "es");
         // Park BEFORE the gate drops — the instant Q3 opens, the camera side
         // of this line floats toward VBATT and the pad must already be a
         // pull-less input (config.h).
+        const bool gate_was_on = camera_gate_on;  // for the log: cameraGateSet clears it
         goproShutterPark();
         cameraGateSet(false);
-        ESP_LOGI(TAG, "Camera STOP (GoPro) — powered off, shutter parked");
+        ESP_LOGI(TAG, "Camera STOP (GoPro) — powered off, shutter parked (%s, %lu ms "
+                      "after the stop, %u press%s)",
+                 !gate_was_on                            ? "gate was off"
+                 : why == GoProClosePolicy::Reason::Closed ? "camera off its recording draw"
+                 : why == GoProClosePolicy::Reason::Cap    ? "close cap"
+                                                           : "no rail verdict: fixed finalize",
+                 (unsigned long)(now_ms - gopro_close.start_ms),
+                 (unsigned)gopro_close.presses, gopro_close.presses == 1 ? "" : "es");
         camera_recording = false;
         camera_stop_resends_left = 0;   // #1153
         camera_stop_finalizing   = false;  // #1153
@@ -7059,6 +7172,14 @@ static inline void serviceCameraStop(uint32_t now_ms)
             return;
         }
         camera_stop_finalizing = false;
+        // A RunCam records at 0.10-0.32 A and never reaches a GoPro's
+        // recording draw.  A rail still at it is a GoPro run as a RunCam
+        // (Rolly Polly V on 11-21): STOP_RECORDING meant nothing to it, so it
+        // is recording, and this cut leaves its file without an index.
+        if (goproDraw(now_ms) == GoProClosePolicy::Draw::Recording)
+            ESP_LOGE(TAG, "Camera STOP (RunCam): the rail still draws a GoPro's recording "
+                          "current — the camera is recording and loses power now. If it is "
+                          "a GoPro, set the camera type to GoPro.");
         runcamUartPark();  // park first: unpowered camera, nothing may feed it
         cameraGateSet(false);
         ESP_LOGI(TAG, "Camera STOP (RunCam) — powered off, pins parked");
@@ -7151,19 +7272,42 @@ static inline void serviceCameraStart(uint32_t now_ms)
         {
             goproShutterClaim();
             camera_start_phase = CameraStartPhase::GoProBoot;
-            camera_start_due_ms = now_ms +
-                ((config::GOPRO_BOOT_MS > config::GOPRO_GATE_SETTLE_MS)
-                     ? (config::GOPRO_BOOT_MS - config::GOPRO_GATE_SETTLE_MS)
-                     : 0U);
+            camera_start_due_ms = now_ms;
             return;
         }
         if (camera_start_phase == CameraStartPhase::GoProBoot)
         {
+            // Watch the rail until the press is due (gopro_close_policy.h,
+            // startStep): a camera that starts recording on its own is never
+            // pressed, since the press would stop it; an idle one is pressed
+            // once it has had GOPRO_AUTO_START_WAIT_MS to start by itself;
+            // with no verdict the press goes out at GOPRO_BOOT_MS as before.
+            const GoProClosePolicy::Draw d = goproDraw(now_ms);
+            const uint32_t since_gate = now_ms - camera_start_power_ms;
+            const GoProClosePolicy::StartStep st = GoProClosePolicy::startStep(
+                d, since_gate, config::GOPRO_BOOT_MS, config::GOPRO_AUTO_START_WAIT_MS);
+            if (st == GoProClosePolicy::StartStep::Wait)
+            {
+                camera_start_due_ms = now_ms + kGoProPollMs;
+                return;
+            }
+            if (st == GoProClosePolicy::StartStep::AlreadyRecording)
+            {
+                // Recording assumed from here, for a stop that loses the
+                // verdict; the stop's hold-back counts from now.
+                gopro_start_pressed = true;
+                gopro_start_released_ms = now_ms;
+                ESP_LOGI(TAG, "GoPro recording on its own %lu ms after gate ON (rail at "
+                              "recording draw) — no start press, it would stop the camera",
+                         (unsigned long)since_gate);
+                camera_start_phase = CameraStartPhase::Idle;
+                return;
+            }
             goproShutterAssert();
             gopro_start_pressed = true;
-            ESP_LOGI(TAG, "GoPro start press asserted %lu ms after gate ON (%u ms wide)",
-                     (unsigned long)(now_ms - camera_start_power_ms),
-                     (unsigned)config::GOPRO_PULSE_MS);
+            ESP_LOGI(TAG, "GoPro start press asserted %lu ms after gate ON (%u ms wide, %s)",
+                     (unsigned long)since_gate,
+                     (unsigned)config::GOPRO_PULSE_MS, goproDrawName(d));
             camera_start_phase = CameraStartPhase::GoProPressStart;
             camera_start_due_ms = now_ms + config::GOPRO_PULSE_MS;
             return;
@@ -10953,12 +11097,14 @@ static void fcOtaHandleFinish()
             sendOtaRelayStatusRobust(OTA_RELAY_READY_TO_BOOT, 0,
                                      (uint32_t)fc_ota_receiver.bytesWritten());
             // Normally long finished — the stop started at BEGIN.
-            // Bounded: finalize plus the start-press hold-back and
-            // a margin, never forever.
+            // Bounded: the longest stop (hold-back, close cap, a
+            // press) and a margin, never forever.  This loop does
+            // not poll the OC, so the rail verdict goes stale and a
+            // GoPro stop still running here finishes on the fixed
+            // finalize (gopro_close_policy.h).
             const uint32_t cam_wait_start = time_ms();
             while (cameraStopInProgress() &&
-                   time_ms() - cam_wait_start <
-                       config::GOPRO_FINALIZE_MS + config::GOPRO_MIN_RECORD_MS + 2000U)
+                   time_ms() - cam_wait_start < kCameraStopWorstMs + 2000U)
             {
                 serviceCameraStop(time_ms());
                 esp_task_wdt_reset();

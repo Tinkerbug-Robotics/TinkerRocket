@@ -121,3 +121,135 @@ TEST(CamDrawPolicy, GtvWhitePadSequence)
         EXPECT_EQ(d.drawing(), s.want) << s.amps << " A";
     }
 }
+
+// ── Recording draw (2026-12-04) ──
+// A GoPro's recording draw, for the FC's GoPro start and stop
+// (flight_computer/main/gopro_close_policy.h). Pins the band against the
+// logged levels and Rolly Polly V's 11-21 trace, and that it never claims a
+// RunCam, or anything the running verdict does not, is recording.
+
+using CamDrawPolicy::RailVerdict;
+
+namespace {
+
+void feed(RailVerdict& v, float amps, int n)
+{
+    for (int i = 0; i < n; ++i) v.update(amps);
+}
+
+}  // namespace
+
+TEST(CamDrawPolicyRecording, BandSitsBetweenGoProIdleAndRecording)
+{
+    // GoPro booted and idle, and every RunCam level: never recording draw,
+    // even with the monitor's +13 % gain spread.
+    for (float a : {0.085f, 0.101f, 0.140f, 0.225f, 0.321f,   // RunCam
+                    0.167f, 0.214f, 0.252f, 0.35f})           // GoPro idle (11-21: 0.17-0.25)
+    {
+        for (float g : {0.87f, 1.0f, 1.13f})
+        {
+            RailVerdict v;
+            feed(v, a * g, 50);
+            EXPECT_TRUE(v.drawing()) << a * g << " A";
+            EXPECT_FALSE(v.recordingDraw()) << a * g << " A";
+        }
+    }
+    // GoPro recording (logs 0.59-1.09 A; 11-21 0.67-1.19 A), at -13 % too.
+    for (float a : {0.59f, 0.67f, 0.909f, 1.081f, 1.19f})
+    {
+        for (float g : {0.87f, 1.0f, 1.13f})
+        {
+            RailVerdict v;
+            feed(v, a * g, kReads);
+            EXPECT_TRUE(v.recordingDraw()) << a * g << " A";
+        }
+    }
+}
+
+TEST(CamDrawPolicyRecording, NeedsHalfASecondEachWay)
+{
+    RailVerdict v;
+    feed(v, 0.2f, 20);
+    feed(v, 0.95f, kReads - 1);
+    EXPECT_FALSE(v.recordingDraw());
+    v.update(0.95f);
+    EXPECT_TRUE(v.recordingDraw());
+    feed(v, 0.25f, kReads - 1);
+    EXPECT_TRUE(v.recordingDraw());   // one read short of a stop
+    v.update(0.25f);
+    EXPECT_FALSE(v.recordingDraw());
+    EXPECT_TRUE(v.drawing());         // stopped, still powered
+}
+
+TEST(CamDrawPolicyRecording, HysteresisBandHoldsTheVerdict)
+{
+    RailVerdict rec;
+    feed(rec, 0.95f, kReads);
+    feed(rec, 0.45f, 50);             // between off (0.42) and on (0.48)
+    EXPECT_TRUE(rec.recordingDraw());
+
+    RailVerdict idle;
+    feed(idle, 0.25f, kReads);
+    feed(idle, 0.45f, 50);
+    EXPECT_FALSE(idle.recordingDraw());
+}
+
+TEST(CamDrawPolicyRecording, NeverWithoutTheRunningVerdict)
+{
+    // A camera that goes from dark straight to a recording level earns the
+    // running verdict in the same half second, never after recording draw.
+    RailVerdict v;
+    feed(v, 0.0f, 20);
+    for (int i = 0; i < 2 * kReads; ++i)
+    {
+        v.update(0.95f);
+        EXPECT_TRUE(!v.recordingDraw() || v.drawing());
+    }
+    EXPECT_TRUE(v.recordingDraw());
+    // An unreadable monitor drops both at once: unknown, never "not recording".
+    v.update(NAN);
+    EXPECT_FALSE(v.monitored());
+    EXPECT_FALSE(v.drawing());
+    EXPECT_FALSE(v.recordingDraw());
+}
+
+TEST(CamDrawPolicyRecording, RollyPollyV_2026_11_21)
+{
+    // The base station's cam_a on 11-21 (one new value every 3 s, held), at the
+    // 10 Hz the OC reads: gate on at T-36 s, idle, recording from T-30 s to the
+    // landing; then the stop leaves it idle before the gate goes.
+    struct Seg { float amps; int reads; bool drawing; bool rec; };
+    const std::vector<Seg> segs = {
+        {0.000f, 30, false, false},   // gate off
+        {0.167f, 30, true,  false},   // T-36: booted, idle
+        {0.214f, 30, true,  false},   // T-33
+        {1.081f, 30, true,  true},    // T-30: recording
+        {0.976f, 30, true,  true},
+        {1.167f, 30, true,  true},    // landed
+        {0.250f, 30, true,  false},   // a stop that took
+        {0.000f, 30, false, false},   // gate off
+    };
+    RailVerdict v;
+    for (const Seg& s : segs)
+    {
+        feed(v, s.amps, s.reads);
+        EXPECT_EQ(v.drawing(), s.drawing) << s.amps << " A";
+        EXPECT_EQ(v.recordingDraw(), s.rec) << s.amps << " A";
+    }
+}
+
+TEST(CamDrawPolicyRecording, RunningVerdictIsUnchanged)
+{
+    // RailVerdict's running verdict is the Debounce of old, read for read.
+    Debounce d;
+    RailVerdict v;
+    const float trace[] = {0.0f, 0.04f, 0.06f, 0.06f, 0.06f, 0.06f, 0.06f, 0.02f, 0.9f,
+                           NAN,  0.2f,  0.2f,  0.2f,  0.2f,  0.2f,  0.01f, 0.01f};
+    for (float a : trace)
+    {
+        d.update(a);
+        v.update(a);
+        EXPECT_EQ(d.monitored(), v.monitored());
+        EXPECT_EQ(d.drawing(), v.drawing());
+    }
+}
