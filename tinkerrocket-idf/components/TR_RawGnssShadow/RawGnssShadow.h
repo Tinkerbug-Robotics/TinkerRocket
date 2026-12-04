@@ -576,7 +576,8 @@ public:
                                           // latency_s, uncalibrated: 0)
         double   max_epoch_age_s = 0.6;   // later than this an epoch is dropped
         double   epoch_slice_us  = 0.0;   // the navigation filter: an epoch's work at most this long a step (0: at once)
-        double   epoch_job_max_s = 0.3;   //   but all of it once the epoch is this old (the IMU history is 0.5 s)
+        double   epoch_job_max_s = 0.3;   //   but all of it once the epoch is this old (the IMU history
+                                          //   reaches past both: withHistoryReach)
         double   log_period_s    = 0.1;   // RAW_GNSS_EKF_MSG at 10 Hz
         double   min_step_s      = 0.04;  // the filter steps at most this often (25 Hz), on
                                           // the mean of the ticks since; 0 = every tick
@@ -1115,6 +1116,20 @@ public:
     explicit RawGnssShadow(const Config& cfg);
     // What a GNSS task's stage builds with, for a shadow with this config.
     static RawGnssMeasStage::Config stageConfig(const Config& c);
+    // #1626 E8: c with the filter's IMU history spaced (hist_spacing_s) to
+    // reach back past the oldest instant an epoch's work asks of it, at any
+    // step rate: the later of max_epoch_age_s and epoch_job_max_s, the
+    // Dopplers' lags on top (rr_lag_s, rr_pair_lag_s, rr_dyn_lag_s,
+    // rr_lag_l5_s), and kHistoryReachSlackS for the step that passes the
+    // limit. The shadow runs on this. A step as long as the spacing is an
+    // entry of its own, so the shadow's 40 ms steps and the navigation
+    // filter's 10 ms are as they were: of the images' sets only the LC86G's
+    // raises it (to 5.6 ms; the mosaic's, the SDR's and the PX1105R's need
+    // under 4). A filter stepping on every tick (min_step_s 0) at 200 Hz
+    // reached 0.64 s, short of the 0.66 s an LC86G epoch's Doppler can be
+    // back-dated.
+    static constexpr double kHistoryReachSlackS = 0.05;
+    static Config withHistoryReach(const Config& c);
     // The most an antenna up to axial_m along the nose and radial_m across it
     // can move against the IMU while the body turns at rate_rps, of which
     // across_rps across the nose (m/s): |omega x r| <= axial |omega across|

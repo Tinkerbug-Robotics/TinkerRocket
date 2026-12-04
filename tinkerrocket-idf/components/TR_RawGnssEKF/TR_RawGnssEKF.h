@@ -43,10 +43,12 @@
 //
 // An epoch can be applied after its time (it reaches the flight computer
 // 0.1-0.25 s late): age_s says how long ago it was, and the receiver is
-// taken back by the IMU's own velocity increments since (a ring of them,
-// ~0.5 s). The Doppler is the range rate rr_lag_s before the epoch's tag
-// (55.5 ms on the LC86G), predicted the same way; an epoch whose Dopplers are
-// pairs' means (setRrPaired) has them rr_pair_lag_s further back.
+// taken back by the IMU's own velocity increments since (a ring of 128
+// entries, one a step at the navigation filter's 10 ms: 1.27 s;
+// RawGnssShadow spaces it to reach its oldest epoch). The Doppler is the
+// range rate rr_lag_s before the epoch's tag (55.5 ms on the LC86G),
+// predicted the same way; an epoch whose Dopplers are pairs' means
+// (setRrPaired) has them rr_pair_lag_s further back.
 //
 // The carrier range rate (RawMeas has_cr: a satellite's carrier phase range
 // over the interval since its epoch before, RawMeasBuilder), after the
@@ -352,10 +354,14 @@ struct RawGnssEKFParams
     double p0_pos = 10.0, p0_vel = 1.0, p0_att = 0.34906, p0_hdg = 0.5;
     double p0_abias = 0.981, p0_wbias = 0.01745;
     double p0_clk_bias = 30.0, p0_clk_drift = 5.0, p0_isb = 30.0;
-    // Gravity: the flight filter's constant 9.807, or WGS84 normal gravity
+    // Gravity: a constant 9.807 (GpsInsEKF's G_NOMINAL; GpsInsEKF itself has
+    // run WGS84 normal gravity since #1530), or WGS84 normal gravity
     bool   gravity_wgs84  = false;
-    // The velocity-increment history keeps an entry per this much time, s
-    // (128 entries: 0.5 s at 4 ms; at a 200 Hz IMU, every sample)
+    // The velocity-increment history: steps go into one entry until it spans
+    // at least this much time, s, so the 128 entries reach back at least 126
+    // of it (0.5 s at 4 ms). A step this long or longer is an entry of its
+    // own: at the navigation filter's 10 ms steps the ring reaches 1.27 s.
+    // RawGnssShadow raises it to reach its oldest epoch (withHistoryReach).
     double hist_spacing_s = 0.004;
     // The covariance's attitude transition over a step: first order, I - [w x]
     // dt (false, the flight filter's and the Beetle's), or exact, the

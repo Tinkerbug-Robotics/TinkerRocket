@@ -26,7 +26,7 @@ using ekf_geom::backDate;
 
 constexpr double kRe     = 6378137.0;           // m
 constexpr double kE2     = 0.0066943799901;     // as TR_GpsInsEKF and the prototype
-constexpr double kG0     = 9.807;               // the flight filter's G_NOMINAL
+constexpr double kG0     = 9.807;               // gravity_wgs84 off: GpsInsEKF's G_NOMINAL (its own gravity is WGS84's since #1530)
 constexpr double kNever  = -1.0e9;              // no update yet
 
 // WGS84 normal gravity (gnss repo tc_ekf.py gravity_wgs84)
@@ -634,6 +634,12 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
 // GpsInsEKF's still is, it said a tilt theta drives no velocity on the pad or
 // under a chute, where it drives g theta, and g theta in a coast, where it
 // drives none.
+// F[5, 2] is gravity's gradient with height, kept with gravity_wgs84 off:
+// the mechanization's gravity is then a constant, but the world's is not, so
+// a height error still carries a gravity error, 2 g / R per meter (3.1e-6
+// /s^2). What the constant leaves out, its offset from normal gravity at the
+// height the state has (0.03 m/s^2 at the equator, 0.06 at 10 km there), is
+// not modeled.
 // Qc is diagonal: the accelerometer noise is the same on every axis, so
 // Tb2n diag(q) Tb2n' = q I.
 template <typename T>
@@ -1271,7 +1277,12 @@ void RawGnssEKF<T>::pushHistory(T dt, const T a_ned[3])
     if (p_.cr_mode != kCarrierOff)
         for (int i = 0; i < 3; ++i)
             cr_ex_[i] += static_cast<double>(T(0.5) * a_ned[i] * dt * dt);
-    if (hn_ > 0 && (t_ - hopen_) < p_.hist_spacing_s)
+    // #1626 E8: a step goes into the newest entry until that entry spans
+    // hist_spacing_s, so every entry but the newest spans at least that much
+    // and the ring reaches back (kHist - 2) hist_spacing_s at any step rate.
+    // It went in only while the entry would still span less: steps under the
+    // spacing gave entries under it (3 ms steps at 4 ms: 3 ms entries, 0.38 s).
+    if (hn_ > 0 && (hist_[(hhead_ + kHist - 1) % kHist].t - hopen_) < p_.hist_spacing_s)
     {
         Hist& e = hist_[(hhead_ + kHist - 1) % kHist];
         e.t = t_;
@@ -1299,7 +1310,10 @@ void RawGnssEKF<T>::pushHistory(T dt, const T a_ned[3])
 // but not the epoch it was back-dated to, where the update's row (velocity's
 // +age u) has it move by -age dv: later satellites saw the epoch's receiver
 // age x the corrections off. Where the history does not reach back that far:
-// the last acceleration's, and false.
+// the last acceleration's, and false. Every caller takes the fallback as it
+// is: RawGnssShadow spaces the history to reach past the oldest epoch it
+// fuses (withHistoryReach), so it falls back only in the first steps after
+// init, before the ring has filled that far.
 template <typename T>
 bool RawGnssEKF<T>::historyChange(double tau, T dv[3], T dp[3]) const
 {

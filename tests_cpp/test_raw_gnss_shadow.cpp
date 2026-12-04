@@ -2289,6 +2289,33 @@ TEST(RawGnssShadow, ARailedTickHoldsTheAttitudeThroughItsSettleWindow)
     }
 }
 
+TEST(RawGnssShadow, TheImuHistoryReachesTheOldestEpochAtAnyStepRate)
+{
+    // #1626 E8: an epoch can be worked max_epoch_age_s (0.6 s) old, and its
+    // Dopplers are rr_lag_s (55.5 ms) before that: the filter's IMU history
+    // reaches past both at any step rate. Stepping on every tick, it reached
+    // 0.64 s at 200 Hz, and less at 1 kHz.
+    const double back = 0.6 + 0.0555;
+    for (const int64_t tick_us : {1000, 5000})
+    {
+        RawGnssShadow sh(everyTick());
+        EXPECT_NEAR(sh.config().ekf.hist_spacing_s, (back + RawGnssShadow::kHistoryReachSlackS) / 126.0, 1e-12);
+        EXPECT_EQ(sh.filter().params().hist_spacing_s, sh.config().ekf.hist_spacing_s);
+        sh.onSeed(padSeed(kT0));
+        for (int64_t t = kT0; t < kT0 + 2000000; t += tick_us)
+            sh.onImu(still(t, gnss_raw::kShadowLevel), t);
+        ASSERT_TRUE(sh.running());
+        const double t = sh.filter().time();
+        float dv[3], dp[3];
+        EXPECT_TRUE(sh.filter().imuMotion(t - back, t, dv, dp)) << tick_us;
+    }
+    // asked for more than that, or stepping at 10 ms or more, it is as given
+    RawGnssShadow::Config c = primaryCfg();
+    c.ekf.hist_spacing_s = 0.01;
+    EXPECT_EQ(RawGnssShadow::withHistoryReach(c).ekf.hist_spacing_s, 0.01);
+    EXPECT_EQ(RawGnssShadow::withHistoryReach(RawGnssShadow::Config()).max_epoch_age_s, 0.6);
+}
+
 TEST(RawGnssShadow, TheNavigationFilterStepsOverAHoleTheShadowStopsAt)
 {
     for (bool primary : {false, true})
