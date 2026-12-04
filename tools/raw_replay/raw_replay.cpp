@@ -293,6 +293,7 @@ struct Args
     double hdg_obs_open_g = -1.0, hdg_obs_open_hold = -1.0, hdg_obs_floor = -1.0;
     int hdg_obs_scope = -1;
     int rr_median_order = -1;        // RawGnssEKFParams::rr_median_order (#1626 E2): 0 the receiver's order (-1: on)
+    int clock_recenter = -1;         // RawGnssEKFParams::clock_recenter (#1626 E3): 0 only past clock_step_m (-1: on)
     int reject_persist_rr = -1;      // RawGnssEKFParams::reject_persist_rr after the profile (-1: the profile's; the
                                      //   mosaic's 30 epochs, 3 s at 10 Hz): a Doppler refused this many epochs running
                                      //   is let back in
@@ -433,7 +434,8 @@ void usage()
                  "  (px1105r: the PX1105R image -- the mosaic's design on the PX1105R's profile, flight profile and\n"
                  "  safeguards, fed whole SkyTraq frames as R lines (skytraq_feed.h); a RAW_REPLAY_PX1105R build)\n"
                  "  [--rinex FILE]... [--quorum] [--vote-guard 0|1] [--loop-hz X] [--seed-heading-deg X]\n"
-                 "  [--seed-heading-error-deg X] [--reject-persist-rr N] [--rr-median-order 0|1] [--truth-nav FILE]\n"
+                 "  [--seed-heading-error-deg X] [--reject-persist-rr N] [--rr-median-order 0|1] [--clock-recenter 0|1]\n"
+                 "  [--truth-nav FILE]\n"
                  "  [--seed-gyro-dps x,y,z]\n"
                  "  [--sat-cap N] [--fuse-ms X] [--flight-state log|quorum] [--time-tag-from-boot]\n"
                  "  [--rr-pair-avg 0|1] [--rr-pair-max-diff X] [--rr-pair-sigma X] [--sim-fuse-grid] [--rr-lag-ms X]\n"
@@ -594,6 +596,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--seed-heading-error-deg") a.seed_heading_error_deg = std::atof(val());
         else if (k == "--reject-persist-rr") a.reject_persist_rr = std::atoi(val());
         else if (k == "--rr-median-order") a.rr_median_order = std::atoi(val());
+        else if (k == "--clock-recenter") a.clock_recenter = std::atoi(val());
         else if (k == "--gnss-only-keep-level") a.gnss_only_keep_level = true;
         else if (k == "--dv-check") a.dv_check = std::atoi(val());
         else if (k == "--dv-sat-k") a.dv_sat_k = std::atof(val());
@@ -2151,6 +2154,8 @@ int main(int argc, char** argv)
     // #1626 E2's order, off for a before-and-after
     if (a.rr_median_order >= 0)
         cfg.ekf.rr_median_order = a.rr_median_order != 0;
+    if (a.clock_recenter >= 0)
+        cfg.ekf.clock_recenter = a.clock_recenter != 0;
     // an experiment on the filter's own parameter: the Doppler's refusal count before it is let back in (the
     // profile sets it from reject_persist_s; a field of the fc/v9-raw-primary tree, as the mosaic path's)
 #if RAW_REPLAY_MOSAIC

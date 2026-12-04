@@ -445,6 +445,233 @@ TEST(RawGnssEKF, ADriftStepLeavesTheBiasAtTheEpoch)
     EXPECT_NEAR(double(f.clockDrift()), clk.drift, 0.5);
 }
 
+namespace
+{
+// #1626 E3: a filter converged on the still sky, then a common clock error
+// under clock_step_m at the next epoch (age_s old), and `limit` epochs in all.
+// psd, sigma_pr: the clock's drift noise and the pseudoranges' sigma (the
+// quiet sky's by default).
+struct Recenter
+{
+    RawGnssStats first;
+    int refused_epochs = 0;               // epochs with a pseudorange refused
+    int refused_pr = 0;                   // and the pseudoranges
+    int last_off_epoch = -1;              // the last epoch the bias was more than 1 m off after
+    double bias_err_m = 0.0;              // the bias at the epoch against the truth, after the first
+};
+
+Recenter commonClockError(bool recenter, double err_m, double age_s = 0.0, int limit = 60, double psd = -1.0,
+                          float sigma_pr = 1.0f)
+{
+    RawGnssEKFParams p = quietParams();
+    p.clock_recenter = recenter;
+    if (psd > 0.0)
+        p.clk_drift_psd = psd;
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk, p);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    Recenter out;
+    for (int e = 0; e < limit; ++e)
+    {
+        imuSecond(f);
+        clk.tick(e == 0 ? 1.0 - age_s : 1.0);
+        if (e == 0)
+            clk.bias += err_m;
+        auto m = measure(sky, r, v, clk);
+        for (RawMeas& x : m)
+            x.sigma_pr = sigma_pr;
+        const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()), e == 0 ? age_s : 0.0);
+        if (e == 0)
+        {
+            out.first = st;
+            out.bias_err_m = f.clockBias() - double(f.clockDrift()) * age_s - clk.bias;
+            clk.tick(age_s);              // the filter's time, for the epochs on
+        }
+        if (st.rejected_pr > 0)
+            out.refused_epochs++;
+        out.refused_pr += st.rejected_pr;
+        const double be = f.clockBias() - (e == 0 ? double(f.clockDrift()) * age_s : 0.0) - clk.bias;
+        if (std::fabs(be) > 1.0)
+            out.last_off_epoch = e;
+    }
+    return out;
+}
+}  // namespace
+
+TEST(RawGnssEKF, ACommonClockErrorUnderTheStepIsRecenteredNotRefused)
+{
+    // #1626 E3: 50, 100 and 300 m common to every pseudorange, under
+    // clock_step_m's 1000 m and past the gate, on the issue's numbers: the
+    // clock's drift noise 100 m^2/s^3 and sigma_pr 8 m. The bias is
+    // re-centered on the epoch's median and every pseudorange fuses. Before,
+    // each was refused, let in at reject_persist with its variance inflated,
+    // moved the bias some and the counts restarted: 3, 6 and 15 epochs
+    // refused, the bias more than 1 m off for 5, 9 and 21 s.
+    struct Case { double err; int refused_epochs, off_s; };
+    for (const Case c : {Case{50.0, 3, 5}, Case{100.0, 6, 9}, Case{300.0, 15, 21}, Case{-150.0, 0, 0}})
+    {
+        const Recenter on = commonClockError(true, c.err, 0.0, 60, 100.0, 8.0f);
+        EXPECT_NEAR(on.first.clock_step_m, c.err, 1.0) << c.err;
+        EXPECT_EQ(on.first.clock_jump_ms, 0) << c.err;
+        EXPECT_EQ(on.first.used_pr, 10) << c.err;
+        EXPECT_EQ(on.refused_pr, 0) << c.err;
+        EXPECT_EQ(on.last_off_epoch, -1) << c.err;
+        EXPECT_LT(std::fabs(on.bias_err_m), 1.0) << c.err;
+
+        const Recenter off = commonClockError(false, c.err, 0.0, 60, 100.0, 8.0f);
+        EXPECT_EQ(off.first.clock_step_m, 0.0) << c.err;
+        EXPECT_EQ(off.first.rejected_pr, 10) << c.err;
+        if (c.refused_epochs > 0)
+        {
+            EXPECT_EQ(off.refused_epochs, c.refused_epochs) << c.err;
+            EXPECT_EQ(off.last_off_epoch + 1, c.off_s) << c.err;
+        }
+        else
+            EXPECT_GE(off.refused_epochs, 3) << c.err;
+    }
+    // The quiet sky's clock (drift noise 0.036, sigma_pr 1 m): the let-ins
+    // barely move it, still 88 m off a minute after a 100 m error
+    const Recenter quiet_off = commonClockError(false, 100.0);
+    EXPECT_GE(quiet_off.refused_epochs, 40);
+    EXPECT_EQ(quiet_off.last_off_epoch, 59);
+    const Recenter quiet_on = commonClockError(true, 100.0);
+    EXPECT_EQ(quiet_on.refused_pr, 0);
+    // an epoch 0.2 s old: the bias at the epoch is what is re-centered
+    const Recenter late = commonClockError(true, 100.0, 0.2);
+    EXPECT_NEAR(late.first.clock_step_m, 100.0, 1.0);
+    EXPECT_EQ(late.first.rejected_pr, 0);
+    EXPECT_LT(std::fabs(late.bias_err_m), 1.0);
+}
+
+TEST(RawGnssEKF, TheRecenterLeavesAPositionErrorAndNoiseToTheUpdate)
+{
+    // #1626 E3: the re-center takes a common error only. The receiver 50 m
+    // above where the filter has it moves every pseudorange by its
+    // elevation's sine (0.26-0.94 here): spread, not common, so no step. And
+    // thirty epochs of noise at sigma_pr never step it.
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2] + 50.0, r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+    EXPECT_EQ(st.clock_step_m, 0.0);
+    EXPECT_GT(st.rejected_pr, 0) << "past the gate: the case the re-center is not for";
+
+    Clock c2;
+    RawGnssEKF<double> g = converged<double>(10, c2);
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    uint32_t seed = 12345u;
+    auto gauss = [&seed]() {
+        double s = 0.0;
+        for (int k = 0; k < 12; ++k)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            s += (seed >> 8) / 16777216.0;
+        }
+        return s - 6.0;                   // about N(0, 1)
+    };
+    for (int e = 0; e < 30; ++e)
+    {
+        imuSecond(g);
+        c2.tick(1.0);
+        m = measure(sky, r, v, c2);
+        for (RawMeas& x : m)
+            x.pr += gauss() * x.sigma_pr;
+        st = g.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        EXPECT_EQ(st.clock_step_m, 0.0) << e;
+    }
+}
+
+TEST(RawGnssEKF, AWholeMillisecondTakesTwoPseudorangesThatAgree)
+{
+    // #1626 E3: the whole-millisecond branch had no count or spread check: one
+    // pseudorange alone a millisecond off (its own ambiguity) stepped the
+    // clock. It needs two now, agreeing.
+    const double ms = kC * 1e-3;
+    {
+        Clock clk;
+        RawGnssEKF<double> f = converged<double>(10, clk);
+        const auto sky = makeSky(kLla0);
+        double r[3];
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+        const double v[3] = {0.0, 0.0, 0.0};
+        imuSecond(f);
+        clk.tick(1.0);
+        auto m = measure(sky, r, v, clk);
+        for (size_t i = 1; i < m.size(); ++i)
+            m[i].has_pr = false;          // one pseudorange this epoch
+        m[0].pr += ms;
+        const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        EXPECT_EQ(st.clock_jump_ms, 0);
+        EXPECT_NEAR(f.clockBias(), clk.bias, 1.0);
+    }
+    {
+        Clock clk;
+        RawGnssEKF<double> f = converged<double>(10, clk);
+        const auto sky = makeSky(kLla0);
+        double r[3];
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+        const double v[3] = {0.0, 0.0, 0.0};
+        imuSecond(f);
+        clk.tick(1.0);
+        clk.bias += ms;                   // the receiver's clock this time
+        auto m = measure(sky, r, v, clk);
+        for (size_t i = 2; i < m.size(); ++i)
+            m[i].has_pr = false;          // two pseudoranges
+        const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        EXPECT_EQ(st.clock_jump_ms, 1);
+        EXPECT_EQ(st.used_pr, 2);
+        EXPECT_NEAR(f.clockBias(), clk.bias, 1.0);
+    }
+}
+
+TEST(RawGnssEKF, ADriftStepUnderThrustIsMeasuredAtTheDopplersInstant)
+{
+    // #1626 E3: 15 g up, the Doppler 55.5 ms before the tag (the LC86G's), and
+    // the receiver's frequency stepping 30 m/s at the fifth epoch. Its median
+    // was formed at the epoch's velocity, 8.2 m/s along the vertical off the
+    // Doppler's: the step came out ~5.5 m/s large here (the sky's median
+    // elevation sine is 0.68) and its Dopplers were refused after it.
+    const double a_ned[3] = {0.0, 0.0, -15.0 * kG};
+    const double lag = 0.0555;
+    RawGnssEKFParams p = quietParams();
+    p.rr_lag_s = lag;
+    RawGnssEKF<double> truth(p), f(p);
+    const double v0[3] = {0.0, 0.0, 0.0};
+    initLevel(truth, kLla0, v0);
+    initLevel(f, kLla0, v0);
+    const auto sky = makeSky(kLla0);
+    Clock clk;
+    const double still[3] = {0.0, 0.0, 0.0};
+    RawGnssStats st{};
+    for (int e = 0; e < 5; ++e)
+    {
+        const double* acc = e == 0 ? still : a_ned;
+        imuSecond(truth, acc);
+        imuSecond(f, acc);
+        clk.tick(1.0);
+        if (e == 4)
+            clk.drift += 30.0;
+        double r[3], v[3], a[3];
+        truth.receiverEcef(r, v);
+        nedToEcef(truth.lla()[0], truth.lla()[1], acc, a);
+        const auto m = measure(sky, r, v, clk, a, lag);
+        st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+    }
+    EXPECT_NEAR(st.drift_step_mps, 30.0, 0.2);
+    EXPECT_EQ(st.used_rr, 10);
+    EXPECT_EQ(st.rejected_rr, 0);
+    EXPECT_NEAR(double(f.clockDrift()), clk.drift, 0.05);
+}
+
 TEST(RawGnssEKF, ANanInnovationIsRefusedNotFused)
 {
     // #1626 E7: a NaN innovation failed `y^2 / S > gate` and so passed; the

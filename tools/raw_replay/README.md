@@ -577,6 +577,9 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   count before a satellite is let back in (the mosaic profile's 30 epochs, 3 s at 10 Hz).
 - **`--rr-median-order 0`**: the epoch's satellites fused in the receiver's order, as before #1626 E2 (on by default:
   the Dopplers nearest the epoch's median innovation first, `RawGnssEKF::orderRangeRates`). For a before-and-after.
+- **`--clock-recenter 0`**: the clock bias re-centered on the pseudoranges only past `clock_step_m` (1000 m), as before
+  #1626 E3 (on by default: also a common error the gate would refuse, the rows agreeing with each other). The
+  whole-millisecond branch's count and spread check and the drift step's Doppler lag stay. For a before-and-after.
 - **`--arm-args NAME=ARGS`** (repeatable): an arm of an experiment's own beside today's design -- the design flown
   with ARGS (raw_replay arguments) added, or, with NAME ending `_unaided`, its `--unaided` twin; name it in
   `--arms`. **`--rig-state FILE`**: no events file or run starts while FILE reads `active` (checked every 30 s),

@@ -112,6 +112,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.drift_step_mps, b.drift_step_mps);
     EXPECT_EQ(a.drift_step_spread_mps, b.drift_step_spread_mps);
     EXPECT_EQ(a.rr_median_order, b.rr_median_order);
+    EXPECT_EQ(a.clock_recenter, b.clock_recenter);
     EXPECT_EQ(a.rr_lag_s, b.rr_lag_s);
     EXPECT_EQ(a.rr_lag_l5_s, b.rr_lag_l5_s);
     for (int k = 0; k < gnss_raw::kProfileSys; ++k)
@@ -245,7 +246,8 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // comparator above; the shadow's Config grew only by the builder's and the
 // EKF's, which it holds: no field of its own.)
 // (2026-12-03: RawGnssEKFParams::rr_median_order, #1626 E2, in expectSameEkf;
-// the shadow's Config grew by it alone.)
+// the shadow's Config grew by it alone. RawGnssEKFParams::clock_recenter,
+// #1626 E3, in expectSameEkf: it took the padding after rr_median_order.)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
@@ -312,6 +314,7 @@ TEST(ReceiverProfile, TheLc86gProfileIsWhatTheFilterFlewWith)
     EXPECT_EQ(e.drift_step_mps, 10.0);
     EXPECT_EQ(e.drift_step_spread_mps, 2.0);
     EXPECT_TRUE(e.rr_median_order);                  // #1626 E2: every receiver's
+    EXPECT_TRUE(e.clock_recenter);                   // #1626 E3: every receiver's
     EXPECT_EQ(e.p0_clk_bias, 30.0);
     EXPECT_EQ(e.p0_clk_drift, 5.0);
     EXPECT_EQ(e.p0_isb, 30.0);
