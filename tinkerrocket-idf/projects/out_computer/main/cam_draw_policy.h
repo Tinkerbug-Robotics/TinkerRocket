@@ -44,8 +44,8 @@ constexpr uint8_t kReads   = 5;       // consecutive reads to change state (0.5 
 // A GoPro's draw tells recording from idle: 0.59-1.09 A recording against
 // 0.17-0.35 A booted and idle (table above). Rolly Polly V's HERO10 on 11-21,
 // LoRa cam_a: 0.17-0.25 A from power-on to the start of recording, then
-// 0.67-1.19 A for the whole flight. The FC's GoPro start and stop are a toggle
-// press with no other feedback, so this is how it learns whether a press took.
+// 0.67-1.19 A for the whole flight. The FC's GoPro stop is a toggle press with
+// no other feedback, so this is how it learns whether the camera has stopped.
 // The band sits between the two: the highest idle reading, +13 % monitor gain,
 // is 0.40 A, under OFF; the lowest recording one, -13 %, is 0.51 A, over ON.
 // A RunCam records at 0.10-0.32 A and never reaches it, which is the point:
