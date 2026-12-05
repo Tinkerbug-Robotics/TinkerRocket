@@ -63,10 +63,10 @@ TEST(GoProClosePolicy, ATakenPressPowersOffTheSettleAfterTheRecordingDrawEnds)
     EXPECT_EQ(why, Reason::Closed);
 }
 
-TEST(GoProClosePolicy, TheSettleIsTenSeconds)
+TEST(GoProClosePolicy, TheSettleIsFifteenSeconds)
 {
-    // Owner 12-04: power off 10 s after the recording current ends.
-    EXPECT_EQ(config::GOPRO_CLOSE_SETTLE_MS, 10000u);
+    // Owner 12-04: power off 15 s after the recording current ends.
+    EXPECT_EQ(config::GOPRO_CLOSE_SETTLE_MS, 15000u);
 }
 
 TEST(GoProClosePolicy, StillRecordingIsPressedAgainOnce)
@@ -470,8 +470,9 @@ struct Rig
 
 }  // namespace
 
-// 10 s after the recording current ends, plus the OC debounce and the poll.
-#define EXPECT_OFF_TEN_S_AFTER_RECORDING(r)                                          \
+// The settle (15 s) after the recording current ends, plus the OC debounce and
+// the poll.
+#define EXPECT_OFF_SETTLE_AFTER_RECORDING(r)                                          \
     do {                                                                         \
         EXPECT_GE((r).gate_off_ms - (r).cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS); \
         EXPECT_LE((r).gate_off_ms - (r).cam.rec_end_ms,                          \
@@ -491,7 +492,7 @@ TEST(GoProCloseEndToEnd, BonesDarkOnPower_PressedAtSevenSeconds_StoppedAndClosed
     EXPECT_EQ(r.cam.clips, 1);
     EXPECT_EQ(r.cam.closed, 1);
     EXPECT_EQ(r.cam.cut, 0);
-    EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
+    EXPECT_OFF_SETTLE_AFTER_RECORDING(r);
 }
 
 TEST(GoProCloseEndToEnd, BonesAwakeOnPower_PressedAtSevenSeconds_StoppedAndClosed)
@@ -505,7 +506,7 @@ TEST(GoProCloseEndToEnd, BonesAwakeOnPower_PressedAtSevenSeconds_StoppedAndClose
     EXPECT_EQ(r.cam.clips, 1);
     EXPECT_EQ(r.cam.closed, 1);
     EXPECT_EQ(r.cam.cut, 0);
-    EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
+    EXPECT_OFF_SETTLE_AFTER_RECORDING(r);
 }
 
 TEST(GoProCloseEndToEnd, ACameraThatStartsItselfLosesNoClipToThePowerCut)
@@ -522,7 +523,7 @@ TEST(GoProCloseEndToEnd, ACameraThatStartsItselfLosesNoClipToThePowerCut)
         EXPECT_EQ(r.start_presses, 1) << auto_ms;
         EXPECT_EQ(r.cam.cut, 0) << auto_ms;
         EXPECT_EQ(r.cam.closed, r.cam.clips) << auto_ms;
-        EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
+        EXPECT_OFF_SETTLE_AFTER_RECORDING(r);
     }
 }
 
@@ -554,7 +555,7 @@ TEST(GoProCloseEndToEnd, AMissedStopPressIsPressedAgain)
     EXPECT_EQ(x.cam.cut, 0);
     EXPECT_GE(x.gate_off_ms - x.stop_cmd_ms,
               config::GOPRO_REPRESS_MS + config::GOPRO_CLOSE_SETTLE_MS);
-    EXPECT_OFF_TEN_S_AFTER_RECORDING(x);
+    EXPECT_OFF_SETTLE_AFTER_RECORDING(x);
 }
 
 TEST(GoProCloseEndToEnd, ACameraThatNeverStopsIsCutAtTheCap)
@@ -572,7 +573,8 @@ TEST(GoProCloseEndToEnd, ACameraThatNeverStopsIsCutAtTheCap)
 TEST(GoProCloseEndToEnd, AStopBeforeTheStartPressPressesNothing)
 {
     // Toggled on and off on the pad before the 7 s press: no press either
-    // way, as before; the gate drops once the camera has sat idle 10 s.
+    // way, as before; the gate drops once the camera has sat idle for the
+    // settle.
     Rig r;
     r.cam.wakes_on_power = true;
     r.run(5000);
@@ -595,7 +597,7 @@ TEST(GoProCloseEndToEnd, AStopRightAfterTheStartIsHeldBackThenPressed)
                                          config::GOPRO_MIN_RECORD_MS);
     EXPECT_EQ(r.cam.closed, 1);
     EXPECT_EQ(r.cam.cut, 0);
-    EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
+    EXPECT_OFF_SETTLE_AFTER_RECORDING(r);
 }
 
 TEST(GoProCloseEndToEnd, NoMonitorIsTheOldSequence)
