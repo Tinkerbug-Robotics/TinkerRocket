@@ -111,12 +111,12 @@ class FleetSessionCompositionTest {
         c.fleet.setFocus("bs:01", rocketId = 3)
         runCurrent()
 
-        // Unexpected drop → ladder reconnects on a NEW FakeFirmware 1 s later,
-        // then the fresh choreography's 1.0 s config delay elapses.
+        // Unexpected drop, then the user connects again (a drop no longer
+        // reconnects on its own) on a NEW FakeFirmware; the fresh
+        // choreography's 1.0 s config delay elapses.
         c.transports.created.last().fireDisconnect()
         runCurrent()
-        advanceTimeBy(1000)
-        runCurrent()
+        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
 
@@ -180,12 +180,12 @@ class FleetSessionCompositionTest {
         runCurrent()
         // #1040: the FLEET map moved too (before this it still said 1).
         assertEquals(2, c.fleet.focusFor("bs:01"))
-        // Link bounces → a NEW session is seeded from the map and its
-        // choreography re-pushes cmd 45 — for rocket 2, not rocket 1.
+        // Link drops and the user connects again → a NEW session is seeded
+        // from the map and its choreography re-pushes cmd 45 — for rocket 2,
+        // not rocket 1.
         fw1.fireDisconnect()
         runCurrent()
-        advanceTimeBy(1000)
-        runCurrent()
+        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
         val fresh = c.transports.created.last()

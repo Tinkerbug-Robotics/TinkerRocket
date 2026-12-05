@@ -89,16 +89,12 @@ class MainActivity : ComponentActivity() {
         val container = (application as TinkerRocketApp).container
 
         permissionsGranted.value = bleGranted()
+        // No cold-start resume: the #633 one reconnected the last device on
+        // every start AND on every configuration change (a rotation re-runs
+        // onCreate), bringing a dropped board back on its own. Owner's rule,
+        // 2026-12-04: a board that dropped stays down until the user connects.
         if (!permissionsGranted.value) {
             requestPermissions.launch(blePermissions)
-        } else {
-            // #633: resume whatever we were connected to before the app went
-            // away.  Android has no CoreBluetooth state restoration, so a
-            // crash, OEM kill or reboot otherwise left the user tapping Scan
-            // then Connect.  No-ops when there's nothing to resume, and only
-            // ever after permissions are already granted — a resume must never
-            // be what triggers a permission prompt.
-            container.fleet.resumeLastSession()
         }
 
         // Update check: once per app start, one network hit per day, silent on

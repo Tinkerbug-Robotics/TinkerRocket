@@ -17,7 +17,6 @@ import com.tinkerbug.tinkerrocket.session.IonosphereCache
 import com.tinkerbug.tinkerrocket.session.IonosphereSource
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStorage
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
-import com.tinkerbug.tinkerrocket.session.LastSessionStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -307,7 +306,11 @@ class AppContainer(app: Application) {
             transportFactory = AndroidTransportFactory(app),
             sessionFactory = sessionFactory,
             knownDevices = knownDevices,
-            lastSession = PrefsLastSessionStore(app),
+            // The one drop the fleet reconnects after on its own: the reboot a
+            // firmware update of the board's own computer causes, while the
+            // update still waits for it. Every other drop stays down until
+            // the user connects again (owner's rule, 2026-12-04).
+            rebootReconnectExpected = { id -> otaSessions[id]?.awaitsRebootReconnect == true },
         )
         fleetRef
     }
@@ -424,30 +427,6 @@ class AppNetworkStore(app: Application) {
         _id.value = id
         prefs.edit().putString("networkName", name).putInt("networkID", id).apply()
         _onboarded.value = name.isNotEmpty()
-    }
-}
-
-/**
- * #633 cold-start resume hint, prefs-backed.
- *
- * Deliberately survives process death — that IS the case it exists for. A
- * crash, an OEM kill or a phone reboot must still resume; only an explicit
- * user disconnect clears it (FleetManager owns that rule).
- */
-private class PrefsLastSessionStore(app: Application) : LastSessionStore {
-    private val prefs = app.getSharedPreferences("last_session", Context.MODE_PRIVATE)
-
-    override fun saveLastConnected(deviceId: String, name: String) {
-        prefs.edit().putString("device_id", deviceId).putString("name", name).apply()
-    }
-
-    override fun clearLastConnected() {
-        prefs.edit().remove("device_id").remove("name").apply()
-    }
-
-    override fun loadLastConnected(): LastSessionStore.LastConnected? {
-        val id = prefs.getString("device_id", null) ?: return null
-        return LastSessionStore.LastConnected(id, prefs.getString("name", null) ?: "rocket")
     }
 }
 

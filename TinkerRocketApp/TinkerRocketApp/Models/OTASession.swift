@@ -61,6 +61,15 @@ final class OTASession: ObservableObject {
     /// wait means different things on the two paths and the UI must say so.
     private(set) var targetIsFC: Bool = false
 
+    /// True while this flash is waiting for its board to come back from the
+    /// reboot the flash itself caused: the one link drop the fleet reconnects
+    /// after on its own (`BLEFleet.rebootReconnectExpected`). Every other drop
+    /// stays disconnected until the user connects again. False on an FC relay:
+    /// the BLE peer is the out computer, which does not reboot. False again as
+    /// soon as the run ends (verified, rollback, failed, cancelled), so a
+    /// reconnect in progress stops at its next attempt.
+    var awaitsRebootReconnect: Bool { state == .rebooting && !targetIsFC }
+
     private var task: Task<Void, Never>?
 
     init(fleet: BLEFleet, peripheralID: UUID) {
@@ -341,7 +350,9 @@ final class OTASession: ObservableObject {
             if Task.isCancelled { return }
 
             // After BLEFleet creates a fresh BLEDevice for our peripheralID,
-            // self.device starts returning the new instance.
+            // self.device starts returning the new instance. The fleet only
+            // reconnects this drop because `awaitsRebootReconnect` is true
+            // here; any other drop stays down until the user connects.
             let reconnected = await waitFor(timeout: OTATimeouts.seconds(.reconnect, targetIsFC: targetIsFC)) { [weak self] in
                 self?.device?.isConnected == true
             }
