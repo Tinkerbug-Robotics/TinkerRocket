@@ -498,6 +498,10 @@ static constexpr int32_t kLowGNearRailLsb =
 // still reaches the filter; cleared once an EKF tick has been offered them.
 static bool ism6_gyro_rail_pending  = false;
 static bool ism6_accel_rail_pending = false;
+// and which gyro SENSOR axes were past the rail (bit 0 x, 1 y, 2 z), sticky
+// and cleared alike: the raw filter's roll through the rail goes by the body
+// axes they reach (rawShadowPushImu, imu_drain::bodyAxesOf)
+static uint8_t ism6_gyro_rail_axes_pending = 0;
 static constexpr int32_t kGyroRailLsb =
     imu_drain::gyroFsFractionLsb(config::EKF_SHOCK_GYRO_RAIL_FRAC);
 static constexpr int32_t kAccelRailLsb =
@@ -1237,6 +1241,18 @@ struct PyroChRuntime {
 };
 
 static PyroChRuntime pyro_ch[4] = {};
+// The last pulse's start (millis()), for the raw filter's in-flight
+// magnetometer (the roll through the rail): a firing current's field is no
+// roll. A word each, written by the pyro service and read by the loop.
+static volatile uint32_t raw_mag_fire_ms   = 0;
+static volatile bool     raw_mag_fired_any = false;
+// how long after a pulse's start (startRawShadow: the pulse and the profile's
+// mag_current_quiet_s)
+static uint32_t raw_mag_quiet_ms = 0;
+static inline bool rawMagCurrent(uint32_t now_ms)
+{
+    return raw_mag_fired_any && (uint32_t)(now_ms - raw_mag_fire_ms) < raw_mag_quiet_ms;
+}
 // One group at a time: when this flight's last pulse ended. Under
 // pyro_spinlock; reset with the channels in enterInflight().
 static PyroSequence::Bus pyro_bus = {};
@@ -2245,6 +2261,8 @@ static void servicePyroChannels(uint32_t now_ms)
             ch.state          = PyroChState::Firing;
             ch.phase_start_ms = now_ms;
             just_fired[i]     = true;
+            raw_mag_fire_ms   = now_ms;   // the magnetometer's quiet window (rawMagCurrent)
+            raw_mag_fired_any = true;
         }
 
         // Firing → Done after pulse width
@@ -4119,6 +4137,12 @@ static inline void rawShadowPushImu(const EkfIMUData& imu, bool level, bool in_f
                         | (apogee ? gnss_raw::kShadowApogee : 0)
                         | (imu.gyro_railed ? gnss_raw::kShadowGyroRailed : 0)
                         | (imu.accel_railed ? gnss_raw::kShadowAccelRailed : 0));
+    // the body axes the railed gyro axes reach (the roll through the rail,
+    // RollThrough.h): through the chip's turn on the board and the board's
+    // in the rocket, as the converter turns the rates
+    s.gyro_lost = imu.gyro_railed ? imu_drain::bodyAxesOf(ism6_gyro_rail_axes_pending,
+                                                          config::ISM6HG256_ROT_Z_DEG, b2r_active_R)
+                                  : (uint8_t)0;
 #if TR_RAW_NAV_P4 && !(defined(TR_BENCH_RAW_CAP_PAD) && TR_BENCH_RAW_CAP_PAD)
     // the satellite cap's governor holds the floor from PRELAUNCH (CapGovernor.h):
     // the epochs built for the launch's first jobs are the floor's
@@ -5596,6 +5620,20 @@ static void startRawShadow()
     RAW_NAV_WHEN(RAW_IS_MOSAIC)
     gnss_raw::applyMosaicFlightSafeguards(cfg);
 #endif
+#if TR_RAW_GNSS_PRIMARY
+    // The roll through a railed gyro (RollThrough.h): the board's profile
+    // (the Beetle V2's: the magnetometer and the centripetal on, the carrier
+    // turn counter coded and off). The adapter carries the roll's ticks
+    // forward as the filter turns them; main marks the magnetometer's samples
+    // through a pyro pulse and its quiet time.
+    if (config::ROLL_THROUGH_RAIL)
+        cfg.roll = gnss_raw::rollThroughBeetleV2();
+    raw_mag_quiet_ms = (uint32_t)config::PYRO_FIRE_DURATION_MS + (uint32_t)(cfg.roll.mag_current_quiet_s * 1000.0);
+    ekf.setRollThrough(cfg.roll.on);
+    ESP_LOGI(TAG, "[RAWGNSS] roll through the rail: %s (%s; magnetometer %s, centripetal %s, turn counter %s)",
+             cfg.roll.on ? "ON" : "off, every rail holds", cfg.roll.name, cfg.roll.mag_on ? "on" : "off",
+             cfg.roll.cen_on ? "on" : "off", cfg.roll.tc_on ? "on" : "off");
+#endif
 #if defined(TR_BENCH_RAW_BUILD_LITE) || defined(TR_BENCH_RAW_SHARE_LOS) || defined(TR_BENCH_RAW_DOP_AVG) || \
     defined(TR_BENCH_RAW_SAT_CAP) || defined(TR_BENCH_RAW_CAP_MAX)
     const char* epochs_by = "BENCH defines, see the BENCH lines";
@@ -5886,6 +5924,12 @@ static void startRawShadow()
     // 100 ms of GPS time, or the bench's), from the GNSS task's first
     RAW_NAV_WHEN(!RAW_IS_SDR)
     sensor_collector.setGNSSRawEpochPeriodMs((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0));
+#endif
+#if TR_RAW_NAV_PX1105R && TR_RAW_GNSS_PRIMARY
+    // the roll through the rail's turn counter: the L5 band's carriers with
+    // each epoch only where the profile turns it on (no profile does yet)
+    RAW_NAV_WHEN(RAW_IS_PX)
+    sensor_collector.setGNSSL5Carrier(cfg.roll.tc_on);
 #endif
     if (xTaskCreatePinnedToCore(rawShadowTask, "Raw GNSS", config::RAW_FILTER_STACK_B, nullptr,
                                 SensorCorePrio::kRawFilter, nullptr, config::SENSOR_CORE) != pdPASS)
@@ -12080,6 +12124,7 @@ static void loop_fc()
                 // #1190: and the shock gate's two verdicts, from the same worst
                 // samples.  OR-ed, not assigned: they wait for the next EKF tick.
                 if (fc_ism6_win.gyroAbove(kGyroRailLsb))   ism6_gyro_rail_pending  = true;
+                ism6_gyro_rail_axes_pending |= fc_ism6_win.gyroAxesAbove(kGyroRailLsb);
                 if (fc_ism6_win.highGAbove(kAccelRailLsb)) ism6_accel_rail_pending = true;
             }
             // Start the next window whether or not anything was in it, so a
@@ -12997,6 +13042,11 @@ static void loop_fc()
                 // #1788: and to GpsInsEKF, which with no field reference (a
                 // start with no pad datum) takes the same rule
                 ekf.setMagCalibration(magHardIronApplied(), sensor_collector.isSimActive());
+#if TR_RAW_GNSS_PRIMARY
+                // the roll through the rail takes no roll from a sample a pyro
+                // current may have bent (its pulse, then the profile's quiet time)
+                ekf.setMagCurrent(rawMagCurrent(millis()));
+#endif
                 // #1762: a degraded start's filter takes no fix from a
                 // receiver that answers (its 0 N 0 E is no place to fuse one
                 // at): it is handed a fix with time 0, which it skips as it
@@ -13237,6 +13287,7 @@ static void loop_fc()
             {
                 ism6_gyro_rail_pending  = false;
                 ism6_accel_rail_pending = false;
+                ism6_gyro_rail_axes_pending = 0;
             }
 
             // ── Extract EKF outputs (only after init) ──

@@ -353,6 +353,7 @@ public:
     // receiver in use (TR_GNSSAuto), false or a no-op with another.
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
+    void setGNSSL5Carrier(bool on);   // the PX1105R's (the turn counter's L5-band carriers); a no-op with another
     bool getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
@@ -400,6 +401,7 @@ public:
     // for RawGnssMeasStage::addEphemeris. getGNSSEphemeris gives nothing here.
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
+    void setGNSSL5Carrier(bool on);   // the turn counter's L5-band carriers (TR_GNSSReceiverPX1105RSerial::setL5Carrier)
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
     bool getGNSSRawPairStats(TR_GNSSReceiverPX1105RSerial::RawPairStats& out) const;

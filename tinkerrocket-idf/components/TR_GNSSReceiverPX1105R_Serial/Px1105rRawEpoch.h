@@ -336,6 +336,37 @@ inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_r
     return out.n;
 }
 
+// The L5 band's carrier phases alone (TimedRawEpoch::l5), for the roll
+// through a railed gyro's turn counter: each GPS, Galileo or BeiDou L5-band
+// cell (filterSignal's) with a carrier and a lock, at most max of them. No
+// RawObs rows and nothing noted into the lock state: the L1 band's epoch and
+// its locks are rawEpochFromE5's as before. Returns how many.
+inline int l5CarriersFromE5(const skytraq::RawE5& in, gnss_raw::TimedRawEpoch::L5Carrier* out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < in.n && n < max; ++i)
+    {
+        const skytraq::RawCell& c = in.cell[i];
+        uint8_t band = gnss_raw::kBandL1;
+        const int sys = filterSignal(c, false, true, band);
+        if (sys < 0 || band != gnss_raw::kBandL5 || sys > GNSS_SYS_BDS)
+            continue;
+        if (!(c.ind & skytraq::kIndCarrier) || !std::isfinite(c.carrier_cyc))
+            continue;
+        const uint32_t lock = skytraq::lockTimeMinMs(c.lock_ind);
+        if (lock == 0)
+            continue;
+        gnss_raw::TimedRawEpoch::L5Carrier& o = out[n++];
+        o.sys = static_cast<uint8_t>(sys);
+        o.prn = c.svid;
+        o.slip = (c.ind & skytraq::kIndSlip) ? 1 : 0;
+        o.pad = 0;
+        o.lock_ms = lock;
+        o.phase_m = kC / GNSS_FREQ_L5_HZ * c.carrier_cyc;
+    }
+    return n;
+}
+
 // When a byte arrived on the FC's clock, us: a UART read at rd_us that
 // returned rd_n bytes, with `behind` more still waiting in the driver, puts
 // byte `index` of that read this many byte times before it -- the bytes taken

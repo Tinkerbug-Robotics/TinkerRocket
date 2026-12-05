@@ -31,6 +31,11 @@ struct ShadowImu
     float    acc[3];    // specific force, body FRD, m/s^2
     float    gyro[3];   // body FRD, rad/s (the flight filter's input is deg/s)
     uint8_t  flags;     // kShadow* below
+    // With kShadowGyroRailed: the BODY axes a railed gyro sensor axis reaches
+    // (bit 0 x, the nose; 1 y; 2 z; imu_drain::bodyAxesOf). 0 with the flag
+    // set: not known, every axis taken as lost. The roll through the rail
+    // (RollThrough.h) goes by it.
+    uint8_t  gyro_lost = 0;
 };
 static constexpr uint8_t kShadowLevel    = 0x01;  // the flight filter levels against gravity on this tick
 static constexpr uint8_t kShadowInFlight = 0x02;  // rocket_state is INFLIGHT
@@ -62,6 +67,8 @@ struct ShadowMag
 };
 static constexpr uint8_t kShadowMagCalibrated = 0x01;  // a stored hard-iron calibration is applied
 static constexpr uint8_t kShadowMagSim        = 0x02;  // a sensor sim's or the rig replay's field: the truth's
+static constexpr uint8_t kShadowMagCurrent    = 0x04;  // a pyro channel's pulse may be flowing (main.cpp): its
+                                                       //   field is no roll (RollThroughProfile::mag_current_quiet_s)
 
 // A barometer sample the flight filter fused (the same gate: in range, not a
 // spike, not a sealed port): its height above the pad from the ground
@@ -119,6 +126,7 @@ struct ShadowNav
     uint8_t  clock;            // its receiver clock taken since it (re)started: the GNSS task's cheaper build
                                // spreads the orbit solves after a gap only then (RawGnssMeasStage; in the
                                // padding too, so the struct and the frames holding it keep their size)
+    uint8_t  roll_through;     // the roll through a railed gyro (RollThrough.h): kNavRoll* below (padding too)
     double   lla[3];           // rad, rad, m (ellipsoidal)
     float    vel_ned[3];       // m/s
     float    quat[4];          // body FRD -> NED, scalar first (as GpsInsEKF)
@@ -131,7 +139,11 @@ struct ShadowNav
     uint8_t  baro_aided;       // a barometer sample fused within the last 1 s
     uint8_t  in_flight;        // its last IMU tick was INFLIGHT (the GNSS task keeps its ionosphere then)
     uint32_t epochs;           // raw epochs applied since it started
+    float    roll_rate;        // with kNavRollThrough: the roll rate the attitude turns by, rad/s about the nose
 };
+static constexpr uint8_t kNavRollThrough = 0x01;  // the roll turns at roll_rate, not the gyro's (gyro_bias is
+                                                  //   the IMU's, kept aside)
+static constexpr uint8_t kNavRollNoseOnly = 0x02; // only the specific force along the nose is integrated
 
 // The GPS broadcast ionosphere the app uploaded with a pad calibration
 // (#1600 phase 5), as the flight computer keeps it in NVS.

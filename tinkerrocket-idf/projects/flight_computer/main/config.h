@@ -1268,14 +1268,15 @@ struct config : board_pins
     // rockets, and a value inside the sensor's range is a measurement whatever
     // this airframe can or cannot do.
     //   GYRO_RAIL_FRAC:  a gyro axis at or beyond this fraction of the nominal
-    //     full scale (0.95 × 4000 = 3800 dps; the ST digital rail is 4587).
+    //     full scale, the board header's (0.95 × 4000 = 3800 dps; the Beetle
+    //     V2's 1.0, 4000 dps; the ST digital rail is 4587).
     //   ACCEL_RAIL_FRAC: a high-g accelerometer axis at or beyond this fraction
     //     of its full scale (0.95 × 256 = 243 g).  The low-g channel's rail is
     //     handled by the channel switch, not here.
     //   SETTLE_MS: hold after the LAST trip.  Bridges the gaps between the rail
     //     samples inside one burst (22.5 ms was the longest on 2026-08-29) and
     //     the ring-down after the last one (~11 ms there).
-    static constexpr float    EKF_SHOCK_GYRO_RAIL_FRAC  = 0.95f;
+    static constexpr float    EKF_SHOCK_GYRO_RAIL_FRAC  = board_pins::GYRO_RAIL_FRAC;
     static constexpr float    EKF_SHOCK_ACCEL_RAIL_FRAC = 0.95f;
     static constexpr uint32_t EKF_SHOCK_SETTLE_MS       = 50u;
 

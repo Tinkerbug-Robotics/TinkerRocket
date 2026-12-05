@@ -774,6 +774,12 @@ bool TR_GNSSReceiverPX1105RSerial::enableRawOutputs()
     return true;
 }
 
+void TR_GNSSReceiverPX1105RSerial::setL5Carrier(bool on)
+{
+    if (raw_ == nullptr) return;
+    raw_->l5_carrier.store(on, std::memory_order_relaxed);
+}
+
 void TR_GNSSReceiverPX1105RSerial::setRawEpochPeriodMs(uint32_t period_ms)
 {
     if (raw_ == nullptr) return;
@@ -884,6 +890,10 @@ void TR_GNSSReceiverPX1105RSerial::rawE5(const uint8_t* body, size_t len, int64_
             r.nav->noteGloFreq(r.e5.cell[i].svid, static_cast<int>(r.e5.cell[i].glo_freq) - 7);
 #endif
     const int cells = px1105r::rawEpochFromE5(r.e5, r.lock, e.epoch, TR_RAW_GLONASS != 0, TR_RAW_L5 != 0);
+    // the turn counter's L5-band carriers (setL5Carrier; none by default)
+    e.n_l5 = r.l5_carrier.load(std::memory_order_relaxed)
+                 ? px1105r::l5CarriersFromE5(r.e5, e.l5, gnss_raw::TimedRawEpoch::kMaxL5)
+                 : 0;
     if (r.bridge != nullptr) r.bridge->apply(e.epoch);   // every epoch: its differences kept at 20 Hz
     r.st.slips = r.lock.slips;
     if (!on_grid)

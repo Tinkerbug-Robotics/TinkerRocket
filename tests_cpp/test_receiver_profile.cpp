@@ -251,6 +251,10 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // #1626 E3, in expectSameEkf: it took the padding after rr_median_order.)
 // (2026-12-03: RawGnssShadow::Config::shock_settle_s, #1626 N9, pinned in
 // TheShadowSafeguardDefaultsAreTheBeetles.)
+// (2026-12-05: RawGnssShadow::Config::roll, the roll through a railed gyro
+// (RollThrough.h), off by default: pinned in
+// TheShadowSafeguardDefaultsAreTheBeetles, its Beetle V2 values in
+// test_roll_through.cpp.)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
@@ -259,7 +263,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2256,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2568,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -1424,6 +1428,12 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(c.mag_dip_tol_deg, 6.0);
     EXPECT_EQ(c.max_bridge_s, 5.0);
     EXPECT_EQ(c.shock_settle_s, 0.05);      // #1626 N9: GpsInsEKF's settle window (config::EKF_SHOCK_SETTLE_MS)
+    // the roll through a railed gyro: off; the Beetle V2's board flag
+    // (ROLL_THROUGH_RAIL) applies rollThroughBeetleV2() in startRawShadow
+    EXPECT_FALSE(c.roll.on);
+    EXPECT_FALSE(c.roll.mag_on);
+    EXPECT_FALSE(c.roll.cen_on);
+    EXPECT_FALSE(c.roll.tc_on);
     EXPECT_EQ(c.pad_context_delay_s, 6.0);
     EXPECT_FALSE(c.external_build);
     EXPECT_EQ(c.heading_mode, RawGnssShadow::kHeadingOff);

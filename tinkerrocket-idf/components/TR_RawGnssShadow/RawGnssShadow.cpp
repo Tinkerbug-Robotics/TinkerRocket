@@ -176,6 +176,18 @@ void RawGnssShadow::onMag(const ShadowMag& m)
     st_.mags++;
     mag_ = m;
     have_mag_ = true;
+    // the roll through a railed gyro: in flight, each sample kept until the
+    // filter's time reaches it (rollAfter), the oldest given way
+    if (cfg_.roll.on && cfg_.roll.mag_on && (imu_flags_ & kShadowInFlight))
+    {
+        if (rr_nmag_ == kRollMags)
+        {
+            for (int k = 1; k < kRollMags; ++k)
+                rr_mag_[k - 1] = rr_mag_[k];
+            rr_nmag_--;
+        }
+        rr_mag_[rr_nmag_++] = m;
+    }
 }
 
 // Each refused sample is counted once, by the first gate it fails: the
@@ -262,7 +274,13 @@ void RawGnssShadow::navState(ShadowNav& out) const
         out.lla[i] = ekf_.lla()[i];
         out.vel_ned[i] = ekf_.velNed()[i];
         out.accel_bias[i] = ekf_.accelBias()[i];
-        out.gyro_bias[i] = ekf_.gyroBias()[i];
+    }
+    ekf_.gyroBiasImu(out.gyro_bias);   // the IMU's, the one kept aside while the roll runs through a rail
+    if (ekf_.rollThrough())
+    {
+        out.roll_through = static_cast<uint8_t>(kNavRollThrough
+                                                | (t - rr_.t_meas > cfg_.roll.no_meas_s ? kNavRollNoseOnly : 0));
+        out.roll_rate = ekf_.rollRate();
     }
     for (int i = 0; i < 4; ++i)
         out.quat[i] = ekf_.quat()[i];
@@ -749,8 +767,18 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     if (s.flags & (kShadowGyroRailed | kShadowAccelRailed))
     {
         st_.shock_trips++;
-        shock_step_ = true;
-        shock_t_ = t;
+        if (rollTick(s))
+        {
+            // the roll's rail: the roll runs through it (Config::roll)
+            rr_.step_roll = true;
+            rr_.step_lost |= s.gyro_lost;
+            rr_.t_roll = t;
+        }
+        else
+        {
+            shock_step_ = true;
+            shock_t_ = t;
+        }
     }
     if (t - t_prev_ < cfg_.min_step_s - 1.0e-6)   // a microsecond's slack: 4 x 5 ms is 0.02 s
         return;
@@ -774,12 +802,18 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     }
     // #1190, #1626 N9: a railed tick in the step, or one up to shock_settle_s
     // before its end: the step's rate is not the body's, so the attitude holds
-    const bool shock_hold = shock_step_ || t - shock_t_ < cfg_.shock_settle_s;
+    bool shock_hold = shock_step_ || t - shock_t_ < cfg_.shock_settle_s;
     shock_step_ = false;
+    // the roll through a railed gyro: the mode's form for this step, which
+    // holds nothing (Config::roll)
+    if (cfg_.roll.on && (rr_.step_roll || ekf_.rollThrough()))
+        shock_hold = rollStep(t, shock_hold);
     if (shock_hold)
         st_.shock_held++;
     const int64_t c0 = now();
     ekf_.propagate(acc, gyro, static_cast<float>(span), shock_hold);
+    if (cfg_.roll.on)
+        rollAfter(t, span, acc, shock_hold, s.flags, time64_us);
     if (static_cast<double>(ekf_.gExcess()) + 1.0 > cfg_.boost_screen_g)
         boost_seen_t_ = ekf_.time();      // the boost screen's window (startJob)
     t_prev_ = t;
@@ -808,7 +842,13 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     {
         // the body's rate over the step (the gyro less its bias): the carrier wind-up's history
         const float* wb = ekf_.gyroBias();
-        const float wr[3] = {gyro[0] - wb[0], gyro[1] - wb[1], gyro[2] - wb[2]};
+        float wr[3] = {gyro[0] - wb[0], gyro[1] - wb[1], gyro[2] - wb[2]};
+        if (ekf_.rollThrough())
+        {
+            // through a rail: the rate the attitude turned by (the roll's estimate)
+            for (int i = 0; i < 3; ++i)
+                wr[i] = ekf_.bodyRate()[i];
+        }
         if (windupRingOn())
             wu_ring_.push(t, wr);   // the MCU's clock, as each epoch's instant (te)
         if (cfg_.dv_check != kDvOff && cfg_.dv_lever_mode == 1)
@@ -962,6 +1002,310 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     }
 }
 
+// ---- The roll through a railed gyro (Config::roll, RollThrough.h)
+
+// A railed tick that is the roll's: in flight, the gyro railed on body x
+// (the nose) and not on body z, no accelerometer rail. Anything else (a
+// shock, a tumble railing chip z, no axes known) holds as before.
+__attribute__((noinline, cold)) bool RawGnssShadow::rollTick(const ShadowImu& s) const
+{
+    return cfg_.roll.on && (s.flags & kShadowInFlight) && (s.flags & kShadowGyroRailed)
+           && !(s.flags & kShadowAccelRailed) && (s.gyro_lost & 0x01) && !(s.gyro_lost & 0x04);
+}
+
+// The step's form while a roll's rail lasts; returns the step's shock hold
+// (false while the mode runs: it holds nothing).
+__attribute__((noinline, cold)) bool RawGnssShadow::rollStep(double t, bool shock_hold)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    constexpr double kTwoPi = 6.283185307179586;
+    const bool roll = rr_.step_roll;
+    const uint8_t lost = rr_.step_lost;
+    rr_.step_roll = false;
+    rr_.step_lost = 0;
+    if (!ekf_.rollThrough())
+    {
+        if (!roll)
+            return shock_hold;
+        if (!rr_.have_rate)
+        {
+            // no good rate to start from (a rail at the launch, after a
+            // shock): held as before
+            st_.roll_no_rate++;
+            return true;
+        }
+        ekf_.enterRollThrough(rr_.rate, static_cast<float>(p.rate_sigma0_revs * kTwoPi),
+                              static_cast<float>(p.rate_walk_revs * kTwoPi),
+                              static_cast<float>(p.rate_cap_revs * kTwoPi),
+                              static_cast<float>(p.roll_walk_deg / kRad2Deg));
+        rr_.seed = rr_.rate;
+        rr_.t_meas = t;
+        rr_.rej_mag = rr_.rej_cen = rr_.rej_tc = 0;
+        rr_.next_mag_t = -1.0e9;
+        rr_.cen_sum = rr_.cen_t = 0.0;
+        rr_.cen_ok = p.cen_on && rr_fit_.solve(p);
+        rr_.tc_t_prev = -1.0e9;
+        st_.roll_entries++;
+        st_.roll_seed_revs = static_cast<float>(rr_.rate / kTwoPi);
+        st_.roll_fit_r_mm = rr_.cen_ok ? static_cast<float>(rr_fit_.r * 1000.0) : 0.0f;
+        st_.roll_fit_res = rr_.cen_ok ? static_cast<float>(rr_fit_.res_rms) : 0.0f;
+    }
+    else if (!roll && !shock_hold && t - rr_.t_roll >= p.exit_settle_s)
+    {
+        // the gyro back under its rail: its rate is a measurement again
+        ekf_.exitRollThrough();
+        rr_.have_rate = false;   // the next good step's
+        return false;
+    }
+    // a shock besides (an accelerometer's rail, chip z's): both transverse
+    // axes lost, at the shock hold's rate
+    const bool nose_only = t - rr_.t_meas > p.no_meas_s;
+    if (shock_hold)
+    {
+        ekf_.setRollStep(0x06, static_cast<float>(RawGnssEKF<float>::kShockHoldRateSigma), nose_only);
+        st_.roll_shock_steps++;
+    }
+    else
+        ekf_.setRollStep(static_cast<uint8_t>(lost & 0x06), static_cast<float>(p.lost_rate_dps / kRad2Deg),
+                         nose_only);
+    st_.roll_steps++;
+    if (nose_only)
+        st_.roll_nose_only++;
+    return false;
+}
+
+__attribute__((noinline, cold)) int RawGnssShadow::rollApplied(int r, int& rej, double t)
+{
+    if (r == 1)
+    {
+        rej = 0;
+        rr_.t_meas = t;
+    }
+    else if (r == 0)
+        rej++;
+    return r;
+}
+
+// After the step: outside the mode, the gyro's roll rate and the
+// centripetal's fit; in it, the centripetal rate and the magnetometer.
+__attribute__((noinline, cold)) void RawGnssShadow::rollAfter(double t, double span, const float acc[3], bool held,
+                                                              uint8_t flags, int64_t time64_us)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    constexpr double kTwoPi = 6.283185307179586;
+    const bool in_flight = (flags & kShadowInFlight) != 0;
+    const double across = std::sqrt(static_cast<double>(acc[1]) * acc[1] + static_cast<double>(acc[2]) * acc[2]);
+    if (!ekf_.rollThrough())
+    {
+        if (!in_flight)
+        {
+            rr_.have_rate = false;
+            rr_fit_.reset();
+        }
+        else if (!held)
+        {
+            // a good step: its roll rate (the mode's seed), and the fit
+            rr_.rate = ekf_.rollRate();
+            rr_.have_rate = std::isfinite(rr_.rate);
+            const double w = std::fabs(static_cast<double>(rr_.rate));
+            if (p.cen_on && w >= p.cen_fit_lo_revs * kTwoPi)
+                rr_fit_.add(w, across);
+        }
+        // samples older than the mode could take
+        while (rr_nmag_ > 0
+               && t - static_cast<double>(unwrap32(rr_mag_[0].time_us, time64_us)) * 1.0e-6 > 0.1)
+        {
+            for (int k = 1; k < rr_nmag_; ++k)
+                rr_mag_[k - 1] = rr_mag_[k];
+            rr_nmag_--;
+        }
+        return;
+    }
+    const float gate = static_cast<float>(p.gate_chi2);
+    const double walk = p.rate_walk_revs * kTwoPi;
+    float nis = 0.0f;
+    // the centripetal rate over its window, signed as the rate it started from
+    rr_.cen_sum += across * span;
+    rr_.cen_t += span;
+    if (rr_.cen_t >= p.cen_period_s)
+    {
+        const double a = rr_.cen_sum / rr_.cen_t;
+        rr_.cen_sum = rr_.cen_t = 0.0;
+        const double w = rr_.cen_ok ? rr_fit_.rate(a) : 0.0;
+        if (w >= p.cen_min_revs * kTwoPi)
+        {
+            const float z = static_cast<float>(rr_.seed < 0.0f ? -w : w);
+            // its noise, and the walk over the window it is the mean of
+            const double sc = p.cen_sigma_revs * kTwoPi;
+            const float R = static_cast<float>(sc * sc + walk * walk * p.cen_period_s / 3.0);
+            int r = rollApplied(ekf_.updateRollRate(z, R, gate, &nis), rr_.rej_cen, t);
+            if (r == 0 && rr_.rej_cen >= p.reject_persist)
+            {
+                const double cap = p.rate_cap_revs * kTwoPi;
+                ekf_.widenRoll(0.0f, static_cast<float>(cap * cap));
+                st_.roll_widen++;
+                r = rollApplied(ekf_.updateRollRate(z, R, gate, &nis), rr_.rej_cen, t);
+            }
+            if (r == 1)
+                st_.roll_cen++;
+            else if (r == 0)
+                st_.roll_cen_rej++;
+        }
+    }
+    // the magnetometer's samples the filter's time has reached, in order
+    while (rr_nmag_ > 0)
+    {
+        const ShadowMag m = rr_mag_[0];
+        const double ts = static_cast<double>(unwrap32(m.time_us, time64_us)) * 1.0e-6 - p.mag_delay_s;
+        const double age = t - ts;
+        if (age < 0.0)
+            break;
+        for (int k = 1; k < rr_nmag_; ++k)
+            rr_mag_[k - 1] = rr_mag_[k];
+        rr_nmag_--;
+        if (age > 0.1 || ts < rr_.next_mag_t)
+            continue;
+        rr_.next_mag_t = ts + p.mag_period_s;
+        rollMag(m, age, t);
+    }
+}
+
+// One magnetometer sample as the roll's angle: the field across the nose
+// against the pad's model turned into the body
+__attribute__((noinline, cold)) void RawGnssShadow::rollMag(const ShadowMag& m, double age, double t)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    // a field model (the pad's), a hard iron taken out, no pyro current
+    if (!have_seed_ || !seed_.have_declination || !seed_.have_dip || !(seed_.field_ut > 1.0f)
+        || (m.flags & (kShadowMagCalibrated | kShadowMagSim)) == 0 || (m.flags & kShadowMagCurrent))
+    {
+        st_.roll_mag_skip++;
+        return;
+    }
+    const double F = seed_.field_ut;
+    const double mm = std::sqrt(static_cast<double>(m.mag[0]) * m.mag[0] + static_cast<double>(m.mag[1]) * m.mag[1]
+                                + static_cast<double>(m.mag[2]) * m.mag[2]);
+    if (!(std::fabs(mm - F) <= cfg_.mag_field_tol * F))
+    {
+        st_.roll_mag_skip++;
+        return;
+    }
+    const double cd = std::cos(static_cast<double>(seed_.dip_rad));
+    const float b[3] = {static_cast<float>(F * cd * std::cos(static_cast<double>(seed_.declination_rad))),
+                        static_cast<float>(F * cd * std::sin(static_cast<double>(seed_.declination_rad))),
+                        static_cast<float>(F * std::sin(static_cast<double>(seed_.dip_rad)))};
+    // the angle's noise, the hard iron left across the field, the delay's error at the rate
+    const double rho = std::sqrt(static_cast<double>(m.mag[1]) * m.mag[1] + static_cast<double>(m.mag[2]) * m.mag[2]);
+    const double sm = p.mag_sigma_deg / kRad2Deg;
+    const double hi = rho > 0.0 ? p.mag_hard_iron_ut / rho : 1.0;
+    const double dr = p.mag_delay_sigma_s * static_cast<double>(ekf_.rollRate());
+    const float R = static_cast<float>(sm * sm + hi * hi + dr * dr);
+    const float gate = static_cast<float>(p.gate_chi2);
+    const float min_cross = static_cast<float>(p.mag_min_cross_ut);
+    const float along = static_cast<float>(cfg_.mag_field_tol * F);
+    float nis = 0.0f;
+    int r = ekf_.updateRollMag(b, m.mag, static_cast<float>(age), R, gate, min_cross, along, &nis);
+    if (r < 0)
+    {
+        st_.roll_mag_skip++;
+        return;
+    }
+    r = rollApplied(r, rr_.rej_mag, t);
+    if (r == 0 && rr_.rej_mag >= p.reject_persist)
+    {
+        // the roll lost (a spin-up the walk could not follow): taken from the
+        // field again, as unknown
+        const double h = 0.5 * 3.14159265358979323846;
+        ekf_.widenRoll(static_cast<float>(h * h), 0.0f);
+        st_.roll_widen++;
+        r = rollApplied(ekf_.updateRollMag(b, m.mag, static_cast<float>(age), R, gate, min_cross, along, &nis),
+                        rr_.rej_mag, t);
+    }
+    if (r == 1)
+        st_.roll_mag++;
+    else if (r == 0)
+        st_.roll_mag_rej++;
+}
+
+// The two-band carrier turn counter (RollTurnCounter), an epoch age old:
+// outside the mode each near-axis satellite's ionosphere drift is learned
+// against the gyro's turns; in it, each anchored satellite's count since its
+// anchor is a roll at the epoch.
+__attribute__((noinline, cold)) void RawGnssShadow::rollTurns(double age, double t)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    const double te = t - age;
+    // the nose in ECEF: body x into NED by the attitude, NED into ECEF at the filter's place
+    const float* q = ekf_.quat();
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    const double nn[3] = {1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)};
+    const double* lla = ekf_.lla();
+    const double sp = std::sin(lla[0]), cp = std::cos(lla[0]), sl = std::sin(lla[1]), cl = std::cos(lla[1]);
+    const double nose[3] = {-sp * cl * nn[0] - sl * nn[1] - cp * cl * nn[2],
+                            -sp * sl * nn[0] + cl * nn[1] - cp * sl * nn[2], cp * nn[0] - sp * nn[2]};
+    double r[3] = {built_.r_approx[0], built_.r_approx[1], built_.r_approx[2]};
+    if (r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0)
+        geo_to_ecef(lla[0], lla[1], lla[2], r);
+    const auto rollThen = [&]() { return ekf_.rollAngle() - static_cast<double>(ekf_.rollRate()) * age; };
+    const double then0 = rollThen();
+    const bool have_prev = rr_.tc_t_prev > -1.0e8;
+    const float gate = static_cast<float>(p.gate_chi2);
+    for (int i = 0; i < built_.n_gf; ++i)
+    {
+        const GfStep& g = built_.gf[i];
+        const RawMeas* m = nullptr;
+        for (int k = 0; k < built_.n; ++k)
+            if (built_.meas[k].sys == g.sys && built_.meas[k].prn == g.prn && built_.meas[k].band == kBandL1)
+            {
+                m = &built_.meas[k];
+                break;
+            }
+        if (m == nullptr)
+            continue;   // no orbit for it this epoch (capped out): no line of sight
+        double los[3] = {m->sat_pos[0] - r[0], m->sat_pos[1] - r[1], m->sat_pos[2] - r[2]};
+        const double ln = std::sqrt(los[0] * los[0] + los[1] * los[1] + los[2] * los[2]);
+        if (!(ln > 0.0))
+            continue;
+        RollTurnCounter::In in;
+        in.sys = g.sys;
+        in.prn = g.prn;
+        in.gf_d_m = g.gf_d_m;
+        in.dt_s = g.dt_s;
+        in.cos_alpha = (los[0] * nose[0] + los[1] * nose[1] + los[2] * nose[2]) / ln;
+        // the roll over the interval, as the filter turned it: only where
+        // the last epoch's end is this interval's start
+        const bool same = have_prev && std::fabs(te - rr_.tc_t_prev - g.dt_s) <= 0.05;
+        const double droll = then0 - rr_.tc_roll_prev;
+        if (!ekf_.rollThrough())
+        {
+            if (same)
+                rr_tc_.learn(p, in, droll);
+            continue;
+        }
+        const RollTurnCounter::Out o = rr_tc_.step(p, in, same ? droll : 0.0, rollThen(), te);
+        if (o.repaired)
+            st_.roll_tc_repairs++;
+        if (o.kind != RollTurnCounter::Out::kRoll)
+            continue;
+        float nis = 0.0f;
+        const float R = static_cast<float>(o.sigma_rad * o.sigma_rad);
+        int res = rollApplied(ekf_.updateRollAngle(o.roll_rad, static_cast<float>(age), R, gate, &nis), rr_.rej_tc, t);
+        if (res == 0 && rr_.rej_tc >= p.reject_persist)
+        {
+            const double h = 0.5 * 3.14159265358979323846;
+            ekf_.widenRoll(static_cast<float>(h * h), 0.0f);
+            st_.roll_widen++;
+            res = rollApplied(ekf_.updateRollAngle(o.roll_rad, static_cast<float>(age), R, gate, &nis), rr_.rej_tc, t);
+        }
+        if (res == 1)
+            st_.roll_tc++;
+        else if (res == 0)
+            st_.roll_tc_rej++;
+    }
+    rr_.tc_roll_prev = rollThen();
+    rr_.tc_t_prev = te;
+}
+
 // The cap governor's boost, each IMU step: armed on the pad (PRELAUNCH, so
 // no epoch built for the launch's first jobs is above the floor), the launch
 // edge, and the boost screen's own test (the IMU past boost_screen_g within
@@ -1062,6 +1406,10 @@ void RawGnssShadow::start(double t)
         acc_sum_[i] = gyro_sum_[i] = 0.0;
     shock_step_ = false;                  // a hold belongs to the run that tripped it
     shock_t_ = -1.0e9;
+    rr_ = RollRun();                      // and a roll through a rail, and its fit
+    rr_fit_.reset();
+    rr_nmag_ = 0;
+    rr_tc_.reset();
     last_resync_t_ = t;
     next_log_t_ = t;
     job_.active = false;
@@ -2463,6 +2811,10 @@ void RawGnssShadow::closeJob(double age, double t)
 {
     const int n = built_.n;
     RawGnssStats& rs = job_.rs;
+    // the roll through a railed gyro's turn counter: the epoch's
+    // geometry-free carrier, whatever becomes of its other measurements
+    if (cfg_.roll.on && cfg_.roll.tc_on && built_.n_gf > 0)
+        rollTurns(age, t);
     if (gov_.on())
         govClose(age, t);                 // the cap governor: how far behind the filter closed it
     if (rotOn())
@@ -2858,7 +3210,8 @@ void RawGnssShadow::fillLog(uint32_t time_us, uint8_t imu_flags)
     float att_sig[3];
     ekf_.attSigmaNed(att_sig);
     const float* ab = ekf_.accelBias();
-    const float* wb = ekf_.gyroBias();
+    float wb[3];
+    ekf_.gyroBiasImu(wb);   // the IMU's, also through a rail (the roll's state holds the rate then)
     for (int i = 0; i < 3; ++i)
     {
         a.att_sigma_cdeg[i] = sat16(static_cast<double>(att_sig[i]) * kRad2Deg * 100.0);
@@ -2946,7 +3299,8 @@ void RawGnssShadow::capturePadContext(uint32_t tick_us)
     const float* v = ekf_.velNed();
     const float* q = ekf_.quat();
     const float* ab = ekf_.accelBias();
-    const float* wb = ekf_.gyroBias();
+    float wb[3];
+    ekf_.gyroBiasImu(wb);   // the IMU's, also through a rail
     for (int i = 0; i < 3; ++i)
     {
         n.lla[i] = lla[i];

@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <utility>
 
 #include "TR_RawGnssEKF.h"
 #include "raw_nav_adapter.h"
@@ -529,6 +530,68 @@ TEST(RawNavAdapter, AShockHoldsTheForwardsAttitudeAsTheRawFilterDoes)
     // and the calm pitch before and after the hold turned it: 4 + 13 ticks at 0.2 rad/s
     const float dq0 = std::fabs(q[0] * q0[0] + q[1] * q0[1] + q[2] * q0[2] + q[3] * q0[3]);
     EXPECT_NEAR(2.0f * std::acos(std::fmin(1.0f, dq0)), 0.2f * 17 * 0.0025f, 1e-3f);
+}
+
+TEST(RawNavAdapter, TheRollsRailIsTurnedAtTheFiltersRollRateNotHeld)
+{
+    // The Beetle on its roll's rail (setRollThrough): in flight, chip x and y
+    // past the rail, so body x and y lost and body z good. The forward turns
+    // the roll at the raw filter's roll rate (before the filter has said, at
+    // the last good one), keeps the lost y at 0, and trips no shock gate.
+    // With the filter's nose-only flag the force across the nose is left out.
+    const uint32_t t0 = 9000000;
+    const float f[3] = {20.0f, 60.0f, 0.0f};          // along the nose, and across it
+    const float good[3] = {90.0f, 0.0f, 0.0f};        // 14.3 rev/s, under the rail
+    const float railed[3] = {78.5f, 70.0f, 0.0f};     // what the rail reads, and a lost y
+    auto run = [&](bool roll_on, uint8_t nav_flags, float (&q)[4], float (&v)[3]) {
+        ShadowLink link;
+        RawNavAdapter ekf;
+        ekf.attach(&link);
+        ekf.setShockGateSettle(50000);
+        ekf.setRollThrough(roll_on);
+        ShadowNav n = levelNav(t0);
+        n.roll_through = nav_flags;
+        n.roll_rate = 100.0f;                         // 15.9 rev/s
+        ekf.noteImu(tick(t0, f, good));               // the last good rate
+        link.nav.write(n);
+        ekf.refresh(t0 + 500);
+        for (int i = 1; i <= 16; ++i)                 // 40 ms on the rail
+        {
+            gnss_raw::ShadowImu s = tick(t0 + i * 2500, f, railed);
+            s.flags = gnss_raw::kShadowInFlight | gnss_raw::kShadowGyroRailed;
+            s.gyro_lost = 0x03;
+            ekf.noteImu(s);
+        }
+        ekf.refresh(t0 + 16 * 2500 + 500);
+        ekf.getQuaternion(q);
+        ekf.getVelEst(v);
+        return std::make_pair(ekf.shockGateTrips(), ekf.shockGateHeld());
+    };
+    float q[4], v[3];
+    // the filter's roll rate: 4 rad about the nose, nothing about y or z
+    auto g = run(true, gnss_raw::kNavRollThrough, q, v);
+    EXPECT_EQ(g.first, 0u);
+    EXPECT_FALSE(g.second);
+    EXPECT_NEAR(q[0], std::cos(2.0f), 1e-4f);
+    EXPECT_NEAR(q[1], std::sin(2.0f), 1e-4f);
+    EXPECT_NEAR(q[2], 0.0f, 1e-4f);
+    EXPECT_NEAR(q[3], 0.0f, 1e-4f);
+    const float v_east = v[1];
+    EXPECT_GT(std::fabs(v_east), 0.1f);               // the force across the nose, turned with the roll
+    // nose only: the roll the same, the across force left out
+    run(true, gnss_raw::kNavRollThrough | gnss_raw::kNavRollNoseOnly, q, v);
+    EXPECT_NEAR(q[1], std::sin(2.0f), 1e-4f);
+    EXPECT_NEAR(v[1], 0.0f, 1e-4f);
+    EXPECT_NEAR(v[0], 20.0f + 20.0f * 0.04f, 1e-3f);
+    // the filter has not said yet: the last good rate, 3.6 rad
+    run(true, 0, q, v);
+    EXPECT_NEAR(q[0], std::cos(1.8f), 1e-4f);
+    EXPECT_NEAR(q[1], std::sin(1.8f), 1e-4f);
+    // off: the shock gate holds the attitude, as before
+    g = run(false, gnss_raw::kNavRollThrough, q, v);
+    EXPECT_EQ(g.first, 16u);
+    EXPECT_TRUE(g.second);
+    EXPECT_NEAR(q[0], 1.0f, 1e-6f);
 }
 
 TEST(RawNavAdapter, ANewStateFromTheFilterStartsTheForwardOver)

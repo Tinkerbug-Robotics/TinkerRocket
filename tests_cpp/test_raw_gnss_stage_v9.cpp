@@ -521,8 +521,10 @@ TEST(RawGnssMeasStageV9, AnEpochsDopplersInPairsMarkReachesTheBuiltEpoch)
         ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
         EXPECT_EQ(b.rr_paired, 0);
     }
-    // and the mark sits in padding: neither struct grew
-    static_assert(sizeof(void*) != 8 || sizeof(gnss_raw::TimedRawEpoch) == 1960,
+    // and the mark sits in padding: neither struct grew for it (2026-12-05:
+    // TimedRawEpoch grew by 200 B for the turn counter's L5-band carriers,
+    // n_l5 and l5[12], RollThrough.h; 1960 before)
+    static_assert(sizeof(void*) != 8 || sizeof(gnss_raw::TimedRawEpoch) == 2160,
                   "TimedRawEpoch grew: rr_paired was to fit its padding");
 }
 
@@ -569,8 +571,10 @@ TEST(RawGnssMeasStageV9, EachIonosphereChoiceIsCountedOnEveryBuiltEpoch)
         EXPECT_EQ(b.iono_choices, 2) << "nothing chosen in flight";
         EXPECT_EQ(b.iono_changed, 0);
     }
-    // the count sits in padding: the built epoch did not grow
-    static_assert(sizeof(void*) != 8 || sizeof(BuiltEpoch) == 8128,
+    // the count sits in padding: the built epoch did not grow for it
+    // (2026-12-05: it grew by 200 B for the turn counter's geometry-free
+    // carrier, n_gf and gf[12], RollThrough.h; 8128 before)
+    static_assert(sizeof(void*) != 8 || sizeof(BuiltEpoch) == 8328,
                   "BuiltEpoch grew: iono_choices was to fit its padding");
 }
 

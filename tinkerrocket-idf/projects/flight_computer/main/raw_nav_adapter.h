@@ -166,8 +166,17 @@ public:
             k.acc[i] = s.acc[i];
             k.gyro[i] = s.gyro[i];
         }
-        // #1190, #1626 N9: the shock gate, at the tick's own time
-        if (s.flags & (gnss_raw::kShadowGyroRailed | gnss_raw::kShadowAccelRailed))
+        // the roll through a railed gyro (setRollThrough; the raw filter's
+        // RawGnssShadow::rollTick): the roll turned at the filter's estimate,
+        // not held
+        k.roll = roll_on_ && (s.flags & gnss_raw::kShadowInFlight) && (s.flags & gnss_raw::kShadowGyroRailed)
+                 && !(s.flags & gnss_raw::kShadowAccelRailed) && (s.gyro_lost & 0x01) && !(s.gyro_lost & 0x04);
+        k.lost = k.roll ? s.gyro_lost : (uint8_t)0;
+        if (!(s.flags & (gnss_raw::kShadowGyroRailed | gnss_raw::kShadowAccelRailed)))
+            roll_last_ = s.gyro[0] - nav_.gyro_bias[0];   // the last good roll rate, until the filter's own
+        // #1190, #1626 N9: the shock gate, at the tick's own time (a roll's
+        // rail is no shock)
+        if (!k.roll && (s.flags & (gnss_raw::kShadowGyroRailed | gnss_raw::kShadowAccelRailed)))
         {
             shock_trips_++;
             shock_armed_ = true;
@@ -202,6 +211,13 @@ public:
     // ---------------------------------------------------- configuration
 
     void setShockGateSettle(uint32_t settle_us) { shock_settle_us_ = settle_us; }
+    // The raw filter rolls through a railed gyro (its Config::roll, the
+    // board's ROLL_THROUGH_RAIL): its roll's ticks are carried forward at its
+    // roll rate, not held
+    void setRollThrough(bool on) { roll_on_ = on; }
+    // A pyro channel's pulse may be flowing: the magnetometer's samples say
+    // so to the raw filter, which takes no roll from them (kShadowMagCurrent)
+    void setMagCurrent(bool on) { mag_current_ = on; }
     void setAttitudeCovariance(float, float) {}   // the raw filter's own start covariance
     void setGpsNoiseScale(float) {}               // it takes no receiver fix
     void setNoseFirstFlight(bool) {}
@@ -305,7 +321,7 @@ public:
             s.time_us = mag.time_us;
             for (int i = 0; i < 3; ++i)
                 s.mag[i] = m[i];
-            s.flags = mag_flags_;
+            s.flags = (uint8_t)(mag_flags_ | (mag_current_ ? gnss_raw::kShadowMagCurrent : 0));
             link_->mag.push(s);
         }
     }
@@ -685,6 +701,8 @@ private:
         float    acc[3];    // specific force, body FRD, m/s^2
         float    gyro[3];   // body FRD, rad/s
         bool     hold;      // the shock gate holds the attitude through it
+        bool     roll;      // the roll's rail: turned at the filter's roll rate (setRollThrough)
+        uint8_t  lost;      //   the body axes lost (ShadowImu::gyro_lost)
     };
 
     void block(int i0, float (&r)[3]) const
@@ -746,11 +764,24 @@ private:
                                {2.0f * (x * y - w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + w * x)},
                                {2.0f * (x * z + w * y), 2.0f * (y * z - w * x), 1.0f - 2.0f * (x * x + y * y)}};
         const float wdt = k.hold ? 0.0f : dt;
-        const float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * wdt, (k.gyro[1] - nav_.gyro_bias[1]) * wdt,
-                             (k.gyro[2] - nav_.gyro_bias[2]) * wdt};
+        float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * wdt, (k.gyro[1] - nav_.gyro_bias[1]) * wdt,
+                       (k.gyro[2] - nav_.gyro_bias[2]) * wdt};
         float f0[3], f[3], a[3];
         for (int i = 0; i < 3; ++i)
             f0[i] = k.acc[i] - nav_.accel_bias[i];
+        if (k.roll)
+        {
+            // the roll's rail: the filter's roll rate (or, before it has
+            // said, the last good one), a lost axis's rate 0; the specific
+            // force across the nose left out where the filter leaves it out
+            const bool rt = (nav_.roll_through & gnss_raw::kNavRollThrough) != 0;
+            th[0] = (rt ? nav_.roll_rate : roll_last_) * wdt;
+            for (int i = 1; i < 3; ++i)
+                if (k.lost & (1u << i))
+                    th[i] = 0.0f;
+            if (rt && (nav_.roll_through & gnss_raw::kNavRollNoseOnly))
+                f0[1] = f0[2] = 0.0f;
+        }
         f[0] = f0[0] + 0.5f * (th[1] * f0[2] - th[2] * f0[1]);
         f[1] = f0[1] + 0.5f * (th[2] * f0[0] - th[0] * f0[2]);
         f[2] = f0[2] + 0.5f * (th[0] * f0[1] - th[1] * f0[0]);
@@ -834,6 +865,9 @@ private:
     bool     mag_ref_valid_ = false;
     bool     mag_suspect_ = false;
     uint8_t  mag_flags_ = 0;         // gnss_raw::kShadowMag*: none until main.cpp says
+    bool     mag_current_ = false;   // setMagCurrent
+    bool     roll_on_ = false;       // setRollThrough
+    float    roll_last_ = 0.0f;      // the last unrailed tick's roll rate, rad/s
     uint32_t mag_time_us_ = 0;
     uint32_t ticks_ = 0;
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R

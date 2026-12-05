@@ -108,6 +108,7 @@
 #ifndef TR_RAW_GNSS_EKF_H
 #define TR_RAW_GNSS_EKF_H
 
+#include <cmath>
 #include <cstdint>
 
 #include "DopplerChange.h"
@@ -720,6 +721,74 @@ public:
     void propagate(const T acc[3], const T gyro[3], T dt, bool shock_hold = false);
     // the attitude's 1-sigma rate assumed through a shock hold (GpsInsEKF's SHOCK_HOLD_RATE_SIGMA)
     static constexpr double kShockHoldRateSigma = 100.0 * 3.14159265358979323846 / 180.0;   // rad/s
+
+    // ---- The roll through a railed gyro (RawGnssShadow drives it from its
+    // RollThroughProfile, RollThrough.h; the members are in
+    // TR_RawGnssCarrier.cpp, in flash: they run only while a rail lasts).
+    // While the gyro's roll axis is at its rail, the roll turns at an
+    // estimated rate instead of being held: the gyro bias's state about the
+    // nose (body x) carries it, as -p -- the gyro's x is not used then, so
+    // its bias has nothing to do, and the filter keeps its 19 states.
+    // enterRollThrough keeps that bias and its variance aside and seeds the
+    // rate (rad/s) and its 1-sigma; exitRollThrough puts them back, the
+    // rate's covariance with the rest dropped. walk: the rate's random walk
+    // (rad/s per sqrt(s)); cap: its 1-sigma at most (rad/s); roll_walk: the
+    // roll angle's own random walk (rad per sqrt(s)), so the roll's variance
+    // grows fast and its measurements, not the rate, carry it through a
+    // spin-up or a spin-down.
+    void enterRollThrough(T rate_rad_s, T sigma0_rad_s, T walk, T cap, T roll_walk = T(0));
+    void exitRollThrough();
+    bool rollThrough() const { return rt_on_; }
+    // Each step's form while it lasts, set before propagate: lost, the
+    // transverse body axes whose rate is lost (bit 1: y, bit 2: z), each taken
+    // as 0 with its angle's 1-sigma grown by lost_sigma T over the T s it
+    // has been lost (rad/s); nose_only: only the specific force along the
+    // nose is integrated (no roll measurement for too long).
+    void setRollStep(uint8_t lost, T lost_sigma, bool nose_only)
+    {
+        rt_lost_ = lost;
+        rt_lost_sigma_ = lost_sigma;
+        rt_nose_only_ = nose_only;
+    }
+    // The roll rate the attitude turns by (rad/s, about the nose): the
+    // estimate while the mode runs, the gyro's (less its bias) at the last
+    // step otherwise
+    T rollRate() const { return rt_on_ ? -wb_[0] : rt_rate_; }
+    T rollRateSigma() const { return std::sqrt(P_[kGyroBias][kGyroBias]); }
+    // The body's rate the last step turned the attitude by (rad/s): the
+    // gyro's less its bias, the roll's estimate, 0 on a held or lost axis
+    const T* bodyRate() const { return w_last_; }
+    // The body's turns about the nose since the filter started, unwrapped
+    // (rad): each step's roll, and each correction's
+    double rollAngle() const { return rt_roll_; }
+    // The gyro bias as the IMU has it: the one kept aside while the mode runs
+    void gyroBiasImu(T out[3]) const
+    {
+        out[0] = rt_on_ ? rt_wbx_ : wb_[0];
+        out[1] = wb_[1];
+        out[2] = wb_[2];
+    }
+    // The roll's measurements, each a scalar update whose gain moves only the
+    // attitude about the nose and the rate (the rest keep their estimates and,
+    // Joseph form, a consistent covariance). Each returns 1 applied, 0 refused
+    // by the gate (gate <= 0: none), -1 not made; nis: y^2 / S.
+    //   updateRollMag: a magnetometer sample m (body, uT) age_s old, its
+    //   field's angle across the nose psi = atan2(m_z, m_y) against the
+    //   model's field b_ned (NED, uT) turned into the body; R its variance
+    //   (rad^2). Not made where the field across the nose is under min_cross
+    //   (uT), the model's (-1) or the sample's (-2), or where the field along
+    //   the nose -- which the roll does not turn -- is more than along_tol
+    //   (uT) off the model's (-3: a hard iron, a current, a nose not where
+    //   the filter has it).
+    int updateRollMag(const T b_ned[3], const T m[3], T age_s, T R, T gate, T min_cross, T along_tol, T* nis);
+    //   updateRollRate: the roll rate (rad/s) now, R its variance
+    int updateRollRate(T rate, T R, T gate, T* nis);
+    //   updateRollAngle: the roll (rollAngle's, rad) age_s ago, R its variance
+    int updateRollAngle(double roll_then, T age_s, T R, T gate, T* nis);
+    // A measurement the gate keeps refusing (a spin-up the walk could not
+    // follow, the roll lost): the roll's variance (half-angle, rad^2) and the
+    // rate's grown by these
+    void widenRoll(T d_att, T d_rate);
     // Gravity-reference update on the pad (GpsInsEKF::accelMeasUpdate), and
     // in flight where the shadow levels. With level_heading_free (the
     // default) it never turns the heading or shrinks its variance.
@@ -1035,6 +1104,20 @@ private:
     bool   att_hold_ = false;    // setAttHold
     bool   imu_free_ = false;    // setImuFree
     T      shock_held_s_ = 0;    // propagate's shock_hold: how long the attitude has been held
+    // the roll through a railed gyro (enterRollThrough)
+    bool   rt_on_ = false;
+    bool   rt_nose_only_ = false;
+    uint8_t rt_lost_ = 0;
+    T      rt_lost_sigma_ = 0;
+    T      rt_lost_s_ = 0;       // how long the lost axes have been lost
+    T      rt_wbx_ = 0, rt_pwbx_ = 0;   // the gyro bias about the nose and its variance, kept aside
+    T      rt_walk2_ = 0, rt_cap2_ = 0; // the rate's walk (rad^2/s^3) and its variance's cap
+    T      rt_roll_walk2_ = 0;   // the roll's walk, half-angle (rad^2/s)
+    T      rt_rate_ = 0;         // rollRate outside the mode
+    T      w_last_[3] = {};      // bodyRate
+    double rt_roll_ = 0.0;       // rollAngle
+    void   rollStep(T dt);       // propagate's part while the mode runs
+    int    rollUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T* nis);
     T      q_cv_ = 0;            // imu_free_acc_psd
     bool   track_rate_ = false;  // setTrackRate
     T      a_ned_[3] = {};
