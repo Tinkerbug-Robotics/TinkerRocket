@@ -1,17 +1,18 @@
-// 2026-12-04: the GoPro's shutter presses closed on the camera rail's current
+// 2026-12-04: the GoPro stop's power-off closed on the camera rail's current
 // (flight_computer/main/gopro_close_policy.h). Rolly Polly V's 11-21 clip came
 // back with no index: the camera lost power while it was still recording.
+// The start (one press at GOPRO_BOOT_MS) and the stop press are unchanged.
 //
 // Three layers:
-//   1. each decision on its own (drawOf, startStep, entry, step);
-//   2. properties over random verdict traces: no stop is shorter than the old
-//      fixed finalize after a press, the cap always holds, presses are bounded;
+//   1. each decision on its own (drawOf, step);
+//   2. properties over random verdict traces: a power-off only after a full
+//      idle settle (or the blind wait), the cap always holds, presses bounded;
 //   3. an end-to-end model — a toggle camera, the OC's 10 Hz RailVerdict
 //      (out_computer/main/cam_draw_policy.h), the FC's 250 ms status poll and
 //      the FC's start/stop sequence as main.cpp drives it — for the cameras
-//      that matter: a plain Bones, one GoPro Labs wakes and starts on power
-//      (Rolly Polly V's, by its 11-21 current), a missed stop press, a camera
-//      that never stops, and a board with no monitor.
+//      that matter: a Bones dark or awake on power (pressed at 7 s), one that
+//      starts recording by itself, a missed stop press, a camera that never
+//      stops, and a board with no monitor.
 
 #include <gtest/gtest.h>
 
@@ -44,35 +45,6 @@ TEST(GoProClosePolicy, DrawNeedsAFreshMonitoredVerdict)
     EXPECT_EQ(drawOf(true, false, true), Draw::Unknown);
     EXPECT_EQ(drawOf(true, true, false), Draw::Idle);
     EXPECT_EQ(drawOf(true, true, true), Draw::Recording);
-}
-
-TEST(GoProClosePolicy, StartNeverPressesACameraThatIsRecording)
-{
-    for (uint32_t t : {0u, 300u, 7000u, 14999u, 15000u, 60000u})
-        EXPECT_EQ(startStep(Draw::Recording, t, 7000, 15000), StartStep::AlreadyRecording) << t;
-}
-
-TEST(GoProClosePolicy, StartWithNoVerdictPressesAtTheBootTimeAsBefore)
-{
-    EXPECT_EQ(startStep(Draw::Unknown, 6999, 7000, 15000), StartStep::Wait);
-    EXPECT_EQ(startStep(Draw::Unknown, 7000, 7000, 15000), StartStep::Press);
-}
-
-TEST(GoProClosePolicy, StartGivesAnIdleCameraTheWindowToStartByItself)
-{
-    EXPECT_EQ(startStep(Draw::Idle, 7000, 7000, 15000), StartStep::Wait);
-    EXPECT_EQ(startStep(Draw::Idle, 14999, 7000, 15000), StartStep::Wait);
-    EXPECT_EQ(startStep(Draw::Idle, 15000, 7000, 15000), StartStep::Press);
-}
-
-TEST(GoProClosePolicy, EntryPressesOnlyARecordingCamera)
-{
-    EXPECT_EQ(entry(Draw::Recording, false), Entry::Press);
-    EXPECT_EQ(entry(Draw::Recording, true), Entry::Press);
-    EXPECT_EQ(entry(Draw::Idle, true), Entry::NoPress);   // a press would START one
-    EXPECT_EQ(entry(Draw::Idle, false), Entry::NoPress);
-    EXPECT_EQ(entry(Draw::Unknown, true), Entry::Press);  // blind, as before
-    EXPECT_EQ(entry(Draw::Unknown, false), Entry::NoPress);
 }
 
 TEST(GoProClosePolicy, ATakenPressPowersOffTheSettleAfterTheRecordingDrawEnds)
@@ -201,7 +173,6 @@ TEST(GoProClosePolicy, TheOcHoldCoversTheLongestStop)
     EXPECT_EQ(kT.floor_ms, config::GOPRO_FINALIZE_MS);
     EXPECT_GE(kT.cap_ms, kT.repress_ms + config::GOPRO_STOP_PULSE_MS + kT.floor_ms);
     EXPECT_GE(kT.cap_ms, kT.repress_ms + config::GOPRO_STOP_PULSE_MS + 5000u + kT.settle_ms);
-    EXPECT_GE(config::GOPRO_AUTO_START_WAIT_MS, config::GOPRO_BOOT_MS);
 }
 
 // ── 2. Properties over random verdict traces ────────────────────────────────
@@ -288,6 +259,8 @@ struct Camera
     uint32_t auto_record_ms  = 0;      // and records by itself at this (0: never)
     uint32_t boot_ms         = 4000;   // presses before this are lost
     int      missed_presses  = 0;      // the next N presses after boot are lost
+    uint32_t miss_after_ms   = UINT32_MAX;  // and N presses from this time on
+    int      missed_late     = 0;
     bool     never_stops     = false;  // every stop press is lost
     uint32_t close_ms        = 2000;
 
@@ -319,6 +292,7 @@ struct Camera
         ++presses_seen;
         if (!powered || now - power_ms < boot_ms) return;
         if (missed_presses > 0) { --missed_presses; return; }
+        if (missed_late > 0 && now >= miss_after_ms) { --missed_late; return; }
         if (recording)
         {
             if (never_stops) return;
@@ -371,6 +345,7 @@ struct Rig
     Close close;
     int start_presses = 0, stop_presses = 0;
     uint32_t stop_cmd_ms = 0, gate_off_ms = 0;
+    uint32_t start_press_ms = 0, first_stop_press_ms = 0;
     bool done = false;
 
     Draw draw(uint32_t now) const
@@ -401,22 +376,17 @@ struct Rig
     void serviceStart(uint32_t now)
     {
         if (sp == S::Idle || (int32_t)(now - start_due) < 0) return;
-        if (sp == S::Settle) { sp = S::Boot; start_due = now; return; }
+        if (sp == S::Settle)
+        {
+            sp = S::Boot;
+            start_due = now + (config::GOPRO_BOOT_MS - config::GOPRO_GATE_SETTLE_MS);
+            return;
+        }
         if (sp == S::Boot)
         {
-            const Draw d = draw(now);
-            const StartStep st = startStep(d, now - gate_ms, config::GOPRO_BOOT_MS,
-                                           config::GOPRO_AUTO_START_WAIT_MS);
-            if (st == StartStep::Wait) { start_due = now + 100; return; }
-            if (st == StartStep::AlreadyRecording)
-            {
-                start_pressed = true;
-                released_ms = now;
-                sp = S::Idle;
-                return;
-            }
             pressDown(now);
             ++start_presses;
+            start_press_ms = now - gate_ms;
             start_pressed = true;
             sp = S::Press;
             start_due = now + config::GOPRO_PULSE_MS;
@@ -442,19 +412,14 @@ struct Rig
         if (tp == T::Delay)
         {
             begin(close, now);
-            if (!gate) { tp = T::Finalize; stop_due = now; return; }
-            if (start_pressed && now - released_ms < config::GOPRO_MIN_RECORD_MS)
+            if (!gate || !start_pressed) { tp = T::Finalize; stop_due = now; return; }
+            if (now - released_ms < config::GOPRO_MIN_RECORD_MS)
             {
                 stop_due = released_ms + config::GOPRO_MIN_RECORD_MS;
                 return;
             }
-            if (entry(draw(now), start_pressed) == Entry::NoPress)
-            {
-                tp = T::Finalize;
-                stop_due = now;
-                return;
-            }
             pressDown(now);
+            if (stop_presses == 0) first_stop_press_ms = now;
             ++stop_presses;
             tp = T::Press;
             stop_due = now + config::GOPRO_STOP_PULSE_MS;
@@ -505,42 +470,63 @@ struct Rig
 
 }  // namespace
 
-TEST(GoProCloseEndToEnd, PlainBones_PressedOnAfterTheWindow_StoppedAndClosed)
+// 10 s after the recording current ends, plus the OC debounce and the poll.
+#define EXPECT_OFF_TEN_S_AFTER_RECORDING(r)                                          \
+    do {                                                                         \
+        EXPECT_GE((r).gate_off_ms - (r).cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS); \
+        EXPECT_LE((r).gate_off_ms - (r).cam.rec_end_ms,                          \
+                  config::GOPRO_CLOSE_SETTLE_MS + 1000u);                        \
+    } while (0)
+
+TEST(GoProCloseEndToEnd, BonesDarkOnPower_PressedAtSevenSeconds_StoppedAndClosed)
 {
+    // A Bones as it ships: power alone does not wake it (one blink, then
+    // dark); the 7 s press wakes it and records (QuikCapture).
     Rig r;
-    r.cam.wakes_on_power = true;   // booted and idle on power, like 11-21's
     r.run(90000);
     EXPECT_EQ(r.start_presses, 1);
+    EXPECT_EQ(r.start_press_ms, config::GOPRO_BOOT_MS);
+    EXPECT_EQ(r.stop_presses, 1);
+    EXPECT_EQ(r.first_stop_press_ms, 90000u);
+    EXPECT_EQ(r.cam.clips, 1);
+    EXPECT_EQ(r.cam.closed, 1);
+    EXPECT_EQ(r.cam.cut, 0);
+    EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
+}
+
+TEST(GoProCloseEndToEnd, BonesAwakeOnPower_PressedAtSevenSeconds_StoppedAndClosed)
+{
+    Rig r;
+    r.cam.wakes_on_power = true;
+    r.run(90000);
+    EXPECT_EQ(r.start_presses, 1);
+    EXPECT_EQ(r.start_press_ms, config::GOPRO_BOOT_MS);
     EXPECT_EQ(r.stop_presses, 1);
     EXPECT_EQ(r.cam.clips, 1);
     EXPECT_EQ(r.cam.closed, 1);
     EXPECT_EQ(r.cam.cut, 0);
-    // 10 s after the recording current ends, plus the OC debounce and poll.
-    EXPECT_GE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS);
-    EXPECT_LE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS + 1000u);
+    EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
 }
 
-TEST(GoProCloseEndToEnd, BonesThatRecordsOnPower_NeverPressedOff)
+TEST(GoProCloseEndToEnd, ACameraThatStartsItselfLosesNoClipToThePowerCut)
 {
-    // Rolly Polly V's camera by its 11-21 current: idle on power, recording
-    // 3-12 s later with no press. The old fixed press at 7 s would have hit it.
+    // A camera that also records on its own. Started before the 7 s press,
+    // the press stops it and the stop press starts a new clip; the close sees
+    // that one recording, presses again, and waits it out. Nothing is cut.
     for (uint32_t auto_ms : {4500u, 6000u, 9000u, 12000u})
     {
         Rig r;
         r.cam.wakes_on_power = true;
         r.cam.auto_record_ms = auto_ms;
         r.run(90000);
-        EXPECT_EQ(r.start_presses, 0) << auto_ms;
-        EXPECT_EQ(r.stop_presses, 1) << auto_ms;
-        EXPECT_EQ(r.cam.clips, 1) << auto_ms;
-        EXPECT_EQ(r.cam.closed, 1) << auto_ms;
+        EXPECT_EQ(r.start_presses, 1) << auto_ms;
         EXPECT_EQ(r.cam.cut, 0) << auto_ms;
-        EXPECT_GE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS) << auto_ms;
-        EXPECT_LE(r.gate_off_ms - r.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS + 1000u) << auto_ms;
+        EXPECT_EQ(r.cam.closed, r.cam.clips) << auto_ms;
+        EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
     }
 }
 
-TEST(GoProCloseEndToEnd, BonesThatRecordsOnPower_OpenLoopStopsItAtTheStart)
+TEST(GoProCloseEndToEnd, ACameraThatStartsItself_OpenLoopCutsAClip)
 {
     // The same camera on a board with no monitor: the open-loop sequence of
     // old. Its 7 s press lands after the camera's own start and stops it; the
@@ -559,24 +545,22 @@ TEST(GoProCloseEndToEnd, AMissedStopPressIsPressedAgain)
 {
     Rig x;
     x.cam.wakes_on_power = true;
-    x.cam.auto_record_ms = 9000;   // records by itself: no start press,
-    x.cam.missed_presses = 1;      // so the press it misses is the stop press
+    x.cam.miss_after_ms = 60000;   // the stop press is lost
+    x.cam.missed_late = 1;
     x.run(60000);
-    ASSERT_EQ(x.start_presses, 0);
+    ASSERT_EQ(x.start_presses, 1);
     EXPECT_EQ(x.stop_presses, 2);
     EXPECT_EQ(x.cam.closed, 1);
     EXPECT_EQ(x.cam.cut, 0);
     EXPECT_GE(x.gate_off_ms - x.stop_cmd_ms,
               config::GOPRO_REPRESS_MS + config::GOPRO_CLOSE_SETTLE_MS);
-    EXPECT_GE(x.gate_off_ms - x.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS);
-    EXPECT_LE(x.gate_off_ms - x.cam.rec_end_ms, config::GOPRO_CLOSE_SETTLE_MS + 1000u);
+    EXPECT_OFF_TEN_S_AFTER_RECORDING(x);
 }
 
 TEST(GoProCloseEndToEnd, ACameraThatNeverStopsIsCutAtTheCap)
 {
     Rig r;
     r.cam.wakes_on_power = true;
-    r.cam.auto_record_ms = 9000;
     r.cam.never_stops = true;
     r.run(60000);
     EXPECT_EQ(r.stop_presses, (int)config::GOPRO_MAX_STOP_PRESSES);
@@ -585,11 +569,10 @@ TEST(GoProCloseEndToEnd, ACameraThatNeverStopsIsCutAtTheCap)
     EXPECT_LE(r.gate_off_ms - r.stop_cmd_ms, config::GOPRO_CLOSE_CAP_MS + 500u);
 }
 
-TEST(GoProCloseEndToEnd, AStopBeforeTheCameraRecordsPressesNothing)
+TEST(GoProCloseEndToEnd, AStopBeforeTheStartPressPressesNothing)
 {
-    // Toggled on and off on the pad before anything recorded: the old stop
-    // gave up without a press too, but only because no start press had gone
-    // out. Now the rail says so.
+    // Toggled on and off on the pad before the 7 s press: no press either
+    // way, as before; the gate drops once the camera has sat idle 10 s.
     Rig r;
     r.cam.wakes_on_power = true;
     r.run(5000);
@@ -597,28 +580,33 @@ TEST(GoProCloseEndToEnd, AStopBeforeTheCameraRecordsPressesNothing)
     EXPECT_EQ(r.stop_presses, 0);
     EXPECT_EQ(r.cam.clips, 0);
     EXPECT_EQ(r.cam.cut, 0);
+    EXPECT_GE(r.gate_off_ms - r.stop_cmd_ms, config::GOPRO_CLOSE_SETTLE_MS);
+    EXPECT_LE(r.gate_off_ms - r.stop_cmd_ms, config::GOPRO_CLOSE_SETTLE_MS + 1000u);
 }
 
-TEST(GoProCloseEndToEnd, AStopJustAfterTheCameraStartsItselfWaitsAndPresses)
+TEST(GoProCloseEndToEnd, AStopRightAfterTheStartIsHeldBackThenPressed)
 {
     Rig r;
     r.cam.wakes_on_power = true;
-    r.cam.auto_record_ms = 9000;
-    r.run(10000);   // recording verdict at ~9.75 s, stop at 10 s
-    EXPECT_EQ(r.start_presses, 0);
+    r.run(8000);   // start press released at 7.2 s; the stop press waits 3 s
+    EXPECT_EQ(r.start_presses, 1);
     EXPECT_EQ(r.stop_presses, 1);
+    EXPECT_EQ(r.first_stop_press_ms, config::GOPRO_BOOT_MS + config::GOPRO_PULSE_MS +
+                                         config::GOPRO_MIN_RECORD_MS);
     EXPECT_EQ(r.cam.closed, 1);
     EXPECT_EQ(r.cam.cut, 0);
+    EXPECT_OFF_TEN_S_AFTER_RECORDING(r);
 }
 
 TEST(GoProCloseEndToEnd, NoMonitorIsTheOldSequence)
 {
-    // A Bones that waits for its press, on a board with no monitor: pressed at
-    // GOPRO_BOOT_MS, stopped, cut GOPRO_FINALIZE_MS after the stop press.
+    // A Bones on a board with no monitor: pressed at GOPRO_BOOT_MS, stopped,
+    // cut GOPRO_FINALIZE_MS after the stop press.
     Rig r;
     r.monitor = false;
     r.run(60000);
     EXPECT_EQ(r.start_presses, 1);
+    EXPECT_EQ(r.start_press_ms, config::GOPRO_BOOT_MS);
     EXPECT_EQ(r.stop_presses, 1);
     EXPECT_EQ(r.cam.closed, 1);
     EXPECT_EQ(r.cam.cut, 0);
@@ -632,7 +620,6 @@ TEST(GoProCloseEndToEnd, TheVerdictLostMidCloseStillWaitsTheFinalize)
     // during the close, and the stop finishes on the fixed finalize.
     Rig r;
     r.cam.wakes_on_power = true;
-    r.cam.auto_record_ms = 9000;
     r.run(60000, /*poll_until=*/61000);
     EXPECT_EQ(r.stop_presses, 1);
     EXPECT_EQ(r.cam.closed, 1);

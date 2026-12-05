@@ -917,17 +917,14 @@ struct config : board_pins
     // after the start) can be swallowed, and the camera then records straight
     // into the power cut.  The stop is held back, never dropped.
     static constexpr uint32_t GOPRO_MIN_RECORD_MS  = 3000;
-    // 2026-12-04: the GoPro start and stop are closed on the camera rail's
-    // current (gopro_close_policy.h).  The OC reports a GoPro's recording
-    // draw, and the FC presses only when the camera is recording and keeps the
-    // gate up until GOPRO_CLOSE_SETTLE_MS after the camera leaves its
-    // recording draw.  With no monitor the stop is exactly the old one
+    // 2026-12-04: the GoPro stop's power-off is closed on the camera rail's
+    // current (gopro_close_policy.h).  The start and the stop press are as
+    // before; the OC reports a GoPro's recording draw, and the FC keeps the
+    // gate up until GOPRO_CLOSE_SETTLE_MS after the camera leaves it, pressing
+    // once more if the camera is still recording GOPRO_REPRESS_MS after the
+    // stop press.  With no monitor the stop is exactly the old one
     // (GOPRO_FINALIZE_MS after the press).  Rolly Polly V's 11-21 clip lost
     // its index to a power cut while it was still recording.
-    // With a monitor, the start press waits up to this long after gate-up for
-    // a camera that starts recording on its own (GoPro Labs wake-on-power plus
-    // a boot command); it never presses one that does.  11-21: 3-12 s.
-    static constexpr uint32_t GOPRO_AUTO_START_WAIT_MS = 15000;
     // Owner 12-04: power off 10 s after the recording current ends.  The OC's
     // 0.5 s debounce and the 250 ms poll put the FC's view of the end up to
     // ~0.8 s behind the rail, so the gate drops ~10.5-10.8 s after it.

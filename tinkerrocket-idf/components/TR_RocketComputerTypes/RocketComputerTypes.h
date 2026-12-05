@@ -1208,9 +1208,9 @@ static constexpr uint8_t OUT_STATUS_CAM_MONITORED_BIT = 0x04;
 static constexpr uint8_t OUT_STATUS_CAM_DRAWING_BIT   = 0x08;
 // Bit 4 (2026-12-04): the camera rail draws what a GoPro draws while it
 // RECORDS (0.59-1.09 A in the logs, against 0.17-0.35 A booted and idle), for
-// the last half second. The FC closes its GoPro start and stop on it: a shutter
-// press is a toggle with no other feedback, so without this a missed press, or
-// a camera that was already recording, ran straight into the power cut. A
+// the last half second. The FC holds its GoPro stop's power-off on it: a
+// shutter press is a toggle with no other feedback, so without this a stop
+// press that did not take ran straight into the power cut. A
 // RunCam records at 0.10-0.32 A and never sets it. Never without DRAWING (so
 // never without MONITORED or READY); an older FC never sees it.
 static constexpr uint8_t OUT_STATUS_CAM_REC_DRAW_BIT  = 0x10;
