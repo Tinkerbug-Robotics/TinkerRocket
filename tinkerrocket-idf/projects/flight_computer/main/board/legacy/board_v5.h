@@ -64,6 +64,11 @@ struct board_pins
     // No MMC5983MA here: its angle is still the one the status query reports.
     static constexpr float  ISM6HG256_ROT_Z_DEG    = -45.0f;
     static constexpr int8_t ISM6HG256_AXIS_SIGN[3] = {1, 1, 1};
+    // The gyro's rail flag (config::EKF_SHOCK_GYRO_RAIL_FRAC), a fraction of
+    // the nominal 4000 dps on each chip axis; and no roll through the rail
+    // (the raw filter holds all three axes, as before)
+    static constexpr float  GYRO_RAIL_FRAC         = 0.95f;
+    static constexpr bool   ROLL_THROUGH_RAIL      = false;
     static constexpr float  MMC5983MA_ROT_Z_DEG    = 180.0f;
     static constexpr int8_t MMC5983MA_AXIS_SIGN[3] = {1, 1, 1};
 

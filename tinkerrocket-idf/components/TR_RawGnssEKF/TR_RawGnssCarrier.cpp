@@ -1614,6 +1614,150 @@ void RawGnssEKF<T>::attExactBlocks(const T w_b[3], T dt, T Ra[3][3], T Ga[3][3])
         }
 }
 
+// ---- The roll through a railed gyro (TR_RawGnssEKF.h's enterRollThrough;
+// RawGnssShadow drives it). Here, with the carrier's code, in flash on the
+// Beetle (main/raw_gnss_iram.lf): it runs only while a rail lasts, and
+// propagate's own part outside it is a flag's test.
+template <typename T>
+void RawGnssEKF<T>::enterRollThrough(T rate_rad_s, T sigma0_rad_s, T walk, T cap, T roll_walk)
+{
+    if (rt_on_)
+        return;
+    rt_on_ = true;
+    rt_wbx_ = wb_[0];
+    rt_pwbx_ = P_[kGyroBias][kGyroBias];
+    rt_walk2_ = walk * walk;
+    rt_cap2_ = cap * cap;
+    rt_roll_walk2_ = T(0.25) * roll_walk * roll_walk;   // half-angle units
+    rt_lost_s_ = T(0);
+    // the state now carries -p: a rate the gyro bias's covariance says
+    // nothing about
+    wb_[0] = -rate_rad_s;
+    for (int j = 0; j < N; ++j)
+        P_[kGyroBias][j] = P_[j][kGyroBias] = T(0);
+    P_[kGyroBias][kGyroBias] = sigma0_rad_s * sigma0_rad_s;
+}
+
+template <typename T>
+void RawGnssEKF<T>::exitRollThrough()
+{
+    if (!rt_on_)
+        return;
+    rt_on_ = false;
+    rt_nose_only_ = false;
+    rt_lost_ = 0;
+    rt_lost_s_ = T(0);
+    wb_[0] = rt_wbx_;
+    for (int j = 0; j < N; ++j)
+        P_[kGyroBias][j] = P_[j][kGyroBias] = T(0);
+    P_[kGyroBias][kGyroBias] = rt_pwbx_;
+}
+
+template <typename T>
+void RawGnssEKF<T>::rollStep(T dt)
+{
+    // the rate's random walk, and the roll's own
+    P_[kGyroBias][kGyroBias] += rt_walk2_ * dt;
+    P_[kAtt][kAtt] += rt_roll_walk2_ * dt;
+    // a lost axis: its rate taken as 0, so its angle's 1-sigma grows as
+    // sigma T over the T s it has been lost (half-angle units), grown from
+    // the last step's T to this one's
+    if (rt_lost_ & 0x06u)
+    {
+        const T t0 = rt_lost_s_;
+        rt_lost_s_ += dt;
+        const T s = T(0.5) * rt_lost_sigma_;
+        const T add = s * s * (rt_lost_s_ * rt_lost_s_ - t0 * t0);
+        for (int i = 1; i < 3; ++i)
+            if (rt_lost_ & (1u << i))
+                P_[kAtt + i][kAtt + i] += add;
+    }
+    stabilize();
+}
+
+// A roll measurement's update: its gain on the attitude about the nose and
+// the rate only (scalarUpdate's kmask and att_axis), injected.
+template <typename T>
+int RawGnssEKF<T>::rollUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T* nis)
+{
+    static const T kNose[3] = {T(1), T(0), T(0)};
+    const uint32_t mask = (7u << kAtt) | (7u << kGyroBias);
+    T dx[N];
+    const int r = scalarUpdate(hidx, hval, hn, y, R, gate, T(1), dx, nis, mask, kNose);
+    if (r == 1)
+        inject(dx);
+    return r;
+}
+
+// The field across the nose: psi = atan2(m_z, m_y). The body sees the field
+// m = Tn2b b; with the attitude's error a (q = q^ (x) [1, a]) m = m^ + m^ x 2a,
+// so dpsi = 2 (-a_x + m_x m_y / rho^2 a_y + m_x m_z / rho^2 a_z), rho^2 =
+// m_y^2 + m_z^2. A sample age_s old saw the roll then: psi then = psi now +
+// p age (a roll p turns the field the other way in the body), and the rate's
+// state is -p, so its column is -age.
+template <typename T>
+int RawGnssEKF<T>::updateRollMag(const T b_ned[3], const T mb[3], T age_s, T R, T gate, T min_cross, T along_tol,
+                                 T* nis)
+{
+    if (!rt_on_)
+        return -1;
+    T C[3][3];
+    bodyToNed(q_, C);
+    T m[3];   // the model's field in the body: C' b
+    for (int i = 0; i < 3; ++i)
+        m[i] = C[0][i] * b_ned[0] + C[1][i] * b_ned[1] + C[2][i] * b_ned[2];
+    const T rho2 = m[1] * m[1] + m[2] * m[2];
+    if (!(rho2 >= min_cross * min_cross) || !(rho2 > T(0)))
+        return -1;
+    if (!(mb[1] * mb[1] + mb[2] * mb[2] >= min_cross * min_cross))
+        return -2;
+    if (!(std::fabs(mb[0] - m[0]) <= along_tol))
+        return -3;
+    const T pi = T(3.14159265358979323846);
+    T y = std::atan2(mb[2], mb[1]) - (std::atan2(m[2], m[1]) + rollRate() * age_s);
+    while (y > pi)
+        y -= T(2) * pi;
+    while (y < -pi)
+        y += T(2) * pi;
+    const int hidx[4] = {kAtt, kAtt + 1, kAtt + 2, kGyroBias};
+    const T hval[4] = {T(-2), T(2) * m[0] * m[1] / rho2, T(2) * m[0] * m[2] / rho2, -age_s};
+    return rollUpdate(hidx, hval, 4, y, R, gate, nis);
+}
+
+// The rate's state is -p: its column -1
+template <typename T>
+int RawGnssEKF<T>::updateRollRate(T rate, T R, T gate, T* nis)
+{
+    if (!rt_on_)
+        return -1;
+    const int hidx[1] = {kGyroBias};
+    const T hval[1] = {T(-1)};
+    return rollUpdate(hidx, hval, 1, rate - rollRate(), R, gate, nis);
+}
+
+// The roll age_s ago: rollAngle - p age; a correction a_x turns it by 2 a_x,
+// the rate's state (-p) by +age per unit
+template <typename T>
+int RawGnssEKF<T>::updateRollAngle(double roll_then, T age_s, T R, T gate, T* nis)
+{
+    if (!rt_on_)
+        return -1;
+    const double pred = rt_roll_ - static_cast<double>(rollRate()) * static_cast<double>(age_s);
+    const int hidx[2] = {kAtt, kGyroBias};
+    const T hval[2] = {T(2), age_s};
+    return rollUpdate(hidx, hval, 2, static_cast<T>(roll_then - pred), R, gate, nis);
+}
+
+template <typename T>
+void RawGnssEKF<T>::widenRoll(T d_att, T d_rate)
+{
+    if (d_att > T(0))
+        P_[kAtt][kAtt] += d_att;
+    if (d_rate > T(0))
+        P_[kGyroBias][kGyroBias] += d_rate;
+    stabilize();
+}
+
 // Each member here, for both scalars (TR_RawGnssEKF.cpp instantiates the rest).
 #define TR_RAW_GNSS_CARRIER_INSTANTIATE(T)                                                                        \
     template void RawGnssEKF<T>::crSnapshot(double, const T[3]);                                                 \
@@ -1640,7 +1784,15 @@ void RawGnssEKF<T>::attExactBlocks(const T w_b[3], T dt, T Ra[3][3], T Ga[3][3])
     template void RawGnssEKF<T>::leverAt(double, T[3], T[3], T[3], T[4]) const;                                  \
     template void RawGnssEKF<T>::leverBack(double, double, T[3], T[3], T[3], LeverEpoch&) const;                 \
     template int RawGnssEKF<T>::leverRows(const T[3], const LeverEpoch&, int*, T*, int, T&) const;              \
-    template void RawGnssEKF<T>::attExactBlocks(const T[3], T, T[3][3], T[3][3]) const;
+    template void RawGnssEKF<T>::attExactBlocks(const T[3], T, T[3][3], T[3][3]) const;                       \
+    template void RawGnssEKF<T>::enterRollThrough(T, T, T, T, T);                                                 \
+    template void RawGnssEKF<T>::exitRollThrough();                                                              \
+    template void RawGnssEKF<T>::rollStep(T);                                                                    \
+    template int RawGnssEKF<T>::rollUpdate(const int*, const T*, int, T, T, T, T*);                              \
+    template int RawGnssEKF<T>::updateRollMag(const T[3], const T[3], T, T, T, T, T, T*);                        \
+    template int RawGnssEKF<T>::updateRollRate(T, T, T, T*);                                                     \
+    template int RawGnssEKF<T>::updateRollAngle(double, T, T, T, T*);                                            \
+    template void RawGnssEKF<T>::widenRoll(T, T);
 TR_RAW_GNSS_CARRIER_INSTANTIATE(float)
 TR_RAW_GNSS_CARRIER_INSTANTIATE(double)
 #undef TR_RAW_GNSS_CARRIER_INSTANTIATE

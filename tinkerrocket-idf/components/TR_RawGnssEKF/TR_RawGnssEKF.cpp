@@ -198,6 +198,10 @@ void RawGnssEKF<T>::init(const double lla[3], const T v_ned[3], const T q[4], do
     att_hold_ = false;
     imu_free_ = false;
     shock_held_s_ = T(0);
+    rt_on_ = rt_nose_only_ = false;
+    rt_lost_ = 0;
+    rt_lost_s_ = rt_rate_ = T(0);
+    rt_roll_ = 0.0;
     t_ = t0;
     // hdg_obs_mode: no push and no boost yet (applied or not stays the shadow's)
     fh_ew_[0] = fh_ew_[1] = T(0);
@@ -494,6 +498,15 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
     T w[3], f_b[3], a_b[3];
     for (int i = 0; i < 3; ++i)
         w[i] = gyro[i] - wb_[i];
+    if (rt_on_)
+    {
+        // the roll through a railed gyro: the roll at its estimate (the gyro
+        // bias's state about the nose carries -p), a lost axis's rate 0
+        w[0] = -wb_[0];
+        for (int i = 1; i < 3; ++i)
+            if (rt_lost_ & (1u << i))
+                w[i] = T(0);
+    }
     // wq: the rate the state turns by; none through a shock hold (#1626 N9)
     const T wq[3] = {shock_hold ? T(0) : w[0], shock_hold ? T(0) : w[1], shock_hold ? T(0) : w[2]};
     // th: the rotation over the step. #1626 E6: the specific force is the
@@ -505,6 +518,8 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
     const T th[3] = {wq[0] * dt, wq[1] * dt, wq[2] * dt};
     for (int i = 0; i < 3; ++i)
         f_b[i] = acc[i] - ab_[i];
+    if (rt_on_ && rt_nose_only_)
+        f_b[1] = f_b[2] = T(0);   // the roll unknown: the specific force along the nose only
     {
         const T f_m[3] = {f_b[0] + T(0.5) * (th[1] * f_b[2] - th[2] * f_b[1]),
                           f_b[1] + T(0.5) * (th[2] * f_b[0] - th[0] * f_b[2]),
@@ -578,6 +593,12 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
     }
 
     propagateCovariance(Tb2n, f_b, wq, g[2], dt);
+    rt_roll_ += static_cast<double>(wq[0]) * static_cast<double>(dt);
+    rt_rate_ = w[0];
+    for (int i = 0; i < 3; ++i)
+        w_last_[i] = wq[i];
+    if (rt_on_)
+        rollStep(dt);
     if (shock_hold)
     {
         // the rotation the hold may have missed: a hold of T seconds ends
@@ -848,15 +869,17 @@ void RawGnssEKF<T>::stabilize()
             P_[i][i] = floor;
             continue;
         }
-        if (P_[i][i] > pmax[i])
+        // the roll through a railed gyro: the gyro bias about the nose is the roll rate
+        const T cap = rt_on_ && i == kGyroBias ? rt_cap2_ : pmax[i];
+        if (P_[i][i] > cap)
         {
-            const T s = std::sqrt(pmax[i] / P_[i][i]);
+            const T s = std::sqrt(cap / P_[i][i]);
             for (int j = 0; j < N; ++j)
             {
                 P_[i][j] *= s;
                 P_[j][i] *= s;
             }
-            P_[i][i] = pmax[i];
+            P_[i][i] = cap;
         }
     }
 }
@@ -1037,6 +1060,7 @@ void RawGnssEKF<T>::inject(const T dx[N])
     clk_d_ += dx[kClkDrift];
     isb_[0] += dx[kIsbGal];
     isb_[1] += dx[kIsbBds];
+    rt_roll_ += 2.0 * static_cast<double>(dx[kAtt]);   // rollAngle: the correction's turn about the nose
     T dq[4] = {T(1), dx[kAtt], dx[kAtt + 1], dx[kAtt + 2]};
     normalize4(dq);
     T qn[4];

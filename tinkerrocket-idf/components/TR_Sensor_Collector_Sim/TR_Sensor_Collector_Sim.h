@@ -104,6 +104,7 @@ public:
     uint16_t replaySkyGpsDay() const { return 0; }
 #endif
     void setGNSSRawEpochPeriodMs(uint32_t period_ms) { real_.setGNSSRawEpochPeriodMs(period_ms); }
+    void setGNSSL5Carrier(bool on) { real_.setGNSSL5Carrier(on); }
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
     {
         return real_.setGNSSRawDopplerPairing(c);
@@ -161,6 +162,7 @@ public:
     // not what the IMU did, and the stage only files them.
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms) { real_.setGNSSRawEpochPeriodMs(period_ms); }
+    void setGNSSL5Carrier(bool on) { real_.setGNSSL5Carrier(on); }
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
     {
         return real_.setGNSSRawDopplerPairing(c);

@@ -1731,6 +1731,11 @@ void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
     gnss_receiver.setRawEpochPeriodMs(period_ms);
 }
 
+void SensorCollector::setGNSSL5Carrier(bool on)
+{
+    gnss_receiver.setL5Carrier(on);
+}
+
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const
 {
     gnss_receiver.rawStats(out);
@@ -1894,6 +1899,11 @@ bool SensorCollector::getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) con
 void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
 {
     gnss_receiver.setRawEpochPeriodMs(period_ms);
+}
+
+void SensorCollector::setGNSSL5Carrier(bool on)
+{
+    gnss_receiver.setL5Carrier(on);
 }
 
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const

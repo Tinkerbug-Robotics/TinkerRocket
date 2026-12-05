@@ -560,6 +560,7 @@
 #include "SatJumpCheck.h"
 #include "ShadowLink.h"
 #include "RawGnssWindup.h"
+#include "RollThrough.h"
 #include "TR_RawGnssEKF.h"
 
 namespace gnss_raw
@@ -668,6 +669,14 @@ public:
         // bridges the gaps between rail samples inside one burst (22.5 ms at
         // most on 2026-08-29) and the ring-down after the last (~11 ms).
         double   shock_settle_s  = 0.05;
+        // The roll through a railed gyro (RollThrough.h): off, every rail
+        // holds the attitude as above. On (the board's profile, main.cpp), a
+        // step whose railed ticks are the roll's -- in flight, the gyro railed
+        // on body x (ShadowImu::gyro_lost) and not on body z, no accelerometer
+        // rail -- turns the roll at an estimated rate instead
+        // (RawGnssEKF::enterRollThrough), with the magnetometer's angle, the
+        // centripetal rate and (tc_on) the carrier turn counter into it.
+        RollThroughProfile roll;
         double   pad_context_delay_s = 6.0;   // the pad context is written from this long after launch
         bool     external_build = false;      // the epochs come built (onBuilt): a GNSS task builds them
         // the heading from thrust (above)
@@ -991,6 +1000,24 @@ public:
         uint32_t gaps_bridged = 0;         // IMU holes the navigation filter stepped over
         uint32_t shock_trips = 0;          // IMU ticks with a gyro or accelerometer axis at its rail (#1626 N9)
         uint32_t shock_held = 0;           //   steps whose attitude was held for them (shock_settle_s)
+        // the roll through a railed gyro (Config::roll)
+        uint32_t roll_entries = 0;         // rails it rolled through
+        uint32_t roll_no_rate = 0;         //   rails held instead: no gyro rate to start from
+        uint32_t roll_steps = 0;           //   steps in it
+        uint32_t roll_nose_only = 0;       //     on the specific force along the nose only (no_meas_s)
+        uint32_t roll_shock_steps = 0;     //     with a shock besides (both transverse axes lost)
+        uint32_t roll_mag = 0;             // magnetometer angles applied
+        uint32_t roll_mag_rej = 0;         //   refused by the gate
+        uint32_t roll_mag_skip = 0;        //   not taken (uncalibrated, a current, the size, the field across or along)
+        uint32_t roll_cen = 0;             // centripetal rates applied
+        uint32_t roll_cen_rej = 0;         //   refused by the gate
+        uint32_t roll_tc = 0;              // turn counter rolls applied
+        uint32_t roll_tc_rej = 0;          //   refused by the gate
+        uint32_t roll_tc_repairs = 0;      //   slips it repaired
+        uint32_t roll_widen = 0;           // the roll's or rate's variance widened after reject_persist refusals
+        float    roll_seed_revs = 0.0f;    // the last entry's rate, rev/s
+        float    roll_fit_r_mm = 0.0f;     // the last entry's centripetal fit: r, mm (0: none taken)
+        float    roll_fit_res = 0.0f;      //   its residual, m/s^2 rms
         uint32_t pad_contexts = 0;         // launches the pad context was taken at
         // the heading from thrust
         uint32_t heading_seeds = 0;        // still pad steps it was seeded at
@@ -1334,6 +1361,37 @@ private:
     double        acc_sum_[3] = {};     // the ticks since the last step, time-weighted
     bool          shock_step_ = false;  // a railed tick since the last step (shock_settle_s)
     double        shock_t_ = -1.0e9;    // the last railed tick
+    // The roll through a railed gyro (Config::roll, RollThrough.h)
+    struct RollRun
+    {
+        bool    step_roll = false;      // a roll's railed tick since the last step
+        uint8_t step_lost = 0;          //   the body axes they lost (ShadowImu::gyro_lost, OR-ed)
+        double  t_roll = -1.0e9;        // the last such tick
+        bool    have_rate = false;      // the gyro's roll rate at an in-flight step it was good
+        float   rate = 0.0f;            //   it, rad/s
+        double  t_meas = 0.0;           // a roll measurement last applied (the entry's seed counts)
+        float   seed = 0.0f;            // the rate the mode started from, rad/s
+        int     rej_mag = 0, rej_cen = 0, rej_tc = 0;   // refused running
+        double  next_mag_t = -1.0e9;    // the next magnetometer sample taken (mag_period_s)
+        double  cen_sum = 0.0, cen_t = 0.0;   // the centripetal's window: a_across dt, dt
+        bool    cen_ok = false;         // the fit taken at the entry
+        double  tc_roll_prev = 0.0;     // the turn counter: the filter's roll at the last epoch
+        double  tc_t_prev = -1.0e9;     //   that epoch's time
+    };
+    RollRun        rr_;
+    CentripetalFit rr_fit_;
+    static constexpr int kRollMags = 8;
+    ShadowMag      rr_mag_[kRollMags] = {};   // in-flight magnetometer samples not yet taken
+    int            rr_nmag_ = 0;
+    RollTurnCounter rr_tc_;
+    bool          rollTick(const ShadowImu& s) const;
+    bool          rollStep(double t, bool shock_hold);
+    void          rollAfter(double t, double span, const float acc[3], bool held, uint8_t flags, int64_t time64_us);
+    void          rollMag(const ShadowMag& m, double age, double t);
+    void          rollTurns(double age, double t);   // the turn counter, an epoch's (closeJob)
+    // a roll measurement's result (RawGnssEKF's 1, 0 or -1), counted; with
+    // reject_persist refusals running, retried once on a widened variance
+    int           rollApplied(int r, int& rej, double t);
     double        gyro_sum_[3] = {};
     double        last_resync_t_ = 0.0;
     double        next_log_t_ = 0.0;

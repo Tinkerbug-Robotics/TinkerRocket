@@ -167,6 +167,62 @@ TEST(Px1105rRawEpochL5, AnL5BandSlipIsItsOwn)
         }
 }
 
+TEST(Px1105rRawEpochL5, TheL5BandsCarriersRideAlongForTheTurnCounter)
+{
+    // the roll's turn counter (RollThrough.h, off in every shipped profile)
+    // takes each L5-band cell's carrier beside the L1 band's epoch: GPS,
+    // Galileo, BeiDou MEO/IGSO, with a carrier and a lock, in metres
+    skytraq::RawE5 e = fixtureE5();
+    using L5 = gnss_raw::TimedRawEpoch::L5Carrier;
+    L5 out[64];
+    const int n = px1105r::l5CarriersFromE5(e, out, 64);
+    ASSERT_GT(n, gnss_raw::TimedRawEpoch::kMaxL5);   // the fixture has more than the epoch keeps
+    for (int i = 0; i < n; ++i)
+    {
+        SCOPED_TRACE(i);
+        const L5& o = out[i];
+        EXPECT_TRUE(o.sys == GNSS_SYS_GPS || o.sys == GNSS_SYS_GAL || o.sys == GNSS_SYS_BDS);
+        int found = 0;
+        for (int k = 0; k < e.n; ++k)
+        {
+            const skytraq::RawCell& c = e.cell[k];
+            uint8_t band = kBandL1;
+            if (px1105r::filterSignal(c, false, true, band) != o.sys || band != kBandL5 || c.svid != o.prn)
+                continue;
+            found++;
+            EXPECT_TRUE(c.ind & skytraq::kIndCarrier);
+            EXPECT_EQ(o.phase_m, kC / GNSS_FREQ_L5_HZ * c.carrier_cyc);
+            EXPECT_EQ(o.lock_ms, skytraq::lockTimeMinMs(c.lock_ind));
+            EXPECT_GT(o.lock_ms, 0u);
+            EXPECT_EQ(o.slip, (c.ind & skytraq::kIndSlip) ? 1 : 0);
+        }
+        EXPECT_EQ(found, 1);
+    }
+    // at most max
+    EXPECT_EQ(px1105r::l5CarriersFromE5(e, out, gnss_raw::TimedRawEpoch::kMaxL5), gnss_raw::TimedRawEpoch::kMaxL5);
+    EXPECT_EQ(px1105r::l5CarriersFromE5(e, out, 2), 2);
+    // a cell without its carrier is left out; a slip rides along
+    int k5 = -1;
+    for (int k = 0; k < e.n && k5 < 0; ++k)
+        if (e.cell[k].sig == skytraq::kSigL5 && e.cell[k].gnss == skytraq::kGnssGps && e.cell[k].svid == out[0].prn
+            && out[0].sys == GNSS_SYS_GPS)
+            k5 = k;
+    if (k5 < 0)
+        for (int k = 0; k < e.n && k5 < 0; ++k)
+        {
+            uint8_t band = kBandL1;
+            if (px1105r::filterSignal(e.cell[k], false, true, band) == out[0].sys && band == kBandL5
+                && e.cell[k].svid == out[0].prn)
+                k5 = k;
+        }
+    ASSERT_GE(k5, 0);
+    e.cell[k5].ind |= skytraq::kIndSlip;
+    ASSERT_EQ(px1105r::l5CarriersFromE5(e, out, 64), n);
+    EXPECT_EQ(out[0].slip, 1);
+    e.cell[k5].ind = static_cast<uint16_t>(e.cell[k5].ind & ~skytraq::kIndCarrier);
+    EXPECT_EQ(px1105r::l5CarriersFromE5(e, out, 64), n - 1);
+}
+
 TEST(CodeBridge, MovesAnL5CodeOntoItsSatellitesL1CodeOnceTheL1CodeIsGone)
 {
     CodeBridge br;
