@@ -1334,8 +1334,8 @@ internal fun RocketRecoveryFields(
 /**
  * Today's sync section, for a rocket connected directly: status, what was
  * sent from offline edits, the calibration advisories, the groups the app
- * cannot verify and Send all.  On the Settings screen and at the top of the
- * Rockets list (docs/plans/rockets-and-devices.md, "Screens").
+ * cannot verify and Send all.  On the Settings screen; the Rockets screen
+ * is only the rocket picker while a board is connected (user, 2026-12-05).
  */
 @Composable
 internal fun RocketSyncSection(

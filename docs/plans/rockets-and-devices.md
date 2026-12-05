@@ -144,8 +144,12 @@ any other set (another rocket's, or with the board away) goes through `updateOff
 
 - **Front page:** **Rockets** at the top, then **My Devices**, then the existing buttons.
 - **Rockets:** list of rockets (name; boards in it). Add, rename, duplicate, delete. Reachable from the front
-  page and from the connected dashboard's rocket button; when a rocket is connected directly, today's sync
-  section (status, created note, calibration advisories, unverified groups, Send all) sits at the top.
+  page and from the connected dashboard's rocket button. **With a board connected directly it is only a picker**
+  (user, 2026-12-05: "just let me pick the rocket I want to fly this board in this time. calibration and other
+  settings can be done once it is picked"): "Choose Rocket", the rockets with a check on the board's, New Rocket
+  and Edit Rockets (which opens the list). Tapping another rocket asks "Fly <board> in <rocket>?" in Move here's
+  words, moves the board and goes back. The sync section (status, created note, calibration advisories,
+  unverified groups, Send all) is at the top of the board's Settings (iOS: the General tab).
 - **Rocket:** name and notes; Recovery (apogee, descent rates, main deploy altitude; see Drift Prediction); Pre-flight checklist (opens
   the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
   "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose
