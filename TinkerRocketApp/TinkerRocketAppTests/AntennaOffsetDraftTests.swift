@@ -221,15 +221,17 @@ final class AntennaOffsetDraftTests: XCTestCase {
 
         let root = await host(SettingsView(device: rocket)
             .environmentObject(fleet)
-            .environmentObject(store))
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
         return (store, root)
     }
 
     private func host<V: View>(_ view: V) async -> UIViewController {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        // Tall enough that every row of the General tab has a cell.
-        w.frame = CGRect(x: 0, y: 0, width: 390, height: 2400)
+        // Tall enough that every row of the General tab has a cell, the
+        // sync section on top included.
+        w.frame = CGRect(x: 0, y: 0, width: 390, height: 3200)
         let controller = UIHostingController(rootView: view)
         w.rootViewController = controller
         w.makeKeyAndVisible()
@@ -327,24 +329,5 @@ final class AntennaOffsetDraftTests: XCTestCase {
         if o.isAccessibilityElement, let label = o.accessibilityLabel, !label.isEmpty { return [label] }
         let children = (o.accessibilityElements ?? []) + ((o as? UIView)?.subviews ?? [])
         return children.flatMap { accessibilityLabels($0) }
-    }
-}
-
-/// The simulator's accessibility automation setting, from libAccessibility
-/// (private API, the AccessibilitySnapshot library's way in); `get` is nil
-/// where the library or its symbols are missing.
-private enum AccessibilityAutomation {
-    private typealias Getter = @convention(c) () -> Int32
-    private typealias Setter = @convention(c) (Int32) -> Void
-    private static let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW)
-
-    static func get() -> Int32? {
-        guard let symbol = dlsym(library, "_AXSAutomationEnabled") else { return nil }
-        return unsafeBitCast(symbol, to: Getter.self)()
-    }
-
-    static func set(_ on: Int32) {
-        guard let symbol = dlsym(library, "_AXSSetAutomationEnabled") else { return }
-        unsafeBitCast(symbol, to: Setter.self)(on)
     }
 }
