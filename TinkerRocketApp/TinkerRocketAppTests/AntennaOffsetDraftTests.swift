@@ -221,15 +221,17 @@ final class AntennaOffsetDraftTests: XCTestCase {
 
         let root = await host(SettingsView(device: rocket)
             .environmentObject(fleet)
-            .environmentObject(store))
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
         return (store, root)
     }
 
     private func host<V: View>(_ view: V) async -> UIViewController {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        // Tall enough that every row of the General tab has a cell.
-        w.frame = CGRect(x: 0, y: 0, width: 390, height: 2400)
+        // Tall enough that every row of the General tab has a cell, the
+        // sync section on top included.
+        w.frame = CGRect(x: 0, y: 0, width: 390, height: 3200)
         let controller = UIHostingController(rootView: view)
         w.rootViewController = controller
         w.makeKeyAndVisible()

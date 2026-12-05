@@ -5,29 +5,37 @@
 //  The Rockets list (docs/plans/rockets-and-devices.md; was the profile list,
 //  issue #132). Each rocket opens its page (RocketDetailView): its own
 //  settings and the boards flown in it. Reached from the front page and from
-//  the dashboard's rocket button; with a rocket connected directly, the
-//  connect-time sync section sits on top.
+//  the dashboard's rocket button.
+//
+//  With a board connected directly it is only a picker (user, 2026-12-05):
+//  the rockets, a check on the one the board flies in, tap one to fly it
+//  there. The sync status and calibration prompts that used to sit on top
+//  are on the board's Settings screen (RocketSyncSection), and Edit Rockets
+//  opens this list for renaming, deleting and the rocket pages.
 //
 
 import SwiftUI
 
 struct RocketProfileView: View {
-    /// The connected device, if any — drives the connect-time sync status and
-    /// calibration advisories.
+    /// The connected device, if any: with a board connected directly the
+    /// screen is the "which rocket does it fly in" picker.
     var device: BLEDevice?
 
     @EnvironmentObject var store: RocketProfileStore
-    @EnvironmentObject var syncer: ActiveRocketSyncer
     @EnvironmentObject var preflight: PreflightStore
     @EnvironmentObject var fleet: BLEFleet
+    @Environment(\.dismiss) private var dismiss
 
     @State private var showingAdd = false
     @State private var newName = ""
     @State private var renamingId: UUID?
     @State private var renameText = ""
-    // #1043: deleting asks first — the delete sits on the same view as the
-    // live-connection section.
+    // #1043: deleting asks first.
     @State private var pendingDeleteId: UUID?
+    /// The picker: the rocket tapped, waiting for the confirm.
+    @State private var pendingPickId: UUID?
+    /// The picker: naming a new rocket to fly the board in.
+    @State private var showingNewForBoard = false
 
     private var isConnectedRocket: Bool {
         guard let device else { return false }
@@ -35,9 +43,131 @@ struct RocketProfileView: View {
     }
 
     var body: some View {
-        List {
-            if isConnectedRocket { connectionSection }
+        Group {
+            if isConnectedRocket, let device {
+                pickerList(device)
+            } else {
+                rocketsList
+            }
+        }
+        .navigationTitle(isConnectedRocket ? "Choose Rocket" : "Rockets")
+        .alert("New Rocket", isPresented: $showingNewForBoard) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Fly Here") {
+                guard let device, !trimmedNewName.isEmpty else { return }
+                RocketChoice.new.apply(unitID: device.unitID, newName: trimmedNewName, store: store)
+                dismiss()
+            }
+        } message: {
+            Text("Name the rocket \(boardName) flies in. Its settings are read from the board.")
+        }
+        .confirmationDialog(
+            pickTitle,
+            isPresented: Binding(get: { pendingPickId != nil },
+                                 set: { if !$0 { pendingPickId = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let id = pendingPickId, let device {
+                Button("Fly Here") {
+                    store.moveBoard(device.unitID, to: id)
+                    pendingPickId = nil
+                    dismiss()
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingPickId = nil }
+        } message: {
+            Text(pickMessage)
+        }
+    }
 
+    // MARK: - The picker (a board connected directly)
+
+    private func pickerList(_ device: BLEDevice) -> some View {
+        let current = store.rocketOfBoard(device.unitID)
+        return List {
+            Section(header: Text("Fly \(boardName) in"),
+                    footer: Text("Calibration and its other settings are in Settings once it is in a rocket.")) {
+                ForEach(store.rockets) { rocket in
+                    Button {
+                        if rocket.id == current { dismiss() } else { pendingPickId = rocket.id }
+                    } label: {
+                        pickRow(rocket, isCurrent: rocket.id == current)
+                    }
+                }
+                Button {
+                    newName = boardName
+                    showingNewForBoard = true
+                } label: {
+                    Label("New Rocket", systemImage: "plus")
+                }
+            }
+            Section {
+                NavigationLink {
+                    RocketProfileView(device: nil)
+                } label: {
+                    Label("Edit Rockets", systemImage: "pencil")
+                }
+            }
+        }
+    }
+
+    private func pickRow(_ rocket: Rocket, isCurrent: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image("RocketIcon")
+                .resizable().renderingMode(.template)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 26, height: 26)
+                .foregroundColor(isCurrent ? .blue : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rocket.name).foregroundColor(.primary)
+                Text(boardsLine(store.boardSettings(in: rocket.id).compactMap(\.lastUsedUnitID)))
+                    .font(.caption).foregroundColor(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if isCurrent {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .accessibilityLabel("Flies in this rocket now")
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var boardName: String {
+        guard let device, !device.unitName.isEmpty else { return "this board" }
+        return device.unitName
+    }
+
+    private var trimmedNewName: String {
+        newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var pickTitle: String {
+        guard let id = pendingPickId else { return "" }
+        return "Fly \(boardName) in \(store.rocket(id)?.name ?? "this rocket")?"
+    }
+
+    private var pickMessage: String {
+        guard let id = pendingPickId, let device else { return "" }
+        return Self.pickMessage(
+            readBefore: store.settings(rocketId: id, unitID: device.unitID)?.boardReadAt != nil)
+    }
+
+    /// The same words as the rocket page's Move Here for a connected board: a
+    /// set read before is sent to the board, pyro channels included; a new
+    /// one is read from it.
+    static func pickMessage(readBefore: Bool) -> String {
+        readBefore
+            ? "Its settings in this rocket, pyro channels included, are sent to the board now."
+            : "Its settings in this rocket are read from the board now."
+    }
+
+    // MARK: - The list (nothing connected directly)
+
+    private var rocketsList: some View {
+        List {
             Section(header: Text("Rockets"),
                     footer: Text(store.rockets.isEmpty
                                  ? "No rockets yet. Add one, or pick \u{201C}New rocket\u{201D} when setting up a new board."
@@ -53,7 +183,6 @@ struct RocketProfileView: View {
                 }
             }
         }
-        .navigationTitle("Rockets")
         .alert("New Rocket", isPresented: $showingAdd) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -95,7 +224,10 @@ struct RocketProfileView: View {
     // MARK: - Rows
 
     private func rocketRow(_ rocket: Rocket) -> some View {
-        let flying = store.activeRocket?.id == rocket.id && isConnectedRocket
+        // Edit Rockets opens this list with no device, so the board flying
+        // now is the fleet's direct link.
+        let flying = store.activeRocket?.id == rocket.id
+            && (fleet.directRocket?.isConnected ?? false)
         let boards = store.boardSettings(in: rocket.id).compactMap(\.lastUsedUnitID)
         return NavigationLink {
             RocketDetailView(rocketId: rocket.id)
@@ -148,22 +280,23 @@ struct RocketProfileView: View {
         preflight.deleteConfig(for: id)
     }
 
-    // MARK: - Connection-aware section
+}
 
-    @ViewBuilder
-    private var connectionSection: some View {
-        if syncer.syncState == .needsRocket, let device {
-            WhichRocketSection(device: device)
-        }
+/// The connect-time sync section for a board connected directly: its sync
+/// status, the rocket it flies in, what was read or sent, the calibration
+/// prompts, the settings the app can't verify and Send All. At the top of the
+/// board's Settings screen (it used to sit on the Rockets screen, which is now
+/// only the picker; Android's twin is RocketSyncSection in SettingsScreen.kt).
+struct RocketSyncSection: View {
+    @EnvironmentObject var store: RocketProfileStore
+    @EnvironmentObject var syncer: ActiveRocketSyncer
+
+    var body: some View {
         Section {
             SyncStatusRow(state: syncer.syncState)
 
             if let rocket = store.activeRocket {
-                NavigationLink {
-                    RocketDetailView(rocketId: rocket.id)
-                } label: {
-                    Label("Flying in \(rocket.name)", systemImage: "airplane")
-                }
+                Label("Flying in \(rocket.name)", systemImage: "airplane")
             }
 
             if let created = syncer.createdProfileName {
@@ -185,18 +318,16 @@ struct RocketProfileView: View {
             // #915: the rocket keeps its own settings unless the user asks
             // otherwise, so say plainly which ones the app cannot check and
             // put the deliberate override next to that admission.
-            if isConnectedRocket {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !syncer.unreportedGroups.isEmpty {
-                        advisory("Can't verify: \(syncer.unreportedGroups.joined(separator: ", ")). This rocket doesn't report them, so saved values are shown.",
-                                 systemImage: "eye.slash", color: .secondary)
-                    }
-                    Button("Send All Settings to Rocket") {
-                        syncer.pushProfileToRocket()
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(store.activeProfile == nil)
+            VStack(alignment: .leading, spacing: 6) {
+                if !syncer.unreportedGroups.isEmpty {
+                    advisory("Can't verify: \(syncer.unreportedGroups.joined(separator: ", ")). This rocket doesn't report them, so saved values are shown.",
+                             systemImage: "eye.slash", color: .secondary)
                 }
+                Button("Send All Settings to Rocket") {
+                    syncer.pushProfileToRocket()
+                }
+                .buttonStyle(.bordered)
+                .disabled(store.activeProfile == nil)
             }
         }
     }
@@ -224,8 +355,6 @@ struct RocketProfileView: View {
         }
     }
 
-    // MARK: - Bits
-
     private func advisory(_ text: String, systemImage: String, color: Color) -> some View {
         Label(text, systemImage: systemImage)
             .font(.caption).foregroundColor(color)
@@ -233,7 +362,7 @@ struct RocketProfileView: View {
 
     /// Shorten a long hardware id for display.
     private func short(_ id: String) -> String {
-        id.count > 8 ? "…" + id.suffix(6) : id
+        id.count > 8 ? "\u{2026}" + id.suffix(6) : id
     }
 }
 
