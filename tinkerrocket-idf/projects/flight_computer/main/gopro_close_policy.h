@@ -18,7 +18,7 @@
 // (OUT_STATUS_CAM_REC_DRAW_BIT; out_computer/main/cam_draw_policy.h: 0.59-1.09 A
 // recording, 0.17-0.35 A idle), and after the stop press, every pass:
 //
-//   - hold the gate until the draw has been idle for settle_ms (10 s, owner
+//   - hold the gate until the draw has been idle for settle_ms (15 s, owner
 //     12-04), then power off;
 //   - still recording repress_ms after a press: press again, up to max_presses;
 //     recording with no press at all (the start press never went out): press;

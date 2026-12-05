@@ -925,10 +925,11 @@ struct config : board_pins
     // stop press.  With no monitor the stop is exactly the old one
     // (GOPRO_FINALIZE_MS after the press).  Rolly Polly V's 11-21 clip lost
     // its index to a power cut while it was still recording.
-    // Owner 12-04: power off 10 s after the recording current ends.  The OC's
-    // 0.5 s debounce and the 250 ms poll put the FC's view of the end up to
-    // ~0.8 s behind the rail, so the gate drops ~10.5-10.8 s after it.
-    static constexpr uint32_t GOPRO_CLOSE_SETTLE_MS  = 10000;  // recording draw ended -> gate off
+    // Owner 12-04: power off 15 s after the recording current ends (10 s on
+    // the first bench run; the owner asked for more margin).  The OC's 0.5 s
+    // debounce and the 250 ms poll put the FC's view of the end up to ~0.8 s
+    // behind the rail, so the gate drops ~15.5-15.8 s after it.
+    static constexpr uint32_t GOPRO_CLOSE_SETTLE_MS  = 15000;  // recording draw ended -> gate off
     static constexpr uint32_t GOPRO_REPRESS_MS       = 10000;  // still recording this long after a press: press again
     static constexpr uint32_t GOPRO_CLOSE_CAP_MS     = 35000;  // stop -> gate off, whatever the camera does
     static constexpr uint8_t  GOPRO_MAX_STOP_PRESSES = 2;      // the stop press and one retry
