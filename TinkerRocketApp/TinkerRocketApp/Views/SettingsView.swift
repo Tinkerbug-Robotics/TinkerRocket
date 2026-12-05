@@ -404,7 +404,8 @@ private struct SettingsContent: View {
                     // "Initializing…" overlay this replaces took Firmware Update
                     // down with it, so an FC stuck in its boot locked out its
                     // own fix. What the out computer answers by itself stays.
-                    RocketSyncSection()
+                    // Send All writes only the flight computer's settings.
+                    RocketSyncSection(flightComputerUp: false)
                     if access == .rocketOff {
                         rocketOffSection
                     } else {

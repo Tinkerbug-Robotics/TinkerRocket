@@ -284,12 +284,17 @@ struct RocketProfileView: View {
 
 /// The connect-time sync section for a board connected directly: its sync
 /// status, the rocket it flies in, what was read or sent, the calibration
-/// prompts, the settings the app can't verify and Send All. At the top of the
-/// board's Settings screen (it used to sit on the Rockets screen, which is now
-/// only the picker; Android's twin is RocketSyncSection in SettingsScreen.kt).
+/// prompts, and the settings the app can't verify with Send All beside them
+/// (UnverifiedSettingsRow: only then, and only with the flight computer up).
+/// At the top of the board's Settings screen (it used to sit on the Rockets
+/// screen, which is now only the picker; Android's twin is RocketSyncSection
+/// in SettingsScreen.kt).
 struct RocketSyncSection: View {
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var syncer: ActiveRocketSyncer
+    /// False while the flight computer is off or not running: every group
+    /// Send All writes is the flight computer's, so there is nothing to send.
+    var flightComputerUp = true
 
     var body: some View {
         Section {
@@ -315,19 +320,10 @@ struct RocketSyncSection: View {
                 syncer.importRocketSensorCalIntoActiveProfile()
             }
 
-            // #915: the rocket keeps its own settings unless the user asks
-            // otherwise, so say plainly which ones the app cannot check and
-            // put the deliberate override next to that admission.
-            VStack(alignment: .leading, spacing: 6) {
-                if !syncer.unreportedGroups.isEmpty {
-                    advisory("Can't verify: \(syncer.unreportedGroups.joined(separator: ", ")). This rocket doesn't report them, so saved values are shown.",
-                             systemImage: "eye.slash", color: .secondary)
-                }
-                Button("Send All Settings to Rocket") {
-                    syncer.pushProfileToRocket()
-                }
-                .buttonStyle(.bordered)
-                .disabled(store.activeProfile == nil)
+            if !syncer.unreportedGroups.isEmpty {
+                UnverifiedSettingsRow(groups: syncer.unreportedGroups,
+                                      canSend: flightComputerUp && store.activeProfile != nil,
+                                      send: syncer.pushProfileToRocket)
             }
         }
     }
@@ -363,6 +359,32 @@ struct RocketSyncSection: View {
     /// Shorten a long hardware id for display.
     private func short(_ id: String) -> String {
         id.count > 8 ? "\u{2026}" + id.suffix(6) : id
+    }
+}
+
+/// The settings the connected rocket doesn't report back, and Send All Settings
+/// beside them: it appears only when it has a job (user, 2026-12-05: "can we
+/// only have it appear when needed?"). Everywhere else the app and the board
+/// already agree without it: the board's own settings are read on connect
+/// (#915), an edit goes to the board as it is made (#144), edits made offline
+/// go on connect, and a board moved into a rocket takes that rocket's settings.
+/// What is left is a setting the app can't check, which only a deliberate push
+/// makes true, and only with the flight computer up to take it (`canSend`).
+struct UnverifiedSettingsRow: View {
+    let groups: [String]
+    let canSend: Bool
+    let send: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Can't verify: \(groups.joined(separator: ", ")). This rocket doesn't report them, so saved values are shown.",
+                  systemImage: "eye.slash")
+                .font(.caption).foregroundColor(.secondary)
+            if canSend {
+                Button("Send All Settings to Rocket", action: send)
+                    .buttonStyle(.bordered)
+            }
+        }
     }
 }
 

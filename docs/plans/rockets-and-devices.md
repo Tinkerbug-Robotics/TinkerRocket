@@ -149,7 +149,10 @@ any other set (another rocket's, or with the board away) goes through `updateOff
   settings can be done once it is picked"): "Choose Rocket", the rockets with a check on the board's, New Rocket
   and Edit Rockets (which opens the list). Tapping another rocket asks "Fly <board> in <rocket>?" in Move here's
   words, moves the board and goes back. The sync section (status, created note, calibration advisories,
-  unverified groups, Send all) is at the top of the board's Settings (iOS: the General tab).
+  unverified groups) is at the top of the board's Settings (iOS: the General tab). **Send all** shows only beside
+  the unverified groups and only with the flight computer up (user, 2026-12-05: "can we only have it appear when
+  needed?"): connect reads the board, edits send as made, offline edits send on connect and a move sends the
+  rocket's set, so a setting the app can't check is all that is left for it.
 - **Rocket:** name and notes; Recovery (apogee, descent rates, main deploy altitude; see Drift Prediction); Pre-flight checklist (opens
   the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
   "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose

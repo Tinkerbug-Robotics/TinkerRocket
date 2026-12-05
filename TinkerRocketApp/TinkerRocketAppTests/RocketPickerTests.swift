@@ -30,8 +30,8 @@ final class RocketPickerTests: XCTestCase {
         // A test can't fire a SwiftUI Button row by selecting its cell; it
         // activates the row's accessibility element, as VoiceOver does, and
         // SwiftUI builds those only for an accessibility client.
-        automationWas = try XCTUnwrap(PickerAccessibility.get(), "no accessibility automation setting")
-        PickerAccessibility.set(1)
+        automationWas = try XCTUnwrap(AccessibilityAutomation.get(), "no accessibility automation setting")
+        AccessibilityAutomation.set(1)
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("RocketPickerTests-\(UUID().uuidString)", isDirectory: true)
         suiteName = "RocketPickerTests-\(UUID().uuidString)"
@@ -44,7 +44,7 @@ final class RocketPickerTests: XCTestCase {
         }
         window?.isHidden = true
         window = nil
-        if let was = automationWas { PickerAccessibility.set(was) }
+        if let was = automationWas { AccessibilityAutomation.set(was) }
         automationWas = nil
         try? FileManager.default.removeItem(at: tempDir)
         defaults.removePersistentDomain(forName: suiteName)
@@ -221,24 +221,5 @@ final class RocketPickerTests: XCTestCase {
 
     private func settle(_ seconds: TimeInterval = 0.5) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-    }
-}
-
-/// The simulator's accessibility automation setting, from libAccessibility
-/// (private API, as AntennaOffsetDraftTests' footer tests use it); `get` is
-/// nil where the library or its symbols are missing.
-private enum PickerAccessibility {
-    private typealias Getter = @convention(c) () -> Int32
-    private typealias Setter = @convention(c) (Int32) -> Void
-    private static let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW)
-
-    static func get() -> Int32? {
-        guard let symbol = dlsym(library, "_AXSAutomationEnabled") else { return nil }
-        return unsafeBitCast(symbol, to: Getter.self)()
-    }
-
-    static func set(_ on: Int32) {
-        guard let symbol = dlsym(library, "_AXSSetAutomationEnabled") else { return }
-        unsafeBitCast(symbol, to: Setter.self)(on)
     }
 }
