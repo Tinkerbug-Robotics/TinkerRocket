@@ -370,10 +370,27 @@ private fun SettingsBody(
             return@Column
         }
 
+        // Which of the sections below the rocket can honour right now
+        // (core/session SettingsAccess.kt has the rule and why).  The flight
+        // computer's settings need it running; the out computer's own radio and
+        // network settings and the firmware update do not.  This used to be two
+        // early returns that hid everything, the out computer's settings with
+        // it, so an FC stuck in its boot locked out the screen around its fix.
+        val access = settingsAccess(
+            isConnected = session != null && connected,
+            isBaseStation = session?.isBaseStation == true,
+            hasReceivedTelemetry = hasTelemetry,
+            pwrPinOn = powerOn,
+            state = rocketState,
+            bootStepReported = bootNotice.stepRaw != null,
+        )
+
+        // Send all writes only the flight computer's settings.
         if (!offline) RocketSyncSection(
             syncer = syncer, session = session, fleetScope = fleetScope,
             syncState = syncState, magAdvisory = magAdvisory, sensorAdvisory = sensorAdvisory,
             sentOffline = sentOffline, unreportedGroups = unreportedGroups,
+            flightComputerUp = access.allowsFlightComputerSettings,
         )
 
         // ── The rocket this set belongs to ───────────────────────────────
@@ -524,20 +541,6 @@ private fun SettingsBody(
             return@Column
         }
 
-        // Which of the sections below the rocket can honour right now
-        // (core/session SettingsAccess.kt has the rule and why).  The flight
-        // computer's settings need it running; the out computer's own radio and
-        // network settings and the firmware update do not.  This used to be two
-        // early returns that hid everything, the out computer's settings with
-        // it, so an FC stuck in its boot locked out the screen around its fix.
-        val access = settingsAccess(
-            isConnected = session != null && connected,
-            isBaseStation = session?.isBaseStation == true,
-            hasReceivedTelemetry = hasTelemetry,
-            pwrPinOn = powerOn,
-            state = rocketState,
-            bootStepReported = bootNotice.stepRaw != null,
-        )
         if (!access.allowsFlightComputerSettings) {
             if (access == SettingsAccess.ROCKET_OFF) {
                 GateNotice(
@@ -1333,9 +1336,11 @@ internal fun RocketRecoveryFields(
 
 /**
  * Today's sync section, for a rocket connected directly: status, what was
- * sent from offline edits, the calibration advisories, the groups the app
- * cannot verify and Send all.  On the Settings screen and at the top of the
- * Rockets list (docs/plans/rockets-and-devices.md, "Screens").
+ * sent from offline edits, the calibration advisories, and the groups the app
+ * cannot verify with Send all beside them (UnverifiedSettingsBanner: only
+ * then, and only with the flight computer up, [flightComputerUp]).  On the
+ * Settings screen; the Rockets screen is only the rocket picker while a board
+ * is connected (user, 2026-12-05).
  */
 @Composable
 internal fun RocketSyncSection(
@@ -1348,6 +1353,7 @@ internal fun RocketSyncSection(
     sentOffline: List<ConfigGroup> = syncer.sentOfflineGroups.collectAsState().value,
     unreportedGroups: List<String> = syncer.unreportedGroups.collectAsState().value,
     showBadge: Boolean = false,
+    flightComputerUp: Boolean = true,
 ) {
     val connected by (
         session?.isConnected ?: kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -1376,20 +1382,35 @@ internal fun RocketSyncSection(
     // Only once the board's set is bound: before that there is nothing that
     // is this board's to send (and Send all does nothing).
     if (syncState is SyncState.NeedsRocket || syncState is SyncState.AwaitingSync) return
-    // #915: the rocket keeps its own settings unless the user asks
-    // otherwise, so say plainly which ones the app cannot check and put
-    // the deliberate override next to that admission.
     if (unreportedGroups.isNotEmpty()) {
-        Banner(
-            "Can't verify: " + unreportedGroups.joinToString(", ") +
-                ". This rocket doesn't report them, so saved values are shown.",
-            "Send all",
+        UnverifiedSettingsBanner(
+            unreportedGroups,
+            canSend = flightComputerUp && syncState !is SyncState.NoProfile,
         ) {
             fleetScope.launch { syncer.pushProfileToRocket() }
         }
+    }
+}
+
+/**
+ * The settings the connected rocket doesn't report back, and Send all beside
+ * them: it appears only when it has a job (user, 2026-12-05: "can we only have
+ * it appear when needed?").  Everywhere else the app and the board already
+ * agree without it: the board's own settings are read on connect (#915), an
+ * edit goes to the board as it is made (#144), edits made offline go on
+ * connect, and a board moved into a rocket takes that rocket's settings.  What
+ * is left is a setting the app can't check, which only a deliberate push makes
+ * true, and only with the flight computer up to take it ([canSend]).
+ */
+@Composable
+internal fun UnverifiedSettingsBanner(groups: List<String>, canSend: Boolean, onSendAll: () -> Unit) {
+    val message = "Can't verify: " + groups.joinToString(", ") +
+        ". This rocket doesn't report them, so saved values are shown."
+    if (canSend) {
+        Banner(message, "Send all", onSendAll)
     } else {
-        Banner("Settings come from this rocket.", "Send all") {
-            fleetScope.launch { syncer.pushProfileToRocket() }
+        Card {
+            Text(message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
         }
     }
 }

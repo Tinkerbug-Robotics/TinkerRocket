@@ -404,6 +404,8 @@ private struct SettingsContent: View {
                     // "Initializing…" overlay this replaces took Firmware Update
                     // down with it, so an FC stuck in its boot locked out its
                     // own fix. What the out computer answers by itself stays.
+                    // Send All writes only the flight computer's settings.
+                    RocketSyncSection(flightComputerUp: false)
                     if access == .rocketOff {
                         rocketOffSection
                     } else {
@@ -702,6 +704,11 @@ private struct SettingsContent: View {
         case .camera:   cameraSections
         case .pyro:     pyroSections
         case .general:
+            // The connect-time sync section (status, calibration prompts,
+            // Send All): here since the Rockets screen became only the
+            // picker (2026-12-05). General is where the landing tab and the
+            // calibrations are.
+            if !offline { RocketSyncSection() }
             generalSections
             // #150: the network surface must exist on ROCKETS too — the
             // cmd-41 sync only reaches the device the app is connected

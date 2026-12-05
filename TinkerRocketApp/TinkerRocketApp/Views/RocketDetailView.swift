@@ -388,32 +388,98 @@ struct RecoveryFields: View {
     static let footer = "For landing predictions; kept in the app."
 
     var body: some View {
-        field("Apogee", unit: "ft", value: rocket.apogeeAglFt, min: 1) { v in
+        RecoveryNumberField(label: "Apogee", unit: "ft", value: rocket.apogeeAglFt, min: 1) { v in
             update { $0.apogeeAglFt = v }
         }
-        field("Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) { v in
+        RecoveryNumberField(label: "Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) { v in
             update { $0.drogueRateFps = v }
         }
-        field("Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) { v in
+        RecoveryNumberField(label: "Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) { v in
             update { $0.mainDeployAltAglFt = v }
         }
-        field("Main Rate", unit: "fps", value: rocket.mainRateFps, min: 0.1) { v in
+        RecoveryNumberField(label: "Main Rate", unit: "fps", value: rocket.mainRateFps, min: 0.1) { v in
             update { $0.mainRateFps = v }
         }
     }
+}
 
-    private func field(_ label: String, unit: String, value: Double, min: Double,
-                       set: @escaping (Double) -> Void) -> some View {
+/// One recovery number. The field keeps its own text while it has focus and
+/// saves when focus leaves, like the app's other settings fields (#144), so
+/// clearing it to type a new number saves nothing on the way. It used to save
+/// on every keystroke: deleting "700" saved 70, then 7, and the emptied field
+/// showed the saved 7 again before the new number could be typed. An empty
+/// or too-small entry keeps the value saved before.
+struct RecoveryNumberField: View {
+    let label: String
+    let unit: String
+    let value: Double
+    let min: Double
+    let set: (Double) -> Void
+
+    @State private var text = ""
+    /// What the field last showed of the saved value: text still equal to it
+    /// was not edited, so leaving the field saves nothing.
+    @State private var shown = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
         HStack {
             Text(label)
             Spacer()
-            TextField(label, value: Binding(get: { value },
-                                            set: { if $0 >= min { set($0) } }),
-                      format: .number)
+            TextField(label, text: $text)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
                 .frame(maxWidth: 110)
+                .focused($focused)
             Text(unit).foregroundColor(.secondary).font(.caption)
         }
+        .toolbar {
+            // Only the field being edited adds the button, so the keyboard
+            // gets one Done, not one per row (the decimal pad has no return).
+            if focused {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focused = false }
+                }
+            }
+        }
+        .onAppear { show(value) }
+        .onChange(of: value) { saved in
+            if !focused { show(saved) }
+        }
+        .onChange(of: focused) { isFocused in
+            if !isFocused { commit() }
+        }
+        // Leaving the page with the keyboard up still saves what was typed.
+        .onDisappear { commit() }
+    }
+
+    private func show(_ v: Double) {
+        shown = Self.format(v)
+        text = shown
+    }
+
+    private func commit() {
+        guard text != shown else { return }
+        if let v = Self.valueToSave(text, min: min) {
+            set(v)
+            show(v)
+        } else {
+            show(value)
+        }
+    }
+
+    static func format(_ v: Double) -> String {
+        v.formatted(.number)
+    }
+
+    /// The number an entry saves, or nil to keep the saved value: an empty
+    /// entry, one that isn't a number, or one below `min`.
+    static func valueToSave(_ entry: String, min: Double) -> Double? {
+        let trimmed = entry.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty,
+              let v = try? Double(trimmed, format: .number),
+              v.isFinite, v >= min else { return nil }
+        return v
     }
 }
