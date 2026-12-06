@@ -994,11 +994,17 @@ static bool boot_rail_restored = false;  // this boot re-asserted the FC rail
 // lock re-latches on the first INFLIGHT frame, the cmd-10 retune that would fix
 // it is refused for the rest of the flight.
 //
-// Restored on a TOKEN restore only, not on every rail restore.  A bare
-// #825 rail re-assert can be a ground-side fault reset, where the rendezvous
-// preset is the correct and useful behaviour; the #1176 flight token is the
-// only signal that actually says "you were flying", so it is the only one
-// allowed to suppress the rendezvous reset.
+// Restored on either restore boot: the #825 tier-1 rail restore and the #1176
+// flight-token restore.  #1718: this used to be token restores only, on the
+// grounds that a bare rail restore can be a ground fault reset.  That left the
+// designed recovery from an in-flight OC panic, watchdog or software reset on
+// the rendezvous preset: that reset takes tier 1, and tier 2 runs only where
+// tier 1 declined, so boot_token_restore is false on it.  The session channel
+// is safe on a ground restore too.  A normal boot wipes this record
+// (setup_oc), so a restore can only resume a channel the BS set since the last
+// normal boot.  On the ground the frequency is not locked, so the BS can still
+// move the rocket with cmd 10, and the slow rendezvous still visits the preset
+// after 15 s without an uplink if the BS is not on the session channel.
 struct LoraSessionRtc { uint32_t magic; float freq_mhz; float bw_khz;
                         uint8_t sf; uint8_t cr; int8_t tx_dbm; };
 static constexpr uint32_t kLoraSessionRtcMagic = 0x4C534553;  // "LSES"
@@ -12213,19 +12219,21 @@ void initPeripherals(bool restore_boot = false)
         // Coming back on the rendezvous preset there means transmitting where
         // the BS is not listening, and the frequency lock re-latches on the
         // first INFLIGHT frame, so the cmd-10 retune that would fix it is
-        // refused for the rest of the flight.  Token restores only -- a bare
-        // rail restore can be a ground fault reset, where the rendezvous reset
-        // is the behaviour we want.
-        if (boot_token_restore && loraSessionRtcUsable())
+        // refused for the rest of the flight.  #1718: either restore, the
+        // tier-1 rail restore (an OC panic, watchdog or software reset in
+        // flight) as well as the flight token.  lora_session_rtc says why a
+        // ground restore is safe on the session channel too.
+        if ((boot_token_restore || boot_rail_restored) && loraSessionRtcUsable())
         {
             lora_freq_mhz = lora_session_rtc.freq_mhz;
             lora_sf       = lora_session_rtc.sf;
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
-            ESP_LOGW("CFG", "#1147: flight-token restore — resuming the SESSION "
+            ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",
+                     boot_rail_restored ? "rail" : "flight-token",
                      (double)lora_freq_mhz, (unsigned)lora_sf,
                      (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power);
         }
@@ -12842,19 +12850,22 @@ static void setup_oc()
         // Coming back on the rendezvous preset there means transmitting where
         // the BS is not listening, and the frequency lock re-latches on the
         // first INFLIGHT frame, so the cmd-10 retune that would fix it is
-        // refused for the rest of the flight.  Token restores only -- a bare
-        // rail restore can be a ground fault reset, where the rendezvous reset
-        // is the behaviour we want.
-        if (boot_token_restore && loraSessionRtcUsable())
+        // refused for the rest of the flight.  #1718: either restore, the
+        // tier-1 rail restore (an OC panic, watchdog or software reset in
+        // flight) as well as the flight token.  lora_session_rtc says why a
+        // ground restore is safe on the session channel too.  Both flags are
+        // set at the top of setup_oc(), before this load.
+        if ((boot_token_restore || boot_rail_restored) && loraSessionRtcUsable())
         {
             lora_freq_mhz = lora_session_rtc.freq_mhz;
             lora_sf       = lora_session_rtc.sf;
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
-            ESP_LOGW("CFG", "#1147: flight-token restore — resuming the SESSION "
+            ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",
+                     boot_rail_restored ? "rail" : "flight-token",
                      (double)lora_freq_mhz, (unsigned)lora_sf,
                      (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power);
         }
