@@ -187,6 +187,13 @@ class BLEFleet: NSObject, ObservableObject {
         return baseStations.first
     }
 
+    /// #390: the link the toolbar's screens (files, map, settings) open on —
+    /// the foreground base station when one is connected, since it is the
+    /// session's infrastructure, else the active link.
+    var toolbarDevice: BLEDevice? {
+        foregroundBaseStation ?? activeDevice
+    }
+
     /// Every rocket currently known, merged across links (#390).
     var rockets: [RocketSubject] {
         RocketRoster.build(devices: devices)
@@ -440,12 +447,34 @@ class BLEFleet: NSObject, ObservableObject {
         return RocketKey(networkID: bs.networkID, rocketID: rid)
     }
 
+    /// The in-flight landing predictor (#156) — one for the app, here beside
+    /// the links, as Android's `AppContainer` holds its own.  #1939: it was the
+    /// map screen's `@StateObject`, so it predicted only while the map was
+    /// open and lost the prediction and the pad winds whenever the flyer went
+    /// back to the dashboard.  The fleet routes it (`routeLandingPredictor`);
+    /// the map only reads it.  Not `@Published`: it republishes at telemetry
+    /// rate, and only the map should redraw for that.
+    let landingPredictor = LandingPredictor()
+
     /// Re-run every binding the fleet owns.  Idempotent and cheap — safe to
     /// call from any state change, and called from several deliberately
     /// overlapping ones.
     func routeDeviceBindings() {
         routeAnnouncer()
         routeProfileSync()
+        routeLandingPredictor()
+    }
+
+    /// Point the landing predictor at the link the map draws
+    /// (`toolbarDevice`), whether or not the map is on screen; with no link,
+    /// unsubscribe and keep the pin and the winds.  `attach` is a no-op for
+    /// the link it already follows and resets only for another device.
+    func routeLandingPredictor() {
+        if let device = toolbarDevice {
+            landingPredictor.attach(device: device)
+        } else {
+            landingPredictor.detach()
+        }
     }
 
     /// Point the announcer at `voiceDevice` and clear it everywhere else.
@@ -465,7 +494,8 @@ class BLEFleet: NSObject, ObservableObject {
         onDirectRocketChange?(directRocket)
     }
 
-    /// Re-route on the two fleet-level changes that can move the voice device.
+    /// Re-route on the fleet-level changes that can move the voice device or
+    /// the map's link (`activeDeviceID`, for the landing predictor).
     /// `@Published` fires in `willSet`, so this hops to the next main-queue
     /// turn: reading `devices` synchronously here would see the roster as it
     /// was BEFORE the connect or disconnect that woke us.
@@ -475,9 +505,10 @@ class BLEFleet: NSObject, ObservableObject {
     /// `didSet`s instead, so a base station's disconnect or reconnect edge
     /// moves voice without any delay.
     private func startBindingRouting() {
-        Publishers.Merge(
+        Publishers.Merge3(
             $devices.map { _ in () },
-            $foregroundBSID.map { _ in () }
+            $foregroundBSID.map { _ in () },
+            $activeDeviceID.map { _ in () }
         )
         .receive(on: DispatchQueue.main)
         .sink { [weak self] in self?.routeDeviceBindings() }

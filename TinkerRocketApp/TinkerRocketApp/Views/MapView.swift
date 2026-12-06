@@ -417,11 +417,12 @@ struct RocketMapView: UIViewRepresentable {
 struct MapView: View {
     @ObservedObject var device: BLEDevice
     @ObservedObject var locationManager: LocationManager
+    /// The fleet's predictor (#1939).  This screen only reads it: the fleet
+    /// attaches it for the whole connected session, so leaving the map keeps
+    /// the prediction and the pad winds, and it predicts with the map closed.
+    @ObservedObject var landingPredictor: LandingPredictor
     /// Source of the other rockets' pins. nil draws only `device`'s rocket.
     var fleet: BLEFleet? = nil
-    @EnvironmentObject var profileStore: RocketProfileStore
-
-    @StateObject private var landingPredictor = LandingPredictor()
 
     @State private var tileSource: TileSource = .appleHybrid
     // Only a placeholder until onAppear picks the rocket or the phone; it is
@@ -578,10 +579,6 @@ struct MapView: View {
         .onAppear {
             centerOnRocket()
             if rocketCoordinate == nil { centerOnPhone() }
-            landingPredictor.attach(device: device, profileStore: profileStore)
-        }
-        .onDisappear {
-            landingPredictor.detach()
         }
         .sheet(isPresented: $showOfflineMaps) {
             OfflineMapsView(suggestedCenter: region.center)
