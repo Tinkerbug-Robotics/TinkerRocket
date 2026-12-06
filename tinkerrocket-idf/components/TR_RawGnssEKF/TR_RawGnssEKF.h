@@ -888,6 +888,17 @@ public:
     // interval (imu.ok false). Nothing in the filter changes.
     int  dopplerChange(const RawMeas* m, int n, double age_s, const DopplerRef& ref, DopplerRef& out,
                        dvc::Row* rows, DopplerChangeImu& imu) const;
+    // dopplerChange a satellite at a time (#1626 K3: the shadow's epoch job,
+    // a satellite a unit): dopplerChangeBegin -- the receiver and velocities
+    // every row is predicted at, taken as dopplerChange takes them -- then
+    // dopplerChangeOne for each measurement in turn, ref, out, rows and imu
+    // the same and untouched between; dopplerChangeRows() the rows so far.
+    // The same bits as dopplerChange, however the filter steps between: a
+    // row reads only what the start took.
+    void dopplerChangeBegin(double age_s, const DopplerRef& ref, DopplerRef& out, DopplerChangeImu& imu) const;
+    void dopplerChangeOne(const RawMeas* m, int n, int i, const DopplerRef& ref, DopplerRef& out, dvc::Row* rows,
+                          const DopplerChangeImu& imu) const;
+    int  dopplerChangeRows() const { return dv_ctx_.nr; }
     // The epoch begun is dropped, none of it fused: its receiver is no
     // carrier rate's earlier end, so the next epoch's rates across it go
     // unmatched. endCarrier still closes it.
@@ -946,6 +957,18 @@ public:
     // ago; 0 for a measurement with no pseudorange): the satellite check's.
     // Null with share_los off.
     const double* sharedRanges(const RawMeas* m, int n, double age_s, const double r[3]) const;
+    //   and measurement i's alone (false with share_los off: none shared), a
+    //   satellite a unit (#1626 K3)
+    bool sharedRange(const RawMeas* m, int n, int i, double age_s, const double r[3], double& rng) const;
+    // share_los a satellite a unit (#1626 K3): the epoch's lines of sight,
+    // which its first unit with n would take all at once (losOf), taken
+    // instead by losStart -- at the receiver age_s ago, where that unit
+    // back-dates to (receiverEcefAt) -- and then losTake, one measurement a
+    // call in order, true once the last is in: the same bits. Until then, a
+    // unit with n takes them all itself as before. With share_los off: nothing
+    // (losTake true).
+    void losStart(int n, double age_s) const;
+    bool losTake(const RawMeas* m) const;
     // What the IMU alone did between filter times t1 <= t2 (s), NED: its
     // velocity change (specific force and gravity, no filter corrections) and
     // the displacement that change adds, the integral of v(t) - v(t1). From a
@@ -1245,6 +1268,8 @@ private:
     static constexpr double kLosSameEpochS = 1.0e-3;  // an epoch's units agree on its filter time to this
     double losOf(const RawMeas* m, int n, int i, double te, const double r[3], double u[3], double vs[3]) const;
     void   losFill(const RawMeas* m, int n, double te, const double r[3]) const;
+    void   losBegin(int n, double te, const double r[3]) const;   // losFill's, a satellite a call
+    void   losOne(const RawMeas& mi, int i) const;
     void   frameOf(double r[3], double v[3], double Tm[3][3]) const;
     void   injectLla(const T dx[N]);
     static double rrFloat(double us, const T u_ned[3], const T v_ned[3]);
@@ -1263,6 +1288,7 @@ private:
         bool    valid = false;                // lines of sight taken (and te, n, r0 theirs)
         double  te = 0.0;                     // the epoch's filter time
         int     n = 0;                        // its measurements
+        int     next = 0;                     //   the next to take (losTake), valid once all are
         double  r0[3];                        // the receiver they were taken at, ECEF
         uint8_t sys[RawEpoch::kMaxObs];       // each measurement's satellite, and
         uint8_t prn[RawEpoch::kMaxObs];
@@ -1298,6 +1324,18 @@ private:
     };
     static_assert(RawEpoch::kMaxObs <= 64, "AccMemo::have is 64 bits");
     mutable AccMemo acc_memo_;
+    // dopplerChange's epoch between its satellites (dopplerChangeBegin,
+    // #1626 K3), last, as the pairs' are, so no member before it moves
+    struct DvCtx
+    {
+        double tau = 0.0;
+        bool   share = false, rrf = false;
+        double te = 0.0;
+        double Tm[3][3] = {}, r_e[3] = {}, v_e[3] = {};
+        double v_now[3] = {}, v_lev[3] = {}, v_imu[3] = {};
+        int    nr = 0;
+    };
+    mutable DvCtx dv_ctx_;
 };
 
 extern template class RawGnssEKF<float>;

@@ -1295,3 +1295,91 @@ TEST(DopplerChange, TheRestartLeavesTheWindowsOwnWorkAlone)
     EXPECT_GT(latch.held_last, 50u);
     EXPECT_LT(latch.v_err_end, 1.0);
 }
+
+// #1626 K3: the change's rows a satellite a unit (dopplerChangeBegin, then
+// dopplerChangeOne each), as the shadow's job takes them, are the whole
+// check's bit for bit -- with the filter stepping between the satellites, and
+// with the lines of sight shared (share_los) or each its own.
+TEST(DopplerChange, TakenASatelliteAtATimeTheRowsAreTheSameBits)
+{
+    for (int share = 0; share < 2; ++share)
+    {
+        RawGnssEKFParams p;
+        p.rr_lag_s = 0.0;
+        p.share_los = share != 0;
+        RawGnssEKF<double> whole(p), part(p);
+        const double q[4] = {1, 0, 0, 0}, v_err[3] = {2.0, -1.0, 3.0};
+        const auto sky = makeSky(kLla0);
+        double r0[3];
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r0);
+        const double v0[3] = {0.0, 0.0, 0.0}, still[3] = {0.0, 0.0, -kG}, w0[3] = {0, 0, 0};
+        const double a_ned[3] = {1.0, 2.0, -30.0}, acc[3] = {a_ned[0], a_ned[1], a_ned[2] - kG};
+        const double w1[3] = {0.3, -0.2, 0.5};
+        auto m0 = measure(sky, r0, v0, 100.0, -3.0);
+        std::vector<dvc::Row> rows_w(RawEpoch::kMaxObs), rows_p(RawEpoch::kMaxObs);
+        DopplerRef none, ref0_w, ref0_p, ref1_w, ref1_p;
+        DopplerChangeImu imu_w, imu_p;
+        for (RawGnssEKF<double>* f : {&whole, &part})
+        {
+            f->init(kLla0, v_err, q, 0.0);
+            f->setQuaternion(q);
+            for (int i = 0; i < 40; ++i)
+                f->propagate(still, w0, 0.005);
+        }
+        whole.dopplerChange(m0.data(), static_cast<int>(m0.size()), 0.0, none, ref0_w, rows_w.data(), imu_w);
+        part.dopplerChange(m0.data(), static_cast<int>(m0.size()), 0.0, none, ref0_p, rows_p.data(), imu_p);
+        for (RawGnssEKF<double>* f : {&whole, &part})
+            for (int i = 0; i < 20; ++i)
+                f->propagate(acc, w1, 0.005);
+        double v1n[3], v1[3], p1n[3], dr[3], r1[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            v1n[k] = a_ned[k] * 0.1;
+            p1n[k] = 0.5 * a_ned[k] * 0.01;
+        }
+        nedToEcef(kLla0[0], kLla0[1], v1n, v1);
+        nedToEcef(kLla0[0], kLla0[1], p1n, dr);
+        for (int k = 0; k < 3; ++k)
+            r1[k] = r0[k] + dr[k];
+        auto m1 = measure(sky, r1, v1, 100.0 - 0.3, -2.6);
+        const int n = static_cast<int>(m1.size());
+        const int nr = whole.dopplerChange(m1.data(), n, 0.0, ref0_w, ref1_w, rows_w.data(), imu_w);
+        part.dopplerChangeBegin(0.0, ref0_p, ref1_p, imu_p);
+        for (int i = 0; i < n; ++i)
+        {
+            part.dopplerChangeOne(m1.data(), n, i, ref0_p, ref1_p, rows_p.data(), imu_p);
+            part.propagate(acc, w1, 0.005);   // the filter steps between the units
+        }
+        ASSERT_EQ(nr, 10) << share;
+        ASSERT_EQ(part.dopplerChangeRows(), nr) << share;
+        EXPECT_TRUE(imu_w.ok);
+        EXPECT_EQ(imu_p.ok, imu_w.ok);
+        EXPECT_EQ(imu_p.dt, imu_w.dt);
+        EXPECT_EQ(std::memcmp(imu_p.dv, imu_w.dv, sizeof imu_w.dv), 0) << share;
+        EXPECT_EQ(std::memcmp(imu_p.dv_sf, imu_w.dv_sf, sizeof imu_w.dv_sf), 0) << share;
+        EXPECT_EQ(std::memcmp(imu_p.v_lev, imu_w.v_lev, sizeof imu_w.v_lev), 0) << share;
+        for (int k = 0; k < nr; ++k)
+        {
+            const dvc::Row &a = rows_p[static_cast<size_t>(k)], &b = rows_w[static_cast<size_t>(k)];
+            EXPECT_EQ(a.z, b.z) << share << " row " << k;
+            EXPECT_EQ(a.s, b.s) << k;
+            for (int c = 0; c < 3; ++c)
+                EXPECT_EQ(a.u[c], b.u[c]) << k;
+            EXPECT_EQ(a.im, b.im) << k;
+            EXPECT_EQ(a.iref, b.iref) << k;
+            EXPECT_EQ(a.iout, b.iout) << k;
+        }
+        ASSERT_EQ(ref1_p.n, ref1_w.n);
+        EXPECT_EQ(ref1_p.valid, ref1_w.valid);
+        EXPECT_EQ(ref1_p.t, ref1_w.t);
+        for (int k = 0; k < ref1_w.n; ++k)
+        {
+            EXPECT_EQ(ref1_p.y[k], ref1_w.y[k]) << share << " ref " << k;
+            EXPECT_EQ(ref1_p.s[k], ref1_w.s[k]) << k;
+            EXPECT_EQ(std::memcmp(ref1_p.u[k], ref1_w.u[k], sizeof ref1_w.u[k]), 0) << k;
+        }
+        EXPECT_EQ(std::memcmp(ref1_p.v_ned, ref1_w.v_ned, sizeof ref1_w.v_ned), 0);
+        // the filter moved on meanwhile: its state is no longer the whole's
+        EXPECT_NE(part.velNed()[2], whole.velNed()[2]);
+    }
+}

@@ -1583,15 +1583,17 @@ __attribute__((noinline, cold)) void RawGnssShadow::trimToFloor()
 }
 
 // An epoch's work is a job of units: each observation built (here, unless a
-// GNSS task built it: external_build), the checks on the built sky (each
-// satellite against the IMU, the pad survey), the receiver clock, each
-// satellite fused, and the close. The navigation filter does it a slice a
-// step (epoch_slice_us), so the state it publishes keeps up with the IMU
-// however many satellites there are: on the rig (r7-r9) one pass over 14
-// satellites held the state 40 ms, a sky of 30 would be 90 ms. Every unit
-// takes the epoch back by the age it has when it runs, which the IMU history
-// covers (1.28 s at 100 steps a second); a job epoch_job_max_s old is
-// finished at once.
+// GNSS task built it: external_build), each satellite's line of sight
+// (share_los), the checks on the built sky (each satellite's Doppler change
+// and their fit, each satellite against the IMU, each piece of the pad
+// survey, each measurement's correction: #1626 K3),
+// the receiver clock, each satellite fused, and the close. The navigation
+// filter does it a slice a step (epoch_slice_us), so the state it publishes
+// keeps up with the IMU however many satellites there are: on the rig
+// (r7-r9) one pass over 14 satellites held the state 40 ms, a sky of 30
+// would be 90 ms. Every unit takes the epoch back by the age it has when it
+// runs, which the IMU history covers (1.28 s at 100 steps a second); a job
+// epoch_job_max_s old is finished at once.
 void RawGnssShadow::startJob(double te, uint8_t imu_flags)
 {
     job_.te = te;
@@ -1655,7 +1657,7 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
         built_ = pend_built_[pb_head_];
         pb_head_ ^= 1;
         npend_built_--;
-        job_.phase = dvJobOn() ? kJobDvCheck : kJobChecks;
+        job_.phase = afterBuild();
         job_.build_us = built_.build_us;  // the GNSS task's (wall), then the checks here
     }
     else
@@ -1697,6 +1699,7 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
         ekf_.setFusePr(job_.pr_k != pr_period_k_);
     }
     job_.fused = 0;
+    job_.k = 0;
     job_.cr_screened = false;
     job_.late = false;
     job_.rs = RawGnssStats();
@@ -1704,6 +1707,14 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
     job_.slices = 0;
     job_.t0_us = now();
     job_.active = true;
+}
+
+const char* RawGnssShadow::jobUnitName(int kind)
+{
+    static const char* const kNames[kJobPhases] = {
+        "build", "los", "dv check", "dv sat", "dv fit", "checks", "sat check", "sat verdict", "survey", "correct",
+        "heading", "heading fit", "clock", "screen", "screen dry", "fuse", "carrier", "carrier fuse", "close"};
+    return kind >= 0 && kind < kJobPhases ? kNames[kind] : nullptr;
 }
 
 void RawGnssShadow::workJob(double t)
@@ -1720,7 +1731,10 @@ void RawGnssShadow::workJob(double t)
         const int phase = job_.phase;
         jobUnit(t);
         const int64_t u1 = now();
-        if (phase <= kJobChecks)
+        const uint32_t unit = static_cast<uint32_t>(u1 - u0);
+        if (unit > st_.unit_us_max[phase])
+            st_.unit_us_max[phase] = unit;
+        if (phase <= kJobCorrect)
             job_.build_us += static_cast<uint32_t>(u1 - u0);
         else if (phase != kJobHeading && phase != kJobHeadingFit)   // the fit times itself
             job_.update_us += static_cast<uint32_t>(u1 - u0);
@@ -1754,16 +1768,56 @@ void RawGnssShadow::jobUnit(double t)
         {
             if (windupRingOn())
                 applyWindup(age);
-            job_.phase = dvJobOn() ? kJobDvCheck : kJobChecks;
+            job_.phase = afterBuild();
         }
         break;
+    case kJobLos:
+        // share_los: the epoch's lines of sight, a satellite a unit, where its
+        // first unit back-dates to (#1626 K3)
+        if (job_.k == 0)
+            ekf_.losStart(built_.n, age);
+        job_.k = 1;
+        if (ekf_.losTake(built_.meas))
+            job_.phase = dvJobOn() ? kJobDvCheck : kJobChecks;
+        break;
     case kJobDvCheck:
-        jobDvCheck(age);
+        jobDvStart(age);
+        job_.k = 0;
+        job_.phase = job_.dv_mode == kDvJobNone ? kJobChecks : kJobDvSat;
+        break;
+    case kJobDvSat:
+        if (job_.k < built_.n)
+            ekf_.dopplerChangeOne(built_.meas, built_.n, job_.k++, dv_ref_, dv_next_, dv_rows_, job_.dv_imu);
+        if (job_.k >= built_.n)
+            job_.phase = kJobDvFit;
+        break;
+    case kJobDvFit:
+        jobDvFinish(age);
         job_.phase = kJobChecks;
         break;
     case kJobChecks:
-        jobChecks(age, t);
-        job_.phase = kJobHeading;
+        jobChecks(age);
+        job_.k = 0;
+        job_.phase = kJobSatCheck;
+        break;
+    case kJobSatCheck:
+        if (job_.k < built_.n)
+            jobSatCheck(job_.k++, age);
+        if (job_.k >= built_.n)
+            job_.phase = kJobSatJudge;
+        break;
+    case kJobSatJudge:
+        jobSatJudge(t);
+        break;
+    case kJobSurvey:
+        if (!survey_.observeStep())
+        {
+            job_.k = -1;
+            job_.phase = kJobCorrect;
+        }
+        break;
+    case kJobCorrect:
+        jobCorrect();
         break;
     case kJobHeading:
         job_.phase = jobHeading(age) ? kJobHeadingFit : kJobClock;
@@ -1971,11 +2025,12 @@ void RawGnssShadow::windupMonitor()
     }
 }
 
-void RawGnssShadow::jobChecks(double age, double t)
+// The checks on the built sky (#1626 K3: a satellite a unit, as the build
+// and the update are; on the RF rig a whole sky's in one unit held the state
+// up to 11.4 ms at once, 14 satellites with the pad survey on). Their start:
+// what every satellite's check takes.
+void RawGnssShadow::jobChecks(double age)
 {
-    const int n = built_.n;
-    RawMeas* m = built_.meas;
-    const double tow = built_.tow_s;
     // The Doppler of a loop under stress: the IMU's largest specific force
     // since the last epoch (RawMeasBuilder's rr_dyn_sigma), added here, where
     // the IMU is, whoever built the epoch. With rr_dyn_window_s, the largest
@@ -1985,21 +2040,7 @@ void RawGnssShadow::jobChecks(double age, double t)
     double g_ex = job_.g_peak > 0.0 ? job_.g_peak : 0.0;
     if (cfg_.rr_dyn_window_s > 0.0)
         g_ex = holdGExcess(job_.te, g_ex);
-    const double s_dyn = cfg_.meas.rr_dyn_sigma * g_ex;
-    if (s_dyn > 0.0)
-        for (int i = 0; i < n; ++i)
-        {
-            const double s = static_cast<double>(m[i].sigma_rr);
-            m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + s_dyn * s_dyn));
-        }
-    // the turning body's allowance (startJob): what an antenna off the IMU
-    // can add to every Doppler while the body turns
-    if (job_.rot_sigma > 0.0)
-        for (int i = 0; i < n; ++i)
-        {
-            const double s = static_cast<double>(m[i].sigma_rr);
-            m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + job_.rot_sigma * job_.rot_sigma));
-        }
+    job_.s_dyn = cfg_.meas.rr_dyn_sigma * g_ex;
     // the ionosphere chosen anew on the pad: the survey's residuals were
     // against the other model
     if (built_.iono_changed)
@@ -2008,12 +2049,44 @@ void RawGnssShadow::jobChecks(double age, double t)
     // carries, so an epoch dropped on its way here loses no change
     st_.iono_changes = built_.iono_choices;
     use_broadcast_ = built_.use_broadcast != 0;
-    // each satellite against the IMU since the last epoch (#1508): one that
-    // jumped is taken as relocked, its sigma the builder's relock sigma
-    double r_prior[3], v_prior[3];
-    ekf_.receiverEcefAt(age, r_prior, v_prior);
-    // (share_los: the ranges from the epoch's lines of sight, the filter's)
-    const int jumped = satcheck_.check(m, n, tow, r_prior, jumped_, ekf_.sharedRanges(m, n, age, r_prior));
+    // each satellite against the IMU since the last epoch (#1508), from the
+    // receiver at the epoch as the prior has it
+    double v_prior[3];
+    ekf_.receiverEcefAt(age, job_.r_prior, v_prior);
+    satcheck_.checkBegin();
+}
+
+// A satellite's checks: its Doppler's stress and the turning body's
+// allowance (startJob: what an antenna off the IMU can add to every Doppler
+// while the body turns), and its pseudorange against the IMU (share_los: its
+// range from the epoch's lines of sight, the filter's).
+void RawGnssShadow::jobSatCheck(int i, double age)
+{
+    RawMeas* m = built_.meas;
+    if (job_.s_dyn > 0.0)
+    {
+        const double s = static_cast<double>(m[i].sigma_rr);
+        m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + job_.s_dyn * job_.s_dyn));
+    }
+    if (job_.rot_sigma > 0.0)
+    {
+        const double s = static_cast<double>(m[i].sigma_rr);
+        m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + job_.rot_sigma * job_.rot_sigma));
+    }
+    double rng = 0.0;
+    const bool shared = ekf_.sharedRange(m, built_.n, i, age, job_.r_prior, rng);
+    satcheck_.checkOne(m, i, built_.tow_s, job_.r_prior, jumped_, shared ? &rng : nullptr);
+}
+
+// The satellite check's verdict -- one that jumped is taken as relocked, its
+// sigma the builder's relock sigma -- and the pad survey's start, against the
+// launch site the seed carries (a fresh one).
+void RawGnssShadow::jobSatJudge(double t)
+{
+    const int n = built_.n;
+    RawMeas* m = built_.meas;
+    const double tow = built_.tow_s;
+    const int jumped = satcheck_.checkEnd(jumped_);
     for (int i = 0; i < n && jumped > 0; ++i)
     {
         if (!jumped_[i])
@@ -2025,7 +2098,8 @@ void RawGnssShadow::jobChecks(double age, double t)
     }
     st_.last_sats_jumped = jumped;
     st_.sats_jumped += static_cast<uint32_t>(jumped);
-    // the pad survey, against the launch site the seed carries (a fresh one)
+    job_.k = -1;
+    job_.phase = kJobCorrect;
     if (!job_.in_flight && have_seed_ && seed_.on_pad && seed_.pad_valid)
     {
         const double ts = static_cast<double>(unwrap32(seed_.time_us, static_cast<int64_t>(t * 1.0e6))) * 1.0e-6;
@@ -2033,11 +2107,35 @@ void RawGnssShadow::jobChecks(double age, double t)
         {
             double pad[3];
             geo_to_ecef(seed_.pad_lla[0], seed_.pad_lla[1], seed_.pad_lla[2], pad);
-            survey_.observe(m, n, built_.lock_age_s, tow, pad);
+            survey_.observeBegin(m, n, built_.lock_age_s, tow, pad);
             st_.survey_epochs++;
+            job_.phase = kJobSurvey;
         }
     }
-    st_.last_pad_corrected = use_broadcast_ ? 0 : survey_.correct(m, n, built_.r_approx);
+}
+
+// The pad survey's corrections, a measurement a unit (none with the
+// broadcast ionosphere, or none in use): its first unit says whether any.
+void RawGnssShadow::jobCorrect()
+{
+    if (job_.k < 0)
+    {
+        job_.corrected = 0;
+        job_.correct = !use_broadcast_ && survey_.correctBegin(built_.meas, built_.n);
+        const double* r = built_.r_approx;
+        job_.rn = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        job_.k = 0;
+    }
+    else if (job_.correct && job_.k < built_.n)
+    {
+        job_.corrected += survey_.correctOne(built_.meas[job_.k], built_.r_approx, job_.rn);
+        job_.k++;
+    }
+    if (!job_.correct || job_.k >= built_.n)
+    {
+        st_.last_pad_corrected = job_.corrected;
+        job_.phase = kJobHeading;
+    }
 }
 
 void RawGnssShadow::dvReset()
@@ -2194,25 +2292,22 @@ double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3])
 }
 
 // The Doppler change check (RawGnssShadow.h, DopplerChange.h), the epoch's
-// first unit: before the stress term goes on the Dopplers (jobChecks), whose
+// first check: before the stress term goes on the Dopplers (jobChecks), whose
 // own allowance here is the IMU's peak since the epoch before (dv_sigma_per_g)
 // -- a loop's error under stress changes with the stress, not the window's
 // hold. Then, acting, the Dopplers held out are no Dopplers for the rest of
 // the epoch: the heading fit, the vertical check, the boost screen and the
 // update all see the rest.
-void RawGnssShadow::jobDvCheck(double age)
+void RawGnssShadow::jobDvStart(double age)
 {
-    const double te = job_.te;
-    DopplerChangeImu imu;
+    job_.dv_mode = kDvJobFull;
     if (cfg_.dv_check == kDvOff)
     {
         // the wind-up monitor alone (windup_monitor): this epoch's Dopplers at the prior, no change taken
         // (dv_ref_ stays as dvReset left it, invalid: the check is off)
-        (void)ekf_.dopplerChange(built_.meas, built_.n, age, dv_ref_, dv_next_, dv_rows_, imu);
-        windupMonitor();
-        return;
+        job_.dv_mode = kDvJobMonitor;
     }
-    if (cfg_.dv_imu_free_off && ekf_.imuFree())
+    else if (cfg_.dv_imu_free_off && ekf_.imuFree())
     {
         // The IMU-free descent (descent_imu_free, dv_imu_free_off): the
         // filter's velocity is a random walk there and its history records no
@@ -2226,14 +2321,28 @@ void RawGnssShadow::jobDvCheck(double age)
         // let go, and its reference dropped (a restarted filter starts anew).
         if (dv_ref_.valid || dv_latch_ || n_dv_hold_ > 0 || dv_epoch_until_ > -1.0e9)
             dvReset();
-        if (cfg_.windup_monitor)
-        {
-            (void)ekf_.dopplerChange(built_.meas, built_.n, age, dv_ref_, dv_next_, dv_rows_, imu);
-            windupMonitor();
-        }
+        job_.dv_mode = cfg_.windup_monitor ? kDvJobMonitor : kDvJobNone;
+    }
+    // each satellite's row a unit of its own (kJobDvSat, #1626 K3): from
+    // what the start takes here, whatever the filter does between
+    job_.dv_age = age;
+    if (job_.dv_mode != kDvJobNone)
+        ekf_.dopplerChangeBegin(age, dv_ref_, dv_next_, job_.dv_imu);
+}
+
+// The rest of the check, its last unit: the fit over the rows, and what it
+// decides. The filter's history is read at the epoch's instant (age, now);
+// the nose's allowance is for the rows as they were taken (dv_age).
+void RawGnssShadow::jobDvFinish(double age)
+{
+    if (job_.dv_mode == kDvJobMonitor)
+    {
+        windupMonitor();
         return;
     }
-    const int nr = ekf_.dopplerChange(built_.meas, built_.n, age, dv_ref_, dv_next_, dv_rows_, imu);
+    const double te = job_.te;
+    const DopplerChangeImu& imu = job_.dv_imu;
+    const int nr = ekf_.dopplerChangeRows();
     if (cfg_.windup_monitor)
         windupMonitor();
     const double g_ex = job_.g_peak > 0.0 ? job_.g_peak : 0.0;
@@ -2411,7 +2520,8 @@ void RawGnssShadow::jobDvCheck(double age)
         if (cfg_.dv_lever_mode == 1)
         {
             const double ax = arm * (static_cast<double>(dv_nose_.change())
-                                     + 2.0 * (age + ekf_.rrLag()) * static_cast<double>(dv_nose_.ndd_peak));
+                                     + 2.0 * (job_.dv_age + ekf_.rrLag())
+                                           * static_cast<double>(dv_nose_.ndd_peak));
             const double turn = std::fmin(2.0 * wp, wp * wp * imu.dt);
             lever = ax + cfg_.dv_lever_radial_m * (std::sqrt(dw2) + turn);
         }

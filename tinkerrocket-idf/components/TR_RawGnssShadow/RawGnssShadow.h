@@ -930,6 +930,15 @@ public:
         kStopNone = 0, kStopSim, kStopGap, kStopNotFinite, kStopFar
     };
 
+    // The kinds of an epoch's units (Stats::unit_us_max), by name: the build,
+    // a line of sight, the Doppler change check's start, a satellite's change
+    // and the check's fit, the satellite check's start, a satellite's check,
+    // their verdict, a piece of the pad survey, a measurement's correction,
+    // the heading fit's two, the clock, the boost screen's two, a satellite's
+    // update, the carrier's two, the close.
+    static constexpr int kJobUnitKinds = 20;
+    static const char* jobUnitName(int kind);
+
     struct Stats
     {
         uint32_t imu = 0;               // IMU ticks seen
@@ -952,6 +961,9 @@ public:
         uint32_t epoch_slices = 0;         // the last epoch's work, in this many slices
         uint32_t epoch_wall_us = 0;        //   from its first to its last (the filter stepping in between)
         uint32_t slice_us_max = 0;         // the longest slice
+        // the longest unit of each kind (#1626 K3): by the job's phase, as
+        // jobUnitName() names them (0: none timed)
+        uint32_t unit_us_max[kJobUnitKinds] = {};
         // the last epoch applied
         RawGnssStats last;
         double   last_age_s = 0.0;
@@ -1281,8 +1293,13 @@ private:
     void startJob(double te, uint8_t imu_flags);
     void workJob(double t);
     void jobUnit(double t);
-    void jobChecks(double age, double t);
-    void jobDvCheck(double age);
+    void jobChecks(double age);
+    void jobSatCheck(int i, double age);
+    void jobSatJudge(double t);
+    void jobCorrect();
+    void jobDvStart(double age);
+    void jobDvFinish(double age);
+    enum : uint8_t { kDvJobNone, kDvJobMonitor, kDvJobFull };
     void jobScreen(double age);
     void jobScreenDry();
     bool imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs);
@@ -1310,8 +1327,12 @@ private:
     BuiltEpoch    pend_built_[2];       // built epochs waiting for it (external_build)
     int           pb_head_ = 0, npend_built_ = 0;
     // the epoch being worked (startJob .. closeJob), a slice a step
-    enum : int { kJobBuild, kJobDvCheck, kJobChecks, kJobHeading, kJobHeadingFit, kJobClock, kJobScreen,
-                 kJobScreenDry, kJobFuse, kJobCarrier, kJobCarrierFuse, kJobClose };
+    // (the phases' order is the job's; JobUnitNames in RawGnssShadow.cpp
+    // names them, for Stats::unit_us_max)
+    enum : int { kJobBuild, kJobLos, kJobDvCheck, kJobDvSat, kJobDvFit, kJobChecks, kJobSatCheck, kJobSatJudge,
+                 kJobSurvey, kJobCorrect, kJobHeading, kJobHeadingFit, kJobClock, kJobScreen, kJobScreenDry,
+                 kJobFuse, kJobCarrier, kJobCarrierFuse, kJobClose, kJobPhases };
+    static_assert(kJobPhases <= kJobUnitKinds, "Stats::unit_us_max has a slot for each phase");
     struct Job
     {
         bool          active = false;
@@ -1331,6 +1352,16 @@ private:
         double        dry_age = 0.0;      //   the epoch's age when it was copied
         RawGnssStats  dry_rs;             //   its counts
         int           fused = 0;          // measurements fused
+        // the checks a satellite a unit (#1626 K3: kJobLos to kJobCorrect)
+        int           k = 0;              //   the unit's measurement (kJobCorrect: -1 before its start)
+        uint8_t       dv_mode = 0;        //   the Doppler change check: kDvJob* (jobDvStart)
+        DopplerChangeImu dv_imu;          //   and the IMU over its interval,
+        double        dv_age = 0.0;       //   the epoch's age when its rows were taken
+        double        r_prior[3] = {};    //   the receiver at the epoch as the prior has it, ECEF
+        double        s_dyn = 0.0;        //   the loop's stress on every Doppler, m/s
+        bool          correct = false;    //   the pad survey's corrections taken out
+        double        rn = 0.0;           //   |r_approx|, for them
+        int           corrected = 0;
         bool          cr_screened = false;  // its carrier rates screened (fuse mode's own unit)
         RawGnssStats  rs;
         int64_t       t0_us = 0;
@@ -1558,6 +1589,12 @@ private:
     bool          wu_ref_ok_ = false;
     bool          windupRingOn() const { return cfg_.windup_k > 0.0 || cfg_.windup_monitor; }
     bool          dvJobOn() const { return cfg_.dv_check != kDvOff || cfg_.windup_monitor; }
+    // the unit after the build: the lines of sight a satellite a unit
+    // (share_los), else the Doppler change check, else the checks
+    int           afterBuild() const
+    {
+        return ekf_.params().share_los ? kJobLos : (dvJobOn() ? kJobDvCheck : kJobChecks);
+    }
     // the epoch just built (built_), age s old: its Dopplers less the
     // wind-up (windup_k), and the gyro's rate at its Doppler instant (job_.wu_p)
     void          applyWindup(double age);

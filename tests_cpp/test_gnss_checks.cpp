@@ -266,6 +266,47 @@ TEST(SatJumpCheck, JudgesNothingWithTooFewOrAGap)
     EXPECT_EQ(c.summary().judged, 0);
 }
 
+// #1626 K3: the check a measurement at a time (the navigation filter's
+// epoch job, a satellite a unit) is check(), bit for bit: with each range
+// given (share_los: the filter's) or taken here, through a clock step and a
+// jump.
+TEST(SatJumpCheck, AMeasurementAtATimeIsTheWholeCheck)
+{
+    double pad[3];
+    geo_to_ecef(kLla[0], kLla[1], kLla[2], pad);
+    for (const bool given : {false, true})
+    {
+        SatJumpCheck whole, part;
+        bool fw[RawEpoch::kMaxObs], fp[RawEpoch::kMaxObs];
+        for (int e = 0; e < 4; ++e)
+        {
+            auto m = epochAt(pad, pad, e == 2 ? 299792.458 + 17.0 : 3.0 * e);
+            if (e == 2)
+                m[2].pr += 30.0;                   // G18 jumps 30 m
+            const int n = static_cast<int>(m.size());
+            std::vector<double> rng(m.size());
+            for (int i = 0; i < n; ++i)
+                rng[i] = gnss_raw::sagnacRange(m[i], pad) + 0.25 * i;   // the filter's, a little off
+            const double tow = 1000.0 + e;
+            const int cw = whole.check(m.data(), n, tow, pad, fw, given ? rng.data() : nullptr);
+            part.checkBegin();
+            for (int i = 0; i < n; ++i)
+                part.checkOne(m.data(), i, tow, pad, fp, given ? &rng[i] : nullptr);
+            EXPECT_EQ(part.checkEnd(fp), cw) << e;
+            for (int i = 0; i < n; ++i)
+                EXPECT_EQ(fp[i], fw[i]) << e << " " << i;
+            EXPECT_EQ(part.summary().judged, whole.summary().judged) << e;
+            EXPECT_EQ(part.summary().flagged, whole.summary().flagged) << e;
+            EXPECT_EQ(part.summary().clock_m, whole.summary().clock_m) << e;
+            EXPECT_EQ(part.summary().worst_m, whole.summary().worst_m) << e;
+            if (e == 2)
+                EXPECT_EQ(cw, 1);
+            whole.commit(m.data(), n, tow, pad, given ? rng.data() : nullptr);
+            part.commit(m.data(), n, tow, pad, given ? rng.data() : nullptr);
+        }
+    }
+}
+
 // --------------------------------------------------------------- FixCheck
 
 TEST(FixCheck, ATrueBoostPassesAndTheFirstFixIsUnjudged)
