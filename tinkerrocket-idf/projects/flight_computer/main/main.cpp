@@ -4977,6 +4977,23 @@ static void rawShadowTask(void*)
                          (unsigned)(raw_meas_task ? uxTaskGetStackHighWaterMark(raw_meas_task) : 0),
                          (unsigned long)raw_shadow_link.eph.dropped());
             }
+            {
+                // the longest unit of each kind since boot (#1626 K3): a
+                // slice ends only after its unit, so these are what can hold
+                // one past epoch_slice_us
+                char units[512];
+                size_t len = 0;
+                for (int k = 0; k < gnss_raw::RawGnssShadow::kJobUnitKinds; ++k)
+                {
+                    const char* name = gnss_raw::RawGnssShadow::jobUnitName(k);
+                    if (name == nullptr || st.unit_us_max[k] == 0 || len >= sizeof(units))
+                        continue;
+                    const int w = snprintf(units + len, sizeof(units) - len, " %s %.2f", name,
+                                           (double)st.unit_us_max[k] * 1e-3);
+                    len += w > 0 ? (size_t)w : 0;
+                }
+                ESP_LOGI(TAG, "[RAWGNSS] longest unit by kind, ms:%s", len > 0 ? units : " none yet");
+            }
 #if TR_RAW_NAV_P4
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_PX1105R
             RAW_NAV_WHEN(!RAW_IS_SDR)

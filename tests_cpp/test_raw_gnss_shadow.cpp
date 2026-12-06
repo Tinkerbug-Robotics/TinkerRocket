@@ -18,6 +18,7 @@
 #include <memory>
 #include <random>
 #include <thread>
+#include <string>
 #include <vector>
 
 #include "Lc86Parser.h"
@@ -586,6 +587,92 @@ TEST(RawGnssShadow, TheNavigationFilterFusesAnEpochInSlicesAndKeepsStepping)
                              + (r_end[0][1] - r_end[1][1]) * (r_end[0][1] - r_end[1][1])
                              + (r_end[0][2] - r_end[1][2]) * (r_end[0][2] - r_end[1][2]));
     EXPECT_LT(d, 1.0);
+}
+
+// #1626 K3: the checks on the built sky a satellite a unit, as the build and
+// the update are -- on the RF rig a whole sky's in one unit held the state up
+// to 11.4 ms at once. The golden epochs on the pad with a launch site (the
+// pad survey on) and the lines of sight shared (share_los, as every flight
+// profile has them), worked at once and with every unit its own slice: sliced,
+// the lines of sight, each satellite's check, each piece of the survey and
+// each correction take a unit of their own -- the epoch in more slices than
+// four times its satellites, with the Doppler change check's rows a
+// satellite a unit too -- and the survey ends exactly where it does worked at
+// once (it reads no state the steps between move).
+TEST(RawGnssShadow, TheChecksTakeASatelliteAUnit)
+{
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    uint32_t slices[2] = {};
+    gnss_raw::PadSurvey::Summary sum[2];
+    double corr[2][2] = {};
+    for (int sliced = 0; sliced < 2; ++sliced)
+    {
+        RawGnssShadow::Config cfg = goldenStill();
+        cfg.primary = true;
+        cfg.min_step_s = 0.01;
+        cfg.epoch_job_max_s = 1.5;            // every unit a step: never worked at once
+        cfg.ekf.share_los = true;
+        cfg.dv_check = RawGnssShadow::kDvAct; // the Doppler change check's units too
+        if (sliced)
+            cfg.epoch_slice_us = 500.0;       // a unit (1 ms on the fake clock) a slice
+        RawGnssShadow sh(cfg);
+        g_fake_us = 0;
+        sh.setClock(fakeClock);
+        for (int i = 0; i < kGoldenRmEphN; ++i)
+            sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+        sh.onSeed(goldenSeed(kT0, true));
+        int64_t t = kT0;
+        feedStill(sh, t, kT0 + 1000000);
+        t = kT0 + 1000000;
+        ASSERT_TRUE(sh.running());
+        for (size_t k = 0; k < epochs.size(); ++k)
+        {
+            const int64_t te = epochs[k].mcu_us;
+            feedStill(sh, t, te + 20000);
+            t = te + 20000;
+            sh.onSeed(goldenSeed(t, true));   // the launch site fresh (seed_max_age_s)
+            sh.onEpoch(epochs[k]);
+            const uint32_t applied = sh.stats().epochs_applied;
+            while (sh.stats().epochs_applied == applied && t < te + 2000000)
+            {
+                feedStill(sh, t, t + 5000);
+                t += 5000;
+            }
+            ASSERT_EQ(sh.stats().epochs_applied, applied + 1) << "epoch " << k;
+            slices[sliced] = std::max(slices[sliced], sh.stats().epoch_slices);
+        }
+        EXPECT_EQ(sh.stats().survey_epochs, 2u) << sliced;
+        sum[sliced] = sh.survey().summary();
+        corr[sliced][0] = sh.stats().last_pad_corrected;
+        corr[sliced][1] = sh.stats().last_sats_jumped;
+        // every kind of the checks timed, a unit each (1 ms on the fake clock)
+        for (const char* kind :
+             {"los", "dv check", "dv sat", "dv fit", "checks", "sat check", "sat verdict", "survey", "correct"})
+        {
+            int i = 0;
+            while (RawGnssShadow::jobUnitName(i) != nullptr && std::string(RawGnssShadow::jobUnitName(i)) != kind)
+                ++i;
+            ASSERT_NE(RawGnssShadow::jobUnitName(i), nullptr) << kind;
+            EXPECT_EQ(sh.stats().unit_us_max[i], 1000u) << kind;
+        }
+    }
+    EXPECT_EQ(slices[0], 1u);
+    EXPECT_GT(slices[1], 4u * static_cast<uint32_t>(kGoldenRmMeasN));
+    EXPECT_EQ(sum[1].tracked, sum[0].tracked);
+    EXPECT_EQ(sum[1].settling, sum[0].settling);
+    EXPECT_EQ(sum[1].corrected, sum[0].corrected);
+    EXPECT_EQ(sum[1].pad_ok, sum[0].pad_ok);
+    EXPECT_EQ(sum[1].last_tow_s, sum[0].last_tow_s);
+    EXPECT_GT(sum[1].tracked, 0);
+    EXPECT_EQ(corr[1][0], corr[0][0]);
+    EXPECT_EQ(corr[1][1], corr[0][1]);
+    // the kinds by name, in the job's order
+    EXPECT_STREQ(RawGnssShadow::jobUnitName(0), "build");
+    EXPECT_STREQ(RawGnssShadow::jobUnitName(3), "dv sat");
+    EXPECT_STREQ(RawGnssShadow::jobUnitName(18), "close");
+    EXPECT_EQ(RawGnssShadow::jobUnitName(19), nullptr);
+    EXPECT_EQ(RawGnssShadow::jobUnitName(-1), nullptr);
 }
 
 TEST(RawGnssShadow, TheBroadcastBytesAreTheDaysKlobuchar)

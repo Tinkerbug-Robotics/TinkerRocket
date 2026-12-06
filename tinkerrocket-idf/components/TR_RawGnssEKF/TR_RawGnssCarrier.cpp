@@ -963,42 +963,59 @@ template <typename T>
 int RawGnssEKF<T>::dopplerChange(const RawMeas* m, int n, double age_s, const DopplerRef& ref, DopplerRef& out,
                                  dvc::Row* rows, DopplerChangeImu& imu) const
 {
+    dopplerChangeBegin(age_s, ref, out, imu);
+    for (int i = 0; i < n; ++i)
+        dopplerChangeOne(m, n, i, ref, out, rows, imu);
+    return dv_ctx_.nr;
+}
+
+// Its start: the epoch's receiver, back-dated, its velocity at this end's
+// Doppler, the antenna's against it and ref's carried by the IMU (dv_ctx_),
+// and out's own. Each satellite's row reads only these, never the state.
+template <typename T>
+void RawGnssEKF<T>::dopplerChangeBegin(double age_s, const DopplerRef& ref, DopplerRef& out,
+                                       DopplerChangeImu& imu) const
+{
+    DvCtx& c = dv_ctx_;
     imu = DopplerChangeImu();
     if (age_s < 0.0)
         age_s = 0.0;
     const double tau = rrLag();
+    c.tau = tau;
     T dp_e[3], dv_e[3], dp_l[3], dv_l[3];
     historyChange(age_s, dv_e, dp_e);
     historyChange(age_s + tau, dv_l, dp_l);
-    double r[3], v[3], Tm[3][3], r_e[3], v_e[3];
+    double r[3], v[3];
     const bool share = p_.share_los;
+    c.share = share;
     if (share)
-        frameOf(r, v, Tm);
+        frameOf(r, v, c.Tm);
     else
-        receiverState(r, v, Tm);
-    backDate(r, v, Tm, dp_e, dv_e, r_e, v_e);
+        receiverState(r, v, c.Tm);
+    backDate(r, v, c.Tm, dp_e, dv_e, c.r_e, c.v_e);
     const T* dv = tau > 0.0 ? dv_l : dv_e;
     // the filter's velocity at this end's Doppler (NED), and its time
-    double v_now[3];
     for (int a = 0; a < 3; ++a)
-        v_now[a] = static_cast<double>(v_[a]) - static_cast<double>(dv[a]);
+        c.v_now[a] = static_cast<double>(v_[a]) - static_cast<double>(dv[a]);
     const double t_now = t_ - age_s - tau;
     // lever_on: the antenna's velocity against the IMU at this end, in every
     // prediction here (ref's has its own end's in its y), so the change is
     // the antenna's: the IMU's change and the lever's
-    double v_lev[3] = {0.0, 0.0, 0.0};
+    for (int a = 0; a < 3; ++a)
+        c.v_lev[a] = 0.0;
     if (p_.lever_on)
     {
         T pl[3], vl[3];
         leverAt(age_s + tau, pl, vl);
         for (int a = 0; a < 3; ++a)
         {
-            v_lev[a] = static_cast<double>(vl[a]);
+            c.v_lev[a] = static_cast<double>(vl[a]);
             imu.v_lev[a] = static_cast<float>(vl[a]);
         }
     }
     // ref's velocity carried to this end by the IMU alone
-    double v_imu[3] = {0.0, 0.0, 0.0};
+    for (int a = 0; a < 3; ++a)
+        c.v_imu[a] = 0.0;
     if (ref.valid && ref.n > 0)
     {
         T dvi[3], dpi[3];
@@ -1013,101 +1030,107 @@ int RawGnssEKF<T>::dopplerChange(const RawMeas* m, int n, double age_s, const Do
                 imu.dv[a] = static_cast<float>(dvi[a]);
                 imu.dv_sf[a] = static_cast<float>(static_cast<double>(dvi[a])
                                                   - static_cast<double>(g[a]) * imu.dt);
-                v_imu[a] = static_cast<double>(ref.v_ned[a]) + static_cast<double>(dvi[a]);
+                c.v_imu[a] = static_cast<double>(ref.v_ned[a]) + static_cast<double>(dvi[a]);
             }
         }
     }
     out.valid = true;
     out.t = t_now;
     for (int a = 0; a < 3; ++a)
-        out.v_ned[a] = static_cast<float>(v_now[a]);
+        out.v_ned[a] = static_cast<float>(c.v_now[a]);
     out.n = 0;
-    int nr = 0;
+    c.nr = 0;
     // rr_float: the update's prediction, the receiver's part in NED (TR_RawGnssEKF.h)
-    const bool rrf = share && p_.rr_float && tau <= 0.0;
-    const double te = t_ - age_s;
-    for (int i = 0; i < n; ++i)
+    c.rrf = share && p_.rr_float && tau <= 0.0;
+    c.te = t_ - age_s;
+}
+
+// Measurement i's part: out's entry for its Doppler and, with ref's, its row.
+template <typename T>
+void RawGnssEKF<T>::dopplerChangeOne(const RawMeas* m, int n, int i, const DopplerRef& ref, DopplerRef& out,
+                                     dvc::Row* rows, const DopplerChangeImu& imu) const
+{
+    DvCtx& c = dv_ctx_;   // mutable: its row count grows a satellite at a time
+    const double tau = c.tau;
+    const bool rrf = c.rrf;
+    const RawMeas& mi = m[i];
+    // the L1 band's GPS, Galileo and BeiDou: one instant an epoch here (an
+    // L5-band Doppler is rr_lag_l5_s further back: the update's alone)
+    if (mi.sys > GNSS_SYS_BDS || mi.prn >= 64 || !mi.has_rr || mi.band != kBandL1)
+        return;
+    Los L;
+    if (c.share)
     {
-        const RawMeas& mi = m[i];
-        // the L1 band's GPS, Galileo and BeiDou: one instant an epoch here (an
-        // L5-band Doppler is rr_lag_l5_s further back: the update's alone)
-        if (mi.sys > GNSS_SYS_BDS || mi.prn >= 64 || !mi.has_rr || mi.band != kBandL1)
-            continue;
-        Los L;
-        if (share)
-        {
-            L.rho = losOf(m, n, i, te, r_e, L.u, L.vs);   // the epoch's (TR_RawGnssEKF.h share_los)
-            L.rate = 0.0;
-        }
-        else
-            lineOfSight(mi, r_e, v_e, L);
-        double u_ned[3];
-        for (int a = 0; a < 3; ++a)
-            u_ned[a] = Tm[a][0] * L.u[0] + Tm[a][1] * L.u[1] + Tm[a][2] * L.u[2];
-        // the satellite's part of the predicted rate, and the receiver's at a velocity (NED)
-        double us = 0.0;
-        for (int a = 0; a < 3; ++a)
-            us += L.u[a] * L.vs[a];
-        T uf[3] = {};
-        if (rrf)
-            for (int a = 0; a < 3; ++a)
-                uf[a] = T(u_ned[a]);
-        auto pred = [&](const double vi[3]) {
-            double ve[3], va[3];
-            const double* vn = vi;
-            if (p_.lever_on)
-            {
-                for (int a = 0; a < 3; ++a)
-                    va[a] = vi[a] + v_lev[a];   // the antenna's
-                vn = va;
-            }
-            if (rrf)
-            {
-                const T vf[3] = {T(vn[0]), T(vn[1]), T(vn[2])};
-                return rrFloat(us, uf, vf);
-            }
-            for (int a = 0; a < 3; ++a)
-                ve[a] = Tm[0][a] * vn[0] + Tm[1][a] * vn[1] + Tm[2][a] * vn[2];
-            Los Lr = L;
-            Lr.rate = us - (L.u[0] * ve[0] + L.u[1] * ve[1] + L.u[2] * ve[2]);
-            return tau > 0.0 ? Lr.rate - tau * (rr_paired_ ? pairAccel(i, mi, Lr, ve) : satRangeAccel(mi, Lr, ve))
-                             : Lr.rate;
-        };
-        const int iout = out.n;
-        if (out.n < RawEpoch::kMaxObs)
-        {
-            out.sys[out.n] = mi.sys;
-            out.prn[out.n] = mi.prn;
-            out.y[out.n] = mi.rr - pred(v_now);
-            out.s[out.n] = mi.sigma_rr;
-            for (int a = 0; a < 3; ++a)
-                out.u[out.n][a] = static_cast<float>(u_ned[a]);
-            out.n++;
-        }
-        if (!imu.ok)
-            continue;
-        int j = -1;
-        for (int k = 0; k < ref.n; ++k)
-            if (ref.sys[k] == mi.sys && ref.prn[k] == mi.prn)
-            {
-                j = k;
-                break;
-            }
-        if (j < 0 || nr >= RawEpoch::kMaxObs)
-            continue;
-        dvc::Row& row = rows[nr++];
-        for (int a = 0; a < 3; ++a)
-            row.u[a] = u_ned[a];
-        row.z = (mi.rr - pred(v_imu)) - ref.y[j];
-        const double si = static_cast<double>(mi.sigma_rr), sj = static_cast<double>(ref.s[j]);
-        row.s = std::sqrt(si * si + sj * sj);
-        row.im = i;
-        row.iref = j;
-        row.iout = iout < RawEpoch::kMaxObs ? iout : -1;
-        row.in = true;
-        row.e = 0.0;
+        L.rho = losOf(m, n, i, c.te, c.r_e, L.u, L.vs);   // the epoch's (TR_RawGnssEKF.h share_los)
+        L.rate = 0.0;
     }
-    return nr;
+    else
+        lineOfSight(mi, c.r_e, c.v_e, L);
+    double u_ned[3];
+    for (int a = 0; a < 3; ++a)
+        u_ned[a] = c.Tm[a][0] * L.u[0] + c.Tm[a][1] * L.u[1] + c.Tm[a][2] * L.u[2];
+    // the satellite's part of the predicted rate, and the receiver's at a velocity (NED)
+    double us = 0.0;
+    for (int a = 0; a < 3; ++a)
+        us += L.u[a] * L.vs[a];
+    T uf[3] = {};
+    if (rrf)
+        for (int a = 0; a < 3; ++a)
+            uf[a] = T(u_ned[a]);
+    auto pred = [&](const double vi[3]) {
+        double ve[3], va[3];
+        const double* vn = vi;
+        if (p_.lever_on)
+        {
+            for (int a = 0; a < 3; ++a)
+                va[a] = vi[a] + c.v_lev[a];   // the antenna's
+            vn = va;
+        }
+        if (rrf)
+        {
+            const T vf[3] = {T(vn[0]), T(vn[1]), T(vn[2])};
+            return rrFloat(us, uf, vf);
+        }
+        for (int a = 0; a < 3; ++a)
+            ve[a] = c.Tm[0][a] * vn[0] + c.Tm[1][a] * vn[1] + c.Tm[2][a] * vn[2];
+        Los Lr = L;
+        Lr.rate = us - (L.u[0] * ve[0] + L.u[1] * ve[1] + L.u[2] * ve[2]);
+        return tau > 0.0 ? Lr.rate - tau * (rr_paired_ ? pairAccel(i, mi, Lr, ve) : satRangeAccel(mi, Lr, ve))
+                         : Lr.rate;
+    };
+    const int iout = out.n;
+    if (out.n < RawEpoch::kMaxObs)
+    {
+        out.sys[out.n] = mi.sys;
+        out.prn[out.n] = mi.prn;
+        out.y[out.n] = mi.rr - pred(c.v_now);
+        out.s[out.n] = mi.sigma_rr;
+        for (int a = 0; a < 3; ++a)
+            out.u[out.n][a] = static_cast<float>(u_ned[a]);
+        out.n++;
+    }
+    if (!imu.ok)
+        return;
+    int j = -1;
+    for (int k = 0; k < ref.n; ++k)
+        if (ref.sys[k] == mi.sys && ref.prn[k] == mi.prn)
+        {
+            j = k;
+            break;
+        }
+    if (j < 0 || c.nr >= RawEpoch::kMaxObs)
+        return;
+    dvc::Row& row = rows[c.nr++];
+    for (int a = 0; a < 3; ++a)
+        row.u[a] = u_ned[a];
+    row.z = (mi.rr - pred(c.v_imu)) - ref.y[j];
+    const double si = static_cast<double>(mi.sigma_rr), sj = static_cast<double>(ref.s[j]);
+    row.s = std::sqrt(si * si + sj * sj);
+    row.im = i;
+    row.iref = j;
+    row.iout = iout < RawEpoch::kMaxObs ? iout : -1;
+    row.in = true;
+    row.e = 0.0;
 }
 
 // share_los (TR_RawGnssEKF.h): the epoch's lines of sight, every satellite's
@@ -1116,31 +1139,76 @@ int RawGnssEKF<T>::dopplerChange(const RawMeas* m, int n, double age_s, const Do
 template <typename T>
 void RawGnssEKF<T>::losFill(const RawMeas* m, int n, double te, const double r[3]) const
 {
+    losBegin(n, te, r);
     LosShare& S = los_;
-    const double still[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < S.n; ++i)
+        losOne(m[i], i);
+    S.next = S.n;
+    S.valid = true;
+}
+
+template <typename T>
+void RawGnssEKF<T>::losBegin(int n, double te, const double r[3]) const
+{
+    LosShare& S = los_;
+    S.valid = false;
     S.te = te;
     S.n = n < RawEpoch::kMaxObs ? n : RawEpoch::kMaxObs;
+    S.next = 0;
     for (int a = 0; a < 3; ++a)
         S.r0[a] = r[a];
-    for (int i = 0; i < S.n; ++i)
+}
+
+template <typename T>
+void RawGnssEKF<T>::losOne(const RawMeas& mi, int i) const
+{
+    LosShare& S = los_;
+    const double still[3] = {0.0, 0.0, 0.0};
+    S.sys[i] = mi.sys;
+    S.prn[i] = mi.prn;
+    S.sx[i] = mi.sat_pos[0];
+    S.ok[i] = mi.sys <= GNSS_SYS_BDS || mi.sys == GNSS_SYS_GLO;   // GLONASS's for its Dopplers
+    if (!S.ok[i])
+        return;
+    Los L;
+    lineOfSight(mi, S.r0, still, L);
+    S.rho[i] = L.rho;
+    for (int a = 0; a < 3; ++a)
     {
-        const RawMeas& mi = m[i];
-        S.sys[i] = mi.sys;
-        S.prn[i] = mi.prn;
-        S.sx[i] = mi.sat_pos[0];
-        S.ok[i] = mi.sys <= GNSS_SYS_BDS || mi.sys == GNSS_SYS_GLO;   // GLONASS's for its Dopplers
-        if (!S.ok[i])
-            continue;
-        Los L;
-        lineOfSight(mi, r, still, L);
-        S.rho[i] = L.rho;
-        for (int a = 0; a < 3; ++a)
-        {
-            S.u[i][a] = L.u[a];
-            S.vs[i][a] = L.vs[a];
-        }
+        S.u[i][a] = L.u[a];
+        S.vs[i][a] = L.vs[a];
     }
-    S.valid = true;
+}
+
+// losFill a satellite a unit (TR_RawGnssEKF.h, #1626 K3): at the receiver
+// the epoch's first unit would take them at (dopplerChange's, the satellite
+// check's), which it then finds them taken at, the same bits.
+template <typename T>
+void RawGnssEKF<T>::losStart(int n, double age_s) const
+{
+    if (!p_.share_los)
+        return;
+    if (age_s < 0.0)
+        age_s = 0.0;
+    double r[3], v[3];
+    receiverEcefAt(age_s, r, v);
+    losBegin(n, t_ - age_s, r);
+}
+
+template <typename T>
+bool RawGnssEKF<T>::losTake(const RawMeas* m) const
+{
+    LosShare& S = los_;
+    if (!p_.share_los || S.valid)
+        return true;
+    if (S.next < S.n)
+    {
+        losOne(m[S.next], S.next);
+        S.next++;
+    }
+    if (S.next >= S.n)
+        S.valid = true;
+    return S.valid;
 }
 
 // Satellite i's range, line of sight and turned velocity at r: from the
@@ -1288,13 +1356,22 @@ const double* RawGnssEKF<T>::sharedRanges(const RawMeas* m, int n, double age_s,
 {
     if (!p_.share_los)
         return nullptr;
-    const double te = t_ - (age_s > 0.0 ? age_s : 0.0);
     LosShare& S = los_;
-    double u[3], vs[3];
     const int nn = n < RawEpoch::kMaxObs ? n : RawEpoch::kMaxObs;
     for (int i = 0; i < nn; ++i)
-        S.rng[i] = m[i].has_pr && m[i].sys <= GNSS_SYS_BDS ? losOf(m, n, i, te, r, u, vs) : 0.0;
+        (void)sharedRange(m, n, i, age_s, r, S.rng[i]);
     return S.rng;
+}
+
+template <typename T>
+bool RawGnssEKF<T>::sharedRange(const RawMeas* m, int n, int i, double age_s, const double r[3], double& rng) const
+{
+    if (!p_.share_los)
+        return false;
+    const double te = t_ - (age_s > 0.0 ? age_s : 0.0);
+    double u[3], vs[3];
+    rng = m[i].has_pr && m[i].sys <= GNSS_SYS_BDS ? losOf(m, n, i, te, r, u, vs) : 0.0;
+    return true;
 }
 
 // The Doppler's prediction with rr_float (TR_RawGnssEKF.h): the satellite's
@@ -1323,6 +1400,11 @@ RawGnssEKF<T>::LosShare::LosShare() = default;
     template void RawGnssEKF<T>::frameOf(double[3], double[3], double[3][3]) const;                              \
     template void RawGnssEKF<T>::injectLla(const T[RawGnssEKF<T>::N]);                                           \
     template const double* RawGnssEKF<T>::sharedRanges(const RawMeas*, int, double, const double[3]) const;      \
+    template bool RawGnssEKF<T>::sharedRange(const RawMeas*, int, int, double, const double[3], double&) const;  \
+    template void RawGnssEKF<T>::losBegin(int, double, const double[3]) const;                                    \
+    template void RawGnssEKF<T>::losOne(const RawMeas&, int) const;                                              \
+    template void RawGnssEKF<T>::losStart(int, double) const;                                                    \
+    template bool RawGnssEKF<T>::losTake(const RawMeas*) const;                                                  \
     template double RawGnssEKF<T>::rrFloat(double, const T[3], const T[3]);                                      \
     template RawGnssEKF<T>::LosShare::LosShare();                                                                 \
     template bool RawGnssEKF<T>::beginGnssRawAs<true>(const RawMeas*, int, double, RawGnssStats&);               \
@@ -1777,6 +1859,10 @@ void RawGnssEKF<T>::widenRoll(T d_att, T d_rate)
                                              int&, int&);                                                       \
     template int RawGnssEKF<T>::dopplerChange(const RawMeas*, int, double, const DopplerRef&, DopplerRef&,         \
                                               dvc::Row*, DopplerChangeImu&) const;                              \
+    template void RawGnssEKF<T>::dopplerChangeBegin(double, const DopplerRef&, DopplerRef&, DopplerChangeImu&)    \
+        const;                                                                                                    \
+    template void RawGnssEKF<T>::dopplerChangeOne(const RawMeas*, int, int, const DopplerRef&, DopplerRef&,      \
+                                                  dvc::Row*, const DopplerChangeImu&) const;                    \
     template double RawGnssEKF<T>::pairAccel(int, const RawMeas&, const Los&, const double[3]) const;           \
     template T RawGnssEKF<T>::hdgObsScaleNow(double) const;                                                     \
     template void RawGnssEKF<T>::setLever(bool, const double[3], uint8_t);                                       \
