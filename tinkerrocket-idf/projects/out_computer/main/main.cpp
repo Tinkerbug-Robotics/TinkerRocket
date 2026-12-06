@@ -2000,8 +2000,11 @@ static bool settleStagedAntenna(const AntennaOffsetConfigData& reported, Antenna
 static bool    cfg_pyro_enabled[4]      = { false, false, false, false };
 static uint8_t cfg_pyro_trigger_mode[4] = { 0, 0, 0, 0 };
 static float   cfg_pyro_trigger_value[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-// The ascent channels' tilt lockouts (PyroConfigFrame's tail), deg; 0 = not set.
+// The ascent channels' tilt when it fires (PyroConfigFrame's tail at 24),
+// deg; 0 = not set.
 static uint8_t cfg_pyro_max_tilt[4]      = { 0, 0, 0, 0 };
+// And the rest of their limits (the tail at 28), as relayed; zero = not given.
+static PyroAscentLimitsData cfg_pyro_limits = {};
 // #1231: the cache as the wire struct, so it can be compared byte-for-byte
 // against the FC's reported copy and fed to the same readback builder.
 static PyroConfigData pyroCacheAsData()
@@ -2305,6 +2308,13 @@ static bool             fc_config_report_has_pyro_ascent = false;
 // before #1708) — its zero would otherwise read as roll control and the gain
 // schedule off.
 static bool             fc_config_report_has_roll_ctrl = false;
+// The ascent limits beyond the tilt when it fires, as the FC holds them
+// (PYRO_ASCENT_REPORT_MSG, pushed with each report).  Under the same lock as
+// the report.  False until one lands, and for an FC from before them, which
+// never sends one: the readback then omits them where it serves the FC's
+// copy, as it cannot say what that FC flies.
+static PyroAscentLimitsData fc_pyro_limits = {};
+static bool             fc_pyro_limits_valid = false;
 // #1149 item 3: the same treatment last_query_cfg got, for the same reason.
 // This 214-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
 // prio 6) and was read field-by-field by loop_oc (core 1, prio 5) through a
@@ -2340,6 +2350,17 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     return snap;
 }
 static volatile bool    fc_config_report_dirty = false;
+// The FC's ascent limits, read under the report's lock (the I2S parser task
+// writes them, as it writes the report).
+static inline PyroAscentLimitsData snapshotFcPyroLimits(bool* valid_out)
+{
+    portENTER_CRITICAL(&fc_config_report_mux);
+    const PyroAscentLimitsData snap = fc_pyro_limits;
+    const bool valid = fc_pyro_limits_valid;
+    portEXIT_CRITICAL(&fc_config_report_mux);
+    if (valid_out) *valid_out = valid;
+    return snap;
+}
 
 #if TR_OC_ANTENNA_OFFSET
 // The GNSS antenna offset the readback reports ("antk".."antz"), and where it
@@ -3960,7 +3981,8 @@ static uint32_t msg_count_unknown = 0;
 // #569: types accepted by isKnownMessageType and written to the flight log by
 // the enqueue path, but with no live handler branch (GUIDANCE_TELEM_MSG,
 // FLIGHT_SETTINGS_MSG, LORA_MSG, GNSS_SAT_MSG, GNSS_RTCM_MSG, RAW_GNSS_EKF_MSG, GNSS_CHECK_MSG,
-// RAW_GNSS_ATT_MSG, IMU_TEMP_MSG, GNSS_CLOCK_MSG, PAD_CONTEXT_MSG, HEADING_FIT_MSG). They used to
+// RAW_GNSS_ATT_MSG, IMU_TEMP_MSG, GNSS_CLOCK_MSG, PAD_CONTEXT_MSG, HEADING_FIT_MSG,
+// PYRO_ASCENT_TRACE_MSG, PYRO_ASCENT_SETTINGS_MSG). They used to
 // fall through to msg_count_unknown++, so a guided flight showed a climbing
 // "unknown" rate that read as I2S corruption and masked genuinely unknown
 // frames.
@@ -4514,6 +4536,8 @@ static constexpr size_t I2C_STATUS_FRAME_B   = 2 /*payload*/ + I2C_FRAME_OVERHEA
 static_assert(I2C_STATUS_FRAME_B + sizeof(RollProfileData) + I2C_FRAME_OVERHEAD_B
                   <= FC_COMBINED_READ_SIZE,
               "largest config frame (RollProfileData) no longer fits the combined I2C read");
+static_assert(sizeof(PyroConfigFrame) <= sizeof(RollProfileData),
+              "the pyro config frame (76 B with the ascent limits) must stay under RollProfileData");
 
 static void queueOutStatusResponse(bool ready)
 {
@@ -5817,6 +5841,7 @@ static bool isKnownMessageType(uint8_t type)
         case I2C_TX_RESYNC:          // FC→OC over I2C — slave TX desync recovery (#402)
         case FC_BOOT_STATUS_MSG:     // FC→OC over I2C during setup_fc — boot progress
         case CONFIG_REPORT_MSG:      // FC→OC over I2S — full config report (#915)
+        case PYRO_ASCENT_REPORT_MSG: // FC→OC over I2S with each report — the ascent limits it holds
         case GNSS_SAT_MSG:           // FC→OC over I2S — per-satellite C/N0 every GNSS epoch, log-only
         case GNSS_RTCM_MSG:          // FC→OC over I2S — the GNSS receiver's raw RTCM3 frames, log-only
         case RAW_GNSS_EKF_MSG:       // FC→OC over I2S at 10 Hz — the raw-GNSS shadow filter (#1600), log-only
@@ -5827,6 +5852,8 @@ static bool isKnownMessageType(uint8_t type)
         case GNSS_CLOCK_MSG:         // FC→OC over I2S at ~1 Hz — the GPS-to-MCU clock line, log-only
         case PAD_CONTEXT_MSG:        // FC→OC over I2S once after launch — what a replay needs from the pad, log-only
         case HEADING_FIT_MSG:        // FC→OC over I2S at ~1 Hz in flight — the heading from thrust, each fit, log-only
+        case PYRO_ASCENT_TRACE_MSG:  // FC→OC over I2S at 10 Hz launch to apogee — the ascent channels' record, log-only
+        case PYRO_ASCENT_SETTINGS_MSG: // FC→OC over I2S at launch — what the ascent channels fly with, log-only
         case FC_STATUS_MSG:          // FC→OC over I2S at 5 Hz — the FC's own camera truth (#1154 item 4)
             return true;
         default:
@@ -5968,6 +5995,76 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
     // flew.  Keeping it out also spares the Data_Analysis parsers a message
     // type they hardcode no length for.  Same early-return shape as
     // FC_IDENTITY above.
+    if (type == PYRO_ASCENT_REPORT_MSG)
+    {
+        // The ascent limits the FC holds, with each config report. Served as
+        // the report's pyro block is ("config_pyro_lim"), re-sent to the app
+        // when they move; compared with this OC's cache, logged when the two
+        // part (the #1231 rule: the cache is not overwritten from here).
+        if (payload_len < sizeof(PyroAscentReportData) ||
+            payload[0] != PyroAscentReportData::VERSION)
+        {
+            static bool warned = false;
+            if (!warned)
+            {
+                warned = true;
+                ESP_LOGW("CFG", "Ascent limits report version %u (%u bytes) unsupported "
+                                "(expect %u, %u bytes) — ignoring",
+                         (unsigned)(payload_len > 0 ? payload[0] : 0), (unsigned)payload_len,
+                         (unsigned)PyroAscentReportData::VERSION,
+                         (unsigned)sizeof(PyroAscentReportData));
+            }
+            return;
+        }
+        PyroAscentReportData incoming;
+        memcpy(&incoming, payload, sizeof(incoming));
+        portENTER_CRITICAL(&fc_config_report_mux);
+        const bool changed = !fc_pyro_limits_valid ||
+                             memcmp(&fc_pyro_limits, &incoming.limits, sizeof(fc_pyro_limits)) != 0;
+        fc_pyro_limits = incoming.limits;
+        fc_pyro_limits_valid = true;
+        portEXIT_CRITICAL(&fc_config_report_mux);
+        if (changed) fc_config_report_dirty = true;
+
+        static bool diverged = false;
+        const bool differs = memcmp(&cfg_pyro_limits, &incoming.limits, sizeof(cfg_pyro_limits)) != 0;
+        if (differs && (!diverged || changed))
+        {
+            const PyroAscentLimitsData& f = incoming.limits;
+            const PyroAscentLimitsData& o = cfg_pyro_limits;
+            ESP_LOGW("CFG", "FC ascent limits differ from OC cache — FC ever=[%u %u %u %u] "
+                            "minh=[%.1f %.1f %.1f %.1f] minc=[%.1f %.1f %.1f %.1f] until=[%u/%u %u/%u %u/%u %u/%u] "
+                            "OC ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] minc=[%.1f %.1f %.1f %.1f] "
+                            "until=[%u/%u %u/%u %u/%u %u/%u]; the app is shown the FC's",
+                     (unsigned)f.max_tilt_ever_deg[0], (unsigned)f.max_tilt_ever_deg[1],
+                     (unsigned)f.max_tilt_ever_deg[2], (unsigned)f.max_tilt_ever_deg[3],
+                     (double)f.min_height_m[0], (double)f.min_height_m[1],
+                     (double)f.min_height_m[2], (double)f.min_height_m[3],
+                     (double)f.min_climb_mps[0], (double)f.min_climb_mps[1],
+                     (double)f.min_climb_mps[2], (double)f.min_climb_mps[3],
+                     (unsigned)f.until_tilt_deg[0], (unsigned)f.until_max_ms[0],
+                     (unsigned)f.until_tilt_deg[1], (unsigned)f.until_max_ms[1],
+                     (unsigned)f.until_tilt_deg[2], (unsigned)f.until_max_ms[2],
+                     (unsigned)f.until_tilt_deg[3], (unsigned)f.until_max_ms[3],
+                     (unsigned)o.max_tilt_ever_deg[0], (unsigned)o.max_tilt_ever_deg[1],
+                     (unsigned)o.max_tilt_ever_deg[2], (unsigned)o.max_tilt_ever_deg[3],
+                     (double)o.min_height_m[0], (double)o.min_height_m[1],
+                     (double)o.min_height_m[2], (double)o.min_height_m[3],
+                     (double)o.min_climb_mps[0], (double)o.min_climb_mps[1],
+                     (double)o.min_climb_mps[2], (double)o.min_climb_mps[3],
+                     (unsigned)o.until_tilt_deg[0], (unsigned)o.until_max_ms[0],
+                     (unsigned)o.until_tilt_deg[1], (unsigned)o.until_max_ms[1],
+                     (unsigned)o.until_tilt_deg[2], (unsigned)o.until_max_ms[2],
+                     (unsigned)o.until_tilt_deg[3], (unsigned)o.until_max_ms[3]);
+        }
+        else if (!differs && diverged)
+        {
+            ESP_LOGI("CFG", "FC ascent limits match OC cache again");
+        }
+        diverged = differs;
+        return;
+    }
+
     if (type == CONFIG_REPORT_MSG)
     {
         // Version byte first, then the length that version implies.  v1
@@ -7193,6 +7290,8 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
              type == GNSS_CLOCK_MSG ||
              type == PAD_CONTEXT_MSG ||
              type == HEADING_FIT_MSG ||
+             type == PYRO_ASCENT_TRACE_MSG ||
+             type == PYRO_ASCENT_SETTINGS_MSG ||
              type == GNSS_CHECK_MSG)
     {
         // #569: log-only types — no live handler by design (they exist for
@@ -8017,15 +8116,17 @@ static void sendLoRaBeacon()
 // disconnected, so any frames still queued at disconnect drain out harmlessly.
 // MUST exceed the connect burst, which sendCurrentConfig() enqueues in ONE
 // synchronous pass before any drain runs: config, config_pyro,
-// config_identity, fc_identity, imu_orient, guid_target, and the four report
-// frames (#915's three + config_tilt) = 10.  At the old cap of 8 the ninth
+// config_identity, fc_identity, imu_orient, guid_target, the four report
+// frames (#915's three + config_tilt), and config_pyro_lim behind config_pyro
+// when a channel is in an ascent mode = 11.  At the old cap of 8 the ninth
 // enqueue evicted the oldest — the main "config" frame — and the app silently
 // never received it.
 // Raise this WITH the burst, or the drop is invisible except for one warning
 // line on a console nobody is watching on the pad.  The report-dirty path
-// (extras + config_pyro = 5) could land in the SAME pass as a connect burst;
-// sendCurrentConfig() clears the dirty flag so the two never stack.
-static constexpr uint8_t  CFG_RB_CAP     = 12;
+// (extras + config_pyro + config_pyro_lim = 6) could land in the SAME pass as
+// a connect burst; sendCurrentConfig() clears the dirty flag so the two never
+// stack.
+static constexpr uint8_t  CFG_RB_CAP     = 14;
 static constexpr uint32_t CFG_RB_PACE_MS = 20;   // >= negotiated max conn interval
 static String   cfg_rb_queue[CFG_RB_CAP];
 static uint8_t  cfg_rb_head  = 0;
@@ -8377,6 +8478,44 @@ static void sendPyroConfigReadback()
     // Its own line: the bench scripts pin the one above to end at "from ...)".
     ESP_LOGI("CFG", "Camera type readback: %s (from %s)",
              cameraTypeName(cam.type), cam.from_fc ? "FC report" : "OC cache");
+
+    // Staging / air start: the rest of each ascent channel's limits (its
+    // since-launch tilt "p<n>te", deg; its min height "p<n>h", m; its min
+    // climb "p<n>c", m/s; delay until's predicted tilt "p<n>ut", deg, 0 =
+    // off, and its max delay "p<n>um", s), from the same source as the frame above, in a
+    // frame of their own: with them that one would pass 390 bytes, over the
+    // notify size of some links, where it would not go at all.  Sent only
+    // when a channel is in an ascent mode, so an app that predates it (which
+    // reads an unknown type as a blank telemetry frame) never meets it on a
+    // rocket with no ascent channel; and only when the source knows them: an
+    // FC from before them sends no PYRO_ASCENT_REPORT_MSG, and what it flies
+    // is then not this OC's to state.  Each value is what the channel flies,
+    // a "not given" one read as before the settings (PyroConfigGate.h).
+    bool lim_known = !from_fc;
+    const PyroAscentLimitsData lim = from_fc ? snapshotFcPyroLimits(&lim_known) : cfg_pyro_limits;
+    static const char* PTE_KEYS[4] = { "p1te", "p2te", "p3te", "p4te" };
+    static const char* PH_KEYS[4]  = { "p1h",  "p2h",  "p3h",  "p4h"  };
+    static const char* PC_KEYS[4]  = { "p1c",  "p2c",  "p3c",  "p4c"  };
+    static const char* PUT_KEYS[4] = { "p1ut", "p2ut", "p3ut", "p4ut" };
+    static const char* PUM_KEYS[4] = { "p1um", "p2um", "p3um", "p4um" };
+    bool any_ascent = false;
+    String q = "{\"type\":\"config_pyro_lim\"";
+    for (int i = 0; i < 4; ++i) {
+        if (!pyroTriggerIsAscent(mode[i])) continue;
+        any_ascent = true;
+        const PyroAscentLimits L = pyroAscentLimits(a, lim, i);
+        q += ",\""; q += PTE_KEYS[i]; q += "\":"; q += itos(pyroAscentEverLimit(L));
+        q += ",\""; q += PH_KEYS[i];  q += "\":"; q += fmtf(pyroAscentMinHeight(L), 1);
+        q += ",\""; q += PC_KEYS[i];  q += "\":"; q += fmtf(pyroAscentMinClimb(L), 1);
+        q += ",\""; q += PUT_KEYS[i]; q += "\":"; q += itos(L.until_tilt_deg);
+        q += ",\""; q += PUM_KEYS[i]; q += "\":"; q += fmtf((float)L.until_max_ms * 1e-3f, 2);
+    }
+    q += ",\"src\":\""; q += from_fc ? "fc" : "oc"; q += "\"}";
+    if (any_ascent && lim_known) {
+        enqueueConfigReadback(q);
+        ESP_LOGI("CFG", "Queued ascent limits readback (%u bytes, from %s)",
+                 (unsigned)q.length(), from_fc ? "FC report" : "OC cache");
+    }
 }
 
 static void sendCurrentConfig()
@@ -8385,7 +8524,7 @@ static void sendCurrentConfig()
     // handler may have queued while nothing was connected is redundant now.
     // Cleared BEFORE the snapshots below: a report that changes after them
     // sets it again and goes out on the next pass.  Left set, the connect
-    // pass would enqueue 9 + 4 frames against the 12-deep readback ring and
+    // pass would enqueue 11 + 6 frames against the 14-deep readback ring and
     // evict the main "config" frame (see CFG_RB_CAP).
     fc_config_report_dirty = false;
     // Likewise a re-publish for a new IMU limit: this burst states it.
@@ -11078,13 +11217,20 @@ static void loadCachedPeripheralConfigFromNvs()
             cfg_pyro_trigger_mode[i]  = mode[i];
             cfg_pyro_trigger_value[i] = val[i];
         }
-        // The ascent tilt lockouts, in their own key beside "cfg" (as the FC
-        // keeps them). A record from before the ascent modes has none.
+        // The ascent tilt when it fires, in its own key beside "cfg" (as the
+        // FC keeps it), and the rest of the ascent limits in one more. A
+        // record from before the ascent modes has neither, and one from
+        // before the limits only the first: theirs read "not given".
         PyroConfigFrame nvs_frame = pyroConfigFrame(pcfg);
         if (prefs.getBytesLength("asc") == sizeof(PyroAscentConfigData))
         {
             prefs.getBytes("asc", &nvs_frame.ascent, sizeof(nvs_frame.ascent));
             for (int i = 0; i < 4; ++i) cfg_pyro_max_tilt[i] = nvs_frame.ascent.max_tilt_deg[i];
+        }
+        if (prefs.getBytesLength("ascl") == sizeof(PyroAscentLimitsData))
+        {
+            prefs.getBytes("ascl", &nvs_frame.limits, sizeof(nvs_frame.limits));
+            cfg_pyro_limits = nvs_frame.limits;
         }
         // #1775: kept as stored. The cache is the last config this OC relayed,
         // and only the rail-off readback and the overlap warning read it; the
@@ -11098,13 +11244,25 @@ static void loadCachedPeripheralConfigFromNvs()
         }
     }
     prefs.end();
-    ESP_LOGI("CFG", "NVS Pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  tilt=[%u %u %u %u]",
+    ESP_LOGI("CFG", "NVS Pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  tilt=[%u %u %u %u] "
+                    "ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] minc=[%.1f %.1f %.1f %.1f] "
+                    "until=[%u/%u %u/%u %u/%u %u/%u]",
              cfg_pyro_enabled[0], cfg_pyro_trigger_mode[0], (double)cfg_pyro_trigger_value[0],
              cfg_pyro_enabled[1], cfg_pyro_trigger_mode[1], (double)cfg_pyro_trigger_value[1],
              cfg_pyro_enabled[2], cfg_pyro_trigger_mode[2], (double)cfg_pyro_trigger_value[2],
              cfg_pyro_enabled[3], cfg_pyro_trigger_mode[3], (double)cfg_pyro_trigger_value[3],
              (unsigned)cfg_pyro_max_tilt[0], (unsigned)cfg_pyro_max_tilt[1],
-             (unsigned)cfg_pyro_max_tilt[2], (unsigned)cfg_pyro_max_tilt[3]);
+             (unsigned)cfg_pyro_max_tilt[2], (unsigned)cfg_pyro_max_tilt[3],
+             (unsigned)cfg_pyro_limits.max_tilt_ever_deg[0], (unsigned)cfg_pyro_limits.max_tilt_ever_deg[1],
+             (unsigned)cfg_pyro_limits.max_tilt_ever_deg[2], (unsigned)cfg_pyro_limits.max_tilt_ever_deg[3],
+             (double)cfg_pyro_limits.min_height_m[0], (double)cfg_pyro_limits.min_height_m[1],
+             (double)cfg_pyro_limits.min_height_m[2], (double)cfg_pyro_limits.min_height_m[3],
+             (double)cfg_pyro_limits.min_climb_mps[0], (double)cfg_pyro_limits.min_climb_mps[1],
+             (double)cfg_pyro_limits.min_climb_mps[2], (double)cfg_pyro_limits.min_climb_mps[3],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[0], (unsigned)cfg_pyro_limits.until_max_ms[0],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[1], (unsigned)cfg_pyro_limits.until_max_ms[1],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[2], (unsigned)cfg_pyro_limits.until_max_ms[2],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[3], (unsigned)cfg_pyro_limits.until_max_ms[3]);
 }
 
 // The memory bus (SPI2): the NAND's, and on the mini the radio's too (#1484).
@@ -15410,10 +15568,14 @@ static void loop_oc()
         else if (ble_cmd == 34)
         {
             // Pyro config: PyroConfigFrame = 4 × {enabled:1, mode:1, value:4f}
-            // (24 bytes), then the ascent channels' tilt lockouts (4 × u8). An
-            // app that predates the ascent modes sends the 24 bytes; the tail
-            // is zero-filled, which refuses an ascent channel (it has none to
-            // send) and leaves a recovery channel as it was.
+            // (24 bytes), then the ascent channels' tilt when it fires (4 × u8)
+            // and the rest of their limits (PyroAscentLimitsData, 48 bytes, delay
+            // until last).
+            // An app that predates the ascent modes sends the 24 bytes; the
+            // tail is zero-filled, which refuses an ascent channel (it has none
+            // to send) and leaves a recovery channel as it was. One that
+            // predates the limits sends 28: theirs read "not given", and its
+            // channels fly as that app set them (PyroConfigGate.h).
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= sizeof(PyroConfigData)) {
@@ -15430,7 +15592,8 @@ static void loop_oc()
                     // holds, from the FC's report or this cache.
                     ESP_LOGW("BLE", "Pyro config REFUSED (channel %u: %s), not relayed or saved: "
                                     "ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  "
-                                    "tilt=[%u %u %u %u] (%u-byte frame)",
+                                    "tilt=[%u %u %u %u] ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] "
+                                    "minc=[%.1f %.1f %.1f %.1f] until=[%u/%u %u/%u %u/%u %u/%u] (%u-byte frame)",
                              (unsigned)verdict.channel, pyroConfigRcName(verdict.rc),
                              pcfg.ch1_enabled, pcfg.ch1_trigger_mode, (double)pcfg.ch1_trigger_value,
                              pcfg.ch2_enabled, pcfg.ch2_trigger_mode, (double)pcfg.ch2_trigger_value,
@@ -15438,6 +15601,16 @@ static void loop_oc()
                              pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value,
                              (unsigned)frame.ascent.max_tilt_deg[0], (unsigned)frame.ascent.max_tilt_deg[1],
                              (unsigned)frame.ascent.max_tilt_deg[2], (unsigned)frame.ascent.max_tilt_deg[3],
+                             (unsigned)frame.limits.max_tilt_ever_deg[0], (unsigned)frame.limits.max_tilt_ever_deg[1],
+                             (unsigned)frame.limits.max_tilt_ever_deg[2], (unsigned)frame.limits.max_tilt_ever_deg[3],
+                             (double)frame.limits.min_height_m[0], (double)frame.limits.min_height_m[1],
+                             (double)frame.limits.min_height_m[2], (double)frame.limits.min_height_m[3],
+                             (double)frame.limits.min_climb_mps[0], (double)frame.limits.min_climb_mps[1],
+                             (double)frame.limits.min_climb_mps[2], (double)frame.limits.min_climb_mps[3],
+                             (unsigned)frame.limits.until_tilt_deg[0], (unsigned)frame.limits.until_max_ms[0],
+                             (unsigned)frame.limits.until_tilt_deg[1], (unsigned)frame.limits.until_max_ms[1],
+                             (unsigned)frame.limits.until_tilt_deg[2], (unsigned)frame.limits.until_max_ms[2],
+                             (unsigned)frame.limits.until_tilt_deg[3], (unsigned)frame.limits.until_max_ms[3],
                              (unsigned)plen);
                     sendPyroConfigReadback();
                 } else {
@@ -15453,23 +15626,38 @@ static void loop_oc()
                         cfg_pyro_trigger_value[i] = val[i];
                         cfg_pyro_max_tilt[i]      = frame.ascent.max_tilt_deg[i];
                     }
-                    // Queue for FC via I2C: the whole 28-byte frame
+                    cfg_pyro_limits = frame.limits;
+                    // Queue for FC via I2C: the whole 76-byte frame
                     setPendingCommandWithConfig(PYRO_CONFIG_PENDING, PYRO_CONFIG_MSG, &frame, sizeof(frame));
                     // Persist to NVS: "cfg" stays the 24-byte record older
-                    // firmware reads; the tilt lockouts go in their own key.
+                    // firmware reads; the tilt when it fires and the rest of
+                    // the ascent limits go in keys of their own (as the FC
+                    // keeps them).
                     Preferences prefs;
                     prefs.begin("pyro", false);
                     size_t written = prefs.putBytes("cfg", &pcfg, sizeof(pcfg));
                     written += prefs.putBytes("asc", &frame.ascent, sizeof(frame.ascent));
+                    written += prefs.putBytes("ascl", &frame.limits, sizeof(frame.limits));
                     prefs.end();
                     ESP_LOGI("BLE", "Pyro config: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  "
-                                    "tilt=[%u %u %u %u] (%u-byte app frame, NVS wrote %u bytes)",
+                                    "tilt=[%u %u %u %u] ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] "
+                                    "minc=[%.1f %.1f %.1f %.1f] until=[%u/%u %u/%u %u/%u %u/%u] (%u-byte app frame, NVS wrote %u bytes)",
                              pcfg.ch1_enabled, pcfg.ch1_trigger_mode, (double)pcfg.ch1_trigger_value,
                              pcfg.ch2_enabled, pcfg.ch2_trigger_mode, (double)pcfg.ch2_trigger_value,
                              pcfg.ch3_enabled, pcfg.ch3_trigger_mode, (double)pcfg.ch3_trigger_value,
                              pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value,
                              (unsigned)frame.ascent.max_tilt_deg[0], (unsigned)frame.ascent.max_tilt_deg[1],
                              (unsigned)frame.ascent.max_tilt_deg[2], (unsigned)frame.ascent.max_tilt_deg[3],
+                             (unsigned)frame.limits.max_tilt_ever_deg[0], (unsigned)frame.limits.max_tilt_ever_deg[1],
+                             (unsigned)frame.limits.max_tilt_ever_deg[2], (unsigned)frame.limits.max_tilt_ever_deg[3],
+                             (double)frame.limits.min_height_m[0], (double)frame.limits.min_height_m[1],
+                             (double)frame.limits.min_height_m[2], (double)frame.limits.min_height_m[3],
+                             (double)frame.limits.min_climb_mps[0], (double)frame.limits.min_climb_mps[1],
+                             (double)frame.limits.min_climb_mps[2], (double)frame.limits.min_climb_mps[3],
+                             (unsigned)frame.limits.until_tilt_deg[0], (unsigned)frame.limits.until_max_ms[0],
+                             (unsigned)frame.limits.until_tilt_deg[1], (unsigned)frame.limits.until_max_ms[1],
+                             (unsigned)frame.limits.until_tilt_deg[2], (unsigned)frame.limits.until_max_ms[2],
+                             (unsigned)frame.limits.until_tilt_deg[3], (unsigned)frame.limits.until_max_ms[3],
                              (unsigned)plen, (unsigned)written);
                 }
             } else {

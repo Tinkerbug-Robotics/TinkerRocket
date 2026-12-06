@@ -3070,14 +3070,34 @@ struct PyroConfigSheet: View {
     // 3 = time after burnout (PyroTriggerRule).
     @State private var triggerMode: Int = 0
     @State private var triggerValue: String = ""
-    // Staging / air start: the channel's tilt lockout, whole degrees.
+    // Staging / air start: the channel's max tilt when it fires and max tilt
+    // since launch, whole degrees, and its min height above the pad and min
+    // climb rate, in the display unit.
     @State private var tiltText: String = ""
+    @State private var tiltEverText: String = ""
+    @State private var minHeightText: String = ""
+    @State private var minClimbText: String = ""
+    // Delay until: on or off, its predicted tilt, whole degrees, and its max
+    // delay, seconds.
+    @State private var untilOn: Bool = false
+    @State private var untilTiltText: String = ""
+    @State private var untilMaxText: String = ""
     // #1775: the trigger as it was loaded, so text left unchanged sends the
     // stored value rather than a re-parse of its rounded display.
     @State private var loadedMode: Int = 0
     @State private var loadedValue: Float = 0
     @State private var loadedText: String = ""
     @State private var loadedTilt: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    @State private var loadedTiltEver: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    @State private var loadedMinHeight: Float = PyroTriggerRule.defaultAscentMinHeightM
+    @State private var loadedMinClimb: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    @State private var loadedMinHeightText: String = ""
+    @State private var loadedMinClimbText: String = ""
+    @State private var loadedUntilTilt: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    // The max delay the field's text stands for while unchanged: as loaded,
+    // or where switching delay until on started it.
+    @State private var loadedUntilMax: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    @State private var loadedUntilMaxText: String = ""
 
     /// #1775: what Save would send for the value, nil when it cannot be sent.
     private var pendingValue: Float? {
@@ -3087,19 +3107,71 @@ struct PyroConfigSheet: View {
                                     loadedValue: loadedValue)
     }
 
-    /// What Save would send for the tilt lockout, nil when it is not a number.
+    /// What Save would send for the max tilt when it fires, nil when it is
+    /// not a number.
     private var pendingTilt: UInt8? {
         PyroTriggerRule.tiltToSend(text: tiltText)
     }
 
+    /// What Save would send for the max tilt since launch, nil when it is not
+    /// a number.
+    private var pendingTiltEver: UInt8? {
+        PyroTriggerRule.tiltToSend(text: tiltEverText)
+    }
+
+    /// What Save would send for the min height, meters, nil when it is not a
+    /// number. Text left as loaded keeps the stored value.
+    private var pendingMinHeight: Float? {
+        PyroTriggerRule.minHeightToSend(text: minHeightText, unitSystem: unitSystem,
+                                        loadedText: loadedMinHeightText, loadedValue: loadedMinHeight)
+    }
+
+    /// What Save would send for the min climb rate, m/s, by the height's rule.
+    private var pendingMinClimb: Float? {
+        PyroTriggerRule.minClimbToSend(text: minClimbText, unitSystem: unitSystem,
+                                       loadedText: loadedMinClimbText, loadedValue: loadedMinClimb)
+    }
+
+    /// What Save would send for delay until's predicted tilt, nil when it is
+    /// not a number.
+    private var pendingUntilTilt: UInt8? {
+        PyroTriggerRule.tiltToSend(text: untilTiltText)
+    }
+
+    /// What Save would send for delay until's max delay, seconds, nil when it
+    /// is not a number. Text left as loaded keeps the stored value.
+    private var pendingUntilMax: Float? {
+        PyroTriggerRule.untilMaxDelayToSend(text: untilMaxText, loadedText: loadedUntilMaxText,
+                                            loadedValue: loadedUntilMax)
+    }
+
+    /// Switched on, the max delay starts at the one held (10 s unless
+    /// changed), or at the delay entered when that is later.
+    private var untilOnBinding: Binding<Bool> {
+        Binding(
+            get: { untilOn },
+            set: { newValue in
+                untilOn = newValue
+                guard newValue, let delay = pendingValue else { return }
+                let held = pendingUntilMax ?? loadedUntilMax
+                let start = PyroTriggerRule.untilMaxDelayStart(held, delay: delay)
+                guard start != held else { return }
+                loadedUntilMax = start
+                loadedUntilMaxText = PyroTriggerRule.untilMaxDelayText(start)
+                untilMaxText = loadedUntilMaxText
+            })
+    }
+
     private var isAscent: Bool { PyroTriggerRule.isAscent(UInt8(clamping: triggerMode)) }
 
-    /// A channel's tilt lockout where the rocket has reported none (a
-    /// recovery channel's, which it neither reads nor reports): the active
-    /// profile's, as the whole-profile push would send it.
-    private func fallbackTilt(_ ch: Int) -> UInt8 {
-        guard let p = store.activeProfile else { return PyroTriggerRule.defaultMaxTiltDeg }
-        return ActiveRocketSyncer.pyroChannels(p)[ch - 1].maxTiltDeg
+    /// The four channels as the rocket holds them. An ascent limit the
+    /// rocket has reported none of (a recovery channel's, which it neither
+    /// reads nor reports, or one firmware from before it never sends) is the
+    /// active profile's, as the whole-profile push would send it; with no
+    /// profile, the defaults.
+    private func heldChannels(_ cfg: RocketConfig) -> [PyroChannelConfig] {
+        let fallback = ActiveRocketSyncer.pyroChannels(store.activeProfile ?? RocketProfile(name: ""))
+        return cfg.pyroChannels { fallback[$0 - 1] }
     }
 
     /// #1775: another enabled channel the rocket holds with a trigger it
@@ -3107,7 +3179,7 @@ struct PyroConfigSheet: View {
     /// rocket refuses the whole frame, so that one must be set first.
     private var otherRefusedChannel: Int? {
         guard let cfg = device.rocketConfig else { return nil }
-        let held = cfg.pyroChannels(fallbackTilt: fallbackTilt)
+        let held = heldChannels(cfg)
         return (1...4).first { ch in
             ch != channel && PyroTriggerRule.anyRefused([held[ch - 1]])
         }
@@ -3122,8 +3194,20 @@ struct PyroConfigSheet: View {
         guard isAscent else {
             return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v)
         }
-        guard let tilt = pendingTilt else { return false }
-        return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v, maxTiltDeg: tilt)
+        guard let tilt = pendingTilt, let ever = pendingTiltEver,
+              let height = pendingMinHeight, let climb = pendingMinClimb else { return false }
+        // Delay until's two fields are read only with it on.
+        var untilTilt: UInt8 = 0
+        var untilMax: Float = 0
+        if untilOn {
+            guard let t = pendingUntilTilt, let m = pendingUntilMax else { return false }
+            untilTilt = t
+            untilMax = m
+        }
+        return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v,
+                                       maxTiltDeg: tilt, maxTiltEverDeg: ever,
+                                       minHeightM: height, minClimbMps: climb,
+                                       untilOn: untilOn, untilTiltDeg: untilTilt, untilMaxDelayS: untilMax)
     }
 
     private var captionText: String {
@@ -3137,11 +3221,52 @@ struct PyroConfigSheet: View {
         return (enabled && pendingValue == nil) ? "Enter a number. " + range : range
     }
 
-    /// The tilt lockout's caption, red while it holds Save off.
+    /// The max tilt when it fires caption, red while it holds Save off.
     private var tiltCaptionOK: Bool {
         guard enabled else { return true }
         guard let tilt = pendingTilt else { return false }
         return PyroTriggerRule.acceptsTilt(tilt)
+    }
+
+    /// The max tilt since launch caption, red while it holds Save off. Its
+    /// floor is the tilt when it fires as entered (1 while that is not a
+    /// number).
+    private var tiltEverCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let ever = pendingTiltEver else { return false }
+        return PyroTriggerRule.acceptsTiltEver(ever,
+                                               whenItFires: pendingTilt ?? PyroTriggerRule.minTiltDegrees)
+    }
+
+    /// The min height caption, red while it holds Save off.
+    private var minHeightCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let height = pendingMinHeight else { return false }
+        return PyroTriggerRule.acceptsMinHeight(height)
+    }
+
+    /// The min climb rate caption, red while it holds Save off.
+    private var minClimbCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let climb = pendingMinClimb else { return false }
+        return PyroTriggerRule.acceptsMinClimb(climb)
+    }
+
+    /// The predicted tilt caption, red while it holds Save off. Its ceiling
+    /// is the tilt when it fires as entered (45 while that is not a number).
+    private var untilTiltCaptionOK: Bool {
+        guard enabled, untilOn else { return true }
+        guard let t = pendingUntilTilt else { return false }
+        return PyroTriggerRule.acceptsUntilTilt(t, whenItFires: pendingTilt ?? PyroTriggerRule.maxTiltDegrees)
+    }
+
+    /// The max delay caption, red while it holds Save off. Its floor is the
+    /// delay as entered (the stored delay while that is not a number, as
+    /// saveAndSend falls back).
+    private var untilMaxCaptionOK: Bool {
+        guard enabled, untilOn else { return true }
+        guard let m = pendingUntilMax else { return false }
+        return PyroTriggerRule.acceptsUntilMaxDelay(m, delay: pendingValue ?? loadedValue)
     }
 
     var body: some View {
@@ -3158,7 +3283,8 @@ struct PyroConfigSheet: View {
 
                 HStack {
                     Text(PyroTriggerRule.isAltitude(UInt8(clamping: triggerMode))
-                         ? "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))" : "Delay (s)")
+                         ? "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))"
+                         : "\(PyroTriggerRule.valueLabel(mode: UInt8(clamping: triggerMode), untilOn: untilOn)) (s)")
                     Spacer()
                     TextField("Value", text: $triggerValue)
                         .keyboardType(.decimalPad)
@@ -3172,11 +3298,22 @@ struct PyroConfigSheet: View {
                     .font(.caption)
                     .foregroundColor(canSave ? .secondary : .red)
 
-                // Staging / air start: the tilt lockout. These rows change
+                // Staging / air start: the two tilt limits. These rows change
                 // with the trigger picker only, never while a field is typed in.
                 if isAscent {
                     HStack {
-                        Text("Max tilt (\u{00B0})")
+                        Text("Max tilt since launch (\u{00B0})")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $tiltEverText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.tiltEverRangeText(whenItFires: pendingTilt))
+                        .font(.caption)
+                        .foregroundColor(tiltEverCaptionOK ? .secondary : .red)
+                    HStack {
+                        Text("Max tilt when it fires (\u{00B0})")
                         Spacer()
                         TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $tiltText)
                             .keyboardType(.numberPad)
@@ -3186,7 +3323,69 @@ struct PyroConfigSheet: View {
                     Text(PyroTriggerRule.tiltRangeText)
                         .font(.caption)
                         .foregroundColor(tiltCaptionOK ? .secondary : .red)
-                    Text(PyroTriggerRule.ascentHelpText(unitSystem: unitSystem))
+                    HStack {
+                        Text("Min height above pad (\(UnitFormatter.altitudeUnit(unitSystem)))")
+                        Spacer()
+                        TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
+                                                                unitSystem: unitSystem),
+                                  text: $minHeightText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(minHeightCaptionOK ? .secondary : .red)
+                    HStack {
+                        Text("Min climb rate (\(UnitFormatter.speedUnit(unitSystem)))")
+                        Spacer()
+                        TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
+                                                               unitSystem: unitSystem),
+                                  text: $minClimbText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(minClimbCaptionOK ? .secondary : .red)
+                    // Delay until: its two rows change with the switch only.
+                    Toggle("Delay until predicted tilt", isOn: untilOnBinding)
+                    if untilOn {
+                        HStack {
+                            Text("Predicted tilt (\u{00B0})")
+                            Spacer()
+                            TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $untilTiltText)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 100)
+                        }
+                        // One row for the help and the range, as in Settings.
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilTiltHelpText)
+                                .foregroundColor(.secondary)
+                            Text(PyroTriggerRule.untilTiltRangeText(whenItFires: pendingTilt))
+                                .foregroundColor(untilTiltCaptionOK ? .secondary : .red)
+                        }
+                        .font(.caption)
+                        HStack {
+                            Text("Max delay (s)")
+                            Spacer()
+                            TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
+                                      text: $untilMaxText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 100)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilMaxDelayHelpText)
+                                .foregroundColor(.secondary)
+                            Text(PyroTriggerRule.untilMaxDelayRangeText(delay: pendingValue))
+                                .foregroundColor(untilMaxCaptionOK ? .secondary : .red)
+                        }
+                        .font(.caption)
+                    }
+                    Text(PyroTriggerRule.ascentHelpText)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -3237,9 +3436,24 @@ struct PyroConfigSheet: View {
         default: break
         }
         if (1...4).contains(channel) {
-            loadedTilt = cfg.pyroChannels(fallbackTilt: fallbackTilt)[channel - 1].maxTiltDeg
+            let held = heldChannels(cfg)[channel - 1]
+            loadedTilt = held.maxTiltDeg
+            loadedTiltEver = held.maxTiltEverDeg
+            loadedMinHeight = held.minHeightM
+            loadedMinClimb = held.minClimbMps
+            untilOn = held.untilOn
+            loadedUntilTilt = held.untilTiltDeg
+            loadedUntilMax = held.untilMaxDelayS
         }
         tiltText = String(loadedTilt)
+        tiltEverText = String(loadedTiltEver)
+        loadedMinHeightText = PyroTriggerRule.minHeightText(loadedMinHeight, unitSystem: unitSystem)
+        loadedMinClimbText = PyroTriggerRule.minClimbText(loadedMinClimb, unitSystem: unitSystem)
+        minHeightText = loadedMinHeightText
+        minClimbText = loadedMinClimbText
+        untilTiltText = String(loadedUntilTilt)
+        loadedUntilMaxText = PyroTriggerRule.untilMaxDelayText(loadedUntilMax)
+        untilMaxText = loadedUntilMaxText
     }
 
     /// Time stays in seconds (two decimals for an ascent delay, as the rocket
@@ -3259,8 +3473,15 @@ struct PyroConfigSheet: View {
         guard canSave else { return }
         let val = pendingValue ?? loadedValue
         // A disabled channel's, or a recovery channel's, tilt text that does
-        // not parse keeps the stored lockout, as the value does.
+        // not parse keeps the stored limit, as the value does.
         let tilt = pendingTilt ?? loadedTilt
+        let tiltEver = pendingTiltEver ?? loadedTiltEver
+        let minHeight = pendingMinHeight ?? loadedMinHeight
+        let minClimb = pendingMinClimb ?? loadedMinClimb
+        // Delay until as the readback carries it: the predicted tilt, 0 when
+        // off (heldChannels then keeps the profile's two values).
+        let untilTilt: UInt8 = untilOn ? (pendingUntilTilt ?? loadedUntilTilt) : 0
+        let untilMax = pendingUntilMax ?? loadedUntilMax
         guard var cfg = device.rocketConfig else { return }
         switch channel {
         case 1:
@@ -3268,25 +3489,45 @@ struct PyroConfigSheet: View {
             cfg.pyro1TriggerMode = UInt8(triggerMode)
             cfg.pyro1TriggerValue = val
             cfg.pyro1MaxTiltDeg = tilt
+            cfg.pyro1MaxTiltEverDeg = tiltEver
+            cfg.pyro1AscentMinHeightM = minHeight
+            cfg.pyro1AscentMinClimbMps = minClimb
+            cfg.pyro1UntilTiltDeg = untilTilt
+            cfg.pyro1UntilMaxDelayS = untilMax
         case 2:
             cfg.pyro2Enabled = enabled
             cfg.pyro2TriggerMode = UInt8(triggerMode)
             cfg.pyro2TriggerValue = val
             cfg.pyro2MaxTiltDeg = tilt
+            cfg.pyro2MaxTiltEverDeg = tiltEver
+            cfg.pyro2AscentMinHeightM = minHeight
+            cfg.pyro2AscentMinClimbMps = minClimb
+            cfg.pyro2UntilTiltDeg = untilTilt
+            cfg.pyro2UntilMaxDelayS = untilMax
         case 3:
             cfg.pyro3Enabled = enabled
             cfg.pyro3TriggerMode = UInt8(triggerMode)
             cfg.pyro3TriggerValue = val
             cfg.pyro3MaxTiltDeg = tilt
+            cfg.pyro3MaxTiltEverDeg = tiltEver
+            cfg.pyro3AscentMinHeightM = minHeight
+            cfg.pyro3AscentMinClimbMps = minClimb
+            cfg.pyro3UntilTiltDeg = untilTilt
+            cfg.pyro3UntilMaxDelayS = untilMax
         case 4:
             cfg.pyro4Enabled = enabled
             cfg.pyro4TriggerMode = UInt8(triggerMode)
             cfg.pyro4TriggerValue = val
             cfg.pyro4MaxTiltDeg = tilt
+            cfg.pyro4MaxTiltEverDeg = tiltEver
+            cfg.pyro4AscentMinHeightM = minHeight
+            cfg.pyro4AscentMinClimbMps = minClimb
+            cfg.pyro4UntilTiltDeg = untilTilt
+            cfg.pyro4UntilMaxDelayS = untilMax
         default: return
         }
         device.rocketConfig = cfg
-        let channels = cfg.pyroChannels(fallbackTilt: fallbackTilt)
+        let channels = heldChannels(cfg)
         device.sendPyroConfig(channels: channels)
         // Persist pyro config to the active rocket profile too (#132) so the
         // connect-time syncer doesn't push a stale value back over this edit.
@@ -3308,6 +3549,30 @@ struct PyroConfigSheet: View {
                 $0.pyro2MaxTiltDeg = channels[1].maxTiltDeg
                 $0.pyro3MaxTiltDeg = channels[2].maxTiltDeg
                 $0.pyro4MaxTiltDeg = channels[3].maxTiltDeg
+                $0.pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg
+                $0.pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg
+                $0.pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg
+                $0.pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg
+                $0.pyro1AscentMinHeightM = channels[0].minHeightM
+                $0.pyro2AscentMinHeightM = channels[1].minHeightM
+                $0.pyro3AscentMinHeightM = channels[2].minHeightM
+                $0.pyro4AscentMinHeightM = channels[3].minHeightM
+                $0.pyro1AscentMinClimbMps = channels[0].minClimbMps
+                $0.pyro2AscentMinClimbMps = channels[1].minClimbMps
+                $0.pyro3AscentMinClimbMps = channels[2].minClimbMps
+                $0.pyro4AscentMinClimbMps = channels[3].minClimbMps
+                $0.pyro1UntilOn = channels[0].untilOn
+                $0.pyro2UntilOn = channels[1].untilOn
+                $0.pyro3UntilOn = channels[2].untilOn
+                $0.pyro4UntilOn = channels[3].untilOn
+                $0.pyro1UntilTiltDeg = channels[0].untilTiltDeg
+                $0.pyro2UntilTiltDeg = channels[1].untilTiltDeg
+                $0.pyro3UntilTiltDeg = channels[2].untilTiltDeg
+                $0.pyro4UntilTiltDeg = channels[3].untilTiltDeg
+                $0.pyro1UntilMaxDelayS = channels[0].untilMaxDelayS
+                $0.pyro2UntilMaxDelayS = channels[1].untilMaxDelayS
+                $0.pyro3UntilMaxDelayS = channels[2].untilMaxDelayS
+                $0.pyro4UntilMaxDelayS = channels[3].untilMaxDelayS
             }
         }
     }

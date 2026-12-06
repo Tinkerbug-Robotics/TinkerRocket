@@ -202,6 +202,7 @@ class DeviceSessionTest {
         val channels = List(4) { i ->
             com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
                 enabled = i == 1, mode = 1, value = 42f, maxTiltDeg = 10 + i,
+                maxTiltEverDeg = 50 + i, minHeightM = 20f + i, minClimbMps = 30f + i,
             )
         }
 
@@ -223,11 +224,120 @@ class DeviceSessionTest {
         assertTrue(cfg.pyro2Enabled)
         assertEquals(42f, cfg.pyro4TriggerValue)
         assertEquals(1, cfg.pyro3TriggerMode)
-        // And the tilt lockouts, cmd 34's tail.
+        // And the ascent settings, cmd 34's tail.
         assertEquals(
             listOf(10, 11, 12, 13),
             listOf(cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg),
         )
+        assertEquals(
+            listOf(50, 51, 52, 53),
+            listOf(cfg.pyro1MaxTiltEverDeg, cfg.pyro2MaxTiltEverDeg, cfg.pyro3MaxTiltEverDeg, cfg.pyro4MaxTiltEverDeg),
+        )
+        assertEquals(
+            listOf(20f, 21f, 22f, 23f),
+            listOf(cfg.pyro1MinHeightM, cfg.pyro2MinHeightM, cfg.pyro3MinHeightM, cfg.pyro4MinHeightM),
+        )
+        assertEquals(
+            listOf(30f, 31f, 32f, 33f),
+            listOf(cfg.pyro1MinClimbMps, cfg.pyro2MinClimbMps, cfg.pyro3MinClimbMps, cfg.pyro4MinClimbMps),
+        )
+    }
+
+    /**
+     * The mirror holds delay until as cmd 34 carried it: the predicted tilt
+     * and max delay of an ascent channel with it on, and 0 and 0 for one with
+     * it off or in a recovery mode.
+     */
+    @Test
+    fun mirrorPyroConfig_holdsDelayUntilAsItWentOnTheWire() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"type":"config_pyro","p1e":true,"p1v":1.0}""")
+        runCurrent()
+        val channels = listOf(
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 3, 1.25f, 25, untilTiltOn = true, untilTiltDeg = 12, untilMaxDelayS = 15.5f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 2, 0.75f, 15, untilTiltOn = false, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 0, 2.5f, untilTiltOn = true, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(false, 1, 150f),
+        )
+        h.session.mirrorPyroConfig(channels)
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(
+            listOf<Int?>(12, 0, 0, 0),
+            listOf(cfg.pyro1UntilTiltDeg, cfg.pyro2UntilTiltDeg, cfg.pyro3UntilTiltDeg, cfg.pyro4UntilTiltDeg),
+        )
+        assertEquals(
+            listOf<Float?>(15.5f, 0f, 0f, 0f),
+            listOf(cfg.pyro1UntilMaxDelayS, cfg.pyro2UntilMaxDelayS, cfg.pyro3UntilMaxDelayS, cfg.pyro4UntilMaxDelayS),
+        )
+    }
+
+    /**
+     * FakeFirmware with [FakeFirmware.pyroConfigEcho] takes a cmd 34 and
+     * states it back as config_pyro + config_pyro_lim, delay until included;
+     * the session folds both, and the next connect's readback says the same.
+     */
+    @Test
+    fun cmd34_roundTripsThroughTheFakeRocketsReadback() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null; pyroConfigEcho = true }
+        runCurrent()
+        val channels = listOf(
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(true, 0, 2.5f),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(true, 1, 150f),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 3, 1.25f, 25, 60, 152.4f, 45.72f, untilTiltOn = true, untilTiltDeg = 10, untilMaxDelayS = 10f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 2, 0.75f, 15, 45, 30.5f, 20f, untilTiltOn = false, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+        )
+        h.session.sendCommandFrame(com.tinkerbug.tinkerrocket.protocol.Commands.pyroConfig(channels))
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(3, cfg.pyro3TriggerMode)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(152.4f, cfg.pyro3MinHeightM)
+        assertEquals(10, cfg.pyro3UntilTiltDeg)
+        assertEquals(10f, cfg.pyro3UntilMaxDelayS)
+        assertEquals(0, cfg.pyro4UntilTiltDeg)
+        assertEquals(0f, cfg.pyro4UntilMaxDelayS)
+        // Recovery channels carry none.
+        assertNull(cfg.pyro1UntilTiltDeg)
+        assertEquals(com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        // The fake now answers cmd 20 with the same.
+        val lim = assertNotNull(h.fw.configPyroLimJson)
+        assertTrue("\"p3ut\":10,\"p3um\":10.00" in lim, lim)
+        assertTrue("\"p4ut\":0,\"p4um\":0.00" in lim, lim)
+        assertFalse("p1ut" in lim || "p2ut" in lim, lim)
+        assertFalse(h.session.hasReceivedTelemetry.value)
+    }
+
+    /** config_pyro_lim folds into the readback after config_pyro, and is no telemetry. */
+    @Test
+    fun configPyroLim_foldsIntoTheReadback_notTelemetry() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson(
+            """{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"src":"fc","fnv":true}""",
+        )
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"type":"config_pyro_lim","p3te":60,"p3h":152.4,"p3c":45.7,"src":"fc"}""")
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(152.4f, cfg.pyro3MinHeightM)
+        assertEquals(45.7f, cfg.pyro3MinClimbMps)
+        assertEquals(com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        assertFalse(h.session.hasReceivedTelemetry.value)
     }
 
     /** #1231: the mirror yields to the flight computer's own echo. */

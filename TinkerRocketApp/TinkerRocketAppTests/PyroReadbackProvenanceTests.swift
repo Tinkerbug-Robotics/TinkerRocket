@@ -42,7 +42,8 @@ final class PyroReadbackProvenanceTests: XCTestCase {
     func testWriteMirror_YieldsToFlightComputerEcho() {
         let rocket = makeRocket()
         let channels: [PyroChannelConfig] =
-            [(true, 1, 150, 20), (false, 0, 1, 20), (false, 0, 0, 20), (false, 0, 0, 20)]
+            [(true, 1, 150, 20, 60, 15, 15, false, 10, 10), (false, 0, 1, 20, 60, 15, 15, false, 10, 10),
+             (false, 0, 0, 20, 60, 15, 15, false, 10, 10), (false, 0, 0, 20, 60, 15, 15, false, 10, 10)]
 
         // FC-sourced and the rail is on: the FC's report will echo the write,
         // so the tiles must NOT jump ahead of it.

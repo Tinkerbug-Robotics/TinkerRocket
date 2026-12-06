@@ -1325,14 +1325,23 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     /// 4-channel pyro config. Each tuple is (enabled, trigger_mode,
-    /// trigger_value, max_tilt_deg).
-    /// Wire layout (PyroConfigFrame, 28 bytes): 4 × {u8 enabled, u8 mode,
-    /// f32 value} (the 24-byte PyroConfigData, unchanged), then the four
-    /// channels' tilt lockouts, u8 each, APPENDED at offset 24 (staging / air
-    /// start). Every channel's lockout is sent whatever its mode; the rocket
-    /// reads it only for an ascent mode. An out computer that predates the
-    /// tail reads the first 24 bytes and refuses an ascent mode; a newer one
-    /// zero-fills a 24-byte frame, so the tail is never optional here.
+    /// trigger_value, max_tilt_deg, max_tilt_ever_deg, min_height_m,
+    /// min_climb_mps, until_on, until_tilt_deg, until_max_delay_s).
+    /// Wire layout (PyroConfigFrame, 76 bytes): 4 × {u8 enabled, u8 mode,
+    /// f32 value} (the 24-byte PyroConfigData, unchanged), then, APPENDED for
+    /// staging / air start, the four channels' max tilt when it fires, u8
+    /// each, at offset 24; their max tilt since launch, u8 each, at 28; their
+    /// min height above the pad, f32 LE meters each, at 32; their min climb
+    /// rate, f32 LE m/s each, at 48; their delay until's predicted tilt, u8
+    /// each (0 = off), at 64; and its max delay, u16 LE milliseconds each, at
+    /// 68. Every channel's ascent limits but delay until are sent whatever
+    /// its mode; the rocket reads them only for an ascent mode. Delay until
+    /// goes only for an ascent channel with it on: every other channel sends
+    /// 0 and 0.
+    /// An out computer that predates a tail reads the bytes it knows (one
+    /// from before the ascent modes refuses an ascent mode; one from before a
+    /// later tail flies that limit's old fixed value); a newer one zero-fills
+    /// a shorter frame, so no tail is optional here.
     /// Returns false, sending nothing, for a config the rocket would refuse.
     @discardableResult
     func sendPyroConfig(channels: [PyroChannelConfig]) -> Bool {
@@ -1350,12 +1359,29 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             var v = ch.value
             payload.append(Data(bytes: &v, count: 4))
         }
-        // --- appended tilt lockouts (offset 24, PyroAscentConfigData) ---
+        // --- appended max tilt when it fires (offset 24, PyroAscentConfigData) ---
         for ch in channels { payload.append(ch.maxTiltDeg) }
+        // --- appended max tilt since launch (offset 28) ---
+        for ch in channels { payload.append(ch.maxTiltEverDeg) }
+        // --- appended min height above the pad, f32 LE meters (offset 32) ---
+        for ch in channels {
+            withUnsafeBytes(of: ch.minHeightM.bitPattern.littleEndian) { payload.append(contentsOf: $0) }
+        }
+        // --- appended min climb rate, f32 LE m/s (offset 48) ---
+        for ch in channels {
+            withUnsafeBytes(of: ch.minClimbMps.bitPattern.littleEndian) { payload.append(contentsOf: $0) }
+        }
+        // --- appended delay until's predicted tilt, u8, 0 = off (offset 64) ---
+        for ch in channels { payload.append(PyroTriggerRule.sendsUntil(ch) ? ch.untilTiltDeg : 0) }
+        // --- appended delay until's max delay, u16 LE ms (offset 68) ---
+        for ch in channels {
+            let ms = PyroTriggerRule.sendsUntil(ch) ? PyroTriggerRule.untilMaxDelayMs(ch.untilMaxDelayS) : 0
+            withUnsafeBytes(of: ms.littleEndian) { payload.append(contentsOf: $0) }
+        }
         #if DEBUG
-        assert(payload.count == 28, "PyroConfigFrame must be 28 bytes, built \(payload.count)")
+        assert(payload.count == 76, "PyroConfigFrame must be 76 bytes, built \(payload.count)")
         #endif
-        sendRawCommand(34, payload: payload)   // PyroConfigFrame = 28 bytes
+        sendRawCommand(34, payload: payload)   // PyroConfigFrame = 76 bytes
         // #1078: mirror the write into the cache, like every other config
         // sender that owns a cached field (sendImuRateConfig,
         // sendImuOrientationConfig). This was the one exception, and the
@@ -1398,6 +1424,28 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pyro2MaxTiltDeg = channels[1].maxTiltDeg
             cfg.pyro3MaxTiltDeg = channels[2].maxTiltDeg
             cfg.pyro4MaxTiltDeg = channels[3].maxTiltDeg
+            cfg.pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg
+            cfg.pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg
+            cfg.pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg
+            cfg.pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg
+            cfg.pyro1AscentMinHeightM = channels[0].minHeightM
+            cfg.pyro2AscentMinHeightM = channels[1].minHeightM
+            cfg.pyro3AscentMinHeightM = channels[2].minHeightM
+            cfg.pyro4AscentMinHeightM = channels[3].minHeightM
+            cfg.pyro1AscentMinClimbMps = channels[0].minClimbMps
+            cfg.pyro2AscentMinClimbMps = channels[1].minClimbMps
+            cfg.pyro3AscentMinClimbMps = channels[2].minClimbMps
+            cfg.pyro4AscentMinClimbMps = channels[3].minClimbMps
+            // Delay until as the readback carries it (0 = off), each
+            // channel's whatever its mode, as for the limits above.
+            cfg.pyro1UntilTiltDeg = channels[0].untilOn ? channels[0].untilTiltDeg : 0
+            cfg.pyro2UntilTiltDeg = channels[1].untilOn ? channels[1].untilTiltDeg : 0
+            cfg.pyro3UntilTiltDeg = channels[2].untilOn ? channels[2].untilTiltDeg : 0
+            cfg.pyro4UntilTiltDeg = channels[3].untilOn ? channels[3].untilTiltDeg : 0
+            cfg.pyro1UntilMaxDelayS = channels[0].untilMaxDelayS
+            cfg.pyro2UntilMaxDelayS = channels[1].untilMaxDelayS
+            cfg.pyro3UntilMaxDelayS = channels[2].untilMaxDelayS
+            cfg.pyro4UntilMaxDelayS = channels[3].untilMaxDelayS
             rocketConfig = cfg
         }
         return true
@@ -2787,6 +2835,26 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.pyro2MaxTiltDeg = existing.pyro2MaxTiltDeg
                 cfg.pyro3MaxTiltDeg = existing.pyro3MaxTiltDeg
                 cfg.pyro4MaxTiltDeg = existing.pyro4MaxTiltDeg
+                cfg.pyro1MaxTiltEverDeg = existing.pyro1MaxTiltEverDeg
+                cfg.pyro2MaxTiltEverDeg = existing.pyro2MaxTiltEverDeg
+                cfg.pyro3MaxTiltEverDeg = existing.pyro3MaxTiltEverDeg
+                cfg.pyro4MaxTiltEverDeg = existing.pyro4MaxTiltEverDeg
+                cfg.pyro1AscentMinHeightM = existing.pyro1AscentMinHeightM
+                cfg.pyro2AscentMinHeightM = existing.pyro2AscentMinHeightM
+                cfg.pyro3AscentMinHeightM = existing.pyro3AscentMinHeightM
+                cfg.pyro4AscentMinHeightM = existing.pyro4AscentMinHeightM
+                cfg.pyro1AscentMinClimbMps = existing.pyro1AscentMinClimbMps
+                cfg.pyro2AscentMinClimbMps = existing.pyro2AscentMinClimbMps
+                cfg.pyro3AscentMinClimbMps = existing.pyro3AscentMinClimbMps
+                cfg.pyro4AscentMinClimbMps = existing.pyro4AscentMinClimbMps
+                cfg.pyro1UntilTiltDeg = existing.pyro1UntilTiltDeg
+                cfg.pyro2UntilTiltDeg = existing.pyro2UntilTiltDeg
+                cfg.pyro3UntilTiltDeg = existing.pyro3UntilTiltDeg
+                cfg.pyro4UntilTiltDeg = existing.pyro4UntilTiltDeg
+                cfg.pyro1UntilMaxDelayS = existing.pyro1UntilMaxDelayS
+                cfg.pyro2UntilMaxDelayS = existing.pyro2UntilMaxDelayS
+                cfg.pyro3UntilMaxDelayS = existing.pyro3UntilMaxDelayS
+                cfg.pyro4UntilMaxDelayS = existing.pyro4UntilMaxDelayS
                 cfg.pyroSource = existing.pyroSource                                  // #1231
                 cfg.pyroStoredOnFlightComputer = existing.pyroStoredOnFlightComputer
                 // #1472: once config_pyro has said where the camera type came
@@ -2830,10 +2898,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pyro4TriggerMode = UInt8(dict["p4m"] as? Int ?? Int(cfg.pyro4TriggerMode))
             cfg.pyro4TriggerValue = parseFloat(dict["p4v"]) ?? cfg.pyro4TriggerValue
             // Staging / air start: a channel in an ascent mode (p<n>m 2 or 3)
-            // also carries its tilt lockout, "p<n>t" (whole degrees), and its
-            // delay to 0.01 s.  A recovery channel has no key, and neither
-            // does firmware from before the ascent modes: the value already
-            // held stays (never reset to 0 or to a default).
+            // also carries its max tilt when it fires, "p<n>t" (whole
+            // degrees), and its delay to 0.01 s.  A recovery channel has no
+            // key, and neither does firmware from before the ascent modes:
+            // the value already held stays (never reset to 0 or to a
+            // default).  The other ascent limits ride config_pyro_lim, next;
+            // this frame leaves them as they are.
             cfg.pyro1MaxTiltDeg = (dict["p1t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltDeg
             cfg.pyro2MaxTiltDeg = (dict["p2t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltDeg
             cfg.pyro3MaxTiltDeg = (dict["p3t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltDeg
@@ -2853,6 +2923,48 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.cameraType = UInt8(clamping: camt)
                 cfg.cameraSource = camSource
             }
+            self.rocketConfig = cfg
+            return
+        }
+
+        // Staging / air start: the ascent limits past the tilt when it fires,
+        // "type":"config_pyro_lim", sent by the out computer right after
+        // config_pyro (config_pyro would outgrow some BLE links with them).
+        // Per channel in an ascent mode only: the max tilt since launch,
+        // "p<n>te" (whole degrees: the limit the rocket flies), the min height
+        // above the pad, "p<n>h" (meters), and the min climb rate, "p<n>c"
+        // (m/s), both one decimal; and delay until's predicted tilt,
+        // "p<n>ut" (whole degrees, 0 = off), and max delay, "p<n>um"
+        // (seconds, two decimals, meaning nothing while "p<n>ut" is 0).  Sent
+        // only when a channel is in an ascent mode and the source ("src", as
+        // config_pyro's) knows the limits; firmware from before them never
+        // sends it (nor, from before delay until, the last two), and the
+        // values stay not reported (nil).  A key absent keeps the value
+        // already held, as config_pyro does.  Not telemetry: handled here and
+        // returned.
+        if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           dict["type"] as? String == "config_pyro_lim" {
+            var cfg = self.rocketConfig ?? RocketConfig()
+            cfg.pyro1MaxTiltEverDeg = (dict["p1te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltEverDeg
+            cfg.pyro2MaxTiltEverDeg = (dict["p2te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltEverDeg
+            cfg.pyro3MaxTiltEverDeg = (dict["p3te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltEverDeg
+            cfg.pyro4MaxTiltEverDeg = (dict["p4te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltEverDeg
+            cfg.pyro1AscentMinHeightM = parseFloat(dict["p1h"]) ?? cfg.pyro1AscentMinHeightM
+            cfg.pyro2AscentMinHeightM = parseFloat(dict["p2h"]) ?? cfg.pyro2AscentMinHeightM
+            cfg.pyro3AscentMinHeightM = parseFloat(dict["p3h"]) ?? cfg.pyro3AscentMinHeightM
+            cfg.pyro4AscentMinHeightM = parseFloat(dict["p4h"]) ?? cfg.pyro4AscentMinHeightM
+            cfg.pyro1AscentMinClimbMps = parseFloat(dict["p1c"]) ?? cfg.pyro1AscentMinClimbMps
+            cfg.pyro2AscentMinClimbMps = parseFloat(dict["p2c"]) ?? cfg.pyro2AscentMinClimbMps
+            cfg.pyro3AscentMinClimbMps = parseFloat(dict["p3c"]) ?? cfg.pyro3AscentMinClimbMps
+            cfg.pyro4AscentMinClimbMps = parseFloat(dict["p4c"]) ?? cfg.pyro4AscentMinClimbMps
+            cfg.pyro1UntilTiltDeg = (dict["p1ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1UntilTiltDeg
+            cfg.pyro2UntilTiltDeg = (dict["p2ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2UntilTiltDeg
+            cfg.pyro3UntilTiltDeg = (dict["p3ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3UntilTiltDeg
+            cfg.pyro4UntilTiltDeg = (dict["p4ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4UntilTiltDeg
+            cfg.pyro1UntilMaxDelayS = parseFloat(dict["p1um"]) ?? cfg.pyro1UntilMaxDelayS
+            cfg.pyro2UntilMaxDelayS = parseFloat(dict["p2um"]) ?? cfg.pyro2UntilMaxDelayS
+            cfg.pyro3UntilMaxDelayS = parseFloat(dict["p3um"]) ?? cfg.pyro3UntilMaxDelayS
+            cfg.pyro4UntilMaxDelayS = parseFloat(dict["p4um"]) ?? cfg.pyro4UntilMaxDelayS
             self.rocketConfig = cfg
             return
         }

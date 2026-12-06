@@ -201,6 +201,30 @@ enum ConfigGroup: String, CaseIterable, Codable {
             dst.pyro2MaxTiltDeg = src.pyro2MaxTiltDeg
             dst.pyro3MaxTiltDeg = src.pyro3MaxTiltDeg
             dst.pyro4MaxTiltDeg = src.pyro4MaxTiltDeg
+            dst.pyro1MaxTiltEverDeg = src.pyro1MaxTiltEverDeg
+            dst.pyro2MaxTiltEverDeg = src.pyro2MaxTiltEverDeg
+            dst.pyro3MaxTiltEverDeg = src.pyro3MaxTiltEverDeg
+            dst.pyro4MaxTiltEverDeg = src.pyro4MaxTiltEverDeg
+            dst.pyro1AscentMinHeightM = src.pyro1AscentMinHeightM
+            dst.pyro2AscentMinHeightM = src.pyro2AscentMinHeightM
+            dst.pyro3AscentMinHeightM = src.pyro3AscentMinHeightM
+            dst.pyro4AscentMinHeightM = src.pyro4AscentMinHeightM
+            dst.pyro1AscentMinClimbMps = src.pyro1AscentMinClimbMps
+            dst.pyro2AscentMinClimbMps = src.pyro2AscentMinClimbMps
+            dst.pyro3AscentMinClimbMps = src.pyro3AscentMinClimbMps
+            dst.pyro4AscentMinClimbMps = src.pyro4AscentMinClimbMps
+            dst.pyro1UntilOn = src.pyro1UntilOn
+            dst.pyro2UntilOn = src.pyro2UntilOn
+            dst.pyro3UntilOn = src.pyro3UntilOn
+            dst.pyro4UntilOn = src.pyro4UntilOn
+            dst.pyro1UntilTiltDeg = src.pyro1UntilTiltDeg
+            dst.pyro2UntilTiltDeg = src.pyro2UntilTiltDeg
+            dst.pyro3UntilTiltDeg = src.pyro3UntilTiltDeg
+            dst.pyro4UntilTiltDeg = src.pyro4UntilTiltDeg
+            dst.pyro1UntilMaxDelayS = src.pyro1UntilMaxDelayS
+            dst.pyro2UntilMaxDelayS = src.pyro2UntilMaxDelayS
+            dst.pyro3UntilMaxDelayS = src.pyro3UntilMaxDelayS
+            dst.pyro4UntilMaxDelayS = src.pyro4UntilMaxDelayS
         }
     }
 

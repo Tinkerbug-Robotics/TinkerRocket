@@ -3653,7 +3653,7 @@ static constexpr uint8_t GUIDANCE_TELEM_MSG       = 0xCA;
 static constexpr uint8_t CAMERA_CONFIG_PENDING    = 0xCB;
 static constexpr uint8_t CAMERA_CONFIG_MSG        = 0xCC;
 static constexpr uint8_t PYRO_CONFIG_PENDING      = 0xCD;
-static constexpr uint8_t PYRO_CONFIG_MSG          = 0xCE;  // OC→FC: 28-byte PyroConfigFrame (PyroConfigData + ascent tilt lockouts)
+static constexpr uint8_t PYRO_CONFIG_MSG          = 0xCE;  // OC→FC: 76-byte PyroConfigFrame (PyroConfigData + ascent limits)
 static constexpr uint8_t PYRO_CONT_TEST           = 0xCF;  // momentary arm → read continuity → disarm
 static constexpr uint8_t PYRO_FIRE_TEST            = 0xD0;  // test-fire a pyro channel from app
 static constexpr uint8_t IIS2MDC_MSG          = 0xD1;  // new-PCB IIS2MDC magnetometer raw frame
@@ -3787,6 +3787,18 @@ static constexpr uint8_t SDR_ALIGN_CMD_MSG     = 0x8A;  // OC→FC: 2-byte SdrAl
 // newer than the stored set (iono_offer_policy.h); no gyro/accel window, no
 // restart of the pad average. 0x8B: the last free code in the 0x80 block.
 static constexpr uint8_t IONO_SET_PENDING      = 0x8B;  // OC→FC: PadCalConfigData follows as PAD_CAL_CONFIG_MSG
+
+// The ascent channels' limits beyond the tilt when it fires, as the FC holds
+// them (PyroAscentReportData), pushed with every config report: the report
+// itself is 10 bytes under MAX_PAYLOAD.  The 0x80-0xFD codes are full, so
+// the ascent records take 0x71-0x73 in the 0x70 block, after the OC's
+// SUPPLY_STATUS_MSG (0x70, #1409); nothing on any link gates on a type byte's
+// range -- see GNSS_SAT_MSG.  An OC from before it drops the frame as an
+// unknown type, and serves its own copy of what it relayed.
+static constexpr uint8_t PYRO_ASCENT_REPORT_MSG = 0x73;  // FC→OC over I2S: 49-byte PyroAscentReportData, with each config report
+// The ascent channels' flight record (PyroAscentSettingsData, PyroAscentTraceData), log-only.
+static constexpr uint8_t PYRO_ASCENT_TRACE_MSG    = 0x71;  // FC→OC over I2S: 46-byte PyroAscentTraceData, 10 Hz launch to apogee + each phase change
+static constexpr uint8_t PYRO_ASCENT_SETTINGS_MSG = 0x72;  // FC→OC over I2S: 93-byte PyroAscentSettingsData, once at launch
 
 // FC→OC over I2S, emitted once at the PRELAUNCH→INFLIGHT transition. A
 // snapshot of the active roll-control / IMU settings so the per-flight .bin
@@ -4447,12 +4459,17 @@ typedef struct __attribute__((packed))
 static_assert(sizeof(PyroConfigData) == 24, "PyroConfigData must be 24 bytes");
 
 // The per-channel settings an ascent channel (modes 2 and 3) needs beyond its
-// delay: the tilt lockout, the largest angle of the nose from vertical the
-// flight may reach between launch and the fire and still have the channel
-// fire.  Latched: once the IMU's tilt passes it, the channel never fires that
-// flight (PyroAscentPolicy.h).  Whole degrees, 1 to PYRO_ASCENT_MAX_TILT_DEG;
-// 0 is "not set", which an older app's frame carries and the check refuses
-// for an ascent channel.  Ignored for a recovery channel (modes 0 and 1).
+// delay: the tilt WHEN IT FIRES, the largest angle of the nose from vertical
+// the rocket may be at when the delay runs out (and while the channel waits
+// its turn to fire) and still have the channel fire.  Over it then, the
+// channel never fires that flight (PyroAscentPolicy.h).  Whole degrees, 1 to
+// PYRO_ASCENT_MAX_TILT_DEG; 0 is "not set", which an older app's frame
+// carries and the check refuses for an ascent channel.  Ignored for a
+// recovery channel (modes 0 and 1).
+//
+// Before the since-launch tilt (PyroAscentLimitsData) this one number was
+// latched from launch to the fire.  A frame or record without the
+// since-launch tilt still flies that way: see PyroAscentLimitsData.
 //
 // Its own struct rather than fields on PyroConfigData: that struct is
 // embedded mid-ConfigReportData and mid-FlightSettingsData, where growing it
@@ -4460,25 +4477,155 @@ static_assert(sizeof(PyroConfigData) == 24, "PyroConfigData must be 24 bytes");
 // instead (v6).
 typedef struct __attribute__((packed))
 {
-    uint8_t max_tilt_deg[4];   // channels 1-4
+    uint8_t max_tilt_deg[4];   // channels 1-4: the tilt when it fires
 } PyroAscentConfigData;
 static_assert(sizeof(PyroAscentConfigData) == 4, "PyroAscentConfigData must be 4 bytes");
 
+// The rest of an ascent channel's limits (owner, 2026-12-06), each per
+// channel and each set in the apps:
+//
+//   - max_tilt_ever_deg, the SINCE-LAUNCH tilt: the largest angle of the nose
+//     from vertical the rocket may reach at any moment from launch to the
+//     fire and still have the channel fire.  Latched: once the IMU's tilt
+//     passes it, the channel never fires that flight, even if the rocket
+//     comes back upright.  Whole degrees, from the channel's tilt when it
+//     fires (PyroAscentConfigData) to PYRO_ASCENT_MAX_TILT_EVER_DEG; the apps
+//     default it to 60.
+//   - min_height_m: how high above the pad the rocket must be when the delay
+//     runs out, PYRO_ASCENT_MIN_HEIGHT_LOW_M to _HIGH_M; the apps default it
+//     to PYRO_ASCENT_MIN_HEIGHT_M (15 m), the fixed floor before it was a
+//     setting.
+//   - min_climb_mps: how fast it must be climbing then, PYRO_ASCENT_MIN_
+//     SPEED_UP_LOW_MPS to _HIGH_MPS; default PYRO_ASCENT_MIN_SPEED_UP_MPS
+//     (15 m/s), the fixed floor before.
+//   - until_tilt_deg and until_max_ms, DELAY UNTIL (owner, 2026-12-06): with
+//     until_tilt_deg set, the channel's delay is the earliest it fires, and
+//     from then it waits until the tilt the FC predicts
+//     PYRO_ASCENT_FORECAST_S ahead reaches until_tilt_deg, or until
+//     until_max_ms after launch or burnout (the delay's own clock), whichever
+//     comes first.  The checks that run "when it is due" run then.
+//     until_tilt_deg is whole degrees, 1 to the channel's tilt when it fires;
+//     until_max_ms is milliseconds, from the delay to PYRO_ASCENT_MAX_DELAY_S
+//     (u16: 60000 fits).  until_tilt_deg 0 is OFF, the channel fires at its
+//     delay, and until_max_ms is then not read.
+//
+// 0 in any of the first three is "not given": a frame from an app, or a
+// record from firmware, that predates it.  The channel then flies as every ascent
+// channel did before: it latches its tilt when it fires from launch, and
+// holds the 15 m and 15 m/s floors (pyroAscentLimits(), PyroConfigGate.h),
+// so an older config never flies looser than it was set.
+//
+// A struct of its own, appended after PyroAscentConfigData in the frame, so
+// the 28-byte frame stays a prefix.  The FC reports what it holds in its own
+// message (PYRO_ASCENT_REPORT_MSG): ConfigReportData has no room left under
+// MAX_PAYLOAD for 48 more bytes.  The delay-until pair is sized to fit the
+// whole frame in 76 bytes (see PyroConfigFrame).
+typedef struct __attribute__((packed))
+{
+    uint8_t  max_tilt_ever_deg[4];   // channels 1-4, deg; 0 = the tilt when it fires
+    float    min_height_m[4];        // channels 1-4, m above the pad; 0 = 15 m
+    float    min_climb_mps[4];       // channels 1-4, m/s up; 0 = 15 m/s
+    uint8_t  until_tilt_deg[4];      // channels 1-4, deg predicted; 0 = off (fires at its delay)
+    uint16_t until_max_ms[4];        // channels 1-4, ms after launch / burnout; read only with until_tilt_deg
+} PyroAscentLimitsData;
+static_assert(sizeof(PyroAscentLimitsData) == 48, "PyroAscentLimitsData must be 48 bytes");
+static_assert(offsetof(PyroAscentLimitsData, until_tilt_deg) == 36 &&
+              offsetof(PyroAscentLimitsData, until_max_ms) == 40,
+              "the delay-until pair follows the floors");
+
 // The BLE cmd 34 payload and the OC->FC PYRO_CONFIG_MSG: PyroConfigData, then
-// the ascent settings APPENDED at offset 24, so the 24-byte frame stays a
-// byte-exact prefix (the GuidanceConfigFrame pattern).  An app that predates
-// the ascent modes sends 24 bytes; the OC zero-fills the tail before checking
-// and relaying it, and such an app has no ascent mode to send.  An FC older
-// than this frame behind a newer OC finds no 24-byte frame (its length check)
-// and keeps its config: flash both boards.
+// the ascent settings APPENDED at offset 24 (the tilt when it fires) and 28
+// (the rest of the ascent limits), so each shorter frame stays a byte-exact
+// prefix (the GuidanceConfigFrame pattern).  An app that predates the ascent
+// modes sends 24 bytes, and one that predates the ascent limits 28; the OC
+// zero-fills the missing tail before checking and relaying it.  An FC older
+// than this frame behind a newer OC finds no frame of its length (its length
+// check) and keeps its config: flash both boards.
+//
+// 76 bytes is the most it can be: the OC's combined I2C read
+// (FC_COMBINED_READ_SIZE, 96) holds the status frame and one config frame of
+// up to RollProfileData's 76 bytes.
 typedef struct __attribute__((packed))
 {
     PyroConfigData       config;
     PyroAscentConfigData ascent;
+    PyroAscentLimitsData limits;
 } PyroConfigFrame;
-static_assert(sizeof(PyroConfigFrame) == 28, "PyroConfigFrame must be 28 bytes");
+static_assert(sizeof(PyroConfigFrame) == 76, "PyroConfigFrame must be 76 bytes");
 static_assert(offsetof(PyroConfigFrame, ascent) == sizeof(PyroConfigData),
               "the 24-byte PyroConfigData must stay a prefix of the frame");
+static_assert(offsetof(PyroConfigFrame, limits) == 28,
+              "the 28-byte frame (no ascent limits) must stay a prefix");
+
+// FC→OC, PYRO_ASCENT_REPORT_MSG: the ascent limits the FC holds, live,
+// beside the tilt when it fires that ConfigReportData carries (pyro_ascent).
+// The OC serves them to the app ("config_pyro_lim") as it serves the report's
+// pyro block: what the FC will fly, not what the OC last relayed.
+struct __attribute__((packed)) PyroAscentReportData
+{
+    static constexpr uint8_t VERSION = 1;
+    uint8_t              version;   // = VERSION
+    PyroAscentLimitsData limits;
+};
+static_assert(sizeof(PyroAscentReportData) == 49, "PyroAscentReportData must be 49 bytes");
+
+// How far ahead the FC predicts an ascent channel's tilt for DELAY UNTIL
+// (PyroAscentLimitsData), in seconds.  Owner, 2026-12-06: 3 s.
+inline constexpr float PYRO_ASCENT_FORECAST_S = 3.0f;
+
+// The ascent channels' flight record, so a flight can be reconstructed
+// (owner, 2026-12-06).  FC->OC over I2S, log-only, on a flight with an
+// enabled ascent channel:
+//
+//   - PYRO_ASCENT_SETTINGS_MSG, once at launch: the whole pyro frame the FC
+//     flies (its modes and delays, both tilts, the floors, delay until) and
+//     the forecast's own constants.
+//   - PYRO_ASCENT_TRACE_MSG, every PYRO_ASCENT_TRACE_MS from launch until
+//     apogee, and on every pass a channel's phase changes: the IMU's tilt,
+//     climb and height, the drag the forecast holds, the predicted tilt, and
+//     each channel's phase and why it ended (PyroAscent::Phase, ::Cause,
+//     ::Lockout in PyroAscentPolicy.h).
+//
+// Times are the FC's (time_us, its micros clock) and the flight's
+// (since_launch_ms, since_burnout_ms) as the policy reads them.
+inline constexpr uint32_t PYRO_ASCENT_TRACE_MS = 100;
+
+struct __attribute__((packed)) PyroAscentSettingsData
+{
+    static constexpr uint8_t VERSION = 1;
+    uint8_t         version;          // = VERSION
+    uint32_t        time_us;          // FC clock, at launch
+    PyroConfigFrame frame;            // what flies: PyroConfigData + both ascent blocks
+    float           forecast_s;       // PYRO_ASCENT_FORECAST_S
+    float           forecast_step_s;  // the forecast's integration step
+    float           drag_tau_s;       // the drag estimate's time constant
+};
+static_assert(sizeof(PyroAscentSettingsData) == 93, "PyroAscentSettingsData must be 93 bytes");
+
+struct __attribute__((packed)) PyroAscentTraceData
+{
+    static constexpr uint8_t VERSION = 1;
+    // flags
+    static constexpr uint8_t F_IMU_HEALTHY = 0x01;   // InertialVertical flying and +X is the nose
+    static constexpr uint8_t F_BURNOUT     = 0x02;   // the first burnout is latched
+    static constexpr uint8_t F_APOGEE      = 0x04;   // apogee called
+    static constexpr uint8_t F_RESTORED    = 0x08;   // a flight resumed after an FC reboot
+    static constexpr uint8_t F_EVENT       = 0x10;   // sent for a phase change, not on the period
+    uint8_t  version;            // = VERSION
+    uint32_t time_us;            // FC clock
+    uint32_t since_launch_ms;
+    uint32_t since_burnout_ms;   // 0 before the first burnout (F_BURNOUT clear)
+    uint8_t  flags;
+    float    tilt_deg;           // the nose from vertical, now
+    float    pred_tilt_deg;      // the tilt PYRO_ASCENT_FORECAST_S ahead; NaN when not predicted
+    float    climb_mps;          // + up
+    float    height_m;           // above the pad
+    float    drag_mps2;          // the drag deceleration the forecast holds (>= 0)
+    float    max_tilt_deg;       // the largest tilt read since launch
+    uint8_t  phase[4];           // channels 1-4: PyroAscent::Phase
+    uint8_t  why[4];             // channels 1-4: a PyroAscent::Cause once fired, a ::Lockout once locked out
+};
+static_assert(sizeof(PyroAscentTraceData) == 46, "PyroAscentTraceData must be 46 bytes");
 
 // Packed config data structures for BLE → I2C relay
 typedef struct __attribute__((packed))
@@ -5014,7 +5161,8 @@ struct __attribute__((packed)) ConfigReportData
     // v6 OC from before it takes any version-6 frame of 213 bytes or more
     // and reads the first 213, so an FC flashed on its own (USB) still
     // reports to it.  A later field appended here can do the same while the
-    // OC's version-6 test is `>=`.
+    // OC's version-6 test is `>=`.  It is 10 bytes under MAX_PAYLOAD, so the
+    // ascent limits (PyroAscentLimitsData) ride PYRO_ASCENT_REPORT_MSG.
     static constexpr uint8_t VERSION = 6;
 
     // flags bit positions
@@ -5096,8 +5244,8 @@ struct __attribute__((packed)) ConfigReportData
     // pair it will fly.  Not inside `guidance`: see GuidanceTiltLimitData.
     // Appended after `antenna` so a v4 report stays a prefix; see VERSION.
     GuidanceTiltLimitData   guidance_tilt;
-    // v6.  The ascent channels' tilt lockouts (cmd 34's tail) the FC holds
-    // beside `pyro`, live.  Not inside `pyro`: see PyroAscentConfigData.
+    // v6.  The ascent channels' tilt when it fires (cmd 34's tail at 24) the
+    // FC holds beside `pyro`, live.  Not inside `pyro`: see PyroAscentConfigData.
     // Appended after `guidance_tilt` so a v5 report stays a prefix; see
     // VERSION.
     PyroAscentConfigData    pyro_ascent;

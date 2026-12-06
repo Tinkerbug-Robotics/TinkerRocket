@@ -1039,7 +1039,11 @@ void buildCommands(Builder& b) {
 
     {
         // Staging / air start: ch3 after burnout, ch4 after launch, each with
-        // its tilt lockout in the tail; ch1/ch2 the usual drogue and main.
+        // its tilt when it fires (tail at 24) and the rest of its limits (tail
+        // at 28: since-launch tilt, min height, min climb, delay until); ch1/ch2
+        // the usual drogue and main, carrying the apps' defaults.  ch3 waits
+        // for a 10 deg predicted tilt up to 10 s after burnout; ch4 has delay
+        // until off.
         PyroConfigFrame f{};
         f.config = canonicalPyro();
         f.config.ch3_enabled = 1; f.config.ch3_trigger_mode = PYRO_TRIGGER_TIME_AFTER_BURNOUT;
@@ -1048,16 +1052,26 @@ void buildCommands(Builder& b) {
         f.config.ch4_trigger_value = 0.75f;
         f.ascent.max_tilt_deg[0] = 20; f.ascent.max_tilt_deg[1] = 20;
         f.ascent.max_tilt_deg[2] = 25; f.ascent.max_tilt_deg[3] = 15;
-        b.add("commands", "cmd34_pyro_28.bin", cmd(34, bytesOf(f)),
+        f.limits.max_tilt_ever_deg[0] = 60; f.limits.max_tilt_ever_deg[1] = 60;
+        f.limits.max_tilt_ever_deg[2] = 60; f.limits.max_tilt_ever_deg[3] = 45;
+        f.limits.min_height_m[0] = 15.0f; f.limits.min_height_m[1] = 15.0f;
+        f.limits.min_height_m[2] = 152.4f; f.limits.min_height_m[3] = 30.5f;
+        f.limits.min_climb_mps[0] = 15.0f; f.limits.min_climb_mps[1] = 15.0f;
+        f.limits.min_climb_mps[2] = 45.72f; f.limits.min_climb_mps[3] = 20.0f;
+        f.limits.until_tilt_deg[2] = 10; f.limits.until_max_ms[2] = 10000;
+        b.add("commands", "cmd34_pyro_76.bin", cmd(34, bytesOf(f)),
               Json().u("cmd", 34)
                   .raw("channels",
-                       "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5, \"max_tilt_deg\": 20},"
-                       "{\"enabled\": 1, \"mode\": 1, \"value\": 150, \"max_tilt_deg\": 20},"
-                       "{\"enabled\": 1, \"mode\": 3, \"value\": 1.25, \"max_tilt_deg\": 25},"
-                       "{\"enabled\": 1, \"mode\": 2, \"value\": 0.75, \"max_tilt_deg\": 15}]")
+                       "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5, \"max_tilt_deg\": 20, \"max_tilt_ever_deg\": 60, \"min_height_m\": 15.0, \"min_climb_mps\": 15.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0},"
+                       "{\"enabled\": 1, \"mode\": 1, \"value\": 150, \"max_tilt_deg\": 20, \"max_tilt_ever_deg\": 60, \"min_height_m\": 15.0, \"min_climb_mps\": 15.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0},"
+                       "{\"enabled\": 1, \"mode\": 3, \"value\": 1.25, \"max_tilt_deg\": 25, \"max_tilt_ever_deg\": 60, \"min_height_m\": 152.4, \"min_climb_mps\": 45.72, \"until_tilt_deg\": 10, \"until_max_ms\": 10000},"
+                       "{\"enabled\": 1, \"mode\": 2, \"value\": 0.75, \"max_tilt_deg\": 15, \"max_tilt_ever_deg\": 45, \"min_height_m\": 30.5, \"min_climb_mps\": 20.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0}]")
                   .done(),
               "PyroConfigFrame: PyroConfigData 4 x {en u8, mode u8, value f32} (24 B, a prefix) + "
-              "4 x u8 tilt lockout (deg) at 24; modes 2/3 = after launch/burnout (staging, air start)");
+              "4 x u8 tilt when it fires (deg) at 24 + PyroAscentLimitsData at 28: 4 x u8 since-launch "
+              "tilt (deg), 4 x f32 min height (m), 4 x f32 min climb (m/s), 0 = not given; then delay "
+              "until at 64: 4 x u8 predicted tilt (deg, 0 = off), 4 x u16 LE max delay (ms); "
+              "modes 2/3 = after launch/burnout (staging, air start)");
     }
 
     b.add("commands", "cmd40_setname.bin", cmd(40, strBytes("RollyPolly III")),

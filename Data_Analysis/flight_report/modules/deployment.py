@@ -100,9 +100,42 @@ def _pyro_config(sidecar) -> dict[int, bool]:
     return enabled
 
 
+_CAUSE_WORDS = {
+    "delay": "its delay",
+    "predicted_tilt": "the predicted tilt",
+    "max_delay": "the max delay",
+}
+_LOCKOUT_WORDS = {
+    "restored_flight": "the flight was resumed after a reboot",
+    "apogee": "apogee came first",
+    "no_attitude": "the IMU had no attitude",
+    "tilt_since_launch": "the nose passed its max tilt since launch",
+    "min_height": "it was under its min height above the pad",
+    "min_climb": "it was climbing slower than its min climb rate",
+    "config": "its settings failed the flight computer's check",
+    "tilt_when_it_fires": "the nose was over its max tilt when it fires",
+}
+
+
 def _ascent_line(a: dict) -> str:
     """What a staging or air-start channel was set for, in the flyer's words."""
-    return f"{a['kind']}, set for {a['set_s']:.2f} s after {'launch' if a['mode'] == 2 else 'burnout'}"
+    line = f"{a['kind']}, set for {a['set_s']:.2f} s after {'launch' if a['mode'] == 2 else 'burnout'}"
+    until = a.get("until")
+    if until:
+        line += f", then until a predicted tilt of {until['tilt_deg']}° or {until['max_s']:.2f} s"
+    return line
+
+
+def _ascent_decision(a: dict) -> str:
+    """What the flight computer logged deciding, or "" for a log without its record."""
+    tr = a.get("trace")
+    if not tr or tr["decided_s"] is None:
+        return ""
+    if tr["cause"]:
+        pred = f", predicted {tr['pred_tilt_deg']:.1f}°" if tr["pred_tilt_deg"] is not None else ""
+        return (f"; due at {tr['decided_s']:.2f} s by {_CAUSE_WORDS.get(tr['cause'], tr['cause'])} "
+                f"(tilt {tr['tilt_deg']:.1f}°{pred})")
+    return ""
 
 
 def _pyro_report(ns, fires, apogee_s, sidecar, result, ascent=None) -> dict[str, str]:
@@ -142,7 +175,7 @@ def _pyro_report(ns, fires, apogee_s, sidecar, result, ascent=None) -> dict[str,
         a = ascent.get(ch)
         if fire_t is not None and a is not None:
             fired_any = True
-            out[f"Pyro {ch}"] = f"fired at {fire_t:.2f} s ({_ascent_line(a)})"
+            out[f"Pyro {ch}"] = f"fired at {fire_t:.2f} s ({_ascent_line(a)}{_ascent_decision(a)})"
             if not had_continuity:
                 result.warnings.append(
                     f"Pyro {ch} ({a['kind']}) fired but never reported continuity — check the "
@@ -151,11 +184,20 @@ def _pyro_report(ns, fires, apogee_s, sidecar, result, ascent=None) -> dict[str,
         elif a is not None:
             state = "continuity present" if had_continuity else "NO continuity"
             out[f"Pyro {ch}"] = f"enabled but did not fire ({_ascent_line(a)}; {state})"
+            tr = a.get("trace") or {}
+            why = _LOCKOUT_WORDS.get(tr.get("lockout"))
+            if why:
+                at = f" at {tr['decided_s']:.2f} s" if tr.get("decided_s") is not None else ""
+                held = (f"The flight computer held it{at}: {why} "
+                        f"(tilt {tr['tilt_deg']:.1f}°, height {tr['height_m']:.1f} m, "
+                        f"climb {tr['climb_mps']:.1f} m/s).")
+            else:
+                held = ("The flight computer holds a staging or air-start channel when the nose "
+                        "passes a tilt limit, the rocket is under its min height or climb rate when "
+                        "it comes due, apogee comes first, or the flight was resumed after a reboot; "
+                        "its console log names which.")
             result.warnings.append(
-                f"Pyro {ch} ({a['kind']}) was enabled but never fired. The flight computer holds "
-                "a staging or air-start channel when the nose passed its tilt lockout after launch, "
-                "the rocket was under 15 m up or climbing under 15 m/s when it came due, apogee "
-                "came first, or the flight was resumed after a reboot; its console log names which."
+                f"Pyro {ch} ({a['kind']}) was enabled but never fired. " + held
                 + ("" if had_continuity else
                    " It also never reported continuity — the igniter was probably not connected.")
             )

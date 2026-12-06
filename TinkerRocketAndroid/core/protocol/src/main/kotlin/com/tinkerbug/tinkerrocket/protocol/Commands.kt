@@ -399,15 +399,26 @@ public object Commands {
     // ------------------------------------------------------------------ pyro
 
     /**
-     * cmd 34 — PyroConfigFrame, 28 B: PyroConfigData, 4 ×
+     * cmd 34 — PyroConfigFrame, 76 B: PyroConfigData, 4 ×
      * `[enabled u8][mode u8][value f32]` (24 B, unchanged), then the ascent
-     * channels' tilt lockouts, 4 × `max_tilt_deg u8` at offset 24
-     * (PyroAscentConfigData).  Every channel's tilt is sent, whatever its
-     * mode: the rocket reads it only for an ascent mode (2, 3).  Exactly 4
-     * channels required (iOS preconditions).  The out computer zero-fills a
-     * 24-byte frame from an older app, which refuses an ascent channel (no
-     * tilt lockout) and leaves a recovery channel as it was; firmware that
-     * predates the ascent modes refuses a config that uses them.
+     * channels' settings, each 4 × one per channel:
+     * - offset 24, `max_tilt_deg u8`: the max tilt when it fires;
+     * - offset 28, `max_tilt_ever_deg u8`: the max tilt since launch;
+     * - offset 32, `min_height_m f32`: the min height above the pad, m;
+     * - offset 48, `min_climb_mps f32`: the min climb rate, m/s;
+     * - offset 64, `until_tilt_deg u8`: "Delay until predicted tilt", the
+     *   predicted tilt, 0 = off;
+     * - offset 68, `until_max_ms u16`: its max delay, ms on the delay's clock.
+     * Every channel's are sent, whatever its mode: the rocket reads them only
+     * for an ascent mode (2, 3).  The delay-until pair is the exception: a
+     * channel with it off, or in a recovery mode, sends 0 and 0
+     * ([PyroChannelConfig.wireUntilTiltDeg]).  Exactly 4 channels required (iOS
+     * preconditions).  The out computer zero-fills a shorter frame from an
+     * older app: a 24-byte one refuses an ascent channel (no tilt when it
+     * fires) and leaves a recovery channel as it was; a since-launch tilt of
+     * 0 is "not given" (the rocket latches the tilt when it fires instead),
+     * and a floor of 0 is too (the rocket flies 15).  Firmware that predates
+     * the ascent modes refuses a config that uses them.
      */
     public fun pyroConfig(channels: List<PyroChannelConfig>): ByteArray {
         require(channels.size == 4) { "pyro config requires exactly 4 channels" }
@@ -417,9 +428,17 @@ public object Commands {
                 u8(ch.mode)
                 f32(ch.value)
             }
-            // --- appended: the ascent tilt lockouts (offset 24) ---
+            // --- appended: the ascent tilts when it fires (offset 24) ---
             // Clamped to the u8 rather than wrapped: 300 must not go out as 44.
             for (ch in channels) u8(ch.maxTiltDeg.coerceIn(0, 0xFF))
+            // --- appended: the ascent tilts since launch (offset 28) ---
+            for (ch in channels) u8(ch.maxTiltEverDeg.coerceIn(0, 0xFF))
+            // --- appended: the ascent floors (offsets 32 and 48) ---
+            for (ch in channels) f32(ch.minHeightM)
+            for (ch in channels) f32(ch.minClimbMps)
+            // --- appended: delay until predicted tilt (offsets 64 and 68) ---
+            for (ch in channels) u8(ch.wireUntilTiltDeg)
+            for (ch in channels) u16(ch.wireUntilMaxMs)
         }
     }
 
@@ -693,15 +712,42 @@ public data class RollWaypoint(
 )
 
 /** One cmd-34 pyro channel: `mode` is the firmware trigger-mode enum,
- *  `value` its threshold (units depend on mode), `maxTiltDeg` its tilt
- *  lockout, whole degrees from vertical, read by the rocket only for an
- *  ascent mode ([PyroTriggerRule.isAscent]). */
+ *  `value` its threshold (units depend on mode), `maxTiltDeg` its max tilt
+ *  when it fires and `maxTiltEverDeg` its max tilt since launch (whole
+ *  degrees from vertical), `minHeightM` its min height above the pad (m) and
+ *  `minClimbMps` its min climb rate (m/s), all four read by the rocket only
+ *  for an ascent mode ([PyroTriggerRule.isAscent]).  `untilTiltOn` is its
+ *  "Delay until predicted tilt", with `untilTiltDeg` (whole degrees) and
+ *  `untilMaxDelayS` (seconds, the delay's clock), held whether it is on or
+ *  not; the rocket gets them only when it is on, for an ascent mode. */
 public data class PyroChannelConfig(
     val enabled: Boolean,
     val mode: Int,
     val value: Float,
     val maxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
-)
+    val maxTiltEverDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_EVER_DEG,
+    val minHeightM: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
+    val minClimbMps: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+    val untilTiltOn: Boolean = false,
+    val untilTiltDeg: Int = PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+    val untilMaxDelayS: Float = PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
+) {
+    /** Whether the rocket gets this channel's delay until: on, and an
+     *  ascent mode. */
+    private val untilOnTheWire: Boolean get() = untilTiltOn && PyroTriggerRule.isAscent(mode)
+
+    /** `until_tilt_deg` as cmd 34 carries it: the predicted tilt, or 0 (off)
+     *  when it is off or the channel is a recovery one.  Clamped to the u8
+     *  rather than wrapped, as the tilts are. */
+    val wireUntilTiltDeg: Int get() = if (untilOnTheWire) untilTiltDeg.coerceIn(0, 0xFF) else 0
+
+    /** `until_max_ms` as cmd 34 carries it: the max delay in whole ms
+     *  ([PyroTriggerRule.delayMs]), or 0 when it is off.  Clamped to the u16;
+     *  one past 60 s is refused before it is sent, so this only bounds a
+     *  disabled channel's. */
+    val wireUntilMaxMs: Int get() =
+        if (untilOnTheWire) (PyroTriggerRule.delayMs(untilMaxDelayS) ?: 0L).coerceIn(0L, 0xFFFFL).toInt() else 0
+}
 
 /**
  * Sequential little-endian writer — [LeBuffer]'s encode-side twin.  Same

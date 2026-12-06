@@ -770,6 +770,8 @@ public class DeviceSession(
             }
             is TelemetryCharMessage.ConfigPyro ->
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+            is TelemetryCharMessage.ConfigPyroLim ->
+                _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
             // #915: a malformed frame leaves the group as it was — "not
             // reported" — rather than applying half of it as verified.
             is TelemetryCharMessage.ConfigServo -> msg.extras?.let { e ->
@@ -1929,11 +1931,33 @@ public class DeviceSession(
                 pyro4Enabled = channels[3].enabled,
                 pyro4TriggerMode = channels[3].mode,
                 pyro4TriggerValue = channels[3].value,
-                // The tilt lockouts went in the same frame (its tail).
+                // The ascent settings went in the same frame (its tail).
                 pyro1MaxTiltDeg = channels[0].maxTiltDeg,
                 pyro2MaxTiltDeg = channels[1].maxTiltDeg,
                 pyro3MaxTiltDeg = channels[2].maxTiltDeg,
                 pyro4MaxTiltDeg = channels[3].maxTiltDeg,
+                pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg,
+                pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg,
+                pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg,
+                pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg,
+                pyro1MinHeightM = channels[0].minHeightM,
+                pyro2MinHeightM = channels[1].minHeightM,
+                pyro3MinHeightM = channels[2].minHeightM,
+                pyro4MinHeightM = channels[3].minHeightM,
+                pyro1MinClimbMps = channels[0].minClimbMps,
+                pyro2MinClimbMps = channels[1].minClimbMps,
+                pyro3MinClimbMps = channels[2].minClimbMps,
+                pyro4MinClimbMps = channels[3].minClimbMps,
+                // Delay until predicted tilt as it went on the wire: 0 and 0
+                // for a channel with it off or in a recovery mode.
+                pyro1UntilTiltDeg = channels[0].wireUntilTiltDeg,
+                pyro2UntilTiltDeg = channels[1].wireUntilTiltDeg,
+                pyro3UntilTiltDeg = channels[2].wireUntilTiltDeg,
+                pyro4UntilTiltDeg = channels[3].wireUntilTiltDeg,
+                pyro1UntilMaxDelayS = channels[0].wireUntilMaxMs / 1000f,
+                pyro2UntilMaxDelayS = channels[1].wireUntilMaxMs / 1000f,
+                pyro3UntilMaxDelayS = channels[2].wireUntilMaxMs / 1000f,
+                pyro4UntilMaxDelayS = channels[3].wireUntilMaxMs / 1000f,
             )
         }
     }
