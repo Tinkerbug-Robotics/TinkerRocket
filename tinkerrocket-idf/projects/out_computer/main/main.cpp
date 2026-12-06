@@ -14814,6 +14814,29 @@ static void loop_oc()
             ESP_LOGI("BLE", "Pad calibration -> FlightComputer (ionosphere of GPS day %u)",
                      (unsigned)cfg.iono_gps_day);
         }
+        else if (ble_cmd == 84)
+        {
+            // The broadcast ionosphere on its own: [iono i8 x8][gps_day u16 LE],
+            // laid out as command 75 carries it. The app sends it when the
+            // rocket's 0xD0 status shows an older set than the phone holds;
+            // the FC stores it (iono_offer_policy.h) without opening the
+            // gyro/accel window or restarting the pad average.
+            const uint8_t* payload = ble_app.getCommandPayload();
+            const size_t plen = ble_app.getCommandPayloadLength();
+            if (plen >= sizeof(PadCalConfigData))
+            {
+                PadCalConfigData cfg = {};
+                memcpy(&cfg, payload, sizeof(cfg));
+                setPendingCommandWithConfig(IONO_SET_PENDING, PAD_CAL_CONFIG_MSG, &cfg, sizeof(cfg));
+                ESP_LOGI("BLE", "Ionosphere of GPS day %u -> FlightComputer",
+                         (unsigned)cfg.iono_gps_day);
+            }
+            else
+            {
+                ESP_LOGW("BLE", "Ionosphere: %u-byte payload, %u needed; dropped",
+                         (unsigned)plen, (unsigned)sizeof(PadCalConfigData));
+            }
+        }
         else if (ble_cmd == 22)
         {
             // Gain schedule enable/disable: [enabled:1]

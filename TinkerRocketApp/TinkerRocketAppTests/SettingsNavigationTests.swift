@@ -203,12 +203,14 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
         // Calibration (after the sync section, Rocket and Recovery): the board's four status rows
-        // and their note (#1629), Magnetometer Calibration, its note, Pad Calibration.
-        try await open(row: IndexPath(item: 7, section: 4), expecting: "Pad Calibration", in: root)
+        // and their note (#1629), Magnetometer Calibration, its note, Accelerometer Calibration,
+        // its note, Gyro Calibration.
+        try await open(row: IndexPath(item: 9, section: 4), expecting: "Gyro Calibration", in: root)
     }
 
-    /// The six-face accelerometer calibration (#1629) sits under the pad
-    /// calibration, and opens for a rocket that is connected and powered.
+    /// The six-face accelerometer calibration (#1629) sits between the
+    /// magnetometer and gyro calibrations, and opens for a rocket that is
+    /// connected and powered.
     func testTheAccelerometerCalibrationOpens() async throws {
         let fleet = BLEFleet()
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
@@ -222,9 +224,8 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
         // Calibration: the board's four status rows and their note (#1629),
-        // Magnetometer Calibration, its note, Pad Calibration, its note, then
-        // Accelerometer Calibration (Six Faces).
-        try await open(row: IndexPath(item: 9, section: 4), expecting: "Accelerometer Calibration", in: root)
+        // Magnetometer Calibration, its note, then Accelerometer Calibration.
+        try await open(row: IndexPath(item: 7, section: 4), expecting: "Accelerometer Calibration", in: root)
     }
 
     // MARK: - Hosting

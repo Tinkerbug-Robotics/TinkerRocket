@@ -2858,6 +2858,18 @@ target_include_directories(test_pad_average PRIVATE
 target_link_libraries(test_pad_average GTest::gtest_main)
 gtest_discover_tests(test_pad_average)
 
+# ---------- test_iono_offer_policy ----------
+# The broadcast ionosphere on its own (BLE 84 -> IONO_SET_PENDING): stored on
+# the ground, and only when newer than the set the flight computer holds
+# (flight_computer/main/iono_offer_policy.h).
+add_executable(test_iono_offer_policy test_iono_offer_policy.cpp)
+target_include_directories(test_iono_offer_policy PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # iono_offer_policy.h only
+)
+target_link_libraries(test_iono_offer_policy GTest::gtest_main)
+gtest_discover_tests(test_iono_offer_policy)
+
 # ---------- test_pad_datum_floor ----------
 # #834 item 4: when the pad datum may back the GNSS main-deploy backstop
 # (flight_computer/main/pad_datum_floor.h, config.h's floor as the V10 board's

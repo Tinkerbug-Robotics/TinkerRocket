@@ -2,8 +2,9 @@
 //  Klobuchar.swift
 //  TinkerRocketApp
 //
-//  The GPS broadcast ionosphere (Klobuchar) parameters a pad calibration
-//  carries to the flight computer (#1600 phase 5). Port of core/protocol
+//  The GPS broadcast ionosphere (Klobuchar) parameters the app sends the
+//  flight computer (#1600 phase 5; command 84, and command 75 for older
+//  firmware). Port of core/protocol
 //  Klobuchar.kt — keep the two in step.
 //
 //  The raw-GNSS filter takes the ionosphere out of each pseudorange with the

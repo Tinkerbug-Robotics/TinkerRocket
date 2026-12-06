@@ -133,8 +133,9 @@ public object BleCommandId {
      * broadcast ionosphere the app read from the day's navigation file, and
      * that file's date ([Klobuchar]); all zero when the app has none, and the
      * rocket then keeps any set it stored. The flight computer runs the same
-     * gyro/accel window as [SENSOR_CAL_RUN], stores the ionosphere for the
-     * raw-GNSS filter and restarts its pad survey; progress comes back as
+     * gyro/accel window as [SENSOR_CAL_RUN] and stores the ionosphere for the
+     * raw-GNSS filter (its pad survey is a rolling window, not restarted);
+     * progress comes back as
      * 0xD0 file-ops frames. Firmware that predates it ignores it, which is
      * why 21 stays.
      */
@@ -210,4 +211,15 @@ public object BleCommandId {
      * calibration and with no board on J1.
      */
     public const val SDR_ALIGN: Int = 83
+
+    /**
+     * The broadcast ionosphere on its own: PadCalConfigData 10 B,
+     * `[iono i8 ×8][gps_day u16]`, laid out as [PAD_CAL_RUN] carries it.
+     * [DeviceSession] sends it when a rocket's 0xD0 status shows an older
+     * stored set than the phone holds, once per connection; the flight
+     * computer stores it on the ground when it is newer than its own, and
+     * runs no calibration and leaves the pad survey alone. Firmware that
+     * predates it ignores it, which is why [PAD_CAL_RUN] still carries a set.
+     */
+    public const val IONO_SET: Int = 84
 }
