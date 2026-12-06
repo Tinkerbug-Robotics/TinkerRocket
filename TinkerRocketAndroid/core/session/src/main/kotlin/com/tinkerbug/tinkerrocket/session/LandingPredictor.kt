@@ -38,6 +38,11 @@ import java.util.Locale
  *
  * The wind fetch is a constructor seam so the class tests without
  * network; production uses [fetchOpenMeteoWinds].
+ *
+ * #1939: the app's one predictor (AppContainer) follows the active device for
+ * the whole connected session ([followActiveDevice]), whether or not the Map
+ * tab is showing. It used to be attached only while the tab was composed, so
+ * with another tab up it fetched no pad winds and made no predictions.
  */
 public class LandingPredictor(
     private val scope: CoroutineScope,
@@ -63,7 +68,16 @@ public class LandingPredictor(
 
     private var session: DeviceSession? = null
     private var profileStore: RocketProfileStore? = null
-    private var jobs = mutableListOf<Job>()
+    /** The telemetry collector; cancelled by [detach]. */
+    private var telemetryJob: Job? = null
+    /**
+     * The wind fetch in flight. #1939: NOT cancelled by [detach] — a reconnect
+     * on the pad used to cancel it, and the fetch stamp it left suppressed the
+     * refetch for an hour. Only [reset] (another rocket) drops it.
+     */
+    private var windJob: Job? = null
+    /** Bumped by [reset], so a fetch for the previous device cannot land on the next. */
+    private var windGeneration = 0
 
     private var lastWindFetchAtMs: Long? = null
     private var lastWindFetchLat = 0.0
@@ -84,11 +98,14 @@ public class LandingPredictor(
      * Subscribe to a session. #1056: iOS `attach` swaps the subscription and
      * clears NOTHING; this used to open with [detach], which also nulled the
      * pinned prediction, the cached wind profile and the fetch stamp — and the
-     * map re-attaches on every new DeviceSession (one per reconnect) and on
+     * map re-attached on every new DeviceSession (one per reconnect) and on
      * every tab switch. A BLE drop mid-descent therefore flew the rest of the
      * flight with zero wind, because the prefetch never runs off the pad. The
      * state now survives; only attaching a DIFFERENT device ([deviceKey])
      * resets it — see [reset].
+     *
+     * #1939: [followActiveDevice] calls this on every roster change, so it is
+     * a no-op for the session it already follows.
      */
     public fun attach(
         session: DeviceSession,
@@ -97,18 +114,37 @@ public class LandingPredictor(
     ) {
         if (attachedDeviceKey != null && attachedDeviceKey != deviceKey) reset()
         attachedDeviceKey = deviceKey
-        cancelJobs()
-        this.session = session
         this.profileStore = profileStore
+        if (session === this.session && telemetryJob?.isActive == true) return
+        telemetryJob?.cancel()
+        this.session = session
         landed = false
-        jobs += scope.launch {
+        telemetryJob = scope.launch {
             session.telemetry.collect { handleTelemetry(it) }
         }
     }
 
+    /**
+     * #1939: follow the fleet's active device — the one the Map tab draws —
+     * for the whole connected session, map shown or not. AppContainer calls
+     * this from its process-scope binding on every roster change, so a
+     * reconnect behind a locked screen re-binds too (#829). No device:
+     * unsubscribe and keep the pin and the winds. A reconnect keeps them
+     * (same device id); another device resets them.
+     */
+    public fun followActiveDevice(
+        fleet: FleetManager<DeviceSession>,
+        profileStore: RocketProfileStore,
+    ) {
+        val id = fleet.activeDeviceId.value
+        val device = id?.let { fleet.devices.value[it] }
+        if (device == null) detach() else attach(device.session, profileStore, deviceKey = device.deviceId)
+    }
+
     /** Unsubscribe only (#1056): the prediction and the wind profile survive. */
     public fun detach() {
-        cancelJobs()
+        telemetryJob?.cancel()
+        telemetryJob = null
         session = null
         profileStore = null
     }
@@ -117,6 +153,10 @@ public class LandingPredictor(
     public fun reset() {
         detach()
         attachedDeviceKey = null
+        windGeneration++
+        windJob?.cancel()
+        windJob = null
+        windFetchInFlight = false
         _prediction.value = null
         _windProfile.value = null
         _windFetchError.value = null
@@ -128,14 +168,6 @@ public class LandingPredictor(
 
     /** #552: recent frames, for the GNSS-vs-filter velocity check. */
     private var velocityHistory: List<GnssVelocityCheck.Sample> = emptyList()
-
-    private fun cancelJobs() {
-        // toList(): a cancelled fetch job removes itself from [jobs] in its
-        // completion handler, synchronously, during cancel().
-        jobs.toList().forEach { it.cancel() }
-        jobs.clear()
-        windFetchInFlight = false
-    }
 
     // ── Telemetry handling (iOS handleTelemetry verbatim) ────────────────
 
@@ -264,7 +296,7 @@ public class LandingPredictor(
         // retrying on the next frame. The old guard's last clause was "we
         // already have a profile", so until the first fetch SUCCEEDED every
         // preflight frame launched another request — at the telemetry rate,
-        // for as long as the map was open on a pad with no data connection.
+        // for as long as the link was up on a pad with no data connection.
         // The timestamp is now the suppressor in both cases; a failure clears
         // it and arms the backoff instead.
         if (windFetchInFlight) return
@@ -279,17 +311,25 @@ public class LandingPredictor(
         lastWindFetchAtMs = now
         lastWindFetchLat = lat
         lastWindFetchLon = lon
-        val job = scope.launch {
+        val generation = windGeneration
+        windJob = scope.launch {
             var profile: WindProfile? = null
             var failure: Throwable? = null
             try {
                 profile = windFetcher(lat, lon)
             } catch (e: CancellationException) {
-                windFetchInFlight = false
+                // [reset] cancels with a new generation and has cleared the
+                // state already. Any other cancel fetched nothing, so the next
+                // pad frame may try again.
+                if (generation == windGeneration) {
+                    windFetchInFlight = false
+                    lastWindFetchAtMs = null
+                }
                 throw e
             } catch (e: Exception) {
                 failure = e
             }
+            if (generation != windGeneration) return@launch
             windFetchInFlight = false
             if (profile != null) {
                 _windProfile.value = profile
@@ -303,8 +343,6 @@ public class LandingPredictor(
                 lastWindFetchAtMs = null
             }
         }
-        jobs += job
-        job.invokeOnCompletion { jobs.remove(job) }
     }
 }
 

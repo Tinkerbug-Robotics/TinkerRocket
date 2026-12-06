@@ -25,6 +25,13 @@
 //  Each prediction carries an uncertainty radius, fixed at compute time
 //  (#191 item 2, see landingUncertainty / ascentDragSpreadMeters below).
 //
+//  #1939: one predictor for the app, owned by `BLEFleet` and routed onto the
+//  link the toolbar's map opens on.  It used to be the map screen's own
+//  `@StateObject`, attached in `onAppear` and cleared in `onDisappear`, so it
+//  predicted only while the map was open and lost the prediction and the pad
+//  winds whenever the flyer went back to the dashboard.  The map only reads
+//  it now.
+//
 
 import Foundation
 import CoreLocation
@@ -85,15 +92,29 @@ struct LandingPrediction: Equatable {
 
 @MainActor
 final class LandingPredictor: ObservableObject {
+    // BLEFleet owns one, and tests build and drop fleets synchronously: the
+    // implicit isolated deinit aborts there on iOS 26.2 (see BLEFleet's own
+    // note).  Nothing to do at deinit.
+    nonisolated deinit {}
+
     @Published private(set) var prediction: LandingPrediction?
     /// Cached wind profile fetched on PRELAUNCH; nil until the first
     /// successful fetch.  Drift-cast falls back to "no wind" when nil.
     @Published private(set) var windProfile: WindProfile?
     @Published private(set) var windFetchError: String?
 
-    private weak var device: BLEDevice?
-    private weak var profileStore: RocketProfileStore?
+    /// The link whose telemetry feeds the predictor; nil while detached.
+    private(set) weak var device: BLEDevice?
+    /// The active rocket's recovery settings.  Set once by the dashboard,
+    /// which owns the store; weak, like `FlightAnnouncer.profileStore`.
+    weak var profileStore: RocketProfileStore?
     private var cancellables = Set<AnyCancellable>()
+    /// #1939 (Android #1056's rule): which device the kept prediction and
+    /// winds belong to.  Attaching another one resets them.
+    private(set) var attachedDeviceKey: String?
+    /// Bumped by `reset()`, so a wind fetch started for the previous device
+    /// cannot land on the next one.
+    private var windGeneration = 0
 
     /// Cached values to suppress redundant work on every BLE notification.
     private var lastWindFetchAt: Date?
@@ -120,11 +141,27 @@ final class LandingPredictor: ObservableObject {
     /// Refetch the wind profile if older than this and still in PRELAUNCH.
     private let windRefetchAfterS: TimeInterval = 3600.0
 
-    func attach(device: BLEDevice, profileStore: RocketProfileStore) {
+    /// The key `BLEFleet` attaches a link under: the peripheral, which
+    /// survives the fleet rebuilding the `BLEDevice` on every reconnect, else
+    /// the advertised name (the peripheral-less virtual rocket).
+    static func deviceKey(for device: BLEDevice) -> String {
+        device.peripheralID?.uuidString ?? device.connectedDeviceName
+    }
+
+    /// Subscribe to `device`'s telemetry.  #1939: `BLEFleet` calls this for
+    /// the whole connected session, map open or not, and re-calls it on every
+    /// roster change, so it is idempotent for the link it already follows.
+    /// A reconnect (a new `BLEDevice` under the same key) re-subscribes and
+    /// keeps the prediction and the winds; only another device resets them.
+    func attach(device: BLEDevice, deviceKey: String? = nil) {
+        let key = deviceKey ?? Self.deviceKey(for: device)
+        if let attached = attachedDeviceKey, attached != key { reset() }
+        attachedDeviceKey = key
+        if device === self.device, !cancellables.isEmpty { return }
+
         // Drop any prior subscription before re-attaching.
         cancellables.removeAll()
         self.device = device
-        self.profileStore = profileStore
         landed = false
 
         device.$telemetry
@@ -135,11 +172,22 @@ final class LandingPredictor: ObservableObject {
             .store(in: &cancellables)
     }
 
+    /// Unsubscribe only: the prediction and the winds stay, so the pin is
+    /// still there when the link comes back (#1939, Android #1056).  A wind
+    /// fetch in flight still lands.
     func detach() {
-        windFetchInFlight = false   // #1051: a detached predictor must not stay 'busy'
         cancellables.removeAll()
         device = nil
-        profileStore = nil
+    }
+
+    /// Forget everything — for a different rocket, never for a reconnect or
+    /// for leaving the map.
+    func reset() {
+        detach()
+        attachedDeviceKey = nil
+        windGeneration += 1
+        windFetchInFlight = false   // #1051: the old fetch's answer is dropped
+        windRetryNotBefore = nil
         prediction = nil
         windProfile = nil
         windFetchError = nil
@@ -288,7 +336,8 @@ final class LandingPredictor: ObservableObject {
                                       lat: Double, lon: Double,
                                       now: Date) {
         // Only fetch on the pad; never during INFLIGHT — keeps the live
-        // path free of network calls.
+        // path free of network calls.  #1939: the map need not be open; the
+        // predictor follows the link from connect.
         let state = t.state
         let preflight = (state == "READY" || state == "PRELAUNCH" ||
                          state == "UNKNOWN")
@@ -297,7 +346,7 @@ final class LandingPredictor: ObservableObject {
         // retrying on the next frame. The old guard's last clause was
         // `windProfile != nil`, so until the first fetch SUCCEEDED every
         // preflight frame launched another request — at the telemetry rate,
-        // for as long as the map was open on a pad with no data connection.
+        // for as long as the link was up on a pad with no data connection.
         // The timestamp is the suppressor now; a failure clears it and arms
         // the backoff instead.
         if windFetchInFlight { return }
@@ -314,21 +363,24 @@ final class LandingPredictor: ObservableObject {
         lastWindFetchLocation = (lat, lon)
         let fetcher = windFetcher
         let backoff = windRetryAfterFailureS
+        let generation = windGeneration
         Task { [weak self] in
             do {
                 let wp = try await fetcher(lat, lon, Date())
                 await MainActor.run {
-                    self?.windProfile = wp
-                    self?.windFetchError = nil
-                    self?.windRetryNotBefore = nil
-                    self?.windFetchInFlight = false
+                    guard let self, self.windGeneration == generation else { return }
+                    self.windProfile = wp
+                    self.windFetchError = nil
+                    self.windRetryNotBefore = nil
+                    self.windFetchInFlight = false
                 }
             } catch {
                 await MainActor.run {
-                    self?.windFetchError = error.localizedDescription
-                    self?.windRetryNotBefore = Date().addingTimeInterval(backoff)
-                    self?.lastWindFetchAt = nil
-                    self?.windFetchInFlight = false
+                    guard let self, self.windGeneration == generation else { return }
+                    self.windFetchError = error.localizedDescription
+                    self.windRetryNotBefore = Date().addingTimeInterval(backoff)
+                    self.lastWindFetchAt = nil
+                    self.windFetchInFlight = false
                 }
             }
         }

@@ -339,7 +339,6 @@ class MainActivity : ComponentActivity() {
                                     2 -> MapTab(
                                         container = container,
                                         session = activeDevice.session,
-                                        deviceKey = activeDevice.deviceId,   // #1056: reset only for another device
                                     )
                                     // The Settings tab opens the Reverse Drift Cast in
                                     // place, from the Guidance section's row.

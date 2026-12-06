@@ -97,11 +97,13 @@ class AppContainer(app: Application) {
     /** Phone GPS + heading (ref-counted; consumers start/stop). */
     val phoneLocation = PhoneLocationManager(app)
     /**
-     * #1056: ONE landing predictor for the app, attached by the Map tab while
-     * it is shown and detached (subscription only) when it is not, so the
-     * pinned prediction and the cached wind profile outlive tab switches and
-     * reconnects. iOS holds its predictor the same way (a @StateObject above
-     * the map).
+     * #1056: ONE landing predictor for the app, so the pinned prediction and
+     * the cached wind profile outlive tab switches and reconnects. #1939: it
+     * follows the active device for the whole connected session
+     * ([routeDeviceBindings]), Map tab shown or not; the tab only reads it.
+     * It used to be attached only while the tab was composed, so with another
+     * tab up it fetched no pad winds and made no predictions. iOS holds its
+     * predictor the same way, on BLEFleet.
      */
     val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope)
 
@@ -318,9 +320,10 @@ class AppContainer(app: Application) {
     }
 
     /**
-     * Bind voice and profile sync to [f]'s current state.  Idempotent:
-     * `syncer.attach` early-returns for the same session+role, and the
-     * announcer assignment is last-write-wins over a stable set.
+     * Bind voice, profile sync and the landing predictor to [f]'s current
+     * state.  Idempotent: `syncer.attach` and the predictor's attach
+     * early-return for the same session, and the announcer assignment is
+     * last-write-wins over a stable set.
      *
      * MUST be called on [fleetScope] (single-writer contract).
      */
@@ -330,6 +333,10 @@ class AppContainer(app: Application) {
         // Profile sync follows the ACTIVE device chip (#132).
         val session = f.activeDeviceId.value?.let { devices[it] }?.session
         if (session != null) syncer.attach(session, profileStore) else syncer.detach()
+
+        // #1939: the landing predictor follows the same active device — the
+        // one the Map tab draws — whether or not the tab is showing.
+        landingPredictor.followActiveDevice(f, profileStore)
 
         // Voice follows the foreground base station only, never a direct
         // rocket link: that link leaves range at launch (see

@@ -71,21 +71,14 @@ import java.util.Locale
  * (iOS: OfflineMapsView + SaveAreaView, shared entry from the Rocket Map).
  */
 @Composable
-fun MapTab(container: AppContainer, session: DeviceSession?, deviceKey: String? = null) {
+fun MapTab(container: AppContainer, session: DeviceSession?) {
     var route by remember { mutableStateOf("map") }
 
-    // Landing predictor follows the map's lifecycle (iOS: attach onAppear,
-    // detach onDisappear) — telemetry-rate work only runs while it's shown.
-    // #1056: the predictor is the container's, not this tab's. MapTab is torn
-    // down on every tab switch and re-attached on every reconnect (a new
-    // DeviceSession each time), and a `remember`ed predictor lost its pinned
-    // prediction and cached wind on both. attach() re-subscribes and keeps
-    // the state; only a DIFFERENT device (deviceKey) resets it.
+    // #1939: the landing predictor is the container's and runs for the whole
+    // connected session (AppContainer.routeDeviceBindings); this tab only
+    // reads it. It used to attach here and detach on dispose, so with another
+    // tab showing it fetched no pad winds and made no predictions.
     val predictor = container.landingPredictor
-    DisposableEffect(session, deviceKey) {
-        session?.let { predictor.attach(it, container.profileStore, deviceKey = deviceKey ?: it.connectedDeviceName) }
-        onDispose { predictor.detach() }
-    }
 
     when (route) {
         "map" -> Box(Modifier.fillMaxSize()) {

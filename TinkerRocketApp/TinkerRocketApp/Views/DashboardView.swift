@@ -295,7 +295,7 @@ struct DashboardView: View {
                     // #390: toolbar screens (files/map/settings) target the
                     // foreground base station when one is connected — it is
                     // the session's infrastructure — else the first link.
-                    if let device = fleet.foregroundBaseStation ?? fleet.activeDevice {
+                    if let device = fleet.toolbarDevice {
                         HStack(spacing: 16) {
                             // Rocket icon → pick / manage rocket profiles (#132).
                             // Hidden on a base station: rocket selection is
@@ -318,6 +318,7 @@ struct DashboardView: View {
                             }
 
                             NavigationLink(destination: MapView(device: device, locationManager: locationManager,
+                                                                landingPredictor: fleet.landingPredictor,
                                                                 fleet: fleet)) {
                                 Image(systemName: "map.fill")
                             }
@@ -506,7 +507,7 @@ struct DashboardView: View {
     /// BLEDevice objects exist or matter: appear, connect/disconnect, device
     /// list changes (reconnects create a new object), pair switches.
     ///
-    /// Hand the fleet the two things it routes, and nothing more.
+    /// Hand the fleet the things it routes, and nothing more.
     ///
     /// Both used to be DECIDED here, and must not be: these are view
     /// callbacks, and SwiftUI does not run them while the app is backgrounded,
@@ -521,6 +522,9 @@ struct DashboardView: View {
         // #813: lets a deployment be graded against this rocket's own
         // expected descent rates.  Weak on the announcer's side.
         flightAnnouncer.profileStore = profileStore
+        // #1939: the landing predictor is the fleet's and runs with the map
+        // closed; it reads the active rocket's recovery settings from here.
+        fleet.landingPredictor.profileStore = profileStore
 
         // Profiles only push over a direct rocket link; the base station is a
         // read-only display and never receives one.
