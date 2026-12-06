@@ -7,8 +7,9 @@ import kotlinx.serialization.json.JsonObject
  * Demux for the TELEMETRY characteristic — every notification is JSON, and
  * the message kind rides the top-level `"type"` key.  A line-for-line port of
  * the ladder at the top of iOS `BLEDevice.parseTelemetryData(_:)`, in the
- * same order: config → config_pyro → config_identity → fc_identity →
- * imu_orient → guid_target → plain telemetry.
+ * same order: config → config_pyro (and its config_pyro_lim) →
+ * config_identity → fc_identity → imu_orient → guid_target → plain
+ * telemetry.
  *
  * Pinned iOS oddities:
  *  - a frame with NO `"type"` key is plain telemetry (the common case — the
@@ -37,6 +38,9 @@ public object TelemetryDispatch {
         return when (val type = JsonBridging.nsString(json, "type")) {
             "config" -> TelemetryCharMessage.Config(ConfigMessage.parse(json))
             "config_pyro" -> TelemetryCharMessage.ConfigPyro(ConfigPyroMessage.parse(json))
+            // The ascent channels' other limits, in their own frame right
+            // after config_pyro (which has no room for them).
+            "config_pyro_lim" -> TelemetryCharMessage.ConfigPyroLim(ConfigPyroLimMessage.parse(json))
             // #915 config report — three frames the OC emits from the FC's own
             // state.  A frame that fails to parse yields a null payload, which
             // the session layer leaves as "not reported" rather than applying
@@ -90,6 +94,14 @@ public sealed interface TelemetryCharMessage {
      * [ConfigPyroMessage.applyTo]`(currentConfig)` (edits only pyro fields).
      */
     public data class ConfigPyro(val msg: ConfigPyroMessage) : TelemetryCharMessage
+
+    /**
+     * `"type":"config_pyro_lim"` readback — the ascent channels' since-launch
+     * tilts, floors and delay until predicted tilt; fold with
+     * [ConfigPyroLimMessage.applyTo]`(currentConfig)` (edits only those
+     * fields).
+     */
+    public data class ConfigPyroLim(val msg: ConfigPyroLimMessage) : TelemetryCharMessage
 
     /** `"type":"config_servo"` (#915); null payload = the frame was malformed. */
     public data class ConfigServo(val extras: RocketServoExtras?) : TelemetryCharMessage

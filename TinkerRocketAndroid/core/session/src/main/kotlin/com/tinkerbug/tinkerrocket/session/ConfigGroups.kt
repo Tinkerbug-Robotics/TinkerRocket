@@ -84,7 +84,19 @@ public object ConfigGroups {
                 a.pyro4Enabled == b.pyro4Enabled && a.pyro4TriggerMode == b.pyro4TriggerMode &&
                 a.pyro4TriggerValue == b.pyro4TriggerValue &&
                 a.pyro1MaxTiltDeg == b.pyro1MaxTiltDeg && a.pyro2MaxTiltDeg == b.pyro2MaxTiltDeg &&
-                a.pyro3MaxTiltDeg == b.pyro3MaxTiltDeg && a.pyro4MaxTiltDeg == b.pyro4MaxTiltDeg
+                a.pyro3MaxTiltDeg == b.pyro3MaxTiltDeg && a.pyro4MaxTiltDeg == b.pyro4MaxTiltDeg &&
+                a.pyro1MaxTiltEverDeg == b.pyro1MaxTiltEverDeg && a.pyro2MaxTiltEverDeg == b.pyro2MaxTiltEverDeg &&
+                a.pyro3MaxTiltEverDeg == b.pyro3MaxTiltEverDeg && a.pyro4MaxTiltEverDeg == b.pyro4MaxTiltEverDeg &&
+                a.pyro1MinHeightM == b.pyro1MinHeightM && a.pyro2MinHeightM == b.pyro2MinHeightM &&
+                a.pyro3MinHeightM == b.pyro3MinHeightM && a.pyro4MinHeightM == b.pyro4MinHeightM &&
+                a.pyro1MinClimbMps == b.pyro1MinClimbMps && a.pyro2MinClimbMps == b.pyro2MinClimbMps &&
+                a.pyro3MinClimbMps == b.pyro3MinClimbMps && a.pyro4MinClimbMps == b.pyro4MinClimbMps &&
+                a.pyro1UntilTiltOn == b.pyro1UntilTiltOn && a.pyro2UntilTiltOn == b.pyro2UntilTiltOn &&
+                a.pyro3UntilTiltOn == b.pyro3UntilTiltOn && a.pyro4UntilTiltOn == b.pyro4UntilTiltOn &&
+                a.pyro1UntilTiltDeg == b.pyro1UntilTiltDeg && a.pyro2UntilTiltDeg == b.pyro2UntilTiltDeg &&
+                a.pyro3UntilTiltDeg == b.pyro3UntilTiltDeg && a.pyro4UntilTiltDeg == b.pyro4UntilTiltDeg &&
+                a.pyro1UntilMaxDelayS == b.pyro1UntilMaxDelayS && a.pyro2UntilMaxDelayS == b.pyro2UntilMaxDelayS &&
+                a.pyro3UntilMaxDelayS == b.pyro3UntilMaxDelayS && a.pyro4UntilMaxDelayS == b.pyro4UntilMaxDelayS
     }
 
     /** [to] with every field of [g] taken from [from]; nothing else changes. */
@@ -143,6 +155,18 @@ public object ConfigGroups {
             pyro4TriggerValue = from.pyro4TriggerValue,
             pyro1MaxTiltDeg = from.pyro1MaxTiltDeg, pyro2MaxTiltDeg = from.pyro2MaxTiltDeg,
             pyro3MaxTiltDeg = from.pyro3MaxTiltDeg, pyro4MaxTiltDeg = from.pyro4MaxTiltDeg,
+            pyro1MaxTiltEverDeg = from.pyro1MaxTiltEverDeg, pyro2MaxTiltEverDeg = from.pyro2MaxTiltEverDeg,
+            pyro3MaxTiltEverDeg = from.pyro3MaxTiltEverDeg, pyro4MaxTiltEverDeg = from.pyro4MaxTiltEverDeg,
+            pyro1MinHeightM = from.pyro1MinHeightM, pyro2MinHeightM = from.pyro2MinHeightM,
+            pyro3MinHeightM = from.pyro3MinHeightM, pyro4MinHeightM = from.pyro4MinHeightM,
+            pyro1MinClimbMps = from.pyro1MinClimbMps, pyro2MinClimbMps = from.pyro2MinClimbMps,
+            pyro3MinClimbMps = from.pyro3MinClimbMps, pyro4MinClimbMps = from.pyro4MinClimbMps,
+            pyro1UntilTiltOn = from.pyro1UntilTiltOn, pyro2UntilTiltOn = from.pyro2UntilTiltOn,
+            pyro3UntilTiltOn = from.pyro3UntilTiltOn, pyro4UntilTiltOn = from.pyro4UntilTiltOn,
+            pyro1UntilTiltDeg = from.pyro1UntilTiltDeg, pyro2UntilTiltDeg = from.pyro2UntilTiltDeg,
+            pyro3UntilTiltDeg = from.pyro3UntilTiltDeg, pyro4UntilTiltDeg = from.pyro4UntilTiltDeg,
+            pyro1UntilMaxDelayS = from.pyro1UntilMaxDelayS, pyro2UntilMaxDelayS = from.pyro2UntilMaxDelayS,
+            pyro3UntilMaxDelayS = from.pyro3UntilMaxDelayS, pyro4UntilMaxDelayS = from.pyro4UntilMaxDelayS,
         )
     }
 

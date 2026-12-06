@@ -200,6 +200,8 @@ MSG_LORA_UPLINK       = 0xF9  # OC-self-emitted uplink RSSI/SNR record
 MSG_PYRO_FAULT_TRIP   = 0x94  # OC-self-emitted pyro fault-current trip, two per trip (#1553)
 MSG_OC_IDENTITY       = 0x87  # OC-self-emitted identity of the computer that wrote the log (#1658)
 MSG_SUPPLY_STATUS     = 0x70  # OC-self-emitted supply lines + hold-up cap, 1 Hz and on a change (#1409)
+MSG_PYRO_ASCENT_TRACE    = 0x71  # PyroAscentTraceData: the ascent channels' record, 10 Hz launch to apogee + each phase change
+MSG_PYRO_ASCENT_SETTINGS = 0x72  # PyroAscentSettingsData: what the ascent channels fly with, at launch
 MSG_GUIDANCE_TELEM    = 0xCA  # GuidanceTelemData, ~10 Hz during guided coast
 MSG_FLIGHT_SETTINGS   = 0xE1  # FlightSettingsData, once at PRELAUNCH->INFLIGHT
 
@@ -233,6 +235,8 @@ MSG_NAMES = {
     MSG_GNSS_CLOCK:       "GnssClock",
     MSG_PAD_CONTEXT:      "PadContext",
     MSG_HEADING_FIT:      "HeadingFit",
+    MSG_PYRO_ASCENT_TRACE:    "PyroAscentTrace",
+    MSG_PYRO_ASCENT_SETTINGS: "PyroAscentSettings",
     MSG_ISM6HG256:        "ISM6HG256",
     MSG_BMP585:           "BMP585",
     MSG_MMC5983MA:        "MMC5983MA",
@@ -268,6 +272,8 @@ MSG_EXPECTED_LEN = {
     MSG_GNSS_CLOCK:        68,    # sizeof(GnssClockData)
     MSG_PAD_CONTEXT:       None,  # 7 + its kind's body; checked in decode_pad_context
     MSG_HEADING_FIT:       32,    # sizeof(HeadingFitData)
+    MSG_PYRO_ASCENT_TRACE:    46,  # sizeof(PyroAscentTraceData)
+    MSG_PYRO_ASCENT_SETTINGS: 93,  # sizeof(PyroAscentSettingsData)
     MSG_ISM6HG256:         22,
     MSG_BMP585:            12,
     MSG_MMC5983MA:         16,
@@ -1176,6 +1182,108 @@ HEADING_FIT_FLAGS = {"act": 0x01, "solved": 0x02, "handed_now": 0x04, "handed": 
 HEADING_FIT_NO_SIGMA = 0xFFFF
 
 
+# The ascent channels' flight record (staging, air start; owner 2026-12-06),
+# RocketComputerTypes.h PyroAscentTraceData / PyroAscentSettingsData and
+# PyroAscentPolicy.h. Times are the FC's: time_us its micros clock,
+# since_launch_ms / since_burnout_ms the flight's as the policy reads them.
+#
+# PyroAscentTraceData (PYRO_ASCENT_TRACE_MSG 0x71), 46 bytes packed: every
+# 100 ms from launch to apogee, and on every pass a channel's phase changes
+# ("event"): the IMU's tilt, climb and height, the drag the forecast holds,
+# the tilt predicted 3 s ahead (None when not predicted), the largest tilt
+# since launch, and each channel's phase and why it ended.
+FMT_PYRO_ASCENT_TRACE = '<B I I I B 6f 4B 4B'
+SIZE_OF_PYRO_ASCENT_TRACE = struct.calcsize(FMT_PYRO_ASCENT_TRACE)  # 46
+PYRO_ASCENT_TRACE_FLAGS = {"imu_healthy": 0x01, "burnout": 0x02, "apogee": 0x04,
+                           "restored": 0x08, "event": 0x10}
+PYRO_ASCENT_PHASES = {0: "off", 1: "delay", 2: "wait_tilt", 3: "firing", 4: "fired", 5: "locked_out"}
+PYRO_ASCENT_CAUSES = {0: None, 1: "delay", 2: "predicted_tilt", 3: "max_delay"}
+PYRO_ASCENT_LOCKOUTS = {0: None, 1: "restored_flight", 2: "apogee", 3: "no_attitude",
+                        4: "tilt_since_launch", 5: "min_height", 6: "min_climb",
+                        7: "config", 8: "tilt_when_it_fires"}
+
+
+def _finite_or_none(x):
+    return None if x != x or x in (float("inf"), float("-inf")) else x
+
+
+def decode_pyro_ascent_trace(payload):
+    """PyroAscentTraceData payload -> record dict, or None if the size or version is wrong.
+
+    "channels" is four dicts: {"phase", "cause" (what made it due, once fired or
+    firing), "lockout" (once locked out)}.
+    """
+    if len(payload) != SIZE_OF_PYRO_ASCENT_TRACE or payload[0] != 1:
+        return None
+    f = struct.unpack(FMT_PYRO_ASCENT_TRACE, payload)
+    flags = f[4]
+    rec = {
+        "time_us":          f[1],
+        "since_launch_ms":  f[2],
+        "since_burnout_ms": f[3] if flags & PYRO_ASCENT_TRACE_FLAGS["burnout"] else None,
+        "flags":            flags,
+        "tilt_deg":         f[5],
+        "pred_tilt_deg":    _finite_or_none(f[6]),
+        "climb_mps":        f[7],
+        "height_m":         f[8],
+        "drag_mps2":        f[9],
+        "max_tilt_deg":     f[10],
+    }
+    for name, bit in PYRO_ASCENT_TRACE_FLAGS.items():
+        rec[name] = bool(flags & bit)
+    phases, whys = f[11:15], f[15:19]
+    rec["channels"] = []
+    for ph, why in zip(phases, whys):
+        name = PYRO_ASCENT_PHASES.get(ph, "unknown")
+        rec["channels"].append({
+            "phase":   name,
+            "cause":   PYRO_ASCENT_CAUSES.get(why) if name in ("firing", "fired") else None,
+            "lockout": PYRO_ASCENT_LOCKOUTS.get(why, "unknown") if name == "locked_out" else None,
+        })
+    return rec
+
+
+# PyroAscentSettingsData (PYRO_ASCENT_SETTINGS_MSG 0x72), 93 bytes packed, at
+# launch (four copies, as the flight settings): the whole PyroConfigFrame the
+# FC flies and the forecast's constants. Per channel: enabled, mode, delay_s
+# (its trigger value), the tilt when it fires, the since-launch tilt, the
+# floors (0 = not given: the firmware then flies its defaults) and delay until
+# (until_tilt_deg 0 = off).
+FMT_PYRO_ASCENT_SETTINGS = '<B I' + 'BBf' * 4 + '4B' + '4B 4f 4f 4B 4H' + ' 3f'
+SIZE_OF_PYRO_ASCENT_SETTINGS = struct.calcsize(FMT_PYRO_ASCENT_SETTINGS)  # 93
+
+
+def decode_pyro_ascent_settings(payload):
+    """PyroAscentSettingsData payload -> {"time_us", "channels": [4 dicts], "forecast_s",
+    "forecast_step_s", "drag_tau_s"}, or None if the size or version is wrong."""
+    if len(payload) != SIZE_OF_PYRO_ASCENT_SETTINGS or payload[0] != 1:
+        return None
+    f = struct.unpack(FMT_PYRO_ASCENT_SETTINGS, payload)
+    cfg = f[2:14]
+    tilt = f[14:18]
+    ever = f[18:22]
+    minh = f[22:26]
+    minc = f[26:30]
+    until_tilt = f[30:34]
+    until_ms = f[34:38]
+    channels = []
+    for i in range(4):
+        channels.append({
+            "channel":           i + 1,
+            "enabled":           bool(cfg[3 * i]),
+            "mode":              cfg[3 * i + 1],
+            "delay_s":           cfg[3 * i + 2],
+            "max_tilt_deg":      tilt[i],
+            "max_tilt_ever_deg": ever[i],
+            "min_height_m":      minh[i],
+            "min_climb_mps":     minc[i],
+            "until_tilt_deg":    until_tilt[i],
+            "until_max_s":       until_ms[i] / 1000.0 if until_tilt[i] else None,
+        })
+    return {"time_us": f[1], "channels": channels,
+            "forecast_s": f[38], "forecast_step_s": f[39], "drag_tau_s": f[40]}
+
+
 def decode_heading_fit(payload):
     """HeadingFitData payload -> record dict (degrees, m/s^2, m/s), or None if the size is wrong."""
     if len(payload) != SIZE_OF_HEADING_FIT:
@@ -1758,6 +1866,7 @@ def parse_binary_file(filepath):
         "GnssClock":      [],   # 0x9D the GPS-to-MCU clock line each time it moves, ~1 Hz
         "PadContext":     [],   # 0x9E the pad, once after launch; join_pad_context() puts a launch's together
         "HeadingFit":     [],   # 0x9F the heading from thrust, each fit, ~1 Hz in flight
+        "PyroAscentTrace": [],  # 0x71 the ascent channels' record, 10 Hz launch to apogee + each phase change
         "FcStatus":       [],   # 0x92 FcStatusData (#1154 item 4) — appended below; was never initialised
         "ISM6HG256":      [],
         "BMP585":         [],
@@ -1804,6 +1913,9 @@ def parse_binary_file(filepath):
         "flight_settings_frames": [],
         # #1553: decoded PYRO_FAULT_TRIP_MSG records, in log order (OC clock).
         "pyro_fault_trips": [],
+        # Staging / air start: what the ascent channels flew with (the first
+        # PYRO_ASCENT_SETTINGS_MSG record), or None on a flight with none.
+        "pyro_ascent_settings": None,
         # #1658: the out computer that wrote the log (the last OC_IDENTITY_MSG),
         # or None for a log written before the firmware recorded it.
         "oc_identity": None,
@@ -2002,6 +2114,17 @@ def parse_binary_file(filepath):
                 rec = decode_heading_fit(payload)
                 if rec is not None:
                     records["HeadingFit"].append(rec)
+
+            elif msg_type == MSG_PYRO_ASCENT_TRACE:
+                rec = decode_pyro_ascent_trace(payload)
+                if rec is not None:
+                    records["PyroAscentTrace"].append(rec)
+
+            elif msg_type == MSG_PYRO_ASCENT_SETTINGS:
+                # Four copies at launch, all alike: the first is kept.
+                rec = decode_pyro_ascent_settings(payload)
+                if rec is not None and config["pyro_ascent_settings"] is None:
+                    config["pyro_ascent_settings"] = rec
 
             elif msg_type == MSG_ISM6HG256:
                 fields = struct.unpack(FMT_ISM6, payload)

@@ -177,6 +177,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
 
     /** Armed once per attach, for the same reason as [orientAdoptArmed]. */
     private var extrasAdoptArmed = false
+    private var pyroLimitsAdoptArmed = false
 
     /**
      * Armed once per attach when the first adoption found a camera type the
@@ -315,6 +316,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         mapWatchArmed = false
         orientAdoptArmed = false
         extrasAdoptArmed = false
+        pyroLimitsAdoptArmed = false
         cameraAdoptArmed = false
         antennaAdoptArmed = false
         antennaAdoptJob = null
@@ -490,6 +492,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
 
         armOrientationAdopt(s, cfg)
         armExtrasAdopt(s, cfg)
+        armPyroLimitsAdopt(s, cfg)
         armCameraAdopt(s, cfg)
         armAntennaAdopt(s, cfg)
 
@@ -548,6 +551,39 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 .filter { !it.configReportGroupsMissing }
                 .first()
             adoptRocketConfig(fromExtras = true)
+        }
+    }
+
+    /**
+     * The ascent channels' since-launch tilts and floors ride config_pyro_lim,
+     * a frame of their own the out computer sends right after config_pyro.
+     * Usually it lands before the connect-time pass and that pass reads it;
+     * when it comes later, or on its own, take its values then
+     * ([adoptPyroLimits]: an ascent channel, a value reported).  Armed once
+     * per attach, only while none has come; a rocket with no ascent channel,
+     * or firmware that predates the frame, never sends one, and the collect
+     * never fires.  A PYRO send this attach (an edit, or the offline queue)
+     * is not undone by the board's older report.
+     */
+    private fun armPyroLimitsAdopt(s: DeviceSession, cfg: RocketConfig) {
+        if (cfg.pyroLimitsSource != null || pyroLimitsAdoptArmed) return
+        pyroLimitsAdoptArmed = true
+        jobs += scope.launch {
+            val reported = s.rocketConfig
+                .filterNotNull()
+                .filter { it.pyroLimitsSource != null }
+                .first()
+            val st = this@ActiveRocketSyncer.store ?: return@launch
+            if (!s.isConnected.value) return@launch
+            if (ConfigGroup.PYRO in protectedGroups) return@launch
+            val profile = boundProfile() ?: return@launch
+            val result = adoptPyroLimits(profile, reported)
+            if (result.changed.isEmpty()) return@launch
+            st.update(profile.id) { adoptPyroLimits(it, reported).profile }
+            if (readingNewSet) return@launch
+            val existing = (_syncState.value as? SyncState.Adopted)?.groups.orEmpty()
+            val added = result.changed.filter { it !in existing }
+            if (added.isNotEmpty()) _syncState.value = SyncState.Adopted(existing + added)
         }
     }
 
@@ -724,13 +760,27 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         protectedGroups += group
     }
 
-    // Each channel's tilt lockout rides along whatever its mode (cmd 34's
-    // tail); the rule and the rocket read it only for an ascent mode.
+    // Each channel's ascent settings (two tilt limits, two floors, delay until
+    // predicted tilt) ride along whatever its mode (cmd 34's tail); the rule
+    // and the rocket read them only for an ascent mode, and delay until only
+    // while it is on (off, the frame carries 0 and 0).
     private fun pyroChannels(p: RocketProfile): List<PyroChannelConfig> = listOf(
-        PyroChannelConfig(p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue, p.pyro1MaxTiltDeg),
-        PyroChannelConfig(p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue, p.pyro2MaxTiltDeg),
-        PyroChannelConfig(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue, p.pyro3MaxTiltDeg),
-        PyroChannelConfig(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue, p.pyro4MaxTiltDeg),
+        PyroChannelConfig(
+            p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue, p.pyro1MaxTiltDeg, p.pyro1MaxTiltEverDeg,
+            p.pyro1MinHeightM, p.pyro1MinClimbMps, p.pyro1UntilTiltOn, p.pyro1UntilTiltDeg, p.pyro1UntilMaxDelayS,
+        ),
+        PyroChannelConfig(
+            p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue, p.pyro2MaxTiltDeg, p.pyro2MaxTiltEverDeg,
+            p.pyro2MinHeightM, p.pyro2MinClimbMps, p.pyro2UntilTiltOn, p.pyro2UntilTiltDeg, p.pyro2UntilMaxDelayS,
+        ),
+        PyroChannelConfig(
+            p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue, p.pyro3MaxTiltDeg, p.pyro3MaxTiltEverDeg,
+            p.pyro3MinHeightM, p.pyro3MinClimbMps, p.pyro3UntilTiltOn, p.pyro3UntilTiltDeg, p.pyro3UntilMaxDelayS,
+        ),
+        PyroChannelConfig(
+            p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue, p.pyro4MaxTiltDeg, p.pyro4MaxTiltEverDeg,
+            p.pyro4MinHeightM, p.pyro4MinClimbMps, p.pyro4UntilTiltOn, p.pyro4UntilTiltDeg, p.pyro4UntilMaxDelayS,
+        ),
     )
 
     private fun pushGroupFrames(s: DeviceSession, profile: RocketProfile, group: ConfigGroup) {
@@ -1284,23 +1334,26 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 Triple(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
                 Triple(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
             )
-            // The tilt lockouts: config_pyro carries one only for a channel in
+            // The tilts when it fires: config_pyro carries one only for a channel in
             // an ascent mode, so null (never reported) leaves the profile's.
             val rocketTilt =
                 listOf(cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg)
             val profileTilt = listOf(p.pyro1MaxTiltDeg, p.pyro2MaxTiltDeg, p.pyro3MaxTiltDeg, p.pyro4MaxTiltDeg)
+            // The since-launch tilts and the floors (config_pyro_lim).
+            val limits = adoptPyroLimits(p, cfg)
             for (i in 0..3) {
                 // An ascent channel's delay crosses the wire at 2 decimals.
                 val decimals = if (PyroTriggerRule.isAscent(rocketPyro[i].second)) 2 else 1
                 if (profilePyro[i].first != rocketPyro[i].first ||
                     profilePyro[i].second != rocketPyro[i].second ||
                     !same(profilePyro[i].third, rocketPyro[i].third, decimals) ||
-                    (rocketTilt[i] != null && rocketTilt[i] != profileTilt[i])
+                    (rocketTilt[i] != null && rocketTilt[i] != profileTilt[i]) ||
+                    "Pyro ${i + 1}" in limits.changed
                 ) {
                     changed += "Pyro ${i + 1}"
                 }
             }
-            p = p.copy(
+            p = limits.profile.copy(
                 pyro1Enabled = rocketPyro[0].first,
                 pyro1TriggerMode = rocketPyro[0].second,
                 pyro1TriggerValue = rocketPyro[0].third,
@@ -1464,6 +1517,101 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
          * Equal once both sides are rounded to the decimals the value is
          * serialised at in the readback JSON.
          */
+        /**
+         * The ascent channels' since-launch tilts and floors (config_pyro_lim:
+         * "p<n>te", "p<n>h", "p<n>c") into [profile].  Each is taken only
+         * for a channel the rocket has in an ascent mode, and only where it
+         * reports one (a rocket with no ascent channel, or firmware that
+         * predates the frame, does not), else the profile keeps its own.  A
+         * floor that agrees at the wire's 1 decimal keeps the profile's value
+         * (15 m entered as 49 ft is 14.94 m, read back as 14.9).  [changed]
+         * names each channel taken ("Pyro 3"), as [adopt] does.  [adopt] runs
+         * it, and so does the late one-shot when the frame comes after the
+         * connect-time pass.
+         *
+         * Delay until predicted tilt ("p<n>ut", "p<n>um") by the same rule:
+         * "p<n>ut" 0 turns it off and keeps the profile's predicted tilt and
+         * max delay for when it is switched back on; any other value turns
+         * it on with that tilt, and "p<n>um" (2 decimals, as the delay is
+         * compared) as its max delay.  An older rocket that reports neither
+         * leaves the profile's as it is.
+         */
+        public fun adoptPyroLimits(profile: RocketProfile, cfg: RocketConfig): AdoptionResult {
+            val ascent = listOf(cfg.pyro1TriggerMode, cfg.pyro2TriggerMode, cfg.pyro3TriggerMode, cfg.pyro4TriggerMode)
+                .map { PyroTriggerRule.isAscent(it) }
+            fun <T> reported(v: List<T?>): List<T?> = List(4) { i -> v[i]?.takeIf { ascent[i] } }
+            val p = profile
+            val rocketEver = reported(
+                listOf(cfg.pyro1MaxTiltEverDeg, cfg.pyro2MaxTiltEverDeg, cfg.pyro3MaxTiltEverDeg, cfg.pyro4MaxTiltEverDeg),
+            )
+            val profileEver =
+                listOf(p.pyro1MaxTiltEverDeg, p.pyro2MaxTiltEverDeg, p.pyro3MaxTiltEverDeg, p.pyro4MaxTiltEverDeg)
+            val rocketHeight = reported(
+                listOf(cfg.pyro1MinHeightM, cfg.pyro2MinHeightM, cfg.pyro3MinHeightM, cfg.pyro4MinHeightM),
+            )
+            val profileHeight = listOf(p.pyro1MinHeightM, p.pyro2MinHeightM, p.pyro3MinHeightM, p.pyro4MinHeightM)
+            val rocketClimb = reported(
+                listOf(cfg.pyro1MinClimbMps, cfg.pyro2MinClimbMps, cfg.pyro3MinClimbMps, cfg.pyro4MinClimbMps),
+            )
+            val profileClimb =
+                listOf(p.pyro1MinClimbMps, p.pyro2MinClimbMps, p.pyro3MinClimbMps, p.pyro4MinClimbMps)
+            val rocketUntil = reported(
+                listOf(cfg.pyro1UntilTiltDeg, cfg.pyro2UntilTiltDeg, cfg.pyro3UntilTiltDeg, cfg.pyro4UntilTiltDeg),
+            )
+            val rocketUntilMax = reported(
+                listOf(cfg.pyro1UntilMaxDelayS, cfg.pyro2UntilMaxDelayS, cfg.pyro3UntilMaxDelayS, cfg.pyro4UntilMaxDelayS),
+            )
+            val profileUntilOn = listOf(p.pyro1UntilTiltOn, p.pyro2UntilTiltOn, p.pyro3UntilTiltOn, p.pyro4UntilTiltOn)
+            val profileUntil = listOf(p.pyro1UntilTiltDeg, p.pyro2UntilTiltDeg, p.pyro3UntilTiltDeg, p.pyro4UntilTiltDeg)
+            val profileUntilMax =
+                listOf(p.pyro1UntilMaxDelayS, p.pyro2UntilMaxDelayS, p.pyro3UntilMaxDelayS, p.pyro4UntilMaxDelayS)
+            val takeEver = List(4) { i -> rocketEver[i]?.takeIf { it != profileEver[i] } }
+            val takeHeight = List(4) { i -> rocketHeight[i]?.takeIf { !same(profileHeight[i], it, 1) } }
+            val takeClimb = List(4) { i -> rocketClimb[i]?.takeIf { !same(profileClimb[i], it, 1) } }
+            // Delay until: on or off as reported, then (on) its tilt and max delay.
+            val takeUntilOn = List(4) { i -> rocketUntil[i]?.let { it != 0 }?.takeIf { it != profileUntilOn[i] } }
+            val takeUntil = List(4) { i -> rocketUntil[i]?.takeIf { it != 0 && it != profileUntil[i] } }
+            val takeUntilMax = List(4) { i ->
+                rocketUntilMax[i]?.takeIf { rocketUntil[i].let { t -> t != null && t != 0 } }
+                    ?.takeIf { !same(profileUntilMax[i], it, 2) }
+            }
+            val changed = (0..3)
+                .filter { i ->
+                    takeEver[i] != null || takeHeight[i] != null || takeClimb[i] != null ||
+                        takeUntilOn[i] != null || takeUntil[i] != null || takeUntilMax[i] != null
+                }
+                .map { "Pyro ${it + 1}" }
+            return AdoptionResult(
+                profile = p.copy(
+                    pyro1MaxTiltEverDeg = takeEver[0] ?: profileEver[0],
+                    pyro2MaxTiltEverDeg = takeEver[1] ?: profileEver[1],
+                    pyro3MaxTiltEverDeg = takeEver[2] ?: profileEver[2],
+                    pyro4MaxTiltEverDeg = takeEver[3] ?: profileEver[3],
+                    pyro1MinHeightM = takeHeight[0] ?: profileHeight[0],
+                    pyro2MinHeightM = takeHeight[1] ?: profileHeight[1],
+                    pyro3MinHeightM = takeHeight[2] ?: profileHeight[2],
+                    pyro4MinHeightM = takeHeight[3] ?: profileHeight[3],
+                    pyro1MinClimbMps = takeClimb[0] ?: profileClimb[0],
+                    pyro2MinClimbMps = takeClimb[1] ?: profileClimb[1],
+                    pyro3MinClimbMps = takeClimb[2] ?: profileClimb[2],
+                    pyro4MinClimbMps = takeClimb[3] ?: profileClimb[3],
+                    pyro1UntilTiltOn = takeUntilOn[0] ?: profileUntilOn[0],
+                    pyro2UntilTiltOn = takeUntilOn[1] ?: profileUntilOn[1],
+                    pyro3UntilTiltOn = takeUntilOn[2] ?: profileUntilOn[2],
+                    pyro4UntilTiltOn = takeUntilOn[3] ?: profileUntilOn[3],
+                    pyro1UntilTiltDeg = takeUntil[0] ?: profileUntil[0],
+                    pyro2UntilTiltDeg = takeUntil[1] ?: profileUntil[1],
+                    pyro3UntilTiltDeg = takeUntil[2] ?: profileUntil[2],
+                    pyro4UntilTiltDeg = takeUntil[3] ?: profileUntil[3],
+                    pyro1UntilMaxDelayS = takeUntilMax[0] ?: profileUntilMax[0],
+                    pyro2UntilMaxDelayS = takeUntilMax[1] ?: profileUntilMax[1],
+                    pyro3UntilMaxDelayS = takeUntilMax[2] ?: profileUntilMax[2],
+                    pyro4UntilMaxDelayS = takeUntilMax[3] ?: profileUntilMax[3],
+                ),
+                changed = changed,
+            )
+        }
+
         public fun same(a: Float, b: Float, decimals: Int): Boolean =
             quantise(a, decimals) == quantise(b, decimals)
 

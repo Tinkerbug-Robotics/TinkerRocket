@@ -588,13 +588,17 @@ TEST(RocketComputerTypes, GuidanceConfigFrame_Layout) {
 
 TEST(RocketComputerTypes, PyroConfigFrame_Layout) {
     // cmd 34 / PYRO_CONFIG_MSG since the ascent modes: the 24-byte
-    // PyroConfigData, then one tilt lockout byte per channel at 24, so the
-    // 24-byte frame stays a byte-exact prefix.
+    // PyroConfigData, then the tilt when it fires, one byte per channel at
+    // 24, then the rest of the ascent limits at 28 (since-launch tilt, min
+    // height, min climb, delay until), so the 24- and 28-byte frames stay
+    // byte-exact prefixes.
     EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
-    EXPECT_EQ(sizeof(PyroConfigFrame), 28u);
+    EXPECT_EQ(sizeof(PyroAscentLimitsData), 48u);
+    EXPECT_EQ(sizeof(PyroConfigFrame), 76u);
     EXPECT_EQ(offsetof(PyroConfigFrame, config), 0u);
     EXPECT_EQ(offsetof(PyroConfigFrame, ascent), 24u);
-    // Fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 28 + 2 = 46.
+    EXPECT_EQ(offsetof(PyroConfigFrame, limits), 28u);
+    // Fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 76 + 2 = 94.
     EXPECT_LE(10u + 4u + 1u + 1u + sizeof(PyroConfigFrame) + 2u, 96u);
 
     // A 24-byte frame from an older app, as the OC relays it: copied into a
@@ -608,6 +612,14 @@ TEST(RocketComputerTypes, PyroConfigFrame_Layout) {
     EXPECT_EQ(f.config.ch2_enabled, 1u);
     EXPECT_FLOAT_EQ(f.config.ch2_trigger_value, 150.0f);
     for (int i = 0; i < 4; ++i) EXPECT_EQ(f.ascent.max_tilt_deg[i], 0u) << i;
+    // And every ascent limit 0 ("not given": flies as before them).
+    for (int i = 0; i < 4; ++i)
+    {
+        EXPECT_EQ(f.limits.max_tilt_ever_deg[i], 0u) << i;
+        EXPECT_EQ(f.limits.min_height_m[i], 0.0f) << i;
+        EXPECT_EQ(f.limits.min_climb_mps[i], 0.0f) << i;
+        EXPECT_EQ(f.limits.until_tilt_deg[i], 0u) << i;   // delay until off
+    }
 
     // The trigger modes are wire values.
     EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_APOGEE, 0u);
@@ -2360,6 +2372,10 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         MT(IONO_SET_PENDING),
         // #1409: OC-self-emitted supply status record, the 0x70 block's first.
         MT(SUPPLY_STATUS_MSG),
+        // the ascent channels (staging, air start): the flight record's trace
+        // and settings, and the FC's report of the limits it holds (0x71-0x73).
+        MT(PYRO_ASCENT_TRACE_MSG),    MT(PYRO_ASCENT_SETTINGS_MSG),
+        MT(PYRO_ASCENT_REPORT_MSG),
     };
 #undef MT
 
@@ -2425,7 +2441,10 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     //       ionosphere on its own. The 0x80 block is full.
     // 126 = 125 + SUPPLY_STATUS_MSG (0x70, #1409), the OC's supply record,
     //       which opens the 0x70 block.
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 126u)
+    // 129 = 126 + the ascent records: PYRO_ASCENT_TRACE_MSG /
+    //       PYRO_ASCENT_SETTINGS_MSG (0x71/0x72) and PYRO_ASCENT_REPORT_MSG
+    //       (0x73, the FC's report of the ascent limits it holds).
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 129u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }

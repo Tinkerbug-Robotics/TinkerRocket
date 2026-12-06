@@ -22,7 +22,7 @@ Start-of-frame bytes from [`TR_I2C_Interface.h`](https://github.com/Tinkerbug-Ro
 
 ## FC ↔ OC message types
 
-124 codes. The dispatch on both ends is a flat first-match chain, so
+127 codes. The dispatch on both ends is a flat first-match chain, so
 two handlers sharing a value means the second is silently dead — which is why
 this list is CI-enforced for uniqueness.
 
@@ -72,7 +72,7 @@ this list is CI-enforced for uniqueness.
 | `0xCB` | `CAMERA_CONFIG_PENDING` | OC → FC |  |
 | `0xCC` | `CAMERA_CONFIG_MSG` | FC → OC |  |
 | `0xCD` | `PYRO_CONFIG_PENDING` | OC → FC |  |
-| `0xCE` | `PYRO_CONFIG_MSG` | OC → FC | OC→FC: 28-byte PyroConfigFrame (PyroConfigData + ascent tilt lockouts) |
+| `0xCE` | `PYRO_CONFIG_MSG` | OC → FC | OC→FC: 76-byte PyroConfigFrame (PyroConfigData + ascent limits) |
 | `0xCF` | `PYRO_CONT_TEST` | — | momentary arm → read continuity → disarm |
 | `0xD0` | `PYRO_FIRE_TEST` | — | test-fire a pyro channel from app |
 | `0xD1` | `IIS2MDC_MSG` | FC → OC | new-PCB IIS2MDC magnetometer raw frame |
@@ -152,8 +152,11 @@ this list is CI-enforced for uniqueness.
 | `0x8A` | `SDR_ALIGN_CMD_MSG` | OC → FC | OC→FC: 2-byte SdrAlignCmdData payload |
 | `0x8B` | `IONO_SET_PENDING` | OC → FC | OC→FC: PadCalConfigData follows as PAD_CAL_CONFIG_MSG |
 | `0x70` | `SUPPLY_STATUS_MSG` | OC → log | OC→self: 42-byte SupplyStatusData, 1 Hz and on a supply line change, straight to the log |
+| `0x71` | `PYRO_ASCENT_TRACE_MSG` | FC → OC | FC→OC over I2S: 46-byte PyroAscentTraceData, 10 Hz launch to apogee + each phase change |
+| `0x72` | `PYRO_ASCENT_SETTINGS_MSG` | FC → OC | FC→OC over I2S: 93-byte PyroAscentSettingsData, once at launch |
+| `0x73` | `PYRO_ASCENT_REPORT_MSG` | FC → OC | FC→OC over I2S: 49-byte PyroAscentReportData, with each config report |
 
-> 53 of these 124 codes carry no comment in the header,
+> 53 of these 127 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant
@@ -173,7 +176,9 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadContextNav` | 135 |
 | `AccelCalStatusFrame` | 114 |
 | `SdrAlignStatusData` | 111 |
+| `PyroAscentSettingsData` | 93 |
 | `RawGnssEkfData` | 90 |
+| `PyroConfigFrame` | 76 |
 | `RollProfileData` | 76 |
 | `RollProfileData` | 76 |
 | `AccelCalHighGStatus` | 74 |
@@ -186,6 +191,9 @@ that changes size fails the build rather than corrupting a log silently.
 | `NonSensorData` | 52 |
 | `NonSensorData` | 52 |
 | `HighGCalApplyData` | 49 |
+| `PyroAscentReportData` | 49 |
+| `PyroAscentLimitsData` | 48 |
+| `PyroAscentTraceData` | 46 |
 | `RawGnssAttData` | 46 |
 | `GuidanceConfigData` | 45 |
 | `GNSSData` | 42 |
@@ -200,7 +208,6 @@ that changes size fails the build rather than corrupting a log silently.
 | `MagCalStatusData` | 36 |
 | `PadContextAnt` | 33 |
 | `HeadingFitData` | 32 |
-| `PyroConfigFrame` | 28 |
 | `BaseStationStorageStatsData` | 26 |
 | `GnssCheckData` | 24 |
 | `PyroConfigData` | 24 |

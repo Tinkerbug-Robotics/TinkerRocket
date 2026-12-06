@@ -1435,7 +1435,7 @@ def test_an_air_start_the_flight_computer_held_is_a_warning_not_a_time() -> None
     """Pyro 4 set for an air start 1 s after launch, which never fired.
 
     The flight computer holds one when a lockout trips (tilt, height, climb,
-    apogee, a resumed flight). No cell on the card, since it has no time; the
+    apogee, a resumed flight). With no trace record it names them all. No cell on the card, since it has no time; the
     deployment section says what it was set for and warns, naming the
     lockouts, as it warns for a deployment that did not fire.
     """
@@ -1461,7 +1461,8 @@ def test_an_air_start_the_flight_computer_held_is_a_warning_not_a_time() -> None
     assert result.metrics["Pyro 4"] == ("enabled but did not fire "
                                         "(air start, set for 1.00 s after launch; NO continuity)")
     (warning,) = [w for w in result.warnings if w.startswith("Pyro 4")]
-    assert "tilt lockout" in warning and "15 m" in warning and "not connected" in warning
+    # No trace record in this log, so it names every hold; the floors are the user's, so no number.
+    assert "tilt limit" in warning and "min height or climb rate" in warning and "not connected" in warning
 
 
 def test_flight_settings_frame_decodes_every_version() -> None:

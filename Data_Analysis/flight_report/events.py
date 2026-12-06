@@ -143,6 +143,7 @@ _BURNOUT_GAP_CACHE_KEY = "_burnout_gap"
 _EJECTION_CHANNEL_KEY = "_ejection_channel"
 _ASCENT_MODES_KEY = "_ascent_modes"
 _ASCENT_EVENTS_KEY = "_ascent_events"
+_ASCENT_TRACE_KEY = "_ascent_trace"
 
 
 def _flags(recs) -> list:
@@ -443,14 +444,57 @@ def _ascent_burn(t, ax, fired: float) -> tuple[Optional[float], Optional[float]]
     return float(t[lit]), None
 
 
+def ascent_trace(flight) -> dict[int, dict[str, Any]]:
+    """What the flight computer read and decided for each staging or air-start
+    channel, from the log's PyroAscentTrace records (PYRO_ASCENT_TRACE_MSG).
+
+    {channel: {"waited_s" (when delay until began to wait, or None),
+    "decided_s" (the pass it came due or was locked out), "cause"
+    ("delay", "predicted_tilt", "max_delay"; None if never due), "lockout"
+    (None, or the reason it never fired), "tilt_deg", "pred_tilt_deg",
+    "height_m", "climb_mps" (what it read on that pass)}} for each channel
+    the records show as an ascent channel. Seconds since t0. Empty for a log
+    without the records (firmware before them). Cached per flight.
+    """
+    cached = getattr(flight, "__dict__", {}).get(_ASCENT_TRACE_KEY)
+    if cached is not None:
+        return cached
+    out: dict[int, dict[str, Any]] = {}
+    recs = (getattr(flight, "records", None) or {}).get("PyroAscentTrace") or []
+    t0 = getattr(flight, "t0_us", None)
+    if recs and t0 is not None:
+        for r in recs:
+            t = (r["time_us"] - t0) / 1e6
+            for i, ch in enumerate(r["channels"]):
+                if ch["phase"] == "off":
+                    continue
+                e = out.setdefault(i + 1, {"waited_s": None, "decided_s": None, "cause": None,
+                                           "lockout": None, "tilt_deg": None, "pred_tilt_deg": None,
+                                           "height_m": None, "climb_mps": None})
+                if ch["phase"] == "wait_tilt" and e["waited_s"] is None:
+                    e["waited_s"] = t
+                if e["decided_s"] is None and ch["phase"] in ("firing", "fired", "locked_out"):
+                    e.update(decided_s=t, cause=ch["cause"], lockout=ch["lockout"],
+                             tilt_deg=r["tilt_deg"], pred_tilt_deg=r["pred_tilt_deg"],
+                             height_m=r["height_m"], climb_mps=r["climb_mps"])
+                # A channel that came due and was then locked out while it
+                # waited its turn keeps its cause and takes the lockout.
+                elif ch["phase"] == "locked_out" and e["lockout"] is None:
+                    e["lockout"] = ch["lockout"]
+    if hasattr(flight, "__dict__"):
+        flight.__dict__[_ASCENT_TRACE_KEY] = out
+    return out
+
+
 def ascent_events(flight) -> list[dict[str, Any]]:
     """Each channel the flight flew set for staging or air start, in channel order.
 
     {"channel", "mode", "kind" ("staging" or "air start"), "set_s" (its delay),
     "fired" (dated as pyro_fires() dates it, or None: the flight computer held
     it), "lit" and "out" (a motor it lit, from _ascent_burn; None when nothing
-    pushed)}. Seconds since t0. Empty on a flight with no ascent channel.
-    Cached per flight.
+    pushed), "until" (delay until as flown: {"tilt_deg", "max_s"}, or None when
+    off or not logged), "trace" (ascent_trace()'s entry, or None)}. Seconds
+    since t0. Empty on a flight with no ascent channel. Cached per flight.
     """
     cached = flight.__dict__.get(_ASCENT_EVENTS_KEY)
     if cached is not None:
@@ -463,13 +507,19 @@ def ascent_events(flight) -> list[dict[str, Any]]:
         settings, _warnings = from_flight(flight)
         fires = pyro_fires(flight)
         t, _g, ax = _accel_series(flight)
+        flown = ((getattr(flight, "config", None) or {}).get("pyro_ascent_settings") or {}).get("channels")
+        traced = ascent_trace(flight)
         for ch, mode in sorted(modes.items()):
             fired = fires.get(ch)
             lit, burned_out = _ascent_burn(t, ax, fired) if fired is not None else (None, None)
+            until = None
+            if flown and flown[ch - 1].get("until_tilt_deg"):
+                until = {"tilt_deg": flown[ch - 1]["until_tilt_deg"], "max_s": flown[ch - 1]["until_max_s"]}
             out.append({
                 "channel": ch, "mode": mode, "kind": ASCENT_MODES[mode],
                 "set_s": float(settings["pyro"][ch - 1]["value"]),
                 "fired": fired, "lit": lit, "out": burned_out,
+                "until": until, "trace": traced.get(ch),
             })
     flight.__dict__[_ASCENT_EVENTS_KEY] = out
     return out

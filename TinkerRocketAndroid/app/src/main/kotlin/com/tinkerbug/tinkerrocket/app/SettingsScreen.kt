@@ -1127,7 +1127,9 @@ private fun SettingsBody(
         //    mirror, so the dashboard tiles update without a readback. ─────
         PyroChannelSection(
             1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue,
-            active.pyro1MaxTiltDeg, session,
+            active.pyro1MaxTiltDeg, active.pyro1MaxTiltEverDeg,
+            active.pyro1MinHeightM, active.pyro1MinClimbMps,
+            active.pyro1UntilTiltOn, active.pyro1UntilTiltDeg, active.pyro1UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1Enabled = v) }
@@ -1141,10 +1143,37 @@ private fun SettingsBody(
             onTilt = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1MaxTiltDeg = v) }
             },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro1UntilTiltOn = v,
+                        pyro1UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro1UntilMaxDelayS, it.pyro1TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
             2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue,
-            active.pyro2MaxTiltDeg, session,
+            active.pyro2MaxTiltDeg, active.pyro2MaxTiltEverDeg,
+            active.pyro2MinHeightM, active.pyro2MinClimbMps,
+            active.pyro2UntilTiltOn, active.pyro2UntilTiltDeg, active.pyro2UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2Enabled = v) }
@@ -1158,10 +1187,37 @@ private fun SettingsBody(
             onTilt = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2MaxTiltDeg = v) }
             },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro2UntilTiltOn = v,
+                        pyro2UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro2UntilMaxDelayS, it.pyro2TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
             3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue,
-            active.pyro3MaxTiltDeg, session,
+            active.pyro3MaxTiltDeg, active.pyro3MaxTiltEverDeg,
+            active.pyro3MinHeightM, active.pyro3MinClimbMps,
+            active.pyro3UntilTiltOn, active.pyro3UntilTiltDeg, active.pyro3UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3Enabled = v) }
@@ -1175,10 +1231,37 @@ private fun SettingsBody(
             onTilt = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3MaxTiltDeg = v) }
             },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro3UntilTiltOn = v,
+                        pyro3UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro3UntilMaxDelayS, it.pyro3TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
             4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue,
-            active.pyro4MaxTiltDeg, session,
+            active.pyro4MaxTiltDeg, active.pyro4MaxTiltEverDeg,
+            active.pyro4MinHeightM, active.pyro4MinClimbMps,
+            active.pyro4UntilTiltOn, active.pyro4UntilTiltDeg, active.pyro4UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4Enabled = v) }
@@ -1191,6 +1274,31 @@ private fun SettingsBody(
             },
             onTilt = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro4UntilTiltOn = v,
+                        pyro4UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro4UntilMaxDelayS, it.pyro4TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4UntilMaxDelayS = v) }
             },
         )
         Caption(
@@ -1937,8 +2045,11 @@ private val PYRO_TRIGGER_LABELS = listOf(
  * iOS Pyro-tab channel section: Enabled toggle; when enabled, the trigger
  * picker + unit-aware value field (canonical storage: seconds for modes 0, 2
  * and 3, METERS for mode 1 — entered/shown in the display unit, #160) + the
- * iOS explainer caption; for an ascent mode (staging, air start) the tilt
- * lockout too; then the continuity test controls.
+ * iOS explainer caption; for an ascent mode (staging, air start) the two
+ * tilt limits too (since launch, then when it fires), the two floors (min
+ * height, min climb rate) and the "Delay until predicted tilt" toggle with,
+ * while it is on, its predicted tilt and max delay; then the continuity test
+ * controls.
  */
 @Composable
 private fun PyroChannelSection(
@@ -1947,12 +2058,24 @@ private fun PyroChannelSection(
     mode: Int,
     value: Float,
     maxTiltDeg: Int,
+    maxTiltEverDeg: Int,
+    minHeightM: Float,
+    minClimbMps: Float,
+    untilTiltOn: Boolean,
+    untilTiltDeg: Int,
+    untilMaxDelayS: Float,
     session: DeviceSession?,
     onTestFire: ((Int) -> Unit)?,
     onEnabled: (Boolean) -> Unit,
     onMode: (Int) -> Unit,
     onValue: (Float) -> Unit,
     onTilt: (Int) -> Unit,
+    onTiltEver: (Int) -> Unit,
+    onMinHeight: (Float) -> Unit,
+    onMinClimb: (Float) -> Unit,
+    onUntilOn: (Boolean) -> Unit,
+    onUntilTilt: (Int) -> Unit,
+    onUntilMax: (Float) -> Unit,
 ) {
     Section("Pyro Channel $channel") {
         ToggleRow("Enabled", enabled, onChange = onEnabled)
@@ -1981,7 +2104,7 @@ private fun PyroChannelSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NumField(if (isTime) "Delay" else "Altitude", display, Modifier.weight(1f)) { s ->
+                NumField(PyroTriggerRule.valueLabel(mode, untilTiltOn), display, Modifier.weight(1f)) { s ->
                     // #1775: an entry that is not a finite number ("NaN"
                     // parses) leaves the profile value as it is, as an
                     // unparseable one always did. A finite one the rocket
@@ -2006,45 +2129,52 @@ private fun PyroChannelSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Caption(
-                when (mode) {
-                    PyroTriggerRule.MODE_TIME_AFTER_APOGEE -> "Fires this many seconds after apogee."
-                    PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "Fires this many seconds after launch."
-                    PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "Fires this many seconds after the first burnout."
-                    else -> "Fires when the rocket descends through this altitude (AGL)."
-                },
-            )
-            // #1775: red, and the pyro config held back (the syncer's PYRO
-            // push), while this channel's saved trigger is one the rocket
-            // refuses: a channel switched to altitude before its value is set,
-            // or a value typed outside the range.
-            Text(
-                PyroTriggerRule.rangeText(mode, imperial),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (PyroTriggerRule.acceptsValue(mode, value)) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.error,
-            )
+            // The help and the range read as one caption (owner, 2026-12-06),
+            // as on iOS.
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Caption(PyroTriggerRule.triggerHelp(mode, untilTiltOn))
+                // #1775: red, and the pyro config held back (the syncer's PYRO
+                // push), while this channel's saved trigger is one the rocket
+                // refuses: a channel switched to altitude before its value is set,
+                // or a value typed outside the range.
+                Text(
+                    PyroTriggerRule.rangeText(mode, imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsValue(mode, value)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+            }
             if (ascent) {
-                // The tilt lockout, latched: one moment past it after launch
-                // and the channel never fires that flight. Whole degrees; an
-                // entry that is not one stores nothing, and one the rocket
-                // refuses is stored and shown red, as the delay is (#1775).
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NumField(
-                        "Max tilt", maxTiltDeg.toString(), Modifier.weight(1f),
-                        keyboard = KeyboardType.Number,
-                    ) { s ->
-                        PyroTriggerRule.tiltEntry(s)?.let(onTilt)
-                    }
-                    Text(
-                        "°",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                // The two tilt limits, whole degrees. An entry that is not
+                // one stores nothing, and one the rocket refuses is stored
+                // and shown red, as the delay is (#1775): the syncer's PYRO
+                // push sends nothing until both pass.
+                // 1. Since launch, latched: one moment past it after launch
+                //    and the channel never fires that flight. Its range
+                //    starts at the tilt when it fires, as entered.
+                NumField(
+                    "Max tilt since launch (°)", maxTiltEverDeg.toString(), Modifier.fillMaxWidth(),
+                    keyboard = KeyboardType.Number,
+                ) { s ->
+                    PyroTriggerRule.tiltEntry(s)?.let(onTiltEver)
+                }
+                Text(
+                    PyroTriggerRule.tiltEverRangeText(maxTiltDeg),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsTiltEver(maxTiltEverDeg, maxTiltDeg)) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                // 2. When it fires: read when the delay runs out (and while
+                //    the channel waits its turn); over it then, the channel
+                //    never fires that flight.
+                NumField(
+                    "Max tilt when it fires (°)", maxTiltDeg.toString(), Modifier.fillMaxWidth(),
+                    keyboard = KeyboardType.Number,
+                ) { s ->
+                    PyroTriggerRule.tiltEntry(s)?.let(onTilt)
                 }
                 Text(
                     PyroTriggerRule.tiltRangeText(),
@@ -2052,7 +2182,94 @@ private fun PyroChannelSection(
                     color = if (PyroTriggerRule.acceptsTilt(maxTiltDeg)) MaterialTheme.colorScheme.onSurfaceVariant
                             else MaterialTheme.colorScheme.error,
                 )
-                Caption(PyroTriggerRule.ascentExplanation(imperial))
+                // 3, 4. The floors, read when the delay runs out. Stored in
+                // meters and m/s, shown in whole display units; NumField
+                // commits only changed text, so a value left as loaded keeps
+                // the stored one (15 m shown as 49 ft stays 15 m).
+                NumField(
+                    "Min height above pad (${if (imperial) "ft" else "m"})",
+                    PyroTriggerRule.minHeightText(minHeightM, imperial), Modifier.fillMaxWidth(),
+                ) { s ->
+                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinHeight)
+                }
+                Text(
+                    PyroTriggerRule.minHeightRangeText(imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsMinHeight(minHeightM)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                NumField(
+                    "Min climb rate (${if (imperial) "ft/s" else "m/s"})",
+                    PyroTriggerRule.minClimbText(minClimbMps, imperial), Modifier.fillMaxWidth(),
+                ) { s ->
+                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinClimb)
+                }
+                Text(
+                    PyroTriggerRule.minClimbRangeText(imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsMinClimb(minClimbMps)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                // 5. Delay until predicted tilt, off by default: the delay
+                //    becomes the earliest it fires, and from then it waits
+                //    for the predicted tilt, or the max delay. Its two
+                //    fields show only while it is on, and are kept while it
+                //    is off. Each is stored as entered and shown red when
+                //    the rocket refuses it, as the fields above are.
+                ToggleRow("Delay until predicted tilt", untilTiltOn, onChange = onUntilOn)
+                if (untilTiltOn) {
+                    NumField(
+                        "Predicted tilt (°)", untilTiltDeg.toString(), Modifier.fillMaxWidth(),
+                        keyboard = KeyboardType.Number,
+                    ) { s ->
+                        PyroTriggerRule.tiltEntry(s)?.let(onUntilTilt)
+                    }
+                    // The help and the range read as one caption (owner,
+                    // 2026-12-06), as on iOS.
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Caption(PyroTriggerRule.UNTIL_TILT_CAPTION)
+                        // Up to the tilt when it fires, as entered.
+                        Text(
+                            PyroTriggerRule.untilTiltRangeText(maxTiltDeg),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (PyroTriggerRule.acceptsUntilTilt(untilTiltDeg, maxTiltDeg)) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                    // Shown and entered as the Delay is, on the Delay's clock.
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NumField(
+                            "Max delay", String.format(Locale.ROOT, "%.2f", untilMaxDelayS), Modifier.weight(1f),
+                        ) { s ->
+                            PyroTriggerRule.entry(s)?.let(onUntilMax)
+                        }
+                        Text(
+                            if (mode == PyroTriggerRule.MODE_TIME_AFTER_LAUNCH) "s after launch" else "s after burnout",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Caption(PyroTriggerRule.UNTIL_MAX_DELAY_CAPTION)
+                        Text(
+                            PyroTriggerRule.untilMaxDelayRangeText(value),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (PyroTriggerRule.acceptsUntilMaxDelay(untilMaxDelayS, value)) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                }
+                Caption(PyroTriggerRule.ASCENT_EXPLANATION)
             }
         }
         session?.let { PyroTestControls(it, channel, onTestFire) }

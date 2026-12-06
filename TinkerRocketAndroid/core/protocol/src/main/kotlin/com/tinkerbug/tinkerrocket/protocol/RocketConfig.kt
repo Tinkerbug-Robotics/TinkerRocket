@@ -243,16 +243,61 @@ public data class RocketConfig(
     val pyro4TriggerMode: Int = 0,
     val pyro4TriggerValue: Float = 0.0f,
     /**
-     * The ascent channels' tilt lockouts, whole degrees ("p<n>t", config_pyro
-     * only).  The rocket reports one only for a channel in an ascent mode
-     * (2, 3), so null = never reported, and a frame without the key keeps
-     * the value held here: a channel in a recovery mode has no lockout the
-     * rocket reads, and the profile keeps its own.
+     * The ascent channels' max tilt when it fires, whole degrees ("p<n>t",
+     * config_pyro only).  The rocket reports one only for a channel in an
+     * ascent mode (2, 3), so null = never reported, and a frame without the
+     * key keeps the value held here: a channel in a recovery mode has no
+     * tilt limit the rocket reads, and the profile keeps its own.
      */
     val pyro1MaxTiltDeg: Int? = null,           // u8, "p1t"
     val pyro2MaxTiltDeg: Int? = null,
     val pyro3MaxTiltDeg: Int? = null,
     val pyro4MaxTiltDeg: Int? = null,
+    /**
+     * The ascent channels' max tilt since launch, whole degrees ("p<n>te",
+     * config_pyro_lim only): the limit the rocket flies, latched from
+     * launch.  Reported only for a channel in an ascent mode, and only by
+     * firmware that has it, so null = never reported; a frame without the
+     * key keeps the value held here, as for "p<n>t", and a config_pyro frame
+     * never clears it.
+     */
+    val pyro1MaxTiltEverDeg: Int? = null,       // u8, "p1te"
+    val pyro2MaxTiltEverDeg: Int? = null,
+    val pyro3MaxTiltEverDeg: Int? = null,
+    val pyro4MaxTiltEverDeg: Int? = null,
+    /**
+     * The ascent channels' floors ("p<n>h" min height above the pad, m, and
+     * "p<n>c" min climb rate, m/s, each with 1 decimal; config_pyro_lim
+     * only), by the since-launch tilt's rule.
+     */
+    val pyro1MinHeightM: Float? = null,         // "p1h"
+    val pyro2MinHeightM: Float? = null,
+    val pyro3MinHeightM: Float? = null,
+    val pyro4MinHeightM: Float? = null,
+    val pyro1MinClimbMps: Float? = null,        // "p1c"
+    val pyro2MinClimbMps: Float? = null,
+    val pyro3MinClimbMps: Float? = null,
+    val pyro4MinClimbMps: Float? = null,
+    /**
+     * The ascent channels' "Delay until predicted tilt" (config_pyro_lim
+     * only), by the since-launch tilt's rule: "p<n>ut" the predicted tilt,
+     * whole degrees, 0 = off; "p<n>um" its max delay, seconds with 2
+     * decimals, which means something only while "p<n>ut" is not 0.
+     */
+    val pyro1UntilTiltDeg: Int? = null,         // u8, "p1ut"
+    val pyro2UntilTiltDeg: Int? = null,
+    val pyro3UntilTiltDeg: Int? = null,
+    val pyro4UntilTiltDeg: Int? = null,
+    val pyro1UntilMaxDelayS: Float? = null,     // "p1um"
+    val pyro2UntilMaxDelayS: Float? = null,
+    val pyro3UntilMaxDelayS: Float? = null,
+    val pyro4UntilMaxDelayS: Float? = null,
+    /**
+     * Where the last `config_pyro_lim` frame came from ("src", as in
+     * config_pyro), or null when none has come: a rocket with no ascent
+     * channel, or firmware that predates the frame, never sends one.
+     */
+    val pyroLimitsSource: PyroConfigSource? = null,
     // --- #915 config report ---
     // null in all three cases means "this rocket does not report it", which is
     // a real answer the UI shows as unverifiable — never a reason to invent a
@@ -519,6 +564,27 @@ public data class ConfigMessage(
             pyro2MaxTiltDeg = previous?.pyro2MaxTiltDeg,
             pyro3MaxTiltDeg = previous?.pyro3MaxTiltDeg,
             pyro4MaxTiltDeg = previous?.pyro4MaxTiltDeg,
+            pyro1MaxTiltEverDeg = previous?.pyro1MaxTiltEverDeg,
+            pyro2MaxTiltEverDeg = previous?.pyro2MaxTiltEverDeg,
+            pyro3MaxTiltEverDeg = previous?.pyro3MaxTiltEverDeg,
+            pyro4MaxTiltEverDeg = previous?.pyro4MaxTiltEverDeg,
+            pyro1MinHeightM = previous?.pyro1MinHeightM,
+            pyro2MinHeightM = previous?.pyro2MinHeightM,
+            pyro3MinHeightM = previous?.pyro3MinHeightM,
+            pyro4MinHeightM = previous?.pyro4MinHeightM,
+            pyro1MinClimbMps = previous?.pyro1MinClimbMps,
+            pyro2MinClimbMps = previous?.pyro2MinClimbMps,
+            pyro3MinClimbMps = previous?.pyro3MinClimbMps,
+            pyro4MinClimbMps = previous?.pyro4MinClimbMps,
+            pyro1UntilTiltDeg = previous?.pyro1UntilTiltDeg,
+            pyro2UntilTiltDeg = previous?.pyro2UntilTiltDeg,
+            pyro3UntilTiltDeg = previous?.pyro3UntilTiltDeg,
+            pyro4UntilTiltDeg = previous?.pyro4UntilTiltDeg,
+            pyro1UntilMaxDelayS = previous?.pyro1UntilMaxDelayS,
+            pyro2UntilMaxDelayS = previous?.pyro2UntilMaxDelayS,
+            pyro3UntilMaxDelayS = previous?.pyro3UntilMaxDelayS,
+            pyro4UntilMaxDelayS = previous?.pyro4UntilMaxDelayS,
+            pyroLimitsSource = previous?.pyroLimitsSource,
             pyroSource = previous?.pyroSource ?: d.pyroSource,                       // #1231
             pyroStoredOnFlightComputer = previous?.pyroStoredOnFlightComputer,
             // #915: the config report rides its own frames, so a `config`
@@ -597,8 +663,9 @@ public data class ConfigPyroMessage(
     val p4e: Boolean? = null,
     val p4m: Long? = null,
     val p4v: Float? = null,
-    /** The tilt lockouts, `"p<n>t"`: sent only for a channel in an ascent
-     *  mode (staging / air start), whose `"p<n>v"` then has 2 decimals. */
+    /** The max tilts when it fires, `"p<n>t"`: sent only for a channel in an
+     *  ascent mode (staging / air start), whose `"p<n>v"` then has 2
+     *  decimals. */
     val p1t: Long? = null,
     val p2t: Long? = null,
     val p3t: Long? = null,
@@ -616,9 +683,10 @@ public data class ConfigPyroMessage(
      * Port of the iOS `"type":"config_pyro"` handler: base is [previous] (or
      * a fresh default when no config exists yet), pyro fields overridden only
      * where present.  Modes are clamped to u8 (iOS traps — see NOTES).  A
-     * tilt lockout, too; one the frame does not carry (a recovery channel's,
-     * or an out computer's that predates the ascent modes) keeps the value
-     * held, never 0.
+     * tilt when it fires, too; one the frame does not carry (a recovery
+     * channel's, or an out computer's that predates the ascent modes) keeps
+     * the value held, never 0.  The since-launch tilts and the floors ride
+     * [ConfigPyroLimMessage], and this frame leaves them as they are.
      */
     public fun applyTo(previous: RocketConfig?): RocketConfig {
         val base = previous ?: RocketConfig()
@@ -679,6 +747,104 @@ public data class ConfigPyroMessage(
             fnv = JsonBridging.nsBool(json, "fnv"),
             camt = JsonBridging.nsInt(json, "camt"),
             camsrc = JsonBridging.nsString(json, "camsrc"),
+        )
+    }
+}
+
+/**
+ * Parsed `"type":"config_pyro_lim"` readback: the ascent channels' limits
+ * that do not fit `config_pyro` (already 243 bytes at its longest, and these
+ * keys would take it past what some BLE links carry), sent by the out
+ * computer right after it.  `"p<n>te"` the max tilt since launch (whole
+ * degrees), `"p<n>h"` the min height above the pad (m) and `"p<n>c"` the min
+ * climb rate (m/s), both 1 decimal; `"p<n>ut"` the "Delay until predicted
+ * tilt" predicted tilt (whole degrees, 0 = off) and `"p<n>um"` its max delay
+ * (s, 2 decimals; read only when `"p<n>ut"` is not 0); `"src"` as in
+ * config_pyro.
+ *
+ * It carries only the channels in an ascent mode, and comes only when one
+ * is and the source knows the limits: a rocket with no ascent channel, or
+ * firmware that predates the frame, never sends it, and the fields stay
+ * null ("not reported").  [applyTo] edits only these fields: a key the frame
+ * does not carry keeps the value held, as config_pyro's "p<n>t" does.
+ */
+public data class ConfigPyroLimMessage(
+    val p1te: Long? = null,
+    val p2te: Long? = null,
+    val p3te: Long? = null,
+    val p4te: Long? = null,
+    val p1h: Float? = null,
+    val p2h: Float? = null,
+    val p3h: Float? = null,
+    val p4h: Float? = null,
+    val p1c: Float? = null,
+    val p2c: Float? = null,
+    val p3c: Float? = null,
+    val p4c: Float? = null,
+    val p1ut: Long? = null,
+    val p2ut: Long? = null,
+    val p3ut: Long? = null,
+    val p4ut: Long? = null,
+    val p1um: Float? = null,
+    val p2um: Float? = null,
+    val p3um: Float? = null,
+    val p4um: Float? = null,
+    val src: String? = null,
+) {
+    public fun applyTo(previous: RocketConfig?): RocketConfig {
+        val base = previous ?: RocketConfig()
+        fun tilt(v: Long?, current: Int?): Int? = v?.coerceIn(0, 0xFF)?.toInt() ?: current
+        return base.copy(
+            pyro1MaxTiltEverDeg = tilt(p1te, base.pyro1MaxTiltEverDeg),
+            pyro2MaxTiltEverDeg = tilt(p2te, base.pyro2MaxTiltEverDeg),
+            pyro3MaxTiltEverDeg = tilt(p3te, base.pyro3MaxTiltEverDeg),
+            pyro4MaxTiltEverDeg = tilt(p4te, base.pyro4MaxTiltEverDeg),
+            pyro1MinHeightM = p1h ?: base.pyro1MinHeightM,
+            pyro2MinHeightM = p2h ?: base.pyro2MinHeightM,
+            pyro3MinHeightM = p3h ?: base.pyro3MinHeightM,
+            pyro4MinHeightM = p4h ?: base.pyro4MinHeightM,
+            pyro1MinClimbMps = p1c ?: base.pyro1MinClimbMps,
+            pyro2MinClimbMps = p2c ?: base.pyro2MinClimbMps,
+            pyro3MinClimbMps = p3c ?: base.pyro3MinClimbMps,
+            pyro4MinClimbMps = p4c ?: base.pyro4MinClimbMps,
+            pyro1UntilTiltDeg = tilt(p1ut, base.pyro1UntilTiltDeg),
+            pyro2UntilTiltDeg = tilt(p2ut, base.pyro2UntilTiltDeg),
+            pyro3UntilTiltDeg = tilt(p3ut, base.pyro3UntilTiltDeg),
+            pyro4UntilTiltDeg = tilt(p4ut, base.pyro4UntilTiltDeg),
+            pyro1UntilMaxDelayS = p1um ?: base.pyro1UntilMaxDelayS,
+            pyro2UntilMaxDelayS = p2um ?: base.pyro2UntilMaxDelayS,
+            pyro3UntilMaxDelayS = p3um ?: base.pyro3UntilMaxDelayS,
+            pyro4UntilMaxDelayS = p4um ?: base.pyro4UntilMaxDelayS,
+            pyroLimitsSource = PyroConfigSource.fromWire(src),
+        )
+    }
+
+    public companion object {
+        /** Field extraction; never fails (each key individually optional). */
+        public fun parse(json: JsonObject): ConfigPyroLimMessage = ConfigPyroLimMessage(
+            p1te = JsonBridging.nsInt(json, "p1te"),
+            p2te = JsonBridging.nsInt(json, "p2te"),
+            p3te = JsonBridging.nsInt(json, "p3te"),
+            p4te = JsonBridging.nsInt(json, "p4te"),
+            p1h = JsonBridging.parseFloatIos(json, "p1h"),
+            p2h = JsonBridging.parseFloatIos(json, "p2h"),
+            p3h = JsonBridging.parseFloatIos(json, "p3h"),
+            p4h = JsonBridging.parseFloatIos(json, "p4h"),
+            p1c = JsonBridging.parseFloatIos(json, "p1c"),
+            p2c = JsonBridging.parseFloatIos(json, "p2c"),
+            p3c = JsonBridging.parseFloatIos(json, "p3c"),
+            p4c = JsonBridging.parseFloatIos(json, "p4c"),
+            p1ut = JsonBridging.nsInt(json, "p1ut"),
+            p2ut = JsonBridging.nsInt(json, "p2ut"),
+            p3ut = JsonBridging.nsInt(json, "p3ut"),
+            p4ut = JsonBridging.nsInt(json, "p4ut"),
+            // A max delay that is not a finite number is not one: the value
+            // held stays, so none is ever stored as NaN.
+            p1um = JsonBridging.parseFloatIos(json, "p1um")?.takeIf { it.isFinite() },
+            p2um = JsonBridging.parseFloatIos(json, "p2um")?.takeIf { it.isFinite() },
+            p3um = JsonBridging.parseFloatIos(json, "p3um")?.takeIf { it.isFinite() },
+            p4um = JsonBridging.parseFloatIos(json, "p4um")?.takeIf { it.isFinite() },
+            src = JsonBridging.nsString(json, "src"),
         )
     }
 }
