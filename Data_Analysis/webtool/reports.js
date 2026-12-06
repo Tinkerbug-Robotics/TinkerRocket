@@ -4,8 +4,8 @@
    does. Only for reports made here, by our own template from the flyer's own
    files: the frame they render in is same-origin with this page (see the
    iframe's comment in index.html), which is acceptable for our own output and
-   never for someone else's. A public log's reports are shown from the
-   publishing flyer's own GitHub Pages origin instead — see logui.js. */
+   never for someone else's. Another flyer's public report is served by the
+   service worker under a sandbox header instead — see accountReportUrl. */
 
 // Registered once, best-effort. Everything still works without it except the 3D
 // globe — see sw.js for why a blob: URL cannot render one.
@@ -75,26 +75,14 @@ export async function showLocalReport(body, stem, { frame, open, download }) {
   return !!served;
 }
 
-/* Where this tool's service worker serves another flyer's report, sandboxed
-   to an opaque origin by its response header (see the end of sw.js), or null
-   when no worker that knows the route is in front of the page: a private
-   window, or the first moments after an update while the old worker still
-   answers. The caller then falls back to a srcdoc frame, which has no globe
-   and no tab of its own but is just as safe. `raw` points the worker at a
-   local stand-in for raw.githubusercontent.com, and only works on localhost. */
-export async function publicReportUrl(login, path, raw) {
-  if (!(await publicRouteReady(1))) return null;
-  const url = new URL(
-    `public-report/${encodeURIComponent(login)}/${path.split("/").map(encodeURIComponent).join("/")}`,
-    location.href);
-  if (raw) url.searchParams.set("raw", raw);
-  return url.toString();
-}
-
-/* The same for a report in a TinkerRocket account's public log, served by
-   the worker from the account's file bucket under the same sandbox header.
-   `cloud` points the worker at a local stand-in (dev/mock_supabase.py), and
-   only works on localhost. */
+/* Where this tool's service worker serves another flyer's public report,
+   fetched from their account's file bucket and sandboxed to an opaque origin
+   by its response header (see the end of sw.js), or null when no worker that
+   knows the route is in front of the page: a private window, or the first
+   moments after an update while the old worker still answers. The caller then
+   falls back to a srcdoc frame, which has no globe and no tab of its own but
+   is just as safe. `cloud` points the worker at a local stand-in
+   (dev/mock_supabase.py), and only works on localhost. */
 export async function accountReportUrl(owner, id, cloud) {
   if (!(await publicRouteReady(2))) return null;
   const url = new URL(`account-report/${encodeURIComponent(owner)}/${encodeURIComponent(id)}/report.html`, location.href);
@@ -102,8 +90,8 @@ export async function accountReportUrl(owner, id, cloud) {
   return url.toString();
 }
 
-/* The routes the worker in front of the page serves, as a number: 1 serves
-   GitHub logs' reports, 2 accounts' too. 0 when there is none. */
+/* The routes the worker in front of the page serves, as a number: 2 serves
+   accounts' reports. 0 when there is none. */
 async function pingPublicRoute() {
   try {
     const ping = await fetch("public-report/ping", { cache: "no-store" });
