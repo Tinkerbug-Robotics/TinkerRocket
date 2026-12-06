@@ -92,6 +92,7 @@ bool UartModemBackend::begin(const Config& cfg, float freq_mhz, uint8_t sf,
 {
     cfg_ = cfg;
     debug_ = debug;
+    modem_status_watch::reset(status_watch_);   // #1709: a new link
     // Seed the cached radio params with the host's DESIRED config before we
     // know whether a modem is attached. If begin() times out (daughterboard
     // absent/unpowered at boot) but the modem shows up later, its BOOT frame
@@ -271,6 +272,15 @@ bool UartModemBackend::pushConfig(float freq_mhz, uint8_t sf, float bw_khz,
               (cfg_.syncword_private ? CFG_FLAG_SYNCWORD_PRIVATE : 0);
     d.start_rx = start_rx ? 1 : 0;
 
+    // #1709: the STATUS that arrives in this wait is the ack, judged below;
+    // the status watch leaves it alone.  Cleared on every return.
+    struct InPush
+    {
+        bool& flag;
+        explicit InPush(bool& f) : flag(f) { flag = true; }
+        ~InPush() { flag = false; }
+    } in_push(in_push_);
+
     const uint32_t status_before = status_rx_count_;
     if (!link_.sendFrame(MSG_SET_CONFIG, reinterpret_cast<uint8_t*>(&d),
                          sizeof(d)))
@@ -338,6 +348,7 @@ bool UartModemBackend::pushConfig(float freq_mhz, uint8_t sf, float bw_khz,
             // Any successful push satisfies a pending post-BOOT re-push —
             // e.g. a host-driven reconfigure() racing the BOOT handler.
             config_repush_pending_ = false;
+            modem_status_watch::onConfigApplied(status_watch_);   // #1709
             return true;
         }
         vTaskDelay(1);
@@ -458,6 +469,37 @@ void UartModemBackend::onFrame(uint8_t type, const uint8_t* payload, size_t len)
             // Adopt link-health counters the host can't see locally
             stats_.rx_crc_fail = last_status_.rx_crc_fail;
             stats_.tx_watchdog_fires = last_status_.tx_watchdog_fires;
+
+            // #1709: a reboot whose one BOOT frame was lost, or a modem off
+            // the config (modem_status_watch.h).  The frequency and SF are
+            // compared only when they can be: not as pushConfig()'s ack, not
+            // in a scan, not with a re-push already queued.
+            const auto act = modem_status_watch::onStatus(
+                status_watch_,
+                modem_status_watch::Reply{last_status_.uptime_ms,
+                                          last_status_.current_freq_mhz,
+                                          last_status_.current_sf},
+                modem_status_watch::Want{cfg_freq_mhz_, cfg_sf_},
+                millis(),
+                /*comparable=*/began_ && !in_push_ && !scan_active_ &&
+                    !config_repush_pending_);
+            if (act == modem_status_watch::Action::Rebooted)
+            {
+                ESP_LOGW(TAG, "modem uptime %lu ms: it rebooted and its BOOT "
+                              "never arrived — re-pushing radio config (#1709)",
+                         (unsigned long)last_status_.uptime_ms);
+                onModemRebooted();
+            }
+            else if (act == modem_status_watch::Action::Repush)
+            {
+                ESP_LOGW(TAG, "modem on %.3f MHz SF%u, not the configured "
+                              "%.3f MHz SF%u, two polls running — re-pushing "
+                              "radio config (#1709)",
+                         (double)last_status_.current_freq_mhz,
+                         (unsigned)last_status_.current_sf,
+                         (double)cfg_freq_mhz_, (unsigned)cfg_sf_);
+                config_repush_pending_ = true;
+            }
             break;
         }
 
@@ -505,18 +547,9 @@ void UartModemBackend::onFrame(uint8_t type, const uint8_t* payload, size_t len)
                 // re-enter link_.poll() mid-chunk.
                 ESP_LOGW(TAG, "modem %s — re-pushing radio config",
                          was_alive ? "REBOOTED" : "hot-joined");
-                if (tx_in_flight_)
-                {
-                    tx_in_flight_ = false;
-                    stats_.tx_fail++;
-                }
-                if (scan_active_)
-                {
-                    scan_active_ = false;
-                    scan_done_ = true;
-                    scan_count_ = 0;
-                }
-                config_repush_pending_ = true;
+                onModemRebooted();
+                // #1709: its uptime restarts; that is this reboot, not another.
+                modem_status_watch::reset(status_watch_);
             }
             break;
         }
@@ -534,6 +567,71 @@ void UartModemBackend::onFrame(uint8_t type, const uint8_t* payload, size_t len)
 // ---------------------------------------------------------------------------
 // IRadioLink surface
 // ---------------------------------------------------------------------------
+
+void UartModemBackend::onModemRebooted()
+{
+    if (tx_in_flight_)
+    {
+        tx_in_flight_ = false;
+        stats_.tx_fail++;
+    }
+    if (scan_active_)
+    {
+        scan_active_ = false;
+        scan_done_ = true;
+        scan_count_ = 0;
+    }
+    config_repush_pending_ = true;
+}
+
+// #1709: a modem that hung without rebooting answered nothing for
+// kMissedPollsToCycle polls, while modem_alive_ stayed true and the re-attach
+// never ran (only a failed begin() armed it).  Drop the rail the way
+// failClosed() does and let serviceReattach() bring it back: its probe needs
+// an IDENTITY reply, then queues the durable re-push.  Telemetry was already
+// lost; this costs the rail's 5 s off and the boot.  A host with no power pin
+// cannot cycle it, and only says so.
+void UartModemBackend::powerCycleSilentModem(uint32_t now_ms)
+{
+    if (cfg_.act_pin < 0)
+    {
+        if (!silent_no_act_logged_)
+        {
+            ESP_LOGE(TAG, "modem answered no STATUS for %u polls and this "
+                          "host has no power pin to cycle it (#1709)",
+                     (unsigned)modem_status_watch::kMissedPollsToCycle);
+            silent_no_act_logged_ = true;
+        }
+        return;
+    }
+    ESP_LOGE(TAG, "modem answered no STATUS for %u polls (%lu s) — "
+                  "power-cycling it (#1709)",
+             (unsigned)modem_status_watch::kMissedPollsToCycle,
+             (unsigned long)(modem_status_watch::kMissedPollsToCycle *
+                             STATUS_POLL_MS / 1000));
+    if (tx_in_flight_)
+    {
+        tx_in_flight_ = false;
+        stats_.transmitting = false;
+        stats_.tx_fail++;
+    }
+    if (scan_active_)
+    {
+        scan_active_ = false;
+        scan_done_ = true;
+        scan_count_ = 0;
+    }
+    modem_alive_           = false;
+    began_                 = false;
+    stats_.enabled         = false;
+    config_repush_pending_ = false;   // the re-attach queues its own
+    // #700: park before the rail goes, as every other rail drop.
+    railDown(cfg_.act_pin);
+    reattach_attempts_   = 0;
+    reattach_backoff_ms_ = 0;
+    reattach_state_      = Reattach::Off;
+    armReattach(now_ms);
+}
 
 void UartModemBackend::armReattach(uint32_t now_ms)
 {
@@ -641,6 +739,7 @@ void UartModemBackend::serviceReattach(uint32_t now_ms)
                 config_repush_pending_ = true;
                 repush_retry_at_ms_    = now_ms;
                 reattach_state_        = Reattach::Off;
+                modem_status_watch::reset(status_watch_);   // #1709: a new link
                 // Reset the backoff so a LATER arm starts at REATTACH_FIRST_MS
                 // again rather than inheriting this failure's interval.
                 reattach_attempts_     = 0;
@@ -749,9 +848,18 @@ void UartModemBackend::service()
     // rx_crc_fail), and polling keeps the getStats() mirror fresh instead
     // of frozen at the last SET_CONFIG ack. ~8 B up / 60 B down every 2 s
     // is noise next to telemetry.
+    //
+    // #1709: each reply is judged in onFrame(), and a run of unanswered polls
+    // means a modem that hung without rebooting: power-cycle it.
     if (modem_alive_ && (int32_t)(millis() - status_poll_at_ms_) >= 0)
     {
         status_poll_at_ms_ = millis() + STATUS_POLL_MS;
+        if (modem_status_watch::onPoll(status_watch_) ==
+            modem_status_watch::Action::PowerCycle)
+        {
+            powerCycleSilentModem(millis());
+            return;
+        }
         (void)link_.sendFrame(MSG_GET_STATUS, nullptr, 0);
     }
 
@@ -904,6 +1012,9 @@ bool UartModemBackend::hopToFrequencyMHz(float freq_mhz)
         return false;
     }
     cfg_freq_mhz_ = freq_mhz;
+    // #1709: a STATUS answering a poll sent before this hop reports the old
+    // channel; not a mismatch.
+    modem_status_watch::onHop(status_watch_);
     return true;
 }
 
