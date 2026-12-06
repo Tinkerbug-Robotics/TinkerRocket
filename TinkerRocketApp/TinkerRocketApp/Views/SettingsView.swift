@@ -514,7 +514,7 @@ private struct SettingsContent: View {
                 // The profile's saved copies; what the board holds is under
                 // Calibration (#1629).
                 summaryRow("Mag cal in profile", p.magCal == nil ? "Not saved" : "Saved")
-                summaryRow("Sensor cal in profile", p.sensorCal == nil ? "Not saved" : "Saved")
+                summaryRow("Gyro cal in profile", p.sensorCal == nil ? "Not saved" : "Saved")
             }
         }
 
@@ -1052,25 +1052,6 @@ private struct SettingsContent: View {
                 Text("Tumble the rocket to measure its magnetic offset. Saved with these settings and sent on connect.")
                     .font(.caption).foregroundColor(.secondary)
 
-                // Pad calibration (#1600 phase 5): the gyro/accel window plus the
-                // GNSS pad survey and the broadcast ionosphere. A screen of its
-                // own because the rocket reports progress once a second; it opens
-                // without a rocket too, to show the ionosphere the phone holds.
-                NavigationLink {
-                    PadCalibrationView(device: device)
-                        .onDisappear { device.requestCalibrationStatus() }
-                } label: {
-                    HStack {
-                        Label("Pad Calibration", systemImage: "gyroscope")
-                        Spacer()
-                        if let s = device.padCalStatus, s.state == .running {
-                            Text("\(s.calProgress)%").foregroundColor(.secondary)
-                        }
-                    }
-                }
-                Text("Keep the rocket still on the pad. Gyro and accel calibration takes about 10 s; the GNSS survey runs until launch.")
-                    .font(.caption).foregroundColor(.secondary)
-
                 // Six-face accelerometer calibration (#1629): an offset stored on
                 // the flight computer itself, which only this screen writes -- it
                 // is in no rocket profile and no connect-time sync. Gated like
@@ -1079,10 +1060,32 @@ private struct SettingsContent: View {
                     AccelCalibrationView(device: device)
                         .onDisappear { device.requestCalibrationStatus() }
                 } label: {
-                    Label("Accelerometer Calibration (Six Faces)", systemImage: "cube")
+                    Label("Accelerometer Calibration", systemImage: "cube")
                 }
                 .disabled(!canCalibrate)
-                Text("Measures the accelerometer's offset with the board on each of its six faces. Once per flight computer; stored on the board.")
+                Text("Set the board on each of its six faces to measure the accelerometer's offset. Once per flight computer; stored on the board.")
+                    .font(.caption).foregroundColor(.secondary)
+
+                // Gyro calibration: the firmware's pad calibration (#1600 phase
+                // 5, command 75). Its window measures the gyro's offset and, in
+                // the same samples, the high-g's offset against the low-g; the
+                // rocket also restarts its GNSS pad survey. Named for the gyro,
+                // the part only it calibrates. A screen of its own because the
+                // rocket reports progress once a second; it opens without a
+                // rocket too, to show the ionosphere the phone holds.
+                NavigationLink {
+                    PadCalibrationView(device: device)
+                        .onDisappear { device.requestCalibrationStatus() }
+                } label: {
+                    HStack {
+                        Label("Gyro Calibration", systemImage: "gyroscope")
+                        Spacer()
+                        if let s = device.padCalStatus, s.state == .running {
+                            Text("\(s.calProgress)%").foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Text("Keep the rocket still on the pad for about 10 s to measure the gyro's offset. Run it before each flight.")
                     .font(.caption).foregroundColor(.secondary)
 
                 if !canCalibrate {
@@ -2484,8 +2487,8 @@ private struct BoardCalibrationRows: View {
     var body: some View {
         let cal = device.calibration
         row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-        row("Accelerometer (six faces)", cal.accel, BoardCalibration.rowText(cal.accel))
-        row("Gyro (pad calibration)", cal.gyro, BoardCalibration.rowText(cal.gyro))
+        row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
+        row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
         // A refinement, not a need: never orange.
         row("High-g alignment", cal.highGAligned == true ? true : nil,
             BoardCalibration.highGRowText(cal.highGAligned))

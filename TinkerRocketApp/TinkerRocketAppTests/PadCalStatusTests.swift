@@ -231,7 +231,7 @@ final class PadCalStatusTests: XCTestCase {
 
     func testTheWindowsOutcomes() {
         // 1003 mg = 0x03EB, the golden's
-        XCTAssertEqual(patched([4: 2]).gyroAccelText, "Gyro & accel calibrated (1.003 g)")
+        XCTAssertEqual(patched([4: 2]).gyroAccelText, "Gyro calibrated (1.003 g)")
         // 870 mg = 0x0366
         XCTAssertEqual(patched([4: 3, 6: 0x66, 7: 0x03]).gyroAccelText,
                        "Rejected (gravity 0.87 g): keep the rocket still and try again. The previous calibration stays.")
@@ -240,7 +240,7 @@ final class PadCalStatusTests: XCTestCase {
                        "Rejected: keep the rocket still and try again. The previous calibration stays.")
         XCTAssertEqual(patched([4: 4]).gyroAccelText,
                        "Not run: the rocket is not on the pad (or a sim is running)")
-        XCTAssertEqual(patched([4: 0]).gyroAccelText, "No pad calibration since the rocket powered up")
+        XCTAssertEqual(patched([4: 0]).gyroAccelText, "No gyro calibration since the rocket powered up")
     }
 
     func testAWindowMoreThan3PercentOffGravityIsWarnedAbout() {

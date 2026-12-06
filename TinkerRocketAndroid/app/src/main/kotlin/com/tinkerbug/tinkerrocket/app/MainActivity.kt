@@ -364,6 +364,10 @@ class MainActivity : ComponentActivity() {
                                             // #1629: and at the dashboard's six-face
                                             // accelerometer calibration, the same way.
                                             onOpenAccelCal = { tab = 0; openTool("accelcal") },
+                                            // ...and the other two, so Settings lists all
+                                            // three calibrations as iOS does.
+                                            onOpenMagCal = { tab = 0; openTool("magcal") },
+                                            onOpenGyroCal = { tab = 0; openTool("sensorcal") },
                                             // #1650: a direct link's Test Pyro Channel.
                                             onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
                                             onOpenReverseDriftCast = openReverseDriftCast,

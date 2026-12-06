@@ -2,8 +2,10 @@
 //  PadCalibrationView.swift
 //  TinkerRocketApp
 //
-//  Pad calibration (#1600 phase 5), opened from Settings → General →
-//  Calibration; it replaces "Gyro & Accel Calibration". One button starts it:
+//  Gyro calibration: the firmware's pad calibration (#1600 phase 5), opened
+//  from Settings → General → Calibration as "Gyro Calibration" (it was "Pad
+//  Calibration", and "Gyro & Accel Calibration" before that; the six-face
+//  screen is the accelerometer's calibration). One button starts it:
 //  command 75 with the broadcast ionosphere the phone holds. The flight
 //  computer runs the gyro/accel window command 21 always ran, stores the
 //  ionosphere for the raw-GNSS filter and restarts its GNSS pad survey.
@@ -65,16 +67,16 @@ struct PadCalibrationView: View {
                 gyroAccelSection(s)
                 if s.runsRawGnss { gnssSection(s) }
             } else if start != .idle {
-                Section("Gyro & Accel") {
+                Section("Gyro") {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text(start == .legacy ? "Calibrating gyro & accel (about 10 s)…" : "Starting…")
+                        Text(start == .legacy ? "Calibrating the gyro (about 10 s)…" : "Starting…")
                     }
                 }
             }
             phoneSection
         }
-        .navigationTitle("Pad Calibration")
+        .navigationTitle("Gyro Calibration")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             ionosphere.refreshIfStale()
@@ -120,7 +122,7 @@ struct PadCalibrationView: View {
                 }
             }
             .disabled(busy || !canRun)
-            Text("Set the rocket on the pad and keep it still for about 10 s. The GNSS survey runs until launch.")
+            Text("Set the rocket on the pad and keep it still for about 10 s.")
                 .font(.caption).foregroundColor(.secondary)
             if !canRun {
                 Label(device.isBaseStation
@@ -137,12 +139,12 @@ struct PadCalibrationView: View {
         case .fetchingIonosphere: return "Getting the ionosphere…"
         case .sent: return "Starting…"
         case .legacy: return "Calibrating…"
-        case .idle: return status?.state == .running ? "Calibrating…" : "Start Pad Calibration"
+        case .idle: return status?.state == .running ? "Calibrating…" : "Start Gyro Calibration"
         }
     }
 
     private func gyroAccelSection(_ s: PadCalStatus) -> some View {
-        Section("Gyro & Accel") {
+        Section {
             if start == .fetchingIonosphere || start == .sent {
                 // Not the last calibration's result while this one starts.
                 HStack(spacing: 10) {
@@ -160,11 +162,15 @@ struct PadCalibrationView: View {
                     Text(warning).font(.caption).foregroundColor(.orange)
                 }
             }
+        } header: {
+            Text("Gyro")
+        } footer: {
+            Text(PadCalStatus.windowFooter)
         }
     }
 
     private func gnssSection(_ s: PadCalStatus) -> some View {
-        Section("GNSS Pad Survey") {
+        Section {
             if s.padMismatch {
                 Label(PadCalStatus.padMismatchText, systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
@@ -172,6 +178,10 @@ struct PadCalibrationView: View {
             ForEach(s.gnssRows) { row in
                 LabeledContent(row.label, value: row.value)
             }
+        } header: {
+            Text("GNSS Pad Survey")
+        } footer: {
+            Text(PadCalStatus.surveyFooter)
         }
     }
 

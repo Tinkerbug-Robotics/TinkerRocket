@@ -53,8 +53,9 @@ import java.time.ZoneId
 import java.util.Locale
 
 /**
- * Pad calibration (#1600 phase 5; #1059 before it) — the port of iOS
- * OnPadCalibrationView, on the dashboard's Tools row beside mag cal.  One
+ * Gyro calibration: the firmware's pad calibration (#1600 phase 5; #1059
+ * before it) — the port of iOS PadCalibrationView, on the dashboard's Tools
+ * row as "Gyro cal" after mag and accel cal, and in Settings → Calibration.  One
  * tap runs the flight computer's gyro + high-g calibration, restarts its
  * GNSS pad survey, and hands it the day's broadcast ionosphere for the
  * raw-GNSS filter.
@@ -160,13 +161,13 @@ fun SensorCalScreen(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Dashboard") }
-            Text("Pad Calibration", style = MaterialTheme.typography.titleLarge)
+            Text("Gyro Calibration", style = MaterialTheme.typography.titleLarge)
         }
 
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Set the rocket on the pad and keep it still for about 10 s. The GNSS survey runs until launch.",
+                    "Set the rocket on the pad and keep it still for about 10 s.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -186,7 +187,7 @@ fun SensorCalScreen(
                             },
                         )
                     } else {
-                        Text("Start pad calibration")
+                        Text("Start gyro calibration")
                     }
                 }
                 when {
@@ -245,7 +246,7 @@ private fun GyroAccelCard(s: PadCalStatus, starting: Boolean, answer: SensorCalR
     val tr = TrTheme.colors
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Gyro & accel", style = MaterialTheme.typography.titleMedium)
+            Text("Gyro", style = MaterialTheme.typography.titleMedium)
             when {
                 starting -> {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -273,13 +274,18 @@ private fun GyroAccelCard(s: PadCalStatus, starting: Boolean, answer: SensorCalR
                     )
                 }
             }
+            Text(
+                PadCalReadout.WINDOW_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             when (answer) {
                 is SensorCalRun.Answered ->
                     if (answer.status.valid) {
                         SavedCal(answer.status, answer.saved)
                     } else {
                         Text(
-                            "The rocket holds no gyro & accel calibration.",
+                            "The rocket holds no gyro calibration.",
                             style = MaterialTheme.typography.bodySmall,
                             color = tr.statusWarn,
                         )
@@ -305,6 +311,11 @@ private fun GnssCard(s: PadCalStatus) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("GNSS pad survey", style = MaterialTheme.typography.titleMedium)
             PadCalReadout.gnss(s).forEach { ReadoutText(it) }
+            Text(
+                PadCalReadout.SURVEY_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

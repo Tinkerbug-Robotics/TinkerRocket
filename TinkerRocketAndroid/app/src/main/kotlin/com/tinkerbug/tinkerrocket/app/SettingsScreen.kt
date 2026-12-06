@@ -112,6 +112,10 @@ fun SettingsScreen(
     // #1629: opens the dashboard's six-face accelerometer calibration, the
     // way onOpenFirmware opens its Firmware tool; null leaves the entry out.
     onOpenAccelCal: (() -> Unit)? = null,
+    // And the dashboard's magnetometer and gyro calibrations, so Settings lists
+    // all three as iOS does; null leaves each entry out.
+    onOpenMagCal: (() -> Unit)? = null,
+    onOpenGyroCal: (() -> Unit)? = null,
     // #1650: opens the dashboard's test-fire screen for a pyro channel; null
     // leaves the Test Pyro Channel button out.
     onOpenPyroTest: ((Int) -> Unit)? = null,
@@ -144,7 +148,8 @@ fun SettingsScreen(
         // connected board's, and this set is not the one it flies.
         session = if (offline) null else session,
         preflight = preflight, network = network, knownDevices = knownDevices,
-        onOpenFirmware = onOpenFirmware, onOpenAccelCal = onOpenAccelCal, onOpenPyroTest = onOpenPyroTest,
+        onOpenFirmware = onOpenFirmware, onOpenAccelCal = onOpenAccelCal,
+        onOpenMagCal = onOpenMagCal, onOpenGyroCal = onOpenGyroCal, onOpenPyroTest = onOpenPyroTest,
         settingsId = settingsId, offline = offline, onBack = onBack,
         onOpenReverseDriftCast = onOpenReverseDriftCast,
     )
@@ -161,6 +166,8 @@ private fun SettingsBody(
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
     onOpenFirmware: (() -> Unit)?,
     onOpenAccelCal: (() -> Unit)?,
+    onOpenMagCal: (() -> Unit)?,
+    onOpenGyroCal: (() -> Unit)?,
     onOpenPyroTest: ((Int) -> Unit)?,
     settingsId: java.util.UUID?,
     offline: Boolean,
@@ -521,7 +528,7 @@ private fun SettingsBody(
                     // The profile's saved copies; what the board holds is
                     // under Calibration (#1629).
                     SummaryRow("Mag cal in profile", if (active.magCal == null) "Not saved" else "Saved")
-                    SummaryRow("Sensor cal in profile", if (active.sensorCal == null) "Not saved" else "Saved")
+                    SummaryRow("Gyro cal in profile", if (active.sensorCal == null) "Not saved" else "Saved")
                 }
             }
 
@@ -590,29 +597,41 @@ private fun SettingsBody(
 
         // ── Calibration (#1629) ──────────────────────────────────────────
         // What THIS flight computer holds, read from the board (never the
-        // profile), then the six-face accelerometer calibration, worded and
-        // gated as in iOS SettingsView's Calibration section (the rocket
-        // itself, connected and powered). The screen itself is a dashboard
-        // tool beside the mag and pad calibrations; this opens it. The offset
-        // is the board's own (stored on the flight computer), so it is no
-        // profile field and nothing pushes it on connect.
+        // profile), then the three calibrations in iOS SettingsView's order
+        // and words: magnetometer, accelerometer (six faces), gyro (the
+        // firmware's pad calibration). Each screen is a dashboard tool; these
+        // open them. The magnetometer and accelerometer are gated as on iOS
+        // (the rocket itself, connected and powered); the gyro screen opens
+        // regardless and says why it cannot run.
         if (session != null && !session.isBaseStation) Section("Calibration") {
             BoardCalibrationRows(session)
+            val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
+                connected, session.isBaseStation, powerOn,
+            )
+            if (onOpenMagCal != null) {
+                OutlinedButton(onClick = onOpenMagCal, enabled = canCalibrate) {
+                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY)
+                }
+                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY_CAPTION)
+            }
             if (onOpenAccelCal != null) {
-                val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
-                    connected, session.isBaseStation, powerOn,
-                )
                 OutlinedButton(onClick = onOpenAccelCal, enabled = canCalibrate) {
                     Text(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY)
                 }
                 Caption(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_CAPTION)
-                if (!canCalibrate) {
-                    Text(
-                        com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
-                    )
+            }
+            if (onOpenGyroCal != null) {
+                OutlinedButton(onClick = onOpenGyroCal) {
+                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY)
                 }
+                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY_CAPTION)
+            }
+            if ((onOpenMagCal != null || onOpenAccelCal != null) && !canCalibrate) {
+                Text(
+                    com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+                )
             }
         }
 
@@ -1374,9 +1393,9 @@ internal fun RocketSyncSection(
         fleetScope.launch { syncer.importRocketCalIntoActiveProfile(System.currentTimeMillis()) }
     })
     // #1059: the sensor cal can be imported now, like the mag cal above.
-    // Running one is the dashboard's Pad calibration tool (#1600 phase 5),
+    // Running one is the dashboard's Gyro cal tool (#1600 phase 5),
     // which saves its result to the active profile itself.
-    CalBanner("Sensor cal", sensorAdvisory, onImport = {
+    CalBanner("Gyro cal", sensorAdvisory, onImport = {
         fleetScope.launch { syncer.importRocketSensorCalIntoActiveProfile(System.currentTimeMillis()) }
     })
     // Only once the board's set is bound: before that there is nothing that
@@ -1546,8 +1565,8 @@ private fun BoardCalibrationRows(session: DeviceSession) {
         }
     }
     row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-    row("Accelerometer (six faces)", cal.accel, BoardCalibration.rowText(cal.accel))
-    row("Gyro (pad calibration)", cal.gyro, BoardCalibration.rowText(cal.gyro))
+    row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
+    row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
     // A refinement, not a need: never orange.
     row(
         "High-g alignment",

@@ -125,7 +125,7 @@ nonisolated struct PadCalStatus: Equatable {
     }
 }
 
-// MARK: - What the pad calibration screen says
+// MARK: - What the gyro calibration screen says
 //
 // Worded as Android's PadCalReadout words it, so the two apps tell an operator
 // the same thing.
@@ -139,6 +139,14 @@ nonisolated extension PadCalStatus {
         var id: String { label }
     }
 
+    /// What else the same 10 s does, under the gyro's result.
+    static let windowFooter =
+        "The same 10 s also measures the high-g accelerometer's offset against the main one."
+
+    /// Under the GNSS block: the survey restarts with each gyro calibration.
+    static let surveyFooter =
+        "Starts again with each gyro calibration and runs until launch, so calibrate on the pad."
+
     static let padMismatchText =
         "Receiver's fix disagrees with its raw measurements — pad corrections off"
 
@@ -147,11 +155,11 @@ nonisolated extension PadCalStatus {
     var gyroAccelText: String {
         switch state {
         case .idle?:
-            return "No pad calibration since the rocket powered up"
+            return "No gyro calibration since the rocket powered up"
         case .running?:
             return "Calibrating, \(calProgress) % — keep the rocket still"
         case .done?:
-            return "Gyro & accel calibrated"
+            return "Gyro calibrated"
                 + (calGravityMg > 0 ? " (\(Self.gravity(calGravityMg, decimals: 3)))" : "")
         case .rejected?:
             // A window that timed out or saw no samples is rejected with no

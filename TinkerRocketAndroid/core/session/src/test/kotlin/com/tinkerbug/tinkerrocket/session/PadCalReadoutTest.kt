@@ -38,11 +38,11 @@ class PadCalReadoutTest {
     @Test
     fun theGyroAndAccelLineForEachState() {
         assertEquals(
-            Line("Gyro & accel: calibrating, 42 % — keep the rocket still"),
+            Line("Calibrating, 42 % — keep the rocket still"),
             PadCalReadout.gyroAccel(status()),
         )
         assertEquals(
-            Line("Gyro & accel calibrated (1.003 g)", Tone.OK),
+            Line("Gyro calibrated (1.003 g)", Tone.OK),
             PadCalReadout.gyroAccel(status(PadCalState.DONE, 100)),
         )
         assertEquals(
@@ -63,7 +63,7 @@ class PadCalReadoutTest {
             PadCalReadout.gyroAccel(status(PadCalState.REFUSED, 0, calGravityMg = 0)),
         )
         assertEquals(
-            "Gyro & accel: no pad calibration since the rocket powered up",
+            "No gyro calibration since the rocket powered up",
             PadCalReadout.gyroAccel(status(PadCalState.IDLE, 0, calGravityMg = 0)).text,
         )
     }
