@@ -2203,6 +2203,8 @@ static constexpr uint8_t PCN_IONO        = 0x08;  // it held a broadcast ionosph
 static constexpr uint8_t PCN_DECLINATION = 0x10;  // its seed carried a declination and field size
 static constexpr uint8_t PCN_PRIMARY     = 0x20;  // it was the navigation filter (TR_RAW_GNSS_PRIMARY)
 static constexpr uint8_t PCN_MID_EPOCH   = 0x40;  // its state held part of an epoch (epoch_*)
+static constexpr uint8_t PCN_EARTH_RATE  = 0x80;  // it modelled the Earth's rotation (#1529): its gyro bias is
+                                                  // without the Earth's rate (a log without it: with)
 // epoch_stage: how far the epoch's work had gone. Its clock step goes in
 // first, then its measurements one at a time, then (bench carrier fuse mode
 // only) its carrier rates; the close after that changes no state.

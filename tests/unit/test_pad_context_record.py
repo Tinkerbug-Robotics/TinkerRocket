@@ -429,6 +429,9 @@ def test_decode_where_the_state_was_in_its_epoch():
     old = pfd.decode_pad_context(nav())
     assert old["state_time_us"] is None and old["mid_epoch"] is None and old["epoch_stage"] is None
     assert old["filter_time_us"] == 5_123_456 and old["clk_bias_m"] == 12345.678
+    # #1529: whether the filter modelled the Earth's rotation (its gyro bias is then without the Earth's rate)
+    assert not n["earth_rate"] and not old["earth_rate"]
+    assert pfd.decode_pad_context(nav_k6(flags=0xAF))["earth_rate"]
     # one byte short of either: not decoded
     assert pfd.decode_pad_context(nav_k6()[:-1]) is None
     # a launch joins the same either way

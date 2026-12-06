@@ -559,7 +559,14 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   `lever_arm_b_m`) and spinning body (`sim_roll_*`, `sim_windup_k`) are the ones asked for (`--lever-arm`,
   `--lever-arm-b`; `--roll`, `--windup-k`, `--gyro-clip-dps`, `--gyro-scale-ppm`, `--roll-axis-tilt-deg`, as
   `sim_events.py` takes them); otherwise, or with `--force-events`, it is made again. A file is named by flight and
-  pattern alone, so give each roll profile its own `--events-dir` (its truth turns with it).
+  pattern alone, so give each roll profile its own `--events-dir` (its truth turns with it). The Earth's rotation
+  counts too (`META sim_earth_rate`, below): a file from before #1529 has none and is made again.
+- **The Earth's rotation on the simulated IMU (#1529).** The sim's 6-DOF flies a flat Earth that does not turn; a real
+  IMU on the same path also reads the Earth's rate (gyro) and the Coriolis force 2 W_ie x v (accelerometer), and the
+  raw filter takes both off (`--earth-rate`, above). `sim_events.py` puts them on the I rows by default (META
+  `sim_earth_rate 1`; a pickle whose sim already had them, cfg `imu_earth_rate`, is not given them twice), and
+  `sim_grid.py`'s events files with it. `sim_grid.py --earth-rate 0` flies the grid as before: the IMU without them
+  (`sim_events.py --earth-rate 0`) and the filter without the model (raw_replay `--earth-rate 0`).
 - **`sim_tables.py OUT [--against OTHER_OUT]`** writes `OUT/tables.md` and `OUT/verdict.json`: first what the runs
   assume (the guard's wiring, the 20 Hz fixes, the P1/G6 placeholders -- the 30 ms hand-over, the 500 Hz EKF
   tick, the 1 kHz loop, no epoch slicing without `--fc-unit-us` -- the port lags as a sensitivity sweep, and the
@@ -873,6 +880,13 @@ measurements or a barometer sample were fused within X s; 0 the old rule, from t
 `--descent-imu-free 1` (or `--fw-defaults`) and, on an RF-rig events file, the V10's apogee call (`--apogee-call-s`,
 the rig run's console): without them the replay flies the IMU-coupled descent the image does not.
 
+`--earth-rate 0|1` models the Earth's rotation in the raw filter or not (RawGnssEKFParams::earth_rate, #1529: Coriolis
+and the transport rate in the velocity, the Earth's and the transport rate off the gyro). Every receiver's flight
+safeguards turn it on, so a `--receiver` replay has it unless told 0. A start from a log's own state (its S line)
+takes the Earth's rate out of the logged gyro bias where the log's filter did not model it: its pad context's
+`PCN_EARTH_RATE` flag says so, and a log without a pad context is taken to be from before; `--seed-wb-still 0|1`
+says it instead. A cold start's seed is a still gyro's mean, which always holds the rate.
+
 `--imu-tick-mean` gives each IMU tick the mean specific force over the tick before it, as the filter integrates a
 sample. Without it each tick carries its instant's, so each of a thrust curve's 0.1 s steps reaches the filter one
 tick (2 ms) early: the hotshot's boost then gathers -a x 2 ms of vertical velocity (-0.68 m/s at burnout, GNSS or
@@ -949,7 +963,10 @@ Beside it:
   (`scenarios/sim_<flight>_sensors.csv.gz`) as an events file on one MCU clock by GPS time (sim_events.py's I, B and
   M conventions; the frames' host stamps mapped to GPS time by the 0xE5s' lower envelope, plus `--latency-ms`, a
   stand-in for the receiver's and the UART's delay, replayed with `--px-latency-ms` at the same; raw_replay takes
-  these stamps as they are, not as frames' last bytes); `--static` for a still capture (a level, still IMU).
+  these stamps as they are, not as frames' last bytes); `--static` for a still capture (a level, still IMU). The
+  sensors CSV's flat Earth gets the Earth's rate and the Coriolis force on its IMU (#1529: `--earth-rate auto`, when
+  its header says "no earth rate", as `sim_flight_3d.py`'s does; a static capture when `--pad-lla` gives its
+  latitude; `add` or `none` decides instead; META `sim_earth_rate`).
 - `px_score.py`: the phases pad, boost, coast, apogee +-2 s and descent against the sim's truth (scorelib), for harness
   runs, a V9 rig run's on-board `[REPLAY-NAV]` (`--onboard NAME=fc_console.txt`) and the PX1105R's own fix
   (`--capture`).

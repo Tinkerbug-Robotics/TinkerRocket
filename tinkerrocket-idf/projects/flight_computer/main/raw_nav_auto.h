@@ -156,6 +156,7 @@ public:
     TR_NAV_RAW(rebaseRestoreHeight)
     TR_NAV_RAW(restartFromLastGood)
     TR_NAV_RAW(restorePending)
+    TR_NAV_RAW(setEarthRate)       // #1529
     TR_NAV_RAW(setHoldLastGood)
     TR_NAV_BOTH(setMagCalibration)   // #1788: GpsInsEKF takes it too
     TR_NAV_RAW(setMagCurrent)

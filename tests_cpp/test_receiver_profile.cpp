@@ -144,6 +144,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.p0_clk_drift, b.p0_clk_drift);
     EXPECT_EQ(a.p0_isb, b.p0_isb);
     EXPECT_EQ(a.gravity_wgs84, b.gravity_wgs84);
+    EXPECT_EQ(a.earth_rate, b.earth_rate);
     EXPECT_EQ(a.hist_spacing_s, b.hist_spacing_s);
     EXPECT_EQ(a.att_exact, b.att_exact);
     EXPECT_EQ(a.imu_free_acc_psd, b.imu_free_acc_psd);
@@ -498,6 +499,10 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
     EXPECT_FALSE(mo.ekf.gravity_wgs84);
     // #1767: the coast release is every receiver's, the mosaic's included
     EXPECT_EQ(mo.vert_coast_release_s, 1.0);
+    // #1529: and the Earth's rotation
+    EXPECT_TRUE(mo.ekf.earth_rate);
+    EXPECT_TRUE(px.ekf.earth_rate);
+    EXPECT_TRUE(sd.ekf.earth_rate);
     EXPECT_EQ(px.vert_coast_release_s, 1.0);
     EXPECT_EQ(sd.vert_coast_release_s, 1.0);
 }
@@ -691,6 +696,10 @@ TEST(ReceiverProfile, TheSdrImagesSafeguardsAreTheMosaicsLessTheWindupAndTheChan
     EXPECT_TRUE(s.dv_imu_free_off);
     EXPECT_EQ(m.windup_k, 0.99);
     EXPECT_EQ(s.windup_k, 0.0);
+    // the Earth's rotation, every image's (#1529); off unless an image sets it
+    EXPECT_FALSE(d.ekf.earth_rate);
+    EXPECT_TRUE(m.ekf.earth_rate);
+    EXPECT_TRUE(s.ekf.earth_rate);
     // and WGS84 normal gravity, which the mosaic's and the Beetle's do not fly
     EXPECT_FALSE(d.ekf.gravity_wgs84);
     EXPECT_FALSE(m.ekf.gravity_wgs84);
@@ -936,6 +945,7 @@ TEST(ReceiverProfile, ARefusalsLetInIsKeptInTime)
 void takeFlightSafeguards(RawGnssShadow::Config& r, const RawGnssShadow::Config& b)
 {
     r.vert_coast_release_s = b.vert_coast_release_s;   // #1767
+    r.ekf.earth_rate = b.ekf.earth_rate;               // #1529
     r.dv_check = b.dv_check;
     r.dv_window_s = b.dv_window_s;
     r.dv_window_restart = b.dv_window_restart;

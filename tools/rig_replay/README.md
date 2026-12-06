@@ -42,6 +42,10 @@ For how it works, see "The rig replay" in [docs/plans/1600-realtime-raw-gnss.md]
    python3 tools/sim_replay_blob.py $COCOM_SDR/scenarios/sim_rp5_0829_sensors.csv.gz \
        $COCOM_SDR/scenarios/real_sim_rp5_0829_sky3d_pad180.json /abs/path/sim_replay.bin
    ```
+   A `sim_flight_3d.py` CSV flies a flat Earth that does not turn (its header says "no earth rate"), so the file's IMU
+   gets the Earth's rate and the Coriolis force at the pad's latitude, as a real IMU reads them and the raw filter
+   takes them off (#1529; `--earth-rate auto`, the default). A `signalsim_sensors.py` CSV has both already and is
+   written as it is; `--earth-rate add` or `none` decides it instead.
 2. **Build the replay image** (bench only). Then revert `dependencies.lock`.
    ```
    cd tinkerrocket-idf/projects/flight_computer

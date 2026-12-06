@@ -211,6 +211,13 @@ public:
     // ---------------------------------------------------- configuration
 
     void setShockGateSettle(uint32_t settle_us) { shock_settle_us_ = settle_us; }
+    // The raw filter models the Earth's rotation (its Config::ekf.earth_rate,
+    // #1529): the forward takes the Earth's and the transport rate off the
+    // gyro and adds the Coriolis and transport terms to the velocity, as the
+    // filter's step does, and a start's gyro mean goes over marked as a
+    // still gyro's (ShadowSeed::gyro_bias_still), which the filter takes the
+    // Earth's rate out of
+    void setEarthRate(bool on) { earth_rate_ = on; }
     // The raw filter rolls through a railed gyro (its Config::roll, the
     // board's ROLL_THROUGH_RAIL): its roll's ticks are carried forward at its
     // roll rate, not held
@@ -238,6 +245,7 @@ public:
         start_wb_[0] = (float)imu.gyro_x * kDeg2Rad;
         start_wb_[1] = (float)imu.gyro_y * kDeg2Rad;
         start_wb_[2] = (float)imu.gyro_z * kDeg2Rad;
+        start_wb_still_ = true;   // the Earth's rate in it
         start_q_[0] = 1.0f;
         start_q_[1] = start_q_[2] = start_q_[3] = 0.0f;
         restore_pending_ = false;
@@ -338,6 +346,7 @@ public:
             start_vel_[i] = s.vel_ned_mps[i];
             start_wb_[i] = s.gyro_bias[i];
         }
+        start_wb_still_ = false;   // the raw filter's own (getState)
         for (int i = 0; i < 4; ++i)
             start_q_[i] = s.quat[i];
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
@@ -361,6 +370,7 @@ public:
             s.vel_ned[i] = start_vel_[i];
             s.gyro_bias[i] = start_wb_[i];
         }
+        s.gyro_bias_still = start_wb_still_ ? 1 : 0;
         for (int i = 0; i < 4; ++i)
             s.quat[i] = start_q_[i];
         s.declination_rad = decl_rad_;
@@ -447,6 +457,7 @@ public:
             start_wb_[i] = wb[i];
             start_ab_[i] = ab[i];
         }
+        start_wb_still_ = false;
         for (int i = 0; i < 4; ++i)
             start_q_[i] = q[i];
         has_start_ab_ = true;
@@ -559,9 +570,14 @@ public:
         // latest through the next reboot -- keeps the restored biases.
         if (!nav_.running)
         {
+            // a start's still mean as the filter would take it (setState
+            // hands it back as the filter's own)
+            float e[3] = {0.0f, 0.0f, 0.0f};
+            if (start_wb_still_ && earth_rate_)
+                earthRateBody(start_q_, start_lla_[0], e);
             for (int i = 0; i < 3; ++i)
             {
-                s.gyro_bias[i] = start_wb_[i];
+                s.gyro_bias[i] = start_wb_[i] - e[i];
                 if (has_start_ab_)
                     s.accel_bias[i] = start_ab_[i];
             }
@@ -731,8 +747,18 @@ private:
         const double d = std::fabs(1.0 - 0.0066943799901 * s * s);
         const double rew = 6378137.0 / std::sqrt(d);
         const double rns = 6378137.0 * (1.0 - 0.0066943799901) / (d * std::sqrt(d));
+        const double c = std::cos(nav_.lla[0]);
         inv_rn_ = 1.0 / (rns + nav_.lla[2]);
-        inv_re_cos_ = 1.0 / ((rew + nav_.lla[2]) * std::cos(nav_.lla[0]));
+        inv_re_cos_ = 1.0 / ((rew + nav_.lla[2]) * c);
+        if (earth_rate_)
+        {
+            // and the Earth's rate (NED) and the transport rate's factors there
+            er_ie_[0] = (float)(kOmegaE * c);
+            er_ie_[2] = (float)(-kOmegaE * s);
+            er_ire_ = (float)(inv_re_cos_ * c);    // 1 / (R_E + h)
+            er_irn_ = (float)inv_rn_;              // 1 / (R_N + h)
+            er_itan_ = (float)(inv_re_cos_ * s);   // tan(lat) / (R_E + h)
+        }
         // the ticks after its time, oldest first: none kept that far back
         // means a gap the forward would skip over -- read it as published
         int k = 0;
@@ -753,7 +779,10 @@ private:
     // with the force turned by half the tick's rotation, #1626 E6); the
     // attitude is then turned by the rate over the tick (a rotation vector,
     // exact for a constant rate); the velocity, then the position from it.
-    // A tick the shock gate holds turns by no rate (#1626 N9).
+    // A tick the shock gate holds turns by no rate (#1626 N9). With the
+    // Earth's rotation (setEarthRate, #1529) the attitude turns by the gyro's
+    // rate less the rate NED turns at, and the velocity takes the Coriolis
+    // and transport terms, as the filter's step.
     void forwardTick(const Tick& k)
     {
         const float dt = (float)(int32_t)(k.t_us - fwd_t_us_) * 1.0e-6f;
@@ -782,12 +811,32 @@ private:
             if (rt && (nav_.roll_through & gnss_raw::kNavRollNoseOnly))
                 f0[1] = f0[2] = 0.0f;
         }
+        // the Earth's rotation (setEarthRate): the rate NED turns at,
+        // W_ie + W_en, off the gyro's (none through a hold), and the
+        // velocity's Coriolis and transport rate, 2 W_ie + W_en
+        float cvv[3] = {0.0f, 0.0f, 0.0f};
+        if (earth_rate_)
+        {
+            const float en[3] = {fwd_v_[1] * er_ire_, -fwd_v_[0] * er_irn_, -fwd_v_[1] * er_itan_};
+            const float w_in[3] = {er_ie_[0] + en[0], en[1], er_ie_[2] + en[2]};
+            for (int i = 0; i < 3; ++i)
+            {
+                th[i] -= (M[i][0] * w_in[0] + M[i][1] * w_in[1] + M[i][2] * w_in[2]) * wdt;
+                cvv[i] = 2.0f * er_ie_[i] + en[i];
+            }
+        }
         f[0] = f0[0] + 0.5f * (th[1] * f0[2] - th[2] * f0[1]);
         f[1] = f0[1] + 0.5f * (th[2] * f0[0] - th[0] * f0[2]);
         f[2] = f0[2] + 0.5f * (th[0] * f0[1] - th[1] * f0[0]);
         for (int i = 0; i < 3; ++i)
             a[i] = M[0][i] * f[0] + M[1][i] * f[1] + M[2][i] * f[2];
         a[2] += kGravity;
+        if (earth_rate_)
+        {
+            a[0] -= cvv[1] * fwd_v_[2] - cvv[2] * fwd_v_[1];
+            a[1] -= cvv[2] * fwd_v_[0] - cvv[0] * fwd_v_[2];
+            a[2] -= cvv[0] * fwd_v_[1] - cvv[1] * fwd_v_[0];
+        }
         const float ang = std::sqrt(th[0] * th[0] + th[1] * th[1] + th[2] * th[2]);
         float dq[4];
         if (ang > 1e-8f)
@@ -824,6 +873,20 @@ private:
     // of this below 10 km: under 2 cm/s over the longest forward (kTicks,
     // 0.29 s), which each state the filter publishes starts again from.
     static constexpr float kGravity = 9.807f;
+    // The Earth's rate, rad/s (WGS84; TR_RawGnssEKFGeometry.h kOmegaE)
+    static constexpr double kOmegaE = 7.2921151467e-5;
+
+    // The Earth's rate in the body at attitude q (body -> NED) and latitude
+    // lat, rad: what a still gyro reads of it (TR_RawGnssEKF::earthRateBody)
+    static void earthRateBody(const float q[4], double lat, float out[3])
+    {
+        const float w = q[0], x = q[1], y = q[2], z = q[3];
+        const float wn = (float)(kOmegaE * std::cos(lat)), wd = (float)(-kOmegaE * std::sin(lat));
+        // NED -> body's north and down columns
+        out[0] = (1.0f - 2.0f * (y * y + z * z)) * wn + 2.0f * (x * z - w * y) * wd;
+        out[1] = 2.0f * (x * y - w * z) * wn + 2.0f * (y * z + w * x) * wd;
+        out[2] = 2.0f * (x * z + w * y) * wn + (1.0f - 2.0f * (x * x + y * y)) * wd;
+    }
 
     gnss_raw::ShadowLink* link_ = nullptr;
     gnss_raw::ShadowNav nav_ = {};
@@ -840,6 +903,11 @@ private:
     float    fwd_v_[3] = {};
     float    fwd_q_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     double   inv_rn_ = 0.0, inv_re_cos_ = 0.0;
+    // the Earth's rotation (setEarthRate): W_ie (NED) at the published state,
+    // and 1 / (R_E + h), 1 / (R_N + h), tan(lat) / (R_E + h) for W_en
+    bool     earth_rate_ = false;
+    float    er_ie_[3] = {};
+    float    er_ire_ = 0.0f, er_irn_ = 0.0f, er_itan_ = 0.0f;
     uint32_t fwd_short_ = 0;
     uint32_t now_us_ = 0;
     // the shock gate (#1190, #1626 N9)
@@ -855,6 +923,7 @@ private:
     float    start_vel_[3] = {};
     float    start_q_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     float    start_wb_[3] = {};
+    bool     start_wb_still_ = false;   // start_wb_ is a still gyro's mean (init), not a raw filter's bias
     uint8_t  start_gen_ = 0;
     bool     restore_pending_ = false;
     // the magnetometer

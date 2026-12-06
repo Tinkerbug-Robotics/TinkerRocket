@@ -594,3 +594,50 @@ TEST(RawNavAdapterMosaic, ItSaysRunningOnlyWhileTheFilterPublishesFreshStates)
     held.refresh(1200000);
     EXPECT_TRUE(held.running());    // it runs again
 }
+
+// the start's gyro mean in a snapshot (#1529): kDegR, deg -> rad
+namespace
+{
+constexpr double kDegR = 3.14159265358979323846 / 180.0;
+}
+
+TEST(RawNavAdapterMosaic, AStartsStillMeanIsSnapshottedAsTheRawFiltersBias)
+{
+    // #1529: a snapshot taken before the raw filter runs holds the start's
+    // gyro mean as the filter would take it, the Earth's rate out, since a
+    // restore hands it back as the filter's own; off, the mean as it was
+    for (bool er : {false, true})
+    {
+        SCOPED_TRACE(er ? "earth_rate on" : "off");
+        RawNavAdapter ekf;
+        ekf.setEarthRate(er);
+        EkfIMUData imu;
+        imu.gyro_x = 0.1;
+        imu.gyro_y = -0.2;
+        imu.gyro_z = 0.3;                         // deg/s
+        EkfGNSSDataLLA gnss;
+        gnss.lat_rad = 38.0 * kDegR;
+        gnss.lon_rad = -106.0 * kDegR;
+        gnss.alt_m = 1400.0;
+        ekf.init(imu, gnss, EkfMagData());
+        const float q[4] = {0.70710678f, 0.0f, 0.70710678f, 0.0f};   // nose up, heading north
+        ekf.setQuaternion(q[0], q[1], q[2], q[3]);
+        EkfStateSnapshot snap;
+        ekf.getState(snap);
+        // nose up at heading north: the Earth's rate is -Omega sin(lat) along the nose, Omega cos(lat) down
+        // the body's z (body z = NED north, body x = up)
+        const double om = 7.2921151467e-5, lat = 38.0 * kDegR;
+        const double e[3] = {er ? om * std::sin(lat) : 0.0, 0.0, er ? om * std::cos(lat) : 0.0};
+        EXPECT_NEAR(snap.gyro_bias[0], 0.1 * kDegR - e[0], 1e-9);
+        EXPECT_NEAR(snap.gyro_bias[1], -0.2 * kDegR - e[1], 1e-9);
+        EXPECT_NEAR(snap.gyro_bias[2], 0.3 * kDegR - e[2], 1e-9);
+        RawNavAdapter after;
+        after.setEarthRate(er);
+        after.setState(snap);
+        ShadowSeed s{};
+        after.startSeed(s);
+        EXPECT_EQ(s.gyro_bias_still, 0);
+        for (int i = 0; i < 3; ++i)
+            EXPECT_EQ(s.gyro_bias[i], snap.gyro_bias[i]) << i;
+    }
+}

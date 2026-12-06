@@ -5,7 +5,9 @@ Turns one of E0's drogue flights (a tinkerrocket-sim pickle with the drogue spli
 truth_phases.json) into what the V8/V9's flight computer would be handed, for raw_replay_mosaic's cold start and
 its four-voter quorum:
 
-  I  the EKF ticks: every second 1 kHz row (EKF_DECIMATION 2), body FRD, m/s^2 and rad/s;
+  I  the EKF ticks: every second 1 kHz row (EKF_DECIMATION 2), body FRD, m/s^2 and rad/s, with the Earth's rotation
+     (#1529: the gyro reads the Earth's rate and the accelerometer the Coriolis force 2 W_ie x v at the pad's latitude;
+     the sim's 6-DOF flies a flat Earth that does not turn; --earth-rate 0: the readings as that flat Earth gives them);
   B  the barometer at 500 Hz, as pressure on META ground_pressure_pa (optionally behind a pneumatic lag);
   M  the magnetometer at 100 Hz: the truth's field in the body, 0.3 uT of noise (the no-magnetometer arm runs the
      same file with --mag-flags 0);
@@ -243,7 +245,22 @@ def map_prn(prn):
 
 # ------------------------------------------------------------------ the flight
 
+def earth_rotation_imu(lat_deg, C_n2b, v_ned):
+    """What the Earth's rotation adds to an IMU's readings on a trajectory given against the Earth (#1529), each row's
+    in the body (FRD): the accelerometer's Coriolis force 2 W_ie x v (the force that holds the path over the turning
+    ground) and the gyro's Earth's rate; C_n2b NED -> body (N x 3 x 3), v_ned m/s. The NED frame at the pad is fixed to
+    the Earth, so there is no transport rate: the filter takes its own off."""
+    lat = math.radians(lat_deg)
+    w_n = OMGE * np.array([math.cos(lat), 0.0, -math.sin(lat)])
+    da = np.einsum("nij,nj->ni", C_n2b, 2.0 * np.cross(w_n, v_ned))
+    dg = np.einsum("nij,j->ni", C_n2b, w_n)
+    return da, dg
+
+
 def load_flight(path, phases):
+    """A flight pickle's truth and IMU, the IMU as a non-rotating Earth gives it: a pickle from a sim whose IMUModel
+    had the Earth's rotation (its cfg's imu_earth_rate, #1529) has it taken off here, so the roll overlay turns the
+    truth's part alone and build() puts it back on the rolled body."""
     d = pickle.load(open(path, "rb"))
     df, cfg = d["df"], d["cfg"]
     f = dict(cfg=cfg, phases=phases)
@@ -255,6 +272,10 @@ def load_flight(path, phases):
     f["acc"] = np.column_stack([df["imu_acc_x"], -df["imu_acc_y"], -df["imu_acc_z"]]).astype(float)   # FLU -> FRD
     f["gyr"] = np.radians(np.column_stack([df["imu_gyro_x"], -df["imu_gyro_y"], -df["imu_gyro_z"]])).astype(float)
     f["baro"] = df["baro_alt"].to_numpy(float)
+    if cfg.get("imu_earth_rate", False):
+        da, dg = earth_rotation_imu(cfg["ref_lat_deg"], np.stack([quat2dcm(x) for x in f["q"]]), f["v"])
+        f["acc"] -= da
+        f["gyr"] -= dg
     return f
 
 
@@ -447,7 +468,8 @@ def antenna_truth(p, v, C_n2b, w_body, r_b):
 
 
 def build(flight_path, pattern, out_dir, phases_all, lever_arm=0.3, shells=3, rate_hz=10.0, pvt_hz=20.0,
-          lever_b=None, roll=None, windup_k=0.0, gyro_clip_dps=None, gyro_scale_ppm=0.0, roll_axis_tilt_deg=0.0):
+          lever_b=None, roll=None, windup_k=0.0, gyro_clip_dps=None, gyro_scale_ppm=0.0, roll_axis_tilt_deg=0.0,
+          earth_rate=True):
     name = os.path.splitext(os.path.basename(flight_path))[0]
     ph = phases_all[name]
     rng_land = np.random.default_rng(stable_seed(name, "landing"))
@@ -456,6 +478,11 @@ def build(flight_path, pattern, out_dir, phases_all, lever_arm=0.3, shells=3, ra
     cfg = f["cfg"]
     roll_spec = sim_roll.parse_profile(roll)
     w_body, C_n2b, roll_facts = roll_overlay(f, ph, roll_spec, gyro_clip_dps, gyro_scale_ppm, roll_axis_tilt_deg)
+    if earth_rate:
+        # the Earth's rotation on the (rolled) body; after the gyro's rail, which 7e-5 rad/s does not reach
+        da, dg = earth_rotation_imu(cfg["ref_lat_deg"], C_n2b, f["v"])
+        f["acc"] = f["acc"] + da
+        f["gyr"] = f["gyr"] + dg
     t, p, v, q = f["t"], f["p"], f["v"], f["q"]
     acc, gyr = f["acc"], f["gyr"]
     a_ned = np.gradient(v, t, axis=0)
@@ -653,6 +680,7 @@ def build(flight_path, pattern, out_dir, phases_all, lever_arm=0.3, shells=3, ra
         f"META flight {name}",
         f"META pattern {pattern}",
         f"META lever_arm_m {float(r_b[0])!r}",
+        f"META sim_earth_rate {1 if earth_rate else 0}",
         f"META receiver_model mosaic-like shells {shells} rate_hz {rate_hz} pvt_hz {pvt_hz} lock_los_accel 200 "
         f"rr_dyn_true 0.05 cn0_broadside 46 cn0_axis_loss 6 el_mask 3",
         f"META fix_vel_lag_s {lag_v:.4f}",
@@ -735,6 +763,9 @@ def main():
     ap.add_argument("--gyro-scale-ppm", type=float, default=0.0, help="the gyro's scale error on the added roll")
     ap.add_argument("--roll-axis-tilt-deg", type=float, default=0.0, help="the roll's axis this far off the nose, "
                                                                           "toward body +y (deg; 0: the nose)")
+    ap.add_argument("--earth-rate", type=int, choices=(0, 1), default=1,
+                    help="the Earth's rotation on the IMU (1, the default: the gyro reads the Earth's rate and the "
+                         "accelerometer the Coriolis force; 0: the sim's non-rotating Earth, as before #1529)")
     ap.add_argument("--shells", type=int, default=3)
     ap.add_argument("--rate", type=float, default=10.0, help="the fused epochs a second (the filter's)")
     ap.add_argument("--pvt-rate", type=float, default=20.0, help="the receiver's epochs and fixes a second")
@@ -743,7 +774,8 @@ def main():
     phases = json.load(open(tp))["flights"]
     lever_b = [float(x) for x in a.lever_arm_b.split(",")] if a.lever_arm_b else None
     out, counts = build(a.flight, a.pattern, a.out_dir, phases, a.lever_arm, a.shells, a.rate, a.pvt_rate, lever_b,
-                        a.roll, a.windup_k, a.gyro_clip_dps, a.gyro_scale_ppm, a.roll_axis_tilt_deg)
+                        a.roll, a.windup_k, a.gyro_clip_dps, a.gyro_scale_ppm, a.roll_axis_tilt_deg,
+                        earth_rate=bool(a.earth_rate))
     print(out, json.dumps(counts))
 
 

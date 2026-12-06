@@ -963,7 +963,8 @@ SIZE_OF_PCX_NAV_V1 = struct.calcsize(FMT_PCX_NAV_V1)         # 124: a log from b
 FMT_PCX_NAV = FMT_PCX_NAV_V1 + ' I I B B B'
 SIZE_OF_PCX_NAV = struct.calcsize(FMT_PCX_NAV)               # 135
 PCX_NAV_FLAGS = {"running": 0x01, "clock_set": 0x02, "has_baro": 0x04, "has_iono": 0x08,
-                 "has_declination": 0x10, "primary": 0x20, "mid_epoch": 0x40}
+                 "has_declination": 0x10, "primary": 0x20, "mid_epoch": 0x40,
+                 "earth_rate": 0x80}   # #1529: the filter modelled the Earth's rotation (its gyro bias is without it)
 # epoch_stage (PCE_*): how far the filter's work on the epoch in its state had gone at the launch tick
 PCX_EPOCH_STAGES = {0: "none", 1: "clock", 2: "fusing", 3: "carrier", 4: "closing"}
 PCX_IONO_SOURCES = {0: "none", 1: "broadcast", 2: "pad survey"}

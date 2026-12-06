@@ -258,11 +258,15 @@ void RawGnssEKF<T>::setQuaternion(const T q[4])
 }
 
 template <typename T>
-void RawGnssEKF<T>::seedGyroBias(const T gyro_mean[3])
+void RawGnssEKF<T>::seedGyroBias(const T gyro[3], bool still_mean)
 {
+    T e[3] = {T(0), T(0), T(0)};
+    if (still_mean)
+        earthRateBody(q_, lla_[0], e);
     for (int i = 0; i < 3; ++i)
-        wb_[i] = gyro_mean[i];
+        wb_[i] = gyro[i] - e[i];
 }
+
 
 template <typename T>
 void RawGnssEKF<T>::setHeadingSigma(T sigma_rad)
@@ -481,6 +485,27 @@ void RawGnssEKF<T>::gravityNed(T g[3]) const
     g[2] = T(grav_g0_ * (1.0 - grav_c1_ * h + 3.0 / (kRe * kRe) * h * h));
 }
 
+// W_ie = Omega [cos lat, 0, -sin lat]; W_en = [v_E / (R_E + h),
+// -v_N / (R_N + h), -v_E tan(lat) / (R_E + h)] (NED). The latitude's part is
+// worked out again only once the latitude has moved 1e-4 rad, as gravity's
+// (a sine, a cosine and earthRad's root, soft double on the P4; earthRatesLat,
+// TR_RawGnssCarrier.cpp's): W_ie is then at most 7e-9 rad/s off.
+template <typename T>
+void RawGnssEKF<T>::earthRates(T w_ie[3], T w_en[3]) const
+{
+    const double lat = lla_[0];
+    if (!(std::fabs(lat - er_lat_) <= 1.0e-4))
+        earthRatesLat(lat);
+    w_ie[0] = static_cast<T>(kOmegaE * er_cos_);
+    w_ie[1] = T(0);
+    w_ie[2] = static_cast<T>(-kOmegaE * er_sin_);
+    // in T: the boards' float divides are the FPU's, double's are not
+    const T re = static_cast<T>(er_rew_ + lla_[2]), rn = static_cast<T>(er_rns_ + lla_[2]);
+    w_en[0] = v_[1] / re;
+    w_en[1] = -v_[0] / rn;
+    w_en[2] = -v_[1] * static_cast<T>(er_tan_) / re;
+}
+
 template <typename T>
 void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_hold)
 {
@@ -507,15 +532,32 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
             if (rt_lost_ & (1u << i))
                 w[i] = T(0);
     }
-    // wq: the rate the state turns by; none through a shock hold (#1626 N9)
+    // wq: the body's rate, inertial; none through a shock hold (#1626 N9)
     const T wq[3] = {shock_hold ? T(0) : w[0], shock_hold ? T(0) : w[1], shock_hold ? T(0) : w[2]};
+    // wn: the rate the attitude turns by, relative to NED. With earth_rate
+    // (#1529) the rate NED itself turns at, W_ie + W_en, comes off the
+    // gyro's, in the body; not through a hold, which turns by nothing.
+    // c_vv: the velocity's Coriolis and transport rate, 2 W_ie + W_en
+    T wn[3] = {wq[0], wq[1], wq[2]};
+    T c_vv[3] = {T(0), T(0), T(0)};
+    if (p_.earth_rate)
+    {
+        T w_ie[3], w_en[3];
+        earthRates(w_ie, w_en);
+        const T w_in[3] = {w_ie[0] + w_en[0], w_ie[1] + w_en[1], w_ie[2] + w_en[2]};
+        if (!shock_hold)
+            for (int i = 0; i < 3; ++i)
+                wn[i] -= Tn2b[i][0] * w_in[0] + Tn2b[i][1] * w_in[1] + Tn2b[i][2] * w_in[2];
+        for (int i = 0; i < 3; ++i)
+            c_vv[i] = T(2) * w_ie[i] + w_en[i];
+    }
     // th: the rotation over the step. #1626 E6: the specific force is the
     // step's mean, so it turns to NED at the step's middle, not its start:
     // over a constant rate the body turns it by th x f / 2 in the mean
     // (Tb2n (f + th x f / 2), first order in th). At the start's attitude a
     // 15 g boost pitching over at 0.2 rad/s ran 0.15 m/s^2 off across the
     // nose at 10 ms steps.
-    const T th[3] = {wq[0] * dt, wq[1] * dt, wq[2] * dt};
+    const T th[3] = {wn[0] * dt, wn[1] * dt, wn[2] * dt};
     for (int i = 0; i < 3; ++i)
         f_b[i] = acc[i] - ab_[i];
     if (rt_on_ && rt_nose_only_)
@@ -558,6 +600,16 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
     // velocity, then position from it (the IMU-free mode: the velocity held)
     for (int i = 0; i < 3; ++i)
         a_ned_[i] = imu_free_ ? T(0) : Tb2n[i][0] * a_b[0] + Tb2n[i][1] * a_b[1] + Tb2n[i][2] * a_b[2];
+    const bool coriolis = p_.earth_rate && !imu_free_;
+    if (coriolis)
+    {
+        // -(2 W_ie + W_en) x v (#1529): in the velocity increments the
+        // history keeps too
+        const T cx[3] = {c_vv[1] * v_[2] - c_vv[2] * v_[1], c_vv[2] * v_[0] - c_vv[0] * v_[2],
+                         c_vv[0] * v_[1] - c_vv[1] * v_[0]};
+        for (int i = 0; i < 3; ++i)
+            a_ned_[i] -= cx[i];
+    }
     for (int i = 0; i < 3; ++i)
         v_[i] += a_ned_[i] * dt;
     {
@@ -592,7 +644,7 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
             rate_across_peak_ = across;
     }
 
-    propagateCovariance(Tb2n, f_b, wq, g[2], dt);
+    propagateCovariance(Tb2n, f_b, wq, g[2], dt, coriolis ? c_vv : nullptr);
     rt_roll_ += static_cast<double>(wq[0]) * static_cast<double>(dt);
     rt_rate_ = w[0];
     for (int i = 0; i < 3; ++i)
@@ -649,6 +701,11 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
 //   F[6:9, 6:9]   = -[w x]               F[6:9, 12:15] = -I / 2
 //   F[9:12]       = -I / tau_a           F[12:15] = -I / tau_w
 //   F[15, 16]     = 1
+//   F[3:6, 3:6]   = -[c_vv x], c_vv = 2 W_ie + W_en (earth_rate, #1529;
+//                   W_en's own change with the velocity left out, as #1529
+//                   proposes: a part in 6e-5 of the velocity's at 1 km/s)
+// w is the gyro's rate, inertial, with earth_rate too: the attitude's error
+// is the body's, and in the body it turns at w_nb + Tn2b W_in = w_ib.
 // The tilt to velocity is the specific force's (#1626 E1): v' = Tb2n f + g,
 // and gravity, in NED, does not turn with the attitude, so q = q^ (x) [1, a]
 // gives dv' = -2 Tb2n [f x] a. Built from the kinematic acceleration, as
@@ -665,9 +722,20 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
 // Tb2n diag(q) Tb2n' = q I.
 template <typename T>
 void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T f_b[3], const T w_b[3],
-                                        T g_d, T dt)
+                                        T g_d, T dt, const T* c_vv)
 {
-    T Fva[3][3], Fvb[3][3], Fww[3][3];
+    T Fva[3][3], Fvb[3][3], Fww[3][3], Fvv[3][3] = {};
+    const bool cv = c_vv != nullptr;
+    if (cv)
+    {
+        // -[c x]
+        Fvv[0][1] = c_vv[2];
+        Fvv[0][2] = -c_vv[1];
+        Fvv[1][0] = -c_vv[2];
+        Fvv[1][2] = c_vv[0];
+        Fvv[2][0] = c_vv[1];
+        Fvv[2][1] = -c_vv[0];
+    }
     {
         const T sa[3][3] = {{T(0), -f_b[2], f_b[1]}, {f_b[2], T(0), -f_b[0]}, {-f_b[1], f_b[0], T(0)}};
         for (int i = 0; i < 3; ++i)
@@ -712,6 +780,9 @@ void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T f_b[3], cons
                 s += Fva[i][k] * P_[6 + k][j] + Fvb[i][k] * P_[9 + k][j];
             if (i == 2)
                 s += f52 * P_[2][j];
+            if (cv)
+                for (int k = 0; k < 3; ++k)
+                    s += Fvv[i][k] * P_[3 + k][j];
             A[3 + i][j] += dt * s;
         }
     if (!p_.att_exact)
@@ -763,6 +834,9 @@ void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T f_b[3], cons
                 s += Ai[6 + k] * Fva[j][k] + Ai[9 + k] * Fvb[j][k];
             if (j == 2)
                 s += f52 * Ai[2];
+            if (cv)
+                for (int k = 0; k < 3; ++k)
+                    s += Ai[3 + k] * Fvv[j][k];
             Pi[3 + j] += dt * s;
         }
         if (!p_.att_exact)

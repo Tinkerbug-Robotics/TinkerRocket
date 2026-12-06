@@ -358,6 +358,17 @@ struct RawGnssEKFParams
     // Gravity: a constant 9.807 (GpsInsEKF's G_NOMINAL; GpsInsEKF itself has
     // run WGS84 normal gravity since #1530), or WGS84 normal gravity
     bool   gravity_wgs84  = false;
+    // The Earth's rotation (#1529). The state's velocity and attitude are
+    // relative to NED, which turns with the Earth (W_ie, 15.04 deg/h about
+    // its axis) and with the vehicle's travel over it (W_en, the transport
+    // rate). On: the velocity takes the Coriolis and transport terms,
+    // -(2 W_ie + W_en) x v, and the gyro has W_ie + W_en (in the body) taken
+    // off before it turns the attitude; a still gyro's mean seeds the bias
+    // with the Earth's rate taken out (seedGyroBias). Off: as GpsInsEKF, the
+    // pad's gyro bias carries the Earth's rate, and the velocity integrates
+    // the force that holds a ground track straight (0.146 m/s^2 per km/s).
+    // The flying images take it (applyMosaicFlightSafeguards).
+    bool   earth_rate     = false;
     // The velocity-increment history: steps go into one entry until it spans
     // at least this much time, s, so the 128 entries reach back at least 126
     // of it (0.5 s at 4 ms). A step this long or longer is an entry of its
@@ -562,8 +573,21 @@ public:
     // Take the attitude as known (the pad seed): its variance to 1e-6 and its
     // cross-covariances to zero, as GpsInsEKF::setQuaternion.
     void setQuaternion(const T q[4]);
-    // The gyro bias from a still gyro's mean (the pad seed).
-    void seedGyroBias(const T gyro_mean[3]);
+    // The gyro bias: a filter's own estimate (still_mean false), or a still
+    // gyro's mean (the pad seed), which holds the Earth's rate as well. With
+    // earth_rate on, the Earth's rate at the filter's attitude and latitude
+    // is taken out of a mean (earthRateBody), so it is not counted twice:
+    // 9 deg/h about the vertical at 38 deg N, which no levelling sees.
+    void seedGyroBias(const T gyro[3], bool still_mean = false);
+    // The Earth's rate in the body frame at attitude q (body -> NED) and
+    // latitude lat (rad): what a still gyro reads of it. Zero with
+    // earth_rate off.
+    void earthRateBody(const T q[4], double lat, T out[3]) const;
+    // What that rate loses when q turns about the vertical (NED down) by
+    // turn (rad), as turnHeading turns it: e(q) - e(qz(turn) q). A heading
+    // hand-off adds it to the pad's gyro bias, which took the rate out at
+    // the pad's old heading. Zero with earth_rate off.
+    void earthRateTurnChange(const T q[4], double lat, T turn, T out[3]) const;
     // The heading's own 1-sigma (rad, a rotation about the vertical), as a
     // magnetometer or the heading fit hands it over: the attitude's variance
     // about the vertical set to it, its cross-covariances dropped, the tilt's
@@ -1024,9 +1048,18 @@ private:
     };
 
     void   gravityNed(T g[3]) const;
+    // earth_rate: the Earth's rate and the transport rate, NED, rad/s, at the
+    // state's latitude, height and velocity
+    void   earthRates(T w_ie[3], T w_en[3]) const;
+    // its latitude's part, er_* at lat (TR_RawGnssCarrier.cpp's: once the
+    // latitude has moved, in flash on the Beetle)
+    void   earthRatesLat(double lat) const;
     // f_b: the specific force less the accelerometer bias, body (the tilt's
-    // Jacobian is its, not the kinematic acceleration's: #1626 E1)
-    void   propagateCovariance(const T Tb2n[3][3], const T f_b[3], const T w_b[3], T g_d, T dt);
+    // Jacobian is its, not the kinematic acceleration's: #1626 E1). c_vv:
+    // earth_rate's 2 W_ie + W_en (NED), the velocity's own block
+    // -[c_vv x]; null with it off.
+    void   propagateCovariance(const T Tb2n[3][3], const T f_b[3], const T w_b[3], T g_d, T dt,
+                               const T* c_vv);
     // att_exact's blocks of Phi over a step at the rate w_b (rad/s, body):
     // Ra = exp(-[w x] dt), the attitude's own, and Ga = -1/2 int_0^dt
     // exp(-[w x] s) ds, its gyro bias's (TR_RawGnssCarrier.cpp)
@@ -1113,6 +1146,10 @@ private:
     // gravity_wgs84: normal gravity's latitude part (Somigliana, the height
     // term's coefficient, the north component's) at grav_lat_ (gravityNed)
     mutable double grav_lat_ = 1.0e9, grav_g0_ = 0.0, grav_c1_ = 0.0, grav_n_ = 0.0;
+    // earth_rate: the latitude's sine, cosine, tangent and the radii
+    // (earthRad) at er_lat_ (earthRates)
+    mutable double er_lat_ = 1.0e9, er_sin_ = 0.0, er_cos_ = 1.0, er_tan_ = 0.0;
+    mutable double er_rew_ = 6378137.0, er_rns_ = 6378137.0;
     T      v_[3] = {};
     T      q_[4] = {1, 0, 0, 0};
     T      ab_[3] = {};

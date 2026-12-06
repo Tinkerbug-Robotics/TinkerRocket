@@ -1613,6 +1613,8 @@ private:
     void          setFlightGate(bool full);
     void          setGroundGate();
     float         pad_ab_[3] = {}, pad_wb_[3] = {};   // the IMU biases at the seed
+    float         pad_q_[4] = {1, 0, 0, 0};           // and the attitude (earth_rate: the hand-off turns pad_wb_'s
+                                                      // Earth's rate with the heading, handOverHeading)
     double        pad_ll_[2] = {};      // its latitude and longitude: the fit's NED is the pad's
     float         pad_Pb_[6][6] = {};
     static constexpr int kHdgQ = 4;     // fit records waiting to be taken

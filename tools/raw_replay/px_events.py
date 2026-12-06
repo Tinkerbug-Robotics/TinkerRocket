@@ -28,8 +28,15 @@ never broadcasts; the V9 rig image takes it as the receiver's).
     px_events.py SENSORS_CSV SCENARIO_JSON CAPTURE OUT.events --field-ned N,E,D --declination-rad X
         [--decimal-year Y] [--latency-ms 20] [--iono "a0 a1 a2 a3 b0 b1 b2 b3 day"] [--from-s -170]
 
-A static capture (--static): no sensors file; a level, still IMU (gravity and noise, no earth rate) for the span of
-the capture, heading 0, the barometer constant, the mosaic seed none (the harness seeds from the receiver's fix).
+A static capture (--static): no sensors file; a level, still IMU (gravity and noise) for the span of the capture,
+heading 0, the barometer constant, the mosaic seed none (the harness seeds from the receiver's fix).
+
+The Earth's rotation (#1529): a real IMU reads it, and the raw filter takes it off (TR_RawGnssEKF earth_rate). A
+sim_flight_3d.py sensors CSV flies a flat Earth that does not turn and says so in its header ("no earth rate"), so by
+default (--earth-rate auto) its gyro gets the Earth's rate at the pad's latitude and its accelerometer the Coriolis
+force 2 W_ie x v from its own velocity, each turned into the body by its own attitude; a CSV that does not say so is
+taken as it is. A static capture gets the Earth's rate when --pad-lla gives the latitude. --earth-rate add or none
+decides it instead (add on a static capture needs --pad-lla). META sim_earth_rate says which.
 
 """
 import argparse
@@ -43,9 +50,28 @@ import sys
 import numpy as np
 
 T_OFS = 200.0                 # MCU s = flight s + T_OFS
+OMEGA_E = 7.2921151467e-5     # the Earth's rate, rad/s (WGS84)
 G0 = 9.80665
 GPS_EPOCH = dt.datetime(1980, 1, 6)
 LEAP_S = 18
+
+
+def earth_rotation_imu(lat_deg, q_b2n, v_ned):
+    """What the Earth's rotation adds to an IMU's readings on a trajectory given against the Earth (#1529), each row's
+    in the body (FRD): the accelerometer's Coriolis force 2 W_ie x v and the gyro's Earth's rate. q_b2n: body FRD ->
+    NED, scalar first (N x 4); v_ned m/s (N x 3). The NED frame at the pad is fixed to the Earth: no transport rate."""
+    lat = math.radians(lat_deg)
+    w_n = OMEGA_E * np.array([math.cos(lat), 0.0, -math.sin(lat)])
+    q = np.asarray(q_b2n, float)
+    q = q / np.linalg.norm(q, axis=1)[:, None]
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    R = np.empty((len(q), 3, 3))                           # body -> NED
+    R[:, 0, 0], R[:, 0, 1], R[:, 0, 2] = 1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)
+    R[:, 1, 0], R[:, 1, 1], R[:, 1, 2] = 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)
+    R[:, 2, 0], R[:, 2, 1], R[:, 2, 2] = 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
+    da = np.einsum("nji,nj->ni", R, 2.0 * np.cross(w_n, np.asarray(v_ned, float)))
+    dg = np.einsum("nji,j->ni", R, w_n)
+    return da, dg
 
 
 def frame(body):
@@ -121,6 +147,10 @@ def main():
     ap.add_argument("--static", action="store_true", help="a static capture: a still, level IMU, no sensors file")
     ap.add_argument("--pad-lla", help="lat,lon,h: the static pad (the receiver's mean fix)")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--earth-rate", choices=("auto", "add", "none"), default="auto",
+                    help="the Earth's rotation on the IMU: add, none, or auto (default: add it to a sensors CSV whose "
+                         "header says 'no earth rate', as sim_flight_3d.py's does, and to a static capture with "
+                         "--pad-lla)")
     args = ap.parse_args()
     rng = np.random.default_rng(args.seed)
     field = np.array([float(x) for x in args.field_ned.split(",")])
@@ -143,7 +173,9 @@ def main():
         gps_ign = week * 604800.0 + float(sc["tow0_file"]) + float(sc["prologue_s"])
         org = sc["origin"]
         pad = (float(org["lat_deg"]), float(org["lon_deg"]), float(org["alt_m"]))
-        rows = [ln for ln in gzip.open(args.sensors, "rt") if not ln.startswith("#")]
+        rows = list(gzip.open(args.sensors, "rt"))
+        flat = any(ln.startswith("#") and "no earth rate" in ln.lower() for ln in rows)
+        rows = [ln for ln in rows if not ln.startswith("#")]
         names = rows[0].strip().split(",")
         d = np.loadtxt(rows[1:], delimiter=",")
         col = {n: i for i, n in enumerate(names)}
@@ -154,6 +186,11 @@ def main():
         acc = d[:, [col["fx_mps2"], col["fy_mps2"], col["fz_mps2"]]]
         gyr = d[:, [col["wx_rps"], col["wy_rps"], col["wz_rps"]]]
         q = d[:, [col["qw"], col["qx"], col["qy"], col["qz"]]]
+        earth = args.earth_rate == "add" or (args.earth_rate == "auto" and flat)
+        if earth:
+            da, dg = earth_rotation_imu(pad[0], q, d[:, [col["vn_mps"], col["ve_mps"], col["vd_mps"]]])
+            acc = acc + da
+            gyr = gyr + dg
         phase = d[:, col["phase"]].astype(int)
         pd_ = d[:, col["pd_m"]]
         h_port = d[:, col["baro_alt_port_m"]]
@@ -203,9 +240,18 @@ def main():
         tt = t0 + 0.002 * np.arange(n)
         an = rng.normal(0.0, 0.022 / math.sqrt(2), (n, 3))
         gn = rng.normal(0.0, 0.0026 / math.sqrt(2), (n, 3))
+        if args.earth_rate == "add" and not args.pad_lla:
+            raise SystemExit("--earth-rate add on a static capture needs --pad-lla (its latitude)")
+        earth = args.earth_rate != "none" and bool(args.pad_lla)
+        w_still = np.zeros(3)
+        if earth:
+            # the level board (body = NED) reads the Earth's rate as it is
+            _, dg = earth_rotation_imu(float(args.pad_lla.split(",")[0]), np.array([[1.0, 0.0, 0.0, 0.0]]),
+                                       np.zeros((1, 3)))
+            w_still = dg[0]
         for i in range(n):
             a = an[i] + np.array([0.0, 0.0, -G0])
-            g = gn[i]
+            g = gn[i] + w_still
             ev.append((us(tt[i]), 4, f"I {us(tt[i])} {a[0]:.5f} {a[1]:.5f} {a[2]:.5f} {g[0]:.7f} {g[1]:.7f} "
                                      f"{g[2]:.7f} 1"))
             if i % 1 == 0:
@@ -240,7 +286,8 @@ def main():
             f"META decimal_year {args.decimal_year}", f"META declination_rad {args.declination_rad!r}",
             f"META field_ned_ut {float(field[0])!r} {float(field[1])!r} {float(field[2])!r}",
             f"META gps_ignition_s {gps_ign!r}", f"META px_latency_ms {args.latency_ms}",
-            f"META px_map_offset_s {float(c[1])!r} px_map_slope {float(c[0])!r}"]
+            f"META px_map_offset_s {float(c[1])!r} px_map_slope {float(c[0])!r}",
+            f"META sim_earth_rate {1 if earth else 0}"]
     if args.iono:
         head.append(f"META app_iono {args.iono}")
     with open(args.out, "w") as fh:

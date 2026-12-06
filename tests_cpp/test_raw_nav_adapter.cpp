@@ -74,6 +74,7 @@ TEST(RawNavAdapter, BeforeTheRawFilterRunsItAnswersWhereItWillStart)
     EXPECT_NEAR(s.lla[2], 32.4 + kSep, 1e-4);    // above the ellipsoid
     EXPECT_FLOAT_EQ(s.quat[2], 0.70710678f);
     EXPECT_NEAR(s.gyro_bias[2], 0.5f * float(kDeg), 1e-7f);
+    EXPECT_EQ(s.gyro_bias_still, 1);             // a still mean: the Earth's rate in it (#1529)
     EXPECT_EQ(s.have_declination, 1);
     EXPECT_NEAR(s.declination_rad, -11.6f * float(kDeg), 1e-6f);
     EXPECT_NEAR(s.field_ut, 50.3f, 0.1f);
@@ -212,6 +213,7 @@ TEST(RawNavAdapter, TheSnapshotRestoresTheRawFiltersOwnHeight)
     ShadowSeed s{};
     after.startSeed(s);
     EXPECT_EQ(s.restore, 1);
+    EXPECT_EQ(s.gyro_bias_still, 0);             // the raw filter's own bias (#1529)
     EXPECT_NEAR(s.lla[2], 612.5, 1e-4);
     EXPECT_FLOAT_EQ(s.vel_ned[2], -90.0f);
     for (int i = 0; i < 4; ++i)
@@ -471,6 +473,70 @@ TEST(RawNavAdapter, ItCarriesTheStateForwardAsTheRawFilterWould)
     EXPECT_GT(dot, 1.0f - 1e-6f);                 // the same attitude
     // and it moved: 50 ms of 15 g and a third of a turn of spin
     EXPECT_GT(std::fabs(v[2] - v0[2]), 5.0f);
+}
+
+TEST(RawNavAdapter, ItCarriesTheEarthsRotationForwardAsTheRawFilterDoes)
+{
+    // #1529: with the raw filter modelling the Earth's rotation, a 1 km/s
+    // climb carried forward 190 ms (a state stays healthy 200) lands where
+    // the filter's own steps take it -- Coriolis and the transport rate in
+    // the velocity, the Earth's rate off the gyro -- and not where a forward
+    // without them would (0.02 m/s off by then: 0.115 m/s^2 of Coriolis)
+    const uint32_t t0 = 9000000;
+    gnss_raw::RawGnssEKFParams p;
+    p.earth_rate = true;
+    gnss_raw::RawGnssEKF<float> f{p};
+    const double lla0[3] = {32.99 * kDeg, -106.97 * kDeg, 30000.0};
+    const float v0[3] = {150.0f, -220.0f, -1000.0f};
+    const float q0[4] = {0.70710678f, 0.0f, 0.70710678f, 0.0f};   // nose up
+    f.init(lla0, v0, q0, t0 * 1e-6);
+    ShadowNav n{};
+    n.time_us = t0;
+    for (int i = 0; i < 3; ++i)
+    {
+        n.lla[i] = f.lla()[i];
+        n.vel_ned[i] = f.velNed()[i];
+    }
+    for (int i = 0; i < 4; ++i)
+        n.quat[i] = f.quat()[i];
+    n.running = 1;
+    ShadowLink link, link_off;
+    RawNavAdapter ekf, off;
+    ekf.attach(&link);
+    off.attach(&link_off);
+    ekf.setEarthRate(true);
+    link.nav.write(n);
+    link_off.nav.write(n);
+    ekf.refresh(t0 + 500);
+    off.refresh(t0 + 500);
+    const float acc[3] = {9.0f, 0.4f, -0.3f};     // a coast's drag
+    const float gyro[3] = {0.5f, 0.02f, -0.01f};
+    const int N = 76;
+    for (int i = 1; i <= N; ++i)
+    {
+        f.propagate(acc, gyro, 0.0025f);
+        ekf.noteImu(tick(t0 + i * 2500, acc, gyro));
+        off.noteImu(tick(t0 + i * 2500, acc, gyro));
+    }
+    ekf.refresh(t0 + N * 2500 + 500);
+    off.refresh(t0 + N * 2500 + 500);
+    ASSERT_TRUE(ekf.isHealthy());
+    float v[3], vo[3], q[4];
+    ekf.getVelEst(v);
+    off.getVelEst(vo);
+    ekf.getQuaternion(q);
+    double d2 = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_NEAR(v[i], f.velNed()[i], 2e-3f) << i;
+        d2 += (vo[i] - f.velNed()[i]) * (vo[i] - f.velNed()[i]);
+    }
+    EXPECT_GT(std::sqrt(d2), 0.015);              // without them
+    const float dot = std::fabs(q[0] * f.quat()[0] + q[1] * f.quat()[1] + q[2] * f.quat()[2] + q[3] * f.quat()[3]);
+    EXPECT_GT(dot, 1.0f - 1e-6f);
+    double pos[3];
+    ekf.getPosEst(pos);
+    EXPECT_NEAR(pos[2], f.lla()[2], 1e-3);
 }
 
 TEST(RawNavAdapter, AShockHoldsTheForwardsAttitudeAsTheRawFilterDoes)
