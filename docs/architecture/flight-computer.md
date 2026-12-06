@@ -391,7 +391,13 @@ These gates are worth knowing:
   corruption measured is vertical, and with the IMU alone the horizontal velocity drifted
   a median 14 m/s by admission. When the barometer cannot vouch — stale, outside
   25–125 kPa, or in the transonic lockout — the filter does not fuse it either, and GNSS
-  is judged against the filter's own IMU-carried altitude instead. A barometer that stays
+  is judged against the filter's own IMU-carried altitude instead. Where the raw-GNSS
+  filter navigates, its altitude is no check on the receiver it fuses, so GNSS is judged
+  against the IMU's own height (`InertialVertical`: the accelerometer rotated by the gyro
+  from the pad, with no GNSS, barometer or filter in it; #1707). With the barometer dead
+  and that height failed too, nothing is left to judge GNSS by, and it is admitted at
+  once, as above the barometer's 25 kPa floor: held out, it would leave the apogee vote
+  no voter. A barometer that stays
   flat after burnout while GNSS climbs is judged stuck (a sealed port): it stops being
   fused and GNSS is admitted at once. Once judged stuck it also has **no apogee vote** for
   the rest of the flight (#1764): its flat reading never passes, and with the IMU's voters

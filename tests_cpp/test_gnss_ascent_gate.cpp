@@ -308,13 +308,198 @@ TEST(GnssAscentGate, TheTransonicLockoutHandsTheReferenceToTheFilter)
     EXPECT_EQ(s.st.reason, Reason::FilterAgreed);
 }
 
-TEST(GnssAscentGate, NoReferenceMeansNoAdmission)
+// ---------------------------------------------------------------------------
+// The IMU's own height (owner's decision 2026-12-06, #1707): the reference
+// after the filter's, so a barometer that cannot vouch no longer holds GNSS
+// out for the flight where the raw-GNSS filter navigates (ekf_valid false).
+// ---------------------------------------------------------------------------
+namespace {
+// The raw-GNSS images with the barometer dead after launch.
+void deadBarometerRawImage(Sim& s)
+{
+    s.padThenLaunch();
+    s.in.burnout      = true;
+    s.in.ekf_valid    = false;
+    s.in.baro_healthy = false;
+    s.in.baro_agl_m   = 0.0f;               // meaningless now
+}
+}  // namespace
+
+TEST(GnssAscentGate, ADeadBarometerHandsTheReferenceToTheImu)
+{
+    Sim s;
+    deadBarometerRawImage(s);
+    s.in.imu_valid  = true;
+    s.in.imu_agl_m  = 300.0f;
+    s.in.gnss_agl_m = 310.0f;               // band 30 m
+    s.run(900);
+    EXPECT_EQ(s.st.phase, Phase::HeldOut) << "the same 1 s dwell";
+    s.run(300);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::ImuAgreed);
+    EXPECT_NEAR(s.st.admitted_diff_m, 10.0f, 1e-3f);
+    EXPECT_NEAR(s.st.admitted_band_m, 30.0f, 1e-3f);
+    EXPECT_TRUE(gnssVotes(s.st));
+}
+
+TEST(GnssAscentGate, TheImuHoldsOutAReceiverThatDisagrees)
+{
+    // The historical fault: the receiver's altitude low by burnout,
+    // converging.  The IMU holds it out as the barometer would.
+    Sim s;
+    deadBarometerRawImage(s);
+    s.in.imu_valid  = true;
+    s.in.imu_agl_m  = 300.0f;
+    s.in.gnss_agl_m = 150.0f;               // 150 m low, band 30 m
+    s.run(10000);
+    EXPECT_EQ(s.st.phase, Phase::HeldOut);
+    EXPECT_FALSE(gnssVotes(s.st));
+    s.in.gnss_agl_m = 295.0f;               // converged
+    s.run(1200);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::ImuAgreed);
+}
+
+TEST(GnssAscentGate, AValidFilterAltitudeComesBeforeTheImu)
 {
     Sim s;
     s.padThenLaunch();
-    s.in.burnout = true;
+    s.in.burnout      = true;
     s.in.baro_healthy = false;
-    s.in.ekf_valid = false;
+    s.in.ekf_valid    = true;
+    s.in.ekf_agl_m    = 500.0f;
+    s.in.imu_valid    = true;
+    s.in.imu_agl_m    = 900.0f;             // would not agree
+    s.in.gnss_agl_m   = 490.0f;
+    s.run(1200);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::FilterAgreed);
+}
+
+TEST(GnssAscentGate, AGoodBarometerComesBeforeTheImu)
+{
+    Sim s;
+    s.padThenLaunch();
+    s.in.burnout    = true;
+    s.in.ekf_valid  = false;
+    s.in.baro_agl_m = 500.0f;
+    s.in.imu_valid  = true;
+    s.in.imu_agl_m  = 900.0f;               // would not agree
+    s.in.gnss_agl_m = 490.0f;
+    s.run(1200);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::BaroAgreed);
+}
+
+TEST(GnssAscentGate, TheTransonicLockoutHandsTheReferenceToTheImu)
+{
+    Sim s;
+    s.padThenLaunch();
+    s.in.burnout     = true;
+    s.in.ekf_valid   = false;
+    s.in.baro_locked = true;
+    s.in.baro_agl_m  = 9000.0f;             // a transonic pressure error
+    s.in.imu_valid   = true;
+    s.in.imu_agl_m   = 3000.0f;
+    s.in.gnss_agl_m  = 3010.0f;
+    s.run(1200);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::ImuAgreed);
+}
+
+TEST(GnssAscentGate, SwitchingFromTheFilterToTheImuMidDwellRestartsIt)
+{
+    Sim s;
+    s.padThenLaunch();
+    s.in.burnout      = true;
+    s.in.baro_healthy = false;
+    s.in.ekf_agl_m    = 100.0f;
+    s.in.imu_valid    = true;
+    s.in.imu_agl_m    = 100.0f;
+    s.in.gnss_agl_m   = 100.0f;
+    s.run(800);
+    s.in.ekf_valid = false;                 // now against the IMU
+    s.run(800);
+    EXPECT_EQ(s.st.phase, Phase::HeldOut);
+    s.run(300);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::ImuAgreed);
+}
+
+TEST(GnssAscentGate, TheImuWaitsForBurnoutToo)
+{
+    Sim s;
+    deadBarometerRawImage(s);
+    s.in.burnout    = false;
+    s.in.imu_valid  = true;
+    s.in.imu_agl_m  = 300.0f;
+    s.in.gnss_agl_m = 300.0f;
+    s.run(5000);
+    EXPECT_EQ(s.st.phase, Phase::HeldOut);
+}
+
+// Dead, with no filter altitude and the IMU failed: nothing is left to judge
+// GNSS by, and held out it would leave the apogee vote no voter at all.
+TEST(GnssAscentGate, ADeadBarometerWithNoReferenceLeftTakesGnssAsIs)
+{
+    Sim s;
+    deadBarometerRawImage(s);
+    s.in.imu_valid  = false;
+    s.in.gnss_agl_m = 13500.0f;             // nothing it could agree with
+    s.run(5);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::NoReference);
+    EXPECT_TRUE(gnssVotes(s.st));
+}
+
+TEST(GnssAscentGate, ADeadBarometerWithNoReferenceStillWaitsForBurnout)
+{
+    Sim s;
+    deadBarometerRawImage(s);
+    s.in.burnout = false;
+    s.run(3000);
+    EXPECT_EQ(s.st.phase, Phase::HeldOut);
+}
+
+TEST(GnssAscentGate, ADeadBarometerWithNoReferenceStillNeedsAFix)
+{
+    Sim s;
+    deadBarometerRawImage(s);
+    s.in.gnss_fix_ok = false;
+    s.run(3000);
+    EXPECT_EQ(s.st.phase, Phase::HeldOut);
+}
+
+TEST(GnssAscentGate, TheTransonicLockoutAloneNeverTakesGnssAsIs)
+{
+    // A healthy barometer in the lockout vouches again when it ends: with no
+    // filter altitude and the IMU failed, GNSS waits for it.
+    Sim s;
+    s.padThenLaunch();
+    s.in.burnout     = true;
+    s.in.ekf_valid   = false;
+    s.in.baro_locked = true;
+    s.in.baro_agl_m  = 9000.0f;
+    s.in.gnss_agl_m  = 3000.0f;
+    s.run(5000);
+    EXPECT_EQ(s.st.phase, Phase::HeldOut);
+    s.in.baro_locked = false;
+    s.in.baro_agl_m  = 3020.0f;
+    s.run(1200);
+    EXPECT_EQ(s.st.phase, Phase::Admitted);
+    EXPECT_EQ(s.st.reason, Reason::BaroAgreed);
+}
+
+TEST(GnssAscentGate, WithAValidFilterADeadBarometerStillNeedsAgreement)
+{
+    // The GpsInsEKF images: the filter's altitude is a reference, so nothing
+    // is taken as is.
+    Sim s;
+    s.padThenLaunch();
+    s.in.burnout      = true;
+    s.in.baro_healthy = false;
+    s.in.ekf_agl_m    = 300.0f;
+    s.in.gnss_agl_m   = 150.0f;
     s.run(5000);
     EXPECT_EQ(s.st.phase, Phase::HeldOut);
 }
@@ -491,7 +676,9 @@ TEST(GnssAscentGate, SnapshotByteRoundTrips)
     for (auto [why, code] : {std::pair{Reason::BaroAgreed,   CODE_BARO_AGREED},
                              std::pair{Reason::FilterAgreed, CODE_EKF_AGREED},
                              std::pair{Reason::BaroStuck,    CODE_BARO_STUCK},
-                             std::pair{Reason::AboveBaro,    CODE_ABOVE_BARO}})
+                             std::pair{Reason::AboveBaro,    CODE_ABOVE_BARO},
+                             std::pair{Reason::ImuAgreed,    CODE_IMU_AGREED},
+                             std::pair{Reason::NoReference,  CODE_NO_REFERENCE}})
     {
         st.phase  = Phase::Admitted;
         st.reason = why;
@@ -506,7 +693,7 @@ TEST(GnssAscentGate, SnapshotByteRoundTrips)
     EXPECT_EQ(encode(st) & CODE_STUCK_SEEN_BIT, 0) << "bit 6 only from the latch";
     st.baro_stuck_seen = true;
     EXPECT_EQ(encode(st) & CODE_STUCK_SEEN_BIT, CODE_STUCK_SEEN_BIT);
-    EXPECT_EQ(encode(st) & 0x0F, CODE_ABOVE_BARO) << "the code is unchanged";
+    EXPECT_EQ(encode(st) & 0x0F, CODE_NO_REFERENCE) << "the code is unchanged";
 }
 
 // #1764: after a reboot the barometer's lost vote is restored, not re-derived
@@ -517,6 +704,7 @@ TEST(GnssAscentGate, ARebootKeepsTheBarometersLostVote)
     struct Case { uint8_t code; bool votes; };
     for (const Case c : {Case{0, true}, Case{CODE_HELD_OUT, true}, Case{CODE_BARO_AGREED, true},
                          Case{CODE_EKF_AGREED, true}, Case{CODE_ABOVE_BARO, true},
+                         Case{CODE_IMU_AGREED, true}, Case{CODE_NO_REFERENCE, true},
                          Case{CODE_BARO_STUCK, false},
                          Case{uint8_t(CODE_BARO_AGREED | CODE_STUCK_SEEN_BIT), false},
                          Case{uint8_t(CODE_HELD_OUT | CODE_STUCK_SEEN_BIT), false},
