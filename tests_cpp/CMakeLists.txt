@@ -3304,6 +3304,14 @@ target_include_directories(test_modem_config_ack PRIVATE
 target_link_libraries(test_modem_config_ack GTest::gtest_main)
 gtest_discover_tests(test_modem_config_ack)
 
+# ---------- test_modem_status_watch (#1709) ----------
+add_executable(test_modem_status_watch test_modem_status_watch.cpp)
+target_include_directories(test_modem_status_watch PRIVATE
+    ${CMAKE_SOURCE_DIR}/../tinkerrocket-idf/components/TR_RadioLink
+    ${CMAKE_SOURCE_DIR}/../tinkerrocket-idf/components/TR_UART_Link)
+target_link_libraries(test_modem_status_watch GTest::gtest_main)
+gtest_discover_tests(test_modem_status_watch)
+
 # ---------- test_tx_frame_policy (#1152) ----------
 # Which TX_FRAMEs the modem accepts, and which rejections still owe the host a
 # credit return. Pure header in TR_UART_Link so the "every accepted seq is
