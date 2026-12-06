@@ -8923,6 +8923,10 @@ static void setup_fc()
         // #1773: and the magnetometer one try, not ~2 s of retries: the
         // flight resumes at once, and no filter fuses it in flight
         sensor_collector_hw.magOneTryThisBoot();
+        // #1713: and the IMU 100 ms of tries, not about 2 s: the flight
+        // resumes at once, and a part that does not answer in 100 ms is
+        // not coming back
+        sensor_collector_hw.imuQuickTryThisBoot();
 #if TR_RAW_NAV_AUTO
         if (gnssTypeGivesRaw(raw_boot_hint))
             ESP_LOGW(TAG, "[RECOVERY] a flight is in progress: the boot does not wait on the %s -- its GNSS poll "
@@ -9711,6 +9715,20 @@ static void setup_fc()
     {
         ESP_LOGE(TAG, "[MAG] The MMC5983MA did NOT come up -- flying with no magnetometer "
                       "(no magnetic heading on the pad).");
+        fcBootStatus(FCB_SENSORS, FCB_DEG_SENSORS);
+    }
+    // #1713: the IMU's bring-up is bounded too (a part that would not read
+    // its ID or configure used to stop setup for good, until the setup
+    // watchdog restarted into rescue mode). Every board's only IMU: the flight
+    // loop goes on without it. Launch falls to the barometer-only detector
+    // (#1108), apogee and the deployments to the barometer's and GNSS's
+    // paths; staging and air starts lock out (attitude lost), the fins stay
+    // off, and no navigation filter runs, since each steps on IMU samples.
+    if (config::USE_ISM6HG256 && sensor_collector_hw.ism6hg256Missing())
+    {
+        ESP_LOGE(TAG, "[IMU] The ISM6HG256 did NOT come up -- flying with NO IMU: no attitude or navigation "
+                      "filter, fins off, staging and air starts locked out; launch, apogee and the deployments "
+                      "fall to the barometer (and GNSS).");
         fcBootStatus(FCB_SENSORS, FCB_DEG_SENSORS);
     }
 

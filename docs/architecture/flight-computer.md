@@ -788,6 +788,19 @@ moves faster than handling can move it, so the boost never drags the reference u
 it (#1108). Before `PRELAUNCH` the hold rolls the reference back to the pre-motion
 pressure; in `PRELAUNCH` the follower's value already is the pad's, and it keeps it.
 
+**A sensor that does not come up at boot is left out, not waited on.** Setup runs
+before the flight loop and before an in-flight reboot's restore, so a bring-up that waits
+forever costs the whole flight. `SensorCollector::begin()` bounds every one: the barometer
+for 5 s, the GNSS receiver at its deadline (#557), the magnetometer for about 2 s (#1773),
+and the IMU for about 2 s (#1713). On a flight in progress the magnetometer gets one try and
+the IMU 100 ms. A part that does not answer, or will not configure, is turned off, and the
+boot sets `FCB_DEG_SENSORS` with a log line that names it. With no IMU the flight loop still
+runs. Launch falls to the barometer-only detector, and apogee and the deployments to the
+barometer's and GNSS's paths. Staging and air starts lock out (attitude lost), the fins stay
+off, and no navigation filter runs, since each steps on IMU samples. The IMU's driver
+clears its enable flags in `begin()`, which turns the outputs off, so a retried bring-up
+turns them on again.
+
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC
 is currently reporting. Clearing it at dispatch makes the reset fire between polls and
