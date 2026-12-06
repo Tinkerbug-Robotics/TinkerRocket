@@ -545,6 +545,13 @@ public object Commands {
         }
 
     /**
+     * cmd 84 — the broadcast ionosphere on its own, PadCalConfigData 10 B:
+     * `[iono i8 ×8][gps_day u16]`, the same bytes [padCalibration] sends.
+     */
+    public fun ionosphere(iono: Klobuchar): ByteArray =
+        frame(BleCommandId.IONO_SET) { bytes(iono.payload()) }
+
+    /**
      * cmd 76 — AccelCalApplyData, 12 B (#1629):
      * `[offset_x f32][offset_y f32][offset_z f32]`, the low-g accelerometer's
      * offset in the BOARD frame (+X forward, +Y left, +Z up), m/s².  All zero

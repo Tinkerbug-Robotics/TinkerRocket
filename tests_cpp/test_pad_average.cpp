@@ -1,3 +1,8 @@
+// The pad average (pad_average.h): a rolling window of the receiver's fixes
+// from 2 minutes to 10 s old, frozen at launch (2026-12-05). A move is out of
+// it 2 minutes later with nothing for the owner to do, and the first of a
+// boost, before launch is detected, never gets in.
+//
 // #1783: the pad average a sim's launch froze is opened again by the sim's
 // reset, with its fixes kept, so it goes on taking the rail's fixes as it
 // would have with no sim; a real flight's, a restored flight's or a rig
@@ -53,7 +58,9 @@ struct Fc
                 PadAvg::add(avg, latN(north_m), lonE(east_m), kH + up_m, t_ms);
         }
     }
-    void launch() { PadAvg::freezeAtLaunch(avg, PadAvg::launchKind(replay, sim_active, sim_latched)); }
+    // Time with no fix taken (a gap in the receiver's fixes).
+    void wait(uint32_t ms) { t_ms += ms; }
+    void launch() { PadAvg::freezeAtLaunch(avg, PadAvg::launchKind(replay, sim_active, sim_latched), t_ms); }
     AtSimReset reset()   // resetFlightStateForSim: the latch is cleared there
     {
         sim_latched = false;
@@ -75,11 +82,18 @@ struct Fc
         replay     = false;
         return reset();
     }
+    // The window as read now.
+    PadAvg::Window window() const
+    {
+        PadAvg::Window w;
+        PadAvg::window(avg, t_ms, w);
+        return w;
+    }
     // The average's north offset from the rail (m), or NaN with no fix.
     double north() const
     {
         double p[3];
-        if (!PadAvg::lla(avg, p, nullptr, nullptr)) return NAN;
+        if (!PadAvg::lla(avg, t_ms, p, nullptr, nullptr)) return NAN;
         return (p[0] - kLat) * PadAvg::kRadiusM;
     }
 };
@@ -107,6 +121,94 @@ TEST(PadAverage, takesOnlyTheReceiversOwnFixes)
     }
 }
 
+// ── The rolling window ───────────────────────────────────────────────
+
+TEST(PadAverage, theWindowIsTheFixesFrom10sTo2MinutesOld)
+{
+    EXPECT_EQ(PadAvg::kWindowMs, 120000u);
+    EXPECT_EQ(PadAvg::kHoldOffMs, 10000u);
+
+    // 1 Hz, each fix a metre further north than the last: fix i is i m north
+    Fc fc;
+    for (int i = 1; i <= 300; ++i) fc.fixes(1, (double)i);
+    // read at the last fix (300 s): a bin counts when all it could hold is
+    // inside the window, so at 1 Hz the fixes 11 s to 119 s old, 109 of them
+    const PadAvg::Window w = fc.window();
+    EXPECT_EQ(w.n, 109u);
+    EXPECT_EQ(w.span_ms, 108000u);
+    const double mean = (181.0 + 289.0) / 2.0;   // fixes 181..289
+    EXPECT_NEAR(fc.north(), mean, 1e-6);
+    // their scatter: a uniform run of 109 one-metre steps
+    EXPECT_NEAR(w.scatter_m, std::sqrt((109.0 * 109.0 - 1.0) / 12.0), 1e-3);
+}
+
+TEST(PadAverage, theBinsHoldAnyFixRate)
+{
+    // 10 Hz for 200 s: the same 109 seconds, ten fixes each
+    PadAvg::State a;
+    for (uint32_t t = 100; t <= 200000; t += 100) PadAvg::add(a, kLat, kLon, kH, t);
+    PadAvg::Window w;
+    ASSERT_TRUE(PadAvg::window(a, 200000, w));
+    EXPECT_EQ(w.n, 1090u);
+    EXPECT_EQ(w.span_ms, 189900u - 81000u) << "the window's first fix to its last";
+    EXPECT_NEAR(w.lla[2], kH, 1e-9);
+    EXPECT_NEAR(w.scatter_m, 0.0f, 1e-4);
+}
+
+TEST(PadAverage, aMoveIsForgottenTwoMinutesLater)
+{
+    // powered at the prep table, 20 m north, then carried to the rail
+    Fc fc;
+    fc.fixes(300, 20.0);
+    fc.fixes(60, 0.0);
+    // a minute on the rail: of the fixes 11..119 s old, those up to 59 s are
+    // the rail's (49) and the rest the prep table's (60)
+    EXPECT_NEAR(fc.north(), 20.0 * 60.0 / 109.0, 1e-6);
+    fc.fixes(70, 0.0);
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9) << "2 min 10 s on the rail: the rail only";
+    // before, the average from power-up was still 20 * 300 / 430 = 14 m north
+}
+
+TEST(PadAverage, theFirstOfTheBoostNeverGetsIn)
+{
+    // ten minutes on the rail, then a boost the FC detects 3 s in: the fixes
+    // up to the detection climb and drift, and the average freezes there
+    Fc fc;
+    fc.fixes(600, 0.0);
+    fc.fixes(1, 2.0, 0.0, 5.0);
+    fc.fixes(1, 10.0, 0.0, 60.0);
+    fc.fixes(1, 30.0, 0.0, 250.0);
+    fc.launch();
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9);
+    double p[3];
+    ASSERT_TRUE(PadAvg::lla(fc.avg, fc.t_ms, p, nullptr, nullptr));
+    EXPECT_NEAR(p[2], kH, 1e-9) << "nor its height";
+
+    // read as at the freeze for the rest of the flight: nothing ages out
+    const PadAvg::Window at_launch = fc.window();
+    fc.fixes(900, 3000.0);   // the flight: not taken
+    fc.wait(3600000);
+    const PadAvg::Window later = fc.window();
+    EXPECT_EQ(later.n, at_launch.n);
+    EXPECT_EQ(later.n, 109u);
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9);
+}
+
+TEST(PadAverage, noFixFor2MinutesIsNoPad)
+{
+    // the receiver lost on the pad: its old fixes are not kept past the window
+    Fc fc;
+    fc.fixes(300, 0.0);
+    fc.wait(60000);
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9) << "a minute without: the fixes before it";
+    fc.wait(60000);
+    EXPECT_TRUE(std::isnan(fc.north())) << "two minutes without: none";
+    fc.fixes(30, 4.0);
+    EXPECT_NEAR(fc.north(), 4.0, 1e-9);
+}
+
+// ── Sim resets (#1783) ───────────────────────────────────────────────
+
 TEST(PadAverage, aSimsResetReopensTheAverageWithItsFixesKept)
 {
     Fc fc, nosim;
@@ -117,24 +219,25 @@ TEST(PadAverage, aSimsResetReopensTheAverageWithItsFixesKept)
     fc.launch();
     ASSERT_TRUE(fc.avg.frozen);
     EXPECT_EQ(fc.avg.frozen_by, Launch::Sim);
+    EXPECT_EQ(fc.window().n, 90u) << "the window at the sim's launch: its last 30 s without a fix taken";
     fc.fixes(60, 20.0);
     EXPECT_EQ(fc.simStop(), AtSimReset::Reopened);
     EXPECT_FALSE(fc.avg.frozen);
     EXPECT_EQ(fc.avg.frozen_by, Launch::None);
-    EXPECT_EQ(fc.avg.n, 300u) << "the fixes from before the sim are kept";
+    EXPECT_EQ(fc.window().n, 30u) << "the fixes from before the sim are kept, those not yet 2 min old";
+    EXPECT_NEAR(fc.north(), 20.0, 1e-9);
 
     // carried to the rail: ten minutes there
     nosim.t_ms = fc.t_ms;
     fc.fixes(600, 0.0);
     nosim.fixes(600, 0.0);
-    EXPECT_EQ(fc.avg.n, 900u);
     double a[3], b[3];
     float sa = 0, sb = 0;
-    ASSERT_TRUE(PadAvg::lla(fc.avg, a, &sa, nullptr));
-    ASSERT_TRUE(PadAvg::lla(nosim.avg, b, &sb, nullptr));
+    ASSERT_TRUE(PadAvg::lla(fc.avg, fc.t_ms, a, &sa, nullptr));
+    ASSERT_TRUE(PadAvg::lla(nosim.avg, nosim.t_ms, b, &sb, nullptr));
     for (int i = 0; i < 3; ++i) EXPECT_EQ(a[i], b[i]) << "the average a board with no sim has, axis " << i;
     EXPECT_EQ(sa, sb);
-    EXPECT_NEAR(fc.north(), 20.0 * 300 / 900, 1e-6);
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9);
 }
 
 TEST(PadAverage, beforeTheFixTheAverageStayedFrozenAtThePrepTable)
@@ -147,7 +250,6 @@ TEST(PadAverage, beforeTheFixTheAverageStayedFrozenAtThePrepTable)
     fc.simStop();
     fc.fixes(600, 0.0);
     EXPECT_TRUE(fc.avg.frozen);
-    EXPECT_EQ(fc.avg.n, 300u) << "no fix from the rail";
     EXPECT_NEAR(fc.north(), 20.0, 1e-6) << "the survey's pad: the prep table";
 }
 
@@ -159,12 +261,10 @@ TEST(PadAverage, aSimRunBeforeAnyFixLeavesTheAverageOpenForTheRail)
     fc.launch();
     EXPECT_EQ(fc.simStop(), AtSimReset::Reopened);
     EXPECT_TRUE(std::isnan(fc.north()));
-    fc.fixes(20, 0.0);
-    uint32_t span = 0;
-    double p[3];
-    ASSERT_TRUE(PadAvg::lla(fc.avg, p, nullptr, &span));
-    EXPECT_EQ(fc.avg.n, 20u);
-    EXPECT_EQ(span, 19000u) << "past the seed's 10 s for pad_valid";
+    fc.fixes(30, 0.0);
+    const PadAvg::Window w = fc.window();
+    EXPECT_EQ(w.n, 19u);
+    EXPECT_GE(w.span_ms, 10000u) << "past the seed's 10 s for pad_valid";
 }
 
 TEST(PadAverage, aFlownOutSimsResetReopensItToo)
@@ -175,11 +275,11 @@ TEST(PadAverage, aFlownOutSimsResetReopensItToo)
     fc.simStart();
     fc.launch();
     fc.sim_active = false;   // the sim's run over, the FC in LANDED
-    fc.fixes(50, 5.0);
-    EXPECT_EQ(fc.avg.n, 100u) << "the latch still keeps the fixes out";
+    fc.fixes(50, 400.0);
+    EXPECT_NEAR(fc.north(), 5.0, 1e-9) << "the latch still keeps the fixes out";
     EXPECT_EQ(fc.simStop(), AtSimReset::Reopened);
-    fc.fixes(10, 5.0);
-    EXPECT_EQ(fc.avg.n, 110u);
+    fc.fixes(30, 5.0);
+    EXPECT_NEAR(fc.north(), 5.0, 1e-9) << "not the 400 m the latch kept out";
 }
 
 TEST(PadAverage, aSecondSimStartsFromTheReopenedAverage)
@@ -193,7 +293,8 @@ TEST(PadAverage, aSecondSimStartsFromTheReopenedAverage)
     fc.launch();
     EXPECT_EQ(fc.avg.frozen_by, Launch::Sim);
     EXPECT_EQ(fc.simStop(), AtSimReset::Reopened);
-    EXPECT_EQ(fc.avg.n, 100u);
+    EXPECT_EQ(fc.window().n, 89u);
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9);
 }
 
 TEST(PadAverage, aRealFlightsAverageRestartsAtTheNextSimReset)
@@ -203,7 +304,7 @@ TEST(PadAverage, aRealFlightsAverageRestartsAtTheNextSimReset)
     fc.launch();
     EXPECT_EQ(fc.avg.frozen_by, Launch::Own);
     fc.fixes(300, 400.0);     // the flight and its landing: not taken
-    EXPECT_EQ(fc.avg.n, 600u);
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9);
     // a sim Start in the real LANDED: its reset re-arms the FC
     EXPECT_EQ(fc.simStart(), AtSimReset::Restarted);
     EXPECT_FALSE(fc.avg.frozen);
@@ -220,7 +321,7 @@ TEST(PadAverage, aFlightRestoredAfterARebootRestartsAtTheNextSimReset)
     Fc fc;
     fc.launch();
     fc.fixes(120, 250.0);     // the landing site: not taken
-    EXPECT_EQ(fc.avg.n, 0u);
+    EXPECT_TRUE(std::isnan(fc.north()));
     EXPECT_EQ(fc.simStart(), AtSimReset::Restarted);
     fc.launch();
     fc.simStop();
@@ -234,7 +335,7 @@ TEST(PadAverage, aFlightRestoredAfterARebootRestartsAtTheNextSimReset)
     bench.launch();
     EXPECT_EQ(bench.avg.frozen_by, Launch::Sim);
     EXPECT_EQ(bench.simStop(), AtSimReset::Reopened);
-    EXPECT_EQ(bench.avg.n, 30u);
+    EXPECT_EQ(bench.window().n, 19u);
 }
 
 TEST(PadAverage, aRigReplaysFreezeRestartsAtItsStop)
@@ -244,11 +345,11 @@ TEST(PadAverage, aRigReplaysFreezeRestartsAtItsStop)
     fc.fixes(60, 0.0);
     fc.simStart(/*as_replay=*/true);
     fc.fixes(60, 0.0);        // the replayed sky's pad: the receiver's own fixes
-    EXPECT_EQ(fc.avg.n, 120u);
+    EXPECT_EQ(fc.window().n, 109u);
     fc.launch();
     EXPECT_EQ(fc.avg.frozen_by, Launch::Own);
     fc.fixes(60, 300.0);      // the replayed flight: not taken
-    EXPECT_EQ(fc.avg.n, 120u);
+    EXPECT_NEAR(fc.north(), 0.0, 1e-9);
     EXPECT_EQ(fc.simStop(), AtSimReset::Restarted);
     EXPECT_TRUE(std::isnan(fc.north()));
 
@@ -264,24 +365,13 @@ TEST(PadAverage, aResetBeforeALaunchChangesNothing)
 {
     Fc fc;
     fc.fixes(200, 3.0, -2.0, 1.5);
-    const PadAvg::State before = fc.avg;
+    const PadAvg::Window before = fc.window();
     EXPECT_EQ(fc.simStart(), AtSimReset::Unchanged);
     EXPECT_EQ(fc.simStop(), AtSimReset::Unchanged) << "a Stop before the sim's launch";
-    EXPECT_EQ(fc.avg.n, before.n);
-    EXPECT_EQ(fc.avg.sum[0], before.sum[0]);
+    const PadAvg::Window after = fc.window();
+    EXPECT_EQ(after.n, before.n);
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(after.lla[i], before.lla[i]);
     EXPECT_FALSE(fc.avg.frozen);
-}
-
-TEST(PadAverage, aPadCalibrationStillRestartsIt)
-{
-    Fc fc;
-    fc.fixes(100, 20.0);
-    fc.simStart();
-    fc.launch();
-    PadAvg::restart(fc.avg);  // padCalStart()
-    EXPECT_FALSE(fc.avg.frozen);
-    EXPECT_EQ(fc.avg.frozen_by, Launch::None);
-    EXPECT_EQ(fc.avg.n, 0u);
 }
 
 TEST(PadAverage, theAverageItsScatterAndItsSpan)
@@ -300,13 +390,14 @@ TEST(PadAverage, theAverageItsScatterAndItsSpan)
     double p[3];
     float scatter = 0.0f;
     uint32_t span = 0;
-    ASSERT_TRUE(PadAvg::lla(a, p, &scatter, &span));
+    EXPECT_FALSE(PadAvg::lla(a, t, p, &scatter, &span)) << "all of them younger than 10 s";
+    ASSERT_TRUE(PadAvg::lla(a, 30000, p, &scatter, &span));
     EXPECT_NEAR((p[0] - kLat) * PadAvg::kRadiusM, 3.0, 1e-6);
     EXPECT_NEAR((p[1] - kLon) * PadAvg::kRadiusM * std::cos(kLat), 4.0, 1e-3);
     EXPECT_NEAR(p[2], kH + 1.0, 1e-9);
     EXPECT_NEAR(scatter, std::sqrt(5.25), 1e-4);
     EXPECT_EQ(span, 49u * 200u);
-    EXPECT_FALSE(PadAvg::lla(PadAvg::State{}, p, &scatter, &span)) << "no fix";
+    EXPECT_FALSE(PadAvg::lla(PadAvg::State{}, 30000, p, &scatter, &span)) << "no fix";
 }
 
 }  // namespace

@@ -22,7 +22,7 @@ Start-of-frame bytes from [`TR_I2C_Interface.h`](https://github.com/Tinkerbug-Ro
 
 ## FC ↔ OC message types
 
-122 codes. The dispatch on both ends is a flat first-match chain, so
+123 codes. The dispatch on both ends is a flat first-match chain, so
 two handlers sharing a value means the second is silently dead — which is why
 this list is CI-enforced for uniqueness.
 
@@ -150,8 +150,9 @@ this list is CI-enforced for uniqueness.
 | `0x88` | `SDR_ALIGN_STATUS_MSG` | FC → OC | FC→OC over I2S: 111-byte SdrAlignStatusData, 1 Hz on the ground with the board on J1 |
 | `0x89` | `SDR_ALIGN_CMD_PENDING` | OC → FC | OC→FC: payload follows as SDR_ALIGN_CMD_MSG |
 | `0x8A` | `SDR_ALIGN_CMD_MSG` | OC → FC | OC→FC: 2-byte SdrAlignCmdData payload |
+| `0x8B` | `IONO_SET_PENDING` | OC → FC | OC→FC: PadCalConfigData follows as PAD_CAL_CONFIG_MSG |
 
-> 53 of these 122 codes carry no comment in the header,
+> 53 of these 123 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant
@@ -261,7 +262,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-64 commands.
+65 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -328,6 +329,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 80 |  | The high-g's six-face alignment to the low-g: store and apply the fitted matrix and bias, or clear the matrix… |
 | 81 |  | GNSS antenna offset: [known:1][x_mm:2][y_mm:2][z_mm:2], LE — the antenna's phase centre from the FC's IMU in… |
 | 83 |  | The gnss-sdr-dev board's IMU on its flight board: save, clear or restart its mounting, or ask for its report… |
+| 84 |  | The broadcast ionosphere on its own: [iono i8 x8][gps_day u16 LE], laid out as command 75 carries it. The app… |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no

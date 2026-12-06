@@ -1,7 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -26,8 +25,8 @@ import kotlin.test.assertTrue
 
 /**
  * #1600 phase 5: the broadcast ionosphere on the phone — NOAA's file for
- * today, yesterday's when that fails, the cache when both do, and a pad
- * calibration that never waits on the network for long.
+ * today, yesterday's when that fails, the cache when both do — and when a
+ * rocket gets it ([IonosphereOffer]).
  */
 class IonosphereSourceTest {
 
@@ -107,7 +106,6 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         // Today's set is never fetched again.
         assertTrue(s.isCurrent())
         assertNull(s.refreshIfStale())
-        assertEquals(broadcast, s.forPadCalibration()?.raw)
         assertEquals(listOf(todayUrl), fetched)
     }
 
@@ -133,8 +131,7 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         assertNull(assertNotNull(s.refreshIfStale()).await())
         assertEquals(listOf(todayUrl, yesterdayUrl), fetched)
         assertEquals(old, s.held.value)
-        assertEquals(old, cacheIn(dir).load())
-        assertEquals(old.klobuchar, s.forPadCalibration(), "and a pad calibration sends it")
+        assertEquals(old, cacheIn(dir).load(), "an old set beats none")
     }
 
     @Test
@@ -149,11 +146,10 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         assertNull(assertNotNull(s.refreshIfStale()).await())
         assertNull(s.held.value)
         assertFalse(File(dir, "klobuchar.json").exists())
-        assertNull(s.forPadCalibration(), "nothing to send: the rocket uses its pad survey")
     }
 
     @Test
-    fun `a pad calibration waits on a slow refresh only briefly, then sends the cache`() = runTest {
+    fun `a slow refresh holds nothing up and lands later`() = runTest {
         val dir = tmp()
         val cached = IonosphereCache.Entry(Klobuchar(broadcast, 17081), 1L)
         cacheIn(dir).store(cached)
@@ -163,17 +159,9 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
             fetch = { url -> delay(30_000); if (url == todayUrl) gzip(header) else null },
             clock = { now },
         )
-        val sent = async { s.forPadCalibration() }
-        advanceTimeBy(IonosphereSource.QUICK_REFRESH_MS - 1)
-        runCurrent()
-        assertFalse(sent.isCompleted, "it does give the refresh its few seconds")
-        advanceTimeBy(1)
-        runCurrent()
-        assertEquals(cached.klobuchar, sent.await())
-
-        // The refresh was not abandoned: it lands for the next calibration.
-        assertEquals(cached, s.held.value)
-        advanceTimeBy(30_000)
+        assertNotNull(s.refreshIfStale(), "returns at once")
+        assertEquals(cached, s.held.value, "the cache meanwhile")
+        advanceTimeBy(30_001)
         runCurrent()
         assertEquals(17082, s.held.value?.klobuchar?.gpsDay)
         assertEquals(17082, cacheIn(dir).load()?.klobuchar?.gpsDay)
@@ -203,7 +191,8 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
             fetch = { throw IllegalStateException("a fetcher breaking its contract") },
             clock = { now },
         )
-        assertNull(s.forPadCalibration())
+        assertNull(assertNotNull(s.refreshIfStale()).await())
+        assertNull(s.held.value)
     }
 
     @Test
@@ -235,5 +224,28 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         assertEquals(64, IonosphereSource.gunzip(gz, 64)?.size)
         assertNull(IonosphereSource.gunzip("plain text".encodeToByteArray(), 1_000))
         assertNull(IonosphereSource.gunzip(ByteArray(0), 1_000))
+    }
+
+    // ── When a rocket gets it ──────────────────────────────────────────
+
+    @Test
+    fun `only a newer set is offered`() {
+        val phone = Klobuchar(broadcast, 17082)
+        assertEquals(phone, IonosphereOffer.setToSend(phone, rocketDay = 0), "the rocket stores none")
+        assertEquals(phone, IonosphereOffer.setToSend(phone, rocketDay = 17081))
+        assertNull(IonosphereOffer.setToSend(phone, rocketDay = 17082), "the same day")
+        assertNull(IonosphereOffer.setToSend(phone, rocketDay = 17090), "an older phone never replaces a newer set")
+        assertNull(IonosphereOffer.setToSend(null, rocketDay = 0), "the phone holds none")
+    }
+
+    @Test
+    fun `a set is offered once per connection`() {
+        val phone = Klobuchar(broadcast, 17082)
+        assertNull(
+            IonosphereOffer.setToSend(phone, rocketDay = 17000, offeredDay = 17082),
+            "a rocket that did not store it is not asked again every second",
+        )
+        val later = Klobuchar(broadcast, 17083)
+        assertEquals(later, IonosphereOffer.setToSend(later, rocketDay = 17000, offeredDay = 17082))
     }
 }

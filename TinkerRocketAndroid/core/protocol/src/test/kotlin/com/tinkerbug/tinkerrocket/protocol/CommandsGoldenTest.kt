@@ -552,9 +552,26 @@ class CommandsGoldenTest {
     }
 
     @Test
+    fun `cmd84 carries cmd75's payload`() {
+        // The broadcast ionosphere on its own: the same PadCalConfigData the
+        // flight computer reads after IONO_SET_PENDING.
+        val s = side("cmd75_padcal_10.bin")
+        val iono = Klobuchar(
+            raw = s["iono"]!!.jsonArray.map { it.jsonPrimitive.int },
+            gpsDay = s.i("iono_gps_day"),
+        )
+        val built = Commands.ionosphere(iono)
+        assertEquals(84, built[0].toInt() and 0xFF)
+        assertContentEquals(
+            Commands.padCalibration(iono).copyOfRange(1, 11),
+            built.copyOfRange(1, built.size),
+        )
+    }
+
+    @Test
     fun `cmd75 without an ionosphere is ten zero bytes`() {
         // gps_day 0 is the firmware's "the app has none": it keeps any set it
-        // stored, and still runs the window and restarts the pad survey.
+        // stored, and still runs the window.
         assertEquals(listOf(75) + List(10) { 0 }, Commands.padCalibration(null).map { it.toInt() })
     }
 

@@ -137,6 +137,7 @@
 #include "pad_average.h"          // the pad survey's pad average; #1783: a sim's reset opens it again (host-tested)
 #include "pad_datum_iono_policy.h" // the raw filter's height datum, started over when its ionosphere changes (host-tested)
 #include "pad_datum_floor.h"      // when the pad datum may back the GNSS main-deploy backstop, on every receiver (host-tested)
+#include "iono_offer_policy.h"     // the app's ionosphere on its own (BLE 84): stored on the ground, only when newer (host-tested)
 #if TR_RAW_NAV_SDR
 #include "sdr_nav_start_policy.h" // the board's boot check, and its names for the start rule (host-tested)
 #endif
@@ -3948,7 +3949,7 @@ static void i2sSenderTask(void *)
 
 // The pad average (see "Pad calibration"): the receiver's fixes on the pad, the
 // raw-GNSS filter's pad survey's reference.  Ellipsoidal; false before a fix.
-static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms);
+static inline bool padAverageLla(uint32_t now_ms, double lla[3], float* scatter_m, uint32_t* span_ms);
 
 // ==========================================================================
 // SECTION: Raw-GNSS shadow filter (#1600)
@@ -4208,9 +4209,9 @@ static inline void rawShadowPublishSeed(uint32_t time_us, bool on_pad)
 #endif
     s.time_us = time_us;
     s.on_pad = on_pad ? 1 : 0;
-    // the pad survey's reference, once the pad average has 10 s of fixes
+    // the pad survey's reference, once the pad average's window spans 10 s
     uint32_t span_ms = 0;
-    s.pad_valid = (padAverageLla(s.pad_lla, &s.pad_sigma_m, &span_ms) && span_ms >= 10000) ? 1 : 0;
+    s.pad_valid = (padAverageLla(now_ms, s.pad_lla, &s.pad_sigma_m, &span_ms) && span_ms >= 10000) ? 1 : 0;
     raw_shadow_link.seed.write(s);
 }
 
@@ -6313,20 +6314,21 @@ static void accFaceFinish()
 // ==========================================================================
 // SECTION: Pad calibration (#1600 phase 5)
 // ==========================================================================
-// The app's "Pad calibration" (BLE 75 -> PAD_CAL_PENDING + PadCalConfigData)
-// does three things here:
+// The app's "Gyro Calibration" (BLE 75 -> PAD_CAL_PENDING + PadCalConfigData;
+// it was "Pad calibration") does two things here:
 //   - runs the gyro/accel window, as GYRO_CAL_CMD (the older app's command 21)
 //     does: startSensorCal() is both;
-//   - stores the GPS broadcast ionosphere the app read from the day's
-//     navigation file (NVS "gnss": "iono", 8 B, and "ionoday"), for the
-//     raw-GNSS filter, which judges its age by the receiver's date;
-//   - restarts the pad average: the receiver's fixes from then until launch,
-//     ellipsoidal, the reference of the raw-GNSS filter's pad survey (the
-//     backup ionosphere, PadSurvey.h).  It is not the flight filter's
-//     launch-site reference (ref_lat_rad...), which freezes two minutes
-//     after the first fix wherever the rocket was then: restarting that
-//     would move the flight filter's datum and the main-deploy backstop's
-//     convergence, so the survey keeps its own.
+//   - stores the GPS broadcast ionosphere it carries, if any (NVS "gnss":
+//     "iono", 8 B, and "ionoday"), for the raw-GNSS filter, which judges its
+//     age by the receiver's date. Current apps send the set on its own
+//     instead (BLE 84 -> IONO_SET_PENDING, padCalOfferIono).
+// It no longer restarts the pad average: that is a rolling window of the
+// receiver's recent fixes (pad_average.h), the reference of the raw-GNSS
+// filter's pad survey (the backup ionosphere, PadSurvey.h), and forgets a
+// prep table by itself.  It is not the flight filter's launch-site reference
+// (ref_lat_rad...), which freezes two minutes after the first fix wherever
+// the rocket was then: moving that would move the flight filter's datum and
+// the main-deploy backstop's convergence, so the survey keeps its own.
 // The app hears how it goes once a second on the ground (PAD_CAL_STATUS_MSG,
 // relayed behind 0xD0) and at each change; the gyro/accel result itself
 // still comes as SENSOR_CAL_STATUS_MSG when the window closes.
@@ -6336,14 +6338,10 @@ static uint16_t pad_cal_gravity_mg = 0;
 static PadCalConfigData pad_cal_iono = {};   // the stored set (iono_gps_day 0: none)
 static bool     pad_cal_status_due = false;  // send at the next pass, not in a second
 
-// The pad average (pad_average.h): frozen at launch; a sim's reset opens a
-// sim's freeze again and restarts any other (#1783).
+// The pad average (pad_average.h): the fixes 10 s to 2 min old, frozen at
+// launch; a sim's reset opens a sim's freeze again and restarts any other
+// (#1783).
 static PadAvg::State pad_avg;
-
-static void padAverageRestart()
-{
-    PadAvg::restart(pad_avg);
-}
 
 // Whether the add site takes this pass's fix: the receiver's own (a rig
 // replay's too), never a sim's. The launch freeze reads the same flags.
@@ -6365,9 +6363,9 @@ static void padAverageAdd(double lat_rad, double lon_rad, double alt_m, uint32_t
     PadAvg::addFix(pad_avg, lat_rad, lon_rad, alt_m, sep_known, sep, now_ms);
 }
 
-static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms)
+static inline bool padAverageLla(uint32_t now_ms, double lla[3], float* scatter_m, uint32_t* span_ms)
 {
-    return PadAvg::lla(pad_avg, lla, scatter_m, span_ms);
+    return PadAvg::lla(pad_avg, now_ms, lla, scatter_m, span_ms);
 }
 
 enum class SensorCalStart : uint8_t { Started, Busy, Refused };
@@ -6494,12 +6492,27 @@ static void padCalStart(const PadCalConfigData& cfg)
     if (cfg.iono_gps_day != 0) padCalStoreIono(cfg);
     const SensorCalStart r = startSensorCal();
     padCalNoteStart(r);
-    if (r != SensorCalStart::Refused)
+    // The pad average is a rolling window (pad_average.h): no restart here.
+}
+
+// IONO_SET_PENDING's payload has arrived: the ionosphere the app holds, sent
+// on its own when the 0xD0 status showed an older set (BLE 84).  Stored, and
+// nothing else: no gyro/accel window, no pad-average restart
+// (iono_offer_policy.h).
+static void padCalOfferIono(const PadCalConfigData& cfg)
+{
+    const char* why = IonoOfferPolicy::refusal(rocket_state, kinematics.launch_flag,
+                                               cfg.iono_gps_day, pad_cal_iono.iono_gps_day);
+    if (why != nullptr)
     {
-        // the rocket is on its pad now: average from here
-        padAverageRestart();
-        ESP_LOGI(TAG, "[PADCAL] pad average restarted");
+        ESP_LOGI(TAG, "[PADCAL] ionosphere of GPS day %u offered, not stored: %s (stored: day %u)",
+                 (unsigned)cfg.iono_gps_day, why, (unsigned)pad_cal_iono.iono_gps_day);
     }
+    else
+    {
+        padCalStoreIono(cfg);
+    }
+    pad_cal_status_due = true;   // the app sees the stored day at once
 }
 
 // Once a second on the ground, and at each change.  Every pass calls it.
@@ -6553,19 +6566,17 @@ static void publishPadCalStatus(uint32_t now_ms)
         if (ps.fix_suspect) d.flags |= PCS_FIX_SUSPECT;
     }
 #endif
-    double lla[3];
-    float scatter = 0.0f;
-    uint32_t span_ms = 0;
-    if (padAverageLla(lla, &scatter, &span_ms))
+    PadAvg::Window w;
+    if (PadAvg::window(pad_avg, now_ms, w))
     {
         static constexpr double kRad2Deg = 180.0 / M_PI;
         d.flags |= PCS_PAD;
-        d.pad_fixes = (uint16_t)(pad_avg.n > 65535U ? 65535U : pad_avg.n);
-        d.pad_secs = u16(span_ms / 1000.0);
-        d.pad_scatter_cm = u16((double)scatter * 100.0);
-        d.pad_lat_e7 = (int32_t)llround(lla[0] * kRad2Deg * 1e7);
-        d.pad_lon_e7 = (int32_t)llround(lla[1] * kRad2Deg * 1e7);
-        d.pad_alt_mm = (int32_t)llround(lla[2] * 1000.0);
+        d.pad_fixes = (uint16_t)(w.n > 65535U ? 65535U : w.n);
+        d.pad_secs = u16(w.span_ms / 1000.0);
+        d.pad_scatter_cm = u16((double)w.scatter_m * 100.0);
+        d.pad_lat_e7 = (int32_t)llround(w.lla[0] * kRad2Deg * 1e7);
+        d.pad_lon_e7 = (int32_t)llround(w.lla[1] * kRad2Deg * 1e7);
+        d.pad_alt_mm = (int32_t)llround(w.lla[2] * 1000.0);
     }
     if (pad_avg.frozen) d.flags |= PCS_PAD_FROZEN;
     (void)enqueueI2STx(PAD_CAL_STATUS_MSG, (const uint8_t*)&d, sizeof(d));
@@ -9932,7 +9943,8 @@ static void setup_fc()
             // (pad_average.h). After the bench latch: a restored sim's is a sim's
             PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(sensor_collector.isReplay(),
                                                                sensor_collector.isSimActive(),
-                                                               sim_flight_latched));
+                                                               sim_flight_latched),
+                                   millis());
 
             // #1777: rebase the flight's times on this boot's start, not on
             // this moment, so the setup, the receiver's bring-up and the asks
@@ -10478,9 +10490,8 @@ static void resetFlightStateForSim(const char* edge)
     switch (PadAvg::simReset(pad_avg))
     {
         case PadAvg::AtSimReset::Reopened:
-            ESP_LOGI(TAG, "[PADCAL] sim %s: the pad average a sim's launch froze is open again "
-                          "(%lu fixes from before the sim kept) (#1783)",
-                     edge, (unsigned long)pad_avg.n);
+            ESP_LOGI(TAG, "[PADCAL] sim %s: the pad average a sim's launch froze is open again, "
+                          "its fixes from before the sim kept (#1783)", edge);
             break;
         case PadAvg::AtSimReset::Restarted:
             ESP_LOGI(TAG, "[PADCAL] sim %s: the pad average a real flight's or a rig replay's "
@@ -10726,7 +10737,8 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     // #1783: the freeze records whose launch it is, for the next sim reset
     PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(sensor_collector.isReplay(),
                                                        sensor_collector.isSimActive(),
-                                                       sim_flight_latched));
+                                                       sim_flight_latched),
+                           millis());
     // Freeze the ENU reference position at launch
     if (!ref_pos_frozen && have_ref_pos) {
         ref_pos_frozen = true;
@@ -14000,8 +14012,8 @@ static void loop_fc()
             }
             else if (out_pending_command == PAD_CAL_PENDING)
             {
-                // #1600 phase 5: the pad calibration -- the same window, the
-                // ionosphere the app sent, and a fresh pad average.
+                // #1600 phase 5: the pad calibration -- the same window, and
+                // the ionosphere the app sent, if any.
                 delay_ms(1);
                 uint8_t cfg_payload[sizeof(PadCalConfigData)];
                 size_t  cfg_len = 0;
@@ -14016,6 +14028,26 @@ static void loop_fc()
                 else
                 {
                     cfgRetryOnNextPoll("PAD CAL CFG");
+                }
+            }
+            else if (out_pending_command == IONO_SET_PENDING)
+            {
+                // The app's ionosphere on its own (BLE 84): stored on the
+                // ground when newer than the stored set, nothing else.
+                delay_ms(1);
+                uint8_t cfg_payload[sizeof(PadCalConfigData)];
+                size_t  cfg_len = 0;
+                if (readConfigFrame(PAD_CAL_CONFIG_MSG, sizeof(PadCalConfigData),
+                                    cfg_payload, sizeof(cfg_payload), cfg_len)
+                    && cfg_len >= sizeof(PadCalConfigData))
+                {
+                    PadCalConfigData cfg;
+                    memcpy(&cfg, cfg_payload, sizeof(cfg));
+                    padCalOfferIono(cfg);
+                }
+                else
+                {
+                    cfgRetryOnNextPoll("IONO CFG");
                 }
             }
             // Issue #96 — magnetometer hard-iron cal: start / abort / accept / retry.
