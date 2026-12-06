@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PinDrop
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material3.Button
@@ -92,6 +93,7 @@ fun ScannerScreen(
     onRockets: () -> Unit = {},
     onMyDevices: () -> Unit = {},
     onSavedFlights: () -> Unit = {},
+    onSavedLandings: () -> Unit = {},
     onDriftPrediction: () -> Unit = {},
     onPreflight: () -> Unit = {},
     updateVersion: String? = null,
@@ -177,6 +179,13 @@ fun ScannerScreen(
         TrActionButton(
             "Saved Flights", tr.savedFlights, onSavedFlights,
             icon = Icons.Filled.Inventory2,
+        )
+        // The last three flights' landings on a map, with no board and no
+        // signal needed: for a flyer whose app closed before they reached
+        // the rocket.  iOS front-page twin.
+        TrActionButton(
+            "Saved Landings", tr.savedLanding, onSavedLandings,
+            icon = Icons.Filled.PinDrop,
         )
         // Preflight Checklist: the Step Menu every rocket's checklist is
         // assigned from, editable with no device connected (build it at home,

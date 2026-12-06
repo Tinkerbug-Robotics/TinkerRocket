@@ -68,6 +68,13 @@ public class LandingPredictor(
 
     private var session: DeviceSession? = null
     private var profileStore: RocketProfileStore? = null
+
+    /**
+     * Each new prediction with the frame it was made from and the session it
+     * came over (the saved landings gate on that frame's own flight flags and
+     * key it by the rocket it names; [prediction] alone carries neither).
+     */
+    public var onPrediction: ((LandingPrediction, TelemetryData, DeviceSession?) -> Unit)? = null
     /** The telemetry collector; cancelled by [detach]. */
     private var telemetryJob: Job? = null
     /**
@@ -188,10 +195,12 @@ public class LandingPredictor(
                 val last = _prediction.value
                 landed = true
                 if (last != null) {
-                    _prediction.value = last.copy(
+                    val frozen = last.copy(
                         snapshotSource = LandingSnapshotSource.LATCHED,
                         computedAtMs = now,
                     )
+                    _prediction.value = frozen
+                    onPrediction?.invoke(frozen, t, session)
                 }
             }
             return
@@ -275,7 +284,7 @@ public class LandingPredictor(
         }
 
         val landing = track.lastOrNull() ?: return
-        _prediction.value = LandingPrediction(
+        val made = LandingPrediction(
             landingLat = landing.lat, landingLon = landing.lon,
             descentTrack = track,
             snapshotLat = lat, snapshotLon = lon,
@@ -284,6 +293,8 @@ public class LandingPredictor(
             computedAtMs = now, sampleAtMs = now,
             uncertaintyMeters = uncertainty,
         )
+        _prediction.value = made
+        onPrediction?.invoke(made, t, session)
     }
 
     // ── Wind prefetch (pad only — never on the live flight path) ─────────

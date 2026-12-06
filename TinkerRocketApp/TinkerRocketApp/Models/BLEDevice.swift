@@ -3251,7 +3251,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // networkID is the right scope for its relayed rockets.
                 let relayKey = RocketKey(networkID: networkID, rocketID: rocketID)
                 let fix = fleet?.recordRocketFix(from: newTelemetry, key: relayKey)
-                fleet?.noteFlightProgress(newTelemetry, key: relayKey)
+                fleet?.noteRocketFrame(newTelemetry, key: relayKey, from: self)
 
                 if rocketID == focusRocketID {
                     self.updateSimBannerLatch(newTelemetry)
@@ -3305,7 +3305,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 if let fix = fleet?.recordRocketFix(from: newTelemetry, key: key) {
                     self.lastValidRocketFix = fix
                 }
-                fleet?.noteFlightProgress(newTelemetry, key: key)
+                fleet?.noteRocketFrame(newTelemetry, key: key, from: self)
             }
             // Voice is base-station only: a direct rocket link leaves range at
             // launch.  The fleet never routes the announcer to a rocket link;

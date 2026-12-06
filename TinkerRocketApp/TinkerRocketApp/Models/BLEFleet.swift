@@ -79,6 +79,16 @@ class BLEFleet: NSObject, ObservableObject {
     /// (lost, last fix) when it goes quiet on the ground. In-memory only.
     @Published private(set) var flownRockets: Set<RocketKey> = []
 
+    /// Every rocket frame `BLEDevice` decodes, relayed or direct, under the
+    /// rocket's own key: the flown latch, and the saved landings (the virtual
+    /// rocket's scripted flights are not saved).
+    func noteRocketFrame(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
+        noteFlightProgress(telemetry, key: key)
+        if device.peripheralID != VirtualRocketDriver.peripheralID {
+            landingLog.noteFrame(telemetry, key: key)
+        }
+    }
+
     /// Latch `key` into `flownRockets` off one telemetry frame.
     func noteFlightProgress(_ telemetry: TelemetryData, key: RocketKey) {
         guard telemetry.data_status == .live, !telemetry.sim_active else { return }
@@ -456,6 +466,28 @@ class BLEFleet: NSObject, ObservableObject {
     /// rate, and only the map should redraw for that.
     let landingPredictor = LandingPredictor()
 
+    /// The last three flights' landing information, on disk, for a flyer
+    /// whose app closed before they reached the rocket (`LandingLog`).  Fed
+    /// every rocket frame (`noteRocketFrame`) and the predictor's output
+    /// (`noteLandingPrediction`).  Not `@Published`, like the predictor.
+    let landingLog: LandingLog
+
+    /// The rocket the predictor's link carries: a base station's followed
+    /// rocket, or a direct link's own.  nil for the virtual rocket.
+    var landingPredictorRocketKey: RocketKey? {
+        guard let d = landingPredictor.device,
+              d.peripheralID != VirtualRocketDriver.peripheralID else { return nil }
+        if d.isBaseStation {
+            return d.focusRocketID.map { RocketKey(networkID: d.networkID, rocketID: $0) }
+        }
+        return d.rocketID > 0 ? RocketKey(networkID: d.networkID, rocketID: d.rocketID) : nil
+    }
+
+    private func noteLandingPrediction(_ p: LandingPrediction, from frame: TelemetryData) {
+        guard let key = landingPredictorRocketKey else { return }
+        landingLog.notePrediction(p, from: frame, key: key)
+    }
+
     /// Re-run every binding the fleet owns.  Idempotent and cheap — safe to
     /// call from any state change, and called from several deliberately
     /// overlapping ones.
@@ -520,10 +552,21 @@ class BLEFleet: NSObject, ObservableObject {
     // MARK: - Init
 
     /// `knownDevices` is a seam for tests, which must not write the real
-    /// registry (UserDefaults.standard); the app uses the default.
-    init(knownDevices: KnownDeviceStore) {
+    /// registry (UserDefaults.standard); the app uses the default.  So is
+    /// `landingLog`: without one a fleet keeps its saved landings in memory,
+    /// and only the app's (`init()`) writes the file in Application Support.
+    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil) {
         self.knownDevices = knownDevices
+        self.landingLog = landingLog ?? LandingLog(fileURL: nil)
         super.init()
+        // Called inside the predictor's frame handling, so the key is read
+        // while its link is still the one it predicted for.
+        landingPredictor.onPrediction = { [weak self] p, frame in
+            self?.noteLandingPrediction(p, from: frame)
+        }
+        self.landingLog.nameFor = { [weak self] key in
+            self?.rockets.first { $0.key.map { LandingLog.sameRocket($0, key) } ?? false }?.name
+        }
         rebootReconnectExpected = { [weak self] id in
             self?.otaSessions[id]?.awaitsRebootReconnect ?? false
         }
@@ -536,7 +579,7 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     override convenience init() {
-        self.init(knownDevices: KnownDeviceStore())
+        self.init(knownDevices: KnownDeviceStore(), landingLog: LandingLog())
     }
 
     // MARK: - Scanning

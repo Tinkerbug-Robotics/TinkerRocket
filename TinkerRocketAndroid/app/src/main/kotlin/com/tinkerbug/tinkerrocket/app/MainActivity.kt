@@ -386,6 +386,7 @@ class MainActivity : ComponentActivity() {
                             var rocketToOpen by remember { mutableStateOf<java.util.UUID?>(null) }
                             var showMyDevices by remember { mutableStateOf(false) }
                             var showSavedFlights by remember { mutableStateOf(false) }
+                            var showSavedLandings by remember { mutableStateOf(false) }
                             var showDriftPrediction by remember { mutableStateOf(false) }
                             var showPreflight by remember { mutableStateOf(false) }
                             if (showRockets) {
@@ -419,6 +420,13 @@ class MainActivity : ComponentActivity() {
                                     container = container,
                                     onBack = { showDriftPrediction = false },
                                 )
+                            } else if (showSavedLandings) {
+                                // The saved landings on a map — no session
+                                // needed (iOS front-page entry).
+                                SavedLandingsScreen(
+                                    container = container,
+                                    onBack = { showSavedLandings = false },
+                                )
                             } else if (showSavedFlights) {
                                 // #635: local cache only — no session needed.
                                 SavedFlightsScreen(onBack = { showSavedFlights = false })
@@ -447,6 +455,7 @@ class MainActivity : ComponentActivity() {
                                     onRockets = { showRockets = true },
                                     onMyDevices = { showMyDevices = true },
                                     onSavedFlights = { showSavedFlights = true },
+                                    onSavedLandings = { showSavedLandings = true },
                                     onDriftPrediction = { showDriftPrediction = true },
                                     onPreflight = { showPreflight = true },
                                     unitStore = container.units,
