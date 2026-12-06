@@ -147,6 +147,13 @@ public class DeviceSession(
      * ([VoiceRocketPolicy]). Wire to [FleetManager.hiddenRocketKeys].
      */
     private val hiddenRockets: (() -> Set<RocketKey>)? = null,
+    /**
+     * The phone's broadcast ionosphere (iOS `IonosphereStore.shared`): sent
+     * to the rocket on this link as command 84 when its 0xD0 status shows an
+     * older stored set ([IonosphereOffer]). Wire to [AppContainer]'s one
+     * source; null sends nothing.
+     */
+    private val ionosphere: IonosphereSource? = null,
 ) : DeviceIdentityPusher {
 
     // ── Connection / link state ──────────────────────────────────────────
@@ -694,6 +701,9 @@ public class DeviceSession(
         // over 21, and the rocket on the next connection may have been
         // reflashed.  iOS gets the same from a BLEDevice per connection.
         _padCalStatus.value = null
+        // A new connection is asked again: the rocket may have been
+        // reflashed, or be another one.
+        ionoOfferedDay = 0
         // #1629: the stored offset belongs to the board on THIS link; the
         // next connection may be another board, or this one reflashed.  So
         // does the mounting code the live face hint turns lx/ly/lz with.
@@ -1027,7 +1037,11 @@ public class DeviceSession(
                 _sensorCalFrames.tryEmit(msg.status)
                 foldCalibration(BoardCalibration(gyro = msg.status.valid))
             }
-            is FileOpsMessage.PadCal -> _padCalStatus.value = msg.status
+            is FileOpsMessage.PadCal -> {
+                val firstOfConnection = _padCalStatus.value == null
+                _padCalStatus.value = msg.status
+                offerIonosphere(msg.status.ionoGpsDay, firstOfConnection)
+            }
             is FileOpsMessage.AccelCal -> {
                 _accelCalStatus.value = msg.status
                 _accelCalFrames.tryEmit(msg.status)
@@ -1478,6 +1492,27 @@ public class DeviceSession(
     /** Tighter connection interval for the OTA pump only; always released. */
     public fun requestConnectionPriorityHigh(): Unit = transport.requestConnectionPriorityHigh()
     public fun releaseConnectionPriority(): Unit = transport.releaseConnectionPriority()
+
+    // ── The broadcast ionosphere, on its own (command 84) ────────────────
+
+    /** The GPS day of the set offered on this connection (0: none yet). */
+    private var ionoOfferedDay = 0
+
+    /**
+     * From each 0xD0 frame (iOS `BLEDevice.offerIonosphere`). The first of a
+     * connection also refreshes the phone's set if it is from before today;
+     * a set that lands later goes out with the next frame. No screen and no
+     * calibration: the flight computer stores it on the ground and does
+     * nothing else (iono_offer_policy.h).
+     */
+    private fun offerIonosphere(rocketDay: Int, firstOfConnection: Boolean) {
+        val source = ionosphere ?: return
+        if (firstOfConnection) source.refreshIfStale()
+        val k = IonosphereOffer.setToSend(source.held.value?.klobuchar, rocketDay, ionoOfferedDay)
+            ?: return
+        ionoOfferedDay = k.gpsDay
+        sendCommandFrame(Commands.ionosphere(k))
+    }
 
     /** Fire-and-forget prebuilt `[cmd][payload]` frame (iOS sendRawCommand). */
     public fun sendCommandFrame(frame: ByteArray) {

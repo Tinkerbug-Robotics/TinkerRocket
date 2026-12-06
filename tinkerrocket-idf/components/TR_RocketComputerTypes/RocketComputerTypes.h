@@ -3777,6 +3777,14 @@ static constexpr uint8_t OC_IDENTITY_MSG       = 0x87;  // OC→self: 68-byte Oc
 static constexpr uint8_t SDR_ALIGN_STATUS_MSG  = 0x88;  // FC→OC over I2S: 111-byte SdrAlignStatusData, 1 Hz on the ground with the board on J1
 static constexpr uint8_t SDR_ALIGN_CMD_PENDING = 0x89;  // OC→FC: payload follows as SDR_ALIGN_CMD_MSG
 static constexpr uint8_t SDR_ALIGN_CMD_MSG     = 0x8A;  // OC→FC: 2-byte SdrAlignCmdData payload
+// The broadcast ionosphere on its own (BLE cmd 84): the set the app holds,
+// offered whenever the rocket's pad calibration status (0xD0) shows an older
+// one, so the raw-GNSS filter has it without a gyro calibration. Its payload
+// is the pad calibration's own 10-byte PadCalConfigData, sent as
+// PAD_CAL_CONFIG_MSG. The FC stores it on the ground, and only when it is
+// newer than the stored set (iono_offer_policy.h); no gyro/accel window, no
+// restart of the pad average. 0x8B: the last free code in the 0x80 block.
+static constexpr uint8_t IONO_SET_PENDING      = 0x8B;  // OC→FC: PadCalConfigData follows as PAD_CAL_CONFIG_MSG
 
 // FC→OC over I2S, emitted once at the PRELAUNCH→INFLIGHT transition. A
 // snapshot of the active roll-control / IMU settings so the per-flight .bin

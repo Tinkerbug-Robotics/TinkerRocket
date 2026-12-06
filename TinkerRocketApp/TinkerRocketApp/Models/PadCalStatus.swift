@@ -145,7 +145,7 @@ nonisolated extension PadCalStatus {
 
     /// Under the GNSS block: the survey restarts with each gyro calibration.
     static let surveyFooter =
-        "Starts again with each gyro calibration and runs until launch, so calibrate on the pad."
+        "Averages the rocket's position over the last 2 minutes, leaving out the last 10 s so the launch stays out, and holds it at launch."
 
     static let padMismatchText =
         "Receiver's fix disagrees with its raw measurements — pad corrections off"
@@ -168,7 +168,7 @@ nonisolated extension PadCalStatus {
                 + (calGravityMg > 0 ? " (gravity \(Self.gravity(calGravityMg, decimals: 2)))" : "")
                 + ": keep the rocket still and try again. The previous calibration stays."
         case .refused?:
-            return "Not run: the rocket is not on the pad (or a sim is running)"
+            return "Not run: the rocket is flying or has landed (or a sim is running)"
         case nil:
             return "Unknown state \(calState) — update the app"
         }

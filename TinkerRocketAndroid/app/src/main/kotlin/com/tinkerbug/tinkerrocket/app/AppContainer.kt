@@ -109,8 +109,9 @@ class AppContainer(app: Application) {
     val updateChecker = UpdateChecker(app)
 
     /**
-     * #1600 phase 5: the GPS broadcast ionosphere a pad calibration sends,
-     * from NOAA's daily navigation file.  Internal storage, not the cache dir
+     * #1600 phase 5: the GPS broadcast ionosphere the phone sends each
+     * rocket it connects to (command 84, [DeviceSession]), from NOAA's daily
+     * navigation file.  Internal storage, not the cache dir
      * Android reclaims: the set fetched at home is the one the field needs.
      * Refreshes run on IO, off the fleet thread, and outlive the screen that
      * asked; the one at start is in the init block below.
@@ -289,6 +290,7 @@ class AppContainer(app: Application) {
                     onRocketFix = fleetRef::recordRocketFix,
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },
+                    ionosphere = ionosphere,   // command 84 on each rocket link
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }
                 session.start()

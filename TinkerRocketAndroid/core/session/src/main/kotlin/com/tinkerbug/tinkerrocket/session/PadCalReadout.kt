@@ -5,15 +5,13 @@ import com.tinkerbug.tinkerrocket.protocol.PadCalState
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
 import com.tinkerbug.tinkerrocket.protocol.PadIonoSource
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
-import java.time.Instant
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * What the gyro calibration screen says (the firmware's pad calibration, #1600 phase 5): the flight computer's
- * 0xD0 status and the ionosphere the phone holds, as text.  Kept out of the
- * composable so the wording can be tested.
+ * What the gyro calibration screen says (the firmware's pad calibration,
+ * #1600 phase 5): the flight computer's 0xD0 status, as text.  Kept out of
+ * the composable so the wording can be tested.
  */
 public object PadCalReadout {
 
@@ -29,7 +27,7 @@ public object PadCalReadout {
         "Tumble the rocket to measure its magnetic offset. Saved with these settings and sent on connect."
     public const val GYRO_ENTRY: String = "Gyro Calibration"
     public const val GYRO_ENTRY_CAPTION: String =
-        "Keep the rocket still on the pad for about 10 s to measure the gyro's offset. Run it before each flight."
+        "Keep the rocket still for about 10 s to measure the gyro's offset. Run it before each flight."
 
     /** Under the gyro's result: what else the same 10 s does. */
     public const val WINDOW_FOOTER: String =
@@ -37,10 +35,9 @@ public object PadCalReadout {
 
     /** Under the GNSS block: the survey restarts with each gyro calibration. */
     public const val SURVEY_FOOTER: String =
-        "Starts again with each gyro calibration and runs until launch, so calibrate on the pad."
+        "Averages the rocket's position over the last 2 minutes, leaving out the last 10 s so the launch stays out, and holds it at launch."
 
     private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
-    private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM HH:mm", Locale.US)
 
     /** A navigation file's date, from its GPS day. */
     public fun date(gpsDay: Int): String = Klobuchar.date(gpsDay).format(DATE)
@@ -60,7 +57,7 @@ public object PadCalReadout {
             Tone.WARN,
         )
         PadCalState.REFUSED ->
-            Line("Not run: the rocket is not on the pad (or a sim is running)", Tone.WARN)
+            Line("Not run: the rocket is flying or has landed (or a sim is running)", Tone.WARN)
     }
 
     /** The GNSS survey, line by line; none on a board without the raw-GNSS filter. */
@@ -108,15 +105,6 @@ public object PadCalReadout {
         PadIonoSource.PAD_SURVEY -> "pad survey (backup)"
         PadIonoSource.NONE -> "none yet"
     }
-
-    /** The set the next pad calibration sends from this phone. */
-    public fun phoneIonosphere(held: IonosphereCache.Entry?, zone: ZoneId): String =
-        if (held == null) {
-            "Ionosphere on this phone: none, so the rocket uses its pad survey"
-        } else {
-            "Ionosphere on this phone: set of ${date(held.klobuchar.gpsDay)} " +
-                "(fetched ${STAMP.format(Instant.ofEpochMilli(held.fetchedAtMs).atZone(zone))})"
-        }
 
     /** milli-g as g; null for 0, which is "none measured". */
     private fun gravity(mg: Int, decimals: Int): String? =

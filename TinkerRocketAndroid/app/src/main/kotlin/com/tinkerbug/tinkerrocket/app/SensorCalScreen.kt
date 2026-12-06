@@ -43,26 +43,28 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.PadCalRun
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SensorCalRun
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.IonosphereOffer
 import com.tinkerbug.tinkerrocket.session.IonosphereSource
 import com.tinkerbug.tinkerrocket.session.PadCalReadout
 import com.tinkerbug.tinkerrocket.session.SensorCalGravity
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.ZoneId
 import java.util.Locale
 
 /**
  * Gyro calibration: the firmware's pad calibration (#1600 phase 5; #1059
  * before it) — the port of iOS PadCalibrationView, on the dashboard's Tools
  * row as "Gyro cal" after mag and accel cal, and in Settings → Calibration.  One
- * tap runs the flight computer's gyro + high-g calibration, restarts its
- * GNSS pad survey, and hands it the day's broadcast ionosphere for the
- * raw-GNSS filter.
+ * tap runs the flight computer's gyro + high-g calibration at once.  The GNSS
+ * pad survey shown with it is a rolling window of the last 2 minutes that
+ * nothing restarts (pad_average.h).  The broadcast ionosphere is no part of this
+ * screen: each rocket link sends it on its own (command 84, [DeviceSession]).
+ * Command 75 carries the phone's set only while the rocket still shows an
+ * older one ([IonosphereOffer]), which is firmware from before command 84.
  *
- * The logic lives elsewhere: [IonosphereSource.forPadCalibration] picks the
- * set to send (one short refresh at most, then the phone's cache, then
- * none); [ActiveRocketSyncer.runPadCalibration] sends command 75 — or 21 to a
+ * The logic lives elsewhere: [ActiveRocketSyncer.runPadCalibration] sends
+ * command 75 — or 21 to a
  * rocket that predates it — and snapshots the 0xCB answer into the active
  * profile; [PadCalReadout] words the 0xD0 status.  This screen is the
  * button, the live status and the report.
@@ -84,21 +86,15 @@ fun SensorCalScreen(
     val telemetry by session.telemetry.collectAsState()
     val connected by session.isConnected.collectAsState()
     val padCal by session.padCalStatus.collectAsState()
-    val phoneIono = ionosphere?.held?.collectAsState()?.value
     val units = LocalUnitSystem.current
     val tr = TrTheme.colors
     val scope = rememberCoroutineScope()
 
     var running by remember { mutableStateOf(false) }
-    var fetchingIono by remember { mutableStateOf(false) }
     var startedAtMs by remember { mutableStateOf(0L) }
     var elapsedS by remember { mutableStateOf(0L) }
     var result by remember { mutableStateOf<PadCalRun?>(null) }
     var gravity by remember { mutableStateOf<SensorCalGravity.Warning?>(null) }
-
-    // Opening the screen is a moment to bring the phone's set up to date.  It
-    // never holds anything up: the refresh runs in the background.
-    LaunchedEffect(ionosphere) { ionosphere?.refreshIfStale() }
 
     // The 0xD0 frames keep coming while the rocket is on the ground, so the
     // screen stays on while it shows them.  MainActivity's #385 flag already
@@ -127,11 +123,13 @@ fun SensorCalScreen(
         result = null
         gravity = null
         startedAtMs = System.currentTimeMillis()
+        // No fetch and no wait: what the phone holds, and only if the rocket
+        // shows an older set (no status: firmware from before 0xD0).
+        val iono = IonosphereOffer.setToSend(
+            ionosphere?.held?.value?.klobuchar,
+            rocketDay = session.padCalStatus.value?.ionoGpsDay ?: 0,
+        )
         scope.launch {
-            fetchingIono = true
-            val iono = ionosphere?.forPadCalibration()
-            fetchingIono = false
-            startedAtMs = System.currentTimeMillis()
             val r = sy.runPadCalibration(iono) { System.currentTimeMillis() }
             result = r
             running = false
@@ -167,7 +165,7 @@ fun SensorCalScreen(
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Set the rocket on the pad and keep it still for about 10 s.",
+                    "Set the rocket down and keep it still for about 10 s.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -181,7 +179,6 @@ fun SensorCalScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             when {
-                                fetchingIono -> "Getting today's ionosphere…"
                                 live -> "Calibrating — keep the rocket still"
                                 else -> "Calibrating… ${elapsedS}s — keep the rocket still"
                             },
@@ -201,11 +198,6 @@ fun SensorCalScreen(
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                 }
-                Text(
-                    PadCalReadout.phoneIonosphere(phoneIono, ZoneId.systemDefault()),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
 
@@ -214,7 +206,7 @@ fun SensorCalScreen(
                 s,
                 // 75 is out, and no frame has shown its window yet: the state
                 // on screen is still the one from before the tap.
-                starting = running && !fetchingIono && s.calState != PadCalState.RUNNING,
+                starting = running && s.calState != PadCalState.RUNNING,
                 answer = result?.takeUnless { it.legacy }?.sensorCal,
             )
             if (s.rawGnss) GnssCard(s)

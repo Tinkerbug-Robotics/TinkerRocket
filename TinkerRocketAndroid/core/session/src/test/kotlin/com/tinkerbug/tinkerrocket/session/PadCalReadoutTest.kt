@@ -1,13 +1,10 @@
 package com.tinkerbug.tinkerrocket.session
 
-import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.PadCalState
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
 import com.tinkerbug.tinkerrocket.protocol.PadIonoSource
 import com.tinkerbug.tinkerrocket.session.PadCalReadout.Line
 import com.tinkerbug.tinkerrocket.session.PadCalReadout.Tone
-import java.time.Instant
-import java.time.ZoneOffset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -59,7 +56,7 @@ class PadCalReadoutTest {
             PadCalReadout.gyroAccel(status(PadCalState.REJECTED, 100, calGravityMg = 0)).text,
         )
         assertEquals(
-            Line("Not run: the rocket is not on the pad (or a sim is running)", Tone.WARN),
+            Line("Not run: the rocket is flying or has landed (or a sim is running)", Tone.WARN),
             PadCalReadout.gyroAccel(status(PadCalState.REFUSED, 0, calGravityMg = 0)),
         )
         assertEquals(
@@ -129,21 +126,5 @@ class PadCalReadoutTest {
         )
         // Before the receiver has given its date the age is not known.
         assertEquals("broadcast set of 13 Oct 2026", PadCalReadout.ionosphere(status(flags = 0x0B)))
-    }
-
-    @Test
-    fun thePhonesOwnSet() {
-        assertEquals(
-            "Ionosphere on this phone: none, so the rocket uses its pad survey",
-            PadCalReadout.phoneIonosphere(null, ZoneOffset.UTC),
-        )
-        val held = IonosphereCache.Entry(
-            Klobuchar(listOf(21, 0, -2, 0, 60, -1, -4, 3), 17082),
-            Instant.parse("2026-10-13T10:45:00Z").toEpochMilli(),
-        )
-        assertEquals(
-            "Ionosphere on this phone: set of 13 Oct 2026 (fetched 13 Oct 10:45)",
-            PadCalReadout.phoneIonosphere(held, ZoneOffset.UTC),
-        )
     }
 }

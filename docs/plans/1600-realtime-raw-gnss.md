@@ -116,14 +116,29 @@ them, and the file's date as days since 1980-01-06 (0 when the app has none).
 - The out computer relays it as `PAD_CAL_PENDING` + `PadCalConfigData` (0x97 / 0x98).
 - The flight computer stores the set in NVS (`"gnss"`: `iono`, `ionoday`) and reloads it at boot.
 - It runs the gyro/accel window, as command 21 does; 21 stays for older apps.
-- It restarts the pad average.
+- It restarted the pad average until 2026-12-05; the average is a rolling window now (below).
+
+**On its own, at connect (2026-12-05).** The set no longer waits for a calibration. BLE 84 carries
+the same 10 bytes, relayed as `IONO_SET_PENDING` (0x8B) + `PadCalConfigData`.
+- The apps send it when a rocket's 0xD0 status shows an older stored set (`iono_gps_day`) than
+  the phone holds: once per connection and day, from any screen, with no calibration.
+- The flight computer stores it only on the ground (never once launch is detected or in flight),
+  and only when it is newer than the stored set (`iono_offer_policy.h`). It runs no window and
+  leaves the pad average alone.
+- The Gyro Calibration screen no longer fetches or waits. Its BLE 75 carries the phone's set only
+  while the rocket still shows an older one, which is firmware from before BLE 84; otherwise ten
+  zero bytes.
 
 **Which ionosphere the filter uses.** The broadcast set, while it is no more than 30 days old by the
 receiver's date. Otherwise, or without one, the pad survey's corrections. The choice is made on the
 pad and kept through the flight.
 
-**The pad average.** The receiver's fixes from the pad calibration until launch, ellipsoidal (the
-receiver's altitude plus its geoid separation, `$PQTMPVT`'s `<Sep>`).
+**The pad average.** The receiver's fixes, ellipsoidal (the receiver's altitude plus its geoid
+separation, `$PQTMPVT`'s `<Sep>`). Since 2026-12-05 a rolling window (`pad_average.h`): the fixes
+from 2 minutes to 10 s old, in one-second bins, frozen at launch and read as at the freeze. A move
+(prep table to rail) is out of it 2 minutes later with nothing for the owner to do, and the newest
+10 s keep the first of the boost out before launch is detected. Before, it held every fix from the
+boot or the last pad calibration until launch.
 
 It is not the flight filter's launch-site average. That one freezes two minutes after the first fix,
 wherever the rocket was then. Restarting it would move the flight filter's datum, and with it the

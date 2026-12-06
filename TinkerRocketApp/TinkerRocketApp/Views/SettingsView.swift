@@ -1068,11 +1068,10 @@ private struct SettingsContent: View {
 
                 // Gyro calibration: the firmware's pad calibration (#1600 phase
                 // 5, command 75). Its window measures the gyro's offset and, in
-                // the same samples, the high-g's offset against the low-g; the
-                // rocket also restarts its GNSS pad survey. Named for the gyro,
-                // the part only it calibrates. A screen of its own because the
-                // rocket reports progress once a second; it opens without a
-                // rocket too, to show the ionosphere the phone holds.
+                // the same samples, the high-g's offset against the low-g.
+                // Named for the gyro, the part only it calibrates. A screen of
+                // its own because the rocket reports progress once a second,
+                // and the GNSS pad survey's state with it.
                 NavigationLink {
                     PadCalibrationView(device: device)
                         .onDisappear { device.requestCalibrationStatus() }
@@ -1085,7 +1084,7 @@ private struct SettingsContent: View {
                         }
                     }
                 }
-                Text("Keep the rocket still on the pad for about 10 s to measure the gyro's offset. Run it before each flight.")
+                Text("Keep the rocket still for about 10 s to measure the gyro's offset. Run it before each flight.")
                     .font(.caption).foregroundColor(.secondary)
 
                 if !canCalibrate {

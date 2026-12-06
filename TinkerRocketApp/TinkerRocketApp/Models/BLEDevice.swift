@@ -514,6 +514,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // the generation bump disarms a fallback armed before the drop.
         padCalStatus = nil
         padCalGeneration += 1
+        ionoOfferedDay = 0
         accelCalStatus = nil
         sdrAlignStatus = nil
         calibration = BoardCalibration()
@@ -1696,10 +1697,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// a disconnect, so a stale timer cannot send command 21.
     private var padCalGeneration = 0
 
-    /// Start a pad calibration: command 75 with the broadcast ionosphere, or
-    /// with ten zero bytes when the phone has none (the rocket then keeps any
-    /// set it stored before). The FC runs the gyro/accel window command 21
-    /// runs, stores the ionosphere and restarts its GNSS pad survey.
+    /// Start a pad calibration (the app's Gyro Calibration): command 75 with
+    /// the broadcast ionosphere, or with ten zero bytes (the rocket then keeps
+    /// any set it stored before). The FC runs the gyro/accel window command 21
+    /// runs and stores any ionosphere sent; its GNSS pad survey is a rolling
+    /// window and is not restarted (pad_average.h). The screen sends a set only when the rocket's status shows an older one,
+    /// which on current firmware command 84 has already taken care of; it is
+    /// for firmware from before command 84.
     ///
     /// Firmware from before phase 5 drops 75 and never sends 0xD0. So unless
     /// this rocket has sent a 0xD0 frame since it connected, it gets
@@ -1721,6 +1725,38 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             self.sendCommand(21)
             onLegacy()
         }
+    }
+
+    // MARK: - The broadcast ionosphere, on its own (command 84)
+    //
+    // The rocket's 0xD0 status says which day's set it stores. When the phone
+    // holds a newer one, it goes out once on this connection, with no screen
+    // and no calibration: the FC stores it on the ground and does nothing
+    // else (iono_offer_policy.h). A rocket on firmware from before command 84
+    // drops it, and Gyro Calibration's command 75 still carries the set.
+
+    /// Where the phone's set comes from; tests put in their own.
+    var ionosphere: IonosphereStore = .shared
+
+    /// The GPS day of the set offered on this connection (0: none yet).
+    private var ionoOfferedDay = 0
+
+    /// Command 84: `[iono i8 x8][gps_day u16 LE]`, laid out as command 75's.
+    func sendIonosphere(_ k: Klobuchar) {
+        sendRawCommand(84, payload: k.payload())
+    }
+
+    /// From each 0xD0 frame. The first of a connection also refreshes the
+    /// phone's set if it is from before today; a set that lands later goes
+    /// out with the next frame.
+    private func offerIonosphere(rocketDay: Int, firstOfConnection: Bool) {
+        if firstOfConnection { ionosphere.refreshIfStale() }
+        guard let k = IonosphereOffer.setToSend(phone: ionosphere.held?.klobuchar,
+                                                rocketDay: rocketDay,
+                                                offeredDay: ionoOfferedDay) else { return }
+        ionoOfferedDay = k.gpsDay
+        print("[IONO] rocket stores GPS day \(rocketDay), sending day \(k.gpsDay) (command 84)")
+        sendIonosphere(k)
     }
 
     // MARK: - Accelerometer six-face calibration (#1629)
@@ -3249,7 +3285,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             print("[PADCAL] malformed status (\(bytes.count) bytes)")
             return
         }
+        let firstOfConnection = padCalStatus == nil
         padCalStatus = status
+        offerIonosphere(rocketDay: Int(status.ionoGpsDay), firstOfConnection: firstOfConnection)
     }
 
     /// 0xD1 — accelerometer calibration status (#1629): [0xD1][40-byte

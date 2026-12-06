@@ -139,11 +139,15 @@ final class PadCalStatusTests: XCTestCase {
 
     // MARK: - The command-21 fallback
 
-    /// A connected rocket link with no peripheral: the tap is the wire.
+    /// A connected rocket link with no peripheral: the tap is the wire. The
+    /// phone holds no ionosphere, so 0xD0 frames send no command 84
+    /// (IonosphereOfferTests has that).
     @MainActor
     private func rocket() -> (BLEDevice, () -> [UInt8]) {
         let device = BLEDevice(peripheral: nil, name: "TR-R-Test")
         device.isConnected = true
+        device.ionosphere = IonosphereStore(repository: IonosphereRepository(fetch: { _ in nil }),
+                                            cache: nil)
         var cmds: [UInt8] = []
         device.commandTap = { cmd, _ in cmds.append(cmd) }
         return (device, { cmds })
@@ -239,7 +243,7 @@ final class PadCalStatusTests: XCTestCase {
         XCTAssertEqual(patched([4: 3, 6: 0, 7: 0]).gyroAccelText,
                        "Rejected: keep the rocket still and try again. The previous calibration stays.")
         XCTAssertEqual(patched([4: 4]).gyroAccelText,
-                       "Not run: the rocket is not on the pad (or a sim is running)")
+                       "Not run: the rocket is flying or has landed (or a sim is running)")
         XCTAssertEqual(patched([4: 0]).gyroAccelText, "No gyro calibration since the rocket powered up")
     }
 
@@ -287,14 +291,5 @@ final class PadCalStatusTests: XCTestCase {
         XCTAssertEqual(patched([15: UInt8(0x0F | 0x10)]).padPositionText,
                        "1500 fixes over 4:00, scatter 1.8 m, frozen at launch")
         XCTAssertEqual(PadCalStatus.minutesSeconds(3725), "62:05")
-    }
-
-    func testThePhonesOwnLine() {
-        XCTAssertEqual(IonosphereStore.phoneText(nil, now: Date()),
-                       "none, so the rocket uses its pad survey")
-        let k = Klobuchar(raw: [21, 0, -2, 0, 60, -1, -4, 3], gpsDay: 17082)!
-        let at = Date()
-        let text = IonosphereStore.phoneText(HeldIonosphere(klobuchar: k, fetchedAt: at), now: at)
-        XCTAssertTrue(text.hasPrefix("set of \(PadCalStatus.day(17082)) (fetched "), text)
     }
 }

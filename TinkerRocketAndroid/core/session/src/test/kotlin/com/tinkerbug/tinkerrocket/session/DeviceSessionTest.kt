@@ -5,6 +5,7 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.GuidanceSendFlow
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
+import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.PadCalState
@@ -47,6 +48,7 @@ class DeviceSessionTest {
         onRocketFix: ((TelemetryData, RocketKey) -> LastValidRocketFix?)? = null,
         fixLookup: ((RocketKey) -> LastValidRocketFix?)? = null,
         knownDevices: KnownDeviceStore? = null,
+        ionosphere: IonosphereSource? = null,
         configure: FakeFirmware.() -> Unit = {},
     ): Harness {
         val fw = FakeFirmware(backgroundScope).apply(configure)
@@ -61,6 +63,7 @@ class DeviceSessionTest {
             onIdentity = onIdentity,
             onRocketFix = onRocketFix,
             fixLookup = fixLookup,
+            ionosphere = ionosphere,
         )
         focusSeed?.let { session.seedFocusRocket(it) }
         session.start()
@@ -1220,6 +1223,72 @@ class DeviceSessionTest {
         h.fw.fireDisconnect()
         runCurrent()
         assertNull(h.session.padCalStatus.value)
+    }
+
+    // ── The broadcast ionosphere on its own (command 84) ─────────────────
+
+    /** A phone holding [held], whose network never answers. */
+    private fun TestScope.phone(held: Klobuchar?): IonosphereSource {
+        val cache = IonosphereCache(
+            java.io.File(java.nio.file.Files.createTempDirectory("iono").toFile(), "klobuchar.json"),
+        )
+        held?.let { cache.store(IonosphereCache.Entry(it, 1L)) }
+        return IonosphereSource(backgroundScope, cache, fetch = { null }, clock = { currentTime })
+    }
+
+    private val phoneSet = Klobuchar(listOf(21, 0, -2, 0, 60, -1, -4, 3), 17082)
+
+    private fun FakeFirmware.ionoSends() =
+        commandFrames.filter { (it[0].toInt() and 0xFF) == BleCommandId.IONO_SET }
+
+    /**
+     * A rocket whose 0xD0 status shows an older stored set gets the phone's,
+     * once on this connection: no screen, no calibration (iOS
+     * IonosphereOfferTests).
+     */
+    @Test
+    fun ionosphere_aRocketShowingAnOlderSetGetsThePhonesOnce() = runTest {
+        val h = startedSession(ionosphere = phone(phoneSet))
+        advanceTimeBy(1000)
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty(), "nothing before the rocket says what it holds")
+
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        runCurrent()
+        assertEquals(1, h.fw.ionoSends().size)
+        assertContentEquals(Commands.ionosphere(phoneSet), h.fw.ionoSends().single())
+
+        // The next frames, the stored day unchanged (a refusal, or firmware
+        // from before command 84): not sent again.
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        runCurrent()
+        assertEquals(1, h.fw.ionoSends().size)
+        assertTrue(
+            h.fw.commandFrames.none { (it[0].toInt() and 0xFF) == BleCommandId.PAD_CAL_RUN },
+            "and no calibration",
+        )
+    }
+
+    @Test
+    fun ionosphere_aRocketWithTheSameOrANewerSetGetsNothing() = runTest {
+        val h = startedSession(ionosphere = phone(phoneSet))
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17082))
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17090))
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty())
+    }
+
+    @Test
+    fun ionosphere_aPhoneWithNoSetSendsNothing() = runTest {
+        val h = startedSession(ionosphere = phone(null))
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 0))
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty())
     }
 
     // ── #634 bulk delete ─────────────────────────────────────────────────

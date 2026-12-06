@@ -2354,6 +2354,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         // OC_IDENTITY_MSG.
         MT(SDR_ALIGN_STATUS_MSG),
         MT(SDR_ALIGN_CMD_PENDING),    MT(SDR_ALIGN_CMD_MSG),
+        // the broadcast ionosphere on its own (BLE cmd 84), the 0x80 block's
+        // last free code; its payload rides PAD_CAL_CONFIG_MSG.
+        MT(IONO_SET_PENDING),
     };
 #undef MT
 
@@ -2415,7 +2418,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     //       computer wrote the log, after the high-g pair.
     // 124 = 121 + the gnss-sdr-dev board's IMU: SDR_ALIGN_STATUS_MSG /
     //       SDR_ALIGN_CMD_PENDING / SDR_ALIGN_CMD_MSG (0x88-0x8A, BLE cmd 83).
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 124u)
+    // 125 = 124 + IONO_SET_PENDING (0x8B, BLE cmd 84), the broadcast
+    //       ionosphere on its own. The 0x80 block is full.
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 125u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }
