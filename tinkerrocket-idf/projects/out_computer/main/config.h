@@ -59,6 +59,18 @@
 #if TR_BEETLE_V3 && !TR_BOARD_M2
 #error "TR_BEETLE_V3 selects the Tinker-Beetle V3 variant of the M2 map: build it with -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1."
 #endif
+// TR_MANTIS_V11=1, with TR_BOARD_V10=1, builds the Tinker-Mantis V11 (in work,
+// #1595): the V10's S3 pads, but U15 is an ESP32-S3FH4R2 that boots from the
+// 4 MB in its package (sdkconfig.defaults.flash4mb), and U23's ALERT drives a
+// hardware arm trip, so the INA230 must never put CNVR on it (board_v10.h,
+// INA_ALERT_DRIVES_ARM_TRIP). It is a variant of V10 and means nothing on any
+// other board. The V9 and V10 keep their own builds.
+#ifndef TR_MANTIS_V11
+#define TR_MANTIS_V11 0
+#endif
+#if TR_MANTIS_V11 && !TR_BOARD_V10
+#error "TR_MANTIS_V11 selects the Tinker-Mantis V11 variant of the V10 map: build it with -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1."
+#endif
 // No default (#834 sweep). main/CMakeLists.txt raises the same error with a
 // friendlier message; this is the backstop for anything that includes config.h
 // without going through it.
@@ -77,7 +89,11 @@
 #define TR_BOARD_REV_STR "V9"
 #elif TR_BOARD_V10
 #include "board/board_v10.h"
+#if TR_MANTIS_V11
+#define TR_BOARD_REV_STR "V11"
+#else
 #define TR_BOARD_REV_STR "V10"
+#endif
 #elif TR_BOARD_M2
 #include "board/board_m2.h"
 #if TR_BEETLE_V3
@@ -155,6 +171,10 @@ static_assert(board_pins::PWR_PIN != 39 && board_pins::PWR_PIN != 43 && board_pi
 static_assert(board_pins::MRAM_CS < 0,
               "V9 deleted the MRAM (U12) — board_v9.h must keep MRAM_CS = -1 (#822)");
 #elif TR_BOARD_V10
+// These hold for the V11 (TR_MANTIS_V11) too: a pad walk of U15 in #1882's
+// layout (59062bff) against tinker-mantis-v10.0.0, 2026-12-06, found only the
+// six external-flash pads changed (30-35, unconnected now that U13 is gone).
+// Walk it again at the V11's order commit.
 static_assert(board_pins::MRAM_CS < 0,
               "V10 has no MRAM (U12) — board_v10.h must keep MRAM_CS = -1 (#822)");
 // #1593: the V10's arm is a two-processor vote, and OC_ARM_EN is ours. -1 here
@@ -212,6 +232,13 @@ static_assert(!board_pins::INA_ALERT_DRIVES_ARM_TRIP || board_pins::ARM_CONSENT_
 // and holds its own arm off.
 static_assert(board_pins::INA_ALERT_DRIVES_ARM_TRIP == (TR_BEETLE_V3 != 0),
               "board_m2.h: INA_ALERT_DRIVES_ARM_TRIP is true on the Beetle V3 (TR_BEETLE_V3) and false on the V2");
+#endif
+#if TR_BOARD_V10
+// The same for the Mantis: the variant flag and the board fact agree. The
+// V11's ALERT drives the arm trip (Q15/Q16 -> U9) as well as GPIO18; the
+// V10's reaches GPIO18 alone.
+static_assert(board_pins::INA_ALERT_DRIVES_ARM_TRIP == (TR_MANTIS_V11 != 0),
+              "board_v10.h: INA_ALERT_DRIVES_ARM_TRIP is true on the Mantis V11 (TR_MANTIS_V11) and false on the V10");
 #endif
 // The consent output must not be an ESP32-S3 strapping pad (GPIO0, 3, 45, 46):
 // setup_oc drives it low, and a strap held at a level by the arm chain could

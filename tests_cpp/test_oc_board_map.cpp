@@ -87,14 +87,16 @@ TEST(OcBoardMap, OnlyTheBeetleV2HasALinkNetOnThePadTheChipPullsUp)
 #endif
 }
 
-TEST(OcBoardMap, OnlyTheBeetleV3sAlertDrivesTheArmTrip)
+TEST(OcBoardMap, OnlyTheBeetleV3AndMantisV11AlertsDriveTheArmTrip)
 {
-    // Q15/Q16 pull U9's gate low on INA_ALERT (branch
-    // hardware/pyro-pfet-alert-trip). The Mantis V11 has the trip too, and
-    // builds with the V10 target until it has one of its own.
+    // Q15/Q16 pull U9's gate low on INA_ALERT: the Beetle V3 (#1831) and the
+    // Mantis V11 (#1882), each a variant of its board's map (#1595).
 #if TR_BOARD_M2 && TR_BEETLE_V3
     EXPECT_TRUE(config::INA_ALERT_DRIVES_ARM_TRIP);
     EXPECT_EQ(config::INA_ALERT_PIN, -1) << "the V3's ALERT reaches the trip, not an S3 pin";
+#elif TR_BOARD_V10 && TR_MANTIS_V11
+    EXPECT_TRUE(config::INA_ALERT_DRIVES_ARM_TRIP);
+    EXPECT_EQ(config::INA_ALERT_PIN, 18) << "the V11's ALERT reaches the trip and GPIO18 both";
 #else
     EXPECT_FALSE(config::INA_ALERT_DRIVES_ARM_TRIP);
 #endif
@@ -127,9 +129,17 @@ TEST(OcBoardMap, TheInaWordsForThisBoardKeepCnvrOffATripAlert)
     EXPECT_EQ(idleMaskEnable(wired, trips), kMeCnvr);
     EXPECT_EQ(bootMaskEnable(0x0000, wired, trips), kMeCnvr);
 #endif
-#if TR_BOARD_V10
+#if TR_BOARD_V10 && !TR_MANTIS_V11
+    // The Mantis V10 as ordered: exactly the words it has always written.
     EXPECT_EQ(solMaskEnable(wired, trips), kMeSol);
     EXPECT_EQ(idleMaskEnable(wired, trips), kMeCnvr);
+    EXPECT_EQ(bootMaskEnable(0x0000, wired, trips), kMeCnvr);
+#endif
+#if TR_MANTIS_V11
+    // SOL while consent is up, and nothing on the pin otherwise.
+    EXPECT_EQ(solMaskEnable(wired, trips), kMeSol);
+    EXPECT_EQ(idleMaskEnable(wired, trips), 0u);
+    EXPECT_EQ(bootMaskEnable(0xFFFF, wired, trips), 0u);
 #endif
 }
 
@@ -152,6 +162,51 @@ TEST(OcBoardMap, NoSignalSitsOnAPadThatIsNotAGpio)
         EXPECT_FALSE(g == 15 || g == 16) << p.first << " on the 32 kHz crystal";
     }
 }
+
+#if TR_BOARD_V10
+
+// The Mantis V10 and V11 share board_v10.h; the variant flag is what sets
+// them apart, in the log, the flight log's byte and the OTA suffix (CMake's).
+#if TR_MANTIS_V11
+
+TEST(OcBoardV10, TheV11NamesItselfV11)
+{
+    char norm[board_identity::kMaxRev + 1];
+    board_identity::normalizeRev(TR_BOARD_REV_STR, norm, sizeof(norm));
+    EXPECT_STREQ(norm, "V11");
+    // The flight log's one-byte code: family V (0x10), number 11, asserted.
+    EXPECT_EQ(board_identity::encodeRevCode(TR_BOARD_REV_STR, true), 0x9B);
+    EXPECT_TRUE(board_identity::revsMatch(TR_BOARD_REV_STR, "V11"));
+    EXPECT_FALSE(board_identity::revsMatch(TR_BOARD_REV_STR, "V10"));
+}
+
+TEST(OcBoardV10, NoV11SignalSitsOnAPadTheInPackageMemoryOwns)
+{
+    // The V11's U15 is the Beetle's ESP32-S3FH4R2: its flash and PSRAM are on
+    // GPIO26-32 (pads 28, 30-35), and GPIO45 sets their rail voltage.
+    for (const auto& p : wiredPins())
+    {
+        EXPECT_FALSE(p.second >= 26 && p.second <= 32) << p.first << " on GPIO" << p.second;
+        EXPECT_FALSE(p.second == 45) << p.first << " on the flash-voltage strap";
+    }
+}
+
+#else
+
+TEST(OcBoardV10, TheV10NamesItselfV10)
+{
+    // The V10 image is unchanged by the V11 variant: same name, same byte.
+    char norm[board_identity::kMaxRev + 1];
+    board_identity::normalizeRev(TR_BOARD_REV_STR, norm, sizeof(norm));
+    EXPECT_STREQ(norm, "V10");
+    EXPECT_EQ(board_identity::encodeRevCode(TR_BOARD_REV_STR, true), 0x9A);
+    EXPECT_TRUE(board_identity::revsMatch(TR_BOARD_REV_STR, "V10"));
+    EXPECT_FALSE(board_identity::revsMatch(TR_BOARD_REV_STR, "V11"));
+}
+
+#endif   // TR_MANTIS_V11
+
+#endif   // TR_BOARD_V10
 
 #if TR_BOARD_M2
 

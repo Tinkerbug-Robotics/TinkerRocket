@@ -3343,22 +3343,27 @@ static void readINA230Power()
 #endif  // ESP_PLATFORM
 
 // ---------------------------------------------------------------------------
-//  Boot-flash guard for the Tinker-Beetle V2 — fail the BUILD, not the board.
+//  Boot-flash guard for the Tinker-Beetle V2 and the Tinker-Mantis V11 — fail
+//  the BUILD, not the board.
 //
-//  The V2's out computer boots from the 4 MB of flash inside its
-//  ESP32-S3FH4R2, so its image has to declare 4 MB. A larger declaration is the
+//  Their out computers boot from the 4 MB of flash inside an ESP32-S3FH4R2,
+//  so their images have to declare 4 MB. A larger declaration is the
 //  one mistake nothing at runtime can report: the bootloader finds less flash
 //  than the image header claims and stops there, before app_main and before
 //  any log of ours (docs/board-versioning.md, "Boot NOR size per revision").
 //
 //  The declaration comes from sdkconfig.defaults.flash4mb, which the project
-//  CMakeLists adds for -DTR_BOARD_M2=1, and the stale-sdkconfig trap above
-//  applies to it: a build_m2 dir configured before that overlay existed keeps
-//  the base 8 MB and the 8 MB partition table, and builds without complaint.
-//  If this fires, delete build_m2/sdkconfig and build again.
+//  CMakeLists adds for -DTR_BOARD_M2=1 and for -DTR_BOARD_V10=1
+//  -DTR_MANTIS_V11=1, and the stale-sdkconfig trap above applies to it: a
+//  build dir configured before that overlay applied to it keeps the base 8 MB
+//  and the 8 MB partition table, and builds without complaint. If this fires,
+//  delete that build dir's sdkconfig and build again.
 // ---------------------------------------------------------------------------
 #if defined(ESP_PLATFORM) && TR_BOARD_M2 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
 #error "Stale sdkconfig: a Tinker-Beetle V2 (TR_BOARD_M2) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_m2/sdkconfig && idf.py -B build_m2 -DTR_BOARD_M2=1 build"
+#endif
+#if defined(ESP_PLATFORM) && TR_MANTIS_V11 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
+#error "Stale sdkconfig: a Tinker-Mantis V11 (TR_MANTIS_V11) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_v11/sdkconfig && idf.py -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 build"
 #endif
 
 // ==========================================================================

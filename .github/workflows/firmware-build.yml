@@ -69,6 +69,16 @@ jobs:
             project: out_computer
             board: V10
             flags: -B build_v10 -DTR_BOARD_V10=1
+          # Tinker-Mantis V11 (in work, #1882): the V10 map, but U15 boots from
+          # the 4 MB in its ESP32-S3FH4R2 (sdkconfig.defaults.flash4mb) and
+          # U23's INA230 ALERT drives the hardware arm trip, so its out computer
+          # never puts CNVR on ALERT (board_v10.h, INA_ALERT_DRIVES_ARM_TRIP).
+          # Stamped "-v11" (#1595). Only this processor differs; the flight
+          # computer runs the V10 image. The V9 and V10 rows above stay.
+          - line: Tinker-Mantis
+            project: out_computer
+            board: V11
+            flags: -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1
           # Tinker-Beetle V2 (hardware/tinker-beetle) is a two-ESP32-S3 board that
           # runs out_computer and flight_computer with -DTR_BOARD_M2=1. The V1
           # (rev1) is retired and has no build. M2 is the one

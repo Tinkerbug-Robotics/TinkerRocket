@@ -28,8 +28,9 @@
 // (the sustained tiers below): 18 A on 2 consecutive polls, or 11 A on 5.
 // On the Beetle V3 a hardware desaturation latch (R151) turns U9 off within
 // microseconds once U9 leaves full enhancement; the tiers are the half it
-// cannot see, the shorts U9 carries fully on. On the V10, which has no latch,
-// the tiers are all there is below 30 A.
+// cannot see, the shorts U9 carries fully on. The Mantis V11 has the same
+// latch (#1882). On the V10, which has no latch, the tiers are all there is
+// below 30 A.
 //
 // The OC already owns both ends. It reads the INA230 on R72, and U9 conducts
 // only while OC_ARM_EN is high (arm_consent_policy.h), so dropping consent
@@ -43,13 +44,14 @@
 //   - Beetle V2: U23's ALERT pin is not connected, so a task polls the shunt
 //     register every tick (1 ms) while consent is up. Slower; the next Beetle
 //     revision routes ALERT (#1554).
-//   - Beetle V3 and Mantis V11 (branch hardware/pyro-pfet-alert-trip): ALERT
-//     also trips the arm in hardware. Low on INA_ALERT turns on Q15, and Q16
-//     pulls U9's gate low, whatever either processor is doing. The Beetle V3's
-//     ALERT reaches no S3 pin (R150 pulls it up), so its firmware half is
-//     still the poll. On these boards anything the INA230 puts on ALERT holds
-//     U9 off: see "Mask/Enable" below, and INA_ALERT_DRIVES_ARM_TRIP in the
-//     board headers.
+//   - Beetle V3 and Mantis V11 (-DTR_BEETLE_V3, -DTR_MANTIS_V11; the V11's
+//     hardware is #1882): ALERT also trips the arm in hardware. Low on
+//     INA_ALERT turns on Q15, and Q16 pulls U9's gate low, whatever either
+//     processor is doing. The Beetle V3's ALERT reaches no S3 pin (R150 pulls
+//     it up), so its firmware half is still the poll; the Mantis V11's still
+//     reaches GPIO18, so its ISR stays as on the V10. On these boards anything
+//     the INA230 puts on ALERT holds U9 off: see "Mask/Enable" below, and
+//     INA_ALERT_DRIVES_ARM_TRIP in the board headers.
 //
 // After a trip consent stays low for kHoldOffMs, which outlasts the FC's
 // settle + pulse on the shorted channel. The FC then marks that channel Done
