@@ -131,6 +131,11 @@ final class LandingPredictor: ObservableObject {
     }
     private var landed: Bool = false
 
+    /// Each new prediction with the frame it was made from (the saved
+    /// landings gate on that frame's own flight flags: `prediction` alone
+    /// arrives a main-queue hop after the frame, behind later frames).
+    var onPrediction: ((LandingPrediction, TelemetryData) -> Void)?
+
     /// #552: recent frames, for the GNSS-vs-filter velocity check.
     private var velocityHistory: [GnssVelocityCheck.Sample] = []
 
@@ -225,6 +230,7 @@ final class LandingPredictor: ObservableObject {
                     uncertaintyMeters: last.uncertaintyMeters
                 )
                 prediction = frozen
+                onPrediction?(frozen, t)
             }
             return
         }
@@ -327,6 +333,7 @@ final class LandingPredictor: ObservableObject {
         // material changed).
         if newPrediction != prediction {
             prediction = newPrediction
+            onPrediction?(newPrediction, t)
         }
     }
 

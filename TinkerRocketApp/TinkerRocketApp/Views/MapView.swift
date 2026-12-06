@@ -14,6 +14,16 @@ import MapKit
 /// pins apart by type, without smuggling a flag through the subtitle.
 private final class PredictedLandingAnnotation: MKPointAnnotation {}
 
+/// A saved landing's pin (`LandingLog`): purple, so it never reads as the
+/// live rocket (red/orange) or the live prediction (green).
+fileprivate final class SavedLandingAnnotation: MKPointAnnotation {
+    var predicted = false
+}
+
+/// Title of a saved landing's uncertainty circle, which the renderer draws
+/// purple; the live prediction's circle has none.
+private let savedLandingCircleTitle = "saved-landing"
+
 /// One rocket's pin. `focused` (the base station's followed rocket, or the
 /// direct link) draws red and on top; the others draw orange.
 fileprivate final class RocketPinAnnotation: MKPointAnnotation {
@@ -89,6 +99,10 @@ struct RocketMapView: UIViewRepresentable {
     /// pin (#191).  Fixed per prediction — it shrinks as re-predictions run
     /// lower, and stays frozen once latched; 0 draws nothing.
     var predictedUncertaintyRadiusM: Double = 0
+    /// The saved landings' pins and circles (`LandingLog`), when the flyer
+    /// shows them.
+    var savedLandingPins: [SavedLandingPin] = []
+    var savedLandingCircles: [CircleKey] = []
     @Binding var region: MKCoordinateRegion
     /// #1068: cleared when the operator pans, so the camera stops tracking the
     /// rocket until Recenter asks for it back.
@@ -136,10 +150,12 @@ struct RocketMapView: UIViewRepresentable {
                                             landing: predictedLandingCoordinate,
                                             landingSubtitle: predictedLandingSubtitle,
                                             pins: rocketPins)
+        context.coordinator.syncSavedLandings(on: mapView, savedLandingPins)
         context.coordinator.syncDataOverlays(on: mapView,
                                              landing: predictedLandingCoordinate,
                                              uncertaintyRadiusM: predictedUncertaintyRadiusM,
-                                             descentTrack: predictedDescentTrack)
+                                             descentTrack: predictedDescentTrack,
+                                             savedCircles: savedLandingCircles)
 
         // Update region if significantly different (avoid fighting user gestures)
         let centerDelta = abs(mapView.region.center.latitude - region.center.latitude) +
@@ -197,6 +213,9 @@ struct RocketMapView: UIViewRepresentable {
         fileprivate var rocketAnnotations: [RocketKey: RocketPinAnnotation] = [:]
         fileprivate let landingAnnotation = PredictedLandingAnnotation()
         var landingShown = false
+        /// Saved-landing pins by `SavedLandingPin.id`, mutated in place like
+        /// the rocket pins (a tick must not dismiss an open callout).
+        fileprivate var savedAnnotations: [String: SavedLandingAnnotation] = [:]
 
         /// Key of the lone pin a fleet-less caller draws (`rocket:`). Rocket
         /// ID 0 is never a real rocket, so it cannot collide with one.
@@ -205,6 +224,31 @@ struct RocketMapView: UIViewRepresentable {
         // Last drawn data-overlay inputs.
         var circleKey: CircleKey?
         var trackKey: [[Double]] = []
+        var savedCircleKeys: [CircleKey] = []
+
+        /// Add, move and remove the saved-landing pins in place.
+        func syncSavedLandings(on mapView: RocketMapSurface, _ wanted: [SavedLandingPin]) {
+            let ids = Set(wanted.map(\.id))
+            for (id, a) in savedAnnotations where !ids.contains(id) {
+                mapView.removeAnnotation(a)
+                savedAnnotations[id] = nil
+            }
+            for pin in wanted {
+                if let a = savedAnnotations[pin.id] {
+                    if !RocketMapView.sameCoordinate(a.coordinate, pin.coordinate) { a.coordinate = pin.coordinate }
+                    if a.title != pin.title { a.title = pin.title }
+                    if a.subtitle != pin.subtitle { a.subtitle = pin.subtitle }
+                } else {
+                    let a = SavedLandingAnnotation()
+                    a.coordinate = pin.coordinate
+                    a.title = pin.title
+                    a.subtitle = pin.subtitle
+                    a.predicted = pin.predicted
+                    savedAnnotations[pin.id] = a
+                    mapView.addAnnotation(a)
+                }
+            }
+        }
 
         /// Update the pins IN PLACE.  Callers must not remove and re-add
         /// them: removing an annotation dismisses its callout, and this runs
@@ -275,7 +319,8 @@ struct RocketMapView: UIViewRepresentable {
         func syncDataOverlays(on mapView: RocketMapSurface,
                               landing: CLLocationCoordinate2D?,
                               uncertaintyRadiusM: Double,
-                              descentTrack: [CLLocationCoordinate2D]) {
+                              descentTrack: [CLLocationCoordinate2D],
+                              savedCircles: [CircleKey] = []) {
             let newCircle = landing.flatMap { c -> CircleKey? in
                 uncertaintyRadiusM > 0
                     ? CircleKey(lat: c.latitude, lon: c.longitude, radius: uncertaintyRadiusM)
@@ -283,11 +328,21 @@ struct RocketMapView: UIViewRepresentable {
             }
             let newTrack = descentTrack.count >= 2
                 ? descentTrack.map { [$0.latitude, $0.longitude] } : []
-            guard newCircle != circleKey || newTrack != trackKey else { return }
+            guard newCircle != circleKey || newTrack != trackKey
+                    || savedCircles != savedCircleKeys else { return }
             circleKey = newCircle
             trackKey = newTrack
+            savedCircleKeys = savedCircles
 
             mapView.removeOverlays(mapView.drawnOverlays.filter { !($0 is MKTileOverlay) })
+
+            // Saved landings' circles first, under the live prediction.
+            for k in savedCircles {
+                let c = MKCircle(center: CLLocationCoordinate2D(latitude: k.lat, longitude: k.lon),
+                                 radius: k.radius)
+                c.title = savedLandingCircleTitle
+                mapView.addOverlay(c)
+            }
 
             // Uncertainty circle (#191).  Added before the descent polyline
             // so the dashed track renders on top of the fill.
@@ -352,6 +407,21 @@ struct RocketMapView: UIViewRepresentable {
             // below would give the flyer's own position the red rocket pin,
             // i.e. two rockets on the map and no way to tell them apart.
             if annotation is MKUserLocation { return nil }
+            if let saved = annotation as? SavedLandingAnnotation {
+                let id = "SavedLandingPin"
+                var view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
+                    as? MKMarkerAnnotationView
+                if view == nil {
+                    view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id)
+                    view?.canShowCallout = true
+                } else {
+                    view?.annotation = annotation
+                }
+                view?.markerTintColor = UIColor(TRColor.savedLanding)
+                view?.glyphImage = UIImage(systemName: saved.predicted ? "flag.fill" : "mappin")
+                view?.displayPriority = .required
+                return view
+            }
             if annotation is PredictedLandingAnnotation {
                 let id = "PredictedLandingPin"
                 var view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
@@ -397,6 +467,13 @@ struct RocketMapView: UIViewRepresentable {
                 r.lineDashPattern = [6, 6]  // dashed = "this is a prediction"
                 return r
             }
+            if let circle = overlay as? MKCircle, circle.title == savedLandingCircleTitle {
+                let r = MKCircleRenderer(circle: circle)
+                r.strokeColor = UIColor(TRColor.savedLanding).withAlphaComponent(0.7)
+                r.lineWidth = 1.5
+                r.fillColor = UIColor(TRColor.savedLanding).withAlphaComponent(0.10)
+                return r
+            }
             if let circle = overlay as? MKCircle {
                 // Uncertainty disc around the predicted-landing pin (#191):
                 // prediction-green like the pin/track, near-transparent fill
@@ -423,6 +500,11 @@ struct MapView: View {
     @ObservedObject var landingPredictor: LandingPredictor
     /// Source of the other rockets' pins. nil draws only `device`'s rocket.
     var fleet: BLEFleet? = nil
+    /// The last three flights' landings, for the Saved Landings panel under
+    /// the map (`LandingLog`).
+    @ObservedObject var landingLog: LandingLog
+    @AppStorage("showSavedLandings") private var showSavedLandings = false
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var tileSource: TileSource = .appleHybrid
     // Only a placeholder until onAppear picks the rocket or the phone; it is
@@ -451,6 +533,21 @@ struct MapView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            mapLayer
+            SavedLandingsPanel(
+                landings: landingLog.landings,
+                isShown: $showSavedLandings,
+                userLocation: locationManager.userLocation,
+                system: unitSystem,
+                onSelect: centerOnSavedLanding)
+        }
+        .navigationTitle("Rocket Map")
+        .navigationBarTitleDisplayMode(.inline)
+        .brandedToolbar()
+    }
+
+    private var mapLayer: some View {
         ZStack(alignment: .topTrailing) {
             // TimelineView so the "last fix Ns ago" subtitle keeps ticking
             // even when telemetry has stopped arriving — without it the age
@@ -465,6 +562,10 @@ struct MapView: View {
                     predictedLandingSubtitle: predictedSubtitle(now: context.date),
                     predictedDescentTrack: descentTrackCoords(),
                     predictedUncertaintyRadiusM: landingPredictor.prediction?.uncertaintyMeters ?? 0,
+                    savedLandingPins: showSavedLandings
+                        ? SavedLandingMapContent.pins(for: landingLog.landings, system: unitSystem) : [],
+                    savedLandingCircles: showSavedLandings
+                        ? SavedLandingMapContent.circles(for: landingLog.landings) : [],
                     region: $region,
                     followRocket: $followRocket
                 )
@@ -492,52 +593,16 @@ struct MapView: View {
             // The name carries the "(online)" marker too: this plate is the
             // one place the active basemap is always visible, so it is where
             // "this will go blank out of signal" belongs.
-            VStack(alignment: .leading, spacing: 1) {
-                Text(tileSource.pickerLabel)
-                    .font(.caption.bold())
-                if let attr = tileSource.attribution {
-                    Text(attr)
-                        .font(.system(size: 9))
-                        .foregroundColor(.secondary)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(.ultraThinMaterial)
-            .cornerRadius(8)
-            .shadow(radius: 2)
+            MapSourcePlate(tileSource: tileSource)
             .padding(.leading, 12)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
 
             // Floating control buttons
             VStack(spacing: 12) {
-                // Map source picker + offline downloads (shared with Drift Cast).
-                Menu {
-                    // A Picker (not Buttons) so the active row gets the
-                    // framework checkmark; rows carry the online/offline
-                    // marker, which is what makes "Manage offline maps…"
-                    // below read as the answer to it.
-                    Picker("Map source", selection: $tileSource) {
-                        ForEach(TileSource.allCases) { src in
-                            Label(src.pickerLabel, systemImage: src.symbol).tag(src)
-                        }
-                    }
-                    Divider()
-                    Button {
-                        showOfflineMaps = true
-                    } label: {
-                        Label("Manage offline maps…", systemImage: "arrow.down.circle")
-                    }
-                } label: {
-                    Image(systemName: "square.stack.3d.up")
-                        .font(.system(size: 20))
-                        .foregroundColor(.primary)
-                        .frame(width: 44, height: 44)
-                        .background(.ultraThinMaterial)
-                        .cornerRadius(10)
-                        .shadow(radius: 2)
-                }
+                // Map source picker + offline downloads (shared with Drift
+                // Cast and the Saved Landings screen).
+                MapSourceMenu(tileSource: $tileSource, showOfflineMaps: $showOfflineMaps)
 
                 // Re-center on rocket — and resume following it (#1068).
                 Button(action: {
@@ -556,9 +621,6 @@ struct MapView: View {
             .padding(.trailing, 12)
             .padding(.top, 12)
         }
-        .navigationTitle("Rocket Map")
-        .navigationBarTitleDisplayMode(.inline)
-        .brandedToolbar()
         .onChange(of: device.lastValidRocketFix) { _ in
             if !hasInitializedRegion {
                 centerOnRocket()
@@ -626,6 +688,16 @@ struct MapView: View {
     private func descentTrackCoords() -> [CLLocationCoordinate2D] {
         guard let pts = landingPredictor.prediction?.descentTrack else { return [] }
         return pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+    }
+
+    /// A Saved Landings row: show that landing, and stop following the live
+    /// rocket so its next fix does not pan away (Recenter resumes).
+    private func centerOnSavedLanding(_ l: SavedLanding) {
+        guard let target = SavedLandingMapContent.walkTarget(l) else { return }
+        followRocket = false
+        hasInitializedRegion = true
+        region = MKCoordinateRegion(
+            center: target, span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005))
     }
 
     private func centerOnRocket() {

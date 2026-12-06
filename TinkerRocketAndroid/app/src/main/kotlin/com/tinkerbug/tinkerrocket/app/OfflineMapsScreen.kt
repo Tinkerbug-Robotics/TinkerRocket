@@ -80,31 +80,51 @@ fun MapTab(container: AppContainer, session: DeviceSession?) {
     // tab showing it fetched no pad winds and made no predictions.
     val predictor = container.landingPredictor
 
+    // Saved landings: the switch and rows under the map (iOS MapView's panel).
+    val landings by container.landingLog.landings.collectAsState()
+    val phone by container.phoneLocation.location.collectAsState()
+    val system by container.units.system.collectAsState()
+    var showSaved by rememberShowSavedLandings()
+    var center by remember { mutableStateOf<MapCenterRequest?>(null) }
+    var nonce by remember { mutableStateOf(0) }
+
     when (route) {
-        "map" -> Box(Modifier.fillMaxSize()) {
-            MapScreen(
-                proxy = container.tileProxy,
-                session = session,
-                predictor = predictor,
-                phoneLocation = container.phoneLocation,
-                googleAvailable = container.googleMapsAvailable,
-                onManageOffline = { route = "offline" },
-            )
-            // Drift Cast keeps its map-screen entry.  "Offline maps" moved
-            // into the basemap menu — iOS's placement, and the one where the
-            // "(online)" row markers make it read as the answer to them.
-            // Plated for the reason everything on this screen now is: bare
-            // text over tile imagery is a contrast coin flip.
-            TrMapPlate(
-                Modifier.align(Alignment.BottomEnd).padding(TrSpacing.rowSpacing),
-                onClick = { route = "driftcast" },
-            ) {
-                Text(
-                    "Drift Cast",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        "map" -> Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) {
+                MapScreen(
+                    proxy = container.tileProxy,
+                    session = session,
+                    predictor = predictor,
+                    phoneLocation = container.phoneLocation,
+                    googleAvailable = container.googleMapsAvailable,
+                    onManageOffline = { route = "offline" },
+                    savedLandings = if (showSaved) landings else emptyList(),
+                    centerRequest = center,
                 )
+                // Drift Cast keeps its map-screen entry.  "Offline maps" moved
+                // into the basemap menu — iOS's placement, and the one where the
+                // "(online)" row markers make it read as the answer to them.
+                // Plated for the reason everything on this screen now is: bare
+                // text over tile imagery is a contrast coin flip.
+                TrMapPlate(
+                    Modifier.align(Alignment.BottomEnd).padding(TrSpacing.rowSpacing),
+                    onClick = { route = "driftcast" },
+                ) {
+                    Text(
+                        "Drift Cast",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
             }
+            SavedLandingsPanel(
+                landings = landings,
+                shown = showSaved,
+                onShownChange = { showSaved = it },
+                phone = phone,
+                system = system,
+                onSelect = { l -> centerOn(l, ++nonce)?.let { center = it } },
+            )
         }
         "offline" -> OfflineMapsScreen(
             container = container,

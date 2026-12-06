@@ -269,7 +269,8 @@ private struct ScreenSwitch: View {
     var body: some View {
         if screen.showMap {
             MapView(device: rocket, locationManager: locationManager,
-                    landingPredictor: fleet.landingPredictor, fleet: fleet)
+                    landingPredictor: fleet.landingPredictor, fleet: fleet,
+                    landingLog: fleet.landingLog)
         } else {
             Text("Dashboard")
         }

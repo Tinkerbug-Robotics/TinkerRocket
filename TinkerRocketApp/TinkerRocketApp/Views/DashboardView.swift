@@ -209,6 +209,22 @@ struct DashboardView: View {
                             .cornerRadius(TRShape.radiusButton)
                         }
 
+                        // The last three flights' landings on a map, with no
+                        // board and no signal needed: for a flyer whose app
+                        // closed before they reached the rocket.
+                        NavigationLink(destination: SavedLandingsMapView(landingLog: fleet.landingLog,
+                                                                         locationManager: locationManager)) {
+                            HStack {
+                                Image(systemName: "mappin.and.ellipse")
+                                Text("Saved Landings")
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(TRColor.savedLanding)
+                            .foregroundColor(.white)
+                            .cornerRadius(TRShape.radiusButton)
+                        }
+
                         // Master pre-flight checklist: the template every
                         // rocket's checklist starts from, editable with no
                         // device connected (build it at home, run it at the
@@ -319,7 +335,8 @@ struct DashboardView: View {
 
                             NavigationLink(destination: MapView(device: device, locationManager: locationManager,
                                                                 landingPredictor: fleet.landingPredictor,
-                                                                fleet: fleet)) {
+                                                                fleet: fleet,
+                                                                landingLog: fleet.landingLog)) {
                                 Image(systemName: "map.fill")
                             }
 
