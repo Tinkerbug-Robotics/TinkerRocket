@@ -17788,6 +17788,11 @@ static void loop_fc()
                             }
                             float roll_fin_cmd = roll_rate_pid_standalone.computePID(
                                 config::ROLL_RATE_SET_POINT, -roll_rate_dps, guid_dt);
+                            // For NonSensorData.roll_cmd: this path bypasses
+                            // servo_control, whose cached command logged 0
+                            // for all 3.6 s of guided steering on the
+                            // 2026-12-06 F67 flight.
+                            last_external_roll_cmd_deg = roll_fin_cmd;
 
                             // 4-fin mix via the configured fin layout (servo→azimuth + reverse)
                             float max_fin = pn_max_fin_deg;
@@ -18330,15 +18335,16 @@ static void loop_fc()
             non_sensor_data.n_vel = (int32_t)lroundf(imu_vel[1] * 100.0f);
             non_sensor_data.u_vel = (int32_t)lroundf(imu_vel[2] * 100.0f);
         }
-        // During ground test the servo_control internal PID is bypassed —
-        // fins are driven via setServoAngles() — so publish the standalone
-        // roll PID output instead. Otherwise fall back to servo_control's
-        // cached command.
+        // During ground test and guided flight the servo_control internal
+        // PID is bypassed — fins are driven via setServoAngles() — so publish
+        // the standalone roll PID output instead. Otherwise fall back to
+        // servo_control's cached command. guidance_active is this pass's:
+        // the control block above runs first in loop_fc().
         {
             float rc_deg = 0.0f;
             if (servo_enabled)
             {
-                rc_deg = ground_test_active
+                rc_deg = (ground_test_active || guidance_active)
                        ? last_external_roll_cmd_deg
                        : servo_control.getRollCmdDeg();
             }
