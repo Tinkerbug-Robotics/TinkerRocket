@@ -16335,12 +16335,22 @@ static void loop_fc()
 #elif TR_RAW_NAV_P4
                 // The navigation filter fuses this same receiver's
                 // measurements, so agreeing with it is no check on the
-                // receiver: the GPS vote is admitted against the barometer only
+                // receiver: the GPS vote is admitted against the barometer, or
+                // the IMU's own height below
                 ga.ekf_valid      = false;
 #else
                 ga.ekf_valid      = ekf_healthy;
 #endif
                 ga.ekf_agl_m      = imu_pos[2];
+                // #1707: when the barometer cannot vouch and there is no filter
+                // altitude, the IMU's own height above the pad (InertialVertical:
+                // no GNSS, barometer or filter in it) is the reference.  Its
+                // height needs no +X (it levels on gravity), so a disproved
+                // AUTO frame does not take it out, as it does not the
+                // accelerometer voter.  Failed too, with the barometer dead,
+                // the gate takes GNSS as is.
+                ga.imu_valid      = inertial_vert.healthy();
+                ga.imu_agl_m      = inertial_vert.heightM();
 
                 const GnssAscentGate::Phase was_phase = gnss_admit_state.phase;
                 const bool was_stuck = gnss_admit_state.baro_stuck;
@@ -16374,6 +16384,20 @@ static void loop_fc()
                             ESP_LOGW(TAG, "[GNSS] Vertical admitted at T+%.2f s with no cross-check: "
                                           "the barometer is lost to altitude (under 25 kPa, #1707)",
                                      (double)t_flight_s);
+                            break;
+                        case GnssAscentGate::Reason::NoReference:
+                            ESP_LOGW(TAG, "[GNSS] Vertical admitted at T+%.2f s with no cross-check: "
+                                          "the barometer is dead and the IMU height failed, "
+                                          "nothing left to judge it by (#1707)",
+                                     (double)t_flight_s);
+                            break;
+                        case GnssAscentGate::Reason::ImuAgreed:
+                            ESP_LOGI(TAG, "[GNSS] Vertical admitted to the EKF at T+%.2f s: "
+                                          "agreed with the IMU's own height for 1 s "
+                                          "(%+.1f m, band %.1f m; barometer could not vouch, #1707)",
+                                     (double)t_flight_s,
+                                     (double)gnss_admit_state.admitted_diff_m,
+                                     (double)gnss_admit_state.admitted_band_m);
                             break;
                         case GnssAscentGate::Reason::FilterAgreed:
                             ESP_LOGI(TAG, "[GNSS] Vertical admitted to the EKF at T+%.2f s: "

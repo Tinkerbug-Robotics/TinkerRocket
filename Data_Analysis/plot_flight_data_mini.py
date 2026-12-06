@@ -1537,6 +1537,8 @@ SNAPSHOT_GNSS_ADMISSION = {
     4: "admitted_filter_agreed",
     5: "admitted_baro_stuck",
     6: "admitted_above_baro",    # the barometer lost to altitude (#1707)
+    7: "admitted_imu_agreed",    # agreed with the IMU's own height (#1707)
+    8: "admitted_no_reference",  # barometer dead, IMU failed: taken as is (#1707)
 }
 # The EKF's 15 error states, in P_diag order (TR_GpsInsEKF.cpp:96-108): position,
 # velocity, attitude, accel bias, gyro bias — three each.  Named here so the
