@@ -106,10 +106,46 @@ scope check: on V9 that pad was EXP_12.
       V10 is the first board to run the INA_ALERT interrupt path (#1553): the Beetle leaves
       ALERT unconnected. Check that `INA_ALERT` stays high through a normal pulse on the
       scope.
+- [ ] A normal fire never trips, on the firmware that will fly. Since #1900 the out computer
+      also trips on sustained current: 18 A for 2 polls, or 11 A for 5 (1 ms polls). A 1 Ω
+      load at 8.4 V draws 8.4 A. The board drew 1.3 A median around the 11-21 fires, so
+      together that is about 9.7 A against the 11 A tier. Fire a 1 Ω load at 8.4 V, and an
+      e-match if one is to hand, on each channel. No `FAULT-CURRENT TRIP` line.
 - [ ] Simulated flight: ARM and FIRE stay low throughout (the flight computer dry-fires a
       sim), and `OC_ARM_EN` stays low.
-- [ ] Before the first live charge, check the #1553 trip with a controlled short on one
-      channel. The #1554/#1588 short tests are for V11's switches.
+
+### The fault-current trip (#1553), before the first live charge
+
+Use a 0.5-1 Ω power resistor at one channel's J2 pin, never a dead short. The #1554/#1588
+short tests are for V11's switches.
+
+- [ ] **The trip on the flying image.** A 0.5 Ω load at 8.4 V draws about 17 A. With the
+      board's draw that is over the 11 A tier and near the 18 A one, so it trips within a few
+      milliseconds (5 polls at the most). The 30 A instant limit is out of reach on the bench,
+      so this exercises the shunt poll, not `INA_ALERT`. Fire a test into the load. Expect
+      `FAULT-CURRENT TRIP #1: pack at … A … OC_ARM_EN dropped by the shunt poll (sustained
+      current)`, then `fault-current trip #1 released after … ms`, about 250 ms later.
+- [ ] **How fast the `INA_ALERT` path drops consent.** This needs a bench image. In
+      `out_computer/main/pyro_fault_trip_policy.h`, set `kTripThresholdA` to 5. Then delete
+      the three static_asserts that pin it at 30 A, or it does not compile: "30 A at 800
+      counts/A", "the threshold must clear kMaxConcurrentChannels firing together" and "the
+      tiers sit under the instant limit". Never flash that image to a board that will fly.
+      With a 1 Ω load at 8.4 V, fire a test. Scope:
+      - the load current (a current probe, or the voltage across the load);
+      - `INA_ALERT` (S3 GPIO18);
+      - `OC_ARM_EN` (S3 GPIO14);
+      - U9's gate.
+
+      Measure from the current's onset to U9 off. The aim is about 1 ms: one or two 140 µs
+      conversions, the interrupt, then U9's gate discharging through R22 (100 k, 0.2-0.5 ms in
+      its linear region). The console should say `dropped by the INA_ALERT edge`. Record the
+      time with the bring-up results (#1593).
+- [ ] **Consent comes back after a trip.** In either test above, `OC_ARM_EN` drops at the
+      trip and rises again about 250 ms later (the hold-off), while the fire test's window
+      (about 2 s) is still open. The next fire test, on another channel with a 1 Ω load,
+      fires normally. In flight that re-arm is what lets a later channel, such as the main,
+      fire after a shorted one. The host tests cover that sequence
+      (`test_pyro_fault_trip_policy`). This step shows the pin doing it.
 
 ## 6. Supply status inputs
 
