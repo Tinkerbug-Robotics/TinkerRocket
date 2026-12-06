@@ -543,6 +543,7 @@ The main sensor frames, with the rate each is produced at:
 | 0xF1 | LoRa Telemetry (slow) | 23 B | 0.33 Hz |
 | 0xF9 | LoRa Uplink RX | 13 B | per uplink decode |
 | 0x94 | Pyro fault-current trip | 13 B | two per trip (trip + release) |
+| 0x70 | Supply status (PG_RAIL, VBUCK_OK, hold-up cap, the run before a reset) | 42 B | 1 Hz, and on a supply line change |
 
 `0xA4` (MMC5983MA, 16 B) is the magnetometer frame from an earlier sensor, still on the
 wire so older logs decode.

@@ -214,6 +214,111 @@ def _pyro_fault(config) -> Optional[dict[str, Any]]:
     return _verdict(PROBLEM, detail)
 
 
+# The hold-up verdicts that are advisories (holdup_policy.h): never charged,
+# no reading from the sense, or a sense line that moves faster than a cap can.
+HOLDUP_ADVISORY = {3, 4, 5}
+# OC esp_timer is 32 bits of microseconds: it wraps every ~71.6 minutes. A
+# record on the out computer's clock earlier than the one before it is a wrap
+# only when the two straddle the top of the range; otherwise the OC reset.
+_OC_CLOCK_SPAN = 1 << 32
+_WRAP_SLACK_US = 10_000_000
+
+
+def _supply_boots(recs) -> list[list[dict[str, Any]]]:
+    """Split SUPPLY_STATUS_MSG records into one list per out-computer boot."""
+    boots: list[list[dict[str, Any]]] = []
+    prev_t = None
+    for r in recs:
+        t = r["time_us"]
+        if prev_t is None or (t < prev_t and prev_t - t < _OC_CLOCK_SPAN - _WRAP_SLACK_US):
+            boots.append([])
+        boots[-1].append(r)
+        prev_t = t
+    return boots
+
+
+def _lead(ms) -> str:
+    return "just before" if ms is None else f"{ms / 1000:.1f} s before"
+
+
+def _previous_run(r: dict[str, Any]) -> Optional[str]:
+    """The run before a boot, if a supply line fell in it, as one sentence."""
+    p = r.get("prev")
+    if not p or not (p["pg_rail_falls"] or p["vbuck_ok_falls"]):
+        return None
+    parts = []
+    if p["pg_rail_falls"]:
+        parts.append(f"VBATT went off (PG_RAIL) {_lead(p['pg_rail_lead_ms'])} it ended")
+    if p["vbuck_ok_falls"]:
+        parts.append(f"the buck dropped (VBUCK_OK) {_lead(p['vbuck_ok_lead_ms'])} it ended")
+    cap = f", V_SCAP last {p['scap_v']:.2f} V" if p["scap_v"] is not None else ""
+    return (f"the out computer's run before this boot ({p['run_ms'] / 1000:.1f} s) ended in a "
+            f"{r['reset_name']} reset; " + " and ".join(parts) + cap)
+
+
+def _supply(config) -> Optional[dict[str, Any]]:
+    """#1409: the supply lines and the hold-up cap, as the out computer logged them.
+
+    PROBLEM when VBATT or the buck went away while the log was recording, or
+    the out computer reset inside the log after a supply line fell. CHECK when
+    a line fell earlier in the boot (before the log began), when the run before
+    the log ended after a supply line fell, or when the hold-up verdict was an
+    advisory. No records: a log from before #1409, so the check is omitted.
+
+    The record is on the out computer's clock, so times are its uptime, not T.
+    """
+    recs = (config or {}).get("supply_status") or []
+    if not recs:
+        return None
+    problems: list[str] = []
+    checks: list[str] = []
+    for i, boot in enumerate(_supply_boots(recs)):
+        first, last = boot[0], boot[-1]
+        for line, name, what in (("pg_rail", "PG_RAIL", "VBATT went off"),
+                                 ("vbuck_ok", "VBUCK_OK", "the buck dropped out (running on the hold-up cap)")):
+            before = first[f"{line}_falls"]
+            during = last[f"{line}_falls"] - before
+            if during > 0:
+                at = [f"{(r['time_us'] - r[f'{line}_fall_age_ms'] * 1000) / 1e6:.3f} s"
+                      for r in boot if r[f"{line}_changed"] and r[f"{line}_fall_age_ms"] is not None
+                      and r[f"{line}_fall_age_ms"] < 1000]
+                when = f" (OC uptime {', '.join(dict.fromkeys(at))})" if at else ""
+                problems.append(f"{what} {during} time{'s' if during != 1 else ''} while the log "
+                                f"was recording, {name}{when}")
+            if before > 0:
+                checks.append(f"{what} {before} time{'s' if before != 1 else ''} before the log "
+                              f"began, {name}")
+        run_before = _previous_run(first)
+        if run_before is not None:
+            # The first boot's run before it ended outside this log; a later
+            # boot's ended inside it, mid-log.
+            (problems if i > 0 else checks).append(run_before)
+        elif i > 0:
+            checks.append(f"the out computer reset inside the log ({first['reset_name']}); no "
+                          f"supply line fell before it")
+    advisories = sorted({r["holdup_name"] for r in recs if r["holdup_state"] in HOLDUP_ADVISORY})
+    if advisories:
+        checks.append("hold-up cap " + ", ".join(advisories))
+
+    caps = [r["scap_v"] for r in recs if r["scap_v"] is not None]
+    if caps:
+        lo, hi = min(caps), max(caps)
+        summary = f"V_SCAP {lo:.2f} V" if hi - lo < 0.005 else f"V_SCAP {lo:.2f}-{hi:.2f} V"
+    elif any(r["scap_sensed"] for r in recs):
+        summary = "no V_SCAP reading"
+    else:
+        summary = "no hold-up cap sense"
+    wired = [n for n, k in (("PG_RAIL", "pg_rail_high"), ("VBUCK_OK", "vbuck_ok_high"))
+             if recs[-1][k] is not None]
+    if problems:
+        return _verdict(PROBLEM, "; ".join(problems + checks) + f"; {summary}")
+    if checks:
+        return _verdict(CHECK, "; ".join(checks) + f"; {summary}")
+    lines = (f"{' and '.join(wired)} never fell" if wired
+             else "no supply line on this board's out computer")
+    return _verdict(OK, f"{summary}, {lines}")
+
+
 def analyze(flight: Flight) -> AnalysisResult:
     result = AnalysisResult(name="health", title="Vehicle Health")
     recs = flight.records
@@ -224,6 +329,7 @@ def analyze(flight: Flight) -> AnalysisResult:
         ("Data logging", _logging(recs, flight.stats)),
         ("Radio link", _radio(flight)),
         ("Pyro fault current", _pyro_fault(flight.config)),
+        ("Supply", _supply(flight.config)),
     ]
 
     metrics: dict[str, str] = {}

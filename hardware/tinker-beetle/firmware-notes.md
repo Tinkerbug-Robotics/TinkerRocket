@@ -223,10 +223,16 @@ GPIO8** (pad 13), with `C144` 100 nF at the pin: full scale ~1.25 V at the pin f
   after a drain; 4 the sense did not answer). Both apps render `hu` 3 and 4 as
   one quiet advisory line under the state banner. `sensor_health` is
   full, which is why these are keys of their own; the LoRa relay does not carry
-  them, so the line is direct-link only. The flight log does not carry V_SCAP
-  yet: adding a logged field means a log format version bump — batch it with
-  the next format change (a `POWERData` v3 with `scap_mv` is the natural home)
-  rather than spending one on this.
+  them, so the line is direct-link only. **The flight log carries it (#1409):**
+  the out computer writes a `SUPPLY_STATUS_MSG` (0x70, `SupplyStatusData`) once
+  a second with `V_SCAP` and the `hu` verdict, the same record the V10 board
+  writes with its `PG_RAIL` and `VBUCK_OK` lines. Its own record rather than a
+  `POWERData` v3, because the V10 board's lines belong in it too. The record also
+  carries, from RTC memory, how the out computer's run before a reset ended: its
+  uptime, the reset reason and its last `V_SCAP` reading. The Beetle's
+  `VBUCK_OK` is on the flight computer's GPIO3, which no code reads, so the
+  record says the line is not wired; inferring the buck state from the cap
+  discharging is the fallback.
 
 ## 6. Behaviour that needs no code — but must be tested
 

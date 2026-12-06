@@ -57,6 +57,12 @@ _DECODED_ELSEWHERE = {
         "decoded, and every trip is reported in the Vehicle Health section; "
         "discrete events on the out computer's clock, so there is no channel "
         "to plot on the flight's time axis",
+    # #1409: 1 Hz and on a change, stamped on the OC clock.
+    "SupplyStatus":
+        "decoded, and the supply lines, the hold-up cap and the run before a "
+        "reset are reported in the Vehicle Health section; on the out "
+        "computer's clock, so there is no channel to plot on the flight's "
+        "time axis",
 }
 
 

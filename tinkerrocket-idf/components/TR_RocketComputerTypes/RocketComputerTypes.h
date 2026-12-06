@@ -3999,6 +3999,77 @@ static constexpr uint8_t PYRO_FAULT_PHASE_RELEASE = 2;
 // ISM6_BATCH_MSG. Trailing marker: see LORA_UPLINK_MSG.
 static constexpr uint8_t PYRO_FAULT_TRIP_MSG = 0x94;  // OC→self: 13-byte PyroFaultTripData, two per fault-current trip, straight to the log
 
+// --- Supply status log record (SUPPLY_STATUS_MSG payload, #1409) ------------
+// OC self-emitted, straight into the flight log, on every board: once a
+// second, and at once when PG_RAIL or VBUCK_OK changes. One record for both
+// boards, so a log reads the same whichever computer wrote it:
+//
+//   V10 board: PG_RAIL (U19 pack eFuse power-good, OC GPIO17, low = VBATT
+//              off) and VBUCK_OK (OC GPIO34, low = the buck is gone and the
+//              board runs on the hold-up cap), and V_SCAP as the flight
+//              computer reads it (FcStatusData.scap_mv).
+//   Beetle:    V_SCAP as the out computer reads it (#1166). Its VBUCK_OK is
+//              on the flight computer, which does not read it, and it has no
+//              PG_RAIL, so `lines` says neither is wired.
+//
+// The falls are counted by an interrupt as well as the 100 Hz poll, so a fall
+// shorter than the poll still counts, and they are latched in RTC memory with
+// the cap voltage and the out computer's uptime. RTC memory survives a panic,
+// watchdog, restart or brownout-detector reset, not a power-on (a sag deep
+// enough to reset the chip is one), so the boot after such a reset knows how
+// the run before it ended, and every record of that boot carries it (the
+// prev_* fields): the pre-launch ring keeps only about a second, so a one-shot
+// frame at boot would be gone after a pad wait. That turns "the computer
+// rebooted" into "VBATT went off 1.8 s before the out computer went down".
+//
+// A fall is counted once per high level seen: bounces on a slow edge count
+// one. Ages and leads are SUPPLY_MS_NONE when there was no fall.
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;          // OC esp_timer at the record (the LORA_UPLINK_MSG clock)
+    uint8_t  version;          // SUPPLY_STATUS_VERSION
+    uint8_t  cause;            // SUPPLY_CAUSE_* bits: which line changed; 0 = the 1 Hz record
+    uint8_t  lines;            // SUP_* bits: which lines this board has, and their levels now
+    uint8_t  holdup_state;     // the hold-up verdict (the BLE "hu" value, HoldupState); 0 = none
+    uint16_t scap_mv;          // V_SCAP at the cap, mV; SUPPLY_SCAP_NONE = no reading
+    uint16_t pg_rail_falls;    // PG_RAIL falls since this boot (saturates)
+    uint16_t vbuck_ok_falls;   // VBUCK_OK falls since this boot (saturates)
+    uint8_t  reset_reason;     // esp_reset_reason() of this boot: how the run before it ended
+    uint8_t  prev_flags;       // SUP_PREV_VALID, and the run before's SUP_* lines at its last poll
+    uint32_t pg_rail_fall_age_ms;   // ms from the last PG_RAIL fall to this record
+    uint32_t vbuck_ok_fall_age_ms;  // ms from the last VBUCK_OK fall to this record
+    uint32_t prev_run_ms;           // the run before: the out computer's uptime at its last poll
+    uint32_t prev_pg_rail_lead_ms;  // the run before: ms from its last PG_RAIL fall to its end
+    uint32_t prev_vbuck_ok_lead_ms; // the run before: ms from its last VBUCK_OK fall to its end
+    uint16_t prev_pg_rail_falls;    // the run before: PG_RAIL falls
+    uint16_t prev_vbuck_ok_falls;   // the run before: VBUCK_OK falls
+    uint16_t prev_scap_mv;          // the run before: its last V_SCAP reading; SUPPLY_SCAP_NONE = none
+} SupplyStatusData;
+static_assert(sizeof(SupplyStatusData) == 42, "SupplyStatusData must be 42 bytes");
+
+static constexpr uint8_t  SUPPLY_STATUS_VERSION = 1;
+static constexpr uint16_t SUPPLY_SCAP_NONE      = 0xFFFF;
+static constexpr uint32_t SUPPLY_MS_NONE        = 0xFFFFFFFFu;
+
+// SupplyStatusData.cause: what wrote the record. Both bits can be set.
+static constexpr uint8_t SUPPLY_CAUSE_PG_RAIL  = (1u << 0);  // PG_RAIL changed or fell
+static constexpr uint8_t SUPPLY_CAUSE_VBUCK_OK = (1u << 1);  // VBUCK_OK changed or fell
+
+// SupplyStatusData.lines, and the low six bits of prev_flags.
+static constexpr uint8_t SUP_PG_RAIL_WIRED  = (1u << 0);  // the out computer reads PG_RAIL
+static constexpr uint8_t SUP_PG_RAIL_HIGH   = (1u << 1);  // VBATT on
+static constexpr uint8_t SUP_VBUCK_OK_WIRED = (1u << 2);  // the out computer reads VBUCK_OK
+static constexpr uint8_t SUP_VBUCK_OK_HIGH  = (1u << 3);  // the buck supplies
+static constexpr uint8_t SUP_SCAP_SENSE     = (1u << 4);  // this board senses V_SCAP
+static constexpr uint8_t SUP_SCAP_FROM_FC   = (1u << 5);  // ... on the flight computer (V10)
+// prev_flags only: the RTC latch survived, so the prev_* fields are the run
+// before's. Clear on a power-on or the first boot of this firmware.
+static constexpr uint8_t SUP_PREV_VALID     = (1u << 7);
+
+// The 0x80, 0x90 and 0xA0-0xFD blocks are full: this opens the 0x70 block.
+// Trailing marker: see LORA_UPLINK_MSG.
+static constexpr uint8_t SUPPLY_STATUS_MSG = 0x70;  // OC→self: 42-byte SupplyStatusData, 1 Hz and on a supply line change, straight to the log
+
 
 // ===========================================================================
 //  Base-station binary log records

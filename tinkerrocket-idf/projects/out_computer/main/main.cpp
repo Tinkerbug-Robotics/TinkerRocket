@@ -68,7 +68,7 @@ static inline std::string itos(int v)
 #include "token_page_policy.h"   // #1659: room for W2 on the token's active NVS page
 #include "sim_token_retire_policy.h"   // #1781: a sim ended without LANDED clears the token
 #include "holdup_policy.h"        // #1166: the verdict on the hold-up supercap
-#include "supply_status_policy.h" // #1593: the V10's PG_RAIL / VBUCK_OK edges
+#include "supply_status_policy.h" // #1593: the V10's PG_RAIL / VBUCK_OK edges; #1409: the latch and log record
 #include "cam_draw_policy.h"      // CENJARS 11-01: is the camera running, from its rail current
 #include <atomic>
 #include <esp_attr.h>             // RTC_NOINIT_ATTR
@@ -2906,17 +2906,47 @@ static void serviceHoldup(uint32_t now_ms)
 
 // ---------------------------------------------------------------------------
 //  #1593: supply status inputs (Tinker-Mantis V10: PG_RAIL, VBUCK_OK)
+//  #1409: and the supply record in the flight log, on every board with a
+//  supply line or a hold-up cap sense
 //
-//  Plain inputs with their own pull-up / divider (board_v10.h). Reported on
-//  the console only: the level at boot, every change as it is polled, and the
-//  counts in the stats lines. supply_status_policy.h has the rules; #1409 owns
-//  the RTC-latched cause and the flight-log fields. Boards without the lines
-//  (-1) compile all of it out.
+//  Plain inputs with their own pull-up / divider (board_v10.h). The console
+//  gets the level at boot, every change as it is polled, and the counts in the
+//  stats lines. The flight log gets SUPPLY_STATUS_MSG once a second and at
+//  once on a change. An interrupt counts each fall too, so a fall shorter than
+//  the poll still counts, and the counts, the cap voltage and the uptime are
+//  latched in RTC memory: the boot after a reset reports how the run before it
+//  ended, and every record of that boot carries it. supply_status_policy.h has
+//  the rules. Boards without the lines (-1) compile the pins out; the latch
+//  and the record still run where there is a hold-up cap to report (the
+//  Beetle).
 // ---------------------------------------------------------------------------
 static constexpr bool kSupplyStatusWired =
     config::PG_RAIL_PIN >= 0 || config::VBUCK_OK_PIN >= 0;
+static constexpr bool kScapSensed =
+    config::SCAP_FROM_FC || config::SCAP_ADC_PIN >= 0;
+static constexpr bool kSupplyLogged = kSupplyStatusWired || kScapSensed;
 static SupplyStatus::Line supply_pg_rail;
 static SupplyStatus::Line supply_vbuck_ok;
+
+// The latch, for the boot after a reset, and the run before this boot as its
+// latch left it (taken in initSupplyStatus, before the interrupts are on).
+// supply_mux guards the latch: the interrupts write its falls, the poll the
+// rest, and each poll reads its pin inside the lock (SupplyStatus::level).
+RTC_NOINIT_ATTR static SupplyStatus::Rtc supply_rtc;
+static SupplyStatus::Previous supply_prev;
+static uint8_t      supply_reset_reason = 0;   // esp_reset_reason() of this boot
+static portMUX_TYPE supply_mux = portMUX_INITIALIZER_UNLOCKED;
+
+// A fall on PG_RAIL or VBUCK_OK. IRAM, like everything on the IRAM-flagged
+// GPIO interrupt service; the latch is in RTC memory and esp_timer_get_time
+// runs from IRAM, so a flash write cannot hold it off.
+static void IRAM_ATTR supplyFallIsr(void* arg)
+{
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);   // millis()
+    portENTER_CRITICAL_ISR(&supply_mux);
+    SupplyStatus::fall(*static_cast<SupplyStatus::Latch*>(arg), now_ms);
+    portEXIT_CRITICAL_ISR(&supply_mux);
+}
 
 static void configSupplyInput(int pin)
 {
@@ -2925,50 +2955,201 @@ static void configSupplyInput(int pin)
     cfg.mode         = GPIO_MODE_INPUT;
     cfg.pull_up_en   = GPIO_PULLUP_DISABLE;     // R59 on PG_RAIL
     cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;   // R137/R138 on VBUCK_OK
-    cfg.intr_type    = GPIO_INTR_DISABLE;
+    cfg.intr_type    = GPIO_INTR_DISABLE;       // installSupplyFallIsr turns it on
     gpio_config(&cfg);
 }
 
-// One line's poll: log a change at once, as a warning when the supply went away.
-static void pollSupplyLine(SupplyStatus::Line& line, int pin, const char* name,
-                           const char* high_means, const char* low_means, uint32_t now_ms)
+static void installSupplyFallIsr(int pin, SupplyStatus::Latch* latch, const char* name)
 {
-    if (pin < 0) return;
+    // TR_LoRa_Comms and the INA_ALERT path install the service with the same
+    // IRAM flag; whichever comes second gets INVALID_STATE, which is fine.
+    const esp_err_t isr_err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+    if ((isr_err == ESP_OK || isr_err == ESP_ERR_INVALID_STATE) &&
+        gpio_set_intr_type((gpio_num_t)pin, GPIO_INTR_NEGEDGE) == ESP_OK &&
+        gpio_isr_handler_add((gpio_num_t)pin, supplyFallIsr, latch) == ESP_OK &&
+        gpio_intr_enable((gpio_num_t)pin) == ESP_OK)
+    {
+        return;
+    }
+    gpio_intr_disable((gpio_num_t)pin);
+    ESP_LOGW("PWR", "[SUPPLY] %s (GPIO%d) interrupt not installed: falls count at the poll "
+                    "only, and one shorter than it goes unseen (#1409)", name, pin);
+}
+
+// One line's poll: read it inside the latch's lock, then log a change at once,
+// as a warning when the supply went away. Returns whether this poll saw a
+// change or counted a fall (the interrupt's included), for the flight log.
+static bool pollSupplyLine(SupplyStatus::Line& line, SupplyStatus::Latch& latch, int pin,
+                           const char* name, const char* high_means, const char* low_means,
+                           uint16_t& reported_falls, uint32_t now_ms)
+{
+    if (pin < 0) return false;
+    portENTER_CRITICAL(&supply_mux);
     const bool high = gpio_get_level((gpio_num_t)pin) != 0;
-    switch (SupplyStatus::sample(line, high, now_ms))
+    SupplyStatus::level(latch, high, now_ms);
+    const uint16_t falls = latch.falls;
+    portEXIT_CRITICAL(&supply_mux);
+
+    const SupplyStatus::Change change = SupplyStatus::sample(line, high, now_ms);
+    switch (change)
     {
         case SupplyStatus::Change::First:
             ESP_LOGI("PWR", "[SUPPLY] %s (GPIO%d) %s at boot — %s", name, pin,
                      high ? "HIGH" : "LOW", high ? high_means : low_means);
             break;
         case SupplyStatus::Change::Fell:
-            ESP_LOGW("PWR", "[SUPPLY] +%lu ms %s fell — %s (fall %lu)",
-                     (unsigned long)now_ms, name, low_means, (unsigned long)line.falls);
+            ESP_LOGW("PWR", "[SUPPLY] +%lu ms %s fell — %s (fall %u)",
+                     (unsigned long)now_ms, name, low_means, (unsigned)falls);
             break;
         case SupplyStatus::Change::Rose:
             ESP_LOGI("PWR", "[SUPPLY] +%lu ms %s rose — %s",
                      (unsigned long)now_ms, name, high_means);
             break;
         case SupplyStatus::Change::None:
+            if (falls != reported_falls)
+            {
+                ESP_LOGW("PWR", "[SUPPLY] +%lu ms %s fell and came back between two polls — "
+                                "%s for under a poll (fall %u)",
+                         (unsigned long)now_ms, name, low_means, (unsigned)falls);
+            }
             break;
+    }
+    const bool news = (change == SupplyStatus::Change::Fell ||
+                       change == SupplyStatus::Change::Rose ||
+                       falls != reported_falls);
+    reported_falls = falls;
+    return news;
+}
+
+// One SUPPLY_STATUS_MSG into the flight log; dropped when no session is open,
+// like every OC-self record.
+static void supplyLogRecord(uint8_t cause, uint32_t now_ms, const SupplyStatus::Rtc& latch)
+{
+    const SupplyStatusData rec = SupplyStatus::record(
+        (uint32_t)esp_timer_get_time(), now_ms, cause, latch,
+        (uint8_t)holdup_tracker.state, supply_reset_reason, supply_prev);
+    uint8_t frame[MAX_FRAME];
+    size_t  frame_len = 0;
+    if (TR_I2C_Interface::packMessage(SUPPLY_STATUS_MSG, (const uint8_t*)&rec, sizeof(rec),
+                                      frame, sizeof(frame), frame_len))
+    {
+        (void)logger.enqueueFrame(frame, frame_len);
     }
 }
 
+// Every readINA230Power tick (100 Hz with the FC rail on, 1 Hz with it off),
+// after serviceHoldup, so the cap reading is this tick's.
 static void serviceSupplyStatus(uint32_t now_ms)
 {
-    if constexpr (!kSupplyStatusWired) return;
-    pollSupplyLine(supply_pg_rail, config::PG_RAIL_PIN, "PG_RAIL",
-                   "VBATT on", "VBATT OFF: the pack eFuse has cut the rail", now_ms);
-    pollSupplyLine(supply_vbuck_ok, config::VBUCK_OK_PIN, "VBUCK_OK",
-                   "buck supplying", "buck gone: running on the hold-up cap", now_ms);
+    if constexpr (!kSupplyLogged) return;
+    static uint16_t reported_pg_falls    = 0;
+    static uint16_t reported_vbuck_falls = 0;
+    static bool     ever_logged          = false;
+    static uint32_t last_record_ms       = 0;
+
+    uint8_t cause = 0;
+    if (pollSupplyLine(supply_pg_rail, supply_rtc.pg_rail, config::PG_RAIL_PIN, "PG_RAIL",
+                       "VBATT on", "VBATT OFF: the pack eFuse has cut the rail",
+                       reported_pg_falls, now_ms))
+        cause |= SUPPLY_CAUSE_PG_RAIL;
+    if (pollSupplyLine(supply_vbuck_ok, supply_rtc.vbuck_ok, config::VBUCK_OK_PIN, "VBUCK_OK",
+                       "buck supplying", "buck gone: running on the hold-up cap",
+                       reported_vbuck_falls, now_ms))
+        cause |= SUPPLY_CAUSE_VBUCK_OK;
+
+    uint8_t lines = 0;
+    if (config::PG_RAIL_PIN >= 0)
+        lines |= SUP_PG_RAIL_WIRED | (supply_pg_rail.high ? SUP_PG_RAIL_HIGH : 0);
+    if (config::VBUCK_OK_PIN >= 0)
+        lines |= SUP_VBUCK_OK_WIRED | (supply_vbuck_ok.high ? SUP_VBUCK_OK_HIGH : 0);
+    if (kScapSensed)          lines |= SUP_SCAP_SENSE;
+    if (config::SCAP_FROM_FC) lines |= SUP_SCAP_FROM_FC;
+    const uint16_t scap_mv = SupplyStatus::scapMv(holdup_scap_v);
+
+    portENTER_CRITICAL(&supply_mux);
+    supply_rtc.alive_ms = now_ms;
+    supply_rtc.lines    = lines;
+    supply_rtc.scap_mv  = scap_mv;
+    const SupplyStatus::Rtc latch = supply_rtc;
+    portEXIT_CRITICAL(&supply_mux);
+
+    if (cause != 0 || !ever_logged || (uint32_t)(now_ms - last_record_ms) >= 1000u)
+    {
+        ever_logged    = true;
+        last_record_ms = now_ms;
+        supplyLogRecord(cause, now_ms, latch);
+    }
+}
+
+static const char* resetReasonName(uint8_t r)
+{
+    switch ((esp_reset_reason_t)r)
+    {
+        case ESP_RST_POWERON:    return "power-on";
+        case ESP_RST_EXT:        return "external pin";
+        case ESP_RST_SW:         return "software restart";
+        case ESP_RST_PANIC:      return "panic";
+        case ESP_RST_INT_WDT:    return "interrupt watchdog";
+        case ESP_RST_TASK_WDT:   return "task watchdog";
+        case ESP_RST_WDT:        return "watchdog";
+        case ESP_RST_DEEPSLEEP:  return "deep sleep";
+        case ESP_RST_BROWNOUT:   return "brownout";
+        case ESP_RST_USB:        return "USB";
+        case ESP_RST_JTAG:       return "JTAG";
+        case ESP_RST_PWR_GLITCH: return "power glitch";
+        case ESP_RST_CPU_LOCKUP: return "CPU lock-up";
+        default:                 return "unknown";
+    }
+}
+
+// The boot's one console line on how the run before it ended.
+static void reportPreviousRun()
+{
+    const SupplyStatus::Previous& p = supply_prev;
+    if (!p.valid)
+    {
+        ESP_LOGI("PWR", "[SUPPLY] run before this boot: no record (%s reset: a power-on, or "
+                        "the first boot of this firmware) (#1409)",
+                 resetReasonName(supply_reset_reason));
+        return;
+    }
+    const bool fell = p.pg_rail_falls != 0 || p.vbuck_ok_falls != 0;
+    char scap[16] = "none";
+    if (p.scap_mv != SUPPLY_SCAP_NONE)
+        snprintf(scap, sizeof(scap), "%.2f V", (double)p.scap_mv * 0.001);
+    char pg[48] = "no fall";
+    if (p.pg_rail_falls != 0)
+        snprintf(pg, sizeof(pg), "%u fall(s), the last %lu ms before its end",
+                 (unsigned)p.pg_rail_falls, (unsigned long)p.pg_rail_lead_ms);
+    char vb[48] = "no fall";
+    if (p.vbuck_ok_falls != 0)
+        snprintf(vb, sizeof(vb), "%u fall(s), the last %lu ms before its end",
+                 (unsigned)p.vbuck_ok_falls, (unsigned long)p.vbuck_ok_lead_ms);
+    // A warning when a supply line fell in that run: it may be why it ended.
+#define SUPPLY_PREV_RUN_ARGS "[SUPPLY] run before this boot: %lu ms, ended by a %s reset; " \
+                             "PG_RAIL %s; VBUCK_OK %s; V_SCAP last %s (#1409)",               \
+        (unsigned long)p.run_ms, resetReasonName(supply_reset_reason),                       \
+        (p.lines & SUP_PG_RAIL_WIRED) ? pg : "not wired",                                    \
+        (p.lines & SUP_VBUCK_OK_WIRED) ? vb : "not wired", scap
+    if (fell) ESP_LOGW("PWR", SUPPLY_PREV_RUN_ARGS);
+    else      ESP_LOGI("PWR", SUPPLY_PREV_RUN_ARGS);
+#undef SUPPLY_PREV_RUN_ARGS
 }
 
 static void initSupplyStatus()
 {
-    if constexpr (!kSupplyStatusWired) return;
+    if constexpr (!kSupplyLogged) return;
+    // #1409: the run before, before anything of this run touches the latch.
+    supply_reset_reason = (uint8_t)esp_reset_reason();
+    supply_prev = SupplyStatus::takePrevious(supply_rtc);
+    reportPreviousRun();
     if constexpr (config::PG_RAIL_PIN >= 0)  configSupplyInput(config::PG_RAIL_PIN);
     if constexpr (config::VBUCK_OK_PIN >= 0) configSupplyInput(config::VBUCK_OK_PIN);
-    serviceSupplyStatus(millis());   // the boot levels
+    serviceSupplyStatus(millis());   // the boot levels, which arm a line that reads high
+    if constexpr (config::PG_RAIL_PIN >= 0)
+        installSupplyFallIsr(config::PG_RAIL_PIN, &supply_rtc.pg_rail, "PG_RAIL");
+    if constexpr (config::VBUCK_OK_PIN >= 0)
+        installSupplyFallIsr(config::VBUCK_OK_PIN, &supply_rtc.vbuck_ok, "VBUCK_OK");
 }
 
 static bool commitPowerSample(float bus_v, float current_a)
@@ -3081,7 +3262,8 @@ static void readINA230Power()
 {
     // #1166: the hold-up cap rides this tick (one read a second of it), on
     // both power states and whether or not the INA230 is answering. So do
-    // the V10's supply status lines (#1593).
+    // the V10's supply status lines (#1593) and the supply record in the
+    // flight log, which takes this tick's cap reading (#1409).
     serviceHoldup(millis());
     serviceSupplyStatus(millis());
 
@@ -10349,9 +10531,15 @@ static void printStats()
                   (unsigned long)frames_bad_crc);
     if constexpr (kSupplyStatusWired)
     {
-        ESP_LOGI("PWR", "[SUPPLY] PG_RAIL=%d VBUCK_OK=%d falls=%lu/%lu (#1593)",
+        // The latch's counts, which the flight log carries (#1409): the
+        // interrupt's falls as well as the poll's.
+        portENTER_CRITICAL(&supply_mux);
+        const unsigned pg_falls    = supply_rtc.pg_rail.falls;
+        const unsigned vbuck_falls = supply_rtc.vbuck_ok.falls;
+        portEXIT_CRITICAL(&supply_mux);
+        ESP_LOGI("PWR", "[SUPPLY] PG_RAIL=%d VBUCK_OK=%d falls=%u/%u (#1593)",
                  supply_pg_rail.high ? 1 : 0, supply_vbuck_ok.high ? 1 : 0,
-                 (unsigned long)supply_pg_rail.falls, (unsigned long)supply_vbuck_ok.falls);
+                 pg_falls, vbuck_falls);
     }
     // #1155 item 15: page/block were never updated after begin() and printed
     // "page=0 block=1" for the whole flight — a wedged-writer look-alike.
@@ -12734,7 +12922,7 @@ static void setup_oc()
     // also cost the camera/servo current readings.
     initRailCurrentAdc();
     initHoldupAdc();   // #1166: V_SCAP on the same ADC unit, its own attenuation
-    initSupplyStatus();   // #1593: the V10's PG_RAIL / VBUCK_OK, levels at boot
+    initSupplyStatus();   // #1593: the V10's PG_RAIL / VBUCK_OK, levels at boot; #1409: the run before
 
     // #519: the OC owns its connection-parameter policy — slow (200 ms, latency 4)
     // while the rail is off to save idle power, fast (30 ms) once it comes on for
