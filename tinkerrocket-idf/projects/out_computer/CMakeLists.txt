@@ -37,10 +37,16 @@ string(TIMESTAMP TR_BUILD_DATE "%Y%m%d-%H%M" UTC)
 # TR_BEETLE_V3 (with TR_BOARD_M2) is the Tinker-Beetle V3: "-m3", so the OTA
 # receiver refuses a V2 image on a V3 (whose INA230 guard would put CNVR on the
 # ALERT that holds its arm off) and a V3 image on a V2.
+# TR_MANTIS_V11 (with TR_BOARD_V10) is the Tinker-Mantis V11 (#1595): "-v11",
+# so the OTA receiver refuses a V10 image on a V11 (8 MB declared on a 4 MB
+# part, and CNVR on the ALERT that holds its arm off) and a V11 image on a V10.
+# The V9 and V10 keep their own images and suffixes.
 if(TR_BOARD_M2 AND TR_BEETLE_V3)
     set(TR_BOARD_SUFFIX "-m3")
 elseif(TR_BOARD_M2)
     set(TR_BOARD_SUFFIX "-m2")
+elseif(TR_BOARD_V10 AND TR_MANTIS_V11)
+    set(TR_BOARD_SUFFIX "-v11")
 elseif(TR_BOARD_V10)
     set(TR_BOARD_SUFFIX "-v10")
 elseif(TR_BOARD_V9)
@@ -121,6 +127,14 @@ if(TR_BOARD_V9 OR TR_BOARD_V10 OR TR_BOARD_M2)
         # this one must win over the base's 8 MB and partitions.csv.
         # main.cpp refuses an M2 image without the 4 MB declaration, which is
         # what a build dir configured before this overlay existed still has.
+        list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.flash4mb")
+        message(STATUS "out_computer: sdkconfig overlay sdkconfig.defaults.flash4mb (4 MB boot flash in the package, partitions_4mb.csv)")
+    elseif(TR_BOARD_V10 AND TR_MANTIS_V11)
+        # The Tinker-Mantis V11 (#1595): U15 is an ESP32-S3FH4R2, the Beetle
+        # V2's part, and the V10's U13 NOR is gone, so it boots from the 4 MB
+        # in the package and takes the same second overlay, LAST for the same
+        # reason. main.cpp refuses a V11 image without the 4 MB declaration.
+        message(STATUS "out_computer: sdkconfig overlay sdkconfig.defaults.v9 (PSRAM on, QIO flash and a 32 KB I-cache, shared with V11)")
         list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.flash4mb")
         message(STATUS "out_computer: sdkconfig overlay sdkconfig.defaults.flash4mb (4 MB boot flash in the package, partitions_4mb.csv)")
     elseif(TR_BOARD_V10)

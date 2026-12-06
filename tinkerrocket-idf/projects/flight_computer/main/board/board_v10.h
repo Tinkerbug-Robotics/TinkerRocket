@@ -16,11 +16,13 @@
 // a `kicad-cli sch export netlist` of tinker-mantis.kicad_sch, which every
 // circuit description below is traced from.
 //
-// The board in work after it is V11: the #1554 TPS1HC08-Q1 pyro switches, a
-// stretched outline and the #1568 USB connector. As of 2026-10-10 it changes
-// no processor pad, so this map would fit it, but its out computer's fault-trip
-// threshold should not be V10's (#1595). Decide whether V11 gets its own build
-// before it is ordered.
+// The board in work after it is V11 (#1882): the same P-FET pyro channels, a
+// hardware arm trip on the INA230's ALERT, a stretched outline and the #1568
+// USB connector. No P4 pad changed (pad walk of #1882 at 59062bff against
+// tinker-mantis-v10.0.0, 2026-12-06), and U16 is the same 16 MB NOR, so the
+// V11's flight computer runs this V10 image. Its out computer has a build of
+// its own, -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 (#1595): out_computer's
+// board_v10.h. Walk the pads again at the V11's order commit.
 //
 //   P4 GPIO   V9 (board_v9.h)    here (V10)
 //     16      PYRO_ARM           unconnected
@@ -176,9 +178,8 @@ struct board_pins
     // Behind it, a DTC123J (Q5/Q3/Q4/Q6) pulls the gate of a WSD20L50DN33
     // P-FET (U8/U6/U7/U10) whose source is VBAT_CON (not V9's V_CAP, which
     // does not exist here), with a 10 k gate pull-up to VBAT_CON
-    // (R15/R16/R17/R23). V11 replaces each with a TPS1HC08-Q1 current-limited
-    // switch under the same U references, EN fed from the FIRE net through the
-    // same 10 k (#1554). Active-high on both. The designators are NOT in
+    // (R15/R16/R17/R23). The V11 keeps these P-FETs (#1882; its TPS1HC08-Q1
+    // switches were dropped). Active-high. The designators are NOT in
     // channel order:
     //
     //   ch | FIRE net   | P4 pin | driver        | FET    | squib out

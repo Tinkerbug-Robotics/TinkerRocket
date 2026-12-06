@@ -2199,6 +2199,18 @@ target_include_directories(test_oc_board_map_M3 PRIVATE
 )
 target_link_libraries(test_oc_board_map_M3 GTest::gtest_main)
 gtest_discover_tests(test_oc_board_map_M3 TEST_PREFIX "M3.")
+# The Tinker-Mantis V11 (#1595): the V10 map with TR_MANTIS_V11, whose INA230
+# ALERT drives the hardware arm trip and still reaches GPIO18. The V10 build
+# above keeps pinning the V10's own words.
+add_executable(test_oc_board_map_V11 test_oc_board_map.cpp)
+target_compile_definitions(test_oc_board_map_V11 PRIVATE TR_BOARD_V10=1 TR_MANTIS_V11=1)
+target_include_directories(test_oc_board_map_V11 PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_oc_board_map_V11 GTest::gtest_main)
+gtest_discover_tests(test_oc_board_map_V11 TEST_PREFIX "V11.")
 
 # ---------- test_test_mode_gate_policy (#1137 item 5) ----------
 add_executable(test_test_mode_gate_policy test_test_mode_gate_policy.cpp)

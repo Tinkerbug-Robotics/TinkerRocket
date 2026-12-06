@@ -1,6 +1,8 @@
 # sdkconfig overlay applied ONLY to -DTR_BOARD_M2=1 builds (the Tinker-Beetle
-# V2), on top of sdkconfig.defaults and sdkconfig.defaults.v9. Selected by the
-# project CMakeLists, not by the build-dir name.
+# V2 and V3) and -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 builds (the Tinker-Mantis
+# V11, #1595), on top of sdkconfig.defaults and sdkconfig.defaults.v9. Selected
+# by the project CMakeLists, not by the build-dir name. The Mantis V9 and V10
+# never take it: their out computers boot from a 16 MB U13.
 #
 # It sets the one thing sdkconfig.defaults cannot share with this board: the
 # boot flash. The V2's out computer is an ESP32-S3FH4R2, which boots from the
@@ -20,13 +22,13 @@
 # ends below 4 MB.
 #
 # It is named for what it sets and not for the board, because the
-# Tinker-Mantis V11's out computer is the same part and will need the same two
-# lines when it gets a board target.
+# Tinker-Mantis V11's out computer is the same part and takes the same two
+# lines.
 #
 # TRAP, the same one as everywhere else: IDF does not re-apply sdkconfig
 # defaults to an sdkconfig that already exists. A build_m2 dir configured
 # before this file existed keeps declaring 8 MB. main.cpp refuses to compile an
 # M2 image without CONFIG_ESPTOOLPY_FLASHSIZE_4MB; delete build_m2/sdkconfig
-# and build again when it does.
+# and build again when it does (build_v11 for a Mantis V11).
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb.csv"
