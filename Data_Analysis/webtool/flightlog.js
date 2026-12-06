@@ -2,7 +2,7 @@
 
    Pure functions only — no DOM, no storage, no network — so every rule here is
    tested in Node (tests/js/flightlog.test.mjs) against the same file the page
-   loads. The page, the local store and the GitHub client all build on these.
+   loads. The page, the local store and the account client all build on these.
 
    An entry joins two kinds of fact:
 
@@ -17,11 +17,6 @@
    Outcome, Notes), so an exported CSV drops back into it. */
 
 export const SCHEMA = 1;
-
-// One repository per flyer, always this name, so a public log is found by its
-// owner's GitHub login alone and GitHub's repository search lists every one.
-export const REPO_NAME = "tinkerrocket-flight-log";
-export const INDEX_PATH = "flightlog.json";
 
 // A saved flight within this distance of a new pad is "the same field". Club
 // ranges move the pads around by a few hundred metres between launches; two
@@ -338,105 +333,19 @@ export function toCSV(entries) {
   return rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
 
-// ---------- the public repository ----------
-
-/* Layout of a public log:
-
-     flightlog.json                     the index: every entry, nothing else
-     README.md                          the same log as a table, for GitHub
-     flights/<id>/report.html           the report, ready to open
-     flights/<id>/data/<name>           the flight's own files, when shared
-
-   The index is the one source of truth. README.md is regenerated from it on
-   every publish so the repository reads sensibly to someone who lands on it
-   from GitHub rather than from the tool. */
-export function flightDir(id) {
-  return `flights/${id}`;
-}
-
-export function emptyIndex(owner) {
-  return { schema: SCHEMA, pilot: { login: owner }, updated: null, flights: [] };
-}
-
-export function upsertIndex(index, entry, now = new Date()) {
-  const out = structuredClone(index || emptyIndex(""));
-  const pub = publicEntry(entry);
-  const i = out.flights.findIndex((e) => e.id === entry.id);
-  if (i >= 0) out.flights[i] = pub;
-  else out.flights.push(pub);
-  out.flights = sortEntries(out.flights);
-  out.updated = now.toISOString();
-  return out;
-}
-
-export function removeFromIndex(index, id, now = new Date()) {
-  const out = structuredClone(index);
-  out.flights = out.flights.filter((e) => e.id !== id);
-  out.updated = now.toISOString();
-  return out;
-}
-
-/* The entry as published: local bookkeeping stripped. */
-export function publicEntry(entry) {
-  const e = structuredClone(entry);
-  delete e.published;
-  delete e.keepData;
-  return e;
-}
-
-/* Every path a flight occupies in the repository, for publishing or removal. */
-export function flightPaths(entry) {
-  const dir = flightDir(entry.id);
-  const paths = [];
-  if (entry.files && entry.files.report) paths.push(`${dir}/${entry.files.report}`);
-  for (const name of (entry.files && entry.files.data) || []) paths.push(`${dir}/data/${name}`);
-  return paths;
-}
-
-export function readme(index, siteUrl) {
-  const login = (index.pilot && index.pilot.login) || "";
-  const lines = [
-    `# ${login ? login + "'s " : ""}TinkerRocket flight log`,
-    "",
-    `Published from the [TinkerRocket flight analysis tool](${siteUrl}). ` +
-      `Browse it there: [${siteUrl}#/pilots/${login}](${siteUrl}#/pilots/${login}).`,
-    "",
-    "| Date | Rocket | Motor | Location | Computer | Apogee (m) | Max speed (m/s) | Outcome | Report |",
-    "|---|---|---|---|---|---:|---:|---|---|",
-  ];
-  const md = (s) => String(s || "").replace(/\|/g, "\\|").replace(/\n/g, " ");
-  for (const e of sortEntries(index.flights)) {
-    // To the tool's view of the flight, not the file: GitHub shows a linked
-    // .html file as its source, which is 9 MB of script to someone who
-    // clicked "report".
-    const report = e.files && e.files.report ? `[report](${siteUrl}#/pilots/${login}/${e.id})` : "";
-    lines.push(`| ${[
-      md(e.date && (e.date.local || e.date.utc)),
-      md(e.rocket), md(e.motor), md(e.location && e.location.name),
-      md(computerText(e.computer)),
-      round(e.results && e.results.apogee_m, 0),
-      round(e.results && e.results.max_speed_mps, 0),
-      md((OUTCOMES.find((o) => o.key === e.outcome) || {}).label),
-      report,
-    ].join(" | ")} |`);
-  }
-  lines.push("", "Delete this repository to take the log down.", "");
-  return lines.join("\n");
-}
-
 // ---------- TinkerRocket accounts ----------
 
 /* A flyer's public name in an account, or null: lowercase letters, digits
    and dashes, 2 to 30 long, the same rule the database checks. Shown and
-   linked with an "@" in front (#/pilots/@<handle>), which is what keeps it
-   apart from a GitHub login in the same place. */
+   linked with an "@" in front (#/pilots/@<handle>). */
 export function cleanHandle(text) {
   const s = String(text || "").trim().replace(/^@/, "").toLowerCase();
   return /^[a-z0-9][a-z0-9-]{1,29}$/.test(s) ? s : null;
 }
 
 /* The entry as the account keeps it: this browser's bookkeeping stripped,
-   which says where the copy lives, not what the flight was. */
+   which says where the copy lives, not what the flight was. Entries saved
+   before accounts may still carry `published`, from a retired public log. */
 export function accountEntry(entry) {
   const e = structuredClone(entry);
   delete e.published;
@@ -511,17 +420,11 @@ export function mergeWithAccount(local, rows) {
     if (!mine) {
       byId.set(r.id, { ...r.entry, id: r.id, where: "account", cloud });
     } else {
-      const base = accountIsNewer(mine, r) ? { ...r.entry, id: r.id, published: mine.published } : mine;
+      const base = accountIsNewer(mine, r) ? { ...r.entry, id: r.id } : mine;
       byId.set(r.id, { ...base, where: "both", cloud });
     }
   }
   return sortEntries([...byId.values()]);
-}
-
-/* A GitHub login, or null. Checked before it goes into a URL path. */
-export function cleanLogin(text) {
-  const s = String(text || "").trim().replace(/^@/, "");
-  return /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(s) ? s : null;
 }
 
 export function cleanId(text) {

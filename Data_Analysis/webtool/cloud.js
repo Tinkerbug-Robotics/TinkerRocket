@@ -16,9 +16,8 @@
      localStorage.setItem("tr.dev.cloud", JSON.stringify({url, key}))
 
    The session (access and refresh tokens) is kept in this browser's
-   localStorage, as the GitHub token is: only this page's own scripts can
-   read it, and other flyers' reports never run same-origin with it (see
-   reports.js and sw.js). */
+   localStorage: only this page's own scripts can read it, and other flyers'
+   reports never run same-origin with it (see reports.js and sw.js). */
 
 const SESSION_KEY = "tr.cloud.session";
 export const BUCKET = "flights";

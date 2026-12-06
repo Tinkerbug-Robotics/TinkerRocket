@@ -14,8 +14,8 @@
 # Nothing is compiled and nothing is served: Pyodide comes from a CDN at run
 # time and every flight is parsed in the reader's own browser, so this is a
 # static upload. A log leaves the machine that opened the page only when the
-# flyer saves it to their account (Supabase, see webtool/supabase/) or
-# publishes it. The custom domain (flights.tinkerbugrobotics.com) is set in
+# flyer saves it to their account (Supabase, see webtool/supabase/). The
+# custom domain (flights.tinkerbugrobotics.com) is set in
 # the repository's Pages settings, not by a CNAME file: an Actions deploy
 # ignores one.
 

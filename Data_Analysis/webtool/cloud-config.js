@@ -4,8 +4,7 @@
    Both are public by design. The key only identifies the project; what any
    request may read or write is decided by the database's own rules
    (supabase/migrations/), never by this page. Left empty, the page has no
-   accounts and works as it always has: flights in this browser, public logs
-   on GitHub.
+   accounts: flights stay in this browser and Public logs is empty.
 
    A classic script, not a module, so the service worker can load it too
    (importScripts in sw.js). */
