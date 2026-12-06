@@ -2902,3 +2902,248 @@ TEST(RawGnssEKF, NormalGravityIsSomiglianasWithItsHeightAndTheConstantOtherwise)
     RawGnssEKF<float> k(quietParams());
     EXPECT_NEAR(freeFallG(k, high), 9.807, 2e-4);
 }
+
+// ---- The Earth's rotation (RawGnssEKFParams::earth_rate, #1529) ----
+// The two cases of tinkerrocket-sim's tests/test_tc_ekf_raw.py (TcEkf's
+// earth_rate), unaided: a still IMU at 38 deg N for 5 minutes, and a climb
+// straight up the equator at 1 km/s for a minute.
+
+namespace
+{
+
+constexpr double kOmegaEarth = 7.2921151467e-5;   // rad/s, WGS84
+
+// q (body -> NED, scalar first) of a heading, pitch and roll (rad, ZYX)
+void quatOfEuler(double yaw, double pitch, double roll, double q[4])
+{
+    const double cy = std::cos(0.5 * yaw), sy = std::sin(0.5 * yaw);
+    const double cp = std::cos(0.5 * pitch), sp = std::sin(0.5 * pitch);
+    const double cr = std::cos(0.5 * roll), sr = std::sin(0.5 * roll);
+    q[0] = cr * cp * cy + sr * sp * sy;
+    q[1] = sr * cp * cy - cr * sp * sy;
+    q[2] = cr * sp * cy + sr * cp * sy;
+    q[3] = cr * cp * sy - sr * sp * cy;
+}
+
+// What the IMU of a body reads that holds attitude q relative to NED at
+// latitude lat, height h, moving at v_ned and accelerating at a_ned relative
+// to the Earth: the specific force a + (2 W_ie + W_en) x v - g, and the
+// rate W_ie + W_en, both in the body. g is the filter's constant (gravity_wgs84 off).
+void earthImu(const double q[4], double lat, double h, const double v[3], const double a_ned[3], float acc[3],
+              float gyro[3])
+{
+    const double s = std::sin(lat), c = std::cos(lat);
+    const double d = 1.0 - 0.0066943799901 * s * s;
+    const double rew = 6378137.0 / std::sqrt(d), rns = 6378137.0 * (1.0 - 0.0066943799901) / (d * std::sqrt(d));
+    const double wie[3] = {kOmegaEarth * c, 0.0, -kOmegaEarth * s};
+    const double wen[3] = {v[1] / (rew + h), -v[0] / (rns + h), -v[1] * s / (c * (rew + h))};
+    const double k[3] = {2.0 * wie[0] + wen[0], 2.0 * wie[1] + wen[1], 2.0 * wie[2] + wen[2]};
+    const double f[3] = {a_ned[0] + k[1] * v[2] - k[2] * v[1], a_ned[1] + k[2] * v[0] - k[0] * v[2],
+                         a_ned[2] + k[0] * v[1] - k[1] * v[0] - kG};
+    const double w[3] = {wie[0] + wen[0], wie[1] + wen[1], wie[2] + wen[2]};
+    const double qw = q[0], x = q[1], y = q[2], z = q[3];
+    const double M[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y + qw * z), 2 * (x * z - qw * y)},
+                            {2 * (x * y - qw * z), 1 - 2 * (x * x + z * z), 2 * (y * z + qw * x)},
+                            {2 * (x * z + qw * y), 2 * (y * z - qw * x), 1 - 2 * (x * x + y * y)}};   // NED -> body
+    for (int i = 0; i < 3; ++i)
+    {
+        acc[i] = static_cast<float>(M[i][0] * f[0] + M[i][1] * f[1] + M[i][2] * f[2]);
+        gyro[i] = static_cast<float>(M[i][0] * w[0] + M[i][1] * w[1] + M[i][2] * w[2]);
+    }
+}
+
+void initAt(RawGnssEKF<float>& f, const double lla[3], const double v_ned[3], const double q[4])
+{
+    const float v[3] = {float(v_ned[0]), float(v_ned[1]), float(v_ned[2])};
+    const float qf[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])};
+    f.init(lla, v, qf, 0.0);
+    f.setQuaternion(qf);
+}
+
+// A still IMU's 5 minutes, unaided, at 100 Hz: the horizontal speed it ends at
+double stillDrift(RawGnssEKF<float>& f, const float acc[3], const float gyro[3])
+{
+    for (int i = 0; i < 30000; ++i)
+        f.propagate(acc, gyro, 0.01f);
+    const float* v = f.velNed();
+    return std::hypot(static_cast<double>(v[0]), static_cast<double>(v[1]));
+}
+
+}  // namespace
+
+TEST(RawGnssEKF, TheEarthsRateIsNotAGyroBiasWhenModelled)
+{
+    // On the rail at 38 deg N (5 deg off vertical, heading 30 deg), still: the
+    // gyro reads the Earth's rate and nothing else (no bias). Unaided for 5
+    // minutes.
+    const double lat = 38.0 * kPi / 180.0, lla[3] = {lat, -1.9, 1400.0}, v0[3] = {0.0, 0.0, 0.0};
+    double q[4];
+    quatOfEuler(30.0 * kPi / 180.0, 85.0 * kPi / 180.0, 0.0, q);
+    const double zero[3] = {0.0, 0.0, 0.0};
+    float acc[3], gyro[3];
+    earthImu(q, lat, lla[2], v0, zero, acc, gyro);
+    RawGnssEKFParams off = quietParams(), on = quietParams();
+    on.earth_rate = true;
+
+    // not modelled, the bias the gyro's true one (0): the Earth's rate turns
+    // the attitude 15 deg/h and the tilt drives the velocity
+    RawGnssEKF<float> a(off);
+    initAt(a, lla, v0, q);
+    EXPECT_GT(stillDrift(a, acc, gyro), 5.0);
+    // modelled: the attitude holds
+    RawGnssEKF<float> b(on);
+    initAt(b, lla, v0, q);
+    EXPECT_LT(stillDrift(b, acc, gyro), 0.05);
+    // modelled, seeded from the still gyro's mean (the pad start): the rate
+    // comes out of the seed, which is the gyro's true bias, 0
+    RawGnssEKF<float> c(on);
+    initAt(c, lla, v0, q);
+    c.seedGyroBias(gyro, true);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(c.gyroBias()[i], 0.0f, 1e-9f) << i;
+    EXPECT_LT(stillDrift(c, acc, gyro), 0.05);
+    // modelled, the mean taken as a filter's own bias: the rate counted twice
+    RawGnssEKF<float> d(on);
+    initAt(d, lla, v0, q);
+    d.seedGyroBias(gyro, false);
+    EXPECT_GT(stillDrift(d, acc, gyro), 5.0);
+    // not modelled, seeded from the mean (the flight filter until #1529): the
+    // bias carries the rate, right for a body that does not turn
+    RawGnssEKF<float> e(off);
+    initAt(e, lla, v0, q);
+    e.seedGyroBias(gyro, true);   // nothing to take out with the model off
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(e.gyroBias()[i], gyro[i]) << i;
+    EXPECT_LT(stillDrift(e, acc, gyro), 0.05);
+    // the Earth's rate in the body at that attitude, as the seed takes it out
+    float er[3];
+    const float qf[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])};
+    b.earthRateBody(qf, lat, er);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(er[i], gyro[i], 1e-11f) << i;
+    a.earthRateBody(qf, lat, er);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(er[i], 0.0f) << i;
+}
+
+TEST(RawGnssEKF, CoriolisIsInTheMechanizationWhenModelled)
+{
+    // Straight up the equator at 1 km/s, nose up, for a minute, unaided. The
+    // body pushes east 2 Omega v = 0.146 m/s^2 to keep its ground track
+    // vertical, and the gyro reads the Earth's rate.
+    const double lla[3] = {0.0, 0.5, 0.0}, v0[3] = {0.0, 0.0, -1000.0}, zero[3] = {0.0, 0.0, 0.0};
+    double q[4];
+    quatOfEuler(0.0, 0.5 * kPi, 0.0, q);
+    float acc[3], gyro[3];
+    earthImu(q, 0.0, 0.0, v0, zero, acc, gyro);   // the same all the way up: W_en is 0 and g constant
+    RawGnssEKFParams off = quietParams(), on = quietParams();
+    on.earth_rate = true;
+    auto fly = [&](const RawGnssEKFParams& p, float out[3]) {
+        RawGnssEKF<float> f(p);
+        initAt(f, lla, v0, q);
+        for (int i = 0; i < 6000; ++i)
+            f.propagate(acc, gyro, 0.01f);
+        for (int i = 0; i < 3; ++i)
+            out[i] = f.velNed()[i];
+    };
+    // not modelled: 10.0 m/s east (8.75 of it the push, 1.3 the Earth's rate
+    // tilting the attitude: g Omega t^2 / 2)
+    float v[3];
+    fly(off, v);
+    EXPECT_NEAR(v[1], 8.75 + 9.807 * kOmegaEarth * 1800.0, 0.05);
+    EXPECT_NEAR(v[0], 0.0, 0.05);
+    // modelled: none
+    fly(on, v);
+    EXPECT_NEAR(v[0], 0.0, 0.05);
+    EXPECT_NEAR(v[1], 0.0, 0.05);
+    EXPECT_NEAR(v[2], -1000.0, 0.05);
+}
+
+TEST(RawGnssEKF, WithTheEarthsRateOffAStepIsTheSpecificForceAndGravityAlone)
+{
+    // earth_rate off: a still mean seeds the bias as it is, and a fast-moving
+    // body's step takes no Coriolis (the filter before #1529; the replays
+    // with --earth-rate 0 match main's byte for byte)
+    const double lla[3] = {0.6, -1.9, 1400.0}, v0[3] = {300.0, -200.0, -900.0}, a_ned[3] = {0.5, -0.2, -40.0};
+    double q[4];
+    quatOfEuler(0.4, 1.3, 0.2, q);
+    float acc[3], gyro[3];
+    earthImu(q, lla[0], lla[2], v0, a_ned, acc, gyro);
+    RawGnssEKF<float> f(quietParams());
+    initAt(f, lla, v0, q);
+    f.seedGyroBias(gyro, true);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(f.gyroBias()[i], gyro[i]) << i;
+    const float w0[3] = {0.0f, 0.0f, 0.0f};
+    f.seedGyroBias(w0);
+    const float* qf = f.quat();
+    const float w = qf[0], x = qf[1], y = qf[2], z = qf[3];
+    const float M[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)},
+                           {2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)},
+                           {2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)}};   // NED -> body
+    float dv[3];
+    for (int i = 0; i < 3; ++i)
+        dv[i] = (M[0][i] * acc[0] + M[1][i] * acc[1] + M[2][i] * acc[2] + (i == 2 ? float(kG) : 0.0f)) * 0.01f;
+    const float vb[3] = {f.velNed()[0], f.velNed()[1], f.velNed()[2]};
+    f.propagate(acc, w0, 0.01f);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(f.velNed()[i] - vb[i], dv[i], 1e-4f) << i;   // a float velocity near 900 m/s: 6e-5 a step
+    // the same step modelled takes the push off: the change is the body's
+    // own acceleration (the push, (2 W_ie + W_en) x v, is 0.069 m/s^2 here:
+    // 6.9e-4 m/s over the step, 7 of the tolerance)
+    RawGnssEKFParams on = quietParams();
+    on.earth_rate = true;
+    RawGnssEKF<float> g(on);
+    initAt(g, lla, v0, q);
+    g.propagate(acc, w0, 0.01f);
+    double push = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_NEAR(g.velNed()[i] - vb[i], a_ned[i] * 0.01, 1e-4) << i;
+        push += (dv[i] - a_ned[i] * 0.01) * (dv[i] - a_ned[i] * 0.01);
+    }
+    EXPECT_NEAR(std::sqrt(push), 6.9e-4, 0.3e-4);
+}
+
+TEST(RawGnssEKF, AHeadingTurnMovesTheEarthsRateAcrossTheBody)
+{
+    // What the heading hand-off adds to the pad's gyro bias (#1529): the
+    // Earth's rate the pad's heading took out, less the turned heading's.
+    // Level, nose north at 38 deg N: Omega cos(lat) along the nose, Omega
+    // sin(lat) up (-z). Turned 90 deg east the north rate is across the body
+    // (-y, the left wing points north); the vertical part stays.
+    const double lat = 38.0 * kPi / 180.0;
+    const double h = kOmegaEarth * std::cos(lat);
+    RawGnssEKFParams on = quietParams();
+    on.earth_rate = true;
+    RawGnssEKF<float> f(on), off(quietParams());
+    const float level[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float d[3];
+    f.earthRateTurnChange(level, lat, float(0.5 * kPi), d);
+    EXPECT_NEAR(d[0], h, 1e-10);          // e(q) = [h, 0, -v]
+    EXPECT_NEAR(d[1], h, 1e-10);          // e(turned) = [0, -h, -v]
+    EXPECT_NEAR(d[2], 0.0, 1e-10);
+    // no turn, nothing; a half turn, twice the north rate
+    f.earthRateTurnChange(level, lat, 0.0f, d);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(d[i], 0.0f) << i;
+    f.earthRateTurnChange(level, lat, float(kPi), d);
+    EXPECT_NEAR(d[0], 2.0 * h, 1e-10);
+    EXPECT_NEAR(d[1], 0.0, 1e-10);
+    // on the rail (nose up, 5 deg off, heading 30): the size is 2 h sin(turn / 2), and the part along the
+    // vertical (in the body) is none
+    double q[4];
+    quatOfEuler(30.0 * kPi / 180.0, 85.0 * kPi / 180.0, 0.0, q);
+    const float qf[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])};
+    const double turn = 60.0 * kPi / 180.0;
+    f.earthRateTurnChange(qf, lat, float(turn), d);
+    EXPECT_NEAR(std::sqrt(double(d[0]) * d[0] + double(d[1]) * d[1] + double(d[2]) * d[2]),
+                2.0 * h * std::sin(0.5 * turn), 1e-10);
+    const double qw = q[0], x = q[1], y = q[2], z = q[3];
+    const double down_b[3] = {2 * (x * z - qw * y), 2 * (y * z + qw * x), 1 - 2 * (x * x + y * y)};
+    EXPECT_NEAR(down_b[0] * d[0] + down_b[1] * d[1] + down_b[2] * d[2], 0.0, 1e-11);
+    // off: nothing
+    off.earthRateTurnChange(qf, lat, float(turn), d);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(d[i], 0.0f) << i;
+}

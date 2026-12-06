@@ -19,6 +19,13 @@ V10's gnss-sdr-dev image or the V9's or V10's auto image; flight_computer/CMakeL
 Samples are the CSV's averaged in pairs, 500 Hz: the mean over each 2 ms keeps the integral the filters take of
 them. The barometer reads the static-port error the CSV models (baro_alt_port_m) unless --no-port-error.
 
+The Earth's rotation (#1529): a real IMU reads it, and the raw filter takes it off (TR_RawGnssEKF earth_rate). A
+sim_flight_3d.py CSV flies a flat Earth that does not turn and says so in its header ("no earth rate"), so by default
+(--earth-rate auto) its gyro gets the Earth's rate at the pad's latitude and its accelerometer the Coriolis force
+2 W_ie x v from its own velocity (vn_mps, ve_mps, vd_mps), each turned into the body by its own attitude. A CSV that
+does not say so (signalsim_sensors.py's: it has both already) is written as it is. --earth-rate add or none decides
+it instead.
+
 Format (little-endian, no padding; SimReplay.cpp reads it), a 128-byte header:
     0  char[4]  magic "TRRP"          4  u16 version (1)       6  u16 header bytes (128)
     8  u16      sample bytes (24)     10 u16 rate, Hz          12 u32 samples
@@ -47,11 +54,13 @@ import argparse
 import datetime as dt
 import gzip
 import json
+import math
 import struct
 import sys
 
 import numpy as np
 
+OMEGA_E = 7.2921151467e-5                    # the Earth's rate, rad/s (WGS84)
 MAGIC = b"TRRP"
 VERSION = 1
 VERSION_LOG = 2                              # the pressure as ln(p / p_ref): a flight to 26 km in int16
@@ -76,6 +85,40 @@ def read_csv(path):
     names = lines[0].strip().split(",")
     data = np.loadtxt(lines[1:], delimiter=",", ndmin=2)
     return {n: data[:, i] for i, n in enumerate(names)}
+
+
+def says_flat_earth(path):
+    """Whether a sensors CSV's header says its IMU has no Earth rotation (sim_flight_3d.py's: "no earth rate")."""
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt") as f:
+        for ln in f:
+            if not ln.startswith("#"):
+                return False
+            if "no earth rate" in ln.lower():
+                return True
+    return False
+
+
+def with_earth_rotation(cols, lat_deg):
+    """The columns with the Earth's rotation on the IMU (#1529): the gyro reads the Earth's rate at lat_deg and the
+    accelerometer the Coriolis force 2 W_ie x v that holds the CSV's path over the turning ground, both turned into
+    the body (FRD) by each row's attitude. The CSV's NED frame at the pad is fixed to the Earth: no transport rate."""
+    missing = [c for c in ("vn_mps", "ve_mps", "vd_mps") if c not in cols]
+    if missing:
+        raise ValueError(f"the Earth's rotation needs the CSV's velocity ({', '.join(missing)} missing)")
+    lat = math.radians(lat_deg)
+    w_n = OMEGA_E * np.array([math.cos(lat), 0.0, -math.sin(lat)])
+    v = np.stack([cols["vn_mps"], cols["ve_mps"], cols["vd_mps"]], axis=1)
+    q_n2b = np.stack([cols["qw"], -cols["qx"], -cols["qy"], -cols["qz"]], axis=1)   # the conjugate: NED -> body
+    q_n2b /= np.linalg.norm(q_n2b, axis=1)[:, None]
+    da = rotate(q_n2b, 2.0 * np.cross(w_n, v))
+    dg = rotate(q_n2b, np.tile(w_n, (len(v), 1)))
+    out = dict(cols)
+    for k, c in enumerate(("fx_mps2", "fy_mps2", "fz_mps2")):
+        out[c] = cols[c] + da[:, k]
+    for k, c in enumerate(("wx_rps", "wy_rps", "wz_rps")):
+        out[c] = cols[c] + dg[:, k]
+    return out
 
 
 def frd_to_flu_quat(q):
@@ -114,8 +157,11 @@ def lsb_for(peak, floor, step):
     return max(floor, step * np.ceil(need / step - 1e-9))
 
 
-def build(cols, scen, t_from=-30.0, port_error=True, pad_loop_s=10.0, land_loop_s=5.0, name=None, log_pressure=False):
-    """The blob's bytes and a summary."""
+def build(cols, scen, t_from=-30.0, port_error=True, pad_loop_s=10.0, land_loop_s=5.0, name=None, log_pressure=False,
+          earth_rate=False):
+    """The blob's bytes and a summary; earth_rate: put the Earth's rotation on the IMU (with_earth_rotation)."""
+    if earth_rate:
+        cols = with_earth_rotation(cols, float(scen["origin"]["lat_deg"]))
     t = cols["t_s"]
     keep = t >= t_from - 1e-9
     n = int(keep.sum()) // 2 * 2
@@ -218,7 +264,7 @@ def build(cols, scen, t_from=-30.0, port_error=True, pad_loop_s=10.0, land_loop_
         "ignition_tow_s": ignition_gps % 604800, "acc_lsb": acc_lsb, "gyro_lsb": gyro_lsb,
         "p_ref_pa": p_ref, "p_lsb_pa": p_lsb, "log_pressure": log_pressure, "peak_acc_mps2": float(np.abs(f).max()),
         "peak_gyro_rps": float(np.abs(w).max()), "min_p_pa": float(p.min()),
-        "bytes": HEADER_BYTES + len(tt) * SAMPLE_BYTES,
+        "bytes": HEADER_BYTES + len(tt) * SAMPLE_BYTES, "earth_rate": bool(earth_rate),
     }
     return header + rec.tobytes(), summary
 
@@ -237,19 +283,25 @@ def main(argv=None):
     ap.add_argument("--log-pressure", action="store_true",
                     help="the pressure as ln(p / reference) (format version 2): a flight to many km keeps about a "
                          "metre of height a count, where the linear LSB would be metres at the top")
+    ap.add_argument("--earth-rate", choices=("auto", "add", "none"), default="auto",
+                    help="the Earth's rotation on the IMU: add it (the gyro's Earth's rate, the accelerometer's "
+                         "Coriolis force), none (the CSV's as it is), or auto (default: add it when the CSV's header "
+                         "says 'no earth rate', as sim_flight_3d.py's does)")
     args = ap.parse_args(argv)
+    earth = args.earth_rate == "add" or (args.earth_rate == "auto" and says_flat_earth(args.sensors_csv))
     with open(args.scenario_json) as f:
         scen = json.load(f)
     blob, s = build(read_csv(args.sensors_csv), scen, t_from=args.t_from, port_error=not args.no_port_error,
                     pad_loop_s=args.pad_loop, land_loop_s=args.land_loop, name=args.name,
-                    log_pressure=args.log_pressure)
+                    log_pressure=args.log_pressure, earth_rate=earth)
     with open(args.out, "wb") as f:
         f.write(blob)
     print(f"{args.out}: {s['bytes'] / 1e6:.2f} MB, {s['samples']} samples at {s['rate_hz']} Hz, "
           f"t {s['t0_s']:.3f} .. {s['t_last_s']:.3f} s; ignition GPS week {s['gps_week']} TOW "
           f"{s['ignition_tow_s']:.3f}; LSBs {s['acc_lsb']:g} m/s^2, {s['gyro_lsb']:g} rad/s, "
           f"{s['p_lsb_pa']:g} {'of ln p' if s['log_pressure'] else 'Pa'} "
-          f"(peaks {s['peak_acc_mps2']:.1f} m/s^2, {s['peak_gyro_rps']:.2f} rad/s, lowest {s['min_p_pa']:.0f} Pa)")
+          f"(peaks {s['peak_acc_mps2']:.1f} m/s^2, {s['peak_gyro_rps']:.2f} rad/s, lowest {s['min_p_pa']:.0f} Pa); "
+          f"the Earth's rotation {'added' if s['earth_rate'] else 'as the CSV has it'}")
     return 0
 
 

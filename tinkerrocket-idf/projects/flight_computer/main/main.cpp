@@ -4201,6 +4201,7 @@ static inline void rawShadowPublishSeed(uint32_t time_us, bool on_pad)
         s.vel_ned[i] = vel[i];
         s.gyro_bias[i] = wb[i];
     }
+    s.gyro_bias_still = 1;   // GpsInsEKF's bias carries the Earth's rate: it does not model it
     for (int i = 0; i < 4; i++) s.quat[i] = q[i];
     // The flight filter's altitude is the receiver's, above the geoid; this
     // filter's is above the ellipsoid (#1600 phase 5)
@@ -5930,6 +5931,12 @@ static void startRawShadow()
              cfg.heading_pad_sigma_fallback_deg, cfg.heading_pad_sigma_unset_deg, cfg.heading_launch_tilt_sigma_deg,
              cfg.heading_handoff_deg < 0.0 ? "never" : "at the fit's 1-sigma",
              cfg.heading_handoff_unset_deg < 0.0 ? "never" : "at the fit's 1-sigma", vcheck_txt, screen_txt);
+#if TR_RAW_GNSS_PRIMARY
+    // the forward the loop reads steps as the filter does (#1529)
+    ekf.setEarthRate(cfg.ekf.earth_rate);
+#endif
+    ESP_LOGI(TAG, "[RAWGNSS] the Earth's rotation: %s",
+             cfg.ekf.earth_rate ? "MODELLED (Coriolis, the transport rate, the Earth's rate off the gyro)" : "off");
     raw_shadow = new (mem) gnss_raw::RawGnssShadow(cfg);
     raw_meas = new (stage_mem) gnss_raw::RawGnssMeasStage(gnss_raw::RawGnssShadow::stageConfig(cfg));
     raw_meas_epoch = new (epoch_mem) gnss_raw::TimedRawEpoch();

@@ -297,5 +297,89 @@ class EventsFileTest(unittest.TestCase):
         self.assertGreater(counts["sim_sats_corrupted"], 0)
 
 
+def imu_rows(path):
+    """An events file's I rows: flight s (MCU s less T_OFS), the accelerometer and the gyro (body FRD)."""
+    rows = []
+    with open(path) as fh:
+        for ln in fh:
+            if ln.startswith("I "):
+                x = ln.split()
+                rows.append([int(x[1]) * 1e-6 - sim_events.T_OFS] + [float(v) for v in x[2:8]])
+    r = np.array(rows)
+    return r[:, 0], r[:, 1:4], r[:, 4:7]
+
+
+def meta_of(path):
+    with open(path) as fh:
+        return dict(ln[5:].rstrip("\n").split(" ", 1) for ln in fh if ln.startswith("META "))
+
+
+@unittest.skipUnless(HAVE_SIM, "the sim's modules are not on PYTHONPATH")
+class EarthRotationTest(unittest.TestCase):
+    """#1529: the I rows read the Earth's rotation (the gyro its rate, the accelerometer the Coriolis force) unless
+    --earth-rate 0; a pickle whose sim IMU already had it (cfg imu_earth_rate) is not given it twice."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        d = Path(cls.tmp.name)
+        cls.flight = str(d / "synth_flight.pkl")
+        synthetic_flight(cls.flight, d / "truth_phases.json")
+        cls.phases = json.load(open(d / "truth_phases.json"))["flights"]
+        cls.d = d
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def build(self, flight, tag, **kw):
+        path, _ = sim_events.build(flight, "none", str(self.d / tag), self.phases, lever_arm=0.0, **kw)
+        return path
+
+    def test_the_imu_reads_the_earths_rotation(self):
+        on, off = self.build(self.flight, "on"), self.build(self.flight, "off", earth_rate=False)
+        self.assertEqual(meta_of(on)["sim_earth_rate"], "1")
+        self.assertEqual(meta_of(off)["sim_earth_rate"], "0")
+        t, a1, g1 = imu_rows(on)
+        t0, a0, g0 = imu_rows(off)
+        np.testing.assert_array_equal(t, t0)
+        # the expected: the Earth's rate at the pad (45 S), the nose up all the way, turned into the body
+        d = pickle.load(open(self.flight, "rb"))["df"]
+        C = sim_events.quat2dcm(d[["true_q0_ned", "true_q1_ned", "true_q2_ned", "true_q3_ned"]].to_numpy()[0])
+        lat = math.radians(REF[0])
+        w_n = sim_events.OMGE * np.array([math.cos(lat), 0.0, -math.sin(lat)])
+        np.testing.assert_allclose(g1 - g0, np.tile(C @ w_n, (len(t), 1)), atol=2e-7)
+        # the Coriolis force: 2 W x v, the truth's velocity (straight up) at each row of the flight
+        fl = t <= d["time"].iloc[-1]
+        vd = np.interp(t[fl], d["time"].to_numpy(), d["true_vd"].to_numpy())
+        v = np.stack([np.zeros_like(vd), np.zeros_like(vd), vd], axis=1)
+        want = np.einsum("ij,nj->ni", C, 2.0 * np.cross(w_n, v))
+        np.testing.assert_allclose((a1 - a0)[fl], want, atol=2e-5)
+        self.assertGreater(np.abs(want).max(), 0.004)          # 2 Omega v cos(45 deg) at 80 m/s: 8e-3 m/s^2
+        np.testing.assert_allclose((a1 - a0)[t < 0.0], 0.0, atol=2e-5)   # at rest on the pad: none
+
+    def test_a_pickle_with_it_already_is_not_given_it_twice(self):
+        # the same flight from a sim whose IMUModel had the Earth's rotation (closed_loop_sim imu_earth_rate): the
+        # pickle's IMU (FLU) has it, and its cfg says so
+        d = pickle.load(open(self.flight, "rb"))
+        df, cfg = d["df"].copy(), dict(d["cfg"], imu_earth_rate=True)
+        q = df[["true_q0_ned", "true_q1_ned", "true_q2_ned", "true_q3_ned"]].to_numpy()
+        v = df[["true_vn", "true_ve", "true_vd"]].to_numpy()
+        da, dg = sim_events.earth_rotation_imu(cfg["ref_lat_deg"], np.stack([sim_events.quat2dcm(x) for x in q]), v)
+        flu = np.array([1.0, -1.0, -1.0])
+        for k, ax in enumerate("xyz"):
+            df[f"imu_acc_{ax}"] = df[f"imu_acc_{ax}"] + flu[k] * da[:, k]
+            df[f"imu_gyro_{ax}"] = df[f"imu_gyro_{ax}"] + np.degrees(flu[k] * dg[:, k])
+        (self.d / "had").mkdir(exist_ok=True)
+        had = str(self.d / "had" / "synth_flight.pkl")          # the same name: the same phases and noise
+        with open(had, "wb") as fh:
+            pickle.dump(dict(df=df, cfg=cfg), fh)
+        for kw, tag in ((dict(), "x1"), (dict(earth_rate=False), "x0")):
+            _, a, g = imu_rows(self.build(self.flight, "base_" + tag, **kw))
+            _, a2, g2 = imu_rows(self.build(had, "had_" + tag, **kw))
+            np.testing.assert_allclose(a2, a, atol=2e-5)
+            np.testing.assert_allclose(g2, g, atol=2e-7)
+
+
 if __name__ == "__main__":
     unittest.main()

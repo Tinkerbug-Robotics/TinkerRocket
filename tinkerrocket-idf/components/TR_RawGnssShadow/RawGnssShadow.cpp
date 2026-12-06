@@ -1382,7 +1382,7 @@ void RawGnssShadow::start(double t)
     }
     if (!cfg_.primary || restored_)
         ekf_.setQuaternion(seed_.quat);
-    ekf_.seedGyroBias(seed_.gyro_bias);
+    ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
     if (restored_)
     {
         st_.restores++;
@@ -1489,7 +1489,7 @@ void RawGnssShadow::resync(double t)
         level_gate_.reset();
     }
     ekf_.setQuaternion(seed_.quat);
-    ekf_.seedGyroBias(seed_.gyro_bias);
+    ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
     last_resync_t_ = t;
     pend_flags_ |= RGE_RESYNC;
     st_.resyncs++;
@@ -3033,6 +3033,8 @@ void RawGnssShadow::stepHeading(double t, const float acc[3], const float gyro[3
             pad_ab_[i] = ekf_.accelBias()[i];
             pad_wb_[i] = ekf_.gyroBias()[i];
         }
+        for (int i = 0; i < 4; ++i)
+            pad_q_[i] = ekf_.quat()[i];
         pad_ll_[0] = ekf_.lla()[0];
         pad_ll_[1] = ekf_.lla()[1];
         ekf_.biasCovariance(pad_Pb_);
@@ -3256,11 +3258,21 @@ bool RawGnssShadow::headingsApart(const HeadingFit::Result& r, double filt_minus
 // onto the fit's, its heading's sigma the fit's, and what the old heading
 // left behind undone -- the IMU biases as the pad left them, the velocity
 // let go (its value kept), the satellites refused under it forgotten.
+// With earth_rate (#1529) the pad's gyro bias is the still gyro's less the
+// Earth's rate at the pad's heading: the pad's heading was off by the turn
+// too, so the rate comes out at the turned one (pad_wb_ + e(q_pad) -
+// e(turned q_pad)); up to 2 Omega cos(lat) sin(turn / 2), 6e-5 rad/s at
+// 38 deg N for a 60 deg turn.
 void RawGnssShadow::handOverHeading(const HeadingFit::Result& r, double filt_minus_fit)
 {
-    ekf_.turnHeading(static_cast<float>(-filt_minus_fit));
+    const float turn = static_cast<float>(-filt_minus_fit);
+    ekf_.turnHeading(turn);
     ekf_.setHeadingSigma(static_cast<float>(r.sigma));
-    ekf_.setBiases(pad_ab_, pad_wb_, pad_Pb_);
+    float wb[3], d[3];
+    ekf_.earthRateTurnChange(pad_q_, pad_ll_[0], turn, d);
+    for (int i = 0; i < 3; ++i)
+        wb[i] = pad_wb_[i] + d[i];
+    ekf_.setBiases(pad_ab_, wb, pad_Pb_);
     ekf_.releaseVelocity(static_cast<float>(cfg_.heading_handoff_vel_mps));
     ekf_.clearRejects();
     handed_ = true;
@@ -3440,7 +3452,8 @@ void RawGnssShadow::capturePadContext(uint32_t tick_us)
     n.flags = static_cast<uint8_t>((running_ ? PCN_RUNNING : 0) | (ekf_.clockReady() ? PCN_CLOCK : 0)
                                    | (baro_seen_ ? PCN_BARO : 0) | (have_iono_ ? PCN_IONO : 0)
                                    | (decl ? PCN_DECLINATION : 0) | (cfg_.primary ? PCN_PRIMARY : 0)
-                                   | (ep.stage != PCE_NONE ? PCN_MID_EPOCH : 0));
+                                   | (ep.stage != PCE_NONE ? PCN_MID_EPOCH : 0)
+                                   | (cfg_.ekf.earth_rate ? PCN_EARTH_RATE : 0));
     // the covariance's upper triangle, row by row
     int k = 0;
     for (int i = 0; i < PCX_COV_N; ++i)

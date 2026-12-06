@@ -8,7 +8,9 @@
 // never turns it on), and the epoch's shared geometry (share_los: losOf,
 // frameOf, injectLla, which every update's inject takes with it on, and the
 // share_los form of beginGnssRaw and updateGnssRawPart, RawGnssEKFUpdate.h's;
-// the Beetle never turns it on either). Once an epoch, so apart from the
+// the Beetle never turns it on either), and the Earth's rotation's rare
+// parts (earth_rate: what a still gyro reads of it, at a start and a heading's
+// hand-off, and the latitude's part of its rates). Once an epoch, so apart from the
 // filter's per-step code: on the Beetle this file stays in flash where the
 // rest of the filter runs from internal RAM (raw_gnss_iram.lf), 11 kB less of
 // it. Its per-step part -- the receiver snapshots that every correction moves
@@ -1840,9 +1842,60 @@ void RawGnssEKF<T>::widenRoll(T d_att, T d_rate)
     stabilize();
 }
 
+// ---- The Earth's rotation's rare parts (#1529, earth_rate) ----
+// What a still gyro reads of the Earth's rate (a start's seed, a heading's
+// hand-off) and the latitude's part of the step's rates, worked out again
+// only once the latitude has moved (earthRates, TR_RawGnssEKF.cpp's).
+
+template <typename T>
+void RawGnssEKF<T>::earthRateBody(const T q[4], double lat, T out[3]) const
+{
+    out[0] = out[1] = out[2] = T(0);
+    if (!p_.earth_rate)
+        return;
+    T C[3][3];
+    bodyToNed(q, C);
+    const T wn = static_cast<T>(ekf_geom::kOmegaE * std::cos(lat));
+    const T wd = static_cast<T>(-ekf_geom::kOmegaE * std::sin(lat));
+    for (int i = 0; i < 3; ++i)
+        out[i] = C[0][i] * wn + C[2][i] * wd;   // C' turns NED to the body
+}
+
+template <typename T>
+void RawGnssEKF<T>::earthRateTurnChange(const T q[4], double lat, T turn, T out[3]) const
+{
+    out[0] = out[1] = out[2] = T(0);
+    if (!p_.earth_rate)
+        return;
+    // qz(turn) q, qz about NED down (turnHeading's)
+    const T c = std::cos(T(0.5) * turn), s = std::sin(T(0.5) * turn);
+    const T qt[4] = {c * q[0] - s * q[3], c * q[1] - s * q[2], c * q[2] + s * q[1], c * q[3] + s * q[0]};
+    T e0[3], e1[3];
+    earthRateBody(q, lat, e0);
+    earthRateBody(qt, lat, e1);
+    for (int i = 0; i < 3; ++i)
+        out[i] = e0[i] - e1[i];
+}
+
+template <typename T>
+void RawGnssEKF<T>::earthRatesLat(double lat) const
+{
+    er_sin_ = std::sin(lat);
+    er_cos_ = std::cos(lat);
+    er_tan_ = er_sin_ / er_cos_;
+    // the radii (TR_RawGnssEKF.cpp's earthRad, WGS84)
+    const double e2 = 0.0066943799901, d = std::fabs(1.0 - e2 * er_sin_ * er_sin_);
+    er_rew_ = 6378137.0 / std::sqrt(d);
+    er_rns_ = 6378137.0 * (1.0 - e2) / (d * std::sqrt(d));
+    er_lat_ = lat;
+}
+
 // Each member here, for both scalars (TR_RawGnssEKF.cpp instantiates the rest).
 #define TR_RAW_GNSS_CARRIER_INSTANTIATE(T)                                                                        \
     template void RawGnssEKF<T>::crSnapshot(double, const T[3]);                                                 \
+    template void RawGnssEKF<T>::earthRateBody(const T[4], double, T[3]) const;                                  \
+    template void RawGnssEKF<T>::earthRateTurnChange(const T[4], double, T, T[3]) const;                         \
+    template void RawGnssEKF<T>::earthRatesLat(double) const;                                                    \
     template int RawGnssEKF<T>::carrierUpdate(const int*, const T*, int, T, T, T, const T*, T[RawGnssEKF<T>::N], \
                                               T&, T*);                                                           \
     template void RawGnssEKF<T>::crEnds(const double[3][3], double[3], double[3]) const;                         \

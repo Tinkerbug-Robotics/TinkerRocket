@@ -87,6 +87,10 @@ struct ShadowSeed
     float    vel_ned[3];    // m/s
     float    quat[4];       // scalar-first, as both filters keep it
     float    gyro_bias[3];  // rad/s
+    uint8_t  gyro_bias_still;  // gyro_bias holds the Earth's rate: a still gyro's mean (the pad start's), or a
+                               // filter's that does not model the rate (GpsInsEKF's). The raw filter takes the
+                               // rate out at the seed's attitude where it models it (RawGnssEKFParams::earth_rate,
+                               // #1529); 0: a raw filter's own bias (a restore), taken as it is
     uint8_t  on_pad;        // READY or PRELAUNCH: still, and its heading is the magnetometer's
     uint8_t  pad_valid;     // the launch site below is set (the pad survey's reference, #1600 phase 5)
     float    pad_sigma_m;   // its uncertainty, m

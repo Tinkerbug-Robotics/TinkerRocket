@@ -180,6 +180,13 @@ class SimConfig:
     gyro_full_scale_dps: Optional[float] = None
     accel_full_scale_g: Optional[float] = None
     imu_mounting_rotation_deg: Optional[tuple] = None
+    # The Earth's rotation on the IMU (#1529): the gyro reads the Earth's rate
+    # and the accelerometer the Coriolis force at ref_lat_deg, as a real IMU on
+    # this trajectory does (IMUModel). The trajectory is the same either way.
+    # False = a non-rotating Earth, as before; the sim's own EKF models
+    # neither, so it sees the Earth's rate as part of its gyro bias, as the
+    # flight EKF does on a real flight.
+    imu_earth_rate: bool = True
 
     # Truth injection: set the EKF quaternion to the true orientation at ignition
     # (removes AHRS convergence error, isolates pure IMU integration drift)
@@ -321,6 +328,7 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
         gyro_full_scale_dps=config.gyro_full_scale_dps,
         accel_full_scale_g=config.accel_full_scale_g,
         mounting_rotation_deg=config.imu_mounting_rotation_deg,
+        earth_rate_lat_deg=config.ref_lat_deg if config.imu_earth_rate else None,
     )
     if config.perfect_imu:
         imu = IMUModel(rate_hz=config.imu_rate,
@@ -569,7 +577,8 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                 deriv = sim.derivatives(state, t, fin_tab_actual, wind_enu)
                 accel_enu = deriv[3:6]
 
-            imu_meas = imu.measure(accel_enu, omega, q, imu_dt)
+            vel_imu = np.zeros(3) if in_pad_phase else vel
+            imu_meas = imu.measure(accel_enu, omega, q, imu_dt, vel_enu=vel_imu)
             latest_imu_meas = imu_meas
 
             # Body acceleration magnitude for flight phase detection & GNSS dropout
@@ -591,6 +600,8 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
             R_e2b_imu = R_b2e_imu.T
             g_enu = np.array([0.0, 0.0, -9.807])
             true_sf_enu = accel_enu - g_enu   # same as imu_model.py
+            if imu.w_ie_enu is not None:
+                true_sf_enu = true_sf_enu + 2.0 * np.cross(imu.w_ie_enu, vel_imu)
             latest_true_accel_body = R_e2b_imu @ true_sf_enu
 
             # EKF timestamps: offset by pad_time so uint32_t stays positive

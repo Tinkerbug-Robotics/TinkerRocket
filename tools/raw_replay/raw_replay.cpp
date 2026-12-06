@@ -315,6 +315,9 @@ struct Args
     // the mean half an epoch earlier; -1: the profile's (off)
     int rr_pair_avg = -1;
     int gravity_wgs84 = -1;          // RawGnssEKFParams::gravity_wgs84: WGS84 normal gravity with height (-1: the image's)
+    int earth_rate = -1;             // RawGnssEKFParams::earth_rate: the Earth's rotation, #1529 (-1: the image's)
+    int seed_wb_still = -1;          // the log's start's gyro bias holds the Earth's rate (-1: its pad context's
+                                     //   PCN_EARTH_RATE says not; none, or a cold start's own mean: it does)
     double imu_free_gnss_s = -1.0;   // RawGnssShadow::Config::imu_free_gnss_s: the IMU-free descent only while GNSS or
                                      //   the barometer is live (0: from the apogee call on whatever; -1: the config's 2 s)
     int tropo_rate = -1;             // TR_BENCH_RAW_TROPO_RATE: the troposphere's rate off each Doppler (the profile's
@@ -654,6 +657,8 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--rr-pair-avg") a.rr_pair_avg = std::atoi(val());
         else if (k == "--tropo-rate") a.tropo_rate = std::atoi(val());
         else if (k == "--gravity-wgs84") a.gravity_wgs84 = std::atoi(val());
+        else if (k == "--earth-rate") a.earth_rate = std::atoi(val());
+        else if (k == "--seed-wb-still") a.seed_wb_still = std::atoi(val());
         else if (k == "--imu-free-gnss-s") a.imu_free_gnss_s = std::atof(val());
         else if (k == "--rr-pair-max-diff") a.rr_pair_max_diff = std::atof(val());
         else if (k == "--rr-pair-sigma") a.rr_pair_sigma = std::atof(val());
@@ -2474,6 +2479,11 @@ int main(int argc, char** argv)
                      mosaic ? "mosaic" : "Beetle", mosaic ? 128u : 64u, mosaic ? "raw_replay_mosaic" : "raw_replay");
 #endif
 
+    // the Earth's rotation (#1529): every flying image's (the safeguards above); --earth-rate 0 flies without it
+    if (a.earth_rate >= 0)
+        cfg.ekf.earth_rate = a.earth_rate != 0;
+    std::fprintf(stderr, "the Earth's rotation: %s\n", cfg.ekf.earth_rate ? "modelled" : "off");
+
     std::unique_ptr<RawGnssShadow> shp(new RawGnssShadow(cfg));
     std::unique_ptr<RawGnssMeasStage> stp(new RawGnssMeasStage(RawGnssShadow::stageConfig(cfg)));
     RawGnssShadow& sh = *shp;
@@ -3166,6 +3176,7 @@ int main(int argc, char** argv)
     std::unique_ptr<RawNavAdapter> adapterp(new RawNavAdapter());
     RawNavAdapter& nav_adapter = *adapterp;
     nav_adapter.attach(linkp.get());
+    nav_adapter.setEarthRate(cfg.ekf.earth_rate);   // main.cpp's startRawShadow
     // the flight's state (launch, landing): the IMU ticks' flags, a log's own state machine -- or, for an events
     // file with none behind it (a sim: META state_machine none) or --flight-state quorum, the quorum's own
     // (enterInflight on its launch flag, LANDED by landing_transition), which needs the quorum
@@ -3208,6 +3219,7 @@ int main(int argc, char** argv)
         tlinkp.reset(new gnss_raw::ShadowLink());
         tadapterp.reset(new RawNavAdapter());
         tadapterp->attach(tlinkp.get());
+        tadapterp->setEarthRate(cfg.ekf.earth_rate);
         tvotesp.reset(new rr::FlightVotes(tcfg));
         tvotesp->setInitialized(true);
     }
@@ -3274,6 +3286,11 @@ int main(int argc, char** argv)
     const double cz = std::cos(dpsi), sz = std::sin(dpsi);
     double v0[3] = {cz * S[4] - sz * S[5], sz * S[4] + cz * S[5], S[6]};
 
+    // the log's gyro bias holds the Earth's rate unless its filter modelled it (#1529: the pad context's
+    // PCN_EARTH_RATE; a log with no pad context is taken to be from before); the filter takes it out where it
+    // models the rate. (A cold start's seed is the adapter's own, a still mean.)
+    const bool log_wb_still = a.seed_wb_still >= 0 ? a.seed_wb_still != 0
+                                                   : !(have_pnav && (static_cast<int>(in.pnav[34]) & 0x80));
     ShadowSeed seed{};
     seed.time_us = static_cast<uint32_t>(t0_us);
     for (int i = 0; i < 3; ++i)
@@ -3282,6 +3299,7 @@ int main(int argc, char** argv)
         seed.vel_ned[i] = static_cast<float>(v0[i]);
         seed.gyro_bias[i] = static_cast<float>(S[14 + i] - a.pad_wb_sub[i]);
     }
+    seed.gyro_bias_still = log_wb_still ? 1 : 0;
     for (int i = 0; i < 4; ++i)
         seed.quat[i] = static_cast<float>(qs[i]);
     seed.on_pad = 1;
@@ -5165,6 +5183,7 @@ int main(int argc, char** argv)
                 }
                 for (int i = 0; i < 4; ++i)
                     f.q_[i] = static_cast<float>(qs[i]);
+                f.seedGyroBias(f.wb_, log_wb_still);   // the Earth's rate out, as the start's seed (#1529)
                 f.clk_b_ = S[17];
                 f.clk_d_ = static_cast<float>(S[18]);
                 f.isb_[0] = static_cast<float>(S[19]);
