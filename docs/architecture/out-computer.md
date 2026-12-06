@@ -421,6 +421,14 @@ would be much worse. The transition rule itself is a pure function
 (`computeFreqLockForFlight`) shared with the base station so both ends follow identical,
 unit-tested rules.
 
+**A restore boot comes back on the session channel (#1147, #1718).** Every boot starts
+on the factory rendezvous preset, except a boot that resumes a flight: the #825 rail
+restore (an OC panic, watchdog or software reset with the FC rail on) or the #1176
+flight token. That boot resumes the channel the base station last set with cmd 10, kept
+in RTC memory (`lora_session_rtc`), because the lock re-latches on the first `INFLIGHT`
+frame and then refuses the cmd 10 that would move the rocket back. A normal boot wipes
+the record, so a restore only ever resumes a channel set since the last normal boot.
+
 ### BLE
 
 The OC runs a GATT server and dispatches 52 commands from a flat `if (ble_cmd == N)`
