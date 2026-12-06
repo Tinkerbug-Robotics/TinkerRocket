@@ -22,7 +22,7 @@ Start-of-frame bytes from [`TR_I2C_Interface.h`](https://github.com/Tinkerbug-Ro
 
 ## FC ↔ OC message types
 
-123 codes. The dispatch on both ends is a flat first-match chain, so
+124 codes. The dispatch on both ends is a flat first-match chain, so
 two handlers sharing a value means the second is silently dead — which is why
 this list is CI-enforced for uniqueness.
 
@@ -151,8 +151,9 @@ this list is CI-enforced for uniqueness.
 | `0x89` | `SDR_ALIGN_CMD_PENDING` | OC → FC | OC→FC: payload follows as SDR_ALIGN_CMD_MSG |
 | `0x8A` | `SDR_ALIGN_CMD_MSG` | OC → FC | OC→FC: 2-byte SdrAlignCmdData payload |
 | `0x8B` | `IONO_SET_PENDING` | OC → FC | OC→FC: PadCalConfigData follows as PAD_CAL_CONFIG_MSG |
+| `0x70` | `SUPPLY_STATUS_MSG` | OC → log | OC→self: 42-byte SupplyStatusData, 1 Hz and on a supply line change, straight to the log |
 
-> 53 of these 123 codes carry no comment in the header,
+> 53 of these 124 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant
@@ -191,6 +192,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `GNSSData` | 42 |
 | `OutStatusQueryData` | 42 |
 | `OutStatusQueryData` | 42 |
+| `SupplyStatusData` | 42 |
 | `PadContextCal` | 41 |
 | `AccelCalStatusData` | 40 |
 | `PadCalStatusData` | 40 |

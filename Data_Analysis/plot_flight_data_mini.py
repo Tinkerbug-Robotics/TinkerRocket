@@ -199,6 +199,7 @@ MSG_LORA              = 0xF1
 MSG_LORA_UPLINK       = 0xF9  # OC-self-emitted uplink RSSI/SNR record
 MSG_PYRO_FAULT_TRIP   = 0x94  # OC-self-emitted pyro fault-current trip, two per trip (#1553)
 MSG_OC_IDENTITY       = 0x87  # OC-self-emitted identity of the computer that wrote the log (#1658)
+MSG_SUPPLY_STATUS     = 0x70  # OC-self-emitted supply lines + hold-up cap, 1 Hz and on a change (#1409)
 MSG_GUIDANCE_TELEM    = 0xCA  # GuidanceTelemData, ~10 Hz during guided coast
 MSG_FLIGHT_SETTINGS   = 0xE1  # FlightSettingsData, once at PRELAUNCH->INFLIGHT
 
@@ -248,6 +249,7 @@ MSG_NAMES = {
     MSG_LORA_UPLINK:      "LoRaUplink",
     MSG_PYRO_FAULT_TRIP:  "PyroFaultTrip",
     MSG_OC_IDENTITY:      "OcIdentity",
+    MSG_SUPPLY_STATUS:    "SupplyStatus",
     MSG_GUIDANCE_TELEM:   "Guidance",
 }
 
@@ -280,6 +282,7 @@ MSG_EXPECTED_LEN = {
     MSG_LORA_UPLINK:       13,   # sizeof(LoRaUplinkData)
     MSG_PYRO_FAULT_TRIP:   13,   # sizeof(PyroFaultTripData)
     MSG_OC_IDENTITY:       68,   # sizeof(OcIdentityData)
+    MSG_SUPPLY_STATUS:     42,   # sizeof(SupplyStatusData)
     MSG_LORA:              (22, 55),  # #850: SLOW / FAST frames; sweep on struct-size changes (#227)
     MSG_GUIDANCE_TELEM:    (15, 19),  # legacy (mislabeled) / current (+fin cmds)
 }
@@ -1306,6 +1309,102 @@ def decode_pyro_fault_trip(payload):
         "phase_name":  PYRO_FAULT_PHASES.get(phase, f"?{phase}"),
     }
 
+# SupplyStatusData (SUPPLY_STATUS_MSG 0x70), 42 bytes packed (#1409), written by
+# the out computer once a second and at once when PG_RAIL or VBUCK_OK changes.
+# time_us is the OC clock (the LORA_UPLINK_MSG one), not the flight clock. The
+# prev_* fields are the run before this boot, from the RTC latch, and repeat in
+# every record of the boot; prev_flags bit 7 says they are real.
+FMT_SUPPLY_STATUS = '<I BBBB H HH BB IIIII HHH'
+SIZE_OF_SUPPLY_STATUS = struct.calcsize(FMT_SUPPLY_STATUS)  # 42
+SUPPLY_STATUS_FIELDS = (
+    "time_us", "version", "cause", "lines", "holdup_state", "scap_mv",
+    "pg_rail_falls", "vbuck_ok_falls", "reset_reason", "prev_flags",
+    "pg_rail_fall_age_ms", "vbuck_ok_fall_age_ms", "prev_run_ms",
+    "prev_pg_rail_lead_ms", "prev_vbuck_ok_lead_ms",
+    "prev_pg_rail_falls", "prev_vbuck_ok_falls", "prev_scap_mv",
+)
+SUPPLY_SCAP_NONE = 0xFFFF
+SUPPLY_MS_NONE = 0xFFFFFFFF
+SUPPLY_CAUSE_PG_RAIL, SUPPLY_CAUSE_VBUCK_OK = 1 << 0, 1 << 1
+SUP_PG_RAIL_WIRED, SUP_PG_RAIL_HIGH = 1 << 0, 1 << 1
+SUP_VBUCK_OK_WIRED, SUP_VBUCK_OK_HIGH = 1 << 2, 1 << 3
+SUP_SCAP_SENSE, SUP_SCAP_FROM_FC = 1 << 4, 1 << 5
+SUP_PREV_VALID = 1 << 7
+# The hold-up verdict (holdup_policy::State, the BLE "hu" value).
+HOLDUP_STATES = {0: "none", 1: "charging", 2: "charged", 3: "NOT CHARGING",
+                 4: "no reading", 5: "NOT FITTED"}
+# esp_reset_reason_t (ESP-IDF esp_system.h): how the run before the boot ended.
+ESP_RESET_REASONS = {0: "unknown", 1: "power-on", 2: "external pin", 3: "software restart",
+                     4: "panic", 5: "interrupt watchdog", 6: "task watchdog",
+                     7: "watchdog", 8: "deep sleep", 9: "brownout", 10: "SDIO",
+                     11: "USB", 12: "JTAG", 13: "eFuse error", 14: "power glitch",
+                     15: "CPU lock-up"}
+
+
+def _ms_or_none(v):
+    return None if v == SUPPLY_MS_NONE else v
+
+
+def _scap_v(mv):
+    return None if mv == SUPPLY_SCAP_NONE else mv / 1000.0
+
+
+def decode_supply_status(payload):
+    """SupplyStatusData payload -> record dict, or None if the size is wrong.
+
+    Kept out of `records` like the pyro trips: it is on the OC clock, so it
+    lands in config["supply_status"] and the health section reports it. A
+    line the board does not wire reads None, not low; ages and leads with no
+    fall behind them read None.
+    """
+    if len(payload) != SIZE_OF_SUPPLY_STATUS:
+        return None
+    f = dict(zip(SUPPLY_STATUS_FIELDS, struct.unpack(FMT_SUPPLY_STATUS, payload)))
+    lines, prev = f["lines"], f["prev_flags"]
+    prev_valid = bool(prev & SUP_PREV_VALID)
+
+    def level(bits, wired, high):
+        return bool(bits & high) if bits & wired else None
+
+    rec = {
+        "time_us":         f["time_us"],
+        "version":         f["version"],
+        "cause":           f["cause"],
+        "pg_rail_changed":  bool(f["cause"] & SUPPLY_CAUSE_PG_RAIL),
+        "vbuck_ok_changed": bool(f["cause"] & SUPPLY_CAUSE_VBUCK_OK),
+        "lines":           lines,
+        "pg_rail_high":    level(lines, SUP_PG_RAIL_WIRED, SUP_PG_RAIL_HIGH),
+        "vbuck_ok_high":   level(lines, SUP_VBUCK_OK_WIRED, SUP_VBUCK_OK_HIGH),
+        "scap_sensed":     bool(lines & SUP_SCAP_SENSE),
+        "scap_from_fc":    bool(lines & SUP_SCAP_FROM_FC),
+        "scap_v":          _scap_v(f["scap_mv"]),
+        "holdup_state":    f["holdup_state"],
+        "holdup_name":     HOLDUP_STATES.get(f["holdup_state"], f"?{f['holdup_state']}"),
+        "pg_rail_falls":   f["pg_rail_falls"],
+        "vbuck_ok_falls":  f["vbuck_ok_falls"],
+        "pg_rail_fall_age_ms":  _ms_or_none(f["pg_rail_fall_age_ms"]),
+        "vbuck_ok_fall_age_ms": _ms_or_none(f["vbuck_ok_fall_age_ms"]),
+        "reset_reason":    f["reset_reason"],
+        "reset_name":      ESP_RESET_REASONS.get(f["reset_reason"], f"?{f['reset_reason']}"),
+        "prev_valid":      prev_valid,
+        "prev":            None,
+    }
+    if prev_valid:
+        rec["prev"] = {
+            "run_ms":           f["prev_run_ms"],
+            "pg_rail_high":     level(prev, SUP_PG_RAIL_WIRED, SUP_PG_RAIL_HIGH),
+            "vbuck_ok_high":    level(prev, SUP_VBUCK_OK_WIRED, SUP_VBUCK_OK_HIGH),
+            "pg_rail_wired":    bool(prev & SUP_PG_RAIL_WIRED),
+            "vbuck_ok_wired":   bool(prev & SUP_VBUCK_OK_WIRED),
+            "pg_rail_falls":    f["prev_pg_rail_falls"],
+            "vbuck_ok_falls":   f["prev_vbuck_ok_falls"],
+            "pg_rail_lead_ms":  _ms_or_none(f["prev_pg_rail_lead_ms"]),
+            "vbuck_ok_lead_ms": _ms_or_none(f["prev_vbuck_ok_lead_ms"]),
+            "scap_v":           _scap_v(f["prev_scap_mv"]),
+        }
+    return rec
+
+
 # FlightSnapshotData (SNAPSHOT_MSG 0xD2), 224 bytes packed — the FC's periodic
 # crash-recovery state, sent to the OC at 10 Hz through INFLIGHT and logged.
 # RocketComputerTypes.h:3297.  Every shipped version is 224 bytes: v3 reclaimed
@@ -1708,6 +1807,8 @@ def parse_binary_file(filepath):
         # #1658: the out computer that wrote the log (the last OC_IDENTITY_MSG),
         # or None for a log written before the firmware recorded it.
         "oc_identity": None,
+        # #1409: decoded SUPPLY_STATUS_MSG records, in log order (OC clock).
+        "supply_status": [],
     }
 
     stats = {
@@ -2360,6 +2461,13 @@ def parse_binary_file(filepath):
                 rec = decode_oc_identity(payload)
                 if rec is not None:
                     config["oc_identity"] = rec
+
+            elif msg_type == MSG_SUPPLY_STATUS:
+                # #1409: the supply lines and the hold-up cap; OC clock, so it
+                # goes to config rather than a time-sorted records stream.
+                rec = decode_supply_status(payload)
+                if rec is not None:
+                    config["supply_status"].append(rec)
 
             elif msg_type == MSG_GUIDANCE_TELEM and msg_len in (15, 19):
                 # PN guidance telemetry, ~10 Hz during guided coast.

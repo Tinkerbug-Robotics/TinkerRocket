@@ -65,6 +65,7 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(sizeof(LoRaSlowData),   23u);  // #850: 1-of-6 slots; v6: + status
     EXPECT_EQ(sizeof(LoRaUplinkData), 13u);  // uplink RSSI/SNR log record (0xF9)
     EXPECT_EQ(sizeof(PyroFaultTripData), 13u);  // #1553 fault-current trip log record (0x94)
+    EXPECT_EQ(sizeof(SupplyStatusData), 42u);   // #1409 supply status log record (0x70)
     // #1658: the computer that wrote the log (0x87); the apps and Python read
     // the strings by these offsets
     EXPECT_EQ(sizeof(OcIdentityData), 68u);
@@ -2357,6 +2358,8 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         // the broadcast ionosphere on its own (BLE cmd 84), the 0x80 block's
         // last free code; its payload rides PAD_CAL_CONFIG_MSG.
         MT(IONO_SET_PENDING),
+        // #1409: OC-self-emitted supply status record, the 0x70 block's first.
+        MT(SUPPLY_STATUS_MSG),
     };
 #undef MT
 
@@ -2420,7 +2423,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     //       SDR_ALIGN_CMD_PENDING / SDR_ALIGN_CMD_MSG (0x88-0x8A, BLE cmd 83).
     // 125 = 124 + IONO_SET_PENDING (0x8B, BLE cmd 84), the broadcast
     //       ionosphere on its own. The 0x80 block is full.
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 125u)
+    // 126 = 125 + SUPPLY_STATUS_MSG (0x70, #1409), the OC's supply record,
+    //       which opens the 0x70 block.
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 126u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }

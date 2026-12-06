@@ -39,6 +39,7 @@ MSG_END_FLIGHT       = 0xA8
 MSG_LORA             = 0xF1
 MSG_LORA_UPLINK      = 0xF9  # OC-self-emitted uplink RSSI/SNR record
 MSG_PYRO_FAULT_TRIP  = 0x94  # OC-self-emitted pyro fault-current trip (#1553)
+MSG_SUPPLY_STATUS    = 0x70  # OC-self-emitted supply lines + hold-up cap (#1409)
 
 MSG_NAMES = {
     MSG_OUT_STATUS_QUERY: "OUT_STATUS_QUERY",
@@ -53,6 +54,7 @@ MSG_NAMES = {
     MSG_LORA:             "LoRa",
     MSG_LORA_UPLINK:      "LoRaUplink",
     MSG_PYRO_FAULT_TRIP:  "PyroFaultTrip",
+    MSG_SUPPLY_STATUS:    "SupplyStatus",
 }
 
 MSG_EXPECTED_LEN = {
@@ -67,6 +69,7 @@ MSG_EXPECTED_LEN = {
     MSG_END_FLIGHT:       None,
     MSG_LORA_UPLINK:      13,   # sizeof(LoRaUplinkData)
     MSG_PYRO_FAULT_TRIP:  13,   # sizeof(PyroFaultTripData)
+    MSG_SUPPLY_STATUS:    42,   # sizeof(SupplyStatusData)
     MSG_LORA:             (22, 55),  # #850: SLOW / FAST frames; sweep on struct-size changes (#227)
 }
 

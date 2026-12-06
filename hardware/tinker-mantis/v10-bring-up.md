@@ -36,8 +36,8 @@ series resistor, or 1–2 Ω power resistors, as dummy loads on J2.
 
 - [ ] `VBAT_CON`, `VBATT` (after U19), `V_BUCK` about 3.47 V (TPS62152 with DEF high), `+3V3`.
 - [ ] `V_MCU_SWTCH` is OFF until the out computer raises `P4_EN_S3`.
-- [ ] `V_SCAP` charges to its termination (the V10 has no firmware monitor for it yet,
-      #1409, so measure it).
+- [ ] `V_SCAP` charges to its termination. The flight computer reads it and the out
+      computer traces it as `[HOLDUP] … V_SCAP=…` (#1409); measure it as well.
 - [ ] `PG_RAIL` high (R59), `INA_ALERT` high (R142), `VBUCK_OK` about 0.91 × `V_BUCK` ≈ 3.15 V.
 - [ ] Read both boot NOR parts (`esptool flash-id`) and fill in the V10 row of
       `docs/board-versioning.md` (it says "unmeasured").
@@ -118,6 +118,13 @@ scope check: on V9 that pad was EXP_12.
 - [ ] Remove the pack with the board running: `VBUCK_OK fell — buck gone: running on the
       hold-up cap`. Note how long the board then stays up.
 - [ ] The `[SUPPLY] PG_RAIL=… VBUCK_OK=… falls=…` stats line matches what happened.
+- [ ] With a log open through the steps above, the flight report's Vehicle Health shows a
+      Supply line naming each fall (`SUPPLY_STATUS_MSG`, #1409).
+- [ ] Remove the pack and let the hold-up run down until the out computer resets, then
+      restore it. If the reset was the brownout detector, the boot says
+      `[SUPPLY] run before this boot: … ended by a brownout reset; PG_RAIL 1 fall(s), the
+      last … ms before its end`. After a full drain it is a power-on and says `no record`.
+      Note which one the board does: it decides whether a brownout in flight is attributable.
 
 ## 7. Sensors and frames
 
