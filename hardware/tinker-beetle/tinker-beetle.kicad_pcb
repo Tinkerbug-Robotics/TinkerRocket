@@ -66427,17 +66427,6 @@
 				(xyz 0 0 0)
 			)
 		)
-		(model "${KIPRJMOD}/../../3dmodels/FDP2009N122157H4.step"
-			(offset
-				(xyz 0 0 0)
-			)
-			(scale
-				(xyz 1 1 1)
-			)
-			(rotate
-				(xyz 0 0 0)
-			)
-		)
 	)
 	(footprint "Footprints:TVS-SP05_LTF"
 		(layer "B.Cu")
