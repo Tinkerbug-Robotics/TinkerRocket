@@ -4851,6 +4851,8 @@ static void rawShadowTask(void*)
     uint32_t unset_launches = 0;   // #1590: launches with no magnetometer heading, said so
     uint32_t gate_apogee = 0;      // act's full gates opened at the apogee call, said so
     uint32_t boost_dropped = 0;    // boost epochs the boost screen dropped, said so
+    uint32_t roll_entries = 0;     // rails the roll ran through, said so at each start
+    uint32_t roll_exits = 0;       //   and at each end
     uint32_t vert_dropped = 0;     // epochs the vertical check dropped, said so
     uint32_t vert_latched = 0;     //   and after a drop, not yet back within vert_release_mps, said so
     uint32_t act_launches = 0;     // act's launch priors, said so
@@ -5048,6 +5050,36 @@ static void rawShadowTask(void*)
                          (double)ls.screen_dv_down_mps, sh.config().vert_release_mps);
             else
                 ESP_LOGW(TAG, "[RAWGNSS] vertical check: epoch held out after a drop -- too few Dopplers to fit");
+        }
+        // the roll through a railed gyro (RollThrough.h): each start, with
+        // the turn counter's satellites anchored on the gyro and the spin-up's
+        // check of the wind-up, and each end, with what carried the roll
+        if (sh.stats().roll_entries != roll_entries)
+        {
+            roll_entries = sh.stats().roll_entries;
+            const gnss_raw::RawGnssShadow::Stats& rs = sh.stats();
+            ESP_LOGW(TAG, "[RAWGNSS] roll through the rail from %.1f rev/s: turn counter %u satellites anchored on the "
+                          "gyro; spin-up check %lu with the gyro's turns, %lu against, %lu neither, %lu satellites out; "
+                          "turns per turn %.3f +- %.3f",
+                     (double)rs.roll_seed_revs, (unsigned)rs.roll_tc_ready, (unsigned long)rs.roll_tc_agree,
+                     (unsigned long)rs.roll_tc_against, (unsigned long)rs.roll_tc_neither,
+                     (unsigned long)rs.roll_tc_bad, (double)rs.roll_tc_k, (double)rs.roll_tc_k_sigma);
+        }
+        if (sh.stats().roll_exits != roll_exits)
+        {
+            roll_exits = sh.stats().roll_exits;
+            const gnss_raw::RawGnssShadow::Stats& rs = sh.stats();
+            ESP_LOGI(TAG, "[RAWGNSS] roll through the rail ended (all rails so far): magnetometer %lu in, %lu refused, "
+                          "%lu refused against the turn counter, offset %.0f deg (its noise %.0f); centripetal %lu in; turn counter %lu "
+                          "in (%lu on the gyro's anchor), %lu refused, %lu repaired, %lu anchored on the filter (%lu "
+                          "slips, %lu refused running); %lu nose-only steps, %lu widened",
+                     (unsigned long)rs.roll_mag, (unsigned long)rs.roll_mag_rej, (unsigned long)rs.roll_mag_no_widen,
+                     (double)rs.roll_mag_off_deg, (double)rs.roll_mag_off_sigma_deg, (unsigned long)rs.roll_cen,
+                     (unsigned long)rs.roll_tc,
+                     (unsigned long)rs.roll_tc_learned, (unsigned long)rs.roll_tc_rej,
+                     (unsigned long)rs.roll_tc_repairs, (unsigned long)rs.roll_tc_anchors,
+                     (unsigned long)rs.roll_tc_slips, (unsigned long)rs.roll_tc_reanchors,
+                     (unsigned long)rs.roll_nose_only, (unsigned long)rs.roll_widen);
         }
         // back to the GNSS task: the satellites its checks found jumped
         gnss_raw::ShadowRelock rl;
@@ -5874,8 +5906,8 @@ static void startRawShadow()
 #endif
 #if TR_RAW_GNSS_PRIMARY
     // The roll through a railed gyro (RollThrough.h): the board's profile
-    // (the Beetle V2's: the magnetometer and the centripetal on, the carrier
-    // turn counter coded and off). The adapter carries the roll's ticks
+    // (the Beetle V2's: the magnetometer, the centripetal and the carrier
+    // turn counter, the wind-up, all on). The adapter carries the roll's ticks
     // forward as the filter turns them; main marks the magnetometer's samples
     // through a pyro pulse and its quiet time.
     if (config::ROLL_THROUGH_RAIL)
@@ -6185,7 +6217,7 @@ static void startRawShadow()
 #endif
 #if TR_RAW_NAV_PX1105R && TR_RAW_GNSS_PRIMARY
     // the roll through the rail's turn counter: the L5 band's carriers with
-    // each epoch only where the profile turns it on (no profile does yet)
+    // each epoch only where the profile turns it on (the Beetle V2's)
     RAW_NAV_WHEN(RAW_IS_PX)
     sensor_collector.setGNSSL5Carrier(cfg.roll.tc_on);
 #endif

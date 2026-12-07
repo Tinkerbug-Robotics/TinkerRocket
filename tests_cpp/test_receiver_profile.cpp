@@ -255,7 +255,8 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // (2026-12-05: RawGnssShadow::Config::roll, the roll through a railed gyro
 // (RollThrough.h), off by default: pinned in
 // TheShadowSafeguardDefaultsAreTheBeetles, its Beetle V2 values in
-// test_roll_through.cpp.)
+// test_roll_through.cpp. 2026-12-07: the turn counter's anchor, check and
+// magnetometer-offset values, 2568 -> 2624, pinned there too.)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
@@ -264,7 +265,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2568,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2624,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 

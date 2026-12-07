@@ -1024,10 +1024,25 @@ public:
         uint32_t roll_cen = 0;             // centripetal rates applied
         uint32_t roll_cen_rej = 0;         //   refused by the gate
         uint32_t roll_tc = 0;              // turn counter rolls applied
+        uint32_t roll_tc_learned = 0;      //   of them on a count anchored before the rail (the gyro's roll)
         uint32_t roll_tc_rej = 0;          //   refused by the gate
         uint32_t roll_tc_repairs = 0;      //   slips it repaired
+        uint32_t roll_tc_anchors = 0;      // satellites anchored in the mode on the filter's roll (new, a gap)
+        uint32_t roll_tc_slips = 0;        //   on a slip no band's
+        uint32_t roll_tc_reanchors = 0;    //   after reject_persist refusals running
+        uint32_t roll_tc_excluded = 0;     // epochs of satellites the spin-up's check took out
         uint32_t roll_widen = 0;           // the roll's or rate's variance widened after reject_persist refusals
+        uint32_t roll_mag_no_widen = 0;    //   not, the magnetometer's: the turn counter running
+        float    roll_mag_off_deg = 0.0f;  // the magnetometer's angle less the turn counter's, taken off it
+        float    roll_mag_off_sigma_deg = 0.0f;   //   that difference's own noise (1-sigma)
+        uint32_t roll_exits = 0;           // rails it rolled through to their end (the gyro good again)
         float    roll_seed_revs = 0.0f;    // the last entry's rate, rev/s
+        // the turn counter at the last entry: its satellites anchored on the
+        // gyro, and the spin-up's check (RollTurnCounter::Check) so far
+        uint8_t  roll_tc_ready = 0;
+        uint32_t roll_tc_agree = 0, roll_tc_against = 0, roll_tc_neither = 0, roll_tc_bad = 0;
+        float    roll_tc_k = 0.0f;         //   the turns-per-turn fit (0: none)
+        float    roll_tc_k_sigma = 0.0f;   //   its 1-sigma
         float    roll_fit_r_mm = 0.0f;     // the last entry's centripetal fit: r, mm (0: none taken)
         float    roll_fit_res = 0.0f;      //   its residual, m/s^2 rms
         uint32_t pad_contexts = 0;         // launches the pad context was taken at
@@ -1218,6 +1233,11 @@ public:
     // Its RAW_GNSS_ATT_MSG companion (attitude 1-sigma, IMU biases), filled at
     // the same tick: take it after takeLog.
     bool takeAttLog(RawGnssAttData& out);
+    // The roll through a rail's turn counter, one epoch's intervals (each
+    // satellite's geometry-free carrier change and its line of sight on the
+    // nose), age_s old at t: what each epoch's job hands it (rollTurns);
+    // public for the host tests, which fly it with no orbits
+    void rollTurnsOn(const RollTurnCounter::In* ins, int n, double age, double t);
     // The pad context (PAD_CONTEXT_MSG), for a replay of the flight: taken at
     // the IMU tick the flight computer first calls INFLIGHT (once a flight: a
     // restored flight, already in the air, takes none) -- the filter's state
@@ -1402,12 +1422,20 @@ private:
         float   rate = 0.0f;            //   it, rad/s
         double  t_meas = 0.0;           // a roll measurement last applied (the entry's seed counts)
         float   seed = 0.0f;            // the rate the mode started from, rad/s
-        int     rej_mag = 0, rej_cen = 0, rej_tc = 0;   // refused running
+        int     rej_mag = 0, rej_cen = 0;   // refused running
         double  next_mag_t = -1.0e9;    // the next magnetometer sample taken (mag_period_s)
         double  cen_sum = 0.0, cen_t = 0.0;   // the centripetal's window: a_across dt, dt
         bool    cen_ok = false;         // the fit taken at the entry
-        double  tc_roll_prev = 0.0;     // the turn counter: the filter's roll at the last epoch
+        double  tc_roll_prev = 0.0;     // the turn counter: the filter's turns (rollTurned) at the last epoch
         double  tc_t_prev = -1.0e9;     //   that epoch's time
+        double  t_tc_ok = -1.0e9;       //   a roll of it last applied
+        // the magnetometer's angle against the turn counter's: at each
+        // epoch, the sample nearest it less the counter's roll, averaged
+        // over tc_mag_tau_s, and how long that has run; the offset taken off
+        double  mag_d = 0.0, mag_d_s = 0.0;
+        double  mag_d_w = 0.0;          //   the epochs' noise left in the average (rad^2)
+        double  mag_d_f = 0.0;          //   the anchors' and drifts' (rad^2), which no average takes out
+        double  mag_off = 0.0;          // rad, the magnetometer's implied roll less the counter's, as taken off
     };
     RollRun        rr_;
     CentripetalFit rr_fit_;
@@ -1415,11 +1443,29 @@ private:
     ShadowMag      rr_mag_[kRollMags] = {};   // in-flight magnetometer samples not yet taken
     int            rr_nmag_ = 0;
     RollTurnCounter rr_tc_;
+    // the filter's turns (rollTurned) at its last steps, for the roll at an
+    // epoch's time (rollAt): kRollHist of them, 1.9 s at the 25 Hz step
+    static constexpr int kRollHist = 48;
+    double        rr_hist_t_[kRollHist] = {};
+    double        rr_hist_turn_[kRollHist] = {};
+    int           rr_hist_n_ = 0, rr_hist_i_ = 0;
+    // the magnetometer's rolls in the mode, each its sample's implied roll
+    // less the filter's turns then (rollTurned, no correction's), with its
+    // time: kRollMagHist of them, 0.8 s at mag_period_s, for the epoch's
+    static constexpr int kRollMagHist = 16;
+    double        rm_hist_t_[kRollMagHist] = {};
+    float         rm_hist_x_[kRollMagHist] = {};
+    int           rm_hist_n_ = 0, rm_hist_i_ = 0;
+    double        rollAt(double te) const;
     bool          rollTick(const ShadowImu& s) const;
     bool          rollStep(double t, bool shock_hold);
     void          rollAfter(double t, double span, const float acc[3], bool held, uint8_t flags, int64_t time64_us);
     void          rollMag(const ShadowMag& m, double age, double t);
     void          rollTurns(double age, double t);   // the turn counter, an epoch's (closeJob)
+    // the magnetometer's angle against the counter's at an epoch te (x_c the
+    // counter's roll less the filter's turns then, w and f its variance's
+    // parts): into the average, and the offset set from it
+    void          rollMagOffset(double te, double x_c, double w, double f, double dt);
     // a roll measurement's result (RawGnssEKF's 1, 0 or -1), counted; with
     // reject_persist refusals running, retried once on a widened variance
     int           rollApplied(int r, int& rej, double t);

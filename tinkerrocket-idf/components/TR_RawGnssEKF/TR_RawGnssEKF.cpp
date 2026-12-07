@@ -201,7 +201,7 @@ void RawGnssEKF<T>::init(const double lla[3], const T v_ned[3], const T q[4], do
     rt_on_ = rt_nose_only_ = false;
     rt_lost_ = 0;
     rt_lost_s_ = rt_rate_ = T(0);
-    rt_roll_ = 0.0;
+    rt_roll_ = rt_turned_ = 0.0;
     t_ = t0;
     // hdg_obs_mode: no push and no boost yet (applied or not stays the shadow's)
     fh_ew_[0] = fh_ew_[1] = T(0);
@@ -646,6 +646,7 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_
 
     propagateCovariance(Tb2n, f_b, wq, g[2], dt, coriolis ? c_vv : nullptr);
     rt_roll_ += static_cast<double>(wq[0]) * static_cast<double>(dt);
+    rt_turned_ += static_cast<double>(wq[0]) * static_cast<double>(dt);
     rt_rate_ = w[0];
     for (int i = 0; i < 3; ++i)
         w_last_[i] = wq[i];
