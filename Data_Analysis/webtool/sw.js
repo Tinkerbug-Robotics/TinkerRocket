@@ -164,5 +164,24 @@ async function accountReport(url) {
     return publicMessage(404, "That report is not public, or not there any more.");
   }
   if (!resp.ok) return publicMessage(502, `The server answered ${resp.status} for that report. Try again shortly.`);
-  return publicResponse(200, resp.body);
+  let html;
+  try {
+    html = await resp.text();
+  } catch (err) {
+    return publicMessage(502, "The report could not be fetched. Check the connection and reload.");
+  }
+  return publicResponse(200, upgradeReport(html));
+}
+
+/* Reports made before the template counted a sandboxed page as one that sends
+   no Referer (flight_report's report.html.j2) gate OSM's header fetch on the
+   address alone. This route's sandbox sends no Referer, so in those reports
+   every OSM tile came back as OSM's "Access blocked" notice. The gate is one
+   line of our own template; widening it here fixes the reports already in
+   accounts without making them again. A report without that exact line
+   passes through unchanged. */
+const OLD_TILE_GATE = "var REFERRERLESS = !/^https?:$/.test(location.protocol);";
+const NEW_TILE_GATE = 'var REFERRERLESS = self.origin === "null" || !/^https?:$/.test(location.protocol);';
+function upgradeReport(html) {
+  return html.includes(OLD_TILE_GATE) ? html.replace(OLD_TILE_GATE, () => NEW_TILE_GATE) : html;
 }
