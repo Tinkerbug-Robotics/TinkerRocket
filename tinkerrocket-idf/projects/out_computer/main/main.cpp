@@ -12534,7 +12534,7 @@ static void setup_oc()
                  (int)config::ARM_CONSENT_PIN);
     }
 
-    // #825: FIRST thing, before NVS init and the 500 ms boot delay burn the
+    // #825: FIRST thing, before NVS init and the rest of setup burn the
     // R84/C105 window (~0.8 s from the chip reset) — if the previous session
     // had the FC rail ON and this reset was not a real power-on or the
     // deliberate power-off reboot, re-assert the rail NOW. Without this, any
@@ -12758,7 +12758,14 @@ static void setup_oc()
                  oc_board_rev[0] ? oc_board_rev : "unprovisioned");
     }
 
-    delay(500);
+    // #1715: a boot that restored the FC rail (#825 tier 1 or the #1176 token)
+    // skips this delay. Arm consent waits for the FC's first INFLIGHT frame, and
+    // the OC hears no frame until setup and the loop's peripheral bring-up are
+    // done, so the delay only widened the window in which a charge the FC fires
+    // meets an open arm stage. The rail was raised at the top of setup and
+    // needs no settle here. A cold boot keeps the delay.
+    const bool restore_boot = boot_rail_restored || boot_token_restore;
+    if (!restore_boot) delay(500);
 
     if (!boot_rail_restored && !boot_token_restore)
     {
@@ -13144,7 +13151,24 @@ static void setup_oc()
 
     // #541: must run BEFORE ble_app.begin() — the BT controller samples the
     // RTC slow-clock source once at init to choose its low-power clock.
-    retry32kCrystal();
+    // #1715: not on a restore boot. A restore boot is a warm reset, where #541
+    // saw the crystal fail, and the retry can hold setup up to 2 s while arm
+    // consent waits on it. That boot never enters light sleep (only setup's
+    // cold-boot branch calls enterLowPowerMode()), so the crystal buys it
+    // nothing: BT's low-power clock falls back to the main crystal, as it does
+    // when the retry fails.
+    if (!restore_boot)
+    {
+        retry32kCrystal();
+    }
+#if defined(CONFIG_RTC_CLK_SRC_EXT_CRYS)
+    else if (rtc_clk_slow_src_get() != SOC_RTC_SLOW_CLK_SRC_XTAL32K)
+    {
+        ESP_LOGW("PWR", "#1715: restore boot -- the 32k crystal failed at boot; "
+                        "not retrying it (BT low-power clock on the main crystal "
+                        "this boot, which runs no light sleep)");
+    }
+#endif
 
     // Only BLE starts at boot — everything else is behind PWR_PIN
     if (!ble_app.begin())
@@ -13462,7 +13486,10 @@ static void loop_oc()
     // #825: one-shot completion of a boot rail restore, on THIS task/core
     // (core 1) so the I2S RX GDMA and LoRa interrupts land where every other
     // initPeripherals() call puts them. The rail has been up since the top of
-    // setup_oc — far longer than the cmd-8 path's 500 ms settle.
+    // setup_oc. A restore boot no longer spends setup's 500 ms boot delay
+    // (#1715), so on a token restore that can be less than the cmd-8 path's
+    // 500 ms settle; nothing here needs it, since PWR_PIN is the FC's enable
+    // and these are the OC's own peripherals.
     if (boot_rail_restore_init_pending)
     {
         boot_rail_restore_init_pending = false;
@@ -13472,11 +13499,12 @@ static void loop_oc()
         // #1129: the budget is NOT cleared here any more.
         //
         // This block is the first loop_oc pass, right after initPeripherals()
-        // — the OC has been up for roughly the boot delay plus its own init,
-        // and the FC is still inside setup_fc. The load this budget exists to
-        // bound is the FC's: GPS_ACT and servo_control.wiggle() come later in
-        // the FC's own setup, and the FC's comment puts the wiggle alone at
-        // 4.2 s. Clearing here meant every brownout restarted from zero, so
+        // — the OC has been up for roughly its own init (a restore boot skips
+        // the boot delay, #1715), and the FC is still inside setup_fc. The
+        // load this budget exists to bound is the FC's: GPS_ACT and
+        // servo_control.wiggle() come later in the FC's own setup, and the
+        // FC's comment puts the wiggle alone at 4.2 s. Clearing here meant
+        // every brownout restarted from zero, so
         // shouldRestore() kept saying yes and the stand-down branch was
         // unreachable: a sagging pack cycled the FC rail forever instead of
         // settling into the stable rail-off idle the bound exists to restore.
