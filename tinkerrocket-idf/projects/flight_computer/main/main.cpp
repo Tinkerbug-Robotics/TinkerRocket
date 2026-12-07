@@ -837,8 +837,9 @@ static uint32_t camera_stop_due_ms = 0;
 // park+power-cycle retry (RUNCAM_POWER_RETRIES / RUNCAM_RETRY_OFF_MS)
 // before the final blind fallback.
 //   Idle → WaitingForBoot → Probing → ResendRecord → Idle,
-//   with Probing → RetryOff → WaitingForBoot on a silent window whose camera
-//   rail is dark or unmonitored (a running one records blind instead).
+//   with Probing → RetryOff → WaitingForBoot on a silent window on the pad
+//   whose camera rail is dark or unmonitored (a running one records blind
+//   instead, and so does any silent window in flight, #1720).
 //
 // The GoPro start is a much simpler machine on the same timer — there is no
 // protocol to probe, so it is just: gate on → let the camera's ground bond to
@@ -7603,25 +7604,22 @@ static inline void serviceCameraStart(uint32_t now_ms)
 
     if (camera_start_phase == CameraStartPhase::RetryOff)
     {
-        // Off-time elapsed: reattach the UART and reapply power.  If launch
-        // happened during the off-time, same rule as the probe path — no
-        // blocking UART reads in boost, start blind immediately.
+        // Off-time elapsed: reattach the UART and reapply power, then wait out
+        // the boot as on the first power-on, in flight too (#1720). A launch
+        // during the off-time used to send START_RECORDING on this same pass,
+        // and twice more within 0.3 s, to a camera that had had no time to
+        // boot, and then end the sequence: no flight video. The probe never
+        // waits on the camera, so boost needs no shortcut; in flight the
+        // window ends in the blind START at its deadline, never another cut
+        // (RunCamProbePolicy::silentAction).
         runcamUartAttach();
         cameraGateSet(true);
         camera_start_power_ms = now_ms;
-        if (rocket_state == INFLIGHT)
-        {
-            ESP_LOGW(TAG, "RunCam: launch during power-cycle retry — starting blind NOW");
-            sendRunCamStartRecording();
-            camera_record_resends_left = config::RUNCAM_RECORD_RESENDS;
-            camera_start_phase = CameraStartPhase::ResendRecord;
-            camera_start_due_ms = now_ms + config::RUNCAM_RECORD_RESEND_MS;
-            return;
-        }
         camera_start_phase = CameraStartPhase::WaitingForBoot;
         camera_start_due_ms = now_ms + config::RUNCAM_BOOT_MIN_MS;
         camera_probe_deadline_ms = now_ms + config::RUNCAM_BOOT_MAX_MS;
-        ESP_LOGI(TAG, "RunCam: power reapplied — polling for boot again");
+        ESP_LOGI(TAG, "RunCam: power reapplied%s — polling for boot again",
+                 rocket_state == INFLIGHT ? " in flight" : "");
         return;
     }
 
@@ -7635,24 +7633,23 @@ static inline void serviceCameraStart(uint32_t now_ms)
 
     if (camera_start_phase == CameraStartPhase::Probing)
     {
-        // #568: on launch detect, stop probing and start recording blind
-        // immediately (fire-and-forget START_RECORDING — blind beats a camera
-        // that never records).  A probe still out is dropped; its reply would
-        // change nothing but the log line.
+        // The probe used to block up to RUNCAM_PROBE_READ_MS (60 ms) per
+        // try: a silent camera stopped the loop 60 ms in every 250 on the pad
+        // (CENJARS 11-01, GTV Blue), and a probe already waiting when the
+        // motor lit held launch detection with it.  Now the request goes out
+        // on one pass and each later pass reads what has arrived
+        // (runcam_probe_policy.h).
+        //
+        // #1720: so it runs in flight too.  #568 dropped the probe at launch
+        // and sent START_RECORDING blind at once, when a probe could still
+        // block the loop; that START reached a camera as little as 2 s into
+        // a boot that can take 8 s, and nothing sent it again.  Now a camera
+        // that answers starts at once, and a silent one gets the blind START
+        // at the boot deadline, as on the pad.  In flight a silent window is
+        // never power-cycled (silentAction).
         const bool in_flight = (rocket_state == INFLIGHT);
         bool alive = false;
-        if (in_flight)
         {
-            runcam_probe_out = false;
-        }
-        else
-        {
-            // The probe used to block up to RUNCAM_PROBE_READ_MS (60 ms) per
-            // try: a silent camera stopped the loop 60 ms in every 250 on the
-            // pad (CENJARS 11-01, GTV Blue), and a probe already waiting when
-            // the motor lit held launch detection with it.  Now the request
-            // goes out on one pass and each later pass reads what has arrived
-            // (runcam_probe_policy.h).
             using RunCamProbePolicy::Step;
             const auto reply = runcam_probe_out
                 ? runCamProbePoll()
@@ -7686,11 +7683,12 @@ static inline void serviceCameraStart(uint32_t now_ms)
         // off-time.  A camera whose rail the OC sees drawing running current
         // booted and is only not answering: it keeps its power and records
         // blind, since a cut would end the recording it may already be making
-        // (CENJARS 11-01, runcam_probe_policy.h silentAction).
+        // (CENJARS 11-01, runcam_probe_policy.h silentAction).  In flight a
+        // silent window always records blind (#1720).
         const bool cam_fresh = RunCamProbePolicy::camVerdictFresh(oc_cam_seen, oc_cam_ms, now_ms);
         const bool cam_running = cam_fresh && oc_cam_monitored && oc_cam_drawing;
-        if (!alive && !in_flight &&
-            RunCamProbePolicy::silentAction(camera_power_retries_left, cam_fresh,
+        if (!alive &&
+            RunCamProbePolicy::silentAction(in_flight, camera_power_retries_left, cam_fresh,
                                             oc_cam_monitored, oc_cam_drawing)
                 == RunCamProbePolicy::SilentAction::PowerCycle)
         {
@@ -7714,8 +7712,10 @@ static inline void serviceCameraStart(uint32_t now_ms)
                      (runcam_features & RUNCAM_FEAT_START_RECORDING)
                          ? "" : " — START_RECORDING not advertised!");
         else if (in_flight)
-            ESP_LOGW(TAG, "RunCam: launch during boot probe — starting blind NOW "
-                          "(no blocking UART reads in boost)");
+            ESP_LOGW(TAG, "RunCam: no GET_DEVICE_INFO reply in %lu ms, in flight — "
+                          "recording blind, camera stays powered (no power cycle "
+                          "in flight)",
+                     (unsigned long)(now_ms - camera_start_power_ms));
         else if (cam_running)
             ESP_LOGW(TAG, "RunCam: no GET_DEVICE_INFO reply in %lu ms, but its rail "
                           "draws running current (OC monitor) — recording blind, "
