@@ -1777,6 +1777,21 @@ target_include_directories(test_flight_token_policy PRIVATE
 target_link_libraries(test_flight_token_policy GTest::gtest_main)
 gtest_discover_tests(test_flight_token_policy)
 
+# ---------- test_token_launch_edge_policy (#1714) ----------
+# Which of the FC's edges into INFLIGHT write the flight token INFLIGHT: every
+# launch (from PRELAUNCH, READY, MAG_CALIBRATION, or INITIALIZATION with a dead
+# barometer), and an INITIALIZATION edge only when the token is not INFLIGHT
+# already, so a restored flight never refills its own restore budget. Pure
+# header in the OC project, run against the token's tier-2 verdict.
+add_executable(test_token_launch_edge_policy test_token_launch_edge_policy.cpp)
+target_include_directories(test_token_launch_edge_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_token_launch_edge_policy GTest::gtest_main)
+gtest_discover_tests(test_token_launch_edge_policy)
+
 # ---------- test_sim_token_retire_policy (#1781) ----------
 # A sim that the operator stops, or that the landing hold gives up, drops the
 # FC to READY with the flight token still INFLIGHT; a pack pulled then made the

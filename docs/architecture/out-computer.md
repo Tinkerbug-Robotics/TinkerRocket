@@ -369,6 +369,25 @@ neither staged nor running (`sim_token_retire_policy.h`). An FC reset during a s
 for that `READY`; a bench build that restores the sim flies on with its token. A real
 flight's token is left as it was.
 
+**Every launch writes the flight token, not only one from `PRELAUNCH` (#1714).** W2, the
+write that sets the #1176 token `INFLIGHT`, used to run on the FC's `PRELAUNCH` ->
+`INFLIGHT` edge alone. The FC also launches from `READY` (#382: fewer than 4 satellites, or
+the OC not ready), from `INITIALIZATION` (a barometer dead at power-up) and from
+`MAG_CALIBRATION`. After those the token still read `ARMED` or none, so an OC reset that
+read as a power-on (the S3 reports a chip brownout as one) found nothing to restore, and
+the OC booted idle for the rest of the flight: no log, no telemetry, and on a board with an
+arm-consent pin no consent for an FC flying on under its own hold. The write sets the
+restore count to zero, so a restored flight, which also reaches `INFLIGHT` without
+`PRELAUNCH`, must not get it. Now `PRELAUNCH`, `READY` and `MAG_CALIBRATION` -> `INFLIGHT`
+always write, since a restored FC never reports those first. `INITIALIZATION` ->
+`INFLIGHT`, which is also how a restore looks (and the first `INFLIGHT` frame after the
+OC's own reset), writes only over a token that is not `INFLIGHT` already: the flush task
+reads it first (`token_launch_edge_policy.h`). On a boot the token itself powered it writes
+nothing, because the split-brain guard may have retired that token before a slow FC came
+back `INFLIGHT`, and a fresh one would refill the budget. A launch that skipped `PRELAUNCH` had no
+#1659 page turn, so its write can still pay a sector erase. An OC reset between the launch
+and the write, tens of milliseconds, still finds no `INFLIGHT` token.
+
 **A NAND that fails to mount at power-on is retried, on the ground only (#1228).**
 `initPeripherals()` brings the radio and the FC link up around a dead logger (#1132),
 so the storage row goes red instead of the whole downlink going dark — and the loop

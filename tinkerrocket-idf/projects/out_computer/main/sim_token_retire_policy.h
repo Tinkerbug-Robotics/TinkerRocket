@@ -6,10 +6,10 @@
 
 // #1781: a sim that ends without LANDED retires the flight token.
 //
-// The OC writes the #1176 flight token INFLIGHT on every PRELAUNCH -> INFLIGHT
-// edge (main.cpp's W2), a sim's too: the sim's synthetic pad phase passes
-// through PRELAUNCH. That write is kept, because the #1215 bench check cuts the
-// pack during a sim to see the token-driven boot and its cue. The token is
+// The OC writes the #1176 flight token INFLIGHT on every launch edge (main.cpp's
+// W2, token_launch_edge_policy.h), a sim's too: the sim's synthetic pad phase
+// passes through PRELAUNCH. That write is kept, because the #1215 bench check
+// cuts the pack during a sim to see the token-driven boot and its cue. The token is
 // cleared at LANDED (W4), by the power-off command and by the split-brain
 // guard after a token-driven boot, and the next PRELAUNCH writes ARMED over it.
 // A sim that the operator stops, or that the 90 s landing hold gives up (#971),

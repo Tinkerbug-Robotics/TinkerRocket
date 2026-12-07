@@ -67,6 +67,7 @@ static inline std::string itos(int v)
 #include "flight_token_policy.h"  // #1176: tier-2 rail decision from a durable token
 #include "token_page_policy.h"   // #1659: room for W2 on the token's active NVS page
 #include "sim_token_retire_policy.h"   // #1781: a sim ended without LANDED clears the token
+#include "token_launch_edge_policy.h"  // #1714: every launch writes the token INFLIGHT
 #include "holdup_policy.h"        // #1166: the verdict on the hold-up supercap
 #include "supply_status_policy.h" // #1593: the V10's PG_RAIL / VBUCK_OK edges; #1409: the latch and log record
 #include "cam_draw_policy.h"      // CENJARS 11-01: is the camera running, from its rail current
@@ -1312,6 +1313,9 @@ static volatile bool token_inflight_write_pending = false;
 static volatile bool token_inflight_write_busy = false;
 static uint8_t  token_pending_frame[kSnapFrameLen];
 static bool     token_pending_have_frame = false;
+// #1714: which edge staged it. An INITIALIZATION -> INFLIGHT edge is a launch
+// or a restore, and is written only over a token that is not INFLIGHT already.
+static TokenLaunchEdge::Stamp token_pending_stamp = TokenLaunchEdge::Stamp::Always;
 static portMUX_TYPE token_pending_mux = portMUX_INITIALIZER_UNLOCKED;
 
 // Runs on the Core-0 flush task; see the call site in flightlogFlushTaskHook.
@@ -1321,32 +1325,52 @@ static void tokenServiceInflightWrite()
 
     uint8_t frame[kSnapFrameLen];
     bool have;
+    TokenLaunchEdge::Stamp stamp;
     portENTER_CRITICAL(&token_pending_mux);
     token_inflight_write_busy    = true;    // #1781: before the staged flag drops
     token_inflight_write_pending = false;
     have = token_pending_have_frame;
     if (have) memcpy(frame, token_pending_frame, kSnapFrameLen);
+    stamp = token_pending_stamp;
     portEXIT_CRITICAL(&token_pending_mux);
 
-    FlightToken t = {};
-    t.state    = FlightTokenPolicy::kTokInflight;
-    t.attempts = 0;                     // a new flight gets a full budget
-    if (have) { memcpy(t.snap, frame, kSnapFrameLen); t.have_frame = 1; }
-    const int64_t t0 = esp_timer_get_time();
-    if (tokenWrite(t))
+    // #1714: the write sets the attempt count to zero. A restored flight must
+    // not get that, so an edge that can be a restore reads the token first and
+    // leaves one that is INFLIGHT already as it is. A launch edge needs no read
+    // (token_launch_edge_policy.h).
+    FlightToken cur = {};
+    const bool cur_valid =
+        stamp == TokenLaunchEdge::Stamp::UnlessInflight && tokenRead(cur);
+    if (!TokenLaunchEdge::shouldWrite(stamp, cur_valid, cur.state))
     {
-        // #1659: the time says whether it was an append (~1-2 ms) or paid for
-        // a sector erase (~60 ms), which the pad-time page turn exists to stop.
-        ESP_LOGW("PWR", "#1176: flight token set INFLIGHT (carried frame %s, %lld us)",
-                 have ? "yes" : "no", (long long)(esp_timer_get_time() - t0));
+        ESP_LOGI("PWR", "#1714: flight token already INFLIGHT (attempts %u/%u) "
+                        "-- a restored flight keeps its token as it is",
+                 (unsigned)cur.attempts,
+                 (unsigned)FlightTokenPolicy::kMaxPoweronRestores);
     }
     else
     {
-        // Not fatal to the flight, but it means this flight cannot be recovered
-        // from a power-loss reboot. Say so, rather than leaving it to be
-        // discovered from a silent failure to come back.
-        ESP_LOGE("PWR", "#1176: INFLIGHT token write FAILED — a power-loss "
-                        "reboot will NOT recover this flight");
+        FlightToken t = {};
+        t.state    = FlightTokenPolicy::kTokInflight;
+        t.attempts = 0;                     // a new flight gets a full budget
+        if (have) { memcpy(t.snap, frame, kSnapFrameLen); t.have_frame = 1; }
+        const int64_t t0 = esp_timer_get_time();
+        if (tokenWrite(t))
+        {
+            // #1659: the time says whether it was an append (~1-2 ms) or paid
+            // for a sector erase (~60 ms), which the pad-time page turn exists
+            // to stop. A launch that skipped PRELAUNCH had no page turn.
+            ESP_LOGW("PWR", "#1176: flight token set INFLIGHT (carried frame %s, %lld us)",
+                     have ? "yes" : "no", (long long)(esp_timer_get_time() - t0));
+        }
+        else
+        {
+            // Not fatal to the flight, but it means this flight cannot be
+            // recovered from a power-loss reboot. Say so, rather than leaving
+            // it to be discovered from a silent failure to come back.
+            ESP_LOGE("PWR", "#1176: INFLIGHT token write FAILED — a power-loss "
+                            "reboot will NOT recover this flight");
+        }
     }
     portENTER_CRITICAL(&token_pending_mux);
     token_inflight_write_busy = false;
@@ -13681,21 +13705,30 @@ static void loop_oc()
                     else
                         tokenTurnPageForFlight();
                 }
-                // W2 — INFLIGHT, on the PRELAUNCH -> INFLIGHT edge.
+                // W2 — INFLIGHT, on every launch edge (#1714).
                 //
-                // The edge is PRELAUNCH->INFLIGHT and NOT the NSF_LAUNCH rising
+                // Keyed on the FC's state edges, NOT the NSF_LAUNCH rising
                 // edge, and that is load-bearing: a restored flight enters
-                // INFLIGHT with no PRELAUNCH behind it, so it can never
-                // re-stamp its own token and refill its own restore budget.
-                // The degraded promotions that skip PRELAUNCH therefore write
-                // no token and fly without in-flight recovery — accepted,
-                // because the alternative reopens that hole.
+                // INFLIGHT with no PRELAUNCH behind it, and a write there would
+                // refill its own restore budget (the write zeroes the count).
+                // Until #1714 the edge was PRELAUNCH -> INFLIGHT alone, so the
+                // FC's launches from READY (#382), INITIALIZATION (a dead
+                // barometer) and MAG_CALIBRATION wrote no token, and an OC
+                // reset that read as a power-on left the OC idle for the rest
+                // of the flight. Now PRELAUNCH, READY and MAG_CALIBRATION ->
+                // INFLIGHT always write (a restored FC never reports those
+                // first), and INITIALIZATION -> INFLIGHT, which a restore also
+                // reads as, writes only over a token that is not INFLIGHT
+                // already (the flush task reads it first), and never on a boot
+                // the token powered. token_launch_edge_policy.h has the table.
                 //
                 // Only the RAM staging happens here. The blob write runs on the
                 // Core-0 flush task so the single in-flight flash write never
                 // lands in a latency-critical path.
-                if (latest_rocket_state == INFLIGHT &&
-                    prev_rs_lockout == PRELAUNCH && token_nvs_ok)
+                const TokenLaunchEdge::Stamp w2_stamp =
+                    TokenLaunchEdge::onEdge(prev_rs_lockout, latest_rocket_state,
+                                            boot_token_powered);
+                if (w2_stamp != TokenLaunchEdge::Stamp::None && token_nvs_ok)
                 {
                     portENTER_CRITICAL(&token_pending_mux);
                     if (snapshot_cache_valid)
@@ -13707,6 +13740,7 @@ static void loop_oc()
                     {
                         token_pending_have_frame = false;
                     }
+                    token_pending_stamp = w2_stamp;
                     portEXIT_CRITICAL(&token_pending_mux);
                     token_inflight_write_pending = true;
                 }
