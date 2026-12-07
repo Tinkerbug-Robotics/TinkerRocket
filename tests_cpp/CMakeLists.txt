@@ -1955,6 +1955,23 @@ target_include_directories(test_pad_cont_policy PRIVATE
 target_link_libraries(test_pad_cont_policy GTest::gtest_main)
 gtest_discover_tests(test_pad_cont_policy)
 
+# ---------- test_oc_poll_hold (#1730) ----------
+# The FC starts no Out Computer poll while a launch detector is counting, so no
+# app command can stall the pass that confirms launch; a hold that runs past
+# 1 s with no launch polls again. The last test runs the real
+# TR_KinematicChecks over the as-flown 2026-05-17 boost.
+add_executable(test_oc_poll_hold test_oc_poll_hold.cpp
+    ${LIB_DIR}/TR_KinematicChecks/TR_KinematicChecks.cpp
+)
+target_include_directories(test_oc_poll_hold PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_KinematicChecks
+    ${LIB_DIR}/../projects/flight_computer/main   # oc_poll_hold.h only
+)
+target_link_libraries(test_oc_poll_hold GTest::gtest_main)
+gtest_discover_tests(test_oc_poll_hold)
+
 # ---------- test_pyro_restore_policy (#1760) ----------
 # A channel that had started to fire when the FC reset is spent: the snapshot
 # records it as started from its settle on (sent on the pass it leaves Idle),

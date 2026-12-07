@@ -269,6 +269,29 @@ TEST_F(KinematicChecksTest, Launch_RealBoost_AsFlown_PrimaryWinsAndRecordsPath) 
     EXPECT_TRUE(kc.launch_baro_healthy);
 }
 
+// ── #1730: launchCounting(), which holds the FC's Out Computer poll ──
+
+TEST_F(KinematicChecksTest, LaunchCounting_FalseAtRest) {
+    for (int i = 0; i < 200; i++) {
+        setMockMillis(i);
+        callStationary(0.0f, 9.81f);
+        ASSERT_FALSE(kc.launchCounting()) << "tick " << i;
+    }
+}
+
+TEST_F(KinematicChecksTest, LaunchCounting_ABumpCountsOnlyWhileItLasts) {
+    for (int i = 0; i < 10; i++) {
+        setMockMillis(i);
+        callFlight(0.0f, 25.0f, 0.0f);
+        EXPECT_TRUE(kc.launchCounting()) << "tick " << i;
+    }
+    setMockMillis(10);
+    callStationary(0.0f, 9.81f);
+    EXPECT_FALSE(kc.launchCounting());
+    EXPECT_FALSE(kc.launch_flag);
+}
+
+
 // ── #1108: baro-only fallback when the IMU is stale or absent ──
 //
 // Every latch above sits inside `acc_mag > 20`, and the FC passes 0 for a
@@ -2148,4 +2171,40 @@ TEST_F(KinematicChecksTest, GpsApogeeCountHi_TwoOfTheBoardsFixes) {
     }
     EXPECT_TRUE(kc.gps_apogee_flag);
     EXPECT_TRUE(kc.apogee_flag) << "the accelerometer and GNSS agree above the barometer's range";
+}
+
+// ── #1730: launchCounting() on the as-flown boost and with no IMU ──
+
+// The FC holds its Out Computer poll while this is true: on the 2026-05-17
+// boost it counts in one unbroken run up to the latch, well inside the
+// poll hold's 1 s cap, and stops at the latch.
+TEST_F(KinematicChecksTest, LaunchCounting_RealBoost_OneRunUpToTheLatch) {
+    int run_start = -1, latched_at = -1;
+    for (int i = 0; i < kBoost20260517Rp54_n; i++) {
+        setMockMillis(kBoost20260517Rp54_t_ms[i]);
+        float pos[3] = {0, 0, 0}, vel[3] = {0, 0, 0};
+        const bool was_counting = kc.launchCounting();
+        kc.kinematicChecks(kBoost20260517Rp54_palt[i], kBoost20260517Rp54_accel[i], pos, vel, 0.0f,
+                           kBoost20260517Rp54_baro_new[i] != 0);
+        if (kc.launch_flag) { latched_at = i; break; }
+        if (kc.launchCounting() && !was_counting) run_start = i;
+    }
+    ASSERT_GE(latched_at, 0);
+    ASSERT_GE(run_start, 0);
+    EXPECT_LE(run_start, kBoost20260517Rp54_boost0);
+    EXPECT_FALSE(kc.launchCounting());
+    const int run_ms = (int)kBoost20260517Rp54_t_ms[latched_at] - (int)kBoost20260517Rp54_t_ms[run_start];
+    EXPECT_LT(run_ms, 1000) << "the poll hold's cap (OcPollHold::kMaxHoldMs)";
+}
+
+TEST_F(KinematicChecksTest, LaunchCounting_DeadIMU_BaroClimbCounts) {
+    bool counted = false;
+    for (int i = 0; i < 3000 && !kc.launch_flag; i++) {
+        setMockMillis(i);
+        DEAD_IMU_TICK(20.0f * i * 1e-3f);
+        counted = counted || kc.launchCounting();
+    }
+    EXPECT_TRUE(counted);
+    EXPECT_TRUE(kc.launch_flag);
+    EXPECT_FALSE(kc.launchCounting());
 }
