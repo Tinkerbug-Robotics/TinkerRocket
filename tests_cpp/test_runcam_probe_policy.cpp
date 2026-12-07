@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <vector>
 
 #include "runcam_probe_policy.h"
@@ -239,18 +240,18 @@ TEST(RunCamProbePolicy, SilentActionTable)
     for (uint8_t left : {1, 2})
     {
         // A running camera keeps its power.
-        EXPECT_EQ(silentAction(left, true, true, true), SilentAction::RecordBlind);
+        EXPECT_EQ(silentAction(false, left, true, true, true), SilentAction::RecordBlind);
         // Dark, unmonitored, or a stale verdict: the ladder as it always was.
-        EXPECT_EQ(silentAction(left, true,  true,  false), SilentAction::PowerCycle);
-        EXPECT_EQ(silentAction(left, true,  false, false), SilentAction::PowerCycle);
-        EXPECT_EQ(silentAction(left, true,  false, true),  SilentAction::PowerCycle);
-        EXPECT_EQ(silentAction(left, false, true,  true),  SilentAction::PowerCycle);
+        EXPECT_EQ(silentAction(false, left, true,  true,  false), SilentAction::PowerCycle);
+        EXPECT_EQ(silentAction(false, left, true,  false, false), SilentAction::PowerCycle);
+        EXPECT_EQ(silentAction(false, left, true,  false, true),  SilentAction::PowerCycle);
+        EXPECT_EQ(silentAction(false, left, false, true,  true),  SilentAction::PowerCycle);
     }
     // Out of retries: record blind whatever the rail says.
     for (bool fresh : {false, true})
         for (bool mon : {false, true})
             for (bool draw : {false, true})
-                EXPECT_EQ(silentAction(0, fresh, mon, draw), SilentAction::RecordBlind);
+                EXPECT_EQ(silentAction(false, 0, fresh, mon, draw), SilentAction::RecordBlind);
 }
 
 namespace {
@@ -258,13 +259,16 @@ namespace {
 // The ladder over successive silent windows, from RUNCAM_POWER_RETRIES (2):
 // the actions taken until the start ends in a blind record.
 std::vector<SilentAction> ladder(const std::vector<bool>& drawing_each_window,
-                                 bool monitored = true, bool fresh = true)
+                                 bool monitored = true, bool fresh = true,
+                                 size_t launch_before_window = SIZE_MAX)
 {
     std::vector<SilentAction> out;
     uint8_t left = 2;
-    for (bool drawing : drawing_each_window)
+    for (size_t w = 0; w < drawing_each_window.size(); ++w)
     {
-        const SilentAction a = silentAction(left, fresh, monitored, drawing);
+        const bool drawing   = drawing_each_window[w];
+        const bool in_flight = w >= launch_before_window;
+        const SilentAction a = silentAction(in_flight, left, fresh, monitored, drawing);
         out.push_back(a);
         if (a == SilentAction::RecordBlind) break;
         --left;
@@ -302,4 +306,44 @@ TEST(RunCamProbePolicy, StaleVerdictFallsBackToTheLadder)
     EXPECT_EQ(ladder({true, true, true}, true, /*fresh=*/false),
               (std::vector<SilentAction>{SilentAction::PowerCycle, SilentAction::PowerCycle,
                                          SilentAction::RecordBlind}));
+}
+
+// ---- #1720: a start still running at launch --------------------------------
+
+TEST(RunCamProbePolicy, InFlightASilentWindowNeverPowerCycles)
+{
+    for (uint8_t left : {0, 1, 2})
+        for (bool fresh : {false, true})
+            for (bool mon : {false, true})
+                for (bool draw : {false, true})
+                    EXPECT_EQ(silentAction(true, left, fresh, mon, draw), SilentAction::RecordBlind)
+                        << "left " << (int)left << " fresh " << fresh << " mon " << mon
+                        << " draw " << draw;
+}
+
+TEST(RunCamProbePolicy, ALaunchMidLadderEndsItWithOneBlindStart)
+{
+    // A dark camera power-cycled once on the pad; the motor lights during the
+    // off-time. The window after it runs in flight and ends in the blind
+    // START at its deadline, not a second cut.
+    EXPECT_EQ(ladder({false, false, false}, true, true, /*launch_before_window=*/1),
+              (std::vector<SilentAction>{SilentAction::PowerCycle, SilentAction::RecordBlind}));
+    // Unmonitored, launch during the first window: no cut at all.
+    EXPECT_EQ(ladder({false, false, false}, /*monitored=*/false, true, 0),
+              (std::vector<SilentAction>{SilentAction::RecordBlind}));
+}
+
+TEST(RunCamProbePolicy, InFlightTheProbeStillWaitsForTheBootDeadline)
+{
+    // The per-pass decision has no flight input: a silent probe keeps polling
+    // until the window's deadline (power-on + RUNCAM_BOOT_MAX_MS) in flight as
+    // on the pad, and only then is the window silent.
+    using RunCamProbePolicy::ReplyParser;
+    using RunCamProbePolicy::Step;
+    using RunCamProbePolicy::step;
+    const uint32_t deadline = 8000, read_ms = 60;
+    EXPECT_EQ(step(true, ReplyParser::State::Pending, 2000, 2061, deadline, read_ms), Step::NextProbe);
+    EXPECT_EQ(step(true, ReplyParser::State::Pending, 7900, 7961, deadline, read_ms), Step::NextProbe);
+    EXPECT_EQ(step(true, ReplyParser::State::Pending, 7950, 8011, deadline, read_ms), Step::Silent);
+    EXPECT_EQ(step(true, ReplyParser::State::Valid, 3000, 3010, deadline, read_ms), Step::Alive);
 }

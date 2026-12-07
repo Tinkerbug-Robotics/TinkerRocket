@@ -84,8 +84,8 @@ private:
     State   state_ = State::Pending;
 };
 
-// What one Probing pass does, on the pad. (In flight the caller starts the
-// camera blind before asking: no probe, no read.)
+// What one Probing pass does, on the pad and in flight alike. (Until #1720 the
+// caller started the camera blind at launch instead of asking.)
 enum class Step : uint8_t {
     Send,       // no probe out: write GET_DEVICE_INFO, read from the next pass on
     Wait,       // the reply window is open and nothing has decided it: read again next pass
@@ -146,13 +146,21 @@ enum class SilentAction : uint8_t {
     RecordBlind,  // START_RECORDING with no reply, and leave the camera powered
 };
 
+// #1720: in flight a silent window always records blind. The probe runs in
+// flight now (it never waits on the camera), so a start still booting at
+// launch gets its boot window; but a power cycle there would cut a camera that
+// may already be recording, and the off-time plus a second boot would push the
+// start most of a flight later.
+//
+// in_flight    — the FC is INFLIGHT
 // retries_left — power-cycle attempts left in this start
 // fresh        — camVerdictFresh() of the OC's last verdict
 // monitored    — OUT_STATUS_CAM_MONITORED_BIT
 // drawing      — OUT_STATUS_CAM_DRAWING_BIT
-inline SilentAction silentAction(uint8_t retries_left, bool fresh,
+inline SilentAction silentAction(bool in_flight, uint8_t retries_left, bool fresh,
                                  bool monitored, bool drawing)
 {
+    if (in_flight) return SilentAction::RecordBlind;
     if (retries_left == 0) return SilentAction::RecordBlind;
     if (fresh && monitored && drawing) return SilentAction::RecordBlind;
     return SilentAction::PowerCycle;

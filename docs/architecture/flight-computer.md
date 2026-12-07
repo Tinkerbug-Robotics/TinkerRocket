@@ -740,6 +740,26 @@ pack in flight). The accepted position is that this is documented and worked
 around procedurally. If the pull-up reference is ever revisited for another
 reason, moving it to V_CAP closes this for free.
 
+## Camera start
+
+A RunCam start runs from the main loop (`serviceCameraStart()`), never inline: power on,
+wait at least `RUNCAM_BOOT_MIN_MS` (2 s), then poll GET_DEVICE_INFO until the camera
+answers or `RUNCAM_BOOT_MAX_MS` (8 s) after power-on, and send START_RECORDING (twice more
+150 ms apart). The probe never waits on the camera: a request goes out on one pass and later
+passes read what has arrived with a zero timeout (`runcam_probe_policy.h`). On the pad a
+silent window power-cycles a dark or unmonitored camera (up to two retries, 3 s off each)
+before the blind START; a camera whose rail the Out Computer sees drawing running current
+records blind and keeps its power.
+
+**In flight (#1720)** the same probe runs: a camera that answers starts at once, and a silent
+one gets the blind START at its boot deadline. A silent window in flight never power-cycles,
+and a retry whose off-time ends in flight powers the camera back on and waits for its boot.
+Until #1720 a launch dropped the probe (#568, from when a probe could block the loop 60 ms)
+and sent START_RECORDING at once, 0 to 2 s into a boot that can take 8 s, and then ended the
+sequence. A camera started less than about 8 s before liftoff, or mid-retry, recorded nothing
+unless it was set to record on power-up. Worst case now: a launch at the start of a retry's
+off-time starts recording about 11 s after liftoff.
+
 ## Talking to the Out Computer
 
 Two links, opposite directions, different roles.
