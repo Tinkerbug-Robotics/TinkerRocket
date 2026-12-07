@@ -4,7 +4,7 @@
 
 // #1659: keep the launch-edge flight-token write (W2) a plain append.
 //
-// W2 rewrites the #1176 token at the PRELAUNCH -> INFLIGHT edge, in the boost.
+// W2 rewrites the #1176 token at the launch edge, in the boost.
 // Most rewrites are appends: NVS writes the new copy after the last entry on
 // the ACTIVE page and marks the old one erased, which is programming only.
 // But when the active page has no room left, the write makes NVS take a new
@@ -20,6 +20,9 @@
 // the OC checks that W2 and one spare write both fit on the active page, and
 // if they do not it rewrites the token until NVS has moved to a fresh page.
 // Any erase that costs then lands on the pad, where a stall is harmless.
+// A launch that skips PRELAUNCH (from READY, INITIALIZATION or a mag cal)
+// gets no page turn, so its W2 can still pay the erase. Before #1714 it wrote
+// no token at all (token_launch_edge_policy.h).
 //
 // The check reads the page from flash, because nvs_get_stats cannot answer
 // it: its free_entries counts the erased entries on FULL pages too, so with a

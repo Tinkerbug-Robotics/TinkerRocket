@@ -66,7 +66,8 @@ def test_the_sim_is_fed_on_loop_oc_and_serviced_with_the_true_settle_and_a_clear
 def test_the_launch_edge_write_is_still_staged_for_a_sim():
     """The #1215 bench check cuts the pack during a sim and needs the INFLIGHT token."""
     block = token_block(code())
-    w2 = "if (latest_rocket_state == INFLIGHT && prev_rs_lockout == PRELAUNCH && token_nvs_ok)"
+    # #1714: W2 runs on every launch edge now; PRELAUNCH -> INFLIGHT, a sim's, is one of them
+    w2 = "if (w2_stamp != TokenLaunchEdge::Stamp::None && token_nvs_ok)"
     assert w2 in block
     staged = block_at(block, block.index("{", block.index(w2)))
     assert "token_inflight_write_pending = true;" in staged
