@@ -57,11 +57,7 @@ LEVELS = (LEVEL_FLIGHT,)
 def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
     """Import each module and collect its `analyze` function. Order = report order.
 
-    Only modules that appear in the table below are imported. `modules/` also
-    holds `guidance.py`, which is not: no committed log carries a guidance frame,
-    so at flight level it would print "not a guidance flight" on every report. It
-    is kept as an offline tool because it derives engage and cutoff conditions
-    that its standalone script does not — import it by hand to use it.
+    Only modules that appear in the table below are imported.
     """
     from .modules import (
         overview,
@@ -69,6 +65,7 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         globe,
         explore,
         gnss_signal,
+        guidance,
         roll,
         apogee,
         sample_rates,
@@ -111,6 +108,10 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         # phase margin, and recommended gains. Skips itself when roll_cmd ≡ 0,
         # so non-control flights never see it.
         ("roll_pid",          roll_pid.analyze,          LEVEL_FLIGHT),
+        # The other half of the control story on a guided flight: when it
+        # steered, what it asked the fins for, and why it stopped. Skips itself
+        # unless the flight flew with guidance enabled or logged guidance frames.
+        ("guidance",          guidance.analyze,          LEVEL_FLIGHT),
         ("apogee",            apogee.analyze,            LEVEL_FLIGHT),
         # Straight after the detectors: this is where their votes land, and the
         # step out of coast is the master flag latching.
