@@ -8,9 +8,9 @@ import * as store from "./store.js";
 import * as cloud from "./cloud.js";
 import {
   OUTCOMES, accountChanges, accountFiles, accountIsNewer, accountRow, applyDetails, applyFacts,
-  canRegenerate, cleanHandle, cleanId, computerText,
+  canRegenerate, cleanHandle, cleanId, cleanVideoUrl, computerText,
   fmtValue, localStamp, locationSuggestions, mergeWithAccount, motorSuggestions, newEntry,
-  parseMotor, placeName, sortEntries, toCSV,
+  parseMotor, placeName, sortEntries, toCSV, videoSite,
 } from "./flightlog.js";
 import { accountReportUrl, showLocalReport } from "./reports.js";
 
@@ -42,6 +42,17 @@ function h(tag, attrs, ...kids) {
 
 function external(href, text) {
   return h("a", { href, target: "_blank", rel: "noopener" }, text);
+}
+
+/* A flight's video link, or null. The href goes through cleanVideoUrl here
+   as well as in sane(), so nothing but http(s) ever reaches it; noreferrer
+   because it leaves for a site the flyer chose, not one this page vouches
+   for, and the flight's own address need not go with it. */
+function videoLink(url, text, attrs = {}) {
+  const href = cleanVideoUrl(url);
+  if (!href) return null;
+  return h("a", { ...attrs, href, target: "_blank", rel: "noopener noreferrer" },
+    text || `Watch on ${videoSite(href)} ↗`);
 }
 
 // ---------- units ----------
@@ -110,7 +121,8 @@ function logTable(entries, { href, pilot = null, publicCol = false, whereCol = f
       h("td", { class: "nowrap" }, h("a", { href: link }, dateText(e) || "—")),
       pilot ? h("td", null, pilot(e)) : null,
       h("td", null,
-        h("div", { class: "rocket" }, e.rocket || ""),
+        h("div", { class: "rocket" }, e.rocket || "",
+          videoLink(e.video, "▶ Video", { class: "video", title: `Video on ${videoSite(e.video)}` })),
         e.notes ? h("div", { class: "note", title: e.notes }, e.notes) : null),
       h("td", { class: "nowrap" }, e.motor || ""),
       h("td", { class: "place" }, (e.location && e.location.name) || ""),
@@ -249,6 +261,26 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
   });
   notes.value = v.notes || "";
 
+  // A link, not an upload: the video stays wherever the flyer posted it.
+  // type=text rather than url, so a pasted "youtu.be/abc" with no https://
+  // is taken (cleanVideoUrl adds it) instead of refused by the browser.
+  const video = h("input", {
+    type: "text", name: "video", value: v.video || "", inputmode: "url",
+    autocapitalize: "off", spellcheck: "false",
+    placeholder: "https://youtu.be/… (YouTube or any video site)",
+  });
+  const videoHint = h("div", { class: "hint" });
+  const videoBad = () => !!video.value.trim() && !cleanVideoUrl(video.value);
+  const describeVideo = () => {
+    const url = cleanVideoUrl(video.value);
+    videoHint.className = videoBad() ? "hint err" : "hint";
+    videoHint.textContent = !video.value.trim() ? ""
+      : url ? `Links to ${videoSite(url)}`
+        : "Not a web link. Copy the link from the video's Share button and paste it here.";
+  };
+  video.addEventListener("input", describeVideo);
+  describeVideo();
+
   const imp = imperial();
   const r = f.results || f;
   const comp = f.computer || f;
@@ -275,6 +307,14 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
 
   const status = h("span", { class: "status" });
   const submit = h("button", { type: "submit" }, submitLabel);
+  // The refusal on submit below goes as soon as the link is fixed or cleared.
+  video.addEventListener("input", () => {
+    if (status.dataset.video && !videoBad()) {
+      delete status.dataset.video;
+      status.className = "status";
+      status.textContent = "";
+    }
+  });
 
   form.replaceChildren(
     h("div", { class: "form-grid" },
@@ -285,6 +325,7 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
           `Pad ${pad.lat.toFixed(5)}, ${pad.lon.toFixed(5)} · `, external(osmLink(pad), "map")) : null),
       h("label", null, "Outcome"), h("div", null, outcome),
       h("label", null, "Notes"), notes,
+      h("label", null, "Video"), h("div", null, video, videoHint),
       factSpans.length ? h("label", null, "From the log") : null,
       factSpans.length ? h("div", { class: "facts" }, factSpans) : null,
       f.error ? h("label", null, "From the log") : null,
@@ -297,6 +338,14 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
 
   form.onsubmit = async (ev) => {
     ev.preventDefault();
+    // Saving would drop a link that is not one, so it is not saved at all.
+    if (videoBad()) {
+      status.dataset.video = "1";
+      status.className = "status err";
+      status.textContent = "The video link is not a web link: fix it or clear it.";
+      video.focus();
+      return;
+    }
     const checked = form.querySelector('input[name="outcome"]:checked');
     const details = {
       rocket: rocket.value,
@@ -305,7 +354,9 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
       locationSource: loc.value.trim() ? state.locationSource || "manual" : null,
       outcome: checked ? checked.value : null,
       notes: notes.value,
+      video: video.value,
     };
+    delete status.dataset.video;
     submit.disabled = true;
     status.className = "status";
     status.textContent = "Saving…";
@@ -413,6 +464,7 @@ export async function offerEntry({ html, facts, files, rocketName }) {
     values: prior ? {
       rocket: prior.rocket, motor: prior.motor, locationName: prior.location.name,
       locationSource: prior.location.source, outcome: prior.outcome, notes: prior.notes,
+      video: prior.video,
     } : { rocket: rocketName },
     facts,
     entries,
@@ -985,6 +1037,7 @@ function metaList(e, { pilot, made } = {}) {
     ["Landed", fmtValue(r.landing_distance_m, "m", imp) ? `${fmtValue(r.landing_distance_m, "m", imp)} from the pad` : null],
     ["Outcome", outcomeChip(e.outcome) || null],
     ["Notes", e.notes],
+    ["Video", videoLink(e.video)],
     made && e.report_made ? ["Report made", (localStamp(e.report_made) || {}).local] : null,
   ].filter((row) => row && row[1] != null && row[1] !== "");
   return h("dl", { class: "meta" }, rows.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
@@ -1177,7 +1230,8 @@ async function renderLocalFlight(id, notice) {
   entryForm(editPanel.querySelector("form"), {
     values: {
       rocket: e.rocket, motor: e.motor, locationName: e.location.name,
-      locationSource: e.location.source, outcome: e.outcome, notes: e.notes, pad: e.location,
+      locationSource: e.location.source, outcome: e.outcome, notes: e.notes, video: e.video,
+      pad: e.location,
     },
     facts: { ...e, date_source: e.date && e.date.source },
     entries: entries.filter((x) => x.id !== e.id),
@@ -1208,7 +1262,8 @@ async function renderLocalFlight(id, notice) {
 // ---------- public logs ----------
 
 /* Only what a well-formed entry would hold reaches the page: an id that is
-   safe in a path, and file names that are plain names. */
+   safe in a path, file names that are plain names, and a video link that is
+   an http(s) URL. */
 function sane(e) {
   if (!e || typeof e !== "object" || !cleanId(e.id)) return null;
   const obj = (o) => (o && typeof o === "object" ? o : {});
@@ -1223,6 +1278,7 @@ function sane(e) {
     motor: str(e.motor),
     notes: str(e.notes),
     outcome: str(e.outcome),
+    video: cleanVideoUrl(e.video) || "",
     files: {
       report: name(files.report) ? files.report : null,
       data: Array.isArray(files.data) ? files.data.filter(name) : [],

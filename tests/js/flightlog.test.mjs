@@ -13,9 +13,9 @@ import assert from "node:assert/strict";
 
 import {
   accountChanges, accountEntry, accountFiles, accountIsNewer, accountRow, applyDetails, applyFacts, canRegenerate,
-  cleanHandle, cleanId, flightId, flownAt, localStamp,
+  cleanHandle, cleanId, cleanVideoUrl, flightId, flownAt, localStamp,
   locationSuggestions, mergeWithAccount, motorSuggestions, newEntry, parseMotor, placeName, previousField,
-  slug, sortEntries, toCSV,
+  slug, sortEntries, toCSV, videoSite,
 } from "../../Data_Analysis/webtool/flightlog.js";
 
 // What flight_report.log_entry.log_facts says about the Goblin's 10/24 flight.
@@ -198,6 +198,58 @@ test("the CSV opens in the spreadsheet it replaces", () => {
   assert.ok(header.startsWith("Date,Rocket,Motor,Club/Location,Computer,Firmware,Max Alt (m),Max Speed (m/s)"));
   assert.ok(row.startsWith("2026-10-24 10:45,Goblin,J350W,BARC,V9,41b2ab92,844.8,398.6,58.5,Partial,"));
   assert.ok(csv.includes('"Chute ""mostly"" open,\nfin cracked"'));
+});
+
+// ---------- video link ----------
+
+test("a video link is any http(s) web address, tidied as pasted", () => {
+  assert.equal(cleanVideoUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"),
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s");
+  assert.equal(cleanVideoUrl("http://vimeo.com/123456"), "http://vimeo.com/123456");
+  // Whitespace from a paste, a link typed without its scheme, a shouted one.
+  assert.equal(cleanVideoUrl("  https://youtu.be/abc123\n"), "https://youtu.be/abc123");
+  assert.equal(cleanVideoUrl("youtu.be/abc123"), "https://youtu.be/abc123");
+  assert.equal(cleanVideoUrl("youtube.com:443/shorts/xyz"), "https://youtube.com/shorts/xyz");
+  assert.equal(cleanVideoUrl("HTTPS://YouTube.com/shorts/xyz"), "https://youtube.com/shorts/xyz");
+});
+
+test("nothing but a web address can become a video link", () => {
+  for (const bad of [
+    "", "   ", null, undefined, 42, "great flight", "youtube",
+    "javascript:alert(1)", "JavaScript:alert(1)", " javascript:alert(1)", "javascript://%0aalert(1)",
+    "data:text/html,<script>alert(1)</script>", "vbscript:msgbox", "file:///etc/passwd",
+    "ftp://example.com/video.mp4", "mailto:me@example.com", "localhost/video", "https://localhost:8080/",
+    "https://user:pass@example.com/video", "https://youtube.com@evil.example/", "https://.com/x",
+    "https://example.com/" + "x".repeat(2000),
+  ]) assert.equal(cleanVideoUrl(bad), null, String(bad));
+});
+
+test("the site a video link names is its host without www", () => {
+  assert.equal(videoSite("https://www.youtube.com/watch?v=abc"), "youtube.com");
+  assert.equal(videoSite("https://youtu.be/abc"), "youtu.be");
+  assert.equal(videoSite(""), "");
+});
+
+test("the flyer's video link is kept, edited and cleared like their other columns", () => {
+  const e = newEntry(GOBLIN, { rocket: "Goblin", video: " youtu.be/abc123 " }, NOW, "UTC");
+  assert.equal(e.video, "https://youtu.be/abc123");
+  assert.equal(newEntry(GOBLIN, { rocket: "Goblin" }, NOW, "UTC").video, "");
+  // A link that is not one is never stored (the form refuses it first).
+  assert.equal(newEntry(GOBLIN, { rocket: "Goblin", video: "javascript:alert(1)" }, NOW, "UTC").video, "");
+
+  const edited = applyDetails(e, { video: "https://vimeo.com/123456" }, NOW);
+  assert.equal(edited.video, "https://vimeo.com/123456");
+  assert.equal(applyDetails(e, { notes: "windy" }, NOW).video, e.video, "an edit that leaves it out keeps it");
+  assert.equal(applyDetails(e, { video: "" }, NOW).video, "", "clearing the field removes it");
+  // A report made again keeps it: it is the flyer's, not the log's.
+  assert.equal(applyFacts(e, GOBLIN, NOW).video, e.video);
+});
+
+test("the video link is the CSV's last column, after the spreadsheet's own", () => {
+  const e = newEntry(GOBLIN, { rocket: "Goblin", video: "https://youtu.be/abc123" }, NOW, "UTC");
+  const [header, row] = toCSV([e]).split("\r\n");
+  assert.ok(header.endsWith(",Pad Lat,Pad Lon,Video"), header);
+  assert.ok(row.endsWith(",https://youtu.be/abc123"), row);
 });
 
 test("only well-formed ids reach a URL", () => {
