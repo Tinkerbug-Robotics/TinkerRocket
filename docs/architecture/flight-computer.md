@@ -111,7 +111,11 @@ measured: no Beetle V2 has been built.
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold
 interrupt, and times each sample from the burst's sample count (`imu_sample_clock.h`);
-elsewhere it reads one sample per data-ready edge. The magnetometer has its own task
+elsewhere it reads one sample per data-ready edge. A rate change (the step to 960 Hz at
+deployment under a dynamic setting, a new flight, a settings change) first publishes
+what the FIFO holds, at the old rate's timing, and only then reprograms the chip: the
+reprogramming empties the FIFO, which cost up to about 2 ms of samples at the deployment
+step (#1728). A sample produced during the rate writes is still lost. The magnetometer has its own task
 since #1485: its I2C read inside the IMU task was holding the IMU off for milliseconds
 at a time.
 

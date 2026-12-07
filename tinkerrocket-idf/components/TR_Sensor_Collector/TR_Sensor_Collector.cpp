@@ -991,6 +991,17 @@ void SensorCollector::pollIMUdata(void* parameter)
         {
             const uint16_t new_rate = self->ism6_rate_pending_;
             self->ism6_rate_pending_ = 0;
+            // #1728: publish what the FIFO holds before reprogramming it.
+            // configureIsm6Fifo() starts in bypass mode, which empties the
+            // FIFO, so without this read every sample since the last drain
+            // (up to ~2 ms at 3,840 Hz, at the deployment step) was lost.
+            // These samples were taken at the old rate, and the clock still
+            // times them at it. A sample produced during the ODR writes
+            // below is still lost.
+            if (self->use_ism6hg256 && self->ism6_fifo_)
+            {
+                for (int pass = 0; pass < 4 && self->drainIsm6Fifo(); ++pass) {}
+            }
             TR_ISM6HG256Status st = TR_ISM6HG256_OK;
             st = (TR_ISM6HG256Status)(st | self->ism6hg256.Set_X_OutputDataRate((float)new_rate));
             st = (TR_ISM6HG256Status)(st | self->ism6hg256.Set_HG_X_OutputDataRate((float)new_rate));
