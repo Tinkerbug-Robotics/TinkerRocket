@@ -12,6 +12,10 @@
 # page origin, so they share one frame with a placement (CPL) file exported from that origin, as a JLC
 # assembly order expects. Without it, the output is unchanged.
 #
+# The gerbers are plotted with --check-zones: kicad-cli refills any out-of-date copper pour in memory
+# first, so a board saved with stale fills (a pour still merged into a fiducial, say) plots as DRC
+# sees it. The .kicad_pcb on disk is still not changed.
+#
 # <board> is a folder under hardware/: a product-line board (tinker-mantis) or a
 # retired one under hardware/legacy/ (legacy/base-station, or just base-station).
 #
@@ -110,7 +114,7 @@ if [ "$aux_origin" -eq 1 ]; then
   gerber_opts=(--use-drill-file-origin); drill_opts=(--drill-origin plot)
 fi
 # the ${a[@]+"${a[@]}"} form keeps an empty array legal under set -u in macOS's bash 3.2
-"$KICAD_CLI" pcb export gerbers ${gerber_opts[@]+"${gerber_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
+"$KICAD_CLI" pcb export gerbers --check-zones ${gerber_opts[@]+"${gerber_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
 "$KICAD_CLI" pcb export drill   ${drill_opts[@]+"${drill_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
 
 # ---- provenance record -----------------------------------------------------
@@ -122,6 +126,7 @@ Git describe        : $describe
 Commit              : $commit
 Plotted             : $(date -u '+%Y-%m-%dT%H:%M:%SZ')
 Coordinates from    : $origin
+Copper pours        : refilled before plotting where out of date (--check-zones)
 Tool                : $("$KICAD_CLI" --version 2>/dev/null | head -1)
 $( [ -n "$dirty" ] && echo "
 WARNING: plotted from a DIRTY working tree. These files do not correspond
