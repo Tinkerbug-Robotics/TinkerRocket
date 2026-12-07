@@ -2,8 +2,8 @@
 //  IonosphereStore.swift
 //  TinkerRocketApp
 //
-//  The broadcast ionosphere a pad calibration hands the flight computer
-//  (#1600 phase 5): found on NOAA, kept on the phone, sent with command 75.
+//  The broadcast ionosphere the raw-GNSS filter uses (#1600 phase 5): found
+//  on NOAA, kept on the phone, and sent to each rocket it connects to.
 //  The Android app follows the same policy.
 //
 //  WHERE FROM. NOAA's CORS archive (Klobuchar.noaaUrl) — public, HTTPS, no
@@ -15,13 +15,16 @@
 //  KEPT, BECAUSE LAUNCH SITES HAVE NO SIGNAL. The last good set is stored with
 //  its GPS day and when it was fetched — Application Support, excluded from
 //  backup, for FirmwareCache's reasons. A refresh runs in the background when
-//  the app starts and when the pad calibration screen opens, and only when the
-//  held set is from before today; nothing on screen waits for it.
+//  the app starts and when it connects to a rocket, and only when the held
+//  set is from before today; nothing on screen waits for it.
 //
-//  AT A CALIBRATION, a set from before today gets up to 5 s of a refresh, which
-//  carries on afterwards for the next one; then what is held is sent, else
-//  none. Without one the rocket uses its own pad survey, so a missing set
-//  costs accuracy, never the calibration.
+//  SENT ON ITS OWN. Each rocket reports the day of the set it stores in its
+//  0xD0 status, once a second on the ground. When the phone holds a newer one
+//  it goes out as command 84 (IonosphereOffer, BLEDevice), once per
+//  connection and day; the flight computer stores it on the ground, and
+//  nothing else happens. Nobody has to open a screen or calibrate for it.
+//  Without one the rocket uses its own pad survey, so a missing set costs
+//  accuracy, never a flight.
 //
 
 import Combine
@@ -138,9 +141,9 @@ nonisolated struct IonosphereRepository {
     }
 }
 
-/// The phone's ionosphere for pad calibrations: what it holds, and keeping
-/// that current. One per app — the screens observe `shared`; tests build their
-/// own with a fake fetch, a scratch cache and a fixed clock.
+/// The phone's ionosphere: what it holds, and keeping that current. One per
+/// app — the rocket links use `shared`; tests build their own with a fake
+/// fetch, a scratch cache and a fixed clock.
 @MainActor
 final class IonosphereStore: ObservableObject {
 
@@ -150,9 +153,6 @@ final class IonosphereStore: ObservableObject {
     nonisolated deinit {}
 
     static let shared = IonosphereStore()
-
-    /// How long a calibration waits on a refresh of a set from before today.
-    nonisolated static let calibrationRefreshTimeout: TimeInterval = 5
 
     /// The last good set, or nil when this phone has never fetched one.
     @Published private(set) var held: HeldIonosphere?
@@ -183,7 +183,7 @@ final class IonosphereStore: ObservableObject {
         return held.klobuchar.gpsDay >= Klobuchar.gpsDay(now())
     }
 
-    /// At app start and when the pad calibration screen opens: fetch in the
+    /// At app start and at each connection to a rocket: fetch in the
     /// background if the held set is from before today. Returns at once; one
     /// refresh runs at a time.
     func refreshIfStale() {
@@ -192,21 +192,6 @@ final class IonosphereStore: ObservableObject {
             await refresh()
             background = nil
         }
-    }
-
-    /// The set a pad calibration sends: if the held set is from before today,
-    /// after waiting up to `timeout` on a refresh (the running one, if there
-    /// is one), whatever is held; nil when the phone has none. The refresh is
-    /// not cut off at the timeout: it lands for the next calibration.
-    func setForPadCalibration(timeout: TimeInterval = IonosphereStore.calibrationRefreshTimeout)
-        async -> Klobuchar? {
-        refreshIfStale()
-        // Polled: awaiting the task itself would wait it out.
-        let deadline = Date().addingTimeInterval(timeout)
-        while background != nil, Date() < deadline {
-            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { break }
-        }
-        return held?.klobuchar
     }
 
     /// Fetch today's (else yesterday's) set and keep it. Nothing changes when
@@ -220,14 +205,19 @@ final class IonosphereStore: ObservableObject {
         cache?.store(entry)
         held = entry
     }
+}
 
-    /// "set of Oct 13, 2026 (fetched 2 hours ago)", or what the rocket does
-    /// without one.
-    nonisolated static func phoneText(_ held: HeldIonosphere?, now: Date) -> String {
-        guard let held else { return "none — the rocket will use its pad survey" }
-        let rel = RelativeDateTimeFormatter()
-        rel.dateTimeStyle = .named
-        return "set of \(PadCalStatus.day(held.klobuchar.gpsDay)) "
-            + "(fetched \(rel.localizedString(for: held.fetchedAt, relativeTo: now)))"
+/// When a rocket gets the phone's set: command 84 on its own, sent from the
+/// rocket's 0xD0 status, and command 75 (Gyro Calibration) for firmware from
+/// before command 84.
+nonisolated enum IonosphereOffer {
+    /// The phone's set when the rocket should have it: newer than the set the
+    /// rocket reports storing (its 0xD0 `ionoGpsDay`; 0: none, or no report)
+    /// and than any already offered on this connection. Nil otherwise, so an
+    /// older phone never replaces a newer set and a refused offer is not
+    /// repeated every second.
+    static func setToSend(phone: Klobuchar?, rocketDay: Int, offeredDay: Int = 0) -> Klobuchar? {
+        guard let phone, phone.gpsDay > rocketDay, phone.gpsDay > offeredDay else { return nil }
+        return phone
     }
 }

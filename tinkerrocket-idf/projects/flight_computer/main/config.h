@@ -17,9 +17,9 @@
 //   V8 bench boards:  idf.py -B build_v8 -DTR_BOARD_V8=1 build
 //   V9 (Tinker-Mantis as fabbed):  idf.py -B build_v9 -DTR_BOARD_V9=1 build
 //   V10 (Tinker-Mantis, ordered):  idf.py -B build_v10 -DTR_BOARD_V10=1 build
-//   rocket-computer-mini rev1:  idf.py -B build_m1 -DTR_BOARD_M1=1 build
+//   Tinker-Beetle V2:  idf.py -B build_m2 -DTR_BOARD_M2=1 build
 //
-// M1 is the one that is NOT an ESP32-P4 — the mini's flight computer is a
+// M2 is the one that is NOT an ESP32-P4 — the Beetle's flight computer is a
 // second ESP32-S3, and its pyro map shares no useful pin with V9's. Building
 // a V9 image for it fires the wrong channel silently. V10 moved the arm to
 // GPIO33 and made it a two-processor vote, so a V9 image on a V10 (or the
@@ -43,15 +43,21 @@
 #ifndef TR_BOARD_V10
 #define TR_BOARD_V10 0
 #endif
-#ifndef TR_BOARD_M1
-#define TR_BOARD_M1 0
+// TR_BOARD_M2=1 selects board_m2.h: the Tinker-Beetle V2, in work and not
+// ordered. The V1's pyro map, power latch and sensor bus, with a PX100
+// receiver in place of the LC86G, an MMC5983MA on the sensor SPI bus in place
+// of the QMC5883P, the IMU and magnetometer on the back of the board, and an
+// ESP32-S3FH4R2 whose boot flash is the 4 MB in its package. The V1 (rev1)
+// is retired and has no build here.
+#ifndef TR_BOARD_M2
+#define TR_BOARD_M2 0
 #endif
-#if (TR_BOARD_V5 + TR_BOARD_V7 + TR_BOARD_V8 + TR_BOARD_V9 + TR_BOARD_V10 + TR_BOARD_M1) != 1
-#error "Set exactly one board revision: -DTR_BOARD_V5=1, -DTR_BOARD_V7=1, -DTR_BOARD_V8=1, -DTR_BOARD_V9=1, -DTR_BOARD_V10=1 or -DTR_BOARD_M1=1. There is no default — the V8 and V9 pyro maps differ (ARM 5 vs 16, FIRE 2/3 swapped), V10 moved ARM again (33, and it needs the out computer's consent), and M1 (rocket-computer-mini) is an ESP32-S3 whose pyro map shares no pin with any of them. V5 has an arm per channel and V7's FIRE/CONT pins swapped. A wrong map fires the wrong channel, or none, silently."
+#if (TR_BOARD_V5 + TR_BOARD_V7 + TR_BOARD_V8 + TR_BOARD_V9 + TR_BOARD_V10 + TR_BOARD_M2) != 1
+#error "Set exactly one board revision: -DTR_BOARD_V5=1, -DTR_BOARD_V7=1, -DTR_BOARD_V8=1, -DTR_BOARD_V9=1, -DTR_BOARD_V10=1 or -DTR_BOARD_M2=1. There is no default — the V8 and V9 pyro maps differ (ARM 5 vs 16, FIRE 2/3 swapped), V10 moved ARM again (33, and it needs the out computer's consent), and M2 (Tinker-Beetle V2) is an ESP32-S3 whose pyro map shares no pin with any of them. V5 has an arm per channel and V7's FIRE/CONT pins swapped. A wrong map fires the wrong channel, or none, silently."
 #endif
-#if TR_BOARD_M1
-#include "board/board_m1.h"
-#define TR_BOARD_REV_STR "M1 (rocket-computer-mini)"
+#if TR_BOARD_M2
+#include "board/board_m2.h"
+#define TR_BOARD_REV_STR "M2 (Tinker-Beetle V2)"
 #elif TR_BOARD_V10
 #include "board/board_v10.h"
 #define TR_BOARD_REV_STR "V10"
@@ -69,20 +75,21 @@
 #define TR_BOARD_REV_STR "V7"
 #endif
 
-#if TR_BOARD_M1
+#if TR_BOARD_M2
 // ======================================================================
-// M1 invariants, asserted rather than trusted (this board fires pyros)
+// Beetle invariants, asserted rather than trusted (this board fires pyros)
 // ======================================================================
-// The mini's flight computer is an ESP32-S3, and its pyro map shares no
-// useful pin with the P4 maps. Every failure below is SILENT at runtime — the
-// board boots, continuity reads plausibly, and the wrong channel fires — so
-// pin them at compile time.
+// The V2 kept the V1's pyro map, power latch and sensor bus pad for pad
+// (board_m2.h). The Beetle's flight computer is an ESP32-S3, and its pyro map
+// shares no useful pin with the P4 maps. Every failure below is SILENT at
+// runtime — the board boots, continuity reads plausibly, and the wrong channel
+// fires — so pin them at compile time.
 static_assert(board_pins::PYRO_ARM_PIN   == 44 &&
               board_pins::PYRO1_FIRE_PIN == 38 && board_pins::PYRO1_CONT_PIN == 10 &&
               board_pins::PYRO2_FIRE_PIN == 35 && board_pins::PYRO2_CONT_PIN == 11 &&
               board_pins::PYRO3_FIRE_PIN == 34 && board_pins::PYRO3_CONT_PIN == 12 &&
               board_pins::PYRO4_FIRE_PIN == 33 && board_pins::PYRO4_CONT_PIN == 42,
-              "board_m1.h pyro map changed — re-derive it from a netlist export of "
+              "board_m2.h pyro map changed — re-derive it from a netlist export of "
               "hardware/tinker-beetle before editing this assert away");
 // No pyro line may land on a strapping pad. GPIO45 sets the flash rail
 // voltage and GPIO46 is sampled at boot; a continuity input's level depends
@@ -97,55 +104,76 @@ static_assert(board_pins::PYRO_ARM_PIN != 45 && board_pins::PYRO_ARM_PIN != 46 &
               board_pins::PYRO2_CONT_PIN != 45 && board_pins::PYRO2_CONT_PIN != 46 &&
               board_pins::PYRO3_CONT_PIN != 45 && board_pins::PYRO3_CONT_PIN != 46 &&
               board_pins::PYRO4_CONT_PIN != 45 && board_pins::PYRO4_CONT_PIN != 46,
-              "board_m1.h: a pyro line landed on an ESP32-S3 strapping pad");
+              "board_m2.h: a pyro line landed on an ESP32-S3 strapping pad");
 // The in-flight power latch (#848) needs gpio_hold_en to reach the RTC hold,
 // which on this part covers GPIO0-GPIO21 only (SOC_RTCIO_PIN_COUNT = 22).
 // Above that the call still returns ESP_OK and degrades to a deep-sleep-only
 // hold that evaporates on the first panic reset — #825, silently.
 static_assert(board_pins::PWR_HOLD_PIN >= 0 && board_pins::PWR_HOLD_PIN <= 21,
-              "board_m1.h: PWR_HOLD_PIN must be an RTC pad (GPIO0-21) or the in-flight "
+              "board_m2.h: PWR_HOLD_PIN must be an RTC pad (GPIO0-21) or the in-flight "
               "rail latch does not survive a reset — see #848/#825");
 // GPIO3 is a strapping pin (JTAG source select); latching it HIGH through
 // every in-flight reset is exactly what moving the hold off it avoided.
 static_assert(board_pins::PWR_HOLD_PIN != 3,
-              "board_m1.h: PWR_HOLD_PIN must not be GPIO3 — gpio_hold_en would latch a "
+              "board_m2.h: PWR_HOLD_PIN must not be GPIO3 — gpio_hold_en would latch a "
               "strapping pad HIGH through every in-flight reset");
 // The sensor SPI bus moved on 2026-09-03 and the two constants below are the
-// ones a maintainer is most likely to "restore" from the stale comment that
-// used to sit above them in board_m1.h: pads 36 and 37 (GPIO48 and GPIO47) are
-// BARE on this board. A barometer whose chip select never asserts and an IMU
+// ones a maintainer is most likely to "restore" from a stale note that once
+// sat above them in the V1's header: pads 36 and 37 (GPIO48 and GPIO47) were
+// BARE on the V1, and the V2 spends them on IND_1 and the PX100's PPS, never
+// on these two. A barometer whose chip select never asserts and an IMU
 // interrupt that never fires are both silent at runtime.
 static_assert(board_pins::BMP585_CS == 9 && board_pins::ISM6HG256_INT == 8,
-              "board_m1.h: BMP585_CS is pad 14 (GPIO9) and ISM6HG256_INT is pad 13 "
-              "(GPIO8) since the 2026-09-03 pin swap — GPIO47/48 are spare pads");
-// The magnetometer is on OUR bus and must stay there — it is a flight sensor,
-// and the out computer has no driver for one. Its pull-ups are on
-// V_MCU_SWTCH with the part, so master, slave and pull-ups share a rail.
-static_assert(board_pins::USE_IIS2MDC &&
-              board_pins::IIS2MDC_SDA >= 0 && board_pins::IIS2MDC_SCL >= 0,
-              "board_m1.h: the mini's magnetometer belongs to the flight computer — "
-              "USE_IIS2MDC on, with real MAG_SDA/MAG_SCL pins");
-// U3 on this board is a QST QMC5883P, not an ST IIS2MDC (#797).  The driver
-// behind the IIS2MDC-named slot is a build-time choice (TR_Sensor_Collector's
-// TR_MAG_DRIVER_QMC5883P seam, #1312) and CMakeLists.txt makes it for M1.  An
-// M1 image built without it drives the QMC5883P with ST register addresses —
-// the chip ID never matches, the board simply has no magnetometer — and
-// stamps every log with the IIS2MDC count scale, 5.6x off.  Refuse to build
-// that rather than find out on the pad.
-#if !defined(TR_MAG_DRIVER_QMC5883P) || !TR_MAG_DRIVER_QMC5883P
-#error "board_m1.h: U3 is a QMC5883P — an M1 build needs TR_MAG_DRIVER_QMC5883P=1 (flight_computer/CMakeLists.txt sets it under TR_BOARD_M1; #1312)"
+              "board_m2.h: BMP585_CS is pad 14 (GPIO9) and ISM6HG256_INT is pad 13 "
+              "(GPIO8) since the 2026-09-03 pin swap — GPIO47/48 are IND_1 and the PX100's PPS");
 #endif
-// U5 is a Quectel LC86G, and it is OURS — GNSS_RX/GNSS_TX land on this
-// processor.  Same seam, same trap as the magnetometer above: the receiver
-// driver is a build-time choice (TR_Sensor_Collector's TR_GNSS_DRIVER_LC86)
-// and an M1 image built without it speaks UBX at a module that answers only
-// NMEA and Quectel PAIR/PQTM.  Nothing would ACK, begin() would return false,
-// and the board would fly in the GNSS-absent degraded mode (#557) looking
-// exactly like a dead receiver.  Refuse to build it.
-#if !defined(TR_GNSS_DRIVER_LC86) || !TR_GNSS_DRIVER_LC86
-#error "board_m1.h: U5 is a Quectel LC86G — an M1 build needs TR_GNSS_DRIVER_LC86=1 (flight_computer/CMakeLists.txt sets it under TR_BOARD_M1; #1032)"
+
+#if TR_BOARD_M2
+// ======================================================================
+// M2 invariants: what the V2 changed from the V1, pinned
+// ======================================================================
+// Each of these is silent at runtime when wrong. Re-derive them from a netlist
+// export of the V2 schematic before changing one: the V2 is not ordered, and
+// its map can still move.
+//
+// The magnetometer is an MMC5983MA on the sensor SPI bus (MAG_CS, GPIO1), not
+// the V1's I2C QMC5883P: with the I2C slot on, the collector would probe a bus
+// with no part and no pull-ups; with the MMC off, the board has no
+// magnetometer and nothing says so.
+static_assert(board_pins::USE_MMC5983MA && board_pins::MMC5983MA_CS == 1 &&
+              !board_pins::USE_IIS2MDC && board_pins::IIS2MDC_SDA < 0 && board_pins::IIS2MDC_SCL < 0,
+              "board_m2.h: U3 is an MMC5983MA on the sensor SPI bus (MAG_CS = GPIO1), and the I2C magnetometer slot is empty");
+#if (defined(TR_MAG_DRIVER_QMC5883P) && TR_MAG_DRIVER_QMC5883P) || (defined(TR_MAG_DRIVER_AUTO) && TR_MAG_DRIVER_AUTO)
+#error "board_m2.h: U3 is an MMC5983MA on SPI — no I2C magnetometer driver (TR_MAG_DRIVER_QMC5883P / TR_MAG_DRIVER_AUTO) belongs in an M2 build"
 #endif
+// U5 is a SkyTraq PX100 on this processor's UART: the PX1105R carrier's driver,
+// which flight_computer/CMakeLists.txt sets for M2. Without it the image speaks
+// UBX at a receiver that answers only SkyTraq binary and flies GNSS-absent
+// (#557), looking exactly like a dead receiver.
+#if !defined(TR_GNSS_DRIVER_PX1105R) || !TR_GNSS_DRIVER_PX1105R
+#error "board_m2.h: U5 is a SkyTraq PX100 — an M2 build needs TR_GNSS_DRIVER_PX1105R=1 (flight_computer/CMakeLists.txt sets it under TR_BOARD_M2)"
 #endif
+// IND_1 moved from GPIO43 (U0TXD, now bare) to GPIO48; the PX100's PPS is on
+// GPIO47.
+static_assert(board_pins::RED_LED_PIN == 48 && board_pins::BLUE_LED_PIN == 45 &&
+              board_pins::GNSS_PPS_PAD == 47,
+              "board_m2.h: IND_1 is GPIO48 (pad 36), IND_2 GPIO45, and the PX100's PPS GPIO47 (pad 37) on the Tinker-Beetle V2");
+// Both sensors are on the back: an M2 image with a front-side placement flies
+// the IMU upside down.
+static_assert(board_pins::ISM6HG256_AXIS_SIGN[2] == -1,
+              "board_m2.h: U2 is on the back of the Tinker-Beetle V2 — its Z axis must be reversed");
+#endif
+
+// The GNSS antenna's offset from the IMU (BLE cmd 81, NVS "antenna"/"ofs"):
+// kept, reported and given to the raw-GNSS filter on every board but the
+// Beetle's, whose flight computer keeps none (RocketComputerTypes.h,
+// F_ANTENNA_FROM_NVS). The V2 follows the V1, as its out computer's build
+// does (out_computer config.h, TR_OC_ANTENNA_OFFSET): the two processors
+// must agree, or one stages a setting the other never reads back. Its patch
+// antenna is part of the board, so its PX100 filter always flies the offset
+// measured on the layout (board_m2.h, GNSS_ANTENNA_OFFSET_MM). It replaced
+// eight per-board checks in main.cpp.
+#define TR_FC_ANTENNA_OFFSET (!TR_BOARD_M2)
 
 #if TR_BOARD_V5
 // ======================================================================
@@ -196,6 +224,38 @@ static_assert(board_pyro_check::gangPinFree(board_pins::PYRO_ARM_GANG_PINS[0]) &
               "a PYRO_ARM_GANG_PINS entry shares a pad with another pyro line");
 static_assert(board_pins::PYRO_CONT_CLOSED_LEVEL == 0 || board_pins::PYRO_CONT_CLOSED_LEVEL == 1,
               "PYRO_CONT_CLOSED_LEVEL is a GPIO level: 0 or 1");
+// #1409: wherever this processor has the hold-up sense it is an ESP32-P4 ADC1
+// pad (GPIO16-23, ADC1_CH0-7; soc/esp32p4 adc_channel.h). ADC2 shares its
+// pads with the sensor SPI bus and the servo block, and a wrong pad reads a
+// floating input as a verdict. The Beetle (an S3) has no sense here.
+static_assert(board_pins::SCAP_ADC_PIN < 0 ||
+              (!TR_BOARD_M2 && board_pins::SCAP_ADC_PIN >= 16 && board_pins::SCAP_ADC_PIN <= 23),
+              "SCAP_ADC_PIN must be an ESP32-P4 ADC1 pad (GPIO16-23) or -1 (#1409)");
+static_assert(board_pins::SCAP_ADC_PIN < 0 || board_pins::SCAP_DIVIDER_RATIO >= 1.0f,
+              "SCAP_DIVIDER_RATIO is V_SCAP over the pad voltage: at least 1 (#1409)");
+
+// Every board: the IMU's and the MMC5983MA's placement (the board header's
+// "IMU and MMC5983MA placement"). A sign is +1 or -1, nothing else.
+namespace board_axis_check {
+constexpr bool signsOk(const int8_t s[3])
+{
+    return (s[0] == 1 || s[0] == -1) && (s[1] == 1 || s[1] == -1) && (s[2] == 1 || s[2] == -1);
+}
+}  // namespace board_axis_check
+static_assert(board_axis_check::signsOk(board_pins::ISM6HG256_AXIS_SIGN) &&
+              board_axis_check::signsOk(board_pins::MMC5983MA_AXIS_SIGN),
+              "an AXIS_SIGN entry is +1 or -1");
+// The ISM6HG256X's axes are right-handed, and no placement mirrors a part: one
+// on the back is the front one turned over, two axes reversed. One reversed
+// axis (or three) would fly a mirror image of the rocket's motion, the gyro and
+// the accelerometer agreeing with each other and both wrong. (The MMC5983MA is
+// not held to this: its datasheet axes are left-handed, so on the Beetle V2 the
+// sign that turns them right-handed rides in the same triple, board_m2.h. The
+// legacy V7's triple predates that reading and has no such sign; it was never
+// checked against a dip angle.)
+static_assert(board_pins::ISM6HG256_AXIS_SIGN[0] * board_pins::ISM6HG256_AXIS_SIGN[1] *
+              board_pins::ISM6HG256_AXIS_SIGN[2] == 1,
+              "ISM6HG256_AXIS_SIGN must reverse two axes or none: a part on the back is turned over, not mirrored");
 
 #if TR_BOARD_V10
 // ======================================================================
@@ -250,6 +310,13 @@ static_assert(board_v10_check::notScapSense(board_pins::PYRO_ARM_PIN) &&
 static_assert(board_pins::PWR_HOLD_PIN >= 0 && board_pins::PWR_HOLD_PIN <= 15,
               "board_v10.h: PWR_HOLD_PIN must be an LP IO pad (GPIO0-15) or the in-flight "
               "rail latch does not survive a reset — see #848/#825");
+// #1409: V_SCAP_ADC is read here (FcStatusData.scap_mv carries it to the out
+// computer, whose "hu" verdict is the only thing on the board that reports a
+// hold-up that silently is not there). -1 would compile the read out and the
+// app would show no supercap at all.
+static_assert(board_pins::SCAP_ADC_PIN == 17 && board_pins::SCAP_DIVIDER_RATIO == 2.0f,
+              "board_v10.h: V_SCAP_ADC is P4 GPIO17 behind R125/R126 (100 k / 100 k) — "
+              "re-derive it from the netlist before changing it (#1409)");
 // U3 is a QST QMC5883P, poll-only. Driving it as an IIS2MDC (the default seam)
 // finds no chip at 0x1E and the board flies with no magnetometer.
 static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
@@ -260,71 +327,133 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 #endif
 
 // The V9 or the V8 flying a Septentrio mosaic-G5 on J1 (-DTR_GNSS_MOSAIC=1,
-// CMakeLists.txt). The driver is the build's choice, like the M1's LC86G; the
+// CMakeLists.txt). The driver is the build's choice, like the Beetle's PX100; the
 // harness puts the receiver's 1PPS on J1 pin 5, which only this build reads,
 // and only as an input (board_v9.h, board_v8.h). The V8's J1 is the V9's,
 // GPIO3/GPIO4 and pin 5 on GPIO2 (#1642). The Goblin flies the V9 on
 // 2026-10-24 (its V8 lost its barometer); the V8 build stays supported.
-// Refused anywhere else: the M1's receiver is soldered on, and no other
+// Refused anywhere else: the Beetle's receiver is soldered on, and no other
 // board's J1 has been checked for this harness.
 #if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
 #if !TR_BOARD_V9 && !TR_BOARD_V8
 #error "TR_GNSS_DRIVER_MOSAIC is a V9 or V8 build (-DTR_BOARD_V9=1 or -DTR_BOARD_V8=1, with -DTR_GNSS_MOSAIC=1)"
 #endif
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-#error "One GNSS driver per build: TR_GNSS_DRIVER_MOSAIC and TR_GNSS_DRIVER_LC86 are both set"
+#endif
+
+// The V9 flying a SkyTraq PX1105R carrier on J1 in place of the mosaic-G5
+// (-DTR_GNSS_PX1105R=1, CMakeLists.txt; hardware/gnss-px1105r-18mm-hv, its J3
+// on the V9's J1), with the mosaic image's raw-GNSS navigation filter. The
+// driver is the build's choice, as the mosaic's. On this carrier J1 pin 5 is
+// the receiver's RXD2, an INPUT (board_v9.h): no 1PPS reaches the FC, and
+// the pin is never configured (GNSS_PPS_PIN -1 below). The V10's J1 is the
+// V9's net for net (rocket-computer-v9.0.0 and tinker-mantis-v10.0.0
+// netlists: pin 1 GNSS_RX = P4 GPIO4, pin 2 GNSS_TX = GPIO3, pin 3 the U27
+// GPS_ACT switch through FL1, pin 4 GND, pin 5 GNSS_RXD2 = GPIO2), so it
+// takes the carrier too. The Tinker-Beetle V2 (M2) solders the same receiver
+// on, a PX100, on its own UART (board_m2.h), and its build always takes this
+// driver. Refused anywhere else.
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+#if !TR_BOARD_V9 && !TR_BOARD_V10 && !TR_BOARD_M2
+#error "TR_GNSS_DRIVER_PX1105R is a V9 or V10 build (-DTR_BOARD_V9=1 or -DTR_BOARD_V10=1 with -DTR_GNSS_PX1105R=1), or the Tinker-Beetle V2's (-DTR_BOARD_M2=1): only their J1, and the V2's soldered PX100, have been checked for this receiver"
+#endif
+#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#error "One GNSS driver per build: TR_GNSS_DRIVER_PX1105R and TR_GNSS_DRIVER_MOSAIC are both set"
+#endif
+#if defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
+#error "One GNSS driver per build: TR_GNSS_DRIVER_PX1105R and TR_GNSS_DRIVER_AUTO are both set"
 #endif
 #endif
 
-// The V9 image (CMakeLists.txt, TR_GNSS_AUTO, on unless -DTR_GNSS_AUTO=0):
-// whichever receiver is on J1, the u-blox carrier or the mosaic-G5 harness,
-// found at boot (TR_Sensor_Collector/gnss_auto_driver.h). J1 pin 5 is the
-// mosaic's 1PPS on its harness, and the driver touches it only once the
-// mosaic is found: on the PX1105R carrier it is a receiver input.
+// The V9 and V10 images (CMakeLists.txt, TR_GNSS_AUTO, on unless
+// -DTR_GNSS_AUTO=0): whichever receiver is on J1, the u-blox carrier, the
+// mosaic-G5 harness or the gnss-sdr-dev board, found at boot
+// (TR_Sensor_Collector/gnss_auto_driver.h). J1 pin 5 is the mosaic's 1PPS on
+// its harness, and the driver touches it only once the mosaic is found: on
+// the PX1105R carrier it is a receiver input. The V10's J1 is the V9's
+// (board_v10.h).
 #if defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
 // The V8 too, on request (-DTR_BOARD_V8=1 -DTR_GNSS_AUTO=1): its J1 is the
 // V9's, the same connector with the SAM-M10Q carrier's UART on GPIO3/GPIO4
 // and pin 5 on GPIO2 (board_v8.h). So one V8 image flies either receiver, the
 // Goblin's mosaic-G5 with its 1PPS on pin 5 or a SAM-M10Q, with no reflash
 // between the rockets.
-#if !TR_BOARD_V9 && !TR_BOARD_V8
-#error "TR_GNSS_DRIVER_AUTO is the V9's (and a V8 bench build's): its J1 is where the two receivers land"
+#if !TR_BOARD_V9 && !TR_BOARD_V10 && !TR_BOARD_V8
+#error "TR_GNSS_DRIVER_AUTO is the V9's and V10's (and a V8 bench build's): their J1 is where the receivers land"
 #endif
-#if (defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86) || (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC)
-#error "One GNSS driver per build: TR_GNSS_DRIVER_AUTO is set with TR_GNSS_DRIVER_LC86 or TR_GNSS_DRIVER_MOSAIC"
+#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#error "One GNSS driver per build: TR_GNSS_DRIVER_AUTO is set with TR_GNSS_DRIVER_MOSAIC"
+#endif
+#endif
+
+// The V10 flying TinkerRocket's gnss-sdr-dev board on J1 with the raw-GNSS
+// filter as its one navigation filter (-DTR_GNSS_SDR=1, CMakeLists.txt): the
+// board's driver alone (TR_Sensor_Collector's TR_GNSS_DRIVER_SDR), no probe
+// for another receiver, as the mosaic-only image is the mosaic's. The board's
+// 100 Hz MSM7 and its 4001 records are the filter's measurements, its
+// 1019/1046/1042 the ephemerides, its fix (4001 sub-type 2) the start's
+// position and the GPS voter's fix. J1 pin 5 is not read (the V1 board has no
+// 1PPS there). The V10 alone: the board flies the V10 (2026-11-14).
+#if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
+#if !TR_BOARD_V10
+#error "TR_GNSS_DRIVER_SDR is a V10 build (-DTR_BOARD_V10=1 -DTR_GNSS_SDR=1)"
+#endif
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
+#error "One GNSS driver per build: TR_GNSS_DRIVER_SDR is set with TR_GNSS_DRIVER_MOSAIC or TR_GNSS_DRIVER_AUTO"
 #endif
 #endif
 
 // #1600 phase 4: the raw-GNSS shadow filter (TR_RawGnssShadow, main.cpp's
 // "raw-GNSS shadow filter" section).  It needs a receiver's raw measurements,
-// so it runs wherever a driver hands them over and nowhere else: the LC86G's
-// MSM7 (the Beetle) and the mosaic-G5's MeasEpoch (the mosaic-only image on
-// the V8 or V9). -DTR_RAW_GNSS_SHADOW=0 builds either image without it
-// (flight_computer/CMakeLists.txt passes it on): an LC86G image for a bench
-// A/B of what it costs, a mosaic image that flies GpsInsEKF alone, with PSRAM
-// off. The auto image (TR_GNSS_DRIVER_AUTO) never has it: it finds its
-// receiver at boot, and choosing its one filter then waits for after 10/24.
-// (No TR_GNSS_HAS_RAW macro: the Beetle's image must see no new one.)
+// so it runs wherever a driver hands them over and nowhere else: the mosaic-G5's
+// MeasEpoch (the mosaic-only image on the V8 or V9) and the gnss-sdr-dev
+// board's MSM7 (the V10's SDR raw-nav image, which is not built without it).
+// (The Beetle V1's LC86G MSM7 was the first; that image is retired.)
+// -DTR_RAW_GNSS_SHADOW=0 builds the mosaic image without it
+// (flight_computer/CMakeLists.txt passes it on): a mosaic image that flies
+// GpsInsEKF alone, with PSRAM off. The auto image (TR_GNSS_DRIVER_AUTO) never
+// has it: it finds its receiver at boot, and choosing its one filter then
+// waits for after 10/24. The PX1105R image (TR_GNSS_DRIVER_PX1105R, the
+// Tinker-Beetle V2's too) has it as the mosaic's does, from the receiver's
+// 0xE5 raw measurements.
+// The image that flies the raw-GNSS filter on every J1 receiver giving
+// measurements (TR_GNSS_AUTO_RAW: the auto image's driver, which finds the
+// receiver at boot, with the three raw receivers' raw outputs) has it too:
+// compiled in, and run when the receiver found is one of them.
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+#if !(defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || !(TR_BOARD_V9 || TR_BOARD_V10)
+#error "TR_GNSS_AUTO_RAW is the V9's or V10's auto image with the raw-GNSS filter (-DTR_GNSS_AUTO_RAW=1, CMakeLists.txt)"
+#endif
+#endif
 #ifndef TR_RAW_GNSS_SHADOW
-#if (defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86) || (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC)
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || \
+    (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR) || (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || \
+    (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
 #define TR_RAW_GNSS_SHADOW 1
 #else
 #define TR_RAW_GNSS_SHADOW 0
 #endif
 #endif
-#if TR_RAW_GNSS_SHADOW && defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
+#if TR_RAW_GNSS_SHADOW && defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO && !(defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
 #error "TR_RAW_GNSS_SHADOW is not for the auto image: it finds its receiver at boot and flies GpsInsEKF (the mosaic-only image, -DTR_GNSS_MOSAIC=1, flies the raw-GNSS filter)"
 #endif
-#if TR_RAW_GNSS_SHADOW && !((defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86) || (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC))
-#error "TR_RAW_GNSS_SHADOW needs raw measurements: the LC86G's MSM7 (TR_GNSS_DRIVER_LC86=1) or the mosaic-G5's MeasEpoch (TR_GNSS_DRIVER_MOSAIC=1)"
+#if TR_RAW_GNSS_SHADOW && !((defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || \
+                             (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR) || (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || \
+                             (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW))
+#error "TR_RAW_GNSS_SHADOW needs raw measurements: the mosaic-G5's MeasEpoch (TR_GNSS_DRIVER_MOSAIC=1), the gnss-sdr-dev board's MSM7 (TR_GNSS_DRIVER_SDR=1) or the PX1105R's 0xE5 (TR_GNSS_DRIVER_PX1105R=1)"
+#endif
+// The SDR raw-nav image is that filter or nothing: its driver hands the FC no
+// fix GpsInsEKF could fly on the way the auto image's does not either.
+#if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR && !TR_RAW_GNSS_SHADOW
+#error "TR_GNSS_DRIVER_SDR is the raw-GNSS filter's image: build the V10's auto image (no -DTR_GNSS_SDR) to fly GpsInsEKF beside the board"
 #endif
 
 // #1600: where the raw-GNSS filter runs it is the navigation filter: the
 // Beetle, and the mosaic-only image (the Goblin's V9 on 10/24). GpsInsEKF does
 // not run there; main.cpp's `ekf` is RawNavAdapter (raw_nav_adapter.h),
 // GpsInsEKF's face on the raw filter's state. The V9 and V8 auto images keep
-// GpsInsEKF on the receiver's fix. On the LC86G, -DTR_RAW_GNSS_PRIMARY=0 flies
-// GpsInsEKF with the raw filter as a shadow beside it, as before.
+// GpsInsEKF on the receiver's fix. (On the retired Beetle V1's LC86G,
+// -DTR_RAW_GNSS_PRIMARY=0 flew GpsInsEKF with the raw filter as a shadow
+// beside it; every image that has the raw filter now refuses that.)
 #ifndef TR_RAW_GNSS_PRIMARY
 #define TR_RAW_GNSS_PRIMARY TR_RAW_GNSS_SHADOW
 #endif
@@ -336,13 +465,59 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 #if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC && TR_RAW_GNSS_SHADOW && !TR_RAW_GNSS_PRIMARY
 #error "the mosaic-G5 image flies one navigation filter: the raw-GNSS filter, or GpsInsEKF alone with -DTR_RAW_GNSS_SHADOW=0"
 #endif
+#if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR && !TR_RAW_GNSS_PRIMARY
+#error "the SDR raw-nav image flies one navigation filter: the raw-GNSS filter (TR_RAW_GNSS_PRIMARY=1)"
+#endif
+// The PX1105R image the same: one navigation filter.
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && TR_RAW_GNSS_SHADOW && !TR_RAW_GNSS_PRIMARY
+#error "the PX1105R image flies one navigation filter: the raw-GNSS filter, or GpsInsEKF alone with -DTR_RAW_GNSS_SHADOW=0"
+#endif
 // The mosaic-only image's own paths for its one filter (main.cpp: the
 // profile, the restore's sigmas, the start's checks, the navigation blocks
 // and the ionosphere). Defined there and only there, so `#if
-// TR_RAW_NAV_MOSAIC` reads 0 everywhere else and the Beetle's image sees
-// neither the macro nor any of those lines.
+// TR_RAW_NAV_MOSAIC` reads 0 everywhere else and no other image sees any of
+// those lines.
 #if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC && TR_RAW_GNSS_PRIMARY
 #define TR_RAW_NAV_MOSAIC 1
+#endif
+// The image that flies the raw-GNSS filter on every receiver giving
+// measurements: all three raw receivers' paths below compiled in (each
+// TR_RAW_NAV_* 1), and TR_RAW_NAV_AUTO, which says main.cpp runs each only
+// when its receiver is the one found at boot (raw_nav_auto.h), and the
+// GpsInsEKF path when it is the u-blox or none at all.
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+#if !TR_RAW_GNSS_PRIMARY
+#error "TR_GNSS_AUTO_RAW flies the raw-GNSS filter as the navigation filter on the raw receivers (TR_RAW_GNSS_PRIMARY=1)"
+#endif
+#define TR_RAW_NAV_AUTO 1
+#define TR_RAW_NAV_MOSAIC 1
+#define TR_RAW_NAV_SDR 1
+#define TR_RAW_NAV_PX1105R 1
+#endif
+// The SDR raw-nav image's own paths, the same way (main.cpp: the board's
+// profile and its Doppler means, the epochs' grid, no ionosphere, its console
+// line); TR_RAW_NAV_SDR reads 0 everywhere else.
+#if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR && TR_RAW_GNSS_PRIMARY
+#define TR_RAW_NAV_SDR 1
+#endif
+// The PX1105R image's own paths, the same way (main.cpp: its profile and
+// flight safeguards, its decoded ephemerides, its console line); otherwise it
+// flies the mosaic-only image's paths. TR_RAW_NAV_PX1105R reads 0 everywhere
+// else.
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && TR_RAW_GNSS_PRIMARY
+#define TR_RAW_NAV_PX1105R 1
+#endif
+// What the P4 images whose one navigation filter is the raw-GNSS filter
+// share -- the mosaic-only image, the SDR raw-nav image and the PX1105R
+// image: the restore's sigmas, the start's checks and memory floor, the
+// crash-loop rule, the transonic lockout, the raw vote guard, the hold and
+// restart of a filter that stops in flight, the antenna's offset, the rig
+// replay's console. The Tinker-Beetle V2's PX1105R image takes it too, on its
+// ESP32-S3: the name dates from when the Beetle V1's LC86G image, since
+// retired, was the one raw-filter image without it.
+#if (defined(TR_RAW_NAV_MOSAIC) && TR_RAW_NAV_MOSAIC) || (defined(TR_RAW_NAV_SDR) && TR_RAW_NAV_SDR) || \
+    (defined(TR_RAW_NAV_PX1105R) && TR_RAW_NAV_PX1105R)
+#define TR_RAW_NAV_P4 1
 #endif
 
 // The heading from thrust (TR_RawGnssShadow/HeadingFit.h): in flight the raw
@@ -386,6 +561,30 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 // band's Dopplers alone. Replayed on the 2026-10-24 Goblin flight (five
 // satellites' L1 C/A or B1I Dopplers 3-19 m/s off through the boost): the
 // boost's attitude error 2.0 -> 0.8 deg.
+// GLONASS from the PX1105R (2026-11-22, branch fc/v10-px1105r-glonass): the
+// receiver asked for its GLONASS strings, their ephemerides decoded, and the
+// 0xE5's GLONASS L1OF Dopplers fused with the rest (pseudoranges not: the
+// filter has no GLONASS clock offset yet). Off until a bench capture pins the
+// 0xE1 strings' layout (SkyTraqNav.h: none has been seen from this receiver);
+// -DTR_RAW_GLONASS=1 turns it on. The 11-21 flight replayed with it
+// (tools/raw_replay --glonass 1): the burn and the coast unchanged (the
+// Doppler change check held GLONASS's with the rest), a third more Dopplers
+// after. No default #define here: the PX1105R driver reads 0 where it is not
+// set.
+#if defined(TR_RAW_GLONASS) && TR_RAW_GLONASS && !TR_RAW_NAV_PX1105R
+#error "TR_RAW_GLONASS needs the PX1105R's raw-GNSS filter (TR_RAW_NAV_PX1105R=1): only its driver asks for GLONASS"
+#endif
+// The L5 band from the PX1105R (2026-11-24, branch fc/px1105r-dual-band): its
+// GPS L5, Galileo E5a and BeiDou B2a cells handed over beside the L1 band's
+// (Px1105rRawEpoch.h l5), each satellite's L5-band Doppler fused at its own
+// instant (rr_lag_l5_s), and its L5-band code fused only where its L1-band
+// code is gone, moved onto the L1 band's (CodeBridge.h). -DTR_RAW_L5=1 turns
+// it on. Like TR_RAW_GLONASS, no default #define here: the PX1105R driver
+// reads 0 where it is not set.
+#if defined(TR_RAW_L5) && TR_RAW_L5 && !TR_RAW_NAV_PX1105R
+#error "TR_RAW_L5 needs the PX1105R's raw-GNSS filter (TR_RAW_NAV_PX1105R=1): only its driver hands the L5 band over"
+#endif
+
 #ifndef TR_RAW_MULTIBAND
 #define TR_RAW_MULTIBAND TR_RAW_NAV_MOSAIC
 #endif
@@ -439,6 +638,18 @@ struct config : board_pins
     // its permission file allows 20 Hz, position and measurements alike. The
     // poll task runs at twice this (every 25 ms).
     static constexpr uint16_t GNSS_UPDATE_RATE = 20;
+#elif defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
+    // Not the board's rate (100 epochs a second; its own fix 10 a second until
+    // the first, then once a second in the measurements mode it flies in,
+    // main.cpp gnssFixOnceASecond): its driver is read every 25 ms, as on the
+    // auto image (gnss_auto_driver.cpp kSdrPollRateHz), 1.4 kB a read of its
+    // 16 kB UART ring.
+    static constexpr uint16_t GNSS_UPDATE_RATE = 20;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    // The PX1105R's 0xE5 raw measurements and 0xDF navigation state, 20 Hz
+    // (its driver sets the receiver up for it). The poll task runs at twice
+    // this (every 25 ms).
+    static constexpr uint16_t GNSS_UPDATE_RATE = 20;
 #else
     // The u-blox's; on the V9 image, the rate when it finds the u-blox.
     static constexpr uint16_t GNSS_UPDATE_RATE = 18;
@@ -447,13 +658,27 @@ struct config : board_pins
     // permission file allows 20 Hz). The mosaic build's own is GNSS_UPDATE_RATE.
     static constexpr uint8_t GNSS_MOSAIC_UPDATE_RATE = 20;
 #if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || \
-    (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO && (TR_BOARD_V9 || TR_BOARD_V8))
+    (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO && (TR_BOARD_V9 || TR_BOARD_V10 || TR_BOARD_V8))
     // Where the mosaic's 1PPS lands: J1 pin 5 through the harness's 1 kOhm.
     // On the auto image the mosaic's driver reads it only once the mosaic is
     // found; a u-blox carrier's TIMEPULSE on the same pin is never read.
     static constexpr int8_t GNSS_PPS_PIN = GNSS_J1_PIN5;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && defined(TR_BOARD_M2) && TR_BOARD_M2
+    // The Tinker-Beetle V2 solders the PX100 on, and its 1PPS reaches GPIO47
+    // (board_m2.h): the PX1105R driver measures the receiver's delay with it
+    // and takes it off every epoch (Px1105rPps.h, #1771).
+    static constexpr int8_t GNSS_PPS_PIN = board_pins::GNSS_PPS_PAD;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    // NEVER J1 pin 5 on the PX1105R carrier: there it is the receiver's RXD2,
+    // an input (board_v9.h). No 1PPS reaches the FC; the pin is left alone.
+    static constexpr int8_t GNSS_PPS_PIN = -1;
 #else
     static constexpr int8_t GNSS_PPS_PIN = -1;
+#endif
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && !(defined(TR_BOARD_M2) && TR_BOARD_M2)
+    // The collector hands the PX1105R driver whatever pin this is (#1771): on
+    // the V9's and V10's carrier J1 pin 5 is the receiver's RXD2, an input
+    static_assert(GNSS_PPS_PIN < 0, "config.h: the PX1105R carrier on the V9/V10 has no 1PPS on the FC (J1 pin 5 is its RXD2)");
 #endif
     static constexpr uint16_t BMP585_UPDATE_RATE = 500;
     // MMC5983MA hardware supports 1/10/20/50/100/200/1000 Hz only.
@@ -488,7 +713,9 @@ struct config : board_pins
     // (imuRateMaxForGnss) unless the GNSS log setting (cmd 79) is REDUCED,
     // which keeps ~9 kB/s of it and lets the IMU fly 7680 Hz: the test
     // budgets the V9 image for both receivers and both settings, on the link
-    // and on the OC's flash.
+    // and on the OC's flash. The gnss-sdr-dev board's RTCM3 on a V9 or V10 is
+    // as big and logged whole, so it holds the IMU at 3840 Hz whatever the
+    // setting; the test budgets it too.
     static constexpr uint16_t ISM6HG256_UPDATE_RATE = 1920;
 
     // #1485: the highest IMU logging rate this board can fly, fixed or as a
@@ -506,6 +733,11 @@ struct config : board_pins
     // 500 B/s and the guided-coast I2S budget had 390 B/s of headroom.
     static constexpr uint32_t FC_STATUS_RATE_HZ  = 5;
     static constexpr uint32_t FC_STATUS_PERIOD_US = 1000000UL / FC_STATUS_RATE_HZ;
+    // #1409: how often the V10's hold-up cap sense (SCAP_ADC_PIN) is read. Each
+    // FC_STATUS_MSG carries the latest reading; the out computer judges it once
+    // a second, as the Beetle's does its own (#1166). The cap moves ~50 mV/s at
+    // most while charging (100 mA into 2 F), so a second is plenty.
+    static constexpr uint32_t SCAP_SAMPLE_PERIOD_MS = 1000;
     // Guidance telemetry (GUIDANCE_TELEM_MSG) log rate while guidance is active.
     // Emitted from inside the NonSensor TX block, so it must divide
     // NON_SENSOR_UPDATE_RATE; 250 = every second NonSensor frame.
@@ -526,6 +758,19 @@ struct config : board_pins
     static_assert(GUIDANCE_TELEM_RATE_HZ >= 1 &&
                   GUIDANCE_TELEM_RATE_HZ <= NON_SENSOR_UPDATE_RATE,
                   "GUIDANCE_TELEM_RATE_HZ must be in [1, NON_SENSOR_UPDATE_RATE]");
+    // The same frame while guidance is ENABLED in flight but not steering,
+    // its guid_flags saying why (guidance_gate_policy.h).  Until this the
+    // stream ran only while steering, so a flight where guidance never engaged
+    // logged nothing of it: GTV White (2026-11-01) flew with guidance enabled,
+    // the tilt latch tripped on the first control tick, and the log could only
+    // show that by replaying the gate offline.  Exclusive with the 250 Hz
+    // stream (one or the other, never both), so the link budget above is
+    // unchanged.
+    static constexpr uint16_t GUIDANCE_STATUS_RATE_HZ = 10;
+    static_assert(NON_SENSOR_UPDATE_RATE % GUIDANCE_STATUS_RATE_HZ == 0,
+                  "GUIDANCE_STATUS_RATE_HZ must divide NON_SENSOR_UPDATE_RATE");
+    static_assert(GUIDANCE_STATUS_RATE_HZ <= GUIDANCE_TELEM_RATE_HZ,
+                  "the status stream must not cost more link than the steering stream");
     // The pad context (PAD_CONTEXT_MSG), written once from 6 s after launch:
     // one record each this often. At most about 70 (the raw-GNSS filter's
     // state, its covariance and pad survey in parts, then each ephemeris it
@@ -540,17 +785,22 @@ struct config : board_pins
     // ### Sensor Frame Rotations ###
     // ISM6 frame -> board frame rotation (deg), CCW positive about +Z.
     // Note: board frame: +X forward, +Y left, +Z up.
-    static constexpr float ISM6HG256_ROT_Z_DEG = -45.0f;
+    // ISM6HG256_ROT_Z_DEG and MMC5983MA_ROT_Z_DEG are the board header's (this
+    // struct inherits board_pins), with the ISM6HG256_AXIS_SIGN /
+    // MMC5983MA_AXIS_SIGN the collector applies first: a placement fact of
+    // each board, not one value for all of them, since the Beetle V2 put its
+    // IMU and magnetometer on the back (board_m2.h). -45 and 180, with no
+    // signs, on every other board. Checked beside the other board facts,
+    // above this struct.
     // MMC5983MA -> board frame (deg), CCW positive about +Z.
     // Note: board frame: +X forward, +Y left, +Z up.
-    static constexpr float MMC5983MA_ROT_Z_DEG = 180.0f;
     // Magnetometer -> board frame (deg), CCW positive about +Z, applied to the
     // chip's NORMALIZED frame (magTypeChipSign in RocketComputerTypes.h:
     // right-handed, Z out of the top).  A placement fact of each board and
     // chip, so it lives in the board header (MAG_ROT_Z_DEG_IIS2MDC /
     // MAG_ROT_Z_DEG_QMC5883P).  It used to be one IIS2MDC_ROT_Z_DEG = +90 for
     // every board: right for the V8/V9 IIS2MDC once its left-handed X is
-    // negated (#1589), wrong for the Beetle's QMC5883P (#1590).
+    // negated (#1589), wrong for the Beetle V1's QMC5883P (#1590).
     //
     // The V9 image probes for either chip, so a V9 image on a V10 still finds
     // its QMC5883P; it learns which only at SensorCollector::begin()
@@ -596,6 +846,16 @@ struct config : board_pins
     // control / guidance must know which way the control surfaces point".
     // servoControlEnabled defaults to TRUE in both apps, so a rocket flown on
     // defaults is roll-controlled — SET A MANUAL CODE before flying one.
+    //
+    // And AUTO only knows the nose axis once a 2 s still window has completed
+    // with the rocket racked: the frame flown is the last window's, so a board
+    // powered on a prep table and racked in wind used to fly the table's
+    // frame (#1755).  Rail sway and gyro bias no longer stop a window (the
+    // estimator judges 250 ms blocks), the launch log says when the frame was
+    // last confirmed, and in the boost a measured thrust axis more than 25 deg
+    // off the frame takes over burnout and stands down the pitch apogee voter
+    // and roll control (thrust_axis_policy.h).  A manual code is still the
+    // certain answer, and is flown as set.
     // Hardcoded to 0xFF rather than IMU_ORIENT_AUTO because this header is
     // included without RocketComputerTypes.h; a gtest pins the two equal.
     static constexpr uint8_t BOARD_TO_ROCKET_ORIENT = 0xFF;
@@ -648,13 +908,31 @@ struct config : board_pins
     static constexpr uint16_t GOPRO_STOP_PULSE_MS  = 200;    // stop press width (separate knob)
     // 15 s, up from 10 s: a bench run ended with a large, corrupted file, and
     // closing a long recording is the step whose cost grows with the file.
-    static constexpr uint32_t GOPRO_FINALIZE_MS    = 15000;  // stop press -> gate off (file close)
+    // Since 2026-12-04 this fixed wait applies only with no rail verdict; with
+    // one the gate drops GOPRO_CLOSE_SETTLE_MS after the recording draw ends.
+    static constexpr uint32_t GOPRO_FINALIZE_MS    = 15000;  // no verdict: stop press -> gate off
     // Start-press release -> earliest stop press.  The press is a TOGGLE and
     // the camera takes a moment to get a recording under way; a stop press
     // that lands inside that window (a stop, sim reset or power-off right
     // after the start) can be swallowed, and the camera then records straight
     // into the power cut.  The stop is held back, never dropped.
     static constexpr uint32_t GOPRO_MIN_RECORD_MS  = 3000;
+    // 2026-12-04: the GoPro stop's power-off is closed on the camera rail's
+    // current (gopro_close_policy.h).  The start and the stop press are as
+    // before; the OC reports a GoPro's recording draw, and the FC keeps the
+    // gate up until GOPRO_CLOSE_SETTLE_MS after the camera leaves it, pressing
+    // once more if the camera is still recording GOPRO_REPRESS_MS after the
+    // stop press.  With no monitor the stop is exactly the old one
+    // (GOPRO_FINALIZE_MS after the press).  Rolly Polly V's 11-21 clip lost
+    // its index to a power cut while it was still recording.
+    // Owner 12-04: power off 15 s after the recording current ends (10 s on
+    // the first bench run; the owner asked for more margin).  The OC's 0.5 s
+    // debounce and the 250 ms poll put the FC's view of the end up to ~0.8 s
+    // behind the rail, so the gate drops ~15.5-15.8 s after it.
+    static constexpr uint32_t GOPRO_CLOSE_SETTLE_MS  = 15000;  // recording draw ended -> gate off
+    static constexpr uint32_t GOPRO_REPRESS_MS       = 10000;  // still recording this long after a press: press again
+    static constexpr uint32_t GOPRO_CLOSE_CAP_MS     = 35000;  // stop -> gate off, whatever the camera does
+    static constexpr uint8_t  GOPRO_MAX_STOP_PRESSES = 2;      // the stop press and one retry
 
     // Time to keep the camera rolling after LANDED before issuing the stop.
     // Captures post-impact footage and, critically, removes the inline
@@ -675,7 +953,7 @@ struct config : board_pins
     static constexpr uint32_t RUNCAM_BOOT_MIN_MS      = 2000;  // earliest probe
     static constexpr uint32_t RUNCAM_BOOT_MAX_MS      = 8000;  // give up, record blind
     static constexpr uint32_t RUNCAM_PROBE_INTERVAL_MS = 250;  // poll cadence
-    static constexpr uint32_t RUNCAM_PROBE_READ_MS    = 60;    // per-probe RX wait
+    static constexpr uint32_t RUNCAM_PROBE_READ_MS    = 60;    // per-probe reply window (read without blocking)
     // #1153 item 1: the RunCam needs its own finalize window, like the GoPro's.
     // The stop used to cut the rail 500 ms after a power-button TOGGLE — a
     // command the start path had already abandoned as blip-only (#234) — so a
@@ -732,16 +1010,31 @@ struct config : board_pins
     // bound a shorted match: the fire loop runs straight from the pack with
     // nothing limiting current, ~60-115 A on 2S, past the channel FET's and
     // Q11's single-pulse IDM in well under 200 ms (#1553, layout review
-    // 2026-09-29 D1). What bounds it is the OC's fault-current trip, which
-    // drops arm consent on an INA230 over-limit (out_computer
+    // 2026-09-29 D1). On a real pack U9 often limits a short itself to
+    // 11-30 A, under the 30 A limit (Beetle V3 review 2026-12-01, item 1).
+    // What bounds it is the OC's fault-current trip, which drops arm consent
+    // on an INA230 reading of 30 A, or 18 A for 2 ms, or 11 A for 5 ms (the
+    // last two stand down for an air-start or staging pulse; out_computer
     // pyro_fault_trip_policy.h, whose hold-off is pinned to this value and
-    // PYRO_ARM_SETTLE_MS by test_pyro_fault_trip_policy), and the per-channel
-    // fuse of #1554. Shortening the pulse toward the all-fire time cuts the
-    // copper's fault energy in proportion but not the first-millisecond peak.
+    // PYRO_ARM_SETTLE_MS by test_pyro_fault_trip_policy), the Beetle V3's U9
+    // desat latch (R151), and the per-channel fuse of #1554. Shortening the
+    // pulse toward the all-fire time cuts the copper's fault energy in
+    // proportion but not the first-millisecond peak.
     static constexpr uint32_t PYRO_FIRE_DURATION_MS    = 200;
     // Time between raising ARM and pulsing FIRE, giving the upstream arming
     // FET its turn-on settle margin. Consumed ONLY by the fire paths.
     static constexpr uint32_t PYRO_ARM_SETTLE_MS       = 10;
+    // One group at a time (Beetle V3 review, design-review-2026-12-01, items
+    // 1 and 21; pyro_sequence_policy.h): a recovery channel, or the ascent
+    // channels met on one pass, which fire together. A group's ARM settle
+    // starts no sooner than this after the last pulse ended (its FIRE low).
+    // Longer than the out computer's 250 ms fault-trip hold-off, so a group
+    // queued behind a shorted one finds consent back up; on the Beetle V3 it
+    // also lets the U9 desat latch (R151) release before the next FIRE.
+    // Settle + pulse + gap = 470 ms is the least time between two groups'
+    // FIRE: two air-start pairs set closer fire that far apart. Pinned
+    // against the out computer's kFcPulseGapMs by test_pyro_fault_trip_policy.
+    static constexpr uint32_t PYRO_PULSE_GAP_MS        = 260;
     // V5 only (PYRO_CONT_NEEDS_ARM): how long the arm is up before a pad
     // continuity read, so the VN5E160's supply and its off-state open-load
     // diagnostic settle. 10 ms is what the V5-era firmware used (0908dc8c).
@@ -827,6 +1120,13 @@ struct config : board_pins
     // stops adjusting.  Only spent while actively trimming on the bench.
     static constexpr uint32_t SERVO_PAD_TRIM_WAKE_MS = 6000;
 
+    // #1768: once the eject has occurred the fins' pulses are cut at once and
+    // the servo rail (SERVO_ACT) this long after.  The LEDC latches a duty
+    // change at the next PWM period, so the pulse under way runs to its end;
+    // 50 ms is two periods at the slowest servo rate (40 Hz), and no signal
+    // line is high when the rail goes.  main.cpp static_asserts the bound.
+    static constexpr uint32_t SERVO_RAIL_CUT_DELAY_MS = 50;
+
     // EKF pad heading: compass heading of board Z+ (deg, 0=North, 90=East).
     // #1578: only the seed — a calibrated magnetometer sets the heading on the
     // pad (see PAD_HEADING_SIGMA_DEG); without one it stays at this value.
@@ -862,6 +1162,11 @@ struct config : board_pins
     // has been measured 132 m off — far past the gate's margin — so a short
     // pad dwell must disqualify the backstop rather than bias it.
     static constexpr uint32_t MAIN_DEPLOY_REF_MIN_FIXES = 300;
+    // The same dwell from a receiver whose fix comes once a second (the GNSS
+    // board's own fix): 300 at the ~10 Hz assumed when the floor was set are
+    // 30 s of pad fixes, and its datum freezes at about 121 (pad_datum_floor.h).
+    static constexpr uint32_t MAIN_DEPLOY_REF_MIN_FIXES_1HZ   = 30;
+    static constexpr uint32_t MAIN_DEPLOY_REF_MIN_SPAN_MS_1HZ = 30000;
 
     // EKF scorecard health (#303): the filter counts as "converged" when its
     // worst-axis attitude and velocity covariance sit below these.  stabilizeP()
@@ -875,9 +1180,20 @@ struct config : board_pins
     static constexpr float    EKF_ATT_VAR_OK        = 0.1f;   // rad²,  worst attitude axis (~18° 1σ)
     static constexpr float    EKF_VEL_VAR_OK        = 4.0f;   // (m/s)², worst velocity axis (~2 m/s 1σ)
 
-#if TR_RAW_NAV_MOSAIC
+    // Task stacks the raw filter's start floor counts (#1772; main.cpp): the
+    // flight task's (app_main, the first task after setup_fc) and the raw
+    // filter's own ("Raw GNSS", startRawShadow). Each is one block of
+    // internal RAM.
+    static constexpr uint32_t FLIGHT_TASK_STACK_B = 16u * 1024u;
+    static constexpr uint32_t RAW_FILTER_STACK_B  = 8192;
+
+#if TR_RAW_NAV_P4
     // The mosaic-only image's one navigation filter, the raw-GNSS filter
-    // (main.cpp startRawShadow; the plan's section 2, 2026-10-17).
+    // (main.cpp startRawShadow; the plan's section 2, 2026-10-17), and the
+    // SDR raw-nav image's and the PX1105R image's, the same settings (a
+    // reboot's restore, the start's floor, the GNSS task's stack: the SDR's
+    // decodes RTCM3 ephemerides into the same 128-entry store; the vote guard
+    // logs only).
     //   RESTORE_*: a flight restored after a reboot starts this unsure on
     //     every axis. The boot asks the OC for a flight before the mosaic's
     //     bring-up and does not wait on the receiver when there is one (its
@@ -896,6 +1212,17 @@ struct config : board_pins
     //     block is at least this after its objects are allocated: its two
     //     tasks' stacks (14 KB) and the flight task's 16 KB come out of what
     //     is left, and G6 wants 40 KB free with the flight task running.
+    //     That is the ESP32-P4's (the V10 and V9 boards). The Beetle V2's
+    //     ESP32-S3 (#1772) has far less internal RAM, in several heaps, so its
+    //     largest block says little: it probes instead (RAW_INTERNAL_PROBE,
+    //     RawNavPolicy::roomForFlightTask). With blocks the size of the
+    //     filter's two stacks taken, the flight task's stack must still find
+    //     one block (RAW_INTERNAL_SLACK_B over), with RAW_INTERNAL_MARGIN_B
+    //     more free beside it. That margin is a stand-in: the Beetle V1 flew
+    //     with about 21 KB free once its flight task ran (its 2026-10-22 image:
+    //     37,852 B left after its filter's 8 KB and 4 KB stacks), but a Beetle
+    //     V2 has never booted. Its first boot's "[RAWGNSS] memory:" line gives
+    //     both numbers; set the margin from them.
     //   The flight safeguards (the Doppler change check, the heading share,
     //     the turning body's Doppler allowance and the spinning body's
     //     settings) are not here: they are set in one place,
@@ -906,8 +1233,21 @@ struct config : board_pins
     static constexpr double   RAW_RESTORE_VEL_SIGMA_MPS = 20.0;
     static constexpr double   RAW_RESTORE_ATT_SIGMA_DEG = 15.0;
     static constexpr uint8_t  RAW_HEADING_GATE          = 1;
-    static constexpr uint32_t RAW_INTERNAL_FLOOR_B      = 56u * 1024u;
     static constexpr uint32_t RAW_MEAS_STACK_B          = 6144;   // the GNSS task: SBF decoding, a 128-entry store
+    // the Beetle V2's probe (RAW_INTERNAL_PROBE); compiled everywhere, read only there
+    static constexpr uint32_t RAW_INTERNAL_SLACK_B      = 1024;          // the tasks' control blocks, alignment
+    static constexpr uint32_t RAW_INTERNAL_MARGIN_B     = 8u * 1024u;    // a stand-in: the first Beetle V2 sets it
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    static constexpr bool     RAW_INTERNAL_PROBE        = true;
+    static constexpr uint32_t RAW_INTERNAL_FLOOR_B      = 0;             // not used: it probes
+#else
+    static constexpr bool     RAW_INTERNAL_PROBE        = false;
+    static constexpr uint32_t RAW_INTERNAL_FLOOR_B      = 56u * 1024u;
+    // The floor leaves the flight task its block once the filter's two
+    // stacks are out of the largest one, and 16 KB over.
+    static_assert(RAW_INTERNAL_FLOOR_B >= RAW_FILTER_STACK_B + RAW_MEAS_STACK_B + FLIGHT_TASK_STACK_B + 16u * 1024u,
+                  "the raw filter's start floor must leave the flight task's stack and a margin (#1772)");
+#endif
     // The raw vote guard (raw_vote_guard.h) only logs on this image: it still
     // judges the filter against the barometer's climb rate and says when it
     // would have withheld the filter's apogee votes (console, FCS bit 1), but
@@ -928,14 +1268,15 @@ struct config : board_pins
     // rockets, and a value inside the sensor's range is a measurement whatever
     // this airframe can or cannot do.
     //   GYRO_RAIL_FRAC:  a gyro axis at or beyond this fraction of the nominal
-    //     full scale (0.95 × 4000 = 3800 dps; the ST digital rail is 4587).
+    //     full scale, the board header's (0.95 × 4000 = 3800 dps; the Beetle
+    //     V2's 1.0, 4000 dps; the ST digital rail is 4587).
     //   ACCEL_RAIL_FRAC: a high-g accelerometer axis at or beyond this fraction
     //     of its full scale (0.95 × 256 = 243 g).  The low-g channel's rail is
     //     handled by the channel switch, not here.
     //   SETTLE_MS: hold after the LAST trip.  Bridges the gaps between the rail
     //     samples inside one burst (22.5 ms was the longest on 2026-08-29) and
     //     the ring-down after the last one (~11 ms there).
-    static constexpr float    EKF_SHOCK_GYRO_RAIL_FRAC  = 0.95f;
+    static constexpr float    EKF_SHOCK_GYRO_RAIL_FRAC  = board_pins::GYRO_RAIL_FRAC;
     static constexpr float    EKF_SHOCK_ACCEL_RAIL_FRAC = 0.95f;
     static constexpr uint32_t EKF_SHOCK_SETTLE_MS       = 50u;
 
@@ -969,6 +1310,20 @@ struct config : board_pins
     // Set BARO_MACH_LOCKOUT_ON to 0 to disable.
     static constexpr float BARO_MACH_LOCKOUT_ON  = 260.0f;  // m/s (~Mach 0.76)
     static constexpr float BARO_MACH_LOCKOUT_OFF = 240.0f;  // m/s (~Mach 0.70)
+
+    // The apogee vote by sensor (owner's design, 2026-11-19; InertialVertical,
+    // TR_KinematicChecks::InertialVote).  The voters are the barometer, GNSS,
+    // the accelerometer and the gyro; the navigation filter, which fuses GNSS
+    // and the barometer, casts no vote.  The accelerometer votes with its own
+    // vertical velocity, the gyro with its own pitch, and pitch only below the
+    // barometer's range (in thin air nothing keeps the nose on its path).
+    // With one sensor left it calls apogee alone past a 15 m/s descent.
+    // False restores the vote by filter (velocity and pitch from the filter).
+    static constexpr bool  APOGEE_VOTE_BY_SENSOR = true;
+    // Solidly in the atmosphere, for the pitch voter: below the barometer's
+    // 25 kPa floor (ISA 10,363 m).  By the barometer while it reads; with no
+    // fresh reading, by the IMU's height over the pad's pressure altitude.
+    static constexpr float PITCH_VOTE_CEILING_MSL_M = 10363.0f;
 
     // EKF decimation: run EKF predict+update every Nth flight-loop iteration.
     // Navigation at 400–600 Hz is more than sufficient for rocket flight.
@@ -1059,8 +1414,14 @@ struct config : board_pins
     // in coast) and a heading-error could push the wrong way, so a hard tilt
     // ceiling is a safety floor. Boost limit is tighter (a vertical boost
     // should stay near-vertical); coast allows more before giving up.
+    // These are the factory defaults: the app sets both (cmd 65's
+    // GuidanceTiltLimitData tail, NVS "gtlb"/"gtlc").  The FC refuses
+    // anything outside (0, GUIDANCE_TILT_LIMIT_MAX_DEG] and keeps the limit
+    // it had — past 60 deg a lateral command is mostly along the flight path
+    // and the latch has stopped being a safety floor.
     static constexpr float GUIDANCE_TILT_LIMIT_BOOST_DEG = 15.0f;
     static constexpr float GUIDANCE_TILT_LIMIT_COAST_DEG = 20.0f;
+    static constexpr float GUIDANCE_TILT_LIMIT_MAX_DEG   = 60.0f;
     // Fin→servo layout (cruciform mix shared by roll / ground-test / guidance).
     // FIN_AZIMUTH_n_DEG = ring-POSITION azimuth of servo n's fin (0 = top slot,
     // 90 = right, … looking from the rear — what the app's ring GUI shows).
@@ -1171,7 +1532,9 @@ struct config : board_pins
     // SLOW path — descent-rate collapse (the canopy signature).
     // Arm above 18 m/s, confirm sustained below 10 m/s. Drogue descent runs
     // 25-30 m/s and a main 5-7 m/s, so the gap is wide; the 200 ms dwell
-    // rejects the momentary rate wobble at inflation.
+    // rejects the momentary rate wobble at inflation. It arms only once the
+    // FC has called apogee (#1896): the baro rate's dip at burnout armed it
+    // in the coast on two 05-17 flights.
     static constexpr float    DEPLOY_BALLISTIC_MPS    = 18.0f;
     static constexpr float    DEPLOY_CANOPY_MPS       = 10.0f;
     static constexpr uint16_t DEPLOY_CANOPY_COUNT     = 200;    // ~200 ms
@@ -1180,6 +1543,16 @@ struct config : board_pins
     // a short-burn motor whose burnout latches while the airframe is still in
     // the high-vibration part of the flight.
     static constexpr uint32_t DEPLOY_LAUNCH_LOCKOUT_MS = 1000;
+    //
+    // #1733: before apogee the detector watches only once the coast is quiet:
+    // under 2 g for ~100 ms, latched (tr::deploymentWatching).  A hard
+    // supersonic coast's drag (16 g at burnout on a Mach 1.7 boost) and the
+    // static port's noise at that dynamic pressure otherwise meet both fast
+    // features at burnout.  The coasts we fly are ~1-2 g, so this opens about
+    // 100 ms after burnout on them.
+    static constexpr float    DEPLOY_COAST_QUIET_G     = 2.0f;
+    static constexpr float    DEPLOY_COAST_QUIET_MS2   = DEPLOY_COAST_QUIET_G * 9.80665f;
+    static constexpr uint16_t DEPLOY_COAST_QUIET_COUNT = 100;   // ~100 ms
 
     // ### Ground Test ###
     // Attitude-hold gain: virtual accel command per unit tilt (m/s² per rad)

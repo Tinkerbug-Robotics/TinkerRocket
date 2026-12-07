@@ -129,6 +129,25 @@ struct board_pins
     static constexpr float MAG_ROT_Z_DEG_IIS2MDC  = 90.0f;
     static constexpr float MAG_ROT_Z_DEG_QMC5883P = 180.0f;
 
+    // --- IMU and MMC5983MA placement (sensor -> board frame) ---
+    // A reading is multiplied by AXIS_SIGN, chip axis by chip axis, as it is
+    // read (SensorCollector::configureAxisSigns), and the converter then turns
+    // it ROT_Z_DEG, CCW about +Z. Every sign is +1 on a board whose parts sit
+    // on the front, so what is logged is what the chip read; only a part on
+    // the back has one (board_m2.h). These were config.h's, one pair for
+    // every board, until the Beetle V2 moved its IMU and magnetometer to the
+    // back.
+    // No MMC5983MA here: its angle is still the one the status query reports.
+    static constexpr float  ISM6HG256_ROT_Z_DEG    = -45.0f;
+    static constexpr int8_t ISM6HG256_AXIS_SIGN[3] = {1, 1, 1};
+    // The gyro's rail flag (config::EKF_SHOCK_GYRO_RAIL_FRAC), a fraction of
+    // the nominal 4000 dps on each chip axis; and no roll through the rail
+    // (the raw filter holds all three axes, as before)
+    static constexpr float  GYRO_RAIL_FRAC         = 0.95f;
+    static constexpr bool   ROLL_THROUGH_RAIL      = false;
+    static constexpr float  MMC5983MA_ROT_Z_DEG    = 180.0f;
+    static constexpr int8_t MMC5983MA_AXIS_SIGN[3] = {1, 1, 1};
+
     // ### Part presence ###
     static constexpr bool USE_BMP585 = true;
     static constexpr bool USE_MMC5983MA = false;  // no MMC5983MA net on this board
@@ -264,6 +283,11 @@ struct board_pins
     static constexpr uint8_t RED_LED_PIN = 27;    // IND_1
     static constexpr uint8_t BLUE_LED_PIN = 26;   // IND_2
 
+    // No hold-up supercap sense on this board (#1409: the V10 added V_SCAP_ADC
+    // on GPIO17, V9's piezo pad).
+    static constexpr int   SCAP_ADC_PIN       = -1;
+    static constexpr float SCAP_DIVIDER_RATIO = 1.0f;   // unused with no pin
+
     // ### I2C command/config channel to the OutComputer ###
     static constexpr uint8_t ESP_SDA_PIN = 23;  // ESP_SDA (OC GPIO5)
     static constexpr uint8_t ESP_SCL_PIN = 22;  // ESP_SCL (OC GPIO6)
@@ -302,6 +326,9 @@ struct board_pins
     // and U28 (servo) are TPS22811, and only those two have IMON.
     static constexpr int GPS_ACT_PIN = 15;    // GPS_ACT — GNSS rail enable
     static constexpr int SERVO_ACT_PIN = 8;   // SERVO_ACT — servo rail enable
+    // #1768: U28 switches the servo supply (high side), so the FC may cut the
+    // rail in flight with the signal lines held low.
+    static constexpr bool SERVO_ACT_SWITCHES_SUPPLY = true;
 
     // ### Power latch — new on V9, no equivalent on V7/V8 ###
     // GPIO5 = net P4_EN_HOLD, one anode of D9 (BAV170M dual diode). The other

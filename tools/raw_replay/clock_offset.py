@@ -9,7 +9,8 @@ import extract as X
 
 for path in sys.argv[1:]:
     recs, _s, _c = P.parse_binary_file(path)
-    ck = [r for r in recs["GnssClock"] if r["valid"]]
+    # in force by time_us, not log order; on the log's 32-bit clock (#1626 T9)
+    ck = sorted((r for r in recs["GnssClock"] if r["valid"]), key=lambda r: r["time_us"])
     gn = [r for r in recs["GNSS"] if r["year"] >= 2020 and r["fix_mode"] >= 2]
     if not ck or not gn:
         print(path.split("/")[-1], "no clock or fixes", len(ck), len(gn)); continue
@@ -20,7 +21,7 @@ for path in sys.argv[1:]:
         g = wk * 604800 + tow * 1e-3
         k = np.searchsorted(ct, r["time_us"], side="right") - 1
         if k < 0: continue
-        mcu = P.gnss_clock_mcu_us(ck[k], g)
+        mcu = P.gnss_clock_logged_us(ck[k], g)
         res.append(r["time_us"] - mcu); tt.append(r["time_us"])
     res = np.array(res) * 1e-3; tt = np.array(tt) * 1e-6
     # lower-envelope line through the records alone: per-second minima, robust line

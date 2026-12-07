@@ -20,7 +20,8 @@
 //
 // The ionosphere. Chosen for each epoch built on the pad and kept through
 // the flight: the GPS broadcast parameters a pad calibration brought while
-// they are no older than iono_max_age_days by the receiver's date, else none
+// they are no older than iono_max_age_days by the receiver's date, and not dated
+// after it (#1626 T5), else none
 // (the filter then takes the pad survey's corrections). A built epoch says
 // which, and when the choice changed: the pad survey starts over then.
 //
@@ -70,6 +71,7 @@
 #include "EphemerisStore.h"
 #include "RawMeas.h"
 #include "RawMeasBuilder.h"
+#include "RollThrough.h"
 #include "ShadowLink.h"
 
 namespace gnss_raw
@@ -91,9 +93,15 @@ struct BuiltEpoch
     uint8_t  use_broadcast = 0;     // the ionosphere taken out with the broadcast parameters
     uint8_t  iono_changed = 0;      //   chosen anew for it: the pad survey starts over
     uint8_t  rr_paired = 0;         // its Dopplers pairs' means (TimedRawEpoch's; in the padding before build_us)
+    uint8_t  iono_choices = 0;      // the ionosphere's choices so far, mod 256 (iono_changed's count; in the
+                                    //   padding too): every epoch carries it, so a dropped one loses none
     uint32_t build_us = 0;          // its build (with a clock)
     uint64_t floor_keep = 0;        // with floor_trim, the measurements a build at the floor would have made (bit
                                     //   i: meas[i]): what the filter keeps of it in the boost (RawGnssShadow)
+    // the geometry-free carrier's changes (GfTrack), where the epoch carried
+    // the L5 band's carriers (TimedRawEpoch::l5): the turn counter's
+    int      n_gf = 0;
+    GfStep   gf[TimedRawEpoch::kMaxL5] = {};
 };
 static_assert(RawEpoch::kMaxObs <= 64, "BuiltEpoch::floor_keep has a bit a measurement");
 
@@ -111,10 +119,15 @@ public:
     static constexpr int kCapGps = 4;          // GPS satellites the cap takes first, where there are any
     static constexpr float kCapHoldDb = 3.0f;  // what a satellite built the epoch before counts more by
     static constexpr double kCapMaskRetryS = 10.0;   // how long a pick the build dropped under the mask is picked last
-    // addEphemeris: a toe at most this far from the receiver's time. A GPS
-    // toe runs up to 2 h ahead and the store uses one up to 2 h from it, so
-    // nothing in use or about to be is refused; a copy weeks old is.
+    // A toe at most this far from the receiver's time, as an ephemeris comes
+    // (addEphemeris, and #1792 onEphemeris). A GPS toe runs up to 2 h ahead
+    // and the store uses one up to 2 h from it, so nothing in use or about to
+    // be is refused; a copy weeks old is.
     static constexpr double kEphMaxOffsetS = 4.0 * 3600.0;
+    // #1792: what an epoch that names a new week drops of what was filed
+    // before: a copy this far off or more (one weeks off, which the store
+    // would take as today's; not one merely hours old).
+    static constexpr double kEphStaleS = 86400.0;
 
     using Clock = int64_t (*)();
 
@@ -122,8 +135,11 @@ public:
     explicit RawGnssMeasStage(const Config& cfg);
     void setClock(Clock c) { clock_ = c; }
 
-    // A broadcast ephemeris (RTCM3 payload): into the store. False if it did
-    // not decode.
+    // A broadcast ephemeris (RTCM3 payload): into the store. False, and
+    // counted bad, if it did not decode, or (#1792) where the last epoch
+    // seen named its week, its toe is more than kEphMaxOffsetS from that
+    // epoch's time (the week RTCM's, of transmission: eph_week_check.h).
+    // What was filed before an epoch named a week is checked at that epoch.
     bool onEphemeris(const uint8_t* payload, size_t len);
     // ... or one a driver decoded itself (the mosaic-G5's SBF navigation
     // blocks): the same from there on. False, and counted bad, if it is not
@@ -144,6 +160,10 @@ public:
     void see(const TimedRawEpoch& e);
     // An epoch that will not be built: its satellites' lock ages only.
     void noteEpoch(const RawEpoch& ep) { builder_.noteEpoch(ep); }
+    // The receiver's climb rate (m/s, up) for the builds begun after it (the
+    // troposphere's rate, RawMeasBuilder::setClimbRate). offer() takes it
+    // from the navigation state itself.
+    void setClimbRate(double v_up_mps) { builder_.setClimbRate(v_up_mps); }
 
     // Build: begin(), then next() until it says done -- max_obs observations
     // a call, as the shadow's own job slices it -- or build() at once. e must
@@ -186,7 +206,21 @@ public:
 #endif
 
 private:
+    GfTrack gf_;   // the geometry-free carrier, satellite by satellite (BuiltEpoch::gf)
+    void file(const gps_eph_t& e);   // into the store, counted where it was new
+    void countSatellites();
     static constexpr int kPrns = 64;    // PRNs a system, 0-63, as the builder keeps them
+    // The systems the stage files, caps and builds: GPS, Galileo, BeiDou and GLONASS (QZSS's slot never
+    // filled: no receiver's epoch carries it). Its per-system masks are by gnss_sys_t.
+    static constexpr int kStageSys = GNSS_SYS_COUNT;
+    bool anyMasked() const
+    {
+        uint64_t m = 0;
+        for (int s = 0; s < kStageSys; ++s)
+            m |= masked_[s];
+        return m != 0;
+    }
+    static bool stageSys(int sys) { return (sys >= GNSS_SYS_GPS && sys <= GNSS_SYS_BDS) || sys == GNSS_SYS_GLO; }
 
     void chooseIono(bool in_flight, BuiltEpoch& out);
     void offerLite(const TimedRawEpoch& e, const ShadowNav& nav, const double r[3], BuiltEpoch& out);
@@ -207,6 +241,7 @@ private:
     ShadowIono       iono_in_ = {};
     bool             have_iono_ = false;
     bool             iono_dirty_ = true; // the builder's model is to be chosen again
+    uint8_t          iono_choices_ = 0;  // how many times it has been (BuiltEpoch::iono_choices)
     bool             use_broadcast_ = false;
     ShadowMeasStats  st_ = {};
     // the cap (sat_cap): the epoch of its picks, being built; the satellites
@@ -215,9 +250,9 @@ private:
     // of those was dropped
     TimedRawEpoch    sel_;
     int              cap_ = 0;           // the cap in use: cfg_.sat_cap, or the governor's (useNavCap)
-    uint64_t         picked_[3] = {};
-    uint64_t         floor_picked_[3] = {};  // of picked_ before the build, the first cfg_.sat_cap (cap_ above it)
-    uint64_t         masked_[3] = {};
+    uint64_t         picked_[kStageSys] = {};
+    uint64_t         floor_picked_[kStageSys] = {};  // of picked_ before the build, the first cfg_.sat_cap (cap_ above it)
+    uint64_t         masked_[kStageSys] = {};
     double           masked_tow_ = 0.0;
     // the cheaper build: each observation's ephemeris as see() looked it up
     // for the epoch offer() builds (by e's observations; by the cap's picks)

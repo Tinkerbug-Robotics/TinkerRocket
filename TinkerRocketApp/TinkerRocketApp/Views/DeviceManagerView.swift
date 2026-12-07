@@ -117,22 +117,26 @@ struct DeviceManagerView: View {
     private var networkFooter: String {
         if !mismatchedDevices.isEmpty {
             let n = mismatchedDevices.count
-            return "\(n) device\(n == 1 ? " is" : "s are") on a different network ID and can't hear the others. Moving them pushes connected devices right away and queues the rest for their next connect."
+            return "\(n) device\(n == 1 ? " is" : "s are") on a different network ID and can't hear the others. Connected ones move now; the rest at their next connect."
         }
         return NetworkCopy.sameNetworkExplainer
-            + " Edits to offline devices are queued and apply automatically the next time each one connects."
+            + " Edits to offline devices apply when they next connect."
     }
 
     // MARK: - Devices
 
     private var devicesSection: some View {
-        Section(header: Text("Devices")) {
-            if store.devices.isEmpty {
-                Text("No devices yet. Scan and connect to a rocket or base station and it will appear here.")
+        // Only the boards that have been set up (linked): a board the app
+        // merely heard report its identity is not one of yours until its
+        // setup sheet is saved (docs/plans/rockets-and-devices.md).
+        let linked = store.devices.filter(\.provisioned)
+        return Section(header: Text("Devices")) {
+            if linked.isEmpty {
+                Text("No devices yet. Connect to a rocket or base station and set it up.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            ForEach(store.devices) { rec in
+            ForEach(linked) { rec in
                 NavigationLink {
                     KnownDeviceDetailView(unitID: rec.unitID, fleet: fleet)
                 } label: {
@@ -206,7 +210,7 @@ struct DeviceManagerView: View {
     struct ConflictBadge: Equatable {
         let text: String
         /// Same rocket ID: the base station cannot tell the two apart and pyro
-        /// commands are blocked.
+        /// testing is blocked.
         let severe: Bool
     }
 
@@ -259,6 +263,33 @@ struct KnownDeviceDetailView: View {
     @State private var showRename = false
     @State private var renameText = ""
     @State private var showForgetConfirm = false
+    @EnvironmentObject private var rockets: RocketProfileStore
+
+    /// The rockets this flight computer has settings in, and the one it flies
+    /// in now (docs/plans/rockets-and-devices.md).
+    private func rocketsSection(_ rec: KnownDevice) -> some View {
+        let current = rockets.rocketOfBoard(rec.unitID)
+        let list = rockets.rockets(containing: rec.unitID)
+        return Section(header: Text("Rockets"),
+                       footer: Text("It flies with its settings from the last rocket it was in. Move it from a rocket's page.")) {
+            if list.isEmpty {
+                Text("Not in a rocket yet. Add it from Rockets, or pick one at its next connect.").foregroundColor(.secondary)
+            }
+            ForEach(list) { r in
+                NavigationLink {
+                    RocketDetailView(rocketId: r.id)
+                } label: {
+                    HStack {
+                        Text(r.name)
+                        Spacer()
+                        if r.id == current {
+                            Text("Flies in it now").font(.caption).foregroundColor(.green)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     private func calibrationRow(_ label: String, _ text: String) -> some View {
         HStack {
@@ -292,7 +323,7 @@ struct KnownDeviceDetailView: View {
 
         return List {
             Section(footer: rec.pendingName != nil
-                    ? Text("Rename to \u{201C}\(rec.pendingName!)\u{201D} is queued — it applies the next time this device connects.")
+                    ? Text("Rename to \u{201C}\(rec.pendingName!)\u{201D} queued for the next connect.")
                     : Text("")) {
                 HStack(spacing: 12) {
                     DeviceTypeIcon(type: rec.deviceType)
@@ -325,6 +356,7 @@ struct KnownDeviceDetailView: View {
             // station, which has no rocket ID to edit.
             if rec.deviceType == .rocket {
                 rocketIDSection(rec, connected: connected)
+                rocketsSection(rec)
             }
 
             networkSection(rec, mismatch: mismatch, connected: connected)
@@ -375,7 +407,7 @@ struct KnownDeviceDetailView: View {
             }
 
             if rec.hasPendingChanges {
-                Section(footer: Text("Queued changes are pushed automatically the next time this device connects.")) {
+                Section(footer: Text("Queued changes are sent when this device next connects.")) {
                     Button {
                         store.clearPending(for: unitID)
                     } label: {
@@ -384,7 +416,7 @@ struct KnownDeviceDetailView: View {
                 }
             }
 
-            Section(footer: Text("The device itself keeps its name and IDs — forgetting only removes it from this app, and it will be treated as new the next time it connects.")) {
+            Section(footer: Text("Removes it from this app only. The device keeps its name and IDs and is set up as new at its next connect.")) {
                 Button(role: .destructive) {
                     showForgetConfirm = true
                 } label: {
@@ -400,8 +432,8 @@ struct KnownDeviceDetailView: View {
             }
         } message: {
             Text(connected
-                 ? "The new name is sent to the device now."
-                 : "The device is offline — the new name applies on its next connect.")
+                 ? "The name is sent to the device now."
+                 : "The device is offline. The name applies at its next connect.")
         }
         .confirmationDialog("Forget \u{201C}\(rec.effectiveName.isEmpty ? rec.unitID : rec.effectiveName)\u{201D}?",
                             isPresented: $showForgetConfirm, titleVisibility: .visible) {
@@ -417,8 +449,8 @@ struct KnownDeviceDetailView: View {
     private func rocketIDSection(_ rec: KnownDevice, connected: Bool) -> some View {
         Section(header: Text("Rocket ID"),
                 footer: Text(connected
-                             ? "Unique ID within your network (1–254). Each rocket needs a different ID."
-                             : "Unique ID within your network (1–254). Changes apply on the next connect.")) {
+                             ? "1–254, unique within your network."
+                             : "1–254, unique within your network. Changes apply at the next connect.")) {
             Stepper {
                 Text(rocketIDLabel(rec))
             } onIncrement: {
@@ -478,7 +510,7 @@ struct KnownDeviceDetailView: View {
         if mismatch {
             return NetworkCopy.deviceMismatchWarning + (connected
                 ? " Tap to sync it now."
-                : " Syncing queues the change for its next connect.")
+                : " Syncing applies at its next connect.")
         }
         return NetworkCopy.sameNetworkExplainer
     }

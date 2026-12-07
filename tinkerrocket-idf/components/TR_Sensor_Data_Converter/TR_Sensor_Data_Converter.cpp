@@ -372,7 +372,7 @@ void SensorConverter::convertMMC5983MAData(const MMC5983MAData& in, MMC5983MADat
 
   // Gauss = centered * (8 / 131072)
   // SI: uT = Gauss * 100
-  static constexpr double UT_PER_COUNT = (8.0 * 100.0) / 131072.0; // 0.006103515625
+  static constexpr double UT_PER_COUNT = MAG_UT_PER_COUNT_MMC5983MA; // 0.006103515625
 
   const double mx = (double)cx * UT_PER_COUNT;
   const double my = (double)cy * UT_PER_COUNT;
@@ -711,6 +711,12 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
     // fitted) and negative noise as 0, and saturates rather than wrapping.
     out.cam_ma   = encodeRailMilliamps(in.cam_current);
     out.servo_ma = encodeRailMilliamps(in.servo_current);
+
+    // v6: the gnss-sdr-dev board's IMU aiding (a SensorHealthState), and
+    // (#1755) an AUTO mounting's pad confirmation (another); the spare bits
+    // stay 0.
+    out.status = (uint8_t)((in.gnss_imu & LORA_SLOW_GNSS_IMU_MASK)
+                         | ((in.mount << LORA_SLOW_MOUNT_SHIFT) & LORA_SLOW_MOUNT_MASK));
 }
 
 void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
@@ -727,6 +733,12 @@ void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
 
     out.cam_current   = (float)in.cam_ma * 0.001f;
     out.servo_current = (float)in.servo_ma * 0.001f;
+
+    // v6. A v5 frame (a rocket from before it) reaches here through
+    // unpackLoRaSlowV5Bytes with the byte 0: no board reported, and no
+    // mounting state; a v6 rocket from before #1755 sends bits 2-3 as 0 too.
+    out.gnss_imu = (uint8_t)(in.status & LORA_SLOW_GNSS_IMU_MASK);
+    out.mount    = (uint8_t)((in.status & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT);
 }
 
 // --- byte-level wrappers -----------------------------------------------------
@@ -756,5 +768,12 @@ void SensorConverter::unpackLoRaSlowBytes(const uint8_t in_bytes[SIZE_OF_LORA_SL
 {
     LoRaSlowData p{};
     memcpy(&p, in_bytes, sizeof(LoRaSlowData));
+    unpackLoRaSlow(p, out);
+}
+
+void SensorConverter::unpackLoRaSlowV5Bytes(const uint8_t in_bytes[SIZE_OF_LORA_SLOW_V5], LoRaDataSI& out)
+{
+    LoRaSlowData p{};   // status stays 0: a v5 frame has none
+    memcpy(&p, in_bytes, SIZE_OF_LORA_SLOW_V5);
     unpackLoRaSlow(p, out);
 }

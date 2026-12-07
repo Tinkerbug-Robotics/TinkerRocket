@@ -314,13 +314,26 @@ public:
     // filter that never gets a fix behaves exactly as before.
     void setMagReference(const float ned_uT[3]);
     bool  getMagReferenceValid() const { return magRefValid_; }
+
+    /// #1788: whether the magnetometer's hard iron is out -- a stored
+    /// calibration applied, or a sensor sim's field -- from the FC each pass.
+    /// With no reference (a start with no pad datum) it is the only test of
+    /// the calibration there is: a sample without one is refused and the
+    /// verdict is cal-suspect, as the raw filter does (#1590). Until it is
+    /// called, a sample is taken as calibrated (the legacy window alone).
+    void setMagCalibration(bool hard_iron_applied, bool sim_field)
+    {
+        magCalKnown_   = true;
+        magCalApplied_ = hard_iron_applied || sim_field;
+    }
     float getMagReferenceTotal_uT() const { return magRefTotal_uT_; }
 
     /// Tolerance on |m| as a fraction of the reference total intensity.
     void setMagMagnitudeTolerance(float frac) { magMagTolFrac_ = frac; }
 
     /// Last |‖m‖ − ‖B_ref‖| in µT, and whether the last sample failed the
-    /// magnitude test.  The FC turns these into the pre-launch mag health
+    /// magnitude test (#1788: with no reference, whether it had no
+    /// calibration, setMagCalibration).  The FC turns these into the pre-launch mag health
     /// state, so an uncalibrated magnetometer is visible on the pad instead of
     /// silently never being fused.
     float getMagMagnitudeError_uT() const { return magMagErr_uT_; }
@@ -866,6 +879,8 @@ private:
     float magMagTolFrac_     = 0.15f;
     float magMagErr_uT_      = 0.0f;
     bool  magCalSuspect_     = false;
+    bool  magCalKnown_       = false;   // #1788: setMagCalibration() has been called
+    bool  magCalApplied_     = false;   //   and the magnetometer's hard iron is out
     uint32_t magFusedCount_    = 0;
     uint32_t magRejectedCount_ = 0;
 

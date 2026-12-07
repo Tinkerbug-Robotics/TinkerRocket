@@ -25,6 +25,7 @@ import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketStorageStats
+import com.tinkerbug.tinkerrocket.protocol.SdrAlignStatus
 import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
 import com.tinkerbug.tinkerrocket.protocol.TelemetryCharMessage
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
@@ -140,6 +141,19 @@ public class DeviceSession(
      * this session does NOT push to [knownDevices] itself — the fleet does.
      */
     private val onIdentity: ((ConfigIdentityMsg, DeviceIdentityPusher) -> Unit)? = null,
+    /**
+     * The rockets the user hid from the dashboard (iOS
+     * `fleet?.hiddenRocketKeys`): voice follows the computer on screen
+     * ([VoiceRocketPolicy]). Wire to [FleetManager.hiddenRocketKeys].
+     */
+    private val hiddenRockets: (() -> Set<RocketKey>)? = null,
+    /**
+     * The phone's broadcast ionosphere (iOS `IonosphereStore.shared`): sent
+     * to the rocket on this link as command 84 when its 0xD0 status shows an
+     * older stored set ([IonosphereOffer]). Wire to [AppContainer]'s one
+     * source; null sends nothing.
+     */
+    private val ionosphere: IonosphereSource? = null,
 ) : DeviceIdentityPusher {
 
     // ── Connection / link state ──────────────────────────────────────────
@@ -149,11 +163,34 @@ public class DeviceSession(
      * DIRECT, not via the [telemetry] StateFlow: a StateFlow dedups equal
      * frames, and burnout detection counts *consecutive unchanged* max-speed
      * frames — conflation would eat exactly the frames it counts. Relay path
-     * feeds only the FOCUSED rocket (#390 — two interleaved flights' callouts
-     * are noise). The app attaches/detaches this on the fleet dispatcher, on
-     * the foreground base station only ([FleetManager.voiceDevice]).
+     * feeds one rocket (#390 — two interleaved flights' callouts are noise):
+     * the one on screen, usually the focused one ([voiceRocketId]). The app
+     * attaches/detaches this on the fleet dispatcher, on the foreground base
+     * station only ([FleetManager.voiceDevice]).
      */
     public var telemetryAnnouncer: TelemetryAnnouncer? = null
+        set(value) {
+            // routeDeviceBindings re-assigns the same announcer on every
+            // pass; only a different one starts with no stream.
+            if (value !== field) voiceStreamRocketId = null
+            field = value
+        }
+
+    /**
+     * The relayed rocket whose frames the announcer was last handed (iOS
+     * `voiceStreamRocketID`). A change is a hand-over
+     * ([TelemetryAnnouncer.followStream]).
+     */
+    public var voiceStreamRocketId: Int? = null
+        private set
+
+    private val _voiceRocketId = MutableStateFlow<Int?>(null)
+    /**
+     * The relayed rocket the callouts follow, as of the last relayed frame:
+     * the computer the dashboard is showing ([VoiceRocketPolicy]; iOS
+     * `BLEDevice.voiceRocketID`). The units bar and section headers mark it.
+     */
+    public val voiceRocketId: StateFlow<Int?> = _voiceRocketId.asStateFlow()
 
     private val _isConnected = MutableStateFlow(false)
     public val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -366,6 +403,19 @@ public class DeviceSession(
      */
     private val _accelCalFrames = MutableSharedFlow<AccelCalStatus>(extraBufferCapacity = 16)
     public val accelCalFrames: SharedFlow<AccelCalStatus> = _accelCalFrames.asSharedFlow()
+
+    /**
+     * The gnss-sdr-dev board's IMU mounting, as the flight computer relays
+     * the board's report (0xD2): once a second on the ground with the board
+     * on J1 and at each change.  Null until the first frame — none comes from
+     * a rocket without the board.  iOS BLEDevice.sdrAlignStatus.
+     */
+    private val _sdrAlignStatus = MutableStateFlow<SdrAlignStatus?>(null)
+    public val sdrAlignStatus: StateFlow<SdrAlignStatus?> = _sdrAlignStatus.asStateFlow()
+
+    /** Every 0xD2 frame, in order: the six-face screen matches its command's answer in them ([BoardAlign.Flow.take]). */
+    private val _sdrAlignFrames = MutableSharedFlow<SdrAlignStatus>(extraBufferCapacity = 16)
+    public val sdrAlignFrames: SharedFlow<SdrAlignStatus> = _sdrAlignFrames.asSharedFlow()
 
     /**
      * #1629: which face the board is on now, from the newest telemetry frame
@@ -651,10 +701,14 @@ public class DeviceSession(
         // over 21, and the rocket on the next connection may have been
         // reflashed.  iOS gets the same from a BLEDevice per connection.
         _padCalStatus.value = null
+        // A new connection is asked again: the rocket may have been
+        // reflashed, or be another one.
+        ionoOfferedDay = 0
         // #1629: the stored offset belongs to the board on THIS link; the
         // next connection may be another board, or this one reflashed.  So
         // does the mounting code the live face hint turns lx/ly/lz with.
         _accelCalStatus.value = null
+        _sdrAlignStatus.value = null
         _calibration.value = BoardCalibration()
         magCalReadUntilMs = 0L
         calibrationRequested = false
@@ -716,6 +770,8 @@ public class DeviceSession(
             }
             is TelemetryCharMessage.ConfigPyro ->
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+            is TelemetryCharMessage.ConfigPyroLim ->
+                _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
             // #915: a malformed frame leaves the group as it was — "not
             // reported" — rather than applying half of it as verified.
             is TelemetryCharMessage.ConfigServo -> msg.extras?.let { e ->
@@ -725,6 +781,10 @@ public class DeviceSession(
             is TelemetryCharMessage.ConfigGuid -> msg.extras?.let { e ->
                 _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
                     .copy(guidanceExtras = e)
+            }
+            is TelemetryCharMessage.ConfigTilt -> msg.tilt?.let { t ->
+                _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
+                    .copy(guidanceTilt = t)
             }
             is TelemetryCharMessage.ConfigRoll -> msg.waypoints?.let { w ->
                 _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
@@ -792,6 +852,9 @@ public class DeviceSession(
             // RemoteRocket.updateTelemetry; the two must not diverge.
             val heardNow = data.dataStatus == TelemetryData.DataStatus.LIVE
             val existing = remoteMap[rid]
+            // This rocket's previous frame: the edge reference if voice hands
+            // over to it on this one.
+            val priorFrame = existing?.telemetry
             remoteMap[rid] = if (existing != null) {
                 // #1650: the relayed name feeds the two-rockets-under-one-ID
                 // check before the copy (iOS RemoteRocket.updateTelemetry).
@@ -843,11 +906,20 @@ public class DeviceSession(
                 // Mirror the latched fix only when non-null — a GPS-less
                 // packet must not blank the marker (#140).
                 if (fix != null) _lastValidRocketFix.value = fix
-                // The relayed JSON carries the full rocket state. Without
-                // this, voice callouts only fire when paired directly to the
-                // rocket, never during a real flight (#138). Focused rocket
-                // only (#390).
-                telemetryAnnouncer?.processTelemetry(data)
+            }
+            // The relayed JSON carries the full rocket state. Without this,
+            // voice callouts only fire when paired directly to the rocket,
+            // never during a real flight (#138). One rocket only (#390), and
+            // that rocket is the one on screen, which is usually but not
+            // always the focused one (VoiceRocketPolicy).
+            val voice = chooseVoiceRocket(now)
+            _voiceRocketId.value = voice
+            val announcer = telemetryAnnouncer
+            if (announcer != null && rid == voice) {
+                val following = voiceStreamRocketId
+                if (following != null && following != rid) announcer.followStream(priorFrame)
+                voiceStreamRocketId = rid
+                announcer.processTelemetry(data)
             }
             // #1061: the sim latch has to see RELAYED frames too. It sat
             // below the `return` above, so on a base-station link it never
@@ -967,13 +1039,21 @@ public class DeviceSession(
                 _sensorCalFrames.tryEmit(msg.status)
                 foldCalibration(BoardCalibration(gyro = msg.status.valid))
             }
-            is FileOpsMessage.PadCal -> _padCalStatus.value = msg.status
+            is FileOpsMessage.PadCal -> {
+                val firstOfConnection = _padCalStatus.value == null
+                _padCalStatus.value = msg.status
+                offerIonosphere(msg.status.ionoGpsDay, firstOfConnection)
+            }
             is FileOpsMessage.AccelCal -> {
                 _accelCalStatus.value = msg.status
                 _accelCalFrames.tryEmit(msg.status)
                 foldCalibration(
                     BoardCalibration(accel = msg.status.stored, highGAligned = msg.status.highG?.stored),
                 )
+            }
+            is FileOpsMessage.SdrAlign -> {
+                _sdrAlignStatus.value = msg.status
+                _sdrAlignFrames.tryEmit(msg.status)
             }
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
@@ -1348,6 +1428,29 @@ public class DeviceSession(
         sessionScope.launch { writeCommand(Commands.setFocusRocket(rocketId)) }
     }
 
+    /** [VoiceRocketPolicy] over this link's roster, focus and the fleet's hidden set. */
+    private fun chooseVoiceRocket(now: Long): Int? {
+        val hidden = hiddenRockets?.invoke() ?: emptySet()
+        val nid = _identity.value.networkId ?: 0
+        val focus = _focusRocketId.value
+        return VoiceRocketPolicy.choose(
+            focus = focus,
+            focusHidden = focus != null && RocketKey(nid, focus) in hidden,
+            focusPinFresh = now < (focusPinGraceUntilMs ?: Long.MIN_VALUE),
+            current = voiceStreamRocketId,
+            rockets = remoteMap.values.map { r ->
+                VoiceRocketPolicy.Candidate(
+                    rocketId = r.rocketId,
+                    hidden = RocketKey(nid, r.rocketId) in hidden,
+                    silentForMs = now - r.lastSeenMs,
+                    state = r.telemetry.state,
+                    landed = r.telemetry.landedFlag,
+                    simulated = r.telemetry.simActive,
+                )
+            },
+        )
+    }
+
     /**
      * #1052: heal a dangling pin? Only when (a) the grace window since the
      * last pin write has passed AND (b) the pinned rocket has not been relayed
@@ -1391,6 +1494,27 @@ public class DeviceSession(
     /** Tighter connection interval for the OTA pump only; always released. */
     public fun requestConnectionPriorityHigh(): Unit = transport.requestConnectionPriorityHigh()
     public fun releaseConnectionPriority(): Unit = transport.releaseConnectionPriority()
+
+    // ── The broadcast ionosphere, on its own (command 84) ────────────────
+
+    /** The GPS day of the set offered on this connection (0: none yet). */
+    private var ionoOfferedDay = 0
+
+    /**
+     * From each 0xD0 frame (iOS `BLEDevice.offerIonosphere`). The first of a
+     * connection also refreshes the phone's set if it is from before today;
+     * a set that lands later goes out with the next frame. No screen and no
+     * calibration: the flight computer stores it on the ground and does
+     * nothing else (iono_offer_policy.h).
+     */
+    private fun offerIonosphere(rocketDay: Int, firstOfConnection: Boolean) {
+        val source = ionosphere ?: return
+        if (firstOfConnection) source.refreshIfStale()
+        val k = IonosphereOffer.setToSend(source.held.value?.klobuchar, rocketDay, ionoOfferedDay)
+            ?: return
+        ionoOfferedDay = k.gpsDay
+        sendCommandFrame(Commands.ionosphere(k))
+    }
 
     /** Fire-and-forget prebuilt `[cmd][payload]` frame (iOS sendRawCommand). */
     public fun sendCommandFrame(frame: ByteArray) {
@@ -1483,6 +1607,35 @@ public class DeviceSession(
         val sf = cfg.loraSF ?: return false
         val cr = cfg.loraCR ?: return false
         sendCommandFrame(Commands.loraConfig(freq, bw, sf, cr, txPowerDbm))
+        return true
+    }
+
+    /**
+     * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
+     * power exactly as the base station reports them. iOS twin:
+     * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only
+     * caller; the user picks the channel there.
+     *
+     * One cmd 10 to the base station is the whole job: the firmware relays it
+     * to every tracked rocket on the OLD channel, switches, listens 5 s for
+     * every rocket it was hearing, and commits or rolls back (#71). So this
+     * returns "sent", not "applied", and there is no local echo; the readback
+     * the base station sends after the commit or the rollback is the truth.
+     *
+     * Refused, without sending, when [loraApplyRefusal] has a reason, and when
+     * the channel's bandwidth would spill outside 902–928 MHz
+     * ([ScanChannelPick.fitsBand]): the screen only offers channels that fit,
+     * but the base station does not range-check cmd 10 itself.
+     */
+    public fun autoApplyFrequency(freqMHz: Float): Boolean {
+        if (loraApplyRefusal() != null) return false
+        val cfg = _rocketConfig.value ?: return false
+        val bw = cfg.loraBwKHz ?: return false
+        val sf = cfg.loraSF ?: return false
+        val cr = cfg.loraCR ?: return false
+        val pwr = cfg.loraTxPower ?: return false
+        if (!ScanChannelPick.fitsBand(freqMHz, bw)) return false
+        sendCommandFrame(Commands.loraConfig(freqMHz, bw, sf, cr, pwr))
         return true
     }
 
@@ -1778,6 +1931,33 @@ public class DeviceSession(
                 pyro4Enabled = channels[3].enabled,
                 pyro4TriggerMode = channels[3].mode,
                 pyro4TriggerValue = channels[3].value,
+                // The ascent settings went in the same frame (its tail).
+                pyro1MaxTiltDeg = channels[0].maxTiltDeg,
+                pyro2MaxTiltDeg = channels[1].maxTiltDeg,
+                pyro3MaxTiltDeg = channels[2].maxTiltDeg,
+                pyro4MaxTiltDeg = channels[3].maxTiltDeg,
+                pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg,
+                pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg,
+                pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg,
+                pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg,
+                pyro1MinHeightM = channels[0].minHeightM,
+                pyro2MinHeightM = channels[1].minHeightM,
+                pyro3MinHeightM = channels[2].minHeightM,
+                pyro4MinHeightM = channels[3].minHeightM,
+                pyro1MinClimbMps = channels[0].minClimbMps,
+                pyro2MinClimbMps = channels[1].minClimbMps,
+                pyro3MinClimbMps = channels[2].minClimbMps,
+                pyro4MinClimbMps = channels[3].minClimbMps,
+                // Delay until predicted tilt as it went on the wire: 0 and 0
+                // for a channel with it off or in a recovery mode.
+                pyro1UntilTiltDeg = channels[0].wireUntilTiltDeg,
+                pyro2UntilTiltDeg = channels[1].wireUntilTiltDeg,
+                pyro3UntilTiltDeg = channels[2].wireUntilTiltDeg,
+                pyro4UntilTiltDeg = channels[3].wireUntilTiltDeg,
+                pyro1UntilMaxDelayS = channels[0].wireUntilMaxMs / 1000f,
+                pyro2UntilMaxDelayS = channels[1].wireUntilMaxMs / 1000f,
+                pyro3UntilMaxDelayS = channels[2].wireUntilMaxMs / 1000f,
+                pyro4UntilMaxDelayS = channels[3].wireUntilMaxMs / 1000f,
             )
         }
     }
@@ -2038,6 +2218,13 @@ public class DeviceSession(
         val w = highG ?: return AccelSixFace.Written(offset, null)
         return AccelSixFace.Written(offset, AccelSixFace.HighGWriteReport(w, applyHighGCal(w).final))
     }
+
+    /**
+     * Command 83: a save, a clear, a restart or a report of the gnss-sdr-dev
+     * board's IMU mounting, with the app's id for it. The answers come as
+     * [sdrAlignFrames], the id echoed ([BoardAlign.Flow]).
+     */
+    public fun sendSdrAlign(op: Int, id: Int): Unit = sendCommandFrame(Commands.sdrAlign(op, id))
 
     private suspend fun awaitAccelCalFrame(frame: ByteArray, timeoutMs: Long): AccelCalStatus? {
         if (!_isConnected.value) return null

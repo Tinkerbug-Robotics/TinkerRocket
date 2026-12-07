@@ -1,0 +1,216 @@
+package com.tinkerbug.tinkerrocket.app
+
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.session.SavedLanding
+import com.tinkerbug.tinkerrocket.session.SavedLandingText
+import com.tinkerbug.tinkerrocket.session.UnitSystem
+import kotlinx.coroutines.delay
+import org.maplibre.android.geometry.LatLng
+
+/**
+ * A one-shot "move the map here" from outside the map (a Saved Landings row).
+ * [nonce] makes a second tap on the same row move it again.
+ */
+data class MapCenterRequest(val lat: Double, val lon: Double, val nonce: Int)
+
+/** Where to walk for [l], as a center request ([SavedLanding.walkTarget]). */
+internal fun centerOn(l: SavedLanding, nonce: Int): MapCenterRequest? =
+    l.walkTarget()?.let { MapCenterRequest(it.first, it.second, nonce) }
+
+/**
+ * The Rocket Map's "Saved Landings" switch, kept across launches (iOS
+ * `@AppStorage("showSavedLandings")`).
+ */
+@Composable
+fun rememberShowSavedLandings(): MutableState<Boolean> {
+    val prefs = LocalContext.current.getSharedPreferences("map_prefs", Context.MODE_PRIVATE)
+    val state = remember { mutableStateOf(prefs.getBoolean("showSavedLandings", false)) }
+    LaunchedEffect(state.value) { prefs.edit().putBoolean("showSavedLandings", state.value).apply() }
+    return state
+}
+
+/**
+ * "Saved Landings" under a map (iOS `SavedLandingsPanel`): a switch that shows
+ * the last three saved landings on the map, and one row per landing that
+ * centers the map on where to walk.
+ */
+@Composable
+fun SavedLandingsPanel(
+    landings: List<SavedLanding>,
+    shown: Boolean,
+    onShownChange: (Boolean) -> Unit,
+    phone: PhoneLocationManager.PhoneFix?,
+    system: UnitSystem,
+    onSelect: (SavedLanding) -> Unit,
+) {
+    val tr = TrTheme.colors
+    // The ages tick; ten seconds is plenty for "12 min ago".
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(shown) {
+        while (shown) {
+            nowMs = System.currentTimeMillis()
+            delay(10_000)
+        }
+    }
+    Surface(tonalElevation = 2.dp) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Saved Landings",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Switch(
+                    checked = shown,
+                    onCheckedChange = onShownChange,
+                    colors = SwitchDefaults.colors(checkedTrackColor = tr.savedLanding),
+                )
+            }
+            if (!shown) return@Column
+            if (landings.isEmpty()) {
+                HorizontalDivider()
+                Text(
+                    "No saved landings yet. The app saves each flight's last position and " +
+                        "landing prediction while it flies.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+                return@Column
+            }
+            landings.forEach { l ->
+                HorizontalDivider()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(l) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        if (l.landed) Icons.Filled.CheckCircle else Icons.Filled.Flag,
+                        contentDescription = if (l.landed) "Landed" else "Link lost in the air",
+                        tint = tr.savedLanding,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(l.rocketName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            SavedLandingText.launchLine(l),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            SavedLandingText.heardLine(l, nowMs, phone?.lat, phone?.lon, system),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        l.prediction?.let {
+                            Text(
+                                "Predicted landing " + SavedLandingText.predictionLine(it, system),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Saved Landings from the home screen: the last three flights' landings on a
+ * map, with no board connected and no signal needed (the pins are on the
+ * phone; a saved USGS area gives the imagery).  Same map and offline-area
+ * routes as the Map tab.
+ */
+@Composable
+fun SavedLandingsScreen(container: AppContainer, onBack: () -> Unit) {
+    var route by remember { mutableStateOf("map") }
+    val landings by container.landingLog.landings.collectAsState()
+    val phone by container.phoneLocation.location.collectAsState()
+    val system by container.units.system.collectAsState()
+    var shown by remember { mutableStateOf(true) }
+    var nonce by remember { mutableStateOf(0) }
+    var center by remember { mutableStateOf(landings.firstOrNull()?.let { centerOn(it, 0) }) }
+
+    when (route) {
+        "map" -> Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("← Back") }
+                Text("Saved Landings", style = MaterialTheme.typography.titleMedium)
+            }
+            Box(Modifier.weight(1f)) {
+                MapScreen(
+                    proxy = container.tileProxy,
+                    session = null,
+                    predictor = null,
+                    phoneLocation = container.phoneLocation,
+                    googleAvailable = container.googleMapsAvailable,
+                    onManageOffline = { route = "offline" },
+                    savedLandings = if (shown) landings else emptyList(),
+                    centerRequest = center,
+                )
+            }
+            SavedLandingsPanel(
+                landings = landings,
+                shown = shown,
+                onShownChange = { shown = it },
+                phone = phone,
+                system = system,
+                onSelect = { l -> centerOn(l, ++nonce)?.let { center = it } },
+            )
+        }
+        "offline" -> OfflineMapsScreen(
+            container = container,
+            onBack = { route = "map" },
+            onAdd = { route = "save" },
+        )
+        else -> SaveAreaScreen(
+            container = container,
+            initialCenter = center?.let { LatLng(it.lat, it.lon) }
+                ?: phone?.let { LatLng(it.lat, it.lon) }
+                ?: LatLng(39.8283, -98.5795),
+            onDone = { route = "offline" },
+        )
+    }
+}

@@ -244,12 +244,11 @@ internal data class MagCalVerifySave(
     /** The line under the button. */
     val footer: String
         get() = when {
-            allGood -> "All checks green — tap Save to commit the cal to flight-computer memory."
+            allGood -> "All checks green. Tap Save to store the calibration."
             enoughPoints ->
-                "Enough points, but a |B| row is not green. Red means the field left Earth's band or " +
-                    "swung widely: something magnetic nearby, or a fit to redo. Save keeps this cal " +
-                    "anyway; Retry verification starts the readings over."
-            else -> "Keep rotating until coverage and samples are green. Save anyway saves now, without the checks."
+                "A |B| row is red: move away from magnetic objects, or re-run the calibration. " +
+                    "Save keeps it anyway; Retry verification starts over."
+            else -> "Keep rotating until coverage and samples are green. Save anyway skips the checks."
         }
 }
 
@@ -268,13 +267,13 @@ private fun IntroSection(
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Magnetometer Hard-Iron Calibration", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Solves for the fixed magnetic offset on the rocket PCB so the " +
-                    "magnetometer reads true Earth field. Run once per board (or " +
-                    "after any hardware change near the mag chip).\n\n" +
-                    "1. Hold the rocket clear of laptops, phones, tools, and steel.\n" +
-                    "2. Tap Start, then tumble the rocket through all orientations — " +
-                    "the coverage grid fills green as the firmware bins fill.\n" +
-                    "3. Tap Compute Fit once most cells are green.",
+                "Removes the board's fixed magnetic offset so the magnetometer reads " +
+                    "Earth's field. Run once per board, and again after hardware changes " +
+                    "near the magnetometer.\n\n" +
+                    "1. Hold the rocket away from laptops, phones, tools, and steel.\n" +
+                    "2. Tap Start, then tumble the rocket through every orientation. " +
+                    "The grid fills green as you go.\n" +
+                    "3. Tap Compute Fit when most cells are green.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -282,7 +281,7 @@ private fun IntroSection(
     }
     if (status?.subType == MagCalSubType.ABORTED) {
         Text(
-            "Previous run cancelled.",
+            "Previous run canceled.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -312,8 +311,7 @@ private fun IntroSection(
         Text(if (status?.subType == MagCalSubType.APPLIED) "Recalibrate" else "Start Calibration")
     }
     Text(
-        "For the calibration to match what the flight computer sees, ensure " +
-            "the rocket is in the flight configuration before calibrating.",
+        "Calibrate with the rocket assembled as it will fly.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -351,9 +349,9 @@ private fun SamplingSection(
     }
     Text(
         when {
-            canFit -> "Ready to fit. Keep rotating to cover remaining cells, or tap Compute Fit."
-            !hasSamples -> "Collecting samples — keep rotating. Need at least ${MagCalConst.MIN_SAMPLES}."
-            else -> "Need at least ${MagCalConst.MIN_COVERAGE_BINS} of 32 cells before the fit can run."
+            canFit -> "Ready. Keep rotating to fill more cells, or tap Compute Fit."
+            !hasSamples -> "Keep rotating: need at least ${MagCalConst.MIN_SAMPLES} samples."
+            else -> "Keep rotating: need at least ${MagCalConst.MIN_COVERAGE_BINS} of 32 cells."
         },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -388,9 +386,8 @@ private fun ReviewSection(
             )
             if (s.centerWarning != MagCalStatus.CenterWarning.OK) {
                 Text(
-                    "Bias is approaching the chip's ±4915 µT OFFSET-register " +
-                        "range — it may not fully subtract. Re-calibrate; if it " +
-                        "persists the board may have unusual magnetics.",
+                    "Offset is near the chip's ±4915 µT limit and may not fully cancel. " +
+                        "Recalibrate; if it persists, the board may have unusual magnetics.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -400,7 +397,7 @@ private fun ReviewSection(
                 // #1093: show the decoded scale, not a hardcoded 0.15 — iOS uses
                 // %.4g of s.utPerLsb, which follows the board's real mag scale.
                 String.format(java.util.Locale.ROOT,
-                    "%.4g µT per LSB. The chip subtracts these from every sample once accepted.",
+                    "%.4g µT per LSB. Subtracted from every sample once accepted.",
                     s.utPerLsb),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -413,8 +410,8 @@ private fun ReviewSection(
             Text("Save and apply (skip verify)")
         }
         Text(
-            "Verify programs the offset into the chip and confirms with a live " +
-                "|B| readout — the recommended path.",
+            "Verify (recommended) loads the offset and checks it with a live |B| readout. " +
+                "Save and apply saves it now, unchecked.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -453,8 +450,8 @@ private fun VerifyingSection(
                 color = if (allGood) tr.statusOk else tr.statusPending,
             )
             Text(
-                "Slowly rotate the rocket through every orientation. Live |B| " +
-                    "should stay between 20 and 70 µT with a tight spread.",
+                "Slowly rotate the rocket through every orientation: nose up, nose down, " +
+                    "sides, and corners. |B| should stay between 20 and 70 µT with a tight spread.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -514,8 +511,8 @@ private fun AppliedSection(status: MagCalStatus?) {
         ) {
             Text("✅ Saved", style = MaterialTheme.typography.headlineSmall, color = tr.statusOk)
             Text(
-                "Calibration written to flight-computer memory.\n" +
-                    "Earth field locked at %.1f µT, residual %.1f µT."
+                "Calibration saved to the flight computer.\n" +
+                    "Earth field %.1f µT, residual %.1f µT."
                         .format(s.fieldRUt, s.residualUt),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -575,16 +572,16 @@ private fun dominantAxis(ax: Float?, ay: Float?, az: Float?): String? {
 
 private fun rejectMessage(code: MagCalRejectCode): String = when (code) {
     MagCalRejectCode.OK -> "Fit accepted"
-    MagCalRejectCode.R_TOO_LOW -> "Fitted field too low (< 20 µT) — likely a bad tumble"
-    MagCalRejectCode.R_TOO_HIGH -> "Fitted field too high (> 80 µT) — magnetic interference?"
-    MagCalRejectCode.HIGH_RESIDUAL -> "Poor sphere fit (high residual) — retry the tumble"
-    MagCalRejectCode.LOW_COVERAGE -> "Not enough orientation coverage — keep tumbling"
-    MagCalRejectCode.VERIFY_FAILED -> "Verification failed"
-    MagCalRejectCode.VERIFY_TOO_HIGH -> "Verify: |B| too high"
-    MagCalRejectCode.VERIFY_TOO_LOW -> "Verify: |B| too low"
-    MagCalRejectCode.VERIFY_RANGE_WIDE -> "Verify: |B| spread too wide"
-    MagCalRejectCode.VERIFY_LOW_COVERAGE -> "Verify: not enough rotation coverage"
-    MagCalRejectCode.VERIFY_FEW_SAMPLES -> "Verify: not enough samples"
+    MagCalRejectCode.R_TOO_LOW -> "Fitted field too low (< 20 µT). Tumble again."
+    MagCalRejectCode.R_TOO_HIGH -> "Fitted field too high (> 80 µT). Move away from magnets and steel."
+    MagCalRejectCode.HIGH_RESIDUAL -> "Poor sphere fit. Tumble again."
+    MagCalRejectCode.LOW_COVERAGE -> "Not enough orientations. Keep tumbling."
+    MagCalRejectCode.VERIFY_FAILED -> "Verify failed"
+    MagCalRejectCode.VERIFY_TOO_HIGH -> "Verify failed: |B| over the 70 µT limit. Move away from interference."
+    MagCalRejectCode.VERIFY_TOO_LOW -> "Verify failed: |B| under the 20 µT limit. Re-run the calibration."
+    MagCalRejectCode.VERIFY_RANGE_WIDE -> "Verify failed: |B| swung more than 25 µT. Re-run the calibration."
+    MagCalRejectCode.VERIFY_LOW_COVERAGE -> "Verify failed: not enough orientations. Keep rotating."
+    MagCalRejectCode.VERIFY_FEW_SAMPLES -> "Verify failed: not enough samples. Verify for longer."
 }
 
 @Composable

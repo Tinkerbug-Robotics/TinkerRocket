@@ -16,17 +16,19 @@
 // a `kicad-cli sch export netlist` of tinker-mantis.kicad_sch, which every
 // circuit description below is traced from.
 //
-// The board in work after it is V11: the #1554 TPS1HC08-Q1 pyro switches, a
-// stretched outline and the #1568 USB connector. As of 2026-10-10 it changes
-// no processor pad, so this map would fit it, but its out computer's fault-trip
-// threshold should not be V10's (#1595). Decide whether V11 gets its own build
-// before it is ordered.
+// The board in work after it is V11 (#1882): the same P-FET pyro channels, a
+// hardware arm trip on the INA230's ALERT, a stretched outline and the #1568
+// USB connector. No P4 pad changed (pad walk of #1882 at 59062bff against
+// tinker-mantis-v10.0.0, 2026-12-06), and U16 is the same 16 MB NOR, so the
+// V11's flight computer runs this V10 image. Its out computer has a build of
+// its own, -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 (#1595): out_computer's
+// board_v10.h. Walk the pads again at the V11's order commit.
 //
 //   P4 GPIO   V9 (board_v9.h)    here (V10)
 //     16      PYRO_ARM           unconnected
 //     33      EXP_12             FC_ARM        <- the arm moved
 //     46      IIS2MDCTR_INT      EXP_12
-//     17      PIEZZO             V_SCAP_ADC    (left undriven, #1409)
+//     17      PIEZZO             V_SCAP_ADC    (ADC input only, #1409)
 //     47/48   IIS2MDC SDA/SCL    MAG_SDA/SCL   (U3 is a QMC5883P now)
 //     28/29,34,37,38             same nets, J3 order reversed (servo block)
 //
@@ -91,10 +93,11 @@ struct board_pins
     //
     // J1 pin 5 (net GNSS_RXD2, GPIO2) is carrier-dependent: a PPS output on the
     // SAM-M10Q carrier, a receiver UART input on the px1105r. board_v9.h has
-    // the full story (#837 item 4). GPIO2 stays unused until firmware can tell
-    // which carrier is fitted.
+    // the full story (#837 item 4). As on the V9, only the auto image's mosaic
+    // driver reads it, once the mosaic is found; nothing drives it.
     static constexpr uint8_t GNSS_RX = 3;   // FC receives; module TXD drives this
     static constexpr uint8_t GNSS_TX = 4;   // FC drives;   module RXD listens here
+    static constexpr int8_t  GNSS_J1_PIN5 = 2;   // net GNSS_RXD2: carrier-dependent, see above
     static constexpr int8_t GNSS_RESET_N = -1;
     static constexpr int8_t GNSS_SAFEBOOT_N = -1;
 
@@ -118,6 +121,25 @@ struct board_pins
     // been built: confirm it on the first article, lying flat at rest, where
     // the field must dip about 65 deg DOWN.
     static constexpr float MAG_ROT_Z_DEG_QMC5883P = 180.0f;
+
+    // --- IMU and MMC5983MA placement (sensor -> board frame) ---
+    // A reading is multiplied by AXIS_SIGN, chip axis by chip axis, as it is
+    // read (SensorCollector::configureAxisSigns), and the converter then turns
+    // it ROT_Z_DEG, CCW about +Z. Every sign is +1 on a board whose parts sit
+    // on the front, so what is logged is what the chip read; only a part on
+    // the back has one (board_m2.h). These were config.h's, one pair for
+    // every board, until the Beetle V2 moved its IMU and magnetometer to the
+    // back.
+    // No MMC5983MA here: its angle is still the one the status query reports.
+    static constexpr float  ISM6HG256_ROT_Z_DEG    = -45.0f;
+    static constexpr int8_t ISM6HG256_AXIS_SIGN[3] = {1, 1, 1};
+    // The gyro's rail flag (config::EKF_SHOCK_GYRO_RAIL_FRAC), a fraction of
+    // the nominal 4000 dps on each chip axis; and no roll through the rail
+    // (the raw filter holds all three axes, as before)
+    static constexpr float  GYRO_RAIL_FRAC         = 0.95f;
+    static constexpr bool   ROLL_THROUGH_RAIL      = false;
+    static constexpr float  MMC5983MA_ROT_Z_DEG    = 180.0f;
+    static constexpr int8_t MMC5983MA_AXIS_SIGN[3] = {1, 1, 1};
 
     // ### Part presence ###
     // U4 is a BMP581, not V9's BMP585. The driver seam is shared (TR_BMP585
@@ -156,9 +178,8 @@ struct board_pins
     // Behind it, a DTC123J (Q5/Q3/Q4/Q6) pulls the gate of a WSD20L50DN33
     // P-FET (U8/U6/U7/U10) whose source is VBAT_CON (not V9's V_CAP, which
     // does not exist here), with a 10 k gate pull-up to VBAT_CON
-    // (R15/R16/R17/R23). V11 replaces each with a TPS1HC08-Q1 current-limited
-    // switch under the same U references, EN fed from the FIRE net through the
-    // same 10 k (#1554). Active-high on both. The designators are NOT in
+    // (R15/R16/R17/R23). The V11 keeps these P-FETs (#1882; its TPS1HC08-Q1
+    // switches were dropped). Active-high. The designators are NOT in
     // channel order:
     //
     //   ch | FIRE net   | P4 pin | driver        | FET    | squib out
@@ -219,9 +240,19 @@ struct board_pins
     //
     // No piezo. GPIO17 is V_SCAP_ADC: R125/R126 (100 k / 100 k) halve the
     // hold-up capacitor voltage onto it, with C143 (100 nF) at the pin.
-    // Nothing reads it yet (#1409) and nothing may drive it.
+    // Nothing may drive it; it is read as an ADC input (below).
     static constexpr uint8_t RED_LED_PIN = 27;    // IND_1
     static constexpr uint8_t BLUE_LED_PIN = 26;   // IND_2
+
+    // ### Hold-up supercap sense (net V_SCAP_ADC, #1409) ###
+    // U17 pad 18 = GPIO17 = ADC1_CH1 (soc/esp32p4 adc_channel.h). R125 from
+    // V_SCAP over R126 to GND, both 100 k, so the pad sees V_SCAP / 2: the
+    // TPS61094 (U47) terminates C130 at 2.5 V, 1.25 V here. Same net, pad and
+    // divider on the V11 (hardware/tinker-mantis on main, netlist 2026-11-12).
+    // Read once a second and sent to the out computer in FcStatusData.scap_mv,
+    // where the #1166 verdict runs (the mini reads its cap on the OC instead).
+    static constexpr int   SCAP_ADC_PIN       = 17;     // V_SCAP_ADC
+    static constexpr float SCAP_DIVIDER_RATIO = 2.0f;   // R125 / R126, 100 k / 100 k
 
     // ### I2C command/config channel to the OutComputer ###
     static constexpr uint8_t ESP_SDA_PIN = 23;  // ESP_SDA (OC GPIO5), R58 5.11 k
@@ -244,13 +275,16 @@ struct board_pins
     // active-high enables with a 100 k pull-down (R82/R87).
     static constexpr int GPS_ACT_PIN = 15;    // GPS_ACT — GNSS rail enable
     static constexpr int SERVO_ACT_PIN = 8;   // SERVO_ACT — servo rail enable
+    // #1768: U28 switches the servo supply (high side), so the FC may cut the
+    // rail in flight with the signal lines held low.
+    static constexpr bool SERVO_ACT_SWITCHES_SUPPLY = true;
 
     // ### Power latch ###
     // As on V9: GPIO5 = P4_EN_HOLD, one anode of D9 (BAV170M); the other anode
     // is the OC's P4_EN_S3 (its GPIO7), and the common cathode POWER_SWITCH is
     // the enable of U30 (TPS22810), whose output V_MCU_SWTCH feeds this
     // processor. R84 (100 k) and C105 (10 uF) hold the enable up for a
-    // fraction of a second after the last driver lets go; board_m1.h has the
+    // fraction of a second after the last driver lets go; board_m2.h has the
     // arithmetic for the same parts.
     //
     // #848: held HIGH with gpio_hold_en while INFLIGHT (pwr_hold_policy.h).

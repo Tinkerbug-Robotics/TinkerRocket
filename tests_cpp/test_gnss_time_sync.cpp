@@ -3,7 +3,7 @@
 // $PQTMPVT a fixed delay after its GPS epoch and sends the rest of its burst
 // behind it; a simulated GNSS poll reads the UART every 27 ms (give or take
 // its scheduling) and backdates the sentence by the bytes behind it, as
-// TR_GNSSReceiverLC86Serial::pollNewPVT does. The MCU crystal runs 30 ppm fast.
+// the Beetle V1's LC86G driver's pollNewPVT did. The MCU crystal runs 30 ppm fast.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -89,18 +89,83 @@ TEST(GnssTimeSync, PlacesGpsTimeOnTheMcuClockWithinAMillisecond)
     EXPECT_EQ(ts.restarts(), 0u);
 }
 
-TEST(GnssTimeSync, AnswersOnlyAfterTenSecondsOfHistory)
+// #1626 T3: the line answers once its seconds span 4 s (Config::min_span_s),
+// not 10 s as it did: after a reboot in flight the filter went without GNSS
+// that long. Each second's lowest sample can sit anywhere in it, so the span
+// is reached 4-6 s after the first sample; a young line is still within a
+// millisecond or so of the samples' true instants.
+TEST(GnssTimeSync, AnswersOnceItsSecondsSpanFourSeconds)
 {
     Receiver rx;
     GnssTimeSync ts = calibrated(rx);
-    rx.feed(ts, rx.gps0, 5.0);
+    rx.feed(ts, rx.gps0, 3.5);
     EXPECT_FALSE(ts.valid());
     int64_t mcu = 0;
     double gps = 0.0;
     EXPECT_FALSE(ts.mcuAt(rx.gps0, mcu));
     EXPECT_FALSE(ts.gpsAt(rx.mcu_at_gps0_us, gps));
-    rx.feed(ts, rx.gps0 + 5.0, 7.0);
-    EXPECT_TRUE(ts.valid());
+    rx.feed(ts, rx.gps0 + 3.5, 2.5);
+    ASSERT_TRUE(ts.valid());
+    for (double gps_at : {rx.gps0 + 5.9, rx.gps0 + 6.5})
+        EXPECT_LT(std::fabs(errorUs(ts, rx, gps_at)), 1500.0) << "at GPS + " << gps_at - rx.gps0;
+}
+
+// A line that answers sooner is the same line once it answers: the span
+// gates only valid(), and the seconds held, the drift and the anchor are
+// the same, so every instant lands where the 10 s line put it.
+TEST(GnssTimeSync, TheShorterSpanChangesOnlyWhenTheLineFirstAnswers)
+{
+    Receiver ra, rb;   // the same stamps for both
+    GnssTimeSync a = calibrated(ra);
+    GnssTimeSync::Config c = a.config();
+    c.min_span_s = 10.0;
+    GnssTimeSync b(c);
+    int both = 0;
+    for (int k = 0; k < 600; ++k)
+    {
+        const double gps = ra.gps0 + k * 0.1;
+        a.addSample(gps, ra.stamp(gps));
+        b.addSample(gps, rb.stamp(gps));
+        if (b.valid())
+        {
+            ASSERT_TRUE(a.valid());
+            int64_t ma = 0, mb = 0;
+            ASSERT_TRUE(a.mcuAt(gps, ma));
+            ASSERT_TRUE(b.mcuAt(gps, mb));
+            EXPECT_EQ(ma, mb) << "at GPS + " << k * 0.1;
+            both++;
+        }
+    }
+    EXPECT_GT(both, 450);
+}
+
+// A receiver time step restarts the history (below); the new one answers
+// again 4-6 s on, not 10.
+TEST(GnssTimeSync, AfterARestartTheLineAnswersAgainWithinSixSeconds)
+{
+    Receiver rx;
+    GnssTimeSync ts = calibrated(rx);
+    rx.feed(ts, rx.gps0, 30.0);
+    int k = 0;
+    for (; k < 60; ++k)
+    {
+        const double true_gps = rx.gps0 + 30.0 + k * 0.1;
+        ts.addSample(true_gps + 2.0, rx.stamp(true_gps));
+        if (ts.restarts() > 0)
+            break;
+    }
+    ASSERT_EQ(ts.restarts(), 1u);
+    EXPECT_FALSE(ts.valid());
+    const double restart_at = 30.0 + k * 0.1;
+    for (int j = 1; j <= 60; ++j)
+    {
+        const double true_gps = rx.gps0 + restart_at + j * 0.1;
+        ts.addSample(true_gps + 2.0, rx.stamp(true_gps));
+    }
+    ASSERT_TRUE(ts.valid());
+    int64_t mcu = 0;
+    ASSERT_TRUE(ts.mcuAt(rx.gps0 + restart_at + 6.0 + 2.0, mcu));
+    EXPECT_LT(std::fabs(static_cast<double>(mcu) - rx.mcuUs(rx.gps0 + restart_at + 6.0)), 1500.0);
 }
 
 TEST(GnssTimeSync, GpsAtInvertsMcuAt)
@@ -269,6 +334,38 @@ TEST(GnssTimeSync, TheLoggedLinePlacesEpochsExactlyAsMcuAt)
     }
 }
 
+TEST(GnssTimeSync, GnssClockGpsAtIsTheLinesGpsAt)
+{
+    // What the flight loop has is the record, not the driver's GnssTimeSync
+    // (the bench's 4002 stamps, main.cpp): GPS time read off each record the
+    // line gives as it moves, over ten minutes, is the line's own gpsAt, and
+    // nothing is read off one before the line is valid.
+    Receiver rx;
+    GnssTimeSync ts = calibrated(rx);
+    int compared = 0;
+    for (int sec = 0; sec < 600; ++sec)
+    {
+        rx.feed(ts, rx.gps0 + sec, 1.0);
+        GnssTimeSync::Snapshot s;
+        ts.snapshot(s);
+        GnssClockData c;
+        lc86::gnssClockRecord(s, 0u, c);
+        for (double ahead : {-0.75, 0.05, 0.5, 2.5})
+        {
+            const int64_t mcu = static_cast<int64_t>(std::llround(rx.mcuUs(rx.gps0 + sec + ahead)));
+            double want = 0.0, got = 0.0;
+            const bool valid = ts.gpsAt(mcu, want);
+            ASSERT_EQ(lc86::gnssClockGpsAt(c, mcu, got), valid) << "second " << sec;
+            if (!valid)
+                continue;
+            EXPECT_NEAR(got, want, 1e-6) << "second " << sec << ", " << ahead << " s on";
+            compared++;
+        }
+    }
+    EXPECT_TRUE(ts.valid());
+    EXPECT_GT(compared, 4 * 580);
+}
+
 TEST(GnssTimeSync, TheLineSeqCountsEachSecondFiledAndEachRestart)
 {
     Receiver rx;
@@ -300,7 +397,7 @@ TEST(GnssTimeSync, TheLineSeqCountsEachSecondFiledAndEachRestart)
     EXPECT_EQ(ts.restarts(), 1u);
     ts.snapshot(s);
     EXPECT_EQ(s.restarts, 1u);
-    EXPECT_FALSE(s.valid);                 // 10 s of history before it answers again
+    EXPECT_FALSE(s.valid);                 // 4 s of history before it answers again
     EXPECT_EQ(s.bins, 1);
     EXPECT_GT(ts.lineSeq(), 30u);
 }
@@ -395,6 +492,30 @@ TEST(GnssTimeSync, APpsLineFollowsAStepLaterOfItsEdges)
     }
     EXPECT_NEAR(ts.driftPpm(), drift_before, 0.5);   // the crystal did not step
     EXPECT_EQ(ts.steps(), 1u);
+}
+
+// #1626 T3: a 1PPS line answers on its fifth edge or sixth. Until the fifth
+// second gives it a provisional drift it runs flat, and parts from the edges
+// by the crystal's drift a second: tens of microseconds at the V9's 16 ppm,
+// and still under half a millisecond at 90 ppm, near the 100 ppm limit.
+TEST(GnssTimeSync, APpsLineAnswersWithinSixEdgesOnTheCrystalsDrift)
+{
+    for (double ppm : {16.0, 90.0})
+    {
+        PpsEdges pps;
+        pps.drift = ppm * 1e-6;
+        GnssTimeSync ts = ppsLine();
+        pps.feed(ts, 0, 6);
+        ASSERT_TRUE(ts.valid()) << ppm << " ppm";
+        const double bar_us = ppm < 50.0 ? 100.0 : 400.0;
+        for (int k = 6; k < 40; ++k)
+        {
+            EXPECT_LT(std::fabs(pps.offUs(ts, k)), bar_us) << ppm << " ppm, second " << k;
+            ts.addSample(pps.gps0 + k, pps.edge(k));
+        }
+        EXPECT_EQ(ts.restarts(), 0u);
+        EXPECT_EQ(ts.steps(), 0u);
+    }
 }
 
 // A step earlier: the envelope takes it after three seconds, but its drift

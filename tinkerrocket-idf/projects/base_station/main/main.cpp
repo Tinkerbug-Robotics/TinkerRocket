@@ -19,6 +19,9 @@
 #include <driver/spi_common.h>
 #include <driver/spi_master.h>
 #include <esp_vfs_fat_nand.h>
+#include <esp_flash.h>              // Tinker-Base V2: the U23 SPI NOR log flash
+#include <esp_flash_spi_init.h>     //   spi_bus_add_flash_device on SPI3_HOST
+#include <wear_levelling.h>         //   FAT on NOR goes through wear levelling
 #include <driver/i2c_master.h>
 #include <esp_adc/adc_oneshot.h>   // #835 item 2: own-battery divider read
 #include <esp_adc/adc_cali.h>
@@ -44,6 +47,7 @@
 #include "bs_tx_slots.h"          // base-station-run transmit slots (three-rocket support)
 #include "bs_collision_watch.h"   // release rockets heard colliding (three-rocket support)
 #include "bs_battery_soc.h"       // voltage-based SoC fallback (#501)
+#include "bs_cell_current.h"      // Tinker-Base V2 INA230 -> cell volts / mA, charge positive
 #include "bs_pack_sense_policy.h"  // flight-pack dividers -> pack / cells (#714)
 #include "bs_download_policy.h"   // nextChunk()/mayEmitChunk() pacing (#380)
 #include "bs_storage_policy.h"    // NAND bring-up retry / demotion policy (#761)
@@ -61,12 +65,25 @@
 #include <TR_MAX17303.h>
 #include <TR_MP2672.h>
 #include <TR_BQ27Z746.h>
+#include <TR_INA230.h>            // Tinker-Base V2 cell-current monitor (U24, board_v5.h)
 #include <RocketComputerTypes.h>
+#include <UplinkAddressPolicy.h>   // #1724: never relay a pyro test to every rocket
 #include <JsonEscape.h>           // #1155 item 4: unit name in the identity readback
 // #1155 item 11: the queue's packet bound and the rocket's receive buffer are
 // the same number, or a command the queue accepts is one the rocket drops.
 static_assert(bs_uplink_queue::kMaxPacket == LORA_UPLINK_MAX_PACKET,
               "bs_uplink_queue::kMaxPacket must equal LORA_UPLINK_MAX_PACKET");
+
+// The Tinker-Base V2 (TR_BS_BOARD=5) boots from the 4 MB inside its
+// ESP32-S3FH4R2. Declaring more is the fatal direction: the bootloader finds
+// less flash than the header claims and stops before any firmware runs, and a
+// 16 MB table would put spiffs at an address that wraps onto the app. The
+// project CMakeLists applies sdkconfig.defaults.flash4mb for board 5; a build
+// dir configured before that (or with another board's flag) keeps its old
+// declaration, because IDF does not re-apply defaults to an existing sdkconfig.
+#if defined(ESP_PLATFORM) && TR_BS_BOARD == 5 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
+#error "Stale sdkconfig: a Tinker-Base V2 (TR_BS_BOARD=5) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb). rm build_v5/sdkconfig && idf.py -B build_v5 -DTR_BS_BOARD=5 build"
+#endif
 
 static const char* TAG = "BS";
 
@@ -147,6 +164,11 @@ static uint32_t lora_low_snr_drops = 0;
 // drifts from the BS default (forced to 0 at boot, see #136).
 static uint32_t lora_netid_mismatch_drops = 0;
 
+// Three-rocket limit: telemetry from a fourth live rocket, turned away whole
+// (no tracker entry, CSV row, BLE forward or focus) so the three followed keep
+// their state. Counted and logged so a missing rocket is attributable.
+static uint32_t lora_tracker_full_drops = 0;
+
 // #150 (Seam B finding): the counter is lifetime-cumulative, so the app's
 // mismatch banner keyed on "drops > 0" never cleared after the link healed.
 // Report drops over BLE only while they are RECENT — the banner then
@@ -183,6 +205,20 @@ static uint32_t last_battery_ms = 0;
 static i2c_master_bus_handle_t i2c_bus = nullptr;
 static TR_MAX17205G fuel_gauge(config::MAX17205_ADDR);
 static TR_BQ27Z746  bq_gauge(config::BQ27Z746_ADDR);
+// Tinker-Base V2 (HAS_CELL_INA230): the INA230 on the cell. Present = it
+// answered and took its configuration at boot. Until its first averaging
+// window completes its registers still hold the power-on zeros, so nothing
+// is taken from it until the conversion-ready flag has been seen once: the
+// board's divider stands in if it has one (BATT_VSENSE_GPIO >= 0), else
+// the cell reads NaN. The V2 has none since 2026-12-02.
+static TR_INA230 cell_ina(config::CELL_INA230_ADDR);
+static bool      cell_ina_present   = false;
+static bool      cell_ina_converted = false;
+static bool      bs_current_from_ina = false;   // this poll's numbers came from the INA230
+// What the cell falls back to when the INA230 cannot be read.
+static constexpr const char* kCellFallback =
+    config::BATT_VSENSE_GPIO >= 0 ? "voltage from the Volt_Read divider, no current"
+                                  : "no divider on this board: no cell voltage or current";
 
 // ==========================================================================
 // SECTION: Peripheral objects and board hardware
@@ -261,6 +297,11 @@ static bool using_external_flash = false;   // V2/V3: FAT on the external SPI fl
 static bool storage_demoted      = false;
 static spi_device_handle_t      s_ext_spi = nullptr;
 static spi_nand_flash_device_t *s_nand    = nullptr;
+// HAS_EXT_NOR (the Tinker-Base V2's U23): the esp_flash chip, the partition
+// registered over the whole of it, and the wear-levelling handle FAT sits on.
+static esp_flash_t*             s_nor      = nullptr;
+static const esp_partition_t*   s_nor_part = nullptr;
+static wl_handle_t              s_nor_wl   = WL_INVALID_HANDLE;
 
 // ==========================================================================
 // SECTION: External flash and FAT mount
@@ -278,11 +319,18 @@ enum : uint8_t
     NAND_STEP_READY     = 3,   // RESET + ready poll (below; not in the driver)
     NAND_STEP_NAND_INIT = 4,   // spi_nand_flash_init_device (probe + FTL attach)
     NAND_STEP_FAT_MOUNT = 5,   // esp_vfs_fat_nand_mount
+    // The external SPI NOR (HAS_EXT_NOR) shares the latches; its own steps.
+    // BUS_INIT and ADD_DEV above apply to it too.
+    NOR_STEP_READY      = 6,   // WIP poll on the raw device, before esp_flash
+    NOR_STEP_FLASH_INIT = 7,   // spi_bus_add_flash_device + esp_flash_init
+    NOR_STEP_PART_REG   = 8,   // esp_partition_register_external
+    NOR_STEP_FAT_MOUNT  = 9,   // esp_vfs_fat_spiflash_mount_rw_wl
 };
 static uint8_t   nand_fail_step = NAND_STEP_NONE;  // step that failed on the LAST attempt
 static esp_err_t nand_fail_err  = ESP_OK;          // its error code
 static uint8_t   nand_attempts  = 0;               // attempts actually made
 static uint8_t   nand_mfr_id    = 0x00;            // raw byte from the 9Fh pre-probe
+static uint32_t  nor_jedec_id   = 0;               // NOR: raw 3-byte 9Fh pre-probe (expect 0xC84018)
 
 static const char* nandStepName(uint8_t step)
 {
@@ -293,6 +341,10 @@ static const char* nandStepName(uint8_t step)
         case NAND_STEP_READY:     return "NAND reset/ready poll";
         case NAND_STEP_NAND_INIT: return "spi_nand_flash_init_device";
         case NAND_STEP_FAT_MOUNT: return "esp_vfs_fat_nand_mount";
+        case NOR_STEP_READY:      return "NOR WIP poll";
+        case NOR_STEP_FLASH_INIT: return "esp_flash_init";
+        case NOR_STEP_PART_REG:   return "esp_partition_register_external";
+        case NOR_STEP_FAT_MOUNT:  return "esp_vfs_fat_spiflash_mount_rw_wl";
         default:                  return "none";
     }
 }
@@ -556,6 +608,207 @@ static esp_err_t mountExternalFlashFat()
              config::NAND_MOUNT_ATTEMPTS, nandStepName(nand_fail_step), (int)nand_fail_err);
     return e;
 }
+
+// ── External SPI NOR (HAS_EXT_NOR: the Tinker-Base V2's U23) ─────────
+//
+// A GD25Q128E (16 MB) on SPI3_HOST, 1-bit (/WP and /HOLD are pulled up, not
+// wired to the MCU). esp_flash drives the chip; the whole of it is registered
+// as one external data/fat partition; FAT mounts on it through wear levelling
+// (a NOR has no FTL of its own, and FAT rewrites its table and directory
+// sectors on every commit); and the result is /extflash, the NAND's mount
+// point, so everything downstream of the mount is the same code.
+//
+// The bring-up mirrors the NAND's (#761): bounded attempts, each torn back
+// down to a cold bus, format only on the last, the last on the fallback clock.
+static constexpr uint8_t NOR_CMD_RDSR    = 0x05;
+static constexpr uint8_t NOR_CMD_READ_ID = 0x9F;
+static constexpr uint8_t NOR_SR_WIP      = 0x01;   // write/erase in progress
+
+// Wait out an erase or program the chip may still be running: a reset of the
+// MCU alone (the one that follows a flash, a watchdog, a panic) leaves U23
+// powered and can land mid-erase. A NOR ignores
+// everything but RDSR while WIP is set, so esp_flash's first command (READ ID)
+// would read nothing and fail the probe. Waiting lets the erase finish rather
+// than aborting it with a software reset, which would leave a half-erased
+// sector under the wear-levelling layer.
+static esp_err_t norWaitReady()
+{
+    const uint32_t deadline = millis() + config::NOR_READY_TIMEOUT_MS;
+    for (;;)
+    {
+        uint8_t sr = 0xFF;
+        esp_err_t e = nandRawCmd(NOR_CMD_RDSR, 0, 0, &sr, 1);   // raw half-duplex command, no address
+        if (e != ESP_OK) return e;
+        if ((sr & NOR_SR_WIP) == 0) return ESP_OK;
+        if ((int32_t)(millis() - deadline) >= 0) return ESP_ERR_TIMEOUT;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+// Undo whatever this attempt set up, in reverse order. The FAT/WL mount cleans
+// up after itself when it fails, so it never needs undoing here.
+static void tearDownExtNor(bool bus_up)
+{
+    if (s_nor_part) { esp_partition_deregister_external(s_nor_part); s_nor_part = nullptr; }
+    if (s_nor)      { spi_bus_remove_flash_device(s_nor);            s_nor      = nullptr; }
+    if (s_ext_spi)  { spi_bus_remove_device(s_ext_spi);              s_ext_spi  = nullptr; }
+    if (bus_up) spi_bus_free(SPI3_HOST);
+}
+
+static esp_err_t mountExternalNorFatAttempt(uint8_t attempt, uint32_t clock_hz, bool allow_format)
+{
+    const uint8_t attempts  = config::NAND_MOUNT_ATTEMPTS;
+    const int     clock_mhz = (int)(clock_hz / 1000000);
+
+    spi_bus_config_t buscfg = {};
+    buscfg.mosi_io_num   = config::FLASH_MOSI;
+    buscfg.miso_io_num   = config::FLASH_MISO;
+    buscfg.sclk_io_num   = config::FLASH_SCK;
+    buscfg.quadwp_io_num = -1;   // pulled up on the board (R59), not on the MCU
+    buscfg.quadhd_io_num = -1;   // R60, likewise
+    esp_err_t e = spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH_AUTO);
+    if (e != ESP_OK)
+    {
+        ESP_LOGW(TAG, "ext-NOR [%u/%u] SPI bus init failed (0x%x)", attempt, attempts, (int)e);
+        nand_fail_step = NAND_STEP_BUS_INIT; nand_fail_err = e;
+        if (e == ESP_ERR_INVALID_STATE) spi_bus_free(SPI3_HOST);   // see the NAND path
+        return e;
+    }
+
+    // A plain device first, for the WIP poll and the raw ID; esp_flash gets the
+    // bus once the chip is idle. Same CS, so the two never coexist.
+    spi_device_interface_config_t devcfg = {};
+    devcfg.clock_speed_hz = clock_mhz * 1000 * 1000;
+    devcfg.mode           = 0;
+    devcfg.spics_io_num   = config::FLASH_CS;
+    devcfg.queue_size     = 1;
+    devcfg.flags          = SPI_DEVICE_HALFDUPLEX;
+    e = spi_bus_add_device(SPI3_HOST, &devcfg, &s_ext_spi);
+    if (e != ESP_OK)
+    {
+        ESP_LOGW(TAG, "ext-NOR [%u/%u] add raw SPI device failed (0x%x)", attempt, attempts, (int)e);
+        nand_fail_step = NAND_STEP_ADD_DEV; nand_fail_err = e;
+        tearDownExtNor(true);
+        return e;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(config::NAND_SETTLE_MS));
+    e = norWaitReady();
+    // The raw ID goes to the log either way: C8 40 18 is the GD25Q128E, and
+    // 00 00 00 / FF FF FF is a floating MISO (absent or unpowered chip, or a
+    // CS/MISO fault), which needs a different fix from a wrong part.
+    uint8_t id[3] = {0, 0, 0};
+    if (e == ESP_OK) nandRawCmd(NOR_CMD_READ_ID, 0, 0, id, 3);
+    nor_jedec_id = ((uint32_t)id[0] << 16) | ((uint32_t)id[1] << 8) | id[2];
+    spi_bus_remove_device(s_ext_spi);
+    s_ext_spi = nullptr;
+    if (e != ESP_OK)
+    {
+        ESP_LOGW(TAG, "ext-NOR [%u/%u] WIP poll failed (0x%x)%s", attempt, attempts, (int)e,
+                 e == ESP_ERR_TIMEOUT ? " -- busy past the longest sector erase (absent, unpowered or wedged)" : "");
+        nand_fail_step = NOR_STEP_READY; nand_fail_err = e;
+        tearDownExtNor(true);
+        return e;
+    }
+
+    esp_flash_spi_device_config_t fcfg = {};
+    fcfg.host_id        = SPI3_HOST;
+    fcfg.cs_io_num      = config::FLASH_CS;
+    fcfg.io_mode        = SPI_FLASH_FASTRD;   // 1-bit, 0Bh with a dummy byte
+    fcfg.input_delay_ns = 0;                   // unknown; 0 is the documented default
+    fcfg.cs_id          = 0;                   // ignored off SPI1
+    fcfg.freq_mhz       = clock_mhz;
+    e = spi_bus_add_flash_device(&s_nor, &fcfg);
+    if (e == ESP_OK) e = esp_flash_init(s_nor);
+    if (e != ESP_OK)
+    {
+        ESP_LOGW(TAG, "ext-NOR [%u/%u] esp_flash init failed (0x%x) -- raw JEDEC id 0x%06lx, expected 0xc84018",
+                 attempt, attempts, (int)e, (unsigned long)nor_jedec_id);
+        nand_fail_step = NOR_STEP_FLASH_INIT; nand_fail_err = e;
+        tearDownExtNor(true);
+        return e;
+    }
+
+    uint32_t size = 0, id_read = 0;
+    esp_flash_get_size(s_nor, &size);
+    esp_flash_read_id(s_nor, &id_read);
+    ESP_LOGI(TAG, "SPI NOR up [%u/%u]: JEDEC 0x%06lx, %lu MB @ %d MHz",
+             attempt, attempts, (unsigned long)id_read,
+             (unsigned long)(size / (1024 * 1024)), clock_mhz);
+    if (size != config::NOR_EXPECTED_BYTES)
+        ESP_LOGW(TAG, "ext-NOR: chip reports %lu bytes, U23 is %lu -- mounting what the chip reports",
+                 (unsigned long)size, (unsigned long)config::NOR_EXPECTED_BYTES);
+
+    e = esp_partition_register_external(s_nor, 0, size, config::NOR_PARTITION_LABEL,
+                                        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT,
+                                        &s_nor_part);
+    if (e != ESP_OK)
+    {
+        ESP_LOGW(TAG, "ext-NOR [%u/%u] partition register failed (0x%x)", attempt, attempts, (int)e);
+        nand_fail_step = NOR_STEP_PART_REG; nand_fail_err = e;
+        s_nor_part = nullptr;
+        tearDownExtNor(true);
+        return e;
+    }
+
+    esp_vfs_fat_mount_config_t mcfg = {};
+    mcfg.format_if_mount_failed = allow_format;
+    mcfg.max_files              = 5;
+    mcfg.allocation_unit_size   = CONFIG_WL_SECTOR_SIZE;   // one cluster per erase sector
+    e = esp_vfs_fat_spiflash_mount_rw_wl("/extflash", config::NOR_PARTITION_LABEL, &mcfg, &s_nor_wl);
+    if (e != ESP_OK)
+    {
+        ESP_LOGW(TAG, "ext-NOR [%u/%u] FAT mount failed (0x%x)%s", attempt, attempts, (int)e,
+                 allow_format ? "" : " -- format withheld until the final attempt");
+        nand_fail_step = NOR_STEP_FAT_MOUNT; nand_fail_err = e;
+        s_nor_wl = WL_INVALID_HANDLE;
+        tearDownExtNor(true);
+        return e;
+    }
+
+    SD_MOUNT_POINT = "/extflash";
+    using_external_flash = true;
+    ESP_LOGI(TAG, "External NOR FAT mounted at %s (wear-levelled, %d KB sectors)",
+             SD_MOUNT_POINT, CONFIG_WL_SECTOR_SIZE / 1024);
+    return ESP_OK;
+}
+
+static esp_err_t mountExternalNorFat()
+{
+    esp_err_t e = ESP_FAIL;
+    for (uint8_t attempt = 1; attempt <= config::NAND_MOUNT_ATTEMPTS; ++attempt)
+    {
+        const auto plan = bs_storage_policy::planAttempt(
+            attempt, config::NAND_MOUNT_ATTEMPTS,
+            config::NOR_CLOCK_HZ, config::NOR_CLOCK_FALLBACK_HZ);
+
+        nand_attempts = attempt;
+        e = mountExternalNorFatAttempt(attempt, plan.clock_hz, plan.allow_format);
+        if (e == ESP_OK)
+        {
+            if (attempt > 1)
+                ESP_LOGW(TAG, "SPI NOR came up on attempt %u/%u (last failure: %s, 0x%x)%s",
+                         attempt, config::NAND_MOUNT_ATTEMPTS,
+                         nandStepName(nand_fail_step), (int)nand_fail_err,
+                         plan.clock_hz != config::NOR_CLOCK_HZ ? " -- on the reduced bring-up clock" : "");
+            return ESP_OK;
+        }
+        if (!plan.is_last) vTaskDelay(pdMS_TO_TICKS(config::NAND_MOUNT_RETRY_DELAY_MS));
+    }
+
+    ESP_LOGE(TAG, "SPI NOR bring-up failed on all %u attempts; last failing step: %s (0x%x)",
+             config::NAND_MOUNT_ATTEMPTS, nandStepName(nand_fail_step), (int)nand_fail_err);
+    return e;
+}
+
+// What the log is on, for the log lines. The storage frame's `backend` says
+// 2 for either external flash: the apps know 0/1/2 only.
+static const char* storageBackendName()
+{
+    if (using_internal_flash) return "Internal flash";
+    if (using_external_flash) return config::HAS_EXT_NOR ? "External NOR" : "External NAND";
+    return "SD card";
+}
 static const char* SPIFFS_PARTITION_LABEL = "spiffs";
 
 // CSV logging state
@@ -804,8 +1057,10 @@ static uint32_t hop_mode_resync_count_     = 0;
 static constexpr uint32_t HOP_DISABLE_DRAIN_MAX_MS = 1500;
 static uint32_t hop_disable_drain_deadline_ms = 0;
 
-// Per-rocket tracker (replaces single last_decoded for multi-rocket support)
-static constexpr int MAX_TRACKED_ROCKETS = 4;
+// Per-rocket tracker (replaces single last_decoded for multi-rocket support).
+// One rocket per transmit slot: a fourth would have no slot and collide with
+// the others, so it is turned away instead (findOrAllocRocket).
+static constexpr int MAX_TRACKED_ROCKETS = LORA_TX_SLOT_COUNT;   // 3
 
 // ==========================================================================
 // SECTION: Multi-rocket tracker
@@ -933,35 +1188,42 @@ static void claimTrackerSlot(int i, uint8_t rid)
     tracked_rockets[i].last_seen_ms = millis();
 }
 
+static void buildRocketViews(bs_log_policy::RocketView out[MAX_TRACKED_ROCKETS]);
+
+/// The tracker entry a rocket not yet followed may take, or -1 when all three
+/// hold live rockets (bs_log_policy::replaceableIndex has the rule).
+static int replaceableTrackerSlot(uint32_t now_ms)
+{
+    bs_log_policy::RocketView views[MAX_TRACKED_ROCKETS];
+    buildRocketViews(views);
+    return bs_log_policy::replaceableIndex(views, MAX_TRACKED_ROCKETS, now_ms,
+                                           config::TRACKER_REPLACE_QUIET_MS,
+                                           config::LOG_INFLIGHT_SAFETY_MS);
+}
+
+/// May a packet from `rid` be followed? Yes if it is followed already or the
+/// tracker has an entry it may take; no for a fourth live rocket.
+static bool trackerAdmits(uint8_t rid)
+{
+    return slotOfRid(rid) >= 0 || replaceableTrackerSlot(millis()) >= 0;
+}
+
 /// Find or allocate a tracker slot for a given rocket_id.
-/// Returns index, or -1 if all slots full.
+/// Returns index, or -1 when the tracker is full of live rockets: the
+/// newcomer is turned away rather than a followed rocket evicted.
 static int findOrAllocRocket(uint8_t rid) {
-    int free_slot = -1;
-    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++) {
-        if (tracked_rockets[i].active && tracked_rockets[i].rocket_id == rid)
-            return i;
-        if (!tracked_rockets[i].active && free_slot < 0)
-            free_slot = i;
+    const int have = slotOfRid(rid);
+    if (have >= 0) return have;
+    const int idx = replaceableTrackerSlot(millis());
+    if (idx < 0) return -1;
+    if (tracked_rockets[idx].active) {
+        ESP_LOGW(TAG, "[RX] Tracker full: rocket %u (silent %lu s) replaced by rocket %u",
+                 (unsigned)tracked_rockets[idx].rocket_id,
+                 (unsigned long)((millis() - tracked_rockets[idx].last_seen_ms) / 1000),
+                 (unsigned)rid);
     }
-    if (free_slot >= 0) {
-        claimTrackerSlot(free_slot, rid);
-        return free_slot;
-    }
-    // All slots full — evict oldest.
-    //
-    // #902: this compared the absolute millis() timestamps with a raw `<`,
-    // which is not wrap-safe.  ~49.7 days after boot millis() wraps to 0, and
-    // for the whole window after that the FRESHEST rocket (a small post-wrap
-    // value) compares as the oldest and gets evicted, while a rocket last
-    // heard days ago (a huge pre-wrap value) is kept.  Compare AGE instead —
-    // `now - then` is correct across the wrap, which is the rule
-    // bs_log_policy.h already documents for exactly this reason.
-    const int oldest_idx = bs_log_policy::evictOldestIndex(
-        tracked_rockets, MAX_TRACKED_ROCKETS, millis());
-    ESP_LOGW(TAG, "[RX] Tracker full: rocket %u evicted for rocket %u",
-             (unsigned)tracked_rockets[oldest_idx].rocket_id, (unsigned)rid);
-    claimTrackerSlot(oldest_idx, rid);
-    return oldest_idx;
+    claimTrackerSlot(idx, rid);
+    return idx;
 }
 
 // Snapshot the tracked slots for the aggregate log-close / freq-lock
@@ -1223,6 +1485,82 @@ static void initSenseAdc()
 // Returns the cell terminal voltage, or NaN if it cannot be measured.
 static float readBatteryVolts() { return readAdcSense(batt_sense); }
 
+// ── Cell current via the INA230 (Tinker-Base V2, board_v5.h) ─────────
+//
+// Averaging: 1024 samples of a 1.1 ms shunt conversion and a 1.1 ms bus
+// conversion is one result every 2.25 s, just longer than the 2 s battery
+// poll, so every poll reads the mean over the whole interval rather than
+// whichever LoRa transmit burst a short window happened to catch. The current
+// the operator wants is the mean one, the one that empties the cell.
+static constexpr INA230_Avg      CELL_INA230_AVG = INA230_Avg::AVG_1024;
+static constexpr INA230_ConvTime CELL_INA230_CT  = INA230_ConvTime::CT_1100us;
+static constexpr uint16_t INA230_MASK_CVRF = 1u << 3;   // Mask/Enable: conversion ready
+
+// Bring the INA230 up on the bus main.cpp just created. Any failure leaves
+// cell_ina_present false, and updateBattery() falls back (kCellFallback).
+static void initCellIna230()
+{
+    if (i2c_master_probe(i2c_bus, config::CELL_INA230_ADDR, 50 /* ms */) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "[BATT] No INA230 at 0x%02X on the cell — %s",
+                 config::CELL_INA230_ADDR, kCellFallback);
+        return;
+    }
+
+    uint16_t cal_read = 0;
+    const bool ok =
+        cell_ina.begin(i2c_bus, config::I2C_FREQ_HZ) == TR_INA230_OK &&
+        cell_ina.reset() == TR_INA230_OK &&
+        cell_ina.setConfiguration(CELL_INA230_AVG, CELL_INA230_CT, CELL_INA230_CT,
+                                  INA230_Mode::SHUNT_BUS_CONTINUOUS) == TR_INA230_OK &&
+        cell_ina.calibrate(config::CELL_INA230_SHUNT_OHM,
+                           config::CELL_INA230_CURRENT_LSB_A) == TR_INA230_OK &&
+        cell_ina.readRegister(INA230_Reg::CALIBRATION, &cal_read) == TR_INA230_OK;
+
+    // calibrate() returns OK on the write; read it back, because a CAL that
+    // did not land reads as a confident 0 mA rather than as a fault.
+    uint16_t cal_want = 0;
+    (void)tr_ina230::computeCalibration(config::CELL_INA230_SHUNT_OHM,
+                                        config::CELL_INA230_CURRENT_LSB_A, cal_want);
+    if (!ok || cal_read != cal_want)
+    {
+        ESP_LOGW(TAG, "[BATT] INA230 at 0x%02X answered but did not configure (CAL 0x%04X, want 0x%04X) — %s",
+                 config::CELL_INA230_ADDR, cal_read, cal_want, kCellFallback);
+        return;
+    }
+
+    cell_ina_present = true;
+    ESP_LOGI(TAG, "[BATT] INA230 on the cell at 0x%02X: %.0f mOhm shunt, %.3f mA/bit, CAL %u, "
+                  "one result per %.2f s; current reads + charging / - discharging",
+             config::CELL_INA230_ADDR, (double)(config::CELL_INA230_SHUNT_OHM * 1000.0f),
+             (double)(config::CELL_INA230_CURRENT_LSB_A * 1000.0f), (unsigned)cal_read,
+             1024.0 * 2.0 * 1.1e-3);
+}
+
+enum class CellInaRead { Ok, NotReady, Failed };
+
+// One reading, in the base station's convention (bs_cell_current.h): the
+// cell's own terminal volts and its current in mA, positive when charging.
+static CellInaRead readCellIna230(float& cell_v, float& current_ma)
+{
+    if (!cell_ina_converted)
+    {
+        uint16_t me = 0;
+        if (cell_ina.readMaskEnable(&me) != TR_INA230_OK) return CellInaRead::Failed;
+        if (!(me & INA230_MASK_CVRF)) return CellInaRead::NotReady;   // still the power-on zeros
+        cell_ina_converted = true;
+    }
+    float bus_v = NAN, shunt_mv = NAN, current_a = NAN;
+    if (cell_ina.readBusVoltage_V(&bus_v)        != TR_INA230_OK ||
+        cell_ina.readShuntVoltage_mV(&shunt_mv)  != TR_INA230_OK ||
+        cell_ina.readCurrent_A(&current_a)       != TR_INA230_OK)
+        return CellInaRead::Failed;
+    const bs_cell_current::Reading r = bs_cell_current::fromIna230(bus_v, shunt_mv, current_a);
+    cell_v     = r.cell_v;
+    current_ma = r.current_ma;
+    return CellInaRead::Ok;
+}
+
 // #714: the external 2S flight pack on J4 — PosADC for the whole pack, MidADC
 // for cell 1. What the two pins mean (presence floor, the cell split, a mid
 // tap that is not a cell) is bs_pack_sense, host-tested; this reads them and
@@ -1259,16 +1597,51 @@ static void updateBattery()
     // run the ADC path on the gauged boards too.
     if constexpr (!config::HAS_FUEL_GAUGE)
     {
-        // No gauge on this board — the divider is the only source (#835 item 2).
-        bs_voltage = readBatteryVolts();
+        // No gauge on this board. The Tinker-Base V2 has an INA230 on the cell
+        // and reads it first; when it is absent, has not finished its first
+        // averaging window, or stops answering, the divider is the source on a
+        // board that has one, as on every other gauge-less board (#835 item 2).
+        // The V2 has none (2026-12-02): readBatteryVolts() is NaN there, and so
+        // is the cell until the INA230 answers.
+        CellInaRead ina = CellInaRead::Failed;
+        float ina_v = NAN, ina_ma = NAN;
+        if (cell_ina_present) ina = readCellIna230(ina_v, ina_ma);
+
+        bs_current_from_ina = (ina == CellInaRead::Ok);
+        if (bs_current_from_ina) {
+            bs_voltage = ina_v;
+            bs_current = ina_ma;
+        } else {
+            bs_voltage = readBatteryVolts();
+            bs_current = NAN;   // a divider has no current; NaN with no divider too
+        }
+
+        // Say it when the INA230 drops out or comes back, not every poll. The
+        // wait for its first window is not a fault and says nothing.
+        if (cell_ina_present && ina != CellInaRead::NotReady) {
+            static int last_ok = -1;
+            const int now_ok = bs_current_from_ina ? 1 : 0;
+            if (now_ok != last_ok) {
+                if (now_ok)
+                    ESP_LOGI(TAG, "[BATT] cell from the INA230: %.3f V, %+.0f mA",
+                             (double)bs_voltage, (double)bs_current);
+                else
+                    ESP_LOGW(TAG, "[BATT] INA230 read failed — %s", kCellFallback);
+                last_ok = now_ok;
+            }
+        }
+
         if (isnan(bs_voltage)) {
             bs_soc           = NAN;
             bs_soc_estimated = false;
         } else {
             // 1S: BT2 is a single 18650 on a BQ21040 linear charger, so the
-            // estimator's per-cell curve applies directly. No current sense
-            // on this path, so no IR compensation — pass 0.
-            bs_soc           = bq_soc_estimator.update(bs_voltage, 1, 0.0f, 0.0f);
+            // estimator's per-cell curve applies directly. The current is
+            // passed in the estimator's own convention (+ = charging), but
+            // BATTERY_INTERNAL_R_OHM is 0, so it does not compensate yet.
+            bs_soc           = bq_soc_estimator.update(bs_voltage, 1,
+                                                       isnan(bs_current) ? 0.0f : bs_current,
+                                                       config::BATTERY_INTERNAL_R_OHM);
             bs_soc_estimated = true;
         }
         return;
@@ -1772,7 +2145,7 @@ static void logLoRaPacket(const uint8_t* frame, size_t frame_len,
         if (total > 0 && used > (total * 9 / 10))
         {
             ESP_LOGW(TAG, "[LOG] %s nearly full! %llu/%llu bytes (%.0f%%)",
-                     using_internal_flash ? "Internal flash" : using_external_flash ? "External NAND" : "SD card",
+                     storageBackendName(),
                      (unsigned long long)used, (unsigned long long)total,
                      (double)used * 100.0 / (double)total);
         }
@@ -2217,6 +2590,12 @@ static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
     // distinguishable, on a relayed one they do not.
     out.cam_current   = lora.cam_current;
     out.servo_current = lora.servo_current;
+    // v6: the gnss-sdr-dev board's IMU aiding, from the SLOW frame (every 3 s;
+    // 0 from a v5 rocket or one without the board: "gi" not sent).
+    out.gnss_imu = lora.gnss_imu;
+    // #1755: an AUTO mounting's pad confirmation, bits 2-3 of the same byte
+    // (0 from a rocket without it, a manual code or off the pad: "mo" not sent).
+    out.mount = lora.mount;
 
     // GPS (pre-computed lat/lon)
     out.latitude = lat_deg;
@@ -2525,6 +2904,14 @@ static void printStats()
                  (double)bs_voltage, (double)bs_soc,
                  bs_soc_estimated ? "est from voltage" : "gauge",
                  (double)bs_current, (double)bs_temperature);
+    }
+    else if (config::HAS_CELL_INA230)
+    {
+        // Tinker-Base V2: + is charging, - is the base station running on the cell.
+        ESP_LOGI(TAG, "[BATT] %.3f V | %.0f%% SoC (est from voltage) | %+.0f mA | from %s",
+                 (double)bs_voltage, (double)bs_soc, (double)bs_current,
+                 bs_current_from_ina ? "INA230"
+                                     : (config::BATT_VSENSE_GPIO >= 0 ? "Volt_Read divider" : "nothing (no INA230 reading)"));
     }
 
     // Hop diagnostics (#105).  hop_active=Y/N is the live link state; the
@@ -2938,7 +3325,9 @@ static constexpr uint32_t TXN_VERIFY_WINDOW_MS = 5000;  // Listen 5 s on NEW
 static constexpr uint32_t TXN_MAX_RELAY_MS     = 3000;  // Upper bound on relay phase
 
 /// Begin a transactional LoRa reconfigure.  Returns false (and leaves the
-/// BS config unchanged, BLE readback sent) if the preconditions fail.
+/// BS config unchanged, BLE readback sent) if the preconditions fail: the
+/// frequency is locked for flight, hopping is active, a transaction is already
+/// running, or the new channel does not fit inside the ISM band.
 static bool startLoRaTransaction(float new_freq, float new_bw,
                                  uint8_t new_sf, uint8_t new_cr, int8_t new_pwr)
 {
@@ -2957,6 +3346,22 @@ static bool startLoRaTransaction(float new_freq, float new_bw,
     if (lora_txn_state != LoRaTxnState::IDLE)
     {
         ESP_LOGW(TAG, "[TXN] Refused: transaction already in progress");
+        sendCurrentConfig();
+        return false;
+    }
+    if (!loraChannelInIsmBand(new_freq, new_bw))
+    {
+        // A BLE cmd 10 carries any float, and nothing downstream stopped one.
+        // The out computer refuses only outside its 850-930 MHz matching
+        // network, so e.g. 902.000 MHz at BW250 (half the channel below 902
+        // MHz) was relayed, applied by every rocket and committed to NVS on
+        // both ends. Outside 850-930 the rocket refused, and this radio still
+        // retuned and listened off-band for the verify window before rolling
+        // back. Refuse before the relay goes out; the readback snaps the app
+        // back. The apps offer only channels that pass this same check.
+        ESP_LOGW(TAG, "[TXN] Refused: %.3f MHz at BW%.0f leaves %.0f-%.0f MHz",
+                 (double)new_freq, (double)new_bw,
+                 (double)LORA_BAND_LO_MHZ, (double)LORA_BAND_HI_MHZ);
         sendCurrentConfig();
         return false;
     }
@@ -3185,6 +3590,9 @@ static void serviceLoRaTransaction()
 // While in flight (freqLockedForFlight()) recovery is fully disabled —
 // momentary silence during flight is expected (SNR dips) and hopping would
 // guarantee we lose the rest of the telemetry stream.
+// In Fixed Channel it runs only while the session channel is not the
+// rendezvous preset (Phase A only), to bring back a rocket that restarted
+// onto rendezvous — see bsSilenceRecoveryAllowed() in RocketComputerTypes.h.
 
 enum class RecoveryState : uint8_t {
     IDLE,
@@ -3302,20 +3710,31 @@ static void recoveryPushRocketHome()
 
 static void serviceRecovery()
 {
-    // #136/#150: in fixed mode the recovery state machine is redundant —
-    // both ends are pinned to LORA_FACTORY_RENDEZVOUS at boot, so Phase
-    // A's reconfigure is a no-op and the post-Phase-A "push rocket home"
-    // cmd 10 just blasts redundant TX retries at a rocket that's already
-    // on the right channel.  Since #150 this gate is live policy, not a
-    // placeholder: recovery runs whenever the user selects hopping mode
-    // (where the two ends genuinely can lose each other), and stays
-    // suppressed in fixed mode.
-    if (lora_hop_disabled)
+    // #136/#150: in fixed mode ON THE RENDEZVOUS PRESET the recovery state
+    // machine is redundant — both ends start there at every power-on, so
+    // Phase A's reconfigure is a no-op and the "push rocket home" cmd 10
+    // just blasts redundant TX retries at a rocket that's already on the
+    // right channel.  But once a cmd 10 has moved the session off it (a
+    // channel picked after a Frequency Scan), a rocket that restarts, or is
+    // switched on later, comes up on rendezvous where we are not listening:
+    // Phase A is then the only way to find it and move it back.  Hopping
+    // mode keeps running recovery as before.  Rule and both restart cases:
+    // bsSilenceRecoveryAllowed() in RocketComputerTypes.h.
+    if (!bsSilenceRecoveryAllowed(lora_hop_disabled,
+                                  loraIsRendezvousPreset(lora_freq_mhz, lora_sf,
+                                                         lora_bw_khz, lora_cr)))
     {
         if (recovery_state != RecoveryState::IDLE)
-            recoveryEnd("hop disabled — recovery suppressed");
+            recoveryEnd("fixed channel on rendezvous — recovery suppressed");
         return;
     }
+    // A noise scan owns the radio until the driver's finishScan() puts it
+    // back on the frequency it was last configured to.  Don't start or step
+    // recovery under it: a retune mid-scan would cut the sweep short, and
+    // the freeze leaves the radio where recovery last put it, so the state
+    // still matches when the scan ends.  (Before Fixed Channel could recover,
+    // only a hopping-mode BS with no rocket heard could hit this.)
+    if (scan_passes_remaining_ != 0) return;
     // While locked for flight, or while actively hopping with the rocket,
     // accept silence — neither is a recovery scenario.  In flight, momentary
     // SNR dips look like silence; while hopping (#40 / #41), the recovery
@@ -3369,8 +3788,10 @@ static void serviceRecovery()
                 // configured channel — walking the BS off-frequency only
                 // hides the rocket from us during the very window it's
                 // beaconing.  Just end the recovery cycle; next silence
-                // tick will start another Phase A dwell on rendezvous,
-                // which is the only place a fixed-channel rocket can be.
+                // tick will start another Phase A dwell on rendezvous.
+                // A fixed-channel rocket is either on our session channel
+                // (and will be heard there) or, after a restart, on
+                // rendezvous — never in between.
                 if (lora_hop_disabled)
                 {
                     recoveryEnd("hop disabled — skipping Phase B scan");
@@ -4593,6 +5014,7 @@ static void setup_bs()
     tzset();
 
     // Initialize storage. V2/V3 -> wear-leveled FAT on the external SPI NAND;
+    // the Tinker-Base V2 -> wear-levelled FAT on its external SPI NOR;
     // V1 -> SD over SDMMC 4-bit. Either way, fall back to SPIFFS on
     // internal flash. Logging is backend-agnostic (uses SD_MOUNT_POINT + the
     // standard file API), so only the mount differs per board.
@@ -4601,6 +5023,10 @@ static void setup_bs()
         if (config::HAS_EXT_NAND)
         {
             ret = mountExternalFlashFat();   // logs its own info; repoints SD_MOUNT_POINT on success
+        }
+        else if (config::HAS_EXT_NOR)
+        {
+            ret = mountExternalNorFat();     // likewise, /extflash on success
         }
         else if (config::HAS_SDMMC)
         {
@@ -4681,17 +5107,25 @@ static void setup_bs()
         // infer it from a backend label, and say it once, loudly, in the boot
         // log with the step that actually failed.
         storage_demoted = bs_storage_policy::demoted(
-            config::HAS_EXT_NAND || config::HAS_SDMMC, using_internal_flash);
+            config::HAS_PRIMARY_STORAGE, using_internal_flash);
         if (storage_demoted)
         {
             ESP_LOGE(TAG, "**** STORAGE DEMOTED: logging to internal flash (~1.9 MB), NOT the "
-                          "%s ****", config::HAS_EXT_NAND ? "512 MB NAND" : "SD card");
+                          "%s ****", config::HAS_EXT_NAND ? "512 MB NAND"
+                                   : config::HAS_EXT_NOR  ? "16 MB NOR log flash" : "SD card");
             if (config::HAS_EXT_NAND)
             {
                 ESP_LOGE(TAG, "**** last failing step: %s (0x%x) after %u attempt(s); "
                               "NAND mfr id read back 0x%02x (expect 0xcd) ****",
                          nandStepName(nand_fail_step), (int)nand_fail_err,
                          nand_attempts, nand_mfr_id);
+            }
+            else if (config::HAS_EXT_NOR)
+            {
+                ESP_LOGE(TAG, "**** last failing step: %s (0x%x) after %u attempt(s); "
+                              "NOR JEDEC id read back 0x%06lx (expect 0xc84018) ****",
+                         nandStepName(nand_fail_step), (int)nand_fail_err,
+                         nand_attempts, (unsigned long)nor_jedec_id);
             }
             ESP_LOGE(TAG, "**** a flight logged in this state truncates at the partition size ****");
         }
@@ -4707,8 +5141,7 @@ static void setup_bs()
                 fprintf(test, "ok\n");
                 fclose(test);
                 remove(test_path);
-                ESP_LOGI(TAG, "Storage write test: OK (%s)",
-                         using_internal_flash ? "internal flash" : using_external_flash ? "external NAND" : "SD card");
+                ESP_LOGI(TAG, "Storage write test: OK (%s)", storageBackendName());
             }
             else
             {
@@ -4720,9 +5153,12 @@ static void setup_bs()
 
     // Configure I2C and auto-detect the fuel gauge (one firmware, both PCBs):
     // probe the new-PCB BQ27Z746 (0x55) first, then the original MAX17205 (0x36).
-    // A board with no I2C bus at all (the Tinker-Base, board_v4.h) declares -1
+    // A board with no I2C bus at all (the Tinker-Base V1, board_v4.h) declares -1
     // pins: skip the bring-up rather than hand the driver an invalid pin and log
     // "battery readings unavailable" on a board that reads its cell by ADC.
+    // The Tinker-Base V2 (board_v5.h) has a bus whose only device is the
+    // INA230 on the cell at 0x40: probe that and nothing else, so a gauge-less
+    // board does not log "No fuel gauge found".
     if constexpr (config::I2C_SDA_PIN < 0 || config::I2C_SCL_PIN < 0)
     {
         ESP_LOGI(TAG, "No I2C bus on this board (no fuel gauge, no pack charger)");
@@ -4741,6 +5177,10 @@ static void setup_bs()
         if (err != ESP_OK)
         {
             ESP_LOGW(TAG, "I2C bus init failed (%d) — battery readings unavailable", (int)err);
+        }
+        else if (config::HAS_CELL_INA230)
+        {
+            initCellIna230();   // on failure: the divider below if the board has one, else NaN
         }
         else if (i2c_master_probe(i2c_bus, config::BQ27Z746_ADDR, pdMS_TO_TICKS(50)) == ESP_OK)
         {
@@ -5309,10 +5749,14 @@ static void loop_bs()
         // #384: a telemetry frame whose first byte (network_id) happens to
         // equal LORA_BEACON_SYNC (0xBE = nid 190) would otherwise parse as a
         // beacon and shadow 100% of telemetry. Inert today (boot forces
-        // nid 0), so require the length to disambiguate: beacons are short,
-        // telemetry is exactly SIZE_OF_LORA_FAST or SIZE_OF_LORA_SLOW.
-        if (rx_len >= 3 && rx_len != SIZE_OF_LORA_FAST && rx_len != SIZE_OF_LORA_SLOW
-            && rx_buf[0] == LORA_BEACON_SYNC)
+        // nid 0), so require the frame not to be telemetry: its header's
+        // version, type and length must not agree (loraTelemetryLenOk). Since
+        // v6 the length alone cannot say: a v5 rocket pads its beacon only
+        // around 22 and 55, so a 20-character name sends 23 bytes, v6's SLOW.
+        const bool rx_telem = rx_len >= sizeof(LoRaFrameHeader)
+            && loraTelemetryLenOk(loraFrameVersion(rx_buf[offsetof(LoRaFrameHeader, ver_type)]),
+                                  loraFrameType(rx_buf[offsetof(LoRaFrameHeader, ver_type)]), rx_len);
+        if (rx_len >= 3 && rx_len < SIZE_OF_LORA_FAST && !rx_telem && rx_buf[0] == LORA_BEACON_SYNC)
         {
             uint8_t bcn_nid = rx_buf[1];
             uint8_t bcn_rid = rx_buf[2];
@@ -5341,9 +5785,10 @@ static void loop_bs()
                 }
             }
         }
-        // --- Telemetry packet: FAST (55 B) or SLOW (22 B) ---
+        // --- Telemetry packet: FAST or SLOW, v6 or v5 ---
         // (#570: no literal here — a stale "(73)" outlived two frame diets.)
-        else if (rx_len == SIZE_OF_LORA_FAST || rx_len == SIZE_OF_LORA_SLOW)
+        else if (rx_len == SIZE_OF_LORA_FAST || rx_len == SIZE_OF_LORA_SLOW
+                 || rx_len == SIZE_OF_LORA_SLOW_V5)
         {
             // #850: both frames open with the same 7-byte LoRaFrameHeader, so
             // the routing fields and ver_type can be read before we know which
@@ -5360,10 +5805,9 @@ static void loop_bs()
             // layout change at the same length would have been invisible.
             // Type and length must agree. A frame claiming SLOW at 55 bytes is
             // corrupt in a way the CRC did not catch, and decoding it would
-            // read 33 bytes past the struct.
-            const bool len_ok = (frame_type == LORA_FRAME_SLOW)
-                                    ? (rx_len == SIZE_OF_LORA_SLOW)
-                                    : (frame_type == LORA_FRAME_FAST && rx_len == SIZE_OF_LORA_FAST);
+            // read 32 bytes past the struct. v6: a v5 rocket's SLOW frame is
+            // a byte shorter (no status) and still read.
+            const bool len_ok = loraTelemetryLenOk(frame_ver, frame_type, rx_len);
 
             // Header only for now — enough for the network filter and the slot
             // lookup below. The payload is merged into the per-rocket
@@ -5374,7 +5818,7 @@ static void loop_bs()
             // Drop ladder, most-fundamental first: a frame we cannot parse,
             // then one we can parse but is malformed, then one that parses
             // fine but belongs to somebody else's network.
-            if (frame_ver != LORA_PROTO_VERSION)
+            if (frame_ver != LORA_PROTO_VERSION && frame_ver != LORA_PROTO_VERSION_V5)
             {
                 lora_size_mismatch_drops++;
                 lora_size_last_drop_ms = millis();
@@ -5410,6 +5854,21 @@ static void loop_bs()
                                   "(%lu dropped) — rocket on a different network?",
                              (unsigned)decoded.network_id, (unsigned)network_id,
                              (unsigned long)lora_netid_mismatch_drops);
+                }
+            }
+            // Three-rocket limit: the tracker follows one rocket per transmit
+            // slot. A fourth live rocket is turned away here, before it can
+            // claim an entry, focus or a log row; it is followed once one of
+            // the three has gone quiet (bs_log_policy::replaceableIndex).
+            else if (!trackerAdmits(decoded.rocket_id))
+            {
+                lora_tracker_full_drops++;
+                if (lora_tracker_full_drops == 1 || lora_tracker_full_drops % 100 == 0)
+                {
+                    ESP_LOGW(TAG, "[RX] Drop: rocket %u, already following %d rockets "
+                                  "(%lu dropped)",
+                             (unsigned)decoded.rocket_id, MAX_TRACKED_ROCKETS,
+                             (unsigned long)lora_tracker_full_drops);
                 }
             }
             else
@@ -5448,7 +5907,11 @@ static void loop_bs()
                 {
                     decoded = tracked_rockets[slot].last_data;
                 }
-                if (frame_type == LORA_FRAME_SLOW)
+                if (frame_type == LORA_FRAME_SLOW && rx_len == SIZE_OF_LORA_SLOW_V5)
+                {
+                    sensor_converter.unpackLoRaSlowV5Bytes(rx_buf, decoded);   // a v5 rocket
+                }
+                else if (frame_type == LORA_FRAME_SLOW)
                 {
                     sensor_converter.unpackLoRaSlowBytes(rx_buf, decoded);
                 }
@@ -5882,8 +6345,8 @@ static void loop_bs()
         // logging_active gate below — the lock outlives the log file, and a
         // lock that only decayed while a file happened to be open would be
         // the same bug in a smaller box.  Cheap enough to run unthrottled:
-        // buildRocketViews is 4 x 5 scalar copies (MAX_TRACKED_ROCKETS = 4)
-        // and each aggregate is at most 4 compares, against a loop_bs that
+        // buildRocketViews is 3 x 6 scalar copies (MAX_TRACKED_ROCKETS = 3)
+        // and each aggregate is at most 3 compares, against a loop_bs that
         // vTaskDelay(1)s at 1 kHz.
         // #835 item 6 residual: also CLEAR the underlying per-rocket latch
         // once its telemetry has gone stale, not just the aggregate.
@@ -6475,9 +6938,20 @@ static void loop_bs()
             uint8_t inner_cmd  = payload[1];
             const uint8_t* inner_payload = (plen > 2) ? &payload[2] : nullptr;
             size_t inner_len = (plen > 2) ? (plen - 2) : 0;
-            buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);
-            ESP_LOGI(TAG, "[BLE->UPLINK] Relay cmd=%u -> rid=%u (%u bytes)",
-                     inner_cmd, target_rid, (unsigned)inner_len);
+            // #1724: a pyro continuity test or test fire goes to one rocket,
+            // never to the broadcast id every rocket on the network accepts.
+            if (UplinkAddressPolicy::refuseRelay(inner_cmd, target_rid))
+            {
+                ESP_LOGW(TAG, "[BLE->UPLINK] Relay cmd=%u to rid=%u REFUSED: a pyro "
+                              "test must name one rocket (#1724)",
+                         inner_cmd, target_rid);
+            }
+            else
+            {
+                buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);
+                ESP_LOGI(TAG, "[BLE->UPLINK] Relay cmd=%u -> rid=%u (%u bytes)",
+                         inner_cmd, target_rid, (unsigned)inner_len);
+            }
         }
     }
     else if (ble_cmd == BLE_BS_CMD_FREQ_SCAN)

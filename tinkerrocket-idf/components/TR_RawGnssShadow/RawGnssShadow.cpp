@@ -1,6 +1,7 @@
 // RawGnssShadow.cpp — see RawGnssShadow.h
 #include "RawGnssShadow.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -96,8 +97,22 @@ CapGovernor::Config RawGnssShadow::capGovConfig(const Config& c)
     return g;
 }
 
+RawGnssShadow::Config RawGnssShadow::withHistoryReach(const Config& c)
+{
+    Config r = c;
+    const RawGnssEKFParams& e = c.ekf;
+    const double back = std::max(c.max_epoch_age_s, c.epoch_job_max_s) + e.rr_lag_s + e.rr_pair_lag_s
+                      + e.rr_dyn_lag_s + e.rr_lag_l5_s + kHistoryReachSlackS;
+    // every entry but the newest spans hist_spacing_s or more, and the oldest
+    // entry's start is not kept: the ring reaches (kHist - 2) spacings
+    const double spacing = back / (RawGnssEKF<float>::kHist - 2);
+    if (r.ekf.hist_spacing_s < spacing)
+        r.ekf.hist_spacing_s = spacing;
+    return r;
+}
+
 RawGnssShadow::RawGnssShadow(const Config& cfg)
-    : cfg_(cfg), ekf_(cfg.ekf), stage_(stageConfig(cfg)), survey_(cfg.survey), satcheck_(cfg.sat_check),
+    : cfg_(withHistoryReach(cfg)), ekf_(cfg_.ekf), stage_(stageConfig(cfg)), survey_(cfg.survey), satcheck_(cfg.sat_check),
       fixcheck_(cfg.fix_check), level_gate_(cfg.level), fit_(cfg.heading_fit), gov_(capGovConfig(cfg))
 {
     // the turning body's allowances read the filter's rate; without them it
@@ -161,6 +176,18 @@ void RawGnssShadow::onMag(const ShadowMag& m)
     st_.mags++;
     mag_ = m;
     have_mag_ = true;
+    // the roll through a railed gyro: in flight, each sample kept until the
+    // filter's time reaches it (rollAfter), the oldest given way
+    if (cfg_.roll.on && cfg_.roll.mag_on && (imu_flags_ & kShadowInFlight))
+    {
+        if (rr_nmag_ == kRollMags)
+        {
+            for (int k = 1; k < kRollMags; ++k)
+                rr_mag_[k - 1] = rr_mag_[k];
+            rr_nmag_--;
+        }
+        rr_mag_[rr_nmag_++] = m;
+    }
 }
 
 // Each refused sample is counted once, by the first gate it fails: the
@@ -195,6 +222,13 @@ void RawGnssShadow::applyMag(double t, const float acc[3])
             st_.mag_suspect++;            // a hard iron that size: no heading in it (#1304)
             return;
         }
+    }
+    else if (mm < cfg_.mag_legacy_min_ut || mm > cfg_.mag_legacy_max_ut)
+    {
+        // #1788: no model at the pad (a start with no pad datum): GpsInsEKF's
+        // legacy window, so a field no Earth gives is still no heading
+        st_.mag_suspect++;
+        return;
     }
     // The dip: the field's part along the accelerometer's down, as an angle
     // below the horizontal, against the model's (#1590). A hard iron the size
@@ -240,7 +274,13 @@ void RawGnssShadow::navState(ShadowNav& out) const
         out.lla[i] = ekf_.lla()[i];
         out.vel_ned[i] = ekf_.velNed()[i];
         out.accel_bias[i] = ekf_.accelBias()[i];
-        out.gyro_bias[i] = ekf_.gyroBias()[i];
+    }
+    ekf_.gyroBiasImu(out.gyro_bias);   // the IMU's, the one kept aside while the roll runs through a rail
+    if (ekf_.rollThrough())
+    {
+        out.roll_through = static_cast<uint8_t>(kNavRollThrough
+                                                | (t - rr_.t_meas > cfg_.roll.no_meas_s ? kNavRollNoseOnly : 0));
+        out.roll_rate = ekf_.rollRate();
     }
     for (int i = 0; i < 4; ++i)
         out.quat[i] = ekf_.quat()[i];
@@ -278,21 +318,43 @@ void RawGnssShadow::applyBaro(double t, uint8_t imu_flags)
     }
     // In flight, frozen: what was learned however short the pad was (a
     // sim's 5 s, a start just before launch), or with nothing learned -- a
-    // restored flight -- this sample at the filter's own height. A flight
-    // without the barometer has an unbounded vertical.
+    // flight restored after a reboot -- the pad's height its seed gave (the
+    // barometer reads above the pad), else this sample at the filter's own
+    // height. That height is the snapshot's when the restore could not rebase
+    // it on a barometer (main.cpp rawRestoreSeedReady): as old as the reboot,
+    // tens of meters to over 100 m under a drogue, and frozen in for the rest
+    // of the flight (#1626 N1). The hold-out is timed from the launch the seed
+    // gave, not from the restore. A restart in flight keeps what this boot
+    // learned (start(), #1795). A flight without the barometer has an
+    // unbounded vertical.
     if (in_flight && !baro_frozen_)
     {
         if (!baro_seen_)
-            baro_offset_ = ekf_.lla()[2] - h_baro;
+            baro_offset_ = restore_pad_ ? restore_pad_h_ : ekf_.lla()[2] - h_baro;
         baro_seen_ = true;
         baro_learn_s_ = std::fmax(baro_learn_s_, cfg_.baro_offset_min_s);
         baro_frozen_ = true;
-        baro_launch_t_ = t;
+        baro_launch_t_ = restore_launch_ ? restore_launch_t_ : t;
     }
     if (baro_learn_s_ < cfg_.baro_offset_min_s)
         return;                           // on the pad: not learned long enough yet
     st_.baro_offset_m = baro_offset_;
     st_.baro_offset_frozen = baro_frozen_ ? 1 : 0;
+    // On the pad with baro_pad_fuse off, the barometer only learns its offset
+    // (above): the pseudoranges set the height. Its offset is the filter's own
+    // height, so fused it says nothing absolute, yet each sample counts as an
+    // independent 2 m: a hundred of them (two seconds, before the first
+    // pseudorange) took the height's 1-sigma from 10 m to 0.3 m, and the seed's
+    // height -- the receiver's first 3-D fix, 5-35 m off on the RF rig's
+    // Traveler and Hotshot flights and once 325 m, where the receiver itself
+    // came within 0.5-5 m ten seconds later -- held to launch against two
+    // minutes of pseudoranges (2026-10-23). The pad's zero-velocity updates
+    // hold the vertical still; in flight it is fused as before.
+    if (!in_flight && !cfg_.baro_pad_fuse)
+    {
+        st_.baro_pad_skipped++;
+        return;
+    }
 
     // Its variance: the barometer's own, and the static port's error at the
     // dynamic pressure the filter's speed and height give (#1579)
@@ -311,9 +373,14 @@ void RawGnssShadow::applyBaro(double t, uint8_t imu_flags)
     // longer than baro_hold_max_s after launch, so a wrong speed cannot keep
     // the barometer out for good. Never in the IMU-free descent: the
     // barometer is the vertical's one reference then, and its speed the
-    // barometer's own and GNSS's.
+    // barometer's own and GNSS's. And only while climbing (#1626 N5): a 23-30
+    // m/s drogue descent, with 3-4 m of port error, held it out from apogee to
+    // T+30 s, just when the opening shock had disturbed the attitude and the
+    // receiver may have lost the sky (the rig's r2 drifted 70 m in 20 s
+    // without it), and the vertical stepped when it came back.
     const double vd = static_cast<double>(v[2]);
-    if (in_flight && !ekf_.imuFree() && cfg_.baro_port_k * 0.5 * rho * vd * vd > cfg_.baro_hold_port_m
+    if (in_flight && !ekf_.imuFree() && vd < 0.0
+        && cfg_.baro_port_k * 0.5 * rho * vd * vd > cfg_.baro_hold_port_m
         && t - baro_launch_t_ < cfg_.baro_hold_max_s)
     {
         st_.baro_held++;
@@ -456,6 +523,7 @@ void RawGnssShadow::padStatus(ShadowPadStatus& out) const
     out.settling = sv.settling;
     out.corrected = sv.corrected;
     out.iono_source = ionoSource();
+    out.iono_changes = static_cast<uint16_t>(st_.iono_changes);
     int age = 0;
     out.iono_age_known = ionoAgeDays(age) ? 1 : 0;
     out.iono_age_days = static_cast<int16_t>(age < -32767 ? -32767 : (age > 32767 ? 32767 : age));
@@ -672,8 +740,12 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     }
     if (!running_)
     {
-        // from the pad; the navigation filter also from a restored flight
-        if (have_seed_ && (seed_.on_pad || (cfg_.primary && seed_.restore)))
+        // From the pad, on a tick that says ground; the navigation filter also
+        // from a restored flight. The seed comes once a second, so its on-pad
+        // flag can lag the launch by up to a second: from it a start in boost
+        // took the pad's velocity, about 0, and the vertical was short by the
+        // speed at the restart from there on (#1626 N3).
+        if (have_seed_ && ((seed_.on_pad && !(s.flags & kShadowInFlight)) || (cfg_.primary && seed_.restore)))
         {
             const double ts = static_cast<double>(unwrap32(seed_.time_us, time64_us)) * 1.0e-6;
             if (std::fabs(t - ts) <= cfg_.seed_max_age_s)
@@ -692,6 +764,22 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
         gyro_sum_[i] += w * static_cast<double>(s.gyro[i]);
     }
     t_tick_ = t;
+    if (s.flags & (kShadowGyroRailed | kShadowAccelRailed))
+    {
+        st_.shock_trips++;
+        if (rollTick(s))
+        {
+            // the roll's rail: the roll runs through it (Config::roll)
+            rr_.step_roll = true;
+            rr_.step_lost |= s.gyro_lost;
+            rr_.t_roll = t;
+        }
+        else
+        {
+            shock_step_ = true;
+            shock_t_ = t;
+        }
+    }
     if (t - t_prev_ < cfg_.min_step_s - 1.0e-6)   // a microsecond's slack: 4 x 5 ms is 0.02 s
         return;
     const double span = t - t_prev_;
@@ -712,23 +800,55 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
         if (wn > dv_w_peak_)
             dv_w_peak_ = wn;
     }
+    // #1190, #1626 N9: a railed tick in the step, or one up to shock_settle_s
+    // before its end: the step's rate is not the body's, so the attitude holds
+    bool shock_hold = shock_step_ || t - shock_t_ < cfg_.shock_settle_s;
+    shock_step_ = false;
+    // the roll through a railed gyro: the mode's form for this step, which
+    // holds nothing (Config::roll)
+    if (cfg_.roll.on && (rr_.step_roll || ekf_.rollThrough()))
+        shock_hold = rollStep(t, shock_hold);
+    if (shock_hold)
+        st_.shock_held++;
     const int64_t c0 = now();
-    ekf_.propagate(acc, gyro, static_cast<float>(span));
+    ekf_.propagate(acc, gyro, static_cast<float>(span), shock_hold);
+    if (cfg_.roll.on)
+        rollAfter(t, span, acc, shock_hold, s.flags, time64_us);
     if (static_cast<double>(ekf_.gExcess()) + 1.0 > cfg_.boost_screen_g)
         boost_seen_t_ = ekf_.time();      // the boost screen's window (startJob)
     t_prev_ = t;
-    // The descent without the IMU (descent_imu_free): from the apogee call on
-    if (cfg_.descent_imu_free && !ekf_.imuFree() && (s.flags & kShadowInFlight) && (s.flags & kShadowApogee))
+    // The descent without the IMU (descent_imu_free): from the apogee call on,
+    // while GNSS or the barometer holds its velocity (imu_free_gnss_s); with
+    // neither the IMU-coupled filter, and the mode again when one returns
+    if (cfg_.descent_imu_free && (s.flags & kShadowInFlight) && (s.flags & kShadowApogee))
     {
-        ekf_.setImuFree(true);
-        st_.imu_free = 1;
-        st_.imu_free_t = ekf_.time();
+        const bool live = cfg_.imu_free_gnss_s <= 0.0 || t - last_meas_t_ <= cfg_.imu_free_gnss_s
+                          || t - last_baro_fused_t_ <= cfg_.imu_free_gnss_s;
+        if (!ekf_.imuFree() && live)
+        {
+            ekf_.setImuFree(true);
+            st_.imu_free = 1;
+            st_.imu_free_t = ekf_.time();
+            imu_free_begun_ = true;
+        }
+        else if (ekf_.imuFree() && !live)
+        {
+            ekf_.setImuFree(false);
+            st_.imu_free = 0;
+            st_.imu_free_exits++;
+        }
     }
     if (windupRingOn() || (cfg_.dv_check != kDvOff && cfg_.dv_lever_mode == 1))
     {
         // the body's rate over the step (the gyro less its bias): the carrier wind-up's history
         const float* wb = ekf_.gyroBias();
-        const float wr[3] = {gyro[0] - wb[0], gyro[1] - wb[1], gyro[2] - wb[2]};
+        float wr[3] = {gyro[0] - wb[0], gyro[1] - wb[1], gyro[2] - wb[2]};
+        if (ekf_.rollThrough())
+        {
+            // through a rail: the rate the attitude turned by (the roll's estimate)
+            for (int i = 0; i < 3; ++i)
+                wr[i] = ekf_.bodyRate()[i];
+        }
         if (windupRingOn())
             wu_ring_.push(t, wr);   // the MCU's clock, as each epoch's instant (te)
         if (cfg_.dv_check != kDvOff && cfg_.dv_lever_mode == 1)
@@ -748,6 +868,7 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
     // chute) only once steady and at g's size (LevelGate.h)
     levelled_ = false;
     const bool ground = !(s.flags & kShadowInFlight);
+    if (!ground) flown_ = true;   // the coast release acts only in flight (#1767)
     level_gate_.onStep(t, acc);
     if (s.flags & kShadowLevel)
     {
@@ -855,8 +976,20 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
         const double dd = lla[2] - seed_.lla[2];
         if (dn * dn + de * de + dd * dd > cfg_.pad_reset_m * cfg_.pad_reset_m)
         {
-            stop(kStopFar);
-            return;
+            // The navigation filter's seed is the receiver's fix at its init,
+            // never updated: with that fix 500 m off, the raw epochs pulling
+            // the filter to the truth stopped it, and it started again from
+            // the same fix, over and over (#1626 N3). Counted, not stopped. The
+            // shadow starts again from the flight filter's next seed.
+            if (cfg_.primary)
+            {
+                st_.far_steps++;
+            }
+            else
+            {
+                stop(kStopFar);
+                return;
+            }
         }
     }
 
@@ -867,6 +1000,310 @@ void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
         if (next_log_t_ <= t)
             next_log_t_ = t + cfg_.log_period_s;
     }
+}
+
+// ---- The roll through a railed gyro (Config::roll, RollThrough.h)
+
+// A railed tick that is the roll's: in flight, the gyro railed on body x
+// (the nose) and not on body z, no accelerometer rail. Anything else (a
+// shock, a tumble railing chip z, no axes known) holds as before.
+__attribute__((noinline, cold)) bool RawGnssShadow::rollTick(const ShadowImu& s) const
+{
+    return cfg_.roll.on && (s.flags & kShadowInFlight) && (s.flags & kShadowGyroRailed)
+           && !(s.flags & kShadowAccelRailed) && (s.gyro_lost & 0x01) && !(s.gyro_lost & 0x04);
+}
+
+// The step's form while a roll's rail lasts; returns the step's shock hold
+// (false while the mode runs: it holds nothing).
+__attribute__((noinline, cold)) bool RawGnssShadow::rollStep(double t, bool shock_hold)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    constexpr double kTwoPi = 6.283185307179586;
+    const bool roll = rr_.step_roll;
+    const uint8_t lost = rr_.step_lost;
+    rr_.step_roll = false;
+    rr_.step_lost = 0;
+    if (!ekf_.rollThrough())
+    {
+        if (!roll)
+            return shock_hold;
+        if (!rr_.have_rate)
+        {
+            // no good rate to start from (a rail at the launch, after a
+            // shock): held as before
+            st_.roll_no_rate++;
+            return true;
+        }
+        ekf_.enterRollThrough(rr_.rate, static_cast<float>(p.rate_sigma0_revs * kTwoPi),
+                              static_cast<float>(p.rate_walk_revs * kTwoPi),
+                              static_cast<float>(p.rate_cap_revs * kTwoPi),
+                              static_cast<float>(p.roll_walk_deg / kRad2Deg));
+        rr_.seed = rr_.rate;
+        rr_.t_meas = t;
+        rr_.rej_mag = rr_.rej_cen = rr_.rej_tc = 0;
+        rr_.next_mag_t = -1.0e9;
+        rr_.cen_sum = rr_.cen_t = 0.0;
+        rr_.cen_ok = p.cen_on && rr_fit_.solve(p);
+        rr_.tc_t_prev = -1.0e9;
+        st_.roll_entries++;
+        st_.roll_seed_revs = static_cast<float>(rr_.rate / kTwoPi);
+        st_.roll_fit_r_mm = rr_.cen_ok ? static_cast<float>(rr_fit_.r * 1000.0) : 0.0f;
+        st_.roll_fit_res = rr_.cen_ok ? static_cast<float>(rr_fit_.res_rms) : 0.0f;
+    }
+    else if (!roll && !shock_hold && t - rr_.t_roll >= p.exit_settle_s)
+    {
+        // the gyro back under its rail: its rate is a measurement again
+        ekf_.exitRollThrough();
+        rr_.have_rate = false;   // the next good step's
+        return false;
+    }
+    // a shock besides (an accelerometer's rail, chip z's): both transverse
+    // axes lost, at the shock hold's rate
+    const bool nose_only = t - rr_.t_meas > p.no_meas_s;
+    if (shock_hold)
+    {
+        ekf_.setRollStep(0x06, static_cast<float>(RawGnssEKF<float>::kShockHoldRateSigma), nose_only);
+        st_.roll_shock_steps++;
+    }
+    else
+        ekf_.setRollStep(static_cast<uint8_t>(lost & 0x06), static_cast<float>(p.lost_rate_dps / kRad2Deg),
+                         nose_only);
+    st_.roll_steps++;
+    if (nose_only)
+        st_.roll_nose_only++;
+    return false;
+}
+
+__attribute__((noinline, cold)) int RawGnssShadow::rollApplied(int r, int& rej, double t)
+{
+    if (r == 1)
+    {
+        rej = 0;
+        rr_.t_meas = t;
+    }
+    else if (r == 0)
+        rej++;
+    return r;
+}
+
+// After the step: outside the mode, the gyro's roll rate and the
+// centripetal's fit; in it, the centripetal rate and the magnetometer.
+__attribute__((noinline, cold)) void RawGnssShadow::rollAfter(double t, double span, const float acc[3], bool held,
+                                                              uint8_t flags, int64_t time64_us)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    constexpr double kTwoPi = 6.283185307179586;
+    const bool in_flight = (flags & kShadowInFlight) != 0;
+    const double across = std::sqrt(static_cast<double>(acc[1]) * acc[1] + static_cast<double>(acc[2]) * acc[2]);
+    if (!ekf_.rollThrough())
+    {
+        if (!in_flight)
+        {
+            rr_.have_rate = false;
+            rr_fit_.reset();
+        }
+        else if (!held)
+        {
+            // a good step: its roll rate (the mode's seed), and the fit
+            rr_.rate = ekf_.rollRate();
+            rr_.have_rate = std::isfinite(rr_.rate);
+            const double w = std::fabs(static_cast<double>(rr_.rate));
+            if (p.cen_on && w >= p.cen_fit_lo_revs * kTwoPi)
+                rr_fit_.add(w, across);
+        }
+        // samples older than the mode could take
+        while (rr_nmag_ > 0
+               && t - static_cast<double>(unwrap32(rr_mag_[0].time_us, time64_us)) * 1.0e-6 > 0.1)
+        {
+            for (int k = 1; k < rr_nmag_; ++k)
+                rr_mag_[k - 1] = rr_mag_[k];
+            rr_nmag_--;
+        }
+        return;
+    }
+    const float gate = static_cast<float>(p.gate_chi2);
+    const double walk = p.rate_walk_revs * kTwoPi;
+    float nis = 0.0f;
+    // the centripetal rate over its window, signed as the rate it started from
+    rr_.cen_sum += across * span;
+    rr_.cen_t += span;
+    if (rr_.cen_t >= p.cen_period_s)
+    {
+        const double a = rr_.cen_sum / rr_.cen_t;
+        rr_.cen_sum = rr_.cen_t = 0.0;
+        const double w = rr_.cen_ok ? rr_fit_.rate(a) : 0.0;
+        if (w >= p.cen_min_revs * kTwoPi)
+        {
+            const float z = static_cast<float>(rr_.seed < 0.0f ? -w : w);
+            // its noise, and the walk over the window it is the mean of
+            const double sc = p.cen_sigma_revs * kTwoPi;
+            const float R = static_cast<float>(sc * sc + walk * walk * p.cen_period_s / 3.0);
+            int r = rollApplied(ekf_.updateRollRate(z, R, gate, &nis), rr_.rej_cen, t);
+            if (r == 0 && rr_.rej_cen >= p.reject_persist)
+            {
+                const double cap = p.rate_cap_revs * kTwoPi;
+                ekf_.widenRoll(0.0f, static_cast<float>(cap * cap));
+                st_.roll_widen++;
+                r = rollApplied(ekf_.updateRollRate(z, R, gate, &nis), rr_.rej_cen, t);
+            }
+            if (r == 1)
+                st_.roll_cen++;
+            else if (r == 0)
+                st_.roll_cen_rej++;
+        }
+    }
+    // the magnetometer's samples the filter's time has reached, in order
+    while (rr_nmag_ > 0)
+    {
+        const ShadowMag m = rr_mag_[0];
+        const double ts = static_cast<double>(unwrap32(m.time_us, time64_us)) * 1.0e-6 - p.mag_delay_s;
+        const double age = t - ts;
+        if (age < 0.0)
+            break;
+        for (int k = 1; k < rr_nmag_; ++k)
+            rr_mag_[k - 1] = rr_mag_[k];
+        rr_nmag_--;
+        if (age > 0.1 || ts < rr_.next_mag_t)
+            continue;
+        rr_.next_mag_t = ts + p.mag_period_s;
+        rollMag(m, age, t);
+    }
+}
+
+// One magnetometer sample as the roll's angle: the field across the nose
+// against the pad's model turned into the body
+__attribute__((noinline, cold)) void RawGnssShadow::rollMag(const ShadowMag& m, double age, double t)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    // a field model (the pad's), a hard iron taken out, no pyro current
+    if (!have_seed_ || !seed_.have_declination || !seed_.have_dip || !(seed_.field_ut > 1.0f)
+        || (m.flags & (kShadowMagCalibrated | kShadowMagSim)) == 0 || (m.flags & kShadowMagCurrent))
+    {
+        st_.roll_mag_skip++;
+        return;
+    }
+    const double F = seed_.field_ut;
+    const double mm = std::sqrt(static_cast<double>(m.mag[0]) * m.mag[0] + static_cast<double>(m.mag[1]) * m.mag[1]
+                                + static_cast<double>(m.mag[2]) * m.mag[2]);
+    if (!(std::fabs(mm - F) <= cfg_.mag_field_tol * F))
+    {
+        st_.roll_mag_skip++;
+        return;
+    }
+    const double cd = std::cos(static_cast<double>(seed_.dip_rad));
+    const float b[3] = {static_cast<float>(F * cd * std::cos(static_cast<double>(seed_.declination_rad))),
+                        static_cast<float>(F * cd * std::sin(static_cast<double>(seed_.declination_rad))),
+                        static_cast<float>(F * std::sin(static_cast<double>(seed_.dip_rad)))};
+    // the angle's noise, the hard iron left across the field, the delay's error at the rate
+    const double rho = std::sqrt(static_cast<double>(m.mag[1]) * m.mag[1] + static_cast<double>(m.mag[2]) * m.mag[2]);
+    const double sm = p.mag_sigma_deg / kRad2Deg;
+    const double hi = rho > 0.0 ? p.mag_hard_iron_ut / rho : 1.0;
+    const double dr = p.mag_delay_sigma_s * static_cast<double>(ekf_.rollRate());
+    const float R = static_cast<float>(sm * sm + hi * hi + dr * dr);
+    const float gate = static_cast<float>(p.gate_chi2);
+    const float min_cross = static_cast<float>(p.mag_min_cross_ut);
+    const float along = static_cast<float>(cfg_.mag_field_tol * F);
+    float nis = 0.0f;
+    int r = ekf_.updateRollMag(b, m.mag, static_cast<float>(age), R, gate, min_cross, along, &nis);
+    if (r < 0)
+    {
+        st_.roll_mag_skip++;
+        return;
+    }
+    r = rollApplied(r, rr_.rej_mag, t);
+    if (r == 0 && rr_.rej_mag >= p.reject_persist)
+    {
+        // the roll lost (a spin-up the walk could not follow): taken from the
+        // field again, as unknown
+        const double h = 0.5 * 3.14159265358979323846;
+        ekf_.widenRoll(static_cast<float>(h * h), 0.0f);
+        st_.roll_widen++;
+        r = rollApplied(ekf_.updateRollMag(b, m.mag, static_cast<float>(age), R, gate, min_cross, along, &nis),
+                        rr_.rej_mag, t);
+    }
+    if (r == 1)
+        st_.roll_mag++;
+    else if (r == 0)
+        st_.roll_mag_rej++;
+}
+
+// The two-band carrier turn counter (RollTurnCounter), an epoch age old:
+// outside the mode each near-axis satellite's ionosphere drift is learned
+// against the gyro's turns; in it, each anchored satellite's count since its
+// anchor is a roll at the epoch.
+__attribute__((noinline, cold)) void RawGnssShadow::rollTurns(double age, double t)
+{
+    const RollThroughProfile& p = cfg_.roll;
+    const double te = t - age;
+    // the nose in ECEF: body x into NED by the attitude, NED into ECEF at the filter's place
+    const float* q = ekf_.quat();
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    const double nn[3] = {1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)};
+    const double* lla = ekf_.lla();
+    const double sp = std::sin(lla[0]), cp = std::cos(lla[0]), sl = std::sin(lla[1]), cl = std::cos(lla[1]);
+    const double nose[3] = {-sp * cl * nn[0] - sl * nn[1] - cp * cl * nn[2],
+                            -sp * sl * nn[0] + cl * nn[1] - cp * sl * nn[2], cp * nn[0] - sp * nn[2]};
+    double r[3] = {built_.r_approx[0], built_.r_approx[1], built_.r_approx[2]};
+    if (r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0)
+        geo_to_ecef(lla[0], lla[1], lla[2], r);
+    const auto rollThen = [&]() { return ekf_.rollAngle() - static_cast<double>(ekf_.rollRate()) * age; };
+    const double then0 = rollThen();
+    const bool have_prev = rr_.tc_t_prev > -1.0e8;
+    const float gate = static_cast<float>(p.gate_chi2);
+    for (int i = 0; i < built_.n_gf; ++i)
+    {
+        const GfStep& g = built_.gf[i];
+        const RawMeas* m = nullptr;
+        for (int k = 0; k < built_.n; ++k)
+            if (built_.meas[k].sys == g.sys && built_.meas[k].prn == g.prn && built_.meas[k].band == kBandL1)
+            {
+                m = &built_.meas[k];
+                break;
+            }
+        if (m == nullptr)
+            continue;   // no orbit for it this epoch (capped out): no line of sight
+        double los[3] = {m->sat_pos[0] - r[0], m->sat_pos[1] - r[1], m->sat_pos[2] - r[2]};
+        const double ln = std::sqrt(los[0] * los[0] + los[1] * los[1] + los[2] * los[2]);
+        if (!(ln > 0.0))
+            continue;
+        RollTurnCounter::In in;
+        in.sys = g.sys;
+        in.prn = g.prn;
+        in.gf_d_m = g.gf_d_m;
+        in.dt_s = g.dt_s;
+        in.cos_alpha = (los[0] * nose[0] + los[1] * nose[1] + los[2] * nose[2]) / ln;
+        // the roll over the interval, as the filter turned it: only where
+        // the last epoch's end is this interval's start
+        const bool same = have_prev && std::fabs(te - rr_.tc_t_prev - g.dt_s) <= 0.05;
+        const double droll = then0 - rr_.tc_roll_prev;
+        if (!ekf_.rollThrough())
+        {
+            if (same)
+                rr_tc_.learn(p, in, droll);
+            continue;
+        }
+        const RollTurnCounter::Out o = rr_tc_.step(p, in, same ? droll : 0.0, rollThen(), te);
+        if (o.repaired)
+            st_.roll_tc_repairs++;
+        if (o.kind != RollTurnCounter::Out::kRoll)
+            continue;
+        float nis = 0.0f;
+        const float R = static_cast<float>(o.sigma_rad * o.sigma_rad);
+        int res = rollApplied(ekf_.updateRollAngle(o.roll_rad, static_cast<float>(age), R, gate, &nis), rr_.rej_tc, t);
+        if (res == 0 && rr_.rej_tc >= p.reject_persist)
+        {
+            const double h = 0.5 * 3.14159265358979323846;
+            ekf_.widenRoll(static_cast<float>(h * h), 0.0f);
+            st_.roll_widen++;
+            res = rollApplied(ekf_.updateRollAngle(o.roll_rad, static_cast<float>(age), R, gate, &nis), rr_.rej_tc, t);
+        }
+        if (res == 1)
+            st_.roll_tc++;
+        else if (res == 0)
+            st_.roll_tc_rej++;
+    }
+    rr_.tc_roll_prev = rollThen();
+    rr_.tc_t_prev = te;
 }
 
 // The cap governor's boost, each IMU step: armed on the pad (PRELAUNCH, so
@@ -885,6 +1322,7 @@ __attribute__((noinline, cold)) void RawGnssShadow::govImu(uint8_t imu_flags, do
 
 void RawGnssShadow::start(double t)
 {
+    const double t_stopped = t_tick_;     // the last step before a stop, for a restart's hold-out (#1795)
     const float v[3] = {seed_.vel_ned[0], seed_.vel_ned[1], seed_.vel_ned[2]};
     ekf_.init(seed_.lla, v, seed_.quat, t);
     // The flight filter's attitude is taken as known. The navigation filter's
@@ -894,6 +1332,19 @@ void RawGnssShadow::start(double t)
     // magnetometer to settle.
     restored_ = cfg_.primary && !seed_.on_pad && seed_.restore;
     start_gen_ = seed_.start_gen;
+    // A reboot's restore: the pad's height and the launch (applyBaro), kept
+    // here because the seed is overwritten each second (#1626 N1)
+    restore_pad_ = restored_ && seed_.has_pad_height && std::isfinite(seed_.pad_height_m);
+    restore_pad_h_ = restore_pad_ ? seed_.pad_height_m : 0.0;
+    restore_launch_ = restored_ && seed_.has_since_launch && std::isfinite(seed_.since_launch_s)
+                      && seed_.since_launch_s >= 0.0f;
+    restore_launch_t_ = 0.0;
+    if (restore_launch_)
+    {
+        const double ts =
+            static_cast<double>(unwrap32(seed_.time_us, static_cast<int64_t>(t * 1.0e6))) * 1.0e-6;
+        restore_launch_t_ = ts - static_cast<double>(seed_.since_launch_s);
+    }
     fit_.reset();
     fit_ground_ = !restored_;
     fit_flight_ = false;
@@ -901,6 +1352,8 @@ void RawGnssShadow::start(double t)
     hdg_unset_ = false;
     hdg_apogee_ = false;
     launch_seen_ = false;
+    imu_free_begun_ = false;
+    flown_ = false;
     // Act's attitude gate: on the pad the ground's (whatever a run that
     // stopped in flight left); a restored flight, with no launch edge to set
     // it, the flight's -- whole from launch, else the heading's, and the
@@ -910,6 +1363,7 @@ void RawGnssShadow::start(double t)
     obs_apogee_ = false;
     boost_seen_t_ = -1.0e9;
     vert_latch_ = false;
+    vert_steady_n_ = 0;
     dvReset();
     wu_ring_.reset();
     wu_mon_.reset();
@@ -928,7 +1382,7 @@ void RawGnssShadow::start(double t)
     }
     if (!cfg_.primary || restored_)
         ekf_.setQuaternion(seed_.quat);
-    ekf_.seedGyroBias(seed_.gyro_bias);
+    ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
     if (restored_)
     {
         st_.restores++;
@@ -950,6 +1404,12 @@ void RawGnssShadow::start(double t)
     t_tick_ = t;
     for (int i = 0; i < 3; ++i)
         acc_sum_[i] = gyro_sum_[i] = 0.0;
+    shock_step_ = false;                  // a hold belongs to the run that tripped it
+    shock_t_ = -1.0e9;
+    rr_ = RollRun();                      // and a roll through a rail, and its fit
+    rr_fit_.reset();
+    rr_nmag_ = 0;
+    rr_tc_.reset();
     last_resync_t_ = t;
     next_log_t_ = t;
     job_.active = false;
@@ -961,17 +1421,39 @@ void RawGnssShadow::start(double t)
     level_gate_.reset();
     levelled_ = false;
     have_baro_ = false;
-    baro_offset_ = 0.0;
-    baro_learn_s_ = 0.0;
-    baro_frozen_ = false;
-    baro_launch_t_ = 0.0;
-    baro_seen_ = false;
+    // #1795: a restart in flight (the navigation filter stopped and started
+    // again on its last good state, RawNavAdapter::restartFromLastGood) is a
+    // restore to this object, which lives on through it. It keeps the
+    // barometer's offset this object already has (learned on the pad, or
+    // taken at a reboot's restore) and, once frozen, the hold-out's time since
+    // launch. Taken afresh, at the first sample after the restart, the offset
+    // took in the static port's error at that speed (about 90 m at 150 m/s
+    // near 1,000 m, by the issue's estimate) and the height kept it to
+    // landing, and the hold-out ran 30 s from the restart. A stop on the IMU
+    // clock running back starts again at an earlier time: the launch time
+    // moves back with it, so the time since launch at the stop carries over.
+    // With no offset yet (a reboot's restore: a new object; or a filter that
+    // stopped before its first sample) it is taken at the first sample, as
+    // before; a start on the pad learns it again.
+    if (!(restored_ && baro_seen_))
+    {
+        baro_offset_ = 0.0;
+        baro_learn_s_ = 0.0;
+        baro_frozen_ = false;
+        baro_launch_t_ = 0.0;
+        baro_seen_ = false;
+    }
+    else if (baro_frozen_ && t < t_stopped)
+    {
+        baro_launch_t_ -= t_stopped - t;
+    }
     last_baro_t_ = -1.0;
     next_zupt_t_ = 0.0;
     have_mag_ = false;
     mag_fused_run_ = 0;
     last_mag_fused_t_ = -1.0e9;
     last_aided_t_ = -1.0e9;
+    last_meas_t_ = -1.0e9;
     last_baro_fused_t_ = -1.0e9;
     prop_sum_ = 0;
     prop_n_ = 0;
@@ -1007,7 +1489,7 @@ void RawGnssShadow::resync(double t)
         level_gate_.reset();
     }
     ekf_.setQuaternion(seed_.quat);
-    ekf_.seedGyroBias(seed_.gyro_bias);
+    ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
     last_resync_t_ = t;
     pend_flags_ |= RGE_RESYNC;
     st_.resyncs++;
@@ -1101,15 +1583,17 @@ __attribute__((noinline, cold)) void RawGnssShadow::trimToFloor()
 }
 
 // An epoch's work is a job of units: each observation built (here, unless a
-// GNSS task built it: external_build), the checks on the built sky (each
-// satellite against the IMU, the pad survey), the receiver clock, each
-// satellite fused, and the close. The navigation filter does it a slice a
-// step (epoch_slice_us), so the state it publishes keeps up with the IMU
-// however many satellites there are: on the rig (r7-r9) one pass over 14
-// satellites held the state 40 ms, a sky of 30 would be 90 ms. Every unit
-// takes the epoch back by the age it has when it runs, which the IMU history
-// covers (1.28 s at 100 steps a second); a job epoch_job_max_s old is
-// finished at once.
+// GNSS task built it: external_build), each satellite's line of sight
+// (share_los), the checks on the built sky (each satellite's Doppler change
+// and their fit, each satellite against the IMU, each piece of the pad
+// survey, each measurement's correction: #1626 K3),
+// the receiver clock, each satellite fused, and the close. The navigation
+// filter does it a slice a step (epoch_slice_us), so the state it publishes
+// keeps up with the IMU however many satellites there are: on the rig
+// (r7-r9) one pass over 14 satellites held the state 40 ms, a sky of 30
+// would be 90 ms. Every unit takes the epoch back by the age it has when it
+// runs, which the IMU history covers (1.28 s at 100 steps a second); a job
+// epoch_job_max_s old is finished at once.
 void RawGnssShadow::startJob(double te, uint8_t imu_flags)
 {
     job_.te = te;
@@ -1173,7 +1657,7 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
         built_ = pend_built_[pb_head_];
         pb_head_ ^= 1;
         npend_built_--;
-        job_.phase = dvJobOn() ? kJobDvCheck : kJobChecks;
+        job_.phase = afterBuild();
         job_.build_us = built_.build_us;  // the GNSS task's (wall), then the checks here
     }
     else
@@ -1183,6 +1667,7 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
         npending_--;
         double r[3], v[3];
         ekf_.receiverEcef(r, v);
+        stage_.setClimbRate(-static_cast<double>(ekf_.velNed()[2]));   // the troposphere's rate (tropo_rate)
         stage_.begin(job_.e, r, job_.in_flight, built_);
         job_.phase = kJobBuild;
         job_.build_us = 0;
@@ -1194,6 +1679,12 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
     // called without a pair lag: every other receiver's epochs as before
     if (ekf_.params().rr_pair_lag_s > 0.0)
         ekf_.setRrPaired(built_.rr_paired != 0);
+    // and under thrust further back again (the params' rr_dyn_lag_s): by the
+    // IMU's specific force now, every consumer after this taking it
+    // (RawGnssEKF::setRrDynLag). Never called without it: every other
+    // receiver's epochs as before
+    if (ekf_.params().rr_dyn_lag_s > 0.0)
+        ekf_.setRrDynLag(ekf_.dynLagFor(static_cast<double>(ekf_.specificForceLpG())));
     // the carrier wind-up on an epoch the GNSS task built, here, after the
     // pairs' mark just above: it takes each Doppler at its own instant
     // (applyWindup; one built here takes it once built, jobUnit)
@@ -1208,6 +1699,7 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
         ekf_.setFusePr(job_.pr_k != pr_period_k_);
     }
     job_.fused = 0;
+    job_.k = 0;
     job_.cr_screened = false;
     job_.late = false;
     job_.rs = RawGnssStats();
@@ -1215,6 +1707,14 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
     job_.slices = 0;
     job_.t0_us = now();
     job_.active = true;
+}
+
+const char* RawGnssShadow::jobUnitName(int kind)
+{
+    static const char* const kNames[kJobPhases] = {
+        "build", "los", "dv check", "dv sat", "dv fit", "checks", "sat check", "sat verdict", "survey", "correct",
+        "heading", "heading fit", "clock", "screen", "screen dry", "fuse", "carrier", "carrier fuse", "close"};
+    return kind >= 0 && kind < kJobPhases ? kNames[kind] : nullptr;
 }
 
 void RawGnssShadow::workJob(double t)
@@ -1231,7 +1731,10 @@ void RawGnssShadow::workJob(double t)
         const int phase = job_.phase;
         jobUnit(t);
         const int64_t u1 = now();
-        if (phase <= kJobChecks)
+        const uint32_t unit = static_cast<uint32_t>(u1 - u0);
+        if (unit > st_.unit_us_max[phase])
+            st_.unit_us_max[phase] = unit;
+        if (phase <= kJobCorrect)
             job_.build_us += static_cast<uint32_t>(u1 - u0);
         else if (phase != kJobHeading && phase != kJobHeadingFit)   // the fit times itself
             job_.update_us += static_cast<uint32_t>(u1 - u0);
@@ -1265,16 +1768,56 @@ void RawGnssShadow::jobUnit(double t)
         {
             if (windupRingOn())
                 applyWindup(age);
-            job_.phase = dvJobOn() ? kJobDvCheck : kJobChecks;
+            job_.phase = afterBuild();
         }
         break;
+    case kJobLos:
+        // share_los: the epoch's lines of sight, a satellite a unit, where its
+        // first unit back-dates to (#1626 K3)
+        if (job_.k == 0)
+            ekf_.losStart(built_.n, age);
+        job_.k = 1;
+        if (ekf_.losTake(built_.meas))
+            job_.phase = dvJobOn() ? kJobDvCheck : kJobChecks;
+        break;
     case kJobDvCheck:
-        jobDvCheck(age);
+        jobDvStart(age);
+        job_.k = 0;
+        job_.phase = job_.dv_mode == kDvJobNone ? kJobChecks : kJobDvSat;
+        break;
+    case kJobDvSat:
+        if (job_.k < built_.n)
+            ekf_.dopplerChangeOne(built_.meas, built_.n, job_.k++, dv_ref_, dv_next_, dv_rows_, job_.dv_imu);
+        if (job_.k >= built_.n)
+            job_.phase = kJobDvFit;
+        break;
+    case kJobDvFit:
+        jobDvFinish(age);
         job_.phase = kJobChecks;
         break;
     case kJobChecks:
-        jobChecks(age, t);
-        job_.phase = kJobHeading;
+        jobChecks(age);
+        job_.k = 0;
+        job_.phase = kJobSatCheck;
+        break;
+    case kJobSatCheck:
+        if (job_.k < built_.n)
+            jobSatCheck(job_.k++, age);
+        if (job_.k >= built_.n)
+            job_.phase = kJobSatJudge;
+        break;
+    case kJobSatJudge:
+        jobSatJudge(t);
+        break;
+    case kJobSurvey:
+        if (!survey_.observeStep())
+        {
+            job_.k = -1;
+            job_.phase = kJobCorrect;
+        }
+        break;
+    case kJobCorrect:
+        jobCorrect();
         break;
     case kJobHeading:
         job_.phase = jobHeading(age) ? kJobHeadingFit : kJobClock;
@@ -1396,7 +1939,8 @@ void RawGnssShadow::applyWindup(double age)
     {
         RawMeas& m = built_.meas[i];
         const int sys = m.sys < kProfileSys ? m.sys : 0;
-        const double lam = GNSS_C / cfg_.ekf.cr_carrier_hz[sys];
+        // its own band's wavelength: an L5-band Doppler winds up 1.339 times an L1 one
+        const double lam = GNSS_C / (m.band == kBandL5 ? cfg_.ekf.l5_carrier_hz[sys] : cfg_.ekf.cr_carrier_hz[sys]);
         if (m.has_rr)
         {
             double c = -windup::rollRate(lam, k, wd[0]);
@@ -1481,11 +2025,12 @@ void RawGnssShadow::windupMonitor()
     }
 }
 
-void RawGnssShadow::jobChecks(double age, double t)
+// The checks on the built sky (#1626 K3: a satellite a unit, as the build
+// and the update are; on the RF rig a whole sky's in one unit held the state
+// up to 11.4 ms at once, 14 satellites with the pad survey on). Their start:
+// what every satellite's check takes.
+void RawGnssShadow::jobChecks(double age)
 {
-    const int n = built_.n;
-    RawMeas* m = built_.meas;
-    const double tow = built_.tow_s;
     // The Doppler of a loop under stress: the IMU's largest specific force
     // since the last epoch (RawMeasBuilder's rr_dyn_sigma), added here, where
     // the IMU is, whoever built the epoch. With rr_dyn_window_s, the largest
@@ -1495,32 +2040,53 @@ void RawGnssShadow::jobChecks(double age, double t)
     double g_ex = job_.g_peak > 0.0 ? job_.g_peak : 0.0;
     if (cfg_.rr_dyn_window_s > 0.0)
         g_ex = holdGExcess(job_.te, g_ex);
-    const double s_dyn = cfg_.meas.rr_dyn_sigma * g_ex;
-    if (s_dyn > 0.0)
-        for (int i = 0; i < n; ++i)
-        {
-            const double s = static_cast<double>(m[i].sigma_rr);
-            m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + s_dyn * s_dyn));
-        }
-    // the turning body's allowance (startJob): what an antenna off the IMU
-    // can add to every Doppler while the body turns
-    if (job_.rot_sigma > 0.0)
-        for (int i = 0; i < n; ++i)
-        {
-            const double s = static_cast<double>(m[i].sigma_rr);
-            m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + job_.rot_sigma * job_.rot_sigma));
-        }
+    job_.s_dyn = cfg_.meas.rr_dyn_sigma * g_ex;
     // the ionosphere chosen anew on the pad: the survey's residuals were
     // against the other model
     if (built_.iono_changed)
         survey_.reset();
+    // how many times so far, for the FC's height datum: the count each epoch
+    // carries, so an epoch dropped on its way here loses no change
+    st_.iono_changes = built_.iono_choices;
     use_broadcast_ = built_.use_broadcast != 0;
-    // each satellite against the IMU since the last epoch (#1508): one that
-    // jumped is taken as relocked, its sigma the builder's relock sigma
-    double r_prior[3], v_prior[3];
-    ekf_.receiverEcefAt(age, r_prior, v_prior);
-    // (share_los: the ranges from the epoch's lines of sight, the filter's)
-    const int jumped = satcheck_.check(m, n, tow, r_prior, jumped_, ekf_.sharedRanges(m, n, age, r_prior));
+    // each satellite against the IMU since the last epoch (#1508), from the
+    // receiver at the epoch as the prior has it
+    double v_prior[3];
+    ekf_.receiverEcefAt(age, job_.r_prior, v_prior);
+    satcheck_.checkBegin();
+}
+
+// A satellite's checks: its Doppler's stress and the turning body's
+// allowance (startJob: what an antenna off the IMU can add to every Doppler
+// while the body turns), and its pseudorange against the IMU (share_los: its
+// range from the epoch's lines of sight, the filter's).
+void RawGnssShadow::jobSatCheck(int i, double age)
+{
+    RawMeas* m = built_.meas;
+    if (job_.s_dyn > 0.0)
+    {
+        const double s = static_cast<double>(m[i].sigma_rr);
+        m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + job_.s_dyn * job_.s_dyn));
+    }
+    if (job_.rot_sigma > 0.0)
+    {
+        const double s = static_cast<double>(m[i].sigma_rr);
+        m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + job_.rot_sigma * job_.rot_sigma));
+    }
+    double rng = 0.0;
+    const bool shared = ekf_.sharedRange(m, built_.n, i, age, job_.r_prior, rng);
+    satcheck_.checkOne(m, i, built_.tow_s, job_.r_prior, jumped_, shared ? &rng : nullptr);
+}
+
+// The satellite check's verdict -- one that jumped is taken as relocked, its
+// sigma the builder's relock sigma -- and the pad survey's start, against the
+// launch site the seed carries (a fresh one).
+void RawGnssShadow::jobSatJudge(double t)
+{
+    const int n = built_.n;
+    RawMeas* m = built_.meas;
+    const double tow = built_.tow_s;
+    const int jumped = satcheck_.checkEnd(jumped_);
     for (int i = 0; i < n && jumped > 0; ++i)
     {
         if (!jumped_[i])
@@ -1532,7 +2098,8 @@ void RawGnssShadow::jobChecks(double age, double t)
     }
     st_.last_sats_jumped = jumped;
     st_.sats_jumped += static_cast<uint32_t>(jumped);
-    // the pad survey, against the launch site the seed carries (a fresh one)
+    job_.k = -1;
+    job_.phase = kJobCorrect;
     if (!job_.in_flight && have_seed_ && seed_.on_pad && seed_.pad_valid)
     {
         const double ts = static_cast<double>(unwrap32(seed_.time_us, static_cast<int64_t>(t * 1.0e6))) * 1.0e-6;
@@ -1540,11 +2107,35 @@ void RawGnssShadow::jobChecks(double age, double t)
         {
             double pad[3];
             geo_to_ecef(seed_.pad_lla[0], seed_.pad_lla[1], seed_.pad_lla[2], pad);
-            survey_.observe(m, n, built_.lock_age_s, tow, pad);
+            survey_.observeBegin(m, n, built_.lock_age_s, tow, pad);
             st_.survey_epochs++;
+            job_.phase = kJobSurvey;
         }
     }
-    st_.last_pad_corrected = use_broadcast_ ? 0 : survey_.correct(m, n, built_.r_approx);
+}
+
+// The pad survey's corrections, a measurement a unit (none with the
+// broadcast ionosphere, or none in use): its first unit says whether any.
+void RawGnssShadow::jobCorrect()
+{
+    if (job_.k < 0)
+    {
+        job_.corrected = 0;
+        job_.correct = !use_broadcast_ && survey_.correctBegin(built_.meas, built_.n);
+        const double* r = built_.r_approx;
+        job_.rn = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        job_.k = 0;
+    }
+    else if (job_.correct && job_.k < built_.n)
+    {
+        job_.corrected += survey_.correctOne(built_.meas[job_.k], built_.r_approx, job_.rn);
+        job_.k++;
+    }
+    if (!job_.correct || job_.k >= built_.n)
+    {
+        st_.last_pad_corrected = job_.corrected;
+        job_.phase = kJobHeading;
+    }
 }
 
 void RawGnssShadow::dvReset()
@@ -1570,6 +2161,7 @@ void RawGnssShadow::dvReset()
     dv_noise_var_ = 0.0;
     dv_noise_te_ = 0.0;
     dv_latch_ = false;
+    dv_latch_step_ = false;
     dv_hdg_known_ = false;    // a flight restored in the air never knows
     lev_ref_ok_ = false;
     dv_nose_ = dvc::NoseTurn<float>();
@@ -1585,7 +2177,7 @@ void RawGnssShadow::dvReset()
 void RawGnssShadow::leverRoll(double age, const double w[3], const double C[3][3], const DopplerChangeImu& imu)
 {
     float p2[3], v2[3], n2[3];
-    ekf_.leverAt(age + (cfg_.ekf.rr_lag_s + ekf_.rrPairLag()), p2, v2, n2);
+    ekf_.leverAt(age + ekf_.rrLag(), p2, v2, n2);
     double a1[3], a2[3], nm[3];
     for (int i = 0; i < 3; ++i)
     {
@@ -1700,25 +2292,57 @@ double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3])
 }
 
 // The Doppler change check (RawGnssShadow.h, DopplerChange.h), the epoch's
-// first unit: before the stress term goes on the Dopplers (jobChecks), whose
+// first check: before the stress term goes on the Dopplers (jobChecks), whose
 // own allowance here is the IMU's peak since the epoch before (dv_sigma_per_g)
 // -- a loop's error under stress changes with the stress, not the window's
 // hold. Then, acting, the Dopplers held out are no Dopplers for the rest of
 // the epoch: the heading fit, the vertical check, the boost screen and the
 // update all see the rest.
-void RawGnssShadow::jobDvCheck(double age)
+void RawGnssShadow::jobDvStart(double age)
 {
-    const double te = job_.te;
-    DopplerChangeImu imu;
+    job_.dv_mode = kDvJobFull;
     if (cfg_.dv_check == kDvOff)
     {
         // the wind-up monitor alone (windup_monitor): this epoch's Dopplers at the prior, no change taken
         // (dv_ref_ stays as dvReset left it, invalid: the check is off)
-        (void)ekf_.dopplerChange(built_.meas, built_.n, age, dv_ref_, dv_next_, dv_rows_, imu);
+        job_.dv_mode = kDvJobMonitor;
+    }
+    else if (cfg_.dv_imu_free_off && ekf_.imuFree())
+    {
+        // The IMU-free descent (descent_imu_free, dv_imu_free_off): the
+        // filter's velocity is a random walk there and its history records no
+        // acceleration (RawGnssEKF::propagate), so the IMU's change this check
+        // holds each Doppler's against is zero -- a free fall's 9.8 m/s^2
+        // reads as a failure on every epoch, the latch never lets go, and only
+        // the 1 Hz pseudoranges are left to carry the velocity (the V10's RF
+        // rig run of 2026-11-12, hil1: 20-25 m/s off from the apogee call).
+        // Nor is there anything for it to protect: GNSS reaches no attitude or
+        // bias in the mode. So it neither runs nor acts: whatever it held is
+        // let go, and its reference dropped (a restarted filter starts anew).
+        if (dv_ref_.valid || dv_latch_ || n_dv_hold_ > 0 || dv_epoch_until_ > -1.0e9)
+            dvReset();
+        job_.dv_mode = cfg_.windup_monitor ? kDvJobMonitor : kDvJobNone;
+    }
+    // each satellite's row a unit of its own (kJobDvSat, #1626 K3): from
+    // what the start takes here, whatever the filter does between
+    job_.dv_age = age;
+    if (job_.dv_mode != kDvJobNone)
+        ekf_.dopplerChangeBegin(age, dv_ref_, dv_next_, job_.dv_imu);
+}
+
+// The rest of the check, its last unit: the fit over the rows, and what it
+// decides. The filter's history is read at the epoch's instant (age, now);
+// the nose's allowance is for the rows as they were taken (dv_age).
+void RawGnssShadow::jobDvFinish(double age)
+{
+    if (job_.dv_mode == kDvJobMonitor)
+    {
         windupMonitor();
         return;
     }
-    const int nr = ekf_.dopplerChange(built_.meas, built_.n, age, dv_ref_, dv_next_, dv_rows_, imu);
+    const double te = job_.te;
+    const DopplerChangeImu& imu = job_.dv_imu;
+    const int nr = ekf_.dopplerChangeRows();
     if (cfg_.windup_monitor)
         windupMonitor();
     const double g_ex = job_.g_peak > 0.0 ? job_.g_peak : 0.0;
@@ -1780,6 +2404,7 @@ void RawGnssShadow::jobDvCheck(double age)
     for (int i = 0; i < dv_next_.n; ++i)
         dv_S2_[i] = dv_V2_[i] = 0.0;
     bool epoch_fail = false;
+    bool step_fail = false;   // the epoch failed its own test (its change, or over half its satellites), not the window's
     int sat_fails = 0;
     if (f.ok)
     {
@@ -1895,7 +2520,8 @@ void RawGnssShadow::jobDvCheck(double age)
         if (cfg_.dv_lever_mode == 1)
         {
             const double ax = arm * (static_cast<double>(dv_nose_.change())
-                                     + 2.0 * (age + ekf_.rrLag()) * static_cast<double>(dv_nose_.ndd_peak));
+                                     + 2.0 * (job_.dv_age + ekf_.rrLag())
+                                           * static_cast<double>(dv_nose_.ndd_peak));
             const double turn = std::fmin(2.0 * wp, wp * wp * imu.dt);
             lever = ax + cfg_.dv_lever_radial_m * (std::sqrt(dw2) + turn);
         }
@@ -1918,6 +2544,7 @@ void RawGnssShadow::jobDvCheck(double age)
             st_.dv_max_chi2 = static_cast<float>(chi2);
         double excess = std::sqrt(wu[0] * wu[0] + wu[1] * wu[1] + wu[2] * wu[2]);
         epoch_fail = chi2 < 0.0 || chi2 > ke2 || 2 * sat_fails > nr;
+        step_fail = epoch_fail;
         if (win)
         {
             // the change summed as each satellite's (above): its noise this epoch's covariance and the leaky
@@ -1978,15 +2605,7 @@ void RawGnssShadow::jobDvCheck(double age)
     else
     {
         // nothing to sum across: the window starts over
-        for (int i = 0; i < 3; ++i)
-        {
-            dv_SW_[i] = dv_SF_[i] = 0.0;
-            for (int j = 0; j < 3; ++j)
-                dv_CW_[i][j] = 0.0;
-        }
-        dv_SB_ = dv_SL_ = 0.0;
-        dv_wwin_ = 0.0;
-        dv_wpwin_ = 0.0;
+        dvWindowReset();
     }
     // this epoch is the next one's start: its Dopplers, and (lever_on) the lever's velocity they were predicted
     // with, as dopplerChange took it, and the nose then (the lever roll's); a reference taken with the offset
@@ -1996,7 +2615,7 @@ void RawGnssShadow::jobDvCheck(double age)
     if (lev_ref_ok_)
     {
         float lp[3], lv[3];
-        ekf_.leverAt(age + (cfg_.ekf.rr_lag_s + ekf_.rrPairLag()), lp, lv, lev_ref_n_);
+        ekf_.leverAt(age + ekf_.rrLag(), lp, lv, lev_ref_n_);
         for (int i = 0; i < 3; ++i)
             lev_ref_v_[i] = imu.v_lev[i];
     }
@@ -2033,17 +2652,25 @@ void RawGnssShadow::jobDvCheck(double age)
         else if (epoch_fail && !dv_latch_)
         {
             dv_latch_ = true;
+            dv_latch_step_ = step_fail;
             st_.dv_latches++;
         }
-        else if (dv_latch_ && !epoch_fail)
+        else if (dv_latch_ && (!epoch_fail || (dv_latch_step_ && cfg_.dv_window_restart && !step_fail)))
         {
-            // each Doppler's noise as the change's model gives it (one Doppler's, not two)
+            // each Doppler's noise as the change's model gives it (one Doppler's, not two). With
+            // dv_window_restart, a latch the epoch's own test began lets go on that test and the level alone, and
+            // the window starts over then: it carried the step the latch was judging (RawGnssShadow.h)
             const double c2 = dvLevelChi2(cfg_.dv_floor_mps * cfg_.dv_floor_mps + dyn * dyn + nvar, imu.v_lev);
             st_.dv_last_level_chi2 = static_cast<float>(c2);
             if (c2 >= 0.0 && c2 <= cfg_.dv_latch_k * cfg_.dv_latch_k)
             {
                 dv_latch_ = false;
                 st_.dv_latch_releases++;
+                if (dv_latch_step_ && cfg_.dv_window_restart && win)
+                {
+                    dvWindowReset();
+                    st_.dv_window_restarts++;
+                }
             }
         }
         if (dv_latch_)
@@ -2118,18 +2745,23 @@ void RawGnssShadow::jobDvCheck(double age)
 // vertical is too far off is dropped (closeJob). Then a boost epoch, fitted or
 // not: half or more of its Dopplers refused, it is dropped; else the filter is
 // copied, and the epoch worked through on the copy a satellite a unit
-// (jobScreenDry).
+// (jobScreenDry). The screen's Dopplers also set the order the epoch is
+// fused in (#1626 E2, orderRangeRates): those nearest the epoch's median
+// first, so the clock drift is theirs and not one bad satellite's. The dry
+// run's copy takes the same order.
 void RawGnssShadow::jobScreen(double age)
 {
     RawGnssStats& rs = job_.rs;
     ekf_.screenRangeRates(built_.meas, built_.n, age, rs);
+    ekf_.orderRangeRates(built_.n);
     // after a vertical drop, an epoch is dropped too unless its fit is back
     // within vert_release_mps: too thin to fit, it is not
+    bool reanchored = false;
     if (vert_latch_)
     {
         const bool back = rs.screen_fit_n >= 4
                           && std::fabs(static_cast<double>(rs.screen_dv_down_mps)) <= cfg_.vert_release_mps;
-        if (!back)
+        if (!back && !(reanchored = imuFreeLatchRelease(rs)))
         {
             st_.vert_latched++;
             rs.screen_dropped = true;
@@ -2138,7 +2770,7 @@ void RawGnssShadow::jobScreen(double age)
         }
         vert_latch_ = false;
     }
-    if (job_.vcheck && rs.screen_fit_n >= 4)
+    if (job_.vcheck && rs.screen_fit_n >= 4 && !reanchored)
     {
         const float dv = rs.screen_dv_down_mps;
         const bool drop = std::fabs(static_cast<double>(dv)) > cfg_.vert_check_mps;
@@ -2148,6 +2780,8 @@ void RawGnssShadow::jobScreen(double age)
         {
             st_.vert_dropped++;
             vert_latch_ = cfg_.vert_release_mps > 0.0;
+            vert_latch_t_ = ekf_.time();
+            vert_steady_n_ = 0;
         }
         else if (std::fabs(dv) > std::fabs(st_.vert_worst_dv_down))
             st_.vert_worst_dv_down = dv;
@@ -2179,6 +2813,70 @@ void RawGnssShadow::jobScreen(double age)
     job_.dry_age = age;
     job_.dry_rs = RawGnssStats();
     job_.phase = kJobScreenDry;
+}
+
+// The latch in the IMU-free descent (vert_imu_free_release_s, RawGnssShadow.h)
+// and, in flight past the boost, outside it (vert_coast_release_s, its own
+// switch since #1767; its hold, steadiness and gates are in the header). In
+// the IMU-free descent:
+// a latched epoch's fit, judged for letting the latch go. True when no
+// barometer was fused for vert_imu_free_release_s, the latch has held that
+// long, and its last kVertSteadyFits fits agree within vert_release_mps: the
+// filter's velocity and clock rate are then set to the fit's
+// (RawGnssEKF::reanchorVelocity: the velocity's 1-sigma vert_release_mps, the
+// position's opened by the drift the latch let build) and the epoch fused.
+//
+// Not only in the IMU-free descent (V10 pre-flight review, 2026-11-18): a boost
+// that leaves the IMU's vertical more than vert_check_mps wrong latches the
+// check, and above 10.4 km (out of the barometer's range) or in the mach
+// lockout no barometer reaches the filter to bring it back -- and the IMU-free
+// mode, which needs GNSS or the barometer to start, never begins. The latch
+// then held GNSS out of the whole coast and descent above 10.4 km. So outside
+// the IMU-free mode too, once past the boost (no specific force over
+// boost_screen_g for boost_screen_window_s: never a fit from under thrust),
+// after a longer hold and with steadier fits (kVertCoastReleaseHoldS,
+// kVertCoastSteadyMps), so a receiver still recovering from the boost is not
+// taken for a steady one.
+bool RawGnssShadow::imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs)
+{
+    // which release applies, by its own switch (#1767): the IMU-free
+    // descent's, or outside it the coast's -- in flight, past the boost, and
+    // once the IMU-free descent has begun only where its release is set
+    const bool imu_free = ekf_.imuFree();
+    const bool past_boost = ekf_.time() - boost_seen_t_ > cfg_.boost_screen_window_s;
+    const bool coast = past_boost && (flown_ || restored_)
+                       && (!imu_free_begun_ || cfg_.vert_imu_free_release_s > 0.0);
+    const double switch_s = imu_free ? cfg_.vert_imu_free_release_s : cfg_.vert_coast_release_s;
+    // where the barometer is fused it judges: it brings a right fit back within
+    // vert_release_mps, and keeps the filter on a wrong one's side
+    const bool baro_live = ekf_.time() - last_baro_fused_t_ <= switch_s;
+    if (!(switch_s > 0.0) || !(imu_free || coast) || rs.screen_fit_n < 4 || baro_live)
+    {
+        vert_steady_n_ = 0;
+        return false;
+    }
+    const double steady_mps = imu_free ? cfg_.vert_release_mps
+                                       : std::min(cfg_.vert_release_mps, kVertCoastSteadyMps);
+    const double hold_s = imu_free ? switch_s : std::max(switch_s, kVertCoastReleaseHoldS);
+    const float dv = rs.screen_dv_down_mps;
+    const bool steady = vert_steady_n_ > 0
+                        && std::fabs(static_cast<double>(dv - vert_last_dv_)) <= steady_mps;
+    vert_steady_n_ = steady ? vert_steady_n_ + 1 : 1;
+    vert_last_dv_ = dv;
+    double x[4];
+    if (vert_steady_n_ < kVertSteadyFits || ekf_.time() - vert_latch_t_ < hold_s
+        || !ekf_.lastVelocityFit(x))
+        return false;
+    // the drift the latch let build: the fit's speed off the filter's over the latch, and 20 m besides
+    const double off = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    ekf_.reanchorVelocity(x, x[3], static_cast<float>(cfg_.vert_release_mps),
+                          static_cast<float>(off * (ekf_.time() - vert_latch_t_) + 20.0));
+    if (imu_free)
+        st_.vert_imu_free_releases++;
+    else
+        st_.vert_coast_releases++;
+    vert_steady_n_ = 0;
+    return true;
 }
 
 // The epoch's next measurement on the scratch copy, as the update fuses it --
@@ -2223,6 +2921,10 @@ void RawGnssShadow::closeJob(double age, double t)
 {
     const int n = built_.n;
     RawGnssStats& rs = job_.rs;
+    // the roll through a railed gyro's turn counter: the epoch's
+    // geometry-free carrier, whatever becomes of its other measurements
+    if (cfg_.roll.on && cfg_.roll.tc_on && built_.n_gf > 0)
+        rollTurns(age, t);
     if (gov_.on())
         govClose(age, t);                 // the cap governor: how far behind the filter closed it
     if (rotOn())
@@ -2297,6 +2999,8 @@ void RawGnssShadow::closeJob(double age, double t)
         own_fix_ = true;
         last_aided_t_ = t;
     }
+    if (rs.used_pr + rs.used_rr > 0)
+        last_meas_t_ = t;                 // GNSS live (the IMU-free descent's imu_free_gnss_s)
     // pr_period_s: its pseudoranges went through the update (fused or
     // refused), the period's code -- an epoch whose clock could not be taken
     // fused none, and one dropped never comes here
@@ -2329,6 +3033,8 @@ void RawGnssShadow::stepHeading(double t, const float acc[3], const float gyro[3
             pad_ab_[i] = ekf_.accelBias()[i];
             pad_wb_[i] = ekf_.gyroBias()[i];
         }
+        for (int i = 0; i < 4; ++i)
+            pad_q_[i] = ekf_.quat()[i];
         pad_ll_[0] = ekf_.lla()[0];
         pad_ll_[1] = ekf_.lla()[1];
         ekf_.biasCovariance(pad_Pb_);
@@ -2464,7 +3170,7 @@ bool RawGnssShadow::jobHeading(double age)
         st_.heading_vel_fails++;
         return false;
     }
-    const double td = job_.te - (cfg_.ekf.rr_lag_s + ekf_.rrPairLag());   // the Dopplers' instant
+    const double td = job_.te - ekf_.rrLag();   // the Dopplers' instant
     if (!fit_.gnss(td, v_ned, var_h))
         return false;                     // too slow sideways yet, or past the fit's history
     fit_last_te_ = job_.te;
@@ -2552,11 +3258,21 @@ bool RawGnssShadow::headingsApart(const HeadingFit::Result& r, double filt_minus
 // onto the fit's, its heading's sigma the fit's, and what the old heading
 // left behind undone -- the IMU biases as the pad left them, the velocity
 // let go (its value kept), the satellites refused under it forgotten.
+// With earth_rate (#1529) the pad's gyro bias is the still gyro's less the
+// Earth's rate at the pad's heading: the pad's heading was off by the turn
+// too, so the rate comes out at the turned one (pad_wb_ + e(q_pad) -
+// e(turned q_pad)); up to 2 Omega cos(lat) sin(turn / 2), 6e-5 rad/s at
+// 38 deg N for a 60 deg turn.
 void RawGnssShadow::handOverHeading(const HeadingFit::Result& r, double filt_minus_fit)
 {
-    ekf_.turnHeading(static_cast<float>(-filt_minus_fit));
+    const float turn = static_cast<float>(-filt_minus_fit);
+    ekf_.turnHeading(turn);
     ekf_.setHeadingSigma(static_cast<float>(r.sigma));
-    ekf_.setBiases(pad_ab_, pad_wb_, pad_Pb_);
+    float wb[3], d[3];
+    ekf_.earthRateTurnChange(pad_q_, pad_ll_[0], turn, d);
+    for (int i = 0; i < 3; ++i)
+        wb[i] = pad_wb_[i] + d[i];
+    ekf_.setBiases(pad_ab_, wb, pad_Pb_);
     ekf_.releaseVelocity(static_cast<float>(cfg_.heading_handoff_vel_mps));
     ekf_.clearRejects();
     handed_ = true;
@@ -2616,7 +3332,8 @@ void RawGnssShadow::fillLog(uint32_t time_us, uint8_t imu_flags)
     float att_sig[3];
     ekf_.attSigmaNed(att_sig);
     const float* ab = ekf_.accelBias();
-    const float* wb = ekf_.gyroBias();
+    float wb[3];
+    ekf_.gyroBiasImu(wb);   // the IMU's, also through a rail (the roll's state holds the rate then)
     for (int i = 0; i < 3; ++i)
     {
         a.att_sigma_cdeg[i] = sat16(static_cast<double>(att_sig[i]) * kRad2Deg * 100.0);
@@ -2651,17 +3368,61 @@ bool RawGnssShadow::takeAttLog(RawGnssAttData& out)
 static_assert(RawGnssEKF<float>::N == PCX_COV_N, "PCX_COV carries the filter's whole covariance");
 static_assert(EphemerisFrames::kMaxPayload + EphemerisFrames::kFrameOverhead <= PCX_EPH_MAX_FRAME,
               "a held ephemeris, framed, must fit one PCX_EPH record");
+static_assert(RawEpoch::kMaxObs <= 255, "PCX_NAV's epoch_meas and epoch_fused are a byte");
+
+RawGnssShadow::EpochInState RawGnssShadow::epochInState() const
+{
+    EpochInState e;
+    // the phases up to kJobClock build and check it without touching the
+    // state (a heading hand-over at kJobHeadingFit turns the attitude, but
+    // only in flight: never at the launch tick, which comes before it)
+    if (!job_.active || job_.phase <= kJobClock)
+        return e;
+    switch (job_.phase)
+    {
+    case kJobScreen:
+    case kJobScreenDry:
+        e.stage = PCE_CLOCK;
+        break;
+    case kJobFuse:
+        e.stage = PCE_FUSING;
+        break;
+    case kJobCarrier:
+    case kJobCarrierFuse:
+        e.stage = PCE_CARRIER;
+        break;
+    default:
+        e.stage = PCE_CLOSING;
+        break;
+    }
+    e.tow_ms = static_cast<uint32_t>(std::llround(std::fmod(built_.tow_s, 604800.0) * 1000.0));
+    e.meas = static_cast<uint8_t>(built_.n);
+    e.fused = static_cast<uint8_t>(job_.fused);
+    return e;
+}
 
 void RawGnssShadow::capturePadContext(uint32_t tick_us)
 {
     PadContextNav& n = pcx_nav_;
     std::memset(&n, 0, sizeof(n));
     n.filter_time_us = tick_us;
+    // the state as this tick finds it: at the filter's last step (this tick's
+    // is still to come; the step's IMU stamp, not the filter's own sum of its
+    // float steps), and part-way through an epoch if it was working one
+    // (#1626 K6)
+    if (running_)
+        n.state_time_us = static_cast<uint32_t>(static_cast<uint64_t>(std::llround(t_prev_ * 1.0e6)));
+    const EpochInState ep = epochInState();
+    n.epoch_stage = ep.stage;
+    n.epoch_tow_ms = ep.tow_ms;
+    n.epoch_meas = ep.meas;
+    n.epoch_fused = ep.fused;
     const double* lla = ekf_.lla();
     const float* v = ekf_.velNed();
     const float* q = ekf_.quat();
     const float* ab = ekf_.accelBias();
-    const float* wb = ekf_.gyroBias();
+    float wb[3];
+    ekf_.gyroBiasImu(wb);   // the IMU's, also through a rail
     for (int i = 0; i < 3; ++i)
     {
         n.lla[i] = lla[i];
@@ -2690,7 +3451,9 @@ void RawGnssShadow::capturePadContext(uint32_t tick_us)
     n.iono_source = ionoSource();
     n.flags = static_cast<uint8_t>((running_ ? PCN_RUNNING : 0) | (ekf_.clockReady() ? PCN_CLOCK : 0)
                                    | (baro_seen_ ? PCN_BARO : 0) | (have_iono_ ? PCN_IONO : 0)
-                                   | (decl ? PCN_DECLINATION : 0) | (cfg_.primary ? PCN_PRIMARY : 0));
+                                   | (decl ? PCN_DECLINATION : 0) | (cfg_.primary ? PCN_PRIMARY : 0)
+                                   | (ep.stage != PCE_NONE ? PCN_MID_EPOCH : 0)
+                                   | (cfg_.ekf.earth_rate ? PCN_EARTH_RATE : 0));
     // the covariance's upper triangle, row by row
     int k = 0;
     for (int i = 0; i < PCX_COV_N; ++i)

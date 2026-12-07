@@ -189,6 +189,7 @@ Status TR_FlightLog::begin(TR_NandBackend& nand, const Config& cfg,
     if (cfg_.defer_recovery) {
         recovery_deferred_ = true;
         recovery_failed_   = false;
+        orphan_next_id_    = orphanNextIdAtBoot();
         FL_LOGI("begin: recovery scan DEFERRED to the caller (#1279)");
         return Status::Ok;
     }
@@ -215,6 +216,10 @@ Status TR_FlightLog::begin(TR_NandBackend& nand, const Config& cfg,
 Status TR_FlightLog::runDeferredRecovery() {
     if (!initialized_)       return Status::NotInitialized;
     if (!recovery_deferred_) return Status::Ok;   // nothing was deferred
+    {
+        FlightLogLockGuard guard(mutex_);
+        forgetBootOrphan();   // #1717: the scan indexes and frees blocks
+    }
 
     // Budget OFF on purpose. The 90 s ceiling exists so the scan cannot hold
     // up the caller that is waiting on it; here nobody is waiting, and letting
@@ -228,29 +233,255 @@ Status TR_FlightLog::runDeferredRecovery() {
         FL_LOGI("deferred recovery complete: %zu flight(s) in index",
                 index_.size());
     } else {
-        FL_LOGW("deferred recovery FAILED (%d) — the write path is now gated "
-                "on recovery_failed_ (#1127)", (int)st);
+        FL_LOGW("deferred recovery FAILED (%d) — no new flight can be armed "
+                "(#1127); one already logging continues", (int)st);
     }
     return st;
+}
+
+Status TR_FlightLog::newestOrphanTail(uint32_t window_pages, TailSink sink, void* ctx,
+                                      OrphanTail& out) {
+    out = OrphanTail{};
+    if (!initialized_) return Status::NotInitialized;
+
+    uint8_t* const page = page_buf_;
+    uint32_t reads = 0;
+    auto is_active = [&](uint32_t block) {
+        return flight_active_ && block >= active_start_block_ &&
+               block < active_start_block_ + active_n_blocks_;
+    };
+    // One page, one burst under the object lock, as the scan reads: true with
+    // its header when it is a valid flight-log page (magic and CRC). With
+    // `orphan_only`, blocks that are not orphaned are skipped unread.
+    auto readHeader = [&](uint32_t block, uint32_t p, PageHeader& hdr, bool orphan_only) {
+        FlightLogLockGuard guard(mutex_);
+        if (orphan_only && (bitmap_.get(block) != BLOCK_ALLOCATED ||
+                            blockInIndexLocked(block) || is_active(block))) {
+            return false;
+        }
+        ++reads;
+        if (!nand_->readPage(block, p, page)) return false;
+        std::memcpy(&hdr, page, sizeof(hdr));
+        return hdr.magic == FPAG_MAGIC && hdr.crc32 == page_crc(page, g_page_);
+    };
+
+    // The newest stored flight: an orphan at or below it is history.
+    bool     any_stored    = false;
+    uint32_t newest_stored = 0;
+    {
+        FlightLogLockGuard guard(mutex_);
+        for (size_t i = 0; i < index_.size(); ++i) {
+            any_stored = true;
+            if (index_.at(i).flight_id > newest_stored) newest_stored = index_.at(i).flight_id;
+        }
+    }
+
+    // Page 0 of every orphaned block: the newest flight id, and its lowest and
+    // highest blocks. A flight's range is contiguous and written in block
+    // order, so its highest block with a written page 0 is its last. begin()'s
+    // sweep has the answer while nothing has changed since.
+    bool     have      = false;
+    uint32_t id        = 0;
+    uint32_t first_blk = 0;
+    uint32_t last_blk  = 0;
+    bool     swept     = false;
+    {
+        FlightLogLockGuard guard(mutex_);
+        if (boot_orphan_.valid) {
+            swept     = true;
+            have      = boot_orphan_.found;
+            id        = boot_orphan_.id;
+            first_blk = boot_orphan_.first_blk;
+            last_blk  = boot_orphan_.last_blk;
+        }
+    }
+    for (uint32_t b = cfg_.flight_region_start; !swept && b < cfg_.flight_region_end; ++b) {
+        PageHeader hdr;
+        if (!readHeader(b, 0, hdr, /*orphan_only=*/true)) continue;
+        if (!have || hdr.flight_id > id) {
+            have      = true;
+            id        = hdr.flight_id;
+            first_blk = b;
+            last_blk  = b;
+        } else if (hdr.flight_id == id) {
+            last_blk = b;   // b only grows
+        }
+    }
+    out.pages_read = reads;
+    if (!have || (any_stored && id <= newest_stored)) return Status::NotFound;
+
+    // The last block's last valid page, from the top. A block's pages program
+    // in order, so the first valid one from the top is the flight's end; a
+    // torn page above it (a cut mid-program) fails its CRC and is passed over.
+    // (Not by seq_number: a page that failed to program is retried in the next
+    // block with the header it was built with, so seq_number can jump within
+    // a block. Only page order is sure.)
+    int32_t  last_p   = -1;
+    uint32_t last_seq = 0;
+    for (int32_t p = static_cast<int32_t>(g_ppb_) - 1; p >= 0; --p) {
+        PageHeader hdr;
+        if (!readHeader(last_blk, static_cast<uint32_t>(p), hdr, /*orphan_only=*/false)) continue;
+        if (hdr.flight_id == id) {
+            last_p   = p;
+            last_seq = hdr.seq_number;
+            break;
+        }
+    }
+    out.pages_read = reads;
+    if (last_p < 0) return Status::NotFound;   // its page 0 read valid a moment ago
+
+    out.flight_id   = id;
+    out.start_block = first_blk;
+    out.last_seq    = last_seq;
+    if (sink == nullptr || window_pages == 0) return Status::Ok;
+
+    // The flight's blocks that hold the last `window_pages` pages, newest
+    // first: walk down from the last block to its first, four blocks at most,
+    // so a previous flight's blank prealloc below it is never read. A bad
+    // block between two of them is not orphaned and is passed over (its pages
+    // were moved on when it failed); a block of another flight, which cannot
+    // sit inside the range, would end it.
+    uint32_t blks[4];
+    size_t   n = 0;
+    blks[n++] = last_blk;
+    uint32_t have_pages = static_cast<uint32_t>(last_p) + 1u;
+    for (uint32_t b = last_blk; b > first_blk && n < 4 && have_pages < window_pages;) {
+        --b;
+        bool orphan = false;
+        {
+            FlightLogLockGuard guard(mutex_);
+            orphan = bitmap_.get(b) == BLOCK_ALLOCATED && !blockInIndexLocked(b) && !is_active(b);
+        }
+        if (!orphan) continue;   // a bad block: its pages were moved on when it failed
+        PageHeader hdr;
+        if (!readHeader(b, 0, hdr, /*orphan_only=*/false)) {
+            // A block of the flight whose page 0 reads back bad: its pages
+            // cannot be placed, so they are lost to the window.
+            out.gaps += g_ppb_;
+            have_pages += g_ppb_;
+            continue;
+        }
+        if (hdr.flight_id != id) break;
+        blks[n++] = b;
+        have_pages += g_ppb_;
+    }
+    // Where the window starts, in the oldest block taken.
+    uint32_t start_page = 0;
+    if (have_pages > window_pages) start_page = have_pages - window_pages;
+
+    // Oldest first into the sink, under the lock with the page in page_buf_:
+    // the sink must not call back into this object.
+    bool gap = false;
+    for (size_t k = n; k-- > 0;) {
+        const uint32_t blk   = blks[k];
+        const uint32_t first = (k == n - 1) ? start_page : 0u;
+        const uint32_t last  = (k == 0) ? static_cast<uint32_t>(last_p) : g_ppb_ - 1u;
+        for (uint32_t p = first; p <= last; ++p) {
+            FlightLogLockGuard guard(mutex_);
+            ++reads;
+            bool ok = nand_->readPage(blk, p, page);
+            if (ok) {
+                PageHeader hdr;
+                std::memcpy(&hdr, page, sizeof(hdr));
+                ok = hdr.magic == FPAG_MAGIC && hdr.crc32 == page_crc(page, g_page_) &&
+                     hdr.flight_id == id;
+            }
+            if (!ok) {
+                gap = true;
+                ++out.gaps;
+                continue;
+            }
+            sink(ctx, page + sizeof(PageHeader), payloadPerPage(), gap);
+            gap = false;
+            if (k == 0 && p == static_cast<uint32_t>(last_p)) out.end_fed = true;
+        }
+    }
+    out.pages_read = reads;
+    return Status::Ok;
+}
+
+bool TR_FlightLog::blockInIndexLocked(uint32_t block) const {
+    for (size_t i = 0; i < index_.size(); ++i) {
+        const auto& e = index_.at(i);
+        if (block >= e.start_block &&
+            block <  static_cast<uint32_t>(e.start_block) + e.n_blocks) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t TR_FlightLog::orphanNextIdAtBoot() {
+    // A flight armed before the deferred scan adopts the orphans takes
+    // index_.nextFlightId(), which an orphan may already hold: the flight cut
+    // off by the last reboot got that very id. Two flights sharing an id gave
+    // two same-named flight_recovered_<id>.bin after another reboot, and let
+    // the scan merge two adjacent orphans into one. So read the id on page 0
+    // of every orphaned block (each block holds one flight, its first page
+    // written first): 1/64 of the scan's reads, at begin(), before anything
+    // else runs, so page_buf_ is free.
+    uint32_t next = 0;
+    uint8_t* const page = page_buf_;
+    BootOrphan bo;   // #1717: the newest orphan, as newestOrphanTail sweeps for it
+    for (uint32_t b = cfg_.flight_region_start; b < cfg_.flight_region_end; ++b) {
+        if (bitmap_.get(b) != BLOCK_ALLOCATED || blockInIndexLocked(b)) continue;
+        if (!nand_->readPage(b, 0, page)) continue;
+        PageHeader hdr;
+        std::memcpy(&hdr, page, sizeof(hdr));
+        if (hdr.magic != FPAG_MAGIC || hdr.crc32 != page_crc(page, g_page_)) continue;
+        if (hdr.flight_id >= next) next = hdr.flight_id + 1;
+        if (!bo.found || hdr.flight_id > bo.id) {
+            bo.found = true;
+            bo.id = hdr.flight_id;
+            bo.first_blk = b;
+            bo.last_blk = b;
+        } else if (hdr.flight_id == bo.id) {
+            bo.last_blk = b;   // b only grows
+        }
+    }
+    boot_orphan_ = bo;
+    boot_orphan_.valid = true;   // valid when it found none, too
+    return next;
 }
 
 Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
     if (!initialized_) return Status::NotInitialized;
 
     // A block is "orphaned" if it's ALLOCATED but not covered by any index
-    // entry. We walk the flight region looking for contiguous orphaned runs.
-    auto is_in_index = [&](uint32_t block) {
-        for (size_t i = 0; i < index_.size(); ++i) {
-            const auto& e = index_.at(i);
-            if (block >= e.start_block &&
-                block <  static_cast<uint32_t>(e.start_block) + e.n_blocks) {
-                return true;
-            }
-        }
-        return false;
+    // entry, nor by the flight being logged. We walk the flight region
+    // looking for contiguous orphaned runs.
+    //
+    // The active flight is ALLOCATED and not in the index until
+    // finalizeFlight, which is exactly what an orphan looks like. A
+    // synchronous scan runs before any flight can start, but a deferred one
+    // runs beside the live log (#1279 follow-up), and it used to adopt the
+    // flight being logged as flight_recovered_<id>.bin, free its unwritten
+    // tail under it, and merge it with an orphan just before it — the usual
+    // layout, because a new flight starts right after the last allocated
+    // range. Read under the lock on every check: the range grows with each
+    // extension, and a flight can start or finalize between two bursts. A
+    // flight that starts mid-scan takes only FREE blocks, so it can never be
+    // inside a run already found.
+    auto is_active = [&](uint32_t block) {
+        return flight_active_ && block >= active_start_block_ &&
+               block < active_start_block_ + active_n_blocks_;
     };
+    auto is_in_index = [&](uint32_t block) { return blockInIndexLocked(block); };
 
-    uint8_t* const page = page_buf_;  // off-stack (member); recovery is boot-time single-threaded
+    // #1279 follow-up: every NAND read below, and the check of what it read,
+    // is one burst under the object lock. A deferred scan runs beside
+    // writeFrame and readFlightPage, which build and read their pages in
+    // page_buf_ under that lock, and the NAND driver's page read is not
+    // atomic: it drops the SPI lock between the read-to-cache command and the
+    // cache readout. Unlocked, the scan's reads interleaved with theirs —
+    // through the buffer and through the chip's one cache register — so a
+    // download could return the orphan's page, a logged frame could be
+    // judged as the orphan's, and the scan could judge theirs. One page per
+    // burst (a page read plus a CRC, about the cost of one download page)
+    // keeps the flush task's waits short; a burst across a whole block would
+    // hold it ~0.6 s.
+    uint8_t* const page = page_buf_;
+
     bool index_dirty  = false;
     bool bitmap_dirty = false;
 
@@ -294,14 +525,11 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
         }
         // #1279 follow-up: this runs concurrently with writeFrame and the
         // download path once it is deferred to a task, so every touch of
-        // bitmap_/index_ is under the object lock. The lock is taken in SHORT
-        // bursts and never across the page reads below, which are the slow
-        // part — a held lock there would stall the flush task for ~0.6 s per
-        // block. The NAND layer serialises its own SPI access, so the reads
-        // themselves need no lock from us.
+        // bitmap_/index_, and every page read (above), is under the object
+        // lock, in short bursts.
         {
             FlightLogLockGuard guard(mutex_);
-            if (bitmap_.get(b) != BLOCK_ALLOCATED || is_in_index(b)) {
+            if (bitmap_.get(b) != BLOCK_ALLOCATED || is_in_index(b) || is_active(b)) {
                 ++b;
                 continue;
             }
@@ -315,16 +543,25 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
         // same-named flight_recovered_<id>.bin entries with the data torn in
         // half (#276). The bad block is skipped when scanning pages (below) and
         // walked over on read (readFlightPage). Recovery runs every boot, so two
-        // distinct un-indexed flights never coexist to be wrongly merged here.
+        // distinct orphaned flights never coexist to be wrongly merged here; the
+        // one un-indexed range that can sit beside an orphan is the flight being
+        // logged, and the run stops at it.
         {
             FlightLogLockGuard guard(mutex_);
             while (b < cfg_.flight_region_end &&
                    (bitmap_.get(b) == BLOCK_ALLOCATED || bitmap_.get(b) == BLOCK_BAD) &&
-                   !is_in_index(b)) {
+                   !is_in_index(b) && !is_active(b)) {
                 ++b;
             }
         }
         const uint32_t run_len = b - run_start;
+        // The start check and the walk test the same blocks, so a run is never
+        // empty; if a change ever lets them disagree, step on rather than
+        // re-test this block for ever.
+        if (run_len == 0) {
+            ++b;
+            continue;
+        }
 
         // Scan the run for pages with valid PageHeader CRC. Track the highest
         // seq_number + associated flight_id.
@@ -333,6 +570,8 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
         uint32_t last_flight_id      = 0;
         uint32_t valid_pages         = 0;   // #276: count of magic+CRC pages
         bool     saw_any             = false;
+        uint32_t run_flight_id       = 0;   // the flight of the run's first valid page
+        uint32_t split_at            = run_len;   // blocks of this run that are that flight's
 
         bool over_budget = false;
         for (uint32_t i = 0; i < run_len; ++i) {
@@ -358,38 +597,50 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
                         (unsigned long)(now() - t0));
             }
             const uint32_t blk = run_start + i;
-            {
-                FlightLogLockGuard guard(mutex_);
-                if (bitmap_.get(blk) == BLOCK_BAD) continue;
-            }
-
             // Fast-path: read just the first page of the block. If its header
             // doesn't carry FPAG_MAGIC, no writeFrame ever ran in this block
             // (the rest is 0xFF by contract — each block in an allocated
             // range was erased before use). Skip the 63 remaining reads.
-            if (!nand_->readPage(blk, 0, page)) continue;
+            //
+            // A block whose first page belongs to another flight starts the
+            // next orphan: two can sit back to back when the OC reboots twice
+            // before a deferred scan reaches the first (the comment on the
+            // run walk), and before this the walk merged them, and freed the
+            // second's blocks as the first's unused tail.
+            bool blank = false, next_flight = false;
             {
+                FlightLogLockGuard guard(mutex_);
+                if (bitmap_.get(blk) == BLOCK_BAD) continue;
+                if (!nand_->readPage(blk, 0, page)) continue;
                 PageHeader hdr0;
                 std::memcpy(&hdr0, page, sizeof(hdr0));
-                if (hdr0.magic != FPAG_MAGIC)
-                {
-                    // Block was erased but never programmed — nothing to find.
-                    yield_to_scheduler();
-                    continue;
-                }
-                // First page looked valid; handle it below along with the rest.
-                if (hdr0.crc32 == page_crc(page, g_page_))
-                {
-                    ++valid_pages;
-                    if (!saw_any || hdr0.seq_number > last_seq) {
-                        last_seq           = hdr0.seq_number;
-                        last_flight_id     = hdr0.flight_id;
-                        last_good_page_rel = static_cast<int32_t>(i * g_ppb_);
-                        saw_any            = true;
+                if (hdr0.magic != FPAG_MAGIC) {
+                    blank = true;   // erased but never programmed — nothing to find
+                } else if (hdr0.crc32 == page_crc(page, g_page_)) {
+                    if (saw_any && hdr0.flight_id != run_flight_id) {
+                        next_flight = true;
+                    } else {
+                        ++valid_pages;
+                        if (!saw_any || hdr0.seq_number > last_seq) {
+                            last_seq           = hdr0.seq_number;
+                            last_flight_id     = hdr0.flight_id;
+                            last_good_page_rel = static_cast<int32_t>(i * g_ppb_);
+                        }
+                        if (!saw_any) run_flight_id = hdr0.flight_id;
+                        saw_any = true;
                     }
                 }
             }
+            if (blank) {
+                yield_to_scheduler();
+                continue;
+            }
+            if (next_flight) {
+                split_at = i;
+                break;
+            }
             for (uint32_t p = 1; p < g_ppb_; ++p) {
+                FlightLogLockGuard guard(mutex_);
                 if (!nand_->readPage(blk, p, page)) continue;
                 if (page_is_all_ones(page, g_page_)) continue;   // unwritten
 
@@ -397,14 +648,16 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
                 std::memcpy(&hdr, page, sizeof(hdr));
                 if (hdr.magic != FPAG_MAGIC) continue;
                 if (hdr.crc32 != page_crc(page, g_page_)) continue;
+                if (saw_any && hdr.flight_id != run_flight_id) continue;   // not this flight's
                 ++valid_pages;
 
                 if (!saw_any || hdr.seq_number > last_seq) {
                     last_seq           = hdr.seq_number;
                     last_flight_id     = hdr.flight_id;
                     last_good_page_rel = static_cast<int32_t>(i * g_ppb_ + p);
-                    saw_any            = true;
                 }
+                if (!saw_any) run_flight_id = hdr.flight_id;
+                saw_any = true;
             }
             // Yield after each block so the per-block scan cost can be
             // absorbed without starving IDLE1 and tripping task_wdt.
@@ -418,10 +671,14 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
         // the boundary check already had, just honoured mid-run too.
         if (over_budget) break;
 
+        // The rest of the run is the next orphan: resume the walk there.
+        const uint32_t span = split_at;
+        if (span < run_len) b = run_start + span;
+
         if (!saw_any) {
             // No recoverable data in this range — release it.
             FlightLogLockGuard guard(mutex_);
-            bitmap_.markFreeRange(run_start, run_len);
+            bitmap_.markFreeRange(run_start, span);
             bitmap_dirty = true;
             continue;
         }
@@ -440,7 +697,7 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
         // walked on read (readFlightPage).
         const uint32_t used_pages  = static_cast<uint32_t>(last_good_page_rel + 1);
         uint32_t used_blocks = (used_pages + g_ppb_ - 1) / g_ppb_;
-        if (used_blocks > run_len) used_blocks = run_len;
+        if (used_blocks > span) used_blocks = span;
 
         FlightIndexEntry entry{};
         entry.magic       = FLGT_MAGIC;
@@ -464,7 +721,7 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
         // finalizeFlight. Without this a brownout flight permanently holds its
         // full prealloc — ~4 such flights fill the chip despite <10 MB of real
         // data each (the 2026-06-25 silent log-loss / #281 root cause).
-        const uint32_t free_count = run_len - used_blocks;
+        const uint32_t free_count = span - used_blocks;
         if (free_count > 0) {
             FlightLogLockGuard guard(mutex_);
             bitmap_.markFreeRange(run_start + used_blocks, free_count);
@@ -487,6 +744,7 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
 Status TR_FlightLog::markBlockBad(uint32_t block) {
     FlightLogLockGuard guard(mutex_);
     if (!initialized_) return Status::NotInitialized;
+    forgetBootOrphan();   // #1717
     if (block >= g_blocks_) return Status::OutOfRange;
     bitmap_.set(block, BLOCK_BAD);
     if (nand_) nand_->markBlockBad(block);
@@ -536,16 +794,20 @@ bool TR_FlightLog::servicePendingPrepareFlight(uint32_t& id_out, Status& status_
 }
 
 bool TR_FlightLog::evictOldestLocked() {
+    forgetBootOrphan();   // #1717
     // Pick the smallest flight_id in the index — the oldest finalized flight.
     // Skip the active flight defensively: it is never appended to the index
     // until finalizeFlight, so in practice there is nothing to skip here, but
     // the guard documents that an in-progress allocation is never a candidate.
+    // Among equal ids (a flight armed before the deferred recovery adopted an
+    // orphan shares its id), the first in the index: planEvictionsLocked()
+    // plans in exactly this order (#1758).
     size_t   best_idx = index_.size();
     uint32_t best_id  = UINT32_MAX;
     for (size_t i = 0; i < index_.size(); ++i) {
         const FlightIndexEntry& e = index_.at(i);
         if (flight_active_ && e.flight_id == active_flight_id_) continue;
-        if (e.flight_id < best_id) { best_id = e.flight_id; best_idx = i; }
+        if (best_idx == index_.size() || e.flight_id < best_id) { best_id = e.flight_id; best_idx = i; }
     }
     if (best_idx >= index_.size()) return false;  // nothing eligible to evict
 
@@ -568,41 +830,133 @@ uint32_t TR_FlightLog::regionFreeBlocks() const {
         BLOCK_FREE, cfg_.flight_region_start, cfg_.flight_region_end));
 }
 
-uint32_t TR_FlightLog::evictOldestToTargetLocked() {
-    // Cap the requested headroom at the region size so a mis-set target can't
-    // spin the loop forever trying to free more blocks than the region holds.
-    const uint32_t region_blocks =
-        static_cast<uint32_t>(cfg_.flight_region_end - cfg_.flight_region_start);
+TR_FlightLog::FlightRoom TR_FlightLog::planEvictionsLocked() const {
+    const uint32_t rs = cfg_.flight_region_start;
+    const uint32_t re = cfg_.flight_region_end;
+    // Cap the requested headroom and room at the region size so a mis-set
+    // target can't plan more space than the region holds.
+    const uint32_t region_blocks = re - rs;
     uint32_t target_free = cfg_.auto_evict_target_free_blocks;
     if (target_free > region_blocks) target_free = region_blocks;
+    uint32_t target_room = cfg_.auto_evict_target_room_blocks;
+    if (target_room > region_blocks) target_room = region_blocks;
 
-    // Free blocks WITHIN the flight region — not bitmap_.countInState(BLOCK_FREE),
-    // which also counts the always-free pre-region (LFS) and metadata blocks and
-    // would let the target be met without ever evicting. Scoped so the headroom
-    // floor is measured against the space this layer actually manages
-    // (regionFreeBlocks() — the same count the OC's storage verdict uses since
-    // #1235 item 3, so the two can never disagree about "room for a flight").
+    // The plan runs on a copy, freed the way deleteFlightLocked frees. Free
+    // blocks are counted WITHIN the flight region — not countInState(FREE),
+    // which also counts the always-free pre-region (LFS) and metadata blocks
+    // and would let the target be met without ever evicting (the count
+    // regionFreeBlocks() and the OC's storage verdict use, #1235 item 3).
+    BlockStateBitmap bm = bitmap_;
+    bool taken[FlightIndex::MAX_ENTRIES] = {};
+    const size_t n = index_.size() < FlightIndex::MAX_ENTRIES ? index_.size()
+                                                              : FlightIndex::MAX_ENTRIES;
+    // Frees the next oldest eligible flight on `bm`, in evictOldestLocked's
+    // order: the smallest flight_id, the first in the index among equals (the
+    // active flight is never in the index). False when none remains.
+    auto evictNext = [&]() -> bool {
+        size_t next = n;
+        for (size_t i = 0; i < n; ++i) {
+            if (taken[i]) continue;
+            const FlightIndexEntry& e = index_.at(i);
+            if (flight_active_ && e.flight_id == active_flight_id_) continue;
+            if (next == n || e.flight_id < index_.at(next).flight_id) next = i;
+        }
+        if (next == n) return false;
+        taken[next] = true;
+        bm.markFreeRange(index_.at(next).start_block, index_.at(next).n_blocks);
+        return true;
+    };
 
-    uint32_t evicted = 0;
-    while (true) {
-        // All three goals must hold for the pending flight to record cleanly:
+    FlightRoom best;                // the fewest evictions giving the most room
+    bool       have_best = false;
+    FlightRoom first;               // no evictions at all
+    for (uint32_t k = 0;; ++k) {
+        // Every goal must hold for the pending flight to record cleanly:
         //  - a contiguous prealloc run exists (else prepareFlight returns NoSpace)
         //  - an index slot is free (else finalizeFlight can't append the entry)
         //  - free-block headroom is at/above the rolling-buffer floor
-        uint32_t start = 0;
-        const bool have_run = bitmap_.findContiguousFree(
-            cfg_.prealloc_blocks, cfg_.flight_region_start,
-            cfg_.flight_region_end, start);
-        const bool index_room = index_.size() < FlightIndex::MAX_ENTRIES;
-        const bool meets_target = regionFreeBlocks() >= target_free;
-        if (have_run && index_room && meets_target) break;
-
-        // Reclaim one more oldest flight; stop if the index holds nothing
-        // eligible (prepareFlight then still fails loudly with NoSpace).
-        if (!evictOldestLocked()) break;
-        ++evicted;
+        //  - #1758: the stretch the flight starts in holds the room target. A
+        //    flight is one contiguous range and nothing evicts in flight, so
+        //    the total-free floor alone let a long flight's log end at the next
+        //    stored flight, wherever eviction's hole happened to end.
+        uint32_t start = 0, room = 0;
+        const bool have_run   = bm.findRoomiestFree(cfg_.prealloc_blocks, rs, re, start, &room);
+        const bool index_room = index_.size() - k < FlightIndex::MAX_ENTRIES;
+        FlightRoom here;
+        here.evictions          = k;
+        here.room_blocks        = have_run ? room : 0;
+        here.region_free_blocks = static_cast<uint32_t>(bm.countInStateRange(BLOCK_FREE, rs, re));
+        if (k == 0) first = here;
+        if (!cfg_.auto_evict_oldest) return here;
+        if (have_run && index_room) {
+            if (here.region_free_blocks >= target_free && here.room_blocks >= target_room) return here;
+            if (!have_best || here.room_blocks > best.room_blocks) { best = here; have_best = true; }
+        }
+        if (!evictNext()) break;
     }
+    // Every eligible flight planned away and the goals still unmet (more BAD
+    // blocks than the target leaves, or orphaned runs not yet recovered split
+    // the region): delete only the oldest flights that buy the most room
+    // there is, and none if no flight can start even on an empty index (the
+    // arm then fails loudly with NoSpace and keeps the flights).
+    return have_best ? best : first;
+}
+
+uint32_t TR_FlightLog::evictOldestToTargetLocked() {
+    // The plan (made in its own frame, so its bitmap copy is off the stack
+    // before the deletes run), then that many of the oldest: the same order
+    // and the same block frees, so the flight lands where the plan put it.
+    const uint32_t planned = planEvictionsLocked().evictions;
+    uint32_t evicted = 0;
+    while (evicted < planned && evictOldestLocked()) ++evicted;
     return evicted;
+}
+
+uint32_t TR_FlightLog::planKeyLocked() const {
+    // FNV-1a over the bitmap and the index entries' ranges: everything the
+    // plan reads that can change at run time.
+    uint32_t h = bitmap_.fingerprint();
+    auto mix = [&h](uint32_t v) {
+        for (int i = 0; i < 4; ++i) { h ^= (v >> (8 * i)) & 0xFFu; h *= 16777619u; }
+    };
+    mix(static_cast<uint32_t>(index_.size()));
+    for (size_t i = 0; i < index_.size(); ++i) {
+        const FlightIndexEntry& e = index_.at(i);
+        mix(e.flight_id);
+        mix((static_cast<uint32_t>(e.start_block) << 16) | e.n_blocks);
+    }
+    return h;
+}
+
+TR_FlightLog::FlightRoom TR_FlightLog::flightRoom() {
+    FlightLogLockGuard guard(mutex_);
+    FlightRoom r;
+    if (!initialized_ || recovery_failed_) return r;
+    if (flight_active_) {
+        // The range it holds (less its BAD blocks), plus the FREE blocks
+        // extendActiveRange can still take before a stored flight or the end.
+        const uint32_t range_end = active_start_block_ + active_n_blocks_;
+        uint32_t room = active_n_blocks_ -
+            static_cast<uint32_t>(bitmap_.countInStateRange(BLOCK_BAD, active_start_block_, range_end));
+        for (uint32_t b = range_end; b < cfg_.flight_region_end; ++b) {
+            const BlockState st = bitmap_.get(b);
+            if (st == BLOCK_BAD) continue;
+            if (st != BLOCK_FREE) break;
+            ++room;
+        }
+        r.room_blocks        = room;
+        r.region_free_blocks = regionFreeBlocks();
+        return r;
+    }
+    // The OC asks several times a second; the plan only changes when the
+    // bitmap or the index does.
+    const uint32_t key = planKeyLocked();
+    if (!room_cache_valid_ || key != room_cache_key_) {
+        room_cache_       = planEvictionsLocked();
+        room_cache_key_   = key;
+        room_cache_valid_ = true;
+    }
+    return room_cache_;
 }
 
 Status TR_FlightLog::prepareFlight(uint32_t& flight_id_out) {
@@ -612,25 +966,27 @@ Status TR_FlightLog::prepareFlight(uint32_t& flight_id_out) {
 
 Status TR_FlightLog::prepareFlightLocked(uint32_t& flight_id_out) {
     if (!initialized_) return Status::NotInitialized;
+    forgetBootOrphan();   // #1717: blocks are allocated, an active flight begins
     if (recovery_failed_) return Status::RecoveryPending;   // #1127
     if (flight_active_)  return Status::Error;  // already flying — never evict an active flight
 
     // #315: rolling-buffer auto-eviction. Before picking a range, reclaim space
     // by deleting the oldest finalized flight(s) — enough for this prealloc to
-    // fit, for an index slot to be free, and to restore the free-block headroom
-    // floor. Off by default (opt-in). No flight is active here (guarded above),
+    // fit, for an index slot to be free, to restore the free-block headroom
+    // floor, and (#1758) to give the flight its room target unbroken. Off by
+    // default (opt-in). No flight is active here (guarded above),
     // so eviction can never touch an in-progress allocation. Best-effort: if the
-    // index holds nothing eligible the findContiguousFree below still fails
+    // index holds nothing eligible the findRoomiestFree below still fails
     // loudly with NoSpace rather than arming a flight that can't be logged.
     if (cfg_.auto_evict_oldest) {
         evictOldestToTargetLocked();
     }
 
     uint32_t start = 0;
-    if (!bitmap_.findContiguousFree(cfg_.prealloc_blocks,
-                                    cfg_.flight_region_start,
-                                    cfg_.flight_region_end,
-                                    start)) {
+    if (!bitmap_.findRoomiestFree(cfg_.prealloc_blocks,
+                                  cfg_.flight_region_start,
+                                  cfg_.flight_region_end,
+                                  start)) {
         return Status::NoSpace;
     }
 
@@ -650,7 +1006,10 @@ Status TR_FlightLog::prepareFlightLocked(uint32_t& flight_id_out) {
     bitmap_.markAllocatedRange(start, cfg_.prealloc_blocks);
     persistBitmap();
 
+    // Above every orphan's id while the deferred scan has not adopted them
+    // (orphanNextIdAtBoot); once it has, the index covers them.
     active_flight_id_   = index_.nextFlightId();
+    if (active_flight_id_ < orphan_next_id_) active_flight_id_ = orphan_next_id_;
     active_start_block_ = start;
     active_n_blocks_    = cfg_.prealloc_blocks;
     active_next_page_   = 0;
@@ -662,15 +1021,32 @@ Status TR_FlightLog::prepareFlightLocked(uint32_t& flight_id_out) {
 
 bool TR_FlightLog::extendActiveRange() {
     const uint32_t ext_start = active_start_block_ + active_n_blocks_;
-    const uint32_t ext_end   = ext_start + cfg_.extend_blocks;
-    if (ext_end > cfg_.flight_region_end) return false;
 
     // Require contiguous FREE blocks — keeps the flight as a single range
-    // so FlightIndexEntry's start_block + n_blocks model stays valid.
-    for (uint32_t b = ext_start; b < ext_end; ++b) {
-        if (bitmap_.get(b) != BLOCK_FREE) return false;
+    // so FlightIndexEntry's start_block + n_blocks model stays valid.  A BAD
+    // block in the window is part of the range and stepped over, as the
+    // writer, the reader and recovery already step over a block that goes bad
+    // mid-flight (V10 pre-flight review, 2026-11-18: one factory-bad block in
+    // the way used to end the log for the rest of the flight).
+    //
+    // #1758: the window is up to extend_blocks FREE blocks, BAD ones stepped
+    // over without counting, and it stops short at a stored flight or the
+    // region end instead of being refused whole. Refusing it left up to
+    // extend_blocks - 1 FREE blocks unused before either one, and a run of
+    // extend_blocks BAD blocks ended the log; both are room flightRoom() and
+    // findRoomiestFree count. A trailing BAD block is left out of the range.
+    uint32_t ext_end = ext_start;   // one past the last FREE block taken
+    uint32_t taken   = 0;
+    for (uint32_t b = ext_start; b < cfg_.flight_region_end && taken < cfg_.extend_blocks; ++b) {
+        const BlockState st = bitmap_.get(b);
+        if (st == BLOCK_BAD) continue;
+        if (st != BLOCK_FREE) break;
+        ext_end = b + 1;
+        ++taken;
     }
+    if (ext_end == ext_start) return false;
     for (uint32_t b = ext_start; b < ext_end; ++b) {
+        if (bitmap_.get(b) == BLOCK_BAD) continue;
         if (!nand_->eraseBlock(b)) {
             bitmap_.set(b, BLOCK_BAD);
             nand_->markBlockBad(b);
@@ -678,9 +1054,10 @@ bool TR_FlightLog::extendActiveRange() {
             return false;
         }
     }
-    bitmap_.markAllocatedRange(ext_start, cfg_.extend_blocks);
+    const uint32_t n = ext_end - ext_start;
+    bitmap_.markAllocatedRange(ext_start, n);   // skips BAD
     persistBitmap();
-    active_n_blocks_ += cfg_.extend_blocks;
+    active_n_blocks_ += n;
     ++extension_count_;
     return true;
 }
@@ -694,9 +1071,11 @@ Status TR_FlightLog::writeFrame(const uint8_t* payload, size_t payload_len) {
     if (lk_dt > wf_lock_wait_max_us_) wf_lock_wait_max_us_ = lk_dt;
     wf_lock_wait_sum_us_ = wf_lock_wait_sum_us_ + lk_dt;
     if (!initialized_)   return Status::NotInitialized;
-    // #1127: defence in depth — prepareFlight() already refuses while a
-    // recovery is pending, so flight_active_ cannot be set in this state.
-    if (recovery_failed_) return Status::RecoveryPending;
+    // #1127: a failed recovery refuses new flights (prepareFlight). A flight
+    // already being logged when a DEFERRED scan fails keeps logging: its range
+    // is FREE blocks it took at arm, apart from every orphan, and stopping it
+    // would lose the rest of a flight to protect nothing.
+    if (recovery_failed_ && !flight_active_) return Status::RecoveryPending;
     if (!flight_active_) return Status::Error;
     if (payload == nullptr && payload_len != 0) return Status::OutOfRange;
     if (payload_len > payloadPerPage()) return Status::OutOfRange;
@@ -741,6 +1120,13 @@ Status TR_FlightLog::writePageLocked(const uint8_t* page) {
         }
         const uint32_t abs_block  = active_start_block_ + rel_block;
         const uint32_t page_in_blk = active_next_page_ % g_ppb_;
+
+        // A BAD block inside the range (an extension stepped over it): skip it
+        // whole, as the reader does. The cursor only ever reaches it at page 0.
+        if (bitmap_.get(abs_block) == BLOCK_BAD) {
+            active_next_page_ = (rel_block + 1) * g_ppb_;
+            continue;
+        }
 
         if (nand_->programPage(abs_block, page_in_blk, page)) {
             ++active_next_page_;
@@ -792,6 +1178,11 @@ bool TR_FlightLog::retireBlockAndSalvage(uint32_t bad_block, uint32_t rel_block,
         }
         const uint32_t dst_block = active_start_block_ + rel;
         const uint32_t dst_page  = active_next_page_ % g_ppb_;
+        if (bitmap_.get(dst_block) == BLOCK_BAD) {   // stepped over by an extension
+            active_next_page_ = (rel + 1) * g_ppb_;
+            if (++restarts > max_restarts) return false;
+            continue;
+        }
 
         if (!nand_->readPage(bad_block, i, buf)) {
             // A committed page that will not read back — genuinely
@@ -827,6 +1218,7 @@ bool TR_FlightLog::retireBlockAndSalvage(uint32_t bad_block, uint32_t rel_block,
 Status TR_FlightLog::finalizeFlight(const char* filename, uint32_t final_bytes) {
     FlightLogLockGuard guard(mutex_);
     if (!initialized_)    return Status::NotInitialized;
+    forgetBootOrphan();   // #1717
     if (!flight_active_)  return Status::Error;
     if (filename == nullptr) return Status::OutOfRange;
 
@@ -983,6 +1375,7 @@ Status TR_FlightLog::deleteFlight(const char* filename) {
 
 Status TR_FlightLog::deleteFlightLocked(const char* filename) {
     if (!initialized_)       return Status::NotInitialized;
+    forgetBootOrphan();   // #1717
     if (filename == nullptr) return Status::OutOfRange;
 
     const FlightIndexEntry* entry = index_.findByFilename(filename);

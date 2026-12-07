@@ -2,11 +2,12 @@
 //  PreflightMasterView.swift
 //  TinkerRocketApp
 //
-//  Master pre-flight checklist editor, reached from the front page.  The
-//  master is the live template every rocket starts from: edits here show
-//  up on every rocket that includes the step.  Per-rocket tailoring
-//  (exclude master steps / add rocket-specific ones) is one tap away in
-//  the Rockets section below the list.
+//  The pre-flight Step Menu, reached from the front page: every step a
+//  rocket's checklist can use (docs/plans/rockets-and-devices.md, "the Step
+//  Menu"). Edits here show on every rocket using the step; hold and drag to
+//  reorder. Each rocket's
+//  checklist (steps assigned from this menu, in its own order) is one tap
+//  away in the Rockets section below. (In code the menu is still `master`.)
 //
 
 import SwiftUI
@@ -18,43 +19,49 @@ struct PreflightMasterView: View {
     /// Item being edited in the sheet; nil id sentinel isn't needed — a
     /// fresh item (not yet in the master) means "adding".
     @State private var editingItem: PreflightItem?
+    /// The step waiting on the remove confirmation.
+    @State private var removing: PreflightItem?
 
     var body: some View {
         List {
             Section {
                 if preflight.master.items.isEmpty {
-                    Text("No steps yet. Add the things you never want to forget at the pad — wadding, motor retention, igniter…")
+                    Text("No steps yet. Add what you must not forget at the pad: wadding, motor retention, igniter…")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 ForEach(preflight.master.items) { item in
                     PreflightItemRow(item: item)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .onTapGesture { editingItem = item }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) { removing = item } label: {
+                                Label("Remove", systemImage: "trash")
+                            }
+                        }
                 }
-                .onDelete { offsets in
-                    for idx in offsets { preflight.deleteMasterItem(preflight.master.items[idx].id) }
-                }
+                // Hold a step and drag it to reorder.
                 .onMove { offsets, dest in
                     preflight.moveMasterItems(fromOffsets: offsets, toOffset: dest)
                 }
 
                 addMenu
             } header: {
-                Text("Master Checklist")
-            } footer: {
-                Text("Every rocket starts from this list. Steps marked \u{201C}auto\u{201D} are verified by the app from live telemetry and can't be checked by hand.")
+                SectionHeaderWithNote(
+                    title: "Step Menu",
+                    note: "Steps available for use on any checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked \u{201C}auto\u{201D} are verified by the app.")
             }
 
             Section {
-                if profileStore.profiles.isEmpty {
-                    Text("Add a rocket first (rocket icon on the dashboard) to tailor its checklist.")
+                if profileStore.rockets.isEmpty {
+                    Text("Add a rocket first, from Rockets on the front page.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                ForEach(profileStore.profiles) { profile in
+                ForEach(profileStore.rockets) { rocket in
                     NavigationLink {
-                        PreflightRocketConfigView(profile: profile)
+                        PreflightRocketConfigView(rocket: rocket)
                     } label: {
                         HStack {
                             Image("RocketIcon")
@@ -62,22 +69,34 @@ struct PreflightMasterView: View {
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: 22, height: 22)
                                 .foregroundColor(.secondary)
-                            Text(profile.name)
+                            Text(rocket.name)
                             Spacer()
-                            Text(rocketSummary(profile))
+                            Text(rocketSummary(rocket))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                     }
                 }
             } header: {
-                Text("Rockets")
-            } footer: {
-                Text("Tailor the checklist per rocket: leave out master steps that don't apply and add rocket-specific ones.")
+                SectionHeaderWithNote(title: "Rockets",
+                                      note: "Assign and order steps for each rocket.")
             }
         }
         .navigationTitle("Preflight Checklist")
-        .toolbar { EditButton() }
+        .confirmationDialog("Remove this step from the Step Menu?",
+                            isPresented: Binding(get: { removing != nil },
+                                                 set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible) {
+            if let step = removing {
+                Button("Remove \u{201C}\(step.title)\u{201D}", role: .destructive) {
+                    preflight.deleteMasterItem(step.id)
+                    removing = nil
+                }
+            }
+            Button("Cancel", role: .cancel) { removing = nil }
+        } message: {
+            Text("It leaves every rocket's checklist too.")
+        }
         .sheet(item: $editingItem) { item in
             PreflightItemEditSheet(item: item) { edited in
                 if preflight.master.items.contains(where: { $0.id == edited.id }) {
@@ -110,9 +129,26 @@ struct PreflightMasterView: View {
         }
     }
 
-    private func rocketSummary(_ profile: RocketProfile) -> String {
-        let count = preflight.effectiveItems(for: profile.id).count
+    private func rocketSummary(_ rocket: Rocket) -> String {
+        let count = preflight.effectiveItems(for: rocket.id).count
         return count == 1 ? "1 step" : "\(count) steps"
+    }
+}
+
+/// A section header with a short note under it in small type.
+struct SectionHeaderWithNote: View {
+    let title: String
+    let note: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            Text(note)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .textCase(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -161,7 +197,7 @@ struct PreflightItemEditSheet: View {
                         .lineLimit(1...4)
                 } footer: {
                     if item.kind.isAuto {
-                        Text("This step is verified automatically — the label is editable, the check is not.")
+                        Text("Verified automatically. You can edit the label, not the check.")
                     }
                 }
             }

@@ -58,6 +58,8 @@ struct board_pins
     // (GPIO34); all four are in board_v10.h (#1593). This header must not
     // claim them: on the V9 those pads are bare.
     static constexpr int INA_ALERT_PIN = -1;
+    // No hardware arm trip either (Beetle V3 / Mantis V11 only).
+    static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;
     static constexpr int PG_RAIL_PIN = -1;
     static constexpr int VBUCK_OK_PIN = -1;
 
@@ -104,9 +106,10 @@ struct board_pins
     //         at ~2.53 V against a 2.7 V minimum for both — out of spec
     //         exactly during heavy logging. The prescribed fix is a schematic
     //         change (move U13's VCC to +3V3) and is still unaddressed.
-    //       * rocket_computer_mini/sdkconfig.defaults already carries a
-    //         "PSRAM: deliberately OFF — do not enable" note for this same
-    //         part, citing rail sag measured on radio_board and base station.
+    //       * the single-MCU mini's sdkconfig.defaults (since retired)
+    //         carried a "PSRAM: deliberately OFF — do not enable" note for
+    //         this same part, citing rail sag measured on radio_board and
+    //         base station.
     //       * TR_LogToFlash asks for MALLOC_CAP_INTERNAL, so enabling PSRAM
     //         alone would not move the ring anyway.
     //     And note it would not buy back the reboot features below: PSRAM is
@@ -203,6 +206,7 @@ struct board_pins
     // V_SCAP_ADC goes to the flight computer; V7/V8/V9 have no hold-up).
     static constexpr int   SCAP_ADC_PIN       = -1;
     static constexpr float SCAP_DIVIDER_RATIO = 1.0f;    // unused with no pin
+    static constexpr bool  SCAP_FROM_FC       = false;   // no hold-up on this board (#1409)
     static constexpr int   CAM_IMON_GPIO      = 8;         // CAM_IMON, ADC1_CH7
     static constexpr int   SERVO_IMON_GPIO    = 9;         // SERVO_IMON, ADC1_CH8
     static constexpr float IMON_GAIN_A_PER_A  = 95.3e-6f;  // TPS22811 GIMON typ

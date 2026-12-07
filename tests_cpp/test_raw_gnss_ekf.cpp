@@ -6,6 +6,7 @@
 // the port reproduces the bench prototype on the bench flights is shown by the
 // gnss repo's tc_ekf_cocom.py, mode ins-cpp, through tinkerrocket_sim._rawgnss.)
 #include <gtest/gtest.h>
+#include <limits>
 
 #include <array>
 
@@ -416,6 +417,290 @@ TEST(RawGnssEKF, TakesAClockStepEverySatelliteAgreesOn)
     EXPECT_NEAR(f.clockDrift(), clk.drift, 0.05);
 }
 
+TEST(RawGnssEKF, ADriftStepLeavesTheBiasAtTheEpoch)
+{
+    // #1626 E4: an epoch 0.2 s old (the clock unit runs after the build, as
+    // slicing has it), and the receiver's frequency stepping 100 m/s at it.
+    // The bias at the epoch did not move; only the drift was measured. Before
+    // the fix the step moved it by -100 * 0.2 = -20 m, common to every
+    // pseudorange.
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    const double age = 0.2;
+
+    imuSecond(f);                             // the filter's time: a second on
+    clk.tick(1.0 - age);                      // the epoch's: 0.2 s before it
+    clk.drift += 100.0;
+    auto m = measure(sky, r, v, clk);
+    const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()), age);
+    EXPECT_NEAR(st.drift_step_mps, 100.0, 0.5);
+    EXPECT_EQ(st.clock_step_m, 0.0) << "no bias step was measured";
+    EXPECT_EQ(st.rejected_pr, 0);
+    EXPECT_EQ(st.used_pr, 10);
+    EXPECT_NEAR(f.clockBias() - double(f.clockDrift()) * age, clk.bias, 1.0) << "the bias at the epoch";
+    EXPECT_NEAR(double(f.clockDrift()), clk.drift, 0.5);
+}
+
+namespace
+{
+// #1626 E3: a filter converged on the still sky, then a common clock error
+// under clock_step_m at the next epoch (age_s old), and `limit` epochs in all.
+// psd, sigma_pr: the clock's drift noise and the pseudoranges' sigma (the
+// quiet sky's by default).
+struct Recenter
+{
+    RawGnssStats first;
+    int refused_epochs = 0;               // epochs with a pseudorange refused
+    int refused_pr = 0;                   // and the pseudoranges
+    int last_off_epoch = -1;              // the last epoch the bias was more than 1 m off after
+    double bias_err_m = 0.0;              // the bias at the epoch against the truth, after the first
+};
+
+Recenter commonClockError(bool recenter, double err_m, double age_s = 0.0, int limit = 60, double psd = -1.0,
+                          float sigma_pr = 1.0f)
+{
+    RawGnssEKFParams p = quietParams();
+    p.clock_recenter = recenter;
+    if (psd > 0.0)
+        p.clk_drift_psd = psd;
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk, p);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    Recenter out;
+    for (int e = 0; e < limit; ++e)
+    {
+        imuSecond(f);
+        clk.tick(e == 0 ? 1.0 - age_s : 1.0);
+        if (e == 0)
+            clk.bias += err_m;
+        auto m = measure(sky, r, v, clk);
+        for (RawMeas& x : m)
+            x.sigma_pr = sigma_pr;
+        const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()), e == 0 ? age_s : 0.0);
+        if (e == 0)
+        {
+            out.first = st;
+            out.bias_err_m = f.clockBias() - double(f.clockDrift()) * age_s - clk.bias;
+            clk.tick(age_s);              // the filter's time, for the epochs on
+        }
+        if (st.rejected_pr > 0)
+            out.refused_epochs++;
+        out.refused_pr += st.rejected_pr;
+        const double be = f.clockBias() - (e == 0 ? double(f.clockDrift()) * age_s : 0.0) - clk.bias;
+        if (std::fabs(be) > 1.0)
+            out.last_off_epoch = e;
+    }
+    return out;
+}
+}  // namespace
+
+TEST(RawGnssEKF, ACommonClockErrorUnderTheStepIsRecenteredNotRefused)
+{
+    // #1626 E3: 50, 100 and 300 m common to every pseudorange, under
+    // clock_step_m's 1000 m and past the gate, on the issue's numbers: the
+    // clock's drift noise 100 m^2/s^3 and sigma_pr 8 m. The bias is
+    // re-centered on the epoch's median and every pseudorange fuses. Before,
+    // each was refused, let in at reject_persist with its variance inflated,
+    // moved the bias some and the counts restarted: 3, 6 and 15 epochs
+    // refused, the bias more than 1 m off for 5, 9 and 21 s.
+    struct Case { double err; int refused_epochs, off_s; };
+    for (const Case c : {Case{50.0, 3, 5}, Case{100.0, 6, 9}, Case{300.0, 15, 21}, Case{-150.0, 0, 0}})
+    {
+        const Recenter on = commonClockError(true, c.err, 0.0, 60, 100.0, 8.0f);
+        EXPECT_NEAR(on.first.clock_step_m, c.err, 1.0) << c.err;
+        EXPECT_EQ(on.first.clock_jump_ms, 0) << c.err;
+        EXPECT_EQ(on.first.used_pr, 10) << c.err;
+        EXPECT_EQ(on.refused_pr, 0) << c.err;
+        EXPECT_EQ(on.last_off_epoch, -1) << c.err;
+        EXPECT_LT(std::fabs(on.bias_err_m), 1.0) << c.err;
+
+        const Recenter off = commonClockError(false, c.err, 0.0, 60, 100.0, 8.0f);
+        EXPECT_EQ(off.first.clock_step_m, 0.0) << c.err;
+        EXPECT_EQ(off.first.rejected_pr, 10) << c.err;
+        if (c.refused_epochs > 0)
+        {
+            EXPECT_EQ(off.refused_epochs, c.refused_epochs) << c.err;
+            EXPECT_EQ(off.last_off_epoch + 1, c.off_s) << c.err;
+        }
+        else
+            EXPECT_GE(off.refused_epochs, 3) << c.err;
+    }
+    // The quiet sky's clock (drift noise 0.036, sigma_pr 1 m): the let-ins
+    // barely move it, still 88 m off a minute after a 100 m error
+    const Recenter quiet_off = commonClockError(false, 100.0);
+    EXPECT_GE(quiet_off.refused_epochs, 40);
+    EXPECT_EQ(quiet_off.last_off_epoch, 59);
+    const Recenter quiet_on = commonClockError(true, 100.0);
+    EXPECT_EQ(quiet_on.refused_pr, 0);
+    // an epoch 0.2 s old: the bias at the epoch is what is re-centered
+    const Recenter late = commonClockError(true, 100.0, 0.2);
+    EXPECT_NEAR(late.first.clock_step_m, 100.0, 1.0);
+    EXPECT_EQ(late.first.rejected_pr, 0);
+    EXPECT_LT(std::fabs(late.bias_err_m), 1.0);
+}
+
+TEST(RawGnssEKF, TheRecenterLeavesAPositionErrorAndNoiseToTheUpdate)
+{
+    // #1626 E3: the re-center takes a common error only. The receiver 50 m
+    // above where the filter has it moves every pseudorange by its
+    // elevation's sine (0.26-0.94 here): spread, not common, so no step. And
+    // thirty epochs of noise at sigma_pr never step it.
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2] + 50.0, r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+    EXPECT_EQ(st.clock_step_m, 0.0);
+    EXPECT_GT(st.rejected_pr, 0) << "past the gate: the case the re-center is not for";
+
+    Clock c2;
+    RawGnssEKF<double> g = converged<double>(10, c2);
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    uint32_t seed = 12345u;
+    auto gauss = [&seed]() {
+        double s = 0.0;
+        for (int k = 0; k < 12; ++k)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            s += (seed >> 8) / 16777216.0;
+        }
+        return s - 6.0;                   // about N(0, 1)
+    };
+    for (int e = 0; e < 30; ++e)
+    {
+        imuSecond(g);
+        c2.tick(1.0);
+        m = measure(sky, r, v, c2);
+        for (RawMeas& x : m)
+            x.pr += gauss() * x.sigma_pr;
+        st = g.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        EXPECT_EQ(st.clock_step_m, 0.0) << e;
+    }
+}
+
+TEST(RawGnssEKF, AWholeMillisecondTakesTwoPseudorangesThatAgree)
+{
+    // #1626 E3: the whole-millisecond branch had no count or spread check: one
+    // pseudorange alone a millisecond off (its own ambiguity) stepped the
+    // clock. It needs two now, agreeing.
+    const double ms = kC * 1e-3;
+    {
+        Clock clk;
+        RawGnssEKF<double> f = converged<double>(10, clk);
+        const auto sky = makeSky(kLla0);
+        double r[3];
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+        const double v[3] = {0.0, 0.0, 0.0};
+        imuSecond(f);
+        clk.tick(1.0);
+        auto m = measure(sky, r, v, clk);
+        for (size_t i = 1; i < m.size(); ++i)
+            m[i].has_pr = false;          // one pseudorange this epoch
+        m[0].pr += ms;
+        const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        EXPECT_EQ(st.clock_jump_ms, 0);
+        EXPECT_NEAR(f.clockBias(), clk.bias, 1.0);
+    }
+    {
+        Clock clk;
+        RawGnssEKF<double> f = converged<double>(10, clk);
+        const auto sky = makeSky(kLla0);
+        double r[3];
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+        const double v[3] = {0.0, 0.0, 0.0};
+        imuSecond(f);
+        clk.tick(1.0);
+        clk.bias += ms;                   // the receiver's clock this time
+        auto m = measure(sky, r, v, clk);
+        for (size_t i = 2; i < m.size(); ++i)
+            m[i].has_pr = false;          // two pseudoranges
+        const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        EXPECT_EQ(st.clock_jump_ms, 1);
+        EXPECT_EQ(st.used_pr, 2);
+        EXPECT_NEAR(f.clockBias(), clk.bias, 1.0);
+    }
+}
+
+TEST(RawGnssEKF, ADriftStepUnderThrustIsMeasuredAtTheDopplersInstant)
+{
+    // #1626 E3: 15 g up, the Doppler 55.5 ms before the tag (the LC86G's), and
+    // the receiver's frequency stepping 30 m/s at the fifth epoch. Its median
+    // was formed at the epoch's velocity, 8.2 m/s along the vertical off the
+    // Doppler's: the step came out ~5.5 m/s large here (the sky's median
+    // elevation sine is 0.68) and its Dopplers were refused after it.
+    const double a_ned[3] = {0.0, 0.0, -15.0 * kG};
+    const double lag = 0.0555;
+    RawGnssEKFParams p = quietParams();
+    p.rr_lag_s = lag;
+    RawGnssEKF<double> truth(p), f(p);
+    const double v0[3] = {0.0, 0.0, 0.0};
+    initLevel(truth, kLla0, v0);
+    initLevel(f, kLla0, v0);
+    const auto sky = makeSky(kLla0);
+    Clock clk;
+    const double still[3] = {0.0, 0.0, 0.0};
+    RawGnssStats st{};
+    for (int e = 0; e < 5; ++e)
+    {
+        const double* acc = e == 0 ? still : a_ned;
+        imuSecond(truth, acc);
+        imuSecond(f, acc);
+        clk.tick(1.0);
+        if (e == 4)
+            clk.drift += 30.0;
+        double r[3], v[3], a[3];
+        truth.receiverEcef(r, v);
+        nedToEcef(truth.lla()[0], truth.lla()[1], acc, a);
+        const auto m = measure(sky, r, v, clk, a, lag);
+        st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+    }
+    EXPECT_NEAR(st.drift_step_mps, 30.0, 0.2);
+    EXPECT_EQ(st.used_rr, 10);
+    EXPECT_EQ(st.rejected_rr, 0);
+    EXPECT_NEAR(double(f.clockDrift()), clk.drift, 0.05);
+}
+
+TEST(RawGnssEKF, ANanInnovationIsRefusedNotFused)
+{
+    // #1626 E7: a NaN innovation failed `y^2 / S > gate` and so passed; the
+    // state went NaN and the filter stopped for the flight. (The parser
+    // guards pr and rr with isfinite; this is the update's own guard.)
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    m[3].pr = std::numeric_limits<double>::quiet_NaN();
+    m[5].rr = std::numeric_limits<double>::quiet_NaN();
+    const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+    EXPECT_GE(st.rejected_pr, 1);
+    EXPECT_GE(st.rejected_rr, 1);
+    EXPECT_EQ(st.used_pr, 9);
+    EXPECT_EQ(st.used_rr, 9);
+    double e[3];
+    ecefOf(f, e);
+    for (int a = 0; a < 3; ++a) EXPECT_TRUE(std::isfinite(e[a])) << a;
+    EXPECT_TRUE(std::isfinite(f.clockBias()));
+    EXPECT_TRUE(std::isfinite(double(f.clockDrift())));
+    EXPECT_LT(dist(e, r), 5.0);
+}
+
 TEST(RawGnssEKF, RefusesOneBadSatelliteThenLetsItBackIn)
 {
     Clock clk;
@@ -449,6 +734,139 @@ TEST(RawGnssEKF, RefusesOneBadSatelliteThenLetsItBackIn)
     }
     ecefOf(f, r0);
     EXPECT_LT(dist(r0, r), 5.0);              // let in once, inflated: metres, not 200
+}
+
+TEST(RawGnssEKF, OneBadFirstDopplerNoLongerSetsTheDriftForTheRest)
+{
+    // #1626 E2. At the flight's clk_drift_psd (100 m^2/s^3) the drift's
+    // variance is back near 100 (m/s)^2 at each 1 Hz epoch, so the first
+    // Doppler fused sets the drift with a gain near 1. Satellite 0 -- first in
+    // the receiver's order -- 1 m/s off: fused first, it takes the drift, half
+    // the others are refused against it and the rest pull the velocity (1.0-
+    // 1.5 m/s off here, three epochs running). Fused nearest the epoch's
+    // median first (screenRangeRates, then orderRangeRates, as the shadow's
+    // screen does), it is fused last and refused, the nine used, the velocity
+    // and drift what they were. Three epochs (the fourth would let it in:
+    // reject_persist).
+    RawGnssEKFParams p = quietParams();
+    p.clk_drift_psd = 100.0;
+    Clock clk;
+    RawGnssEKF<double> fit = converged<double>(10, clk, p);
+    RawGnssEKF<double> rx = fit;
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    for (int e = 0; e < 3; ++e)
+    {
+        imuSecond(fit);
+        imuSecond(rx);
+        clk.tick(1.0);
+        auto m = measure(sky, r, v, clk);
+        m[0].rr += 1.0;
+        const int n = static_cast<int>(m.size());
+        RawGnssStats sf;
+        ASSERT_TRUE(fit.beginGnssRaw(m.data(), n, 0.0, sf));
+        fit.screenRangeRates(m.data(), n, 0.0, sf);
+        fit.orderRangeRates(n);
+        EXPECT_EQ(fit.fuseIndex(n - 1), 0) << "epoch " << e;   // furthest from the median: fused last
+        fit.updateGnssRawPart(m.data(), 0, n, 0.0, sf);
+        EXPECT_EQ(sf.rejected_rr, 1) << "epoch " << e;
+        EXPECT_EQ(sf.used_rr, 9) << "epoch " << e;
+        EXPECT_NEAR(double(fit.clockDrift()), clk.drift, 0.05) << "epoch " << e;
+        for (int a = 0; a < 3; ++a)
+            EXPECT_NEAR(double(fit.velNed()[a]), 0.0, 0.05) << "epoch " << e << ", axis " << a;
+        // the receiver's order (updateGnssRaw keeps it): E2 as it was (5
+        // refused, the velocity 1.0-1.5 m/s off)
+        const RawGnssStats sr = rx.updateGnssRaw(m.data(), n);
+        EXPECT_GE(sr.rejected_rr, 3) << "epoch " << e;
+        const double vrx = std::sqrt(double(rx.velNed()[0]) * double(rx.velNed()[0])
+                                     + double(rx.velNed()[1]) * double(rx.velNed()[1])
+                                     + double(rx.velNed()[2]) * double(rx.velNed()[2]));
+        EXPECT_GT(vrx, 0.5) << "epoch " << e;
+    }
+}
+
+TEST(RawGnssEKF, TheMediansOrderHoldsWithHalfTheEpochBad)
+{
+    // Ten Dopplers, four of them 20 m/s off, two each way: the median is the
+    // good six's, and they are fused first; the four are refused.
+    RawGnssEKFParams p = quietParams();
+    p.clk_drift_psd = 100.0;
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(10, clk, p);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    const double offs[4] = {20.0, -20.0, 20.0, -20.0};
+    for (int i = 0; i < 4; ++i)
+        m[static_cast<size_t>(i)].rr += offs[i];
+    const int n = static_cast<int>(m.size());
+    RawGnssStats st;
+    ASSERT_TRUE(f.beginGnssRaw(m.data(), n, 0.0, st));
+    f.screenRangeRates(m.data(), n, 0.0, st);
+    f.orderRangeRates(n);
+    for (int k = 0; k < 6; ++k)
+        EXPECT_GE(f.fuseIndex(k), 4) << k;
+    f.updateGnssRawPart(m.data(), 0, n, 0.0, st);
+    EXPECT_EQ(st.rejected_rr, 4);
+    EXPECT_EQ(st.used_rr, 6);
+    EXPECT_NEAR(double(f.clockDrift()), clk.drift, 0.05);
+}
+
+TEST(RawGnssEKF, TheMediansOrderIsTheReceiversUnderThreeDopplersOrWithTheOptionOff)
+{
+    // Two Dopplers: no median to rank by, the receiver's order. Off
+    // (rr_median_order false), the same. And beginGnssRaw sets it back.
+    Clock clk;
+    RawGnssEKF<double> f = converged<double>(5, clk);
+    const auto sky = makeSky(kLla0);
+    double r[3];
+    geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+    const double v[3] = {0.0, 0.0, 0.0};
+    imuSecond(f);
+    clk.tick(1.0);
+    auto m = measure(sky, r, v, clk);
+    m[0].rr += 1.0;
+    const int n = static_cast<int>(m.size());
+    RawGnssStats st;
+    {
+        RawGnssEKF<double> a = f;
+        ASSERT_TRUE(a.beginGnssRaw(m.data(), n, 0.0, st));
+        a.screenRangeRates(m.data(), n, 0.0, st);
+        a.orderRangeRates(n);
+        EXPECT_NE(a.fuseIndex(0), 0);
+        EXPECT_EQ(a.fuseIndex(n - 1), 0);
+        ASSERT_TRUE(a.beginGnssRaw(m.data(), n, 0.0, st));
+        for (int k = 0; k < n; ++k)
+            EXPECT_EQ(a.fuseIndex(k), k);
+    }
+    {
+        RawGnssEKF<double> a = f;
+        auto m2 = m;
+        for (int i = 2; i < n; ++i)
+            m2[static_cast<size_t>(i)].has_rr = false;
+        ASSERT_TRUE(a.beginGnssRaw(m2.data(), n, 0.0, st));
+        a.screenRangeRates(m2.data(), n, 0.0, st);
+        a.orderRangeRates(n);
+        for (int k = 0; k < n; ++k)
+            EXPECT_EQ(a.fuseIndex(k), k);
+    }
+    {
+        RawGnssEKF<double> a = f;
+        RawGnssEKFParams p = f.params();
+        p.rr_median_order = false;
+        a.setParams(p);
+        ASSERT_TRUE(a.beginGnssRaw(m.data(), n, 0.0, st));
+        a.screenRangeRates(m.data(), n, 0.0, st);
+        a.orderRangeRates(n);
+        for (int k = 0; k < n; ++k)
+            EXPECT_EQ(a.fuseIndex(k), k);
+    }
 }
 
 TEST(RawGnssEKF, AppliesALateEpochAtItsOwnTime)
@@ -607,6 +1025,183 @@ TEST(RawGnssEKF, AnEpochFusedInPartsBetweenStepsLandsAtItsOwnTime)
         EXPECT_NEAR(parts.velNed()[i], truth.velNed()[i], 0.05);
 }
 
+TEST(RawGnssEKF, AVelocityCorrectionMovesTheEpochItBackDatesTo)
+{
+    // #1626 E5: the pseudorange row has the epoch's receiver move by
+    // dp - age dv when the state moves by dp, dv. The back-dated receiver
+    // (receiverEcefAt) does too, so the satellites after a correction see it
+    // where the row put it. It took the filter's past velocities, which no
+    // correction moves: it moved by dp alone, age x dv off.
+    for (const bool share : {false, true})
+    {
+        const double vel[3] = {30.0, -20.0, -50.0};
+        RawGnssEKFParams p = quietParams();
+        p.share_los = share;
+        RawGnssEKF<double> truth(p), f(p);
+        initLevel(truth, kLla0, vel);
+        const double v_err[3] = {vel[0] + 2.0, vel[1] - 2.0, vel[2] + 2.0};
+        initLevel(f, kLla0, v_err);
+        const auto sky = makeSky(kLla0);
+        Clock clk;
+        imuSecond(truth);
+        imuSecond(f);
+        clk.tick(1.0);
+        double r[3], v[3];
+        truth.receiverEcef(r, v);
+        const auto m = measure(sky, r, v, clk);
+        const int n = static_cast<int>(m.size());
+        const double age = 0.5;
+        imuSecond(f, nullptr, 100);           // the epoch reaches it 0.5 s late
+        RawGnssStats st;
+        ASSERT_TRUE(f.beginGnssRaw(m.data(), n, age, st));
+        double r0[3], v0[3], re0[3], ve0[3];
+        f.receiverEcef(r0, v0);
+        f.receiverEcefAt(age, re0, ve0);
+        f.updateGnssRawPart(m.data(), 0, 2, age, st);
+        ASSERT_EQ(st.used_rr, 2);
+        double r1[3], v1[3], re1[3], ve1[3];
+        f.receiverEcef(r1, v1);
+        f.receiverEcefAt(age, re1, ve1);
+        double dv = 0.0, want[3];
+        for (int a = 0; a < 3; ++a)
+        {
+            dv += (v1[a] - v0[a]) * (v1[a] - v0[a]);
+            want[a] = re0[a] + (r1[a] - r0[a]) - age * (v1[a] - v0[a]);
+        }
+        // the two Dopplers move it 0.69 m/s; the old back-dating 0.34 m off
+        EXPECT_GT(std::sqrt(dv), 0.3) << "share_los " << share;
+        EXPECT_LT(dist(re1, want), 1e-6) << "share_los " << share;
+    }
+}
+
+TEST(RawGnssEKF, ALateEpochWithAVelocityErrorLandsWhereItWouldOnTime)
+{
+    // One epoch, 2 m/s of velocity error on each axis: fused on time, or
+    // 0.5 s late at its own age. Each satellite's Doppler corrects the
+    // velocity; the later satellites take the epoch's receiver back by the
+    // velocity as corrected (#1626 E5), so the late epoch lands where the
+    // one on time does, carried 0.5 s by the IMU.
+    const double vel[3] = {30.0, -20.0, -50.0};
+    RawGnssEKFParams p = quietParams();
+    // the attitude and the IMU biases known: no correction to them for the
+    // half second to carry differently (a tilt the epoch put right on time
+    // turns the velocity over it, at g)
+    p.p0_att = p.p0_hdg = 1e-6;
+    p.p0_abias = p.p0_wbias = 1e-6;
+    RawGnssEKF<double> truth(p), on_time(p), late(p);
+    initLevel(truth, kLla0, vel);
+    const double v_err[3] = {vel[0] + 2.0, vel[1] - 2.0, vel[2] + 2.0};
+    double lla_err[3] = {kLla0[0] + 8.0 / 6.37e6, kLla0[1], kLla0[2] + 5.0};
+    initLevel(on_time, lla_err, v_err);
+    initLevel(late, lla_err, v_err);
+    const auto sky = makeSky(kLla0);
+    Clock clk;
+    imuSecond(truth);
+    imuSecond(on_time);
+    imuSecond(late);
+    clk.tick(1.0);
+    double r[3], v[3];
+    truth.receiverEcef(r, v);
+    const auto m = measure(sky, r, v, clk);
+    const int n = static_cast<int>(m.size());
+    const RawGnssStats so = on_time.updateGnssRaw(m.data(), n);
+    imuSecond(on_time, nullptr, 100);
+    imuSecond(late, nullptr, 100);
+    const RawGnssStats sl = late.updateGnssRaw(m.data(), n, 0.5);
+    imuSecond(truth, nullptr, 100);
+    EXPECT_EQ(so.used_pr, n);
+    EXPECT_EQ(sl.used_pr, n);
+    double rt[3], ro[3], rl[3];
+    ecefOf(truth, rt);
+    ecefOf(on_time, ro);
+    ecefOf(late, rl);
+    EXPECT_EQ(so.used_rr, n);
+    EXPECT_EQ(sl.used_rr, n);
+    // measured: 2.3 mm apart; 1.38 m with the epoch back-dated by the past
+    // velocities (1.28 m from the truth, the one on time 0.17 m)
+    EXPECT_LT(dist(rl, ro), 0.02);
+    EXPECT_LT(dist(rl, rt), 0.3);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(late.velNed()[i], on_time.velNed()[i], 0.005);
+}
+
+TEST(RawGnssEKF, TheSpecificForceTurnsAtTheStepsMiddle)
+{
+    // #1626 E6: 15 g along the nose, pitching over at 0.2 rad/s, for 2 s in
+    // 10 ms steps (the navigation filter's), against 0.1 ms steps (the same
+    // integration, its error 100 x smaller). The force is the step's mean, so
+    // it turns to NED at the step's middle; at the start's attitude it ran
+    // th x f / 2 off each step, 0.15 m/s^2 across the nose.
+    RawGnssEKF<double> coarse(quietParams()), fine(quietParams());
+    const double v0[3] = {0.0, 0.0, -50.0};
+    initLevel(coarse, kLla0, v0);
+    initLevel(fine, kLla0, v0);
+    const double acc[3] = {147.1, 0.0, 0.0};
+    const double gyro[3] = {0.0, 0.2, 0.0};
+    for (int i = 0; i < 200; ++i)
+        coarse.propagate(acc, gyro, 0.01);
+    for (int i = 0; i < 20000; ++i)
+        fine.propagate(acc, gyro, 0.0001);
+    double dv = 0.0;
+    for (int i = 0; i < 3; ++i)
+        dv += (coarse.velNed()[i] - fine.velNed()[i]) * (coarse.velNed()[i] - fine.velNed()[i]);
+    // measured: 0.0002 m/s; 0.29 m/s at the start's attitude
+    EXPECT_LT(std::sqrt(dv), 0.005);
+}
+
+TEST(RawGnssEKF, AShockHoldTurnsNeitherTheAttitudeNorTheForce)
+{
+    // #1190, #1626 N9: 100 ms of a railed gyro (4500 dps on two axes, as the
+    // 2026-08-29 nose burst) under 15 g, held: the state is the one a still
+    // gyro gives, and only the attitude's variance differs, by the hold's
+    // (sigma T / 2)^2. The rate checks that widen still see the gyro.
+    RawGnssEKF<double> held(quietParams()), still(quietParams()), turned(quietParams());
+    const double v0[3] = {0.0, 0.0, -50.0};
+    initLevel(held, kLla0, v0);
+    initLevel(still, kLla0, v0);
+    initLevel(turned, kLla0, v0);
+    held.setTrackRate(true);
+    const double acc[3] = {147.1, 3.0, -2.0};
+    const double railed[3] = {78.5, -78.5, 10.0};
+    const double none[3] = {0.0, 0.0, 0.0};
+    const int n = 20;
+    const double dt = 0.005;
+    for (int i = 0; i < n; ++i)
+    {
+        held.propagate(acc, railed, dt, true);
+        still.propagate(acc, none, dt);
+        turned.propagate(acc, railed, dt);
+    }
+    double dq = 0.0;
+    for (int i = 0; i < 4; ++i)
+        dq += held.quat()[i] * still.quat()[i];
+    EXPECT_GT(std::fabs(dq), 1.0 - 1e-12);                       // the same attitude
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_NEAR(held.velNed()[i], still.velNed()[i], 1e-9) << i;
+        EXPECT_NEAR(held.lla()[i], still.lla()[i], i < 2 ? 1e-15 : 1e-9) << i;
+    }
+    const double s = 0.5 * RawGnssEKF<double>::kShockHoldRateSigma * n * dt;
+    for (int i = 6; i < 9; ++i)
+        EXPECT_NEAR(held.P(i, i) - still.P(i, i), s * s, 1e-9 * s * s) << i;
+    double all = 0.0, across = 0.0;
+    held.takeRatePeak(all, across);
+    EXPECT_NEAR(all, std::sqrt(2.0 * 78.5 * 78.5 + 100.0), 1e-9);
+    // and unheld the same gyro turns it: 11.2 rad about one axis, 81 deg from
+    // where it started
+    double dt_q = 0.0;
+    for (int i = 0; i < 4; ++i)
+        dt_q += turned.quat()[i] * still.quat()[i];
+    EXPECT_LT(std::fabs(dt_q), std::cos(0.5 * 60.0 * kPi / 180.0));
+    // a step without the hold starts its clock over
+    held.propagate(acc, none, dt);
+    held.propagate(acc, railed, dt, true);
+    still.propagate(acc, none, dt);
+    still.propagate(acc, none, dt);
+    const double s1 = 0.5 * RawGnssEKF<double>::kShockHoldRateSigma * dt;
+    EXPECT_NEAR(held.P(6, 6) - still.P(6, 6), s * s + s1 * s1, 1e-9 * s * s);
+}
+
 TEST(RawGnssEKF, PredictsADopplerThatLagsItsTag)
 {
     // 2 g of upward acceleration; the receiver reports the range rate 55.5 ms
@@ -645,6 +1240,102 @@ TEST(RawGnssEKF, PredictsADopplerThatLagsItsTag)
     }
     EXPECT_LT(worst_f, 0.05);                 // the lag modelled
     EXPECT_GT(worst_g, 0.3);                  // ignored: the Doppler drags the velocity back 20 * 0.0555 m/s
+}
+
+TEST(RawGnssEKF, AnL5BandDopplerIsTakenAtItsOwnLag)
+{
+    // 2 g up. Each satellite's L1-band Doppler 25 ms before the tag, its
+    // L5-band one (RawMeas band 1, a Doppler only) 40 ms further back, as the
+    // PX1105R's on the RF rig (ReceiverProfile.h px1105rProfile, rr_lag_l5_s).
+    // A filter that knows the L5 band's extra lag takes every L5 row and holds
+    // the velocity; one that takes both bands at the L1 band's instant sees
+    // each L5 row up to 0.8 m/s off, and once its gate's persistence lets them
+    // in its vertical velocity is dragged.
+    const double a_ned[3] = {0.0, 0.0, -20.0};
+    const double lag = 0.025, lag5 = 0.040;
+    RawGnssEKFParams own = quietParams(), same = quietParams();
+    own.rr_lag_s = same.rr_lag_s = lag;
+    own.rr_lag_l5_s = lag5;
+    same.rr_lag_l5_s = 0.0;
+    RawGnssEKF<double> truth(own), f(own), g(same);
+    const double v0[3] = {0.0, 0.0, 0.0};
+    initLevel(truth, kLla0, v0);
+    initLevel(f, kLla0, v0);
+    initLevel(g, kLla0, v0);
+    const auto sky = makeSky(kLla0);
+    Clock clk;
+    double worst_f = 0.0, worst_g = 0.0;
+    const double still[3] = {0.0, 0.0, 0.0};
+    for (int e = 0; e < 8; ++e)
+    {
+        const double* acc = e == 0 ? still : a_ned;
+        imuSecond(truth, acc);
+        imuSecond(f, acc);
+        imuSecond(g, acc);
+        clk.tick(1.0);
+        double r[3], v[3], a[3];
+        truth.receiverEcef(r, v);
+        nedToEcef(truth.lla()[0], truth.lla()[1], acc, a);
+        auto m = measure(sky, r, v, clk, a, lag);
+        auto m5 = measure(sky, r, v, clk, a, lag + lag5);
+        for (RawMeas& x : m5)
+        {
+            x.band = gnss_raw::kBandL5;
+            x.has_pr = false;             // its code never fused as it came (CodeBridge.h)
+            m.push_back(x);
+        }
+        const RawGnssStats sf = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        const RawGnssStats sg = g.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        if (e >= 2)
+        {
+            worst_f = std::fmax(worst_f, std::fabs(f.velNed()[2] - truth.velNed()[2]));
+            worst_g = std::fmax(worst_g, std::fabs(g.velNed()[2] - truth.velNed()[2]));
+            EXPECT_EQ(sf.used_rr, static_cast<int>(m.size())) << e;   // both bands' Dopplers
+            EXPECT_EQ(sf.rejected_rr, 0) << e;
+            (void)sg;
+        }
+    }
+    EXPECT_LT(worst_f, 0.01);                 // the lags modelled: the truth's own Dopplers
+    EXPECT_GT(worst_g, 0.05);                 // ignored: the gate lets the L5 rows back in, dragging (0.09 m/s)
+}
+
+TEST(RawGnssEKF, AnL5BandRowsRefusalsAreItsOwn)
+{
+    // An L5-band row that keeps failing the gate is let back in after
+    // reject_persist of its own refusals, not its satellite's L1-band row's:
+    // the L1 rows of a clean sky keep passing while one satellite's L5 Doppler
+    // is 30 m/s off, and every L1 Doppler is used every epoch.
+    RawGnssEKFParams p = quietParams();
+    p.reject_persist_rr = 100;            // never let back in over this run
+    RawGnssEKF<double> truth(p), f(p);
+    const double v0[3] = {0.0, 0.0, 0.0};
+    initLevel(truth, kLla0, v0);
+    initLevel(f, kLla0, v0);
+    const auto sky = makeSky(kLla0);
+    Clock clk;
+    for (int e = 0; e < 6; ++e)
+    {
+        imuSecond(truth);
+        imuSecond(f);
+        clk.tick(1.0);
+        double r[3], v[3];
+        truth.receiverEcef(r, v);
+        auto m = measure(sky, r, v, clk);
+        const int n1 = static_cast<int>(m.size());
+        RawMeas bad = m[0];
+        bad.band = gnss_raw::kBandL5;
+        bad.has_pr = false;
+        bad.rr += 30.0;
+        m.push_back(bad);
+        const RawGnssStats st = f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+        if (e >= 1)
+        {
+            EXPECT_EQ(st.used_rr, n1) << e;   // every L1 Doppler, none of the bad L5 one
+            EXPECT_EQ(st.rejected_rr, 1) << e;
+        }
+    }
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(f.velNed()[i], 0.0, 0.05);
 }
 
 TEST(RawGnssEKF, AnEpochInPairsTakesItsDopplersAtThePairsLag)
@@ -772,6 +1463,115 @@ TEST(RawGnssEKF, AnEpochInPairsTakesEachSatellitesRangeAccelerationOnce)
 }
 
 // ---- the barometer and zero velocity (#1600: the shadow's aiding without satellites)
+
+TEST(RawGnssEKF, AnEpochUnderThrustTakesItsDopplersAtTheThrustsLag)
+{
+    // The Doppler's lag under thrust (rr_dyn_lag_s, setRrDynLag): an epoch
+    // given it is taken that much further back, bit for bit as a filter whose
+    // every epoch lags that much; given none, as one with none. dynLagFor: the
+    // lag by the specific force, none below rr_dyn_lag_g0, all of it above
+    // rr_dyn_lag_g1, linear between; nothing without rr_dyn_lag_s. The
+    // specific force it goes by is the IMU's, low-passed, and only kept with
+    // rr_dyn_lag_s on.
+    const double a_ned[3] = {0.0, 0.0, -20.0};
+    const double lag = 0.060;
+    RawGnssEKFParams all_lag = quietParams(), none = quietParams(), dyn = quietParams();
+    all_lag.rr_lag_s = lag;
+    none.rr_lag_s = 0.0;
+    dyn.rr_lag_s = 0.0;
+    dyn.rr_dyn_lag_s = lag;
+    {
+        RawGnssEKF<double> f(none), g(dyn);
+        EXPECT_EQ(f.dynLagFor(30.0), 0.0);
+        EXPECT_EQ(g.dynLagFor(11.0), 0.0);
+        EXPECT_EQ(g.dynLagFor(11.5), 0.0);
+        EXPECT_DOUBLE_EQ(g.dynLagFor(12.0), 0.5 * lag);
+        EXPECT_EQ(g.dynLagFor(12.5), lag);
+        EXPECT_EQ(g.dynLagFor(30.0), lag);
+        EXPECT_EQ(g.rrLag(), 0.0);
+        g.setRrDynLag(lag);
+        EXPECT_EQ(g.rrLag(), lag);
+        g.setRrDynLag(0.0);
+        EXPECT_EQ(g.rrLag(), 0.0);
+        // the low-passed specific force: 1 g from the start, 15 g a second
+        // into a 15 g push, a tenth of a second's time constant; not kept
+        // without the lag
+        const double v0[3] = {0.0, 0.0, 0.0};
+        initLevel(f, kLla0, v0);
+        initLevel(g, kLla0, v0);
+        EXPECT_EQ(g.specificForceLpG(), 1.0);
+        const double push[3] = {0.0, 0.0, -14.0 * kG};
+        imuSecond(f, push);
+        imuSecond(g, push);
+        EXPECT_EQ(f.specificForceLpG(), 1.0);
+        EXPECT_NEAR(g.specificForceLpG(), 15.0, 1e-2);
+        EXPECT_EQ(g.dynLagFor(g.specificForceLpG()), lag);
+    }
+    for (bool thrust : {true, false})
+    {
+        SCOPED_TRACE(thrust ? "under thrust" : "without");
+        RawGnssEKF<double> truth(all_lag), ref(thrust ? all_lag : none), f(dyn);
+        const double v0[3] = {0.0, 0.0, 0.0};
+        initLevel(truth, kLla0, v0);
+        initLevel(ref, kLla0, v0);
+        initLevel(f, kLla0, v0);
+        const auto sky = makeSky(kLla0);
+        Clock clk;
+        const double still[3] = {0.0, 0.0, 0.0};
+        double worst = 0.0;
+        for (int e = 0; e < 8; ++e)
+        {
+            const double* acc = e == 0 ? still : a_ned;
+            imuSecond(truth, acc);
+            imuSecond(ref, acc);
+            imuSecond(f, acc);
+            clk.tick(1.0);
+            double r[3], v[3], a[3];
+            truth.receiverEcef(r, v);
+            nedToEcef(truth.lla()[0], truth.lla()[1], acc, a);
+            const auto m = measure(sky, r, v, clk, a, thrust ? lag : 0.0);
+            f.setRrDynLag(thrust ? lag : 0.0);
+            ref.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+            f.updateGnssRaw(m.data(), static_cast<int>(m.size()));
+            for (int i = 0; i < 3; ++i)
+            {
+                EXPECT_EQ(f.velNed()[i], ref.velNed()[i]);
+                EXPECT_EQ(f.lla()[i], ref.lla()[i]);
+            }
+            if (thrust && e >= 2)
+                worst = std::fmax(worst, std::fabs(f.velNed()[2] - truth.velNed()[2]));
+        }
+        if (thrust)
+            EXPECT_LT(worst, 0.05);
+    }
+}
+
+TEST(RawGnssEKF, TheAccelerometersNoiseGrowsPastOneGOnly)
+{
+    // a_noise_per_g: the velocity's variance grows by (a_noise_per_g times
+    // the specific force past 1 g)^2 a second more than a_noise alone gives;
+    // at 1 g and under (the pad, a coast) it is that filter bit for bit
+    RawGnssEKFParams plain = quietParams(), grows = quietParams();
+    grows.a_noise_per_g = 0.01;
+    RawGnssEKF<double> f(plain), g(grows);
+    const double v0[3] = {0.0, 0.0, 0.0};
+    initLevel(f, kLla0, v0);
+    initLevel(g, kLla0, v0);
+    imuSecond(f);
+    imuSecond(g);
+    const double coast[3] = {0.0, 0.0, kG};     // free fall: no specific force
+    imuSecond(f, coast);
+    imuSecond(g, coast);
+    for (int i = 0; i < 19; ++i)
+        for (int j = 0; j < 19; ++j)
+            EXPECT_EQ(g.P(i, j), f.P(i, j)) << i << "," << j;
+    const double push[3] = {0.0, 0.0, -9.0 * kG};   // 10 g of specific force: 9 past 1
+    imuSecond(f, push);
+    imuSecond(g, push);
+    const double extra = (0.01 * 9.0 * kG) * (0.01 * 9.0 * kG);   // a second of it
+    for (int i = 3; i < 6; ++i)
+        EXPECT_NEAR(g.P(i, i) - f.P(i, i), extra, 0.01 * extra) << i;
+}
 
 TEST(RawGnssEKF, AHeightHoldsTheVerticalAnIMUWouldLose)
 {
@@ -2042,4 +2842,308 @@ TEST(RawGnssEKF, TheImuFreeModeKeepsGnssOffTheAttitudeAndTheBiasesAndFollowsTheD
         for (int j = F::kAtt; j < F::kClkBias; ++j)
             EXPECT_EQ(f.P(i, j), 0.0) << i << ", " << j;
     expectCovarianceHealthy(f);
+}
+
+// ---- WGS84 normal gravity (RawGnssEKFParams::gravity_wgs84; the gnss-sdr-dev image's) ----
+
+namespace
+{
+
+// Somigliana with the second-order height term, worked out in full (the
+// filter caches its latitude part)
+double normalGravityDown(double lat, double h)
+{
+    const double s2 = std::sin(lat) * std::sin(lat);
+    const double g0 = 9.7803253359 * (1.0 + 0.00193185265241 * s2) / std::sqrt(1.0 - 0.0066943799901 * s2);
+    const double f = 1.0 / 298.257223563, m = 0.00344978650684, a = 6378137.0;
+    return g0 * (1.0 - 2.0 / a * (1.0 + f + m - 2.0 * f * s2) * h + 3.0 / (a * a) * h * h);
+}
+
+// A free fall of dt from rest at lla: the velocity gained down over dt, a
+// filter with the given gravity (float, as the flight computer's)
+double freeFallG(RawGnssEKF<float>& f, const double lla[3], double dt = 0.01)
+{
+    const double v0[3] = {0.0, 0.0, 0.0};
+    initLevel(f, lla, v0);
+    const float acc[3] = {0.0f, 0.0f, 0.0f};   // nothing felt: in free fall
+    const float gyro[3] = {0.0f, 0.0f, 0.0f};
+    f.propagate(acc, gyro, static_cast<float>(dt));
+    return static_cast<double>(f.velNed()[2]) / dt;
+}
+
+}  // namespace
+
+TEST(RawGnssEKF, NormalGravityIsSomiglianasWithItsHeightAndTheConstantOtherwise)
+{
+    // gravity_wgs84: Somigliana and the height term, from the pad to 80 km and
+    // across latitudes, its latitude part cached while the latitude stays
+    // within 1e-4 rad (the error then 5e-6 m/s^2 at most) and worked out
+    // again past it; off, the flight filter's constant 9.807
+    RawGnssEKFParams p = quietParams();
+    p.gravity_wgs84 = true;
+    RawGnssEKF<float> f(p);
+    for (double lat_deg : {0.0, 33.0, 60.0})
+        for (double h : {0.0, 1400.0, 10000.0, 26000.0, 80000.0})
+        {
+            SCOPED_TRACE(testing::Message() << "lat " << lat_deg << " h " << h);
+            const double lla[3] = {lat_deg * kPi / 180.0, 0.3, h};
+            EXPECT_NEAR(freeFallG(f, lla), normalGravityDown(lla[0], h), 2e-4);
+        }
+    // weaker by 0.08 m/s^2 at 26 km than on the ground
+    const double ground[3] = {0.6, 0.3, 0.0}, high[3] = {0.6, 0.3, 26000.0};
+    EXPECT_NEAR(freeFallG(f, ground) - freeFallG(f, high), 0.080, 0.002);
+    // the cache: a latitude moved under its step keeps it, past it takes the new one
+    RawGnssEKF<float> c(p);
+    const double a[3] = {0.0, 0.3, 0.0}, near[3] = {0.5e-4, 0.3, 0.0}, far[3] = {1.0, 0.3, 0.0};
+    freeFallG(c, a);
+    EXPECT_NEAR(freeFallG(c, near), normalGravityDown(near[0], 0.0), 1e-5);
+    EXPECT_NEAR(freeFallG(c, far), normalGravityDown(far[0], 0.0), 2e-4);
+    // off: the constant
+    RawGnssEKF<float> k(quietParams());
+    EXPECT_NEAR(freeFallG(k, high), 9.807, 2e-4);
+}
+
+// ---- The Earth's rotation (RawGnssEKFParams::earth_rate, #1529) ----
+// The two cases of tinkerrocket-sim's tests/test_tc_ekf_raw.py (TcEkf's
+// earth_rate), unaided: a still IMU at 38 deg N for 5 minutes, and a climb
+// straight up the equator at 1 km/s for a minute.
+
+namespace
+{
+
+constexpr double kOmegaEarth = 7.2921151467e-5;   // rad/s, WGS84
+
+// q (body -> NED, scalar first) of a heading, pitch and roll (rad, ZYX)
+void quatOfEuler(double yaw, double pitch, double roll, double q[4])
+{
+    const double cy = std::cos(0.5 * yaw), sy = std::sin(0.5 * yaw);
+    const double cp = std::cos(0.5 * pitch), sp = std::sin(0.5 * pitch);
+    const double cr = std::cos(0.5 * roll), sr = std::sin(0.5 * roll);
+    q[0] = cr * cp * cy + sr * sp * sy;
+    q[1] = sr * cp * cy - cr * sp * sy;
+    q[2] = cr * sp * cy + sr * cp * sy;
+    q[3] = cr * cp * sy - sr * sp * cy;
+}
+
+// What the IMU of a body reads that holds attitude q relative to NED at
+// latitude lat, height h, moving at v_ned and accelerating at a_ned relative
+// to the Earth: the specific force a + (2 W_ie + W_en) x v - g, and the
+// rate W_ie + W_en, both in the body. g is the filter's constant (gravity_wgs84 off).
+void earthImu(const double q[4], double lat, double h, const double v[3], const double a_ned[3], float acc[3],
+              float gyro[3])
+{
+    const double s = std::sin(lat), c = std::cos(lat);
+    const double d = 1.0 - 0.0066943799901 * s * s;
+    const double rew = 6378137.0 / std::sqrt(d), rns = 6378137.0 * (1.0 - 0.0066943799901) / (d * std::sqrt(d));
+    const double wie[3] = {kOmegaEarth * c, 0.0, -kOmegaEarth * s};
+    const double wen[3] = {v[1] / (rew + h), -v[0] / (rns + h), -v[1] * s / (c * (rew + h))};
+    const double k[3] = {2.0 * wie[0] + wen[0], 2.0 * wie[1] + wen[1], 2.0 * wie[2] + wen[2]};
+    const double f[3] = {a_ned[0] + k[1] * v[2] - k[2] * v[1], a_ned[1] + k[2] * v[0] - k[0] * v[2],
+                         a_ned[2] + k[0] * v[1] - k[1] * v[0] - kG};
+    const double w[3] = {wie[0] + wen[0], wie[1] + wen[1], wie[2] + wen[2]};
+    const double qw = q[0], x = q[1], y = q[2], z = q[3];
+    const double M[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y + qw * z), 2 * (x * z - qw * y)},
+                            {2 * (x * y - qw * z), 1 - 2 * (x * x + z * z), 2 * (y * z + qw * x)},
+                            {2 * (x * z + qw * y), 2 * (y * z - qw * x), 1 - 2 * (x * x + y * y)}};   // NED -> body
+    for (int i = 0; i < 3; ++i)
+    {
+        acc[i] = static_cast<float>(M[i][0] * f[0] + M[i][1] * f[1] + M[i][2] * f[2]);
+        gyro[i] = static_cast<float>(M[i][0] * w[0] + M[i][1] * w[1] + M[i][2] * w[2]);
+    }
+}
+
+void initAt(RawGnssEKF<float>& f, const double lla[3], const double v_ned[3], const double q[4])
+{
+    const float v[3] = {float(v_ned[0]), float(v_ned[1]), float(v_ned[2])};
+    const float qf[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])};
+    f.init(lla, v, qf, 0.0);
+    f.setQuaternion(qf);
+}
+
+// A still IMU's 5 minutes, unaided, at 100 Hz: the horizontal speed it ends at
+double stillDrift(RawGnssEKF<float>& f, const float acc[3], const float gyro[3])
+{
+    for (int i = 0; i < 30000; ++i)
+        f.propagate(acc, gyro, 0.01f);
+    const float* v = f.velNed();
+    return std::hypot(static_cast<double>(v[0]), static_cast<double>(v[1]));
+}
+
+}  // namespace
+
+TEST(RawGnssEKF, TheEarthsRateIsNotAGyroBiasWhenModelled)
+{
+    // On the rail at 38 deg N (5 deg off vertical, heading 30 deg), still: the
+    // gyro reads the Earth's rate and nothing else (no bias). Unaided for 5
+    // minutes.
+    const double lat = 38.0 * kPi / 180.0, lla[3] = {lat, -1.9, 1400.0}, v0[3] = {0.0, 0.0, 0.0};
+    double q[4];
+    quatOfEuler(30.0 * kPi / 180.0, 85.0 * kPi / 180.0, 0.0, q);
+    const double zero[3] = {0.0, 0.0, 0.0};
+    float acc[3], gyro[3];
+    earthImu(q, lat, lla[2], v0, zero, acc, gyro);
+    RawGnssEKFParams off = quietParams(), on = quietParams();
+    on.earth_rate = true;
+
+    // not modelled, the bias the gyro's true one (0): the Earth's rate turns
+    // the attitude 15 deg/h and the tilt drives the velocity
+    RawGnssEKF<float> a(off);
+    initAt(a, lla, v0, q);
+    EXPECT_GT(stillDrift(a, acc, gyro), 5.0);
+    // modelled: the attitude holds
+    RawGnssEKF<float> b(on);
+    initAt(b, lla, v0, q);
+    EXPECT_LT(stillDrift(b, acc, gyro), 0.05);
+    // modelled, seeded from the still gyro's mean (the pad start): the rate
+    // comes out of the seed, which is the gyro's true bias, 0
+    RawGnssEKF<float> c(on);
+    initAt(c, lla, v0, q);
+    c.seedGyroBias(gyro, true);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(c.gyroBias()[i], 0.0f, 1e-9f) << i;
+    EXPECT_LT(stillDrift(c, acc, gyro), 0.05);
+    // modelled, the mean taken as a filter's own bias: the rate counted twice
+    RawGnssEKF<float> d(on);
+    initAt(d, lla, v0, q);
+    d.seedGyroBias(gyro, false);
+    EXPECT_GT(stillDrift(d, acc, gyro), 5.0);
+    // not modelled, seeded from the mean (the flight filter until #1529): the
+    // bias carries the rate, right for a body that does not turn
+    RawGnssEKF<float> e(off);
+    initAt(e, lla, v0, q);
+    e.seedGyroBias(gyro, true);   // nothing to take out with the model off
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(e.gyroBias()[i], gyro[i]) << i;
+    EXPECT_LT(stillDrift(e, acc, gyro), 0.05);
+    // the Earth's rate in the body at that attitude, as the seed takes it out
+    float er[3];
+    const float qf[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])};
+    b.earthRateBody(qf, lat, er);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(er[i], gyro[i], 1e-11f) << i;
+    a.earthRateBody(qf, lat, er);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(er[i], 0.0f) << i;
+}
+
+TEST(RawGnssEKF, CoriolisIsInTheMechanizationWhenModelled)
+{
+    // Straight up the equator at 1 km/s, nose up, for a minute, unaided. The
+    // body pushes east 2 Omega v = 0.146 m/s^2 to keep its ground track
+    // vertical, and the gyro reads the Earth's rate.
+    const double lla[3] = {0.0, 0.5, 0.0}, v0[3] = {0.0, 0.0, -1000.0}, zero[3] = {0.0, 0.0, 0.0};
+    double q[4];
+    quatOfEuler(0.0, 0.5 * kPi, 0.0, q);
+    float acc[3], gyro[3];
+    earthImu(q, 0.0, 0.0, v0, zero, acc, gyro);   // the same all the way up: W_en is 0 and g constant
+    RawGnssEKFParams off = quietParams(), on = quietParams();
+    on.earth_rate = true;
+    auto fly = [&](const RawGnssEKFParams& p, float out[3]) {
+        RawGnssEKF<float> f(p);
+        initAt(f, lla, v0, q);
+        for (int i = 0; i < 6000; ++i)
+            f.propagate(acc, gyro, 0.01f);
+        for (int i = 0; i < 3; ++i)
+            out[i] = f.velNed()[i];
+    };
+    // not modelled: 10.0 m/s east (8.75 of it the push, 1.3 the Earth's rate
+    // tilting the attitude: g Omega t^2 / 2)
+    float v[3];
+    fly(off, v);
+    EXPECT_NEAR(v[1], 8.75 + 9.807 * kOmegaEarth * 1800.0, 0.05);
+    EXPECT_NEAR(v[0], 0.0, 0.05);
+    // modelled: none
+    fly(on, v);
+    EXPECT_NEAR(v[0], 0.0, 0.05);
+    EXPECT_NEAR(v[1], 0.0, 0.05);
+    EXPECT_NEAR(v[2], -1000.0, 0.05);
+}
+
+TEST(RawGnssEKF, WithTheEarthsRateOffAStepIsTheSpecificForceAndGravityAlone)
+{
+    // earth_rate off: a still mean seeds the bias as it is, and a fast-moving
+    // body's step takes no Coriolis (the filter before #1529; the replays
+    // with --earth-rate 0 match main's byte for byte)
+    const double lla[3] = {0.6, -1.9, 1400.0}, v0[3] = {300.0, -200.0, -900.0}, a_ned[3] = {0.5, -0.2, -40.0};
+    double q[4];
+    quatOfEuler(0.4, 1.3, 0.2, q);
+    float acc[3], gyro[3];
+    earthImu(q, lla[0], lla[2], v0, a_ned, acc, gyro);
+    RawGnssEKF<float> f(quietParams());
+    initAt(f, lla, v0, q);
+    f.seedGyroBias(gyro, true);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(f.gyroBias()[i], gyro[i]) << i;
+    const float w0[3] = {0.0f, 0.0f, 0.0f};
+    f.seedGyroBias(w0);
+    const float* qf = f.quat();
+    const float w = qf[0], x = qf[1], y = qf[2], z = qf[3];
+    const float M[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)},
+                           {2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)},
+                           {2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)}};   // NED -> body
+    float dv[3];
+    for (int i = 0; i < 3; ++i)
+        dv[i] = (M[0][i] * acc[0] + M[1][i] * acc[1] + M[2][i] * acc[2] + (i == 2 ? float(kG) : 0.0f)) * 0.01f;
+    const float vb[3] = {f.velNed()[0], f.velNed()[1], f.velNed()[2]};
+    f.propagate(acc, w0, 0.01f);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(f.velNed()[i] - vb[i], dv[i], 1e-4f) << i;   // a float velocity near 900 m/s: 6e-5 a step
+    // the same step modelled takes the push off: the change is the body's
+    // own acceleration (the push, (2 W_ie + W_en) x v, is 0.069 m/s^2 here:
+    // 6.9e-4 m/s over the step, 7 of the tolerance)
+    RawGnssEKFParams on = quietParams();
+    on.earth_rate = true;
+    RawGnssEKF<float> g(on);
+    initAt(g, lla, v0, q);
+    g.propagate(acc, w0, 0.01f);
+    double push = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_NEAR(g.velNed()[i] - vb[i], a_ned[i] * 0.01, 1e-4) << i;
+        push += (dv[i] - a_ned[i] * 0.01) * (dv[i] - a_ned[i] * 0.01);
+    }
+    EXPECT_NEAR(std::sqrt(push), 6.9e-4, 0.3e-4);
+}
+
+TEST(RawGnssEKF, AHeadingTurnMovesTheEarthsRateAcrossTheBody)
+{
+    // What the heading hand-off adds to the pad's gyro bias (#1529): the
+    // Earth's rate the pad's heading took out, less the turned heading's.
+    // Level, nose north at 38 deg N: Omega cos(lat) along the nose, Omega
+    // sin(lat) up (-z). Turned 90 deg east the north rate is across the body
+    // (-y, the left wing points north); the vertical part stays.
+    const double lat = 38.0 * kPi / 180.0;
+    const double h = kOmegaEarth * std::cos(lat);
+    RawGnssEKFParams on = quietParams();
+    on.earth_rate = true;
+    RawGnssEKF<float> f(on), off(quietParams());
+    const float level[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float d[3];
+    f.earthRateTurnChange(level, lat, float(0.5 * kPi), d);
+    EXPECT_NEAR(d[0], h, 1e-10);          // e(q) = [h, 0, -v]
+    EXPECT_NEAR(d[1], h, 1e-10);          // e(turned) = [0, -h, -v]
+    EXPECT_NEAR(d[2], 0.0, 1e-10);
+    // no turn, nothing; a half turn, twice the north rate
+    f.earthRateTurnChange(level, lat, 0.0f, d);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(d[i], 0.0f) << i;
+    f.earthRateTurnChange(level, lat, float(kPi), d);
+    EXPECT_NEAR(d[0], 2.0 * h, 1e-10);
+    EXPECT_NEAR(d[1], 0.0, 1e-10);
+    // on the rail (nose up, 5 deg off, heading 30): the size is 2 h sin(turn / 2), and the part along the
+    // vertical (in the body) is none
+    double q[4];
+    quatOfEuler(30.0 * kPi / 180.0, 85.0 * kPi / 180.0, 0.0, q);
+    const float qf[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])};
+    const double turn = 60.0 * kPi / 180.0;
+    f.earthRateTurnChange(qf, lat, float(turn), d);
+    EXPECT_NEAR(std::sqrt(double(d[0]) * d[0] + double(d[1]) * d[1] + double(d[2]) * d[2]),
+                2.0 * h * std::sin(0.5 * turn), 1e-10);
+    const double qw = q[0], x = q[1], y = q[2], z = q[3];
+    const double down_b[3] = {2 * (x * z - qw * y), 2 * (y * z + qw * x), 1 - 2 * (x * x + y * y)};
+    EXPECT_NEAR(down_b[0] * d[0] + down_b[1] * d[1] + down_b[2] * d[2], 0.0, 1e-11);
+    // off: nothing
+    off.earthRateTurnChange(qf, lat, float(turn), d);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(d[i], 0.0f) << i;
 }

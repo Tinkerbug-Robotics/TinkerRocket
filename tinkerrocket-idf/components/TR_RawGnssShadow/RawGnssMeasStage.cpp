@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "RtcmEphemeris.h"
+#include "eph_week_check.h"
 #include "gnss/atmo.h"
 #include "gnss/types.h"
 
@@ -32,45 +33,53 @@ bool RawGnssMeasStage::onEphemeris(const uint8_t* payload, size_t len)
         st_.eph_bad++;
         return false;
     }
+    // #1792: where the last epoch named its week, the same check as a
+    // driver's (addEphemeris), the week RTCM's: of transmission
+    if (last_week_ != 0 && !EphWeek::nearReceiver(e, last_week_, last_tow_s_, kEphMaxOffsetS, /*transmit_week=*/true))
+    {
+        st_.eph_bad++;
+        return false;
+    }
+    file(e);
+    return true;
+}
+
+void RawGnssMeasStage::file(const gps_eph_t& e)
+{
     if (store_.add(e))
     {
         st_.eph_added++;
-        st_.eph_sats = sat16s(store_.satellites(GNSS_SYS_GPS) + store_.satellites(GNSS_SYS_GAL)
-                              + store_.satellites(GNSS_SYS_BDS));
+        countSatellites();
     }
-    return true;
+}
+
+void RawGnssMeasStage::countSatellites()
+{
+    st_.eph_sats = sat16s(store_.satellites(GNSS_SYS_GPS) + store_.satellites(GNSS_SYS_GAL)
+                          + store_.satellites(GNSS_SYS_BDS));
 }
 
 bool RawGnssMeasStage::addEphemeris(const gps_eph_t& e)
 {
     // The RTCM decode gives only what the builder can place, and a driver's
     // is held to the same: a GPS, Galileo or BeiDou MEO/IGSO satellite
-    // (gnss/eph.h has no GEO orbit), PRN 1-63.
-    bool ok = e.valid != 0 && e.sys >= GNSS_SYS_GPS && e.sys <= GNSS_SYS_BDS && e.prn >= 1 && e.prn < kPrns
-              && !(e.sys == GNSS_SYS_BDS && (e.prn <= 5 || e.prn >= 59));
+    // (gnss/eph.h has no GEO orbit), PRN 1-63, or a GLONASS slot 1-24.
+    bool ok = e.valid != 0 && stageSys(e.sys) && e.prn >= 1 && e.prn < kPrns
+              && !(e.sys == GNSS_SYS_BDS && (e.prn <= 5 || e.prn >= 59)) && !(e.sys == GNSS_SYS_GLO && e.prn > 24);
     // And, where the last epoch named its week, its toe within
     // kEphMaxOffsetS of the receiver's time: the store goes by second of week
     // alone, so one a whole number of weeks old (a receiver's stored copy)
     // would be taken as today's. (That epoch's own week, not the last one
-    // named: past the week's turn the two differ.) BeiDou's toe is in BeiDou
-    // time, 14 s behind GPS.
-    if (ok && last_week_ != 0 && e.week > 0)
-    {
-        const double toe_gps = e.toe - (e.sys == GNSS_SYS_BDS ? BDT_MINUS_GPST : 0.0);
-        const double d = (e.week - static_cast<int>(last_week_)) * 604800.0 + (toe_gps - last_tow_s_);
-        ok = std::fabs(d) <= kEphMaxOffsetS;
-    }
+    // named: past the week's turn the two differ.) A driver's week is the
+    // toe's own (eph_week_check.h).
+    if (ok && last_week_ != 0)
+        ok = EphWeek::nearReceiver(e, last_week_, last_tow_s_, kEphMaxOffsetS, /*transmit_week=*/false);
     if (!ok)
     {
         st_.eph_bad++;
         return false;
     }
-    if (store_.add(e))
-    {
-        st_.eph_added++;
-        st_.eph_sats = sat16s(store_.satellites(GNSS_SYS_GPS) + store_.satellites(GNSS_SYS_GAL)
-                              + store_.satellites(GNSS_SYS_BDS));
-    }
+    file(e);
     return true;
 }
 
@@ -101,6 +110,27 @@ void RawGnssMeasStage::see(const TimedRawEpoch& e)
     st_.epochs++;
     if (e.gps_week != 0)
         week_ = e.gps_week;
+    // #1792: the first epoch to name its week, or one that names another
+    // (after untimed epochs, or a receiver that corrects its week): what was
+    // filed before it with no week to check by, or by another week (a
+    // receiver's stored copies, sent at its start), is checked now, before
+    // this epoch picks by it. A copy a day or more off goes: the store would
+    // take one a whole number of weeks off as today's, and one merely hours
+    // old is the store's to replace, not a bad copy. RTCM's week rule, the
+    // lenient one: the store does not say which path filed what.
+    if (e.gps_week != 0 && e.gps_week != last_week_)
+    {
+        const int week = e.gps_week;
+        const double tow = e.epoch.tow_s;
+        const size_t gone = store_.removeIf([week, tow](const gps_eph_t& h) {
+            return EphWeek::offsetS(h, week, tow, /*transmit_week=*/true) >= kEphStaleS;
+        });
+        if (gone != 0)
+        {
+            st_.eph_bad += static_cast<uint32_t>(gone);
+            countSatellites();
+        }
+    }
     last_week_ = e.gps_week;
     last_tow_s_ = e.epoch.tow_s;
     st_.last_timed = e.mcu_us != 0 ? 1 : 0;
@@ -113,13 +143,24 @@ void RawGnssMeasStage::see(const TimedRawEpoch& e)
         const RawObs& o = e.epoch.obs[i];
         if (lite && i < RawEpoch::kMaxObs)
             eph_of_[i] = nullptr;
-        if (!o.has_pr || o.sys > GNSS_SYS_BDS)
+        if (!o.has_pr || !stageSys(o.sys))
             continue;
-        tracked++;
         const double to_sys = o.sys == GNSS_SYS_BDS ? BDT_MINUS_GPST : 0.0;   // as the builder picks
         const gps_eph_t* eph = store_.select(o.sys, o.prn, e.epoch.tow_s + to_sys);
         if (lite && i < RawEpoch::kMaxObs)
             eph_of_[i] = eph;
+        // a satellite once, whichever bands it has: an L5-band signal counts
+        // only where its satellite has no L1-band one in the epoch
+        if (o.band != kBandL1)
+        {
+            bool l1 = false;
+            for (int j = 0; j < e.epoch.n && !l1; ++j)
+                l1 = e.epoch.obs[j].band == kBandL1 && e.epoch.obs[j].sys == o.sys && e.epoch.obs[j].prn == o.prn
+                     && e.epoch.obs[j].has_pr;
+            if (l1)
+                continue;
+        }
+        tracked++;
         if (eph == nullptr)
             no_eph++;
     }
@@ -138,16 +179,21 @@ void RawGnssMeasStage::chooseIono(bool in_flight, BuiltEpoch& out)
     if (!in_flight)
     {
         int age = 0;
-        const bool use = have_iono_ && (!ionoAgeDays(age) || age <= cfg_.iono_max_age_days);
+        // #1626 T5: a set dated after the receiver's date is not today's either
+        // (on the rig the NVS set was from a pad 45 days after the scenario's
+        // sky, and its Klobuchar was applied to that sky)
+        const bool use = have_iono_ && (!ionoAgeDays(age) || (age >= 0 && age <= cfg_.iono_max_age_days));
         if (iono_dirty_ || use != use_broadcast_)
         {
             builder_.setIono(use ? RawMeasBuilder::ionoFromBroadcast(iono_in_.raw) : gps_iono_t{});
             use_broadcast_ = use;
             iono_dirty_ = false;
             out.iono_changed = 1;         // the pad survey's residuals were against the other model
+            iono_choices_++;
         }
     }
     out.use_broadcast = use_broadcast_ ? 1 : 0;
+    out.iono_choices = iono_choices_;
 }
 
 void RawGnssMeasStage::begin(const TimedRawEpoch& e, const double* r_approx, bool in_flight, BuiltEpoch& out)
@@ -212,6 +258,10 @@ bool RawGnssMeasStage::offer(const TimedRawEpoch& e, const ShadowNav& nav, Built
     }
     double r[3];
     geo_to_ecef(nav.lla[0], nav.lla[1], nav.lla[2], r);
+    // the filter's vertical velocity, for the troposphere's rate (the builder's tropo_rate)
+    builder_.setClimbRate(-static_cast<double>(nav.vel_ned[2]));
+    // the turn counter's geometry-free carrier (none without the L5 band's carriers)
+    out.n_gf = e.n_l5 > 0 ? gf_.step(e, out.gf, TimedRawEpoch::kMaxL5) : 0;
     if (cfg_.meas.lite)
     {
         offerLite(e, nav, r, out);
@@ -305,8 +355,9 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
     const int n = in.n < RawEpoch::kMaxObs ? in.n : RawEpoch::kMaxObs;
     // a satellite rises through the mask in minutes: those under it are
     // tried again, as any other, kCapMaskRetryS after the first of them
-    if ((masked_[0] | masked_[1] | masked_[2]) != 0 && std::fabs(gps_time_diff(in.tow_s, masked_tow_)) >= kCapMaskRetryS)
-        masked_[0] = masked_[1] = masked_[2] = 0;
+    if (anyMasked() != 0 && std::fabs(gps_time_diff(in.tow_s, masked_tow_)) >= kCapMaskRetryS)
+        for (int s = 0; s < kStageSys; ++s)
+            masked_[s] = 0;
     float score[RawEpoch::kMaxObs];
     int8_t state[RawEpoch::kMaxObs];
     int cand_sats = 0;                    // the candidates not under the mask
@@ -315,7 +366,7 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
         const RawObs& o = in.obs[i];
         state[i] = kNot;
         score[i] = 0.0f;
-        if (!o.has_pr || o.sys > GNSS_SYS_BDS || o.prn >= kPrns || o.cn0_dbhz < cfg_.meas.sig[o.sys].cn0_min_pr
+        if (!o.has_pr || !stageSys(o.sys) || o.prn >= kPrns || o.cn0_dbhz < cfg_.meas.signal(o.sys, o.band).cn0_min_pr
             || !(cfg_.meas.lite ? eph_of_[i] != nullptr : hasEphemeris(o.sys, o.prn, in.tow_s)))
             continue;
         bool first = true;                // a satellite's first observation counts it
@@ -334,7 +385,7 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
             return in.obs[a].sys < in.obs[b].sys;
         return in.obs[a].prn < in.obs[b].prn;
     };
-    uint64_t picked[3] = {};
+    uint64_t picked[kStageSys] = {};
     int sats = 0, kept = 0;               // picked; of them, not under the mask
     for (int pass = 0; pass < 3; ++pass)
     {
@@ -357,12 +408,12 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
             sats++;
             kept += from == kCand ? 1 : 0;
             if (sats == cfg_.sat_cap)
-                for (int s = 0; s < 3; ++s)
+                for (int s = 0; s < kStageSys; ++s)
                     floor_picked_[s] = picked[s];
         }
     }
     if (sats < cfg_.sat_cap)
-        for (int s = 0; s < 3; ++s)
+        for (int s = 0; s < kStageSys; ++s)
             floor_picked_[s] = picked[s];
     sel_.epoch.tow_s = in.tow_s;
     int k = 0;
@@ -378,7 +429,7 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
     sel_.arrival_us = e.arrival_us;
     sel_.gps_week = e.gps_week;
     sel_.rr_paired = e.rr_paired;
-    for (int s = 0; s < 3; ++s)
+    for (int s = 0; s < kStageSys; ++s)
         picked_[s] = picked[s];
     st_.capped_out += static_cast<uint32_t>(cand_sats - kept);
 }
@@ -393,20 +444,20 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
 // would have made, where it has others (floor_keep).
 void RawGnssMeasStage::capBuilt(BuiltEpoch& out)
 {
-    uint64_t built[3] = {};
+    uint64_t built[kStageSys] = {};
     for (int i = 0; i < out.n; ++i)
-        if (out.meas[i].sys <= GNSS_SYS_BDS && out.meas[i].prn < kPrns)
+        if (stageSys(out.meas[i].sys) && out.meas[i].prn < kPrns)
             built[out.meas[i].sys] |= uint64_t{1} << out.meas[i].prn;
     if (cfg_.meas.lite)
-        for (int s = 0; s < 3; ++s)
+        for (int s = 0; s < kStageSys; ++s)
             built[s] |= builder_.waiting(s);
-    const bool none = (masked_[0] | masked_[1] | masked_[2]) == 0;
-    for (int s = 0; s < 3; ++s)
+    const bool none = anyMasked() == 0;
+    for (int s = 0; s < kStageSys; ++s)
     {
         masked_[s] = (masked_[s] | picked_[s]) & ~built[s];
         picked_[s] = built[s];
     }
-    if (none && (masked_[0] | masked_[1] | masked_[2]) != 0)
+    if (none && anyMasked() != 0)
         masked_tow_ = out.tow_s;
     out.floor_trim = 0;
     out.floor_keep = 0;
@@ -420,7 +471,7 @@ __attribute__((noinline)) void RawGnssMeasStage::floorKeep(BuiltEpoch& out) cons
 {
     int kept = 0;
     for (int i = 0; i < out.n; ++i)
-        if (out.meas[i].sys <= GNSS_SYS_BDS && out.meas[i].prn < kPrns
+        if (stageSys(out.meas[i].sys) && out.meas[i].prn < kPrns
             && ((floor_picked_[out.meas[i].sys] >> out.meas[i].prn) & 1u) != 0)
         {
             out.floor_keep |= uint64_t{1} << i;

@@ -141,7 +141,7 @@ struct SaveAreaView: View {
                                 .foregroundColor(tooBig ? .orange : .primary)
                         }
                         if tooBig {
-                            Text("Large download — consider a smaller radius or lower max zoom.")
+                            Text("Large download. Try a smaller radius or lower max zoom.")
                                 .font(.caption).foregroundColor(.orange)
                         }
                     }
@@ -171,8 +171,7 @@ struct SaveAreaView: View {
                             // on a saved 0 MB area — the failure only showed
                             // up at the field.
                             if downloader.phase == .failed {
-                                Text("Download failed — no tiles could be fetched. "
-                                     + "Check your connection and try again.")
+                                Text("Download failed. Check your connection and try again.")
                                     .font(.caption)
                                     .foregroundColor(.red)
                             }

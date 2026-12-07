@@ -7,9 +7,10 @@ import CryptoKit
 /// load file → SHA-256 → OTA_BEGIN → chunk pump → OTA_FINISH →
 /// wait for reboot → wait for reconnect → compare new fw vs pre-flash fw.
 ///
-/// Lifetime: owned by BLEDevice as a lazy property — survives view churn
-/// across the post-OTA disconnect/reconnect so FirmwareUpdateView can pick
-/// up the final state when the user navigates back. Call reset() to clear
+/// Lifetime: owned by BLEFleet per peripheral (`BLEFleet.otaSession(for:)`) —
+/// survives view churn across the post-OTA disconnect/reconnect so
+/// FirmwareUpdateView can pick up the final state when the user navigates
+/// back. A device with no peripheral keeps its own. Call reset() to clear
 /// for the next run.
 ///
 /// Per design doc §5 (docs/plans/08-ota-firmware-update.md).
@@ -59,6 +60,15 @@ final class OTASession: ObservableObject {
     /// flash of the BLE peer's OWN firmware drops the link, so the reboot
     /// wait means different things on the two paths and the UI must say so.
     private(set) var targetIsFC: Bool = false
+
+    /// True while this flash is waiting for its board to come back from the
+    /// reboot the flash itself caused: the one link drop the fleet reconnects
+    /// after on its own (`BLEFleet.rebootReconnectExpected`). Every other drop
+    /// stays disconnected until the user connects again. False on an FC relay:
+    /// the BLE peer is the out computer, which does not reboot. False again as
+    /// soon as the run ends (verified, rollback, failed, cancelled), so a
+    /// reconnect in progress stops at its next attempt.
+    var awaitsRebootReconnect: Bool { state == .rebooting && !targetIsFC }
 
     private var task: Task<Void, Never>?
 
@@ -340,7 +350,9 @@ final class OTASession: ObservableObject {
             if Task.isCancelled { return }
 
             // After BLEFleet creates a fresh BLEDevice for our peripheralID,
-            // self.device starts returning the new instance.
+            // self.device starts returning the new instance. The fleet only
+            // reconnects this drop because `awaitsRebootReconnect` is true
+            // here; any other drop stays down until the user connects.
             let reconnected = await waitFor(timeout: OTATimeouts.seconds(.reconnect, targetIsFC: targetIsFC)) { [weak self] in
                 self?.device?.isConnected == true
             }

@@ -846,6 +846,71 @@ void buildFileops(Builder& b) {
               .f("hg_bias_z", acf.hg.hg_bias_mps2[2])
               .done(),
           "AccelCalStatusFrame behind 0xD1: AccelCalStatusData then AccelCalHighGStatus; frame = 115 B");
+
+    // 0xD2 the gnss-sdr-dev board IMU's mounting, as the FC relays the
+    // board's report: six faces held, the whole rotation (U10 turned 45 deg
+    // about this IMU's z), every axis calibrated, a save the board echoed;
+    // every byte field distinct, signs mixed.
+    SdrAlignStatusData sa{};
+    sa.ver = SDR_ALIGN_STATUS_VER;
+    sa.flags = SDRA_BOARD | SDRA_REPORT | SDRA_TIME | SDRA_LINE | SDRA_AUTOSAVE | SDRA_STILL;
+    sa.imu = 2;
+    sa.have = SDRA_HAVE_WHOLE;
+    sa.from = SDRA_FROM_RESTS;
+    sa.saved = SDRA_SAVED_SAME;
+    sa.n_pose = 6;
+    sa.cal_axes = 7;
+    sa.last_rest = SDRA_REST_PAIRED;
+    sa.gen = 17;
+    sa.n_rest = 44;
+    sa.n_pair = 13;
+    sa.cmd_id = 42;
+    sa.cmd_op = SDR_ALIGN_OP_SAVE;
+    sa.cmd_res = SDRA_RES_DONE;
+    sa.fc_cmd_state = SDRA_CMD_ECHOED;
+    sa.fc_cmd_op = SDR_ALIGN_OP_SAVE;
+    sa.fc_cmd_id = 9;
+    sa.rests_sent = 51;
+    sa.rest_age_ds = 23;
+    sa.board_age_ds = 4;
+    sa.spread_deg = 90.0f;
+    sa.resid_deg = 0.14f;
+    sa.cal_rms_mps2 = 0.012f;
+    sa.q[0] = 0.70710677f;
+    sa.q[1] = 0.0012f;
+    sa.q[2] = -0.0034f;
+    sa.q[3] = 0.70710677f;
+    sa.scale[0] = 1.012f;
+    sa.scale[1] = 0.987f;
+    sa.scale[2] = 1.003f;
+    sa.bias_mps2[0] = 0.153f;
+    sa.bias_mps2[1] = -0.271f;
+    sa.bias_mps2[2] = 0.0089f;
+    const int8_t dirs[6][3] = {{127, 0, 0}, {-127, 1, -2}, {0, 127, 3}, {-4, -127, 0}, {5, 0, 127}, {0, -6, -127}};
+    const uint8_t pairs[6] = {2, 3, 2, 1, 4, 255};
+    for (int i = 0; i < 6; i++)
+    {
+        memcpy(sa.pose_dir[i], dirs[i], 3);
+        sa.pose_pairs[i] = pairs[i];
+    }
+    sa.moved_deg = 0.0f;   // from 1: this boot's rests (moved is from 3's)
+    std::vector<uint8_t> saF{0xD2};
+    append(saF, bytesOf(sa));
+    b.add("fileops", "sdralign_0xD2_111.bin", saF,
+          Json().u("ver", sa.ver).u("flags", sa.flags).u("imu", sa.imu).u("have", sa.have).u("from", sa.from)
+              .u("saved", sa.saved).u("n_pose", sa.n_pose).u("cal_axes", sa.cal_axes).u("last_rest", sa.last_rest)
+              .u("gen", sa.gen).u("n_rest", sa.n_rest).u("n_pair", sa.n_pair).u("cmd_id", sa.cmd_id)
+              .u("cmd_op", sa.cmd_op).u("cmd_res", sa.cmd_res).u("fc_cmd_state", sa.fc_cmd_state)
+              .u("fc_cmd_op", sa.fc_cmd_op).u("fc_cmd_id", sa.fc_cmd_id).u("rests_sent", sa.rests_sent)
+              .u("rest_age_ds", sa.rest_age_ds).u("board_age_ds", sa.board_age_ds)
+              .f("spread_deg", sa.spread_deg).f("resid_deg", sa.resid_deg).f("cal_rms", sa.cal_rms_mps2)
+              .f("q0", sa.q[0]).f("q1", sa.q[1]).f("q2", sa.q[2]).f("q3", sa.q[3])
+              .f("scale_x", sa.scale[0]).f("scale_y", sa.scale[1]).f("scale_z", sa.scale[2])
+              .f("bias_x", sa.bias_mps2[0]).f("bias_y", sa.bias_mps2[1]).f("bias_z", sa.bias_mps2[2])
+              .i("pose1_x", dirs[1][0]).i("pose1_y", dirs[1][1]).i("pose1_z", dirs[1][2])
+              .u("pose5_pairs", pairs[5]).f("moved_deg", sa.moved_deg)
+              .done(),
+          "SdrAlignStatusData behind 0xD2; frame = 112 B");
 }
 
 // App→device command payloads: [cmd u8][payload], byte-exact.  Struct-backed
@@ -972,15 +1037,42 @@ void buildCommands(Builder& b) {
     b.add("commands", "cmd33_camera_1.bin", cmd(33, bytesOf(CameraConfigData{2})),
           Json().u("cmd", 33).u("camera_type", 2).done(), "CameraConfigData (2 = RunCam)");
 
-    b.add("commands", "cmd34_pyro_24.bin", cmd(34, bytesOf(canonicalPyro())),
-          Json().u("cmd", 34)
-              .raw("channels",
-                   "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5},"
-                   "{\"enabled\": 1, \"mode\": 1, \"value\": 150},"
-                   "{\"enabled\": 0, \"mode\": 0, \"value\": 0},"
-                   "{\"enabled\": 1, \"mode\": 0, \"value\": 8.75}]")
-              .done(),
-          "PyroConfigData: 4 x {en u8, mode u8, value f32}");
+    {
+        // Staging / air start: ch3 after burnout, ch4 after launch, each with
+        // its tilt when it fires (tail at 24) and the rest of its limits (tail
+        // at 28: since-launch tilt, min height, min climb, delay until); ch1/ch2
+        // the usual drogue and main, carrying the apps' defaults.  ch3 waits
+        // for a 10 deg predicted tilt up to 10 s after burnout; ch4 has delay
+        // until off.
+        PyroConfigFrame f{};
+        f.config = canonicalPyro();
+        f.config.ch3_enabled = 1; f.config.ch3_trigger_mode = PYRO_TRIGGER_TIME_AFTER_BURNOUT;
+        f.config.ch3_trigger_value = 1.25f;
+        f.config.ch4_enabled = 1; f.config.ch4_trigger_mode = PYRO_TRIGGER_TIME_AFTER_LAUNCH;
+        f.config.ch4_trigger_value = 0.75f;
+        f.ascent.max_tilt_deg[0] = 20; f.ascent.max_tilt_deg[1] = 20;
+        f.ascent.max_tilt_deg[2] = 25; f.ascent.max_tilt_deg[3] = 15;
+        f.limits.max_tilt_ever_deg[0] = 60; f.limits.max_tilt_ever_deg[1] = 60;
+        f.limits.max_tilt_ever_deg[2] = 60; f.limits.max_tilt_ever_deg[3] = 45;
+        f.limits.min_height_m[0] = 15.0f; f.limits.min_height_m[1] = 15.0f;
+        f.limits.min_height_m[2] = 152.4f; f.limits.min_height_m[3] = 30.5f;
+        f.limits.min_climb_mps[0] = 15.0f; f.limits.min_climb_mps[1] = 15.0f;
+        f.limits.min_climb_mps[2] = 45.72f; f.limits.min_climb_mps[3] = 20.0f;
+        f.limits.until_tilt_deg[2] = 10; f.limits.until_max_ms[2] = 10000;
+        b.add("commands", "cmd34_pyro_76.bin", cmd(34, bytesOf(f)),
+              Json().u("cmd", 34)
+                  .raw("channels",
+                       "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5, \"max_tilt_deg\": 20, \"max_tilt_ever_deg\": 60, \"min_height_m\": 15.0, \"min_climb_mps\": 15.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0},"
+                       "{\"enabled\": 1, \"mode\": 1, \"value\": 150, \"max_tilt_deg\": 20, \"max_tilt_ever_deg\": 60, \"min_height_m\": 15.0, \"min_climb_mps\": 15.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0},"
+                       "{\"enabled\": 1, \"mode\": 3, \"value\": 1.25, \"max_tilt_deg\": 25, \"max_tilt_ever_deg\": 60, \"min_height_m\": 152.4, \"min_climb_mps\": 45.72, \"until_tilt_deg\": 10, \"until_max_ms\": 10000},"
+                       "{\"enabled\": 1, \"mode\": 2, \"value\": 0.75, \"max_tilt_deg\": 15, \"max_tilt_ever_deg\": 45, \"min_height_m\": 30.5, \"min_climb_mps\": 20.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0}]")
+                  .done(),
+              "PyroConfigFrame: PyroConfigData 4 x {en u8, mode u8, value f32} (24 B, a prefix) + "
+              "4 x u8 tilt when it fires (deg) at 24 + PyroAscentLimitsData at 28: 4 x u8 since-launch "
+              "tilt (deg), 4 x f32 min height (m), 4 x f32 min climb (m/s), 0 = not given; then delay "
+              "until at 64: 4 x u8 predicted tilt (deg, 0 = off), 4 x u16 LE max delay (ms); "
+              "modes 2/3 = after launch/burnout (staging, air start)");
+    }
 
     b.add("commands", "cmd40_setname.bin", cmd(40, strBytes("RollyPolly III")),
           Json().u("cmd", 40).str("name", "RollyPolly III").u("payload_len", 14).done(),
@@ -1062,6 +1154,14 @@ void buildCommands(Builder& b) {
               "HighGCalApplyData; op 1 store (0 clears the matrix and keeps the bias)");
     }
 
+    {
+        // the gnss-sdr-dev board IMU's mounting: save it, the app's id 9 (BLE 83)
+        SdrAlignCmdData c{SDR_ALIGN_OP_SAVE, 9};
+        b.add("commands", "cmd83_sdralign_2.bin", cmd(83, bytesOf(c)),
+              Json().u("cmd", 83).u("op", 1).u("id", 9).done(),
+              "SdrAlignCmdData; op 1 save, 2 clear, 3 restart, 4 report; the app's id");
+    }
+
     b.add("commands", "cmd64_imuorient_auto.bin", cmd(64, bytesOf(ImuOrientConfigData{IMU_ORIENT_AUTO})),
           Json().u("cmd", 64).u("setting", 255).done(),
           "ImuOrientConfigData; 0xFF = auto, else orientation code 0..23");
@@ -1077,16 +1177,22 @@ void buildCommands(Builder& b) {
         g.coast_delay_ms = 500; g.enable = 1; g.target_mode = GUIDE_TARGET_OVERHEAD;
         g.kp_pos_per_s2 = 0.05f; g.kd_vel_per_s = 0.4f;
         g.guidance_law = GUIDE_LAW_STATION_KEEP;
-        b.add("commands", "cmd65_guidance_45.bin", cmd(65, bytesOf(g)),
+        // The tilt tail at offset 45 is unaligned — distinct values so a
+        // shifted or swapped decode is visible.
+        GuidanceConfigFrame f{};
+        f.config = g;
+        f.tilt.tilt_limit_boost_deg = 25.0f; f.tilt.tilt_limit_coast_deg = 32.5f;
+        b.add("commands", "cmd65_guidance_53.bin", cmd(65, bytesOf(f)),
               Json().u("cmd", 65).f("nav_gain", 3.5f).f("max_accel_mps2", 30.0f)
                   .f("accel_to_fin_deg", 0.5f).f("max_fin_deg", 10.0f)
                   .f("min_speed_mps", 8.0f).f("target_e_m", 25.5f)
                   .f("target_n_m", -30.25f).f("target_alt_m", 250.0f)
                   .u("coast_delay_ms", 500).u("enable", 1).u("target_mode", 0)
                   .f("kp_pos_per_s2", 0.05f).f("kd_vel_per_s", 0.4f)
-                  .u("guidance_law", 1).done(),
-              "GuidanceConfigData: first 36 bytes FROZEN, append-only (#534); "
-              "a 45-B-era FC rejects a 36-B frame — ship in lockstep");
+                  .u("guidance_law", 1)
+                  .f("tilt_limit_boost_deg", 25.0f).f("tilt_limit_coast_deg", 32.5f).done(),
+              "GuidanceConfigFrame: GuidanceConfigData (first 36 bytes FROZEN, #534) + "
+              "tilt limits appended at 45; the 45-B v2 frame is a prefix — ship in lockstep");
     }
 
     {
@@ -1300,7 +1406,14 @@ void buildCsvFlight(Builder& b) {
 // types on the real 5:1 schedule, a slow frame that must not blank the
 // position, a fast frame that must not blank the battery, an unknown-RSSI
 // sentinel, a sequence gap, and an event record interleaved with telemetry.
-void buildBsLogGolden(Builder& b) {
+//
+// LoRa v6: written twice. bs_tiny.bin is today's (the slow frames 23 B, their
+// status byte carrying the gnss-sdr-dev board's IMU aiding, 1); bs_tiny_v5.bin
+// is the same log as a v5 rocket sent it (every frame's version 5, the slow
+// frames 22 B: no status), which a reader must still read, as the base station
+// does. Both render the same CSV (bs_tiny.expected.csv): the CSV has no column
+// for the status.
+std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     std::vector<uint8_t> stream;
     const uint8_t magic[8] = {'T', 'R', 'B', 'S', 'L', 'O', 'G',
                               BS_LOG_FORMAT_VERSION};
@@ -1338,6 +1451,8 @@ void buildBsLogGolden(Builder& b) {
     si.burnout_detected = false;
     si.imu_orient_code = 0;
     si.imu_orient_mode = 1;
+    si.gnss_imu = 1;                // v6: the board's IMU aiding (SH_OK)
+    si.mount = 2;                   // #1755: AUTO, not confirmed lately (SH_DEGRADED): status 0x09
 
     uint32_t frames = 0;
     // seq 3 is skipped on purpose so a reader has a gap to compute.
@@ -1349,13 +1464,15 @@ void buildBsLogGolden(Builder& b) {
 
         uint8_t frame_bytes[SIZE_OF_LORA_FAST] = {0};
         size_t  frame_len = 0;
-        if (loraFrameTypeForSlot(seq) == LORA_FRAME_SLOW) {
+        const uint8_t ftype = loraFrameTypeForSlot(seq);
+        if (ftype == LORA_FRAME_SLOW) {
             conv.packLoRaSlowBytes(si, frame_bytes);
-            frame_len = SIZE_OF_LORA_SLOW;
+            frame_len = v5 ? SIZE_OF_LORA_SLOW_V5 : SIZE_OF_LORA_SLOW;   // v5: no status
         } else {
             conv.packLoRaFastBytes(si, frame_bytes);
             frame_len = SIZE_OF_LORA_FAST;
         }
+        if (v5) frame_bytes[offsetof(LoRaFrameHeader, ver_type)] = loraVerType(LORA_PROTO_VERSION_V5, ftype);
 
         BsLoRaRxHeader hdr{};
         hdr.time_ms = 500u * static_cast<uint32_t>(seq);
@@ -1384,15 +1501,30 @@ void buildBsLogGolden(Builder& b) {
         append(payload, std::vector<uint8_t>(text, text + eh.text_len));
         append(stream, frame(BS_EVENT_MSG, payload));
     }
+    (void)frames;
+    return stream;
+}
 
-    b.add("csv", "bs_tiny.bin", stream,
-          Json().u("rx_records", frames).u("event_records", 1)
+void buildBsLogGolden(Builder& b) {
+    b.add("csv", "bs_tiny.bin", bsLogGoldenStream(false),
+          Json().u("rx_records", 12).u("event_records", 1)
               .u("fast_frames", 10).u("slow_frames", 2)
-              .u("skipped_seq", 3)
+              .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION)
+              .u("slow_frame_len", SIZE_OF_LORA_SLOW).u("gnss_imu", 1).u("mount", 2)
               .done(),
           "base-station binary log built with the real packers; the CSV golden "
           "generated from it lives in tests_cpp/fixtures/csv_golden/ (app "
-          "output, not emitter output)");
+          "output, not emitter output); slow-frame status 0x09: GNSS IMU 1 "
+          "(bits 0-1), mounting 2 (bits 2-3, #1755)");
+    b.add("csv", "bs_tiny_v5.bin", bsLogGoldenStream(true),
+          Json().u("rx_records", 12).u("event_records", 1)
+              .u("fast_frames", 10).u("slow_frames", 2)
+              .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION_V5)
+              .u("slow_frame_len", SIZE_OF_LORA_SLOW_V5).u("gnss_imu", 0).u("mount", 0)
+              .done(),
+          "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames "
+          "with no status byte); a v6 reader must render the same CSV, "
+          "bs_tiny.expected.csv");
 }
 
 }  // namespace

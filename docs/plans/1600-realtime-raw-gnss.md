@@ -49,7 +49,7 @@ epochs (unused today), and is logged; nothing it computes reaches `GpsInsEKF`, t
 deployment until flights have validated it.
 
 - **All of it on core 0, in a task of its own** (phase 4 changed this; core 1 was the first plan).
-  The task runs at priority 1, below the sensors and the I2S sender. It does the ephemeris decode into
+  The task runs at priority 1 (2 since #1798), below the sensors and the I2S sender. It does the ephemeris decode into
   a store; the satellite positions and clocks, troposphere and ionosphere (double precision); the
   per-satellite noise; and the 19-state filter in float, in the flight filter's error-state form.
   The flight loop on core 1 only copies each EKF tick's IMU input into a lock-free ring and, once a
@@ -116,14 +116,29 @@ them, and the file's date as days since 1980-01-06 (0 when the app has none).
 - The out computer relays it as `PAD_CAL_PENDING` + `PadCalConfigData` (0x97 / 0x98).
 - The flight computer stores the set in NVS (`"gnss"`: `iono`, `ionoday`) and reloads it at boot.
 - It runs the gyro/accel window, as command 21 does; 21 stays for older apps.
-- It restarts the pad average.
+- It restarted the pad average until 2026-12-05; the average is a rolling window now (below).
+
+**On its own, at connect (2026-12-05).** The set no longer waits for a calibration. BLE 84 carries
+the same 10 bytes, relayed as `IONO_SET_PENDING` (0x8B) + `PadCalConfigData`.
+- The apps send it when a rocket's 0xD0 status shows an older stored set (`iono_gps_day`) than
+  the phone holds: once per connection and day, from any screen, with no calibration.
+- The flight computer stores it only on the ground (never once launch is detected or in flight),
+  and only when it is newer than the stored set (`iono_offer_policy.h`). It runs no window and
+  leaves the pad average alone.
+- The Gyro Calibration screen no longer fetches or waits. Its BLE 75 carries the phone's set only
+  while the rocket still shows an older one, which is firmware from before BLE 84; otherwise ten
+  zero bytes.
 
 **Which ionosphere the filter uses.** The broadcast set, while it is no more than 30 days old by the
 receiver's date. Otherwise, or without one, the pad survey's corrections. The choice is made on the
 pad and kept through the flight.
 
-**The pad average.** The receiver's fixes from the pad calibration until launch, ellipsoidal (the
-receiver's altitude plus its geoid separation, `$PQTMPVT`'s `<Sep>`).
+**The pad average.** The receiver's fixes, ellipsoidal (the receiver's altitude plus its geoid
+separation, `$PQTMPVT`'s `<Sep>`). Since 2026-12-05 a rolling window (`pad_average.h`): the fixes
+from 2 minutes to 10 s old, in one-second bins, frozen at launch and read as at the freeze. A move
+(prep table to rail) is out of it 2 minutes later with nothing for the owner to do, and the newest
+10 s keep the first of the boost out before launch is detected. Before, it held every fix from the
+boot or the last pad calibration until launch.
 
 It is not the flight filter's launch-site average. That one freezes two minutes after the first fix,
 wherever the rocket was then. Restarting it would move the flight filter's datum, and with it the
@@ -337,7 +352,7 @@ V9 keeps GpsInsEKF on the SAM-M10Q's fix.
   - **On the rig (r15)** the oldest state the loop read was 12-15 ms old in every phase. That remainder is the IMU's own
     delivery, which GpsInsEKF in the loop had too. The logged navigation state matched the filter's own accuracy.
   - **A state 0.2 s old is not healthy**, even if the filter's task republishes it every pass (#1626 N4).
-- **Each epoch is built in a GNSS task of its own** (#1626): `RawGnssMeasStage`, on core 0 at priority 0, so it runs
+- **Each epoch is built in a GNSS task of its own** (#1626): `RawGnssMeasStage`, on core 0 at priority 0 (1 since #1798, above the idle task), so it runs
   only while the filter's task sleeps.
   - The build is about two-thirds of an epoch's cost (~2 ms a satellite). It needs only a rough receiver position,
     which the task takes from the filter's published state.
@@ -401,7 +416,7 @@ velocities). CPU is measured in phase 4.
 **On the flight computer:**
 - **`TR_RawGnssShadow`** runs `TR_RawGnssEKF`. `RawGnssShadow` is pure and host-tested; `ShadowLink`
   is the core-1-to-core-0 handoff.
-- **The task:** `main.cpp`, section "Raw-GNSS shadow filter", core 0, priority 1. It is on wherever
+- **The task:** `main.cpp`, section "Raw-GNSS shadow filter", core 0, priority 1 (2 since #1798). It is on wherever
   the LC86G driver is; `-DTR_RAW_GNSS_SHADOW=0` builds without it.
 - **The LC86G driver** hands over each MSM7 epoch with its GPS instant on the MCU clock (its
   `GnssTimeSync`), and each GPS, Galileo and BeiDou ephemeris, through queues. While a sensor sim

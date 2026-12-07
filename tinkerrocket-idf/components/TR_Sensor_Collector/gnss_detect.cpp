@@ -27,6 +27,8 @@ inline int hexValue(char c)
 // UBX-MON-VER, polled: class 0x0A, id 0x04, no payload, its checksum.
 const uint8_t kUbxMonVerPoll[8] = {0xB5, 0x62, 0x0A, 0x04, 0x00, 0x00, 0x0E, 0x34};
 const uint8_t kCr[1] = {'\r'};
+// 0x02 with software type 1 (system code); the checksum is the XOR of the two.
+const uint8_t kSkyTraqVersionQuery[9] = {0xA0, 0xA1, 0x00, 0x02, 0x02, 0x01, 0x03, 0x0D, 0x0A};
 
 bool isUbloxBaud(uint32_t baud)
 {
@@ -51,16 +53,56 @@ const char* proofName(Proof p)
         case Proof::REPLY:     return "a command reply";
         case Proof::UBX_FRAME: return "a UBX frame";
         case Proof::NMEA:      return "NMEA";
+        case Proof::RTCM_TR:   return "an RTCM 4001 frame";
+        case Proof::SKYTRAQ_FRAME: return "a SkyTraq frame";
         default:               return "nothing";
     }
 }
 
-Plan planFor(uint8_t hint, uint32_t ublox_last_baud, bool receiver_kept_power)
+// The PX1105R's two probes into a plan: first of all with it the hint (then
+// its own budget, and the gnss-sdr-dev board's driver when nothing answers:
+// kBudgetPx1105rMs), else just before the first other probe at 115200, where
+// its NMEA would otherwise read as a u-blox's (or at the end with none there).
+static void addPx1105r(Plan& p, bool first)
 {
-    // The u-blox, where it most likely is first: still at the run baud when
-    // it kept its power, else where its driver found it last, then the two
-    // factory rates (38400 is the M10's; the bench SAM-M10Q comes up at 9600).
-    uint32_t ub[4] = {};
+    const Probe px[2] = {Probe{kPx1105rRunBaud, GNSS_TYPE_PX1105R, kPx1105rRunListenMs},
+                         Probe{kPx1105rFactoryBaud, GNSS_TYPE_PX1105R, kPx1105rFactoryListenMs}};
+    size_t at = p.n;
+    if (first)
+    {
+        at = 0;
+    }
+    else
+    {
+        for (size_t i = 0; i < p.n; i++)
+        {
+            if (p.probes[i].baud == kPx1105rFactoryBaud)
+            {
+                at = i;
+                break;
+            }
+        }
+    }
+    size_t room = Plan::kMaxProbes - p.n;
+    const size_t add = room < 2 ? room : 2;
+    for (size_t i = p.n; i-- > at;) p.probes[i + add] = p.probes[i];
+    for (size_t k = 0; k < add; k++) p.probes[at + k] = px[k];
+    p.n += add;
+    p.px1105r = true;
+    if (first)
+    {
+        p.budget_ms = kBudgetPx1105rMs;
+        p.fallback = GNSS_TYPE_SDR;
+    }
+}
+
+namespace
+{
+// The u-blox, where it most likely is first: still at the run baud when it
+// kept its power, else where its driver found it last, then the two factory
+// rates (38400 is the M10's; the bench SAM-M10Q comes up at 9600).
+size_t ubloxBauds(uint32_t ublox_last_baud, bool receiver_kept_power, uint32_t (&ub)[4])
+{
     size_t nub = 0;
     auto add = [&](uint32_t b) {
         if (!isUbloxBaud(b) || nub >= 4) return;
@@ -75,6 +117,26 @@ Plan planFor(uint8_t hint, uint32_t ublox_last_baud, bool receiver_kept_power)
     add(38400U);
     add(9600U);
     add(kUbloxRunBaud);
+    return nub;
+}
+}  // namespace
+
+Plan restoredFlightPlan(uint32_t ublox_last_baud, bool receiver_kept_power, bool px1105r)
+{
+    uint32_t ub[4] = {};
+    const size_t nub = ubloxBauds(ublox_last_baud, receiver_kept_power, ub);
+    Plan p;
+    for (size_t i = 0; i < nub; i++) p.probes[p.n++] = Probe{ub[i], GNSS_TYPE_UBLOX, ubloxListenMs(ub[i])};
+    p.budget_ms = kBudgetRestoredMs; // for a u-blox booting with the FC
+    p.fallback = GNSS_TYPE_NONE;     // silent: GNSS-absent, no search
+    p.px1105r = px1105r;
+    return p;
+}
+
+Plan planFor(uint8_t hint, uint32_t ublox_last_baud, bool receiver_kept_power, bool px1105r)
+{
+    uint32_t ub[4] = {};
+    const size_t nub = ubloxBauds(ublox_last_baud, receiver_kept_power, ub);
 
     Plan p;
     auto addMosaic = [&]() {
@@ -84,11 +146,24 @@ Plan planFor(uint8_t hint, uint32_t ublox_last_baud, bool receiver_kept_power)
     auto addUblox = [&]() {
         for (size_t i = 0; i < nub; i++) p.probes[p.n++] = Probe{ub[i], GNSS_TYPE_UBLOX, ubloxListenMs(ub[i])};
     };
+    const uint16_t sdr_listen_ms = px1105r ? kSdrListenRawMs : kSdrListenMs;
+    auto addSdr = [&]() { p.probes[p.n++] = Probe{kSdrBaud, GNSS_TYPE_SDR, sdr_listen_ms}; };
 
-    if (hint == GNSS_TYPE_MOSAIC)
+    if (hint == GNSS_TYPE_SDR)
+    {
+        addSdr();
+        addUblox();
+        addMosaic();
+        p.budget_ms = kBudgetSdrMs;
+        // Silent is what the board is after every cold power-up (it sends from
+        // its first fix): its driver listens for it, and the hint stays.
+        p.fallback = GNSS_TYPE_SDR;
+    }
+    else if (hint == GNSS_TYPE_MOSAIC)
     {
         addMosaic();
         addUblox();
+        addSdr();
         p.budget_ms = kBudgetMosaicMs;
         // A board that had a mosaic-G5 and now answers nothing flies
         // GNSS-absent after the mosaic driver's own 30 s, as the mosaic image
@@ -99,21 +174,28 @@ Plan planFor(uint8_t hint, uint32_t ublox_last_baud, bool receiver_kept_power)
     }
     else
     {
+        // The board's listening probe before the mosaic's 2 Mbaud CR, so a
+        // board that is streaming is found without being sent anything.
         addUblox();
+        addSdr();
         addMosaic();
         p.budget_ms = (hint == GNSS_TYPE_UBLOX) ? kBudgetUbloxMs : kBudgetNoneMs;
         p.fallback = GNSS_TYPE_UBLOX;
     }
+    if (px1105r && p.fallback == GNSS_TYPE_UBLOX && p.budget_ms < kBudgetBoardMs) p.budget_ms = kBudgetBoardMs;
+    if (px1105r) addPx1105r(p, hint == GNSS_TYPE_PX1105R);
     return p;
 }
 
-Plan secondLookPlan()
+Plan secondLookPlan(bool px1105r)
 {
     Plan p;
+    p.probes[p.n++] = Probe{kSdrBaud, GNSS_TYPE_SDR, px1105r ? kSdrListenRawMs : kSdrListenMs};
     p.probes[p.n++] = Probe{kMosaicTargetBaud, GNSS_TYPE_MOSAIC, kMosaicTargetListenMs};
     p.probes[p.n++] = Probe{kMosaicFactoryBaud, GNSS_TYPE_MOSAIC, kMosaicFactoryListenMs};
-    p.budget_ms = 500;   // twice round
+    p.budget_ms = px1105r ? kBudgetSecondLookRawMs : 1000;   // twice round
     p.fallback = GNSS_TYPE_NONE;
+    if (px1105r) addPx1105r(p, false);
     return p;
 }
 
@@ -231,6 +313,7 @@ void Detector::start(const Plan& plan, uint32_t now_ms)
     probes_run_ = 0;
     q_head_ = 0;
     q_n_ = 0;
+    skytraq_sink_.d = this;
     if (plan_.n == 0)
     {
         finish(GNSS_TYPE_NONE, Proof::NONE, now_ms);
@@ -244,8 +327,12 @@ void Detector::enterProbe(size_t i, uint32_t now_ms)
     i_ = i;
     t0_ = now_ms;
     nmea_ = false;
+    mosaic_text_ = Proof::NONE;
+    rtcm_seen_ = false;
     ubx_.reset();
     parser_.reset();
+    rtcm_.reset();
+    skytraq_.reset();
     const Probe& p = plan_.probes[i];
     if (p.baud != baud_)
     {
@@ -254,8 +341,11 @@ void Detector::enterProbe(size_t i, uint32_t now_ms)
     }
     if (p.asks == GNSS_TYPE_MOSAIC)
         push(Action::SEND, 0, kCr, sizeof(kCr));
-    else
+    else if (p.asks == GNSS_TYPE_UBLOX)
         push(Action::SEND, 0, kUbxMonVerPoll, sizeof(kUbxMonVerPoll));
+    else if (p.asks == GNSS_TYPE_PX1105R)
+        push(Action::SEND, 0, kSkyTraqVersionQuery, sizeof(kSkyTraqVersionQuery));
+    // GNSS_TYPE_SDR: nothing; it listens
     probes_run_++;
 }
 
@@ -263,6 +353,13 @@ void Detector::feed(const uint8_t* data, size_t n, uint32_t now_ms)
 {
     if (done_ || data == nullptr || n == 0) return;
     now_ms_ = now_ms;
+    // The gnss-sdr-dev board's frames, at its baud: whichever probe is
+    // listening there (its own, or the mosaic's 2 Mbaud one).
+    if (baud_ == kSdrBaud)
+    {
+        rtcm_.feed(data, n, *this);   // onFrame below may finish()
+        if (done_) return;
+    }
     // u-blox proof counts only at a baud a u-blox can be at, which 2 Mbaud is
     // not (they stop at 921600): a set-up mosaic's SBF is binary and can hold
     // anything, so the one place it streams is kept out of the UBX scan.
@@ -278,13 +375,20 @@ void Detector::feed(const uint8_t* data, size_t n, uint32_t now_ms)
         }
     }
     parser_.feed(data, n, *this);   // the sink below may finish()
+    // The PX1105R's frames, at its two bauds, when it is looked for.
+    if (!done_ && plan_.px1105r && (baud_ == kPx1105rRunBaud || baud_ == kPx1105rFactoryBaud))
+        skytraq_.feed(data, n, skytraq_sink_);   // onSkyTraqFrame below may finish()
 }
 
 Action Detector::poll(uint32_t now_ms)
 {
     if (!done_ && q_n_ == 0 && elapsed(now_ms, t0_, plan_.probes[i_].listen_ms))
     {
-        if (nmea_)
+        if (mosaic_text_ != Proof::NONE && !rtcm_seen_)
+        {
+            finish(GNSS_TYPE_MOSAIC, mosaic_text_, now_ms);   // #1725: no RTCM3 beside it
+        }
+        else if (nmea_)
         {
             finish(GNSS_TYPE_UBLOX, Proof::NMEA, now_ms);
         }
@@ -350,37 +454,103 @@ void Detector::onLine(const char* line, size_t index)
     // "$R: <command>", "$R? <why>", "$R; <command>": Reference Guide 3.1.3.
     if (line[0] == '$' && line[1] == 'R' && (line[2] == ':' || line[2] == '?' || line[2] == ';'))
     {
-        finish(GNSS_TYPE_MOSAIC, Proof::REPLY, now_ms_);
+        mosaicText(Proof::REPLY);
         return;
     }
-    if (isUbloxBaud(baud_) && isNmeaSentence(line)) nmea_ = true;
+    // NMEA at 115200 is the PX1105R's as likely as a u-blox's when the plan
+    // looks for it: there only a UBX frame proves the u-blox.
+    if (isUbloxBaud(baud_) && !(plan_.px1105r && baud_ == kPx1105rFactoryBaud) && isNmeaSentence(line))
+        nmea_ = true;
 }
 
 void Detector::onPrompt(const char* port, size_t index)
 {
     (void)port;
     (void)index;
-    if (!done_) finish(GNSS_TYPE_MOSAIC, Proof::PROMPT, now_ms_);
+    mosaicText(Proof::PROMPT);
+}
+
+// #1725: a prompt or a command reply is text, with no check of its own, and
+// the SBF parser reads every byte at every baud. The gnss-sdr-dev board's
+// binary RTCM3 at 2 Mbaud forms one now and then ("COM1>", "$R: "): about
+// one boot in 10^4 with its own hint, ~0.2 % with none or a u-blox's and
+// ~1.3 % with the PX1105R's (a Monte Carlo over its frames; none in 3000
+// recorded ones). Taken as the mosaic, that boot flew with no GNSS, and the
+// mosaic hint it left made later boots look for the board only while it
+// streams. So the text counts only on a probe that asked a mosaic (its CR
+// went out), and at the board's baud only at the probe's end, when no frame
+// whose CRC-24Q checks came in the same window: a mosaic answering a CR
+// sends none, the board streams them, and its 4001 proves it first. An SBF
+// block, which has its own CRC, still proves the mosaic on any probe.
+void Detector::mosaicText(Proof proof)
+{
+    if (done_) return;
+    if (plan_.probes[i_].asks != GNSS_TYPE_MOSAIC) return;   // nothing asked a mosaic
+    if (baud_ != kSdrBaud)
+    {
+        finish(GNSS_TYPE_MOSAIC, proof, now_ms_);
+        return;
+    }
+    if (mosaic_text_ == Proof::NONE) mosaic_text_ = proof;   // held to the probe's end
+}
+
+// ── What the gnss-sdr-dev board sends ───────────────────────────────────
+
+void Detector::onFrame(const uint8_t* frame, size_t len, size_t after)
+{
+    (void)after;
+    rtcm_seen_ = true;   // #1725: any frame whose CRC checks, the board's or not
+    // Its MSM7 and ephemerides are standard RTCM3 that another receiver could
+    // send; TinkerRocket's own message is the board's alone.
+    if (!done_ && sdr_rtcm::messageNumber(frame, len) == sdr_rtcm::kTrMessage)
+        finish(GNSS_TYPE_SDR, Proof::RTCM_TR, now_ms_);
+}
+
+// ── What the PX1105R sends ──────────────────────────────────────────────
+
+void Detector::SkyTraqSink::onFrame(const uint8_t* body, size_t len, size_t index)
+{
+    (void)body;
+    (void)len;
+    (void)index;
+    if (d != nullptr) d->onSkyTraqFrame();
+}
+
+void Detector::onSkyTraqFrame()
+{
+    // Any frame: its length, XOR and 0D 0A checked, nothing else on J1 sends
+    // one (the query's ACK and reply, or the set-up binary stream).
+    if (!done_) finish(GNSS_TYPE_PX1105R, Proof::SKYTRAQ_FRAME, now_ms_);
 }
 
 // ── BringUp ─────────────────────────────────────────────────────────────
 
 void BringUp::start(uint8_t hint, uint32_t ublox_last_baud, bool receiver_kept_power,
-                    bool ublox_wires_swapped)
+                    bool ublox_wires_swapped, bool px1105r, bool restored_flight)
 {
-    // Only the two receivers J1 takes are hints; anything else (a blank or
-    // corrupt record) is nothing known.
-    hint_in_ = (hint == GNSS_TYPE_UBLOX || hint == GNSS_TYPE_MOSAIC) ? hint : GNSS_TYPE_NONE;
+    restored_ = restored_flight;
+    // Only the receivers J1 takes are hints; anything else (a blank or
+    // corrupt record) is nothing known. The PX1105R only where it is looked
+    // for.
+    px1105r_ = px1105r;
+    hint_in_ = (hint == GNSS_TYPE_UBLOX || hint == GNSS_TYPE_MOSAIC || hint == GNSS_TYPE_SDR ||
+                (px1105r && hint == GNSS_TYPE_PX1105R))
+                   ? hint
+                   : GNSS_TYPE_NONE;
     hint_ = hint_in_;
     proven_ = GNSS_TYPE_NONE;
     active_ = GNSS_TYPE_NONE;
     second_look_ = false;
-    plan_ = planFor(hint_in_, ublox_last_baud, receiver_kept_power);
-    if (ublox_wires_swapped && hint_in_ != GNSS_TYPE_MOSAIC)
+    plan_ = restored_ ? restoredFlightPlan(ublox_last_baud, receiver_kept_power, px1105r)
+                      : planFor(hint_in_, ublox_last_baud, receiver_kept_power, px1105r);
+    if (ublox_wires_swapped && hint_in_ != GNSS_TYPE_MOSAIC && hint_in_ != GNSS_TYPE_SDR &&
+        hint_in_ != GNSS_TYPE_PX1105R)
     {
         plan_.n = 0;   // nothing to probe: detected(NONE) runs the u-blox driver
         plan_.budget_ms = 0;
-        plan_.fallback = GNSS_TYPE_UBLOX;
+        // (a restored flight's: nothing can prove it, and its driver's search
+        // is what a restored flight must not wait on -- GNSS-absent)
+        plan_.fallback = restored_ ? GNSS_TYPE_NONE : GNSS_TYPE_UBLOX;
     }
     step_ = Step::DETECT;
 }
@@ -390,7 +560,9 @@ void BringUp::detected(uint8_t found)
     if (step_ == Step::DETECT)
     {
         proven_ = found;
-        if (found == GNSS_TYPE_UBLOX || found == GNSS_TYPE_MOSAIC) hint_ = found;
+        if (found == GNSS_TYPE_UBLOX || found == GNSS_TYPE_MOSAIC || found == GNSS_TYPE_SDR ||
+            found == GNSS_TYPE_PX1105R)
+            hint_ = found;
         const uint8_t driver = (found != GNSS_TYPE_NONE) ? found : plan_.fallback;
         if (driver == GNSS_TYPE_UBLOX)
         {
@@ -400,11 +572,21 @@ void BringUp::detected(uint8_t found)
         {
             step_ = Step::BEGIN_MOSAIC;
         }
+        else if (driver == GNSS_TYPE_SDR)
+        {
+            step_ = Step::BEGIN_SDR;
+        }
+        else if (driver == GNSS_TYPE_PX1105R)
+        {
+            step_ = Step::BEGIN_PX1105R;
+        }
         else
         {
             // The mosaic hint and no answer: forget it, so a board whose
-            // receiver changed is not held to the mosaic plan for good.
-            hint_ = GNSS_TYPE_NONE;
+            // receiver changed is not held to the mosaic plan for good. A
+            // restored flight's silence changes no hint (#1765): the next
+            // pad boot looks as this flight's did.
+            if (!restored_) hint_ = GNSS_TYPE_NONE;
             active_ = GNSS_TYPE_NONE;
             step_ = Step::DONE;
         }
@@ -417,11 +599,34 @@ void BringUp::detected(uint8_t found)
             hint_ = GNSS_TYPE_MOSAIC;
             step_ = Step::BEGIN_MOSAIC;
         }
+        else if (found == GNSS_TYPE_SDR)
+        {
+            hint_ = GNSS_TYPE_SDR;
+            step_ = Step::BEGIN_SDR;
+        }
+        else if (found == GNSS_TYPE_PX1105R)
+        {
+            hint_ = GNSS_TYPE_PX1105R;
+            step_ = Step::BEGIN_PX1105R;
+        }
         else
         {
             active_ = GNSS_TYPE_NONE;
             step_ = Step::DONE;
         }
+    }
+}
+
+void BringUp::flightFoundLate()
+{
+    restored_ = true;
+    // still probing: nothing proven is GNSS-absent, not the u-blox search
+    if (step_ == Step::DETECT) plan_.fallback = GNSS_TYPE_NONE;
+    if ((step_ == Step::BEGIN_UBLOX && proven_ == GNSS_TYPE_NONE) || step_ == Step::SECOND_LOOK)
+    {
+        // the hint is still the one the boot started with: nothing proven
+        active_ = GNSS_TYPE_NONE;
+        step_ = Step::DONE;
     }
 }
 
@@ -442,12 +647,13 @@ void BringUp::driverResult(bool ok)
             // It ran because nothing answered the probes. A mosaic-G5 still
             // booting then has had a minute since.
             second_look_ = true;
-            plan_ = secondLookPlan();
+            plan_ = secondLookPlan(px1105r_);
             step_ = Step::SECOND_LOOK;
         }
         else
         {
-            // A UBX frame proved the u-blox; no mosaic is on J1.
+            // A UBX frame proved the u-blox; no mosaic is on J1. (A restored
+            // flight, #1765, runs the driver only for a u-blox proven so.)
             active_ = GNSS_TYPE_NONE;
             step_ = Step::DONE;
         }
@@ -456,6 +662,25 @@ void BringUp::driverResult(bool ok)
     if (step_ == Step::BEGIN_MOSAIC)
     {
         active_ = ok ? GNSS_TYPE_MOSAIC : GNSS_TYPE_NONE;
+        // #1725: a mosaic proven and then not brought up was not one to
+        // remember: the next boot starts from what this one started with
+        // (a remembered mosaic stays remembered; one that never answers is
+        // forgotten by detected() as before). A restored flight's hint never
+        // changes (#1765).
+        if (!ok && !restored_) hint_ = hint_in_;
+        step_ = Step::DONE;
+        return;
+    }
+    if (step_ == Step::BEGIN_SDR)
+    {
+        // Its driver only fails when the UART will not come up.
+        active_ = ok ? GNSS_TYPE_SDR : GNSS_TYPE_NONE;
+        step_ = Step::DONE;
+        return;
+    }
+    if (step_ == Step::BEGIN_PX1105R)
+    {
+        active_ = ok ? GNSS_TYPE_PX1105R : GNSS_TYPE_NONE;
         step_ = Step::DONE;
     }
 }

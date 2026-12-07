@@ -74,5 +74,5 @@ enum NetworkCopy {
     /// A specific device is on the wrong network ID.  Sites append their own
     /// call to action ("Tap to sync it now.", queueing details, …).
     static let deviceMismatchWarning =
-        "This device is on a different network ID than the app expects — it can't hear your other devices."
+        "This device is on a different network ID and can't hear your other devices."
 }

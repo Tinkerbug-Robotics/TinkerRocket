@@ -61,7 +61,40 @@ private struct FirmwareUpdateContent: View {
     // hand-picked one go through exactly the same verdict and flash path.
     @StateObject private var catalog = FirmwareCatalogSession()
 
+    // The screen scrolls. It was a bare VStack, and on a 402 x 874 pt phone
+    // (iPhone 17) it stops fitting once a file is picked and a flash runs.
+    // SwiftUI then squeezed it instead: the Device box slid under the nav bar,
+    // Cancel and Try again fell off the bottom of the screen, and the rollback
+    // and failure messages were cut to one line (2026-12-04).
     var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                content
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // A result block is taller than the Flash button it replaces, so
+            // each new phase scrolls its status into view. Keyed on the phase,
+            // not the state: the upload's byte count changes on every chunk,
+            // and following it would drag the screen down while the user
+            // reads the image details above.
+            .onChange(of: statusPhase) { phase in
+                guard phase != .idle else { return }
+                withAnimation { proxy.scrollTo(Self.statusAnchor, anchor: .bottom) }
+            }
+        }
+        .navigationTitle("Firmware update")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(
+            isPresented: $showingFilePicker,
+            allowedContentTypes: [.data, UTType(filenameExtension: "bin") ?? .data],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFileImport(result)
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
 
             // ----- Current device state -----
@@ -69,7 +102,7 @@ private struct FirmwareUpdateContent: View {
                 LabeledRow(label: "Name", value: device.displayName)
                 LabeledRow(label: "Hardware ID", value: device.unitID.isEmpty ? "—" : device.unitID)
                 LabeledRow(label: "Firmware",
-                           value: device.firmwareVersion.isEmpty ? "(pre-#8 image)" : device.firmwareVersion,
+                           value: device.firmwareVersion.isEmpty ? "(not reported)" : device.firmwareVersion,
                            mono: true)
                 // FC firmware is relayed by the OC (#8 Phase 4). Show it when
                 // targeting the FC so the user can watch it flip after an update
@@ -138,22 +171,31 @@ private struct FirmwareUpdateContent: View {
 
             // ----- Action / status block -----
             statusBlock
-
-            Spacer(minLength: 0)
-        }
-        .padding()
-        .navigationTitle("Firmware update")
-        .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(
-            isPresented: $showingFilePicker,
-            allowedContentTypes: [.data, UTType(filenameExtension: "bin") ?? .data],
-            allowsMultipleSelection: false
-        ) { result in
-            handleFileImport(result)
+                .id(Self.statusAnchor)
         }
     }
 
     // MARK: - Action / status
+
+    private static let statusAnchor = "status"
+
+    /// `session.state` without its payload: which status block is showing.
+    private enum StatusPhase: Equatable {
+        case idle, loading, uploading, verifying, rebooting, verified, rollbackDetected, failed
+    }
+
+    private var statusPhase: StatusPhase {
+        switch session.state {
+        case .idle:             return .idle
+        case .loading:          return .loading
+        case .uploading:        return .uploading
+        case .verifying:        return .verifying
+        case .rebooting:        return .rebooting
+        case .verified:         return .verified
+        case .rollbackDetected: return .rollbackDetected
+        case .failed:           return .failed
+        }
+    }
 
     @ViewBuilder
     private var statusBlock: some View {
@@ -186,15 +228,20 @@ private struct FirmwareUpdateContent: View {
             }
 
         case .rebooting:
-            VStack(alignment: .leading, spacing: 8) {
+            // Spinner beside the text, not ProgressView("…"): inside the
+            // ScrollView the labelled form dropped this label (it is too long
+            // for one line on a 402 pt phone) and showed a bare spinner.
+            HStack(alignment: .top, spacing: 8) {
+                ProgressView()
                 // #1337: an FC relay never drops this link — the peer is the
                 // out computer, which stays up while the FC reboots behind it.
                 // Promising a reconnect there misdescribes the wait.
-                ProgressView(
-                    session.targetIsFC
-                        ? "Flight computer rebooting — waiting for it to report in…"
-                        : "Device rebooting — waiting for reconnect (60 s)…"
-                )
+                Text(session.targetIsFC
+                     ? "Flight computer rebooting — waiting for it to report in…"
+                     : "Device rebooting — waiting for reconnect (60 s)…")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
         case .verified(let newVersion):
@@ -214,7 +261,7 @@ private struct FirmwareUpdateContent: View {
                     Image(systemName: "arrow.uturn.backward.circle.fill").foregroundColor(.orange)
                     Text("Rollback detected").font(.headline)
                 }
-                Text("Device reconnected but is still running the previous firmware (\(version)). The new image likely failed to boot — bootloader auto-reverted to the prior partition.")
+                Text("Still running the previous firmware (\(version)). The new image likely failed to boot, so the device reverted.")
                     .font(.subheadline).foregroundColor(.secondary)
                 flashButton
             }
@@ -384,14 +431,14 @@ private struct FirmwareUpdateContent: View {
                     // is the CATALOG that may be older than what has since been
                     // published, and the operator should know which they are
                     // looking at rather than assume it is current.
-                    Text("Offline — showing what this phone downloaded earlier. A newer release may exist.")
+                    Text("Offline: showing what this phone saved earlier. A newer release may exist.")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 if alreadyRunning {
                     // Not hidden and not blocked: re-flashing the running
                     // version is a legitimate repair. It just should not look
                     // like an update when it is not one.
-                    Text("This unit already runs this build — flashing it again is a re-flash, not an update.")
+                    Text("This unit already runs this build, so this is a re-flash, not an update.")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 if best == nil {
@@ -399,8 +446,8 @@ private struct FirmwareUpdateContent: View {
                     // cannot be ranked at all, and guessing there recommended
                     // the mini's image to a V9 (#773, bench 2026-09-10).
                     Text(boardKnown
-                         ? "Nothing in this release is built for this board, so none is offered by default. Choose one only if you know it fits."
-                         : "This unit has not reported which board revision it is, so none is recommended. Choose the one matching your hardware.")
+                         ? "Nothing in this release is built for this board. Choose one only if you know it fits."
+                         : "This unit hasn't reported its board revision. Choose the image that matches your hardware.")
                         .font(.caption).foregroundColor(.red)
                 }
                 ForEach(images, id: \.file) { img in

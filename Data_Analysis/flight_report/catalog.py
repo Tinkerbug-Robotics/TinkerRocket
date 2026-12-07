@@ -57,6 +57,12 @@ _DECODED_ELSEWHERE = {
         "decoded, and every trip is reported in the Vehicle Health section; "
         "discrete events on the out computer's clock, so there is no channel "
         "to plot on the flight's time axis",
+    # #1409: 1 Hz and on a change, stamped on the OC clock.
+    "SupplyStatus":
+        "decoded, and the supply lines, the hold-up cap and the run before a "
+        "reset are reported in the Vehicle Health section; on the out "
+        "computer's clock, so there is no channel to plot on the flight's "
+        "time axis",
 }
 
 
@@ -792,10 +798,12 @@ _P(
     shown_in=()
 )
 
-# Flight-computer proportional-navigation telemetry (GUIDANCE_TELEM_MSG 0xCA), emitted only
+# Flight-computer proportional-navigation telemetry (GUIDANCE_TELEM_MSG 0xCA), emitted
 # while guidance is engaged and at the NonSensor update rate — read the rate from the log,
 # since the parser comments saying ~10 Hz are stale — on the same monotonic FC clock as
-# NonSensor, so rows align 1:1 with no interpolation.
+# NonSensor, so rows align 1:1 with no interpolation.  While guidance is enabled in flight
+# but not steering the same frame comes at ~10 Hz with Guidance.active false, its command
+# fields 0 and its flags saying why.
 _P(
     "Guidance.accel_cmd_n", "PN accel command (North)",
     unit="m/s²",
@@ -1308,6 +1316,75 @@ _P(
         "proof anything was filmed. Absent on logs predating the message.",
 )
 _P(
+    "FcStatus.scap_v", "Hold-up cap voltage (FC)",
+    unit="V",
+    note=
+        "V_SCAP, the hold-up supercap (C130) as the flight computer reads it through the "
+        "R125/R126 2:1 divider on P4 GPIO17: Tinker-Mantis V10/V11 only (#1409). Read once a "
+        "second and repeated in every 5 Hz FC_STATUS_MSG, so it moves in 1 s steps. The out "
+        "computer judges the same value for the app's 'hu' advisory (charged at 2.2 V of the "
+        "2.5 V termination).",
+    caution=
+        "None on every other board (the mini's cap is read by its out computer and is not in "
+        "this record), on logs from before FcStatusData v2, and on a V10 whose ADC did not "
+        "answer (no eFuse calibration, a failed read). The cap only discharges when the pack "
+        "is gone, so a falling trace is a hold-up event; ~1 s resolution cannot time a short one.",
+)
+_P(
+    "FcStatus.i2s_drops", "FC records dropped (I2S queue)",
+    kind=KIND_COUNTER,
+    note=
+        "Records the flight computer's I2S queue refused (full, or a payload too long for it), "
+        "counted since the FC's boot and carried in every 5 Hz FC_STATUS_MSG (FcStatusData v3, "
+        "#1800). Every stream goes through that queue, so a step here is almost always a hole in "
+        "the log on the FC's side: IMU batches, NonSensor, barometer, GNSS frames and filter "
+        "records alike.",
+    caution=
+        "A count, not an event: a step tells when (to within 200 ms) and how many, not which "
+        "records. A few senders retry a refused record (the landed snapshot clear and END_FLIGHT, "
+        "the GNSS board's align status), so their refusals count without a hole. Starts over at "
+        "an FC reboot. None on logs from before FcStatusData v3. The out computer's own "
+        "receive-side losses are LogBufferStats', not these.",
+)
+_P(
+    "FcStatus.i2s_send_fails", "FC records lost on the I2S write",
+    kind=KIND_COUNTER,
+    note=
+        "Records the I2S sender took off the queue and then failed to write (a timeout, a short "
+        "write, the link not running), counted since the FC's boot (#1800). Each is a record "
+        "missing from the log, as a refused one is; together with i2s_drops they are every "
+        "record the FC's side lost.",
+    caution=
+        "Starts over at an FC reboot. None on logs from before FcStatusData v3. During an OTA the "
+        "link is turned around and nothing is sent, so nothing counts here then.",
+)
+_P(
+    "FcStatus.gnss_frame_drops", "FC GNSS frames lost (driver)",
+    kind=KIND_COUNTER,
+    note=
+        "Frames the GNSS receiver's driver lost before the flight loop logged them: its log ring "
+        "full, a frame too long, or one cut short (#1800). Counted since the FC's boot. A frame "
+        "that fits in one GNSS_RTCM record leaves no gap marker of its own when lost, so this is "
+        "the only witness for it.",
+    caution=
+        "0 on a receiver that logs no frames (the u-blox) and on images with none. Starts over at "
+        "an FC reboot. None on logs from before FcStatusData v3. Frames the driver handed over "
+        "and the I2S queue then refused are in i2s_drops instead. Behind a long stall the ring "
+        "can also overflow with frames the log would have cut anyway (the REDUCED GNSS log, a "
+        "sensor sim), so a step is an upper bound on frames the log lost.",
+)
+_P(
+    "FcStatus.raw_rec_drops", "FC raw-filter records dropped",
+    kind=KIND_COUNTER,
+    note=
+        "The raw-GNSS filter task's records (its state, attitude, pad context and the like) "
+        "the I2S queue refused, counted since the FC's boot (#1800). They are also in "
+        "i2s_drops; this says which of those were the filter's.",
+    caution=
+        "0 on images with no raw-GNSS filter. Starts over at an FC reboot. None on logs from "
+        "before FcStatusData v3.",
+)
+_P(
     "NonSensor.shock_gate_trips", "EKF shock-gate trips",
     kind=KIND_COUNTER,
     note=
@@ -1516,8 +1593,10 @@ _P(
     kind=KIND_ENUM,
     note=
         "Wire version of the snapshot struct: 2 four-channel pyro, 3 adds the board-to-rocket "
-        "orientation, 4 adds the sim_flight flag. All three are 224 bytes — later versions reclaimed "
-        "padding, so the version gates MEANING, not layout.",
+        "orientation, 4 adds the sim_flight flag, 5 puts the flight maxima (and, on the raw-GNSS "
+        "filter's images, the geoid separation) where the Euler angles were, 6 makes the height the "
+        "raw-GNSS filter's above the ellipsoid on its images. All are 224 bytes — later versions "
+        "reclaimed padding, so the version gates MEANING, not layout.",
     caution=
         "A constant per flight, so it plots as a flat line; it is here to explain why b2r_* and "
         "sim_flight are empty on an older log, not to be plotted.",
@@ -1551,9 +1630,12 @@ _P(
         "the apogee vote, at this frame (GnssAscentGate); horizontal GNSS is always fused. From "
         "launch it is held_out; after burnout it is admitted once its altitude has agreed with "
         "the barometer for a second (admitted_baro_agreed), with the filter's own IMU-carried "
-        "altitude when the barometer could not vouch (admitted_filter_agreed), or at once when "
-        "the barometer was judged stuck (admitted_baro_stuck). The receiver's own filter lags or "
-        "collapses in the vertical under boost while still flagging its fixes valid.",
+        "altitude when the barometer could not vouch (admitted_filter_agreed), or, where the "
+        "raw-GNSS filter navigates, with the IMU's own height (admitted_imu_agreed). It is "
+        "admitted at once when the barometer was judged stuck (admitted_baro_stuck), lost to "
+        "altitude above about 10.4 km (admitted_above_baro), or dead with the IMU height failed "
+        "too (admitted_no_reference). The receiver's own filter lags or collapses in the "
+        "vertical under boost while still flagging its fixes valid.",
     caution=
         "None on every log from firmware before the gate — that byte was padding, and those "
         "flights fused GNSS from launch. Snapshots start at launch, so there is never a pad row.",
@@ -1568,6 +1650,16 @@ _P(
     caution=
         "Leaky, not latched: it clears once the condition stops holding, and it only ever runs "
         "between burnout and apogee. None on logs from firmware before the gate.",
+)
+_P(
+    "Snapshot.gnss_baro_stuck_seen", "Barometer judged stuck this flight (no apogee vote)",
+    kind=KIND_BOOL,
+    note=
+        "Set once the flight computer has judged the barometer stuck at any time since launch "
+        "(Snapshot.gnss_baro_stuck); from then on the barometer casts no apogee vote (#1764).",
+    caution=
+        "Latched until the next launch. False on logs from firmware before #1764, which still "
+        "counted a stuck barometer as an apogee voter; None before the gate.",
 )
 _P(
     "Snapshot.flight_elapsed_ms", "Flight elapsed (snapshot)",
@@ -1601,29 +1693,58 @@ _P(
 _P(
     "Snapshot.snap_pyro1_fired", "Pyro 1 fired (snapshot)",
     kind=KIND_BOOL,
-    note="Channel 1 fired, as recorded in the snapshot so a rebooted FC does not re-fire it.",
+    note="Channel 1 fired or had started to fire (#1760), as recorded in the snapshot so a "
+         "rebooted FC does not fire it again.",
     caution=
-        "Deliberately named apart from NonSensor.pyro1_fired: same fact, different rate and "
-        "different purpose. A disagreement between them across a reboot is exactly what this "
-        "channel is for.",
+        "Deliberately named apart from NonSensor.pyro1_fired: it is set from the moment the "
+        "channel starts, about 210 ms before NonSensor's bit (the end of the pulse), at a "
+        "different rate and for a different purpose. A disagreement between them across a "
+        "reboot is exactly what this channel is for.",
 )
 _P(
     "Snapshot.snap_pyro2_fired", "Pyro 2 fired (snapshot)",
     kind=KIND_BOOL,
-    note="Channel 2 fired, carried across a reboot to suppress a re-fire.",
-    caution="The 10 Hz twin of NonSensor.pyro2_fired — compare, do not substitute.",
+    note="Channel 2 fired or had started to fire (#1760), carried across a reboot to suppress a re-fire.",
+    caution="Leads NonSensor.pyro2_fired by the pulse — compare, do not substitute.",
 )
 _P(
     "Snapshot.snap_pyro3_fired", "Pyro 3 fired (snapshot)",
     kind=KIND_BOOL,
-    note="Channel 3 fired, carried across a reboot to suppress a re-fire.",
-    caution="The 10 Hz twin of NonSensor.pyro3_fired — compare, do not substitute.",
+    note="Channel 3 fired or had started to fire (#1760), carried across a reboot to suppress a re-fire.",
+    caution="Leads NonSensor.pyro3_fired by the pulse — compare, do not substitute.",
 )
 _P(
     "Snapshot.snap_pyro4_fired", "Pyro 4 fired (snapshot)",
     kind=KIND_BOOL,
-    note="Channel 4 fired, carried across a reboot to suppress a re-fire.",
-    caution="The 10 Hz twin of NonSensor.pyro4_fired — compare, do not substitute.",
+    note="Channel 4 fired or had started to fire (#1760), carried across a reboot to suppress a re-fire.",
+    caution="Leads NonSensor.pyro4_fired by the pulse — compare, do not substitute.",
+)
+_P(
+    "Snapshot.snap_pyro1_mid_fire", "Pyro 1 mid-fire (snapshot)",
+    kind=KIND_BOOL,
+    note="Channel 1 had started to fire (its arm settle or its pulse) but not finished. A rebooted "
+         "FC treats it as fired and does not repeat it (#1760); snap_pyro1_fired is set too.",
+    caution="Sent on the pass the channel starts, off the 10 Hz cadence, then on every snapshot "
+            "until the pulse ends. A channel restored after such a reset reads fired (1), not "
+            "mid-fire, from then on.",
+)
+_P(
+    "Snapshot.snap_pyro2_mid_fire", "Pyro 2 mid-fire (snapshot)",
+    kind=KIND_BOOL,
+    note="Channel 2 had started to fire but not finished; not repeated after a reboot (#1760).",
+    caution="See snap_pyro1_mid_fire.",
+)
+_P(
+    "Snapshot.snap_pyro3_mid_fire", "Pyro 3 mid-fire (snapshot)",
+    kind=KIND_BOOL,
+    note="Channel 3 had started to fire but not finished; not repeated after a reboot (#1760).",
+    caution="See snap_pyro1_mid_fire.",
+)
+_P(
+    "Snapshot.snap_pyro4_mid_fire", "Pyro 4 mid-fire (snapshot)",
+    kind=KIND_BOOL,
+    note="Channel 4 had started to fire but not finished; not repeated after a reboot (#1760).",
+    caution="See snap_pyro1_mid_fire.",
 )
 _P(
     "Snapshot.b2r_code", "Board-to-rocket orientation code",
@@ -1642,15 +1763,44 @@ _P(
     caution="None on v2 logs.",
 )
 _P(
+    "Snapshot.thrust_axis_disproved", "Thrust axis disproved the frame",
+    kind=KIND_BOOL,
+    note=
+        "Whether the boost thrust-axis check found this AUTO frame wrong (#1755): burnout then reads "
+        "the measured thrust axis, and the pitch apogee voter and roll control stand down. Carried in "
+        "b2r_mode's high bits so a restore keeps flying the rocket's real axis.",
+    caution="None on v2 logs; False on logs from firmware before #1755's follow-up, which never set it.",
+)
+_P(
+    "Snapshot.thrust_axis", "Measured thrust axis",
+    kind=KIND_ENUM,
+    note="The measured thrust axis's nearest rocket-frame axis (+X, -X, +Y, -Y, +Z, -Z) when the frame was disproved.",
+    caution="None unless thrust_axis_disproved.",
+)
+_P(
     "Snapshot.ref_datum_converged", "Pad datum converged",
     kind=KIND_BOOL,
     note=
-        "Whether ref_alt_m came from a converged pad average (#834 item 4). The GNSS main-deploy "
-        "backstop compares against ref_alt_m, and an under-converged datum has been measured 132 m "
+        "Whether the pad datum came from a converged pad average (#834 item 4): 300 fixes, or 30 "
+        "spanning 30 s from a receiver that fixes once a second (the GNSS board). The GNSS "
+        "main-deploy backstop measures from it, and an under-converged datum has been measured 132 m "
         "off — past the backstop's margin.",
     caution=
         "False on every older log, which is the fail-safe reading: it disables the backstop rather "
-        "than trusting a datum whose evidence was never recorded.",
+        "than trusting a datum whose evidence was never recorded. Before the once-a-second floor it "
+        "was always false on the GNSS board.",
+)
+_P(
+    "Snapshot.backstop_datum_split_m", "Backstop datum less pad datum",
+    unit="m",
+    note=
+        "The GNSS backstop's own height datum (the receiver's fix heights over the pad datum's "
+        "fixes) less ref_alt_m, in whole meters, carried in ref_datum_converged's upper bits for a "
+        "reboot. 0 wherever the datum is the receiver's own; where the raw-GNSS filter's own height "
+        "became the datum it is their split (2026-11-21: the GNSS board's pad fix about 11 m under it).",
+    caution=
+        "None when the datum had not converged. 0 on every older log, whose backstop measured from "
+        "ref_alt_m itself.",
 )
 _P(
     "Snapshot.ground_pressure_pa", "Ground reference pressure",
@@ -1677,7 +1827,8 @@ _P(
 _P(
     "Snapshot.ref_alt_m", "Pad altitude datum",
     unit="m",
-    note="Launch-site altitude the main-deploy GNSS backstop measures against.",
+    note="Launch-site altitude datum: the navigation filter's heights above the pad are measured from "
+         "it. The main-deploy GNSS backstop measures from it plus backstop_datum_split_m.",
     caution="Trustworthy only when ref_datum_converged is true — see that channel.",
 )
 _P(
@@ -1686,6 +1837,15 @@ _P(
     note="Whether the filter had initialised when the frame was built.",
     caution="False makes every EKF channel in the same record meaningless rather than merely "
             "uncertain — filter it before plotting any of them.",
+)
+_P(
+    "Snapshot.snap_nav_without_gnss", "Filter started without GNSS (snapshot)",
+    kind=KIND_BOOL,
+    note="The filter's start was degraded: the IMU and the barometer, GNSS held out (#557, #1762), "
+         "from the pad datum or, with none, a pad-relative 0 N 0 E. A rebooted FC keeps it so for "
+         "the flight.",
+    caution="Its EKF position is pad-relative, not the receiver's; written from #1762's follow-up "
+            "on (older snapshots read false).",
 )
 _P(
     "Snapshot.snap_guidance_enabled", "Guidance enabled (snapshot)",
@@ -1700,9 +1860,16 @@ _P(
 _P(
     "Snapshot.servo_enabled", "Servo output enabled",
     kind=KIND_BOOL,
-    note="Whether the fin servos were live when the frame was built.",
+    note="Whether servo control was on when the frame was built (bit 0 of the byte).",
     caution="Carried in no other stream — this is the only record of the servo enable through a "
             "flight.",
+)
+_P(
+    "Snapshot.snap_fins_cut", "Fins cut at the eject (snapshot)",
+    kind=KIND_BOOL,
+    note="#1768: the eject had cut the fins' pulses and servo rail when the frame was built (bit 1 of "
+         "servo_enabled). A restore keeps the cut for the flight.",
+    caution="False on logs from before #1768, whatever happened at the eject.",
 )
 _P(
     "Snapshot.ekf_lat", "EKF latitude",

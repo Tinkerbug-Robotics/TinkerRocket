@@ -76,6 +76,9 @@ class TelemetryDispatchTest {
         assertIs<TelemetryCharMessage.ConfigPyro>(
             TelemetryDispatch.parse("""{"type":"config_pyro"}"""),
         )
+        assertIs<TelemetryCharMessage.ConfigPyroLim>(
+            TelemetryDispatch.parse("""{"type":"config_pyro_lim"}"""),
+        )
         assertIs<TelemetryCharMessage.ConfigIdentity>(
             TelemetryDispatch.parse("""{"type":"config_identity"}"""),
         )
@@ -258,6 +261,28 @@ class TelemetryDispatchTest {
         assertNull(config("""{"type":"config","antk":1,"antx":0,"anty":0,"antz":-2001}""").antennaOffset)
         assertNull(config("""{"type":"config","antk":1,"antx":"12","anty":0,"antz":0}""").antennaOffset)
         assertNull(config("""{"type":"config","antk":1,"antx":1.5,"anty":0,"antz":0}""").antennaOffset)
+    }
+
+    @Test
+    fun `config roll control and gain schedule say whose they are`() {
+        // #1708: "sensrc" / "gssrc": "fc" when "sen" / "gs" are the flight
+        // computer's own, "oc" for the out computer's copy of the last cmd 14
+        // / cmd 22 it relayed. Only "fc" counts; absent is an out computer
+        // that predates the keys.
+        val both = config("""{"type":"config","sen":false,"sensrc":"fc","gs":true,"gssrc":"oc"}""")
+        assertFalse(both.servoEnabled)
+        assertTrue(both.servoEnabledFromFlightComputer)
+        assertTrue(both.gainScheduleEnabled)
+        assertFalse(both.gainScheduleFromFlightComputer)
+
+        val absent = config("""{"type":"config","sen":false,"gs":false}""")
+        assertFalse(absent.servoEnabledFromFlightComputer)
+        assertFalse(absent.gainScheduleFromFlightComputer)
+
+        assertFalse(config("""{"type":"config","sen":true,"sensrc":"FC"}""").servoEnabledFromFlightComputer)
+        assertFalse(config("""{"type":"config","gs":true,"gssrc":1}""").gainScheduleFromFlightComputer)
+        // A fresh readback says it again: the source never carries over.
+        assertFalse(config("""{"type":"config","sen":true}""", previous = both).servoEnabledFromFlightComputer)
     }
 
     @Test
@@ -506,6 +531,264 @@ class TelemetryDispatchTest {
         )
         assertFalse(cfg.configReportGroupsMissing)
         assertEquals(listOf("Camera"), cfg.unreportedGroups)
+    }
+
+    // ── guidance tilt limits (config_tilt) ────────────────────────────────
+
+    @Test
+    fun `config_tilt carries both tilt limits`() {
+        val msg = assertIs<TelemetryCharMessage.ConfigTilt>(
+            TelemetryDispatch.parse("""{"type":"config_tilt","gtlb":15.0,"gtlc":20.0}"""),
+        )
+        assertEquals(GuidanceTilt(boostDeg = 15f, coastDeg = 20f), msg.tilt)
+    }
+
+    @Test
+    fun `config_tilt missing either key is malformed`() {
+        for (frame in listOf(
+            """{"type":"config_tilt","gtlb":15.0}""",
+            """{"type":"config_tilt","gtlc":20.0}""",
+        )) {
+            assertNull(assertIs<TelemetryCharMessage.ConfigTilt>(TelemetryDispatch.parse(frame)).tilt, frame)
+        }
+    }
+
+    @Test
+    fun `config_guid parses with no tilt frame, and the tilt stays unreported`() {
+        val msg = assertIs<TelemetryCharMessage.ConfigGuid>(
+            TelemetryDispatch.parse(
+                """{"type":"config_guid","gng":3.00,"gma":30.0,"gaf":0.50,"gmf":15.0,"gms":30.0,""" +
+                    """"gcd":0,"gtm":0,"gte":0.0,"gtn":0.0,"gta":0.0,"gkp":0.00,"gkd":0.00,"glw":0}""",
+            ),
+        )
+        assertEquals(3f, msg.extras?.navGain)
+        // A rocket that sent only config_guid has no tilt to report, and the
+        // tilt limits are not a group the #915 re-adopt waits on.
+        val cfg = RocketConfig(
+            servoExtras = RocketServoExtras(0, 0, 0, -60f, 60f, listOf(0f, 90f, 180f, 270f), 0, 0),
+            guidanceExtras = msg.extras,
+            rollWaypoints = emptyList(),
+        )
+        assertNull(cfg.guidanceTilt)
+        assertFalse(cfg.configReportGroupsMissing)
+    }
+
+    @Test
+    fun `a config rebuild keeps the reported tilt`() {
+        val before = RocketConfig(guidanceTilt = GuidanceTilt(25f, 32.5f))
+        val after = config("""{"type":"config","shz":333}""", previous = before)
+        assertEquals(GuidanceTilt(25f, 32.5f), after.guidanceTilt)
+    }
+
+    // ── ascent channels' tilt lockouts (config_pyro "p<n>t") ─────────────
+
+    @Test
+    fun `config_pyro carries an ascent channel's tilt lockout`() {
+        // The OC's frame for the golden config: p<n>t only for the ascent
+        // channels (modes 2 and 3), whose delay then has 2 decimals.
+        val cfg = pyro(
+            """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":2.5,"p2e":true,"p2m":1,"p2v":150.0,""" +
+                """"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,""" +
+                """"src":"fc","fnv":true}""",
+            previous = null,
+        )
+        assertEquals(3, cfg.pyro3TriggerMode)
+        assertEquals(1.25f, cfg.pyro3TriggerValue)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(2, cfg.pyro4TriggerMode)
+        assertEquals(0.75f, cfg.pyro4TriggerValue)
+        assertEquals(15, cfg.pyro4MaxTiltDeg)
+        // A recovery channel has none to report.
+        assertNull(cfg.pyro1MaxTiltDeg)
+        assertNull(cfg.pyro2MaxTiltDeg)
+    }
+
+    @Test
+    fun `config_pyro without p_t keeps the tilt held, never 0`() {
+        var cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25}""", previous = null)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        // The channel switched to a recovery mode (no key), or an out
+        // computer that predates the ascent modes: the value held stays.
+        cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":0,"p3v":1.0}""", cfg)
+        assertEquals(0, cfg.pyro3TriggerMode)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        // A reported 0 (a v5 flight computer's) is what the rocket holds.
+        cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":0}""", cfg)
+        assertEquals(0, cfg.pyro3MaxTiltDeg)
+        // A fractional or string value is not a tilt: the held one stays.
+        cfg = pyro("""{"type":"config_pyro","p3t":30}""", cfg)
+        cfg = pyro("""{"type":"config_pyro","p3t":30.5}""", cfg)
+        cfg = pyro("""{"type":"config_pyro","p3t":"31"}""", cfg)
+        assertEquals(30, cfg.pyro3MaxTiltDeg)
+    }
+
+    @Test
+    fun `a config rebuild keeps the reported tilt lockouts`() {
+        var cfg = pyro("""{"type":"config_pyro","p4e":true,"p4m":2,"p4v":0.75,"p4t":15}""", previous = null)
+        cfg = config("""{"type":"config","shz":333}""", cfg)
+        assertEquals(15, cfg.pyro4MaxTiltDeg)
+        assertEquals(2, cfg.pyro4TriggerMode)
+    }
+
+    // ── ascent channels' other limits (config_pyro_lim) ──────────────────
+
+    private fun pyroLim(json: String, previous: RocketConfig?): RocketConfig {
+        val msg = assertIs<TelemetryCharMessage.ConfigPyroLim>(TelemetryDispatch.parse(json))
+        return msg.msg.applyTo(previous)
+    }
+
+    @Test
+    fun `config_pyro_lim is its own readback, never a telemetry frame`() {
+        val frame = """{"type":"config_pyro_lim","p3te":60,"p3h":15.0,"p3c":15.0,"src":"fc"}"""
+        val msg = assertIs<TelemetryCharMessage.ConfigPyroLim>(TelemetryDispatch.parse(frame))
+        assertEquals(60L, msg.msg.p3te)
+        assertEquals(15f, msg.msg.p3h)
+        assertEquals(15f, msg.msg.p3c)
+        assertEquals("fc", msg.msg.src)
+        // The same bytes through the other entry point.
+        assertEquals(msg, TelemetryDispatch.parse(frame.encodeToByteArray()))
+    }
+
+    @Test
+    fun `config_pyro_lim carries the ascent channels' since-launch tilt and floors`() {
+        // The golden config's two ascent channels: 3 staging, 4 air start.
+        var cfg = pyro(
+            """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":2.5,"p2e":true,"p2m":1,"p2v":150.0,""" +
+                """"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,""" +
+                """"src":"fc","fnv":true}""",
+            previous = null,
+        )
+        // config_pyro alone: none reported yet.
+        assertNull(cfg.pyroLimitsSource)
+        assertEquals(listOf<Int?>(null, null, null, null),
+            listOf(cfg.pyro1MaxTiltEverDeg, cfg.pyro2MaxTiltEverDeg, cfg.pyro3MaxTiltEverDeg, cfg.pyro4MaxTiltEverDeg))
+        assertNull(cfg.pyro3MinHeightM)
+        assertNull(cfg.pyro3MinClimbMps)
+
+        cfg = pyroLim(
+            """{"type":"config_pyro_lim","p3te":60,"p3h":152.4,"p3c":45.7,""" +
+                """"p4te":45,"p4h":30.5,"p4c":20.0,"src":"fc"}""",
+            cfg,
+        )
+        assertEquals(PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(152.4f, cfg.pyro3MinHeightM)
+        assertEquals(45.7f, cfg.pyro3MinClimbMps)
+        assertEquals(45, cfg.pyro4MaxTiltEverDeg)
+        assertEquals(30.5f, cfg.pyro4MinHeightM)
+        assertEquals(20f, cfg.pyro4MinClimbMps)
+        // A recovery channel has none to report.
+        assertNull(cfg.pyro1MaxTiltEverDeg)
+        assertNull(cfg.pyro1MinHeightM)
+        assertNull(cfg.pyro2MinClimbMps)
+        // Nothing else moved: config_pyro's side stands.
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(15, cfg.pyro4MaxTiltDeg)
+        assertEquals(PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroSource)
+        assertEquals(1.25f, cfg.pyro3TriggerValue)
+    }
+
+    @Test
+    fun `config_pyro does not clear the limits, and the next config_pyro_lim refreshes them`() {
+        var cfg = pyroLim("""{"type":"config_pyro_lim","p3te":60,"p3h":15.0,"p3c":15.0,"src":"oc"}""", null)
+        assertEquals(PyroConfigSource.OUT_COMPUTER_CACHE, cfg.pyroLimitsSource)
+        // config_pyro (keys of its own only) leaves them; so does a config rebuild.
+        cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"src":"fc"}""", cfg)
+        cfg = config("""{"type":"config","shz":333}""", cfg)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(15f, cfg.pyro3MinHeightM)
+        assertEquals(15f, cfg.pyro3MinClimbMps)
+        assertEquals(PyroConfigSource.OUT_COMPUTER_CACHE, cfg.pyroLimitsSource)
+        // The next frame refreshes what it carries; a key it lacks keeps the value held.
+        cfg = pyroLim("""{"type":"config_pyro_lim","p3te":70,"p3h":20.5,"src":"fc"}""", cfg)
+        assertEquals(70, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(20.5f, cfg.pyro3MinHeightM)
+        assertEquals(15f, cfg.pyro3MinClimbMps)
+        assertEquals(PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        // A fractional or string tilt is not a tilt: the held one stays.
+        cfg = pyroLim("""{"type":"config_pyro_lim","p3te":70.5,"src":"fc"}""", cfg)
+        assertEquals(70, cfg.pyro3MaxTiltEverDeg)
+    }
+
+    @Test
+    fun `config_pyro_lim carries each ascent channel's delay until`() {
+        var cfg = pyro(
+            """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":2.5,"p2e":true,"p2m":1,"p2v":150.0,""" +
+                """"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,""" +
+                """"src":"fc","fnv":true}""",
+            previous = null,
+        )
+        // config_pyro alone: none reported yet.
+        assertEquals(
+            listOf<Int?>(null, null, null, null),
+            listOf(cfg.pyro1UntilTiltDeg, cfg.pyro2UntilTiltDeg, cfg.pyro3UntilTiltDeg, cfg.pyro4UntilTiltDeg),
+        )
+        assertNull(cfg.pyro3UntilMaxDelayS)
+
+        // Channel 3 on (10 deg, up to 10 s), channel 4 off.
+        val frame = """{"type":"config_pyro_lim","p3te":60,"p3h":152.4,"p3c":45.7,"p3ut":10,"p3um":10.00,""" +
+            """"p4te":45,"p4h":30.5,"p4c":20.0,"p4ut":0,"p4um":0.00,"src":"fc"}"""
+        val msg = assertIs<TelemetryCharMessage.ConfigPyroLim>(TelemetryDispatch.parse(frame))
+        assertEquals(10L, msg.msg.p3ut)
+        assertEquals(10f, msg.msg.p3um)
+        assertEquals(0L, msg.msg.p4ut)
+        assertNull(msg.msg.p1ut)
+        cfg = pyroLim(frame, cfg)
+        assertEquals(10, cfg.pyro3UntilTiltDeg)
+        assertEquals(10f, cfg.pyro3UntilMaxDelayS)
+        assertEquals(0, cfg.pyro4UntilTiltDeg)
+        assertEquals(0f, cfg.pyro4UntilMaxDelayS)
+        // A recovery channel has none to report.
+        assertNull(cfg.pyro1UntilTiltDeg)
+        assertNull(cfg.pyro2UntilMaxDelayS)
+        // The other limits beside them, and config_pyro's side, as before.
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+
+        // config_pyro and a config rebuild leave them.
+        cfg = pyro("""{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"src":"fc"}""", cfg)
+        cfg = config("""{"type":"config","shz":333}""", cfg)
+        assertEquals(10, cfg.pyro3UntilTiltDeg)
+        assertEquals(10f, cfg.pyro3UntilMaxDelayS)
+        assertEquals(0, cfg.pyro4UntilTiltDeg)
+
+        // The next frame refreshes what it carries; a key it lacks keeps the
+        // value held.
+        cfg = pyroLim("""{"type":"config_pyro_lim","p3ut":12,"src":"oc"}""", cfg)
+        assertEquals(12, cfg.pyro3UntilTiltDeg)
+        assertEquals(10f, cfg.pyro3UntilMaxDelayS)
+        assertEquals(PyroConfigSource.OUT_COMPUTER_CACHE, cfg.pyroLimitsSource)
+        cfg = pyroLim("""{"type":"config_pyro_lim","p3um":12.25,"src":"fc"}""", cfg)
+        assertEquals(12, cfg.pyro3UntilTiltDeg)
+        assertEquals(12.25f, cfg.pyro3UntilMaxDelayS)
+        // A fractional or string tilt is not a tilt, and a max delay that is
+        // not a finite number is not one: the held ones stay, never NaN.
+        cfg = pyroLim("""{"type":"config_pyro_lim","p3ut":12.5,"p3um":"nan","src":"fc"}""", cfg)
+        assertEquals(12, cfg.pyro3UntilTiltDeg)
+        assertEquals(12.25f, cfg.pyro3UntilMaxDelayS)
+        cfg = pyroLim("""{"type":"config_pyro_lim","p3ut":"8","p3um":"inf","src":"fc"}""", cfg)
+        assertEquals(12, cfg.pyro3UntilTiltDeg)
+        assertEquals(12.25f, cfg.pyro3UntilMaxDelayS)
+        // Past the u8: clamped, as the other tilts are.
+        cfg = pyroLim("""{"type":"config_pyro_lim","p3ut":300,"src":"fc"}""", cfg)
+        assertEquals(255, cfg.pyro3UntilTiltDeg)
+    }
+
+    @Test
+    fun `config_pyro's own keys never set the since-launch tilt or floors`() {
+        // The keys ride config_pyro_lim only; in config_pyro they are ignored.
+        val cfg = pyro(
+            """{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p3te":60,"p3h":15.0,"p3c":15.0,""" +
+                """"p3ut":10,"p3um":10.0}""",
+            previous = null,
+        )
+        assertNull(cfg.pyro3MaxTiltEverDeg)
+        assertNull(cfg.pyro3MinHeightM)
+        assertNull(cfg.pyro3MinClimbMps)
+        assertNull(cfg.pyro3UntilTiltDeg)
+        assertNull(cfg.pyro3UntilMaxDelayS)
+        assertNull(cfg.pyroLimitsSource)
     }
 
     @Test

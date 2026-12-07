@@ -13,19 +13,24 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <memory>
 #include <random>
 #include <thread>
+#include <string>
 #include <vector>
 
 #include "Lc86Parser.h"
 #include "Lc86RawEpoch.h"
 #include "RawGnssShadow.h"
+#include "ReceiverProfileApply.h"
 #include "Rtcm3Msm.h"
 #include "RtcmEphemeris.h"
 #include "ShadowLink.h"
 #include "fixtures/raw_meas_golden.h"
 #include "gnss/atmo.h"
+#include "../tinkerrocket-idf/projects/flight_computer/main/restore_control_policy.h"   // #1769
 
 using gnss_raw::RawGnssShadow;
 using gnss_raw::ShadowImu;
@@ -584,6 +589,92 @@ TEST(RawGnssShadow, TheNavigationFilterFusesAnEpochInSlicesAndKeepsStepping)
     EXPECT_LT(d, 1.0);
 }
 
+// #1626 K3: the checks on the built sky a satellite a unit, as the build and
+// the update are -- on the RF rig a whole sky's in one unit held the state up
+// to 11.4 ms at once. The golden epochs on the pad with a launch site (the
+// pad survey on) and the lines of sight shared (share_los, as every flight
+// profile has them), worked at once and with every unit its own slice: sliced,
+// the lines of sight, each satellite's check, each piece of the survey and
+// each correction take a unit of their own -- the epoch in more slices than
+// four times its satellites, with the Doppler change check's rows a
+// satellite a unit too -- and the survey ends exactly where it does worked at
+// once (it reads no state the steps between move).
+TEST(RawGnssShadow, TheChecksTakeASatelliteAUnit)
+{
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    uint32_t slices[2] = {};
+    gnss_raw::PadSurvey::Summary sum[2];
+    double corr[2][2] = {};
+    for (int sliced = 0; sliced < 2; ++sliced)
+    {
+        RawGnssShadow::Config cfg = goldenStill();
+        cfg.primary = true;
+        cfg.min_step_s = 0.01;
+        cfg.epoch_job_max_s = 1.5;            // every unit a step: never worked at once
+        cfg.ekf.share_los = true;
+        cfg.dv_check = RawGnssShadow::kDvAct; // the Doppler change check's units too
+        if (sliced)
+            cfg.epoch_slice_us = 500.0;       // a unit (1 ms on the fake clock) a slice
+        RawGnssShadow sh(cfg);
+        g_fake_us = 0;
+        sh.setClock(fakeClock);
+        for (int i = 0; i < kGoldenRmEphN; ++i)
+            sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+        sh.onSeed(goldenSeed(kT0, true));
+        int64_t t = kT0;
+        feedStill(sh, t, kT0 + 1000000);
+        t = kT0 + 1000000;
+        ASSERT_TRUE(sh.running());
+        for (size_t k = 0; k < epochs.size(); ++k)
+        {
+            const int64_t te = epochs[k].mcu_us;
+            feedStill(sh, t, te + 20000);
+            t = te + 20000;
+            sh.onSeed(goldenSeed(t, true));   // the launch site fresh (seed_max_age_s)
+            sh.onEpoch(epochs[k]);
+            const uint32_t applied = sh.stats().epochs_applied;
+            while (sh.stats().epochs_applied == applied && t < te + 2000000)
+            {
+                feedStill(sh, t, t + 5000);
+                t += 5000;
+            }
+            ASSERT_EQ(sh.stats().epochs_applied, applied + 1) << "epoch " << k;
+            slices[sliced] = std::max(slices[sliced], sh.stats().epoch_slices);
+        }
+        EXPECT_EQ(sh.stats().survey_epochs, 2u) << sliced;
+        sum[sliced] = sh.survey().summary();
+        corr[sliced][0] = sh.stats().last_pad_corrected;
+        corr[sliced][1] = sh.stats().last_sats_jumped;
+        // every kind of the checks timed, a unit each (1 ms on the fake clock)
+        for (const char* kind :
+             {"los", "dv check", "dv sat", "dv fit", "checks", "sat check", "sat verdict", "survey", "correct"})
+        {
+            int i = 0;
+            while (RawGnssShadow::jobUnitName(i) != nullptr && std::string(RawGnssShadow::jobUnitName(i)) != kind)
+                ++i;
+            ASSERT_NE(RawGnssShadow::jobUnitName(i), nullptr) << kind;
+            EXPECT_EQ(sh.stats().unit_us_max[i], 1000u) << kind;
+        }
+    }
+    EXPECT_EQ(slices[0], 1u);
+    EXPECT_GT(slices[1], 4u * static_cast<uint32_t>(kGoldenRmMeasN));
+    EXPECT_EQ(sum[1].tracked, sum[0].tracked);
+    EXPECT_EQ(sum[1].settling, sum[0].settling);
+    EXPECT_EQ(sum[1].corrected, sum[0].corrected);
+    EXPECT_EQ(sum[1].pad_ok, sum[0].pad_ok);
+    EXPECT_EQ(sum[1].last_tow_s, sum[0].last_tow_s);
+    EXPECT_GT(sum[1].tracked, 0);
+    EXPECT_EQ(corr[1][0], corr[0][0]);
+    EXPECT_EQ(corr[1][1], corr[0][1]);
+    // the kinds by name, in the job's order
+    EXPECT_STREQ(RawGnssShadow::jobUnitName(0), "build");
+    EXPECT_STREQ(RawGnssShadow::jobUnitName(3), "dv sat");
+    EXPECT_STREQ(RawGnssShadow::jobUnitName(18), "close");
+    EXPECT_EQ(RawGnssShadow::jobUnitName(19), nullptr);
+    EXPECT_EQ(RawGnssShadow::jobUnitName(-1), nullptr);
+}
+
 TEST(RawGnssShadow, TheBroadcastBytesAreTheDaysKlobuchar)
 {
     const gps_iono_t io = gnss_raw::RawMeasBuilder::ionoFromBroadcast(goldenIono(kGoldenDay).raw);
@@ -594,6 +685,33 @@ TEST(RawGnssShadow, TheBroadcastBytesAreTheDaysKlobuchar)
         EXPECT_NEAR(io.alpha[k], kGoldenRmIon[k], 1e-4 * std::fabs(kGoldenRmIon[k])) << k;
         EXPECT_NEAR(io.beta[k], kGoldenRmIon[4 + k], 1e-4 * std::fabs(kGoldenRmIon[4 + k])) << k;
     }
+}
+
+TEST(RawGnssShadow, AnIonosphereDatedAfterTheReceiversDateGivesWay)
+{
+    // #1626 T5: on the rig the NVS set was from a pad calibration 45 days
+    // after the scenario's sky, and its age (-45 days) passed `age <= 30`.
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    RawGnssShadow sh(everyTick());
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    sh.onSeed(goldenSeed(kT0, false));
+    feedStill(sh, kT0, kT0 + 5000);
+    ASSERT_TRUE(sh.running());
+    sh.setIono(goldenIono(kGoldenDay + 45));
+    runGolden(sh, epochs, 0);
+    int age = 0;
+    ASSERT_TRUE(sh.ionoAgeDays(age));
+    EXPECT_EQ(age, -45);
+    EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoNone);
+    EXPECT_FALSE(sh.builder().iono().valid);
+    // today's set is taken
+    sh.setIono(goldenIono(kGoldenDay));
+    runGolden(sh, epochs, 1);
+    ASSERT_TRUE(sh.ionoAgeDays(age));
+    EXPECT_EQ(age, 0);
+    EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
 }
 
 TEST(RawGnssShadow, UsesTheBroadcastIonosphereWhileItIsCurrent)
@@ -619,6 +737,7 @@ TEST(RawGnssShadow, UsesTheBroadcastIonosphereWhileItIsCurrent)
     EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
     EXPECT_DOUBLE_EQ(sh.builder().iono().alpha[0], 14 * 9.313225746154785e-10);
     EXPECT_EQ(sh.stats().last_pad_corrected, 0);
+    EXPECT_EQ(sh.stats().iono_changes, 1u) << "the first epoch's choice";
 
     // a set 31 days old gives way: no pad corrections yet, so nothing
     sh.setIono(goldenIono(kGoldenDay - 31));
@@ -629,6 +748,12 @@ TEST(RawGnssShadow, UsesTheBroadcastIonosphereWhileItIsCurrent)
     EXPECT_FALSE(sh.builder().iono().valid);
     EXPECT_EQ(sh.builder().iono().alpha[0], 0.0);
     EXPECT_EQ(sh.stats().iono_sets, 2u);
+    // each choice counted, for the FC's pad datum, and in the pad status
+    EXPECT_EQ(sh.stats().iono_changes, 2u);
+    gnss_raw::ShadowPadStatus ps;
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_changes, 2u);
+    EXPECT_EQ(ps.iono_source, RawGnssShadow::kIonoNone);
 }
 
 TEST(RawGnssShadow, KeepsItsIonosphereThroughTheFlight)
@@ -643,10 +768,12 @@ TEST(RawGnssShadow, KeepsItsIonosphereThroughTheFlight)
     runGolden(sh, epochs, 0);
     ASSERT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
     // in flight, parameters that would not be used on the pad change nothing
+    const uint32_t changes = sh.stats().iono_changes;
     sh.setIono(goldenIono(kGoldenDay - 90));
     runGolden(sh, epochs, 1, gnss_raw::kShadowInFlight);
     EXPECT_EQ(sh.ionoSource(), RawGnssShadow::kIonoBroadcast);
     EXPECT_TRUE(sh.builder().iono().valid);
+    EXPECT_EQ(sh.stats().iono_changes, changes) << "no model chosen in flight";
 }
 
 TEST(RawGnssShadow, SurveysThePadOnlyOnThePadWithALaunchSite)
@@ -988,10 +1115,33 @@ void nedToBody(const float q[4], const double v[3], float out[3])
         out[i] = float(M[i][0] * v[0] + M[i][1] * v[1] + M[i][2] * v[2]);
 }
 
+// The angle between two attitudes: the rotation of the one relative to the
+// other, each normalized in double first. A float quaternion's norm is 1 only
+// to ~1e-7, and 2 acos of their dot product near 1 read that as 0.02-0.05 deg
+// between two attitudes the same bit for bit (0.0168 deg on gcc's rounding of
+// the boost screen's flights, under its 0.01 deg bounds); the relative
+// rotation's own axis part is exactly 0 for them.
 double attErrDeg(const float a[4], const float b[4])
 {
-    const double d = std::fabs(double(a[0]) * b[0] + double(a[1]) * b[1] + double(a[2]) * b[2] + double(a[3]) * b[3]);
-    return 2.0 * std::acos(std::min(1.0, d)) * 180.0 / kPi;
+    double p[4], q[4], np = 0.0, nq = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        np += double(a[i]) * a[i];
+        nq += double(b[i]) * b[i];
+    }
+    np = std::sqrt(np);
+    nq = std::sqrt(nq);
+    for (int i = 0; i < 4; ++i)
+    {
+        p[i] = a[i] / np;
+        q[i] = b[i] / nq;
+    }
+    // conj(p) (x) q
+    const double w = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3];
+    const double x = p[0] * q[1] - q[0] * p[1] - (p[2] * q[3] - p[3] * q[2]);
+    const double y = p[0] * q[2] - q[0] * p[2] - (p[3] * q[1] - p[1] * q[3]);
+    const double z = p[0] * q[3] - q[0] * p[3] - (p[1] * q[2] - p[2] * q[1]);
+    return 2.0 * std::atan2(std::sqrt(x * x + y * y + z * z), std::fabs(w)) * 180.0 / kPi;
 }
 
 }  // namespace
@@ -1269,6 +1419,59 @@ TEST(RawGnssShadow, ACalibratedMagnetometerIsAHeading)
     EXPECT_NEAR(sh.stats().mag_dip_err_deg, 0.0f, 0.01f);   // the truth's dip, the model's
     EXPECT_NEAR(headingErrDeg(sh, pad.q_true), 0.0, 1.0);
     EXPECT_LT(headingSigmaDeg(sh), 5.0);
+}
+
+TEST(RawGnssShadow, WithNoModelACalibratedMagnetometerIsStillAHeading)
+{
+    // #1788: a start with no pad datum hands the raw filter no model (the
+    // seed's field_ut 0, no dip). A calibrated magnetometer inside GpsInsEKF's
+    // legacy 15-80 uT window is a heading, as with the model; before, the
+    // start handed on the model at 0 N 0 E (31.8 uT, -30.2 deg of dip) and
+    // every sample here failed its size (counted by the first gate it fails).
+    for (bool fixed : {false, true})
+    {
+        RailPad pad;
+        pad.seed.field_ut = fixed ? 0.0f : 31.8f;
+        pad.seed.dip_rad = fixed ? 0.0f : float(-30.2 * kPi / 180.0);
+        pad.seed.have_dip = fixed ? 0 : 1;
+        const float none[3] = {};
+        RawGnssShadow sh(primaryCfg());
+        pad.run(sh, kT0, 5.0, none, [](double) { return gnss_raw::kShadowMagCalibrated; });
+        if (fixed)
+        {
+            EXPECT_GE(sh.stats().mag_fused, 245u);
+            EXPECT_EQ(sh.stats().mag_suspect, 0u);
+            EXPECT_EQ(sh.stats().mag_dip, 0u);
+            EXPECT_NEAR(headingErrDeg(sh, pad.q_true), 0.0, 1.0);
+        }
+        else
+        {
+            EXPECT_EQ(sh.stats().mag_fused, 0u) << "before: the model at 0 N 0 E";
+            EXPECT_GE(sh.stats().mag_suspect, 245u);
+        }
+    }
+}
+
+TEST(RawGnssShadow, WithNoModelAFieldOutsideTheLegacyWindowIsNoHeading)
+{
+    // #1788: with no model, a field no Earth gives is still refused: a hard
+    // iron along the field that doubles it, to 100.6 uT, past the window's 80,
+    // or leaves a fifth of it, 10.1 uT, short of its 15
+    for (double scale : {2.0, 0.2})
+    {
+        RailPad pad;
+        pad.seed.field_ut = 0.0f;
+        pad.seed.dip_rad = 0.0f;
+        pad.seed.have_dip = 0;
+        const double h_ned[3] = {(scale - 1.0) * pad.b_ned[0], (scale - 1.0) * pad.b_ned[1],
+                                 (scale - 1.0) * pad.b_ned[2]};
+        float h[3];
+        pad.hardIron(h_ned, h);
+        RawGnssShadow sh(primaryCfg());
+        pad.run(sh, kT0, 5.0, h, [](double) { return gnss_raw::kShadowMagCalibrated; });
+        EXPECT_EQ(sh.stats().mag_fused, 0u) << scale;
+        EXPECT_GE(sh.stats().mag_suspect, 245u) << scale;   // counted as off the size
+    }
 }
 
 TEST(RawGnssShadow, ACalibrationAppliedWhileItRunsCountsFromItsFirstSample)
@@ -1735,6 +1938,372 @@ TEST(RawGnssShadow, TheNavigationFilterStartsInFlightFromARestoredFlight)
     EXPECT_FALSE(shadow.running());
 }
 
+namespace
+{
+
+// #1795: a vertical flight's truth (up, from the pad), stepped with the IMU at
+// 200 Hz: a_up its net upward acceleration (-kG coasting), and with baro a
+// barometer sample every 0.1 s reading low by the static port's error at its
+// speed, on the filter's own model (#1579's baro_port_k).
+struct VerticalTruth
+{
+    double h = 0.0;
+    double v = 0.0;
+};
+
+int64_t flyVertical(RawGnssShadow& sh, VerticalTruth& tr, int64_t t0, double secs, double a_up, bool baro,
+                    double h_pad_msl)
+{
+    const double port_k = RawGnssShadow::Config{}.baro_port_k;
+    const int64_t t1 = t0 + static_cast<int64_t>(secs * 1e6);
+    for (int64_t t = t0; t < t1; t += 5000)
+    {
+        if (baro && (t - t0) % 100000 == 0)
+        {
+            const double rho = 1.225 * std::exp(-(h_pad_msl + tr.h) / 8500.0);
+            const double port_m = port_k * 0.5 * rho * tr.v * tr.v;
+            sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(t), static_cast<float>(tr.h - port_m)});
+        }
+        ShadowImu s = still(t, gnss_raw::kShadowInFlight);
+        s.acc[2] -= static_cast<float>(a_up);
+        sh.onImu(s, t);
+        tr.h += tr.v * 0.005 + 0.5 * a_up * 0.005 * 0.005;
+        tr.v += a_up * 0.005;
+    }
+    return t1;
+}
+
+// The navigation filter as the flight computer configures it for a restore
+// (config::RAW_RESTORE_*): unsure of the restored state, so its barometer
+// sets the height.
+RawGnssShadow::Config restoreCfg()
+{
+    RawGnssShadow::Config c = primaryCfg();
+    c.restore_pos_sigma_m = 100.0;
+    c.restore_vel_sigma_mps = 20.0;
+    c.restore_att_sigma_deg = 15.0;
+    c.restore_seed_bias = true;
+    return c;
+}
+
+// The filter stopped in flight by an IMU hole of hole_s (the truth's net
+// acceleration a_up through it), and the flight computer's restart
+// (RawNavAdapter::restartFromLastGood) on the truth's speed and height, the
+// height seed_err_m off (the held state is carried forward on the IMU alone).
+// The next tick, at the returned time, starts it.
+void restartSeed(RawGnssShadow& sh, const VerticalTruth& tr, int64_t t, double h_pad_msl, double seed_err_m)
+{
+    ShadowSeed seed = padSeed(t, 32.99 * kPi / 180.0, -106.97 * kPi / 180.0, h_pad_msl + tr.h + seed_err_m);
+    seed.on_pad = 0;
+    seed.restore = 1;
+    seed.vel_ned[2] = static_cast<float>(-tr.v);
+    sh.onSeed(seed);
+}
+
+int64_t stopAndRestart(RawGnssShadow& sh, VerticalTruth& tr, int64_t t, double hole_s, double a_up,
+                       double h_pad_msl, double seed_err_m = 0.0)
+{
+    tr.h += tr.v * hole_s + 0.5 * a_up * hole_s * hole_s;
+    tr.v += a_up * hole_s;
+    t += static_cast<int64_t>(hole_s * 1e6);
+    ShadowImu s = still(t, gnss_raw::kShadowInFlight);
+    s.acc[2] -= static_cast<float>(a_up);
+    sh.onImu(s, t);                               // the tick after the hole stops it
+    EXPECT_FALSE(sh.running());
+    EXPECT_EQ(sh.stats().last_stop, RawGnssShadow::kStopGap);
+    tr.h += tr.v * 0.005 + 0.5 * a_up * 0.005 * 0.005;
+    tr.v += a_up * 0.005;
+    t += 5000;
+    restartSeed(sh, tr, t, h_pad_msl, seed_err_m);
+    return t;
+}
+
+}  // namespace
+
+TEST(RawGnssShadow, ARestartInFlightKeepsTheBarometersOffsetFromThePad)
+{
+    // #1795: 3 s of boost at 70 m/s^2 (210 m/s), a 6 s IMU hole in the coast
+    // that stops the filter, a restart at 151 m/s near 1,400 m up, then the
+    // coast to the top and 20 s there; no satellites, the barometer reading
+    // low by the static port's error. The offset learned on the pad goes on:
+    // taken afresh at the restart, it took in that error (about 75 m) and the
+    // height kept it. Also with no barometer in the boost (as the transonic
+    // lockout would), where the pad's offset was learned but not yet frozen;
+    // and with the restart's height 50 m off (the held state carried forward
+    // on the IMU alone), which the kept offset takes back out and the old
+    // code's took in.
+    struct Case
+    {
+        bool boost_baro;
+        double seed_err_m;
+        const char* what;
+    };
+    for (const Case& c : {Case{true, 0.0, "barometer in the boost"}, Case{false, 0.0, "no barometer in the boost"},
+                          Case{true, 50.0, "the restart's height 50 m high"}})
+    {
+        SCOPED_TRACE(c.what);
+        const bool boost_baro = c.boost_baro;
+        RawGnssShadow sh(restoreCfg());
+        const double h_msl = 1400.0;
+        sh.onSeed(padSeed(kT0));
+        int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+        const double h_pad = sh.filter().lla()[2];
+        const double offset_pad = sh.stats().baro_offset_m;
+        ASSERT_NEAR(offset_pad, h_pad, 1.0);       // the filter's height less the pad's 0
+        VerticalTruth tr;
+        t = flyVertical(sh, tr, t, 3.0, 70.0, boost_baro, h_msl);
+        ASSERT_TRUE(sh.running());
+        t = stopAndRestart(sh, tr, t, 6.0, -kG, h_pad, c.seed_err_m);   // coasting through the hole
+        const double v_restart = tr.v;
+        const double rho = 1.225 * std::exp(-(h_msl + tr.h) / 8500.0);
+        const double port_restart = RawGnssShadow::Config{}.baro_port_k * 0.5 * rho * v_restart * v_restart;
+        EXPECT_NEAR(v_restart, 151.2, 0.5);
+        EXPECT_GT(port_restart, 60.0);            // what the old offset took in
+        const uint32_t held = sh.stats().baro_held;
+        t = flyVertical(sh, tr, t, v_restart / kG, -kG, true, h_msl);
+        ASSERT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().restores, 1u);
+        EXPECT_EQ(sh.stats().stops, 1u);
+        // the hold-out still holds it out in the fast coast: 151 m/s down to
+        // 21 m/s is 13 s, under 30 s from launch
+        EXPECT_GE(sh.stats().baro_held - held, 120u);
+        t = flyVertical(sh, tr, t, 20.0, 0.0, true, h_msl);
+        EXPECT_EQ(sh.stats().baro_offset_frozen, 1);
+        EXPECT_NEAR(sh.stats().baro_offset_m, offset_pad, 1e-9);   // the pad's, through the restart
+        const double err = sh.filter().lla()[2] - (h_pad + tr.h);
+        std::printf("restart at %.0f m/s (port %.0f m, seed %+.0f m): height %+.1f m off at the top, %.0f m up\n",
+                    v_restart, port_restart, c.seed_err_m, err, tr.h);
+        EXPECT_LT(std::fabs(err), 5.0);
+    }
+}
+
+TEST(RawGnssShadow, ARestartInFlightKeepsTheBarometersHoldOutTimedFromLaunch)
+{
+    // #1795: the hold-out (baro_hold_max_s) runs from launch, not from a
+    // restart: a 6 s hole from 27 s after launch, then a restart under a
+    // drogue at 30 m/s (over the hold-out's 21 m/s), 33 s after launch: the
+    // barometer is fused at once, not held 30 s more
+    RawGnssShadow sh(restoreCfg());
+    sh.onSeed(padSeed(kT0));
+    int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+    const double h_pad = sh.filter().lla()[2];
+    const double offset_pad = sh.stats().baro_offset_m;
+    VerticalTruth tr;
+    t = flyVertical(sh, tr, t, 27.0, 0.0, true, 1400.0);   // in flight, the offset frozen
+    ASSERT_EQ(sh.stats().baro_offset_frozen, 1);
+    tr.v = -30.0;                                 // under the drogue through the hole
+    t = stopAndRestart(sh, tr, t, 6.0, 0.0, h_pad);
+    const uint32_t held = sh.stats().baro_held;
+    const uint32_t fused = sh.stats().baro_fused;
+    t = flyVertical(sh, tr, t, 5.0, 0.0, true, 1400.0);
+    ASSERT_TRUE(sh.running());
+    EXPECT_EQ(sh.stats().restores, 1u);
+    EXPECT_EQ(sh.stats().baro_held - held, 0u);
+    EXPECT_GE(sh.stats().baro_fused - fused, 45u);
+    EXPECT_NEAR(sh.stats().baro_offset_m, offset_pad, 1e-9);
+}
+
+TEST(RawGnssShadow, ARestartAfterTheImuClockRanBackKeepsTheTimeSinceLaunch)
+{
+    // #1795: a stop on the IMU clock running back (a second or more) starts
+    // again at an earlier time. 40 s after launch, the clock 60 s back, then
+    // a restart under a drogue at 30 m/s: the hold-out's 30 s from launch are
+    // past, so the barometer is fused at once, not held until the new clock
+    // passes the old launch time plus 30 s (50 s more)
+    RawGnssShadow sh(restoreCfg());
+    sh.onSeed(padSeed(kT0));
+    int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+    const double h_pad = sh.filter().lla()[2];
+    const double offset_pad = sh.stats().baro_offset_m;
+    VerticalTruth tr;
+    t = flyVertical(sh, tr, t, 40.0, 0.0, true, 1400.0);
+    ASSERT_EQ(sh.stats().baro_offset_frozen, 1);
+    tr.v = -30.0;
+    t -= 60000000;                                // the IMU clock 60 s back: the next tick stops it
+    sh.onImu(still(t, gnss_raw::kShadowInFlight), t);
+    EXPECT_FALSE(sh.running());
+    EXPECT_EQ(sh.stats().last_stop, RawGnssShadow::kStopGap);
+    tr.h += tr.v * 0.005;
+    t += 5000;
+    restartSeed(sh, tr, t, h_pad, 0.0);
+    const uint32_t held = sh.stats().baro_held;
+    const uint32_t fused = sh.stats().baro_fused;
+    t = flyVertical(sh, tr, t, 5.0, 0.0, true, 1400.0);
+    ASSERT_TRUE(sh.running());
+    EXPECT_EQ(sh.stats().restores, 1u);
+    EXPECT_EQ(sh.stats().baro_held - held, 0u);
+    EXPECT_GE(sh.stats().baro_fused - fused, 45u);
+    EXPECT_NEAR(sh.stats().baro_offset_m, offset_pad, 1e-9);
+}
+
+TEST(RawGnssShadow, ARebootsRestoreSetsTheBarometersOffsetFromThePad)
+{
+    // #1626 N1: a reboot's restore that could not rebase its height on a
+    // barometer (the transonic lockout, or none in 3 s) starts at the
+    // snapshot's, as old as the reboot: here 80 m high, a drogue's 4 s at
+    // 20 m/s. The offset was taken from that height and kept the 80 m to
+    // landing. The pad's height in the seed (the restored reference turned by
+    // the restored separation) takes it out. Without one, the old rule: the
+    // filter's own height at the first sample.
+    const double h_pad = 1400.0;
+    for (int with_pad = 0; with_pad < 2; ++with_pad)
+    {
+        SCOPED_TRACE(with_pad ? "the pad's height in the seed" : "none in the seed");
+        RawGnssShadow sh(restoreCfg());
+        VerticalTruth tr;
+        tr.h = 500.0;
+        tr.v = -20.0;
+        ShadowSeed seed = padSeed(kT0, 32.99 * kPi / 180.0, -106.97 * kPi / 180.0, h_pad + tr.h + 80.0);
+        seed.on_pad = 0;
+        seed.restore = 1;
+        seed.vel_ned[2] = static_cast<float>(-tr.v);
+        seed.has_pad_height = static_cast<uint8_t>(with_pad);
+        seed.pad_height_m = h_pad;
+        sh.onSeed(seed);
+        flyVertical(sh, tr, kT0, 15.0, 0.0, true, h_pad);
+        ASSERT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().restores, 1u);
+        EXPECT_EQ(sh.stats().baro_offset_frozen, 1);
+        const double err = sh.filter().lla()[2] - (h_pad + tr.h);
+        std::printf("restore 80 m high, %s: offset %.1f m, height %+.1f m off after 15 s\n",
+                    with_pad ? "the pad's height" : "no pad height", sh.stats().baro_offset_m, err);
+        if (with_pad)
+        {
+            EXPECT_NEAR(sh.stats().baro_offset_m, h_pad, 1e-9);
+            EXPECT_LT(std::fabs(err), 5.0);
+        }
+        else
+        {
+            EXPECT_NEAR(sh.stats().baro_offset_m, h_pad + 80.0, 5.0);
+        }
+    }
+}
+
+TEST(RawGnssShadow, ARebootsRestoreKeepsTheBarometersHoldOutTimedFromLaunch)
+{
+    // #1626 N1: a reboot 35 s after launch, still climbing at 60 m/s near
+    // 3 km up (a high flight's coast): the hold-out's 30 s from launch are
+    // past, so the barometer is fused at once. Timed from the restore, it was
+    // held out for the rest of the climb. A reboot 10 s after launch is held
+    // as before.
+    const double h_pad = 1400.0;
+    for (double since : {35.0, 10.0})
+    {
+        SCOPED_TRACE(since);
+        RawGnssShadow sh(restoreCfg());
+        VerticalTruth tr;
+        tr.h = 3000.0;
+        tr.v = 60.0;
+        ShadowSeed seed = padSeed(kT0, 32.99 * kPi / 180.0, -106.97 * kPi / 180.0, h_pad + tr.h);
+        seed.on_pad = 0;
+        seed.restore = 1;
+        seed.vel_ned[2] = static_cast<float>(-tr.v);
+        seed.has_pad_height = 1;
+        seed.pad_height_m = h_pad;
+        seed.has_since_launch = 1;
+        seed.since_launch_s = static_cast<float>(since);
+        sh.onSeed(seed);
+        flyVertical(sh, tr, kT0, 3.0, -kG, true, h_pad);
+        ASSERT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().restores, 1u);
+        if (since > RawGnssShadow::Config{}.baro_hold_max_s)
+        {
+            EXPECT_EQ(sh.stats().baro_held, 0u);
+            EXPECT_GE(sh.stats().baro_fused, 25u);
+        }
+        else
+        {
+            EXPECT_GE(sh.stats().baro_held, 25u);
+            EXPECT_EQ(sh.stats().baro_fused, 0u);
+        }
+    }
+}
+
+TEST(RawGnssShadow, AnOnPadSeedStartsItOnlyOnATickThatSaysGround)
+{
+    // #1626 N3: the seed comes once a second, so its on-pad flag lags the
+    // launch by up to a second. A filter not running in that second (stopped
+    // in boost) does not start from it on a tick in flight, where it took the
+    // pad's velocity, about 0, and its vertical was short by the speed from
+    // there on. The next tick on the ground starts it.
+    for (bool primary : {true, false})
+    {
+        SCOPED_TRACE(primary ? "the navigation filter" : "the shadow");
+        RawGnssShadow sh(primary ? primaryCfg() : RawGnssShadow::Config{});
+        sh.onSeed(padSeed(kT0));
+        const int64_t t = feedFlight(sh, kT0, 0.5, 40.0f, gnss_raw::kShadowInFlight, false);
+        EXPECT_FALSE(sh.running());
+        EXPECT_EQ(sh.stats().starts, 0u);
+        feedStill(sh, t, t + 100000);
+        EXPECT_TRUE(sh.running());
+        EXPECT_EQ(sh.stats().starts, 1u);
+    }
+}
+
+TEST(RawGnssShadow, FarFromItsSeedTheNavigationFilterRunsOnAndTheShadowStops)
+{
+    // #1626 N3: on the pad the navigation filter's seed is the receiver's
+    // first fix, never updated (RawNavAdapter::startSeed). With that fix 500 m
+    // or more off, the raw epochs pulling the filter to the truth stopped it,
+    // and it started again from the same fix, over and over. Here the filter
+    // and its seed come 600 m apart (the seed moves; the distance is the
+    // same). The navigation filter runs on and counts the steps. The shadow,
+    // whose seed is the flight filter's state, stops and starts again from
+    // it.
+    for (bool primary : {true, false})
+    {
+        SCOPED_TRACE(primary ? "the navigation filter" : "the shadow");
+        RawGnssShadow::Config cfg = primary ? primaryCfg() : RawGnssShadow::Config{};
+        cfg.resync_period_s = 1.0e9;              // the shadow takes no state from the seed (as with a fix of its own)
+        RawGnssShadow sh(cfg);
+        ShadowSeed seed = padSeed(kT0);
+        sh.onSeed(seed);
+        feedStill(sh, kT0, kT0 + 1000000);
+        ASSERT_TRUE(sh.running());
+        const double lat0 = sh.filter().lla()[0];
+        seed.lla[0] += 600.0 / 6.371e6;
+        seed.time_us = static_cast<uint32_t>(kT0 + 1000000);
+        sh.onSeed(seed);
+        feedStill(sh, kT0 + 1000000, kT0 + 2000000);
+        EXPECT_TRUE(sh.running());
+        if (primary)
+        {
+            EXPECT_EQ(sh.stats().stops, 0u);
+            EXPECT_EQ(sh.stats().starts, 1u);
+            EXPECT_GE(sh.stats().far_steps, 50u);
+            EXPECT_NEAR(sh.filter().lla()[0], lat0, 1.0 / 6.371e6);   // where it was, not the seed
+        }
+        else
+        {
+            EXPECT_EQ(sh.stats().stops, 1u);
+            EXPECT_EQ(sh.stats().last_stop, RawGnssShadow::kStopFar);
+            EXPECT_EQ(sh.stats().starts, 2u);
+            EXPECT_EQ(sh.stats().far_steps, 0u);
+            EXPECT_NEAR(sh.filter().lla()[0], seed.lla[0], 1.0 / 6.371e6);
+        }
+    }
+}
+
+TEST(RawGnssShadow, ANewStartOnThePadLearnsTheBarometersOffsetAgain)
+{
+    // #1795 keeps the offset only for a restore: the flight computer starting
+    // over on the pad (a sim's reset, the next flight) learns it afresh
+    RawGnssShadow sh(primaryCfg());
+    ShadowSeed seed = padSeed(kT0);
+    seed.start_gen = 1;
+    sh.onSeed(seed);
+    int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+    t = feedFlight(sh, t, 5.0, 0.0f, gnss_raw::kShadowInFlight, true);
+    ASSERT_EQ(sh.stats().baro_offset_frozen, 1);
+    seed.start_gen = 2;
+    seed.time_us = static_cast<uint32_t>(t);
+    sh.onSeed(seed);
+    t = feedFlight(sh, t, 12.0, 0.0f, gnss_raw::kShadowLevel, true, 10.0f);
+    EXPECT_EQ(sh.stats().starts, 2u);
+    EXPECT_EQ(sh.stats().baro_offset_frozen, 0);
+    EXPECT_NEAR(sh.stats().baro_offset_m, sh.filter().lla()[2] - 10.0, 1.0);
+}
+
 TEST(RawGnssShadow, TheNavigationFilterFliesASimAndStartsOverOnANewStart)
 {
     RawGnssShadow sh(primaryCfg());
@@ -1750,6 +2319,88 @@ TEST(RawGnssShadow, TheNavigationFilterFliesASimAndStartsOverOnANewStart)
     feedStill(sh, kT0 + 500000, kT0 + 600000);
     EXPECT_TRUE(sh.running());
     EXPECT_EQ(sh.stats().starts, 2u);
+}
+
+TEST(RawGnssShadow, ARailedTickHoldsTheAttitudeThroughItsSettleWindow)
+{
+    // #1190, #1626 N9: 40 ms of ticks whose raw samples railed (4500 dps on
+    // the pitch axis), then 30 ms of ring-down the drain window did not flag
+    // (10 rad/s): the attitude holds through both, and through shock_settle_s
+    // after the last railed tick. A turn after that turns it. The same ticks
+    // unflagged turn it by most of a turn.
+    for (const uint8_t rail : {uint8_t(0), gnss_raw::kShadowGyroRailed, gnss_raw::kShadowAccelRailed})
+    {
+        RawGnssShadow sh(primaryCfg());
+        sh.onSeed(padSeed(kT0));
+        feedStill(sh, kT0, kT0 + 500000);
+        ASSERT_TRUE(sh.running());
+        const int64_t t0 = kT0 + 500000;
+        auto feed = [&](int64_t from, int64_t to, float wy, uint8_t extra) {
+            for (int64_t t = from; t < to; t += 5000)
+            {
+                ShadowImu s = still(t, gnss_raw::kShadowInFlight | extra);
+                s.gyro[1] = wy;
+                sh.onImu(s, t);
+            }
+        };
+        float q0[4];
+        std::memcpy(q0, sh.filter().quat(), sizeof q0);
+        const float p0 = sh.filter().P(6, 6);
+        feed(t0, t0 + 40000, 78.5f, rail);                        // railed: 8 ticks, the last at +35 ms
+        feed(t0 + 40000, t0 + 70000, 10.0f, 0);                   // the ring-down
+        feed(t0 + 70000, t0 + 100000, 0.0f, 0);                   // quiet, past the settle window (+85 ms)
+        const float* q1 = sh.filter().quat();
+        const double held_deg = 2.0 * std::acos(std::fmin(1.0, std::fabs(double(q0[0]) * q1[0] + double(q0[1]) * q1[1]
+                                                                          + double(q0[2]) * q1[2] + double(q0[3]) * q1[3])))
+                                * 180.0 / kPi;
+        if (rail == 0)
+        {
+            EXPECT_GT(held_deg, 90.0);                            // unflagged: integrated in full
+            EXPECT_EQ(sh.stats().shock_trips, 0u);
+            EXPECT_EQ(sh.stats().shock_held, 0u);
+            continue;
+        }
+        EXPECT_LT(held_deg, 0.1) << int(rail);
+        EXPECT_EQ(sh.stats().shock_trips, 8u);
+        // the 10 ms steps ending from the first railed tick to +85 ms
+        EXPECT_GE(sh.stats().shock_held, 8u);
+        EXPECT_LE(sh.stats().shock_held, 9u);
+        EXPECT_GT(sh.filter().P(6, 6) - p0, 0.5f * 0.25f * 1.745f * 1.745f * 0.08f * 0.08f);   // (sigma T / 2)^2, T >= 80 ms
+        float q2[4];
+        std::memcpy(q2, sh.filter().quat(), sizeof q2);
+        feed(t0 + 100000, t0 + 200000, 1.0f, 0);                  // released: 0.1 rad
+        const float* q3 = sh.filter().quat();
+        const double turn = 2.0 * std::acos(std::fmin(1.0, std::fabs(double(q2[0]) * q3[0] + double(q2[1]) * q3[1]
+                                                                       + double(q2[2]) * q3[2] + double(q2[3]) * q3[3])));
+        EXPECT_NEAR(turn, 0.1, 0.011) << int(rail);
+    }
+}
+
+TEST(RawGnssShadow, TheImuHistoryReachesTheOldestEpochAtAnyStepRate)
+{
+    // #1626 E8: an epoch can be worked max_epoch_age_s (0.6 s) old, and its
+    // Dopplers are rr_lag_s (55.5 ms) before that: the filter's IMU history
+    // reaches past both at any step rate. Stepping on every tick, it reached
+    // 0.64 s at 200 Hz, and less at 1 kHz.
+    const double back = 0.6 + 0.0555;
+    for (const int64_t tick_us : {1000, 5000})
+    {
+        RawGnssShadow sh(everyTick());
+        EXPECT_NEAR(sh.config().ekf.hist_spacing_s, (back + RawGnssShadow::kHistoryReachSlackS) / 126.0, 1e-12);
+        EXPECT_EQ(sh.filter().params().hist_spacing_s, sh.config().ekf.hist_spacing_s);
+        sh.onSeed(padSeed(kT0));
+        for (int64_t t = kT0; t < kT0 + 2000000; t += tick_us)
+            sh.onImu(still(t, gnss_raw::kShadowLevel), t);
+        ASSERT_TRUE(sh.running());
+        const double t = sh.filter().time();
+        float dv[3], dp[3];
+        EXPECT_TRUE(sh.filter().imuMotion(t - back, t, dv, dp)) << tick_us;
+    }
+    // asked for more than that, or stepping at 10 ms or more, it is as given
+    RawGnssShadow::Config c = primaryCfg();
+    c.ekf.hist_spacing_s = 0.01;
+    EXPECT_EQ(RawGnssShadow::withHistoryReach(c).ekf.hist_spacing_s, 0.01);
+    EXPECT_EQ(RawGnssShadow::withHistoryReach(RawGnssShadow::Config()).max_epoch_age_s, 0.6);
 }
 
 TEST(RawGnssShadow, TheNavigationFilterStepsOverAHoleTheShadowStopsAt)
@@ -1790,6 +2441,44 @@ TEST(RawGnssShadow, AShortPadStillGivesTheFlightItsBarometer)
     EXPECT_EQ(sh.stats().baro_offset_frozen, 1);
     EXPECT_GE(sh.stats().baro_fused, 140u);
     EXPECT_LT(std::fabs(sh.filter().lla()[2] - h_pad), 3.0);
+}
+
+TEST(RawGnssShadow, WithPadFuseOffTheBarometerOnlyLearnsItsOffsetOnThePad)
+{
+    // baro_pad_fuse off (the PX1105R image): on the pad the barometer's
+    // offset is learned but nothing fused, so the seed's height keeps its
+    // uncertainty for the pseudoranges to set; launch freezes the offset and
+    // in flight it is fused as before. On, a hundred samples of an offset
+    // learned from the filter's own height make that height look known.
+    for (bool fuse : {true, false})
+    {
+        SCOPED_TRACE(fuse ? "fused on the pad" : "not fused on the pad");
+        RawGnssShadow::Config c = primaryCfg();
+        c.baro_pad_fuse = fuse;
+        RawGnssShadow sh(c);
+        sh.onSeed(padSeed(kT0));
+        int64_t t = feedFlight(sh, kT0, 20.0, 0.0f, gnss_raw::kShadowLevel, true, 3.0f);
+        gnss_raw::ShadowNav nav;
+        sh.navState(nav);
+        const double sig_d = std::sqrt(static_cast<double>(nav.var[2]));
+        if (fuse)
+        {
+            EXPECT_GE(sh.stats().baro_fused, 50u);
+            EXPECT_EQ(sh.stats().baro_pad_skipped, 0u);
+            EXPECT_LT(sig_d, 1.0);
+        }
+        else
+        {
+            EXPECT_EQ(sh.stats().baro_fused, 0u);
+            EXPECT_GE(sh.stats().baro_pad_skipped, 50u);
+            EXPECT_GT(sig_d, 3.0);
+        }
+        EXPECT_NEAR(sh.stats().baro_offset_m, sh.filter().lla()[2] - 3.0, 0.5);   // learned either way
+        const uint32_t fused = sh.stats().baro_fused;
+        feedFlight(sh, t, 5.0, 0.0f, gnss_raw::kShadowInFlight, true, 3.0f);
+        EXPECT_EQ(sh.stats().baro_offset_frozen, 1);
+        EXPECT_GE(sh.stats().baro_fused - fused, 40u);
+    }
 }
 
 TEST(RawGnssShadow, InFlightTheBarometerIsHeldOutAtSpeed)
@@ -1869,6 +2558,45 @@ TEST(RawGnssShadow, DriftingWithTheWindKeepsTheBarometer)
     EXPECT_GT(std::hypot(v[0], v[1]), 25.0f);
     EXPECT_EQ(sh.stats().baro_held, 0u);
     EXPECT_GE(sh.stats().baro_fused - fused, 25u);
+}
+
+TEST(RawGnssShadow, AFastDescentKeepsTheBarometerAFastClimbDoesNot)
+{
+    // #1626 N5: the static port's error is held out while climbing fast, not
+    // in a fast drogue descent: there the barometer was out from apogee to
+    // T+30 s, just as the receiver might lose the sky. Free fall for 3 s in
+    // flight (30 m/s down, 3-4 m of port error by the model), then the same
+    // climbing.
+    for (int climb = 0; climb < 2; ++climb)
+    {
+        RawGnssShadow sh(primaryCfg());
+        sh.onSeed(padSeed(kT0));
+        int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);
+        const uint32_t fused = sh.stats().baro_fused;
+        const uint32_t held = sh.stats().baro_held;
+        for (int64_t k = t; k < t + 3000000; k += 5000)
+        {
+            ShadowImu s = still(k, gnss_raw::kShadowInFlight);
+            s.acc[2] += climb ? static_cast<float>(-kG) : static_cast<float>(kG);   // 1 g up, or none
+            const double tau = (k - t) * 1e-6;
+            if ((k - t) % 100000 == 0)
+                sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(k),
+                                               static_cast<float>((climb ? 0.5 : -0.5) * kG * tau * tau)});
+            sh.onImu(s, k);
+        }
+        const float* v = sh.filter().velNed();
+        if (climb)
+        {
+            EXPECT_LT(v[2], -20.0f);
+            EXPECT_GT(sh.stats().baro_held - held, 0u) << "climbing fast: held out";
+        }
+        else
+        {
+            EXPECT_GT(v[2], 20.0f);
+            EXPECT_EQ(sh.stats().baro_held - held, 0u) << "descending fast: kept";
+            EXPECT_GE(sh.stats().baro_fused - fused, 25u);
+        }
+    }
 }
 
 TEST(RawGnssShadow, OnThePadWithNoSatellitesZeroVelocityHoldsItStill)
@@ -2322,6 +3050,8 @@ TEST(RawGnssShadow, WritesThePadContextOnceFromSixSecondsAfterLaunch)
     // the filter as it is at the launch tick, before the tick steps it
     const auto& f = sh.filter();
     const double lla[3] = {f.lla()[0], f.lla()[1], f.lla()[2]};
+    const double f_time = f.time();
+    EXPECT_EQ(sh.epochInState().stage, PCE_NONE);   // its epochs all closed: none part-way
     float q[4];
     for (int i = 0; i < 4; ++i)
         q[i] = f.quat()[i];
@@ -2369,6 +3099,16 @@ TEST(RawGnssShadow, WritesThePadContextOnceFromSixSecondsAfterLaunch)
     for (int i = 0; i < 4; ++i)
         EXPECT_EQ(nav.quat[i], q[i]);
     EXPECT_EQ(nav.flags, PCN_RUNNING | PCN_CLOCK | PCN_IONO | PCN_DECLINATION | PCN_PRIMARY);
+    // #1626 K6: no epoch part-way; the state at the filter's last step, 10 ms before the launch tick (the
+    // tick between did not step: min_step_s 0.01 on 5 ms ticks), which is the filter's own time (its sum of
+    // steps, to its float rounding; both on the log's 32-bit clock)
+    EXPECT_EQ(nav.epoch_stage, PCE_NONE);
+    EXPECT_EQ(nav.epoch_tow_ms, 0u);
+    EXPECT_EQ(nav.epoch_meas, 0);
+    EXPECT_EQ(nav.epoch_fused, 0);
+    EXPECT_EQ(nav.state_time_us, static_cast<uint32_t>(t_edge - 10000));
+    const int64_t f_us = std::llround(f_time * 1.0e6);
+    EXPECT_LE(std::abs(static_cast<int32_t>(static_cast<uint32_t>(f_us) - nav.state_time_us)), 50);
     EXPECT_EQ(nav.iono_gps_day, kGoldenDay);
     EXPECT_EQ(nav.iono[0], 14);
     EXPECT_EQ(nav.iono[7], -5);
@@ -2426,6 +3166,147 @@ TEST(RawGnssShadow, WritesThePadContextOnceFromSixSecondsAfterLaunch)
     t = feedFlight(sh, t, 1.0, 20.0f, gnss_raw::kShadowInFlight, false);
     EXPECT_EQ(sh.stats().pad_contexts, 2u);
     EXPECT_FALSE(drainPadContext(sh, static_cast<uint32_t>(t + 6000000)).empty());
+}
+
+namespace
+{
+
+// #1626 K6: the navigation filter working the golden epochs a slice a step
+// (each unit of the work 1 ms on the fake clock: about 3 a slice), the first
+// one closed on the pad and the second just handed over, 20 ms late.
+std::unique_ptr<RawGnssShadow> slicedGoldenToSecondEpoch(std::vector<TimedRawEpoch>& epochs)
+{
+    RawGnssShadow::Config cfg = goldenStill();
+    cfg.primary = true;
+    cfg.min_step_s = 0.01;
+    cfg.epoch_slice_us = 2500.0;
+    std::unique_ptr<RawGnssShadow> shp(new RawGnssShadow(cfg));
+    RawGnssShadow& sh = *shp;
+    g_fake_us = 0;
+    sh.setClock(fakeClock);
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    sh.onSeed(goldenSeed(kT0, false));
+    feedStill(sh, kT0, kT0 + 1000000);
+    if (!sh.running())
+        return nullptr;
+    int64_t t = kT0 + 1000000;
+    feedStill(sh, t, epochs[0].mcu_us + 20000);
+    t = epochs[0].mcu_us + 20000;
+    sh.onEpoch(epochs[0]);
+    while (sh.stats().epochs_applied == 0 && t < epochs[0].mcu_us + 400000)
+    {
+        feedStill(sh, t, t + 5000);
+        t += 5000;
+    }
+    if (sh.stats().epochs_applied != 1 || sh.epochInState().stage != PCE_NONE)
+        return nullptr;
+    feedStill(sh, t, epochs[1].mcu_us + 20000);
+    sh.onEpoch(epochs[1]);
+    return shp;
+}
+
+}  // namespace
+
+TEST(RawGnssShadow, AnEpochIsInTheStateFromItsClockOnInOrder)
+{
+    // #1626 K6: worked a slice a step, the second golden epoch is in the
+    // state from its clock step on, its measurements one at a time, and none
+    // of it is "part-way" once it closes.
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    std::unique_ptr<RawGnssShadow> shp = slicedGoldenToSecondEpoch(epochs);
+    ASSERT_TRUE(shp);
+    RawGnssShadow& sh = *shp;
+    EXPECT_EQ(sh.epochInState().stage, PCE_NONE);   // handed over, not yet at its clock
+    uint8_t stage = PCE_NONE, fused = 0;
+    int fusing_ticks = 0;
+    for (int64_t t = epochs[1].mcu_us + 20000; sh.stats().epochs_applied == 1 && t < epochs[1].mcu_us + 400000;
+         t += 5000)
+    {
+        sh.onImu(still(t), t);
+        const RawGnssShadow::EpochInState e = sh.epochInState();
+        if (e.stage == PCE_NONE)
+            continue;                     // before its clock, or closed (below)
+        EXPECT_GE(e.stage, stage) << "back a stage at " << t;
+        EXPECT_GE(e.fused, fused) << "fewer in at " << t;
+        EXPECT_LE(e.fused, e.meas);
+        EXPECT_EQ(e.tow_ms, static_cast<uint32_t>(std::llround(epochs[1].epoch.tow_s * 1000.0)));
+        EXPECT_NE(e.stage, PCE_CARRIER);  // no carrier rates fused (the flight images' mode)
+        if (e.stage == PCE_FUSING)
+            fusing_ticks++;
+        if (e.stage == PCE_CLOSING)
+            EXPECT_EQ(e.fused, e.meas);   // all of it in, the close still to run
+        stage = e.stage;
+        fused = e.fused;
+    }
+    EXPECT_EQ(sh.stats().epochs_applied, 2u);
+    EXPECT_GE(fusing_ticks, 3) << "its measurements went in over several steps";
+    EXPECT_EQ(sh.epochInState().stage, PCE_NONE);
+    EXPECT_EQ(sh.epochInState().fused, 0);
+}
+
+TEST(RawGnssShadow, ThePadContextSaysHowFarThroughAnEpochItsStateWas)
+{
+    // #1626 K6: the navigation filter works an epoch a slice a step, so the
+    // launch tick can find its state with the epoch's clock step and some of
+    // its measurements in, the rest still to come. The record says so: the
+    // epoch, its measurements, how many were in, and the instant the state
+    // was at (its last step, before the tick). A replay that started from it
+    // and fused the whole epoch again would count those twice.
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    ASSERT_EQ(epochs.size(), 2u);
+    std::unique_ptr<RawGnssShadow> shp = slicedGoldenToSecondEpoch(epochs);
+    ASSERT_TRUE(shp);
+    RawGnssShadow& sh = *shp;
+    int64_t t = epochs[1].mcu_us + 20000;
+    // a tick at a time until its measurements are part-way in
+    int64_t last_step = -1;
+    RawGnssShadow::EpochInState mid;
+    for (; t < epochs[1].mcu_us + 400000; t += 5000)
+    {
+        const uint32_t steps = sh.stats().step_n;
+        sh.onImu(still(t), t);
+        if (sh.stats().step_n != steps)
+            last_step = t;
+        mid = sh.epochInState();
+        if (mid.stage == PCE_FUSING && mid.fused > 0 && mid.fused < mid.meas)
+            break;
+    }
+    ASSERT_EQ(mid.stage, PCE_FUSING) << "never caught part-way";
+    ASSERT_EQ(sh.stats().epochs_applied, 1u);
+    ASSERT_GE(last_step, epochs[1].mcu_us);
+
+    // the next tick is the launch tick: the record takes the state before
+    // that tick's own step
+    t += 5000;
+    const uint32_t launch = static_cast<uint32_t>(t);
+    const double clk_at = sh.filter().clockBias();
+    const double lla_at = sh.filter().lla()[0];
+    feedFlight(sh, t, 6.5, 0.0f, gnss_raw::kShadowInFlight, false);
+    EXPECT_EQ(sh.stats().pad_contexts, 1u);
+    EXPECT_EQ(sh.stats().epochs_applied, 2u) << "the epoch closed in flight";
+    const std::vector<PadContextRec> recs = drainPadContext(sh, static_cast<uint32_t>(t + 6500000));
+    ASSERT_FALSE(recs.empty());
+    ASSERT_EQ(recs[0].h.kind, PCX_NAV);
+    ASSERT_EQ(recs[0].body.size(), sizeof(PadContextNav));
+    PadContextNav nav;
+    std::memcpy(&nav, recs[0].body.data(), sizeof(nav));
+    EXPECT_EQ(nav.filter_time_us, launch);
+    EXPECT_EQ(nav.state_time_us, static_cast<uint32_t>(last_step));
+    EXPECT_GT(launch - nav.state_time_us, 0u);
+    EXPECT_LE(launch - nav.state_time_us, 10000u);   // a step (min_step_s) at most before the tick
+    EXPECT_TRUE(nav.flags & PCN_MID_EPOCH);
+    EXPECT_EQ(nav.epoch_stage, PCE_FUSING);
+    EXPECT_EQ(nav.epoch_tow_ms, static_cast<uint32_t>(std::llround(epochs[1].epoch.tow_s * 1000.0)));
+    EXPECT_EQ(nav.epoch_meas, mid.meas);
+    EXPECT_EQ(nav.epoch_fused, mid.fused);
+    EXPECT_GT(nav.epoch_fused, 0);
+    EXPECT_LT(nav.epoch_fused, nav.epoch_meas);
+    EXPECT_GE(nav.epoch_meas, kGoldenRmMeasN - 1);
+    // the state is the one that held them: its clock and position as the tick found them
+    EXPECT_EQ(nav.clk_bias_m, clk_at);
+    EXPECT_EQ(nav.lla[0], lla_at);
 }
 
 TEST(RawGnssShadow, ARestoredFlightWritesNoPadContext)
@@ -3968,6 +4849,7 @@ struct ScreenFlight
     double vrelease = -1.0;
     std::vector<double> tail_down;
     std::vector<int> tail_keep;
+    bool rr_median_order = true;    // RawGnssEKFParams::rr_median_order (#1626 E2)
 };
 
 struct ScreenRun
@@ -4010,6 +4892,7 @@ ScreenRun flyScreen(const ScreenFlight& o)
     // leave the tilt 5.7 deg unsure, the boost's velocity 10 m/s, and the
     // gate four times what it is on a real pad
     cfg.ekf.p0_abias = 0.02;
+    cfg.ekf.rr_median_order = o.rr_median_order;
     RawGnssShadow sh(cfg);
     for (int i = 0; i < kGoldenRmEphN; ++i)
         sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
@@ -4263,6 +5146,46 @@ TEST(RawGnssShadow, TheScreenAtZeroGJudgesEveryEpochBeforeTheApogeeCall)
     EXPECT_EQ(late.st.boost_dropped, 0u);
     EXPECT_FALSE(late.bad.screen_dropped);
     EXPECT_GT(late.bad.used_pr, 0);
+}
+
+TEST(RawGnssShadow, OneBadFirstDopplerIsRefusedNotTheRest)
+{
+    // #1626 E2 through the shadow's job, the vertical check on (the
+    // firmware's 20 m/s; its screen sets the order): in the coast, the epoch's
+    // first Doppler in the receiver's order 10 m/s off. Nearest the epoch's
+    // median first (orderRangeRates), it is fused last and refused, the rest
+    // used, the attitude as true. In the receiver's order (rr_median_order
+    // off) it is fused first and takes the drift (clk_drift_psd 100: a gain
+    // near 1): at T+4 the other 14 are refused against it; at T+3 the rest
+    // pass and it turns the attitude 2.7 deg. (1-3 m/s off, the gate after
+    // the boost passes it in either order, and the order changes nothing.)
+    ScreenFlight o;
+    o.screen = RawGnssShadow::kScreenOff;
+    o.vcheck = 20.0;
+    o.offs = {10.0};
+    for (double bad_s : {3.0, 4.0})
+    {
+        o.bad_s = bad_s;
+        o.rr_median_order = true;
+        const ScreenRun run = flyScreen(o);
+        ASSERT_TRUE(run.bad_closed) << "T+" << bad_s;
+        EXPECT_FALSE(run.bad.screen_dropped) << "T+" << bad_s;
+        ASSERT_GE(run.bad.screen_rr, 10) << "T+" << bad_s;
+        EXPECT_EQ(run.bad.rejected_rr, 1) << "T+" << bad_s;
+        EXPECT_EQ(run.bad.used_rr, run.bad.screen_rr - 1) << "T+" << bad_s;
+        EXPECT_LT(attErrDeg(run.q_end, run.q_true), 0.1) << "T+" << bad_s;   // 0.000-0.007
+        o.rr_median_order = false;
+        const ScreenRun off = flyScreen(o);
+        ASSERT_TRUE(off.bad_closed) << "T+" << bad_s;
+        EXPECT_EQ(off.bad.screen_rr, run.bad.screen_rr) << "T+" << bad_s;
+        if (bad_s == 4.0)
+        {
+            EXPECT_GE(off.bad.rejected_rr, off.bad.screen_rr - 3);              // 14 of 15
+            EXPECT_LE(off.bad.used_rr, 3);
+        }
+        else
+            EXPECT_GT(attErrDeg(off.q_end, off.q_true), 1.0);                  // 2.7 deg
+    }
 }
 
 TEST(RawGnssShadow, TheVerticalCheckDropsAStaleEpoch)
@@ -4857,5 +5780,959 @@ TEST(RawGnssShadow, TheDescentGoesImuFreeAtTheApogeeCallInFlightAndKeepsTheBarom
         // landed, it stays IMU-free (the zero-velocity updates hold it) until the next start
         t = feedFlight(sh, t, 1.0, 0.0f, gnss_raw::kShadowLanded | gnss_raw::kShadowLevel | gnss_raw::kShadowApogee, true);
         EXPECT_EQ(sh.filter().imuFree(), on != 0);
+    }
+}
+
+TEST(RawGnssShadow, TheImuFreeDescentNeedsGnssOrTheBarometerToHoldItsVelocity)
+{
+    // The mode holds its velocity on GNSS and the barometer alone. With
+    // neither -- no GNSS, and above the barometer's floor or under the
+    // transonic lockout no barometer (the V10's rig run rs2) -- it would hold
+    // whatever velocity it had while the rocket fell: the IMU-coupled filter
+    // navigates instead (imu_free_gnss_s, 2 s), and the mode comes when one of
+    // them does and goes again when both are gone. 0 keeps the old rule: from
+    // the apogee call on whatever.
+    for (double window : {2.0, 0.0})
+    {
+        SCOPED_TRACE(testing::Message() << "imu_free_gnss_s " << window);
+        RawGnssShadow::Config cfg = primaryCfg();
+        cfg.descent_imu_free = true;
+        cfg.imu_free_gnss_s = window;
+        RawGnssShadow sh(cfg);
+        sh.onSeed(padSeed(kT0));
+        int64_t t = feedFlight(sh, kT0, 12.0, 0.0f, gnss_raw::kShadowLevel, true);   // the pad: the offset learned
+        ASSERT_TRUE(sh.running());
+        ASSERT_GT(sh.stats().baro_fused, 0u);
+        // 3 s of flight with no barometer (and no GNSS), then the apogee call
+        t = feedFlight(sh, t, 3.0, 0.0f, gnss_raw::kShadowInFlight, false);
+        const uint8_t desc = gnss_raw::kShadowInFlight | gnss_raw::kShadowApogee;
+        t = feedFlight(sh, t, 0.5, 0.0f, desc, false);
+        EXPECT_EQ(sh.filter().imuFree(), window <= 0.0);
+        if (window <= 0.0)
+            continue;
+        EXPECT_EQ(sh.stats().imu_free, 0);
+        // the barometer back: into the mode
+        t = feedFlight(sh, t, 1.0, 0.0f, desc, true);
+        EXPECT_TRUE(sh.filter().imuFree());
+        EXPECT_EQ(sh.stats().imu_free, 1);
+        EXPECT_EQ(sh.stats().imu_free_exits, 0u);
+        // a second without it: still in (the window is 2 s)
+        t = feedFlight(sh, t, 1.0, 0.0f, desc, false);
+        EXPECT_TRUE(sh.filter().imuFree());
+        // past the window: out, the IMU-coupled filter's
+        t = feedFlight(sh, t, 1.5, 0.0f, desc, false);
+        EXPECT_FALSE(sh.filter().imuFree());
+        EXPECT_EQ(sh.stats().imu_free, 0);
+        EXPECT_EQ(sh.stats().imu_free_exits, 1u);
+        // and in again with the barometer
+        t = feedFlight(sh, t, 0.5, 0.0f, desc, true);
+        EXPECT_TRUE(sh.filter().imuFree());
+        EXPECT_EQ(sh.stats().imu_free_exits, 1u);
+        ASSERT_TRUE(sh.running());
+    }
+}
+
+// ------------------------------------- a chute's opening in the IMU-free descent (the vertical check's latch)
+
+namespace
+{
+
+struct OpeningRun
+{
+    RawGnssShadow::Stats st;
+    double err_max_event = 0.0; // the largest velocity error from the event's start (the opening, the stale epochs) on
+    double catch_s = -1.0;      // after the opening ends: the velocity within 2 m/s from here on (-1: never)
+    double err_max_late = 0.0;  // the largest velocity error from 3 s after the opening began to the end
+    double err_end = 0.0;       //   and at the end
+};
+
+struct OpeningCase
+{
+    double v0 = 25.0;           // m/s down before the opening
+    double t_open = 1.0;        // s it takes to 7 m/s down (and 3 m/s north)
+    bool baro = true;           // a barometer at the true height, ten a second (the pad's at 0)
+    double t_dep = 40.0;        // s of the run the opening starts at (34 s after launch: past baro_hold_max_s)
+    double t_end = 52.0;
+    // a stale receiver: from stale_from_s for stale_s, every epoch built as if
+    // the rocket fell stale_dv_down m/s faster than it does (coherent, as a
+    // receiver that lost its loops hands them over)
+    double stale_from_s = -1.0;
+    double stale_s = 0.0;
+    double stale_dv_down = 0.0;
+};
+
+// The pad to 6 s, then a fall at g to v0 down, held there; at t_dep the
+// opening; steady to t_end. The apogee call at 6.1 s (the descent IMU-free
+// from there). Ten epochs a second from the synthetic sky, as the V10's.
+OpeningRun flyOpening(const OpeningCase& o, RawGnssShadow::Config cfg)
+{
+    double lat, lon, h;
+    ecef_to_geo(kGoldenRmRx, &lat, &lon, &h);
+    double r0[3];
+    geo_to_ecef(lat, lon, h, r0);
+    const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+    auto nedToEcefVec = [&](const double n[3], double out[3]) {
+        const double e[3] = {n[1], n[0], -n[2]};
+        out[0] = -so * e[0] - sl * co * e[1] + cl * co * e[2];
+        out[1] = co * e[0] - sl * so * e[1] + cl * so * e[2];
+        out[2] = cl * e[1] + sl * e[2];
+    };
+    cfg.descent_imu_free = true;
+    cfg.meas.troposphere = false;
+    RawGnssShadow sh(cfg);
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    SynthSky sky(cfg.meas);
+    sh.onSeed(padSeed(kT0, lat, lon, h));
+    const double tow0 = goldenEpochs()[0].epoch.tow_s;
+    const double t_fall = 6.0, t_call = 6.1, dt = 0.002;
+    double p_ned[3] = {}, v_ned[3] = {};
+    std::vector<TimedRawEpoch> due;
+    int next_epoch = 10;   // tenths of a second
+    OpeningRun run;
+    for (double t = dt; t <= o.t_end + 1e-9; t += dt)
+    {
+        double a_n[3] = {0.0, 0.0, 0.0};
+        if (t > t_fall && t <= o.t_dep && v_ned[2] < o.v0)
+            a_n[2] = std::min(kG, (o.v0 - v_ned[2]) / dt);
+        else if (t > o.t_dep && t <= o.t_dep + o.t_open)
+        {
+            a_n[2] = (7.0 - o.v0) / o.t_open;
+            a_n[0] = 3.0 / o.t_open;
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            p_ned[i] += v_ned[i] * dt + 0.5 * a_n[i] * dt * dt;
+            v_ned[i] += a_n[i] * dt;
+        }
+        const int64_t t64 = kT0 + static_cast<int64_t>(std::llround(t * 1e6));
+        ShadowImu s{};
+        s.time_us = static_cast<uint32_t>(t64);
+        s.acc[0] = static_cast<float>(a_n[0]);   // body = NED (level): f = a - g
+        s.acc[1] = static_cast<float>(a_n[1]);
+        s.acc[2] = static_cast<float>(a_n[2] - kG);
+        s.flags = t < t_fall ? gnss_raw::kShadowLevel
+                             : (t >= t_call ? gnss_raw::kShadowInFlight | gnss_raw::kShadowApogee
+                                            : gnss_raw::kShadowInFlight);
+        const long step = std::lround(t / dt);
+        if (o.baro && step % 50 == 0)
+            sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(t64), static_cast<float>(-p_ned[2])});
+        sh.onImu(s, t64);
+        if (t + 1e-9 >= next_epoch * 0.1)
+        {
+            double dr[3], r[3], v_e[3];
+            nedToEcefVec(p_ned, dr);
+            double v_built[3] = {v_ned[0], v_ned[1], v_ned[2]};
+            if (o.stale_from_s >= 0.0 && t >= o.stale_from_s && t < o.stale_from_s + o.stale_s)
+                v_built[2] += o.stale_dv_down;
+            nedToEcefVec(v_built, v_e);
+            for (int i = 0; i < 3; ++i)
+                r[i] = r0[i] + dr[i];
+            TimedRawEpoch e;
+            e.epoch = sky.epoch(tow0 + next_epoch * 0.1, r, v_e);
+            e.mcu_us = t64;
+            e.gps_week = kGoldenWeek;
+            due.push_back(e);
+            next_epoch++;
+        }
+        while (!due.empty() && t64 - due.front().mcu_us >= 200000)
+        {
+            sh.onEpoch(due.front());
+            due.erase(due.begin());
+        }
+        if (sh.running() && t > (o.stale_from_s >= 0.0 ? o.stale_from_s : o.t_dep))
+        {
+            const float* v = sh.filter().velNed();
+            const double err = std::sqrt((v[0] - v_ned[0]) * (v[0] - v_ned[0]) + (v[1] - v_ned[1]) * (v[1] - v_ned[1]) +
+                                         (v[2] - v_ned[2]) * (v[2] - v_ned[2]));
+            if (err >= 2.0)
+                run.catch_s = -1.0;
+            else if (run.catch_s < 0.0)
+                run.catch_s = t - (o.t_dep + o.t_open);
+            if (t > o.t_dep + 3.0 && err > run.err_max_late)
+                run.err_max_late = err;
+            if (err > run.err_max_event)
+                run.err_max_event = err;
+            run.err_end = err;
+        }
+    }
+    run.st = sh.stats();
+    return run;
+}
+
+}  // namespace
+
+TEST(RawGnssShadow, AChutesOpeningInTheImuFreeDescent)
+{
+    // A main's opening, v0 to 7 m/s down and 3 m/s north, 34 s after launch
+    // (the barometer's port hold over), from about 2 g to 10 g, with the
+    // barometer at the true height and without one, up to about 12 g. Before
+    // vert_imu_free_release_s (0): with the barometer the latch lets go by
+    // itself; without one, from 6.8 g on, GNSS stays out and the error stays
+    // (40-92 m/s). With it (1 s, the gnss-sdr-dev image's): without the
+    // barometer GNSS is back within about a second of the opening's end, and
+    // nothing changes where the latch never held or the barometer judged.
+    RawGnssShadow::Config before = primaryCfg();
+    RawGnssShadow::Config after = primaryCfg();
+    after.vert_imu_free_release_s = 1.0;
+    for (const bool baro : {true, false})
+        for (const auto& c : {std::make_pair(25.0, 1.0), std::make_pair(40.0, 0.8), std::make_pair(50.0, 0.8),
+                              std::make_pair(60.0, 0.8), std::make_pair(80.0, 0.75), std::make_pair(100.0, 0.8)})
+        {
+            OpeningCase o;
+            o.v0 = c.first;
+            o.t_open = c.second;
+            o.baro = baro;
+            const OpeningRun b = flyOpening(o, before);
+            const OpeningRun a = flyOpening(o, after);
+            const double g = (c.first - 7.0) / c.second / kG;
+            std::printf("opening %.0f->7 m/s in %.2f s (%.1f g), baro %d: before caught %.2f s after (end %.2f m/s, "
+                        "latched %u, IMU-free exits %u); after %.2f s (end %.2f, latched %u, released %u, exits %u)\n",
+                        c.first, c.second, g, baro ? 1 : 0, b.catch_s, b.err_end, b.st.vert_latched,
+                        b.st.imu_free_exits, a.catch_s, a.err_end, a.st.vert_latched, a.st.vert_imu_free_releases,
+                        a.st.imu_free_exits);
+            ASSERT_GE(a.catch_s, 0.0);
+            // where the release acts: back within a second or so. With the
+            // barometer it is the barometer's time, as before (1-3.4 s, and
+            // not the same on every platform: the synthetic sky's noise is
+            // the standard library's normal distribution)
+            if (!baro)
+                EXPECT_LE(a.catch_s, 1.5);
+            EXPECT_LT(a.err_end, 0.5);
+            EXPECT_EQ(a.st.imu_free_exits, 0u);
+            if (baro || b.st.vert_dropped == 0)
+            {
+                // the barometer judges, or the latch never held: as before
+                EXPECT_EQ(a.st.vert_imu_free_releases, 0u);
+                EXPECT_EQ(a.catch_s, b.catch_s);
+                EXPECT_EQ(a.st.epochs_applied, b.st.epochs_applied);
+            }
+            else
+            {
+                EXPECT_LT(b.catch_s, 0.0);            // before: never back
+                EXPECT_GT(b.err_end, 30.0);
+                EXPECT_EQ(a.st.vert_imu_free_releases, 1u);
+            }
+        }
+}
+
+// ── The vertical check's coast release (#1706, its own switch since #1767) ──
+
+namespace
+{
+
+struct CoastCase
+{
+    double accel_scale = 1.12;  // the IMU's specific force in the boost, this much high
+    double boost_mps2 = 40.0;   // up, for burn_s
+    double burn_s = 5.0;
+    double gnss_back_s = 2.5;   // after burnout: GNSS lost from ignition to here
+    double t_end_after_bo = 17.0;
+    // a reboot in the coast: the filter restored this long after burnout from
+    // a velocity restore_stale_s old (the snapshot's, as main.cpp seeds it)
+    double restore_after_bo = -1.0;
+    double restore_stale_s = 3.0;
+    // on the pad: from pad_dv_from_s to the launch, each epoch's vertical
+    // pad_dv_mps off (a receiver coherently wrong while the rocket stands)
+    double pad_dv_mps = 0.0;
+    double pad_dv_from_s = 2.0;
+    double t_launch = 6.0;
+    double t_end = -1.0;        // the run's end (s), if not t_end_after_bo past burnout
+    bool baro = false;          // a barometer at the true height, ten a second (below its range's floor)
+    // a stale receiver: from stale_from_s for stale_s, each epoch's vertical stale_dv_mps off (coherent)
+    double stale_from_s = -1.0;
+    double stale_s = 0.0;
+    double stale_dv_mps = 0.0;
+    // a receiver still settling when GNSS is back: each epoch's vertical
+    // alternately jitter_mps off either way, for jitter_s after it is back
+    double jitter_mps = 0.0;
+    double jitter_s = 0.0;
+};
+
+struct CoastRun
+{
+    RawGnssShadow::Stats st;
+    double err_at_back = 0.0;   // the filter's vertical velocity error when GNSS came back
+    double err_end = 0.0;       //   and at the end
+    double back_s = -1.0;       // after GNSS came back: the vertical within 1 m/s from here on (-1: never)
+    double restored_at = -1.0;  // the run's time of the restore (-1: none)
+    double release_after_bo = -1.0;   // the coast release's time after burnout (none: release_seen false)
+    bool release_seen = false;
+    double err_max_pad = 0.0;   // the largest vertical velocity error on the pad
+    double err_max_stale = 0.0; // the largest from stale_from_s to the end
+};
+
+// The pad to 6 s; a boost of boost_mps2 for burn_s with the IMU reading
+// accel_scale high and no GNSS from ignition; then a coast at g, still
+// climbing at the end (no apogee: never the IMU-free mode), with no barometer
+// (above its range). GNSS back gnss_back_s after burnout, ten epochs a second.
+CoastRun flyCoast(const CoastCase& o, RawGnssShadow::Config cfg)
+{
+    double lat, lon, h;
+    ecef_to_geo(kGoldenRmRx, &lat, &lon, &h);
+    double r0[3];
+    geo_to_ecef(lat, lon, h, r0);
+    const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+    auto nedToEcefVec = [&](const double n[3], double out[3]) {
+        const double e[3] = {n[1], n[0], -n[2]};
+        out[0] = -so * e[0] - sl * co * e[1] + cl * co * e[2];
+        out[1] = co * e[0] - sl * so * e[1] + cl * so * e[2];
+        out[2] = cl * e[1] + sl * e[2];
+    };
+    cfg.meas.troposphere = false;
+    auto make = [&]() {
+        auto p = std::make_unique<RawGnssShadow>(cfg);
+        for (int i = 0; i < kGoldenRmEphN; ++i)
+            p->onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+        return p;
+    };
+    std::unique_ptr<RawGnssShadow> shp = make();
+    SynthSky sky(cfg.meas);
+    shp->onSeed(padSeed(kT0, lat, lon, h));
+    const double tow0 = goldenEpochs()[0].epoch.tow_s;
+    const double t_launch = o.t_launch, t_bo = t_launch + o.burn_s, dt = 0.002;
+    const double t_restore = o.restore_after_bo >= 0.0 ? t_bo + o.restore_after_bo : 1.0e9;
+    const double t_back = o.restore_after_bo >= 0.0 ? t_restore : t_bo + o.gnss_back_s;
+    const double t_end = o.t_end > 0.0 ? o.t_end : t_bo + o.t_end_after_bo;
+    double p_ned[3] = {}, v_ned[3] = {};
+    std::vector<TimedRawEpoch> due;
+    int next_epoch = 1;
+    CoastRun run;
+    bool noted_back = false;
+    for (double t = dt; t <= t_end + 1e-9; t += dt)
+    {
+        double a_n[3] = {0.0, 0.0, 0.0};
+        double scale = 1.0;
+        if (t > t_launch && t <= t_bo)
+        {
+            a_n[2] = -o.boost_mps2;
+            scale = o.accel_scale;
+        }
+        else if (t > t_bo)
+            a_n[2] = kG;   // the coast: free fall
+        for (int i = 0; i < 3; ++i)
+        {
+            p_ned[i] += v_ned[i] * dt + 0.5 * a_n[i] * dt * dt;
+            v_ned[i] += a_n[i] * dt;
+        }
+        const int64_t t64 = kT0 + static_cast<int64_t>(std::llround(t * 1e6));
+        if (t >= t_restore && run.restored_at < 0.0)
+        {
+            // the reboot: a new filter, restored in flight from a stale velocity
+            double dr[3], r[3], la, lo, hh;
+            nedToEcefVec(p_ned, dr);
+            for (int i = 0; i < 3; ++i)
+                r[i] = r0[i] + dr[i];
+            ecef_to_geo(r, &la, &lo, &hh);
+            ShadowSeed seed{};
+            seed.time_us = static_cast<uint32_t>(t64);
+            seed.lla[0] = la;
+            seed.lla[1] = lo;
+            seed.lla[2] = hh;
+            seed.vel_ned[2] = static_cast<float>(v_ned[2] - kG * o.restore_stale_s);   // the climb's, that old
+            seed.quat[0] = 1.0f;
+            seed.restore = 1;
+            shp = make();
+            shp->onSeed(seed);
+            run.restored_at = t;
+        }
+        RawGnssShadow& sh = *shp;
+        // half a sample off the epochs' steps, so "fused within the window" is
+        // the window's doing and not the same step's
+        if (o.baro && std::lround(t / dt) % 50 == 25)
+            sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(t64), static_cast<float>(-p_ned[2])});
+        ShadowImu s{};
+        s.time_us = static_cast<uint32_t>(t64);
+        s.acc[2] = static_cast<float>((a_n[2] - kG) * scale);   // body = NED (level): f = a - g
+        s.flags = t < t_launch ? gnss_raw::kShadowLevel : gnss_raw::kShadowInFlight;
+        sh.onImu(s, t64);
+        if (t + 1e-9 >= next_epoch * 0.1)
+        {
+            const bool lost = o.restore_after_bo < 0.0 && t >= t_launch && t < t_back;
+            if (!lost)
+            {
+                double dr[3], r[3], v_e[3];
+                nedToEcefVec(p_ned, dr);
+                double v_built[3] = {v_ned[0], v_ned[1], v_ned[2]};
+                if (o.jitter_mps > 0.0 && t >= t_back && t < t_back + o.jitter_s)
+                    v_built[2] += (next_epoch % 2 ? o.jitter_mps : -o.jitter_mps);
+                if (o.pad_dv_mps != 0.0 && t >= o.pad_dv_from_s && t < t_launch)
+                    v_built[2] += o.pad_dv_mps;
+                if (o.stale_from_s >= 0.0 && t >= o.stale_from_s && t < o.stale_from_s + o.stale_s)
+                    v_built[2] += o.stale_dv_mps;
+                nedToEcefVec(v_built, v_e);
+                for (int i = 0; i < 3; ++i)
+                    r[i] = r0[i] + dr[i];
+                TimedRawEpoch e;
+                e.epoch = sky.epoch(tow0 + next_epoch * 0.1, r, v_e);
+                e.mcu_us = t64;
+                e.gps_week = kGoldenWeek;
+                due.push_back(e);
+            }
+            next_epoch++;
+        }
+        while (!due.empty() && t64 - due.front().mcu_us >= 200000)
+        {
+            sh.onEpoch(due.front());
+            due.erase(due.begin());
+        }
+        if (!run.release_seen && sh.stats().vert_coast_releases > 0)
+        {
+            run.release_seen = true;
+            run.release_after_bo = t - t_bo;
+        }
+        if (sh.running() && t < t_launch)
+            run.err_max_pad = std::max(run.err_max_pad, static_cast<double>(std::fabs(sh.filter().velNed()[2] - v_ned[2])));
+        if (sh.running() && o.stale_from_s >= 0.0 && t >= o.stale_from_s)
+            run.err_max_stale = std::max(run.err_max_stale, static_cast<double>(std::fabs(sh.filter().velNed()[2] - v_ned[2])));
+        if (sh.running() && t >= t_back + 0.25)
+        {
+            const double err = std::fabs(sh.filter().velNed()[2] - v_ned[2]);
+            if (!noted_back)
+            {
+                run.err_at_back = err;
+                noted_back = true;
+            }
+            if (err >= 1.0)
+                run.back_s = -1.0;
+            else if (run.back_s < 0.0)
+                run.back_s = t - t_back;
+            run.err_end = err;
+        }
+    }
+    run.st = shp->stats();
+    return run;
+}
+
+RawGnssShadow::Config safeguarded(int receiver)
+{
+    RawGnssShadow::Config c = primaryCfg();
+    if (receiver == 0) gnss_raw::applyMosaicFlightSafeguards(c);
+    if (receiver == 1) gnss_raw::applySdrFlightSafeguards(c);
+    if (receiver == 2) gnss_raw::applyPx1105rFlightSafeguards(c);
+    return c;
+}
+
+}  // namespace
+
+// #1767: a boost that leaves the IMU's vertical over the vertical check's
+// 20 m/s off, GNSS lost from ignition, a coast above the barometer's range.
+// Every receiver's flight safeguards let the latch go once past the boost and
+// take GNSS's vertical; before #1767 the mosaic's (the coast release behind
+// the IMU-free release's switch, which its set leaves off) held GNSS out to
+// the end of the run.
+TEST(RawGnssShadow, TheCoastReleaseLetsGoOnEveryReceiver)
+{
+    const char* names[] = {"mosaic-G5", "gnss-sdr-dev", "PX1105R"};
+    for (int rx = 0; rx < 3; ++rx)
+    {
+        const CoastRun a = flyCoast(CoastCase{}, safeguarded(rx));
+        std::printf("coast, %s: %.1f m/s off when GNSS came back, latched %u, coast releases %u; within 1 m/s "
+                    "%.2f s after, %.2f m/s at the end\n",
+                    names[rx], a.err_at_back, a.st.vert_latched, a.st.vert_coast_releases, a.back_s, a.err_end);
+        EXPECT_GT(a.err_at_back, 20.0) << names[rx];          // the check latched it
+        EXPECT_GT(a.st.vert_latched, 0u) << names[rx];
+        EXPECT_EQ(a.st.vert_coast_releases, 1u) << names[rx];
+        EXPECT_EQ(a.st.vert_imu_free_releases, 0u) << names[rx];
+        EXPECT_GE(a.back_s, 5.0) << names[rx];                // not before the 5 s hold
+        EXPECT_LT(a.back_s, 9.0) << names[rx];
+        EXPECT_LT(a.err_end, 1.0) << names[rx];
+    }
+    // before #1767: the mosaic's set with the coast release off
+    RawGnssShadow::Config before = safeguarded(0);
+    before.vert_coast_release_s = 0.0;
+    const CoastRun b = flyCoast(CoastCase{}, before);
+    std::printf("coast, mosaic-G5 before #1767: latched %u, releases %u, %.1f m/s at the end\n", b.st.vert_latched,
+                b.st.vert_coast_releases, b.err_end);
+    EXPECT_GT(b.st.vert_latched, 0u);
+    EXPECT_EQ(b.st.vert_coast_releases, 0u);
+    EXPECT_LT(b.back_s, 0.0);
+    EXPECT_GT(b.err_end, 20.0);
+}
+
+// #1767: a reboot in the coast above the barometer's range, the filter
+// restored from the snapshot's velocity 3 s stale (about 29 m/s off on a
+// coast at g): the first epochs latch the check. Every receiver's safeguards
+// let it go once held; before #1767 the mosaic's held GNSS out.
+TEST(RawGnssShadow, TheCoastReleaseLetsGoAfterARestoreOnEveryReceiver)
+{
+    CoastCase o;
+    o.accel_scale = 1.0;
+    o.restore_after_bo = 3.0;
+    const char* names[] = {"mosaic-G5", "gnss-sdr-dev", "PX1105R"};
+    for (int rx = 0; rx < 3; ++rx)
+    {
+        const CoastRun a = flyCoast(o, safeguarded(rx));
+        std::printf("restore, %s: %.1f m/s off after it, latched %u, coast releases %u; within 1 m/s %.2f s after, "
+                    "%.2f m/s at the end\n",
+                    names[rx], a.err_at_back, a.st.vert_latched, a.st.vert_coast_releases, a.back_s, a.err_end);
+        ASSERT_GE(a.restored_at, 0.0);
+        EXPECT_GT(a.err_at_back, 20.0) << names[rx];
+        EXPECT_GT(a.st.vert_latched, 0u) << names[rx];
+        EXPECT_EQ(a.st.vert_coast_releases, 1u) << names[rx];
+        EXPECT_GE(a.back_s, 4.5) << names[rx];
+        EXPECT_LT(a.back_s, 9.0) << names[rx];
+        EXPECT_LT(a.err_end, 1.0) << names[rx];
+    }
+    RawGnssShadow::Config before = safeguarded(0);
+    before.vert_coast_release_s = 0.0;
+    const CoastRun b = flyCoast(o, before);
+    std::printf("restore, mosaic-G5 before #1767: latched %u, releases %u, %.1f m/s at the end\n", b.st.vert_latched,
+                b.st.vert_coast_releases, b.err_end);
+    EXPECT_GT(b.st.vert_latched, 0u);
+    EXPECT_EQ(b.st.vert_coast_releases, 0u);
+    EXPECT_LT(b.back_s, 0.0);
+    EXPECT_GT(b.err_end, 20.0);
+}
+
+// The coast release waits for the boost to end (#1706; pinned with #1767): a
+// long burn with the IMU high and GNSS lost from ignition, back 6 s before
+// burnout, latches the check under thrust; the release still waits until
+// boost_screen_window_s past burnout -- never a fit taken from under thrust.
+// The limit of the rule: "past the boost" is the IMU under boost_screen_g
+// (2 g) for that long, so a burn the IMU reads under 2 g is not told from a
+// coast; this burn reads 4.1 g.
+TEST(RawGnssShadow, TheCoastReleaseNeverActsUnderThrust)
+{
+    CoastCase o;
+    o.burn_s = 12.0;
+    o.boost_mps2 = 30.0;
+    o.gnss_back_s = -6.0;   // lost from ignition, back 6 s before burnout: under thrust
+    o.t_end_after_bo = 12.0;
+    const CoastRun a = flyCoast(o, safeguarded(0));
+    std::printf("long burn, GNSS back under thrust: latched %u, coast releases %u, %.2f s after burnout\n",
+                a.st.vert_latched, a.st.vert_coast_releases, a.release_after_bo);
+    ASSERT_GT(a.st.vert_latched, 0u);
+    ASSERT_EQ(a.st.vert_coast_releases, 1u);
+    EXPECT_GE(a.release_after_bo, safeguarded(0).boost_screen_window_s);
+    EXPECT_LT(a.err_end, 1.0);
+}
+
+// And for fits steady to 1 m/s (kVertCoastSteadyMps), not the latch's 5 m/s:
+// a receiver whose vertical still jumps 2 m/s each way when it is back is not
+// taken for a steady one; the release waits until it settles.
+TEST(RawGnssShadow, TheCoastReleaseWaitsForASettledReceiver)
+{
+    CoastCase o;
+    o.jitter_mps = 2.0;
+    o.jitter_s = 8.0;
+    // the Doppler change check off: it would hold some of the jumping epochs,
+    // and what reaches the vertical check then depends on which -- this is
+    // the coast release's own steadiness rule
+    RawGnssShadow::Config c = safeguarded(0);
+    c.dv_check = RawGnssShadow::kDvOff;
+    const CoastRun a = flyCoast(o, c);
+    std::printf("settling receiver: coast releases %u, %.2f s after burnout (settled %.2f s after)\n",
+                a.st.vert_coast_releases, a.release_after_bo, o.gnss_back_s + o.jitter_s);
+    ASSERT_EQ(a.st.vert_coast_releases, 1u);
+    EXPECT_GE(a.release_after_bo, o.gnss_back_s + o.jitter_s);
+    EXPECT_LT(a.err_end, 1.0);
+}
+
+// The harness itself: the same coast with the IMU right never latches.
+TEST(RawGnssShadow, TheCoastHarnessNeverLatchesWithTheImuRight)
+{
+    CoastCase o;
+    o.accel_scale = 1.0;
+    const CoastRun a = flyCoast(o, safeguarded(0));
+    EXPECT_EQ(a.st.vert_latched, 0u);
+    EXPECT_EQ(a.st.vert_coast_releases, 0u);
+    EXPECT_LT(a.err_end, 1.0);
+}
+
+// Never on the pad (#1767 review): the filter's start leaves no boost seen, so
+// "past the boost" holds on the pad; a receiver coherently 25 m/s off in the
+// vertical there, with no barometer, latched the check and every receiver's
+// set took its velocity. In flight only, now: the latch holds, the filter
+// stays right.
+TEST(RawGnssShadow, TheCoastReleaseNeverActsOnThePad)
+{
+    CoastCase o;
+    o.accel_scale = 1.0;
+    o.pad_dv_mps = 25.0;
+    o.pad_dv_from_s = 2.0;
+    o.t_launch = 40.0;   // never launched in the run
+    o.t_end = 30.0;
+    const char* names[] = {"mosaic-G5", "gnss-sdr-dev", "PX1105R"};
+    for (int rx = 0; rx < 3; ++rx)
+    {
+        const CoastRun a = flyCoast(o, safeguarded(rx));
+        std::printf("pad, %s: latched %u, coast releases %u, the vertical at most %.2f m/s off\n", names[rx],
+                    a.st.vert_latched, a.st.vert_coast_releases, a.err_max_pad);
+        EXPECT_GT(a.st.vert_latched, 0u) << names[rx];
+        EXPECT_EQ(a.st.vert_coast_releases, 0u) << names[rx];
+        EXPECT_LT(a.err_max_pad, 1.0) << names[rx];
+    }
+}
+
+// Where a barometer is fused it judges (as in the IMU-free descent): a
+// receiver coherently 30 m/s off for 15 s late in the flight, the barometer
+// fused (30 s past launch: the port hold over), is held out and never taken;
+// the filter stays on the barometer's side.
+TEST(RawGnssShadow, TheCoastReleaseStandsAsideWhereTheBarometerIsFused)
+{
+    CoastCase o;
+    o.accel_scale = 1.0;
+    o.baro = true;
+    o.t_end = 60.0;
+    o.stale_from_s = 40.0;
+    o.stale_s = 15.0;
+    o.stale_dv_mps = 30.0;
+    const char* names[] = {"mosaic-G5", "gnss-sdr-dev", "PX1105R"};
+    for (int rx = 0; rx < 3; ++rx)
+    {
+        // the Doppler change check off: it holds a step this size itself; the
+        // vertical check and its release are what this pins
+        RawGnssShadow::Config c = safeguarded(rx);
+        c.dv_check = RawGnssShadow::kDvOff;
+        const CoastRun a = flyCoast(o, c);
+        std::printf("baro fused, stale receiver, %s: latched %u, coast releases %u, the vertical at most %.2f m/s "
+                    "off\n", names[rx], a.st.vert_latched, a.st.vert_coast_releases, a.err_max_stale);
+        EXPECT_GT(a.st.vert_latched, 0u) << names[rx];
+        EXPECT_EQ(a.st.vert_coast_releases, 0u) << names[rx];
+        EXPECT_LT(a.err_max_stale, 5.0) << names[rx];
+    }
+}
+
+// The mosaic's descent as it was (#1767 review): once its IMU-free descent
+// has begun the coast release does not act for it (the descent release is
+// not verified on its data). With no barometer, a stale receiver before a
+// main's opening and a hard opening run exactly as with the coast release
+// off -- the release would take the stale velocity in some runs.
+TEST(RawGnssShadow, TheMosaicsDescentIsAsItWas)
+{
+    RawGnssShadow::Config off = safeguarded(0);
+    off.vert_coast_release_s = 0.0;
+    OpeningCase stale;
+    stale.baro = false;
+    stale.stale_from_s = 30.0;
+    stale.stale_s = 8.0;
+    stale.stale_dv_down = 30.0;
+    OpeningCase hard;
+    hard.baro = false;
+    hard.v0 = 60.0;
+    hard.t_open = 0.8;
+    for (const OpeningCase& o : {stale, hard})
+    {
+        const OpeningRun a = flyOpening(o, safeguarded(0));
+        const OpeningRun b = flyOpening(o, off);
+        EXPECT_EQ(a.st.vert_coast_releases, 0u);
+        EXPECT_EQ(a.st.vert_imu_free_releases, 0u);
+        EXPECT_EQ(a.st.epochs_applied, b.st.epochs_applied);
+        EXPECT_EQ(a.err_end, b.err_end);
+        EXPECT_EQ(a.catch_s, b.catch_s);
+    }
+}
+
+TEST(RawGnssShadow, AStaleReceiverInTheImuFreeDescentIsStillKeptOut)
+{
+    // A receiver that hands over Dopplers 30 m/s off for 0.3 s (three epochs,
+    // coherent, as one that lost its loops): dropped and latched as before,
+    // with and without the barometer, the latch released by the first good
+    // fit, the velocity never moved. For 3 s with the barometer fused: the
+    // barometer holds the filter and the latch stays, as before. For 3 s with
+    // no barometer the mode has nothing else to go by and takes GNSS after
+    // the release's second (vert_imu_free_release_s): the trade it makes.
+    RawGnssShadow::Config before = primaryCfg();
+    RawGnssShadow::Config after = primaryCfg();
+    after.vert_imu_free_release_s = 1.0;
+    for (const bool baro : {true, false})
+        for (const double secs : {0.3, 3.0})
+        {
+            OpeningCase o;
+            o.baro = baro;
+            o.t_dep = 1.0e9;            // no opening: a steady 25 m/s down
+            o.stale_from_s = 40.0;
+            o.stale_s = secs;
+            o.stale_dv_down = 30.0;
+            const OpeningRun b = flyOpening(o, before);
+            const OpeningRun a = flyOpening(o, after);
+            std::printf("stale %.1f s, baro %d: before the velocity at most %.2f m/s off (dropped %u, latched %u); after "
+                        "%.2f (dropped %u, latched %u, released %u)\n",
+                        secs, baro ? 1 : 0, b.err_max_event, b.st.vert_dropped, b.st.vert_latched, a.err_max_event,
+                        a.st.vert_dropped, a.st.vert_latched, a.st.vert_imu_free_releases);
+            EXPECT_GE(a.st.vert_dropped, 1u);
+            EXPECT_LT(b.err_max_event, 1.0);           // before: kept out, the velocity held
+            if (baro || secs < 1.0)
+            {
+                EXPECT_EQ(a.st.vert_imu_free_releases, 0u);
+                EXPECT_EQ(a.err_max_event, b.err_max_event);
+                EXPECT_EQ(a.st.epochs_applied, b.st.epochs_applied);
+            }
+            else
+            {
+                // no barometer and 3 s of it: taken after the release's second, and left again when it ends
+                EXPECT_GE(a.st.vert_imu_free_releases, 1u);
+                EXPECT_LT(a.err_end, 0.5);
+            }
+        }
+}
+
+
+// ── Roll control after a reboot in the boost (#1769) ──
+
+namespace
+{
+
+// main.cpp's restore hold (flight_computer/main/restore_control_policy.h):
+// the fins neutral past the 500 ms settle until the filter's velocity is
+// trusted, by the EKF row's own EKF_VEL_VAR_OK.
+constexpr float kRestoreVarOk = 4.0f;          // config::EKF_VEL_VAR_OK
+constexpr double kRestorePosSigmaM = 100.0;    // config::RAW_RESTORE_POS_SIGMA_M
+constexpr double kRestoreVelSigmaMps = 20.0;   // config::RAW_RESTORE_VEL_SIGMA_MPS
+constexpr double kRestoreAttSigmaDeg = 15.0;   // config::RAW_RESTORE_ATT_SIGMA_DEG
+
+// The gain schedule's scale at a speed: TR_ServoControl::applyGainSchedule
+// with config.h's V_REF 50 and V_MIN 25, capped at 3 (measured on the real
+// controller in test_restore_control_policy.cpp).
+double scheduleScale(double v)
+{
+    const double r = 50.0 / std::max(std::fabs(v), 25.0);
+    return std::min(r * r, 3.0);
+}
+
+struct BoostRestoreCase
+{
+    double t_launch = 6.0;
+    double boost_mps2 = 40.0;       // up, for burn_s: 200 m/s at burnout
+    double burn_s = 5.0;
+    double restore_after_launch_s = 5.0;   // the reboot's restore: at burnout (the review's first case)
+    double gap_s = 3.0;             // the snapshot that old: 80 m/s against 200
+    double gnss_back_s = 4.0;       // after the restore: the receiver's velocity back (< 0: never)
+    double t_end_after_restore = 14.0;
+};
+
+struct BoostRestoreRun
+{
+    double restored_at = -1.0;
+    double release_s = -1.0;            // after the restore: the hold's release (-1: never)
+    double err_at_release = -1.0;       // |filter speed - true| there
+    double err_max_after = 0.0;         //   and the largest from then on
+    double gain_lo_after = 1e9, gain_hi_after = 0.0;   // the scheduled gain over the true speed's, from then on
+    double gain_hi_before_fix = 0.0;    // the old rule's: from the settle, on any healthy state
+    double gain_hi_before_fix_s = -1.0;
+    uint32_t baro_fused = 0;
+    double vert_trusted_s = -1.0;       // after the restore: the vertical variance alone first under the bound
+    double vd_err_max_from_6s = 0.0;    // the largest climb-rate error from 6 s after the restore on
+};
+
+// The pad to t_launch (GNSS, a barometer at the true height ten a second);
+// a boost of boost_mps2 with drag (16 m/s^2 at 200 m/s, the review's harness)
+// and GNSS lost from ignition; at restore_after_launch_s a reboot: a new
+// filter restored from the snapshot gap_s old, its height the barometer's
+// now (as main.cpp rebases it); a coast with drag; GNSS back gnss_back_s
+// after the restore. Body = NED, level, as flyCoast.
+BoostRestoreRun flyBoostRestore(const BoostRestoreCase& o, RawGnssShadow::Config cfg)
+{
+    double lat, lon, h;
+    ecef_to_geo(kGoldenRmRx, &lat, &lon, &h);
+    double r0[3];
+    geo_to_ecef(lat, lon, h, r0);
+    const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+    auto nedToEcefVec = [&](const double n[3], double out[3]) {
+        const double e[3] = {n[1], n[0], -n[2]};
+        out[0] = -so * e[0] - sl * co * e[1] + cl * co * e[2];
+        out[1] = co * e[0] - sl * so * e[1] + cl * so * e[2];
+        out[2] = cl * e[1] + sl * e[2];
+    };
+    cfg.meas.troposphere = false;
+    cfg.restore_pos_sigma_m = kRestorePosSigmaM;
+    cfg.restore_vel_sigma_mps = kRestoreVelSigmaMps;
+    cfg.restore_att_sigma_deg = kRestoreAttSigmaDeg;
+    cfg.restore_seed_bias = true;
+    auto make = [&]() {
+        auto p = std::make_unique<RawGnssShadow>(cfg);
+        for (int i = 0; i < kGoldenRmEphN; ++i)
+            p->onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+        return p;
+    };
+    std::unique_ptr<RawGnssShadow> shp = make();
+    SynthSky sky(cfg.meas);
+    shp->onSeed(padSeed(kT0, lat, lon, h));
+    const double tow0 = goldenEpochs()[0].epoch.tow_s;
+    const double dt = 0.002, t_launch = o.t_launch, t_bo = t_launch + o.burn_s;
+    const double t_restore = t_launch + o.restore_after_launch_s;
+    const double t_back = o.gnss_back_s >= 0.0 ? t_restore + o.gnss_back_s : 1.0e9;
+    const double t_end = t_restore + o.t_end_after_restore;
+    const int gap_steps = static_cast<int>(std::lround(o.gap_s / dt));
+    double p_ned[3] = {}, v_ned[3] = {};
+    std::vector<double> hist_vd, hist_pd;   // the truth each step: the snapshot's, gap_s back
+    std::vector<TimedRawEpoch> due;
+    int next_epoch = 1;
+    BoostRestoreRun run;
+    bool released = false;
+    for (double t = dt; t <= t_end + 1e-9; t += dt)
+    {
+        double a_n[3] = {0.0, 0.0, 0.0};
+        if (t > t_launch)
+        {
+            const double drag = 16.0 * (v_ned[2] / 200.0) * (v_ned[2] / 200.0);   // against the climb: down
+            a_n[2] = (t <= t_bo ? -o.boost_mps2 : kG) + (v_ned[2] < 0.0 ? drag : -drag);
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            p_ned[i] += v_ned[i] * dt + 0.5 * a_n[i] * dt * dt;
+            v_ned[i] += a_n[i] * dt;
+        }
+        hist_vd.push_back(v_ned[2]);
+        hist_pd.push_back(p_ned[2]);
+        const int64_t t64 = kT0 + static_cast<int64_t>(std::llround(t * 1e6));
+        if (t >= t_restore && run.restored_at < 0.0)
+        {
+            // the reboot: a new filter, restored from the snapshot gap_s old
+            const size_t k = hist_vd.size() > static_cast<size_t>(gap_steps) ? hist_vd.size() - 1 - gap_steps : 0;
+            double dr[3], r[3], la, lo, hh;
+            nedToEcefVec(p_ned, dr);
+            for (int i = 0; i < 3; ++i)
+                r[i] = r0[i] + dr[i];
+            ecef_to_geo(r, &la, &lo, &hh);   // the barometer's height now (rebaseRestoreHeight)
+            ShadowSeed seed{};
+            seed.time_us = static_cast<uint32_t>(t64);
+            seed.lla[0] = la;
+            seed.lla[1] = lo;
+            seed.lla[2] = hh;
+            seed.vel_ned[2] = static_cast<float>(hist_vd[k]);
+            seed.quat[0] = 1.0f;
+            seed.restore = 1;
+            shp = make();
+            shp->onSeed(seed);
+            run.restored_at = t;
+        }
+        RawGnssShadow& sh = *shp;
+        if (std::lround(t / dt) % 50 == 25)
+            sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(t64), static_cast<float>(-p_ned[2])});
+        ShadowImu s{};
+        s.time_us = static_cast<uint32_t>(t64);
+        s.acc[2] = static_cast<float>(a_n[2] - kG);   // body = NED (level): f = a - g
+        s.flags = t < t_launch ? gnss_raw::kShadowLevel : gnss_raw::kShadowInFlight;
+        sh.onImu(s, t64);
+        if (t + 1e-9 >= next_epoch * 0.1)
+        {
+            const bool lost = t >= t_launch && t < t_back;
+            if (!lost)
+            {
+                double dr[3], r[3], v_e[3];
+                nedToEcefVec(p_ned, dr);
+                nedToEcefVec(v_ned, v_e);
+                for (int i = 0; i < 3; ++i)
+                    r[i] = r0[i] + dr[i];
+                TimedRawEpoch e;
+                e.epoch = sky.epoch(tow0 + next_epoch * 0.1, r, v_e);
+                e.mcu_us = t64;
+                e.gps_week = kGoldenWeek;
+                due.push_back(e);
+            }
+            next_epoch++;
+        }
+        while (!due.empty() && t64 - due.front().mcu_us >= 200000)
+        {
+            sh.onEpoch(due.front());
+            due.erase(due.begin());
+        }
+        if (run.restored_at < 0.0)
+            continue;
+
+        // what main.cpp reads: the published state, as RawNavAdapter answers it
+        gnss_raw::ShadowNav n{};
+        sh.navState(n);
+        bool healthy = n.running != 0;
+        for (int i = 0; i < 3; ++i)
+            healthy = healthy && std::isfinite(n.vel_ned[i]);
+        const float var_vel[3] = {n.var[3], n.var[4], n.var[5]};
+        const bool trusted = RestoreControlPolicy::velocityTrusted(healthy, var_vel, kRestoreVarOk);
+        const double since_ms = (t - run.restored_at) * 1000.0;
+        const double v_true = std::fabs(v_ned[2]);
+        const double v_filt = std::sqrt(double(n.vel_ned[0]) * n.vel_ned[0] + double(n.vel_ned[1]) * n.vel_ned[1] +
+                                        double(n.vel_ned[2]) * n.vel_ned[2]);
+        const double gain = scheduleScale(v_filt) / scheduleScale(v_true);
+        // before #1769: the settle, then the schedule on any healthy state
+        if (since_ms >= 500.0 && healthy && gain > run.gain_hi_before_fix)
+        {
+            run.gain_hi_before_fix = gain;
+            run.gain_hi_before_fix_s = t - run.restored_at;
+        }
+        if (!released && !RestoreControlPolicy::holdFins(static_cast<uint32_t>(since_ms), 500, true, trusted))
+        {
+            released = true;
+            run.release_s = t - run.restored_at;
+            run.err_at_release = std::fabs(v_filt - v_true);
+        }
+        if (run.vert_trusted_s < 0.0 && since_ms >= 500.0 && healthy && n.var[5] >= 0.0f &&
+            n.var[5] < kRestoreVarOk)
+            run.vert_trusted_s = t - run.restored_at;
+        if (t - run.restored_at >= 6.0)
+            run.vd_err_max_from_6s = std::max(run.vd_err_max_from_6s, std::fabs(double(n.vel_ned[2]) - v_ned[2]));
+        if (released && healthy)
+        {
+            run.err_max_after = std::max(run.err_max_after, std::fabs(v_filt - v_true));
+            run.gain_lo_after = std::min(run.gain_lo_after, gain);
+            run.gain_hi_after = std::max(run.gain_hi_after, gain);
+        }
+    }
+    run.baro_fused = shp->stats().baro_fused;
+    return run;
+}
+
+}  // namespace
+
+// #1769: the review's two cases, each with GNSS back 4 s after the restore:
+// a reboot at burnout, restored from a snapshot 3 s old (80 m/s against
+// 200); and one with 2 s of burn left, from a snapshot 2 s old (40 against
+// 120). Before the fix the schedule ran on the restored speed from the settle
+// on; now the fins hold neutral until the filter's velocity is trusted, and
+// from then on the gain is the true speed's. Every receiver's flight
+// safeguards.
+TEST(RawGnssShadow, TheRestoreHoldWaitsForATrustedSpeed)
+{
+    const char* names[] = {"mosaic-G5", "gnss-sdr-dev", "PX1105R"};
+    BoostRestoreCase in_burn;
+    in_burn.restore_after_launch_s = 3.0;
+    in_burn.gap_s = 2.0;
+    const BoostRestoreCase cases[] = {BoostRestoreCase{}, in_burn};
+    const char* case_names[] = {"at burnout", "2 s of burn left"};
+    for (int c = 0; c < 2; ++c)
+        for (int rx = 0; rx < 3; ++rx)
+        {
+            const BoostRestoreRun a = flyBoostRestore(cases[c], safeguarded(rx));
+            std::printf("boost restore %s, %s: before #1769 the gain up to %.1fx (%.1f s after); now held %.2f s, "
+                        "%.2f m/s off there, at most %.2f after, the gain %.3f-%.3fx\n",
+                        case_names[c], names[rx], a.gain_hi_before_fix, a.gain_hi_before_fix_s, a.release_s,
+                        a.err_at_release, a.err_max_after, a.gain_lo_after, a.gain_hi_after);
+            ASSERT_GE(a.restored_at, 0.0) << names[rx];
+            EXPECT_GT(a.gain_hi_before_fix, 3.0) << case_names[c] << ", " << names[rx];
+            ASSERT_GT(a.release_s, cases[c].gnss_back_s) << case_names[c] << ", " << names[rx]
+                                                         << ": not before GNSS is back";
+            EXPECT_LT(a.err_max_after, 3.0) << case_names[c] << ", " << names[rx];
+            EXPECT_GT(a.gain_lo_after, 0.9) << case_names[c] << ", " << names[rx];
+            EXPECT_LT(a.gain_hi_after, 1.1) << case_names[c] << ", " << names[rx];
+        }
+}
+
+// #1769: the same reboot with GNSS never back. On the barometer alone the
+// horizontal velocity stays the restore's 20 m/s unsure, and grows: the fins
+// hold neutral to the end. That is the worst-axis test's choice, not the
+// vertical's: here the barometer has the climb rate right again (under 1 m/s
+// off) well before the vertical variance falls under the bound, which it
+// does only late in the coast, and a flight that is not straight up has a
+// horizontal velocity the snapshot left as stale as its climb.
+TEST(RawGnssShadow, TheRestoreHoldHoldsOnTheBarometerAlone)
+{
+    BoostRestoreCase o;
+    o.gnss_back_s = -1.0;
+    const char* names[] = {"mosaic-G5", "gnss-sdr-dev", "PX1105R"};
+    for (int rx = 0; rx < 3; ++rx)
+    {
+        const BoostRestoreRun a = flyBoostRestore(o, safeguarded(rx));
+        std::printf("boost restore, no GNSS, %s: before #1769 the gain up to %.1fx; barometer samples fused %u; "
+                    "the climb rate within %.2f m/s from 6 s on, its variance under the bound %.2f s after; "
+                    "released %.2f s after\n",
+                    names[rx], a.gain_hi_before_fix, a.baro_fused, a.vd_err_max_from_6s, a.vert_trusted_s,
+                    a.release_s);
+        ASSERT_GE(a.restored_at, 0.0) << names[rx];
+        EXPECT_GT(a.gain_hi_before_fix, 10.0) << names[rx];
+        EXPECT_LT(a.release_s, 0.0) << names[rx];
+        // what the vertical alone would have done: right from 6 s, trusted only late in the coast (past 10 s)
+        EXPECT_LT(a.vd_err_max_from_6s, 1.0) << names[rx];
+        EXPECT_GT(a.vert_trusted_s, 10.0) << names[rx];
     }
 }

@@ -10,6 +10,9 @@
 #include <freertos/task.h>
 #include <esp_heap_caps.h>
 #include "ism6_whoami.h"
+#include "axis_sign.h"
+#include "sensor_bringup_retry.h"   // #1773: a bounded bring-up
+#include "sensor_core_prio.h"      // #1798: the sensor core's task priorities
 
 static const char* SC_TAG = "SENSORS";
 
@@ -152,6 +155,10 @@ static inline int16_t satSubI16(int16_t a, int16_t b)
     if (d < INT16_MIN) return INT16_MIN;
     return (int16_t)d;
 }
+// configureAxisSigns: a chip axis reversed, for a part on the back of the
+// board (axis_sign.h, host-tested)
+static inline int16_t signI16(int16_t v, int8_t s) { return axis_sign::i16(v, s); }
+static inline uint32_t signMmc18(uint32_t raw18, int8_t s) { return axis_sign::mmc18(raw18, s); }
 
 static inline void     delay_ms(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 
@@ -228,6 +235,92 @@ SensorCollector::SensorCollector(
         iis2mdc_bus = external_i2c_bus;
         iis2mdc_bus_external = true;
     }
+}
+
+// #1773: the I2C slot's magnetometer configured with the driver's defaults
+// -- 100 Hz on either part, the cadence the poll gate assumes. IIS2MDC:
+// continuous, high-resolution, offset cancel on, BDU on, DRDY pin off.
+// QMC5883P (#1312): normal mode, +/-8 G, set/reset on. Tried for 100 ms (a
+// NACK on a busy bus), once on a flight in progress (magOneTryThisBoot). A
+// part that answers but will not configure is no magnetometer, as one that
+// does not answer: it used to stop the boot here for good.
+bool SensorCollector::configureI2cMag()
+{
+    constexpr uint32_t kI2cMagConfigTimeoutMs = 100U;
+    uint32_t tries = 0;
+    if (SensorBringup::retryUntil([this] { return iis2mdc.configure() == MAG_DRIVER_OK; },
+                                  [] { delay_ms(20); }, [] { return (uint32_t)millis(); },
+                                  mag_one_try_ ? 0U : kI2cMagConfigTimeoutMs, tries))
+        return true;
+    ESP_LOGE(SC_TAG, "%s answered but its configuration FAILED (%lu tries) -- not used", magName(),
+             (unsigned long)tries);
+    return false;
+}
+
+// #1713: one try at the ISM6HG256's bring-up: its ID, then the whole
+// configuration. The driver's begin() turns the outputs and the FIFO off
+// first, so a try after a partial configuration starts from the same place.
+// Says why a try failed; begin() retries it for a bounded time.
+bool SensorCollector::bringUpIsm6(uint8_t& whoami)
+{
+    whoami = 0;
+    if (ism6hg256.ReadWhoAmI(&whoami) != TR_ISM6HG256_OK)
+    {
+        ESP_LOGW(SC_TAG, "ISM6HG256 WHOAMI read failed");
+        return false;
+    }
+    if (!ism6_whoami::supported(whoami))
+    {
+        ESP_LOGW(SC_TAG, "ISM6HG256 WHOAMI mismatch, got 0x%02X expected 0x%02X or 0x%02X",
+                 whoami, ism6_whoami::WHOAMI_ISM6HG256X, ism6_whoami::WHOAMI_ISM6HGK256X);
+        return false;
+    }
+    ESP_LOGI(SC_TAG, "IMU is an %s (WHOAMI 0x%02X)", ism6_whoami::part_name(whoami), whoami);
+
+    // Initialize and configure ISM6HG256 (low-g + high-g + gyro)
+    TR_ISM6HG256Status status = TR_ISM6HG256_OK;
+    status = (TR_ISM6HG256Status)(status | ism6hg256.begin());
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_X());
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_HG_X());
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_G());
+    // #1485: in FIFO mode INT1 carries the FIFO threshold instead (below).
+    if (!ism6_fifo_)
+    {
+        status = (TR_ISM6HG256Status)(status | ism6hg256.Route_DRDY_To_INT1());
+    }
+
+    // Apply configured update rate.
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
+    ism6_rate_applied_ = (status == TR_ISM6HG256_OK);
+
+    // Full-scale settings — from the ctor (config::ISM6_*_FS on the FC),
+    // the same constants the converter scale + snapshots read (#386).
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_FullScale(ism6_low_g_fs_g_));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_FullScale(ism6_high_g_fs_g_));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_FullScale(ism6_gyro_fs_dps_));
+
+    if (ism6_fifo_)
+    {
+        if (ism6_fifo_buf_ == nullptr)
+        {
+            ism6_fifo_buf_ = (uint8_t *)heap_caps_aligned_alloc(
+                4, ((ISM6_FIFO_MAX_WORDS * Ism6FifoDecoder::WORD_BYTES) + 3u) & ~3u,
+                MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        }
+        if (ism6_fifo_buf_ == nullptr) status = TR_ISM6HG256_ERROR;
+        if (ism6hg256.ReadOdrTrim(&ism6_odr_trim_) != TR_ISM6HG256_OK) ism6_odr_trim_ = 0;
+        status = (TR_ISM6HG256Status)(status | configureIsm6Fifo(ISM6HG256_UPDATE_RATE));
+        status = (TR_ISM6HG256Status)(status | ism6hg256.Route_FifoThreshold_To_INT1());
+    }
+
+    if (status != TR_ISM6HG256_OK)
+    {
+        ESP_LOGW(SC_TAG, "ISM6HG256 initialization/configuration failed");
+        return false;
+    }
+    return true;
 }
 
 void SensorCollector::begin(uint8_t imu_execution_core) 
@@ -522,18 +615,8 @@ void SensorCollector::begin(uint8_t imu_execution_core)
                      esp_err_to_name(bus_err));
             iis2mdc_bus = nullptr;
         }
-        else if (iis2mdc.begin(iis2mdc_bus, IIS2MDC_I2C_FREQ_HZ) == MAG_DRIVER_OK)
+        else if (iis2mdc.begin(iis2mdc_bus, IIS2MDC_I2C_FREQ_HZ) == MAG_DRIVER_OK && configureI2cMag())
         {
-            // Configure with the driver's defaults — 100 Hz on either part,
-            // the cadence the poll gate below assumes.  IIS2MDC: continuous,
-            // high-resolution, offset cancel on, BDU on, DRDY pin off.
-            // QMC5883P (#1312): normal mode, +/-8 G, set/reset on.
-            if (iis2mdc.configure() != MAG_DRIVER_OK)
-            {
-                ESP_LOGE(SC_TAG, "%s configuration failed, stopping.", magName());
-                while (1) { delay_ms(1000); }
-            }
-
             iis2mdc_active = true;
             ESP_LOGI(SC_TAG, "%s found and initialized (%s)", magName(), magConfigNote());
             ESP_LOGI(SC_TAG, "MMC5983MA path skipped — %s is the magnetometer on this "
@@ -565,16 +648,16 @@ void SensorCollector::begin(uint8_t imu_execution_core)
         {
             if (use_mmc5983ma)
             {
-                ESP_LOGI(SC_TAG, "%s not detected — falling back to MMC5983MA", magName());
+                ESP_LOGI(SC_TAG, "%s not detected or not configured — falling back to MMC5983MA", magName());
             }
             else
             {
-                ESP_LOGW(SC_TAG, "%s not detected and this board has no "
+                ESP_LOGW(SC_TAG, "%s not detected or not configured and this board has no "
                                  "MMC5983MA fallback — NO MAGNETOMETER", magName());
             }
             // Tear down the bus so the pins are released (on V7 this frees
             // shared pin 13 for SPI CS use). Never tear down a shared,
-            // app-owned bus — other devices (mini: INA230) live on it.
+            // app-owned bus — other devices live on it.
             if (!iis2mdc_bus_external)
             {
                 (void)i2c_del_master_bus(iis2mdc_bus);
@@ -591,164 +674,187 @@ void SensorCollector::begin(uint8_t imu_execution_core)
         gpio_set_level((gpio_num_t)(MMC5983MA_CS), 1);
         delay_ms(2);
 
-        while (!mmc5983ma.begin())
-        {
-            ESP_LOGW(SC_TAG, "MMC5983MA did not respond. Retrying...");
-            delay_ms(500);
-            (void)mmc5983ma.softReset();
-            delay_ms(500);
-        }
+        // #1773: bounded, as the barometer's is. It used to retry forever,
+        // inside setup_fc, before the flight task and an in-flight reboot's
+        // recovery: a part that did not answer kept the FC in setup for good,
+        // and the setup watchdog's restart only ran into it again. Three
+        // tries in about 2 s (a soft reset between), one on a flight in
+        // progress (magOneTryThisBoot), then no magnetometer: no deployment
+        // needs it.
+        constexpr uint32_t kMmcBringupTimeoutMs = 2000U;
+        const uint32_t mmc_budget_ms = mag_one_try_ ? 0U : kMmcBringupTimeoutMs;
+        uint32_t mmc_attempts = 0;
+        const bool mmc_answered = SensorBringup::retryUntil(
+            [this] { return mmc5983ma.begin(); },
+            [this] {
+                ESP_LOGW(SC_TAG, "MMC5983MA did not respond. Retrying...");
+                delay_ms(500);
+                (void)mmc5983ma.softReset();
+                delay_ms(500);
+            },
+            [] { return (uint32_t)millis(); }, mmc_budget_ms, mmc_attempts);
 
-        (void)mmc5983ma.softReset();
-        (void)mmc5983ma.performSetOperation();
-        delay_ms(10);
-        (void)mmc5983ma.performResetOperation();
-        delay_ms(10);
-        (void)mmc5983ma.enableAutomaticSetReset();  // Eliminates hysteresis drift
-
-        bool mmc_ok = true;
+        bool mmc_ok = mmc_answered;
         // #1140 item 1: bandwidth derived FROM the selected frequency, so
         // the datasheet's CM_FREQ/BW pairing holds by construction rather
         // than by two ladders happening to agree.
         const uint16_t mmc_freq = mmcFreqForRate(MMC5983MA_UPDATE_RATE);
-        mmc_ok = mmc_ok && mmc5983ma.setFilterBandwidth(mmcBandwidthForFreq(mmc_freq));
-        mmc_ok = mmc_ok && mmc5983ma.setContinuousModeFrequency(mmc_freq);
-        mmc_ok = mmc_ok && mmc5983ma.enableContinuousMode();
-        mmc_ok = mmc_ok && mmc5983ma.enableInterrupt();
+        if (mmc_answered)
+        {
+            (void)mmc5983ma.softReset();
+            (void)mmc5983ma.performSetOperation();
+            delay_ms(10);
+            (void)mmc5983ma.performResetOperation();
+            delay_ms(10);
+            (void)mmc5983ma.enableAutomaticSetReset();  // Eliminates hysteresis drift
+
+            mmc_ok = mmc_ok && mmc5983ma.setFilterBandwidth(mmcBandwidthForFreq(mmc_freq));
+            mmc_ok = mmc_ok && mmc5983ma.setContinuousModeFrequency(mmc_freq);
+            mmc_ok = mmc_ok && mmc5983ma.enableContinuousMode();
+            mmc_ok = mmc_ok && mmc5983ma.enableInterrupt();
+        }
 
         if (!mmc_ok)
         {
-            ESP_LOGE(SC_TAG, "MMC5983MA configuration failed, stopping.");
-            while (1) { delay_ms(1000); }
+            // #1773: this used to be `while (1)` too. No magnetometer instead:
+            // the poll task and its stall recovery skip the part, and the boot
+            // reports degraded sensors (main.cpp, mmc5983maMissing).
+            if (mmc_answered)
+                ESP_LOGE(SC_TAG, "MMC5983MA configuration FAILED -- continuing with NO MAGNETOMETER.");
+            else
+                ESP_LOGE(SC_TAG, "MMC5983MA did not answer after %lu attempts / %lu ms%s -- continuing with NO "
+                                 "MAGNETOMETER.",
+                         (unsigned long)mmc_attempts, (unsigned long)mmc_budget_ms,
+                         mag_one_try_ ? " (a flight in progress: one try)" : "");
+            mmc_missing_ = true;
+            use_mmc5983ma = false;
         }
+        else
+        {
+            ESP_LOGI(SC_TAG, "MMC5983MA found and initialized");
+            if (MMC5983MA_UPDATE_RATE >= 1000U)
+            {
+                ESP_LOGI(SC_TAG, "MMC5983MA max-rate mode: BW=800Hz, CM_FREQ=1000Hz, CMM_EN=1.");
+            }
 
-        ESP_LOGI(SC_TAG, "MMC5983MA found and initialized");
-        if (MMC5983MA_UPDATE_RATE >= 1000U)
-        {
-            ESP_LOGI(SC_TAG, "MMC5983MA max-rate mode: BW=800Hz, CM_FREQ=1000Hz, CMM_EN=1.");
-        }
+            uint8_t ctrl0 = 0;
+            uint8_t ctrl1 = 0;
+            uint8_t ctrl2 = 0;
+            if (mmc5983ma.readControl0(&ctrl0))
+            {
+                mmc5983ma_last_ctrl0 = ctrl0;
+            }
+            if (mmc5983ma.readControl1(&ctrl1))
+            {
+                mmc5983ma_last_ctrl1 = ctrl1;
+            }
+            if (mmc5983ma.readControl2(&ctrl2))
+            {
+                mmc5983ma_last_ctrl2 = ctrl2;
+            }
 
-        uint8_t ctrl0 = 0;
-        uint8_t ctrl1 = 0;
-        uint8_t ctrl2 = 0;
-        if (mmc5983ma.readControl0(&ctrl0))
-        {
-            mmc5983ma_last_ctrl0 = ctrl0;
-        }
-        if (mmc5983ma.readControl1(&ctrl1))
-        {
-            mmc5983ma_last_ctrl1 = ctrl1;
-        }
-        if (mmc5983ma.readControl2(&ctrl2))
-        {
-            mmc5983ma_last_ctrl2 = ctrl2;
-        }
-
-        mmc5983ma_instance = this;
-        gpio_set_direction((gpio_num_t)(MMC5983MA_INT), GPIO_MODE_INPUT);
-        gpio_set_intr_type((gpio_num_t)(MMC5983MA_INT), GPIO_INTR_POSEDGE);
-        gpio_isr_handler_add((gpio_num_t)(MMC5983MA_INT), &onMMC5983MAIntTrampoline, nullptr);
-        gpio_intr_enable((gpio_num_t)(MMC5983MA_INT));
+            mmc5983ma_instance = this;
+            // The INT pad reaches a GPIO on every board but the Tinker-Beetle V2,
+            // whose -1 arrives here as 255: no interrupt to attach, so the poll
+            // task asks the status register instead (twice a sample period).
+            mmc_int_wired_ = (MMC5983MA_INT < GPIO_NUM_MAX);
+            if (mmc_int_wired_)
+            {
+                gpio_set_direction((gpio_num_t)(MMC5983MA_INT), GPIO_MODE_INPUT);
+                gpio_set_intr_type((gpio_num_t)(MMC5983MA_INT), GPIO_INTR_POSEDGE);
+                gpio_isr_handler_add((gpio_num_t)(MMC5983MA_INT), &onMMC5983MAIntTrampoline, nullptr);
+                gpio_intr_enable((gpio_num_t)(MMC5983MA_INT));
+            }
+            else
+            {
+                mmc_poll_period_us_ = 500000UL / (uint32_t)mmc_freq;
+                mmc_next_poll_us_ = time_us();
+                ESP_LOGI(SC_TAG, "MMC5983MA INT not wired: polling its status every %u us",
+                         (unsigned)mmc_poll_period_us_);
+            }
+        }   // mmc_ok
     }
 
     ESP_LOGI(SC_TAG, "Initializing ISM6HG256...");
     if(use_ism6hg256)
     {
+        // #1713: bounded, as the barometer's and the magnetometer's are. A part
+        // that failed its WHO_AM_I read, read a wrong ID (0x00 or 0xFF from a
+        // cracked joint or a dead part) or refused a configuration write used
+        // to stop begin() here with `while (1)`: no flight loop and no
+        // in-flight reboot recovery, until the setup watchdog's restart
+        // (FcRescuePolicy::kSetupStallMs, 120 s) came up in rescue mode, which
+        // flies nothing either. Tried for about 2 s, a try every 250 ms; on a
+        // flight in progress (imuQuickTryThisBoot) for 100 ms, a try every
+        // 20 ms, since the flight resumes at once. Then no IMU: the poll task
+        // skips the part and its interrupt is never attached, and the boot
+        // reports degraded sensors (main.cpp, ism6hg256Missing).
+        constexpr uint32_t kImuBringupTimeoutMs       = 2000U;
+        constexpr uint32_t kImuFlightBringupTimeoutMs = 100U;
+        const uint32_t imu_budget_ms = imu_quick_try_ ? kImuFlightBringupTimeoutMs : kImuBringupTimeoutMs;
+        const uint32_t imu_pause_ms  = imu_quick_try_ ? 20U : 250U;
+        uint32_t imu_attempts = 0;
         uint8_t whoami = 0;
+        const bool imu_ok = SensorBringup::retryUntil(
+            [this, &whoami] { return bringUpIsm6(whoami); },
+            [imu_pause_ms] { delay_ms(imu_pause_ms); },
+            [] { return (uint32_t)millis(); }, imu_budget_ms, imu_attempts);
 
-        if (ism6hg256.ReadWhoAmI(&whoami) != TR_ISM6HG256_OK)
+        if (!imu_ok)
         {
-            ESP_LOGE(SC_TAG, "ISM6HG256 WHOAMI read failed, stopping.");
-            while (1) { delay_ms(1000); }
-        }
-        if (!ism6_whoami::supported(whoami))
-        {
-            ESP_LOGE(SC_TAG, "ISM6HG256 WHOAMI mismatch, got 0x%02X expected 0x%02X or 0x%02X",
-                     whoami, ism6_whoami::WHOAMI_ISM6HG256X, ism6_whoami::WHOAMI_ISM6HGK256X);
-            while (1) { delay_ms(1000); }
-        }
-        ESP_LOGI(SC_TAG, "IMU is an %s (WHOAMI 0x%02X)", ism6_whoami::part_name(whoami), whoami);
-
-        // Initialize and configure ISM6HG256 (low-g + high-g + gyro)
-        TR_ISM6HG256Status status = TR_ISM6HG256_OK;
-        status = (TR_ISM6HG256Status)(status | ism6hg256.begin());
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_X());
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_HG_X());
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_G());
-        // #1485: in FIFO mode INT1 carries the FIFO threshold instead (below).
-        if (!ism6_fifo_)
-        {
-            status = (TR_ISM6HG256Status)(status | ism6hg256.Route_DRDY_To_INT1());
-        }
-
-        // Apply configured update rate.
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
-        ism6_rate_applied_ = (status == TR_ISM6HG256_OK);
-
-        // Full-scale settings — from the ctor (config::ISM6_*_FS on the FC),
-        // the same constants the converter scale + snapshots read (#386).
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_FullScale(ism6_low_g_fs_g_));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_FullScale(ism6_high_g_fs_g_));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_FullScale(ism6_gyro_fs_dps_));
-
-        if (ism6_fifo_)
-        {
-            if (ism6_fifo_buf_ == nullptr)
-            {
-                ism6_fifo_buf_ = (uint8_t *)heap_caps_aligned_alloc(
-                    4, ((ISM6_FIFO_MAX_WORDS * Ism6FifoDecoder::WORD_BYTES) + 3u) & ~3u,
-                    MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-            }
-            if (ism6_fifo_buf_ == nullptr) status = TR_ISM6HG256_ERROR;
-            if (ism6hg256.ReadOdrTrim(&ism6_odr_trim_) != TR_ISM6HG256_OK) ism6_odr_trim_ = 0;
-            status = (TR_ISM6HG256Status)(status | configureIsm6Fifo(ISM6HG256_UPDATE_RATE));
-            status = (TR_ISM6HG256Status)(status | ism6hg256.Route_FifoThreshold_To_INT1());
-        }
-
-        if (status != TR_ISM6HG256_OK)
-        {
-            ESP_LOGE(SC_TAG, "ISM6HG256 initialization/configuration failed, stopping.");
-            while (1) { delay_ms(1000); }
-        }
-
-        ESP_LOGI(SC_TAG, "ISM6HG256 found and initialized");
-
-        // Route DRDY to MCU via INT1 and wake polling task from ISR.
-        ism6hg256_instance = this;
-        gpio_set_direction((gpio_num_t)(ISM6HG256_INT), GPIO_MODE_INPUT);
-
-        // Flush any pending DRDY by reading the data registers.
-        // Without this, DRDY may already be HIGH before attachInterrupt
-        // is called, meaning the first rising edge is missed and the
-        // pin stays HIGH permanently (no more edges → no interrupts).
-        if (!ism6_fifo_)
-        {
-            TR_ISM6HG256_AxesRaw_t dummy_axes = {};
-            ism6hg256.Get_X_AxesRaw(&dummy_axes);
-            ism6hg256.Get_HG_X_AxesRaw(&dummy_axes);
-            ism6hg256.Get_G_AxesRaw(&dummy_axes);
-            ESP_LOGI(SC_TAG, "ISM6 DRDY flushed (pin=%d)", gpio_get_level((gpio_num_t)(ISM6HG256_INT)));
+            ESP_LOGE(SC_TAG, "ISM6HG256 did not come up after %lu attempts / %lu ms%s (last WHOAMI 0x%02X) -- "
+                             "continuing with NO IMU.",
+                     (unsigned long)imu_attempts, (unsigned long)imu_budget_ms,
+                     imu_quick_try_ ? " (a flight in progress)" : "", whoami);
+            ism6_missing_      = true;
+            use_ism6hg256      = false;
+            // a live rate change then only stages its value (setIsm6Rate)
+            ism6_rate_applied_ = false;
         }
         else
         {
-            // configureIsm6Fifo() emptied the FIFO on its way into stream mode.
-            ESP_LOGI(SC_TAG, "ISM6 FIFO capture: %u Hz nominal, %.0f Hz on this part (trim %d), watermark %u words (#1485)",
-                     (unsigned)ISM6HG256_UPDATE_RATE, (double)ism6EffectiveRate(ISM6HG256_UPDATE_RATE),
-                     (int)ism6_odr_trim_, (unsigned)ism6FifoWatermarkWords(ISM6HG256_UPDATE_RATE));
-        }
+            ESP_LOGI(SC_TAG, "ISM6HG256 found and initialized");
 
-        gpio_set_intr_type((gpio_num_t)(ISM6HG256_INT), GPIO_INTR_POSEDGE);
-        gpio_isr_handler_add((gpio_num_t)(ISM6HG256_INT), &onISM6HG256Int1Trampoline, nullptr);
-        gpio_intr_enable((gpio_num_t)(ISM6HG256_INT));
+            // Route DRDY to MCU via INT1 and wake polling task from ISR.
+            ism6hg256_instance = this;
+            gpio_set_direction((gpio_num_t)(ISM6HG256_INT), GPIO_MODE_INPUT);
+
+            // Flush any pending DRDY by reading the data registers.
+            // Without this, DRDY may already be HIGH before attachInterrupt
+            // is called, meaning the first rising edge is missed and the
+            // pin stays HIGH permanently (no more edges → no interrupts).
+            if (!ism6_fifo_)
+            {
+                TR_ISM6HG256_AxesRaw_t dummy_axes = {};
+                ism6hg256.Get_X_AxesRaw(&dummy_axes);
+                ism6hg256.Get_HG_X_AxesRaw(&dummy_axes);
+                ism6hg256.Get_G_AxesRaw(&dummy_axes);
+                ESP_LOGI(SC_TAG, "ISM6 DRDY flushed (pin=%d)", gpio_get_level((gpio_num_t)(ISM6HG256_INT)));
+            }
+            else
+            {
+                // configureIsm6Fifo() emptied the FIFO on its way into stream mode.
+                ESP_LOGI(SC_TAG, "ISM6 FIFO capture: %u Hz nominal, %.0f Hz on this part (trim %d), watermark %u words (#1485)",
+                         (unsigned)ISM6HG256_UPDATE_RATE, (double)ism6EffectiveRate(ISM6HG256_UPDATE_RATE),
+                         (int)ism6_odr_trim_, (unsigned)ism6FifoWatermarkWords(ISM6HG256_UPDATE_RATE));
+            }
+
+            gpio_set_intr_type((gpio_num_t)(ISM6HG256_INT), GPIO_INTR_POSEDGE);
+            gpio_isr_handler_add((gpio_num_t)(ISM6HG256_INT), &onISM6HG256Int1Trampoline, nullptr);
+            gpio_intr_enable((gpio_num_t)(ISM6HG256_INT));
+        }   // imu_ok
     }
 
     ESP_LOGI(SC_TAG, "Initializing GNSS (RX=%d TX=%d)...", GNSS_RX, GNSS_TX);
     if (use_gnss)
     {
-#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
         // a reboot in flight: look for it, but leave the rest to the poll task
+        gnss_receiver.setBeginWait(!gnss_defer_);
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+        gnss_receiver.setFlightCheck(gnss_flight_check_);   // #1765
+#endif
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
         gnss_receiver.setBeginWait(!gnss_defer_);
 #endif
         if (!gnss_receiver.begin((uint8_t)GNSS_UPDATE_RATE,
@@ -775,7 +881,17 @@ void SensorCollector::begin(uint8_t imu_execution_core)
             // found: 18 Hz for the u-blox, 20 for the mosaic-G5.
             GNSS_UPDATE_RATE = gnss_receiver.updateRateHz();
 #endif
-#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+            // a raw receiver's driver brings it up from the poll task; a
+            // restored flight's u-blox came up in begin() (#1765)
+            if (gnss_defer_ && gnss_receiver.rawReceiver())
+                ESP_LOGW(SC_TAG, "GNSS bring-up left to the poll task: the receiver comes up when it answers");
+            else
+#elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+            if (gnss_defer_)
+                ESP_LOGW(SC_TAG, "GNSS bring-up left to the poll task: the receiver comes up when it answers");
+            else
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
             if (gnss_defer_)
                 ESP_LOGW(SC_TAG, "GNSS bring-up left to the poll task: the receiver comes up when it answers");
             else
@@ -802,15 +918,23 @@ void SensorCollector::startPollingTask(uint8_t imu_execution_core)
         "Poll IMU Data",     // Task name
         8096,                // Stack size
         this,                // Task parameter (pass 'this' pointer)
-        4,                   // Task priority (above I2C sender at 2)
+        SensorCorePrio::kImuPoll,   // above everything else on the core (sensor_core_prio.h)
         &pollIMUTaskHandle,  // Task handle
         imu_execution_core); // Core to run on
 
-#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    // The PX1105R's: the frame parser, the 0xE5 adapted into a raw epoch and
+    // its Doppler pairs, the clock line, console lines with floats -- the
+    // mosaic's depth.
+    constexpr uint32_t kGnssPollStack = 8192;
+#elif (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) \
+    || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
     // The mosaic-G5's path from here (the SBF parser, the PPS clock fit, a
     // console line with floats) runs deeper than the NMEA drivers'; 8 kB keeps
     // a wide margin, and the P4 has internal RAM to spare. The V9 image may
-    // find a mosaic, so it takes the same.
+    // find a mosaic, so it takes the same, and so does the gnss-sdr-dev
+    // board's raw-nav image (the MSM7 decode, the clock line, two console
+    // lines with floats).
     constexpr uint32_t kGnssPollStack = 8192;
 #else
     constexpr uint32_t kGnssPollStack = 4096;
@@ -820,7 +944,7 @@ void SensorCollector::startPollingTask(uint8_t imu_execution_core)
         "Poll GNSS Data",    // Task name
         kGnssPollStack,      // Stack size (GNSS serial parsing only)
         this,                // Task parameter
-        3,                   // Priority (above I2C sender at 2, below IMU at 4)
+        SensorCorePrio::kGnssPoll,  // above the I2S sender, below the IMU (sensor_core_prio.h)
         &pollGNSSTaskHandle, // Task handle
         imu_execution_core); // Same core — keeps Serial1 single-threaded
 
@@ -832,7 +956,7 @@ void SensorCollector::startPollingTask(uint8_t imu_execution_core)
             "Poll Mag Data",     // Task name
             4096,                // Stack size
             this,                // Task parameter
-            3,                   // Below the IMU (4), which preempts a blocked I2C read
+            SensorCorePrio::kMagPoll,   // below the IMU, which preempts a blocked I2C read
             &pollMagTaskHandle,  // Task handle
             imu_execution_core); // Same core as the other sensor tasks
     }
@@ -1059,6 +1183,21 @@ void SensorCollector::pollIMUdata(void* parameter)
             if (mmc_pending > 0) self->mmc5983ma_irq_pending_count = 0;
             portENABLE_INTERRUPTS();
 
+            // No INT line (the Tinker-Beetle V2's U3): ask the part. Twice a
+            // sample period, so a sample waits at most half a period, and only
+            // a finished measurement is read -- the datasheet's order, status
+            // then data then clear, as the interrupt path keeps it.
+            if (mmc_pending == 0 && !self->mmc_int_wired_)
+            {
+                const uint32_t poll_now_us = time_us();
+                if ((int32_t)(poll_now_us - self->mmc_next_poll_us_) >= 0)
+                {
+                    self->mmc_next_poll_us_ = poll_now_us + self->mmc_poll_period_us_;
+                    self->mmc5983ma_status_polls_++;
+                    if (self->mmc5983ma.isMeasurementDone()) mmc_pending = 1;
+                }
+            }
+
             self->mmc5983ma_loop_checks++;
 
             if (mmc_pending > 0)
@@ -1078,9 +1217,10 @@ void SensorCollector::pollIMUdata(void* parameter)
                     if (xSemaphoreTake(self->mmc5983maDataSemaphore, 0) == pdTRUE)
                     {
                         self->mmc5983ma_data.time_us = time_us();
-                        self->mmc5983ma_data.mag_x = mx;
-                        self->mmc5983ma_data.mag_y = my;
-                        self->mmc5983ma_data.mag_z = mz;
+                        // a part on the back (configureAxisSigns)
+                        self->mmc5983ma_data.mag_x = signMmc18(mx, self->mmc_sign_[0]);
+                        self->mmc5983ma_data.mag_y = signMmc18(my, self->mmc_sign_[1]);
+                        self->mmc5983ma_data.mag_z = signMmc18(mz, self->mmc_sign_[2]);
                         self->mmc5983ma_data_ready = true;
                         xSemaphoreGive(self->mmc5983maDataSemaphore);
                     }
@@ -1158,7 +1298,7 @@ void SensorCollector::pollIMUdata(void* parameter)
         // out (CFG/OFFSET regs back at power-on defaults = idle mode) does
         // not return "answering" but parked.
         // #1485: the magnetometer is polled by pollMagData(), not here. Its I2C
-        // read took this task ~1.6 ms on the mini (QMC5883P: status, burst,
+        // read took this task ~1.6 ms on the Beetle V1 (QMC5883P: status, burst,
         // status, sometimes a re-read), long enough to lose IMU samples.
 
         // Track total iteration time (excluding the notification wait)
@@ -1173,7 +1313,7 @@ void SensorCollector::pollIMUdata(void* parameter)
 }
 
 // #1485: the magnetometer's own poll task. Its I2C read is slow next to the
-// IMU's sample period (~1.6 ms for the mini's QMC5883P when it was three
+// IMU's sample period (~1.6 ms for the Beetle V1's QMC5883P when it was three
 // transactions, against 260 us at 3,840 Hz), so it runs below the IMU task,
 // which preempts it; the mag bus is private, so nothing else waits on it.
 // It sleeps until the gate's next read is due; the gate paces to the ODR.
@@ -1186,7 +1326,7 @@ void SensorCollector::pollMagData(void* parameter)
         // #1485: sleep until the gate's next attempt is due — at least a tick,
         // at most 100 ms so a sensor that comes up later is still noticed —
         // rather than waking every millisecond to ask. Those 1,000 wakes a
-        // second cost ~4 % of core 0 on the mini (bench A/B), for reads that
+        // second cost ~4 % of core 0 on the Beetle V1 (bench A/B), for reads that
         // only happen every 10 ms. Waking up to a tick early just loops once.
         uint32_t wait_us = self->iis2mdc_active ? self->iis2mdc_gate.usUntilDue(time_us())
                                                 : 100000u;
@@ -1281,12 +1421,14 @@ void SensorCollector::pollGNSSdata(void* parameter)
         const uint32_t gnss_t0 = time_us();
 
         // Non-blocking: parse serial bytes, return true only if a
-        // brand-new NAV-PVT message was fully received.
+        // brand-new NAV-PVT message was fully received.  #1787: except a
+        // u-blox's relink after a silence, which holds this task for seconds
+        // (and the counters below then record it).
         GNSSData gnss_sample = {};
         const bool have_new = self->gnss_receiver.pollNewPVT(gnss_sample);
 
         // Per-satellite report for the same epoch (GNSS_SAT_MSG): every epoch
-        // from the u-blox, about once a second from the LC86G.  Inside
+        // from the u-blox, at their own rate from the others.  Inside
         // the timing accounting on purpose: this is flight data now, so its
         // parse cost belongs in the GNSS budget the >1 ms counters watch.
         // Static, not a local: this task has a 4 KB stack and the record is
@@ -1299,8 +1441,8 @@ void SensorCollector::pollGNSSdata(void* parameter)
         const uint32_t gnss_elapsed = time_us() - gnss_t0;
         self->pt_gnss_calls++;
 
-#if defined(TR_GNSS_COCOM_DIAG) && TR_GNSS_COCOM_DIAG && !(defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86) \
-    && !(defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC)
+#if defined(TR_GNSS_COCOM_DIAG) && TR_GNSS_COCOM_DIAG \
+    && !(defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) && !(defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
         // ~1 Hz, and after the poll so the NAV-PVT cache is fresh. Deliberately
         // outside the timing accounting above: this is diagnostic load and
         // should not be charged to the GNSS parse budget it would distort.
@@ -1475,13 +1617,14 @@ bool SensorCollector::getGNSSSatData(GNSSSatData& sat_out)
 bool SensorCollector::getGNSSRtcmFrame(uint8_t* out, size_t cap, size_t& len,
                                        uint32_t& time_us)
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-    // No semaphore: the driver's ring is safe between the poll task and us.
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) \
+    || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
+    // SBF blocks, through the driver's ring (none while the V9 image flies a
+    // u-blox); the gnss-sdr-dev board's RTCM3.
     if (!use_gnss || !gnss_online_) return false;
-    return gnss_receiver.pollRtcmFrame(out, cap, len, time_us);
-#elif (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
-    // SBF blocks, through the driver's ring like the LC86G's frames (none
-    // while the V9 image flies a u-blox).
+    return gnss_receiver.pollRawFrame(out, cap, len, time_us);
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    // Whole SkyTraq frames (A0 A1 .. 0D 0A), the same way
     if (!use_gnss || !gnss_online_) return false;
     return gnss_receiver.pollRawFrame(out, cap, len, time_us);
 #else
@@ -1490,9 +1633,27 @@ bool SensorCollector::getGNSSRtcmFrame(uint8_t* out, size_t cap, size_t& len,
 #endif
 }
 
+uint32_t SensorCollector::getGNSSFramesDropped() const
+{
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) \
+    || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR) || (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R)
+    // the same driver getGNSSRtcmFrame takes its frames from. Its counters
+    // are plain uint32_t, written by the GNSS poll task and read here from
+    // the flight loop: an aligned 32-bit load is whole on the S3 and the P4,
+    // and a count a pass behind is the next status frame's.
+    return gnss_receiver.rawFramesDropped();
+#else
+    return 0;
+#endif
+}
+
 void SensorCollector::setGNSSPpsPin(int8_t pin)
 {
-#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
+    // the mosaic's 1PPS (its own image, or the auto images once it is found),
+    // and the Beetle V2's PX100 (#1771; config.h gives the PX1105R carrier
+    // on the V9 and V10 no pin)
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || \
+    (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R)
     gnss_receiver.setPpsPin(pin);
 #else
     (void)pin;
@@ -1521,10 +1682,12 @@ void SensorCollector::requestGNSSNavResend()
 uint8_t SensorCollector::gnssType() const
 {
     if (!gnss_begun_ || !isGnssOnline()) return GNSS_TYPE_NONE;
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-    return GNSS_TYPE_LC86G;
-#elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
     return GNSS_TYPE_MOSAIC;
+#elif defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
+    return GNSS_TYPE_SDR;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    return GNSS_TYPE_PX1105R;
 #elif defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
     return gnss_receiver.type();
 #else
@@ -1534,10 +1697,12 @@ uint8_t SensorCollector::gnssType() const
 
 uint8_t SensorCollector::gnssLastBootType()
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-    return GNSS_TYPE_LC86G;
-#elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
     return GNSS_TYPE_MOSAIC;
+#elif defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
+    return GNSS_TYPE_SDR;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    return GNSS_TYPE_PX1105R;
 #elif defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
     return gnss_receiver.rememberedType();
 #else
@@ -1547,10 +1712,17 @@ uint8_t SensorCollector::gnssLastBootType()
 
 bool SensorCollector::enableGNSSRawOutputs()
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-    return gnss_receiver.enableRawOutputs();
-#elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
     // The mosaic-only image's: its MeasEpoch, navigation blocks and GPSIon
+    return gnss_receiver.enableRawOutputs();
+#elif defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
+    // The SDR raw-nav image's: the board's epochs and ephemerides
+    return gnss_receiver.enableRawOutputs();
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    // The PX1105R image's: its 0xE5, the ephemerides from its subframes, its fixes
+    return gnss_receiver.enableRawOutputs();
+#elif defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+    // All three raw receivers' before begin(): whichever it finds hands its over
     return gnss_receiver.enableRawOutputs();
 #else
     return false;
@@ -1559,12 +1731,11 @@ bool SensorCollector::enableGNSSRawOutputs()
 
 bool SensorCollector::getGNSSRawEpoch(gnss_raw::TimedRawEpoch& out)
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-    // No semaphore: the driver's queue is safe between the poll task and us.
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
+    // The same: the driver's queue, the epochs on the fused grid
     if (!use_gnss || !gnss_online_) return false;
     return gnss_receiver.takeRawEpoch(out);
-#elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
-    // The same: the driver's queue, the epochs on the fused grid
+#elif (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
     if (!use_gnss || !gnss_online_) return false;
     return gnss_receiver.takeRawEpoch(out);
 #else
@@ -1575,12 +1746,14 @@ bool SensorCollector::getGNSSRawEpoch(gnss_raw::TimedRawEpoch& out)
 
 bool SensorCollector::getGNSSEphemeris(uint8_t* out, size_t cap, size_t& len)
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-    if (!use_gnss || !gnss_online_) return false;
-    return gnss_receiver.takeEphemeris(out, cap, len);
-#elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+#if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
     // A whole SBF navigation block; one longer than cap is dropped and
     // counted by the driver (cap is mosaic::kSbfNavMaxLen)
+    if (!use_gnss || !gnss_online_) return false;
+    return gnss_receiver.takeEphemeris(out, cap, len);
+#elif (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
+    // The board's 1019/1046/1042 as RTCM3 payloads (the mosaic's blocks too
+    // on TR_GNSS_AUTO_RAW)
     if (!use_gnss || !gnss_online_) return false;
     return gnss_receiver.takeEphemeris(out, cap, len);
 #else
@@ -1588,6 +1761,98 @@ bool SensorCollector::getGNSSEphemeris(uint8_t* out, size_t cap, size_t& len)
     return false;
 #endif
 }
+
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+bool SensorCollector::getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const
+{
+    if (!use_gnss || !gnss_online_) return false;
+    return gnss_receiver.broadcastIono(raw, gps_day);
+}
+
+void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
+{
+    gnss_receiver.setRawEpochPeriodMs(period_ms);
+}
+
+void SensorCollector::setGNSSL5Carrier(bool on)
+{
+    gnss_receiver.setL5Carrier(on);
+}
+
+bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const
+{
+    gnss_receiver.rawStats(out);
+    return out.enabled;
+}
+
+bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const
+{
+    gnss_receiver.rawStats(out);
+    return out.enabled;
+}
+
+bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const
+{
+    gnss_receiver.rawStats(out);
+    return out.enabled;
+}
+
+bool SensorCollector::setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
+{
+    return gnss_receiver.setRawDopplerPairing(c);
+}
+
+bool SensorCollector::getGNSSRawPairStats(TR_GNSSReceiverMosaicSerial::RawPairStats& out) const
+{
+    return gnss_receiver.rawPairStats(out);
+}
+
+bool SensorCollector::getGNSSRawPairStats(TR_GNSSReceiverPX1105RSerial::RawPairStats& out) const
+{
+    return gnss_receiver.rawPairStats(out);
+}
+
+uint32_t SensorCollector::gnssPollStackFree() const
+{
+    return pollGNSSTaskHandle != nullptr ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(pollGNSSTaskHandle)) : 0U;
+}
+
+bool SensorCollector::setGNSSRawMultiband(const mosaic::MosaicMultibandConfig& c, float windup_k)
+{
+    return gnss_receiver.setRawMultiband(c, windup_k);
+}
+
+void SensorCollector::noteGNSSRollRate(float p_rps)
+{
+    gnss_receiver.noteRollRate(p_rps);
+}
+
+bool SensorCollector::getGNSSRawMbStats(TR_GNSSReceiverMosaicSerial::RawMbStats& out) const
+{
+    return gnss_receiver.rawMbStats(out);
+}
+
+bool SensorCollector::getGNSSEphemerisDecoded(gps_eph_t& out)
+{
+    if (!use_gnss || !gnss_online_) return false;
+    return gnss_receiver.takeEphemeris(out);
+}
+
+void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+{
+    gnss_receiver.setRawEpochConfig(period_ms, mean);
+}
+
+bool SensorCollector::gnssBoardHeard() const
+{
+    return use_gnss && gnss_online_ && gnss_receiver.heardBoard();
+}
+
+bool SensorCollector::gnssRawReceiver() const
+{
+    return gnss_begun_ && use_gnss && gnss_online_ && gnss_receiver.rawReceiver();
+}
+#endif
 
 #if defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
 bool SensorCollector::getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const
@@ -1638,9 +1903,85 @@ uint32_t SensorCollector::gnssPollStackFree() const
 }
 #endif
 
+#if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
+void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+{
+    gnss_receiver.setRawEpochConfig(period_ms, mean);
+}
+
+bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const
+{
+    gnss_receiver.rawStats(out);
+    return out.enabled;
+}
+
+bool SensorCollector::getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const
+{
+    if (!use_gnss || !gnss_online_) return false;
+    return gnss_receiver.broadcastIono(raw, gps_day);
+}
+
+bool SensorCollector::gnssBoardHeard() const
+{
+    return use_gnss && gnss_online_ && gnss_receiver.heardBoard();
+}
+
+uint32_t SensorCollector::gnssPollStackFree() const
+{
+    return pollGNSSTaskHandle != nullptr ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(pollGNSSTaskHandle)) : 0U;
+}
+#endif
+
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+bool SensorCollector::getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const
+{
+    if (!use_gnss || !gnss_online_) return false;
+    return gnss_receiver.broadcastIono(raw, gps_day);
+}
+
+void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
+{
+    gnss_receiver.setRawEpochPeriodMs(period_ms);
+}
+
+void SensorCollector::setGNSSL5Carrier(bool on)
+{
+    gnss_receiver.setL5Carrier(on);
+}
+
+bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const
+{
+    gnss_receiver.rawStats(out);
+    return out.enabled;
+}
+
+bool SensorCollector::setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
+{
+    return gnss_receiver.setRawDopplerPairing(c);
+}
+
+bool SensorCollector::getGNSSRawPairStats(TR_GNSSReceiverPX1105RSerial::RawPairStats& out) const
+{
+    return gnss_receiver.rawPairStats(out);
+}
+
+uint32_t SensorCollector::gnssPollStackFree() const
+{
+    return pollGNSSTaskHandle != nullptr ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(pollGNSSTaskHandle)) : 0U;
+}
+
+bool SensorCollector::getGNSSEphemerisDecoded(gps_eph_t& out)
+{
+    // the driver's queue: no semaphore
+    if (!use_gnss || !gnss_online_) return false;
+    return gnss_receiver.takeEphemeris(out);
+}
+#endif
+
 bool SensorCollector::getGNSSFix(gnss_raw::TimedFix& out)
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
+#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
+    // its 0xDF fixes, timed on the arrival line
     if (!use_gnss || !gnss_online_) return false;
     return gnss_receiver.takeFix(out);
 #else
@@ -1651,24 +1992,37 @@ bool SensorCollector::getGNSSFix(gnss_raw::TimedFix& out)
 
 bool SensorCollector::getGNSSClockLine(GnssClockData& out)
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) \
+    || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
     if (!use_gnss || !gnss_online_) return false;
-    return gnss_receiver.takeClockLine(out);   // the driver's queue: no semaphore
-#elif (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
+    return gnss_receiver.takeClockLine(out);   // the mosaic's PPS line (GCL_PPS), or the gnss-sdr-dev board's
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
     if (!use_gnss || !gnss_online_) return false;
-    return gnss_receiver.takeClockLine(out);   // its PPS line (GCL_PPS)
+    return gnss_receiver.takeClockLine(out);   // its 0xE5 arrival line
 #else
     (void)out;
     return false;
 #endif
 }
 
+bool SensorCollector::sendGNSSAidFrame(const uint8_t* frame, size_t len)
+{
+#if (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
+    if (!use_gnss || !gnss_online_) return false;
+    return gnss_receiver.sendAidFrame(frame, len);   // the gnss-sdr-dev board's driver, or false
+#else
+    (void)frame; (void)len;
+    return false;
+#endif
+}
+
 bool SensorCollector::getGNSSGeoidSeparation(float& sep_m) const
 {
-#if defined(TR_GNSS_DRIVER_LC86) && TR_GNSS_DRIVER_LC86
-    if (!use_gnss || !gnss_online_) return false;
-    return gnss_receiver.geoidSeparationM(sep_m);
-#elif (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO)
+    // #1790: every driver that gives one (gnss_geoid_policy.h): the mosaic-G5's
+    // own, a known 0 from the PX1105R and the GNSS board, the auto driver's
+    // by receiver; none from the u-blox
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || \
+    (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
     if (!use_gnss || !gnss_online_) return false;
     return gnss_receiver.geoidSeparationM(sep_m);
 #else
@@ -1957,11 +2311,47 @@ void IRAM_ATTR SensorCollector::onMMC5983MAInt()
 // FIFO, #1485): gyro offset, gap tracking, the pad-calibration sums, and the
 // drop-oldest enqueue. t_us is the sample's time; read_ok gates the
 // calibration sums to reads the driver accepted.
-void SensorCollector::publishIsm6Sample(const TR_ISM6HG256_AxesRaw_t &g_raw,
-                                        const TR_ISM6HG256_AxesRaw_t &lg_raw,
-                                        const TR_ISM6HG256_AxesRaw_t &hg_raw,
+void SensorCollector::configureAxisSigns(const int8_t ism6_sign[3], const int8_t mmc_sign[3])
+{
+    for (int i = 0; i < 3; i++)
+    {
+        ism6_sign_[i] = ism6_sign[i] < 0 ? -1 : 1;
+        mmc_sign_[i]  = mmc_sign[i] < 0 ? -1 : 1;
+    }
+    ism6_signed_ = ism6_sign_[0] < 0 || ism6_sign_[1] < 0 || ism6_sign_[2] < 0;
+    mmc_signed_  = mmc_sign_[0] < 0 || mmc_sign_[1] < 0 || mmc_sign_[2] < 0;
+    if (ism6_signed_ || mmc_signed_)
+    {
+        ESP_LOGI(SC_TAG, "Axis signs (a part on the back): ISM6 %+d %+d %+d, MMC5983MA %+d %+d %+d",
+                 ism6_sign_[0], ism6_sign_[1], ism6_sign_[2], mmc_sign_[0], mmc_sign_[1], mmc_sign_[2]);
+    }
+}
+
+void SensorCollector::publishIsm6Sample(const TR_ISM6HG256_AxesRaw_t &g_chip,
+                                        const TR_ISM6HG256_AxesRaw_t &lg_chip,
+                                        const TR_ISM6HG256_AxesRaw_t &hg_chip,
                                         uint32_t t_us, bool read_ok)
     {
+        // A part on the back (configureAxisSigns): from here on the sample
+        // is the one a front-mounted part would read -- the calibration sums,
+        // the gyro offset and the queue all take it so. A board with no sign
+        // reads the chip's own sample, as it always has.
+        TR_ISM6HG256_AxesRaw_t signed_s[3];
+        const TR_ISM6HG256_AxesRaw_t *g_p = &g_chip, *lg_p = &lg_chip, *hg_p = &hg_chip;
+        if (ism6_signed_)
+        {
+            const TR_ISM6HG256_AxesRaw_t *chip[3] = {&g_chip, &lg_chip, &hg_chip};
+            for (int k = 0; k < 3; k++)
+            {
+                signed_s[k].x = signI16(chip[k]->x, ism6_sign_[0]);
+                signed_s[k].y = signI16(chip[k]->y, ism6_sign_[1]);
+                signed_s[k].z = signI16(chip[k]->z, ism6_sign_[2]);
+            }
+            g_p = &signed_s[0];
+            lg_p = &signed_s[1];
+            hg_p = &signed_s[2];
+        }
+        const TR_ISM6HG256_AxesRaw_t &g_raw = *g_p, &lg_raw = *lg_p, &hg_raw = *hg_p;
         start_time = t_us;
         ism6hg256_data.time_us = start_time;
 

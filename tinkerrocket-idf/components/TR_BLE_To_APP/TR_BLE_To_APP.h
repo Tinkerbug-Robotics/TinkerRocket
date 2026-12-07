@@ -58,7 +58,7 @@ public:
         // claimed a measured zero on hardware that has no monitor at all.
         float cam_current   = NAN;  // Camera rail current A  (NaN = not measured)
         float servo_current = NAN;  // Servo rail current A   (NaN = not measured)
-        // #1166: the hold-up supercap (rocket-computer-mini: V_SCAP_ADC lands
+        // #1166: the hold-up supercap (the Tinker-Beetle: V_SCAP_ADC lands
         // on the out computer).  Cap voltage in volts, NaN where the board has
         // no sense line (V7/V8/V9) so the key is simply absent; and the OC's
         // verdict on it — one of the HoldupState values below, 0 = not
@@ -66,12 +66,27 @@ public:
         // one that is, which is why the verdict travels at all.
         float   scap_voltage = NAN;
         uint8_t holdup_state = 0;
+        // Whether the gnss-sdr-dev board's own IMU aids its tracking loops, as
+        // the flight computer reports it (FC_STATUS_MSG, FCS_GNSS_IMU_*): a
+        // SensorHealthState, 0 = no board on J1 or no recent report (not
+        // emitted), 1 fully aiding, 2 not fully aiding (the vertical only
+        // until it knows its heading, or off), 3 refused or dropped. Advisory.
+        uint8_t gnss_imu = 0;
+        // #1755: on AUTO mounting, whether a still pad window confirmed the
+        // frame lately, as the flight computer reports it (FC_STATUS_MSG,
+        // FCS_MOUNT_*): a SensorHealthState, 0 = a manual code, off the pad
+        // or no recent report (not emitted), 1 confirmed in the last 30 s,
+        // 2 not (the apps hold "Ready to fly" to amber).
+        uint8_t mount = 0;
         // #1553: the pyro fault-current trip. Trips this boot ("pft"; 0 = none,
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the
         // live pyro config can fire at once, emitted ("pfo") only when it is
-        // more than the 30 A trip covers. All absent on boards without a
-        // consent stage (V7/V8/V9), which have no trip.
+        // more than the 30 A trip covers. Since 2026-12-02 the FC fires
+        // deployment channels one at a time and an air start's together with
+        // the sustained tiers down, so the OC leaves "pfo" at 0 and never
+        // emits it; older firmware still can. All absent on boards without a consent
+        // stage (V7/V8/V9), which have no trip.
         uint16_t pyro_fault_trips  = 0;
         float    pyro_fault_peak_a = NAN;
         uint8_t  pyro_overlap      = 0;
@@ -360,6 +375,12 @@ public:
     //   [41..114][AccelCalHighGStatus LE bytes] from an FC that sends the high-g
     // The next discriminator after 0xD0.
     void sendAccelCalStatus(const uint8_t* status_bytes, size_t len);
+
+    // Send the gnss-sdr-dev board's IMU mounting, as the FC relays the
+    // board's report, on the file-ops characteristic.  Format:
+    //   [0][0xD2 marker] [1..111][SdrAlignStatusData LE bytes]
+    // The next discriminator after 0xD1.
+    void sendSdrAlignStatus(const uint8_t* status_bytes, size_t len);
 
     // Send a flash-space stats frame for the storage bar on the file-ops
     // characteristic.  Format: [0]=marker (0xCC rocket / 0xCD base station)

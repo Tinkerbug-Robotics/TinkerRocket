@@ -3,7 +3,12 @@
 The rig replay flies one flight on the bench, end to end (#1600, #1620):
 
 - The flight computer runs a `TR_SIM_REPLAY` build. It plays the flight's IMU, barometer and magnetometer through the sensor sim's path, timed by the receiver's GPS time.
-- At the same time the COCOM rig (HackRF/PortaPack into a Faraday cage) plays the same flight's GNSS signals to the Beetle's LC86G.
+- At the same time the COCOM rig (HackRF/PortaPack into a Faraday cage) plays the same flight's GNSS signals to the receiver.
+
+This page was first written for the Tinker-Beetle V1 and its LC86G, whose image has since been retired with the V1; the run
+below is that procedure, with step 2 now building the mosaic-only image. The images that carry a rig replay today are the
+mosaic-only image ("The mosaic-G5" below, which lists how its run differs), the V10's gnss-sdr-dev image and the V9's or V10's
+auto image (the last section).
 - So the raw-GNSS filter, the physics checks and the flight logic all see one consistent flight, and the result can be scored against its truth.
 
 For how it works, see "The rig replay" in [docs/plans/1600-realtime-raw-gnss.md](../../docs/plans/1600-realtime-raw-gnss.md).
@@ -17,6 +22,7 @@ For how it works, see "The rig replay" in [docs/plans/1600-realtime-raw-gnss.md]
 | `baro_port_check.py` | The barometer's error through the flight beside the filter's static-port model |
 | `score_heading.py` | The heading from thrust (0x9F): each fit on the flight's time, its 1-sigma, the hand-off and its cost; with `--ref`, two runs' turns side by side |
 | `truth.py` | Loads a flight's truth and scenario for the scorers |
+| `score_hil.py` | Scores a V10 HIL run with the gnss-sdr-dev board (below): the navigation solution's position and velocity error by phase, the apogee, the filter's use of GNSS, the board's own fixes, and a side by side against a GNSS-absent run |
 | `run_v9.sh` | One run on the V9 with the mosaic-G5 (below): the MAC check, the rig marked busy, the FC reset and its console, the sky conducted, the run voided if the replay clock is late |
 | `score_v9.py` | Scores a V9 run: its console alone, plus the OC's log if downloaded, plus that log through the offline harness on request |
 
@@ -36,10 +42,14 @@ For how it works, see "The rig replay" in [docs/plans/1600-realtime-raw-gnss.md]
    python3 tools/sim_replay_blob.py $COCOM_SDR/scenarios/sim_rp5_0829_sensors.csv.gz \
        $COCOM_SDR/scenarios/real_sim_rp5_0829_sky3d_pad180.json /abs/path/sim_replay.bin
    ```
+   A `sim_flight_3d.py` CSV flies a flat Earth that does not turn (its header says "no earth rate"), so the file's IMU
+   gets the Earth's rate and the Coriolis force at the pad's latitude, as a real IMU reads them and the raw filter
+   takes them off (#1529; `--earth-rate auto`, the default). A `signalsim_sensors.py` CSV has both already and is
+   written as it is; `--earth-rate add` or `none` decides it instead.
 2. **Build the replay image** (bench only). Then revert `dependencies.lock`.
    ```
    cd tinkerrocket-idf/projects/flight_computer
-   idf.py -B build_replay -DTR_BOARD_M1=1 -DTR_SIM_REPLAY_BLOB=/abs/path/sim_replay.bin build
+   idf.py -B build_replay -DTR_BOARD_V9=1 -DTR_GNSS_MOSAIC=1 -DTR_SIM_REPLAY_BLOB=/abs/path/sim_replay.bin build
    ```
 3. **Flash the FC, and only the FC.** The Beetle's FC and OC both enumerate on the same USB port, so check which chip is there before writing:
    - `ioreg -p IOUSB -l -w0 | grep 'USB Serial Number'` shows the chip's MAC without opening the port.
@@ -167,8 +177,9 @@ cmake --build build_rig_rp5_0829 -j 4
   `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` and `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y` to the build dir's
   `sdkconfig` (`[CPU]`). Both perturb timing, so keep them out of the scored runs.
 - The build is marked `-bench`. It plays a canned flight from boot as a sim, with every pyro dry.
-- It is refused on the mosaic image built without the filter (no epochs to clock from) and on any board but the M1
-  and the mosaic image.
+- It is refused on the mosaic image built without the filter (no epochs to clock from) and on any image but the mosaic
+  image, the V10's gnss-sdr-dev image and the V9's or V10's auto image (the Beetle V1's LC86G image, since retired, was
+  the first).
 - The staged images, their blobs and the exact commands are in `firmware-ota/v9-rig-replay-rc3/<flight>/` (RC3's
   commit; the older `firmware-ota/v9-rig-replay/` is 48f9b61a's). `run_v9.sh` reads `firmware-ota/v9-rig-replay/`
   unless `RIG_IMAGE_DIR` names the folder: set it to the one flashed, so the run records that image's SHA256SUMS.
@@ -256,3 +267,76 @@ cmake --build build_rig_rp5_0829 -j 4
   come from the console.
 - **The skies are not the Goblin's motor.** These are the three flights with full truth: rp5_0829, eagleclaw_0517,
   and gtv67_0509 (the windy one).
+
+## The V10 with the gnss-sdr-dev board
+
+The P1 rig's boost through the V10 (the aided-receiver plan): the V10's flight image sends the board its flight
+phase, and the board's tracking loops follow it. On the rig the V10 sits still, so only a replay of the scene's own
+flight gives it a boost at the scene's ignition. The V9's or V10's auto image (`-DTR_BOARD_V10=1`) carries a replay
+like the Beetle's, with these differences:
+
+- **The scene has no sensors CSV.** The board's rig scenes are a SignalSim trajectoryList (a Const pad, then
+  VerticalAcc segments), not a `sim_flight_3d.py` run. `signalsim_sensors.py` makes the sensors and the scenario
+  from the scene's own config: nose up all the way, the 1976 standard atmosphere, the phases from the trajectory's
+  knots. A scene that ends in the air (the hotshot: falling at 145 m/s, 20 km up, at T+120) gets a landed tail at
+  its last height.
+  ```
+  tools/rig_replay/signalsim_sensors.py sdr_hotshot_b1c_p120.json /abs/path/hotshot_p120
+  python3 tools/sim_replay_blob.py /abs/path/hotshot_p120_sensors.csv.gz /abs/path/hotshot_p120_scenario.json \
+      /abs/path/hotshot_p120_replay.bin --no-port-error --from -30 --log-pressure
+  idf.py -B build_v10_replay -DTR_BOARD_V10=1 -DTR_SIM_REPLAY_BLOB=/abs/path/hotshot_p120_replay.bin build
+  ```
+  The hotshot from T-30 s to T+135 s is 1.98 MB; the image (2.74 MB) fits the 3 MB app slot. Longer flights need a
+  later `--from` or a shorter tail. `--log-pressure` (format version 2) carries the pressure as ln(p): in the linear
+  format the hotshot's 88 kPa to 1.7 kPa is 2.75 Pa a count, about 5 m of height at 26 km, and each count the
+  barometer steps there is a spike the flight computer rejects, so it never votes apogee (rig run sim_r1).
+- **The replay's clock comes from the board's clock line.** The board's driver hands no timed fix. The flight loop
+  drains the GPS-to-MCU line the board's RTCM epochs build (valid about 5 s after the board's first fix), and each
+  record puts the drain's instant in GPS time for the clock (`SensorCollectorSim::replayNoteTime`). The board must
+  have its line by T-5 s: the hotshot's first fix comes about 48 s into the scene, its line at about T-67 s.
+- **The board takes the V10's frames as test values.** A replay flies as a sim, so its phase frames carry the test
+  flag: the board takes them only with `rx fc test on` (the rig kit's `run_start.sh --fc-phase`).
+- **One run per boot,** as on the Beetle: reset the V10 before each run, or its replay stays landed.
+
+### Scoring a run: `score_hil.py`
+
+The truth is the scene's own config (the trajectoryList: vertical, from its pad), on flight time from the scene's
+ignition. The script scores every navigation source the run left and writes `NAME.md` (the tables), `NAME.json`
+(every number) and two plots (linear axes: the whole flight, and each phase on its own scale):
+
+```
+python3 tools/rig_replay/score_hil.py sdr_hotshot_b1c_p120.json \
+    --log V10_LOG.bin --console RUN/RUN_v10reset.log --console RUN/fc_console.log --rtcm RUN/rec_s005.rtcm3 \
+    --label "raw filter" \
+    --ref-console SIM_R3/sim_r3_v10reset.log --ref-console SIM_R3/fc_console.log --ref-rtcm SIM_R3/rec_s005.rtcm3 \
+    --ref-label "GNSS-absent (sim_r3)" --out-dir OUT --name RUN
+```
+
+- **Inputs.** `--log` is the V10's flight log (the OC's `.bin`); `--console` the V10's console, the reset log first
+  (it holds the `RIG REPLAY:` boot line), then the run's; `--rtcm` the board's recording (default: the log's 0x95
+  records). Any of them may be missing; the report says what that leaves unscored. `--ref-*` is a second run, scored
+  the same way and set beside the first.
+- **The sources.** `log-nav` (NonSensor: what the flight logic used, ENU from the filter's pad reference),
+  `log-raw` (the raw-GNSS filter's 0x96, ellipsoidal, from the scene's pad), `console-nav` (`[REPLAY-NAV]`),
+  `console` (`[REPLAY]`, once a second) and `board-fix` (the board's 4001 fixes). Each phase's headline takes the
+  first of log-nav, console-nav, console that covers half of the phase. The OC log starts at launch, so the pad
+  comes from the console.
+- **Phases.** The pad (60 s before ignition, `--pad-s`), boost to burnout, coast to apogee, descent to the scene's
+  end (the hotshot ends falling at T+119.9 s; the replay's landed tail after it has no truth).
+- **Time.** The console's replay lines carry the replay's own flight time, and its other lines go on it by their
+  stamps. The log goes on it by the ignition edge in its accelerometer (the replay file's: `--blob`, else the one
+  `sim_replay_blob.py` makes from the config, the same to the microsecond for the hotshot). Two checks are printed
+  under "Time": the apogee call by the log's map less the console's (6 ms on a Beetle rig log), and each raw epoch's
+  record time against its own GPS time ("map check": 0 to one record interval when they agree). Without IMU records
+  the log falls back to its launch flag, about 0.2 s late, and says so.
+- **The filter's use of GNSS** comes from the 0x96 records: each carries the last epoch applied and its pseudoranges
+  and range rates fused and refused, so an epoch is counted once by its time of week. An epoch applied between two
+  records (10 Hz) is not seen. No record carries the NIS: the report says "not logged" unless a record field or a
+  `[RAWGNSS]` console line names one.
+- **The apogee.** The call from the log's apogee flag (else the console's `[PYRO]` line) against the true apogee's
+  time, with the true height and climb then; the solution's highest point and its height at the true apogee, in
+  its own frame.
+- **No verdict.** The side by side marks each p90 better or worse than the reference; what counts as meaningfully
+  worse is the owner's call.
+- `--truth-csv` and `--scenario` take a `sim_flight_3d.py` flight instead of a config (the Beetle and V9 rig runs),
+  with the drogue to the landing as the descent.

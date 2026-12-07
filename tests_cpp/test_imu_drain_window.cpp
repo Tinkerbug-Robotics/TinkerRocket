@@ -360,3 +360,41 @@ TEST(ImuDrainWindow, HighGAboveIsPerSensorAxisAndEitherSign)
     u.add(sample(0, 0, 0, 0, 24576, 24576, 0, 0, 0, 0));
     EXPECT_FALSE(u.highGAbove(bar));
 }
+
+// ── the raw filter's roll through the rail: which axes railed ─────────────
+//
+// The Beetle's raw filter turns the roll through a railed gyro rather than
+// holding all three axes, so it needs WHICH axes railed, per sensor axis,
+// and which body axes those reach through the chip's turn on the board and
+// the board's turn in the rocket.
+
+TEST(ImuDrainWindow, GyroAxesAboveSaysWhichSensorAxesRailed)
+{
+    const int32_t bar = imu_drain::gyroFsFractionLsb(1.0f);   // 4000 dps at +-4000
+    ImuDrainWindow w;
+    w.add(sample(0, 0, 0, 0, 0, 0, 0, 30000, -29000, 1000));
+    EXPECT_EQ(w.gyroAxesAbove(bar), 0x03);
+    w.add(sample(1, 0, 0, 0, 0, 0, 0, 0, 0, -28572));       // z past it, either sign
+    EXPECT_EQ(w.gyroAxesAbove(bar), 0x07);
+    ImuDrainWindow v;
+    v.add(sample(0, 0, 0, 0, 0, 0, 0, 28571, 0, 0));        // at the bar is not past it
+    EXPECT_EQ(v.gyroAxesAbove(bar), 0x00);
+}
+
+TEST(ImuDrainWindow, ARollRailsBodyXAndYOnAChipAt45Deg)
+{
+    const float I[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    // the Beetle V2's chip, 45 deg about Z: a roll rails chip x and y, which
+    // both reach body x and y; chip z is body z and stays good
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x03, 45.0f, I), 0x03);
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x01, 45.0f, I), 0x03);
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x04, 45.0f, I), 0x04);
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x00, 45.0f, I), 0x00);
+    // no turn: the axis itself; 90 deg: chip y is body x
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x01, 0.0f, I), 0x01);
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x02, 90.0f, I), 0x01);
+    // a board whose z is the rocket's x (v_rocket = R v_board, row-major)
+    const float R[9] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f};
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x04, 0.0f, R), 0x01);
+    EXPECT_EQ(imu_drain::bodyAxesOf(0x01, 0.0f, R), 0x04);
+}

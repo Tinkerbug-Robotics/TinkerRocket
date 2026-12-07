@@ -712,9 +712,86 @@ TEST(MosaicTimeTag, ALateEdgeCostsASecondAndNoTag)
     EXPECT_GE(timed_150_152, 10);
 }
 
-// From the boot: the line is valid after 10 s of edges, before its blocks
+// #1794: an edge late by more than the line's 100 us but not the PPS check's
+// 200 us bar was not counted late, and its check, judged on the magnitude
+// first, started a CHECK_FAILED hold: two seconds untimed where a later edge
+// costs one. Off the line, its check now counts neither way.
+TEST(MosaicTimeTag, AnEdgeLateUnderTheBarCostsItsSecondOnly)
+{
+    for (int64_t late : {110, 150, 190})
+    {
+        Bench b;
+        b.late_edge_k = 150;
+        b.late_edge_us = late;
+        Driver d(false);
+        const BenchRun r = run(b, d, 200.0);
+        const auto& st = d.tag.stats();
+        int timed_150_152 = 0;
+        for (const Out& o : r.timed)
+            if (o.t >= 150.0 && o.t < 152.0) timed_150_152++;
+        std::printf("[edge %lld us late] timed %zu, worst %.1f us; in 150-152 s %d of 20; edges off %u, their checks "
+                    "skipped %u; check-failed holds %u; PPS late %u\n", (long long)late, r.timed.size(), r.worst_us,
+                    timed_150_152, st.edges_off, st.checks_edge_off, st.breaks[(int)Break::CHECK_FAILED], st.pps.late);
+        EXPECT_LT(r.worst_us, 20.0) << late;
+        EXPECT_EQ(st.edges_off, 1u) << late;
+        EXPECT_EQ(st.checks_edge_off, 1u) << late;
+        EXPECT_EQ(st.pps.late, 0u) << late;                         // under the bar: not counted late
+        EXPECT_EQ(st.breaks[(int)Break::CHECK_FAILED], 0u) << late;
+        EXPECT_GE(timed_150_152, 10) << late;                      // its second only, as a later edge's
+    }
+}
+
+// #1794's review: only a late edge off the line has its check skipped. One
+// early off it, which no held-off interrupt makes (a pulse glitch, a stray
+// pairing), is judged as before: its check fails and starts a hold, and the
+// next edge, which notePpsTag would judge late against it, is not left
+// unchecked behind it.
+TEST(MosaicTimeTag, AnEarlyEdgeOffTheLineIsJudgedAsBefore)
+{
+    for (int64_t early : {-230, -300, -1000})
+    {
+        Bench b;
+        b.late_edge_k = 150;
+        b.late_edge_us = early;
+        Driver d(false);
+        const BenchRun r = run(b, d, 200.0);
+        const auto& st = d.tag.stats();
+        std::printf("[edge %lld us early] timed %zu, worst %.1f us; check-failed holds %u; checks skipped %u\n",
+                    (long long)early, r.timed.size(), r.worst_us, st.breaks[(int)Break::CHECK_FAILED],
+                    st.checks_edge_off);
+        EXPECT_LT(r.worst_us, 20.0) << early;
+        EXPECT_EQ(st.checks_edge_off, 0u) << early;
+        EXPECT_EQ(st.breaks[(int)Break::CHECK_FAILED], 1u) << early;
+    }
+}
+
+// #1794's other case: after a late edge the next one is never judged late
+// (the second before it was not on time), so two edges in a row more than
+// 100 us late started a CHECK_FAILED hold too. Each costs its own second now.
+TEST(MosaicTimeTag, TwoLateEdgesInARowCostTheirSecondsOnly)
+{
+    for (int64_t late : {120, 300})
+    {
+        Bench b;
+        b.late_from_k = 150;
+        b.late_to_k = 151;
+        b.late_run_us = late;   // plus up to 60 us
+        Driver d(false);
+        double back = -1.0;
+        const BenchRun r = run(b, d, 200.0, 152.0, &back);
+        const auto& st = d.tag.stats();
+        std::printf("[two edges %lld us late] timed %zu, worst %.1f us, back %.2f s after them; check-failed holds %u; "
+                    "checks skipped %u\n", (long long)late, r.timed.size(), r.worst_us, back - 152.0,
+                    st.breaks[(int)Break::CHECK_FAILED], st.checks_edge_off);
+        EXPECT_LT(r.worst_us, 20.0) << late;
+        EXPECT_EQ(st.breaks[(int)Break::CHECK_FAILED], 0u) << late;
+        EXPECT_LT(back - 152.0, 0.5) << late;
+    }
+}
+
+// From the boot: the line is valid after 4 s of edges, before its blocks
 // have fitted the crystal's drift (16 ppm: a flat line would part from the
-// edges by 16 us a second, 0.15 ms by then). On the provisional drift of its
+// edges by 16 us a second, 0.06 ms by then). On the provisional drift of its
 // edges its tags are right from the first, and the PPS check holds them back
 // until two whole seconds confirm the first chain.
 TEST(MosaicTimeTag, TheBootsFlatLineIsNeverHandedOverOffTheEdges)
@@ -808,6 +885,7 @@ TEST(MosaicTimeTag, ARunOfLateEdgesNeverMovesTheLine)
             EXPECT_LT(r.worst_us, 20.0) << n << " x " << late;
             EXPECT_EQ(d.sync.steps(), 0u);
             EXPECT_EQ(st.pps.over, 0u);
+            EXPECT_EQ(st.breaks[(int)Break::CHECK_FAILED], 0u) << n << " x " << late;   // #1794: none at all
             EXPECT_GE(d.sync.laterRefused(), static_cast<uint32_t>(n));
             EXPECT_LT(back - 150.0 - n, 1.5) << n << " x " << late;
         }
@@ -820,7 +898,7 @@ TEST(MosaicTimeTag, ARunOfLateEdgesNeverMovesTheLine)
 // across it and sees the sky's step whether the first fix states it before
 // the clock steps or after; a pre-step bias of a second or more anchors too.
 // Nothing is timed wrong; the 1PPS moved more than half a second restarts
-// the line (10 s to valid).
+// the line (4 s to valid).
 TEST(MosaicTimeTag, ASkyBackEarlyByWholeQuartersOfASecondIsSeen)
 {
     for (double adv : {100.0, 256.0, 512.0, 1023.0, 1280.0})
@@ -1105,6 +1183,100 @@ TEST(MosaicTimeTag, TheHoldWantsTwoChecksInARow)
     tag.noteFineTime(true);
     EXPECT_EQ(tag.judge(true, true, 907000000 + 120000000), Why::PPS_STALE);
     EXPECT_EQ(tag.judge(true, false, 907000000), Why::NO_BIAS);
+}
+
+// #1794: inside a hold, a check against an edge off the line counts neither
+// way, as one against a late edge does: the edge moved, not the tag. Before,
+// it started the count over (and, off by more than on_line_us, so did the
+// magnitude test ahead of it), and the hold lasted a second more.
+TEST(MosaicTimeTag, InAHoldAnEdgeOffTheLineCountsNeitherWay)
+{
+    for (int32_t tag_off : {0, 150})
+    {
+        SCOPED_TRACE(tag_off);
+        MosaicTimeTag tag;
+        MosaicJumpState js;
+        const int64_t t0 = int64_t(2440) * kWeekMs + 100000000;
+        tag.noteFineTime(true);
+        auto second = [&](int k, int32_t tag_off_us, bool edge_on) {
+            const int64_t rx = t0 + 1000 * k;
+            noteAt(js, rx, 10);
+            const int64_t edge = 900000000 + 1000000LL * k;
+            tag.notePair(rx / 1000, edge, true, edge_on ? edge - 3 : edge - 150, 0.0, 0u);
+            tag.noteWholeSecond(rx, edge - 250 + tag_off_us, false);
+            tag.notePvt(pvtAt(rx, 0.25), js, 1000000, true);
+        };
+        second(0, 0, true);                     // the first anchor: held
+        second(1, 0, true);
+        ASSERT_TRUE(tag.held());
+        ASSERT_EQ(tag.passes(), 1u);
+        second(2, tag_off, false);              // its edge 150 us off the line
+        EXPECT_EQ(tag.judge(true, true, 902000000), Why::EDGE_OFF);   // untimed: its edge, ahead of the hold
+        EXPECT_TRUE(tag.held());
+        EXPECT_EQ(tag.passes(), 1u);            // neither way
+        EXPECT_EQ(tag.stats().checks_edge_off, 1u);
+        second(3, 0, true);                     // the second pass releases it
+        EXPECT_FALSE(tag.held());
+        EXPECT_EQ(tag.stats().breaks[(int)Break::CHECK_FAILED], 0u);
+    }
+    // Only an edge off a valid line: one paired with no valid line confirms
+    // nothing and starts the count over, as before
+    MosaicTimeTag tag;
+    MosaicJumpState js;
+    const int64_t t0 = int64_t(2440) * kWeekMs + 100000000;
+    tag.noteFineTime(true);
+    auto second = [&](int k, bool line_valid) {
+        const int64_t rx = t0 + 1000 * k;
+        noteAt(js, rx, 10);
+        const int64_t edge = 900000000 + 1000000LL * k;
+        tag.notePair(rx / 1000, edge, line_valid, edge - 3, 0.0, 0u);
+        tag.noteWholeSecond(rx, edge - 250, false);
+        tag.notePvt(pvtAt(rx, 0.25), js, 1000000, true);
+    };
+    second(0, true);
+    second(1, true);
+    ASSERT_EQ(tag.passes(), 1u);
+    second(2, false);
+    EXPECT_EQ(tag.passes(), 0u);
+    EXPECT_EQ(tag.stats().checks_edge_off, 0u);
+    second(3, true);
+    EXPECT_TRUE(tag.held());
+}
+
+// #1794's review: the checks against late edges off the line count neither
+// way, so a hold's pass from before a run of them longer than the reference's
+// age would outlive the reference's drop, after which the 1PPS alone confirms
+// the next chain. The drop starts the count over.
+TEST(MosaicTimeTag, AReferenceDroppedInAHoldStartsItsCountOver)
+{
+    MosaicTimeTag tag;
+    MosaicJumpState js;
+    const int64_t t0 = int64_t(2440) * kWeekMs + 100000000;
+    tag.noteFineTime(true);
+    auto second = [&](int k, int32_t tag_off_us, bool edge_on) {
+        const int64_t rx = t0 + 1000 * k;
+        noteAt(js, rx, 10);
+        const int64_t edge = 900000000 + 1000000LL * k;
+        tag.notePair(rx / 1000, edge, true, edge_on ? edge - 3 : edge - 150, 0.0, 0u);
+        tag.noteWholeSecond(rx, edge - 250 + tag_off_us, false);
+        tag.notePvt(pvtAt(rx, 0.25), js, 1000000, true);
+    };
+    second(0, 0, true);                      // the first anchor: held
+    second(1, 0, true);
+    second(2, 0, true);                      // released, the reference set
+    ASSERT_FALSE(tag.held());
+    second(3, 300, true);                    // a failed check: held again
+    ASSERT_TRUE(tag.held());
+    second(4, 0, true);
+    ASSERT_EQ(tag.passes(), 1u);
+    for (int k = 5; k <= 130; ++k)          // two minutes of edges late off the line
+        second(k, 0, false);
+    EXPECT_GE(tag.stats().refs_dropped, 1u);
+    EXPECT_EQ(tag.passes(), 0u);
+    second(131, 0, true);                    // the first back on the line: one pass, still held
+    EXPECT_TRUE(tag.held());
+    second(132, 0, true);
+    EXPECT_FALSE(tag.held());
 }
 
 // A whole second's tag placed before a break, checked at the PVT that breaks

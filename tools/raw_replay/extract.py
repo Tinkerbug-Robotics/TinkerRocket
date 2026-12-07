@@ -3,6 +3,7 @@
 
     extract.py OC_LOG OUT.txt [--ref-log OC_LOG_WITH_PAD_CONTEXT]
     extract.py --sbf OC_LOG OUT.txt          # a V8/V9 log with the mosaic-G5's SBF (raw_replay --receiver mosaic)
+    extract.py --sdr OC_LOG OUT.txt          # a V9/V10 log with the gnss-sdr-dev board's RTCM3 (--receiver sdr)
 
 What the flight computer's raw task was handed, rebuilt from the log:
   I  the IMU ticks: the flight loop's drain-window means (integer-rounded raw counts, every
@@ -11,12 +12,14 @@ What the flight computer's raw task was handed, rebuilt from the log:
   B  barometer samples (time, pressure) -- the harness applies the ground pressure and BaroGatePolicy
   M  magnetometer samples, body FRD, uT
   R  the receiver's RTCM3 frames as they arrived (0x95), MSM7 and ephemerides
-  K  the GPS -> MCU clock lines (0x9D), each from the time it was set (then the record's seq and restarts)
+  K  the GPS -> MCU clock lines (0x9D), each from the time it was set (then the record's seq and restarts); the
+     pad context's line in force at launch first, where the log lost it (PCX_CLOCK)
   F  the receiver's fixes (GPS week, time of week), for an MSM epoch's week
   V  the same fixes as the flight loop's GPS voter gets them: fix mode, satellites, height, velocity N E U
      (raw_replay's apogee quorum, --quorum; ignored otherwise)
   S  the start: the raw filter's own state at the log's first record (0x96 + 0x9B)
-  P  the pad context (0x9E): its state at the launch tick, covariance, ephemerides, ionosphere
+  P  the pad context (0x9E): its state at the launch tick, covariance, ephemerides, ionosphere; PNAV ends with
+     the state's own instant (its last step) and the epoch it held part of, if any (#1626 K6)
 
 With --sbf (a V8/V9 log with the mosaic-G5, whose raw filter left no records of its own yet): no S, A or P
 lines -- raw_replay starts the filter on the pad itself (--cold-start) -- and R carries the receiver's SBF blocks
@@ -33,7 +36,16 @@ for a comparison with the on-board filter's own records (0x96) when that is so. 
 in-flight edge (T+0), or the log's own clock where it has none. A day's broadcast RINEX file goes to raw_replay
 itself (--rinex).
 
-Times are the FC's microseconds, unwrapped to 64 bits.
+With --sdr (a V9/V10 log with TinkerRocket's gnss-sdr-dev board on J1, whose stream the flight computer logs and
+does not navigate on): as --sbf, no S, A or P lines (raw_replay --receiver sdr starts on the pad), and R carries the
+board's RTCM3 frames as they arrived (0x95): MSM7, its 4001 epoch records and fixes, its ephemerides. Every
+ephemeris frame of the log goes at the start as well, marked "preload", unless --nav-as-logged: the board repeats
+each one every 30 s, but a log's first seconds would otherwise have none. No V lines. The F and K lines ride along,
+but raw_replay places the board's epochs on a line it fits to their arrivals itself, as the flight's driver did
+(GnssTimeSync), not on the logged one.
+
+Times are the FC's microseconds, unwrapped to 64 bits about the log's first IMU sample. A K line's own reference
+(mcu0_us) is moved onto that clock as well: the line holds esp_timer's full 64 bits, the records its low 32 (#1626 T9).
 """
 import argparse
 import datetime as dt
@@ -166,9 +178,12 @@ def main():
     ap.add_argument("--sbf", action="store_true",
                     help="a V8/V9 log with the mosaic-G5's SBF: no raw-filter records needed, the receiver's blocks "
                          "as R lines (raw_replay --receiver mosaic --cold-start)")
+    ap.add_argument("--sdr", action="store_true",
+                    help="a V9/V10 log with the gnss-sdr-dev board's RTCM3: no raw-filter records needed, its frames "
+                         "as R lines (raw_replay --receiver sdr)")
     ap.add_argument("--nav-as-logged", action="store_true",
-                    help="with --sbf: the navigation blocks only where the log has them, not also at the start (a "
-                         "log the flight computer booted in)")
+                    help="with --sbf or --sdr: the navigation blocks only where the log has them, not also at the "
+                         "start (a log the flight computer booted in)")
     ap.add_argument("--rig", action="store_true",
                     help="with --sbf: a rig replay of the mosaic-only image (tools/rig_replay/run_v9.sh): the flight's "
                          "time from the replay's ignition edge (--blob) against the log's accelerometer, and the start "
@@ -182,8 +197,12 @@ def main():
     args = ap.parse_args()
     if args.rig and not args.sbf:
         raise SystemExit("--rig is for a mosaic log (--sbf); an LC86G rig log takes --blob alone")
+    if args.sbf and args.sdr:
+        raise SystemExit("--sbf (the mosaic-G5) or --sdr (the gnss-sdr-dev board), not both")
     if args.sbf:
         return extract_sbf(args)
+    if args.sdr:
+        return extract_sdr(args)
     if args.blob is None:
         args.blob = DEFAULT_BLOB
 
@@ -295,10 +314,7 @@ def main():
             tu = int(unwrap([fx[0]["time_us"]], t_ref)[0])
             events.append((tu - 1, 4, f"K {tu - 1} {float(g0)!r} 0 {float(a_s * 1.0)!r} 0.0 {float(drift)!r} 0.0 1"))
             lines.append(f"META clock_fitted drift_ppm {drift * 1e6:.2f} from {len(fx)} fixes")
-    for r in recs.get("GnssClock") or []:
-        tu = int(unwrap([r["time_us"]], t_ref)[0])
-        events.append((tu, 4, f"K {tu} {r['gps0_s']!r} {int(r['mcu0_us'])} {r['a_s']!r} {r['t_ref_s']!r} "
-                              f"{r['drift']!r} {r['latency_s']!r} {1 if r['valid'] else 0} {r['seq']} {r['restarts']}"))
+    events.extend(clock_events(recs, t_ref, pcx))
     # ---- the receiver's RTCM3 frames
     frames, dropped = P.join_gnss_rtcm(recs.get("GNSS_RTCM") or [])
     lines.append(f"META rtcm_frames {len(frames)} dropped {dropped}")
@@ -410,7 +426,7 @@ def start_lines(recs, args, t_ref, pcx, gp):
              *n["quat"], *n["acc_bias_mps2"], *n["gyro_bias_rps"], n["clk_bias_m"], n["clk_drift_mps"],
              n["isb_gal_m"], n["isb_bds_m"], n["baro_offset_m"], n["declination_rad"], n["field_ut"],
              *n["iono"], n["iono_gps_day"], {"none": 0, "broadcast": 1, "pad survey": 2}.get(n["iono_source"], 0),
-             n["flags"]])))
+             n["flags"], *pnav_k6(n, t_ref)])))
         if pcx["cov"] is not None:
             C = pcx["cov"]
             lines.append("PCOV " + " ".join(repr(float(C[i][j])) for i in range(19) for j in range(i, 19)))
@@ -466,7 +482,50 @@ def sbf_signal_counts(blocks):
 DEFAULT_BLOB = os.path.join(HERE, "..", "replay", "sim_replay.bin")
 
 
-def common_events(recs, config, ekf_rate, t_ref, inflight_of):
+def pnav_k6(n, t_ref):
+    """PNAV's values 35-39 (#1626 K6): the state's own instant (on the log's clock, unwrapped as the rest), then
+    the epoch it held part of -- its GPS time of week (ms), its measurements, those in the state, and the stage
+    (PCE_*: 0 none, 1 its clock, 2 fusing, 3 its carrier rates still to come, 4 closing). -1 each from a log
+    written before the record carried them."""
+    if n.get("state_time_us") is None:
+        return [-1] * 5
+    st = int(unwrap([n["state_time_us"]], t_ref)[0]) if n["state_time_us"] else 0
+    stage = {v: k for k, v in P.PCX_EPOCH_STAGES.items()}.get(n["epoch_stage"], -1)
+    return [st, n["epoch_tow_ms"], n["epoch_meas"], n["epoch_fused"], stage]
+
+
+def k_line(r, tu, at=None):
+    """The K line of a decoded clock record r (GnssClockData) whose time_us is tu on the log's clock (unwrapped), in
+    force from at (default tu). The line's mcu0_us is esp_timer's full 64 bits and the log's stamps its low 32, so
+    it goes onto the log's clock too: off by 2**32 us a wrap once the flight computer has been up 71.6 min, the line
+    would put every epoch that far away (P.gnss_clock_wraps; #1626 T9)."""
+    mcu0 = int(r["mcu0_us"]) - P.gnss_clock_wraps(r) * P.FC_TIME_WRAP_US + (tu - int(r["time_us"]))
+    return (f"K {tu if at is None else at} {r['gps0_s']!r} {mcu0} {r['a_s']!r} {r['t_ref_s']!r} {r['drift']!r} "
+            f"{r['latency_s']!r} {1 if r['valid'] else 0} {r['seq']} {r['restarts']}")
+
+
+def clock_events(recs, t_ref, pcx=None):
+    """The K events: each clock line (0x9D) from the time it took effect. They sort with the R frames by that time,
+    not by log order: the flight loop takes up to 8 GNSS frames a pass before it drains the clock queue, so a line
+    can be logged after frames that arrived after it. And the line in force at launch, from the pad context
+    (PCX_CLOCK), where the log lost it: the pre-launch ring can end after the last line logged on the pad. That one
+    goes in from its own time, or from just before the log's first IMU sample where it is older, so raw_replay takes
+    it for every epoch before the log's next line. Only a valid one: an invalid line would read as the log having
+    one."""
+    ck = recs.get("GnssClock") or []
+    events = []
+    for r in ck:
+        tu = int(unwrap([r["time_us"]], t_ref)[0])
+        events.append((tu, 4, k_line(r, tu)))
+    line = pcx.get("clock") if pcx else None
+    if line is not None and line["valid"] and all(r["seq"] != line["seq"] for r in ck):
+        tu = int(unwrap([line["time_us"]], t_ref)[0])
+        at = max(tu, t_ref - 1)
+        events.append((at, 4, k_line(line, tu, at)))
+    return events
+
+
+def common_events(recs, config, ekf_rate, t_ref, inflight_of, imu_phase_us=0.0):
     """The I, B, M, F and K events every log gives the harness. inflight_of(tick_us, k) says whether the loop was in
     flight at an IMU tick (k: its NonSensor record)."""
     ns = recs["NonSensor"]
@@ -475,7 +534,7 @@ def common_events(recs, config, ekf_rate, t_ref, inflight_of):
     landed = np.array([bool(r.get("alt_landed", False)) for r in ns]) | (state == LANDED)
     nt = unwrap([r["time_us"] for r in ns], t_ref)
     events = []
-    ticks = imu_ticks(recs, config, ekf_rate, t_ref, args.imu_phase_us)
+    ticks = imu_ticks(recs, config, ekf_rate, t_ref, imu_phase_us)
     ki = np.searchsorted(nt, [tk[0] for tk in ticks], side="right") - 1
     for tk, k in zip(ticks, ki):
         k = max(int(k), 0)
@@ -497,10 +556,7 @@ def common_events(recs, config, ekf_rate, t_ref, inflight_of):
         week, tow_ms = gps_of_fix(r)
         tu = int(unwrap([r["time_us"]], t_ref)[0])
         events.append((tu, 3, f"F {tu} {week} {tow_ms} {r['fix_mode']} {r['num_sats']}"))
-    for r in recs.get("GnssClock") or []:
-        tu = int(unwrap([r["time_us"]], t_ref)[0])
-        events.append((tu, 4, f"K {tu} {r['gps0_s']!r} {int(r['mcu0_us'])} {r['a_s']!r} {r['t_ref_s']!r} "
-                              f"{r['drift']!r} {r['latency_s']!r} {1 if r['valid'] else 0} {r['seq']} {r['restarts']}"))
+    events.extend(clock_events(recs, t_ref, P.join_pad_context(recs.get("PadContext") or [])))
     return events, len(ticks)
 
 
@@ -565,7 +621,7 @@ def extract_sbf(args):
         if pcx and pcx["nav"]:
             t_launch = int(unwrap([pcx["nav"]["filter_time_us"]], t_ref)[0])
             inflight_of = lambda tu, k: tu >= t_launch and state[k] != LANDED  # noqa: E731
-    events, n_ticks = common_events(recs, config, ekf_rate, t_ref, inflight_of)
+    events, n_ticks = common_events(recs, config, ekf_rate, t_ref, inflight_of, args.imu_phase_us)
     frames, dropped = P.join_gnss_rtcm(recs.get("GNSS_RTCM") or [])
     raw = P.split_gnss_raw_frames(frames)
     sbf = raw["sbf"]
@@ -606,6 +662,83 @@ def extract_sbf(args):
           f"({dropped} frames dropped, {raw['bad']} bad; {top}), {n_nav} nav blocks preloaded, inflight "
           f"{t_inflight}, apogee flag {t_apogee}, landed {t_landed}; MeasEpoch signals (main antenna) "
           + (", ".join(f"{k} {v}" for k, v in sorted(sig_counts.items())) or "none"))
+
+
+SDR_EPH = (1019, 1042, 1046)   # the gnss-sdr-dev board's ephemerides: GPS, BeiDou, Galileo I/NAV
+
+
+def extract_sdr(args):
+    """--sdr: a V9/V10 log with the gnss-sdr-dev board's RTCM3, for raw_replay --receiver sdr (a cold start on the
+    pad). The flight computer's time base as --sbf's (T+0 the in-flight edge, else the log's clock)."""
+    sys.path.insert(0, os.path.join(WT, "Data_Analysis"))
+    import extract_gnss_rtcm as XR  # noqa: E402
+    recs, _stats, config = P.parse_binary_file(args.log)
+    imu = recs["ISM6HG256"]
+    t_ref = int(imu[0]["time_us"])
+    ns = recs["NonSensor"]
+    nt = unwrap([r["time_us"] for r in ns], t_ref)
+    if args.ekf_rate:
+        ekf_rate = args.ekf_rate
+    else:
+        ek = np.array([r["ekf_ticks"] for r in ns], dtype=np.int64)
+        ekf_rate = float((np.diff(ek) % 65536).sum() / ((nt[-1] - nt[0]) * 1e-6))
+    state = np.array([r["rocket_state"] for r in ns])
+    apo = np.array([bool(r.get("apogee_flag", False)) for r in ns])
+    landed = np.array([bool(r.get("alt_landed", False)) for r in ns]) | (state == LANDED)
+    k3 = np.flatnonzero(state == INFLIGHT)
+    t_inflight = int(nt[k3[0]]) if k3.size else None
+    ka = np.flatnonzero(apo)
+    t_apogee = int(nt[ka[0]]) if ka.size else None
+    kl = np.flatnonzero(landed)
+    t_landed = int(nt[kl[0]]) if kl.size else None
+    lines = [f"# extract.py --sdr {os.path.basename(args.log)}",
+             f"META ekf_rate {ekf_rate:.3f}",
+             f"META t_base_s {(-t_inflight * 1e-6 if t_inflight is not None else 0.0)!r}",
+             f"META t_inflight_us {t_inflight if t_inflight is not None else -1}",
+             f"META t_apogee_flag_us {t_apogee if t_apogee is not None else -1}",
+             f"META t_landed_flag_us {t_landed if t_landed is not None else -1}"]
+    snap = recs.get("Snapshot") or []
+    gp = [r["ground_pressure_pa"] for r in snap if r.get("ground_pressure_pa", 0) > 0]
+    lines.append(f"META ground_pressure_pa {repr(float(gp[0])) if gp else -1}")
+    if args.seed_quat_from_log:
+        qs = [np.array([r["q0"], r["q1"], r["q2"], r["q3"]]) for r in ns]
+        qs = [q for q in qs if abs(np.linalg.norm(q) - 1.0) < 0.01][:50]
+        if not qs:
+            raise SystemExit("--seed-quat-from-log: no unit quaternion in the log's NonSensor records")
+        qm = sum(q if np.dot(q, qs[0]) >= 0 else -q for q in qs)
+        qm = qm / np.linalg.norm(qm)
+        lines.append("META seed_quat " + " ".join(repr(float(x)) for x in qm))
+    inflight_of = lambda tu, k: bool(state[k] == INFLIGHT)  # noqa: E731
+    events, n_ticks = common_events(recs, config, ekf_rate, t_ref, inflight_of, args.imu_phase_us)
+    joined, dropped = P.join_gnss_rtcm(recs.get("GNSS_RTCM") or [])
+    frames = [(t, f) for t, f in joined if XR.frame_ok(f)]
+    if not any(XR.message_type(f) == XR.TR_MESSAGE for _t, f in frames):
+        raise SystemExit("no 4001 frames in this log: not the gnss-sdr-dev board's stream")
+    es = XR.epoch_summary(frames)
+    lines.append(f"META sdr_frames {len(frames)} dropped {dropped} bad {len(joined) - len(frames)} "
+                 f"epochs {es['epochs']} step_ms {es['step_ms']} missing {es['missing']} fixes {es['tr_fixes']}")
+    t0 = min([e[0] for e in events] + [int(unwrap([frames[0][0]], t_ref)[0])])
+    n_nav = 0
+    if not args.nav_as_logged:
+        # each ephemeris the log carries, once, just before its first event (the board's last of each satellite
+        # issue wins: the same bytes again are skipped)
+        seen = set()
+        for _tu32, f in frames:
+            if XR.message_type(f) in SDR_EPH and f not in seen:
+                seen.add(f)
+                events.append((t0 - 1, -1, f"R {t0 - 1} {bytes(f).hex()} preload"))
+                n_nav += 1
+    lines.append(f"META nav_preloaded {n_nav}")
+    for tu32, f in frames:
+        tu = int(unwrap([tu32], t_ref)[0])
+        events.append((tu, 5, f"R {tu} {bytes(f).hex()}"))
+    events.sort(key=lambda e: (e[0], e[1]))
+    lines.extend(e[2] for e in events)
+    with open(args.out, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"{os.path.basename(args.log)}: {n_ticks} IMU ticks at {ekf_rate:.1f}/s, {len(frames)} RTCM frames "
+          f"({dropped} incomplete), {es['epochs']} MSM7 epochs at {es['step_ms']} ms ({es['missing']} missing), "
+          f"{es['tr_fixes']} board fixes, {n_nav} ephemerides preloaded, inflight {t_inflight}")
 
 
 if __name__ == "__main__":

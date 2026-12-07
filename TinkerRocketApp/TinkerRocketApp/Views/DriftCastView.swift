@@ -25,6 +25,8 @@ struct DriftCastMapView: UIViewRepresentable {
     var boostLine: [CLLocationCoordinate2D]
     @Binding var region: MKCoordinateRegion
     var onTap: ((CLLocationCoordinate2D) -> Void)?
+    /// The green pin's title: a target here, a prediction in Drift Prediction.
+    var landingTitle = "Landing Target"
 
     func makeUIView(context: Context) -> MKMapView {
         let mapView = MKMapView()
@@ -59,7 +61,7 @@ struct DriftCastMapView: UIViewRepresentable {
         if let coord = landingCoord {
             let ann = MKPointAnnotation()
             ann.coordinate = coord
-            ann.title = "Landing Target"
+            ann.title = landingTitle
             ann.subtitle = "landing"
             mapView.addAnnotation(ann)
         }
@@ -499,20 +501,22 @@ struct DriftCastView: View {
     /// with no live device (#42).  Only "Send to Unit" needs a connection, and
     /// that control (DriftCastSendButton) is shown only when a device exists.
     var device: BLEDevice?
+    /// The rocket the cast is for (from a board's Guidance settings); nil =
+    /// the active board's rocket.
+    var rocketId: UUID? = nil
     @Environment(\.dismiss) var dismiss
 
-    /// Active rocket profile (#191).  When a profile is selected, the descent
-    /// fields (drogue/main rate, main deploy) mirror it — seeded on open,
-    /// valid edits written back — so drift-cast and the live landing
-    /// predictor share one per-airframe source of truth.  With no active
-    /// profile the @AppStorage globals below stand alone (pre-#191 behavior).
+    /// The rocket's recovery fields (#191, docs/plans/rockets-and-devices.md):
+    /// apogee, rates and main deploy are seeded from it on open and valid
+    /// edits are written back. With no rocket the @AppStorage globals below
+    /// stand alone.
     /// Injected at the app root, so it survives the sheet boundary.
     @EnvironmentObject var profileStore: RocketProfileStore
 
     // Display units (#160).  DriftCast is feet/knots-native (winds-aloft
     // convention); only the result readouts respect this toggle — the wind
     // profile table and ft/fps inputs stay as-is.
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     // Map state
     @State private var tileSource: TileSource = .appleHybrid
@@ -638,7 +642,7 @@ struct DriftCastView: View {
             }
             .onAppear {
                 locationManager.startUpdates()
-                seedFromActiveProfile()
+                seedFromRocket()
             }
             .onDisappear { locationManager.stopUpdates() }
             // Seed from the first GPS fix once per open: the launch point every
@@ -650,13 +654,14 @@ struct DriftCastView: View {
                 didAutoSeed = true
                 applyCurrentLocation(coord)
             }
-            // #191: valid descent-field edits flow back into the active
-            // profile.  Fires per keystroke, so unparseable / non-positive
-            // mid-edit strings are skipped; the same-value guard inside
-            // swallows the echo from seedFromActiveProfile().
-            .onChange(of: drogueRate) { writeBackToProfile(\.drogueRateFps, $0) }
-            .onChange(of: mainRate) { writeBackToProfile(\.mainRateFps, $0) }
-            .onChange(of: mainDeploy) { writeBackToProfile(\.mainDeployAltAglFt, $0) }
+            // #191: valid descent-field edits flow back into the rocket.
+            // Fires per keystroke, so unparseable / non-positive mid-edit
+            // strings are skipped; the same-value guard inside swallows the
+            // echo from seedFromRocket().
+            .onChange(of: apogeeFt) { writeBackToRocket(\.apogeeAglFt, $0) }
+            .onChange(of: drogueRate) { writeBackToRocket(\.drogueRateFps, $0) }
+            .onChange(of: mainRate) { writeBackToRocket(\.mainRateFps, $0) }
+            .onChange(of: mainDeploy) { writeBackToRocket(\.mainDeployAltAglFt, $0) }
             .sheet(isPresented: $showOfflineMaps) {
                 OfflineMapsView(suggestedCenter: mapRegion.center)
             }
@@ -766,8 +771,8 @@ struct DriftCastView: View {
                 paramRow(label: "Drogue rate", value: $drogueRate, unit: "fps")
                 paramRow(label: "Main rate", value: $mainRate, unit: "fps")
                 paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
-                if let name = profileStore.activeProfile?.name {
-                    Text("Descent rates & main deploy come from \u{201C}\(name)\u{201D} \u{2014} edits save back to that rocket's profile.")
+                if let r = castRocket {
+                    Text("From \u{201C}\(r.name)\u{201D}; edits save to the rocket.")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -814,7 +819,9 @@ struct DriftCastView: View {
 
                 // Send to unit — only when a device is connected (#42).  The
                 // tool itself runs standalone; uploading guidance needs a link.
-                if let device = device {
+                // The aim point is flown by guidance, through the fins: boards
+                // with fin servos only (AppFeatures.finControl).
+                if let device = device, device.features.finControl {
                     DriftCastSendButton(device: device, result: r, unitSystem: unitSystem)
                 }
             }
@@ -1000,30 +1007,33 @@ struct DriftCastView: View {
         )
     }
 
-    // MARK: - Profile sync (#191)
+    // MARK: - Rocket sync (#191)
 
-    /// Mirror the active profile's recovery fields into the editable strings.
-    /// Unconditional overwrite (unlike the GPS auto-seed): the profile is the
-    /// per-airframe source of truth, and any stale @AppStorage value it
-    /// replaces here is exactly the cross-rocket bleed #191 removes.
-    private func seedFromActiveProfile() {
-        guard let p = profileStore.activeProfile else { return }
-        drogueRate = formatFieldValue(p.drogueRateFps)
-        mainRate = formatFieldValue(p.mainRateFps)
-        mainDeploy = formatFieldValue(p.mainDeployAltAglFt)
+    /// The rocket this cast is for: the one given, else the active board's.
+    private var castRocket: Rocket? {
+        profileStore.rocket(rocketId ?? profileStore.activeProfile?.rocketId)
     }
 
-    /// Persist a parsed-valid descent-field edit into the active profile.
-    /// Runs on every keystroke, so it must be tolerant: unparseable or
-    /// non-positive mid-edit strings are ignored, and writing the value the
-    /// profile already holds is suppressed (blocks the seeding echo and
-    /// pointless updatedAt bumps / disk writes).
-    private func writeBackToProfile(_ kp: WritableKeyPath<RocketProfile, Double>,
-                                    _ s: String) {
-        guard let id = profileStore.activeId,
-              let v = Double(s), v > 0,
-              profileStore.activeProfile?[keyPath: kp] != v else { return }
-        profileStore.update(id) { $0[keyPath: kp] = v }
+    /// Mirror the rocket's recovery fields into the editable strings.
+    /// Unconditional overwrite (unlike the GPS auto-seed): the rocket is the
+    /// per-airframe source of truth, and any stale @AppStorage value it
+    /// replaces here is exactly the cross-rocket bleed #191 removes.
+    private func seedFromRocket() {
+        guard let r = castRocket else { return }
+        apogeeFt = formatFieldValue(r.apogeeAglFt)
+        drogueRate = formatFieldValue(r.drogueRateFps)
+        mainRate = formatFieldValue(r.mainRateFps)
+        mainDeploy = formatFieldValue(r.mainDeployAltAglFt)
+    }
+
+    /// Persist a parsed-valid field edit into the rocket (the store copies
+    /// recovery to each board's settings). Runs on every keystroke, so it
+    /// must be tolerant: unparseable or non-positive mid-edit strings are
+    /// ignored, and writing the value the rocket already holds is suppressed
+    /// (blocks the seeding echo and pointless updatedAt bumps / disk writes).
+    private func writeBackToRocket(_ kp: WritableKeyPath<Rocket, Double>, _ s: String) {
+        guard let r = castRocket, let v = Double(s), v > 0, r[keyPath: kp] != v else { return }
+        profileStore.updateRocket(r.id) { $0[keyPath: kp] = v }
     }
 
     /// Double → editable string, matching the stored value exactly so the
@@ -1196,25 +1206,25 @@ private struct DriftCastSendButton: View {
             statusCaption
 
             if !result.feasible {
-                Label("Result is infeasible — recompute before sending.",
+                Label("Infeasible result. Recompute before sending.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if device.isBaseStation && device.focusRocketID == nil {
-                Label("Base station has no focused rocket — select one on the dashboard first.",
+                Label("The base station has no rocket selected. Select one on the dashboard first.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if !device.isConnected {
-                Label("Not connected — reconnect before sending.",
+                Label("Not connected. Reconnect before sending.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if !device.isBaseStation && device.guidanceTargetEcho == nil {
-                Label("Waiting for the rocket's target state — sending unlocks once it arrives (a firmware without the #435 echo cannot confirm an aim point).",
+                Label("Waiting for the rocket's target state; sending unlocks when it arrives. Older firmware can't confirm an aim point.",
                       systemImage: "hourglass")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -1235,8 +1245,10 @@ private struct DriftCastSendButton: View {
                 .font(.caption)
             }
 
-            if device.rocketConfig?.guidanceEnabled == false {
-                Label("Rocket guidance is OFF — enable it or the aim point won't fly.",
+            // The flight computer's own word ("gen"), not the out computer's
+            // copy: a lost guidance send must not read as "on" here.
+            if device.rocketConfig?.guidanceEnabledOnFlightComputer == false {
+                Label("Rocket guidance is OFF. Turn it on or the aim point won't fly.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
@@ -1293,7 +1305,7 @@ private struct DriftCastSendButton: View {
             // "Accepted", never "locked": the FC re-converts against the
             // frozen GNSS reference at launch, and a later profile push can
             // still overwrite the point (watch the Unit target row).
-            Label("Rocket accepted the aim point for station-keep. A settings push or reboot clears it — recheck the Unit target row before launch.",
+            Label("Rocket accepted the aim point for Station-Keep. A settings push or reboot clears it, so recheck Unit target before launch.",
                   systemImage: "checkmark.circle")
                 .font(.caption)
                 .foregroundColor(.green)
@@ -1304,7 +1316,7 @@ private struct DriftCastSendButton: View {
                 .foregroundColor(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .sentUnconfirmedBS:
-            Label("Sent via base station — delivery and acceptance UNCONFIRMED (no acknowledgment over the radio link). Verify with a direct connection, or fly the profile target.",
+            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the profile target.",
                   systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundColor(.orange)

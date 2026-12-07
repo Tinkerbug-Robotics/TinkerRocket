@@ -66,9 +66,13 @@ static inline std::string itos(int v)
 #include "blind_window_policy.h"   // #1271: what a phone-IO blind window actually cost  // #825: boot rail re-assert decision
 #include "flight_token_policy.h"  // #1176: tier-2 rail decision from a durable token
 #include "token_page_policy.h"   // #1659: room for W2 on the token's active NVS page
+#include "sim_token_retire_policy.h"   // #1781: a sim ended without LANDED clears the token
 #include "holdup_policy.h"        // #1166: the verdict on the hold-up supercap
-#include "supply_status_policy.h" // #1593: the V10's PG_RAIL / VBUCK_OK edges
+#include "supply_status_policy.h" // #1593: the V10's PG_RAIL / VBUCK_OK edges; #1409: the latch and log record
+#include "cam_draw_policy.h"      // CENJARS 11-01: is the camera running, from its rail current
+#include <atomic>
 #include <esp_attr.h>             // RTC_NOINIT_ATTR
+#include <esp_rtc_time.h>         // #1717: esp_rtc_get_time_us, the RTC copy's age
 #include <esp_system.h>           // esp_reset_reason
 #include <esp_random.h>           // esp_random: transmit-slot phase on a release
 #include <esp_adc/adc_oneshot.h>  // #850: camera/servo IMON reads
@@ -79,6 +83,7 @@ static inline std::string itos(int v)
 #include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot
 #include "cmd_queue_admit_policy.h"   // #1116: two slots held back for OTA_FINISH/ABORT
 #include "inflight_refusal_policy.h"  // #1162: INFLIGHT gates hold through a silent FC
+#include "restore_radio_defer_policy.h" // #1715: a restore boot hears the FC before the radio
 #include "logger_retry_policy.h"      // #1228: retrying a flight logger that failed to come up
 #include "storage_health_policy.h"    // #281/#278, #1235 items 3/4: the storage go/no-go verdict
 #include "landed_lockout_policy.h"    // #317, #1235 item 5: no new log session after LANDED
@@ -86,11 +91,16 @@ static inline std::string itos(int v)
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
+#include "snapshot_rtc_copy.h"        // #1717: the snapshot cache's copy in RTC memory
+#include "snapshot_reseed_policy.h"   // #1717: the cut-off flight found before the deferred scan
 #include "snapshot_replay_filter.h"   // #383/#846: which of the FC's snapshots the OC keeps
+#include "snapshot_end_flight_policy.h"   // #1779: END_FLIGHT retires a snapshot the LANDED clear missed
+#include "flight_log_end_policy.h"   // #1782: an end request ends the log only if the flight logged
 #include "lora_slot_follow_policy.h"  // three rockets: the base station's transmit grid (uplink 82)
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
 #include "antenna_readback_policy.h"  // whose GNSS antenna offset the config readback serves
 #endif
+#include "roll_readback_policy.h"     // #1708: whose roll control / gain schedule the readback serves (every board)
 
 #include <TR_I2C_Interface.h>
 #include <TR_I2S_Stream.h>
@@ -107,7 +117,10 @@ static inline std::string itos(int v)
 #include <BleDownloadChunk.h>   // #1160 + nextSegment: what the download sends next, in what chunks
 #include <RocketComputerTypes.h>
 #include <RollProfileGate.h>    // #1115: shared roll-profile acceptance gate (host-tested)
+#include <PyroConfigGate.h>     // #1775: shared pyro trigger acceptance check (host-tested)
 #include <ServoConfigGate.h>    // #1141 item 3: shared servo-config acceptance gate (host-tested)
+#include <PidConfigGate.h>      // #1727: shared roll PID config acceptance gate (host-tested)
+#include <UplinkAddressPolicy.h> // #1724: pyro tests must name one rocket (host-tested)
 #include <TR_INA230.h>
 #include <TR_FlightLog.h>
 #include <SnapshotTailScan.h>   // #846: boot re-seed of the snapshot cache
@@ -235,10 +248,18 @@ static SensorHealthState ocStorageHealth()
     // also counts the always-free LFS pre-region and metadata blocks — 36 on
     // every shipping geometry — and against prealloc_blocks that read OK or
     // DEGRADED when the region had less room than the thresholds intend.
-    in.region_free_blocks    = flightlog.regionFreeBlocks();
+    //
+    // #1758: both counts are what the next arm will leave, after the oldest
+    // flights it will evict (planned, nothing deleted), or what the active
+    // flight has. The raw count read BAD on a full card in READY although the
+    // arm would make room, and said nothing of the room a flight gets unbroken.
+    const tr_flightlog::TR_FlightLog::FlightRoom room = flightlog.flightRoom();
+    in.region_free_blocks    = room.region_free_blocks;
+    in.flight_room_blocks    = room.room_blocks;
+    in.room_target_blocks    = flightlog.config().auto_evict_target_room_blocks;
     in.prealloc_blocks       = flightlog.config().prealloc_blocks;
     in.nand_prog_fail        = s.nand_prog_fail;
-    in.index_used            = flightlog.index().size();
+    in.index_used            = flightlog.index().size() - room.evictions;   // #1758: as the arm leaves it
     in.index_capacity        = tr_flightlog::FlightIndex::MAX_ENTRIES;
     in.mram_probe_failed     = logger.mramProbeFailed();
     // #1235 item 4: V9/V10's PSRAM ring falling back to the 64 KB internal
@@ -460,12 +481,20 @@ static void flightlogFlushTaskHook(void* /*ctx*/)
                          (unsigned)flightlog.lastEvictedFlightId(),
                          (unsigned)flightlog.regionFreeBlocks());   // #1235 item 3: region, not die
             }
+            // #1758: the most this flight's log can hold, unbroken.
+            const tr_flightlog::TR_FlightLog::FlightRoom room = flightlog.flightRoom();
+            const uint32_t room_mb_x10 = (uint32_t)((uint64_t)room.room_blocks *
+                                                    flightlog.pagesPerBlock() *
+                                                    flightlog.payloadPerPage() / 100000u);
             ESP_LOGI("FLIGHTLOG",
-                     "prepareFlight OK (deferred): id=%u, range=[%u..%u), pages=%u",
+                     "prepareFlight OK (deferred): id=%u, range=[%u..%u), blocks=%u, "
+                     "room %u blocks (%u.%u MB)",
                      (unsigned)id,
                      (unsigned)flightlog.activeStartBlock(),
                      (unsigned)(flightlog.activeStartBlock() + flightlog.activeBlockCount()),
-                     (unsigned)flightlog.activeBlockCount());
+                     (unsigned)flightlog.activeBlockCount(),
+                     (unsigned)room.room_blocks,
+                     (unsigned)(room_mb_x10 / 10u), (unsigned)(room_mb_x10 % 10u));
         }
         else
         {
@@ -526,6 +555,29 @@ static void flightlogEndFlight()
     // operation (re-backed on TR_FlightLog in Stage 3).
 }
 
+// #1782: end the flight's log for a request that can come before the flight
+// logged anything: a sim Stop (BLE and LoRa cmd 7), END_FLIGHT, the storage
+// quiesce of a power-off or an OTA reboot. Only if the flight logged: the
+// logger is logging, or the flight has pages written. A flight prepared at
+// PRELAUNCH with neither is not finalized: it stays open for the next launch,
+// or, after a reboot, boot recovery releases it as a run with no valid pages
+// (flight_log_end_policy.h). Runs on its caller's task, as the two calls it
+// makes always have.
+static void flightlogEndIfLogged(const char* why)
+{
+    const uint32_t pages = flightlog.isFlightActive() ? flightlog.activePagesWritten() : 0;
+    if (FlightLogEnd::endsLog(logger.isLoggingActive(), pages))
+    {
+        logger.endLogging();
+        flightlogEndFlight();
+        return;
+    }
+    if (flightlog.isFlightActive())
+        ESP_LOGI("FLIGHTLOG", "#1782: %s — the logger is not logging and the flight "
+                              "prepared at PRELAUNCH has no pages, so it is not finalized",
+                 why);
+}
+
 // ==========================================================================
 // SECTION: LoRa radio backend and shared device state
 // ==========================================================================
@@ -574,6 +626,11 @@ static bool ina_guard = false;
 static constexpr float INA230_R_SHUNT_OHM = 0.002f;     // 2 mOhm
 static constexpr float INA230_CURRENT_LSB_A = 0.001f;    // 1 mA/bit
 static volatile uint8_t pending_out_command = 0U;  // command currently being SERVED to the FC
+// #1708: the command whose last delivery was just staged, until the poll after
+// the idle gap. The FC reads each response one poll late, so a command whose
+// serving slot has cleared is still on its way for a poll or two; the
+// readback's settle (roll_readback_policy.h) counts it as still with the OC.
+static volatile uint8_t retiring_out_command = 0U;
 
 // ==========================================================================
 // SECTION: FC command queue (OC -> FC over I2C)
@@ -690,6 +747,15 @@ static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
     // silently lost the first. cmdQueueSameOperation() folds the channel byte
     // into the key for exactly those commands; a repeat tap on the same
     // channel still collapses, which is what the flood protection is for.
+    //
+    // #1708: the two halves of an on/off setting (roll control, the gain
+    // schedule, guidance, the camera) are one operation too, and for those
+    // the queued tap is taken out and the new one appended below, as the
+    // newest command: the FC gets the last choice, after anything queued
+    // before it (a guidance config's enable byte included). Keyed on the id
+    // alone, a DISABLE replaced an earlier DISABLE in its slot, ahead of the
+    // ENABLE between them, and the FC applied the operator's earlier choice
+    // last.
     const uint8_t entry_sel = (entry.cfg_len > 0) ? entry.cfg[0] : 0U;
     for (size_t i = 0; i < cmd_queue_count; i++)
     {
@@ -697,6 +763,11 @@ static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
         const uint8_t q_sel = (q.cfg_len > 0) ? q.cfg[0] : 0U;
         if (cmdQueueSameOperation(q.cmd, q_sel, entry.cmd, entry_sel))
         {
+            if (cmdQueueIsOnOffSetting(entry.cmd))
+            {
+                cmdQueueRemoveAt(cmd_queue, cmd_queue_head, cmd_queue_count, i);
+                break;   // a setting holds one slot, so no other match; appended below
+            }
             q.cfg_type = entry.cfg_type;
             q.cfg_len  = entry.cfg_len;
             if (entry.cfg_len > 0) memcpy(q.cfg, entry.cfg, entry.cfg_len);
@@ -850,6 +921,12 @@ static void retireOneShotCommandsForFcBoot()
     }
 }
 static bool camera_recording_requested = false;
+// #1708: a cmd-8 power-off or an OTA reboot is waiting for the FC to close the
+// camera's file (defined with the two waits, below). A camera START is refused
+// meanwhile: the queue now takes the camera's start and stop as one setting,
+// so a start would replace the stop those waits queued, and the rail would
+// drop on a camera still recording.
+static bool cameraCloseHeld();
 // #383: camera/logging uplinks refused because the rocket was INFLIGHT
 // (FC skips I2C polls in flight — the command could never be delivered).
 static uint32_t uplink_inflight_refusals = 0;
@@ -917,11 +994,17 @@ static bool boot_rail_restored = false;  // this boot re-asserted the FC rail
 // lock re-latches on the first INFLIGHT frame, the cmd-10 retune that would fix
 // it is refused for the rest of the flight.
 //
-// Restored on a TOKEN restore only, not on every rail restore.  A bare
-// #825 rail re-assert can be a ground-side fault reset, where the rendezvous
-// preset is the correct and useful behaviour; the #1176 flight token is the
-// only signal that actually says "you were flying", so it is the only one
-// allowed to suppress the rendezvous reset.
+// Restored on either restore boot: the #825 tier-1 rail restore and the #1176
+// flight-token restore.  #1718: this used to be token restores only, on the
+// grounds that a bare rail restore can be a ground fault reset.  That left the
+// designed recovery from an in-flight OC panic, watchdog or software reset on
+// the rendezvous preset: that reset takes tier 1, and tier 2 runs only where
+// tier 1 declined, so boot_token_restore is false on it.  The session channel
+// is safe on a ground restore too.  A normal boot wipes this record
+// (setup_oc), so a restore can only resume a channel the BS set since the last
+// normal boot.  On the ground the frequency is not locked, so the BS can still
+// move the rocket with cmd 10, and the slow rendezvous still visits the preset
+// after 15 s without an uplink if the BS is not on the session channel.
 struct LoraSessionRtc { uint32_t magic; float freq_mhz; float bw_khz;
                         uint8_t sf; uint8_t cr; int8_t tx_dbm; };
 static constexpr uint32_t kLoraSessionRtcMagic = 0x4C534553;  // "LSES"
@@ -955,6 +1038,10 @@ static inline bool loraSessionRtcUsable()
 // while every other initPeripherals call runs from loop_oc on core 1. Set in
 // setup, consumed by the first loop_oc iteration.
 static bool boot_rail_restore_init_pending = false;
+// #1715: a restore boot's LoRa radio bring-up, run from loop_oc once the FC
+// has been heard (or RestoreRadioDefer::kMaxDeferMs has passed).
+static bool     lora_radio_deferred          = false;
+static uint32_t lora_radio_deferred_since_ms = 0;
 
 static bool pwr_pin_on = false;
 // #846: the latest FC FlightSnapshotData WIRE frame, cached in plain RAM.
@@ -973,6 +1060,17 @@ static_assert(kSnapFrameLen == flight_snapshot_answer::kFrameLen,
               "the FC reads exactly the frame the OC stages (#399)");
 static uint8_t  snapshot_cache[kSnapFrameLen];
 static bool     snapshot_cache_valid = false;
+// #1717: the cache's copy in RTC memory, which survives an OC panic, watchdog,
+// restart or brownout-detector reset, but not a power-on, and a sag deep
+// enough to reset the chip is one (snapshot_rtc_copy.h). Written by the I2S parser task with
+// every cache write, read by setup only, so it needs no lock. A boot resuming
+// a flight seeds the cache from it before the NAND log is looked at
+// (seedSnapshotCacheFromRtcCopy); every other boot retires it.
+RTC_NOINIT_ATTR static SnapshotRtcCopy::Copy<kSnapFrameLen> snapshot_rtc;
+static bool     snapshot_rtc_seeded = false;   // this boot seeded the cache from it
+// What the copy said on this boot. Over: intact on a boot resuming a flight,
+// but not servable, so the flight is over and no older store may serve one.
+static SnapshotRtcCopy::Verdict snapshot_rtc_verdict = SnapshotRtcCopy::Verdict::NotResuming;
 // True once this boot's NAND re-seed has run, or the V7/V8 MRAM slot is
 // readable: from then on, "nothing servable" means no flight even on a
 // recovery boot (snapshot_answer_policy.h). Set in initLoggingSubsystem().
@@ -1205,6 +1303,13 @@ static void tokenTurnPageForFlight()
 // I2S parser, so the one in-flight flash write never lands in a latency-
 // critical path.
 static volatile bool token_inflight_write_pending = false;
+// #1781: set while the flush task writes it, so a token write on loop_oc can
+// wait until the launch-edge write is neither staged nor running. The flush
+// task changes both flags under token_pending_mux, and loop_oc reads them
+// under it (tokenInflightWriteSettled). loop_oc stages the write outside the
+// mux, which is safe because it is the only task that stages it and the one
+// that reads the settle.
+static volatile bool token_inflight_write_busy = false;
 static uint8_t  token_pending_frame[kSnapFrameLen];
 static bool     token_pending_have_frame = false;
 static portMUX_TYPE token_pending_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -1213,11 +1318,12 @@ static portMUX_TYPE token_pending_mux = portMUX_INITIALIZER_UNLOCKED;
 static void tokenServiceInflightWrite()
 {
     if (!token_inflight_write_pending) return;
-    token_inflight_write_pending = false;
 
     uint8_t frame[kSnapFrameLen];
     bool have;
     portENTER_CRITICAL(&token_pending_mux);
+    token_inflight_write_busy    = true;    // #1781: before the staged flag drops
+    token_inflight_write_pending = false;
     have = token_pending_have_frame;
     if (have) memcpy(frame, token_pending_frame, kSnapFrameLen);
     portEXIT_CRITICAL(&token_pending_mux);
@@ -1242,6 +1348,20 @@ static void tokenServiceInflightWrite()
         ESP_LOGE("PWR", "#1176: INFLIGHT token write FAILED — a power-loss "
                         "reboot will NOT recover this flight");
     }
+    portENTER_CRITICAL(&token_pending_mux);
+    token_inflight_write_busy = false;
+    portEXIT_CRITICAL(&token_pending_mux);
+}
+
+// #1781: the launch-edge write is neither staged nor running. Called on
+// loop_oc, which is the only task that stages it, so once this says so no
+// INFLIGHT write can start until loop_oc stages the next one.
+static bool tokenInflightWriteSettled()
+{
+    portENTER_CRITICAL(&token_pending_mux);
+    const bool settled = !token_inflight_write_pending && !token_inflight_write_busy;
+    portEXIT_CRITICAL(&token_pending_mux);
+    return settled;
 }
 // #846: set once the cache has actually been handed to the FC. The boot
 // re-seed's once-marker is written on CONSUMPTION, not on seeding — a
@@ -1254,6 +1374,10 @@ static bool     snapshot_served = false;
 static bool     snapshot_seed_pending_mark = false;
 static uint32_t snapshot_seed_id = 0;
 static uint32_t snapshot_seed_bytes = 0;
+// #1717: the same for the cut-off flight found before the deferred scan
+// (snapshot_reseed_policy.h): its identity, marked once the FC is served.
+static bool     orphan_seed_pending_mark = false;
+static SnapshotReseed::OrphanId orphan_seed_id;
 // Serve-TTL: a snapshot older than the FC's MAX_FLIGHT_TIME is definitionally
 // unrestorable — the flight would have timed out to LANDED — so serving it
 // could only ever re-arm a grounded rocket (an FC WDT reset on the bench
@@ -1268,7 +1392,7 @@ static uint32_t snapshot_seed_bytes = 0;
 // applies both and gates the V7/V8 MRAM fallback too — that store has no
 // clock of its own and, now that a failed recovery no longer clears it
 // (#834-3), can hold an INFLIGHT frame indefinitely.
-static constexpr uint32_t kSnapshotServeTtlMs = 600000;  // = FC MAX_FLIGHT_TIME
+static constexpr uint32_t kSnapshotServeTtlMs = 1800000;  // = FC MAX_FLIGHT_TIME_CEILING_MS
 static_assert(kSnapshotServeTtlMs == InflightRefusalPolicy::kMaxFlightTimeMs,
               "#1162: the snapshot serve-TTL and the silent-FC INFLIGHT hold "
               "bound the same flight");
@@ -1287,6 +1411,51 @@ static bool snapshotServable(const uint8_t* frame, uint32_t age_ms)
     if (snap.magic != FlightSnapshotData::MAGIC) return false;
     if (snap.rocket_state != (uint8_t)INFLIGHT) return false;   // a clear
     return snap.flight_elapsed_ms < kSnapshotServeTtlMs;
+}
+
+// #1717: on a boot that is resuming a flight (#825 rail restore, #1176 token),
+// seed the RAM cache from its RTC copy (snapshot_rtc_copy.h): the newest frame
+// the OC held before it reset, the pyro-start frame of #1760 included. Called
+// once from setup, after the rail decision and before the parser task runs or
+// the NAND log is looked at. Every other boot retires the copy, as the other
+// stores are retired, so after setup it is either in the cache or gone; the
+// parser task stores it afresh with each new frame.
+static void seedSnapshotCacheFromRtcCopy()
+{
+    const bool recovery_context = boot_rail_restored || boot_token_restore;
+    uint32_t   age_ms = 0;
+    const bool aged = SnapshotRtcCopy::ageMs(snapshot_rtc, esp_rtc_get_time_us(), age_ms);
+    const bool servable = aged && snapshotServable(snapshot_rtc.frame, age_ms);
+    snapshot_rtc_verdict = SnapshotRtcCopy::verdict(recovery_context, aged, age_ms,
+                                                    kSnapshotServeTtlMs, servable);
+    if (snapshot_rtc_verdict == SnapshotRtcCopy::Verdict::Seed)
+    {
+        portENTER_CRITICAL(&snapshot_cache_mux);
+        memcpy(snapshot_cache, snapshot_rtc.frame, kSnapFrameLen);
+        snapshot_cache_valid = true;
+        // the cache's serve TTL runs from when the frame was stored, not now
+        snapshot_cache_ms = millis() - age_ms;
+        portEXIT_CRITICAL(&snapshot_cache_mux);
+        snapshot_rtc_seeded = true;
+        ESP_LOGW("OC", "#1717: snapshot cache seeded from its RTC copy (%lu ms old) — "
+                       "in-flight reboot recovery armed for the FC's ask",
+                 (unsigned long)age_ms);
+        return;
+    }
+    if (snapshot_rtc_verdict == SnapshotRtcCopy::Verdict::Over)
+    {
+        // The newest frame this OC held says the flight is over: the FC's
+        // LANDED clear, or an in-flight frame past the serve TTL. The NAND
+        // stores are older, so they decline too (snapshot_reseed_policy.h).
+        ESP_LOGW("OC", "#1717: RTC snapshot copy (%lu ms old) is not a servable in-flight "
+                       "frame — the flight is over; no older store will be served",
+                 (unsigned long)age_ms);
+    }
+    else if (aged)
+    {
+        ESP_LOGI("OC", "#1717: RTC snapshot copy retired (this boot is not resuming a flight)");
+    }
+    SnapshotRtcCopy::retire(snapshot_rtc);
 }
 
 // The rocket state a snapshot wire frame carries.
@@ -1355,6 +1524,39 @@ static bool fc_camera_engaged_prev = false;
 // When the last FC_STATUS_MSG arrived (millis), so a flag from an FC that has
 // since gone silent is not trusted (fcCameraEngagedNow).
 static uint32_t fc_status_last_ms = 0;
+// #1409: the V10/V11's hold-up cap as the flight computer reads it, from the
+// last FC_STATUS_MSG: FcScapReport << 16 | scap_mv, and when it arrived.
+// Written by processFrame (the I2S parse task or loop_oc), read by
+// serviceHoldup (loop_oc), hence atomics; a reading and a time from two
+// different frames are 200 ms apart and harmless.
+static std::atomic<uint32_t> fc_scap_report{0};
+static std::atomic<uint32_t> fc_scap_rx_ms{0};
+// The gnss-sdr-dev board's IMU aiding, from the last FC_STATUS_MSG's flags
+// (FCS_GNSS_IMU_*, a SensorHealthState; 0 from an FC without the board or an
+// image from before it), for the apps' dot ("gi"). Written by processFrame,
+// read by the telemetry builders (fcGnssImuNow), hence atomic.
+static std::atomic<uint8_t> fc_gnss_imu{0};
+// #1755: an AUTO mounting's pad confirmation, from the last FC_STATUS_MSG's
+// flags (FCS_MOUNT_*, a SensorHealthState; 0 on a manual code, off the pad,
+// or from an FC image from before it), for the apps' "Mounting" dot ("mo").
+// Written by processFrame, read by the telemetry builders (fcMountNow).
+static std::atomic<uint8_t> fc_mount{0};
+
+// The gnss-sdr-dev board's IMU aiding as the FC last reported it, while that
+// report is recent (as fcCameraEngagedNow, below); 0 (not sent to the apps) otherwise.
+static uint8_t fcGnssImuNow()
+{
+    if ((millis() - fc_status_last_ms) >= 1500U) return 0;
+    return fc_gnss_imu.load(std::memory_order_relaxed);
+}
+
+// The mounting's pad confirmation as the FC last reported it, while that
+// report is recent; 0 (not sent to the apps: N/A, never a stale OK) otherwise.
+static uint8_t fcMountNow()
+{
+    if ((millis() - fc_status_last_ms) >= 1500U) return 0;
+    return fc_mount.load(std::memory_order_relaxed);
+}
 static bool peripherals_initialized = false; // Deferred init for peripherals behind PWR_PIN
 // #1228: the flight-logger half of initPeripherals() has a life of its own.
 // peripherals_initialized says the radio and the FC link are up; oc_logger_ok
@@ -1426,6 +1628,13 @@ static bool    hop_needs_retune_  = false;
 // here because serviceLoRa() runs long before rendezvous_state is defined;
 // see the definition next to that state machine.
 static bool rendezvousOwnsRadio();
+// True during a slow-rendezvous visit (the radio parked on the rendezvous
+// preset for a window).  serviceLoRaUplink reads it before it runs an uplink
+// (a cmd 10 retunes the radio) to decide whether the base station was heard
+// on rendezvous; rendezvousAdoptMeetingPoint() then keeps the rocket there.
+// Both are defined with the state machine.
+static bool rendezvousVisiting();
+static void rendezvousAdoptMeetingPoint();
 // Link mode (#106 origin, user-facing since #150): when true, hopping is
 // suppressed even in PRELAUNCH/INFLIGHT/LANDED and we stay on
 // lora_freq_mhz.  Set by the BS via LORA_CMD_SET_HOP_DISABLED (cmd 17),
@@ -1611,9 +1820,14 @@ static int16_t cfg_servo_bias1 = 0;
 static int16_t cfg_servo_hz    = 50;
 static int16_t cfg_servo_min   = 1000;
 static int16_t cfg_servo_max   = 2000;
-static float   cfg_pid_kp  = 0.04f;
-static float   cfg_pid_ki  = 0.001f;
-static float   cfg_pid_kd  = 0.0003f;
+// #1727: the FC's compiled gains (flight_computer config.h KP..MAX_CMD), what
+// it flies with nothing stored or a stored set refused; they were RP IV's
+// 0.04 / 0.001 / 0.0003, which the FC dropped at #267, so a rocket never sent
+// a PID config read back gains it was not flying.
+// tests/unit/test_roll_command_wiring.py holds the two together.
+static float   cfg_pid_kp  = 0.12f;
+static float   cfg_pid_ki  = 0.01f;
+static float   cfg_pid_kd  = 0.0f;
 static float   cfg_pid_min = -20.0f;
 static float   cfg_pid_max = 20.0f;
 static bool    cfg_servo_enabled = true;
@@ -1721,7 +1935,7 @@ static void setAntennaCache(const AntennaOffsetConfigData& a)
     portEXIT_CRITICAL(&cfg_antenna_mux);
 }
 
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
 // An antenna command staged for the FC and not yet confirmed by its config
 // report, and the value staged: while it stands the readback serves the cache
 // (antenna_readback_policy.h has why). Set by stageAntennaConfig, on loop_oc
@@ -1746,7 +1960,7 @@ static AntennaOffsetConfigData ant_staged      = {};
 static void stageAntennaConfig(const AntennaOffsetConfigData& cfg)
 {
     setPendingCommandWithConfig(ANTENNA_CONFIG_PENDING, ANTENNA_CONFIG_MSG, &cfg, sizeof(cfg));
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
     portENTER_CRITICAL(&cmd_queue_mux);   // after the enqueue: see ant_unconfirmed
     ant_staged      = cfg;
     ant_unconfirmed = true;
@@ -1754,7 +1968,7 @@ static void stageAntennaConfig(const AntennaOffsetConfigData& cfg)
 #endif
 }
 
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
 static bool antennaUnconfirmed()
 {
     portENTER_CRITICAL(&cmd_queue_mux);
@@ -1792,6 +2006,11 @@ static bool settleStagedAntenna(const AntennaOffsetConfigData& reported, Antenna
 static bool    cfg_pyro_enabled[4]      = { false, false, false, false };
 static uint8_t cfg_pyro_trigger_mode[4] = { 0, 0, 0, 0 };
 static float   cfg_pyro_trigger_value[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+// The ascent channels' tilt when it fires (PyroConfigFrame's tail at 24),
+// deg; 0 = not set.
+static uint8_t cfg_pyro_max_tilt[4]      = { 0, 0, 0, 0 };
+// And the rest of their limits (the tail at 28), as relayed; zero = not given.
+static PyroAscentLimitsData cfg_pyro_limits = {};
 // #1231: the cache as the wire struct, so it can be compared byte-for-byte
 // against the FC's reported copy and fed to the same readback builder.
 static PyroConfigData pyroCacheAsData()
@@ -1802,6 +2021,12 @@ static PyroConfigData pyroCacheAsData()
     c.ch3_enabled = cfg_pyro_enabled[2] ? 1U : 0U; c.ch3_trigger_mode = cfg_pyro_trigger_mode[2]; c.ch3_trigger_value = cfg_pyro_trigger_value[2];
     c.ch4_enabled = cfg_pyro_enabled[3] ? 1U : 0U; c.ch4_trigger_mode = cfg_pyro_trigger_mode[3]; c.ch4_trigger_value = cfg_pyro_trigger_value[3];
     return c;
+}
+static PyroAscentConfigData pyroAscentCacheAsData()
+{
+    PyroAscentConfigData a = {};
+    for (int i = 0; i < 4; ++i) a.max_tilt_deg[i] = cfg_pyro_max_tilt[i];
+    return a;
 }
 // "e/m/v e/m/v e/m/v e/m/v", the shape the FC's own [PYRO CFG] line uses.
 static void formatPyroCfg(char* buf, size_t n, const PyroConfigData& c)
@@ -2079,8 +2304,25 @@ static bool             fc_config_report_has_camera = false;
 // False for a v1-v3 report, which has no `antenna` — its zero would
 // otherwise read as "unknown", a real antenna setting.
 static bool             fc_config_report_has_antenna = false;
+// False for a v1-v4 report, which has no `guidance_tilt` — its zeros are not
+// limits the FC holds, so no config_tilt frame is sent for it.
+static bool             fc_config_report_has_guidance_tilt = false;
+// False for a v1-v5 report, which has no `pyro_ascent` — such an FC refuses
+// the ascent modes, so it holds no tilt lockout to show.
+static bool             fc_config_report_has_pyro_ascent = false;
+// False for a report without `roll_ctrl` (v1-v5, or a 213-byte v6 from
+// before #1708) — its zero would otherwise read as roll control and the gain
+// schedule off.
+static bool             fc_config_report_has_roll_ctrl = false;
+// The ascent limits beyond the tilt when it fires, as the FC holds them
+// (PYRO_ASCENT_REPORT_MSG, pushed with each report).  Under the same lock as
+// the report.  False until one lands, and for an FC from before them, which
+// never sends one: the readback then omits them where it serves the FC's
+// copy, as it cannot say what that FC flies.
+static PyroAscentLimitsData fc_pyro_limits = {};
+static bool             fc_pyro_limits_valid = false;
 // #1149 item 3: the same treatment last_query_cfg got, for the same reason.
-// This 201-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
+// This 214-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
 // prio 6) and was read field-by-field by loop_oc (core 1, prio 5) through a
 // reference held across dozens of statements and three String builds. The
 // parser strictly preempts loopTask, so a config readback could mix two report
@@ -2089,7 +2331,10 @@ static portMUX_TYPE fc_config_report_mux = portMUX_INITIALIZER_UNLOCKED;
 static inline ConfigReportData snapshotConfigReport(bool* valid_out,
                                                     bool* has_pyro_out = nullptr,
                                                     bool* has_camera_out = nullptr,
-                                                    bool* has_antenna_out = nullptr)
+                                                    bool* has_antenna_out = nullptr,
+                                                    bool* has_guidance_tilt_out = nullptr,
+                                                    bool* has_pyro_ascent_out = nullptr,
+                                                    bool* has_roll_ctrl_out = nullptr)
 {
     portENTER_CRITICAL(&fc_config_report_mux);
     const ConfigReportData snap = fc_config_report;
@@ -2097,16 +2342,33 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     const bool has_pyro = fc_config_report_has_pyro;
     const bool has_camera = fc_config_report_has_camera;
     const bool has_antenna = fc_config_report_has_antenna;
+    const bool has_guidance_tilt = fc_config_report_has_guidance_tilt;
+    const bool has_pyro_ascent = fc_config_report_has_pyro_ascent;
+    const bool has_roll_ctrl = fc_config_report_has_roll_ctrl;
     portEXIT_CRITICAL(&fc_config_report_mux);
     if (valid_out) *valid_out = valid;
     if (has_pyro_out) *has_pyro_out = has_pyro;
     if (has_camera_out) *has_camera_out = has_camera;
     if (has_antenna_out) *has_antenna_out = has_antenna;
+    if (has_guidance_tilt_out) *has_guidance_tilt_out = has_guidance_tilt;
+    if (has_pyro_ascent_out) *has_pyro_ascent_out = has_pyro_ascent;
+    if (has_roll_ctrl_out) *has_roll_ctrl_out = has_roll_ctrl;
     return snap;
 }
 static volatile bool    fc_config_report_dirty = false;
+// The FC's ascent limits, read under the report's lock (the I2S parser task
+// writes them, as it writes the report).
+static inline PyroAscentLimitsData snapshotFcPyroLimits(bool* valid_out)
+{
+    portENTER_CRITICAL(&fc_config_report_mux);
+    const PyroAscentLimitsData snap = fc_pyro_limits;
+    const bool valid = fc_pyro_limits_valid;
+    portEXIT_CRITICAL(&fc_config_report_mux);
+    if (valid_out) *valid_out = valid;
+    return snap;
+}
 
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
 // The GNSS antenna offset the readback reports ("antk".."antz"), and where it
 // came from ("antsrc") — the FC's own when the FC is up with a report that
 // carries one (v4), has taken the antenna command the OC last staged, and
@@ -2155,6 +2417,86 @@ static AntennaReadback antennaReadback()
 // sent it on every 5 s report.
 static volatile bool ant_heal_sent = false;
 #endif
+
+// #1708: roll control (cmd 14, "sen") and the gain schedule (cmd 22, "gs") in
+// the readback: the FC's own from its config report (roll_ctrl) when it is current,
+// the OC's cache (cfg_servo_enabled, cfg_gain_sched) otherwise
+// (roll_readback_policy.h has the rule). A command the OC staged for a
+// setting, and the value staged, stand unconfirmed until a report carries the
+// value, or the command has left the OC (none queued, none being served) and
+// a report still does not. The antenna's locking (ant_unconfirmed): set on
+// loop_oc after the enqueue, settled by the report's handler on the I2S
+// parser task, every access one critical section on cmd_queue_mux.
+enum RollSettingId : uint8_t { ROLL_SET_SERVO = 0, ROLL_SET_GAIN_SCHED = 1, ROLL_SET_COUNT = 2 };
+static RollReadbackPolicy::Stage roll_stage[ROLL_SET_COUNT] = {
+    {SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE, ConfigReportData::RC_SERVO_ENABLED, "roll control", false, false},
+    {GAIN_SCHED_ENABLE, GAIN_SCHED_DISABLE, ConfigReportData::RC_GAIN_SCHED,    "gain schedule", false, false},
+};
+
+// Relay cmd 14 / cmd 22 to the FC, and mark it unconfirmed after the enqueue
+// (stageAntennaConfig has why that order).
+static void stageRollSetting(RollSettingId id, bool on)
+{
+    RollReadbackPolicy::Stage& st = roll_stage[id];
+    setPendingCommand(on ? st.on_cmd : st.off_cmd);
+    portENTER_CRITICAL(&cmd_queue_mux);
+    st.staged      = on;
+    st.unconfirmed = true;
+    portEXIT_CRITICAL(&cmd_queue_mux);
+}
+
+static bool rollUnconfirmed(RollSettingId id)
+{
+    portENTER_CRITICAL(&cmd_queue_mux);
+    const bool u = roll_stage[id].unconfirmed;
+    portEXIT_CRITICAL(&cmd_queue_mux);
+    return u;
+}
+
+// The report's handler, with a report that carries roll_ctrl: settles each
+// staged command once nothing for its setting is left with the OC
+// (RollReadbackPolicy::settle). Returns the settings it gave up on, whose
+// value the report does not hold, as a bit per RollSettingId, for the log.
+static uint8_t settleStagedRoll(uint8_t reported)
+{
+    uint8_t gave_up = 0;
+    portENTER_CRITICAL(&cmd_queue_mux);
+    for (uint8_t id = 0; id < ROLL_SET_COUNT; id++)
+    {
+        if (RollReadbackPolicy::settle(roll_stage[id], reported, cmd_queue, cmd_queue_head,
+                                       cmd_queue_count, pending_out_command, retiring_out_command)
+            == RollReadbackPolicy::Settle::GAVE_UP)
+        {
+            gave_up |= (uint8_t)(1U << id);
+        }
+    }
+    portEXIT_CRITICAL(&cmd_queue_mux);
+    return gave_up;
+}
+
+// The value the readback serves for a setting, and whether it is the FC's.
+// The unconfirmed flag is read before the report, for the reason
+// antennaReadback() gives.
+struct RollReadback
+{
+    bool on;
+    bool from_fc;
+};
+static RollReadback rollReadback(RollSettingId id)
+{
+    RollReadbackPolicy::Inputs in;
+    in.staged_unconfirmed = rollUnconfirmed(id);
+    bool valid = false, has_roll = false;
+    const ConfigReportData r = snapshotConfigReport(&valid, nullptr, nullptr, nullptr, nullptr, nullptr, &has_roll);
+    in.rail_on         = pwr_pin_on;
+    in.report_valid    = valid;
+    in.report_has_roll = has_roll;
+    RollReadback rb;
+    rb.from_fc = RollReadbackPolicy::serveFc(in);
+    const bool cache = (id == ROLL_SET_SERVO) ? cfg_servo_enabled : cfg_gain_sched;
+    rb.on = rb.from_fc ? RollReadbackPolicy::reportedOn(r.roll_ctrl, roll_stage[id].bit) : cache;
+    return rb;
+}
 
 // FC's guidance-target echo (#435), mirrored from the v5 status query and
 // re-published as a compact "guid_target" JSON frame whenever it changes —
@@ -2317,6 +2659,26 @@ static void initRailCurrentAdc()
 // How often commitPowerSample re-reads the rail currents (#1485: 10 Hz).
 static constexpr uint32_t RAIL_AMPS_PERIOD_MS = 100;
 
+// CENJARS 11-01: the camera rail's running/dark verdict (cam_draw_policy.h),
+// for the FC's RunCam start, and since 2026-12-04 a GoPro's recording draw, for
+// the FC's GoPro start and stop. Written by the power sampler at each 10 Hz rail
+// read and read by the status serve, so it crosses tasks as one atomic byte
+// plus the read's time: a verdict older than CAM_DRAW_FRESH_MS (a stalled
+// sampler, an INA fault) is reported as not monitored rather than as stale.
+static CamDrawPolicy::RailVerdict cam_draw;
+static std::atomic<uint8_t>  cam_draw_bits{0};   // OUT_STATUS_CAM_* bits
+static std::atomic<uint32_t> cam_draw_ms{0};     // millis() of the read behind them
+static constexpr uint32_t CAM_DRAW_FRESH_MS = 1000;
+
+static uint8_t camDrawStatusBits(uint32_t now_ms)
+{
+    const uint8_t bits = cam_draw_bits.load(std::memory_order_acquire);
+    if (bits == 0) return 0;
+    if ((uint32_t)(now_ms - cam_draw_ms.load(std::memory_order_relaxed)) > CAM_DRAW_FRESH_MS)
+        return 0;
+    return bits;
+}
+
 static float readRailAmps(int gpio, float r_ohm)
 {
     if (!rail_adc_ready || gpio < 0 || r_ohm <= 0.0f) return NAN;
@@ -2344,9 +2706,9 @@ static float readRailAmps(int gpio, float r_ohm)
 }
 
 // ---------------------------------------------------------------------------
-//  #1166: hold-up supercap voltage (net V_SCAP_ADC, rocket-computer-mini)
+//  #1166: hold-up supercap voltage (net V_SCAP_ADC, the Tinker-Beetle)
 //
-//  R125/R126 halve V_SCAP onto SCAP_ADC_PIN (ADC1_CH7 on the M1), C144 at the
+//  R125/R126 halve V_SCAP onto SCAP_ADC_PIN (ADC1_CH7 on the Beetle), C144 at the
 //  pin.  The TPS61094 terminates the cap at 2.5 V, so the pad sees ~1.25 V
 //  plus the converter's tolerance: ADC_ATTEN_DB_6 (~0-1.75 V) is the
 //  narrowest range that cannot clip it, and it needs its own calibration
@@ -2358,6 +2720,12 @@ static float readRailAmps(int gpio, float r_ohm)
 //  trace the first-article cold-start log asks for, and nowhere else — no
 //  arm block.  Boards without the sense line (SCAP_ADC_PIN < 0) skip all of
 //  it and their telemetry never carries the keys.
+//
+//  #1409: the Tinker-Mantis V10/V11 (SCAP_FROM_FC) has the same divider on the
+//  FLIGHT computer's GPIO17. The FC reads it and sends it in every
+//  FC_STATUS_MSG; serviceHoldup takes that reading in place of an ADC read
+//  here, and the verdict, the keys and the trace are the Beetle's. While the FC
+//  is off or silent the verdict is withheld (key absent), not judged stale.
 // ---------------------------------------------------------------------------
 static adc_cali_handle_t      scap_adc_cali  = nullptr;
 static bool                   scap_adc_ready = false;
@@ -2383,6 +2751,16 @@ static inline adc_channel_t adc1ChannelForGpio(int gpio)
 
 static void initHoldupAdc()
 {
+    if (config::SCAP_FROM_FC)
+    {
+        // #1409: the V10/V11's sense line is the flight computer's GPIO17; its
+        // reading arrives in FC_STATUS_MSG and serviceHoldup judges it here.
+        ESP_LOGI("OC", "[HOLDUP] V_SCAP from the flight computer (FC_STATUS_MSG): charged at %.2f V, "
+                       "advisory after %lu s under it; no verdict while the FC is off (#1166, #1409)",
+                 (double)config::HOLDUP_CHARGED_V,
+                 (unsigned long)(config::HOLDUP_LOW_ADVISORY_MS / 1000u));
+        return;
+    }
     if (config::SCAP_ADC_PIN < 0) return;   // no sense line on this board
 
     if (rail_adc_unit == nullptr)
@@ -2464,7 +2842,7 @@ static float readHoldupVolts()
 // verdict.  NOT CHARGING and NO READING are warnings; everything else is info.
 static void serviceHoldup(uint32_t now_ms)
 {
-    if (!scap_adc_ready) return;
+    if (!scap_adc_ready && !config::SCAP_FROM_FC) return;
     static bool     ever_read      = false;
     static uint32_t last_read_ms   = 0;
     static bool     ever_traced    = false;
@@ -2475,7 +2853,39 @@ static void serviceHoldup(uint32_t now_ms)
     ever_read    = true;
     last_read_ms = now_ms;
 
-    holdup_scap_v = readHoldupVolts();
+    if (config::SCAP_FROM_FC)
+    {
+        // #1409: the flight computer's last report, if it is current. The
+        // clock is read AFTER the arrival time: the frame lands on another
+        // task, and an arrival stamped after this call's now_ms would wrap the
+        // unsigned age and read as 49 days stale.
+        const uint32_t rx_ms  = fc_scap_rx_ms.load(std::memory_order_acquire);
+        const uint32_t rep    = fc_scap_report.load(std::memory_order_relaxed);
+        const uint32_t age_at = millis();
+        const holdup_policy::RemoteReading r =
+            holdup_policy::remoteReading((uint8_t)(rep >> 16), (uint16_t)(rep & 0xFFFFu),
+                                         age_at, rx_ms, config::FC_FRAME_STALE_MS);
+        if (!r.live)
+        {
+            // FC off, rebooting, too old to send it: nothing to judge and
+            // nothing wrong. Say so once when a verdict goes away.
+            if (last_state != holdup_policy::NONE)
+            {
+                ESP_LOGI("OC", "[HOLDUP] +%lu s no V_SCAP from the flight computer (off or silent) "
+                               "— verdict withheld until it reports (#1409)",
+                         (unsigned long)(now_ms / 1000u));
+            }
+            holdup_scap_v = NAN;
+            holdup_tracker.quiet();
+            last_state = holdup_policy::NONE;
+            return;
+        }
+        holdup_scap_v = r.volts;
+    }
+    else
+    {
+        holdup_scap_v = readHoldupVolts();
+    }
     const uint8_t st = holdup_tracker.update(holdup_scap_v, now_ms,
                                              config::HOLDUP_CHARGED_V,
                                              config::HOLDUP_LOW_ADVISORY_MS);
@@ -2523,17 +2933,47 @@ static void serviceHoldup(uint32_t now_ms)
 
 // ---------------------------------------------------------------------------
 //  #1593: supply status inputs (Tinker-Mantis V10: PG_RAIL, VBUCK_OK)
+//  #1409: and the supply record in the flight log, on every board with a
+//  supply line or a hold-up cap sense
 //
-//  Plain inputs with their own pull-up / divider (board_v10.h). Reported on
-//  the console only: the level at boot, every change as it is polled, and the
-//  counts in the stats lines. supply_status_policy.h has the rules; #1409 owns
-//  the RTC-latched cause and the flight-log fields. Boards without the lines
-//  (-1) compile all of it out.
+//  Plain inputs with their own pull-up / divider (board_v10.h). The console
+//  gets the level at boot, every change as it is polled, and the counts in the
+//  stats lines. The flight log gets SUPPLY_STATUS_MSG once a second and at
+//  once on a change. An interrupt counts each fall too, so a fall shorter than
+//  the poll still counts, and the counts, the cap voltage and the uptime are
+//  latched in RTC memory: the boot after a reset reports how the run before it
+//  ended, and every record of that boot carries it. supply_status_policy.h has
+//  the rules. Boards without the lines (-1) compile the pins out; the latch
+//  and the record still run where there is a hold-up cap to report (the
+//  Beetle).
 // ---------------------------------------------------------------------------
 static constexpr bool kSupplyStatusWired =
     config::PG_RAIL_PIN >= 0 || config::VBUCK_OK_PIN >= 0;
+static constexpr bool kScapSensed =
+    config::SCAP_FROM_FC || config::SCAP_ADC_PIN >= 0;
+static constexpr bool kSupplyLogged = kSupplyStatusWired || kScapSensed;
 static SupplyStatus::Line supply_pg_rail;
 static SupplyStatus::Line supply_vbuck_ok;
+
+// The latch, for the boot after a reset, and the run before this boot as its
+// latch left it (taken in initSupplyStatus, before the interrupts are on).
+// supply_mux guards the latch: the interrupts write its falls, the poll the
+// rest, and each poll reads its pin inside the lock (SupplyStatus::level).
+RTC_NOINIT_ATTR static SupplyStatus::Rtc supply_rtc;
+static SupplyStatus::Previous supply_prev;
+static uint8_t      supply_reset_reason = 0;   // esp_reset_reason() of this boot
+static portMUX_TYPE supply_mux = portMUX_INITIALIZER_UNLOCKED;
+
+// A fall on PG_RAIL or VBUCK_OK. IRAM, like everything on the IRAM-flagged
+// GPIO interrupt service; the latch is in RTC memory and esp_timer_get_time
+// runs from IRAM, so a flash write cannot hold it off.
+static void IRAM_ATTR supplyFallIsr(void* arg)
+{
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);   // millis()
+    portENTER_CRITICAL_ISR(&supply_mux);
+    SupplyStatus::fall(*static_cast<SupplyStatus::Latch*>(arg), now_ms);
+    portEXIT_CRITICAL_ISR(&supply_mux);
+}
 
 static void configSupplyInput(int pin)
 {
@@ -2542,50 +2982,201 @@ static void configSupplyInput(int pin)
     cfg.mode         = GPIO_MODE_INPUT;
     cfg.pull_up_en   = GPIO_PULLUP_DISABLE;     // R59 on PG_RAIL
     cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;   // R137/R138 on VBUCK_OK
-    cfg.intr_type    = GPIO_INTR_DISABLE;
+    cfg.intr_type    = GPIO_INTR_DISABLE;       // installSupplyFallIsr turns it on
     gpio_config(&cfg);
 }
 
-// One line's poll: log a change at once, as a warning when the supply went away.
-static void pollSupplyLine(SupplyStatus::Line& line, int pin, const char* name,
-                           const char* high_means, const char* low_means, uint32_t now_ms)
+static void installSupplyFallIsr(int pin, SupplyStatus::Latch* latch, const char* name)
 {
-    if (pin < 0) return;
+    // TR_LoRa_Comms and the INA_ALERT path install the service with the same
+    // IRAM flag; whichever comes second gets INVALID_STATE, which is fine.
+    const esp_err_t isr_err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+    if ((isr_err == ESP_OK || isr_err == ESP_ERR_INVALID_STATE) &&
+        gpio_set_intr_type((gpio_num_t)pin, GPIO_INTR_NEGEDGE) == ESP_OK &&
+        gpio_isr_handler_add((gpio_num_t)pin, supplyFallIsr, latch) == ESP_OK &&
+        gpio_intr_enable((gpio_num_t)pin) == ESP_OK)
+    {
+        return;
+    }
+    gpio_intr_disable((gpio_num_t)pin);
+    ESP_LOGW("PWR", "[SUPPLY] %s (GPIO%d) interrupt not installed: falls count at the poll "
+                    "only, and one shorter than it goes unseen (#1409)", name, pin);
+}
+
+// One line's poll: read it inside the latch's lock, then log a change at once,
+// as a warning when the supply went away. Returns whether this poll saw a
+// change or counted a fall (the interrupt's included), for the flight log.
+static bool pollSupplyLine(SupplyStatus::Line& line, SupplyStatus::Latch& latch, int pin,
+                           const char* name, const char* high_means, const char* low_means,
+                           uint16_t& reported_falls, uint32_t now_ms)
+{
+    if (pin < 0) return false;
+    portENTER_CRITICAL(&supply_mux);
     const bool high = gpio_get_level((gpio_num_t)pin) != 0;
-    switch (SupplyStatus::sample(line, high, now_ms))
+    SupplyStatus::level(latch, high, now_ms);
+    const uint16_t falls = latch.falls;
+    portEXIT_CRITICAL(&supply_mux);
+
+    const SupplyStatus::Change change = SupplyStatus::sample(line, high, now_ms);
+    switch (change)
     {
         case SupplyStatus::Change::First:
             ESP_LOGI("PWR", "[SUPPLY] %s (GPIO%d) %s at boot — %s", name, pin,
                      high ? "HIGH" : "LOW", high ? high_means : low_means);
             break;
         case SupplyStatus::Change::Fell:
-            ESP_LOGW("PWR", "[SUPPLY] +%lu ms %s fell — %s (fall %lu)",
-                     (unsigned long)now_ms, name, low_means, (unsigned long)line.falls);
+            ESP_LOGW("PWR", "[SUPPLY] +%lu ms %s fell — %s (fall %u)",
+                     (unsigned long)now_ms, name, low_means, (unsigned)falls);
             break;
         case SupplyStatus::Change::Rose:
             ESP_LOGI("PWR", "[SUPPLY] +%lu ms %s rose — %s",
                      (unsigned long)now_ms, name, high_means);
             break;
         case SupplyStatus::Change::None:
+            if (falls != reported_falls)
+            {
+                ESP_LOGW("PWR", "[SUPPLY] +%lu ms %s fell and came back between two polls — "
+                                "%s for under a poll (fall %u)",
+                         (unsigned long)now_ms, name, low_means, (unsigned)falls);
+            }
             break;
+    }
+    const bool news = (change == SupplyStatus::Change::Fell ||
+                       change == SupplyStatus::Change::Rose ||
+                       falls != reported_falls);
+    reported_falls = falls;
+    return news;
+}
+
+// One SUPPLY_STATUS_MSG into the flight log; dropped when no session is open,
+// like every OC-self record.
+static void supplyLogRecord(uint8_t cause, uint32_t now_ms, const SupplyStatus::Rtc& latch)
+{
+    const SupplyStatusData rec = SupplyStatus::record(
+        (uint32_t)esp_timer_get_time(), now_ms, cause, latch,
+        (uint8_t)holdup_tracker.state, supply_reset_reason, supply_prev);
+    uint8_t frame[MAX_FRAME];
+    size_t  frame_len = 0;
+    if (TR_I2C_Interface::packMessage(SUPPLY_STATUS_MSG, (const uint8_t*)&rec, sizeof(rec),
+                                      frame, sizeof(frame), frame_len))
+    {
+        (void)logger.enqueueFrame(frame, frame_len);
     }
 }
 
+// Every readINA230Power tick (100 Hz with the FC rail on, 1 Hz with it off),
+// after serviceHoldup, so the cap reading is this tick's.
 static void serviceSupplyStatus(uint32_t now_ms)
 {
-    if constexpr (!kSupplyStatusWired) return;
-    pollSupplyLine(supply_pg_rail, config::PG_RAIL_PIN, "PG_RAIL",
-                   "VBATT on", "VBATT OFF: the pack eFuse has cut the rail", now_ms);
-    pollSupplyLine(supply_vbuck_ok, config::VBUCK_OK_PIN, "VBUCK_OK",
-                   "buck supplying", "buck gone: running on the hold-up cap", now_ms);
+    if constexpr (!kSupplyLogged) return;
+    static uint16_t reported_pg_falls    = 0;
+    static uint16_t reported_vbuck_falls = 0;
+    static bool     ever_logged          = false;
+    static uint32_t last_record_ms       = 0;
+
+    uint8_t cause = 0;
+    if (pollSupplyLine(supply_pg_rail, supply_rtc.pg_rail, config::PG_RAIL_PIN, "PG_RAIL",
+                       "VBATT on", "VBATT OFF: the pack eFuse has cut the rail",
+                       reported_pg_falls, now_ms))
+        cause |= SUPPLY_CAUSE_PG_RAIL;
+    if (pollSupplyLine(supply_vbuck_ok, supply_rtc.vbuck_ok, config::VBUCK_OK_PIN, "VBUCK_OK",
+                       "buck supplying", "buck gone: running on the hold-up cap",
+                       reported_vbuck_falls, now_ms))
+        cause |= SUPPLY_CAUSE_VBUCK_OK;
+
+    uint8_t lines = 0;
+    if (config::PG_RAIL_PIN >= 0)
+        lines |= SUP_PG_RAIL_WIRED | (supply_pg_rail.high ? SUP_PG_RAIL_HIGH : 0);
+    if (config::VBUCK_OK_PIN >= 0)
+        lines |= SUP_VBUCK_OK_WIRED | (supply_vbuck_ok.high ? SUP_VBUCK_OK_HIGH : 0);
+    if (kScapSensed)          lines |= SUP_SCAP_SENSE;
+    if (config::SCAP_FROM_FC) lines |= SUP_SCAP_FROM_FC;
+    const uint16_t scap_mv = SupplyStatus::scapMv(holdup_scap_v);
+
+    portENTER_CRITICAL(&supply_mux);
+    supply_rtc.alive_ms = now_ms;
+    supply_rtc.lines    = lines;
+    supply_rtc.scap_mv  = scap_mv;
+    const SupplyStatus::Rtc latch = supply_rtc;
+    portEXIT_CRITICAL(&supply_mux);
+
+    if (cause != 0 || !ever_logged || (uint32_t)(now_ms - last_record_ms) >= 1000u)
+    {
+        ever_logged    = true;
+        last_record_ms = now_ms;
+        supplyLogRecord(cause, now_ms, latch);
+    }
+}
+
+static const char* resetReasonName(uint8_t r)
+{
+    switch ((esp_reset_reason_t)r)
+    {
+        case ESP_RST_POWERON:    return "power-on";
+        case ESP_RST_EXT:        return "external pin";
+        case ESP_RST_SW:         return "software restart";
+        case ESP_RST_PANIC:      return "panic";
+        case ESP_RST_INT_WDT:    return "interrupt watchdog";
+        case ESP_RST_TASK_WDT:   return "task watchdog";
+        case ESP_RST_WDT:        return "watchdog";
+        case ESP_RST_DEEPSLEEP:  return "deep sleep";
+        case ESP_RST_BROWNOUT:   return "brownout";
+        case ESP_RST_USB:        return "USB";
+        case ESP_RST_JTAG:       return "JTAG";
+        case ESP_RST_PWR_GLITCH: return "power glitch";
+        case ESP_RST_CPU_LOCKUP: return "CPU lock-up";
+        default:                 return "unknown";
+    }
+}
+
+// The boot's one console line on how the run before it ended.
+static void reportPreviousRun()
+{
+    const SupplyStatus::Previous& p = supply_prev;
+    if (!p.valid)
+    {
+        ESP_LOGI("PWR", "[SUPPLY] run before this boot: no record (%s reset: a power-on, or "
+                        "the first boot of this firmware) (#1409)",
+                 resetReasonName(supply_reset_reason));
+        return;
+    }
+    const bool fell = p.pg_rail_falls != 0 || p.vbuck_ok_falls != 0;
+    char scap[16] = "none";
+    if (p.scap_mv != SUPPLY_SCAP_NONE)
+        snprintf(scap, sizeof(scap), "%.2f V", (double)p.scap_mv * 0.001);
+    char pg[48] = "no fall";
+    if (p.pg_rail_falls != 0)
+        snprintf(pg, sizeof(pg), "%u fall(s), the last %lu ms before its end",
+                 (unsigned)p.pg_rail_falls, (unsigned long)p.pg_rail_lead_ms);
+    char vb[48] = "no fall";
+    if (p.vbuck_ok_falls != 0)
+        snprintf(vb, sizeof(vb), "%u fall(s), the last %lu ms before its end",
+                 (unsigned)p.vbuck_ok_falls, (unsigned long)p.vbuck_ok_lead_ms);
+    // A warning when a supply line fell in that run: it may be why it ended.
+#define SUPPLY_PREV_RUN_ARGS "[SUPPLY] run before this boot: %lu ms, ended by a %s reset; " \
+                             "PG_RAIL %s; VBUCK_OK %s; V_SCAP last %s (#1409)",               \
+        (unsigned long)p.run_ms, resetReasonName(supply_reset_reason),                       \
+        (p.lines & SUP_PG_RAIL_WIRED) ? pg : "not wired",                                    \
+        (p.lines & SUP_VBUCK_OK_WIRED) ? vb : "not wired", scap
+    if (fell) ESP_LOGW("PWR", SUPPLY_PREV_RUN_ARGS);
+    else      ESP_LOGI("PWR", SUPPLY_PREV_RUN_ARGS);
+#undef SUPPLY_PREV_RUN_ARGS
 }
 
 static void initSupplyStatus()
 {
-    if constexpr (!kSupplyStatusWired) return;
+    if constexpr (!kSupplyLogged) return;
+    // #1409: the run before, before anything of this run touches the latch.
+    supply_reset_reason = (uint8_t)esp_reset_reason();
+    supply_prev = SupplyStatus::takePrevious(supply_rtc);
+    reportPreviousRun();
     if constexpr (config::PG_RAIL_PIN >= 0)  configSupplyInput(config::PG_RAIL_PIN);
     if constexpr (config::VBUCK_OK_PIN >= 0) configSupplyInput(config::VBUCK_OK_PIN);
-    serviceSupplyStatus(millis());   // the boot levels
+    serviceSupplyStatus(millis());   // the boot levels, which arm a line that reads high
+    if constexpr (config::PG_RAIL_PIN >= 0)
+        installSupplyFallIsr(config::PG_RAIL_PIN, &supply_rtc.pg_rail, "PG_RAIL");
+    if constexpr (config::VBUCK_OK_PIN >= 0)
+        installSupplyFallIsr(config::VBUCK_OK_PIN, &supply_rtc.vbuck_ok, "VBUCK_OK");
 }
 
 static bool commitPowerSample(float bus_v, float current_a)
@@ -2640,6 +3231,13 @@ static bool commitPowerSample(float bus_v, float current_a)
         rail_amps_ms   = rail_now_ms;
         cam_a   = readRailAmps(config::CAM_IMON_GPIO, config::CAM_IMON_R_OHM);
         servo_a = readRailAmps(config::SERVO_IMON_GPIO, config::SERVO_IMON_R_OHM);
+        cam_draw.update(cam_a);
+        cam_draw_ms.store(rail_now_ms, std::memory_order_relaxed);
+        cam_draw_bits.store(
+            (uint8_t)((cam_draw.monitored()     ? OUT_STATUS_CAM_MONITORED_BIT : 0) |
+                      (cam_draw.drawing()       ? OUT_STATUS_CAM_DRAWING_BIT   : 0) |
+                      (cam_draw.recordingDraw() ? OUT_STATUS_CAM_REC_DRAW_BIT  : 0)),
+            std::memory_order_release);
     }
     psi.cam_current   = cam_a;
     psi.servo_current = servo_a;
@@ -2667,11 +3265,32 @@ static void ina230ConfigureForRailOn()
     ina_continuous = false;
 }
 
+// The boot path's Mask/Enable write (pyro_fault_trip_policy.h, bootMaskEnable):
+// CNVR OR'd into what the register holds, as TR_INA230::enableConversionReadyAlert
+// did, on every board but one whose ALERT drives the hardware arm trip, which
+// gets the whole word, nothing on the pin, whatever the register held. The
+// INA230 is on the always-on rail and keeps the register across our resets.
+static void ina230BootMaskEnable()
+{
+    using namespace PyroFaultTrip;
+    constexpr bool kAlertWired = config::INA_ALERT_PIN >= 0;
+    constexpr bool kAlertTrips = config::INA_ALERT_DRIVES_ARM_TRIP;
+    uint16_t me = 0;
+    const bool me_ok = ina230.readMaskEnable(&me) == TR_INA230_OK;
+    if (!bootWritesMaskEnable(me_ok, kAlertTrips)) return;
+    if (ina230.writeRegister(INA230_Reg::MASK_ENABLE,
+                             bootMaskEnable(me_ok ? me : 0, kAlertWired, kAlertTrips)) != TR_INA230_OK &&
+        kAlertTrips)
+        ESP_LOGE("PWR", "INA230 Mask/Enable not cleared — whatever it holds is on the ALERT "
+                        "that trips the arm");
+}
+
 static void readINA230Power()
 {
     // #1166: the hold-up cap rides this tick (one read a second of it), on
     // both power states and whether or not the INA230 is answering. So do
-    // the V10's supply status lines (#1593).
+    // the V10's supply status lines (#1593) and the supply record in the
+    // flight log, which takes this tick's cap reading (#1409).
     serviceHoldup(millis());
     serviceSupplyStatus(millis());
 
@@ -2728,6 +3347,30 @@ static void readINA230Power()
 #error "Stale sdkconfig: CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION missing — light sleep will kill the USB console on the bench. rm sdkconfig && idf.py build (#519)"
 #endif
 #endif  // ESP_PLATFORM
+
+// ---------------------------------------------------------------------------
+//  Boot-flash guard for the Tinker-Beetle V2 and the Tinker-Mantis V11 — fail
+//  the BUILD, not the board.
+//
+//  Their out computers boot from the 4 MB of flash inside an ESP32-S3FH4R2,
+//  so their images have to declare 4 MB. A larger declaration is the
+//  one mistake nothing at runtime can report: the bootloader finds less flash
+//  than the image header claims and stops there, before app_main and before
+//  any log of ours (docs/board-versioning.md, "Boot NOR size per revision").
+//
+//  The declaration comes from sdkconfig.defaults.flash4mb, which the project
+//  CMakeLists adds for -DTR_BOARD_M2=1 and for -DTR_BOARD_V10=1
+//  -DTR_MANTIS_V11=1, and the stale-sdkconfig trap above applies to it: a
+//  build dir configured before that overlay applied to it keeps the base 8 MB
+//  and the 8 MB partition table, and builds without complaint. If this fires,
+//  delete that build dir's sdkconfig and build again.
+// ---------------------------------------------------------------------------
+#if defined(ESP_PLATFORM) && TR_BOARD_M2 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
+#error "Stale sdkconfig: a Tinker-Beetle V2 (TR_BOARD_M2) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_m2/sdkconfig && idf.py -B build_m2 -DTR_BOARD_M2=1 build"
+#endif
+#if defined(ESP_PLATFORM) && TR_MANTIS_V11 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
+#error "Stale sdkconfig: a Tinker-Mantis V11 (TR_MANTIS_V11) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_v11/sdkconfig && idf.py -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 build"
+#endif
 
 // ==========================================================================
 // SECTION: Clock sources, low-power mode, and boot USB-serial grace
@@ -3349,7 +3992,8 @@ static uint32_t msg_count_unknown = 0;
 // #569: types accepted by isKnownMessageType and written to the flight log by
 // the enqueue path, but with no live handler branch (GUIDANCE_TELEM_MSG,
 // FLIGHT_SETTINGS_MSG, LORA_MSG, GNSS_SAT_MSG, GNSS_RTCM_MSG, RAW_GNSS_EKF_MSG, GNSS_CHECK_MSG,
-// RAW_GNSS_ATT_MSG, IMU_TEMP_MSG, GNSS_CLOCK_MSG, PAD_CONTEXT_MSG, HEADING_FIT_MSG). They used to
+// RAW_GNSS_ATT_MSG, IMU_TEMP_MSG, GNSS_CLOCK_MSG, PAD_CONTEXT_MSG, HEADING_FIT_MSG,
+// PYRO_ASCENT_TRACE_MSG, PYRO_ASCENT_SETTINGS_MSG). They used to
 // fall through to msg_count_unknown++, so a guided flight showed a climbing
 // "unknown" rate that read as I2S corruption and masked genuinely unknown
 // frames.
@@ -3402,7 +4046,7 @@ static inline IRAM_ATTR void rxPush(uint8_t b)
     // The byte must land before the index that covers it. volatile orders
     // rx_head against the other volatile accesses only, not against this plain
     // store, and at -O2 GCC sinks the store below the rx_head write (it does in
-    // the M1 image). Harmless while every channel is created from loop_oc: this
+    // the Beetle V1 image). Harmless while every channel is created from loop_oc: this
     // ISR then runs on core 1 with i2sParserTask and finishes before the parser
     // resumes. The fence keeps the ring correct if either ever moves to core 0,
     // and costs nothing on the S3, where it shares the memw the volatile store
@@ -3784,13 +4428,10 @@ static void quiesceStorageForRestart(const char* why)
     // 2. Close the flight. endLogging() latches end_flight_requested, which
     //    makes enqueueFrame reject, so the ring cannot grow again and the
     //    drain converges even with frames still in the rx ring.
-    if (logger.isLoggingActive())
-    {
-        logger.endLogging();
-        flightlogEndFlight();
-    }
-    // NOTE deliberately NO else-branch for "flight active but logging never
-    // activated" (a flight pre-created at PRELAUNCH that never received data).
+    flightlogEndIfLogged(why);
+    // NOTE deliberately nothing for "flight active but logging never
+    // activated" (a flight pre-created at PRELAUNCH that never received data),
+    // here or in flightlogEndIfLogged's other callers (#1782).
     // Finalizing it here would stamp it with logger.lastClosedSessionBytes(),
     // which is sticky from the PREVIOUS flight — producing a phantom
     // multi-megabyte entry over erased pages whose blocks then read as
@@ -3906,6 +4547,8 @@ static constexpr size_t I2C_STATUS_FRAME_B   = 2 /*payload*/ + I2C_FRAME_OVERHEA
 static_assert(I2C_STATUS_FRAME_B + sizeof(RollProfileData) + I2C_FRAME_OVERHEAD_B
                   <= FC_COMBINED_READ_SIZE,
               "largest config frame (RollProfileData) no longer fits the combined I2C read");
+static_assert(sizeof(PyroConfigFrame) <= sizeof(RollProfileData),
+              "the pyro config frame (76 B with the ascent limits) must stay under RollProfileData");
 
 static void queueOutStatusResponse(bool ready)
 {
@@ -3928,6 +4571,9 @@ static void queueOutStatusResponse(bool ready)
         }
         else
         {
+            // #1708: the poll after the idle gap; the FC has read the last
+            // delivery by now and applied it.
+            retiring_out_command = 0U;
             portENTER_CRITICAL(&cmd_queue_mux);
             if (cmd_queue_count > 0)
             {
@@ -3976,8 +4622,17 @@ static void queueOutStatusResponse(bool ready)
     // #1137 item 4: byte 2 is the serving-window epoch (0 while idle).  An FC
     // that predates it reads payload_len >= 2 and simply never sees the byte,
     // so this is additive on the wire.
-    uint8_t payload[OUT_STATUS_PAYLOAD_BYTES] = { outStatusByte(ready, boot_token_powered), cmd,
-                           (cmd != 0U) ? cmd_serve_epoch : (uint8_t)0 };
+    // CENJARS 11-01: bits 2-3 carry the camera rail's running/dark verdict for
+    // the FC's RunCam start; an older FC reads `!= 0` and never sees them.
+    // 2026-12-04: bit 4, a GoPro's recording draw, for the FC's GoPro start
+    // and stop (gopro_close_policy.h).
+    const uint8_t cam_bits = camDrawStatusBits(millis());
+    uint8_t payload[OUT_STATUS_PAYLOAD_BYTES] = {
+        outStatusByte(ready, boot_token_powered,
+                      (cam_bits & OUT_STATUS_CAM_MONITORED_BIT) != 0,
+                      (cam_bits & OUT_STATUS_CAM_DRAWING_BIT) != 0,
+                      (cam_bits & OUT_STATUS_CAM_REC_DRAW_BIT) != 0),
+        cmd, (cmd != 0U) ? cmd_serve_epoch : (uint8_t)0 };
     size_t frame_len = 0;
     if (!TR_I2C_Interface::packMessage(OUT_STATUS_RESPONSE,
                                        payload,
@@ -4094,6 +4749,7 @@ static void queueOutStatusResponse(bool ready)
                 ESP_LOGW("OC", "[TEST] cfgdrop hook disarmed — the armed command was retired");
             }
 #endif
+            retiring_out_command = cmd;   // before the slot clears: never neither (#1708)
             pending_out_command = 0U;
             serving_cfg_len = 0;
             serving_cfg_type = 0;
@@ -4461,6 +5117,7 @@ static void ocOtaTxFeederTask(void *)
 struct InflightHold
 {
     bool     refuse;
+    bool     restore_wait;   // #1723: a restore boot that has not heard the FC yet
     uint32_t fc_age_ms;      // since the last NonSensorData frame
     uint32_t hold_left_ms;   // silent-FC hold remaining (0 once expired)
 };
@@ -4474,6 +5131,10 @@ static InflightHold inflightHold()
     InflightHold h;
     h.refuse       = InflightRefusalPolicy::refuse(latest_rocket_state == INFLIGHT,
                                                    fc_fresh, inflight_age);
+    // #1723: for the power-off and the self-OTA only; arm consent reads
+    // `refuse` alone and waits for the FC's own word.
+    h.restore_wait = InflightRefusalPolicy::refuseAwaitingFc(
+        boot_rail_restored || boot_token_restore, latest_non_sensor_valid, now_ms);
     h.fc_age_ms    = fc_age_ms;
     h.hold_left_ms = InflightRefusalPolicy::holdRemainingMs(inflight_age);
     return h;
@@ -4520,8 +5181,14 @@ static TaskHandle_t           pyro_fault_task       = nullptr;
 // The consent reason a trip is recorded against. serviceArmConsent sets it
 // BEFORE the pin can go up; arm_consent_reason itself only moves after.
 static volatile uint8_t       pyro_fault_reason     = 0;
-// maxConcurrentChannels() of the live pyro config (loop_oc, servicePyroOverlap).
+// What servicePyroOverlap last noted of the live pyro config (loop_oc): the
+// recovery coincidences, the ascent channels on one trigger, and ascent groups
+// set too close, packed in a byte.
 static uint8_t                pyro_fault_overlap    = 0;
+// Air start and staging (pyro_fault_trip_policy.h): the sustained tiers stand
+// down while the FC's snapshot records an ascent channel as started. Under
+// pyro_fault_mux: the snapshot handler writes it, the poll task reads it.
+static PyroFaultTrip::AscentLift pyro_ascent_lift;
 
 // The ISR's pin. -1 on a board without consent never reaches the ISR (it is
 // not installed), but the shift inside gpio_ll_set_level must still compile.
@@ -4545,18 +5212,24 @@ static void IRAM_ATTR pyroFaultAlertIsr(void*)
     portYIELD_FROM_ISR(woken);
 }
 
-// Caller holds pyro_fault_mux. Pin low first, then the record.
-static void pyroFaultTripLocked(int16_t counts, PyroFaultTrip::Source src, uint32_t now_ms)
+// Caller holds pyro_fault_mux. The pin drops only while a trip holds it: a
+// poll reading the policy refuses as implausible must not touch it, or every
+// loop pass raises it and every poll drops it again (#1757).
+static void pyroFaultApplyLocked(PyroFaultTrip::OverLimit r)
 {
-    if (arm_consent_pin_level)
+    if (r.drop_pin && arm_consent_pin_level)
     {
         gpio_set_level((gpio_num_t)kArmConsentGpio, 0);
         arm_consent_pin_level = false;
     }
-    if (PyroFaultTrip::onOverLimit(pyro_fault, now_ms, counts, pyro_fault_reason, src))
-    {
-        pyro_fault_log_trip = true;
-    }
+    if (r.started) pyro_fault_log_trip = true;
+}
+
+// Caller holds pyro_fault_mux.
+static void pyroFaultTripLocked(int16_t counts, PyroFaultTrip::Source src, uint32_t now_ms)
+{
+    pyroFaultApplyLocked(PyroFaultTrip::overLimitSeen(pyro_fault, now_ms, counts,
+                                                      pyro_fault_reason, src));
 }
 
 static void pyroFaultTask(void*)
@@ -4575,21 +5248,13 @@ static void pyroFaultTask(void*)
         const bool     ok     = ina230.readShuntVoltageRaw(&raw) == TR_INA230_OK;
         const uint32_t now_ms = millis();
 
+        // The reading, an alert edge and the pin: pollShunt() (the policy
+        // header, host-tested), applied under the lock. The sustained tiers
+        // stand down while an air start or staging pulse is on.
         portENTER_CRITICAL(&pyro_fault_mux);
-        pyro_fault_reading.valid  = ok;
-        pyro_fault_reading.counts = ok ? raw : 0;
-        if (pyro_fault_alert_edge)
-        {
-            // The edge says the limit was crossed; the reading may already be
-            // falling with U9 open, so record at least the limit.
-            pyro_fault_alert_edge = false;
-            pyroFaultTripLocked((ok && raw > kTripLimitCounts) ? raw : kTripLimitCounts,
-                                Source::Alert, now_ms);
-        }
-        if (ok && overLimit(raw))
-            pyroFaultTripLocked(raw, Source::Poll, now_ms);
-        else if (ok)
-            notePeak(pyro_fault, raw);
+        const bool tiers = !tiersLifted(pyro_ascent_lift, now_ms);
+        pyroFaultApplyLocked(pollShunt(pyro_fault, pyro_fault_reading, pyro_fault_alert_edge,
+                                       ok, raw, now_ms, pyro_fault_reason, tiers));
         portEXIT_CRITICAL(&pyro_fault_mux);
 
         ulTaskNotifyTake(pdTRUE, 1);   // the next tick, or at once on an alert edge
@@ -4619,6 +5284,7 @@ static void pyroFaultGuard(bool on)
     if (on == ina_guard) return;
     ina_guard = on;
     constexpr bool kAlertWired = config::INA_ALERT_PIN >= 0;
+    constexpr bool kAlertTrips = config::INA_ALERT_DRIVES_ARM_TRIP;   // Beetle V3, Mantis V11
 
     if constexpr (kAlertWired)
     {
@@ -4627,10 +5293,19 @@ static void pyroFaultGuard(bool on)
     if (ina230_ok)
     {
         // SOL while consent is up; #1409's function, when it exists, takes the
-        // pin back only here, on the way down (alertOwner()).
-        bool ok = ina230.writeRegister(INA230_Reg::MASK_ENABLE,
-                                       on ? solMaskEnable(kAlertWired) : kMeCnvr) == TR_INA230_OK;
-        ok = ina230.writeRegister(INA230_Reg::ALERT_LIMIT, on ? kSolAlertLimit : 0) == TR_INA230_OK && ok;
+        // pin back only here, on the way down (alertOwner()). Where ALERT
+        // drives the arm trip neither word carries CNVR (the policy header's
+        // Mask/Enable). The limit goes in before SOL is enabled and is cleared
+        // after it is disabled, so SOL never compares against a limit of 0:
+        // on a board whose ALERT holds U9 off that would be a trip of its own.
+        bool ok = true;
+        if (on)
+            ok = ina230.writeRegister(INA230_Reg::ALERT_LIMIT, kSolAlertLimit) == TR_INA230_OK;
+        ok = ina230.writeRegister(INA230_Reg::MASK_ENABLE,
+                                  on ? solMaskEnable(kAlertWired, kAlertTrips)
+                                     : idleMaskEnable(kAlertWired, kAlertTrips)) == TR_INA230_OK && ok;
+        if (!on)
+            ok = ina230.writeRegister(INA230_Reg::ALERT_LIMIT, 0) == TR_INA230_OK && ok;
         // Guard or rail-on; with the rail off the low-power branch puts its
         // own averaging back on its next pass (ina_continuous is cleared).
         ina230ConfigureForRailOn();
@@ -4645,6 +5320,7 @@ static void pyroFaultGuard(bool on)
 
     portENTER_CRITICAL(&pyro_fault_mux);
     pyro_fault_guard = on;
+    resetRuns(pyro_fault);   // a sustained run never spans two guards
     if (!on)
     {
         // An edge the task has not reached yet is still a trip. Left as a
@@ -4659,9 +5335,12 @@ static void pyroFaultGuard(bool on)
     portEXIT_CRITICAL(&pyro_fault_mux);
     if (on && pyro_fault_task != nullptr) xTaskNotifyGive(pyro_fault_task);
 
-    ESP_LOGI("PYRO", "fault-current trip %s (limit %ld A, %s)",
+    ESP_LOGI("PYRO", "fault-current trip %s (limit %ld A; sustained %ld A x %u or %ld A x %u polls, "
+                     "not during an air start or staging pulse; %s)",
              on ? "ARMED: INA230 at 140 us, SOL" : "stood down: INA230 back to its normal config",
              (long)kTripThresholdA,
+             (long)kSustainHighA, (unsigned)kSustainHighPolls,
+             (long)kSustainLowA, (unsigned)kSustainLowPolls,
              kAlertWired ? "INA_ALERT edge + 1 ms shunt poll" : "1 ms shunt poll, no alert pin");
 }
 
@@ -4713,18 +5392,27 @@ static void servicePyroFaultTrip(uint32_t now_ms)
     if (was_holding && !stillHolding(pyro_fault, now_ms, pyro_fault_reading)) released = true;
     ev    = released ? held : pyro_fault.last;
     index = pyro_fault.trips;
+    // Released with the reading still over the limit: only stillHolding()'s
+    // kMaxHoldMs release does that, and it marks the reading implausible.
+    const bool still_over = released && pyro_fault_reading.valid &&
+                            overLimit(pyro_fault_reading.counts);
     portEXIT_CRITICAL(&pyro_fault_mux);
 
     if (report_trip)
     {
         const int16_t da = countsToDeciAmps(ev.peak_counts);
-        ESP_LOGE("PYRO", "FAULT-CURRENT TRIP #%u: pack at %d.%d A%s (limit %ld A) with "
-                         "consent up for a %s; OC_ARM_EN dropped by the %s. Held low "
-                         "%lu ms so the shorted channel's pulse ends, then re-armed",
+        ESP_LOGE("PYRO", "FAULT-CURRENT TRIP #%u: pack at %d.%d A%s (limit %ld A; sustained "
+                         "%ld A x %u or %ld A x %u polls) with consent up for a %s; OC_ARM_EN "
+                         "dropped by the %s. Held low %lu ms so the shorted channel's pulse "
+                         "ends, then re-armed",
                  (unsigned)index, da / 10, da % 10,
                  ev.peak_counts >= 32767 ? " (clipped)" : "", (long)kTripThresholdA,
+                 (long)kSustainHighA, (unsigned)kSustainHighPolls,
+                 (long)kSustainLowA, (unsigned)kSustainLowPolls,
                  armConsentReasonName(ev.reason),
-                 ev.source == (uint8_t)Source::Alert ? "INA_ALERT edge" : "shunt poll",
+                 ev.source == (uint8_t)Source::Alert     ? "INA_ALERT edge"
+                 : ev.source == (uint8_t)Source::Sustained ? "shunt poll (sustained current)"
+                                                           : "shunt poll",
                  (unsigned long)kHoldOffMs);
         pyroFaultLogRecord(ev, index, PYRO_FAULT_PHASE_TRIP, 0);
     }
@@ -4733,45 +5421,115 @@ static void servicePyroFaultTrip(uint32_t now_ms)
         const uint32_t held_ms = now_ms - ev.at_ms;
         const int16_t  da      = countsToDeciAmps(ev.peak_counts);
         ESP_LOGW("PYRO", "fault-current trip #%u released after %lu ms (peak %d.%d A%s): "
-                         "OC_ARM_EN follows the arm rule again",
+                         "OC_ARM_EN follows the arm rule again%s",
                  (unsigned)index, (unsigned long)held_ms, da / 10, da % 10,
-                 ev.peak_counts >= 32767 ? ", clipped" : "");
+                 ev.peak_counts >= 32767 ? ", clipped" : "",
+                 still_over ? ". The shunt still reads over the sustained floor with U9 "
+                               "open, so it is taken as a bad measurement: the poll ignores "
+                               "it until a reading is under the floor" : "");
         pyroFaultLogRecord(ev, index, PYRO_FAULT_PHASE_RELEASE, held_ms);
     }
 }
 
-// The concurrency warning (owner decision, 2026-10-04): the live pyro config,
-// as the config readback reports it, against what the 30 A limit covers.
-// Advisory only — it reaches the console and telemetry ("pfo") and refuses
-// nothing.
-static void servicePyroOverlap()
+// The live pyro config, as the trip and the console read it: the FC's own
+// report while its rail is up and the report is whole, else this OC's cache.
+static PyroConfigData pyroTripConfig()
 {
     bool valid = false, has_pyro = false;
     const ConfigReportData r = snapshotConfigReport(&valid, &has_pyro);
-    const PyroConfigData   c = (pwr_pin_on && valid && has_pyro) ? r.pyro : pyroCacheAsData();
+    return (pwr_pin_on && valid && has_pyro) ? r.pyro : pyroCacheAsData();
+}
+
+// Coinciding triggers in the live pyro config. Until 2026-12-02 this warned
+// when a config could put more channels in Firing at once than the 30 A limit
+// covers (owner decision, 2026-10-04). The FC now fires recovery channels one
+// at a time and an air start's channels together, with the sustained tiers
+// down (pyro_fault_trip_policy.h), so these are console notes, and
+// telemetry's "pfo" reads 0. Refuses nothing.
+static void servicePyroOverlap()
+{
+    const PyroConfigData c = pyroTripConfig();
     const PyroFaultTrip::ChannelCfg ch[4] = {
         { c.ch1_enabled != 0, c.ch1_trigger_mode, c.ch1_trigger_value },
         { c.ch2_enabled != 0, c.ch2_trigger_mode, c.ch2_trigger_value },
         { c.ch3_enabled != 0, c.ch3_trigger_mode, c.ch3_trigger_value },
         { c.ch4_enabled != 0, c.ch4_trigger_mode, c.ch4_trigger_value },
     };
-    const uint8_t n = PyroFaultTrip::maxConcurrentChannels(ch);
-    if (n == pyro_fault_overlap) return;
-    pyro_fault_overlap = n;
-    if (PyroFaultTrip::concurrencyWarning(n))
+    const uint8_t n         = PyroFaultTrip::maxConcurrentChannels(ch);
+    const uint8_t together  = PyroFaultTrip::maxAscentTogether(ch);
+    const bool    too_close = PyroFaultTrip::ascentGroupsTooClose(ch);
+    // One byte for the three, so a change to any is noted once.
+    const uint8_t key = (uint8_t)(n | (together << 3) | (too_close ? 0x80u : 0u));
+    if (key == pyro_fault_overlap) return;
+    pyro_fault_overlap = key;
+    if (n > 1)
     {
-        ESP_LOGW("PYRO", "pyro config can fire %u channels at once: ~%ld A against the "
-                         "%ld A fault-current trip, which would drop consent mid-pulse and "
-                         "lose them. Stagger the triggers (> %.2f s or > %.0f m apart)",
+        ESP_LOGI("PYRO", "pyro config has %u recovery channels whose triggers coincide (< %.2f s or "
+                         "< %.0f m apart): the FC fires them in turn, each pulse at least "
+                         "%lu ms after the last ended, so the last fires up to ~%lu ms late",
                  (unsigned)n,
-                 (long)((n * PyroFaultTrip::kChannelDrawMilliA + PyroFaultTrip::kBoardDrawMilliA) / 1000),
-                 (long)PyroFaultTrip::kTripThresholdA,
-                 (double)PyroFaultTrip::kTimeOverlapS, (double)PyroFaultTrip::kAltOverlapM);
+                 (double)PyroFaultTrip::kTimeOverlapS, (double)PyroFaultTrip::kAltOverlapM,
+                 (unsigned long)PyroFaultTrip::kFcPulseGapMs,
+                 (unsigned long)PyroFaultTrip::queuedDelayMs(n));
+    }
+    if (together > 2)
+    {
+        ESP_LOGW("PYRO", "pyro config has %u air start / staging channels on one trigger: the FC "
+                         "fires them together, which is past the two-igniter limit",
+                 (unsigned)together);
+    }
+    if (too_close)
+    {
+        ESP_LOGW("PYRO", "pyro config has air start / staging channels of one mode set less than "
+                         "%.2f s apart: the later group fires %.2f s after the earlier one, not "
+                         "when it is set",
+                 (double)PyroFaultTrip::kGroupSpacingS, (double)PyroFaultTrip::kGroupSpacingS);
     }
 }
 
-// #1553: the trip and the concurrency warning into the app telemetry. Boards
-// without a consent stage leave every field at its "absent" default.
+// Air start and staging (pyro_fault_trip_policy.h): from each snapshot the FC
+// sends, which enabled ascent channels it records as started. The first
+// snapshot with one stands the sustained tiers down for that pulse; the #1760
+// snapshot reaches here before the channel's FET turns on.
+static void pyroAscentLiftFromSnapshot(const FlightSnapshotData& snap)
+{
+    if constexpr (config::ARM_CONSENT_PIN >= 0)
+    {
+        const PyroConfigData c = pyroTripConfig();
+        const uint8_t fired[4] = { snap.pyro1_fired, snap.pyro2_fired,
+                                   snap.pyro3_fired, snap.pyro4_fired };
+        uint8_t started = 0, not_started = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            const PyroConfigChannel ch = pyroConfigChannel(c, i);
+            if (fired[i] == PyroFaultTrip::kSnapNotStarted) not_started |= (uint8_t)(1u << i);
+            if (ch.enabled && pyroTriggerIsAscent(ch.mode) && fired[i] == PyroFaultTrip::kSnapStarted)
+                started |= (uint8_t)(1u << i);
+        }
+        const uint32_t now_ms = millis();
+        portENTER_CRITICAL(&pyro_fault_mux);
+        const uint8_t fresh = PyroFaultTrip::ascentSnapshot(pyro_ascent_lift, started,
+                                                            not_started, now_ms);
+        portEXIT_CRITICAL(&pyro_fault_mux);
+        if (fresh != 0)
+        {
+            ESP_LOGI("PYRO", "air start / staging: CH%s%s%s%s started; sustained-current tiers "
+                             "down for its pulse (%lu ms at most), the %ld A limit stays",
+                     (fresh & 1u) ? " 1" : "", (fresh & 2u) ? " 2" : "",
+                     (fresh & 4u) ? " 3" : "", (fresh & 8u) ? " 4" : "",
+                     (unsigned long)PyroFaultTrip::kAscentLiftMs,
+                     (long)PyroFaultTrip::kTripThresholdA);
+        }
+    }
+    else
+    {
+        (void)snap;
+    }
+}
+
+// #1553: the trip and the concurrency warning (0 since 2026-12-02) into the
+// app telemetry. Boards without a consent stage leave every field at its
+// "absent" default.
 static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
 {
     if constexpr (config::ARM_CONSENT_PIN >= 0)
@@ -4783,8 +5541,7 @@ static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
         portEXIT_CRITICAL(&pyro_fault_mux);
         t.pyro_fault_trips  = trips;
         t.pyro_fault_peak_a = trips != 0 ? (float)peak / (float)PyroFaultTrip::kCountsPerAmp : NAN;
-        t.pyro_overlap      = PyroFaultTrip::concurrencyWarning(pyro_fault_overlap)
-                                  ? pyro_fault_overlap : 0;
+        t.pyro_overlap      = 0;   // concurrencyWarning() is false for every config
     }
     else
     {
@@ -4904,7 +5661,12 @@ static bool ocOtaSelfFlashPermitted(void* /*ctx*/)
                  (unsigned long)hold.fc_age_ms,
                  (unsigned long)(hold.hold_left_ms / 1000U));
     }
-    return !hold.refuse;
+    else if (hold.restore_wait)
+    {
+        ESP_LOGW("BLE", "OC self-OTA REFUSED: this boot restored a flight and the FC "
+                        "has not been heard yet (#1723)");
+    }
+    return !hold.refuse && !hold.restore_wait;
 }
 
 // #383: OTA_BEGIN handoff from the NimBLE host task to the loop task —
@@ -5081,12 +5843,16 @@ static bool isKnownMessageType(uint8_t type)
         case ACC_CAL_STATUS_MSG:     // FC→OC over I2S — its readback and face windows
         case HG_CAL_APPLY_PENDING:   // the high-g's six-face alignment — OC→FC only
         case HG_CAL_APPLY_MSG:
+        case SDR_ALIGN_STATUS_MSG:   // FC→OC over I2S — the gnss-sdr-dev board's IMU mounting, relayed to the app only
+        case SDR_ALIGN_CMD_PENDING:  // the app's command to that board — OC→FC only
+        case SDR_ALIGN_CMD_MSG:
         case OTA_STATUS_MSG:         // FC→OC over I2S — OTA relay status (#8 Phase 4)
         case FLIGHT_SETTINGS_MSG:    // FC→OC over I2S at flight-start — issue #165
         case FC_IDENTITY:            // FC→OC over I2C — FC firmware version (#8 Phase 4)
         case I2C_TX_RESYNC:          // FC→OC over I2C — slave TX desync recovery (#402)
         case FC_BOOT_STATUS_MSG:     // FC→OC over I2C during setup_fc — boot progress
         case CONFIG_REPORT_MSG:      // FC→OC over I2S — full config report (#915)
+        case PYRO_ASCENT_REPORT_MSG: // FC→OC over I2S with each report — the ascent limits it holds
         case GNSS_SAT_MSG:           // FC→OC over I2S — per-satellite C/N0 every GNSS epoch, log-only
         case GNSS_RTCM_MSG:          // FC→OC over I2S — the GNSS receiver's raw RTCM3 frames, log-only
         case RAW_GNSS_EKF_MSG:       // FC→OC over I2S at 10 Hz — the raw-GNSS shadow filter (#1600), log-only
@@ -5097,6 +5863,8 @@ static bool isKnownMessageType(uint8_t type)
         case GNSS_CLOCK_MSG:         // FC→OC over I2S at ~1 Hz — the GPS-to-MCU clock line, log-only
         case PAD_CONTEXT_MSG:        // FC→OC over I2S once after launch — what a replay needs from the pad, log-only
         case HEADING_FIT_MSG:        // FC→OC over I2S at ~1 Hz in flight — the heading from thrust, each fit, log-only
+        case PYRO_ASCENT_TRACE_MSG:  // FC→OC over I2S at 10 Hz launch to apogee — the ascent channels' record, log-only
+        case PYRO_ASCENT_SETTINGS_MSG: // FC→OC over I2S at launch — what the ascent channels fly with, log-only
         case FC_STATUS_MSG:          // FC→OC over I2S at 5 Hz — the FC's own camera truth (#1154 item 4)
             return true;
         default:
@@ -5221,20 +5989,105 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         return;
     }
 
+    // The gnss-sdr-dev board's IMU mounting and calibration, as the FC relays
+    // the board's own report: to the app on file-ops behind 0xD2, and kept out
+    // of the flight log -- a bench readback, and the board's report itself is
+    // logged already, among the board's frames (GNSS_RTCM_MSG).
+    if (type == SDR_ALIGN_STATUS_MSG)
+    {
+        if (payload_len >= sizeof(SdrAlignStatusData))
+            ble_app.sendSdrAlignStatus(payload, sizeof(SdrAlignStatusData));
+        return;
+    }
+
     // FC full config report (#915).  Handled here, BEFORE the log enqueue
     // below, so it stays out of the flight log: it is a pre-flight readback,
     // not flight data, and FlightSettingsData already records what actually
     // flew.  Keeping it out also spares the Data_Analysis parsers a message
     // type they hardcode no length for.  Same early-return shape as
     // FC_IDENTITY above.
+    if (type == PYRO_ASCENT_REPORT_MSG)
+    {
+        // The ascent limits the FC holds, with each config report. Served as
+        // the report's pyro block is ("config_pyro_lim"), re-sent to the app
+        // when they move; compared with this OC's cache, logged when the two
+        // part (the #1231 rule: the cache is not overwritten from here).
+        if (payload_len < sizeof(PyroAscentReportData) ||
+            payload[0] != PyroAscentReportData::VERSION)
+        {
+            static bool warned = false;
+            if (!warned)
+            {
+                warned = true;
+                ESP_LOGW("CFG", "Ascent limits report version %u (%u bytes) unsupported "
+                                "(expect %u, %u bytes) — ignoring",
+                         (unsigned)(payload_len > 0 ? payload[0] : 0), (unsigned)payload_len,
+                         (unsigned)PyroAscentReportData::VERSION,
+                         (unsigned)sizeof(PyroAscentReportData));
+            }
+            return;
+        }
+        PyroAscentReportData incoming;
+        memcpy(&incoming, payload, sizeof(incoming));
+        portENTER_CRITICAL(&fc_config_report_mux);
+        const bool changed = !fc_pyro_limits_valid ||
+                             memcmp(&fc_pyro_limits, &incoming.limits, sizeof(fc_pyro_limits)) != 0;
+        fc_pyro_limits = incoming.limits;
+        fc_pyro_limits_valid = true;
+        portEXIT_CRITICAL(&fc_config_report_mux);
+        if (changed) fc_config_report_dirty = true;
+
+        static bool diverged = false;
+        const bool differs = memcmp(&cfg_pyro_limits, &incoming.limits, sizeof(cfg_pyro_limits)) != 0;
+        if (differs && (!diverged || changed))
+        {
+            const PyroAscentLimitsData& f = incoming.limits;
+            const PyroAscentLimitsData& o = cfg_pyro_limits;
+            ESP_LOGW("CFG", "FC ascent limits differ from OC cache — FC ever=[%u %u %u %u] "
+                            "minh=[%.1f %.1f %.1f %.1f] minc=[%.1f %.1f %.1f %.1f] until=[%u/%u %u/%u %u/%u %u/%u] "
+                            "OC ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] minc=[%.1f %.1f %.1f %.1f] "
+                            "until=[%u/%u %u/%u %u/%u %u/%u]; the app is shown the FC's",
+                     (unsigned)f.max_tilt_ever_deg[0], (unsigned)f.max_tilt_ever_deg[1],
+                     (unsigned)f.max_tilt_ever_deg[2], (unsigned)f.max_tilt_ever_deg[3],
+                     (double)f.min_height_m[0], (double)f.min_height_m[1],
+                     (double)f.min_height_m[2], (double)f.min_height_m[3],
+                     (double)f.min_climb_mps[0], (double)f.min_climb_mps[1],
+                     (double)f.min_climb_mps[2], (double)f.min_climb_mps[3],
+                     (unsigned)f.until_tilt_deg[0], (unsigned)f.until_max_ms[0],
+                     (unsigned)f.until_tilt_deg[1], (unsigned)f.until_max_ms[1],
+                     (unsigned)f.until_tilt_deg[2], (unsigned)f.until_max_ms[2],
+                     (unsigned)f.until_tilt_deg[3], (unsigned)f.until_max_ms[3],
+                     (unsigned)o.max_tilt_ever_deg[0], (unsigned)o.max_tilt_ever_deg[1],
+                     (unsigned)o.max_tilt_ever_deg[2], (unsigned)o.max_tilt_ever_deg[3],
+                     (double)o.min_height_m[0], (double)o.min_height_m[1],
+                     (double)o.min_height_m[2], (double)o.min_height_m[3],
+                     (double)o.min_climb_mps[0], (double)o.min_climb_mps[1],
+                     (double)o.min_climb_mps[2], (double)o.min_climb_mps[3],
+                     (unsigned)o.until_tilt_deg[0], (unsigned)o.until_max_ms[0],
+                     (unsigned)o.until_tilt_deg[1], (unsigned)o.until_max_ms[1],
+                     (unsigned)o.until_tilt_deg[2], (unsigned)o.until_max_ms[2],
+                     (unsigned)o.until_tilt_deg[3], (unsigned)o.until_max_ms[3]);
+        }
+        else if (!differs && diverged)
+        {
+            ESP_LOGI("CFG", "FC ascent limits match OC cache again");
+        }
+        diverged = differs;
+        return;
+    }
+
     if (type == CONFIG_REPORT_MSG)
     {
         // Version byte first, then the length that version implies.  v1
         // (#915, 169 bytes) is a byte-exact prefix of v2 (#1231, 193 bytes:
         // + the live deployment configuration), which is a prefix of v3
         // (#1472, 194 bytes: + the camera type), which is a prefix of v4
-        // (201 bytes: + the GNSS antenna offset), so an older sender is still
-        // accepted — with nothing to serve for the blocks it lacks — rather
+        // (201 bytes: + the GNSS antenna offset), which is a prefix of v5
+        // (209 bytes: + the guidance tilt limits), which is a prefix of v6
+        // (213 bytes: + the ascent tilt lockouts; 214 since #1708: + roll
+        // control and the gain schedule, still version 6 and told apart by
+        // the length, see ConfigReportData::VERSION), so an older sender is
+        // still accepted — with nothing to serve for the blocks it lacks — rather
         // than refused.  The FC image is relayed through the OC, so an OC
         // updated ahead of its FC is the normal OTA order; refusing an older
         // report would put every #915 group back on the app's can't-verify
@@ -5242,15 +6095,41 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         constexpr size_t kV1Bytes   = offsetof(ConfigReportData, pyro);
         constexpr size_t kV2Bytes   = offsetof(ConfigReportData, camera_type);
         constexpr size_t kV3Bytes   = offsetof(ConfigReportData, antenna);
+        constexpr size_t kV4Bytes   = offsetof(ConfigReportData, guidance_tilt);
+        constexpr size_t kV5Bytes   = offsetof(ConfigReportData, pyro_ascent);
+        constexpr size_t kV6Bytes   = offsetof(ConfigReportData, roll_ctrl);   // v6 before its roll_ctrl tail
         constexpr size_t kVersionAt = offsetof(ConfigReportData, version);
         const uint8_t ver = (payload_len > kVersionAt) ? payload[kVersionAt] : 0xFF;
         ConfigReportData incoming = {};
         bool has_pyro = false;
         bool has_camera = false;
         bool has_antenna = false;
-        if (ver == ConfigReportData::VERSION && payload_len >= sizeof(ConfigReportData))
+        bool has_guidance_tilt = false;
+        bool has_pyro_ascent = false;
+        bool has_roll_ctrl = false;
+        if (ver == ConfigReportData::VERSION && payload_len >= kV6Bytes)
         {
-            memcpy(&incoming, payload, sizeof(incoming));
+            // #1708: roll_ctrl when the frame is long enough for it; a 213-byte
+            // v6 sender's stays zeroed, and is never served.
+            has_roll_ctrl = payload_len >= sizeof(ConfigReportData);
+            memcpy(&incoming, payload, has_roll_ctrl ? sizeof(incoming) : kV6Bytes);
+            has_pyro = true;
+            has_camera = true;
+            has_antenna = true;
+            has_guidance_tilt = true;
+            has_pyro_ascent = true;
+        }
+        else if (ver == 5U && payload_len >= kV5Bytes)
+        {
+            memcpy(&incoming, payload, kV5Bytes);   // pyro_ascent stays zeroed, and is never served
+            has_pyro = true;
+            has_camera = true;
+            has_antenna = true;
+            has_guidance_tilt = true;
+        }
+        else if (ver == 4U && payload_len >= kV4Bytes)
+        {
+            memcpy(&incoming, payload, kV4Bytes);   // guidance_tilt stays zeroed, and is never served
             has_pyro = true;
             has_camera = true;
             has_antenna = true;
@@ -5294,17 +6173,69 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             memcmp((const uint8_t*)&incoming + sizeof(incoming.time_us),
                    (const uint8_t*)&fc_config_report + sizeof(incoming.time_us),
                    sizeof(incoming) - sizeof(incoming.time_us)) != 0;
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
         const AntennaReadback ant_was = antennaReadback();
 #endif
+        // #1708: "sen" and "gs" as the readback served them before this report.
+        const RollReadback servo_was = rollReadback(ROLL_SET_SERVO);
+        const RollReadback gs_was    = rollReadback(ROLL_SET_GAIN_SCHED);
         portENTER_CRITICAL(&fc_config_report_mux);   // #1149 item 3
         fc_config_report = incoming;
         fc_config_report_valid = true;
         fc_config_report_has_pyro = has_pyro;
         fc_config_report_has_camera = has_camera;
         fc_config_report_has_antenna = has_antenna;
+        fc_config_report_has_guidance_tilt = has_guidance_tilt;
+        fc_config_report_has_pyro_ascent = has_pyro_ascent;
+        fc_config_report_has_roll_ctrl = has_roll_ctrl;
         portEXIT_CRITICAL(&fc_config_report_mux);
         if (changed) fc_config_report_dirty = true;
+
+        // #1708: roll control and the gain schedule. The report settles a
+        // command the OC staged (confirmed when it carries the value, given up
+        // on once the command has left the OC and the FC still reports
+        // otherwise: it refused it, or never got it), then the FC's copy is
+        // compared with the cache, logged when they part and once when they
+        // meet again; the cache is not overwritten from here. "sen" and "gs"
+        // ride the "config" frame, which a report change does not re-send on
+        // its own, so the whole readback goes again when what either says
+        // moves (the antenna's path, below).
+        if (has_roll_ctrl)
+        {
+            const uint8_t gave_up = settleStagedRoll(incoming.roll_ctrl);
+            static bool roll_diverged[ROLL_SET_COUNT] = {false, false};
+            for (uint8_t id = 0; id < ROLL_SET_COUNT; id++)
+            {
+                const RollReadbackPolicy::Stage& st = roll_stage[id];
+                const bool fc_on = RollReadbackPolicy::reportedOn(incoming.roll_ctrl, st.bit);
+                const bool cache = (id == ROLL_SET_SERVO) ? cfg_servo_enabled : cfg_gain_sched;
+                if (gave_up & (1U << id))
+                {
+                    ESP_LOGW("CFG", "FC reports %s %s, not the %s the OC last staged: it refused it, "
+                                    "never got it, or a later command undid it",
+                             st.name, fc_on ? "ON" : "OFF", fc_on ? "OFF" : "ON");
+                }
+                const bool differs = fc_on != cache;
+                if (differs && (!roll_diverged[id] || changed))
+                {
+                    ESP_LOGW("CFG", "FC %s differs from OC cache — FC=%s OC=%s; the app is shown the %s",
+                             st.name, fc_on ? "ON" : "OFF", cache ? "ON" : "OFF",
+                             rollReadback((RollSettingId)id).from_fc ? "FC's" : "OC's");
+                }
+                else if (!differs && roll_diverged[id])
+                {
+                    ESP_LOGI("CFG", "FC %s matches OC cache again", st.name);
+                }
+                roll_diverged[id] = differs;
+            }
+        }
+        {
+            const RollReadback servo_now = rollReadback(ROLL_SET_SERVO);
+            const RollReadback gs_now    = rollReadback(ROLL_SET_GAIN_SCHED);
+            if (servo_now.on != servo_was.on || servo_now.from_fc != servo_was.from_fc ||
+                gs_now.on != gs_was.on || gs_now.from_fc != gs_was.from_fc)
+                config_readback_dirty = true;
+        }
 
         // #1231: the one place both copies of the deployment configuration
         // are in hand.  Compared on EVERY report, logged when a divergence
@@ -5319,16 +6250,27 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         {
             static bool diverged = false;
             const PyroConfigData cache = pyroCacheAsData();
-            const bool differs = memcmp(&cache, &incoming.pyro, sizeof(cache)) != 0;
+            // The tilt lockouts count only where both sides have them: a v5
+            // FC has none, and refuses every ascent channel anyway.
+            const PyroAscentConfigData asc_cache = pyroAscentCacheAsData();
+            const bool differs = memcmp(&cache, &incoming.pyro, sizeof(cache)) != 0 ||
+                                 (has_pyro_ascent &&
+                                  memcmp(&asc_cache, &incoming.pyro_ascent, sizeof(asc_cache)) != 0);
             if (differs && (!diverged || changed))
             {
                 char fc_s[64], oc_s[64];
                 formatPyroCfg(fc_s, sizeof(fc_s), incoming.pyro);
                 formatPyroCfg(oc_s, sizeof(oc_s), cache);
                 ESP_LOGW("CFG", "FC deployment config differs from OC cache — "
-                                "FC(%s)=[%s] OC=[%s]; the app is shown the FC's",
+                                "FC(%s)=[%s] tilt=[%u %u %u %u] OC=[%s] tilt=[%u %u %u %u]; "
+                                "the app is shown the FC's",
                          (incoming.flags & (1U << ConfigReportData::F_PYRO_FROM_NVS)) ? "nvs" : "dflt",
-                         fc_s, oc_s);
+                         fc_s,
+                         (unsigned)incoming.pyro_ascent.max_tilt_deg[0], (unsigned)incoming.pyro_ascent.max_tilt_deg[1],
+                         (unsigned)incoming.pyro_ascent.max_tilt_deg[2], (unsigned)incoming.pyro_ascent.max_tilt_deg[3],
+                         oc_s,
+                         (unsigned)asc_cache.max_tilt_deg[0], (unsigned)asc_cache.max_tilt_deg[1],
+                         (unsigned)asc_cache.max_tilt_deg[2], (unsigned)asc_cache.max_tilt_deg[3]);
             }
             else if (!differs && diverged)
             {
@@ -5361,7 +6303,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             cam_diverged = differs;
         }
 
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
         // The GNSS antenna offset. First the report settles an antenna
         // command the OC staged (ant_unconfirmed): confirmed when it carries
         // the value, given up on once the command has left the queue and the
@@ -5491,17 +6433,21 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             // revolution, interleaved with fresh traffic. DedupRebootPolicy
             // tells them apart: only a backstep that PERSISTS (no fresh frame
             // for 100 ms) is a reboot; a lone stale frame between fresh ones is
-            // dropped as a replay without touching the baselines. Also covers a
-            // uint32 µs wrap (~71 min) gracefully (wrap = sustained backstep).
+            // dropped as a replay without touching the baselines. A uint32 µs
+            // wrap (71.6 min after the FC boots) resets them at once (#1719).
             static constexpr uint32_t REBOOT_BACKSTEP_US = 10'000'000;  // 10 s
             static DedupRebootPolicy reboot_policy;  // 100 ms > 2 TX ring revolutions
             const bool far_backstep =
                 (time_us != 0 && max_time_us > REBOOT_BACKSTEP_US &&
                  time_us < (max_time_us - REBOOT_BACKSTEP_US));
-            switch (reboot_policy.onFrame(far_backstep, millis()))
+            const bool wrapped =
+                DedupRebootPolicy::isWrap(time_us, max_time_us, REBOOT_BACKSTEP_US);
+            switch (reboot_policy.onFrame(far_backstep, wrapped, millis()))
             {
                 case DedupRebootPolicy::Action::RESET_BASELINE:
-                    ESP_LOGW("DEDUP", "FC reboot confirmed (ts=%lu << max=%lu, sustained); resetting baseline",
+                    ESP_LOGW("DEDUP", "FC %s (ts=%lu << max=%lu); resetting baseline",
+                             wrapped ? "clock wrapped at 2^32 us (#1719)"
+                                     : "reboot confirmed (sustained backstep)",
                              (unsigned long)time_us, (unsigned long)max_time_us);
                     prev_time_ism6 = prev_time_bmp = prev_time_mmc = prev_time_iis2mdc =
                         prev_time_gnss = prev_time_ns = prev_time_pwr = prev_time_guid = 0;
@@ -5781,10 +6727,12 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         //     no edge to fall from);
         //   - the guard means an ordinary operator stop, where we have already
         //     cleared the request, produces no log and no work.
-        if (payload_len >= sizeof(FcStatusData))
+        // v1 (5 bytes, an FC image from before #1409) or v2: the flags are
+        // in both, so the length gate is v1's, not sizeof.
+        if (payload_len >= FC_STATUS_V1_SIZE)
         {
             FcStatusData fcs{};
-            memcpy(&fcs, payload, sizeof(FcStatusData));
+            memcpy(&fcs, payload, FC_STATUS_V1_SIZE);
             const bool fc_cam = (fcs.flags & FCS_CAMERA_ENGAGED) != 0;
             if (fc_camera_engaged_prev && !fc_cam && camera_recording_requested)
             {
@@ -5795,6 +6743,18 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             }
             fc_camera_engaged_prev = fc_cam;
             fc_status_last_ms = millis();
+            fc_gnss_imu.store(fcStatusGnssImu(payload, payload_len), std::memory_order_relaxed);
+            fc_mount.store(fcStatusMount(payload, payload_len), std::memory_order_relaxed);
+
+            // #1409: the hold-up cap, where the sense line is the FC's. A v1
+            // frame (an FC image from before #1409) has none: ABSENT.
+            if (config::SCAP_FROM_FC)
+            {
+                uint16_t mv = 0;
+                const uint8_t rep = fcStatusScapReport(payload, payload_len, &mv);
+                fc_scap_report.store(((uint32_t)rep << 16) | mv, std::memory_order_relaxed);
+                fc_scap_rx_ms.store(fc_status_last_ms, std::memory_order_release);
+            }
         }
     }
     else if (type == FC_BOOT_STATUS_MSG)
@@ -5821,7 +6781,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             if (fc_boot_status.step != FCB_COMPLETE)
             {
                 fc_boot_retire_pending = true;
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
                 ant_heal_sent = false;   // a new FC session: its first report may need the antenna again
 #endif
             }
@@ -6055,8 +7015,25 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
     else if (type == END_FLIGHT)
     {
         msg_count_end_flight++;
-        logger.endLogging();
-        flightlogEndFlight();
+        // #1779: the FC sends END_FLIGHT only at a flight's end (LANDED, or a
+        // sim given up after launch, #1780), behind a snapshot clear. A cache
+        // still reading INFLIGHT missed that clear:
+        // mark it LANDED, and its RTC copy, so an FC reset after landing is
+        // not handed this flight (snapshot_end_flight_policy.h). END_FLIGHT
+        // comes over I2S, so this is the I2S parser task, which writes the
+        // cache and the copy with every snapshot. Their other writers, setup's
+        // seed from the copy and the boot's re-seed (run again by a logger
+        // retry, #1228), fill only an empty cache.
+        portENTER_CRITICAL(&snapshot_cache_mux);
+        const bool retired = snapshot_cache_valid &&
+                             SnapshotEndFlight::markLanded(snapshot_cache, kSnapFrameLen);
+        portEXIT_CRITICAL(&snapshot_cache_mux);
+        const bool rtc_retired = SnapshotEndFlight::markLanded(snapshot_rtc);
+        if (retired || rtc_retired)
+            ESP_LOGW("OC", "[RECOVERY] END_FLIGHT with the snapshot still INFLIGHT: the FC's "
+                           "clear before it was lost; marked LANDED (cache %d, RTC copy %d)",
+                     retired ? 1 : 0, rtc_retired ? 1 : 0);
+        flightlogEndIfLogged("END_FLIGHT");
     }
     else if (type == SNAPSHOT_MSG)
     {
@@ -6138,6 +7115,14 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                             break;
                     }
                 }
+                // Air start and staging: the tiers stand down for an ascent
+                // channel's pulse. This frame included: the one the FC sends
+                // as a channel starts (#1760), before its FET turns on.
+                {
+                    FlightSnapshotData snap = {};
+                    memcpy(&snap, payload, sizeof(snap));
+                    pyroAscentLiftFromSnapshot(snap);
+                }
                 // #846: RAM cache first — the store that actually serves
                 // GET_FLIGHT_SNAPSHOT now. Same #383 guard protects it.
                 if (frame_len == kSnapFrameLen)
@@ -6148,6 +7133,11 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                     snapshot_cache_valid = true;
                     snapshot_cache_ms = now_cache;
                     portEXIT_CRITICAL(&snapshot_cache_mux);
+                    // #1717: and its RTC copy, for a reset of the OC itself.
+                    // This frame included: the one the FC sends as a pyro
+                    // channel starts (#1760), so a restore from it treats
+                    // that channel as spent.
+                    SnapshotRtcCopy::store(snapshot_rtc, frame, esp_rtc_get_time_us());
                 }
                 // Save the full ~224 B wire frame (SOF + type + len + payload + CRC)
                 // so the recovery path can hand the bytes straight back to FC.
@@ -6221,15 +7211,19 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             // running for a while there WOULD be pages to scan. A young flight
             // is the only one with no pages.
             //
-            // The residual: if the tail scan fails for an unrelated reason (a
-            // recovery entry the brownout scanner did not synthesise, an index
-            // that did not load) on a flight that is genuinely old, this serves
-            // a frame that restarts the flight clock. The consequences are
-            // bounded and fail toward inaction rather than toward firing — the
-            // restored frame carries no apogee, so neither trigger mode can
-            // evaluate, and RecoveryArmGate still requires live evidence before
-            // anything may arm. A late deployment is possible; a spurious one
-            // is not.
+            // The residual: if neither the RTC copy nor the NAND tail produced
+            // a frame on a flight that is genuinely old (a power-on reset, and
+            // a tail that could not be read or an index that did not load),
+            // this serves a frame that restarts the flight clock with no
+            // burnout, no apogee and every pyro channel unfired.
+            // RecoveryArmGate still requires live evidence before anything may
+            // arm, and the FC latches burnout from this boot's evidence of
+            // being past thrust (#1776), so the apogee call and the main come
+            // late. A charge that fired before the reset reads as unfired and
+            // fires again once apogee is called (#1717): harmless into a
+            // burned-open e-match, but a shorted one can reset the computers
+            // again. #1717's RTC copy and NAND tail are what make this branch
+            // the rare one.
             memcpy(snap_frame, boot_token.snap, kSnapFrameLen);
             have = true;
             ESP_LOGW("OC", "[RECOVERY] serving the snapshot carried in the "
@@ -6307,6 +7301,8 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
              type == GNSS_CLOCK_MSG ||
              type == PAD_CONTEXT_MSG ||
              type == HEADING_FIT_MSG ||
+             type == PYRO_ASCENT_TRACE_MSG ||
+             type == PYRO_ASCENT_SETTINGS_MSG ||
              type == GNSS_CHECK_MSG)
     {
         // #569: log-only types — no live handler by design (they exist for
@@ -6842,6 +7838,12 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
         lora.cam_current   = p.cam_current;
         lora.servo_current = p.servo_current;
     }
+    // v6: the gnss-sdr-dev board's IMU aiding rides the SLOW frame too, for the
+    // apps' "GNSS IMU" dot on a base-station link (as "gi" on a direct one).
+    lora.gnss_imu = fcGnssImuNow();
+    // #1755: and an AUTO mounting's pad confirmation, the apps' "Mounting"
+    // dot (as "mo" on a direct link); bits 2-3 of the same status byte.
+    lora.mount = fcMountNow();
 
     if (frame_type == LORA_FRAME_SLOW)
     {
@@ -7125,14 +8127,17 @@ static void sendLoRaBeacon()
 // disconnected, so any frames still queued at disconnect drain out harmlessly.
 // MUST exceed the connect burst, which sendCurrentConfig() enqueues in ONE
 // synchronous pass before any drain runs: config, config_pyro,
-// config_identity, fc_identity, imu_orient, guid_target, and the three #915
-// report frames = 9.  At the old cap of 8 the ninth enqueue evicted the
-// oldest — the main "config" frame — and the app silently never received it.
+// config_identity, fc_identity, imu_orient, guid_target, the four report
+// frames (#915's three + config_tilt), and config_pyro_lim behind config_pyro
+// when a channel is in an ascent mode = 11.  At the old cap of 8 the ninth
+// enqueue evicted the oldest — the main "config" frame — and the app silently
+// never received it.
 // Raise this WITH the burst, or the drop is invisible except for one warning
 // line on a console nobody is watching on the pad.  The report-dirty path
-// (extras + config_pyro = 4) could land in the SAME pass as a connect burst;
-// sendCurrentConfig() clears the dirty flag so the two never stack.
-static constexpr uint8_t  CFG_RB_CAP     = 12;
+// (extras + config_pyro + config_pyro_lim = 6) could land in the SAME pass as
+// a connect burst; sendCurrentConfig() clears the dirty flag so the two never
+// stack.
+static constexpr uint8_t  CFG_RB_CAP     = 14;
 static constexpr uint32_t CFG_RB_PACE_MS = 20;   // >= negotiated max conn interval
 static String   cfg_rb_queue[CFG_RB_CAP];
 static uint8_t  cfg_rb_head  = 0;
@@ -7275,7 +8280,7 @@ static void sendGuidTarget()
 
 // #915: the settings the "config" frame never carried, published from the
 // FC's own report so the app can SHOW and VERIFY them instead of displaying
-// profile values it has no way to check.  Split across three frames for the
+// profile values it has no way to check.  Split across four frames for the
 // same reason everything else here is kept small — sendConfigJSON silently
 // drops anything over the BLE notify MTU, so a single fat frame would vanish
 // without a trace.
@@ -7290,7 +8295,9 @@ static void sendConfigExtras()
     // #1149 item 3: a COPY, not a reference to the live global — the parser
     // task can replace it between any two of the reads below.
     bool r_valid = false;
-    const ConfigReportData r = snapshotConfigReport(&r_valid);
+    bool has_guidance_tilt = false;
+    const ConfigReportData r = snapshotConfigReport(&r_valid, nullptr, nullptr, nullptr,
+                                                    &has_guidance_tilt);
     (void)r_valid;
 
     // 1) Servo trim 2-4, fin travel, fin layout.
@@ -7331,9 +8338,34 @@ static void sendConfigExtras()
     g += ",\"gkp\":"; g += fmtf(r.guidance.kp_pos_per_s2, 2);
     g += ",\"gkd\":"; g += fmtf(r.guidance.kd_vel_per_s, 2);
     g += ",\"glw\":"; g += itos(r.guidance.guidance_law);
+    // The flight computer's own guidance on/off, while it is up: what it will
+    // fly.  The "config" frame's "ge" is this OC's copy -- its NVS from the
+    // last cmd 32 until the FC's frames flow -- and the app used to show the
+    // profile over both.  GTV Blue (2026-11-01) flew with guidance off while
+    // the app said on.  Absent with the rail off and from older OCs, which
+    // the apps show as "unverified" (the camera's #1472 rule).
+    if (pwr_pin_on) {
+        g += ",\"gen\":"; g += r.guidance.enable ? "true" : "false";
+    }
     g += "}";
     enqueueConfigReadback(g);
     ESP_LOGI("CFG", "Queued config_guid readback (%u bytes)", (unsigned)g.length());
+
+    // 2b) The guidance tilt-limit latch angles (cmd 65's tail), in a frame of
+    // their own: config_guid is already ~170 bytes against a 182-byte notify
+    // at the usual iPhone MTU, and two more keys would have it skipped
+    // outright.  Only from a v5 report — an older FC has no limits to show
+    // but its compiled ones, and the app keeps the profile's for it.  Keep it
+    // BEFORE config_roll: the apps' connect-time adopt runs when config_roll
+    // lands, and a later config_tilt would miss it.
+    if (has_guidance_tilt) {
+        String t = "{\"type\":\"config_tilt\"";
+        t += ",\"gtlb\":"; t += fmtf(r.guidance_tilt.tilt_limit_boost_deg, 1);
+        t += ",\"gtlc\":"; t += fmtf(r.guidance_tilt.tilt_limit_coast_deg, 1);
+        t += "}";
+        enqueueConfigReadback(t);
+        ESP_LOGI("CFG", "Queued config_tilt readback (%u bytes)", (unsigned)t.length());
+    }
 
     // 3) The roll profile.  num_waypoints == 0 is a real answer ("rate-only"),
     // not an absent one — the app must be able to tell that from "this rocket
@@ -7394,12 +8426,23 @@ static CameraReadback cameraReadback()
 // but the boot-time rail restore (#825) is one path where rail state and
 // cache disagree for a moment — and "FC not running" must never be served
 // as "FC confirms".
+//
+// Staging / air start: an ascent channel (p<n>m 2 or 3) also carries its tilt
+// lockout, "p<n>t" (whole degrees), from the same source as the rest of the
+// channel, and its delay to 0.01 s (a recovery channel's stays at 0.1). Only
+// for ascent channels: the frame is already near the notify size, and a
+// recovery channel has no use for one. An app that predates the ascent modes
+// ignores the key.
 static void sendPyroConfigReadback()
 {
-    bool valid = false, has_pyro = false;
-    const ConfigReportData r = snapshotConfigReport(&valid, &has_pyro);
+    bool valid = false, has_pyro = false, has_pyro_ascent = false;
+    const ConfigReportData r = snapshotConfigReport(&valid, &has_pyro, nullptr, nullptr, nullptr,
+                                                    &has_pyro_ascent);
     const bool from_fc = pwr_pin_on && valid && has_pyro;
     const PyroConfigData c = from_fc ? r.pyro : pyroCacheAsData();
+    // A v5 FC has no tilt lockouts, and refuses every ascent mode: zero.
+    const PyroAscentConfigData a = from_fc ? (has_pyro_ascent ? r.pyro_ascent : PyroAscentConfigData{})
+                                           : pyroAscentCacheAsData();
     const uint8_t en[4]   = { c.ch1_enabled,       c.ch2_enabled,
                               c.ch3_enabled,       c.ch4_enabled };
     const uint8_t mode[4] = { c.ch1_trigger_mode,  c.ch2_trigger_mode,
@@ -7410,10 +8453,15 @@ static void sendPyroConfigReadback()
     static const char* PE_KEYS[4] = { "p1e", "p2e", "p3e", "p4e" };
     static const char* PM_KEYS[4] = { "p1m", "p2m", "p3m", "p4m" };
     static const char* PV_KEYS[4] = { "p1v", "p2v", "p3v", "p4v" };
+    static const char* PT_KEYS[4] = { "p1t", "p2t", "p3t", "p4t" };
     for (int i = 0; i < 4; ++i) {
+        const bool ascent = pyroTriggerIsAscent(mode[i]);
         p += ",\""; p += PE_KEYS[i]; p += "\":"; p += en[i] ? "true" : "false";
         p += ",\""; p += PM_KEYS[i]; p += "\":"; p += itos(mode[i]);
-        p += ",\""; p += PV_KEYS[i]; p += "\":"; p += fmtf(val[i], 1);
+        p += ",\""; p += PV_KEYS[i]; p += "\":"; p += fmtf(val[i], ascent ? 2 : 1);
+        if (ascent) {
+            p += ",\""; p += PT_KEYS[i]; p += "\":"; p += itos(a.max_tilt_deg[i]);
+        }
     }
     p += ",\"src\":\""; p += from_fc ? "fc" : "oc"; p += "\"";
     if (from_fc) {
@@ -7441,6 +8489,44 @@ static void sendPyroConfigReadback()
     // Its own line: the bench scripts pin the one above to end at "from ...)".
     ESP_LOGI("CFG", "Camera type readback: %s (from %s)",
              cameraTypeName(cam.type), cam.from_fc ? "FC report" : "OC cache");
+
+    // Staging / air start: the rest of each ascent channel's limits (its
+    // since-launch tilt "p<n>te", deg; its min height "p<n>h", m; its min
+    // climb "p<n>c", m/s; delay until's predicted tilt "p<n>ut", deg, 0 =
+    // off, and its max delay "p<n>um", s), from the same source as the frame above, in a
+    // frame of their own: with them that one would pass 390 bytes, over the
+    // notify size of some links, where it would not go at all.  Sent only
+    // when a channel is in an ascent mode, so an app that predates it (which
+    // reads an unknown type as a blank telemetry frame) never meets it on a
+    // rocket with no ascent channel; and only when the source knows them: an
+    // FC from before them sends no PYRO_ASCENT_REPORT_MSG, and what it flies
+    // is then not this OC's to state.  Each value is what the channel flies,
+    // a "not given" one read as before the settings (PyroConfigGate.h).
+    bool lim_known = !from_fc;
+    const PyroAscentLimitsData lim = from_fc ? snapshotFcPyroLimits(&lim_known) : cfg_pyro_limits;
+    static const char* PTE_KEYS[4] = { "p1te", "p2te", "p3te", "p4te" };
+    static const char* PH_KEYS[4]  = { "p1h",  "p2h",  "p3h",  "p4h"  };
+    static const char* PC_KEYS[4]  = { "p1c",  "p2c",  "p3c",  "p4c"  };
+    static const char* PUT_KEYS[4] = { "p1ut", "p2ut", "p3ut", "p4ut" };
+    static const char* PUM_KEYS[4] = { "p1um", "p2um", "p3um", "p4um" };
+    bool any_ascent = false;
+    String q = "{\"type\":\"config_pyro_lim\"";
+    for (int i = 0; i < 4; ++i) {
+        if (!pyroTriggerIsAscent(mode[i])) continue;
+        any_ascent = true;
+        const PyroAscentLimits L = pyroAscentLimits(a, lim, i);
+        q += ",\""; q += PTE_KEYS[i]; q += "\":"; q += itos(pyroAscentEverLimit(L));
+        q += ",\""; q += PH_KEYS[i];  q += "\":"; q += fmtf(pyroAscentMinHeight(L), 1);
+        q += ",\""; q += PC_KEYS[i];  q += "\":"; q += fmtf(pyroAscentMinClimb(L), 1);
+        q += ",\""; q += PUT_KEYS[i]; q += "\":"; q += itos(L.until_tilt_deg);
+        q += ",\""; q += PUM_KEYS[i]; q += "\":"; q += fmtf((float)L.until_max_ms * 1e-3f, 2);
+    }
+    q += ",\"src\":\""; q += from_fc ? "fc" : "oc"; q += "\"}";
+    if (any_ascent && lim_known) {
+        enqueueConfigReadback(q);
+        ESP_LOGI("CFG", "Queued ascent limits readback (%u bytes, from %s)",
+                 (unsigned)q.length(), from_fc ? "FC report" : "OC cache");
+    }
 }
 
 static void sendCurrentConfig()
@@ -7449,7 +8535,7 @@ static void sendCurrentConfig()
     // handler may have queued while nothing was connected is redundant now.
     // Cleared BEFORE the snapshots below: a report that changes after them
     // sets it again and goes out on the next pass.  Left set, the connect
-    // pass would enqueue 9 + 4 frames against the 12-deep readback ring and
+    // pass would enqueue 11 + 6 frames against the 14-deep readback ring and
     // evict the main "config" frame (see CFG_RB_CAP).
     fc_config_report_dirty = false;
     // Likewise a re-publish for a new IMU limit: this burst states it.
@@ -7467,8 +8553,15 @@ static void sendCurrentConfig()
     j += ",\"kd\":";  j += fmtf(cfg_pid_kd, 4);
     j += ",\"pmn\":"; j += fmtf(cfg_pid_min, 1);
     j += ",\"pmx\":"; j += fmtf(cfg_pid_max, 1);
-    j += ",\"sen\":"; j += cfg_servo_enabled ? "true" : "false";
-    j += ",\"gs\":";  j += cfg_gain_sched ? "true" : "false";
+    // #1708: the FC's own when its report is current, the OC's cache otherwise
+    // (rollReadback, roll_readback_policy.h), and which: "sensrc" / "gssrc"
+    // "fc" or "oc". The apps take only the FC's into the profile.
+    const RollReadback rb_servo = rollReadback(ROLL_SET_SERVO);
+    const RollReadback rb_gs    = rollReadback(ROLL_SET_GAIN_SCHED);
+    j += ",\"sen\":"; j += rb_servo.on ? "true" : "false";
+    j += ",\"sensrc\":"; j += rb_servo.from_fc ? "\"fc\"" : "\"oc\"";
+    j += ",\"gs\":";  j += rb_gs.on ? "true" : "false";
+    j += ",\"gssrc\":"; j += rb_gs.from_fc ? "\"fc\"" : "\"oc\"";
     j += ",\"ac\":";  j += cfg_use_angle_ctrl ? "true" : "false";
     j += ",\"rdly\":"; j += itos(cfg_roll_delay_ms);
     // Control-authority speed gate, m/s (0 = off, time delay only).
@@ -7496,7 +8589,7 @@ static void sendCurrentConfig()
     // firmware that has no such setting, which the apps read as "this rocket
     // cannot change it".
     j += ",\"glog\":"; j += itos(cfg_gnss_log);
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
     // The GNSS antenna offset (cmd 81): 0 unknown or 1 measured, and the board
     // frame's mm (0 when unknown); "antsrc" "fc" when it is the FC's report,
     // "oc" when the cache stands in: until the FC has taken what was sent and
@@ -7529,7 +8622,7 @@ static void sendCurrentConfig()
     j += "}";
     enqueueConfigReadback(j);   // #398 item 3: paced drain in loop_oc, no delay()
     ESP_LOGI("CFG", "Queued config readback (%u bytes)", (unsigned)j.length());
-#if !TR_BOARD_M1
+#if TR_OC_ANTENNA_OFFSET
     // Its own line, like the camera type's
     if (ant.cfg.known)
         ESP_LOGI("CFG", "GNSS antenna offset readback: board X %d, Y %d, Z %d mm (from %s)", (int)ant.cfg.x_mm,
@@ -7632,12 +8725,31 @@ static void cacheServoConfig(const uint8_t* payload, size_t len)
     }
 }
 
-// Cache PID config to NVS
-static void cachePIDConfig(const uint8_t* payload, size_t len)
+// Cache PID config to NVS. True when cached; the caller relays it to the FC
+// only then.
+static bool cachePIDConfig(const uint8_t* payload, size_t len)
 {
-    if (len < 20) return;
+    if (len < 20) return false;
     PIDConfigData pc;
     memcpy(&pc, payload, sizeof(pc));
+    // #1727, the OUT-computer half. The FC refuses a PID config that is not a
+    // roll tune (a NaN, a negative gain, limits that do not straddle 0) and
+    // keeps flying the previous gains. Refused here too, whole, as the roll
+    // profile and the pyro config are: not cached (the cmd-20 readback, which
+    // both apps adopt on attach) and not relayed. Relayed, it would replace a
+    // good config still queued for the FC (the queue keeps one per command)
+    // while this cache kept the good one, and the readback would show gains
+    // the FC never got.
+    const PidConfigRc rc = pidConfigRc(pc.kp, pc.ki, pc.kd, pc.min_cmd, pc.max_cmd);
+    if (rc != PID_CONFIG_OK)
+    {
+        ESP_LOGE("CFG", "PID config REJECTED (%s): Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f] — "
+                        "not relayed, not cached, not saved. The readback keeps Kp=%.4f "
+                        "Ki=%.4f Kd=%.4f [%.1f,%.1f].",
+                 pidConfigRcName(rc), pc.kp, pc.ki, pc.kd, pc.min_cmd, pc.max_cmd,
+                 cfg_pid_kp, cfg_pid_ki, cfg_pid_kd, cfg_pid_min, cfg_pid_max);
+        return false;
+    }
     cfg_pid_kp = pc.kp; cfg_pid_ki = pc.ki; cfg_pid_kd = pc.kd;
     cfg_pid_min = pc.min_cmd; cfg_pid_max = pc.max_cmd;
     prefs.begin("pid", false);
@@ -7649,6 +8761,38 @@ static void cachePIDConfig(const uint8_t* payload, size_t len)
     prefs.end();
     ESP_LOGI("CFG", "PID config cached: Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f]",
         pc.kp, pc.ki, pc.kd, pc.min_cmd, pc.max_cmd);
+    return true;
+}
+
+// The PID cache and the gain-schedule flag from the OC's NVS ("pid": kp, ki,
+// kd, mn, mx, gs -- what cachePIDConfig() and cmd 22 write). #1727: the five
+// PID values are taken only together and only if the FC would take them
+// (PidConfigGate.h); a stored set it would refuse (older firmware cached
+// anything) keeps the values the cache holds, so the readback never serves
+// gains the FC is not flying.
+static void loadPidCache()
+{
+    prefs.begin("pid", false);
+    const float kp = prefs.getFloat("kp", cfg_pid_kp);
+    const float ki = prefs.getFloat("ki", cfg_pid_ki);
+    const float kd = prefs.getFloat("kd", cfg_pid_kd);
+    const float mn = prefs.getFloat("mn", cfg_pid_min);
+    const float mx = prefs.getFloat("mx", cfg_pid_max);
+    cfg_gain_sched = prefs.getBool("gs", cfg_gain_sched);
+    prefs.end();
+    const PidConfigRc rc = pidConfigRc(kp, ki, kd, mn, mx);
+    if (rc == PID_CONFIG_OK)
+    {
+        cfg_pid_kp = kp; cfg_pid_ki = ki; cfg_pid_kd = kd;
+        cfg_pid_min = mn; cfg_pid_max = mx;
+    }
+    else
+    {
+        ESP_LOGW("CFG", "NVS PID cache refused (%s): Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f] — "
+                        "keeping Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f]",
+                 pidConfigRcName(rc), kp, ki, kd, mn, mx,
+                 cfg_pid_kp, cfg_pid_ki, cfg_pid_kd, cfg_pid_min, cfg_pid_max);
+    }
 }
 
 // Cache roll control config to NVS
@@ -7805,6 +8949,54 @@ static void applyTxSlotAdjust(const uint8_t* payload, uint8_t target_rid)
     }
 }
 
+// Make a channel + modulation the rocket's session config, the one it returns
+// to after a rendezvous visit and reports to the app.  The caller has already
+// put the radio on it.  Shared by uplink cmd 10 and the slow-rendezvous
+// "base station is on rendezvous" adoption (rocketAdoptRendezvousOnUplink) so
+// the two cannot drift: RAM copy, NVS, the skip-mask rule, the RTC session
+// stamp and the slot unlock all move together.
+static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
+                                    uint8_t cr, int8_t tx_power)
+{
+    const float old_bw = lora_bw_khz;
+    lora_freq_mhz = freq_mhz;
+    lora_bw_khz   = bw_khz;
+    lora_sf        = sf;
+    lora_cr        = cr;
+    lora_tx_power  = tx_power;
+
+    prefs.begin("lora", false);
+    prefs.putFloat("freq",  lora_freq_mhz);
+    prefs.putFloat("bw",    lora_bw_khz);
+    prefs.putUChar("sf",    lora_sf);
+    prefs.putUChar("cr",    lora_cr);
+    prefs.putChar("txpwr",  lora_tx_power);
+    // BW change invalidates the channel-set skip-mask (#40/#41
+    // phase 3): the mask is sized for the OLD hop table.  The
+    // BS will re-push after its own state settles + a new scan.
+    if (old_bw != lora_bw_khz)
+    {
+        skip_mask_n_        = 0;
+        channel_set_bw_khz_ = 0.0f;
+        for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
+        prefs.remove("chset_n");
+        prefs.remove("chset_bw");
+        prefs.remove("chset_mask");
+        ESP_LOGI("LORA", "UPLINK [CHSET] BW changed — skip-mask invalidated");
+    }
+    prefs.end();
+
+    // #1147 item 7: this is the session channel the BS is on.  Stamp it in
+    // RTC memory so an in-flight reboot resumes here instead of on the
+    // rendezvous preset the BS is not listening on.
+    loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
+                        lora_cr, lora_tx_power);
+
+    // A new modulation changes every frame's airtime: the slots the
+    // base station laid out no longer hold until it re-measures.
+    loraSlotUnlock("LoRa session config changed");
+}
+
 static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t payload_len,
                                  uint8_t target_rid)
 {
@@ -7847,6 +9039,16 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         return;
     }
 
+    // #1724: the pyro continuity test and test fire act on this rocket's
+    // channels only when the uplink names this rocket, never on a broadcast.
+    if (UplinkAddressPolicy::refuseOnRocket(cmd, target_rid, rocket_id))
+    {
+        ESP_LOGW("LORA", "UPLINK cmd=%u refused: addressed to rid %u, not this "
+                         "rocket (%u); a pyro test must name one rocket (#1724)",
+                 cmd, (unsigned)target_rid, (unsigned)rocket_id);
+        return;
+    }
+
     if (cmd == 1)
     {
         // Camera: payload[0] = desired state (1 = on, 0 = off).
@@ -7854,7 +9056,12 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         // Falls back to toggle if no payload (legacy compat).
         bool want_on = (payload_len >= 1) ? (payload[0] != 0)
                                           : !camera_recording_requested;
-        if (want_on != camera_recording_requested || !camera_state_known)
+        if (want_on && cameraCloseHeld())
+        {
+            ESP_LOGW("LORA", "UPLINK Camera START refused: a power-off or reboot is "
+                             "waiting for the camera to close its file (#1708)");
+        }
+        else if (want_on != camera_recording_requested || !camera_state_known)
         {
             camera_state_known = true;   // #825: see the BLE cmd-1 twin
             camera_recording_requested = want_on;
@@ -8008,10 +9215,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     }
     else if (cmd == 7)
     {
-        logger.endLogging();
-        flightlogEndFlight();
+        flightlogEndIfLogged("uplink sim Stop");
         setPendingCommand(SIM_STOP_CMD);
-        ESP_LOGI("LORA", "UPLINK Sim stop queued for FlightComputer (logging ended)");
+        ESP_LOGI("LORA", "UPLINK Sim stop queued for FlightComputer");
     }
     else if (cmd == 10 && payload_len >= 11)
     {
@@ -8058,47 +9264,13 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
 
         if (lora_comms.reconfigure(new_freq, new_sf, new_bw, new_cr, new_pwr))
         {
-            const float old_bw = lora_bw_khz;
-            lora_freq_mhz = new_freq;
-            lora_bw_khz   = new_bw;
-            lora_sf        = new_sf;
-            lora_cr        = new_cr;
-            lora_tx_power  = new_pwr;
-
-            prefs.begin("lora", false);
-            prefs.putFloat("freq",  lora_freq_mhz);
-            prefs.putFloat("bw",    lora_bw_khz);
-            prefs.putUChar("sf",    lora_sf);
-            prefs.putUChar("cr",    lora_cr);
-            prefs.putChar("txpwr",  lora_tx_power);
-            // BW change invalidates the channel-set skip-mask (#40/#41
-            // phase 3): the mask is sized for the OLD hop table.  The
-            // BS will re-push after its own state settles + a new scan.
-            if (old_bw != lora_bw_khz)
-            {
-                skip_mask_n_        = 0;
-                channel_set_bw_khz_ = 0.0f;
-                for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
-                prefs.remove("chset_n");
-                prefs.remove("chset_bw");
-                prefs.remove("chset_mask");
-                ESP_LOGI("LORA", "UPLINK [CHSET] BW changed — skip-mask invalidated");
-            }
-            prefs.end();
-
-            // #1147 item 7: this is the session channel the BS just moved us
-            // to.  Stamp it in RTC memory so an in-flight reboot resumes here
-            // instead of on the rendezvous preset the BS is not listening on.
-            loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
-                                lora_cr, lora_tx_power);
+            // RAM, NVS, skip-mask, RTC session stamp (#1147 item 7) and the
+            // slot unlock, in one place shared with the rendezvous adoption.
+            loraCommitSessionConfig(new_freq, new_bw, new_sf, new_cr, new_pwr);
 
             ESP_LOGI("LORA", "UPLINK LoRa reconfigured + saved: %.1f MHz SF%u BW%.0f CR%u %d dBm",
                           (double)lora_freq_mhz, (unsigned)lora_sf,
                           (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power);
-
-            // A new modulation changes every frame's airtime: the slots the
-            // base station laid out no longer hold until it re-measures.
-            loraSlotUnlock("LoRa retune, cmd 10");
 
             // #569: reconfigure() leaves the radio in STANDBY (it clears
             // rx_mode_ internally and does not re-enter RX). Every other
@@ -8216,10 +9388,13 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     }
     else if (cmd == 13 && payload_len >= 20)
     {
-        // PID config from BaseStation: relay to FlightComputer + cache
-                setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
-        cachePIDConfig(payload, payload_len);
-        ESP_LOGI("LORA", "UPLINK PID config queued for RocketComputer");
+        // PID config from BaseStation: cache + relay to FlightComputer, only
+        // a config the FC would take (#1727: cachePIDConfig logs a refusal)
+        if (cachePIDConfig(payload, payload_len))
+        {
+            setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
+            ESP_LOGI("LORA", "UPLINK PID config queued for RocketComputer");
+        }
     }
     else if (cmd == 14 && payload_len >= 1)
     {
@@ -8232,7 +9407,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         prefs.begin("servo", false);
         prefs.putBool("sen", enabled);
         prefs.end();
-        setPendingCommand(enabled ? SERVO_CTRL_ENABLE : SERVO_CTRL_DISABLE);
+        stageRollSetting(ROLL_SET_SERVO, enabled);   // #1708: the readback waits for the FC's report
         ESP_LOGI("LORA", "UPLINK Servo control: %s (saved to NVS)", enabled ? "ENABLE" : "DISABLE");
     }
     else if (cmd == 22 && payload_len >= 1)
@@ -8240,7 +9415,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         // Gain schedule enable/disable from BaseStation
         bool enabled = (payload[0] != 0);
         cfg_gain_sched = enabled;
-        setPendingCommand(enabled ? GAIN_SCHED_ENABLE : GAIN_SCHED_DISABLE);
+        stageRollSetting(ROLL_SET_GAIN_SCHED, enabled);   // #1708
         ESP_LOGI("LORA", "UPLINK Gain schedule: %s", enabled ? "ENABLE" : "DISABLE");
     }
     else if (cmd == 31 && payload_len >= ROLL_CTRL_CONFIG_LEN_V1)
@@ -8531,11 +9706,25 @@ static void serviceLoRaUplink()
                 uint8_t payload_len = rx_buf[5];
                 if (rx_len >= (size_t)(6 + payload_len))
                 {
+                    // Read before the command runs: a cmd 10 retunes the radio.
+                    const bool heard_on_visit = rendezvousVisiting();
                     logUplinkRx(ls, cmd, LORA_UL_ACCEPTED);
                     processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid);
                     lora_uplink_rx_count++;
                     last_uplink_rx_ms = millis();
                     if (hop_active_) hop_session_uplink_count++;
+                    // Our base station reached us on the rendezvous preset, so
+                    // that is where it is listening (it restarted, #136): stay
+                    // there rather than go back to the saved channel and lose
+                    // it again.  Rule: rocketAdoptRendezvousOnUplink().
+                    if (rocketAdoptRendezvousOnUplink(
+                            heard_on_visit,
+                            loraIsRendezvousPreset(lora_freq_mhz, lora_sf,
+                                                   lora_bw_khz, lora_cr),
+                            cmd, freq_locked_for_flight, hop_active_))
+                    {
+                        rendezvousAdoptMeetingPoint();
+                    }
                 }
                 else
                 {
@@ -8592,6 +9781,15 @@ static void serviceLoRaUplink()
 // LANDED/READY).  Allowed from any other state — including INITIALIZATION,
 // so a rocket whose FlightComputer hasn't booted yet can still surface
 // itself on the rendezvous channel.
+//
+// An uplink heard DURING a visit (anything but a cmd 10) means the base
+// station itself is on the rendezvous preset — it restarted onto it — so the
+// rocket stays there instead of going back to its saved channel
+// (rendezvousAdoptMeetingPoint, rule rocketAdoptRendezvousOnUplink in
+// RocketComputerTypes.h).  A base station that is only visiting rendezvous
+// for its own silence recovery relays a cmd 10 to its session channel as soon
+// as it hears us there, and that cmd 10 moves us whether or not some other
+// uplink got there first.
 
 enum class RocketRendezvousState : uint8_t {
     IDLE,
@@ -8608,6 +9806,10 @@ static RocketRendezvousState rendezvous_state = RocketRendezvousState::IDLE;
 static bool rendezvousOwnsRadio()
 {
     return rendezvous_state != RocketRendezvousState::IDLE;
+}
+static bool rendezvousVisiting()
+{
+    return rendezvous_state == RocketRendezvousState::ON_RENDEZVOUS;
 }
 static uint32_t rendezvous_phase_start_ms = 0;
 
@@ -8682,6 +9884,29 @@ static void rendezvousExit(const char* why)
     rendezvous_state = RocketRendezvousState::IDLE;
     ESP_LOGI("OC", "[RENDEZVOUS] Exit (%s); back on saved mode %.2f MHz SF%u",
              why, (double)lora_freq_mhz, (unsigned)lora_sf);
+}
+
+// The base station reached us during a rendezvous visit with something other
+// than a cmd 10: it is listening on the rendezvous preset, i.e. it restarted
+// (#136 puts every power-on there) while we kept a channel picked after a
+// Frequency Scan.  Make rendezvous the session config — exactly what a
+// power-on of both ends would give — and leave the visit.  Before this the
+// exit went back to the old channel, the base station lost us again, and the
+// link came and went every 30 s.  A later cmd 10 moves us as usual.
+static void rendezvousAdoptMeetingPoint()
+{
+    const float old_freq = lora_freq_mhz;
+    loraCommitSessionConfig(LORA_FACTORY_RENDEZVOUS_MHZ,
+                            LORA_FACTORY_RENDEZVOUS_BW_KHZ,
+                            LORA_FACTORY_RENDEZVOUS_SF,
+                            LORA_FACTORY_RENDEZVOUS_CR,
+                            LORA_FACTORY_RENDEZVOUS_TX_DBM);
+    ESP_LOGW("OC", "[RENDEZVOUS] Base station heard on rendezvous: session %.2f -> %.2f MHz SF%u",
+             (double)old_freq, (double)lora_freq_mhz, (unsigned)lora_sf);
+    // The radio is already on this mode; the exit retunes to the same values
+    // and retries next loop if the radio is mid-TX (saved now equals
+    // rendezvous, so a second uplink in between adopts nothing more).
+    rendezvousExit("base station is on rendezvous");
 }
 
 static void serviceRocketRendezvous()
@@ -9134,6 +10359,8 @@ static void printStats()
         // #1166: hold-up cap voltage + verdict (NaN / 0 = not on this board).
         ble_telem.scap_voltage = holdup_scap_v;
         ble_telem.holdup_state = holdup_tracker.state;
+        ble_telem.gnss_imu = fcGnssImuNow();
+        ble_telem.mount = fcMountNow();
         fillModemTelem(ble_telem);
         fillPyroFaultTelem(ble_telem);   // #1553
         ble_telem.latitude = NAN;
@@ -9185,7 +10412,8 @@ static void printStats()
     logger.getStats(s);
 
     // Flash-space stats for the app's storage bar (every ~3 s on a live BLE
-    // link).  Same flightlog accounting as ocStorageHealth(); accurate on a
+    // link): the raw block counts, how full the card is now. ocStorageHealth()
+    // judges the room the next arm will leave instead (#1758). Accurate on a
     // direct rocket connection.
     if (ble_app.isConnected())
     {
@@ -9453,9 +10681,15 @@ static void printStats()
                   (unsigned long)frames_bad_crc);
     if constexpr (kSupplyStatusWired)
     {
-        ESP_LOGI("PWR", "[SUPPLY] PG_RAIL=%d VBUCK_OK=%d falls=%lu/%lu (#1593)",
+        // The latch's counts, which the flight log carries (#1409): the
+        // interrupt's falls as well as the poll's.
+        portENTER_CRITICAL(&supply_mux);
+        const unsigned pg_falls    = supply_rtc.pg_rail.falls;
+        const unsigned vbuck_falls = supply_rtc.vbuck_ok.falls;
+        portEXIT_CRITICAL(&supply_mux);
+        ESP_LOGI("PWR", "[SUPPLY] PG_RAIL=%d VBUCK_OK=%d falls=%u/%u (#1593)",
                  supply_pg_rail.high ? 1 : 0, supply_vbuck_ok.high ? 1 : 0,
-                 (unsigned long)supply_pg_rail.falls, (unsigned long)supply_vbuck_ok.falls);
+                 pg_falls, vbuck_falls);
     }
     // #1155 item 15: page/block were never updated after begin() and printed
     // "page=0 block=1" for the whole flight — a wedged-writer look-alike.
@@ -9686,6 +10920,8 @@ static void printStats()
     // #1166: hold-up cap voltage + verdict (NaN / 0 = not on this board).
     ble_telem.scap_voltage = holdup_scap_v;
     ble_telem.holdup_state = holdup_tracker.state;
+    ble_telem.gnss_imu = fcGnssImuNow();
+    ble_telem.mount = fcMountNow();
     fillModemTelem(ble_telem);
     fillPyroFaultTelem(ble_telem);   // #1553
     if (latest_gnss_valid)
@@ -9992,13 +11228,52 @@ static void loadCachedPeripheralConfigFromNvs()
             cfg_pyro_trigger_mode[i]  = mode[i];
             cfg_pyro_trigger_value[i] = val[i];
         }
+        // The ascent tilt when it fires, in its own key beside "cfg" (as the
+        // FC keeps it), and the rest of the ascent limits in one more. A
+        // record from before the ascent modes has neither, and one from
+        // before the limits only the first: theirs read "not given".
+        PyroConfigFrame nvs_frame = pyroConfigFrame(pcfg);
+        if (prefs.getBytesLength("asc") == sizeof(PyroAscentConfigData))
+        {
+            prefs.getBytes("asc", &nvs_frame.ascent, sizeof(nvs_frame.ascent));
+            for (int i = 0; i < 4; ++i) cfg_pyro_max_tilt[i] = nvs_frame.ascent.max_tilt_deg[i];
+        }
+        if (prefs.getBytesLength("ascl") == sizeof(PyroAscentLimitsData))
+        {
+            prefs.getBytes("ascl", &nvs_frame.limits, sizeof(nvs_frame.limits));
+            cfg_pyro_limits = nvs_frame.limits;
+        }
+        // #1775: kept as stored. The cache is the last config this OC relayed,
+        // and only the rail-off readback and the overlap warning read it; the
+        // FC flies its own copy, whose pad health bit reads BAD for a channel
+        // like this.
+        const PyroConfigVerdict nvs_verdict = pyroConfigCheck(nvs_frame);
+        if (nvs_verdict.rc != PYRO_CFG_OK)
+        {
+            ESP_LOGW("CFG", "NVS Pyro: channel %u fails the trigger check (%s); the FC refuses such a config",
+                     (unsigned)nvs_verdict.channel, pyroConfigRcName(nvs_verdict.rc));
+        }
     }
     prefs.end();
-    ESP_LOGI("CFG", "NVS Pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f",
+    ESP_LOGI("CFG", "NVS Pyro: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  tilt=[%u %u %u %u] "
+                    "ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] minc=[%.1f %.1f %.1f %.1f] "
+                    "until=[%u/%u %u/%u %u/%u %u/%u]",
              cfg_pyro_enabled[0], cfg_pyro_trigger_mode[0], (double)cfg_pyro_trigger_value[0],
              cfg_pyro_enabled[1], cfg_pyro_trigger_mode[1], (double)cfg_pyro_trigger_value[1],
              cfg_pyro_enabled[2], cfg_pyro_trigger_mode[2], (double)cfg_pyro_trigger_value[2],
-             cfg_pyro_enabled[3], cfg_pyro_trigger_mode[3], (double)cfg_pyro_trigger_value[3]);
+             cfg_pyro_enabled[3], cfg_pyro_trigger_mode[3], (double)cfg_pyro_trigger_value[3],
+             (unsigned)cfg_pyro_max_tilt[0], (unsigned)cfg_pyro_max_tilt[1],
+             (unsigned)cfg_pyro_max_tilt[2], (unsigned)cfg_pyro_max_tilt[3],
+             (unsigned)cfg_pyro_limits.max_tilt_ever_deg[0], (unsigned)cfg_pyro_limits.max_tilt_ever_deg[1],
+             (unsigned)cfg_pyro_limits.max_tilt_ever_deg[2], (unsigned)cfg_pyro_limits.max_tilt_ever_deg[3],
+             (double)cfg_pyro_limits.min_height_m[0], (double)cfg_pyro_limits.min_height_m[1],
+             (double)cfg_pyro_limits.min_height_m[2], (double)cfg_pyro_limits.min_height_m[3],
+             (double)cfg_pyro_limits.min_climb_mps[0], (double)cfg_pyro_limits.min_climb_mps[1],
+             (double)cfg_pyro_limits.min_climb_mps[2], (double)cfg_pyro_limits.min_climb_mps[3],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[0], (unsigned)cfg_pyro_limits.until_max_ms[0],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[1], (unsigned)cfg_pyro_limits.until_max_ms[1],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[2], (unsigned)cfg_pyro_limits.until_max_ms[2],
+             (unsigned)cfg_pyro_limits.until_tilt_deg[3], (unsigned)cfg_pyro_limits.until_max_ms[3]);
 }
 
 // The memory bus (SPI2): the NAND's, and on the mini the radio's too (#1484).
@@ -10205,7 +11480,7 @@ static bool initLoggingSubsystem()
                 ESP_LOGW("PWR", "This chip has %d MB of in-package PSRAM that the "
                                 "selected board map does not use. Expected on a V7/V8 "
                                 "board (MRAM is fitted); if this IS a V9/V10 board or "
-                                "the mini (M1), it was built with the wrong "
+                                "the Beetle (M2), it was built with the wrong "
                                 "-DTR_BOARD_* flag.", psram_mb);
             }
         }
@@ -10222,7 +11497,7 @@ static bool initLoggingSubsystem()
             ESP_LOGW("PWR", "  In-flight reboot recovery (#104): RAM cache + NAND");
             ESP_LOGW("PWR", "  tail-scan (#846) — no longer MRAM-dependent.");
             ESP_LOGW("PWR", "  Dirty-ring replay (#274): UNAVAILABLE.");
-            ESP_LOGW("PWR", "  Expected on V9/V10 and the mini (M1). On a V8 board this");
+            ESP_LOGW("PWR", "  Expected on V9/V10 and the Beetle (M2). On a V8 board this");
             ESP_LOGW("PWR", "  means the image was built with the wrong -DTR_BOARD_* flag.");
             ESP_LOGW("PWR", "========================================");
             // #822: PSRAM is the ring's intended home on V9/V10. Landing on
@@ -10245,6 +11520,10 @@ static bool initLoggingSubsystem()
         // so prepareFlight/extend/bad-block saves never hit internal flash and can't
         // trigger the NVS-compaction cache-disable that stalled core 1.
         flightlog_backend = tr_flightlog::TR_NandBackend_esp(&logger);
+        // #1717: the deferred scan's task starts after the snapshot re-seed
+        // below, which reads the cut-off flight's pages and must see it
+        // un-indexed throughout.
+        bool start_recovery_task = false;
         {
             tr_flightlog::TR_FlightLog::Config fl_cfg{};
             // #671: geometry is runtime — logger.begin() resolved the chip from
@@ -10276,6 +11555,21 @@ static bool initLoggingSubsystem()
             fl_cfg.auto_evict_target_free_blocks = static_cast<uint16_t>(
                 static_cast<uint32_t>(fl_cfg.flight_region_end - fl_cfg.flight_region_start) *
                 kAutoEvictTargetFreePct / 100u);
+            // #1758 (owner decision, 2026-11-25): the new flight gets a fifth of
+            // the flight region UNBROKEN, which the 10% total floor never
+            // promised: a flight is one range, so on a full card its log ended
+            // at the next stored flight, wherever eviction's hole happened to
+            // end (10.4-40 MB in the review's runs). A fifth is ~52 MB on the
+            // V10 board (~4 min of the GNSS board's log) and ~26 MB on the
+            // Beetle V2 (~5 min). Measured with 10-13 MB flights, the card then
+            // keeps ~67% as history on average and never under ~60%; the dip
+            // comes where the log wraps, as the hole left at the region's end
+            // waits for the flights around it to go. A third kept ~46%, down to
+            // ~33%. Oldest-first eviction grows the room in place: each flight
+            // starts at the front of the roomiest stretch, so the flight after
+            // the room is usually the oldest.
+            fl_cfg.auto_evict_target_room_blocks = static_cast<uint16_t>(
+                static_cast<uint32_t>(fl_cfg.flight_region_end - fl_cfg.flight_region_start) / 5u);
             // #1279 follow-up: do NOT scan for orphaned runs on this thread.
             // begin() is reached from loop_oc, which is also the only thing
             // that dispatches BLE commands — so a scan that takes minutes (a
@@ -10297,28 +11591,14 @@ static bool initLoggingSubsystem()
                          flightlog.index().size(),
                          flightlog.bitmap().countInState(tr_flightlog::BLOCK_BAD));
 
-                // One-shot, lowest useful priority, on the core that is not
-                // running the flight-critical loop. It takes the flight-log
-                // lock only in short bursts (never across the page reads), so
-                // writeFrame and the download path are not stalled behind it,
-                // and it exits as soon as the scan is done. Allocation is safe
-                // meanwhile without any gate: an orphaned run is ALLOCATED and
-                // findContiguousFree only hands out FREE blocks.
-                if (flightlog.recoveryDeferred())
-                {
-                    xTaskCreatePinnedToCore(
-                        [](void*) {
-                            ESP_LOGI("FLIGHTLOG", "deferred recovery: starting "
-                                     "(the board is already usable)");
-                            const auto rst = flightlog.runDeferredRecovery();
-                            if (rst != tr_flightlog::Status::Ok) {
-                                ESP_LOGE("FLIGHTLOG", "deferred recovery failed: %d",
-                                         (int)rst);
-                            }
-                            vTaskDelete(nullptr);
-                        },
-                        "fl_recovery", 4096, nullptr, 1, nullptr, 0);
-                }
+                // The deferred scan's task starts after the snapshot re-seed
+                // (#1717), which finds the cut-off flight's tail itself and
+                // must see it un-indexed. A flight armed while the scan runs
+                // (an OC reboot in flight re-arms one) is left alone: the scan
+                // skips the active flight's range, reads each page under the
+                // flight log's lock, and the flight gets an id above every
+                // orphan's.
+                start_recovery_task = flightlog.recoveryDeferred();
             }
             else
             {
@@ -10420,8 +11700,10 @@ static bool initLoggingSubsystem()
         // #846: re-seed the RAM snapshot cache from the NAND log stream — the
         // OC-also-reset half of in-flight reboot recovery on no-MRAM boards. The
         // snapshot frames rode the flight log (every received frame is enqueued
-        // byte-exact), and the brownout scanner inside flightlog.begin() has
-        // already recovered the un-finalized flight as flight_recovered_<id>.bin.
+        // byte-exact). Since #1307 the scan that recovers the un-finalized
+        // flight as flight_recovered_<id>.bin runs later, on its own task, so
+        // the cut-off flight is found here without it (#1717, below); the
+        // flight_recovered_* path serves one an earlier boot's scan indexed.
         //
         // The staleness defense is an NVS once-marker (id + final_bytes, since
         // ids are reused after deletes), and it is load-bearing: without it a
@@ -10447,6 +11729,141 @@ static bool initLoggingSubsystem()
             // other direction (the operator's own power-off produces ESP_RST_SW and
             // was therefore misclassified as a recovery context -- #1157).
             const bool cold_boot = !boot_rail_restored && !boot_token_restore;
+            // Window buffer sized for the MAX per-page payload so one page can
+            // always fill it at any chip geometry. Shared by both paths below.
+            static uint8_t scan_buf[(4096 - 16) + kSnapFrameLen];
+            constexpr uint32_t kTailWindow = 64u * 1024u;
+
+            // #1717: the flight a reboot cut off, found WITHOUT the deferred
+            // scan (snapshot_reseed_policy.h). The scan indexes it as
+            // flight_recovered_<id>.bin, but only after reading every page of
+            // it, and since #1307 it runs later on its own task, so the #846
+            // path below never found the entry and the FC got the token's
+            // launch-edge frame or nothing. newestOrphanTail uses the page-0
+            // reads begin() has just made, then reads the last block from the
+            // top and the last 64 KB: about a hundred page reads (timed in the
+            // log below; this all runs before the I2C slave answers). The
+            // cache already holding a frame (the RTC copy's, or the live
+            // link's on a logger retry) means a newer one is in hand: the tail
+            // is not read, and the flight is marked once the FC is served. An
+            // RTC copy that says the flight is over declines it.
+            const bool newer_in_cache = snapshot_rtc_seeded || snapshot_cache_valid;
+            const bool rtc_says_over =
+                snapshot_rtc_verdict == SnapshotRtcCopy::Verdict::Over;
+            bool orphan_newest = false;
+            SnapshotReseed::OrphanId orphan_mark;
+            {
+                uint8_t last_f[kSnapFrameLen] = {};
+                uint8_t best_f[kSnapFrameLen] = {};
+                tr_flightlog::OrphanTailFrameScan scan;
+                scan.fs.frame_type  = SNAPSHOT_MSG;
+                scan.fs.payload_len = (uint8_t)sizeof(FlightSnapshotData);
+                scan.fs.last_out    = last_f;
+                scan.fs.best_out    = best_f;
+                scan.fs.order_off   = offsetof(FlightSnapshotData, flight_elapsed_ms);
+                scan.scratch        = scan_buf;
+                scan.scratch_len    = sizeof(scan_buf);
+                const bool want_tail = !cold_boot && !newer_in_cache && !rtc_says_over;
+                const uint32_t ppp = flightlog.payloadPerPage();
+                const uint32_t window_pages = (kTailWindow + ppp - 1u) / ppp;
+                tr_flightlog::TR_FlightLog::OrphanTail ot;
+                const uint32_t t0_ms = millis();
+                const auto ost = flightlog.newestOrphanTail(
+                    want_tail ? window_pages : 0u,
+                    want_tail ? &tr_flightlog::OrphanTailFrameScan::sink : nullptr,
+                    &scan, ot);
+                const uint32_t took_ms = millis() - t0_ms;
+                // Before the I2C slave answers the FC's ask: worth timing on
+                // every boot, found or not.
+                ESP_LOGI("FLIGHTLOG", "#1717: cut-off flight search: %s, %lu page reads, "
+                         "%lu ms, %lu unread in the window",
+                         ost == tr_flightlog::Status::Ok ? "found" : "none",
+                         (unsigned long)ot.pages_read, (unsigned long)took_ms,
+                         (unsigned long)ot.gaps);
+                if (ost == tr_flightlog::Status::Ok)
+                {
+                    orphan_newest = true;
+                    const SnapshotReseed::OrphanId found{ot.flight_id, ot.start_block, ot.last_seq};
+                    Preferences rp;
+                    if (!rp.begin("snaprec", false))
+                    {
+                        ESP_LOGW("FLIGHTLOG", "#1717: snaprec NVS unavailable — not "
+                                 "re-seeding from cut-off flight %lu (cannot track "
+                                 "consumption)", (unsigned long)ot.flight_id);
+                    }
+                    else
+                    {
+                        orphan_mark.flight_id   = rp.getUInt("or_id", SnapshotReseed::kUnset);
+                        orphan_mark.start_block = rp.getUInt("or_blk", SnapshotReseed::kUnset);
+                        orphan_mark.last_seq    = rp.getUInt("or_seq", SnapshotReseed::kUnset);
+                        // The LAST frame decides whether the flight ended (a
+                        // LANDED clear means it did); the HIGHEST-elapsed one
+                        // is restored from (an I2S DMA replay can leave an
+                        // older snapshot after a newer one, #383). The tail
+                        // must have been read to its last page.
+                        // Any page of the window it could not read could have
+                        // held the LANDED clear: refuse, as the indexed path
+                        // refuses on a read error.
+                        const bool tail_servable = want_tail && scan.fs.found && ot.end_fed &&
+                                                   ot.gaps == 0 && !scan.overflow &&
+                                                   snapshotServable(last_f, 0) &&
+                                                   snapshotServable(best_f, 0);
+                        auto markNow = [&](const char* why) {
+                            rp.putUInt("or_id", found.flight_id);
+                            rp.putUInt("or_blk", found.start_block);
+                            rp.putUInt("or_seq", found.last_seq);
+                            ESP_LOGW("FLIGHTLOG", "#1717: cut-off flight %lu (block %lu, "
+                                     "page %lu) %s", (unsigned long)found.flight_id,
+                                     (unsigned long)found.start_block,
+                                     (unsigned long)found.last_seq, why);
+                        };
+                        switch (SnapshotReseed::orphanAction(
+                                    SnapshotReseed::sameOrphan(orphan_mark, found), cold_boot,
+                                    newer_in_cache, rtc_says_over, tail_servable))
+                        {
+                        case SnapshotReseed::OrphanAction::Nothing:
+                            break;
+                        case SnapshotReseed::OrphanAction::Retire:
+                            markNow("retired on a cold boot (not a recovery context)");
+                            break;
+                        case SnapshotReseed::OrphanAction::MarkOnServe:
+                            orphan_seed_pending_mark = true;
+                            orphan_seed_id = found;
+                            ESP_LOGW("FLIGHTLOG", "#1717: cut-off flight %lu not read: "
+                                     "the cache holds a newer frame", (unsigned long)found.flight_id);
+                            break;
+                        case SnapshotReseed::OrphanAction::Seed:
+                            portENTER_CRITICAL(&snapshot_cache_mux);
+                            memcpy(snapshot_cache, best_f, kSnapFrameLen);
+                            snapshot_cache_valid = true;
+                            snapshot_cache_ms = millis();
+                            portEXIT_CRITICAL(&snapshot_cache_mux);
+                            // and into the RTC copy, which setup retired, so a
+                            // second reset before a new frame still has it
+                            SnapshotRtcCopy::store(snapshot_rtc, best_f, esp_rtc_get_time_us());
+                            orphan_seed_pending_mark = true;
+                            orphan_seed_id = found;
+                            ESP_LOGW("FLIGHTLOG", "#1717: snapshot cache re-seeded from "
+                                     "cut-off flight %lu (%lu page reads, %lu ms) — "
+                                     "in-flight reboot recovery armed for the FC's ask",
+                                     (unsigned long)found.flight_id,
+                                     (unsigned long)ot.pages_read, (unsigned long)took_ms);
+                            break;
+                        case SnapshotReseed::OrphanAction::Decline:
+                            markNow(rtc_says_over
+                                        ? "declined: the RTC copy says the flight is over"
+                                        : "has no in-flight snapshot to serve in its tail, it "
+                                          "ended in LANDED, or a page of it was unreadable — "
+                                          "recovery not re-seeded");
+                            break;
+                        }
+                        rp.end();
+                    }
+                }
+            }
+
+            // #846: a flight the scan has already indexed, as before; only when
+            // no cut-off flight is newer than every stored one.
             uint32_t best_id = 0;
             int best_idx = -1;
             uint32_t newest_id = 0;
@@ -10461,7 +11878,7 @@ static bool initLoggingSubsystem()
                     best_idx = (int)i;
                 }
             }
-            if (best_idx >= 0 && best_id == newest_id)
+            if (!orphan_newest && best_idx >= 0 && best_id == newest_id)
             {
                 const auto& e = flightlog.index().at((size_t)best_idx);
                 Preferences rp;
@@ -10474,15 +11891,22 @@ static bool initLoggingSubsystem()
                 {
                     const uint32_t done_id = rp.getUInt("done_id", 0);
                     const uint32_t done_by = rp.getUInt("done_by", 0);
-                    const bool already = (done_id == e.flight_id &&
-                                          done_by == e.final_bytes);
-                    if (already)
+                    orphan_mark.flight_id   = rp.getUInt("or_id", SnapshotReseed::kUnset);
+                    orphan_mark.start_block = rp.getUInt("or_blk", SnapshotReseed::kUnset);
+                    orphan_mark.last_seq    = rp.getUInt("or_seq", SnapshotReseed::kUnset);
+                    // #1717: or the quick path above served, declined or
+                    // retired it before the scan indexed it.
+                    const bool already = SnapshotReseed::indexedAlreadyDone(
+                        done_id, done_by, orphan_mark, e.flight_id, e.final_bytes,
+                        e.start_block, e.n_blocks);
+                    switch (SnapshotReseed::indexedAction(already, cold_boot, newer_in_cache,
+                                                          rtc_says_over))
                     {
-                        // Nothing to do — this flight was seeded-and-served or
-                        // declined on an earlier boot.
-                    }
-                    else if (cold_boot)
-                    {
+                    case SnapshotReseed::IndexedAction::Nothing:
+                        // this flight was seeded-and-served or declined on an
+                        // earlier boot
+                        break;
+                    case SnapshotReseed::IndexedAction::Retire:
                         // Retire it without seeding: a cold start is not a
                         // recovery context, and leaving it unmarked would let a
                         // later fault reset seed from an arbitrarily old flight.
@@ -10490,13 +11914,25 @@ static bool initLoggingSubsystem()
                         rp.putUInt("done_by", e.final_bytes);
                         ESP_LOGI("FLIGHTLOG", "#846: %s retired on a cold boot "
                                  "(not a recovery context)", e.filename);
-                    }
-                    else
+                        break;
+                    case SnapshotReseed::IndexedAction::MarkOnServe:
+                        // #1717: the cache holds a newer frame (the RTC copy's,
+                        // or the live link's on a logger retry): leave the
+                        // cache alone and mark this flight once it is served.
+                        snapshot_seed_pending_mark = true;
+                        snapshot_seed_id = e.flight_id;
+                        snapshot_seed_bytes = e.final_bytes;
+                        break;
+                    case SnapshotReseed::IndexedAction::Decline:
+                        // #1717: the RTC copy, newer than this, says the flight
+                        // is over.
+                        rp.putUInt("done_id", e.flight_id);
+                        rp.putUInt("done_by", e.final_bytes);
+                        ESP_LOGW("FLIGHTLOG", "#846: %s declined: the RTC copy says the "
+                                 "flight is over", e.filename);
+                        break;
+                    case SnapshotReseed::IndexedAction::Scan:
                     {
-                        // Window buffer sized for the MAX per-page payload so one
-                        // readFlightPage can always fill it at any chip geometry.
-                        static uint8_t scan_buf[(4096 - 16) + kSnapFrameLen];
-                        constexpr uint32_t kTailWindow = 64u * 1024u;
                         uint8_t last_f[kSnapFrameLen] = {};
                         uint8_t best_f[kSnapFrameLen] = {};
                         const bool got = tr_flightlog::tailScanForFrame(
@@ -10517,6 +11953,7 @@ static bool initLoggingSubsystem()
                             snapshot_cache_valid = true;
                             snapshot_cache_ms = millis();
                             portEXIT_CRITICAL(&snapshot_cache_mux);
+                            SnapshotRtcCopy::store(snapshot_rtc, best_f, esp_rtc_get_time_us());   // #1717
                             snapshot_seed_pending_mark = true;
                             snapshot_seed_id = e.flight_id;
                             snapshot_seed_bytes = e.final_bytes;
@@ -10536,10 +11973,34 @@ static bool initLoggingSubsystem()
                                      "the tail of %s — recovery not re-seeded",
                                      e.filename);
                         }
+                        break;
+                    }
                     }
                     rp.end();
                 }
             }
+        }
+
+        // One-shot, lowest useful priority, on the core that is not running
+        // the flight-critical loop. It takes the flight-log lock only in short
+        // bursts (never across the page reads), so writeFrame and the download
+        // path are not stalled behind it, and it exits as soon as the scan is
+        // done. Allocation is safe meanwhile without any gate: an orphaned run
+        // is ALLOCATED and findContiguousFree only hands out FREE blocks.
+        if (start_recovery_task)
+        {
+            xTaskCreatePinnedToCore(
+                [](void*) {
+                    ESP_LOGI("FLIGHTLOG", "deferred recovery: starting "
+                             "(the board is already usable)");
+                    const auto rst = flightlog.runDeferredRecovery();
+                    if (rst != tr_flightlog::Status::Ok) {
+                        ESP_LOGE("FLIGHTLOG", "deferred recovery failed: %d",
+                                 (int)rst);
+                    }
+                    vTaskDelete(nullptr);
+                },
+                "fl_recovery", 4096, nullptr, 1, nullptr, 0);
         }
 
         // The stores this boot serves from have had their chance: the MRAM
@@ -10595,7 +12056,66 @@ static bool initLoggingSubsystem()
     return logger_ok;
 }
 
-void initPeripherals()
+// #1715: the LoRa radio's bring-up, out of initPeripherals() so a restore boot
+// can run it after the FC has been heard (the UART modem's probe alone can
+// take 2.5 s, and loop_oc, the only task that raises arm consent, waits for
+// it). Both backends refuse every call until their begin() has succeeded, so
+// loop_oc's radio services are safe to run before it.
+static void initLoRaRadio()
+{
+    bool radio_ok = false;
+    if (config::USE_UART_RADIO_MODEM)
+    {
+        // V8: LoRa daughterboard over UART (#409/#410). NVS-restored
+        // modulation params are pushed to the modem; pins/baud from the
+        // board header (baud must match projects/radio_board).
+        UartModemBackend::Config mcfg = {};
+        mcfg.uart.tx_pin = config::LORA_UART_TX_PIN;
+        mcfg.uart.rx_pin = config::LORA_UART_RX_PIN;
+        mcfg.act_pin = config::LORA_ACT_PIN;
+        mcfg.preamble_len = config::LORA_PREAMBLE_LEN;
+        mcfg.crc_on = config::LORA_CRC_ON;
+        mcfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
+        mcfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
+        radio_ok = lora_modem_backend.begin(mcfg, lora_freq_mhz, lora_sf,
+                                            lora_bw_khz, lora_cr,
+                                            lora_tx_power, config::DEBUG);
+    }
+    else
+    {
+        TR_LoRa_Comms::Config lora_cfg = {};
+        lora_cfg.enabled = config::USE_LORA_RADIO;
+        lora_cfg.cs_pin = config::LORA_CS_PIN;
+        lora_cfg.dio1_pin = config::LORA_DIO1_PIN;
+        lora_cfg.rst_pin = config::LORA_RST_PIN;
+        lora_cfg.busy_pin = config::LORA_BUSY_PIN;
+        lora_cfg.spi_sck = config::LORA_SPI_SCK;
+        lora_cfg.spi_miso = config::LORA_SPI_MISO;
+        lora_cfg.spi_mosi = config::LORA_SPI_MOSI;
+        // #1484: a radio on the memory bus's pins joins that bus as a
+        // second device (EspHal::spiBegin() treats an already-initialised
+        // host as shared). A second host on the same pins would re-route
+        // the pads and cut the NAND off. V7's radio has pins of its own.
+        if (config::LORA_ON_MEMORY_BUS) beginMemoryBus();
+        lora_cfg.spi_host = config::LORA_ON_MEMORY_BUS ? SPI2_HOST : SPI3_HOST;
+        lora_cfg.freq_mhz = lora_freq_mhz;
+        lora_cfg.spreading_factor = lora_sf;
+        lora_cfg.bandwidth_khz = lora_bw_khz;
+        lora_cfg.coding_rate = lora_cr;
+        lora_cfg.preamble_len = config::LORA_PREAMBLE_LEN;
+        lora_cfg.tx_power_dbm = lora_tx_power;
+        lora_cfg.crc_on = config::LORA_CRC_ON;
+        lora_cfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
+        lora_cfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
+        radio_ok = lora_direct_backend.begin(lora_cfg, config::DEBUG);
+    }
+    if (!radio_ok)
+    {
+        ESP_LOGE("PWR", "LoRa init failed");
+    }
+}
+
+void initPeripherals(bool restore_boot = false)
 {
     if (peripherals_initialized)
     {
@@ -10699,19 +12219,21 @@ void initPeripherals()
         // Coming back on the rendezvous preset there means transmitting where
         // the BS is not listening, and the frequency lock re-latches on the
         // first INFLIGHT frame, so the cmd-10 retune that would fix it is
-        // refused for the rest of the flight.  Token restores only -- a bare
-        // rail restore can be a ground fault reset, where the rendezvous reset
-        // is the behaviour we want.
-        if (boot_token_restore && loraSessionRtcUsable())
+        // refused for the rest of the flight.  #1718: either restore, the
+        // tier-1 rail restore (an OC panic, watchdog or software reset in
+        // flight) as well as the flight token.  lora_session_rtc says why a
+        // ground restore is safe on the session channel too.
+        if ((boot_token_restore || boot_rail_restored) && loraSessionRtcUsable())
         {
             lora_freq_mhz = lora_session_rtc.freq_mhz;
             lora_sf       = lora_session_rtc.sf;
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
-            ESP_LOGW("CFG", "#1147: flight-token restore — resuming the SESSION "
+            ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",
+                     boot_rail_restored ? "rail" : "flight-token",
                      (double)lora_freq_mhz, (unsigned)lora_sf,
                      (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power);
         }
@@ -10769,15 +12291,8 @@ void initPeripherals()
         ESP_LOGI("CFG", "NVS Servo cache: bias=%d hz=%d min=%d max=%d",
             cfg_servo_bias1, cfg_servo_hz, cfg_servo_min, cfg_servo_max);
 
-        // Load cached PID config from NVS
-        prefs.begin("pid", false);
-        cfg_pid_kp  = prefs.getFloat("kp",  cfg_pid_kp);
-        cfg_pid_ki  = prefs.getFloat("ki",  cfg_pid_ki);
-        cfg_pid_kd  = prefs.getFloat("kd",  cfg_pid_kd);
-        cfg_pid_min = prefs.getFloat("mn",  cfg_pid_min);
-        cfg_pid_max = prefs.getFloat("mx",  cfg_pid_max);
-        cfg_gain_sched = prefs.getBool("gs", cfg_gain_sched);
-        prefs.end();
+        // Load cached PID config from NVS (#1727: refused whole if the FC would refuse it)
+        loadPidCache();
         ESP_LOGI("CFG", "NVS PID cache: Kp=%.4f Ki=%.4f Kd=%.4f [%.1f,%.1f] GS=%s",
             cfg_pid_kp, cfg_pid_ki, cfg_pid_kd, cfg_pid_min, cfg_pid_max,
             cfg_gain_sched ? "ON" : "OFF");
@@ -10807,55 +12322,24 @@ void initPeripherals()
 
     if (config::USE_LORA_RADIO)
     {
-        bool radio_ok = false;
-        if (config::USE_UART_RADIO_MODEM)
+        if (restore_boot)
         {
-            // V8: LoRa daughterboard over UART (#409/#410). NVS-restored
-            // modulation params are pushed to the modem; pins/baud from the
-            // board header (baud must match projects/radio_board).
-            UartModemBackend::Config mcfg = {};
-            mcfg.uart.tx_pin = config::LORA_UART_TX_PIN;
-            mcfg.uart.rx_pin = config::LORA_UART_RX_PIN;
-            mcfg.act_pin = config::LORA_ACT_PIN;
-            mcfg.preamble_len = config::LORA_PREAMBLE_LEN;
-            mcfg.crc_on = config::LORA_CRC_ON;
-            mcfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
-            mcfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
-            radio_ok = lora_modem_backend.begin(mcfg, lora_freq_mhz, lora_sf,
-                                                lora_bw_khz, lora_cr,
-                                                lora_tx_power, config::DEBUG);
+            // #1715: after an OC reset in flight, arm consent stays low until
+            // loop_oc has seen the FC say INFLIGHT. initPeripherals() runs on
+            // loop_oc, so the radio's probe here would hold consent low for up
+            // to 2.5 s more, and a backup charge the FC fires then meets an
+            // open arm stage and is spent. The I2S parser starts first; the
+            // radio comes up from loop_oc once the FC has been heard
+            // (RestoreRadioDefer).
+            lora_radio_deferred          = true;
+            lora_radio_deferred_since_ms = millis();
+            ESP_LOGW("PWR", "#1715: restore boot -- LoRa radio deferred until the "
+                            "FC is heard (at most %u ms)",
+                     (unsigned)RestoreRadioDefer::kMaxDeferMs);
         }
         else
         {
-            TR_LoRa_Comms::Config lora_cfg = {};
-            lora_cfg.enabled = config::USE_LORA_RADIO;
-            lora_cfg.cs_pin = config::LORA_CS_PIN;
-            lora_cfg.dio1_pin = config::LORA_DIO1_PIN;
-            lora_cfg.rst_pin = config::LORA_RST_PIN;
-            lora_cfg.busy_pin = config::LORA_BUSY_PIN;
-            lora_cfg.spi_sck = config::LORA_SPI_SCK;
-            lora_cfg.spi_miso = config::LORA_SPI_MISO;
-            lora_cfg.spi_mosi = config::LORA_SPI_MOSI;
-            // #1484: a radio on the memory bus's pins joins that bus as a
-            // second device (EspHal::spiBegin() treats an already-initialised
-            // host as shared). A second host on the same pins would re-route
-            // the pads and cut the NAND off. V7's radio has pins of its own.
-            if (config::LORA_ON_MEMORY_BUS) beginMemoryBus();
-            lora_cfg.spi_host = config::LORA_ON_MEMORY_BUS ? SPI2_HOST : SPI3_HOST;
-            lora_cfg.freq_mhz = lora_freq_mhz;
-            lora_cfg.spreading_factor = lora_sf;
-            lora_cfg.bandwidth_khz = lora_bw_khz;
-            lora_cfg.coding_rate = lora_cr;
-            lora_cfg.preamble_len = config::LORA_PREAMBLE_LEN;
-            lora_cfg.tx_power_dbm = lora_tx_power;
-            lora_cfg.crc_on = config::LORA_CRC_ON;
-            lora_cfg.rx_boosted_gain = config::LORA_RX_BOOSTED_GAIN;
-            lora_cfg.syncword_private = config::LORA_SYNCWORD_PRIVATE;
-            radio_ok = lora_direct_backend.begin(lora_cfg, config::DEBUG);
-        }
-        if (!radio_ok)
-        {
-            ESP_LOGE("PWR", "LoRa init failed");
+            initLoRaRadio();
         }
     }
 
@@ -11074,6 +12558,25 @@ static void setup_oc()
             }
         }
 
+        // The Tinker-Beetle V2's ESP_I2S_WS is on MTCK (GPIO39), which the chip
+        // pulls up after every reset (config::LINK_NET_ON_MTCK has the rule).
+        // Turn the pull off: left on it feeds about 60 uA into the flight
+        // computer's unpowered pad for the whole pad standby, until the first
+        // power-off parks the link pins. An input with no pulls is what the
+        // other link pads reset to, and it is right with the rail up too: a
+        // tier-1 restore above means the flight computer is driving this net,
+        // and the I2S driver takes the pad over when the link starts. After
+        // tier 1 so the rail's ~0.8 s race does not wait on it. if constexpr:
+        // no other board has a link net on this pad, and this compiles to
+        // nothing there.
+        if constexpr (config::LINK_NET_ON_MTCK)
+        {
+            gpio_set_direction((gpio_num_t)config::S3_MTCK_GPIO, GPIO_MODE_INPUT);
+            gpio_set_pull_mode((gpio_num_t)config::S3_MTCK_GPIO, GPIO_FLOATING);
+            ESP_LOGI("OC", "link pad GPIO%d (MTCK): reset pull-up off",
+                     (int)config::S3_MTCK_GPIO);
+        }
+
         // ── #1176 TIER 2: the durable flight token ───────────────────────────
         // Tier 1 above is untouched and stays first: it wins the ~0.8 s
         // R84/C105 decay race on fault resets, which is the whole point of
@@ -11197,6 +12700,10 @@ static void setup_oc()
                        "#773 board revision reads as unprovisioned",
                  esp_err_to_name(nvs_err));
     }
+
+    // #1717: the RAM snapshot cache from its RTC copy, on a boot resuming a
+    // flight, now that the rail decision above is made; retired otherwise.
+    seedSnapshotCacheFromRtcCopy();
 
     // #773 step 2: what this BOARD says it is. Written once by BLE cmd 74 and
     // untouched by an OTA, so it survives a reflash — unlike the image's own
@@ -11343,19 +12850,22 @@ static void setup_oc()
         // Coming back on the rendezvous preset there means transmitting where
         // the BS is not listening, and the frequency lock re-latches on the
         // first INFLIGHT frame, so the cmd-10 retune that would fix it is
-        // refused for the rest of the flight.  Token restores only -- a bare
-        // rail restore can be a ground fault reset, where the rendezvous reset
-        // is the behaviour we want.
-        if (boot_token_restore && loraSessionRtcUsable())
+        // refused for the rest of the flight.  #1718: either restore, the
+        // tier-1 rail restore (an OC panic, watchdog or software reset in
+        // flight) as well as the flight token.  lora_session_rtc says why a
+        // ground restore is safe on the session channel too.  Both flags are
+        // set at the top of setup_oc(), before this load.
+        if ((boot_token_restore || boot_rail_restored) && loraSessionRtcUsable())
         {
             lora_freq_mhz = lora_session_rtc.freq_mhz;
             lora_sf       = lora_session_rtc.sf;
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
-            ESP_LOGW("CFG", "#1147: flight-token restore — resuming the SESSION "
+            ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",
+                     boot_rail_restored ? "rail" : "flight-token",
                      (double)lora_freq_mhz, (unsigned)lora_sf,
                      (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power);
         }
@@ -11393,15 +12903,9 @@ static void setup_oc()
         // initPeripherals() then read the flag with THIS corrupted value as
         // its default, so a rocket that never had cmd 22 pushed reported gain
         // scheduling OFF for the whole session. Same keys and same
-        // current-value defaults as initPeripherals() now.
-        prefs.begin("pid", false);
-        cfg_pid_kp     = prefs.getFloat("kp", cfg_pid_kp);
-        cfg_pid_ki     = prefs.getFloat("ki", cfg_pid_ki);
-        cfg_pid_kd     = prefs.getFloat("kd", cfg_pid_kd);
-        cfg_pid_min    = prefs.getFloat("mn", cfg_pid_min);
-        cfg_pid_max    = prefs.getFloat("mx", cfg_pid_max);
-        cfg_gain_sched = prefs.getBool("gs", cfg_gain_sched);
-        prefs.end();
+        // current-value defaults as initPeripherals() now (one reader since
+        // #1727, which also refuses a stored set the FC would refuse).
+        loadPidCache();
 
         prefs.begin("guid", false);
         cfg_guidance_en = prefs.getBool("en", false);
@@ -11513,6 +13017,11 @@ static void setup_oc()
     }
     if (ina230_bus != nullptr && ina230.begin(ina230_bus, 400000) == TR_INA230_OK)
     {
+        // Where ALERT drives the hardware arm trip, empty Mask/Enable before
+        // anything below can fail: a calibrate failure leaves ina230_ok false,
+        // and then nothing else writes the register, so a CNVR an older image
+        // left would hold U9 off for the whole boot.
+        if constexpr (config::INA_ALERT_DRIVES_ARM_TRIP) ina230BootMaskEnable();
         // Start in power-down mode (0.5 uA): the rail is off at boot, and
         // low-power mode switches to its own 1024-sample averaging on its
         // first pass. Powering the rail on selects the continuous rail-on
@@ -11526,7 +13035,9 @@ static void setup_oc()
         // an "OK" status.
         if (ina230.calibrate(INA230_R_SHUNT_OHM, INA230_CURRENT_LSB_A) == TR_INA230_OK)
         {
-            ina230.enableConversionReadyAlert(true);  // enable CVRF bit for polling
+            // CNVR onto ALERT, as every board has run it (CVRF is polled either
+            // way). Where ALERT drives the arm trip this already ran above.
+            if constexpr (!config::INA_ALERT_DRIVES_ARM_TRIP) ina230BootMaskEnable();
             ina230_ok = true;
             ESP_LOGI("PWR", "INA230 OK (continuous while the rail is on, CVRF-checked)");
         }
@@ -11585,7 +13096,7 @@ static void setup_oc()
     // also cost the camera/servo current readings.
     initRailCurrentAdc();
     initHoldupAdc();   // #1166: V_SCAP on the same ADC unit, its own attenuation
-    initSupplyStatus();   // #1593: the V10's PG_RAIL / VBUCK_OK, levels at boot
+    initSupplyStatus();   // #1593: the V10's PG_RAIL / VBUCK_OK, levels at boot; #1409: the run before
 
     // #519: the OC owns its connection-parameter policy — slow (200 ms, latency 4)
     // while the rail is off to save idle power, fast (30 ms) once it comes on for
@@ -11703,10 +13214,12 @@ static bool fcCameraEngagedNow()
 
 // Longest a power-off or an OTA reboot waits for the FC to close the camera's
 // file.  Both drop the FC rail, which is a hard power cut to the camera.  The
-// FC's GoPro stop can be held up to 3 s after a fresh start press, then a
-// 200 ms press and a 15 s finalize (a RunCam needs ~5.5 s), plus the
-// command's trip through the FC dispatch queue.
-static constexpr uint32_t POWER_OFF_CAMERA_WAIT_MS = 25000;
+// FC's GoPro stop can be held up to 3 s after a fresh start press, then keeps
+// the gate up until the camera is off its recording draw, at least 15 s after
+// the last press and at most 35 s from the stop (a RunCam needs ~5.5 s), plus
+// the command's trip through the FC dispatch queue.  Shared with the FC, which
+// static_asserts its stops fit (RocketComputerTypes.h).
+static constexpr uint32_t POWER_OFF_CAMERA_WAIT_MS = CAMERA_CLOSE_WAIT_MS;
 
 // A cmd-8 power-off waiting on the camera (see the cmd-8 handler).
 static bool     power_off_after_camera          = false;
@@ -11869,6 +13382,10 @@ static void executePowerOff()
 // the camera off or POWER_OFF_CAMERA_WAIT_MS runs out.
 static bool     ota_camera_hold          = false;  // cleared when no reboot is due
 static uint32_t ota_camera_hold_since_ms = 0;
+static bool cameraCloseHeld()
+{
+    return power_off_after_camera || ota_camera_hold;
+}
 static bool holdOtaRestartForCamera()
 {
     if (!ota_camera_hold)
@@ -11901,7 +13418,8 @@ static void servicePowerOffAfterCamera()
     const bool engaged = fcCameraEngagedNow();
     if (engaged && waited < POWER_OFF_CAMERA_WAIT_MS) return;
     power_off_after_camera = false;
-    if (inflightHold().refuse)
+    const InflightHold hold = inflightHold();
+    if (hold.refuse || hold.restore_wait)   // #1723: a restore boot not yet heard from the FC
     {
         ESP_LOGW("PWR", "Deferred power off CANCELLED: rocket is INFLIGHT");
         return;
@@ -11925,7 +13443,7 @@ static void loop_oc()
     {
         boot_rail_restore_init_pending = false;
         vTaskDelay(1);  // feed watchdog before long init
-        initPeripherals();
+        initPeripherals(/*restore_boot=*/true);   // #1715: the radio after the FC's word
         if (ina230_ok) ina230ConfigureForRailOn();
         // #1129: the budget is NOT cleared here any more.
         //
@@ -11984,6 +13502,23 @@ static void loop_oc()
                      (unsigned long)snapshot_seed_id);
         }
     }
+    // #1717: the same for the cut-off flight found before the deferred scan,
+    // whether its tail or the newer RTC copy was the frame served.
+    if (orphan_seed_pending_mark && snapshot_served)
+    {
+        orphan_seed_pending_mark = false;
+        Preferences rp;
+        if (rp.begin("snaprec", false))
+        {
+            rp.putUInt("or_id", orphan_seed_id.flight_id);
+            rp.putUInt("or_blk", orphan_seed_id.start_block);
+            rp.putUInt("or_seq", orphan_seed_id.last_seq);
+            rp.end();
+            ESP_LOGI("FLIGHTLOG", "#1717: the FC was served — cut-off flight %lu "
+                     "marked evaluated",
+                     (unsigned long)orphan_seed_id.flight_id);
+        }
+    }
 
     // Serial debug console removed (was Arduino Serial.available/read).
     // Use ESP-IDF console component or BLE commands for debug interaction.
@@ -12018,6 +13553,22 @@ static void loop_oc()
     // on time. Outside the pwr_pin_on gate so consent can drop whatever the
     // rail is doing.
     serviceArmConsent();
+
+    // #1715: a restore boot's deferred radio bring-up, once the FC has been
+    // heard. Consent is serviced again first: the parser task can land the
+    // FC's first frame between the call above and here, and the probe below
+    // holds this task for up to 2.5 s.
+    if (lora_radio_deferred &&
+        RestoreRadioDefer::due(latest_non_sensor_valid,
+                               millis() - lora_radio_deferred_since_ms))
+    {
+        lora_radio_deferred = false;
+        serviceArmConsent();
+        ESP_LOGW("PWR", "#1715: restore boot -- %s at %lu ms, state %d; LoRa radio up now",
+                 latest_non_sensor_valid ? "FC heard" : "FC still silent",
+                 (unsigned long)millis(), (int)latest_rocket_state);
+        initLoRaRadio();
+    }
 
     // #398 item 3: drain one paced config-readback frame (if any) per pass.
     // Outside the pwr_pin_on gate so connect-time readback (low-power mode)
@@ -12195,6 +13746,32 @@ static void loop_oc()
                                         "reports state %u, not INFLIGHT",
                                  (unsigned)latest_rocket_state);
                     }
+                }
+                // #1781: a sim that the operator stopped, or that the landing
+                // hold gave up, drops the FC to READY with W2's INFLIGHT token
+                // still in place, and W4 never runs. Clear it at that READY,
+                // once W2's write is out of the way, so a pack pulled before
+                // the next PRELAUNCH does not make the next connect power the
+                // FC on. sim_token_retire_policy.h has the rule.
+                static SimTokenRetire::State sim_token_retire;
+                if (token_nvs_ok)
+                {
+                    SimTokenRetire::step(sim_token_retire, latest_rocket_state,
+                                         arm_consent_inflight_is_sim);
+                    const SimTokenRetire::Outcome o = SimTokenRetire::service(
+                        sim_token_retire, [] { return tokenInflightWriteSettled(); },
+                        [] {
+                            FlightToken t = {};
+                            t.state = FlightTokenPolicy::kTokNone;
+                            t.attempts = 0;
+                            return tokenWrite(t);
+                        });
+                    if (o == SimTokenRetire::Outcome::Cleared)
+                        ESP_LOGI("PWR", "#1781: flight token cleared — the sim "
+                                        "ended without LANDED");
+                    else if (o == SimTokenRetire::Outcome::Failed)
+                        ESP_LOGE("PWR", "#1781: token clear after the sim FAILED "
+                                        "— the next pack connect may power the FC on");
                 }
             }
 
@@ -12714,6 +14291,11 @@ static void loop_oc()
                 ble_inflight_refusals++;
                 ESP_LOGW("BLE", "Camera command refused: rocket is INFLIGHT "
                                 "(the FC cannot receive it until landing) (#1147)");
+            }
+            else if (want_on && cameraCloseHeld())
+            {
+                ESP_LOGW("BLE", "Camera START refused: a power-off or reboot is waiting "
+                                "for the camera to close its file (#1708)");
             }
             else if (want_on != camera_recording_requested || !camera_state_known)
             {
@@ -13298,10 +14880,9 @@ static void loop_oc()
             }
             else
             {
-                logger.endLogging();
-                flightlogEndFlight();
+                flightlogEndIfLogged("SIM Stop");
                 setPendingCommand(SIM_STOP_CMD);
-                ESP_LOGI("OC", "SIM Stop queued for FlightComputer (logging ended)");
+                ESP_LOGI("OC", "SIM Stop queued for FlightComputer");
             }
         }
         else if (ble_cmd == 15)
@@ -13354,8 +14935,13 @@ static void loop_oc()
             // INFLIGHT is always refused, a silent one until no flight could
             // remain.
             const InflightHold hold = inflightHold();
-            const bool refuse_off = !want_on && was_on && hold.refuse;
-            if (refuse_off)
+            const bool refuse_off = !want_on && was_on && (hold.refuse || hold.restore_wait);
+            if (refuse_off && !hold.refuse)
+            {
+                ESP_LOGW("BLE", "Power off REFUSED: this boot restored a flight and "
+                                "the FC has not been heard yet (#1723)");
+            }
+            else if (refuse_off)
             {
                 ESP_LOGW("BLE", "Power off REFUSED: rocket is INFLIGHT "
                                 "(FC frame %lu ms ago, silent-FC hold %lu s left)",
@@ -13509,9 +15095,19 @@ static void loop_oc()
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= 20)
             {
-                                setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
-                cachePIDConfig(payload, plen);
-                ESP_LOGI("BLE", "PID config queued for RocketComputer");
+                // #1727: cached and relayed only if the FC would take it.
+                if (cachePIDConfig(payload, plen))
+                {
+                    setPendingCommandWithConfig(PID_CONFIG_PENDING, PID_CONFIG_MSG, payload, 20);
+                    ESP_LOGI("BLE", "PID config queued for RocketComputer");
+                }
+                else
+                {
+                    // The apps write what they sent into their copy of the
+                    // rocket's config before any answer; the readback puts
+                    // back what the rocket holds.
+                    config_readback_dirty = true;
+                }
             }
         }
         else if (ble_cmd == 14)
@@ -13537,15 +15133,15 @@ static void loop_oc()
                 // and the next push sent cmd 14 ENABLE, silently re-arming fin
                 // control the operator had deliberately disabled.
                 //
-                // Adoption from the FC is not available: ConfigReportData's
-                // flags are only F_ORIENT_FROM_NVS, (#1231)
-                // F_PYRO_FROM_NVS and (#1472) F_CAMERA_FROM_NVS, and the
-                // F_SERVO_ENABLED bit lives in FlightSettingsData, which the
-                // OC classifies log-only.
+                // #1708: the FC's config report now carries its own setting
+                // (roll_ctrl), and the readback serves that once nothing staged
+                // here is still on its way ("sensrc":"fc", rollReadback); this
+                // cache answers with the rail off, before a report, and while a
+                // command is on its way ("oc"). The apps take only the FC's.
                 prefs.begin("servo", false);
                 prefs.putBool("sen", enabled);
                 prefs.end();
-                setPendingCommand(enabled ? SERVO_CTRL_ENABLE : SERVO_CTRL_DISABLE);
+                stageRollSetting(ROLL_SET_SERVO, enabled);   // #1708: the readback waits for the FC's report
                 ESP_LOGI("BLE", "Servo control: %s (pending for RocketComputer, saved to NVS)",
                               enabled ? "ENABLE" : "DISABLE");
             }
@@ -13580,6 +15176,29 @@ static void loop_oc()
             ESP_LOGI("BLE", "Pad calibration -> FlightComputer (ionosphere of GPS day %u)",
                      (unsigned)cfg.iono_gps_day);
         }
+        else if (ble_cmd == 84)
+        {
+            // The broadcast ionosphere on its own: [iono i8 x8][gps_day u16 LE],
+            // laid out as command 75 carries it. The app sends it when the
+            // rocket's 0xD0 status shows an older set than the phone holds;
+            // the FC stores it (iono_offer_policy.h) without opening the
+            // gyro/accel window or restarting the pad average.
+            const uint8_t* payload = ble_app.getCommandPayload();
+            const size_t plen = ble_app.getCommandPayloadLength();
+            if (plen >= sizeof(PadCalConfigData))
+            {
+                PadCalConfigData cfg = {};
+                memcpy(&cfg, payload, sizeof(cfg));
+                setPendingCommandWithConfig(IONO_SET_PENDING, PAD_CAL_CONFIG_MSG, &cfg, sizeof(cfg));
+                ESP_LOGI("BLE", "Ionosphere of GPS day %u -> FlightComputer",
+                         (unsigned)cfg.iono_gps_day);
+            }
+            else
+            {
+                ESP_LOGW("BLE", "Ionosphere: %u-byte payload, %u needed; dropped",
+                         (unsigned)plen, (unsigned)sizeof(PadCalConfigData));
+            }
+        }
         else if (ble_cmd == 22)
         {
             // Gain schedule enable/disable: [enabled:1]
@@ -13588,7 +15207,7 @@ static void loop_oc()
             if (plen >= 1) {
                 bool enabled = (payload[0] != 0);
                 cfg_gain_sched = enabled;
-                setPendingCommand(enabled ? GAIN_SCHED_ENABLE : GAIN_SCHED_DISABLE);
+                stageRollSetting(ROLL_SET_GAIN_SCHED, enabled);   // #1708
                 // Cache in OutComputer NVS for config readback
                 prefs.begin("pid", false);
                 prefs.putBool("gs", enabled);
@@ -13740,13 +15359,19 @@ static void loop_oc()
         }
         else if (ble_cmd == 65)
         {
-            // Full guidance config (GuidanceConfigData): relay the whole struct to the FC
+            // Full guidance config (GuidanceConfigFrame): relay the whole frame to the FC.
+            // A 45-byte frame from an app that predates the tilt limits is
+            // relayed with its tail zero-filled; the FC reads that as "keep
+            // the limits you have" (GuidanceConfigFrame).
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= sizeof(GuidanceConfigData))
             {
-                                setPendingCommandWithConfig(GUIDANCE_CONFIG_PENDING, GUIDANCE_CONFIG_MSG, payload, sizeof(GuidanceConfigData));
-                ESP_LOGI("BLE", "Guidance config queued for RocketComputer");
+                uint8_t frame[sizeof(GuidanceConfigFrame)] = {};
+                memcpy(frame, payload, plen < sizeof(frame) ? plen : sizeof(frame));
+                setPendingCommandWithConfig(GUIDANCE_CONFIG_PENDING, GUIDANCE_CONFIG_MSG, frame, sizeof(frame));
+                ESP_LOGI("BLE", "Guidance config queued for RocketComputer (%u-byte app frame)",
+                         (unsigned)plen);
             }
         }
         else if (ble_cmd == 66)
@@ -13958,36 +15583,99 @@ static void loop_oc()
 #endif
         else if (ble_cmd == 34)
         {
-            // Pyro config: 4 × {enabled:1, mode:1, value:4f} = 24 bytes
+            // Pyro config: PyroConfigFrame = 4 × {enabled:1, mode:1, value:4f}
+            // (24 bytes), then the ascent channels' tilt when it fires (4 × u8)
+            // and the rest of their limits (PyroAscentLimitsData, 48 bytes, delay
+            // until last).
+            // An app that predates the ascent modes sends the 24 bytes; the
+            // tail is zero-filled, which refuses an ascent channel (it has none
+            // to send) and leaves a recovery channel as it was. One that
+            // predates the limits sends 28: theirs read "not given", and its
+            // channels fly as that app set them (PyroConfigGate.h).
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= sizeof(PyroConfigData)) {
-                PyroConfigData pcfg;
-                memcpy(&pcfg, payload, sizeof(pcfg));
-                const uint8_t en[4]   = { pcfg.ch1_enabled,      pcfg.ch2_enabled,
-                                          pcfg.ch3_enabled,      pcfg.ch4_enabled };
-                const uint8_t mode[4] = { pcfg.ch1_trigger_mode, pcfg.ch2_trigger_mode,
-                                          pcfg.ch3_trigger_mode, pcfg.ch4_trigger_mode };
-                const float   val[4]  = { pcfg.ch1_trigger_value, pcfg.ch2_trigger_value,
-                                          pcfg.ch3_trigger_value, pcfg.ch4_trigger_value };
-                for (int i = 0; i < 4; ++i) {
-                    cfg_pyro_enabled[i]       = en[i];
-                    cfg_pyro_trigger_mode[i]  = mode[i];
-                    cfg_pyro_trigger_value[i] = val[i];
+                PyroConfigFrame frame = {};
+                memcpy(&frame, payload, plen < sizeof(frame) ? plen : sizeof(frame));
+                const PyroConfigData& pcfg = frame.config;
+                const PyroConfigVerdict verdict = pyroConfigCheck(frame);
+                if (verdict.rc != PYRO_CFG_OK) {
+                    // #1775: refuse it HERE, so the bad config reaches neither this
+                    // cache, this NVS nor the FC (which checks it again). REFUSE,
+                    // never clamp (PyroConfigGate.h). The iOS dashboard sheet writes
+                    // the offered value into its own cache before sending, so the
+                    // readback is re-sent now: the tiles then show what the rocket
+                    // holds, from the FC's report or this cache.
+                    ESP_LOGW("BLE", "Pyro config REFUSED (channel %u: %s), not relayed or saved: "
+                                    "ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  "
+                                    "tilt=[%u %u %u %u] ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] "
+                                    "minc=[%.1f %.1f %.1f %.1f] until=[%u/%u %u/%u %u/%u %u/%u] (%u-byte frame)",
+                             (unsigned)verdict.channel, pyroConfigRcName(verdict.rc),
+                             pcfg.ch1_enabled, pcfg.ch1_trigger_mode, (double)pcfg.ch1_trigger_value,
+                             pcfg.ch2_enabled, pcfg.ch2_trigger_mode, (double)pcfg.ch2_trigger_value,
+                             pcfg.ch3_enabled, pcfg.ch3_trigger_mode, (double)pcfg.ch3_trigger_value,
+                             pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value,
+                             (unsigned)frame.ascent.max_tilt_deg[0], (unsigned)frame.ascent.max_tilt_deg[1],
+                             (unsigned)frame.ascent.max_tilt_deg[2], (unsigned)frame.ascent.max_tilt_deg[3],
+                             (unsigned)frame.limits.max_tilt_ever_deg[0], (unsigned)frame.limits.max_tilt_ever_deg[1],
+                             (unsigned)frame.limits.max_tilt_ever_deg[2], (unsigned)frame.limits.max_tilt_ever_deg[3],
+                             (double)frame.limits.min_height_m[0], (double)frame.limits.min_height_m[1],
+                             (double)frame.limits.min_height_m[2], (double)frame.limits.min_height_m[3],
+                             (double)frame.limits.min_climb_mps[0], (double)frame.limits.min_climb_mps[1],
+                             (double)frame.limits.min_climb_mps[2], (double)frame.limits.min_climb_mps[3],
+                             (unsigned)frame.limits.until_tilt_deg[0], (unsigned)frame.limits.until_max_ms[0],
+                             (unsigned)frame.limits.until_tilt_deg[1], (unsigned)frame.limits.until_max_ms[1],
+                             (unsigned)frame.limits.until_tilt_deg[2], (unsigned)frame.limits.until_max_ms[2],
+                             (unsigned)frame.limits.until_tilt_deg[3], (unsigned)frame.limits.until_max_ms[3],
+                             (unsigned)plen);
+                    sendPyroConfigReadback();
+                } else {
+                    const uint8_t en[4]   = { pcfg.ch1_enabled,      pcfg.ch2_enabled,
+                                              pcfg.ch3_enabled,      pcfg.ch4_enabled };
+                    const uint8_t mode[4] = { pcfg.ch1_trigger_mode, pcfg.ch2_trigger_mode,
+                                              pcfg.ch3_trigger_mode, pcfg.ch4_trigger_mode };
+                    const float   val[4]  = { pcfg.ch1_trigger_value, pcfg.ch2_trigger_value,
+                                              pcfg.ch3_trigger_value, pcfg.ch4_trigger_value };
+                    for (int i = 0; i < 4; ++i) {
+                        cfg_pyro_enabled[i]       = en[i];
+                        cfg_pyro_trigger_mode[i]  = mode[i];
+                        cfg_pyro_trigger_value[i] = val[i];
+                        cfg_pyro_max_tilt[i]      = frame.ascent.max_tilt_deg[i];
+                    }
+                    cfg_pyro_limits = frame.limits;
+                    // Queue for FC via I2C: the whole 76-byte frame
+                    setPendingCommandWithConfig(PYRO_CONFIG_PENDING, PYRO_CONFIG_MSG, &frame, sizeof(frame));
+                    // Persist to NVS: "cfg" stays the 24-byte record older
+                    // firmware reads; the tilt when it fires and the rest of
+                    // the ascent limits go in keys of their own (as the FC
+                    // keeps them).
+                    Preferences prefs;
+                    prefs.begin("pyro", false);
+                    size_t written = prefs.putBytes("cfg", &pcfg, sizeof(pcfg));
+                    written += prefs.putBytes("asc", &frame.ascent, sizeof(frame.ascent));
+                    written += prefs.putBytes("ascl", &frame.limits, sizeof(frame.limits));
+                    prefs.end();
+                    ESP_LOGI("BLE", "Pyro config: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f  "
+                                    "tilt=[%u %u %u %u] ever=[%u %u %u %u] minh=[%.1f %.1f %.1f %.1f] "
+                                    "minc=[%.1f %.1f %.1f %.1f] until=[%u/%u %u/%u %u/%u %u/%u] (%u-byte app frame, NVS wrote %u bytes)",
+                             pcfg.ch1_enabled, pcfg.ch1_trigger_mode, (double)pcfg.ch1_trigger_value,
+                             pcfg.ch2_enabled, pcfg.ch2_trigger_mode, (double)pcfg.ch2_trigger_value,
+                             pcfg.ch3_enabled, pcfg.ch3_trigger_mode, (double)pcfg.ch3_trigger_value,
+                             pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value,
+                             (unsigned)frame.ascent.max_tilt_deg[0], (unsigned)frame.ascent.max_tilt_deg[1],
+                             (unsigned)frame.ascent.max_tilt_deg[2], (unsigned)frame.ascent.max_tilt_deg[3],
+                             (unsigned)frame.limits.max_tilt_ever_deg[0], (unsigned)frame.limits.max_tilt_ever_deg[1],
+                             (unsigned)frame.limits.max_tilt_ever_deg[2], (unsigned)frame.limits.max_tilt_ever_deg[3],
+                             (double)frame.limits.min_height_m[0], (double)frame.limits.min_height_m[1],
+                             (double)frame.limits.min_height_m[2], (double)frame.limits.min_height_m[3],
+                             (double)frame.limits.min_climb_mps[0], (double)frame.limits.min_climb_mps[1],
+                             (double)frame.limits.min_climb_mps[2], (double)frame.limits.min_climb_mps[3],
+                             (unsigned)frame.limits.until_tilt_deg[0], (unsigned)frame.limits.until_max_ms[0],
+                             (unsigned)frame.limits.until_tilt_deg[1], (unsigned)frame.limits.until_max_ms[1],
+                             (unsigned)frame.limits.until_tilt_deg[2], (unsigned)frame.limits.until_max_ms[2],
+                             (unsigned)frame.limits.until_tilt_deg[3], (unsigned)frame.limits.until_max_ms[3],
+                             (unsigned)plen, (unsigned)written);
                 }
-                // Queue for FC via I2C
-                                setPendingCommandWithConfig(PYRO_CONFIG_PENDING, PYRO_CONFIG_MSG, &pcfg, sizeof(pcfg));
-                // Persist to NVS
-                Preferences prefs;
-                prefs.begin("pyro", false);
-                size_t written = prefs.putBytes("cfg", &pcfg, sizeof(pcfg));
-                prefs.end();
-                ESP_LOGI("BLE", "Pyro config: ch1=%u/%u/%.1f  ch2=%u/%u/%.1f  ch3=%u/%u/%.1f  ch4=%u/%u/%.1f (NVS wrote %u bytes)",
-                         pcfg.ch1_enabled, pcfg.ch1_trigger_mode, (double)pcfg.ch1_trigger_value,
-                         pcfg.ch2_enabled, pcfg.ch2_trigger_mode, (double)pcfg.ch2_trigger_value,
-                         pcfg.ch3_enabled, pcfg.ch3_trigger_mode, (double)pcfg.ch3_trigger_value,
-                         pcfg.ch4_enabled, pcfg.ch4_trigger_mode, (double)pcfg.ch4_trigger_value,
-                         (unsigned)written);
             } else {
                 ESP_LOGW("BLE", "Pyro config: payload too short (%u < %u)",
                          (unsigned)plen, (unsigned)sizeof(PyroConfigData));
@@ -14254,6 +15942,26 @@ static void loop_oc()
             {
                 ESP_LOGW("BLE", "Accel cal APPLY: payload too short (%u < %u)",
                               (unsigned)plen, (unsigned)sizeof(AccelCalApplyData));
+            }
+        }
+        // The gnss-sdr-dev board's IMU on its flight board: save, clear or
+        // restart its mounting, or ask for its report (2-byte SdrAlignCmdData:
+        // op, the app's id). The FC sends it to the board and relays the
+        // board's answer (SDR_ALIGN_STATUS_MSG, 0xD2).
+        else if (ble_cmd == 83)
+        {
+            const uint8_t* payload = ble_app.getCommandPayload();
+            const size_t plen = ble_app.getCommandPayloadLength();
+            if (plen >= sizeof(SdrAlignCmdData))
+            {
+                setPendingCommandWithConfig(SDR_ALIGN_CMD_PENDING, SDR_ALIGN_CMD_MSG, payload, sizeof(SdrAlignCmdData));
+                ESP_LOGI("BLE", "SDR board IMU op %u (id %u) queued for FlightComputer",
+                         (unsigned)payload[0], (unsigned)payload[1]);
+            }
+            else
+            {
+                ESP_LOGW("BLE", "SDR board IMU command: payload too short (%u < %u)",
+                         (unsigned)plen, (unsigned)sizeof(SdrAlignCmdData));
             }
         }
         // #1629 — read the stored low-g offset and the last face window back.

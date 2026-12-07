@@ -293,3 +293,132 @@ TEST(GnssSbfCut, TheReducedLogKeepsAbout8PercentOfTheBytes)
     EXPECT_EQ(kept, 10u * (1495 + 1631) + 200u * 96);
     EXPECT_LT((double)kept / (double)all, 0.085);
 }
+
+// ── The PX1105R / Tinker-Beetle V2's PX100 (user 2026-11-30) ────────────────
+
+TEST(GnssLogImuLimit, ThePx100IsHeldAt3840WithTheDetailedLogOnly)
+{
+    EXPECT_EQ(imuRateMaxForGnss(7680, GNSS_TYPE_PX1105R, GNSS_LOG_DETAILED), 3840);
+    EXPECT_EQ(imuRateMaxForGnss(7680, GNSS_TYPE_PX1105R), 3840);
+    EXPECT_EQ(imuRateMaxForGnss(7680, GNSS_TYPE_PX1105R, GNSS_LOG_REDUCED), 7680);
+    EXPECT_EQ(imuRateMaxForGnss(3840, GNSS_TYPE_PX1105R, GNSS_LOG_REDUCED), 3840);
+    // Only REDUCED lifts it, as for the mosaic.
+    EXPECT_EQ(imuRateMaxForGnss(7680, GNSS_TYPE_PX1105R, 2), 3840);
+}
+
+TEST(GnssLogImuLimit, EveryBuildKnowsThePx100ByName)
+{
+    // #1797: built with no receiver define, as every OC is: the name the FC's
+    // identity push carries reads back as the PX1105R, so the OC's "irmax"
+    // follows the log setting.
+    EXPECT_EQ(gnssTypeFromName("PX1105R"), GNSS_TYPE_PX1105R);
+    EXPECT_STREQ(gnssTypeName(GNSS_TYPE_PX1105R), "PX1105R");
+}
+
+namespace {
+
+// A SkyTraq message as the PX1105R image logs it: A0 A1, length (big-endian),
+// body (ID, version, IOD, week u2, TOW u4 ms, then filler to `body_len`),
+// checksum (XOR of the body), 0D 0A.
+std::vector<uint8_t> skytraq(uint8_t id, uint32_t tow_ms, size_t body_len = 81)
+{
+    std::vector<uint8_t> body(body_len, 0);
+    body[0] = id;
+    body[1] = 1;
+    body[3] = 0x09;   // week 2440
+    body[4] = 0x88;
+    for (int i = 0; i < 4; i++) body[5 + i] = (uint8_t)(tow_ms >> (8 * (3 - i)));
+    std::vector<uint8_t> f = {0xA0, 0xA1, (uint8_t)(body_len >> 8), (uint8_t)(body_len & 0xFF)};
+    uint8_t cs = 0;
+    for (uint8_t b : body) cs ^= b;
+    f.insert(f.end(), body.begin(), body.end());
+    f.push_back(cs);
+    f.push_back(0x0D);
+    f.push_back(0x0A);
+    return f;
+}
+
+constexpr uint8_t kRcvState = 0xDF;   // the navigation state after each 0xE5
+constexpr uint8_t kGpsSubframe = 0xE0;
+
+struct KeptStq { int e5 = 0, df = 0, other = 0; std::vector<uint32_t> e5_tows; size_t bytes = 0, bytes_all = 0; };
+
+// 20 Hz from `tow0_ms`: an 0xE5 (1,409 B body: 45 signals) then an 0xDF each
+// epoch, a subframe each whole second.
+KeptStq runStq(uint32_t tow0_ms, int epochs, bool reduced, uint32_t step_ms = 50)
+{
+    gnss_log::SbfCut cut;
+    KeptStq k;
+    for (int e = 0; e < epochs; e++)
+    {
+        const uint32_t tow = tow0_ms + (uint32_t)e * step_ms;
+        const auto e5 = skytraq(gnss_log::kSkyTraqExtRaw, tow, 14 + 31 * 45);
+        const auto df = skytraq(kRcvState, tow);
+        k.bytes_all += e5.size() + df.size();
+        if (keep(cut, e5, reduced)) { k.e5++; k.e5_tows.push_back(tow); k.bytes += e5.size(); }
+        if (keep(cut, df, reduced)) { k.df++; k.bytes += df.size(); }
+        if (tow % 1000 == 0 && keep(cut, skytraq(kGpsSubframe, tow, 33), reduced)) k.other++;
+    }
+    return k;
+}
+
+}  // namespace
+
+TEST(GnssSkyTraqCut, TheDetailedLogKeepsEveryMessage)
+{
+    const KeptStq k = runStq(345600000, 60, false);
+    EXPECT_EQ(k.e5, 60);
+    EXPECT_EQ(k.df, 60);
+    EXPECT_EQ(k.other, 3);
+}
+
+TEST(GnssSkyTraqCut, TheReducedLogKeepsAnE5ASecondAndEveryNavigationState)
+{
+    const KeptStq k = runStq(345600000, 60, true);   // 3 s from a whole second
+    EXPECT_EQ(k.e5, 3);
+    EXPECT_EQ(k.e5_tows, (std::vector<uint32_t>{345600000, 345601000, 345602000}));
+    EXPECT_EQ(k.df, 60);
+    EXPECT_EQ(k.other, 3);
+}
+
+TEST(GnssSkyTraqCut, StartingMidSecondTakesItsFirstE5ThenTheWholeSeconds)
+{
+    const KeptStq k = runStq(345600650, 50, true);
+    EXPECT_EQ(k.e5_tows, (std::vector<uint32_t>{345600650, 345601000, 345602000, 345603000}));
+}
+
+TEST(GnssSkyTraqCut, AnotherRateStillGivesOneASecond)
+{
+    const KeptStq k = runStq(345600030, 30, true, 100);   // 10 Hz off the whole second
+    EXPECT_EQ(k.e5, 3);
+}
+
+TEST(GnssSkyTraqCut, TheSbfAndSkyTraqCutsKeepTheirOwnPlace)
+{
+    // One cut serves both streams (a board flies one receiver, but the state
+    // must not let one stream's second close the other's).
+    gnss_log::SbfCut cut;
+    EXPECT_TRUE(keep(cut, block(gnss_log::kSbfMeasEpoch, 345600000, 1496)));
+    EXPECT_TRUE(keep(cut, skytraq(gnss_log::kSkyTraqExtRaw, 345600000, 14 + 31 * 45)));
+    EXPECT_FALSE(keep(cut, skytraq(gnss_log::kSkyTraqExtRaw, 345600050, 14 + 31 * 45)));
+    EXPECT_FALSE(keep(cut, block(gnss_log::kSbfMeasEpoch, 345600050, 1496)));
+}
+
+TEST(GnssSkyTraqCut, AShortOrForeignFramePasses)
+{
+    gnss_log::SbfCut cut;
+    const std::vector<uint8_t> stub = {0xA0, 0xA1, 0x00, 0x02, 0xE5, 0x01};   // too short to carry a time
+    EXPECT_TRUE(keep(cut, stub));
+    const std::vector<uint8_t> rtcm = {0xD3, 0x00, 0x13, 0x3E, 0xD0};       // RTCM3 (the gnss-sdr-dev board)
+    EXPECT_TRUE(keep(cut, rtcm));
+}
+
+TEST(GnssSkyTraqCut, TheReducedLogKeepsAbout11PercentOfTheBytes)
+{
+    // 45 signals at 20 Hz: the 0xE5 is ~94 % of the stream; a twentieth of it
+    // plus every 0xDF is ~11 % of the bytes.
+    const KeptStq k = runStq(345600000, 200, true);
+    const double kept = (double)k.bytes / (double)k.bytes_all;
+    EXPECT_GT(kept, 0.08);
+    EXPECT_LT(kept, 0.14);
+}

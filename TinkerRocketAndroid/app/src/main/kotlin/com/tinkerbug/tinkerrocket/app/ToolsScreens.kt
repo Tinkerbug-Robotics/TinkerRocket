@@ -3,7 +3,9 @@ package com.tinkerbug.tinkerrocket.app
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,9 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -44,9 +50,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.LoraApplyRefusal
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -82,8 +92,9 @@ fun ServoTestScreen(session: DeviceSession, profiles: RocketProfileStore?, onBac
     // Keyed on session, not Unit, so the hook re-arms if the session identity
     // changes underneath the screen (OfflineMapsScreen keys the same way).
     // No state gate: SERVO_TEST_STOP has no state or session precondition in
-    // firmware -- it clears the flag, stows, and arms the pad wake -- so
-    // sending it when nothing is running is inert.
+    // firmware -- it clears the flag and, while a test runs or on the pad,
+    // stows and arms the pad wake (#1770) -- so sending it when nothing is
+    // running is harmless.
     DisposableEffect(session) {
         onDispose { session.sendBareCommand(BleCommandId.SERVO_TEST_STOP) }
     }
@@ -258,10 +269,8 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
                 title = { Text("Simulated flight") },
                 text = {
                     Text(
-                        "The rocket flies the full pipeline on synthetic " +
-                            "sensors. Pyro channels sequence and report but " +
-                            "are dry-fired — no charges are energized " +
-                            "(requires current FC firmware).",
+                        "The rocket flies on synthetic sensors. With current firmware, " +
+                            "pyro channels dry-fire and no charges are energized.",
                     )
                 },
                 confirmButton = {
@@ -308,11 +317,8 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
             Text("All fields must be positive numbers", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
         Text(
-            "The simulator runs a 1D physics model on the ESP32, generating " +
-                "synthetic sensor data through the full telemetry pipeline. " +
-                "Voice, LoRa, and data logging all work during simulation. " +
-                "Pyro channels dry-fire: they sequence and report, but are " +
-                "never energized.",
+            "Runs a 1D flight model on the rocket with synthetic sensor data. " +
+                "Voice, LoRa, and logging all work; pyro channels dry-fire.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -379,10 +385,19 @@ private fun estimateSim(massG: Float?, thrustN: Float?, burnS: Float?, descentR:
 // ── Frequency Scan ──────────────────────────────────────────────────────
 
 /**
- * Pre-launch RF collision avoidance (cmd 60, BS only): sweep the ISM band,
- * plot RSSI-per-channel as noise margin.  In hopping mode (#150 — the
- * fleet default) the scan's product is the channel mask the BS pushes
- * automatically; there is no single frequency to move to, so no Apply.
+ * Pre-launch RF collision avoidance (cmd 60, BS only): sweep the ISM band and
+ * plot RSSI-per-channel as noise margin. iOS twin: `FrequencyScanView`.
+ *
+ * On a Fixed Channel link (the default, `hopdis` = 1 on the base station and
+ * the Beetle) the user then picks a channel: the quietest is preselected and
+ * marked Recommended, and a tap on a bar or the Channel list picks another.
+ * Apply sends one transactional cmd 10 to the base station through
+ * [DeviceSession.autoApplyFrequency], gated by the same refusals as iOS. What
+ * may be picked lives in [ScanChannelPick].
+ *
+ * In hopping mode (#150) the scan's product is the channel mask the BS pushes
+ * automatically; there is no single frequency to move to, so no pick and no
+ * Apply.
  */
 @Composable
 fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
@@ -391,17 +406,54 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     val samples by session.scanSamples.collectAsState()
     val scanning by session.isScanning.collectAsState()
     val config by session.rocketConfig.collectAsState()
+    val connected by session.isConnected.collectAsState()
+    val rockets by session.remoteRockets.collectAsState()
+    val scope = rememberCoroutineScope()
 
     var startMHz by remember { mutableStateOf(prefs.getString("startMHz", "902.0")!!) }
     var stopMHz by remember { mutableStateOf(prefs.getString("stopMHz", "928.0")!!) }
     var stepKHz by remember { mutableStateOf(prefs.getString("stepKHz", "500")!!) }
     var dwellMs by remember { mutableStateOf(prefs.getString("dwellMs", "30")!!) }
 
+    // The channel the user picked from this scan; null means the recommended
+    // one. Keyed on the samples so every new scan shows its own recommendation.
+    var pickMHz by remember(samples) { mutableStateOf<Float?>(null) }
+    // The frequency the confirm is open for (null = closed), so the dialog
+    // text and the command sent cannot disagree.
+    var confirmMHz by remember { mutableStateOf<Float?>(null) }
+    // Transient "Applying…" / "Done" feedback, as on iOS.
+    var applyStatus by remember { mutableStateOf<String?>(null) }
+
+    // Recomputed whenever an input to the decision changes; the roster and
+    // readback arrive at ~1 Hz on a live link, which keeps the beacon age
+    // fresh (the same arrangement as Settings' LoraSections).
+    val refusal = remember(config, connected, rockets) { session.loraApplyRefusal() }
+
     fun persist() {
         prefs.edit()
             .putString("startMHz", startMHz).putString("stopMHz", stopMHz)
             .putString("stepKHz", stepKHz).putString("dwellMs", dwellMs)
             .apply()
+    }
+
+    fun applyChannel(freqMHz: Float) {
+        applyStatus = ScanChannelPick.applyingText(freqMHz)
+        val ok = session.autoApplyFrequency(freqMHz)
+        scope.launch {
+            if (!ok) {
+                applyStatus = session.loraApplyRefusal()?.let { "Failed: ${it.message}" } ?: "Failed"
+                delay(3_000)
+                applyStatus = null
+                return@launch
+            }
+            // The base station's transaction takes a few seconds (relay
+            // retries, then the verify window); the real commit or rollback
+            // shows in the next config readback.
+            delay(4_000)
+            applyStatus = "Done"
+            delay(2_000)
+            applyStatus = null
+        }
     }
 
     val start = startMHz.toDoubleOrNull() ?: 0.0
@@ -411,6 +463,14 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     val channels = if (step > 0 && stop > start) ((stop - start) * 1000.0 / step).toInt() + 1 else 0
     val paramsValid = stop > start && step > 0 && dwell > 0 && channels in 1..128
     val durationMs = channels * (dwell + 2.0)
+
+    // #150: hopping is readback truth; null (no readback) is not hopping.
+    val hopping = config?.loraHopDisabled == false
+    val bw = config?.loraBwKHz
+    val offer = if (!hopping && bw != null) ScanChannelPick.choices(samples, bw) else emptyList()
+    val recommended = if (!hopping && bw != null) ScanChannelPick.recommended(samples, bw) else null
+    val picked = if (!hopping && bw != null) ScanChannelPick.resolve(pickMHz, samples, bw) else null
+    fun isCurrent(s: FrequencyScanSample) = ScanChannelPick.sameChannel(s.freqMhz, config?.loraFreqMHz)
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -466,69 +526,205 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
             Card {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Result", style = MaterialTheme.typography.titleMedium)
-                    ScanChart(samples.map { it.freqMhz.toDouble() to (REFERENCE_DBM - it.rssiDbm) })
+                    ScanChart(
+                        samples = samples,
+                        picked = picked,
+                        pickable = if (picked != null) offer.map { it.freqMhz }.toSet() else null,
+                        onTapMHz = if (offer.isNotEmpty()) { mhz ->
+                            ScanChannelPick.nearest(mhz, offer)?.let { pickMHz = it.freqMhz }
+                        } else null,
+                    )
 
                     val quiet = samples.minByOrNull { it.rssiDbm }
                     if (quiet != null) {
                         EstRow(
                             "Quietest channel",
-                            String.format(Locale.ROOT, "%.2f MHz · %d dB", quiet.freqMhz, REFERENCE_DBM - quiet.rssiDbm),
+                            String.format(
+                                Locale.ROOT, "%.2f MHz · %d dB",
+                                quiet.freqMhz, ScanChannelPick.marginDb(quiet.rssiDbm),
+                            ),
                         )
-                        val noisy = samples.count { (REFERENCE_DBM - it.rssiDbm) < QUIET_MARGIN_DB }
-                        EstRow("Below $QUIET_MARGIN_DB dB margin", "$noisy of ${samples.size}")
+                        val noisy = samples.count {
+                            ScanChannelPick.marginDb(it.rssiDbm) < ScanChannelPick.QUIET_MARGIN_DB
+                        }
+                        EstRow("Below ${ScanChannelPick.QUIET_MARGIN_DB} dB margin", "$noisy of ${samples.size}")
                     }
                 }
             }
 
-            if (config?.loraHopDisabled == false) {
-                // #150: no single frequency to move to mid-hop — the mask is
-                // the product and the BS already pushed it (cmd 15).
-                Text(
-                    "Hopping mode: the scan result was applied automatically as " +
-                        "a channel mask — noisy channels are skipped and the link " +
-                        "keeps hopping. No frequency move is needed.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text(
-                    "Fixed-frequency link: apply the quietest channel from the " +
-                        "iOS app for now — the transactional frequency-move flow " +
-                        "lands on Android with the OTA-era polish.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Card {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Change Channel", style = MaterialTheme.typography.titleMedium)
+                    when {
+                        // #150: no single frequency to move to mid-hop — the
+                        // mask is the product and the BS already pushed it
+                        // (cmd 15). The firmware refuses cmd 10 while hopping.
+                        hopping -> ScanCaption(
+                            "Hopping: noisy channels from this scan are now skipped automatically. " +
+                                "No frequency change needed.",
+                        )
+                        // No bandwidth means no readback (or no base station):
+                        // the refusal names which.
+                        bw == null -> ScanCaption(
+                            (refusal ?: LoraApplyRefusal.CONFIG_MISSING).message, warn = true,
+                        )
+                        picked == null -> {
+                            ScanCaption(ScanChannelPick.NO_CHOICE, warn = true)
+                            ScanCaption(ScanChannelPick.bandNote(bw))
+                        }
+                        else -> {
+                            ChannelPicker(
+                                offer = offer,
+                                picked = picked,
+                                recommended = recommended,
+                                isCurrent = ::isCurrent,
+                                onPick = { pickMHz = it },
+                            )
+                            Button(
+                                onClick = { confirmMHz = picked.freqMhz },
+                                enabled = refusal == null && !isCurrent(picked) && applyStatus == null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(ScanChannelPick.applyLabel(picked.freqMhz)) }
+                            val status = applyStatus
+                            when {
+                                status != null -> ScanCaption(status)
+                                refusal != null -> ScanCaption(refusal.message, warn = true)
+                                isCurrent(picked) -> ScanCaption(ScanChannelPick.ALREADY_ON_CHANNEL)
+                                else -> ScanCaption(ScanChannelPick.APPLY_HELP)
+                            }
+                            ScanCaption(ScanChannelPick.bandNote(bw))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    confirmMHz?.let { f ->
+        AlertDialog(
+            onDismissRequest = { confirmMHz = null },
+            title = { Text(ScanChannelPick.CONFIRM_TITLE) },
+            text = { Text(ScanChannelPick.confirmMessage(f)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmMHz = null
+                    applyChannel(f)
+                }) { Text("Apply", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMHz = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ScanCaption(text: String, warn: Boolean = false) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (warn) com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/**
+ * The scanned channels on offer, each with its noise margin, the recommended
+ * one and the current one marked. iOS shows the same rows in a list picker.
+ */
+@Composable
+private fun ChannelPicker(
+    offer: List<FrequencyScanSample>,
+    picked: FrequencyScanSample,
+    recommended: FrequencyScanSample?,
+    isCurrent: (FrequencyScanSample) -> Boolean,
+    onPick: (Float) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    fun row(s: FrequencyScanSample) = ScanChannelPick.rowText(
+        s.freqMhz, s.rssiDbm, isRecommended = s == recommended, isCurrent = isCurrent(s),
+    )
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Channel")
+        Box {
+            OutlinedButton(onClick = { open = true }) {
+                Text(row(picked), fontFamily = FontFamily.Monospace)
+                Text("  ▾")
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                offer.forEach { s ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                (if (s == picked) "✓ " else "   ") + row(s),
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        },
+                        onClick = {
+                            onPick(s.freqMhz)
+                            open = false
+                        },
+                    )
+                }
             }
         }
     }
 }
 
-private const val REFERENCE_DBM = -40
-private const val QUIET_MARGIN_DB = 70
-
-/** Noise-margin bar chart: green = comfortable (≥70 dB), orange = noisy. */
+/**
+ * Noise-margin bar chart: green = comfortable (≥70 dB), orange = noisy. When a
+ * channel can be picked, the picked bar is drawn in the accent colour, bars
+ * that cannot be picked (bandwidth would leave 902–928 MHz) are greyed, and a
+ * tap picks the nearest channel on offer — bars are 6 dp wide, so a direct hit
+ * is not required.
+ */
 @Composable
-private fun ScanChart(points: List<Pair<Double, Int>>) {
+private fun ScanChart(
+    samples: List<FrequencyScanSample>,
+    picked: FrequencyScanSample?,
+    pickable: Set<Float>?,
+    onTapMHz: ((Double) -> Unit)?,
+) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val textMeasurer = rememberTextMeasurer()
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.fillMaxWidth().height(220.dp)) {
-        if (points.isEmpty()) return@Canvas
+    val greyed = labelColor.copy(alpha = 0.35f)
+    if (samples.isEmpty()) return
+    val freqLo = samples.minOf { it.freqMhz.toDouble() }
+    val freqHi = samples.maxOf { it.freqMhz.toDouble() }
+    val pad = if (samples.size > 1) (freqHi - freqLo) / (samples.size - 1) * 0.5 else 0.5
+    val lo = freqLo - pad
+    val hi = freqHi + pad
+    val span = hi - lo
+    val tap = if (onTapMHz != null) {
+        Modifier.pointerInput(lo, hi, onTapMHz) {
+            detectTapGestures { pos -> onTapMHz(lo + pos.x / size.width * span) }
+        }
+    } else {
+        Modifier
+    }
+    Canvas(Modifier.fillMaxWidth().height(220.dp).then(tap)) {
         val bottomPad = 18.dp.toPx()
         val plotH = size.height - bottomPad
-        val freqLo = points.minOf { it.first }
-        val freqHi = points.maxOf { it.first }
-        val pad = if (points.size > 1) (freqHi - freqLo) / (points.size - 1) * 0.5 else 0.5
-        val lo = freqLo - pad
-        val hi = freqHi + pad
-        val span = hi - lo
         val barW = 6.dp.toPx()
 
-        for ((freq, margin) in points) {
+        for (s in samples) {
+            val freq = s.freqMhz.toDouble()
+            val margin = ScanChannelPick.marginDb(s.rssiDbm)
             val x = ((freq - lo) / span * size.width).toFloat()
             val h = (margin.coerceIn(0, 100) / 100f) * plotH
+            val color = when {
+                picked != null && s == picked -> tr.accent
+                pickable != null && s.freqMhz !in pickable -> greyed
+                margin >= ScanChannelPick.QUIET_MARGIN_DB -> tr.statusOk
+                else -> tr.statusWarn
+            }
             drawRect(
-                color = if (margin >= QUIET_MARGIN_DB) tr.statusOk else tr.statusWarn,
+                color = color,
                 topLeft = Offset(x - barW / 2, plotH - h),
                 size = Size(barW, h),
             )

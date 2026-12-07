@@ -2,10 +2,12 @@
 //  DriftCastEngine.swift
 //  TinkerRocketApp
 //
-//  Reverse drift cast guidance point calculator.
+//  Drift Prediction (forward: where a rocket lands, from the forecast winds)
+//  and the Reverse Drift Cast guidance point calculator.
 //  Ports the Python driftcast tool to native Swift for offline field use.
+//  Design: docs/plans/rockets-and-devices.md ("Drift Prediction").
 //
-//  Algorithm:
+//  Reverse algorithm:
 //    1. Fetch wind profile from Open-Meteo pressure-level API
 //    2. Reverse descent sim: from landing target, walk upwind to find apogee guidance point
 //    3. Feasibility check: is steering angle within limits?
@@ -213,7 +215,11 @@ func fetchWinds(lat: Double, lon: Double, timeUTC: Date, groundElevFt: Double? =
     let (data, _) = try await URLSession.shared.data(for: request)
 
     // Parse JSON manually for dynamic keys
-    guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+    let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    if let parsed, parsed["error"] as? Bool == true {
+        throw DriftCastError.api(parsed["reason"] as? String ?? "unknown error")
+    }
+    guard let json = parsed,
           let hourlyDict = json["hourly"] as? [String: Any],
           let times = hourlyDict["time"] as? [String] else {
         throw DriftCastError.invalidResponse
@@ -384,18 +390,94 @@ func simulateDescent(
     return track
 }
 
+// MARK: - Drift Prediction (forward)
+
+/// Where a rocket lands from an apogee straight over the pad, drogue open at
+/// apogee (docs/plans/rockets-and-devices.md, "Drift Prediction").
+struct DriftPrediction {
+    let launchLat: Double
+    let launchLon: Double
+    let landingLat: Double
+    let landingLon: Double
+    /// Apogee first, ground last.
+    let track: [TrackPoint]
+    let windProfile: WindProfile
+    let apogeeFt: Double
+    /// From the pad to the landing point.
+    let distanceM: Double
+    let bearingDeg: Double
+    let descentTimeS: Double
+}
+
+/// The forward prediction for a given wind profile (pure, for tests).
+func predictLanding(
+    launchLat: Double, launchLon: Double,
+    apogeeAglFt: Double,
+    drogueRateFps: Double, mainRateFps: Double, mainDeployAglFt: Double,
+    windProfile: WindProfile
+) -> DriftPrediction {
+    let track = simulateDescent(
+        startLat: launchLat, startLon: launchLon,
+        apogeeAglFt: apogeeAglFt,
+        drogueRateFps: drogueRateFps, mainRateFps: mainRateFps,
+        mainDeployAglFt: mainDeployAglFt,
+        windProfile: windProfile, direction: "forward")
+    let end = track.last!
+    let dist = LocationManager.haversineDistance(lat1: launchLat, lon1: launchLon,
+                                                 lat2: end.lat, lon2: end.lon)
+    let brg = LocationManager.bearing(lat1: launchLat, lon1: launchLon,
+                                      lat2: end.lat, lon2: end.lon)
+    return DriftPrediction(
+        launchLat: launchLat, launchLon: launchLon,
+        landingLat: end.lat, landingLon: end.lon,
+        track: track, windProfile: windProfile, apogeeFt: apogeeAglFt,
+        distanceM: dist,
+        bearingDeg: (brg.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360),
+        descentTimeS: end.timeS)
+}
+
+/// The forward prediction with the forecast winds at the pad for `launchTimeUTC`.
+func predictLanding(
+    launchLat: Double, launchLon: Double,
+    apogeeAglFt: Double,
+    drogueRateFps: Double, mainRateFps: Double, mainDeployAglFt: Double,
+    launchTimeUTC: Date
+) async throws -> DriftPrediction {
+    let wind = try await fetchWinds(lat: launchLat, lon: launchLon, timeUTC: launchTimeUTC)
+    guard !wind.layers.isEmpty else { throw DriftCastError.noWinds }
+    return predictLanding(
+        launchLat: launchLat, launchLon: launchLon,
+        apogeeAglFt: apogeeAglFt,
+        drogueRateFps: drogueRateFps, mainRateFps: mainRateFps,
+        mainDeployAglFt: mainDeployAglFt, windProfile: wind)
+}
+
+/// 16-point compass label for a bearing, e.g. 62 → "ENE".
+func compassLabel(_ bearingDeg: Double) -> String {
+    let names = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+                 "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
+    let b = (bearingDeg.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+    return names[Int((b / 22.5).rounded()) % 16]
+}
+
 // MARK: - Main Orchestration
 
 enum DriftCastError: LocalizedError {
     case invalidURL
     case invalidResponse
     case networkError(String)
+    /// The wind API answered with an error (its `reason`).
+    case api(String)
+    /// The forecast has no winds for that time.
+    case noWinds
 
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "Invalid API URL"
         case .invalidResponse: return "Invalid response from wind API"
         case .networkError(let msg): return "Network error: \(msg)"
+        case .api(let reason): return "Wind forecast: \(reason)"
+        case .noWinds: return "No forecast winds for that time. The forecast reaches about 16 days ahead."
         }
     }
 }

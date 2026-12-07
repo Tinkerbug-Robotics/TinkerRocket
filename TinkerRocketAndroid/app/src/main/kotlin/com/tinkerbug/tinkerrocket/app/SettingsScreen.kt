@@ -19,12 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,8 +56,10 @@ import com.tinkerbug.tinkerrocket.BuildConfig
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
@@ -107,19 +112,91 @@ fun SettingsScreen(
     // #1629: opens the dashboard's six-face accelerometer calibration, the
     // way onOpenFirmware opens its Firmware tool; null leaves the entry out.
     onOpenAccelCal: (() -> Unit)? = null,
+    // And the dashboard's magnetometer and gyro calibrations, so Settings lists
+    // all three as iOS does; null leaves each entry out.
+    onOpenMagCal: (() -> Unit)? = null,
+    onOpenGyroCal: (() -> Unit)? = null,
     // #1650: opens the dashboard's test-fire screen for a pyro channel; null
     // leaves the Test Pyro Channel button out.
     onOpenPyroTest: ((Int) -> Unit)? = null,
+    /**
+     * docs/plans/rockets-and-devices.md: the board settings set to edit, from
+     * the Rocket screen.  Null (the dashboard's Settings tab) is the
+     * connected board's set in the rocket it is in.  Live when that board is
+     * connected and bound to this set; otherwise offline: the device-state
+     * sections are hidden and edits are queued ([RocketProfileStore.updateOffline]).
+     */
+    settingsId: java.util.UUID? = null,
+    /** Shows a back arrow (and takes the system back) when opened from the Rocket screen. */
+    onBack: (() -> Unit)? = null,
+    /**
+     * Opens the Reverse Drift Cast for a rocket (docs/plans/rockets-and-devices.md,
+     * "Drift Prediction"): the Guidance section's row.  Null leaves it out.
+     */
+    onOpenReverseDriftCast: ((java.util.UUID) -> Unit)? = null,
+) {
+    val boundId by syncer.boundSettingsId.collectAsState()
+    val linkUp by (
+        session?.isConnected ?: kotlinx.coroutines.flow.MutableStateFlow(false)
+        ).collectAsState()
+    val directLink = session != null && linkUp && !session.isBaseStation
+    val offline = settingsId != null && !(directLink && boundId == settingsId)
+    if (onBack != null) androidx.activity.compose.BackHandler(onBack = onBack)
+    SettingsBody(
+        store, syncer, fleetScope,
+        // Offline, nothing here may reach a board: device state is the
+        // connected board's, and this set is not the one it flies.
+        session = if (offline) null else session,
+        preflight = preflight, network = network, knownDevices = knownDevices,
+        onOpenFirmware = onOpenFirmware, onOpenAccelCal = onOpenAccelCal,
+        onOpenMagCal = onOpenMagCal, onOpenGyroCal = onOpenGyroCal, onOpenPyroTest = onOpenPyroTest,
+        settingsId = settingsId, offline = offline, onBack = onBack,
+        onOpenReverseDriftCast = onOpenReverseDriftCast,
+    )
+}
+
+@Composable
+private fun SettingsBody(
+    store: RocketProfileStore,
+    syncer: ActiveRocketSyncer,
+    fleetScope: CoroutineScope,
+    session: DeviceSession?,
+    @Suppress("UNUSED_PARAMETER") preflight: com.tinkerbug.tinkerrocket.session.PreflightStore?,
+    network: AppNetworkStore?,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
+    onOpenFirmware: (() -> Unit)?,
+    onOpenAccelCal: (() -> Unit)?,
+    onOpenMagCal: (() -> Unit)?,
+    onOpenGyroCal: (() -> Unit)?,
+    onOpenPyroTest: ((Int) -> Unit)?,
+    settingsId: java.util.UUID?,
+    offline: Boolean,
+    onBack: (() -> Unit)?,
+    onOpenReverseDriftCast: ((java.util.UUID) -> Unit)?,
 ) {
     val profiles by store.profiles.collectAsState()
+    val rockets by store.rockets.collectAsState()
     val activeId by store.activeId.collectAsState()
+    val boundId by syncer.boundSettingsId.collectAsState()
     val syncState by syncer.syncState.collectAsState()
     val magAdvisory by syncer.magCalAdvisory.collectAsState()
     val sensorAdvisory by syncer.sensorCalAdvisory.collectAsState()
-    val suggestedId by syncer.suggestedProfileId.collectAsState()
-    val createdProfileName by syncer.createdProfileName.collectAsState()
+    val sentOffline by syncer.sentOfflineGroups.collectAsState()
     val unreportedGroups by syncer.unreportedGroups.collectAsState()
-    val active = activeId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val knownList by (
+        knownDevices?.devices ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        ).collectAsState()
+    // Which set: the one asked for; on the dashboard, the connected board's
+    // set in its rocket (a base station shows the active one, read only).
+    val editId = settingsId ?: if (session != null && !session.isBaseStation) boundId else activeId
+    val active = editId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val rocket = active?.rocketId?.let { rid -> rockets.firstOrNull { it.id == rid } }
+    val boardName = active?.lastUsedUnitID?.let { u ->
+        knownList.firstOrNull { it.unitID == u }?.effectiveName?.ifEmpty { null } ?: u
+    }
+    // What this rocket's board has (AppEdition.kt): no fin or camera settings
+    // for a Beetle, and none at all in the store edition.
+    val features = rememberFeatures(session)
     // #1072: the roll sub-mode to restore when the control mode comes back
     // from Guidance (iOS's savedRollUsesAngle). Null until the operator has
     // switched at least once this visit — the profile's own value stands then.
@@ -223,9 +300,9 @@ fun SettingsScreen(
                 ?: kotlinx.coroutines.flow.flowOf(null)
         f
     }.collectAsState(initial = null)
-    // The connected rocket's mosaic-G5 is logging its detailed data, and that
-    // is what holds the IMU at 4k.
-    val gnssLogHoldsImuAt4k = connected && haveConfig && fcGnss == "mosaic-G5" &&
+    // The connected rocket's mosaic-G5 or PX100 is logging its detailed data,
+    // and that is what holds the IMU at 4k.
+    val gnssLogHoldsImuAt4k = connected && haveConfig && (fcGnss == "mosaic-G5" || fcGnss == "PX1105R") &&
         reportedGnssLog == RocketProfile.GNSS_LOG_DETAILED &&
         (imuRateMaxHz ?: RocketProfile.IMU_RATE_BASELINE_MAX_HZ) <= RocketProfile.IMU_RATE_BASELINE_MAX_HZ
     val inflight by remember(session) {
@@ -233,18 +310,26 @@ fun SettingsScreen(
             ?: kotlinx.coroutines.flow.flowOf(false)
     }.collectAsState(initial = false)
 
-    // Self-apply (#144): persist the edit, then push just its group.
+    // Live: this set is the one the syncer bound for the connected board.
+    val live = !offline && session != null && connected && !session.isBaseStation &&
+        active != null && active.id == boundId
+
+    // Self-apply (#144): persist the edit, then push just its group.  With the
+    // board away the edit is queued instead, and goes out at its next connect
+    // in this rocket.
     fun edit(group: ConfigGroup?, mutate: (RocketProfile) -> RocketProfile) {
-        val id = activeId ?: return
+        val id = active?.id ?: return
         fleetScope.launch {
-            store.update(id, mutate)
-            group?.let { syncer.pushGroup(it) }
+            if (live) {
+                store.update(id, mutate)
+                group?.let { syncer.pushGroup(it) }
+            } else {
+                store.updateOffline(id, mutate)
+            }
         }
     }
 
-    var adding by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var changingRocket by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
     Column(
@@ -263,86 +348,101 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Rocket Settings", style = MaterialTheme.typography.titleLarge)
-            SyncBadge(syncState)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) TextButton(onClick = onBack) { Text("← Back") }
+                Text("Rocket Settings", style = MaterialTheme.typography.titleLarge)
+            }
+            if (!offline) SyncBadge(syncState)
         }
 
-        // A profile that last flew on this board — suggested, never auto-applied.
-        suggestedId?.let { sid ->
-            val suggested = profiles.firstOrNull { it.id == sid } ?: return@let
-            Banner("“${suggested.name}” last flew on this rocket.", "Switch") {
-                fleetScope.launch { store.setActive(sid) }
+        // The board is connected and in no rocket: nothing is read or sent
+        // until it is in one (docs/plans/rockets-and-devices.md, step 3).
+        val waiting = syncState as? SyncState.NeedsRocket
+        if (settingsId == null && session != null && !session.isBaseStation && connected && waiting != null) {
+            Section("Which rocket is ${waiting.boardName} in?") {
+                Caption("Nothing is read from or sent to this board until it is in a rocket.")
+                OutlinedButton(onClick = { changingRocket = true }) { Text("Choose rocket…") }
             }
-        }
-        // #915: a profile created for a board the app had never seen.
-        createdProfileName?.let { name ->
-            Card {
-                Text(
-                    "New rocket — created “$name” from its own settings.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(12.dp),
+            if (changingRocket) {
+                ChangeRocketDialog(
+                    unitId = waiting.unitId,
+                    boardName = waiting.boardName,
+                    store = store,
+                    fleetScope = fleetScope,
+                    connected = true,
+                    title = "Which rocket is ${waiting.boardName} in?",
+                    onDone = { changingRocket = false },
                 )
             }
+            return@Column
         }
-        CalBanner("Mag cal", magAdvisory, onImport = {
-            fleetScope.launch { syncer.importRocketCalIntoActiveProfile(System.currentTimeMillis()) }
-        })
-        // #1059: the sensor cal can be imported now, like the mag cal above.
-        // Running one is the dashboard's Pad calibration tool (#1600 phase 5),
-        // which saves its result to the active profile itself.
-        CalBanner("Sensor cal", sensorAdvisory, onImport = {
-            fleetScope.launch { syncer.importRocketSensorCalIntoActiveProfile(System.currentTimeMillis()) }
-        })
 
-        // #915: the rocket keeps its own settings unless the user asks
-        // otherwise, so say plainly which ones the app cannot check and put
-        // the deliberate override next to that admission.
-        if (connected && session?.isBaseStation == false) {
-            if (unreportedGroups.isNotEmpty()) {
-                Banner(
-                    "Can't verify: " + unreportedGroups.joinToString(", ") +
-                        ". This rocket doesn't report them, so they're shown " +
-                        "from the profile.",
-                    "Send all",
-                ) {
-                    fleetScope.launch { syncer.pushProfileToRocket() }
+        // Which of the sections below the rocket can honour right now
+        // (core/session SettingsAccess.kt has the rule and why).  The flight
+        // computer's settings need it running; the out computer's own radio and
+        // network settings and the firmware update do not.  This used to be two
+        // early returns that hid everything, the out computer's settings with
+        // it, so an FC stuck in its boot locked out the screen around its fix.
+        val access = settingsAccess(
+            isConnected = session != null && connected,
+            isBaseStation = session?.isBaseStation == true,
+            hasReceivedTelemetry = hasTelemetry,
+            pwrPinOn = powerOn,
+            state = rocketState,
+            bootStepReported = bootNotice.stepRaw != null,
+        )
+
+        // Send all writes only the flight computer's settings.
+        if (!offline) RocketSyncSection(
+            syncer = syncer, session = session, fleetScope = fleetScope,
+            syncState = syncState, magAdvisory = magAdvisory, sensorAdvisory = sensorAdvisory,
+            sentOffline = sentOffline, unreportedGroups = unreportedGroups,
+            flightComputerUp = access.allowsFlightComputerSettings,
+        )
+
+        // ── The rocket this set belongs to ───────────────────────────────
+        // (Replaces the profile chips: a board flies in one rocket, and the
+        // Rockets screen is where rockets are added, renamed and deleted.)
+        if (active != null && rocket != null) {
+            Section("Rocket") {
+                Text(rocket.name, style = MaterialTheme.typography.titleSmall)
+                Caption(
+                    if (active.lastUsedUnitID == null) {
+                        "Starting settings: the first board added to ${rocket.name} gets these " +
+                            "when it first connects."
+                    } else {
+                        "Board: $boardName"
+                    },
+                )
+                if (offline && active.lastUsedUnitID != null) {
+                    val queued = active.pendingConfigGroups
+                    Caption(
+                        "$boardName is not connected in ${rocket.name}. Changes are saved and sent " +
+                            "when it next connects in this rocket." +
+                            if (queued.isEmpty()) "" else " Queued: " +
+                                queued.joinToString(", ") { com.tinkerbug.tinkerrocket.session.ConfigGroups.label(it) } + ".",
+                    )
+                    Caption("Radio, network ID, firmware, calibration and test fire need the board connected.")
                 }
-            } else {
-                Banner("Settings come from this rocket.", "Send all") {
-                    fleetScope.launch { syncer.pushProfileToRocket() }
+                if (live && active.lastUsedUnitID != null) {
+                    OutlinedButton(onClick = { changingRocket = true }) { Text("Change rocket…") }
                 }
             }
-        }
-
-        // ── Profile picker ───────────────────────────────────────────────
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            profiles.forEach { p ->
-                val selected = p.id == activeId
-                Text(
-                    p.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            RoundedCornerShape(16.dp),
-                        )
-                        .clickable { fleetScope.launch { store.setActive(p.id) } }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+            if (changingRocket && active.lastUsedUnitID != null) {
+                ChangeRocketDialog(
+                    unitId = active.lastUsedUnitID!!,
+                    boardName = boardName ?: active.lastUsedUnitID!!,
+                    store = store,
+                    fleetScope = fleetScope,
+                    connected = live,
+                    title = "Change rocket",
+                    onDone = { changingRocket = false },
                 )
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { adding = true }) { Text("Add") }
-            if (active != null) {
-                OutlinedButton(onClick = { fleetScope.launch { store.duplicate(active.id) } }) { Text("Duplicate") }
-                OutlinedButton(onClick = { renaming = true }) { Text("Rename") }
-                OutlinedButton(onClick = { confirmDelete = true }) { Text("Delete") }
-            }
+            // The rocket's own values (user 2026-11-30: moved up from below
+            // the pyro channels, as iOS moved them to its General tab), under
+            // the rocket they belong to, whatever the flight computer is doing.
+            AppOnlySections(rocket, store, fleetScope)
         }
 
         // #974: which build is this?  Deliberately ABOVE the active-profile
@@ -357,8 +457,12 @@ fun SettingsScreen(
 
         if (active == null) {
             Text(
-                if (profiles.isEmpty()) "No profiles yet — add one to configure a rocket."
-                else "Select a profile to edit.",
+                when {
+                    settingsId != null -> "These settings were removed."
+                    session != null && !session.isBaseStation && connected ->
+                        "Reading this rocket's settings…"
+                    else -> "No rocket settings yet. Connect a board or add a rocket on the front page."
+                },
                 style = MaterialTheme.typography.bodyMedium,
             )
             return@Column
@@ -399,29 +503,32 @@ fun SettingsScreen(
         if (session != null && connected && session.isBaseStation) {
             Section("Active Rocket") {
                 Text(
-                    active?.name ?: "None selected",
+                    rocket?.name ?: active?.name ?: "None selected",
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                    "Settings are stored per rocket in the app. To change them, " +
-                        "connect directly to the rocket computer over Bluetooth.",
+                    "Settings are saved per rocket. Connect to the rocket directly to change them.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (active != null) {
                 Section("Summary") {
-                    SummaryRow("Control mode", active.controlModeLabel)
-                    SummaryRow("Camera", when (active.cameraType) {
-                        0 -> "None"; 1 -> "GoPro"; else -> "RunCam"
-                    })
+                    if (features.finControl) SummaryRow("Control mode", active.controlModeLabel)
+                    if (features.camera) {
+                        SummaryRow("Camera", when (active.cameraType) {
+                            0 -> "None"; 1 -> "GoPro"; else -> "RunCam"
+                        })
+                    }
                     SummaryRow("IMU mounting", if (active.imuOrientSetting == 0xFF) "Auto"
                                                else "Code ${active.imuOrientSetting}")
-                    SummaryRow("Gain scheduling", if (active.gainScheduleEnabled) "On" else "Off")
+                    if (features.finControl) {
+                        SummaryRow("Gain scheduling", if (active.gainScheduleEnabled) "On" else "Off")
+                    }
                     // The profile's saved copies; what the board holds is
                     // under Calibration (#1629).
                     SummaryRow("Mag cal in profile", if (active.magCal == null) "Not saved" else "Saved")
-                    SummaryRow("Sensor cal in profile", if (active.sensorCal == null) "Not saved" else "Saved")
+                    SummaryRow("Gyro cal in profile", if (active.sensorCal == null) "Not saved" else "Saved")
                 }
             }
 
@@ -441,27 +548,12 @@ fun SettingsScreen(
             return@Column
         }
 
-        // Which of the sections below the rocket can honour right now
-        // (core/session SettingsAccess.kt has the rule and why).  The flight
-        // computer's settings need it running; the out computer's own radio and
-        // network settings and the firmware update do not.  This used to be two
-        // early returns that hid everything, the out computer's settings with
-        // it, so an FC stuck in its boot locked out the screen around its fix.
-        val access = settingsAccess(
-            isConnected = session != null && connected,
-            isBaseStation = session?.isBaseStation == true,
-            hasReceivedTelemetry = hasTelemetry,
-            pwrPinOn = powerOn,
-            state = rocketState,
-            bootStepReported = bootNotice.stepRaw != null,
-        )
         if (!access.allowsFlightComputerSettings) {
             if (access == SettingsAccess.ROCKET_OFF) {
                 GateNotice(
                     "Rocket is off",
-                    "Most settings live on the flight computer, which isn't powered. " +
-                        "Power on the rocket to change them. The radio, network ID and " +
-                        "firmware below are on the out computer and work now.",
+                    "Most settings are on the flight computer, which is off. Power on the " +
+                        "rocket to change them. The radio, network ID and firmware below still work.",
                 )
             } else {
                 val halted = bootNotice.rescue || bootNotice.noFlightLoop
@@ -484,16 +576,15 @@ fun SettingsScreen(
                 Section("Firmware") {
                     OutlinedButton(onClick = onOpenFirmware) { Text("Update firmware…") }
                     Caption(
-                        "The out computer or the flight computer. A flight computer " +
-                            "update tells you whether the flight computer answered.",
+                        "Updates the out computer or flight computer. A flight computer update " +
+                            "shows whether it answered.",
                     )
                 }
             }
-            AppOnlySections(active, ::edit)
             return@Column
         }
 
-        RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
+        if (session != null) RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
 
         // #624: iOS carries the Network section on the rocket General tab as
         // well as in the base-station branch, and for the same reason on both:
@@ -506,29 +597,41 @@ fun SettingsScreen(
 
         // ── Calibration (#1629) ──────────────────────────────────────────
         // What THIS flight computer holds, read from the board (never the
-        // profile), then the six-face accelerometer calibration, worded and
-        // gated as in iOS SettingsView's Calibration section (the rocket
-        // itself, connected and powered). The screen itself is a dashboard
-        // tool beside the mag and pad calibrations; this opens it. The offset
-        // is the board's own (stored on the flight computer), so it is no
-        // profile field and nothing pushes it on connect.
+        // profile), then the three calibrations in iOS SettingsView's order
+        // and words: magnetometer, accelerometer (six faces), gyro (the
+        // firmware's pad calibration). Each screen is a dashboard tool; these
+        // open them. The magnetometer and accelerometer are gated as on iOS
+        // (the rocket itself, connected and powered); the gyro screen opens
+        // regardless and says why it cannot run.
         if (session != null && !session.isBaseStation) Section("Calibration") {
             BoardCalibrationRows(session)
+            val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
+                connected, session.isBaseStation, powerOn,
+            )
+            if (onOpenMagCal != null) {
+                OutlinedButton(onClick = onOpenMagCal, enabled = canCalibrate) {
+                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY)
+                }
+                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY_CAPTION)
+            }
             if (onOpenAccelCal != null) {
-                val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
-                    connected, session.isBaseStation, powerOn,
-                )
                 OutlinedButton(onClick = onOpenAccelCal, enabled = canCalibrate) {
                     Text(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY)
                 }
                 Caption(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_CAPTION)
-                if (!canCalibrate) {
-                    Text(
-                        com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
-                    )
+            }
+            if (onOpenGyroCal != null) {
+                OutlinedButton(onClick = onOpenGyroCal) {
+                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY)
                 }
+                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY_CAPTION)
+            }
+            if ((onOpenMagCal != null || onOpenAccelCal != null) && !canCalibrate) {
+                Text(
+                    com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+                )
             }
         }
 
@@ -556,23 +659,19 @@ fun SettingsScreen(
                         { a -> edit(ConfigGroup.IMU_ORIENT) { it.copy(imuOrientSetting = a * 4 + code % 4) } },
                         Modifier.weight(1f),
                     )
-                    DropdownField(
-                        "Fin clocking", listOf("0°", "90°", "180°", "270°"), code % 4,
-                        { c -> edit(ConfigGroup.IMU_ORIENT) { it.copy(imuOrientSetting = (code / 4) * 4 + c) } },
-                        Modifier.weight(1f),
-                    )
+                    // Fins only (AppFeatures.finControl): with none, the
+                    // clocking lines nothing up; the stored value is kept.
+                    if (features.finControl) {
+                        DropdownField(
+                            "Fin clocking", listOf("0°", "90°", "180°", "270°"), code % 4,
+                            { c -> edit(ConfigGroup.IMU_ORIENT) { it.copy(imuOrientSetting = (code / 4) * 4 + c) } },
+                            Modifier.weight(1f),
+                        )
+                    }
                 }
-                Caption(
-                    "Which board axis points at the nose (up on the pad). Manual also fixes " +
-                        "the fin clocking (quarter-turns about the nose) — required for " +
-                        "roll-controlled or guided flight.",
-                )
+                Caption(mountingCaption(manual = true, finControl = features.finControl))
             } else {
-                Caption(
-                    "Detects the nose axis from gravity on the pad. It can’t observe fin " +
-                        "clocking, so this is fine only for non-controlled flights — not " +
-                        "roll or guidance.",
-                )
+                Caption(mountingCaption(manual = false, finControl = features.finControl))
             }
             session?.let { ActiveOrientRow(it) }
         }
@@ -594,396 +693,429 @@ fun SettingsScreen(
         }
 
         // ── GNSS Logging (iOS General-tab section, under the rate) ───────
-        GnssLogSection(active.gnssLogSetting, connected, haveConfig, reportedGnssLog, fcGnss, inflight) { v ->
-            edit(ConfigGroup.GNSS_LOG) { it.copy(gnssLogSetting = v) }
+        // A Beetle's receiver is always its PX100, connected or not.
+        val gnssReceiver = if (connected) fcGnss else if (features.board == BoardFamily.BEETLE) "PX1105R" else null
+        val gnssReaches8k = if (connected) (imuRateMaxHz ?: 0) >= 7680 else features.board == BoardFamily.BEETLE
+        // Not for a u-blox: it sends no raw data, so the setting does nothing.
+        if (gnssLogSectionShown(gnssReceiver)) {
+            GnssLogSection(active.gnssLogSetting, connected, haveConfig, reportedGnssLog, gnssReceiver, gnssReaches8k, inflight) { v ->
+                edit(ConfigGroup.GNSS_LOG) { it.copy(gnssLogSetting = v) }
+            }
         }
 
         // ── GNSS Antenna Offset (iOS General-tab section, under the log) ─
-        val antennaLocked = connected && (reportedAntenna == null || inflight)
-        AntennaOffsetSection(
-            active.antennaOffset, connected, haveConfig, reportedAntenna, antennaReportedByFc, fcGnss, inflight,
-        ) { o ->
-            // Locked (in flight, or firmware without it): keep it in the
-            // profile, but nothing goes to the rocket.
-            edit(if (antennaLocked) null else ConfigGroup.ANTENNA_OFFSET) { it.withAntennaOffset(o) }
-        }
-
-        // ── Camera (iOS Camera tab; raw-int field replaced by the picker) ─
-        Section("Camera") {
-            SegmentedPicker(listOf("None", "GoPro", "RunCam"), active.cameraType.coerceIn(0, 2)) { i ->
-                edit(ConfigGroup.CAMERA) { it.copy(cameraType = i) }
+        // Not on the Beetle: its antenna offset is built in (AppFeatures).
+        if (features.antennaOffsetSetting) {
+            val antennaLocked = connected && (reportedAntenna == null || inflight)
+            AntennaOffsetSection(
+                active.antennaOffset, connected, haveConfig, reportedAntenna, antennaReportedByFc, fcGnss, inflight,
+            ) { o ->
+                // Locked (in flight, or firmware without it): keep it in the
+                // profile, but nothing goes to the rocket.
+                edit(if (antennaLocked) null else ConfigGroup.ANTENNA_OFFSET) { it.withAntennaOffset(o) }
             }
-            Caption(
-                when (active.cameraType) {
-                    1 -> "GoPro: controlled via GPIO pulse on shutter pin."
-                    2 -> "RunCam: controlled via UART serial command."
-                    else -> "No camera connected."
-                },
-            )
         }
 
-        // ── Servo control ────────────────────────────────────────────────
-        // The master switch for every control setting below it, so it leads
-        // the block instead of sitting mid-way down a mixed "Rocket" section
-        // (iOS Control-tab twin).  Nothing under it reaches the fins except
-        // through the servo driver — the bench jog included, which cannot move
-        // a servo the FC never writes to.  Dimmed and locked rather than
-        // removed: the values stay readable for a preflight check, and a block
-        // that vanishes reads as broken rather than as switched off.
-        val servoOn = active.servoControlEnabled
-        // Close the keyboard when the gate shuts: the scrim swallows taps, not
-        // keystrokes, so a field focused before the switch was turned off would
-        // still take typing through it.  Blurring also commits that pending
-        // edit (NumField commits on blur) instead of stranding it.
-        LaunchedEffect(servoOn) { if (!servoOn) focusManager.clearFocus() }
-        Section("Servo control") {
-            ToggleRow("Servo control", servoOn) { v ->
-                edit(ConfigGroup.SERVO_ENABLE) { it.copy(servoControlEnabled = v) }
-            }
-            Caption(
-                if (servoOn) {
-                    "The flight computer drives the fin servos. Everything below — gains, " +
-                        "roll control, servo calibration, fin layout, guidance — applies."
-                } else {
-                    "Off — the fins never move: no roll control, no guidance, no bench jog. " +
-                        "The settings below stay saved, and do nothing until this is on."
-                },
-            )
-        }
-
-        GatedControls(enabled = servoOn) {
-            // ── PID ──────────────────────────────────────────────────────
-            Section("PID") {
-                FieldRow {
-                    NumField("Kp", fmt(active.pidKp), Modifier.weight(1f)) { s ->
-                        s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidKp = v) } }
-                    }
-                    NumField("Ki", fmt(active.pidKi), Modifier.weight(1f)) { s ->
-                        s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidKi = v) } }
-                    }
-                    NumField("Kd", fmt(active.pidKd), Modifier.weight(1f)) { s ->
-                        s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidKd = v) } }
-                    }
-                }
-                FieldRow {
-                    NumField("Min cmd", fmt(active.pidMinCmd), Modifier.weight(1f)) { s ->
-                        s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidMinCmd = v) } }
-                    }
-                    NumField("Max cmd", fmt(active.pidMaxCmd), Modifier.weight(1f)) { s ->
-                        s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidMaxCmd = v) } }
-                    }
-                    // Rides the roll-control frame, not the PID frame.
-                    NumField("I-sep °/s", fmt(active.integralSepThreshold), Modifier.weight(1f)) { s ->
-                        s.toFloatOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(integralSepThreshold = v) } }
-                    }
-                }
-                ToggleRow("Gain schedule", active.gainScheduleEnabled) { v ->
-                    edit(ConfigGroup.GAIN_SCHEDULE) { it.copy(gainScheduleEnabled = v) }
+        // Boards with a camera port only (AppFeatures.camera).
+        if (features.camera) {
+            // ── Camera (iOS Camera tab; raw-int field replaced by the picker) ─
+            Section("Camera") {
+                SegmentedPicker(listOf("None", "GoPro", "RunCam"), active.cameraType.coerceIn(0, 2)) { i ->
+                    edit(ConfigGroup.CAMERA) { it.copy(cameraType = i) }
                 }
                 Caption(
-                    "Gain schedule scales the gains by (V_ref/V)² so fin authority stays " +
-                        "roughly constant as speed changes. Off = fixed gains at all speeds.",
-                )
-            }
-
-            // ── Roll control (iOS Control-tab "Roll Control" section) ────
-            Section("Roll control") {
-                // #1072: iOS makes this a top-level CONTROL MODE — Roll Control
-                // or Guidance — because the two are exclusive in the firmware:
-                // guidance rate-nulls roll in every phase, so a profile with
-                // both on describes a flight the rocket will not fly. Android
-                // had two independent toggles, so the operator could ask for
-                // both and get neither explanation. Switching to Guidance
-                // stashes the roll sub-mode and restores it on the way back,
-                // exactly as controlModeBinding does.
-                SegmentedPicker(
-                    listOf("Roll control", "Guidance"),
-                    if (active.guidanceEnabled) 1 else 0,
-                ) { i ->
-                    if (i == 1) {
-                        savedRollUsesAngle = active.useAngleControl
-                        edit(ConfigGroup.GUIDANCE) {
-                            it.copy(guidanceEnabled = true, useAngleControl = false)
-                        }
-                        edit(ConfigGroup.ROLL_CONTROL) { it }
-                    } else {
-                        val restore = savedRollUsesAngle
-                        edit(ConfigGroup.GUIDANCE) {
-                            it.copy(
-                                guidanceEnabled = false,
-                                useAngleControl = restore ?: it.useAngleControl,
-                            )
-                        }
-                        edit(ConfigGroup.ROLL_CONTROL) { it }
-                    }
-                }
-                Caption(
-                    if (active.guidanceEnabled) {
-                        "Guidance steers the airframe; roll is rate-nulled (held at zero " +
-                            "spin) in every phase, so the roll profile below is not followed."
-                    } else {
-                        "Roll control only — the fins hold or track roll, and no guidance " +
-                            "law runs."
+                    when (active.cameraType) {
+                        1 -> "Triggers the GoPro through its shutter pin."
+                        2 -> "Controls the RunCam over its serial port."
+                        else -> "No camera connected."
                     },
                 )
-                ToggleRow(
-                    "Angle control",
-                    active.useAngleControl,
-                    enabled = !active.guidanceEnabled,
-                ) { v ->
-                    edit(ConfigGroup.ROLL_CONTROL) { it.copy(useAngleControl = v) }
+            }
+        }
+
+        // Boards with fin servos only (AppFeatures.finControl): servo control
+        // through guidance all reach the fins through the servo driver.
+        if (features.finControl) {
+            // ── Servo control ────────────────────────────────────────────────
+            // The master switch for every control setting below it, so it leads
+            // the block instead of sitting mid-way down a mixed "Rocket" section
+            // (iOS Control-tab twin).  Nothing under it reaches the fins except
+            // through the servo driver — the bench jog included, which cannot move
+            // a servo the FC never writes to.  Dimmed and locked rather than
+            // removed: the values stay readable for a preflight check, and a block
+            // that vanishes reads as broken rather than as switched off.
+            val servoOn = active.servoControlEnabled
+            // Close the keyboard when the gate shuts: the scrim swallows taps, not
+            // keystrokes, so a field focused before the switch was turned off would
+            // still take typing through it.  Blurring also commits that pending
+            // edit (NumField commits on blur) instead of stranding it.
+            LaunchedEffect(servoOn) { if (!servoOn) focusManager.clearFocus() }
+            Section("Servo control") {
+                ToggleRow("Servo control", servoOn) { v ->
+                    edit(ConfigGroup.SERVO_ENABLE) { it.copy(servoControlEnabled = v) }
                 }
                 Caption(
-                    if (active.useAngleControl) {
-                        "Cascaded angle control — fins track the roll profile waypoints below."
+                    if (servoOn) {
+                        "The flight computer drives the fin servos and uses the settings below."
                     } else {
-                        "Rate-only control — fins hold zero roll rate. No profile followed."
+                        "The fins never move: no roll control, guidance or bench jog. The " +
+                            "settings below are kept but do nothing."
                     },
                 )
-                if (active.useAngleControl) {
+            }
+
+            GatedControls(enabled = servoOn) {
+                // ── PID ──────────────────────────────────────────────────────
+                Section("PID") {
                     FieldRow {
-                        NumField("Kp angle", fmt(active.kpAngle), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(kpAngle = v) } }
+                        NumField("Kp", fmt(active.pidKp), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidKp = v) } }
                         }
-                        NumField("Rate cap °/s", fmt(active.rateCapDps), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(rateCapDps = v) } }
+                        NumField("Ki", fmt(active.pidKi), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidKi = v) } }
+                        }
+                        NumField("Kd", fmt(active.pidKd), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidKd = v) } }
                         }
                     }
+                    FieldRow {
+                        NumField("Min cmd", fmt(active.pidMinCmd), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidMinCmd = v) } }
+                        }
+                        NumField("Max cmd", fmt(active.pidMaxCmd), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.PID) { it.copy(pidMaxCmd = v) } }
+                        }
+                        // Rides the roll-control frame, not the PID frame.
+                        NumField("I-sep °/s", fmt(active.integralSepThreshold), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(integralSepThreshold = v) } }
+                        }
+                    }
+                    ToggleRow("Gain schedule", active.gainScheduleEnabled) { v ->
+                        edit(ConfigGroup.GAIN_SCHEDULE) { it.copy(gainScheduleEnabled = v) }
+                    }
+                    Caption(
+                        "Scales the gains by (V_ref/V)² to keep fin authority steady as speed " +
+                            "changes. Off uses fixed gains.",
+                    )
                 }
-                FieldRow {
-                    NumField(
-                        "Roll delay ms", active.rollDelayMs.toString(), Modifier.weight(1f),
-                        range = WireBounds.U16,
-                    ) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(rollDelayMs = v) } }
-                    }
-                    NumField("Min speed m/s", fmt(active.rollMinSpeedMps), Modifier.weight(1f)) { s ->
-                        // Clamped to the firmware's accepted range: the rocket
-                        // rejects anything above it, and a gate that never opens
-                        // means no roll control for the whole flight.
-                        s.toFloatOrNull()?.let { v ->
-                            edit(ConfigGroup.ROLL_CONTROL) {
-                                it.copy(rollMinSpeedMps = v.coerceIn(0f, 300f))
-                            }
-                        }
-                    }
-                }
-                Caption(
-                    "Milliseconds after launch before control activates — roll-rate-null and " +
-                        "PN guidance both engage at this delay, keeping fins neutral through " +
-                        "initial boost.",
-                )
-                Caption(
-                    "Min speed is the airspeed the rocket must reach before control activates. " +
-                        "Fin authority scales with speed squared, so a loop that starts on the " +
-                        "rail commands full deflection the fins cannot deliver and departs when " +
-                        "authority arrives. Applied on top of the roll delay: both must be " +
-                        "satisfied. 0 disables the speed gate.",
-                )
-            }
 
-            // ── Servo ────────────────────────────────────────────────────
-            Section("Servo") {
-                FieldRow {
-                    NumField("Bias 1", active.servoBias1.toString(), Modifier.weight(1f)) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias1 = v) } }
-                    }
-                    NumField("Bias 2", active.servoBias2.toString(), Modifier.weight(1f)) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias2 = v) } }
-                    }
-                    NumField("Bias 3", active.servoBias3.toString(), Modifier.weight(1f)) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias3 = v) } }
-                    }
-                    NumField("Bias 4", active.servoBias4.toString(), Modifier.weight(1f)) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias4 = v) } }
-                    }
-                }
-                FieldRow {
-                    NumField(
-                        "Hz", active.servoHz.toString(), Modifier.weight(1f),
-                        range = WireBounds.I16,
-                    ) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoHz = v) } }
-                    }
-                    NumField(
-                        "Min µs", active.servoMinUs.toString(), Modifier.weight(1f),
-                        range = WireBounds.I16,
-                    ) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoMinUs = v) } }
-                    }
-                    NumField(
-                        "Max µs", active.servoMaxUs.toString(), Modifier.weight(1f),
-                        range = WireBounds.I16,
-                    ) { s ->
-                        s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoMaxUs = v) } }
-                    }
-                    // #449: travel is the editable quantity; fin angles derive.
-                    NumField("Travel °", fmt(active.finTravelDeg), Modifier.weight(1f)) { s ->
-                        s.toFloatOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(finTravelDeg = v) } }
-                    }
-                }
-            }
-
-            // ── Fin layout (cmd 66) ──────────────────────────────────────
-            Section("Fin layout") {
-                FinLayoutEditor(
-                    ringMode = active.finRingMode,
-                    servoAtSlot = active.finServoAtSlot,
-                    reverse = active.finReverse,
-                    rollReverse = active.finRollReverse,
-                    canJog = canJog,
-                    finMinDeg = active.finMinDeg,
-                    finMaxDeg = active.finMaxDeg,
-                    onSetRingMode = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finRingMode = v) } },
-                    onSetServoAtSlot = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finServoAtSlot = v) } },
-                    onSetReverse = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finReverse = v) } },
-                    onSetRollReverse = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finRollReverse = v) } },
-                    onJogAngles = { angles -> session?.sendCommandFrame(Commands.servoTestAngles(angles)) },
-                    onJogStop = { session?.sendBareCommand(BleCommandId.SERVO_TEST_STOP) },
-                )
-            }
-
-            // ── Roll profile (cmd 26; Clear = cmd 27, matching iOS) ──────
-            Section("Roll profile") {
-                Text(
-                    "The target roll angle ramps linearly between waypoints. Before " +
-                        "the first waypoint the controller nulls roll rate (fins keep " +
-                        "zero roll through boost); after the last waypoint the final " +
-                        "angle is held. To hold an angle, give two consecutive " +
-                        "waypoints the same angle.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                active.rollWaypoints.forEachIndexed { i, wp ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("WP ${i + 1}", style = MaterialTheme.typography.bodySmall)
-                        NumField("Time s", fmt(wp.timeSeconds), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v ->
-                                edit(ConfigGroup.ROLL_PROFILE) { p ->
-                                    p.copy(
-                                        rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
-                                            if (j == i) w.copy(timeSeconds = v) else w
-                                        },
-                                    )
-                                }
+                // ── Roll control (iOS Control-tab "Roll Control" section) ────
+                Section("Roll control") {
+                    // #1072: iOS makes this a top-level CONTROL MODE — Roll Control
+                    // or Guidance — because the two are exclusive in the firmware:
+                    // guidance rate-nulls roll in every phase, so a profile with
+                    // both on describes a flight the rocket will not fly. Android
+                    // had two independent toggles, so the operator could ask for
+                    // both and get neither explanation. Switching to Guidance
+                    // stashes the roll sub-mode and restores it on the way back,
+                    // exactly as controlModeBinding does.
+                    SegmentedPicker(
+                        listOf("Roll control", "Guidance"),
+                        if (active.guidanceEnabled) 1 else 0,
+                    ) { i ->
+                        if (i == 1) {
+                            savedRollUsesAngle = active.useAngleControl
+                            edit(ConfigGroup.GUIDANCE) {
+                                it.copy(guidanceEnabled = true, useAngleControl = false)
                             }
-                        }
-                        NumField("Angle °", fmt(wp.angleDeg), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v ->
-                                edit(ConfigGroup.ROLL_PROFILE) { p ->
-                                    p.copy(
-                                        rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
-                                            if (j == i) w.copy(angleDeg = v) else w
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        TextButton(onClick = {
-                            edit(ConfigGroup.ROLL_PROFILE) { p ->
-                                p.copy(rollWaypoints = p.rollWaypoints.filterIndexed { j, _ -> j != i })
-                            }
-                        }) { Text("✕") }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (active.rollWaypoints.size < 8) {
-                        OutlinedButton(onClick = {
-                            val t = (active.rollWaypoints.lastOrNull()?.timeSeconds ?: -1f) + 1f
-                            edit(ConfigGroup.ROLL_PROFILE) { p ->
-                                p.copy(
-                                    rollWaypoints = p.rollWaypoints +
-                                        ProfileRollWaypoint(timeSeconds = t, angleDeg = 0f),
+                            edit(ConfigGroup.ROLL_CONTROL) { it }
+                        } else {
+                            val restore = savedRollUsesAngle
+                            edit(ConfigGroup.GUIDANCE) {
+                                it.copy(
+                                    guidanceEnabled = false,
+                                    useAngleControl = restore ?: it.useAngleControl,
                                 )
                             }
-                        }) { Text("Add Waypoint") }
+                            edit(ConfigGroup.ROLL_CONTROL) { it }
+                        }
                     }
-                    if (active.rollWaypoints.isNotEmpty()) {
-                        OutlinedButton(onClick = {
-                            // iOS: empty the profile + explicit clear command (27).
-                            edit(null) { it.copy(rollWaypoints = emptyList()) }
-                            session?.sendBareCommand(BleCommandId.ROLL_PROFILE_CLEAR)
-                        }) { Text("Clear Roll Profile") }
+                    Caption(
+                        if (active.guidanceEnabled) {
+                            "Guidance steers pitch and yaw. Roll is held at zero spin; the roll " +
+                                "profile is ignored."
+                        } else {
+                            "The fins hold zero roll or track a roll profile. No guidance."
+                        },
+                    )
+                    // The picker is the profile; this is what the flight computer holds.
+                    if (session != null) {
+                        GuidanceStateLine(rememberGuidanceStateCheck(session, active))
+                    }
+                    ToggleRow(
+                        "Angle control",
+                        active.useAngleControl,
+                        enabled = !active.guidanceEnabled,
+                    ) { v ->
+                        edit(ConfigGroup.ROLL_CONTROL) { it.copy(useAngleControl = v) }
+                    }
+                    Caption(
+                        if (active.useAngleControl) {
+                            "Fins track the roll profile below."
+                        } else {
+                            "Fins hold zero roll rate."
+                        },
+                    )
+                    if (active.useAngleControl) {
+                        FieldRow {
+                            NumField("Kp angle", fmt(active.kpAngle), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(kpAngle = v) } }
+                            }
+                            NumField("Rate cap °/s", fmt(active.rateCapDps), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(rateCapDps = v) } }
+                            }
+                        }
+                    }
+                    FieldRow {
+                        NumField(
+                            "Roll delay ms", active.rollDelayMs.toString(), Modifier.weight(1f),
+                            range = WireBounds.U16,
+                        ) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.ROLL_CONTROL) { it.copy(rollDelayMs = v) } }
+                        }
+                        NumField("Min speed m/s", fmt(active.rollMinSpeedMps), Modifier.weight(1f)) { s ->
+                            // Clamped to the firmware's accepted range: the rocket
+                            // rejects anything above it, and a gate that never opens
+                            // means no roll control for the whole flight.
+                            s.toFloatOrNull()?.let { v ->
+                                edit(ConfigGroup.ROLL_CONTROL) {
+                                    it.copy(rollMinSpeedMps = v.coerceIn(0f, 300f))
+                                }
+                            }
+                        }
+                    }
+                    Caption("Roll delay is the time after launch before control starts. Fins stay neutral until then.")
+                    Caption(
+                        "Min speed is the airspeed needed before control starts, since fins have " +
+                            "little authority at low speed. Both this and the roll delay must be " +
+                            "met. 0 turns it off.",
+                    )
+                }
+
+                // ── Servo ────────────────────────────────────────────────────
+                Section("Servo") {
+                    FieldRow {
+                        NumField("Bias 1", active.servoBias1.toString(), Modifier.weight(1f)) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias1 = v) } }
+                        }
+                        NumField("Bias 2", active.servoBias2.toString(), Modifier.weight(1f)) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias2 = v) } }
+                        }
+                        NumField("Bias 3", active.servoBias3.toString(), Modifier.weight(1f)) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias3 = v) } }
+                        }
+                        NumField("Bias 4", active.servoBias4.toString(), Modifier.weight(1f)) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoBias4 = v) } }
+                        }
+                    }
+                    FieldRow {
+                        NumField(
+                            "Hz", active.servoHz.toString(), Modifier.weight(1f),
+                            range = WireBounds.I16,
+                        ) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoHz = v) } }
+                        }
+                        NumField(
+                            "Min µs", active.servoMinUs.toString(), Modifier.weight(1f),
+                            range = WireBounds.I16,
+                        ) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoMinUs = v) } }
+                        }
+                        NumField(
+                            "Max µs", active.servoMaxUs.toString(), Modifier.weight(1f),
+                            range = WireBounds.I16,
+                        ) { s ->
+                            s.toIntOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(servoMaxUs = v) } }
+                        }
+                        // #449: travel is the editable quantity; fin angles derive.
+                        NumField("Travel °", fmt(active.finTravelDeg), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.SERVO) { it.copy(finTravelDeg = v) } }
+                        }
                     }
                 }
-            }
 
-            // ── Guidance ─────────────────────────────────────────────────
-            // #1072: the law selector and its per-law tuning were missing
-            // entirely, so station-keeping was reachable on Android only by
-            // adopting a rocket already configured that way — and once
-            // adopted, its two gains could not be edited. The syncer has
-            // always SENT every field from the profile; only the controls
-            // were absent.
-            Section("Guidance") {
-                if (active.guidanceEnabled) {
-                    SegmentedPicker(
-                        listOf("Proportional Nav", "Station-Keep"),
-                        active.pnGuidanceLaw.coerceIn(0, 1),
-                    ) { i ->
-                        edit(ConfigGroup.GUIDANCE) { it.copy(pnGuidanceLaw = i) }
-                    }
-                    Caption(
-                        "Station-keep is a PD regulator that flies straight up over the aim " +
-                            "point — no closest-approach singularity. PN steers toward a " +
-                            "target altitude and is the legacy law.",
+                // ── Fin layout (cmd 66) ──────────────────────────────────────
+                Section("Fin layout") {
+                    FinLayoutEditor(
+                        ringMode = active.finRingMode,
+                        servoAtSlot = active.finServoAtSlot,
+                        reverse = active.finReverse,
+                        rollReverse = active.finRollReverse,
+                        canJog = canJog,
+                        finMinDeg = active.finMinDeg,
+                        finMaxDeg = active.finMaxDeg,
+                        onSetRingMode = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finRingMode = v) } },
+                        onSetServoAtSlot = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finServoAtSlot = v) } },
+                        onSetReverse = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finReverse = v) } },
+                        onSetRollReverse = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finRollReverse = v) } },
+                        onJogAngles = { angles -> session?.sendCommandFrame(Commands.servoTestAngles(angles)) },
+                        onJogStop = { session?.sendBareCommand(BleCommandId.SERVO_TEST_STOP) },
                     )
-                    Caption(
-                        "Aim point is currently the pad (overhead); wind-compensated aim " +
-                            "points arrive with Drift Cast.",
+                }
+
+                // ── Roll profile (cmd 26; Clear = cmd 27, matching iOS) ──────
+                Section("Roll profile") {
+                    Text(
+                        "The roll angle ramps between waypoints. Before the first, roll rate " +
+                            "is held at zero; after the last, its angle is held. To hold an " +
+                            "angle, give two waypoints in a row the same angle.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    // Per-law tuning. The other law's values stay in the
-                    // profile and keep going out on the wire, so switching
-                    // laws never zeroes its tune (iOS guidanceLawFields).
-                    if (active.pnGuidanceLaw == 0) {
-                        FieldRow {
-                            NumField("Target alt m", fmt(active.pnTargetAltM), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnTargetAltM = v) } }
+                    active.rollWaypoints.forEachIndexed { i, wp ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("WP ${i + 1}", style = MaterialTheme.typography.bodySmall)
+                            NumField("Time s", fmt(wp.timeSeconds), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v ->
+                                    edit(ConfigGroup.ROLL_PROFILE) { p ->
+                                        p.copy(
+                                            rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
+                                                if (j == i) w.copy(timeSeconds = v) else w
+                                            },
+                                        )
+                                    }
+                                }
                             }
-                            NumField("Nav gain (N)", fmt(active.pnNavGain), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnNavGain = v) } }
+                            NumField("Angle °", fmt(wp.angleDeg), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v ->
+                                    edit(ConfigGroup.ROLL_PROFILE) { p ->
+                                        p.copy(
+                                            rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
+                                                if (j == i) w.copy(angleDeg = v) else w
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            TextButton(onClick = {
+                                edit(ConfigGroup.ROLL_PROFILE) { p ->
+                                    p.copy(rollWaypoints = p.rollWaypoints.filterIndexed { j, _ -> j != i })
+                                }
+                            }) { Text("✕") }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (active.rollWaypoints.size < 8) {
+                            OutlinedButton(onClick = {
+                                val t = (active.rollWaypoints.lastOrNull()?.timeSeconds ?: -1f) + 1f
+                                edit(ConfigGroup.ROLL_PROFILE) { p ->
+                                    p.copy(
+                                        rollWaypoints = p.rollWaypoints +
+                                            ProfileRollWaypoint(timeSeconds = t, angleDeg = 0f),
+                                    )
+                                }
+                            }) { Text("Add Waypoint") }
+                        }
+                        if (active.rollWaypoints.isNotEmpty()) {
+                            OutlinedButton(onClick = {
+                                // iOS: empty the profile + explicit clear command (27).
+                                edit(null) { it.copy(rollWaypoints = emptyList()) }
+                                session?.sendBareCommand(BleCommandId.ROLL_PROFILE_CLEAR)
+                            }) { Text("Clear Roll Profile") }
+                        }
+                    }
+                }
+
+                // ── Guidance ─────────────────────────────────────────────────
+                // #1072: the law selector and its per-law tuning were missing
+                // entirely, so station-keeping was reachable on Android only by
+                // adopting a rocket already configured that way — and once
+                // adopted, its two gains could not be edited. The syncer has
+                // always SENT every field from the profile; only the controls
+                // were absent.
+                Section("Guidance") {
+                    if (active.guidanceEnabled) {
+                        SegmentedPicker(
+                            listOf("Proportional Nav", "Station-Keep"),
+                            active.pnGuidanceLaw.coerceIn(0, 1),
+                        ) { i ->
+                            edit(ConfigGroup.GUIDANCE) { it.copy(pnGuidanceLaw = i) }
+                        }
+                        Caption(
+                            "Station-Keep holds the rocket over the aim point. Proportional Nav " +
+                                "steers toward a target altitude.",
+                        )
+                        // The aim point for a landing target, from forecast
+                        // winds; seeded from this board's rocket, reachable
+                        // offline too.
+                        if (rocket != null && onOpenReverseDriftCast != null) {
+                            NavRow(
+                                title = "Reverse Drift Cast",
+                                caption = "Aim point for a landing target, from forecast winds.",
+                                onClick = { onOpenReverseDriftCast(rocket.id) },
+                            )
+                        }
+                        // Per-law tuning. The other law's values stay in the
+                        // profile and keep going out on the wire, so switching
+                        // laws never zeroes its tune (iOS guidanceLawFields).
+                        if (active.pnGuidanceLaw == 0) {
+                            FieldRow {
+                                NumField("Target alt m", fmt(active.pnTargetAltM), Modifier.weight(1f)) { s ->
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnTargetAltM = v) } }
+                                }
+                                NumField("Nav gain (N)", fmt(active.pnNavGain), Modifier.weight(1f)) { s ->
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnNavGain = v) } }
+                                }
+                            }
+                            Caption(
+                                "Aim-point height above the pad. Set it near or just above " +
+                                    "expected apogee; much higher weakens guidance.",
+                            )
+                        } else {
+                            FieldRow {
+                                NumField("Pos gain (kp) 1/s²", fmt(active.pnKpPos), Modifier.weight(1f)) { s ->
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnKpPos = v) } }
+                                }
+                                NumField("Vel gain (kd) 1/s", fmt(active.pnKdVel), Modifier.weight(1f)) { s ->
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnKdVel = v) } }
+                                }
+                            }
+                        }
+                        FieldRow {
+                            NumField("Max accel", fmt(active.pnMaxAccel), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMaxAccel = v) } }
+                            }
+                            NumField("Max fin °", fmt(active.pnMaxFinDeg), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMaxFinDeg = v) } }
+                            }
+                        }
+                        FieldRow {
+                            NumField("Min speed", fmt(active.pnMinSpeed), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMinSpeed = v) } }
+                            }
+                            NumField("Accel→fin °", fmt(active.pnAccelToFin), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnAccelToFin = v) } }
                             }
                         }
                         Caption(
-                            "Aim-point altitude above the pad. Set near (or modestly above) " +
-                                "expected apogee — aiming far above weakens guidance.",
+                            "Starts once the roll delay and min speed under Roll control are " +
+                                "both met, not at burnout.",
+                        )
+                        // Both laws. Clamped to what the flight computer takes,
+                        // (0, 60]: it keeps its old limit for anything else.
+                        FieldRow {
+                            NumField("Tilt limit, boost (°)", fmt(active.pnTiltLimitBoostDeg), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                    edit(ConfigGroup.GUIDANCE) { it.copy(pnTiltLimitBoostDeg = v.coerceIn(1f, 60f)) }
+                                }
+                            }
+                            NumField("Tilt limit, coast (°)", fmt(active.pnTiltLimitCoastDeg), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                    edit(ConfigGroup.GUIDANCE) { it.copy(pnTiltLimitCoastDeg = v.coerceIn(1f, 60f)) }
+                                }
+                            }
+                        }
+                        Caption(
+                            "Guidance shuts off for the rest of the flight if the rocket tilts " +
+                                "past this from vertical. Boost is before burnout, coast after. 1–60°.",
                         )
                     } else {
-                        FieldRow {
-                            NumField("Pos gain (kp) 1/s²", fmt(active.pnKpPos), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnKpPos = v) } }
-                            }
-                            NumField("Vel gain (kd) 1/s", fmt(active.pnKdVel), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnKdVel = v) } }
-                            }
-                        }
+                        Caption("Set the control mode above to Guidance to use this.")
                     }
-                    FieldRow {
-                        NumField("Max accel", fmt(active.pnMaxAccel), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMaxAccel = v) } }
-                        }
-                        NumField("Max fin °", fmt(active.pnMaxFinDeg), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMaxFinDeg = v) } }
-                        }
-                    }
-                    FieldRow {
-                        NumField("Min speed", fmt(active.pnMinSpeed), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMinSpeed = v) } }
-                        }
-                        NumField("Accel→fin °", fmt(active.pnAccelToFin), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnAccelToFin = v) } }
-                        }
-                    }
-                    Caption(
-                        "Engages at the Activation Delay after launch (shared with roll " +
-                            "control), not after burnout.",
-                    )
-                } else {
-                    Caption("Switch the control mode above to Guidance to configure it.")
                 }
             }
         }
@@ -994,7 +1126,10 @@ fun SettingsScreen(
         //    triple-write: profile → syncer cmd-34 push → rocketConfig
         //    mirror, so the dashboard tiles update without a readback. ─────
         PyroChannelSection(
-            1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue, session,
+            1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue,
+            active.pyro1MaxTiltDeg, active.pyro1MaxTiltEverDeg,
+            active.pyro1MinHeightM, active.pyro1MinClimbMps,
+            active.pyro1UntilTiltOn, active.pyro1UntilTiltDeg, active.pyro1UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1Enabled = v) }
@@ -1005,9 +1140,40 @@ fun SettingsScreen(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro1UntilTiltOn = v,
+                        pyro1UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro1UntilMaxDelayS, it.pyro1TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
-            2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue, session,
+            2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue,
+            active.pyro2MaxTiltDeg, active.pyro2MaxTiltEverDeg,
+            active.pyro2MinHeightM, active.pyro2MinClimbMps,
+            active.pyro2UntilTiltOn, active.pyro2UntilTiltDeg, active.pyro2UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2Enabled = v) }
@@ -1018,9 +1184,40 @@ fun SettingsScreen(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro2UntilTiltOn = v,
+                        pyro2UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro2UntilMaxDelayS, it.pyro2TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
-            3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue, session,
+            3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue,
+            active.pyro3MaxTiltDeg, active.pyro3MaxTiltEverDeg,
+            active.pyro3MinHeightM, active.pyro3MinClimbMps,
+            active.pyro3UntilTiltOn, active.pyro3UntilTiltDeg, active.pyro3UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3Enabled = v) }
@@ -1031,9 +1228,40 @@ fun SettingsScreen(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro3UntilTiltOn = v,
+                        pyro3UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro3UntilMaxDelayS, it.pyro3TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
-            4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue, session,
+            4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue,
+            active.pyro4MaxTiltDeg, active.pyro4MaxTiltEverDeg,
+            active.pyro4MinHeightM, active.pyro4MinClimbMps,
+            active.pyro4UntilTiltOn, active.pyro4UntilTiltDeg, active.pyro4UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4Enabled = v) }
@@ -1044,59 +1272,42 @@ fun SettingsScreen(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4TriggerValue = v) }
             },
-        )
-        Caption(
-            "Single shared arm FET arms momentarily for each fire pulse. Test continuity " +
-                "before flight; test-fire (Ground Test) is iOS-only for now.",
-        )
-
-        AppOnlySections(active, ::edit)
-    }
-
-    if (adding) {
-        TextPromptDialog(
-            title = "Name this airframe",
-            initial = "",
-            onDismiss = { adding = false },
-            onConfirm = { name ->
-                adding = false
-                if (name.isNotBlank()) {
-                    // iOS RocketProfileView: add then activate.
-                    fleetScope.launch { store.setActive(store.add(name.trim()).id) }
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro4UntilTiltOn = v,
+                        pyro4UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro4UntilMaxDelayS, it.pyro4TriggerValue,
+                        ),
+                    )
                 }
             },
-        )
-    }
-    if (renaming && active != null) {
-        TextPromptDialog(
-            title = "Rename profile",
-            initial = active.name,
-            onDismiss = { renaming = false },
-            onConfirm = { name ->
-                renaming = false
-                if (name.isNotBlank()) fleetScope.launch { store.rename(active.id, name.trim()) }
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4UntilMaxDelayS = v) }
             },
         )
-    }
-    if (confirmDelete && active != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete “${active.name}”?") },
-            text = { Text("The profile and its saved calibration are removed from this phone.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    fleetScope.launch {
-                        store.delete(active.id)
-                        // The pre-flight checklist diff is keyed by profile
-                        // id and dies with it (iOS RocketProfileView twin).
-                        preflight?.deleteConfig(active.id)
-                    }
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        Caption(
+            "One shared arm switch closes briefly for each fire pulse. Test continuity " +
+                "and test-fire before flight.",
         )
+
     }
+
 }
 
 // ── Pieces ──────────────────────────────────────────────────────────────
@@ -1108,6 +1319,7 @@ private fun SyncBadge(state: SyncState) {
         SyncState.Idle -> return
         SyncState.AwaitingSync -> "reading rocket" to tr.statusWarn
         SyncState.NoProfile -> "no profile" to tr.statusIdle
+        is SyncState.NeedsRocket -> "in no rocket" to tr.statusWarn
         SyncState.Syncing -> "sending…" to tr.statusIdle
         SyncState.Synced -> "matches rocket" to tr.statusOk
         is SyncState.Adopted -> "updated from rocket" to tr.statusIdle
@@ -1143,15 +1355,15 @@ private fun CalBanner(label: String, advisory: CalAdvisory, onImport: (() -> Uni
         CalAdvisory.None -> Unit
         CalAdvisory.Missing -> Card {
             Text(
-                "$label: none saved in this profile and none on the rocket.",
+                "$label: none in this profile or on the rocket.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(12.dp),
             )
         }
         is CalAdvisory.BoardMismatch -> Card {
             Text(
-                "$label was calibrated on ${advisory.savedOn}, but this rocket is " +
-                    "${advisory.current} — recalibrate before flying.",
+                "$label was calibrated on ${advisory.savedOn}, but this board is " +
+                    "${advisory.current}. Recalibrate before flying.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(12.dp),
             )
@@ -1177,61 +1389,181 @@ private fun CalBanner(label: String, advisory: CalAdvisory, onImport: (() -> Uni
 }
 
 /**
- * The profile's app-only fields: the descent profile behind the landing
- * prediction and Drift Cast, and the notes. Nothing here is sent to the rocket,
- * so they stay editable whatever the flight computer is doing.
+ * The rocket's app-only fields (docs/plans/rockets-and-devices.md): the
+ * descent profile behind the landing prediction, the voice callouts and Drift
+ * Cast, and the notes.  They belong to the ROCKET, not to a board's settings
+ * set, and nothing here is sent to a board, so they stay editable whatever
+ * the flight computer is doing.
  */
 @Composable
 private fun AppOnlySections(
-    active: RocketProfile,
-    edit: (ConfigGroup?, (RocketProfile) -> RocketProfile) -> Unit,
+    rocket: com.tinkerbug.tinkerrocket.session.Rocket,
+    store: RocketProfileStore,
+    fleetScope: CoroutineScope,
 ) {
-    // ── Recovery — app-side landing prediction, nothing on the wire ──
-    Section("Recovery") {
-        // iOS applyRecoveryConfig validation: rates and the deploy
-        // altitude must be > 0 (a rate ≤ 0.1 fps degrades simulateDescent
-        // to "lands where it is"); drag k accepts 0 (gravity-only) but
-        // never a negative, which would turn the drag term into thrust
-        // and blow the ballistic prediction up.
-        FieldRow {
-            NumField("Drogue ft/s", fmtD(active.drogueRateFps), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit(null) { it.copy(drogueRateFps = v) } }
-            }
-            NumField("Main ft/s", fmtD(active.mainRateFps), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit(null) { it.copy(mainRateFps = v) } }
-            }
-            NumField("Main alt ft", fmtD(active.mainDeployAltAglFt), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?.let { v -> edit(null) { it.copy(mainDeployAltAglFt = v) } }
-            }
-        }
-        Caption(
-            "Descent profile for the live landing prediction and Drift Cast: drogue " +
-                "rate above the main-deploy altitude (AGL), main rate below it. Stored " +
-                "per rocket in the app — not sent to the flight computer.",
-        )
-        // iOS Drag k row — was missing on Android (accidental omission,
-        // the other three recovery fields were ported together).
-        FieldRow {
-            NumField("Drag k 1/m", fmtD(active.ballisticDragK), Modifier.weight(1f)) { s ->
-                s.toDoubleOrNull()?.takeIf { it >= 0 }
-                    ?.let { v -> edit(null) { it.copy(ballisticDragK = v) } }
-            }
-        }
-        Caption(
-            "Quadratic drag coefficient for the coast-to-apogee ballistic prediction " +
-                "(a = −k·|v|·v). ≈0.0005 for typical 54–65 mm airframes; 0 = gravity-only.",
-        )
-    }
-
+    RocketRecoverySection(rocket) { mutate -> fleetScope.launch { store.updateRocket(rocket.id, mutate) } }
     Section("Notes") {
-        NumField("Notes", active.notes, Modifier.fillMaxWidth(), keyboard = KeyboardType.Text) { s ->
-            edit(null) { it.copy(notes = s) }
+        NumField("Notes", rocket.notes, Modifier.fillMaxWidth(), keyboard = KeyboardType.Text) { s ->
+            fleetScope.launch { store.updateRocket(rocket.id) { it.copy(notes = s) } }
         }
     }
 }
+
+/**
+ * Recovery — app-side descent figures, nothing on the wire.  Shared with the
+ * Rocket screen (and its fields with Drift Prediction's Rocket card).
+ */
+@Composable
+internal fun RocketRecoverySection(
+    rocket: com.tinkerbug.tinkerrocket.session.Rocket,
+    edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
+) {
+    Section("Recovery") {
+        RocketRecoveryFields(rocket, edit)
+        Caption(RECOVERY_FOOTER)
+    }
+}
+
+/** The Recovery section's footer (docs/plans/rockets-and-devices.md, "Rocket page and board settings"). */
+internal const val RECOVERY_FOOTER = "For landing predictions; kept in the app."
+
+/**
+ * The rocket's descent figures, in the spec's order: Apogee, Drogue Rate,
+ * Main Deploy, Main Rate.  Shared by the Recovery section and Drift
+ * Prediction's Rocket card.  Drogues open at apogee and there is no drag
+ * setting (docs/plans/rockets-and-devices.md).
+ *
+ * iOS applyRecoveryConfig validation: apogee, rates and the main deploy must
+ * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is").
+ */
+@Composable
+internal fun RocketRecoveryFields(
+    rocket: com.tinkerbug.tinkerrocket.session.Rocket,
+    edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
+) {
+    FieldRow {
+        NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(apogeeAglFt = v) } }
+        }
+    }
+    FieldRow {
+        NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
+        }
+    }
+    FieldRow {
+        NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
+        }
+        NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.weight(1f)) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
+        }
+    }
+}
+
+/**
+ * Today's sync section, for a rocket connected directly: status, what was
+ * sent from offline edits, the calibration advisories, and the groups the app
+ * cannot verify with Send all beside them (UnverifiedSettingsBanner: only
+ * then, and only with the flight computer up, [flightComputerUp]).  On the
+ * Settings screen; the Rockets screen is only the rocket picker while a board
+ * is connected (user, 2026-12-05).
+ */
+@Composable
+internal fun RocketSyncSection(
+    syncer: ActiveRocketSyncer,
+    session: DeviceSession?,
+    fleetScope: CoroutineScope,
+    syncState: SyncState = syncer.syncState.collectAsState().value,
+    magAdvisory: CalAdvisory = syncer.magCalAdvisory.collectAsState().value,
+    sensorAdvisory: CalAdvisory = syncer.sensorCalAdvisory.collectAsState().value,
+    sentOffline: List<ConfigGroup> = syncer.sentOfflineGroups.collectAsState().value,
+    unreportedGroups: List<String> = syncer.unreportedGroups.collectAsState().value,
+    showBadge: Boolean = false,
+    flightComputerUp: Boolean = true,
+) {
+    val connected by (
+        session?.isConnected ?: kotlinx.coroutines.flow.MutableStateFlow(false)
+        ).collectAsState()
+    if (session == null || session.isBaseStation || !connected) return
+    if (showBadge) SyncBadge(syncState)
+    if (sentOffline.isNotEmpty()) {
+        Card {
+            Text(
+                "Sent changes made offline: " +
+                    sentOffline.joinToString(", ") { com.tinkerbug.tinkerrocket.session.ConfigGroups.label(it) } + ".",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+    CalBanner("Mag cal", magAdvisory, onImport = {
+        fleetScope.launch { syncer.importRocketCalIntoActiveProfile(System.currentTimeMillis()) }
+    })
+    // #1059: the sensor cal can be imported now, like the mag cal above.
+    // Running one is the dashboard's Gyro cal tool (#1600 phase 5),
+    // which saves its result to the active profile itself.
+    CalBanner("Gyro cal", sensorAdvisory, onImport = {
+        fleetScope.launch { syncer.importRocketSensorCalIntoActiveProfile(System.currentTimeMillis()) }
+    })
+    // Only once the board's set is bound: before that there is nothing that
+    // is this board's to send (and Send all does nothing).
+    if (syncState is SyncState.NeedsRocket || syncState is SyncState.AwaitingSync) return
+    if (unreportedGroups.isNotEmpty()) {
+        UnverifiedSettingsBanner(
+            unreportedGroups,
+            canSend = flightComputerUp && syncState !is SyncState.NoProfile,
+        ) {
+            fleetScope.launch { syncer.pushProfileToRocket() }
+        }
+    }
+}
+
+/**
+ * The settings the connected rocket doesn't report back, and Send all beside
+ * them: it appears only when it has a job (user, 2026-12-05: "can we only have
+ * it appear when needed?").  Everywhere else the app and the board already
+ * agree without it: the board's own settings are read on connect (#915), an
+ * edit goes to the board as it is made (#144), edits made offline go on
+ * connect, and a board moved into a rocket takes that rocket's settings.  What
+ * is left is a setting the app can't check, which only a deliberate push makes
+ * true, and only with the flight computer up to take it ([canSend]).
+ */
+@Composable
+internal fun UnverifiedSettingsBanner(groups: List<String>, canSend: Boolean, onSendAll: () -> Unit) {
+    val message = "Can't verify: " + groups.joinToString(", ") +
+        ". This rocket doesn't report them, so saved values are shown."
+    if (canSend) {
+        Banner(message, "Send all", onSendAll)
+    } else {
+        Card {
+            Text(message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
+        }
+    }
+}
+
+// The settings screen's field pieces, for the Rocket screens.
+@Composable
+internal fun SettingsSectionCard(title: String, content: @Composable () -> Unit) = Section(title, content)
+
+@Composable
+internal fun SettingsCaption(text: String) = Caption(text)
+
+@Composable
+internal fun SettingsTextField(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onCommit: (String) -> Unit,
+) = NumField(label, value, modifier, keyboard = KeyboardType.Text, onCommit = onCommit)
+
+@Composable
+internal fun SettingsTextPromptDialog(
+    title: String,
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) = TextPromptDialog(title = title, initial = initial, onDismiss = onDismiss, onConfirm = onConfirm)
 
 /**
  * "LoRa off": the out computer's transmitter, so it works whatever the flight
@@ -1257,19 +1589,14 @@ private fun RadioSection(
         Caption(
             when {
                 inflight ->
-                    "Locked while the rocket is flying — muting it now would drop " +
-                        "the only link telling you where it is."
+                    "Locked while the rocket is flying, so you don’t lose tracking."
                 connected && haveConfig && loraTxDisabled == null ->
-                    "This rocket's firmware doesn't support turning the radio off. " +
-                        "Update it to use this."
+                    "Update this rocket’s firmware to turn the radio off."
                 loraTxDisabled == true ->
-                    "OFF — the rocket transmits nothing: no telemetry, no beacon. It " +
-                        "still listens, so the base station can turn it back on. You " +
-                        "will have no tracking during flight."
+                    "The rocket transmits nothing, so there is no tracking in flight. It " +
+                        "still listens, so the base station can turn it back on."
                 else ->
-                    "ON — the rocket downlinks telemetry to the base station at 2 Hz. " +
-                        "Turn it off to fly silent (bench work, a busy band, or a site " +
-                        "where you would rather not transmit)."
+                    "Sends telemetry to the base station at 2 Hz. Turn it off to stay silent."
             },
         )
     }
@@ -1346,18 +1673,15 @@ private fun BoardCalibrationRows(session: DeviceSession) {
         }
     }
     row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-    row("Accelerometer (six faces)", cal.accel, BoardCalibration.rowText(cal.accel))
-    row("Gyro (pad calibration)", cal.gyro, BoardCalibration.rowText(cal.gyro))
+    row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
+    row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
     // A refinement, not a need: never orange.
     row(
         "High-g alignment",
         cal.highGAligned?.takeIf { it },
         BoardCalibration.highGRowText(cal.highGAligned),
     )
-    Caption(
-        "Read from this flight computer. Each board keeps its own calibration; a rocket " +
-            "profile does not carry it to another board.",
-    )
+    Caption("Read from this flight computer. Each board keeps its own calibration.")
 }
 
 @Composable
@@ -1430,14 +1754,12 @@ internal fun LoraSections(session: DeviceSession) {
             when {
                 refusal != null -> refusal.message
                 !hoppingAvailable && !hopping ->
-                    "Hopping needs a shorter airtime than this modulation allows, so the " +
-                        "firmware would refuse it. Widen the bandwidth or lower the " +
-                        "spreading factor first."
+                    "Hopping isn’t available at these radio settings. Widen the bandwidth " +
+                        "or lower the spreading factor first."
                 hopping ->
-                    "The rocket owns the hop sequence and the base station follows it. " +
-                        "Noisy channels are skipped via the scan mask."
+                    "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
                 else ->
-                    "Both ends stay on one channel for the whole flight. This is the default."
+                    "Stays on one channel. This is the default."
             }
         )
     }
@@ -1455,8 +1777,7 @@ internal fun LoraSections(session: DeviceSession) {
             )
         }
         Caption(
-            "Both devices meet on the factory channel at boot. Both should report " +
-                "the same frequency.",
+            "Both devices start on the factory channel and should report the same frequency.",
         )
     }
 
@@ -1500,10 +1821,10 @@ internal fun LoraSections(session: DeviceSession) {
         Caption(
             when {
                 refusal != null -> refusal.message
-                hopping -> "Transmit power is fixed while hopping."
+                hopping -> "Locked while hopping. Switch Link Mode to Fixed Channel first."
                 else ->
-                    "The base station relays the change to the rocket, switches, and " +
-                        "rolls back if the rocket does not answer on the new power."
+                    "Sets transmit power on the base station and rocket. Rolls back if the " +
+                        "rocket can't be reached."
             }
         )
     }
@@ -1622,6 +1943,25 @@ private fun GatedControls(enabled: Boolean, content: @Composable ColumnScope.() 
     }
 }
 
+/** A row that opens another screen: title, caption, chevron. */
+@Composable
+private fun NavRow(title: String, caption: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Caption(caption)
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun ToggleRow(
     label: String,
@@ -1696,11 +2036,20 @@ private fun NumField(
     )
 }
 
+/** The trigger menu, in `PyroTriggerMode` order: index = mode. */
+private val PYRO_TRIGGER_LABELS = listOf(
+    "Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout",
+)
+
 /**
  * iOS Pyro-tab channel section: Enabled toggle; when enabled, the trigger
- * picker + unit-aware value field (canonical storage: seconds for mode 0,
- * METERS for mode 1 — entered/shown in the display unit, #160) + the iOS
- * explainer caption; then the continuity test controls.
+ * picker + unit-aware value field (canonical storage: seconds for modes 0, 2
+ * and 3, METERS for mode 1 — entered/shown in the display unit, #160) + the
+ * iOS explainer caption; for an ascent mode (staging, air start) the two
+ * tilt limits too (since launch, then when it fires), the two floors (min
+ * height, min climb rate) and the "Delay until predicted tilt" toggle with,
+ * while it is on, its predicted tilt and max delay; then the continuity test
+ * controls.
  */
 @Composable
 private fun PyroChannelSection(
@@ -1708,23 +2057,44 @@ private fun PyroChannelSection(
     enabled: Boolean,
     mode: Int,
     value: Float,
+    maxTiltDeg: Int,
+    maxTiltEverDeg: Int,
+    minHeightM: Float,
+    minClimbMps: Float,
+    untilTiltOn: Boolean,
+    untilTiltDeg: Int,
+    untilMaxDelayS: Float,
     session: DeviceSession?,
     onTestFire: ((Int) -> Unit)?,
     onEnabled: (Boolean) -> Unit,
     onMode: (Int) -> Unit,
     onValue: (Float) -> Unit,
+    onTilt: (Int) -> Unit,
+    onTiltEver: (Int) -> Unit,
+    onMinHeight: (Float) -> Unit,
+    onMinClimb: (Float) -> Unit,
+    onUntilOn: (Boolean) -> Unit,
+    onUntilTilt: (Int) -> Unit,
+    onUntilMax: (Float) -> Unit,
 ) {
     Section("Pyro Channel $channel") {
         ToggleRow("Enabled", enabled, onChange = onEnabled)
         if (enabled) {
-            val isTime = mode == 0
-            SegmentedPicker(
-                listOf("Time after apogee", "Altitude on descent"),
-                if (isTime) 0 else 1,
-            ) { onMode(it) }
+            // Seconds for every mode but altitude on descent.
+            val isTime = PyroTriggerRule.isTime(mode)
+            val ascent = PyroTriggerRule.isAscent(mode)
+            // Four triggers no longer fit a segmented row (the #1485 rate
+            // menu's reason), so a menu. Re-picking the same one sends
+            // nothing, as the segmented row did.
+            DropdownField(
+                "Trigger", PYRO_TRIGGER_LABELS, mode,
+                { if (it != mode) onMode(it) }, Modifier.fillMaxWidth(),
+            )
             val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
+            val imperial = units == com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
+            // An ascent delay is read back to 0.01 s, so it is shown so.
             val display =
-                if (isTime) String.format(Locale.ROOT, "%.1f", value)
+                if (isTime) String.format(Locale.ROOT, if (ascent) "%.2f" else "%.1f", value)
                 else String.format(
                     Locale.ROOT, "%.0f",
                     UnitFormatter.altitudeValue(value.toDouble(), units),
@@ -1734,8 +2104,14 @@ private fun PyroChannelSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NumField(if (isTime) "Delay" else "Altitude", display, Modifier.weight(1f)) { s ->
-                    s.toFloatOrNull()?.let { v ->
+                NumField(PyroTriggerRule.valueLabel(mode, untilTiltOn), display, Modifier.weight(1f)) { s ->
+                    // #1775: an entry that is not a finite number ("NaN"
+                    // parses) leaves the profile value as it is, as an
+                    // unparseable one always did. A finite one the rocket
+                    // would refuse is stored, so the field and the profile
+                    // agree: the range caption below turns red, and the
+                    // syncer's PYRO push sends nothing until it passes.
+                    PyroTriggerRule.entry(s)?.let { v ->
                         onValue(
                             if (isTime) v
                             else UnitFormatter.altitudeToMeters(v.toDouble(), units).toFloat(),
@@ -1743,16 +2119,158 @@ private fun PyroChannelSection(
                     }
                 }
                 Text(
-                    if (isTime) "s after apogee"
-                    else "${UnitFormatter.altitudeUnit(units)} on descent",
+                    when (mode) {
+                        PyroTriggerRule.MODE_TIME_AFTER_APOGEE -> "s after apogee"
+                        PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "s after launch"
+                        PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "s after burnout"
+                        else -> "${UnitFormatter.altitudeUnit(units)} on descent"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Caption(
-                if (isTime) "Fires this many seconds after apogee is detected."
-                else "Fires when the rocket descends through this altitude (AGL).",
-            )
+            // The help and the range read as one caption (owner, 2026-12-06),
+            // as on iOS.
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Caption(PyroTriggerRule.triggerHelp(mode, untilTiltOn))
+                // #1775: red, and the pyro config held back (the syncer's PYRO
+                // push), while this channel's saved trigger is one the rocket
+                // refuses: a channel switched to altitude before its value is set,
+                // or a value typed outside the range.
+                Text(
+                    PyroTriggerRule.rangeText(mode, imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsValue(mode, value)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+            }
+            if (ascent) {
+                // The two tilt limits, whole degrees. An entry that is not
+                // one stores nothing, and one the rocket refuses is stored
+                // and shown red, as the delay is (#1775): the syncer's PYRO
+                // push sends nothing until both pass.
+                // 1. Since launch, latched: one moment past it after launch
+                //    and the channel never fires that flight. Its range
+                //    starts at the tilt when it fires, as entered.
+                NumField(
+                    "Max tilt since launch (°)", maxTiltEverDeg.toString(), Modifier.fillMaxWidth(),
+                    keyboard = KeyboardType.Number,
+                ) { s ->
+                    PyroTriggerRule.tiltEntry(s)?.let(onTiltEver)
+                }
+                Text(
+                    PyroTriggerRule.tiltEverRangeText(maxTiltDeg),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsTiltEver(maxTiltEverDeg, maxTiltDeg)) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                // 2. When it fires: read when the delay runs out (and while
+                //    the channel waits its turn); over it then, the channel
+                //    never fires that flight.
+                NumField(
+                    "Max tilt when it fires (°)", maxTiltDeg.toString(), Modifier.fillMaxWidth(),
+                    keyboard = KeyboardType.Number,
+                ) { s ->
+                    PyroTriggerRule.tiltEntry(s)?.let(onTilt)
+                }
+                Text(
+                    PyroTriggerRule.tiltRangeText(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsTilt(maxTiltDeg)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                // 3, 4. The floors, read when the delay runs out. Stored in
+                // meters and m/s, shown in whole display units; NumField
+                // commits only changed text, so a value left as loaded keeps
+                // the stored one (15 m shown as 49 ft stays 15 m).
+                NumField(
+                    "Min height above pad (${if (imperial) "ft" else "m"})",
+                    PyroTriggerRule.minHeightText(minHeightM, imperial), Modifier.fillMaxWidth(),
+                ) { s ->
+                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinHeight)
+                }
+                Text(
+                    PyroTriggerRule.minHeightRangeText(imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsMinHeight(minHeightM)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                NumField(
+                    "Min climb rate (${if (imperial) "ft/s" else "m/s"})",
+                    PyroTriggerRule.minClimbText(minClimbMps, imperial), Modifier.fillMaxWidth(),
+                ) { s ->
+                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinClimb)
+                }
+                Text(
+                    PyroTriggerRule.minClimbRangeText(imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsMinClimb(minClimbMps)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                // 5. Delay until predicted tilt, off by default: the delay
+                //    becomes the earliest it fires, and from then it waits
+                //    for the predicted tilt, or the max delay. Its two
+                //    fields show only while it is on, and are kept while it
+                //    is off. Each is stored as entered and shown red when
+                //    the rocket refuses it, as the fields above are.
+                ToggleRow("Delay until predicted tilt", untilTiltOn, onChange = onUntilOn)
+                if (untilTiltOn) {
+                    NumField(
+                        "Predicted tilt (°)", untilTiltDeg.toString(), Modifier.fillMaxWidth(),
+                        keyboard = KeyboardType.Number,
+                    ) { s ->
+                        PyroTriggerRule.tiltEntry(s)?.let(onUntilTilt)
+                    }
+                    // The help and the range read as one caption (owner,
+                    // 2026-12-06), as on iOS.
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Caption(PyroTriggerRule.UNTIL_TILT_CAPTION)
+                        // Up to the tilt when it fires, as entered.
+                        Text(
+                            PyroTriggerRule.untilTiltRangeText(maxTiltDeg),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (PyroTriggerRule.acceptsUntilTilt(untilTiltDeg, maxTiltDeg)) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                    // Shown and entered as the Delay is, on the Delay's clock.
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NumField(
+                            "Max delay", String.format(Locale.ROOT, "%.2f", untilMaxDelayS), Modifier.weight(1f),
+                        ) { s ->
+                            PyroTriggerRule.entry(s)?.let(onUntilMax)
+                        }
+                        Text(
+                            if (mode == PyroTriggerRule.MODE_TIME_AFTER_LAUNCH) "s after launch" else "s after burnout",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Caption(PyroTriggerRule.UNTIL_MAX_DELAY_CAPTION)
+                        Text(
+                            PyroTriggerRule.untilMaxDelayRangeText(value),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (PyroTriggerRule.acceptsUntilMaxDelay(untilMaxDelayS, value)) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                }
+                Caption(PyroTriggerRule.ASCENT_EXPLANATION)
+            }
         }
         session?.let { PyroTestControls(it, channel, onTestFire) }
     }
@@ -1892,30 +2410,25 @@ private val IMU_RATE_CHOICES: List<Pair<String, Int>> = listOf(
 /** iOS `SettingsView.imuRateFooter`. */
 private fun imuRateCaption(rate: Int, maxHz: Int?, gnssLogHoldsImuAt4k: Boolean = false): String {
     // The mosaic-G5's detailed GNSS log is what holds this rocket at 4k.
-    val gnssHint = if (gnssLogHoldsImuAt4k) " The 8k rates need GNSS Logging set to Reduced (below)." else ""
+    val gnssHint = if (gnssLogHoldsImuAt4k) " The 8k rates need GNSS Logging set to Reduced." else ""
     if (maxHz != null && RocketProfile.imuRatePeakHz(rate) > maxHz) {
         return "This rocket logs at up to $maxHz Hz. It keeps its current rate until you " +
-            "pick one it can fly." + gnssHint
+            "pick a supported one." + gnssHint
     }
     if (gnssHint.isNotEmpty()) {
-        return "With the mosaic-G5 logging its detailed GNSS data, this rocket logs at up to 4k." + gnssHint
+        return "With detailed GNSS logging, this rocket logs at up to 4k." + gnssHint
     }
     return when (rate) {
         RocketProfile.IMU_RATE_DYNAMIC ->
-            "Logs at 4k (3840 Hz) from the pad through boost and coast, then drops " +
-                "to 1k (960 Hz) once the rocket detects its recovery deployment — " +
-                "full shock and vibration detail where it matters, without filling " +
-                "the log under canopy."
+            "Logs at 4k (3840 Hz) through boost and coast, then 1k (960 Hz) once " +
+                "recovery deploys, so the log doesn’t fill under canopy."
         RocketProfile.IMU_RATE_DYNAMIC_8K ->
-            "Logs at 8k (7680 Hz) from the pad through boost and coast, then drops " +
-                "to 1k (960 Hz) once the rocket detects its recovery deployment. Twice " +
-                "the detail of 4k Dynamic through boost, and twice the log it fills " +
-                "until deployment."
+            "Logs at 8k (7680 Hz) through boost and coast, then 1k (960 Hz) once " +
+                "recovery deploys. Fills the log twice as fast as 4k Dynamic until recovery deployment."
         else ->
-            "Samples logged per second from the IMU (actual: 960 / 1920 / 3840 / 7680 " +
-                "Hz). Higher rates capture faster shock and vibration detail; the control " +
-                "loop is unaffected. 8k fills the log twice as fast as 4k. Applies on the " +
-                "pad — never mid-flight."
+            "IMU samples logged per second (960, 1920, 3840 or 7680 Hz). Higher rates " +
+                "catch more shock and vibration and fill the log faster; control is " +
+                "unaffected. Applies on the pad, never mid-flight."
     }
 }
 
@@ -1934,6 +2447,7 @@ private fun GnssLogSection(
     haveConfig: Boolean,
     reported: Int?,
     receiver: String?,
+    reaches8k: Boolean,
     inflight: Boolean,
     onSelect: (Int) -> Unit,
 ) {
@@ -1941,7 +2455,7 @@ private fun GnssLogSection(
         GatedControls(enabled = !connected || (reported != null && !inflight)) {
             SegmentedPicker(listOf("Detailed", "Reduced"), setting.coerceIn(0, 1), onSelect)
         }
-        Caption(gnssLogCaption(setting, connected, haveConfig, reported, receiver, inflight))
+        Caption(gnssLogCaption(setting, connected, haveConfig, reported, receiver, reaches8k, inflight))
     }
 }
 
@@ -1952,33 +2466,68 @@ private fun gnssLogCaption(
     haveConfig: Boolean,
     reported: Int?,
     receiver: String?,
+    reaches8k: Boolean,
     inflight: Boolean,
 ): String {
     if (connected) {
         if (inflight) return "Locked while the rocket is flying."
         if (haveConfig && reported == null) {
-            return "This rocket’s firmware doesn’t have this setting. Update it to use this."
+            return "Update this rocket’s firmware to use this setting."
         }
     }
-    var text = if (setting == RocketProfile.GNSS_LOG_REDUCED) {
-        "Reduced: logs the mosaic-G5’s position 20 times a second and its raw measurements " +
-            "once a second, which leaves room for the 8k IMU rates."
-    } else {
-        "Detailed: logs all of the mosaic-G5’s data, raw measurements included, 20 times a " +
-            "second. That fills the log about as fast as the IMU at 4k, so the IMU logs at up to 4k."
+    return gnssLogModesCaption(receiver, setting, reaches8k)
+}
+
+/**
+ * GNSS Logging's caption: for a receiver whose raw data the setting thins
+ * (the mosaic-G5, and the PX1105R / the Beetle's PX100), the IMU limit the
+ * selected setting gives first (user 2026-11-30: Detailed holds the IMU at
+ * 4k, Reduced allows the board's 8k), then what Detailed and Reduced mean.
+ * The GNSS board holds the IMU at 4k whatever the setting (firmware
+ * imuRateMaxForGnss, gnss_log_policy.h). iOS twin: GnssLogCopy.caption.
+ */
+/**
+ * IMU Mounting's captions. Fin clocking only matters where there are fins to
+ * line up (AppFeatures.finControl); the Beetle has none (user 2026-11-30), so
+ * it sets the nose axis alone. iOS twin: MountingCopy.caption.
+ */
+internal fun mountingCaption(manual: Boolean, finControl: Boolean): String = when {
+    manual && finControl ->
+        "Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance."
+    manual -> "Set the board axis that points to the nose."
+    finControl ->
+        "Finds the nose axis from gravity on the pad. It can’t find fin clocking, so don’t use it for roll control or guidance."
+    else -> "Finds the nose axis from gravity on the pad."
+}
+
+/**
+ * GNSS Logging is hidden for a u-blox (user 2026-11-30): it sends no raw data,
+ * so the setting changes nothing. An unknown receiver shows it. iOS twin:
+ * GnssLogCopy.showsSection.
+ */
+internal fun gnssLogSectionShown(receiver: String?): Boolean = receiver != "u-blox"
+
+internal fun gnssLogModesCaption(receiver: String?, setting: Int, reaches8k: Boolean): String {
+    val modes = "Detailed logs all of the receiver’s data. Reduced logs its raw measurements once a second."
+    return when {
+        receiver == "mosaic-G5" || receiver == "PX1105R" ->
+            if (setting == RocketProfile.GNSS_LOG_REDUCED) {
+                (if (reaches8k) "Reduced GNSS logging allows IMU logging rate up to 8k. " else "") + modes
+            } else {
+                "Detailed GNSS logging limits IMU logging rate to 4k. $modes"
+            }
+        receiver == "gnss-sdr-dev" ->
+            "This receiver limits IMU logging rate to 4k. $modes It logs the same either way."
+        !receiver.isNullOrEmpty() -> "$modes This receiver logs the same either way."
+        else -> "$modes With a mosaic-G5 or PX100, Detailed limits IMU logging rate to 4k."
     }
-    text += " The receiver’s own microSD card keeps all of its data either way."
-    if (connected && receiver != null && receiver != "mosaic-G5") {
-        text = "This rocket’s receiver is the $receiver, not a Septentrio mosaic-G5, so this " +
-            "changes nothing on it. " + text
-    }
-    return text
 }
 
 /**
  * GNSS antenna offset, cmd 81 (iOS General-tab "GNSS Antenna Offset"
  * section): where the GNSS antenna sits relative to the flight computer's
- * IMU, in the board's own axes, for the mosaic-G5's navigation filter.
+ * IMU, in the board's own axes, for the raw-GNSS navigation filter (a
+ * mosaic-G5, a PX1105R / PX100 or the GNSS board).
  * Unknown is sent at once; Measured only opens the three fields, empty on an
  * Unknown profile, and the offset goes out when they are committed (blur /
  * Done) with all three valid — zeros sent on the switch would tell the
@@ -2126,32 +2675,53 @@ internal fun antennaOffsetCaption(
     inflight: Boolean,
 ): String {
     var text = if (measuredShown) {
-        "From the flight computer’s IMU chip to the center of the GNSS antenna, along the " +
-            "board’s own X, Y and Z axes (Z out of the component side), in millimeters. Within " +
-            "2 to 3 cm is enough. Board axes: +X points forward (to the nose when the board is " +
-            "mounted nose-forward), +Y to the left, +Z up out of the component side."
+        "From the flight computer’s IMU chip to the center of the GNSS antenna, in mm along " +
+            "the board’s axes: +X forward, +Y left, +Z out of the component side. Within 2–3 cm " +
+            "is enough."
     } else {
         "Unknown (the default): the flight computer allows for a GNSS antenna up to 30 cm from " +
-            "its IMU. If you have measured where the antenna sits, choose Measured: the " +
-            "navigation filter then models it, which sharpens the attitude while the rocket " +
-            "turns fast, as when the drogue opens."
+            "its IMU. Measuring it sharpens attitude while the rocket turns fast, as when the " +
+            "drogue opens."
     }
     if (!connected) return text
     if (inflight) return "$text Locked while the rocket is flying."
     if (!haveConfig) return text
-    if (reported == null) return "$text This rocket’s firmware has no antenna offset setting."
+    if (reported == null) return "$text Update this rocket’s firmware to use this setting."
+    val note = antennaOffsetReceiverNote(receiver)
     text += when {
         measuredShown && !profile.known -> " Not sent yet: enter all three, then tap Done."
-        reported == profile && reportedByFlightComputer -> " In use by the flight computer."
+        reported == profile && reportedByFlightComputer ->
+            if (note == null) " In use by the flight computer." else " Held by the flight computer."
         reported == profile -> " Sent to the rocket; the flight computer has not reported it yet."
         reportedByFlightComputer -> " The flight computer reports ${reported.label}."
         else -> " The out computer holds ${reported.label}; the flight computer has not reported it yet."
     }
-    if (receiver != null && receiver != "mosaic-G5") {
-        text += " Only the mosaic-G5’s navigation filter uses it; the rocket keeps it for when one does."
-    }
+    note?.let { text += it }
     return text
 }
+
+/** The receivers whose flight filter ignores the offset (see [antennaOffsetReceiverNote]). */
+internal val ANTENNA_UNUSED_RECEIVERS = setOf("u-blox", "LC86G")
+
+/**
+ * iOS `AntennaOffsetCopy.receiverNote`: the raw-GNSS navigation filter takes
+ * the offset, and it flies with a mosaic-G5, a PX1105R / PX100 or the GNSS
+ * board; the filter that flies with a u-blox (GpsInsEKF) or the retired
+ * Beetle V1's LC86G ignores it. It said only the mosaic-G5's used it, and the
+ * V10 board's out computer now names a PX1105R carrier (#1797). A name this
+ * app does not know gets no note: never a guess that the offset is unused.
+ * The name cannot tell an image built without the raw filter (the plain auto
+ * image, which flies GpsInsEKF on a mosaic-G5 and nothing on the GNSS board):
+ * there the offset is kept but not used, and no note says so. Null where the
+ * offset is used or the receiver is not known.
+ */
+internal fun antennaOffsetReceiverNote(receiver: String?): String? =
+    if (receiver in ANTENNA_UNUSED_RECEIVERS) {
+        " This receiver’s navigation filter does not use it; the rocket keeps it for a mosaic-G5, PX100 or " +
+            "GNSS board."
+    } else {
+        null
+    }
 
 /**
  * iOS segmented Picker analog: evenly-split single-select chips.  Labels

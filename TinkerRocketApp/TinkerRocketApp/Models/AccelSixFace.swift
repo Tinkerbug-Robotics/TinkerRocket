@@ -161,7 +161,7 @@ nonisolated enum AccelSixFace {
 
     /// Degrees: under auto-exact, a still reading further than this from
     /// rocket +X is a board the flight computer has not re-read yet -- it
-    /// re-reads after 2 s still (its ORIENT_ACCEPT_TOL_DEG), and until then
+    /// re-reads after 2 s still (its OrientAuto::kAcceptDeg), and until then
     /// the code beside the reading still names the face the board was on.
     static let exactSettledDeg = 5.0
 
@@ -1230,7 +1230,7 @@ nonisolated extension AccelCalStatus.HighG {
 
     var sourceText: String {
         switch source {
-        case .padCal?: return "measured by the pad calibration"
+        case .padCal?: return "measured by the gyro calibration"
         case .sixFaces?: return "from the six faces"
         case .none?, nil: return "source not recorded"
         }

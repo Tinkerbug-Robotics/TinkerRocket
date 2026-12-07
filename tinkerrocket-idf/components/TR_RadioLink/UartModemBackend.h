@@ -23,7 +23,13 @@
 //   can't-retune-mid-TX rule), otherwise fire-and-forget HOP_FREQ.
 // - A modem BOOT message (daughterboard rebooted/power-cycled) clears the
 //   in-flight slot and triggers an automatic config re-push.
+// - #1709: the BOOT is one unacknowledged frame, so every 2 s STATUS reply is
+//   judged too (modem_status_watch.h): a reboot whose BOOT was lost is handled
+//   as the BOOT would have been, a modem off the host's frequency or SF gets
+//   the config re-pushed, and one silent for 5 polls is power-cycled through
+//   the re-attach.
 #include "modem_rail_sequence.h"
+#include "modem_status_watch.h"
 
 class UartModemBackend final : public IRadioLink
 {
@@ -127,6 +133,13 @@ private:
     void onFrame(uint8_t type, const uint8_t* payload, size_t len);
     bool pushConfig(float freq_mhz, uint8_t sf, float bw_khz, uint8_t cr,
                     int8_t tx_power, bool start_rx, uint32_t ack_timeout_ms);
+    // The modem's queue is empty and its radio is on boot defaults: drop the
+    // in-flight TX, fail a scan, and queue the durable re-push.  A BOOT, or a
+    // reboot the status watch caught (#1709).
+    void onModemRebooted();
+    // #1709: a modem silent for kMissedPollsToCycle polls.  Drops the rail and
+    // hands over to the re-attach, as a failed begin() does.
+    void powerCycleSilentModem(uint32_t now_ms);
     bool waitTxIdle(uint32_t timeout_ms);
 
     TR_UART_Link link_;
@@ -164,6 +177,12 @@ private:
 
     // STATUS ack tracking for reconfigure()
     uint32_t status_rx_count_ = 0;
+    // pushConfig() is waiting for its ack: a STATUS now is that ack, judged
+    // there, not by the status watch.
+    bool in_push_ = false;
+    // #1709: the 2 s STATUS poll's verdicts (modem_status_watch.h).
+    modem_status_watch::State status_watch_{};
+    bool silent_no_act_logged_ = false;   // no power pin: say so once
 
     // BOOT config re-push deferred out of the frame handler (see onFrame).
     // Durable: stays set until a pushConfig() succeeds; send() refuses while

@@ -10,8 +10,8 @@
 // is still there for the epochs that straddle an update. Pure and
 // host-compilable (tests_cpp/test_gnss_raw.cpp).
 //
-// The pool's size is a build's (TR_EPH_CAPACITY): 64 by default, the
-// Beetle's. The mosaic-G5 build takes 128, set project-wide: that receiver
+// The pool's size is a build's (TR_EPH_CAPACITY): 64 by default, the Beetle
+// V1's. The mosaic-G5 build takes 128, set project-wide: that receiver
 // sends the navigation data of every GPS, Galileo and BeiDou satellite it
 // tracks, ~50 different ones over a 2-4 h pad wait, and two each of them is
 // ~100 (tests_cpp/test_eph_store_pad_wait.cpp).
@@ -29,7 +29,7 @@ class EphemerisStore
 {
 public:
     // No default #define of TR_EPH_CAPACITY: a build that does not set it
-    // sees no macro it did not see before (tools/m1_identity.sh diffs them).
+    // sees no macro it did not see before.
 #ifdef TR_EPH_CAPACITY
     static constexpr size_t kCapacity = TR_EPH_CAPACITY;
 #else
@@ -51,16 +51,44 @@ public:
     EphemerisStore() { clear(); }
     void clear();
 
-    // File a decoded ephemeris. A repeat of one held (same IODE and toe) is
-    // ignored; a third for a satellite replaces its oldest; with the pool full,
-    // the ephemeris whose toe is furthest from this one's goes. True if it was new.
+    // File a decoded ephemeris. A copy of one held (same IODE and toe) gives
+    // only its health and accuracy (ura): the latest copy's are taken, the
+    // first copy's orbit and clock kept (#1791: a satellite flagged unhealthy
+    // within an issue was fused until its next one, and one cleared stayed
+    // refused); a third for a satellite replaces its oldest; with the pool
+    // full, the ephemeris whose toe is furthest from this one's goes. True if
+    // it was new, or changed a held one's health or accuracy.
     bool add(const gps_eph_t& e);
 
     // The ephemeris to place sys/prn by at time t (s of week in that system's
     // own time, as gnss/eph.h takes it): the one with toe nearest t, if within
-    // kMaxAgeS of it and healthy; nullptr otherwise. Nearest within 2 h is the
+    // kMaxAgeS of it and healthy, and no later issue held for the satellite is
+    // flagged (#1791: the later one is what it broadcasts now); nullptr
+    // otherwise. Nearest within 2 h is the
     // bench prototype's rule (gnss/sim/tinkerrocket_gnss/gnss_raw.py, pick).
     const gps_eph_t* select(int sys, int prn, double t) const;
+
+    // #1792: drop every ephemeris pred is true of; how many went.
+    template <class Pred>
+    size_t removeIf(Pred pred)
+    {
+        size_t gone = 0;
+        for (size_t i = 0; i < used_;)
+        {
+            if (pred(static_cast<const gps_eph_t&>(pool_[i])))
+            {
+                pool_[i] = pool_[used_ - 1];
+                pool_[used_ - 1] = gps_eph_t{};
+                --used_;
+                ++gone;
+            }
+            else
+            {
+                ++i;
+            }
+        }
+        return gone;
+    }
 
     // Satellites of one system (gnss_sys_t) with at least one ephemeris held.
     int satellites(int sys) const;

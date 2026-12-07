@@ -362,6 +362,39 @@ class TelemetryDataTest {
         assertEquals(TelemetryData.FlightReadiness.UNKNOWN, t.flightReadiness)
     }
 
+    /**
+     * #1766: readiness is judged on the sensors only on the pad (READY,
+     * PRELAUNCH, or no state received yet). LANDED says how to re-arm (a
+     * sim's: its Stop; a real flight's: a power-cycle), INFLIGHT is "In
+     * flight", and anything else -- a state the firmware could not name
+     * included -- is "Do not fly", whatever the sensors say.
+     */
+    @Test
+    fun `readiness off the pad is do not fly`() {
+        val allOk = pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK)
+        fun at(st: String, h: Int = allOk, fs: Int = 0) = decodeOk("""{"h":$h,"st":"$st","fs":$fs}""")
+        assertEquals(TelemetryData.FlightReadiness.READY, at("READY").flightReadiness)
+        assertEquals(TelemetryData.FlightReadiness.READY, at("PRELAUNCH").flightReadiness)
+        assertEquals(TelemetryData.FlightReadiness.READY, decodeHealth(allOk).flightReadiness)   // no state received
+        assertEquals(TelemetryData.FlightReadiness.NOT_READY, at("UNKNOWN").flightReadiness)     // received: not named
+        val landed = at("LANDED").flightReadiness
+        assertEquals(TelemetryData.FlightReadiness.LANDED, landed)
+        assertTrue(landed.label.startsWith("Do not fly") && landed.label.contains("power-cycle"))
+        val sim = at("LANDED", fs = 0x100).flightReadiness                                     // NSF_SIM_ACTIVE
+        assertEquals(TelemetryData.FlightReadiness.LANDED_SIM, sim)
+        assertTrue(sim.label.startsWith("Do not fly") && sim.label.contains("Stop"))
+        assertEquals(TelemetryData.FlightReadiness.IN_FLIGHT, at("INFLIGHT").flightReadiness)
+        for (st in listOf("INITIALIZATION", "INIT", "MAG_CAL", "SOMETHING_NEW")) {
+            assertEquals(TelemetryData.FlightReadiness.NOT_READY, at(st).flightReadiness, st)
+        }
+        // the state is read before the sensors: LANDED with a hard fault is LANDED
+        val bad = pack(baro = SH.BAD, imu = SH.OK, ekf = SH.OK, gnss = SH.OK, batt = SH.OK)
+        assertEquals(TelemetryData.FlightReadiness.LANDED, at("LANDED", h = bad).flightReadiness)
+        // a hard fault on the pad is still red, and no scorecard still waits
+        assertEquals(TelemetryData.FlightReadiness.NOT_READY, at("READY", h = bad).flightReadiness)
+        assertEquals(TelemetryData.FlightReadiness.UNKNOWN, decodeOk("""{"st":"LANDED"}""").flightReadiness)
+    }
+
     @Test
     fun `readiness all OK is ready`() {
         val t = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK))
@@ -420,6 +453,199 @@ class TelemetryDataTest {
         val t = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.BAD, gnss = SH.OK, batt = SH.OK))
         assertEquals(SH.BAD, t.magHealth)
         assertEquals(TelemetryData.FlightReadiness.READY, t.flightReadiness)
+    }
+
+    // ── GNSS board IMU ("gi") ─────────────────────────────────────────────
+
+    /** "h" plus an optional "gi"; null leaves the key out, as older firmware and a v5 rocket or BS do. */
+    private fun decodeHealth(health: Int, gi: String?): TelemetryData =
+        decodeOk(if (gi == null) """{"h":$health}""" else """{"h":$health,"gi":$gi}""")
+
+    @Test
+    fun `gnss imu key decodes and absent or unknown is NA`() {
+        // A plain integer with the SensorHealth values, not a bitfield.
+        val absent = decodeHealth(1, null)
+        assertNull(absent.gnssImuState)
+        assertEquals(SH.NA, absent.gnssImuHealth)
+        assertEquals(SH.NA, decodeHealth(1, "0").gnssImuHealth)
+        assertEquals(SH.OK, decodeHealth(1, "1").gnssImuHealth)
+        assertEquals(SH.DEGRADED, decodeHealth(1, "2").gnssImuHealth)
+        assertEquals(SH.BAD, decodeHealth(1, "3").gnssImuHealth)
+        assertEquals(3, decodeHealth(1, "3").gnssImuState)
+        // Out of range reads as NA (hidden), not as a state it isn't.
+        assertEquals(SH.NA, decodeHealth(1, "4").gnssImuHealth)
+        assertEquals(SH.NA, decodeHealth(1, "-1").gnssImuHealth)
+        // #571 tolerance: a float or string on the wire still decodes, and
+        // never costs the rest of the frame.
+        assertEquals(SH.DEGRADED, decodeHealth(1, "2.0").gnssImuHealth)
+        val str = decodeHealth(1, "\"1\"")
+        assertEquals(SH.OK, str.gnssImuHealth)
+        assertEquals(SH.OK, str.baroHealth)
+        // "gi" lives outside "h": it must not leak into any bitfield item.
+        val giOnly = decodeHealth(0, "3")
+        assertEquals(0, giOnly.sensorHealth)
+        assertEquals(SH.NA, giOnly.magHealth)
+        assertFalse(giOnly.hasSensorHealth)
+    }
+
+    @Test
+    fun `gnss imu row appears only when present and not 0`() {
+        val h = pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK)
+        for (gi in listOf(null, "0")) {
+            val t = decodeHealth(h, gi)
+            assertFalse(t.sensorHealthRows.any { it.name == "GNSS IMU" }, "gi ${gi ?: "absent"}")
+            assertEquals(7, t.sensorHealthRows.size)              // 6 core + Storage
+        }
+        val expected = listOf(
+            Triple("1", SH.OK, "The GNSS board's IMU is fully aiding its tracking loops."),
+            Triple(
+                "2", SH.DEGRADED,
+                "The GNSS board's IMU is not fully aiding: it aids the vertical only" +
+                    " until it knows its heading (the six-face calibration with the GNSS board" +
+                    " on J1 gives it one; run it again if the board was moved), or its IMU is off in the board's settings.",
+            ),
+            Triple(
+                "3", SH.BAD,
+                "The GNSS board stopped using its IMU: its at-rest check failed" +
+                    " or its samples stopped.",
+            ),
+        )
+        for ((gi, state, detail) in expected) {
+            val t = decodeHealth(h, gi)
+            // Right after Mag, its advisory sibling.
+            assertEquals(
+                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+                t.sensorHealthRows.map { it.name },
+            )
+            val row = t.sensorHealthRows.single { it.name == "GNSS IMU" }
+            assertEquals(state, row.state)
+            assertEquals(detail, row.detail)
+        }
+        // The other rows carry no line of their own.
+        assertTrue(decodeHealth(h, "1").sensorHealthRows.filter { it.name != "GNSS IMU" }.all { it.detail == null })
+        assertNull(gnssImuHealthDetail(SH.NA))
+    }
+
+    @Test
+    fun `gnss imu never changes the go no-go verdict`() {
+        // Advisory only, like Mag: no "gi" value moves any of the four outcomes.
+        val cases = listOf(
+            pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK) to
+                TelemetryData.FlightReadiness.READY,
+            pack(baro = SH.OK, imu = SH.OK, ekf = SH.DEGRADED, mag = SH.OK, gnss = SH.OK, batt = SH.OK) to
+                TelemetryData.FlightReadiness.CAUTION,
+            pack(baro = SH.OK, imu = SH.BAD, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK) to
+                TelemetryData.FlightReadiness.NOT_READY,
+            0 to TelemetryData.FlightReadiness.UNKNOWN,
+        )
+        for ((h, verdict) in cases) {
+            for (gi in listOf(null, "0", "1", "2", "3", "4")) {
+                assertEquals(verdict, decodeHealth(h, gi).flightReadiness, "h $h, gi ${gi ?: "absent"}")
+            }
+        }
+    }
+
+    // ── AUTO mounting confirmed on the pad ("mo", #1755) ─────────────────
+
+    /**
+     * "h" plus optional "gi" and "mo"; null leaves a key out, as older firmware,
+     * a manual code, a rocket off the pad and an older base station do.
+     */
+    private fun decodeMount(health: Int, mo: String?, gi: String? = null): TelemetryData {
+        val giPart = if (gi == null) "" else ""","gi":$gi"""
+        val moPart = if (mo == null) "" else ""","mo":$mo"""
+        return decodeOk("""{"h":$health$giPart$moPart}""")
+    }
+
+    private val mountOkDetail =
+        "The board found which way its nose points from a still moment on the pad in the last 30 s."
+    private val mountDegradedDetail =
+        "The AUTO mounting has not been confirmed by a still moment on the pad in the last 30 s:" +
+            " let the rocket sit still on the rail, or set a manual mounting code."
+
+    @Test
+    fun `mount key decodes and absent or unknown is NA`() {
+        // A plain integer with the SensorHealth values, not a bitfield.
+        val absent = decodeMount(1, null)
+        assertNull(absent.mountState)
+        assertEquals(SH.NA, absent.mountHealth)
+        assertEquals(SH.NA, decodeMount(1, "0").mountHealth)
+        assertEquals(SH.OK, decodeMount(1, "1").mountHealth)
+        assertEquals(SH.DEGRADED, decodeMount(1, "2").mountHealth)
+        assertEquals(2, decodeMount(1, "2").mountState)
+        // Out of range reads as NA (hidden), not as a state it isn't.
+        assertEquals(SH.NA, decodeMount(1, "4").mountHealth)
+        assertEquals(SH.NA, decodeMount(1, "-1").mountHealth)
+        // #571 tolerance: a float or string on the wire still decodes, and
+        // never costs the rest of the frame.
+        assertEquals(SH.DEGRADED, decodeMount(1, "2.0").mountHealth)
+        val str = decodeMount(1, "\"1\"")
+        assertEquals(SH.OK, str.mountHealth)
+        assertEquals(SH.OK, str.baroHealth)
+        // "mo" lives outside "h" and apart from "gi": neither leaks into the other.
+        val both = decodeMount(0, "1", gi = "3")
+        assertEquals(0, both.sensorHealth)
+        assertEquals(SH.BAD, both.gnssImuHealth)
+        assertEquals(SH.OK, both.mountHealth)
+        assertFalse(both.hasSensorHealth)
+        assertEquals(SH.NA, decodeMount(1, null, gi = "2").mountHealth)
+        assertEquals(SH.NA, decodeMount(1, "2").gnssImuHealth)
+    }
+
+    @Test
+    fun `mount row appears only when present and not 0`() {
+        val h = pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK)
+        for (mo in listOf(null, "0")) {
+            val t = decodeMount(h, mo)
+            assertFalse(t.sensorHealthRows.any { it.name == "Mounting" }, "mo ${mo ?: "absent"}")
+            assertEquals(7, t.sensorHealthRows.size)              // 6 core + Storage
+        }
+        for ((mo, state, detail) in listOf(
+            Triple("1", SH.OK, mountOkDetail),
+            Triple("2", SH.DEGRADED, mountDegradedDetail),
+        )) {
+            val t = decodeMount(h, mo)
+            // After the GNSS board's IMU, before Storage.
+            assertEquals(
+                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Mounting", "Storage"),
+                t.sensorHealthRows.map { it.name },
+            )
+            val row = t.sensorHealthRows.single { it.name == "Mounting" }
+            assertEquals(state, row.state)
+            assertEquals(detail, row.detail)
+            assertEquals(
+                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting", "Storage"),
+                decodeMount(h, mo, gi = "1").sensorHealthRows.map { it.name },
+            )
+        }
+        assertEquals(mountOkDetail, mountHealthDetail(SH.OK))
+        assertEquals(mountDegradedDetail, mountHealthDetail(SH.DEGRADED))
+        assertNull(mountHealthDetail(SH.NA))
+    }
+
+    @Test
+    fun `mount degraded gates green to amber and never red`() {
+        val allOk = pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK)
+        assertEquals(TelemetryData.FlightReadiness.READY, decodeMount(allOk, null).flightReadiness)
+        assertEquals(TelemetryData.FlightReadiness.READY, decodeMount(allOk, "0").flightReadiness)
+        assertEquals(TelemetryData.FlightReadiness.READY, decodeMount(allOk, "1").flightReadiness)
+        assertEquals(TelemetryData.FlightReadiness.CAUTION, decodeMount(allOk, "2").flightReadiness)
+        // An unknown value reads NA: ignored, not amber.
+        assertEquals(TelemetryData.FlightReadiness.READY, decodeMount(allOk, "4").flightReadiness)
+        // Never red: even 3, a state the flight computer does not send, stays amber.
+        assertEquals(TelemetryData.FlightReadiness.CAUTION, decodeMount(allOk, "3").flightReadiness)
+        // It does not lift a verdict either: red stays red, amber stays amber,
+        // and no scorecard stays unknown.
+        val red = pack(baro = SH.OK, imu = SH.BAD, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK)
+        val amber = pack(baro = SH.OK, imu = SH.OK, ekf = SH.DEGRADED, mag = SH.OK, gnss = SH.OK, batt = SH.OK)
+        for (mo in listOf(null, "0", "1", "2", "3")) {
+            val tag = "mo ${mo ?: "absent"}"
+            assertEquals(TelemetryData.FlightReadiness.NOT_READY, decodeMount(red, mo).flightReadiness, tag)
+            assertEquals(TelemetryData.FlightReadiness.CAUTION, decodeMount(amber, mo).flightReadiness, tag)
+            assertEquals(TelemetryData.FlightReadiness.UNKNOWN, decodeMount(0, mo).flightReadiness, tag)
+        }
+        // The GNSS board's IMU stays advisory beside it.
+        assertEquals(TelemetryData.FlightReadiness.READY, decodeMount(allOk, "1", gi = "3").flightReadiness)
     }
 
     @Test
@@ -852,20 +1078,20 @@ class TelemetryDataTest {
         assertEquals(1, one.pyroFaultTrips)
         assertEquals(34.2f, one.pyroFaultPeakA!!, 0.001f)
         assertEquals(
-            "Pyro fault-current trip — pack 34.2 A, arm consent dropped 250 ms." +
-                " Shorted e-match or harness: that channel likely did not fire. Inspect before flying.",
+            "Pyro fault-current trip — pack 34.2 A." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
             one.pyroFaultAdvisoryText,
         )
         // 40.9 is the INA230's ceiling: say clipped, not a measurement.
         assertEquals(
-            "Pyro fault-current trip ×3 — pack ≥ 40.9 A (clipped), arm consent dropped 250 ms." +
-                " Shorted e-match or harness: that channel likely did not fire. Inspect before flying.",
+            "Pyro fault-current trip ×3 — pack ≥ 40.9 A (clipped)." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
             decodeOk("""{"pft":3,"pfa":40.9}""").pyroFaultAdvisoryText,
         )
         // "pft" as a float, no "pfa": the flexInt tolerance, and no amps clause.
         assertEquals(
-            "Pyro fault-current trip ×2, arm consent dropped 250 ms." +
-                " Shorted e-match or harness: that channel likely did not fire. Inspect before flying.",
+            "Pyro fault-current trip ×2." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
             decodeOk("""{"pft":2.0}""").pyroFaultAdvisoryText,
         )
         // A zero count is no trip.
@@ -875,13 +1101,15 @@ class TelemetryDataTest {
     @Test
     fun pyroFault_overlapAdvisoryOnlyAboveTwo() {
         assertEquals(
-            "Pyro config fires 3 channels at once (~34 A) — over the 30 A fault trip," +
-                " which would cut them mid-pulse. Stagger the triggers.",
+            "3 pyro channels fire at once (~34 A), over the 30 A fault trip," +
+                " so some may not fire. Stagger deployment triggers." +
+                " Never stagger an air start: light no more than two igniters at once.",
             decodeOk("""{"pfo":3}""").pyroOverlapAdvisoryText,
         )
         assertEquals(
-            "Pyro config fires 4 channels at once (~43 A) — over the 30 A fault trip," +
-                " which would cut them mid-pulse. Stagger the triggers.",
+            "4 pyro channels fire at once (~43 A), over the 30 A fault trip," +
+                " so some may not fire. Stagger deployment triggers." +
+                " Never stagger an air start: light no more than two igniters at once.",
             decodeOk("""{"pfo":4}""").pyroOverlapAdvisoryText,
         )
         // Two is inside the trip's cover: nothing to say even if it arrives.

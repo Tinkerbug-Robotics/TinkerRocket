@@ -14,7 +14,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,7 +30,11 @@ import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.session.DeviceIdentityPusher
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.NetworkIdentity
+import com.tinkerbug.tinkerrocket.session.RocketPick
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.VALID_ROCKET_IDS
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * #1057: first-launch onboarding — the operator picks a network name before
@@ -63,8 +70,8 @@ fun OnboardingScreen(onContinue: (String) -> Unit) {
         )
         Text("Welcome to TinkerRocket", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Choose a network name for your devices. This keeps your rockets and " +
-                "base stations separate from others at the same field.",
+            "Name your network. It keeps your rockets and base stations separate from " +
+                "others at the field.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -107,6 +114,13 @@ fun OnboardingScreen(onContinue: (String) -> Unit) {
  * Device Manager stays the place to change any of it later, and forgetting a
  * device there makes it "treated as new the next time it connects", which that
  * screen has always promised and could not deliver until now.
+ *
+ * docs/plans/rockets-and-devices.md: a flight computer is also put in a
+ * rocket here — an existing one, or a new one (the default when there are
+ * none), named after the board unless the user names it.  With rockets to
+ * choose from nothing is pre-chosen and Save waits for the user's pick.
+ * Skip puts it in a new rocket named after it.  A board already in a rocket
+ * starts on it and keeps it unless another is chosen.
  */
 @Composable
 fun DeviceProvisioningDialog(
@@ -118,26 +132,55 @@ fun DeviceProvisioningDialog(
     store: KnownDeviceStore,
     pusher: DeviceIdentityPusher?,
     onDone: () -> Unit,
+    rockets: RocketProfileStore? = null,
+    fleetScope: CoroutineScope? = null,
 ) {
     var nameInput by remember(unitId) { mutableStateOf(initialName) }
     var rocketIdInput by remember(unitId) {
         mutableStateOf(if (initialRocketId > 0) initialRocketId.toString() else "1")
     }
     val rocketId = rocketIdInput.toIntOrNull()
+    val rocketList by (
+        rockets?.rockets ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        ).collectAsState()
+    val currentRocket = rockets?.rocketOfBoard(unitId)?.id
+    val choosesRocket = !isBaseStation && rockets != null && fleetScope != null
+    // Never a silent guess: the board's rocket, New rocket when there are
+    // none, otherwise nothing until the user picks (Save waits for it).
+    var rocketChoice by remember(unitId) { mutableStateOf(RocketPick.default(currentRocket, rocketList.size)) }
+    var newRocketName by remember(unitId) { mutableStateOf(initialName) }
+    var newRocketNameEdited by remember(unitId) { mutableStateOf(false) }
+
+    fun putInRocket(choice: RocketPick, newName: String, boardName: String) {
+        val st = rockets ?: return
+        val scope = fleetScope ?: return
+        scope.launch {
+            val rid = (choice as? RocketPick.Existing)?.rocketId
+                ?: st.addRocket(newName.ifBlank { boardName }).id
+            st.moveBoard(unitId, rid, boardName)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = { /* deliberate: Skip or Save, so the choice is recorded */ },
         title = { Text("Set up this device") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    "This is the first time this device has connected. Give it a name " +
-                        "and add it to your network so it stays with your fleet.",
+                    "First connection. Name this device and add it to your network.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
                     value = nameInput,
-                    onValueChange = { nameInput = it },
+                    onValueChange = {
+                        nameInput = it
+                        // The new rocket is named after the board until named itself.
+                        if (!newRocketNameEdited) newRocketName = it
+                    },
                     singleLine = true,
                     label = { Text("Name") },
                 )
@@ -150,12 +193,28 @@ fun DeviceProvisioningDialog(
                         // #1650: cmd 42 refuses 0 and 255 without a word,
                         // so 255 here was stored and never taken.
                         isError = rocketId == null || rocketId !in VALID_ROCKET_IDS,
-                        supportingText = { Text("1–254, unique within your network") },
+                        supportingText = { Text("1–254, unique within your network.") },
+                    )
+                }
+                if (choosesRocket) {
+                    Text("Rocket", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "The rocket this board flies in. Its settings are read from the board.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    RocketChoice(
+                        rockets = rocketList,
+                        selected = rocketChoice,
+                        onSelect = { rocketChoice = it },
+                        newName = newRocketName,
+                        onNewName = { newRocketName = it; newRocketNameEdited = true },
+                        current = currentRocket,
                     )
                 }
                 if (appNetworkId > 0) {
                     Text(
-                        "Network ID $appNetworkId will be pushed to this device.",
+                        "Saving puts this device on network ID $appNetworkId.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -164,7 +223,8 @@ fun DeviceProvisioningDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = nameInput.isNotBlank() && (isBaseStation || rocketId in VALID_ROCKET_IDS),
+                enabled = nameInput.isNotBlank() && (isBaseStation || rocketId in VALID_ROCKET_IDS) &&
+                    (!choosesRocket || rocketChoice.isComplete(newRocketName)),
                 onClick = {
                     store.setName(nameInput.trim(), unitId, pusher)
                     // #150: only a real ID is pushed — 0 is the app's "unset"
@@ -172,6 +232,7 @@ fun DeviceProvisioningDialog(
                     if (appNetworkId > 0) store.setNetworkId(appNetworkId, unitId, pusher)
                     if (!isBaseStation) rocketId?.let { store.setRocketId(it, unitId, pusher) }
                     store.markProvisioned(unitId)
+                    rocketChoice?.takeIf { choosesRocket }?.let { putInRocket(it, newRocketName.trim(), nameInput.trim()) }
                     onDone()
                 },
             ) { Text("Save") }
@@ -179,6 +240,8 @@ fun DeviceProvisioningDialog(
         dismissButton = {
             TextButton(onClick = {
                 store.markProvisioned(unitId)
+                // Skip: a new rocket named after the board, unless it is in one.
+                if (choosesRocket && currentRocket == null) putInRocket(RocketPick.New, initialName, initialName)
                 onDone()
             }) { Text("Skip") }
         },

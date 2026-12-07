@@ -163,6 +163,66 @@ final class OTASessionFlowTests: XCTestCase {
         try await waitUntil("verified") { session.state == .verified(newVersion: "v2-new") }
     }
 
+    // MARK: - The reboot reconnect window (owner's rule, 2026-12-04)
+
+    /// The fleet reconnects a dropped board on its own only while an update
+    /// waits for that board's reboot (`BLEFleet.rebootReconnectExpected`).
+    /// The window opens at the reboot of a local flash and closes when the
+    /// run ends.
+    func testAwaitsRebootReconnect_onlyWhileALocalFlashWaitsForItsReboot() async throws {
+        let link = ScriptedLink(firmwareVersion: "v1-old")
+        let box = LinkBox(link)
+        let session = makeSession(box)
+        XCTAssertFalse(session.awaitsRebootReconnect, "idle")
+
+        session.start(data: image(600))
+        try await waitUntil("begin") { link.beginCalls.count == 1 }
+        XCTAssertFalse(session.awaitsRebootReconnect, "a drop mid-begin is a drop")
+        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("finish") { link.finishCount == 1 }
+        XCTAssertFalse(session.awaitsRebootReconnect, "a drop mid-upload is a drop")
+        link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: "v2-new")
+        try await waitUntil("rebooting") { session.state == .rebooting }
+        XCTAssertTrue(session.awaitsRebootReconnect, "the reboot the flash caused")
+
+        box.link = nil
+        try await Task.sleep(nanoseconds: 40_000_000)
+        box.link = ScriptedLink(firmwareVersion: "v2-new")
+        try await waitUntil("verified") { session.state == .verified(newVersion: "v2-new") }
+        XCTAssertFalse(session.awaitsRebootReconnect, "the run is over")
+    }
+
+    /// An FC flash reboots the FC behind the out computer; the BLE link never
+    /// drops, so a drop then is an ordinary drop.
+    func testAwaitsRebootReconnect_neverForAnFcFlash() async throws {
+        let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "fc-v1")
+        let session = makeSession(LinkBox(link))
+        session.start(data: espImage("fc-v2"), targetIsFC: true)
+        try await waitUntil("begin") { link.beginCalls.count == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("finish") { link.finishCount == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("FC rebooting") { session.state == .rebooting }
+        XCTAssertFalse(session.awaitsRebootReconnect)
+        session.cancel()
+    }
+
+    /// Cancelling during the reboot closes the window: the fleet's reconnect
+    /// stops at its next attempt.
+    func testAwaitsRebootReconnect_closesOnCancel() async throws {
+        let link = ScriptedLink(firmwareVersion: "v1-old")
+        let session = makeSession(LinkBox(link))
+        session.start(data: image(600))
+        try await waitUntil("begin") { link.beginCalls.count == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("finish") { link.finishCount == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("rebooting") { session.state == .rebooting }
+        XCTAssertTrue(session.awaitsRebootReconnect)
+        session.cancel()
+        XCTAssertFalse(session.awaitsRebootReconnect)
+    }
+
     // MARK: - The next flash after a reconnect
 
     /// 2026-10-16, a V9 updated over BLE: the out computer first, then the

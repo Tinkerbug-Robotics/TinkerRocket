@@ -189,6 +189,24 @@ public object DriftCast {
         return track
     }
 
+    /** 16-point compass label for a bearing, e.g. 62 → "ENE". */
+    public fun compassLabel(bearingDeg: Double): String {
+        val b = bearingDeg.mod(360.0)
+        return COMPASS_16[Math.round(b / 22.5).toInt() % 16]
+    }
+
+    /** A bearing as the Landing card shows it, e.g. 62.3 → "62° ENE". */
+    public fun bearingLabel(bearingDeg: Double): String {
+        val b = bearingDeg.mod(360.0)
+        val whole = Math.round(b).toInt() % 360
+        return "$whole° ${compassLabel(b)}"
+    }
+
+    private val COMPASS_16 = listOf(
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+    )
+
     /** Linear angle interpolation with wraparound (degrees). */
     internal fun interpAngle(a1: Double, a2: Double, t: Double): Double {
         var diff = (a2 - a1 + 180).mod(360.0) - 180
@@ -290,6 +308,92 @@ public fun computeGuidancePoint(
     )
 }
 
+// ── Drift Prediction (forward: where a rocket lands) ────────────────────
+
+/**
+ * Where a rocket lands from an apogee straight over the pad
+ * (docs/plans/rockets-and-devices.md, "Drift Prediction"): the original
+ * forward cast, drogue rate above the main deploy and main rate below.
+ */
+public data class DriftPrediction(
+    val launchLat: Double,
+    val launchLon: Double,
+    val landingLat: Double,
+    val landingLon: Double,
+    /** Apogee first, ground last. */
+    val track: List<TrackPoint>,
+    val windProfile: WindProfile,
+    val apogeeFt: Double,
+    /** From the pad to the landing point. */
+    val distanceM: Double,
+    /** From the pad to the landing point, 0..360 (0 = N). */
+    val bearingDeg: Double,
+    val descentTimeS: Double,
+)
+
+/** A forecast landing, or why there is none. */
+public sealed interface LandingForecast {
+    public data class Predicted(val prediction: DriftPrediction) : LandingForecast
+    public data class Failed(val message: String) : LandingForecast
+}
+
+/** The forward prediction for a given wind profile (pure, for tests). */
+public fun predictLanding(
+    launchLat: Double,
+    launchLon: Double,
+    apogeeAglFt: Double,
+    drogueRateFps: Double,
+    mainRateFps: Double,
+    mainDeployAglFt: Double,
+    windProfile: WindProfile,
+): DriftPrediction {
+    val track = DriftCast.simulateDescent(
+        startLat = launchLat, startLon = launchLon,
+        apogeeAglFt = apogeeAglFt,
+        drogueRateFps = drogueRateFps, mainRateFps = mainRateFps,
+        mainDeployAglFt = mainDeployAglFt,
+        windProfile = windProfile, forward = true,
+    )
+    val end = track.last()
+    return DriftPrediction(
+        launchLat = launchLat, launchLon = launchLon,
+        landingLat = end.lat, landingLon = end.lon,
+        track = track, windProfile = windProfile, apogeeFt = apogeeAglFt,
+        distanceM = DriftCast.haversineM(launchLat, launchLon, end.lat, end.lon),
+        bearingDeg = DriftCast.bearingDeg(launchLat, launchLon, end.lat, end.lon).mod(360.0),
+        descentTimeS = end.timeS,
+    )
+}
+
+/**
+ * The forward prediction with the forecast winds at the pad for the launch
+ * hour (UTC).  Blocking (the wind fetch): call off the main thread.
+ * [fetchWinds] is the seam the tests use; production asks Open-Meteo.
+ */
+public fun predictLanding(
+    launchLat: Double,
+    launchLon: Double,
+    apogeeAglFt: Double,
+    drogueRateFps: Double,
+    mainRateFps: Double,
+    mainDeployAglFt: Double,
+    launchTimeUtcMs: Long,
+    fetchWinds: (lat: Double, lon: Double, timeMs: Long) -> WindFetchResult = ::fetchOpenMeteoWindsResult,
+): LandingForecast = when (val w = fetchWinds(launchLat, launchLon, launchTimeUtcMs)) {
+    is WindFetchResult.Failed -> LandingForecast.Failed(w.message)
+    is WindFetchResult.Fetched ->
+        if (w.profile.layers.isEmpty()) {
+            LandingForecast.Failed(WindFetchResult.NO_WINDS)
+        } else {
+            LandingForecast.Predicted(
+                predictLanding(
+                    launchLat, launchLon, apogeeAglFt,
+                    drogueRateFps, mainRateFps, mainDeployAglFt, w.profile,
+                ),
+            )
+        }
+}
+
 // ── Landing-prediction cast layer (iOS LandingPredictor.swift free funcs) ─
 
 /** Snapshot-source tag for the staleness badge and replay logs. */
@@ -326,6 +430,13 @@ public object LandingCast {
      * typical 3D-fix figure rather than a per-packet value (#551).
      */
     public const val SNAPSHOT_POSITION_ERROR_METERS: Double = 3.0
+
+    /**
+     * The quadratic drag k (1/m) of the live prediction's coast to apogee
+     * (spec: `coastDragK`): fixed, right for 54 to 65 mm airframes.  There is
+     * no Drag k setting (docs/plans/rockets-and-devices.md, "Drag k is fixed").
+     */
+    public const val COAST_DRAG_K: Double = 5e-4
 
     private const val ASCENT_DT_S = 0.05
     private const val ASCENT_MAX_COAST_S = 120.0

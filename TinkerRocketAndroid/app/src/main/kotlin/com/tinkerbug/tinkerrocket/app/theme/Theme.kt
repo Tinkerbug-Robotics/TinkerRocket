@@ -29,7 +29,7 @@ val LocalTrColors = staticCompositionLocalOf { TrColorsLight }
  * `LocalUnitSystem.current` and hand it to UnitFormatter.
  */
 val LocalUnitSystem = androidx.compose.runtime.compositionLocalOf {
-    com.tinkerbug.tinkerrocket.session.UnitSystem.METRIC
+    com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
 }
 
 object TrTheme {

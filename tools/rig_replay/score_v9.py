@@ -125,7 +125,8 @@ RX_APOGEE = re.compile(r"\[PYRO\] Apogee detected at t=(\d+) ms \(vel=(\d) baro=
 RX_ADMIT = re.compile(r"\[GNSS\] Vertical admitted to the EKF at T\+" + F + r" s: (.*)")
 # the raw vote guard: "raw votes withheld" before the log-only guard (aff1aef2), "raw vote guard latched" after it
 RX_WITHHELD = re.compile(r"\[RAWGNSS\] raw (?:votes withheld|vote guard latched) at T\+" + F + r" s")
-RX_RAW5 = re.compile(r"\[RAWGNSS\] (\w+) \(starts (\d+), stops (\d+), last (\d+)\) \| imu (\d+)/s, step (\d+) us \(max "
+# ", far N" since #1626 N3 (the navigation filter's steps far from its seed); older consoles have none
+RX_RAW5 = re.compile(r"\[RAWGNSS\] (\w+) \(starts (\d+), stops (\d+), last (\d+)(?:, far \d+)?\) \| imu (\d+)/s, step (\d+) us \(max "
                      r"(\d+)\) \| epochs (\d+): applied (\d+), no time (\d+), idle (\d+), stale (\d+) \| last: (\d+) meas, "
                      r"pr (\d+)\+(\d+) rej, rr (\d+)\+(\d+) rej, age (\d+) ms, build (\d+) us, update (\d+) us \(max "
                      r"(\d+)/(\d+)\) \| eph (\d+) sats, (\d+) tracked without .*?\| iono ([^|]*?) \|.*?busy " + F

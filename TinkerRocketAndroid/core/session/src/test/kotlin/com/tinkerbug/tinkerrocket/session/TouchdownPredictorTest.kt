@@ -105,6 +105,13 @@ class TouchdownPredictorTest {
             pyro3Enabled = false, pyro3TriggerMode = 1, pyro3TriggerValue = 400f,       // off
         )
         assertEquals(243.84, RecoveryProfile.from(dual).pyroMainAglM!!, 1e-3)
+        // An ascent channel (staging, air start) is never the main, whatever its value.
+        val staged = dual.copy(
+            pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 400f,
+            pyro4Enabled = true, pyro4TriggerMode = 2, pyro4TriggerValue = 500f,
+        )
+        assertEquals(243.84, RecoveryProfile.from(staged).pyroMainAglM!!, 1e-3)
+        assertNull(RecoveryProfile.from(base.copy(pyro1Enabled = true, pyro1TriggerMode = 2, pyro1TriggerValue = 50f)).pyroMainAglM)
     }
 
     // ── Real flights ─────────────────────────────────────────────────────

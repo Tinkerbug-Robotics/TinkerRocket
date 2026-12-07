@@ -37,6 +37,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.LandingPredictor
 import com.tinkerbug.tinkerrocket.session.LandingPrediction
 import com.tinkerbug.tinkerrocket.session.LandingSnapshotSource
+import com.tinkerbug.tinkerrocket.session.SavedLanding
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -58,6 +59,7 @@ import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
@@ -92,6 +94,10 @@ fun MapScreen(
     googleAvailable: Boolean = false,
     /** Opens the offline-areas manager from the basemap menu (iOS parity). */
     onManageOffline: (() -> Unit)? = null,
+    /** The saved landings to draw ([com.tinkerbug.tinkerrocket.session.LandingLog]); empty hides them. */
+    savedLandings: List<SavedLanding> = emptyList(),
+    /** Move the map here once (a Saved Landings row); stops following the rocket. */
+    centerRequest: MapCenterRequest? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     // Phone dot runs with the map (ref-counted manager).
@@ -192,10 +198,26 @@ fun MapScreen(
                 // app-wide in AppContainer; this is defense in depth.
                 style.getSource("usgs")?.isVolatile = true
             }
+            installSavedLandingLayers(style, savedLandings, tr)
             installPredictionLayers(style, prediction, tr)
             installPhoneDot(style, phoneFix, tr)
             installRocketMarker(style, fix?.latitude, fix?.longitude, tr)
         }
+    }
+
+    // Saved landings track the log (and the panel's switch).
+    LaunchedEffect(mapRef, savedLandings) {
+        val style = mapRef?.style ?: return@LaunchedEffect
+        updateSavedLandingSources(style, savedLandings)
+    }
+
+    // A Saved Landings row: show that landing and stop following the rocket,
+    // so its next fix does not pan away (Recenter resumes).
+    LaunchedEffect(mapRef, centerRequest) {
+        val map = mapRef ?: return@LaunchedEffect
+        val c = centerRequest ?: return@LaunchedEffect
+        follow = false
+        map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(c.lat, c.lon), 16.0))
     }
 
     // Prediction overlays track re-predictions (diff-based source updates).
@@ -399,7 +421,7 @@ fun MapScreen(
 }
 
 /** Live Google copyright via the proxy's memoized /meta route. */
-private suspend fun fetchGoogleAttribution(proxy: TileProxyServer): String? =
+internal suspend fun fetchGoogleAttribution(proxy: TileProxyServer): String? =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         runCatching {
             val conn = java.net.URL(
@@ -433,7 +455,7 @@ private const val ROCKET_LAYER = "rocket-layer"
  * paint the map void pure black wherever tiles are missing.  The same literal
  * appears in DriftCastScreen and OfflineMapsScreen for the same reason.
  */
-private fun rasterStyleJson(proxy: TileProxyServer, source: TileSource): String = """
+internal fun rasterStyleJson(proxy: TileProxyServer, source: TileSource): String = """
 {
   "version": 8,
   "sources": {
@@ -523,6 +545,72 @@ private fun uncertaintyPolygon(lat: Double, lon: Double, radiusM: Double, points
         Point.fromLngLat(lon + dLon * sin(a), lat + dLat * cos(a))
     }
     return Polygon.fromLngLats(listOf(ring))
+}
+
+private const val SAVED_CIRCLE_SOURCE = "saved-circle-src"
+private const val SAVED_CIRCLE_LAYER = "saved-circle-layer"
+private const val SAVED_HEARD_SOURCE = "saved-heard-src"
+private const val SAVED_HEARD_LAYER = "saved-heard-layer"
+private const val SAVED_PRED_SOURCE = "saved-pred-src"
+private const val SAVED_PRED_LAYER = "saved-pred-layer"
+
+/**
+ * Saved landings (LandingLog), in the saved-landing purple so they never read
+ * as the live rocket (red) or the live prediction (green): a ring where the
+ * rocket was last heard, a filled pin at the last prediction, and its circle.
+ * Installed under the live prediction and the rocket marker.
+ */
+private fun installSavedLandingLayers(style: Style, landings: List<SavedLanding>, c: TrColors) {
+    style.addSource(GeoJsonSource(SAVED_CIRCLE_SOURCE))
+    style.addSource(GeoJsonSource(SAVED_HEARD_SOURCE))
+    style.addSource(GeoJsonSource(SAVED_PRED_SOURCE))
+    style.addLayer(
+        FillLayer(SAVED_CIRCLE_LAYER, SAVED_CIRCLE_SOURCE)
+            .withProperties(fillColor(c.savedLanding.toArgb()), fillOpacity(0.10f)),
+    )
+    style.addLayer(
+        CircleLayer(SAVED_HEARD_LAYER, SAVED_HEARD_SOURCE).withProperties(
+            circleRadius(7f),
+            circleColor("#FFFFFF"),
+            circleStrokeWidth(3.5f),
+            circleStrokeColor(c.savedLanding.toArgb()),
+        ),
+    )
+    style.addLayer(
+        CircleLayer(SAVED_PRED_LAYER, SAVED_PRED_SOURCE).withProperties(
+            circleRadius(8f),
+            circleColor(c.savedLanding.toArgb()),
+            circleStrokeWidth(2.5f),
+            circleStrokeColor("#FFFFFF"),
+        ),
+    )
+    updateSavedLandingSources(style, landings)
+}
+
+private fun updateSavedLandingSources(style: Style, landings: List<SavedLanding>) {
+    style.getSourceAs<GeoJsonSource>(SAVED_HEARD_SOURCE)?.setGeoJson(
+        FeatureCollection.fromFeatures(
+            landings.mapNotNull { l ->
+                l.lastPosition?.let { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)) }
+            },
+        ),
+    )
+    style.getSourceAs<GeoJsonSource>(SAVED_PRED_SOURCE)?.setGeoJson(
+        FeatureCollection.fromFeatures(
+            landings.mapNotNull { l ->
+                l.prediction?.let { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)) }
+            },
+        ),
+    )
+    style.getSourceAs<GeoJsonSource>(SAVED_CIRCLE_SOURCE)?.setGeoJson(
+        FeatureCollection.fromFeatures(
+            landings.mapNotNull { l ->
+                l.prediction?.takeIf { it.radiusM > 0 }?.let {
+                    Feature.fromGeometry(uncertaintyPolygon(it.latitude, it.longitude, it.radiusM))
+                }
+            },
+        ),
+    )
 }
 
 private const val PHONE_SOURCE = "phone-src"

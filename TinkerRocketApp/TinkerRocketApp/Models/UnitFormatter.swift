@@ -29,8 +29,10 @@ enum UnitSystem: String, CaseIterable, Identifiable {
 
     /// Persisted choice, readable from non-View code.  Shares the
     /// "unitSystem" UserDefaults key with the @AppStorage in SettingsView.
+    /// Feet until the user picks metric: every view's @AppStorage defaults
+    /// to .imperial too, so a fresh install shows feet everywhere.
     static var current: UnitSystem {
-        UnitSystem(rawValue: UserDefaults.standard.string(forKey: "unitSystem") ?? "") ?? .metric
+        UnitSystem(rawValue: UserDefaults.standard.string(forKey: "unitSystem") ?? "") ?? .imperial
     }
 }
 

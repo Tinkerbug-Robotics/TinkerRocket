@@ -53,6 +53,25 @@ struct board_pins
     // V9 places them (U3 at 0, U2 at 45), so V9's bench-measured +90 holds.
     static constexpr float MAG_ROT_Z_DEG_IIS2MDC = 90.0f;
 
+    // --- IMU and MMC5983MA placement (sensor -> board frame) ---
+    // A reading is multiplied by AXIS_SIGN, chip axis by chip axis, as it is
+    // read (SensorCollector::configureAxisSigns), and the converter then turns
+    // it ROT_Z_DEG, CCW about +Z. Every sign is +1 on a board whose parts sit
+    // on the front, so what is logged is what the chip read; only a part on
+    // the back has one (board_m2.h). These were config.h's, one pair for
+    // every board, until the Beetle V2 moved its IMU and magnetometer to the
+    // back.
+    // No MMC5983MA here: its angle is still the one the status query reports.
+    static constexpr float  ISM6HG256_ROT_Z_DEG    = -45.0f;
+    static constexpr int8_t ISM6HG256_AXIS_SIGN[3] = {1, 1, 1};
+    // The gyro's rail flag (config::EKF_SHOCK_GYRO_RAIL_FRAC), a fraction of
+    // the nominal 4000 dps on each chip axis; and no roll through the rail
+    // (the raw filter holds all three axes, as before)
+    static constexpr float  GYRO_RAIL_FRAC         = 0.95f;
+    static constexpr bool   ROLL_THROUGH_RAIL      = false;
+    static constexpr float  MMC5983MA_ROT_Z_DEG    = 180.0f;
+    static constexpr int8_t MMC5983MA_AXIS_SIGN[3] = {1, 1, 1};
+
     // ### Part presence ###
     static constexpr bool USE_BMP585 = true;
     static constexpr bool USE_MMC5983MA = false;  // no MMC5983MA net on this board
@@ -142,6 +161,10 @@ struct board_pins
     static constexpr uint8_t RED_LED_PIN = 2;
     static constexpr uint8_t BLUE_LED_PIN = 29;
 
+    // No hold-up supercap sense on this board (#1409).
+    static constexpr int   SCAP_ADC_PIN       = -1;
+    static constexpr float SCAP_DIVIDER_RATIO = 1.0f;   // unused with no pin
+
     // ### I2C command/config channel to the OutComputer ###
     static constexpr uint8_t ESP_SDA_PIN = 41;
     static constexpr uint8_t ESP_SCL_PIN = 42;
@@ -157,6 +180,7 @@ struct board_pins
     // ### Power gates (V8+ topology; -1 = rail not FC-switched) ###
     static constexpr int GPS_ACT_PIN = -1;
     static constexpr int SERVO_ACT_PIN = -1;
+    static constexpr bool SERVO_ACT_SWITCHES_SUPPLY = false;   // #1768: no switch
 
     // ### Power latch (V9+ only; -1 = the FC cannot hold its own rail) ###
     static constexpr int PWR_HOLD_PIN = -1;

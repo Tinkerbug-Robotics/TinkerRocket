@@ -21,9 +21,11 @@ constexpr uint32_t kSec = 1000U;
 }
 
 TEST(InflightRefusalPolicy, BoundIsTheFcFlightTimeout) {
-    // flight_computer main.cpp MAX_FLIGHT_TIME_MS, and kSnapshotServeTtlMs in
-    // the OC (a static_assert there ties the two). Ten minutes.
-    EXPECT_EQ(kMaxFlightTimeMs, 600U * kSec);
+    // flight_computer main.cpp MAX_FLIGHT_TIME_CEILING_MS, and kSnapshotServeTtlMs
+    // in the OC (a static_assert there ties the two). Thirty minutes: the FC's
+    // 600 s timeout waits up to this long while a deployment channel is still
+    // owed after apogee (V10 pre-flight review, 2026-11-18).
+    EXPECT_EQ(kMaxFlightTimeMs, 1800U * kSec);
 }
 
 TEST(InflightRefusalPolicy, NotInflightNeverRefuses) {
@@ -147,4 +149,30 @@ TEST(InflightRefusedSet, MembershipIsIndependentOfTheHoldDecision) {
     EXPECT_FALSE(InflightRefusalPolicy::refuse(/*state_inflight=*/false,
                                                /*fc_frame_fresh=*/true, 0));
     EXPECT_TRUE(InflightRefusalPolicy::refuse(true, true, 0));
+}
+
+// ---------------------------------------------------------------------------
+// #1723: a restore boot refuses the power-off until the FC has been heard
+// ---------------------------------------------------------------------------
+using InflightRefusalPolicy::refuseAwaitingFc;
+using InflightRefusalPolicy::kMaxFlightTimeMs;
+
+TEST(InflightRefusalPolicy, ARestoreBootRefusesUntilTheFcIsHeard) {
+    // An OC reset in flight: latest_rocket_state is INITIALIZATION until the
+    // first frame, so refuse() alone says nothing. The restore says a flight
+    // may be in progress.
+    EXPECT_FALSE(refuse(/*state_inflight=*/false, /*fc_frame_fresh=*/false, 0));
+    EXPECT_TRUE(refuseAwaitingFc(/*restore_boot=*/true, /*fc_frame_seen=*/false, 1500));
+    // The FC's first frame hands the decision back to refuse().
+    EXPECT_FALSE(refuseAwaitingFc(true, true, 1500));
+}
+
+TEST(InflightRefusalPolicy, AColdBootNeverWaitsForTheFc) {
+    for (uint32_t t : {0u, 1500u, 60000u})
+        EXPECT_FALSE(refuseAwaitingFc(/*restore_boot=*/false, false, t)) << t;
+}
+
+TEST(InflightRefusalPolicy, ARestoreBootWhoseFcNeverSpeaksIsBoundedByTheFlightTime) {
+    EXPECT_TRUE(refuseAwaitingFc(true, false, kMaxFlightTimeMs - 1));
+    EXPECT_FALSE(refuseAwaitingFc(true, false, kMaxFlightTimeMs));
 }

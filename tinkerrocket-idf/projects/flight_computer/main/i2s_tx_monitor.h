@@ -1,10 +1,10 @@
 #pragma once
 
 // Bench diagnostic, TR_I2S_TX_MONITOR=1 builds only: what the FC's I2S TX
-// really puts on its pins, frame by frame. It found the Beetle's IMU batch
+// really puts on its pins, frame by frame. It found the Beetle V1's IMU batch
 // gaps (2026-10-12, i2s_tx_fill_policy.h). Not for flight.
 //
-//   idf.py -B build_m1_mon -DTR_BOARD_M1=1 -DTR_I2S_TX_MONITOR=1 build
+//   idf.py -B build_m2_mon -DTR_BOARD_M2=1 -DTR_I2S_TX_MONITOR=1 build
 //
 // Two views of the link, parsed the way the OC parses it (i2s_link_check.h)
 // and matched in order against the sender's own log of what it wrote:
@@ -35,12 +35,14 @@
 //
 // Costs: ~80 KB of internal RAM (on the Beetle 32-deep rings left the flight
 // task's stack no room, and it never started), two 1 KB copies per DMA
-// buffer in ISRs, and a priority-1 task on the sensor core. Uses I2S_NUM_1.
+// buffer in ISRs, and a task on the sensor core at the raw-GNSS filter's
+// level (SensorCorePrio::kRawFilter, below the I2S sender). Uses I2S_NUM_1.
 // After an OTA revert the tx view re-hooks the new channel; the rx view
 // keeps listening (during the flip it sees the OC's image frames as unm).
 
 #include <driver/i2s_std.h>
 #include <esp_heap_caps.h>
+#include <sensor_core_prio.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -357,7 +359,7 @@ static inline void begin(i2s_chan_handle_t h, int bclk, int ws, int dout, uint32
     vtx = new (vt) View();
     vrx = new (vr) View();
     us_per_byte = 1e6f / ((float)sample_rate * 4.0f);
-    xTaskCreatePinnedToCore(monitorTask, "I2S Mon", 4096, nullptr, 1, &task, core);
+    xTaskCreatePinnedToCore(monitorTask, "I2S Mon", 4096, nullptr, SensorCorePrio::kRawFilter, &task, core);
     onTxChannel(h);
 
     i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_SLAVE);

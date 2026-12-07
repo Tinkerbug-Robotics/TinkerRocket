@@ -3,6 +3,8 @@
 #include <driver/gpio.h>
 #include <driver/uart.h>
 #include <cstring>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>   // uxTaskGetStackHighWaterMark, for a relink's log
 #include <TR_NVS.h>  // Preferences — once-ever OTP write guard
 #include "gnss_framing.h"
 
@@ -10,6 +12,9 @@ static const char* TAG = "GNSS";
 
 static constexpr size_t GNSS_UART_RX_BUF = 4096;
 static constexpr size_t GNSS_UART_TX_BUF = 256;
+
+// The rate the receiver runs at once set up: begin()'s and a relink's.
+static constexpr uint32_t kRunBaud = 460800U;
 
 // Constructor
 TR_GNSSReceiverUBloxSerial::TR_GNSSReceiverUBloxSerial(uart_port_t uart_port)
@@ -66,6 +71,16 @@ int TR_GNSSReceiverUBloxSerial::uartRead()
 
 // ── begin() ─────────────────────────────────────────────────────────────
 
+// Whether begin() may try the swapped RX/TX: the wiring of older boards'
+// revs. Never on a board whose J1 is wired one way (TR_GNSS_UBLOX_NO_SWAP,
+// the V10's one image: the swap would drive J1 pin 2 -- the receiver's TX,
+// the gnss-sdr-dev board's output -- from this side).
+#if defined(TR_GNSS_UBLOX_NO_SWAP) && TR_GNSS_UBLOX_NO_SWAP
+#define TR_UBLOX_MAY_SWAP(rx, tx) false
+#else
+#define TR_UBLOX_MAY_SWAP(rx, tx) ((rx) != (tx))
+#endif
+
 bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
                                        uint8_t GNSS_RX,
                                        uint8_t GNSS_TX,
@@ -76,7 +91,7 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
 
     ESP_LOGI(TAG, "Starting SAM-M10Q configuration...");
 
-    const uint32_t preferred_baud = 460800U;
+    const uint32_t preferred_baud = kRunBaud;
     const uint32_t bootstrap_baud = preferred_baud;
     // Order matters far more than it looks — see the deadline note below.
     // 38400 FIRST because this is an M10-generation module: the SAM-M10Q's
@@ -90,6 +105,9 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
     uint32_t connected_baud = 0U;
     uint8_t active_rx = GNSS_RX;
     uint8_t active_tx = GNSS_TX;
+#if defined(TR_GNSS_UBLOX_NO_SWAP) && TR_GNSS_UBLOX_NO_SWAP
+    ESP_LOGI(TAG, "Swapped RX/TX not tried: this board's J1 is wired one way");
+#endif
 
     // Bring-up deadline (#557).  A dead or deaf-UART module used to hang begin()
     // forever in the retry loops below — delay() feeds the WDT, so the FC sat
@@ -301,7 +319,7 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
             return true;
         }
 
-        if ((GNSS_RX != GNSS_TX) && scanAndConnectPins(GNSS_TX, GNSS_RX, found_baud))
+        if (TR_UBLOX_MAY_SWAP(GNSS_RX, GNSS_TX) && scanAndConnectPins(GNSS_TX, GNSS_RX, found_baud))
         {
             ESP_LOGW(TAG, "Detected swapped RX/TX wiring; using swapped pin assignment");
             return true;
@@ -334,8 +352,12 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
         prefs.end();
         // Only honour a record that matches how this build is wired; a board
         // header change must not send us probing pins that are no longer GNSS.
+#if defined(TR_GNSS_UBLOX_NO_SWAP) && TR_GNSS_UBLOX_NO_SWAP
+        const bool pins_known = (l.rx == GNSS_RX && l.tx == GNSS_TX);   // a swapped record: not this board's
+#else
         const bool pins_known = (l.rx == GNSS_RX && l.tx == GNSS_TX) ||
                                 (l.rx == GNSS_TX && l.tx == GNSS_RX);
+#endif
         l.valid = (l.baud != 0U) && pins_known;
         return l;
     };
@@ -401,7 +423,7 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
     // up already at preferred_baud on the swapped pins. Try that before the
     // 9600 orientation probe + full sweep — otherwise the sweep crawls
     // 9600→…→preferred (~30 s) even though the orientation was found quickly.
-    if (connected_baud == 0U && GNSS_RX != GNSS_TX)
+    if (connected_baud == 0U && TR_UBLOX_MAY_SWAP(GNSS_RX, GNSS_TX))
     {
         ESP_LOGI(TAG, "Bootstrap try %lu baud on swapped RX/TX", (unsigned long)bootstrap_baud);
         uartBegin(bootstrap_baud, GNSS_TX, GNSS_RX);
@@ -438,7 +460,7 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
         {
             detected = true;
         }
-        else if ((GNSS_RX != GNSS_TX) && hasSerialActivity(GNSS_TX, GNSS_RX, 9600U, kOrientationProbeMs))
+        else if (TR_UBLOX_MAY_SWAP(GNSS_RX, GNSS_TX) && hasSerialActivity(GNSS_TX, GNSS_RX, 9600U, kOrientationProbeMs))
         {
             detected = true;
             swapped  = true;
@@ -509,6 +531,7 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
     // preferred_baud here would hand the next boot a hint that is wrong on
     // exactly the hardware this is meant to speed up.
     saveLastLink(connected_baud, active_rx, active_tx);
+    found_baud_ = connected_baud;   // #1787: a relink probes it too
 
     // Standardize to preferred baud for runtime.
     // We require preferred_baud for runtime consistency and throughput.
@@ -718,200 +741,8 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
                       "write + reset — continuing at default clock");
     }
 
-    // #1136 item 1: every retry loop below is bounded by begin()'s deadline as
-    // well as its own 8-attempt budget. One failing step costs 8 x (1100 ms
-    // call + 150 ms) = 10 s before returning false, and the whole lambda runs
-    // TWICE around a factoryDefault(5000) + delay(1500) — none of which used to
-    // consult the deadline. `!ok` then returns false exactly as it always did,
-    // so the caller drops into the documented GNSS-absent degraded mode instead
-    // of holding the FC's boot for minutes. delay() is vTaskDelay, so the task
-    // watchdog is fed throughout and the stall was completely silent.
-    auto configureReceiver = [&]() -> bool
-    {
-        bool ok = false;
-        uint8_t i = 0;
-
-        // Accept both UBX and NMEA on input (for bring-up compatibility).
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.setUART1Input((uint8_t)(COM_TYPE_UBX | COM_TYPE_NMEA))) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to set UART1 input protocol mask");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "UART1 input protocol mask set");
-
-        // UBX-only output: NMEA sentences (GGA, RMC, GSV x 4 constellations)
-        // add ~1-2 KB/epoch of serial data that the SparkFun library must parse
-        // byte-by-byte, blocking the sensor polling task for ~10 ms per GNSS
-        // poll and causing ISM6/BMP/MMC data gaps.  We only need UBX autoPVT.
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.setUART1Output(COM_TYPE_UBX)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to set UART1 output protocol mask");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "UART1 output protocol mask set (UBX only)");
-
-        // All four constellations for maximum satellite visibility.
-        // The SAM-M10Q caps at 10 Hz with 4 concurrent constellations,
-        // but the extra sats are more valuable for rocket flight than
-        // higher nav rate.  We request slightly above 10 Hz (via config)
-        // so the receiver runs at its true ceiling even when the actual
-        // rate drops with satellite count.
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_GPS, VAL_LAYER_RAM_BBR)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to enable GPS constellation");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "Enabled GPS");
-
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_GALILEO, VAL_LAYER_RAM_BBR)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to enable Galileo constellation");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "Enabled Galileo");
-
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_GLONASS, VAL_LAYER_RAM_BBR)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to enable Glonass constellation");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "Enabled Glonass");
-
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_BEIDOU, VAL_LAYER_RAM_BBR)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to enable Beidou constellation");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "Enabled Beidou");
-
-        // Power mode: ensure Full Power (continuous / high performance).
-        // CFG-PM-OPERATEMODE: 0 = Full Power, 1 = PSMOO, 2 = PSMCT
-        {
-            uint8_t cur_mode = 0xFF;
-            if (gnss.getVal8(UBLOX_CFG_PM_OPERATEMODE, &cur_mode))
-            {
-                ESP_LOGI(TAG, "Current power mode = %u", cur_mode);
-                if (cur_mode != 0)
-                {
-                    ESP_LOGI(TAG, "Switching to Full Power (high performance) mode");
-                    ok = false;
-                    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-                    {
-                        if (gnss.setVal8(UBLOX_CFG_PM_OPERATEMODE, 0, VAL_LAYER_RAM_BBR)) { ok = true; break; }
-                        ESP_LOGW(TAG, "Failed to set Full Power mode");
-                        delay(150);
-                    }
-                    if (!ok) return false;
-                    ESP_LOGI(TAG, "Full Power mode set");
-                }
-                else
-                {
-                    ESP_LOGI(TAG, "Already in Full Power mode");
-                }
-            }
-            else
-            {
-                // Cannot read -> force-write Full Power as a safe default
-                ESP_LOGW(TAG, "Cannot read power mode, forcing Full Power");
-                (void)gnss.setVal8(UBLOX_CFG_PM_OPERATEMODE, 0, VAL_LAYER_RAM_BBR);
-            }
-        }
-
-        // Dynamic model: Airborne <4g (DYN_MODEL_AIRBORNE4g = 8).
-        // NOTE (#174): value 6 is Airborne <1g, not <4g — the receiver then
-        // assumes <1g dynamics and drops the fix the instant the motor lights
-        // (>1g), not reacquiring until the rocket slows on descent, which
-        // starved the EKF of GNSS through the whole boost+coast.
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.setVal8(UBLOX_CFG_NAVSPG_DYNMODEL, DYN_MODEL_AIRBORNE4g)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to set dynamic model");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "Dynamic model set to Airborne <4g");
-
-        // Read it back (#242): on the 6/14 flights the GPS solution was
-        // corrupted through boost (position dive + vel_u noise) at fix=3 with
-        // good reported accuracy — confirm the model actually took, since a
-        // silently-rejected set would explain the boost-phase de-weighting.
-        {
-            const uint8_t actual_dynmodel = gnss.getDynamicModel();
-            if (actual_dynmodel == DYN_MODEL_AIRBORNE4g)
-                ESP_LOGI(TAG, "Dynamic model readback OK: Airborne <4g (%u)",
-                         (unsigned)actual_dynmodel);
-            else
-                ESP_LOGW(TAG, "Dynamic model readback MISMATCH (#242): set %u "
-                              "(Airborne <4g) but reads %u",
-                         (unsigned)DYN_MODEL_AIRBORNE4g, (unsigned)actual_dynmodel);
-        }
-
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.setNavigationFrequency(update_rate_hz)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to set navigation update rate");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "Navigation update rate set");
-
-        ok = false;
-        for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
-        {
-            if (gnss.setAutoPVT(true)) { ok = true; break; }
-            ESP_LOGW(TAG, "Failed to enable auto PVT");
-            delay(150);
-        }
-        if (!ok) return false;
-        ESP_LOGI(TAG, "Auto PVT enabled");
-
-        // Per-satellite report (UBX-NAV-SAT) at the same rate as NAV-PVT, one
-        // per epoch.  Flight data, not a diagnostic: it is logged beside every
-        // GNSSData (GNSS_SAT_MSG) so a lost fix reads as "channels dropped" vs
-        // "position withheld", per satellite and with elevation.  ~370 B per
-        // epoch at 18 Hz is ~7 kB/s on a 46 kB/s link.  Non-fatal on refusal:
-        // the fix is flight-critical, this record is not, and a module that
-        // takes PVT but not SAT should still fly.
-        sat_reports_enabled_ = false;
-        for (i = 0; i < 3; i++)
-        {
-            if (gnss.setAutoNAVSAT(true)) { sat_reports_enabled_ = true; break; }
-            ESP_LOGW(TAG, "Failed to enable auto NAV-SAT");
-            delay(150);
-        }
-        if (sat_reports_enabled_)
-        {
-            ESP_LOGI(TAG, "Auto NAV-SAT enabled (per-satellite record on)");
-        }
-        else
-        {
-            ESP_LOGE(TAG, "NAV-SAT REFUSED — flying without the per-satellite record");
-        }
-
-        // Save settings to BBR/flash where available.
-        (void)gnss.saveConfiguration();
-        return true;
-    };
+    // The receiver's configuration is configureReceiver(), below begin() (#1787:
+    // a member, so a relink sends it again).
 
     // New modules can be in odd config states. If configuration repeatedly fails,
     // perform a factory default and try one more full configuration pass.
@@ -968,7 +799,282 @@ bool TR_GNSSReceiverUBloxSerial::begin(uint8_t update_rate_hz_in,
     ESP_LOGI(TAG, "Configuration complete.");
     delay(100);
 
+    // #1787: the stream is up; from here a silence sets the receiver up again
+    // (pollNewPVT), on the UART driver installed above: its pins are the ones
+    // that worked
+    ublox_link::start(watch_, millis());
     return true;
+}
+
+// #1136 item 1: every retry loop below is bounded by begin()'s deadline as
+// well as its own 8-attempt budget. One failing step costs 8 x (1100 ms
+// call + 150 ms) = 10 s before returning false, and the whole function runs
+// TWICE around a factoryDefault(5000) + delay(1500) — none of which used to
+// consult the deadline. `!ok` then returns false exactly as it always did,
+// so the caller drops into the documented GNSS-absent degraded mode instead
+// of holding the FC's boot for minutes. delay() is vTaskDelay, so the task
+// watchdog is fed throughout and the stall was completely silent.
+// #1787: a member, not a lambda in begin(), so a relink sends the same RAM
+// configuration again, under its own deadline in begin_deadline_ms_.
+bool TR_GNSSReceiverUBloxSerial::configureReceiver()
+{
+    bool ok = false;
+    uint8_t i = 0;
+
+    // Accept both UBX and NMEA on input (for bring-up compatibility).
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.setUART1Input((uint8_t)(COM_TYPE_UBX | COM_TYPE_NMEA))) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to set UART1 input protocol mask");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "UART1 input protocol mask set");
+
+    // UBX-only output: NMEA sentences (GGA, RMC, GSV x 4 constellations)
+    // add ~1-2 KB/epoch of serial data that the SparkFun library must parse
+    // byte-by-byte, blocking the sensor polling task for ~10 ms per GNSS
+    // poll and causing ISM6/BMP/MMC data gaps.  We only need UBX autoPVT.
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.setUART1Output(COM_TYPE_UBX)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to set UART1 output protocol mask");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "UART1 output protocol mask set (UBX only)");
+
+    // All four constellations for maximum satellite visibility.
+    // The SAM-M10Q caps at 10 Hz with 4 concurrent constellations,
+    // but the extra sats are more valuable for rocket flight than
+    // higher nav rate.  We request slightly above 10 Hz (via config)
+    // so the receiver runs at its true ceiling even when the actual
+    // rate drops with satellite count.
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_GPS, VAL_LAYER_RAM_BBR)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to enable GPS constellation");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "Enabled GPS");
+
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_GALILEO, VAL_LAYER_RAM_BBR)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to enable Galileo constellation");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "Enabled Galileo");
+
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_GLONASS, VAL_LAYER_RAM_BBR)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to enable Glonass constellation");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "Enabled Glonass");
+
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_BEIDOU, VAL_LAYER_RAM_BBR)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to enable Beidou constellation");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "Enabled Beidou");
+
+    // Power mode: ensure Full Power (continuous / high performance).
+    // CFG-PM-OPERATEMODE: 0 = Full Power, 1 = PSMOO, 2 = PSMCT
+    {
+        uint8_t cur_mode = 0xFF;
+        if (gnss.getVal8(UBLOX_CFG_PM_OPERATEMODE, &cur_mode))
+        {
+            ESP_LOGI(TAG, "Current power mode = %u", cur_mode);
+            if (cur_mode != 0)
+            {
+                ESP_LOGI(TAG, "Switching to Full Power (high performance) mode");
+                ok = false;
+                for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+                {
+                    if (gnss.setVal8(UBLOX_CFG_PM_OPERATEMODE, 0, VAL_LAYER_RAM_BBR)) { ok = true; break; }
+                    ESP_LOGW(TAG, "Failed to set Full Power mode");
+                    delay(150);
+                }
+                if (!ok) return false;
+                ESP_LOGI(TAG, "Full Power mode set");
+            }
+            else
+            {
+                ESP_LOGI(TAG, "Already in Full Power mode");
+            }
+        }
+        else
+        {
+            // Cannot read -> force-write Full Power as a safe default
+            ESP_LOGW(TAG, "Cannot read power mode, forcing Full Power");
+            (void)gnss.setVal8(UBLOX_CFG_PM_OPERATEMODE, 0, VAL_LAYER_RAM_BBR);
+        }
+    }
+
+    // Dynamic model: Airborne <4g (DYN_MODEL_AIRBORNE4g = 8).
+    // NOTE (#174): value 6 is Airborne <1g, not <4g — the receiver then
+    // assumes <1g dynamics and drops the fix the instant the motor lights
+    // (>1g), not reacquiring until the rocket slows on descent, which
+    // starved the EKF of GNSS through the whole boost+coast.
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.setVal8(UBLOX_CFG_NAVSPG_DYNMODEL, DYN_MODEL_AIRBORNE4g)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to set dynamic model");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "Dynamic model set to Airborne <4g");
+
+    // Read it back (#242): on the 6/14 flights the GPS solution was
+    // corrupted through boost (position dive + vel_u noise) at fix=3 with
+    // good reported accuracy — confirm the model actually took, since a
+    // silently-rejected set would explain the boost-phase de-weighting.
+    {
+        const uint8_t actual_dynmodel = gnss.getDynamicModel();
+        if (actual_dynmodel == DYN_MODEL_AIRBORNE4g)
+            ESP_LOGI(TAG, "Dynamic model readback OK: Airborne <4g (%u)",
+                     (unsigned)actual_dynmodel);
+        else
+            ESP_LOGW(TAG, "Dynamic model readback MISMATCH (#242): set %u "
+                          "(Airborne <4g) but reads %u",
+                     (unsigned)DYN_MODEL_AIRBORNE4g, (unsigned)actual_dynmodel);
+    }
+
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.setNavigationFrequency(update_rate_hz)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to set navigation update rate");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "Navigation update rate set");
+
+    ok = false;
+    for (i = 0; i < 8 && !beginDeadlineExpired(); i++)
+    {
+        if (gnss.setAutoPVT(true)) { ok = true; break; }
+        ESP_LOGW(TAG, "Failed to enable auto PVT");
+        delay(150);
+    }
+    if (!ok) return false;
+    ESP_LOGI(TAG, "Auto PVT enabled");
+
+    // Per-satellite report (UBX-NAV-SAT) at the same rate as NAV-PVT, one
+    // per epoch.  Flight data, not a diagnostic: it is logged beside every
+    // GNSSData (GNSS_SAT_MSG) so a lost fix reads as "channels dropped" vs
+    // "position withheld", per satellite and with elevation.  ~370 B per
+    // epoch at 18 Hz is ~7 kB/s on a 46 kB/s link.  Non-fatal on refusal:
+    // the fix is flight-critical, this record is not, and a module that
+    // takes PVT but not SAT should still fly.
+    sat_reports_enabled_ = false;
+    for (i = 0; i < 3; i++)
+    {
+        if (gnss.setAutoNAVSAT(true)) { sat_reports_enabled_ = true; break; }
+        ESP_LOGW(TAG, "Failed to enable auto NAV-SAT");
+        delay(150);
+    }
+    if (sat_reports_enabled_)
+    {
+        ESP_LOGI(TAG, "Auto NAV-SAT enabled (per-satellite record on)");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "NAV-SAT REFUSED — flying without the per-satellite record");
+    }
+
+    // Save settings to BBR/flash where available.
+    (void)gnss.saveConfiguration();
+    return true;
+}
+
+// #1787: set a receiver that went silent up again, from the poll task.
+//
+// A blip of the receiver's supply with the FC up would bring the SAM-M10Q
+// back at its factory rate with NMEA only (no V_BCKP: nothing of begin()'s
+// setup survives), while this UART stays at 460800. Traced in the code, not
+// yet seen on a bench. This probes, on the pins begin() found it on (the UART
+// driver begin() left installed; never the swapped wiring):
+//   - the rate begin() found it at: its factory rate on this module;
+//   - 38400 and 9600, the SAM-M10Q's factory rates;
+//   - 460800 last: a receiver that kept its setup, or one a relink switched
+//     before it ran out of time.
+// Then it standardizes the rate to 460800, as begin() does, and sends the
+// configuration again. No OTP check, factory default or reset: begin()'s
+// boot-only steps.
+//
+// It re-rates the UART driver begin() installed rather than reinstalling it:
+// no allocation in flight, and no ESP_ERROR_CHECK to abort on (uartBegin()'s).
+//
+// It blocks the poll task, which serves only GNSS. A rate that does not
+// answer costs about 1.9 s: the library's begin() asks three times, kProbeWaitMs
+// each. Four that do not answer cost about 7.5 s, and a receiver found at its
+// factory rate is set up in a second or two. kRelinkTimeoutMs bounds it all,
+// past it by at most one library call. delay() and the library's ACK wait are
+// vTaskDelay at the FC's 1 kHz tick, so the lower-priority tasks on this core
+// still run.
+bool TR_GNSSReceiverUBloxSerial::uartRerate(uint32_t baud)
+{
+    if (!uart_is_driver_installed(_uartPort) || uart_set_baudrate(_uartPort, baud) != ESP_OK)
+        return false;
+    uart_flush_input(_uartPort);   // heard at the old rate
+    return true;
+}
+
+bool TR_GNSSReceiverUBloxSerial::relink()
+{
+    constexpr uint32_t kRelinkTimeoutMs = 12000U;
+    // A VALGET's reply takes tens of ms even at 9600; the margin is for one
+    // queued behind a second of factory NMEA.
+    constexpr uint16_t kProbeWaitMs = 600U;
+    begin_deadline_ms_ = millis() + kRelinkTimeoutMs;
+    if (begin_deadline_ms_ == 0) begin_deadline_ms_ = 1;   // 0 means "unset"
+
+    const uint32_t rates[] = {found_baud_, 38400U, 9600U, kRunBaud};
+    const size_t n_rates = sizeof(rates) / sizeof(rates[0]);
+    uint32_t at = 0;
+    for (size_t k = 0; k < n_rates && at == 0 && !beginDeadlineExpired(); k++)
+    {
+        bool tried = (rates[k] == 0U);   // begin() never found it: no such rate
+        for (size_t j = 0; j < k; j++) tried = tried || (rates[j] == rates[k]);
+        if (tried) continue;
+        if (!uartRerate(rates[k])) return false;   // no driver to probe on
+        delay(80);
+        if (gnss.begin(_uartPort, kProbeWaitMs)) at = rates[k];
+    }
+    if (at == 0U)
+    {
+        (void)uartRerate(kRunBaud);   // until the next try: a receiver that kept its setup is heard
+        return false;
+    }
+    ESP_LOGW(TAG, "[RELINK] receiver answered at %lu baud", (unsigned long)at);
+
+    if (at != kRunBaud)
+    {
+        // as begin(): the request's ACK comes at the old rate, if at all
+        for (uint8_t n = 0; n < 3 && !beginDeadlineExpired() &&
+                            !gnss.setSerialRate(kRunBaud, COM_PORT_UART1, VAL_LAYER_RAM_BBR, kProbeWaitMs); n++)
+            delay(60);
+        if (!uartRerate(kRunBaud)) return false;
+        delay(150);
+        if (beginDeadlineExpired() || !gnss.begin(_uartPort, kProbeWaitMs)) return false;
+    }
+    return !beginDeadlineExpired() && configureReceiver();
 }
 
 // SAM-M10Q high performance navigation update rate (integration manual
@@ -1371,13 +1477,36 @@ bool TR_GNSSReceiverUBloxSerial::ensureHighPerformanceClock()
 
 bool TR_GNSSReceiverUBloxSerial::pollNewPVT(GNSSData &gnss_data)
 {
+    const uint32_t now_ms = millis();
+    ublox_link::polled(watch_, now_ms);
+
     // Parse any pending serial bytes (non-blocking).
     gnss.checkUblox();
 
     // getPVT() with autoPVT enabled is non-blocking: returns true only
     // when a new NAV-PVT message has been fully received and parsed.
     if (!gnss.getPVT(0))
+    {
+        // #1787: NAV-PVT comes every epoch, fix or not, so a silence means a
+        // receiver that lost its setup (a supply blip) or its link. Set it up
+        // again; a relink that finds nothing waits, then tries again.
+        if (ublox_link::relinkDue(watch_, now_ms))
+        {
+            ESP_LOGW(TAG, "[RELINK] no NAV-PVT for %lu ms: setting the receiver up again",
+                     (unsigned long)(now_ms - watch_.since_ms));
+            const bool ok = relink();
+            ublox_link::attempted(watch_, millis(), ok);
+            if (ok)
+                ESP_LOGW(TAG, "[RELINK] receiver set up again (relink %lu); poll task stack %lu B free",
+                         (unsigned long)watch_.relinks,
+                         (unsigned long)(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t)));
+            else
+                ESP_LOGE(TAG, "[RELINK] no receiver found (%lu failed); next try in %lu ms",
+                         (unsigned long)watch_.failed, (unsigned long)ublox_link::kRetryMs);
+        }
         return false;
+    }
+    ublox_link::frame(watch_, now_ms);
 
     // New PVT available -- read all fields (no implicit serial parsing
     // needed since getPVT already updated the cache).

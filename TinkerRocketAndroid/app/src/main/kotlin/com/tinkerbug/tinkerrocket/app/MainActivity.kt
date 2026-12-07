@@ -89,16 +89,12 @@ class MainActivity : ComponentActivity() {
         val container = (application as TinkerRocketApp).container
 
         permissionsGranted.value = bleGranted()
+        // No cold-start resume: the #633 one reconnected the last device on
+        // every start AND on every configuration change (a rotation re-runs
+        // onCreate), bringing a dropped board back on its own. Owner's rule,
+        // 2026-12-04: a board that dropped stays down until the user connects.
         if (!permissionsGranted.value) {
             requestPermissions.launch(blePermissions)
-        } else {
-            // #633: resume whatever we were connected to before the app went
-            // away.  Android has no CoreBluetooth state restoration, so a
-            // crash, OEM kill or reboot otherwise left the user tapping Scan
-            // then Connect.  No-ops when there's nothing to resume, and only
-            // ever after permissions are already granted — a resume must never
-            // be what triggers a permission prompt.
-            container.fleet.resumeLastSession()
         }
 
         // Update check: once per app start, one network hit per day, silent on
@@ -165,6 +161,35 @@ class MainActivity : ComponentActivity() {
                             store = container.knownDevices,
                             pusher = activeDevice.session,
                             onDone = { provisioningDismissedFor = provisioningIdentity.unitId },
+                            // docs/plans/rockets-and-devices.md: and which rocket it is in.
+                            rockets = container.profileStore,
+                            fleetScope = container.fleetScope,
+                        )
+                    }
+
+                    // A set-up board in no rocket (its rocket was deleted, or it
+                    // was removed from it): the syncer waits, reading and sending
+                    // nothing, until the user puts it in one.  The real fleet
+                    // only: the syncer follows its active device.
+                    val syncState by container.syncer.syncState.collectAsState()
+                    var whichRocketDismissedFor by remember { mutableStateOf<String?>(null) }
+                    val waiting = syncState as? com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NeedsRocket
+                    if (activeDevice != null && !needsProvisioning && waiting != null &&
+                        waiting.unitId == provisioningIdentity.unitId &&
+                        waiting.unitId != whichRocketDismissedFor &&
+                        // Just set up: the sheet's own choice is on its way.
+                        waiting.unitId != provisioningDismissedFor &&
+                        container.knownDevices.isProvisioned(waiting.unitId)
+                    ) {
+                        ChangeRocketDialog(
+                            unitId = waiting.unitId,
+                            boardName = waiting.boardName,
+                            store = container.profileStore,
+                            fleetScope = container.fleetScope,
+                            connected = true,
+                            title = "Which rocket is ${waiting.boardName} in?",
+                            onDone = { whichRocketDismissedFor = waiting.unitId },
+                            dismissLabel = "Not now",
                         )
                     }
 
@@ -314,31 +339,39 @@ class MainActivity : ComponentActivity() {
                                     2 -> MapTab(
                                         container = container,
                                         session = activeDevice.session,
-                                        deviceKey = activeDevice.deviceId,   // #1056: reset only for another device
                                     )
-                                    else -> SettingsScreen(
-                                        store = container.profileStore,
-                                        syncer = container.syncer,
-                                        fleetScope = container.fleetScope,
-                                        session = activeDevice.session,
-                                        preflight = container.preflightStore,
-                                        // #624: lets the Network section fix a
-                                        // drifted device ID without first
-                                        // disconnecting to reach My Devices.
-                                        network = container.networkStore,
-                                        knownDevices = container.knownDevices,
-                                        // While the flight computer is off or not
-                                        // running, Settings points at the
-                                        // dashboard's Firmware tool: an update may
-                                        // be the only way forward for an FC that
-                                        // cannot finish booting.
-                                        onOpenFirmware = { tab = 0; openTool("ota") },
-                                        // #1629: and at the dashboard's six-face
-                                        // accelerometer calibration, the same way.
-                                        onOpenAccelCal = { tab = 0; openTool("accelcal") },
-                                        // #1650: a direct link's Test Pyro Channel.
-                                        onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
-                                    )
+                                    // The Settings tab opens the Reverse Drift Cast in
+                                    // place, from the Guidance section's row.
+                                    else -> DashboardSettingsTab(container) { openReverseDriftCast ->
+                                        SettingsScreen(
+                                            store = container.profileStore,
+                                            syncer = container.syncer,
+                                            fleetScope = container.fleetScope,
+                                            session = activeDevice.session,
+                                            preflight = container.preflightStore,
+                                            // #624: lets the Network section fix a
+                                            // drifted device ID without first
+                                            // disconnecting to reach My Devices.
+                                            network = container.networkStore,
+                                            knownDevices = container.knownDevices,
+                                            // While the flight computer is off or not
+                                            // running, Settings points at the
+                                            // dashboard's Firmware tool: an update may
+                                            // be the only way forward for an FC that
+                                            // cannot finish booting.
+                                            onOpenFirmware = { tab = 0; openTool("ota") },
+                                            // #1629: and at the dashboard's six-face
+                                            // accelerometer calibration, the same way.
+                                            onOpenAccelCal = { tab = 0; openTool("accelcal") },
+                                            // ...and the other two, so Settings lists all
+                                            // three calibrations as iOS does.
+                                            onOpenMagCal = { tab = 0; openTool("magcal") },
+                                            onOpenGyroCal = { tab = 0; openTool("sensorcal") },
+                                            // #1650: a direct link's Test Pyro Channel.
+                                            onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
+                                            onOpenReverseDriftCast = openReverseDriftCast,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -349,27 +382,50 @@ class MainActivity : ComponentActivity() {
                             OtaProgressScreen(otaInFlight)
 
                         else -> {
+                            var showRockets by remember { mutableStateOf(false) }
+                            var rocketToOpen by remember { mutableStateOf<java.util.UUID?>(null) }
                             var showMyDevices by remember { mutableStateOf(false) }
                             var showSavedFlights by remember { mutableStateOf(false) }
-                            var showDriftCast by remember { mutableStateOf(false) }
+                            var showSavedLandings by remember { mutableStateOf(false) }
+                            var showDriftPrediction by remember { mutableStateOf(false) }
                             var showPreflight by remember { mutableStateOf(false) }
-                            if (showPreflight) {
-                                // Master pre-flight checklist editor — no
-                                // device needed (iOS front-page entry).
+                            if (showRockets) {
+                                // docs/plans/rockets-and-devices.md: the rockets
+                                // and the boards in them, no device needed.  Above
+                                // My Devices, which opens a board's rocket here
+                                // and gets the screen back on Back.
+                                RocketsNavigator(
+                                    container = container,
+                                    session = null,
+                                    initialRocketId = rocketToOpen,
+                                    onBack = { showRockets = false; rocketToOpen = null },
+                                )
+                            } else if (showPreflight) {
+                                // Preflight Checklist page (Step Menu +
+                                // rockets' checklists) — no device
+                                // needed (iOS front-page entry).
                                 PreflightMasterScreen(
                                     preflight = container.preflightStore,
                                     profiles = container.profileStore,
                                     fleetScope = container.fleetScope,
                                     onBack = { showPreflight = false },
                                 )
-                            } else if (showDriftCast) {
-                                // Standalone wind/trajectory planner — runs
-                                // with no device, like the iOS top-screen
-                                // entry (#42; design pass 2026-07-30 promoted
-                                // it out of the map screen).
-                                DriftCastScreen(
+                            } else if (showDriftPrediction) {
+                                // Where a rocket lands from the forecast
+                                // winds — runs with no device, like the iOS
+                                // front-page entry.  The Reverse Drift Cast
+                                // moved to a board's Guidance settings
+                                // (docs/plans/rockets-and-devices.md).
+                                DriftPredictionScreen(
                                     container = container,
-                                    onBack = { showDriftCast = false },
+                                    onBack = { showDriftPrediction = false },
+                                )
+                            } else if (showSavedLandings) {
+                                // The saved landings on a map — no session
+                                // needed (iOS front-page entry).
+                                SavedLandingsScreen(
+                                    container = container,
+                                    onBack = { showSavedLandings = false },
                                 )
                             } else if (showSavedFlights) {
                                 // #635: local cache only — no session needed.
@@ -381,6 +437,8 @@ class MainActivity : ComponentActivity() {
                                     network = container.networkStore,
                                     fleetScope = container.fleetScope,
                                     onBack = { showMyDevices = false },
+                                    rockets = container.profileStore,
+                                    onOpenRocket = { id -> rocketToOpen = id; showRockets = true },
                                 )
                             } else {
                                 val update by container.updateChecker.available.collectAsState()
@@ -394,9 +452,11 @@ class MainActivity : ComponentActivity() {
                                             it.connect("demo:01")
                                         }
                                     },
+                                    onRockets = { showRockets = true },
                                     onMyDevices = { showMyDevices = true },
                                     onSavedFlights = { showSavedFlights = true },
-                                    onDriftCast = { showDriftCast = true },
+                                    onSavedLandings = { showSavedLandings = true },
+                                    onDriftPrediction = { showDriftPrediction = true },
                                     onPreflight = { showPreflight = true },
                                     unitStore = container.units,
                                     updateVersion = update?.versionName,

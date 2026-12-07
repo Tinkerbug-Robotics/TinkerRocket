@@ -101,14 +101,14 @@ final class MagCalStatusVerifyTests: XCTestCase {
     func testTheVerifySaveButtonSaysSaveOnceThereAreEnoughPoints() {
         let early = MagCalVerifySave(enoughPoints: false, allGood: false)
         XCTAssertEqual(early.label, "Save anyway")
-        XCTAssertEqual(early.footer, "Keep rotating until coverage and samples are green. Save anyway saves now, without the checks.")
+        XCTAssertEqual(early.footer, "Keep rotating until coverage and samples are green. Save anyway skips the checks.")
 
         let redB = MagCalVerifySave(enoughPoints: true, allGood: false)
         XCTAssertEqual(redB.label, "Save")
-        XCTAssertTrue(redB.footer.hasPrefix("Enough points, but a |B| row is not green."))
+        XCTAssertTrue(redB.footer.hasPrefix("A |B| row is red:"))
 
         let green = MagCalVerifySave(enoughPoints: true, allGood: true)
         XCTAssertEqual(green.label, "Save")
-        XCTAssertEqual(green.footer, "All checks green — tap Save to commit the cal to flight-computer memory.")
+        XCTAssertEqual(green.footer, "All checks green. Tap Save to store the calibration.")
     }
 }

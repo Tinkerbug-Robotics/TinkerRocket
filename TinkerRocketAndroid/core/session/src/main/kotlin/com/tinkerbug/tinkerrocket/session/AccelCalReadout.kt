@@ -42,31 +42,25 @@ public object AccelCalReadout {
 
     public const val WHY_TITLE: String = "Six-Face Accelerometer Calibration"
     public const val WHY_TILT: String =
-        "On the pad the flight computer finds level from gravity, and a small accelerometer " +
-            "offset looks just like a small tilt. In flight, with GNSS correcting the attitude, " +
-            "that false tilt becomes a heading error in the boost."
+        "On the pad, a small accelerometer offset looks like a tilt. In flight, that false " +
+            "tilt becomes a heading error in the boost."
     public const val WHY_FACES: String =
-        "Turning each axis straight up and then straight down separates the two: gravity flips " +
-            "sign, the offset does not. Do it once per flight computer; the offset is stored on " +
-            "the board."
+        "Measuring each axis straight up and straight down separates offset from tilt. Do it " +
+            "once per flight computer; the offset is stored on the board."
 
     public const val STORED_TITLE: String = "Stored Offset"
     public const val READING: String = "Reading the flight computer…"
     public const val NO_READ: String =
-        "No answer. This flight computer's firmware may not have the six-face calibration: " +
-            "update it, or read again."
+        "No answer. The firmware may be too old for this calibration: update it, or read again."
     public const val READ_AGAIN: String = "Read Again"
     public const val NOT_READ: String = "Not read yet"
 
     public const val FACES_TITLE: String = "Six Faces"
     public const val FACES_HOW: String =
-        "Board axes: +X points forward (to the nose when the board is mounted nose-forward), " +
-            "+Y to the left, +Z up out of the component side. Set the board, or the whole " +
-            "rocket, on each face and hold it still for 3 s. Any order: the app tells the face " +
-            "from the reading. After the sixth face, the app saves the calibration to the flight " +
-            "computer by itself."
-    public const val FACES_NO_PICK: String =
-        "You don't pick the face: set the board on a side, and the app sees which one it is."
+        "Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out " +
+            "of the component side. Set the board or rocket on each face and hold it still for 3 s. " +
+            "Saves automatically after the sixth face."
+    public const val FACES_NO_PICK: String = "Any order: the app detects which face it's on."
     public const val NOW: String = "Now"
     /**
      * The rows' accessibility action — iOS's hint "Shows how to place the
@@ -87,31 +81,24 @@ public object AccelCalReadout {
     public const val SAVE: String = "Save to the Flight Computer"
     public const val SAVE_AGAIN: String = "Save Again"
     public const val SAVING: String = "Saving…"
-    public const val RESULT_FOOTER: String = "The scale is shown for information; only the offset is saved."
+    public const val RESULT_FOOTER: String = "Only the offset is saved; the scale is for reference."
 
     public const val CLEAR: String = "Clear the Stored Offset…"
     public const val CLEARING: String = "Clearing…"
-    public const val CLEAR_FOOTER: String =
-        "Removes the offset from the flight computer, which then uses the accelerometer's " +
-            "reading as it is."
+    public const val CLEAR_FOOTER: String = "Removes the offset from the flight computer."
     public const val CLEAR_CONFIRM_TITLE: String = "Clear the stored offset?"
-    public const val CLEAR_CONFIRM_TEXT: String =
-        "The flight computer goes back to the accelerometer's reading as it is. You can " +
-            "measure and save again at any time."
+    public const val CLEAR_CONFIRM_TEXT: String = "The flight computer goes back to the raw accelerometer reading."
     public const val CLEAR_CONFIRM: String = "Clear Offset"
     public const val CANCEL: String = "Cancel"
     public const val READ_IT_BACK: String = "Read It Back"
 
     // With a high-g alignment stored, the clear takes it too, and says so.
     public const val CLEAR_ALL: String = "Clear the Stored Calibration…"
-    public const val CLEAR_ALL_FOOTER: String =
-        "Removes the offset and the high-g alignment from the flight computer, which then uses " +
-            "the low-g reading as it is and the high-g with its bias alone."
+    public const val CLEAR_ALL_FOOTER: String = "Removes the offset and high-g alignment from the flight computer."
     public const val CLEAR_ALL_CONFIRM_TITLE: String = "Clear the stored calibration?"
     public const val CLEAR_ALL_CONFIRM_TEXT: String =
-        "The flight computer goes back to the low-g reading as it is and to the high-g without " +
-            "its alignment (it keeps the high-g's bias until the next pad calibration). You can " +
-            "measure and save again at any time."
+        "The flight computer goes back to the raw low-g reading and drops the high-g " +
+            "alignment. The high-g bias stays until the next gyro calibration."
     public const val CLEAR_ALL_CONFIRM: String = "Clear Calibration"
 
     // ── The high-g ────────────────────────────────────────────────────────
@@ -120,20 +107,18 @@ public object AccelCalReadout {
     public const val HG_SAVING: String = "Saving the high-g…"
     public const val HG_PASSED: String = "Passed: saved with the offset"
     public const val HG_FOOTER: String =
-        "The high-g is fitted to the low-g, the more accurate channel on the bench, so the " +
-            "flight computer reads the same acceleration when it switches to the high-g near " +
-            "16 g. ± is one standard deviation from these faces. The pad calibration keeps this " +
-            "alignment and measures the high-g's offset again on the day."
+        "Aligns the high-g to the low-g so readings match at the switch to high-g near 16 g; " +
+            "± is one standard deviation. Gyro calibration keeps the alignment and re-measures the " +
+            "high-g offset."
     /** Under the stored offset, from a frame with no high-g part. */
     public const val HG_NOT_SENT: String =
-        "This firmware sends no high-g calibration: update the flight computer and the out " +
-            "computer to calibrate the high-g."
+        "Update the flight computer and out computer firmware to calibrate the high-g."
 
     // ── The Settings entry (iOS SettingsView's Calibration section) ───────
 
-    public const val ENTRY: String = "Accelerometer Calibration (Six Faces)"
+    public const val ENTRY: String = "Accelerometer Calibration"
     public const val ENTRY_CAPTION: String =
-        "Measures the accelerometer's offset with the board on each of its six faces. Once " +
+        "Set the board on each of its six faces to measure the accelerometer's offset. Once " +
             "per flight computer; stored on the board."
     public const val ENTRY_POWER: String = "Power on the rocket to run calibrations."
 
@@ -371,7 +356,7 @@ public object AccelCalReadout {
 
     /** What wrote the bias in use, lower case as iOS's sourceText. */
     public fun hgSource(h: AccelCalStatus.HighG): String = when (h.source) {
-        HighGBiasSource.PAD_CAL -> "measured by the pad calibration"
+        HighGBiasSource.PAD_CAL -> "measured by the gyro calibration"
         HighGBiasSource.SIX_FACES -> "from the six faces"
         HighGBiasSource.NONE, null -> "source not recorded"
     }
@@ -393,9 +378,7 @@ public object AccelCalReadout {
         Access.OFF -> "Connect to the rocket and power it on to calibrate it."
         Access.STARTING -> "Wait for the flight computer to finish starting."
         Access.FLYING -> "Not while the rocket is flying."
-        Access.LANDED ->
-            "After a flight the flight computer takes no calibration until it restarts: power " +
-                "the rocket off and on."
+        Access.LANDED -> "Locked after a flight. Power the rocket off and on to calibrate."
         Access.MAG_CAL -> "Not while a magnetometer calibration is running."
         Access.SIMULATING -> "Not while a simulation is running."
     }

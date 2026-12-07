@@ -7,8 +7,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The GPS broadcast ionosphere (Klobuchar) parameters a pad calibration
- * carries to the flight computer (#1600 phase 5). Port of iOS
+ * The GPS broadcast ionosphere (Klobuchar) parameters the app sends the
+ * flight computer (#1600 phase 5; command 84, and command 75 for older
+ * firmware). Port of iOS
  * `Klobuchar.swift` — keep the two in step.
  *
  * The raw-GNSS filter takes the ionosphere out of each pseudorange with the

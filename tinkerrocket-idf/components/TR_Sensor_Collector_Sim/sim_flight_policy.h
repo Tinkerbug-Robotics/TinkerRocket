@@ -2,8 +2,9 @@
 // #1104: what the flight computer does when the simulator's active flag
 // changes, and when a pyro decision is "dry".  Lives next to
 // sim_landed_hold.h because the two are one contract: the hold decides when
-// the sim ends, this decides what the FC does about it — and the mini's
-// flight task, which shares this component, needs the same rules.
+// the sim ends, this decides what the FC does about it — and the retired
+// single-MCU mini's flight task, which shared this component, needed the same
+// rules.
 //
 // The FC used to act only on the RISING edge of isSimActive(), on the
 // assumption that the falling edge always coincides with the FC in LANDED —
@@ -62,6 +63,26 @@ constexpr bool simulated(bool sim_flight_latched, bool sim_active)
     return sim_flight_latched || sim_active;
 }
 
+/// #1766: does the FC report NSF_SIM_ACTIVE?  For the whole of a sim's flight
+/// state (simulated()), not only while isSimActive(): a flown-out sim ends at
+/// LANDED and the FC holds it (#317) until the operator's Stop, the one way
+/// to re-arm without a reboot, which the apps offer only on their SIM banner.
+/// With the flag down for that hold, a phone reconnect or a switch to the
+/// base-station relay lost the banner, and a held sim LANDED looked like a
+/// rocket to fly.  The flag drops with the latch, at the reset the Stop
+/// (or the next Start) makes; an FC reset clears the latch (RAM), so a real
+/// flight's LANDED never carries it (the bench-only TR_BENCH_RESTORE_SIM
+/// restore sets it again for a restored sim flight, as it should).  The OC's
+/// readers keep their meaning: its landed lockout clears on leaving a LANDED
+/// that carried the flag (the sim's); arm consent and the stray-Stop gate read
+/// it only in INFLIGHT.  There the flag is now also up on the sim's give-up
+/// pass and through a bench-restored sim flight: the stray-Stop gate lets a
+/// Stop through then, and arm consent stays low while the FC dry-fires.
+constexpr bool reportsSim(bool sim_flight_latched, bool sim_active)
+{
+    return simulated(sim_flight_latched, sim_active);
+}
+
 /// #1113: does a SIM_STOP_CMD have a sim flight to act on?  The Stop handler
 /// resets the whole flight state to READY and clears the #317 post-flight
 /// lockout — it is the one command that deliberately re-arms — and it has no
@@ -105,6 +126,33 @@ constexpr bool stopApplies(bool sim_flight_latched, bool sim_active)
 constexpr bool startRefused(bool command_lockout_state)
 {
     return command_lockout_state;
+}
+
+/// #1780: does this edge leave the OC a flight log to end?  The OC opens one
+/// on the FC's NSF_LAUNCH rising edge (`launch_reported`: the launch latched,
+/// or INFLIGHT) and ends it on END_FLIGHT, which the FC sends from LANDED, or
+/// on a user Stop, which the OC acts on itself before passing it to the FC.
+/// The give-up (EndedEarly) is neither: the FC drops straight to READY, so
+/// the log stayed open, every pad frame after it was written into the sim's
+/// flight, and the next real flight was appended to that flight. If the open
+/// range then ran into the next stored flight, its pages were dropped.
+/// So on that edge, with launch reported, the FC sends END_FLIGHT itself.
+/// Without launch reported the OC opened no log; what it holds is the flight
+/// it prepares at PRELAUNCH, which the next real PRELAUNCH uses as it is.
+constexpr bool endsOcLog(Edge e, bool launch_reported)
+{
+    return e == Edge::EndedEarly && launch_reported;
+}
+
+/// One pass of the END_FLIGHT owed by endsOcLog(): sent, and retried on every
+/// pass until its enqueue goes through, as LANDED retries its own (the I2S
+/// queue takes it with no wait). `send_end` enqueues it and says whether it
+/// went in. The FC drops what is still owed at its next launch: by then the
+/// OC is opening that flight's log, which this must not end.
+template <typename SendEnd>
+inline void serviceOcLogEnd(bool& owed, SendEnd&& send_end)
+{
+    if (owed && send_end()) owed = false;
 }
 
 }  // namespace sim_flight
