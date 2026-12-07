@@ -100,6 +100,8 @@ def board_of(version: str) -> str | None:
       -m2           flight_computer, out_computer, on the Tinker-Beetle V2
       -m3           out_computer on the Tinker-Beetle V3 (TR_BEETLE_V3); its
                     flight computer runs -m2 so far
+      -v11          out_computer on the Tinker-Mantis V11 (TR_MANTIS_V11); its
+                    flight computer runs -v10
       -m1           the same, on the Tinker-Beetle V1 (retired; images exist)
       -b1           the single-MCU mini (retired), when TR_MINI_BOARD was set
 

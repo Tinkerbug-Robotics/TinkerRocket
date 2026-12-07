@@ -789,9 +789,9 @@ TEST(MosaicTimeTag, TwoLateEdgesInARowCostTheirSecondsOnly)
     }
 }
 
-// From the boot: the line is valid after 10 s of edges, before its blocks
+// From the boot: the line is valid after 4 s of edges, before its blocks
 // have fitted the crystal's drift (16 ppm: a flat line would part from the
-// edges by 16 us a second, 0.15 ms by then). On the provisional drift of its
+// edges by 16 us a second, 0.06 ms by then). On the provisional drift of its
 // edges its tags are right from the first, and the PPS check holds them back
 // until two whole seconds confirm the first chain.
 TEST(MosaicTimeTag, TheBootsFlatLineIsNeverHandedOverOffTheEdges)
@@ -898,7 +898,7 @@ TEST(MosaicTimeTag, ARunOfLateEdgesNeverMovesTheLine)
 // across it and sees the sky's step whether the first fix states it before
 // the clock steps or after; a pre-step bias of a second or more anchors too.
 // Nothing is timed wrong; the 1PPS moved more than half a second restarts
-// the line (10 s to valid).
+// the line (4 s to valid).
 TEST(MosaicTimeTag, ASkyBackEarlyByWholeQuartersOfASecondIsSeen)
 {
     for (double adv : {100.0, 256.0, 512.0, 1023.0, 1280.0})

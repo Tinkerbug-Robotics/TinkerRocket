@@ -70,6 +70,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 
 /**
  * Phase 3 dashboard slice — the pad-ops core: identity header, staleness
@@ -794,16 +795,18 @@ private fun DeviceDashboardContent(
                 }
             }
 
-            // iOS triggerDescription: mode 0 = seconds after apogee; else
+            // iOS triggerDescription: mode 0 = seconds after apogee; 2 and 3
+            // (staging, air start) seconds after launch / burnout; else
             // altitude, stored in meters, shown in the display unit with no
             // space before the unit ("150m on descent" / "492ft on descent").
             fun triggerText(mode: Int, value: Float): String =
-                if (mode == 0) String.format(Locale.ROOT, "%.1fs after apogee", value)
-                else String.format(
-                    Locale.ROOT, "%.0f%s on descent",
-                    UnitFormatter.altitudeValue(value.toDouble(), units),
-                    UnitFormatter.altitudeUnit(units),
-                )
+                PyroTriggerRule.triggerText(mode, value) { m ->
+                    String.format(
+                        Locale.ROOT, "%.0f%s",
+                        UnitFormatter.altitudeValue(m.toDouble(), units),
+                        UnitFormatter.altitudeUnit(units),
+                    )
+                }
 
             @Composable
             fun tile(ch: Int, cont: Boolean, fired: Boolean, modifier: Modifier) {
@@ -938,16 +941,8 @@ private fun DeviceDashboardContent(
                         }
                         com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
                             "Mag cal", tr.myDevices, { onTool("magcal") })
-                        // #1059: the on-pad gyro + high-g calibration, beside the
-                        // mag cal it was always missing next to; since #1600
-                        // phase 5 the pad calibration (cmd 75, which adds the
-                        // GNSS pad survey; cmd 21 for older firmware). Direct
-                        // links only like the rest of this block — the base
-                        // station has no dispatch for either.
-                        com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
-                            "Pad calibration", tr.myDevices, { onTool("sensorcal") })
                         // #1629: the six-face accelerometer calibration, beside
-                        // the other two. Gated like its iOS Settings entry
+                        // the mag cal. Gated like its iOS Settings entry
                         // (AccelSixFace.canCalibrate): connected and powered.
                         // The screen says why it cannot run beyond that.
                         com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
@@ -956,6 +951,15 @@ private fun DeviceDashboardContent(
                                 connected, session.isBaseStation, telemetry.pwrPinOn,
                             ),
                         )
+                        // #1059: the on-pad gyro + high-g calibration; since
+                        // #1600 phase 5 the firmware's pad calibration (cmd 75,
+                        // which adds the GNSS pad survey; cmd 21 for older
+                        // firmware), shown as the gyro calibration: mag, accel,
+                        // gyro, as iOS Settings lists them. Direct links only
+                        // like the rest of this block — the base station has no
+                        // dispatch for either.
+                        com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
+                            "Gyro cal", tr.myDevices, { onTool("sensorcal") })
                     }
                     // #1050: gated like the servo test beside it — a sim drives
                     // the fins and discards the real flight state, so it is the

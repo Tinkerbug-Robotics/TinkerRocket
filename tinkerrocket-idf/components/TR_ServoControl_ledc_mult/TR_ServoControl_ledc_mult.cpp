@@ -284,7 +284,19 @@ void TR_ServoControl::setServoAngles(const float angles[4]) {
         // capped at the (narrower, model-varying) flight authority.  Fin cal
         // defaults to [min_cmd,max_cmd] until configured, so behaviour is
         // unchanged until a real fin calibration is set.
-        float angle = constrain(angles[i], fin_min_deg_, fin_max_deg_);
+        //
+        // #1727: a non-finite command is neutral (0 deg, the calibrated
+        // fin-zero stowControl drives). A NaN passes constrain() -- a ternary
+        // on < and > -- and every clamp before it, and the P4's float-to-int
+        // cast in usFromFinDeg turns it into INT_MAX: the sum wraps negative
+        // and saturateCommand puts every servo on its minimum pulse, a full
+        // deflection held for as long as the command stays NaN. In the
+        // guidance mix 0 * NaN is a NaN, so one bad input reaches all four.
+        // This catches every source, the roll PID's, the mixer's and any
+        // future one; the PID config gate (PidConfigGate.h) keeps the known
+        // source out in the first place.
+        const float cmd = std::isfinite(angles[i]) ? angles[i] : 0.0f;
+        float angle = constrain(cmd, fin_min_deg_, fin_max_deg_);
         int pulse_us = usFromFinDeg(angle) + servo_bias_us_[i];
         pulse_us = saturateCommand(pulse_us);
         last_pulse_us_[i] = pulse_us;

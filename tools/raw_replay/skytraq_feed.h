@@ -62,6 +62,7 @@ public:
                                          //   takes the profile's, 0, off itself); on a Beetle V2 the driver set
                                          //   the delay its 1PPS measured (#1771), logged as the K lines' latency_s,
                                          //   which this feed does not read: --px-latency-ms (raw_replay.cpp)
+        double   line_min_span_s = lc86::GnssTimeSync::kMinSpanS;   // the time sync's (the driver's: the default)
         double   byte_us = 1.0e7 / 921600.0;   // the link's byte time, 8N1 (the driver's kTargetBaud); 0: each
                                                //   0xE5 sampled at its stamp as given (raw_replay.cpp)
         bool     pair = false;           // the Dopplers in pairs (the profile's rr_pair_avg)
@@ -95,6 +96,7 @@ public:
     {
         lc86::GnssTimeSync::Config ts = time_sync_.config();
         ts.latency_s = c.epoch_latency_s;
+        ts.min_span_s = c.line_min_span_s;
         time_sync_.setConfig(ts);
         nav_.reset();
     }

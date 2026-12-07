@@ -272,6 +272,7 @@ class TR_GNSSReceiverSdrSerial : private sdr_rtcm::Rtcm3Framer::Sink
         // every image with this driver (about 3.6 kB, most of it the line's
         // history), so a flight image can stamp its phase frames.
         lc86::GnssTimeSync time_sync_;
+        sdr_rtcm::WeekCarry week_carry_;   // #1722: the week across its turn, for the line and the fix
         static constexpr int kClockQDepth = 4;
         StaticQueue_t     clock_q_struct_ = {};
         alignas(8) uint8_t clock_q_mem_[kClockQDepth * sizeof(GnssClockData)] = {};

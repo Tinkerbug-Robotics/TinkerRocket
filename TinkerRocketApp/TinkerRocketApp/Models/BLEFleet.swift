@@ -26,8 +26,8 @@ class BLEFleet: NSObject, ObservableObject {
 
     @Published var isScanning = false
     // #394: true only when the user explicitly asked to add a device (the "Add"
-    // button), false for automatic/background scans (reconnect fallback,
-    // auto-scan-on-disconnect, session restore). The dashboard's "Add Device"
+    // button), false for automatic/background scans (auto-scan-on-disconnect,
+    // session restore). The dashboard's "Add Device"
     // sheet gates on this so a returning unit re-pairing silently doesn't pop
     // an unsolicited modal.
     @Published var userInitiatedScan = false
@@ -79,6 +79,16 @@ class BLEFleet: NSObject, ObservableObject {
     /// (lost, last fix) when it goes quiet on the ground. In-memory only.
     @Published private(set) var flownRockets: Set<RocketKey> = []
 
+    /// Every rocket frame `BLEDevice` decodes, relayed or direct, under the
+    /// rocket's own key: the flown latch, and the saved landings (the virtual
+    /// rocket's scripted flights are not saved).
+    func noteRocketFrame(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
+        noteFlightProgress(telemetry, key: key)
+        if device.peripheralID != VirtualRocketDriver.peripheralID {
+            landingLog.noteFrame(telemetry, key: key)
+        }
+    }
+
     /// Latch `key` into `flownRockets` off one telemetry frame.
     func noteFlightProgress(_ telemetry: TelemetryData, key: RocketKey) {
         guard telemetry.data_status == .live, !telemetry.sim_active else { return }
@@ -109,13 +119,30 @@ class BLEFleet: NSObject, ObservableObject {
     /// state on FirmwareUpdateView gets wiped by the post-OTA reboot's
     /// disconnect cycle. Keyed by peripheral.identifier (stable across
     /// reconnect for the same physical device).
-    @Published var otaSessions: [UUID: OTASession] = [:]
+    ///
+    /// Not @Published: FirmwareUpdateView's body creates the session, and a
+    /// publish from inside a body re-runs that body. Nothing observes the map;
+    /// the screen observes the session it gets back.
+    private(set) var otaSessions: [UUID: OTASession] = [:]
 
     /// Get-or-create the OTA driver for `device`. The same OTASession
     /// instance is returned across reconnects for the same peripheral.
+    ///
+    /// A device with no peripheral (the Virtual Rocket, the offline stand-in
+    /// a rocket's board settings open on) has no reconnect to survive, so it
+    /// keeps one session on the instance itself. The session finds no link,
+    /// so a flash on it fails at OTA_BEGIN, before a byte is sent. It used to
+    /// be keyed by a fresh UUID: every call made a new session, the publish
+    /// re-ran the screen's body, and that call made the next one, so the
+    /// screen hung at ~98 % CPU on the Virtual Rocket (2026-12-04).
     @MainActor
     func otaSession(for device: BLEDevice) -> OTASession {
-        let id = device.peripheralID ?? UUID()  // transient if no peripheral yet
+        guard let id = device.peripheralID else {
+            if let own = device.peripheralLessOTASession { return own }
+            let session = OTASession(linkLookup: { nil })
+            device.peripheralLessOTASession = session
+            return session
+        }
         if let existing = otaSessions[id] { return existing }
         let session = OTASession(fleet: self, peripheralID: id)
         otaSessions[id] = session
@@ -140,7 +167,7 @@ class BLEFleet: NSObject, ObservableObject {
     /// Convenience: the active device, or nil.
     var activeDevice: BLEDevice? {
         guard let id = activeDeviceID else { return devices.first }
-        return devices.first { $0.peripheral?.identifier == id }
+        return devices.first { $0.peripheralID == id }
     }
 
     /// All remote rockets seen via connected base stations.
@@ -168,6 +195,13 @@ class BLEFleet: NSObject, ObservableObject {
             return bs
         }
         return baseStations.first
+    }
+
+    /// #390: the link the toolbar's screens (files, map, settings) open on —
+    /// the foreground base station when one is connected, since it is the
+    /// session's infrastructure, else the active link.
+    var toolbarDevice: BLEDevice? {
+        foregroundBaseStation ?? activeDevice
     }
 
     /// Every rocket currently known, merged across links (#390).
@@ -263,19 +297,35 @@ class BLEFleet: NSObject, ObservableObject {
     private let serviceUUID = CBUUID(string: "4fafc201-1fb5-459e-8fcc-c5c9c331914b")
 
     // Reconnection state
-    /// #1087: PER-PERIPHERAL attempt counts. One fleet-wide counter meant
-    /// `didConnect` on any device zeroed it for all of them, and — with
-    /// CoreBluetooth's `connect()` having no timeout — a single-device dropout
-    /// parked on attempt 1 forever: the backoff, the 8-attempt cap and the
-    /// "Searching…" endgame were unreachable, while the operator read
-    /// "Reconnecting (1/8)…" for the whole outage.
+    //
+    // Owner's rule (2026-12-04): a link that drops stays down until the user
+    // connects to it again by hand. With one board on a good link and another
+    // on an intermittent one, the automatic reconnect kept reviving the flaky
+    // board, which was confusing. So an unexpected drop no longer starts a
+    // reconnect, and no scan or parked connect brings the board back.
+    //
+    // The one exception is a deliberate flow: a firmware update of the board's
+    // own computer reboots it, and the update waits up to 60 s for the board to
+    // come back to confirm the new version (OTASession, step 7/8). That drop,
+    // and only while the update is still waiting, takes the reboot reconnect
+    // below.
+
+    /// Whether a firmware update is waiting for the board on this link to come
+    /// back from its reboot (`OTASession.awaitsRebootReconnect`). Re-asked at
+    /// every attempt, so the reconnect stops once the update ends. A seam so
+    /// the tests can say so without running an update; init points it at
+    /// `otaSessions`.
+    var rebootReconnectExpected: (UUID) -> Bool = { _ in false }
+
+    /// #1087: PER-PERIPHERAL attempt counts for the reboot reconnect. One
+    /// fleet-wide counter meant `didConnect` on any device zeroed it for all
+    /// of them. Present only while a reboot reconnect is running.
     private var reconnectAttempts: [UUID: Int] = [:]
     /// #1087: the timeout CoreBluetooth does not have. Without it an attempt
-    /// never resolves and the ladder never advances.
+    /// never resolves and the next one never comes.
     private var reconnectWatchdogs: [UUID: Timer] = [:]
     private let connectAttemptTimeout: TimeInterval = 12
-    private let maxReconnectAttempts = 8   // #291: was 3 (~7 s); raised for flight dropouts
-    private var lastPeripheralIdentifier: UUID?
+    private let maxReconnectAttempts = 8
     /// Peripherals the USER asked to disconnect, awaiting their
     /// didDisconnectPeripheral callback (#836 item 8).
     ///
@@ -292,13 +342,18 @@ class BLEFleet: NSObject, ObservableObject {
     /// caused. It also fixes a second-order leak of the old Bool: disconnect()
     /// set it even when the device had no peripheral, and with no callback
     /// coming nothing ever cleared it — poisoning the next UNRELATED dropout
-    /// into looking user-initiated, which suppressed its reconnect.
+    /// into looking user-initiated.
+    ///
+    /// Since unexpected drops stopped reconnecting, a user disconnect and a
+    /// drop differ only in the status line and in the scan list being cleared.
+    /// The ledger still decides that, and it keeps a user disconnect from ever
+    /// taking the reboot reconnect.
     private var userInitiatedDisconnects = UserDisconnectLedger()
     // #571: ALL peripherals handed back by CoreBluetooth state restoration —
     // a BS + direct-rocket session restores two, and keeping only .first
     // silently lost the second (it never reappeared because the restored
     // link's isConnected suppressed the scan trigger).
-    private var reconnectingPeripherals: [CBPeripheral] = []
+    private var restoredPeripherals: [CBPeripheral] = []
 
     // Strong references to peripherals while a connection is in flight (#173).
     // CBCentralManager only retains peripherals weakly, so without our own
@@ -402,12 +457,56 @@ class BLEFleet: NSObject, ObservableObject {
         return RocketKey(networkID: bs.networkID, rocketID: rid)
     }
 
+    /// The in-flight landing predictor (#156) — one for the app, here beside
+    /// the links, as Android's `AppContainer` holds its own.  #1939: it was the
+    /// map screen's `@StateObject`, so it predicted only while the map was
+    /// open and lost the prediction and the pad winds whenever the flyer went
+    /// back to the dashboard.  The fleet routes it (`routeLandingPredictor`);
+    /// the map only reads it.  Not `@Published`: it republishes at telemetry
+    /// rate, and only the map should redraw for that.
+    let landingPredictor = LandingPredictor()
+
+    /// The last three flights' landing information, on disk, for a flyer
+    /// whose app closed before they reached the rocket (`LandingLog`).  Fed
+    /// every rocket frame (`noteRocketFrame`) and the predictor's output
+    /// (`noteLandingPrediction`).  Not `@Published`, like the predictor.
+    let landingLog: LandingLog
+
+    /// The rocket the predictor's link carries: a base station's followed
+    /// rocket, or a direct link's own.  nil for the virtual rocket.
+    var landingPredictorRocketKey: RocketKey? {
+        guard let d = landingPredictor.device,
+              d.peripheralID != VirtualRocketDriver.peripheralID else { return nil }
+        if d.isBaseStation {
+            return d.focusRocketID.map { RocketKey(networkID: d.networkID, rocketID: $0) }
+        }
+        return d.rocketID > 0 ? RocketKey(networkID: d.networkID, rocketID: d.rocketID) : nil
+    }
+
+    private func noteLandingPrediction(_ p: LandingPrediction, from frame: TelemetryData) {
+        guard let key = landingPredictorRocketKey else { return }
+        landingLog.notePrediction(p, from: frame, key: key)
+    }
+
     /// Re-run every binding the fleet owns.  Idempotent and cheap — safe to
     /// call from any state change, and called from several deliberately
     /// overlapping ones.
     func routeDeviceBindings() {
         routeAnnouncer()
         routeProfileSync()
+        routeLandingPredictor()
+    }
+
+    /// Point the landing predictor at the link the map draws
+    /// (`toolbarDevice`), whether or not the map is on screen; with no link,
+    /// unsubscribe and keep the pin and the winds.  `attach` is a no-op for
+    /// the link it already follows and resets only for another device.
+    func routeLandingPredictor() {
+        if let device = toolbarDevice {
+            landingPredictor.attach(device: device)
+        } else {
+            landingPredictor.detach()
+        }
     }
 
     /// Point the announcer at `voiceDevice` and clear it everywhere else.
@@ -427,7 +526,8 @@ class BLEFleet: NSObject, ObservableObject {
         onDirectRocketChange?(directRocket)
     }
 
-    /// Re-route on the two fleet-level changes that can move the voice device.
+    /// Re-route on the fleet-level changes that can move the voice device or
+    /// the map's link (`activeDeviceID`, for the landing predictor).
     /// `@Published` fires in `willSet`, so this hops to the next main-queue
     /// turn: reading `devices` synchronously here would see the roster as it
     /// was BEFORE the connect or disconnect that woke us.
@@ -437,9 +537,10 @@ class BLEFleet: NSObject, ObservableObject {
     /// `didSet`s instead, so a base station's disconnect or reconnect edge
     /// moves voice without any delay.
     private func startBindingRouting() {
-        Publishers.Merge(
+        Publishers.Merge3(
             $devices.map { _ in () },
-            $foregroundBSID.map { _ in () }
+            $foregroundBSID.map { _ in () },
+            $activeDeviceID.map { _ in () }
         )
         .receive(on: DispatchQueue.main)
         .sink { [weak self] in self?.routeDeviceBindings() }
@@ -451,10 +552,24 @@ class BLEFleet: NSObject, ObservableObject {
     // MARK: - Init
 
     /// `knownDevices` is a seam for tests, which must not write the real
-    /// registry (UserDefaults.standard); the app uses the default.
-    init(knownDevices: KnownDeviceStore) {
+    /// registry (UserDefaults.standard); the app uses the default.  So is
+    /// `landingLog`: without one a fleet keeps its saved landings in memory,
+    /// and only the app's (`init()`) writes the file in Application Support.
+    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil) {
         self.knownDevices = knownDevices
+        self.landingLog = landingLog ?? LandingLog(fileURL: nil)
         super.init()
+        // Called inside the predictor's frame handling, so the key is read
+        // while its link is still the one it predicted for.
+        landingPredictor.onPrediction = { [weak self] p, frame in
+            self?.noteLandingPrediction(p, from: frame)
+        }
+        self.landingLog.nameFor = { [weak self] key in
+            self?.rockets.first { $0.key.map { LandingLog.sameRocket($0, key) } ?? false }?.name
+        }
+        rebootReconnectExpected = { [weak self] id in
+            self?.otaSessions[id]?.awaitsRebootReconnect ?? false
+        }
         centralManager = CBCentralManager(
             delegate: self,
             queue: nil,
@@ -464,7 +579,7 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     override convenience init() {
-        self.init(knownDevices: KnownDeviceStore())
+        self.init(knownDevices: KnownDeviceStore(), landingLog: LandingLog())
     }
 
     // MARK: - Scanning
@@ -473,7 +588,7 @@ class BLEFleet: NSObject, ObservableObject {
         guard centralManager.state == .poweredOn else {
             // #1413: say which way it is not ready. The callers that gate on
             // bluetoothAvailability.canScan never reach this, but the
-            // automatic paths (reconnect fallback, scan-on-disconnect) do.
+            // automatic paths (scan-on-disconnect, session restore) do.
             bluetoothAvailability = BluetoothAvailability(centralManager.state)
             statusMessage = bluetoothAvailability == .unknown
                 ? "Bluetooth not ready" : bluetoothAvailability.headline
@@ -578,7 +693,11 @@ class BLEFleet: NSObject, ObservableObject {
     // MARK: - Device lookup
 
     private func device(for peripheral: CBPeripheral) -> BLEDevice? {
-        devices.first { $0.peripheral?.identifier == peripheral.identifier }
+        device(forLink: peripheral.identifier)
+    }
+
+    private func device(forLink id: UUID) -> BLEDevice? {
+        devices.first { $0.peripheralID == id }
     }
 
     /// Seed a just-created BLEDevice's type from what we already know,
@@ -633,7 +752,7 @@ extension BLEFleet: CBCentralManagerDelegate {
            !peripherals.isEmpty {
             print("[BLE] State restoration: holding \(peripherals.count) peripheral(s): "
                   + peripherals.map { $0.name ?? "unknown" }.joined(separator: ", "))
-            reconnectingPeripherals = peripherals
+            restoredPeripherals = peripherals
         }
     }
 
@@ -643,13 +762,20 @@ extension BLEFleet: CBCentralManagerDelegate {
         case .poweredOn:
             statusMessage = "Bluetooth ready"
             // #571: resume every restored peripheral that is still connected.
+            // Those links never dropped: iOS kept them up while the app was
+            // relaunched, so resuming them is not a reconnect.
             var resumedAny = false
             var anyNotConnected = false
-            for p in reconnectingPeripherals {
+            for p in restoredPeripherals {
                 guard p.state == .connected else {
-                    // Restored but the link didn't survive — the scan below
-                    // picks it back up (this is the case the old single-slot
-                    // code silently lost for the second device).
+                    // Restored but the link didn't survive. It stays down until
+                    // the user connects (owner's rule): the scan below only
+                    // lists it. A connect still pending from before the
+                    // relaunch (an older build's parked reconnect, say) would
+                    // bring it back on its own, so cancel that here.
+                    if p.state == .connecting {
+                        central.cancelPeripheralConnection(p)
+                    }
                     anyNotConnected = true
                     continue
                 }
@@ -665,9 +791,10 @@ extension BLEFleet: CBCentralManagerDelegate {
                 if activeDeviceID == nil { activeDeviceID = p.identifier }
                 resumedAny = true
             }
-            reconnectingPeripherals = []
+            restoredPeripherals = []
             // Scan when anything is missing: nothing restored at all, or a
-            // restored link that didn't survive the relaunch. (When every
+            // restored link that didn't survive the relaunch. The scan only
+            // fills the list; connecting is the user's tap. (When every
             // restored link resumed, behave as before — no scan while
             // connected.)
             if !resumedAny || anyNotConnected {
@@ -743,25 +870,8 @@ extension BLEFleet: CBCentralManagerDelegate {
                        didConnect peripheral: CBPeripheral) {
         let name = peripheral.name ?? "Unknown"
         print("Connected to \(name)")
-        reconnectAttempts[peripheral.identifier] = 0
-        reconnectWatchdogs.removeValue(forKey: peripheral.identifier)?.invalidate()
-        // Connection resolved — the BLEDevice now owns the peripheral (#173).
-        connectingPeripherals[peripheral.identifier] = nil
-        // Any pending user-disconnect marker for this peripheral is now stale:
-        // it is connected again, so the NEXT disconnect is a real dropout and
-        // must be allowed to reconnect (#836 item 8).
-        userInitiatedDisconnects.forget(peripheral.identifier)
-
-        let device = BLEDevice(peripheral: peripheral, name: name)
-        adopt(device, peripheralID: peripheral.identifier)
-        device.onConnect()
-        devices.append(device)
-
-        if activeDeviceID == nil {
-            activeDeviceID = peripheral.identifier
-        }
-
-        statusMessage = "Connected to \(name)"
+        linkDidConnect(BLEDevice(peripheral: peripheral, name: name),
+                       link: peripheral.identifier, name: name)
     }
 
     func centralManager(_ central: CBCentralManager,
@@ -769,25 +879,77 @@ extension BLEFleet: CBCentralManagerDelegate {
                        error: Error?) {
         let deviceName = device(for: peripheral)?.connectedDeviceName ?? peripheral.name ?? "Unknown"
         print("Disconnected from \(deviceName)")
-
-        // Clean up the device
-        if let device = device(for: peripheral) {
-            device.onDisconnect()
+        linkDidDrop(peripheral.identifier, name: deviceName) { [weak self] in
+            self?.scheduleReconnect(peripheral)
         }
-        devices.removeAll { $0.peripheral?.identifier == peripheral.identifier }
-        // No longer connecting/connected — drop the strong ref (the reconnect
-        // path below re-adds it before its connect attempt) (#173).
-        connectingPeripherals[peripheral.identifier] = nil
-        deviceObservers[peripheral.identifier] = nil  // #390
+    }
 
-        // Update active device
-        if activeDeviceID == peripheral.identifier {
-            activeDeviceID = devices.first?.peripheral?.identifier
+    func centralManager(_ central: CBCentralManager,
+                       didFailToConnect peripheral: CBPeripheral,
+                       error: Error?) {
+        print("Failed to connect: \(error?.localizedDescription ?? "Unknown error")")
+        connectDidFail(peripheral.identifier) { [weak self] in
+            self?.scheduleReconnect(peripheral)
+        }
+    }
+}
+
+// MARK: - Link events (the delegate's bodies, keyed by link identifier)
+//
+// A CBPeripheral can't be built in a test, so the decisions live here, keyed by
+// the peripheral's identifier. The delegate passes the one thing that needs
+// the real peripheral, the reboot reconnect, as a closure.
+
+extension BLEFleet {
+
+    /// A link came up: the user's own connect, a still-pending connect from
+    /// before, or the reboot reconnect of a firmware update.
+    func linkDidConnect(_ device: BLEDevice, link id: UUID, name: String) {
+        // A reboot reconnect that landed is over; for any other connect this
+        // clears nothing.
+        endRebootReconnect(id)
+        // Connection resolved — the BLEDevice now owns the peripheral (#173).
+        connectingPeripherals[id] = nil
+        // Any pending user-disconnect marker for this peripheral is now stale:
+        // it is connected again, so the NEXT disconnect is a drop (#836 item 8).
+        userInitiatedDisconnects.forget(id)
+
+        adopt(device, peripheralID: id)
+        device.onConnect()
+        devices.append(device)
+
+        // A board that connects never takes the dashboard from one already on
+        // it: it becomes active only when nothing is.
+        if activeDeviceID == nil {
+            activeDeviceID = id
         }
 
-        if userInitiatedDisconnects.consume(peripheral.identifier) {
-            reconnectAttempts[peripheral.identifier] = 0
-            reconnectWatchdogs.removeValue(forKey: peripheral.identifier)?.invalidate()
+        statusMessage = "Connected to \(name)"
+    }
+
+    /// A link ended. A board that dropped stays disconnected until the user
+    /// connects to it again (owner's rule, 2026-12-04): no reconnect, no scan,
+    /// no parked connect. The one exception is the reboot a firmware update of
+    /// that board causes, while the update still waits for it; `reconnect`
+    /// starts that.
+    ///
+    /// The other boards are left alone: only this link's device, observer and
+    /// pending connect go, and the active board changes only when it is the
+    /// one that dropped (it then falls to the next connected board, or none).
+    func linkDidDrop(_ id: UUID, name: String, reconnect: () -> Void) {
+        let dropped = device(forLink: id)
+        dropped?.onDisconnect()
+        devices.removeAll { $0.peripheralID == id }
+        // No longer connecting/connected — drop the strong ref (#173).
+        connectingPeripherals[id] = nil
+        deviceObservers[id] = nil  // #390
+
+        if activeDeviceID == id {
+            activeDeviceID = devices.first?.peripheralID
+        }
+
+        if userInitiatedDisconnects.consume(id) {
+            endRebootReconnect(id)
             statusMessage = "Disconnected"
             discoveredDevices = []
             if devices.isEmpty {
@@ -796,40 +958,67 @@ extension BLEFleet: CBCentralManagerDelegate {
             return
         }
 
-        // Attempt automatic reconnection
-        scheduleReconnect(peripheral)
+        // Nothing was connected on this link: a pending connect ended (one the
+        // reboot reconnect's watchdog cancelled, or a restored one). There is
+        // no drop to report, and a running reboot reconnect has already taken
+        // its next step.
+        guard dropped != nil else { return }
+
+        if rebootReconnectExpected(id) {
+            reconnect()
+            return
+        }
+        endRebootReconnect(id)
+        statusMessage = "Disconnected from \(name)"
     }
 
-    /// #1087: one rung of the reconnect ladder for ONE peripheral.
+    /// A connect attempt failed. Only a running reboot reconnect tries again;
+    /// a failed connect of the user's own is theirs to retry.
+    func connectDidFail(_ id: UUID, reconnect: () -> Void) {
+        // Connection attempt resolved (failed) — release the strong ref (#173).
+        connectingPeripherals[id] = nil
+        reconnectWatchdogs.removeValue(forKey: id)?.invalidate()
+        userInitiatedDisconnects.forget(id)
+        statusMessage = "Connection failed"
+        // #1087: a failure mid-reconnect takes the next attempt instead of
+        // ending the reconnect. scheduleReconnect re-asks whether the update
+        // still waits.
+        if reconnectAttempts[id] != nil {
+            reconnect()
+        }
+    }
+
+    /// One attempt of the reboot reconnect for ONE peripheral (#1087).
     ///
-    /// Each attempt is armed with a watchdog, because `centralManager.connect`
-    /// has no timeout of its own — it completes whenever the peripheral comes
-    /// back. Without one, attempt 1 parks and every later rung (and the
-    /// endgame) is dead code. Android's ladder advances because its
-    /// `tryConnect` is bounded by `withTimeout(CONNECT_TIMEOUT_MS)`.
+    /// Runs only while `rebootReconnectExpected` says a firmware update still
+    /// waits for this board, and asks again before every attempt, so it stops
+    /// once the update ends (verified, failed, cancelled). Spaced 1, 2, 4, 8,
+    /// 8, 8, 8, 8 s apart, each armed with a watchdog because
+    /// `centralManager.connect` has no timeout of its own. Out of attempts, it
+    /// stops: the update reports its own timeout. Nothing parks a connect or
+    /// scans for the board afterwards.
     private func scheduleReconnect(_ peripheral: CBPeripheral) {
         let id = peripheral.identifier
+        guard rebootReconnectExpected(id) else {
+            endRebootReconnect(id)
+            return
+        }
         let attempt = (reconnectAttempts[id] ?? 0) + 1
         guard attempt <= maxReconnectAttempts else {
-            // #291: don't abandon the flight after a handful of tries. Leave a
-            // connect pending AND fall back to scanning so a returning device
-            // re-pairs automatically, instead of the old dead-end
-            // ("Disconnected" + cleared list). No watchdog here: the parked
-            // connect IS the strategy once the ladder is spent.
-            reconnectAttempts[id] = 0
-            reconnectWatchdogs.removeValue(forKey: id)?.invalidate()
-            statusMessage = "Searching for \(peripheral.name ?? "rocket")…"
-            connectingPeripherals[id] = peripheral
-            centralManager.connect(peripheral, options: nil)
-            startScanning()
+            endRebootReconnect(id)
+            statusMessage = "Disconnected from \(peripheral.name ?? "device")"
             return
         }
         reconnectAttempts[id] = attempt
         statusMessage = "Reconnecting (\(attempt)/\(maxReconnectAttempts))..."
-        // #291: cap the backoff — 2^(n-1) blows up fast once the cap is raised.
+        // #291: capped backoff.
         let delay = min(8.0, pow(2.0, Double(attempt - 1)))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, self.device(for: peripheral) == nil else { return }
+            guard self.rebootReconnectExpected(id) else {
+                self.endRebootReconnect(id)
+                return
+            }
             // Retain across the reconnect attempt too (#173).
             self.connectingPeripherals[id] = peripheral
             self.centralManager.connect(peripheral, options: nil)
@@ -837,7 +1026,7 @@ extension BLEFleet: CBCentralManagerDelegate {
         }
     }
 
-    /// Give up on the pending connect and take the next rung (#1087).
+    /// Give up on the pending connect and take the next attempt (#1087).
     private func armConnectWatchdog(_ peripheral: CBPeripheral) {
         let id = peripheral.identifier
         reconnectWatchdogs.removeValue(forKey: id)?.invalidate()
@@ -852,21 +1041,9 @@ extension BLEFleet: CBCentralManagerDelegate {
         }
     }
 
-    func centralManager(_ central: CBCentralManager,
-                       didFailToConnect peripheral: CBPeripheral,
-                       error: Error?) {
-        print("Failed to connect: \(error?.localizedDescription ?? "Unknown error")")
-        // Connection attempt resolved (failed) — release the strong ref (#173).
-        connectingPeripherals[peripheral.identifier] = nil
-        reconnectWatchdogs.removeValue(forKey: peripheral.identifier)?.invalidate()
-        userInitiatedDisconnects.forget(peripheral.identifier)
-        // #1087: this used to dead-end here, so a failure mid-ladder ended the
-        // ladder — take the next rung instead. (A first, user-initiated
-        // connect has no attempt recorded, so this starts at 1 and the
-        // "Connection failed" message is what the operator sees first.)
-        statusMessage = "Connection failed"
-        if reconnectAttempts[peripheral.identifier] != nil {
-            scheduleReconnect(peripheral)
-        }
+    /// Forget a reboot reconnect for this link, if one is running.
+    private func endRebootReconnect(_ id: UUID) {
+        reconnectAttempts[id] = nil
+        reconnectWatchdogs.removeValue(forKey: id)?.invalidate()
     }
 }

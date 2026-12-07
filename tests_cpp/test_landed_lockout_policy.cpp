@@ -47,7 +47,7 @@ bool feed(State& s, std::initializer_list<Frame> frames)
 // A real flight up to and including touchdown.
 constexpr std::initializer_list<Frame> kRealFlightToLanded = {
     {INITIALIZATION, false}, {READY, false}, {PRELAUNCH, false},
-    {INFLIGHT, false}, {LANDED, false}, {LANDED, false},
+    {INFLIGHT, false}, {LANDED, false, kRun}, {LANDED, false, kRun},
 };
 
 }  // namespace
@@ -68,7 +68,7 @@ TEST(LandedLockoutPolicy, ARealLandingLatches)
     State s;
     EXPECT_TRUE(feed(s, kRealFlightToLanded));
     EXPECT_FALSE(s.landed_was_sim);
-    EXPECT_TRUE(feed(s, {{LANDED, false}, {LANDED, false}}));
+    EXPECT_TRUE(feed(s, {{LANDED, false, kRun}, {LANDED, false, kRun}}));
 }
 
 TEST(LandedLockoutPolicy, AnOcThatBootsIntoALandedRocketLatchesToo)
@@ -76,7 +76,7 @@ TEST(LandedLockoutPolicy, AnOcThatBootsIntoALandedRocketLatchesToo)
     // The OC rebooted (or first heard the FC) with the vehicle already down:
     // its first frame is LANDED.  Same latch, same hold.
     State s;
-    EXPECT_TRUE(feed(s, {{LANDED, false}}));
+    EXPECT_TRUE(feed(s, {{LANDED, false, kRun}}));
     EXPECT_TRUE(feed(s, {{INITIALIZATION, false}, {READY, false}, {PRELAUNCH, false}}));
 }
 
@@ -110,7 +110,7 @@ TEST(LandedLockoutPolicy, ASimStopThatReachesARealLandingChangesNothing)
     // #1113: the FC ignores it and stays LANDED.  Nothing to clear on.
     State s;
     feed(s, kRealFlightToLanded);
-    EXPECT_TRUE(feed(s, {{LANDED, false}, {LANDED, false}}));
+    EXPECT_TRUE(feed(s, {{LANDED, false, kRun}, {LANDED, false, kRun}}));
 }
 
 // ── item 5: the two demonstrable sim re-arms ────────────────────────────────
@@ -135,7 +135,7 @@ TEST(LandedLockoutPolicy, AFlownOutSimThenStopClearsIt)
     State s;
     EXPECT_TRUE(feed(s, {{READY, true, kRun}, {PRELAUNCH, true, kRun}, {INFLIGHT, true, kRun},
                          {LANDED, true, kRun}, {LANDED, true, kRun},      // the sim's landed hold
-                         {LANDED, false}, {LANDED, false}})); // the sim gave up; FC holds
+                         {LANDED, false, kRun}, {LANDED, false, kRun}})); // the sim gave up; FC holds
     EXPECT_TRUE(s.landed_was_sim);
     EXPECT_FALSE(feed(s, {{READY, false}}));                  // sim Stop: FC resets
     // ...and the real flight that follows is logged.
@@ -145,7 +145,7 @@ TEST(LandedLockoutPolicy, AFlownOutSimThenStopClearsIt)
 TEST(LandedLockoutPolicy, AFlownOutSimThenANewSimStartClearsIt)
 {
     State s;
-    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, true, kRun}, {LANDED, false}});
+    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, true, kRun}, {LANDED, false, kRun}});
     EXPECT_FALSE(feed(s, {{READY, true, kRun}}));
 }
 
@@ -155,7 +155,7 @@ TEST(LandedLockoutPolicy, AnFcResetAfterASimLandingClearsIt)
     // fresh session on the next PRELAUNCH is an ordinary pad session.  This is
     // what the old rule did too.
     State s;
-    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, true, kRun}, {LANDED, false}});
+    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, true, kRun}, {LANDED, false, kRun}});
     EXPECT_FALSE(feed(s, {{INITIALIZATION, false}}));
 }
 
@@ -170,11 +170,13 @@ TEST(LandedLockoutPolicy, AFlownOutSimWhoseHeldLandedCarriesTheFlagThenStopClear
     std::vector<Frame> held;
     for (int i = 0; i < 500; i++) held.push_back({LANDED, true});   // one frame each
     EXPECT_FALSE(feed(s, {{READY, true, kRun}, {PRELAUNCH, true, kRun}, {INFLIGHT, true, kRun}}));
-    for (const Frame& f : held) EXPECT_TRUE(LandedLockout::step(s, f.state, f.sim));
+    // #1729: LANDED latches on its run's last frame
+    for (size_t i = 0; i < held.size(); ++i)
+        EXPECT_EQ(LandedLockout::step(s, held[i].state, held[i].sim), (int)i + 1 >= kRun) << i;
     EXPECT_TRUE(s.landed_was_sim);
     EXPECT_FALSE(feed(s, {{READY, false}}));                          // the Stop: FC resets
     EXPECT_FALSE(feed(s, {{PRELAUNCH, false}, {INFLIGHT, false}}));   // the real flight logs
-    EXPECT_TRUE(feed(s, {{LANDED, false}}));                          // and its landing holds
+    EXPECT_TRUE(feed(s, {{LANDED, false, kRun}}));                          // and its landing holds
     EXPECT_TRUE(feed(s, {{INITIALIZATION, false}, {READY, false}}));  // through an FC reset
 }
 
@@ -186,7 +188,7 @@ TEST(LandedLockoutPolicy, AFlownOutSimWhoseHeldLandedCarriesTheFlagThenStopClear
 TEST(LandedLockoutPolicy, AnOcRebootedDuringASimsHeldLandedIsClearedByItsStop)
 {
     State s;   // fresh: the OC's boot
-    for (int i = 0; i < 200; i++) EXPECT_TRUE(step(s, LANDED, true));
+    for (int i = 0; i < 200; i++) EXPECT_EQ(step(s, LANDED, true), i + 1 >= kRun) << i;   // #1729
     EXPECT_FALSE(feed(s, {{READY, false}}));                          // the Stop: FC resets
     EXPECT_FALSE(feed(s, {{PRELAUNCH, false}, {INFLIGHT, false}}));   // the real flight logs
     // the same boot with the old stream (flag down in the hold) held it
@@ -203,7 +205,7 @@ TEST(LandedLockoutPolicy, AFlownOutSimWithNoFlaggedLandedFrameThenStopClearsIt)
     // flight's own INFLIGHT frames, flagged throughout, decide it then.
     State s;
     EXPECT_TRUE(feed(s, {{READY, true, kRun}, {PRELAUNCH, true, kRun}, {INFLIGHT, true, kRun},
-                         {INFLIGHT, true, kRun}, {LANDED, false}, {LANDED, false}}));
+                         {INFLIGHT, true, kRun}, {LANDED, false, kRun}, {LANDED, false, kRun}}));
     EXPECT_TRUE(s.landed_was_sim);
     EXPECT_FALSE(feed(s, {{READY, false}}));                  // sim Stop: FC resets
     EXPECT_FALSE(feed(s, {{PRELAUNCH, false}, {INFLIGHT, false}}));   // the real flight logs
@@ -214,9 +216,9 @@ TEST(LandedLockoutPolicy, ARealFlightAfterASimIsJudgedByItsOwnFrames)
     // The sim's flight memory ends with it: a later real landing, even one
     // whose INFLIGHT frames the OC never saw (a paused ingest), holds.
     State s;
-    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, false}});
+    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, false, kRun}});
     EXPECT_FALSE(feed(s, {{READY, false}}));                  // sim Stop
-    EXPECT_TRUE(feed(s, {{PRELAUNCH, false}, {LANDED, false}}));
+    EXPECT_TRUE(feed(s, {{PRELAUNCH, false}, {LANDED, false, kRun}}));
     EXPECT_FALSE(s.landed_was_sim);
     EXPECT_TRUE(feed(s, {{INITIALIZATION, false}, {READY, false}, {PRELAUNCH, false}}));
 }
@@ -228,9 +230,9 @@ TEST(LandedLockoutPolicy, ARealLandingAfterASimIsHeldLikeAnyRealLanding)
     // The sim memory belongs to ITS LANDED phase.  A later real flight's
     // LANDED starts a fresh phase, and an FC reset after it must hold.
     State s;
-    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, true, kRun}, {LANDED, false}});
+    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, true, kRun}, {LANDED, false, kRun}});
     EXPECT_FALSE(feed(s, {{READY, false}}));                  // sim Stop
-    EXPECT_TRUE(feed(s, {{PRELAUNCH, false}, {INFLIGHT, false}, {LANDED, false}}));
+    EXPECT_TRUE(feed(s, {{PRELAUNCH, false}, {INFLIGHT, false}, {LANDED, false, kRun}}));
     EXPECT_FALSE(s.landed_was_sim);
     EXPECT_TRUE(feed(s, {{INITIALIZATION, false}, {READY, false}, {PRELAUNCH, false}}));
 }
@@ -246,7 +248,7 @@ TEST(LandedLockoutPolicy, ItRelatchesOnTheNextLanding)
 TEST(LandedLockoutPolicy, StepReturnsTheStoredVerdict)
 {
     State s;
-    EXPECT_EQ(step(s, LANDED, false), s.locked);
+    for (int i = 0; i < kRun; ++i) EXPECT_EQ(step(s, LANDED, false), s.locked);   // #1729: a run
     EXPECT_TRUE(s.locked);
     for (int i = 0; i < kRun; ++i) EXPECT_EQ(step(s, READY, true), s.locked);
     EXPECT_FALSE(s.locked);
@@ -281,4 +283,42 @@ TEST(LandedLockoutPolicy, OneFlaggedFrameInARealLandingOrAfterItsResetDoesNotCle
     // nine in a row are not either; ten are
     EXPECT_TRUE(feed(s, {{PRELAUNCH, true, kRun - 1}, {PRELAUNCH, false}}));
     EXPECT_FALSE(feed(s, {{READY, true, kRun}}));
+}
+
+// ── #1729: LANDED counts only after a run of frames ─────────────────────────
+
+TEST(LandedLockoutPolicy, OneCorruptLandedFrameOnThePadDoesNotLock)
+{
+    // A pad frame whose state byte a link error the CRC missed turned into
+    // LANDED, with no sim flag. Acted on, it latched the lockout, and only a
+    // sim clears that: the launch's auto-start would then be refused.
+    State s;
+    feed(s, {{INITIALIZATION, false}, {READY, false}, {PRELAUNCH, false, 50}});
+    EXPECT_FALSE(feed(s, {{LANDED, false}})) << "one frame";
+    EXPECT_FALSE(feed(s, {{PRELAUNCH, false, 50}, {INFLIGHT, false, 50}}));
+    // Even kRun - 1 of them in a row is not a landing.
+    EXPECT_FALSE(feed(s, {{LANDED, false, kRun - 1}, {INFLIGHT, false}}));
+}
+
+TEST(LandedLockoutPolicy, ARealLandingLocksOnItsRunsLastFrame)
+{
+    State s;
+    feed(s, {{READY, false}, {PRELAUNCH, false}, {INFLIGHT, false, 100}});
+    for (int i = 1; i < kRun; ++i) EXPECT_FALSE(step(s, LANDED, false)) << i;
+    EXPECT_TRUE(step(s, LANDED, false));
+    // And an FC reset after it still holds the lockout.
+    EXPECT_TRUE(feed(s, {{INITIALIZATION, false}, {READY, false}, {PRELAUNCH, false}}));
+}
+
+TEST(LandedLockoutPolicy, ACorruptLandedFrameInFlightDoesNotMakeTheLandingLookLikeASim)
+{
+    // A sim flight, then a real one: the real one's LANDED must not inherit
+    // the sim's memory through a stray LANDED frame between them.
+    State s;
+    feed(s, {{READY, true, kRun}, {INFLIGHT, true, kRun}, {LANDED, true, kRun}, {READY, false, 5}});
+    ASSERT_FALSE(s.locked) << "the sim's Stop cleared it";
+    feed(s, {{PRELAUNCH, false, 10}, {INFLIGHT, false, 100}, {LANDED, false}, {INFLIGHT, false, 10}});
+    EXPECT_FALSE(s.locked);
+    EXPECT_TRUE(feed(s, {{LANDED, false, kRun}}));
+    EXPECT_TRUE(feed(s, {{INITIALIZATION, false}, {READY, false}})) << "a real landing holds";
 }

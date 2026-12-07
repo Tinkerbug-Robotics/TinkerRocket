@@ -43,10 +43,12 @@
 //
 // An epoch can be applied after its time (it reaches the flight computer
 // 0.1-0.25 s late): age_s says how long ago it was, and the receiver is
-// taken back by the IMU's own velocity increments since (a ring of them,
-// ~0.5 s). The Doppler is the range rate rr_lag_s before the epoch's tag
-// (55.5 ms on the LC86G), predicted the same way; an epoch whose Dopplers are
-// pairs' means (setRrPaired) has them rr_pair_lag_s further back.
+// taken back by the IMU's own velocity increments since (a ring of 128
+// entries, one a step at the navigation filter's 10 ms: 1.27 s;
+// RawGnssShadow spaces it to reach its oldest epoch). The Doppler is the
+// range rate rr_lag_s before the epoch's tag (55.5 ms on the LC86G),
+// predicted the same way; an epoch whose Dopplers are pairs' means
+// (setRrPaired) has them rr_pair_lag_s further back.
 //
 // The carrier range rate (RawMeas has_cr: a satellite's carrier phase range
 // over the interval since its epoch before, RawMeasBuilder), after the
@@ -106,6 +108,7 @@
 #ifndef TR_RAW_GNSS_EKF_H
 #define TR_RAW_GNSS_EKF_H
 
+#include <cmath>
 #include <cstdint>
 
 #include "DopplerChange.h"
@@ -183,6 +186,16 @@ struct RawGnssEKFParams
     double clock_step_spread_m   = 200.0;
     double drift_step_mps        = 10.0;
     double drift_step_spread_mps = 2.0;
+    // #1626 E2: fuse the epoch's satellites with the Dopplers nearest the
+    // epoch's median first (orderRangeRates, after screenRangeRates); off:
+    // the receiver's order, as before
+    bool   rr_median_order       = true;
+    // #1626 E3: a common pseudorange error under clock_step_m that the gate
+    // would refuse (the epoch's median past it on the median row's own
+    // innovation variance, the rows agreeing to within kRecenterSpread of
+    // their sigma) re-centers the bias on the median, as clock_step_m's step
+    // does; off: only past clock_step_m, as before (beginGnssRaw)
+    bool   clock_recenter        = true;
     // The Doppler is the range rate this long before the epoch's tag (LC86G
     // MSM7, fitted against the rig's truth in boost and coast, 2026-10-12)
     double rr_lag_s       = 0.0555;
@@ -342,10 +355,25 @@ struct RawGnssEKFParams
     double p0_pos = 10.0, p0_vel = 1.0, p0_att = 0.34906, p0_hdg = 0.5;
     double p0_abias = 0.981, p0_wbias = 0.01745;
     double p0_clk_bias = 30.0, p0_clk_drift = 5.0, p0_isb = 30.0;
-    // Gravity: the flight filter's constant 9.807, or WGS84 normal gravity
+    // Gravity: a constant 9.807 (GpsInsEKF's G_NOMINAL; GpsInsEKF itself has
+    // run WGS84 normal gravity since #1530), or WGS84 normal gravity
     bool   gravity_wgs84  = false;
-    // The velocity-increment history keeps an entry per this much time, s
-    // (128 entries: 0.5 s at 4 ms; at a 200 Hz IMU, every sample)
+    // The Earth's rotation (#1529). The state's velocity and attitude are
+    // relative to NED, which turns with the Earth (W_ie, 15.04 deg/h about
+    // its axis) and with the vehicle's travel over it (W_en, the transport
+    // rate). On: the velocity takes the Coriolis and transport terms,
+    // -(2 W_ie + W_en) x v, and the gyro has W_ie + W_en (in the body) taken
+    // off before it turns the attitude; a still gyro's mean seeds the bias
+    // with the Earth's rate taken out (seedGyroBias). Off: as GpsInsEKF, the
+    // pad's gyro bias carries the Earth's rate, and the velocity integrates
+    // the force that holds a ground track straight (0.146 m/s^2 per km/s).
+    // The flying images take it (applyMosaicFlightSafeguards).
+    bool   earth_rate     = false;
+    // The velocity-increment history: steps go into one entry until it spans
+    // at least this much time, s, so the 128 entries reach back at least 126
+    // of it (0.5 s at 4 ms). A step this long or longer is an entry of its
+    // own: at the navigation filter's 10 ms steps the ring reaches 1.27 s.
+    // RawGnssShadow raises it to reach its oldest epoch (withHistoryReach).
     double hist_spacing_s = 0.004;
     // The covariance's attitude transition over a step: first order, I - [w x]
     // dt (false, the flight filter's and the Beetle's), or exact, the
@@ -415,7 +443,8 @@ struct RawGnssStats
     int    used_pr = 0, used_rr = 0;
     int    rejected_pr = 0, rejected_rr = 0;
     int    clock_jump_ms = 0;          // a whole-millisecond clock step taken
-    double clock_step_m = 0.0;         // a common pseudorange step that was not
+    double clock_step_m = 0.0;         // a common pseudorange step taken that was not (past
+                                       // clock_step_m, or past the gate: clock_recenter, #1626 E3)
     double drift_step_mps = 0.0;       // a common range-rate step
     float  nis_max = 0.0f;             // largest NIS among the updates applied
     // the carrier range rates (beginCarrier, fuseCarrier)
@@ -544,8 +573,21 @@ public:
     // Take the attitude as known (the pad seed): its variance to 1e-6 and its
     // cross-covariances to zero, as GpsInsEKF::setQuaternion.
     void setQuaternion(const T q[4]);
-    // The gyro bias from a still gyro's mean (the pad seed).
-    void seedGyroBias(const T gyro_mean[3]);
+    // The gyro bias: a filter's own estimate (still_mean false), or a still
+    // gyro's mean (the pad seed), which holds the Earth's rate as well. With
+    // earth_rate on, the Earth's rate at the filter's attitude and latitude
+    // is taken out of a mean (earthRateBody), so it is not counted twice:
+    // 9 deg/h about the vertical at 38 deg N, which no levelling sees.
+    void seedGyroBias(const T gyro[3], bool still_mean = false);
+    // The Earth's rate in the body frame at attitude q (body -> NED) and
+    // latitude lat (rad): what a still gyro reads of it. Zero with
+    // earth_rate off.
+    void earthRateBody(const T q[4], double lat, T out[3]) const;
+    // What that rate loses when q turns about the vertical (NED down) by
+    // turn (rad), as turnHeading turns it: e(q) - e(qz(turn) q). A heading
+    // hand-off adds it to the pad's gyro bias, which took the rate out at
+    // the pad's old heading. Zero with earth_rate off.
+    void earthRateTurnChange(const T q[4], double lat, T turn, T out[3]) const;
     // The heading's own 1-sigma (rad, a rotation about the vertical), as a
     // magnetometer or the heading fit hands it over: the attitude's variance
     // about the vertical set to it, its cross-covariances dropped, the tilt's
@@ -690,7 +732,87 @@ public:
     void setAccelBias(const T ab[3]);
 
     // IMU time update: specific force (m/s^2) and rate (rad/s), body FRD.
-    void propagate(const T acc[3], const T gyro[3], T dt);
+    // shock_hold (#1190, #1626 N9; RawGnssShadow decides it): a gyro or
+    // accelerometer axis behind the step was at its rail, or was within the
+    // settle window, so its rate is not the body's. The attitude is held: the
+    // step turns neither it nor the specific force, the covariance's rotation
+    // block is the identity's and the antenna's lever takes no rate. Velocity,
+    // position and the covariance carry on, and the attitude's variance grows
+    // by (kShockHoldRateSigma T / 2)^2 over a hold of T seconds (half-angle
+    // units: q = q^ (x) [1, a]) -- the rotation that may have gone unseen.
+    // The rate checks that only widen (takeRatePeak, the carrier's roll
+    // noise) still take the gyro's.
+    void propagate(const T acc[3], const T gyro[3], T dt, bool shock_hold = false);
+    // the attitude's 1-sigma rate assumed through a shock hold (GpsInsEKF's SHOCK_HOLD_RATE_SIGMA)
+    static constexpr double kShockHoldRateSigma = 100.0 * 3.14159265358979323846 / 180.0;   // rad/s
+
+    // ---- The roll through a railed gyro (RawGnssShadow drives it from its
+    // RollThroughProfile, RollThrough.h; the members are in
+    // TR_RawGnssCarrier.cpp, in flash: they run only while a rail lasts).
+    // While the gyro's roll axis is at its rail, the roll turns at an
+    // estimated rate instead of being held: the gyro bias's state about the
+    // nose (body x) carries it, as -p -- the gyro's x is not used then, so
+    // its bias has nothing to do, and the filter keeps its 19 states.
+    // enterRollThrough keeps that bias and its variance aside and seeds the
+    // rate (rad/s) and its 1-sigma; exitRollThrough puts them back, the
+    // rate's covariance with the rest dropped. walk: the rate's random walk
+    // (rad/s per sqrt(s)); cap: its 1-sigma at most (rad/s); roll_walk: the
+    // roll angle's own random walk (rad per sqrt(s)), so the roll's variance
+    // grows fast and its measurements, not the rate, carry it through a
+    // spin-up or a spin-down.
+    void enterRollThrough(T rate_rad_s, T sigma0_rad_s, T walk, T cap, T roll_walk = T(0));
+    void exitRollThrough();
+    bool rollThrough() const { return rt_on_; }
+    // Each step's form while it lasts, set before propagate: lost, the
+    // transverse body axes whose rate is lost (bit 1: y, bit 2: z), each taken
+    // as 0 with its angle's 1-sigma grown by lost_sigma T over the T s it
+    // has been lost (rad/s); nose_only: only the specific force along the
+    // nose is integrated (no roll measurement for too long).
+    void setRollStep(uint8_t lost, T lost_sigma, bool nose_only)
+    {
+        rt_lost_ = lost;
+        rt_lost_sigma_ = lost_sigma;
+        rt_nose_only_ = nose_only;
+    }
+    // The roll rate the attitude turns by (rad/s, about the nose): the
+    // estimate while the mode runs, the gyro's (less its bias) at the last
+    // step otherwise
+    T rollRate() const { return rt_on_ ? -wb_[0] : rt_rate_; }
+    T rollRateSigma() const { return std::sqrt(P_[kGyroBias][kGyroBias]); }
+    // The body's rate the last step turned the attitude by (rad/s): the
+    // gyro's less its bias, the roll's estimate, 0 on a held or lost axis
+    const T* bodyRate() const { return w_last_; }
+    // The body's turns about the nose since the filter started, unwrapped
+    // (rad): each step's roll, and each correction's
+    double rollAngle() const { return rt_roll_; }
+    // The gyro bias as the IMU has it: the one kept aside while the mode runs
+    void gyroBiasImu(T out[3]) const
+    {
+        out[0] = rt_on_ ? rt_wbx_ : wb_[0];
+        out[1] = wb_[1];
+        out[2] = wb_[2];
+    }
+    // The roll's measurements, each a scalar update whose gain moves only the
+    // attitude about the nose and the rate (the rest keep their estimates and,
+    // Joseph form, a consistent covariance). Each returns 1 applied, 0 refused
+    // by the gate (gate <= 0: none), -1 not made; nis: y^2 / S.
+    //   updateRollMag: a magnetometer sample m (body, uT) age_s old, its
+    //   field's angle across the nose psi = atan2(m_z, m_y) against the
+    //   model's field b_ned (NED, uT) turned into the body; R its variance
+    //   (rad^2). Not made where the field across the nose is under min_cross
+    //   (uT), the model's (-1) or the sample's (-2), or where the field along
+    //   the nose -- which the roll does not turn -- is more than along_tol
+    //   (uT) off the model's (-3: a hard iron, a current, a nose not where
+    //   the filter has it).
+    int updateRollMag(const T b_ned[3], const T m[3], T age_s, T R, T gate, T min_cross, T along_tol, T* nis);
+    //   updateRollRate: the roll rate (rad/s) now, R its variance
+    int updateRollRate(T rate, T R, T gate, T* nis);
+    //   updateRollAngle: the roll (rollAngle's, rad) age_s ago, R its variance
+    int updateRollAngle(double roll_then, T age_s, T R, T gate, T* nis);
+    // A measurement the gate keeps refusing (a spin-up the walk could not
+    // follow, the roll lost): the roll's variance (half-angle, rad^2) and the
+    // rate's grown by these
+    void widenRoll(T d_att, T d_rate);
     // Gravity-reference update on the pad (GpsInsEKF::accelMeasUpdate), and
     // in flight where the shadow levels. With level_heading_free (the
     // default) it never turns the heading or shrinks its variance.
@@ -749,6 +871,29 @@ public:
     // in). How many were gated and
     // refused, in st.screen_rr and st.screen_refused; nothing else changes.
     void screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st) const;
+    // #1626 E2: the order updateGnssRawPart fuses the epoch's n satellites
+    // in, from screenRangeRates' rows (call it after the screen, before any
+    // update): the screened Dopplers first, nearest the median of their
+    // innovations (in their own 1-sigmas) first, then every other satellite
+    // in the receiver's order. At clk_drift_psd 100 the drift's variance is
+    // back near 100 (m/s)^2 at each 1 Hz epoch, so the first Doppler fused
+    // sets the drift with a gain near 1: in the receiver's order a bad first
+    // one took the drift, and the rest were refused against it or pulled the
+    // velocity its way (the host tests: 1 m/s off, 5 of 9 refused and the
+    // velocity 1.0-1.5 m/s off; 10 m/s off in a coast, 14 of 15 refused or
+    // the attitude 2.7 deg off); a first one that stays bad was never
+    // refused. Fused first, one that agrees with the rest sets the drift, and
+    // the bad one is refused against it. The median holds with up to half the
+    // epoch bad. Not the vertical check's fit: its velocity is free, and
+    // under thrust (each Doppler's sigma ~5 m/s) it took four of eight 20 m/s
+    // off into a velocity 35 m/s wrong and kept seven within a sigma. A bad
+    // one the gate passes even last (1-3 m/s off after a boost, its sigma
+    // wide) is fused either way: the order is no tighter gate. Under three
+    // screened Dopplers, or rr_median_order off: the receiver's order.
+    // beginGnssRaw sets the receiver's order back, so updateGnssRaw keeps it.
+    void orderRangeRates(int n);
+    // the satellite updateGnssRawPart fuses k-th (orderRangeRates)
+    int fuseIndex(int k) const { return k < ord_n_ ? static_cast<int>(ord_[k]) : k; }
     // the vertical check's fit leaves out a Doppler this many of its own 1-sigmas off the rest's fit
     static constexpr double kVertOutlier = 4.0;
     static bool fitVelocityClock(const double H[][4], const double* y, const double* s, const bool* in, int n,
@@ -767,6 +912,17 @@ public:
     // interval (imu.ok false). Nothing in the filter changes.
     int  dopplerChange(const RawMeas* m, int n, double age_s, const DopplerRef& ref, DopplerRef& out,
                        dvc::Row* rows, DopplerChangeImu& imu) const;
+    // dopplerChange a satellite at a time (#1626 K3: the shadow's epoch job,
+    // a satellite a unit): dopplerChangeBegin -- the receiver and velocities
+    // every row is predicted at, taken as dopplerChange takes them -- then
+    // dopplerChangeOne for each measurement in turn, ref, out, rows and imu
+    // the same and untouched between; dopplerChangeRows() the rows so far.
+    // The same bits as dopplerChange, however the filter steps between: a
+    // row reads only what the start took.
+    void dopplerChangeBegin(double age_s, const DopplerRef& ref, DopplerRef& out, DopplerChangeImu& imu) const;
+    void dopplerChangeOne(const RawMeas* m, int n, int i, const DopplerRef& ref, DopplerRef& out, dvc::Row* rows,
+                          const DopplerChangeImu& imu) const;
+    int  dopplerChangeRows() const { return dv_ctx_.nr; }
     // The epoch begun is dropped, none of it fused: its receiver is no
     // carrier rate's earlier end, so the next epoch's rates across it go
     // unmatched. endCarrier still closes it.
@@ -825,6 +981,18 @@ public:
     // ago; 0 for a measurement with no pseudorange): the satellite check's.
     // Null with share_los off.
     const double* sharedRanges(const RawMeas* m, int n, double age_s, const double r[3]) const;
+    //   and measurement i's alone (false with share_los off: none shared), a
+    //   satellite a unit (#1626 K3)
+    bool sharedRange(const RawMeas* m, int n, int i, double age_s, const double r[3], double& rng) const;
+    // share_los a satellite a unit (#1626 K3): the epoch's lines of sight,
+    // which its first unit with n would take all at once (losOf), taken
+    // instead by losStart -- at the receiver age_s ago, where that unit
+    // back-dates to (receiverEcefAt) -- and then losTake, one measurement a
+    // call in order, true once the last is in: the same bits. Until then, a
+    // unit with n takes them all itself as before. With share_los off: nothing
+    // (losTake true).
+    void losStart(int n, double age_s) const;
+    bool losTake(const RawMeas* m) const;
     // What the IMU alone did between filter times t1 <= t2 (s), NED: its
     // velocity change (specific force and gravity, no filter corrections) and
     // the displacement that change adds, the integral of v(t) - v(t1). From a
@@ -868,19 +1036,30 @@ private:
     // attitude error, and a heading 10 deg off turns a 1.5 m/s swing by
     // 0.26 m/s -- and hn is returned as it was.
     int    leverRows(const T u_ned[3], const LeverEpoch& lv, int* hidx, T* hval, int hn, T& R) const;
+    // An entry: the IMU's own velocity increment over its span (no filter
+    // correction in it), the span's acceleration taken as constant.
+    // historyChange builds the displacement back from it and the velocity as
+    // it stands (#1626 E5: the entries once held the filter's own velocities
+    // times dt, which a velocity correction since never moved).
     struct Hist
     {
         double t;      // end of the entry's span, filter time
         T      dv[3];  // NED velocity increment over the span
-        T      dp[3];  // NED displacement over it
-        T      ex[3];  // the carrier's: how far that displacement (each step's end velocity times
-                       // its length) runs past the velocity's own path, sum of a dt^2 / 2
     };
 
     void   gravityNed(T g[3]) const;
+    // earth_rate: the Earth's rate and the transport rate, NED, rad/s, at the
+    // state's latitude, height and velocity
+    void   earthRates(T w_ie[3], T w_en[3]) const;
+    // its latitude's part, er_* at lat (TR_RawGnssCarrier.cpp's: once the
+    // latitude has moved, in flash on the Beetle)
+    void   earthRatesLat(double lat) const;
     // f_b: the specific force less the accelerometer bias, body (the tilt's
-    // Jacobian is its, not the kinematic acceleration's: #1626 E1)
-    void   propagateCovariance(const T Tb2n[3][3], const T f_b[3], const T w_b[3], T g_d, T dt);
+    // Jacobian is its, not the kinematic acceleration's: #1626 E1). c_vv:
+    // earth_rate's 2 W_ie + W_en (NED), the velocity's own block
+    // -[c_vv x]; null with it off.
+    void   propagateCovariance(const T Tb2n[3][3], const T f_b[3], const T w_b[3], T g_d, T dt,
+                               const T* c_vv);
     // att_exact's blocks of Phi over a step at the rate w_b (rad/s, body):
     // Ra = exp(-[w x] dt), the attitude's own, and Ga = -1/2 int_0^dt
     // exp(-[w x] s) ds, its gyro bias's (TR_RawGnssCarrier.cpp)
@@ -888,6 +1067,12 @@ private:
     void   stabilize();
     void   symmetrize();
     T      hph(const int* hidx, const T* hval, int hn) const;
+    // A pseudorange's row (u_ned: the line of sight, NED; the epoch age_s
+    // old: the position and bias then, now less velocity and drift times
+    // age) and its variance, as the update fuses it; beginGnssRaw's re-center
+    // (#1626 E3) takes the same. Returns the row's length.
+    int    prRow(const RawMeas& m, const T u_ned[3], double age_s, int* hidx, T* hval) const;
+    T      prVariance(const RawMeas& m) const;
     // kmask: the states the gain may move (bit i, state i); the rest keep
     // their estimate and, Joseph form, a consistent covariance. att_axis: the
     // gain's attitude and gyro-bias rows projected onto this body-frame unit
@@ -945,8 +1130,6 @@ private:
     T      attGate() const;
     void   pushHistory(T dt, const T a_ned[3]);
     bool   historyChange(double tau, T dv[3], T dp[3]) const;
-    // The carrier's: the history's excess (ex) over the last tau.
-    void   historyExcess(double tau, double ex[3]) const;
     void   receiverState(double r[3], double v[3], double Tm[3][3]) const;
     // An epoch in pairs (setRrPaired): m's own range acceleration
     // (satRangeAccel at L and the receiver's velocity v, ECEF), m being the
@@ -963,6 +1146,10 @@ private:
     // gravity_wgs84: normal gravity's latitude part (Somigliana, the height
     // term's coefficient, the north component's) at grav_lat_ (gravityNed)
     mutable double grav_lat_ = 1.0e9, grav_g0_ = 0.0, grav_c1_ = 0.0, grav_n_ = 0.0;
+    // earth_rate: the latitude's sine, cosine, tangent and the radii
+    // (earthRad) at er_lat_ (earthRates)
+    mutable double er_lat_ = 1.0e9, er_sin_ = 0.0, er_cos_ = 1.0, er_tan_ = 0.0;
+    mutable double er_rew_ = 6378137.0, er_rns_ = 6378137.0;
     T      v_[3] = {};
     T      q_[4] = {1, 0, 0, 0};
     T      ab_[3] = {};
@@ -976,6 +1163,21 @@ private:
     bool   fuse_pr_ = true;      // setFusePr
     bool   att_hold_ = false;    // setAttHold
     bool   imu_free_ = false;    // setImuFree
+    T      shock_held_s_ = 0;    // propagate's shock_hold: how long the attitude has been held
+    // the roll through a railed gyro (enterRollThrough)
+    bool   rt_on_ = false;
+    bool   rt_nose_only_ = false;
+    uint8_t rt_lost_ = 0;
+    T      rt_lost_sigma_ = 0;
+    T      rt_lost_s_ = 0;       // how long the lost axes have been lost
+    T      rt_wbx_ = 0, rt_pwbx_ = 0;   // the gyro bias about the nose and its variance, kept aside
+    T      rt_walk2_ = 0, rt_cap2_ = 0; // the rate's walk (rad^2/s^3) and its variance's cap
+    T      rt_roll_walk2_ = 0;   // the roll's walk, half-angle (rad^2/s)
+    T      rt_rate_ = 0;         // rollRate outside the mode
+    T      w_last_[3] = {};      // bodyRate
+    double rt_roll_ = 0.0;       // rollAngle
+    void   rollStep(T dt);       // propagate's part while the mode runs
+    int    rollUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T* nis);
     T      q_cv_ = 0;            // imu_free_acc_psd
     bool   track_rate_ = false;  // setTrackRate
     T      a_ned_[3] = {};
@@ -998,6 +1200,12 @@ private:
     mutable bool   vfit_in_[RawEpoch::kMaxObs] = {};
     mutable double vfit_x_[4] = {};       // screenRangeRates' last fit (lastVelocityFit)
     mutable bool   vfit_valid_ = false;
+    mutable uint8_t vfit_idx_[RawEpoch::kMaxObs] = {};   // each row's satellite, its index in the epoch
+    mutable int    vfit_n_ = 0;           //   and the rows (orderRangeRates)
+    // orderRangeRates: the satellite fused k-th, over the first ord_n_ (0: the receiver's order)
+    uint8_t ord_[RawEpoch::kMaxObs] = {};
+    int     ord_n_ = 0;
+    static_assert(RawEpoch::kMaxObs <= 64, "orderRangeRates marks the satellites in a 64-bit mask");
 
     Hist   hist_[kHist] = {};
     // lever_on: each history entry's antenna offset C r (0-2) and velocity
@@ -1056,7 +1264,8 @@ private:
         double t = 0.0;            // the epoch's filter time; the rest written when it is taken
         double r[3];
         double d_ned[3];
-        double ex[3];              // the integration's excess to then (cr_ex_ back-dated), NED
+        double ex[3];              // the integration's excess when it was taken (cr_ex_), NED: the
+                                   // back-dated r carries the excess since the epoch (crSnapshot)
     };
     CrSnap      cr_cur_;           // this epoch's (beginGnssRaw)
     CrSnap      cr_prev_;          // the epoch before's (endCarrier)
@@ -1096,6 +1305,8 @@ private:
     static constexpr double kLosSameEpochS = 1.0e-3;  // an epoch's units agree on its filter time to this
     double losOf(const RawMeas* m, int n, int i, double te, const double r[3], double u[3], double vs[3]) const;
     void   losFill(const RawMeas* m, int n, double te, const double r[3]) const;
+    void   losBegin(int n, double te, const double r[3]) const;   // losFill's, a satellite a call
+    void   losOne(const RawMeas& mi, int i) const;
     void   frameOf(double r[3], double v[3], double Tm[3][3]) const;
     void   injectLla(const T dx[N]);
     static double rrFloat(double us, const T u_ned[3], const T v_ned[3]);
@@ -1114,6 +1325,7 @@ private:
         bool    valid = false;                // lines of sight taken (and te, n, r0 theirs)
         double  te = 0.0;                     // the epoch's filter time
         int     n = 0;                        // its measurements
+        int     next = 0;                     //   the next to take (losTake), valid once all are
         double  r0[3];                        // the receiver they were taken at, ECEF
         uint8_t sys[RawEpoch::kMaxObs];       // each measurement's satellite, and
         uint8_t prn[RawEpoch::kMaxObs];
@@ -1149,6 +1361,18 @@ private:
     };
     static_assert(RawEpoch::kMaxObs <= 64, "AccMemo::have is 64 bits");
     mutable AccMemo acc_memo_;
+    // dopplerChange's epoch between its satellites (dopplerChangeBegin,
+    // #1626 K3), last, as the pairs' are, so no member before it moves
+    struct DvCtx
+    {
+        double tau = 0.0;
+        bool   share = false, rrf = false;
+        double te = 0.0;
+        double Tm[3][3] = {}, r_e[3] = {}, v_e[3] = {};
+        double v_now[3] = {}, v_lev[3] = {}, v_imu[3] = {};
+        int    nr = 0;
+    };
+    mutable DvCtx dv_ctx_;
 };
 
 extern template class RawGnssEKF<float>;

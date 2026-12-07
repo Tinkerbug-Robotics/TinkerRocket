@@ -61,7 +61,8 @@ if(_tr_oc_board_flag_count EQUAL 0)
         "-DTR_BOARD_V5=1 / -DTR_BOARD_V7=1 / -DTR_BOARD_V8=1 / -DTR_BOARD_V9=1 / "
         "-DTR_BOARD_V10=1 / -DTR_BOARD_M2=1 (V9 is the Tinker-Mantis "
         "as fabbed at tag rocket-computer-v9.0.0, V10 the Tinker-Mantis as ordered at tag "
-        "tinker-mantis-v10.0.0; M2 is the Tinker-Beetle V2 "
+        "tinker-mantis-v10.0.0, and -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 the V11 in work; "
+        "M2 is the Tinker-Beetle V2 "
         "in work, hardware/tinker-beetle). There is no default: the old one was V7, whose "
         "PWR_PIN (GPIO6) is ESP_SCL on every later board, V9 and V10 need the "
         "sdkconfig overlay that enables the PSRAM log ring, and V10's arm needs "
@@ -84,6 +85,18 @@ if(TR_BEETLE_V3)
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TR_BEETLE_V3=1)
 endif()
+# The Tinker-Mantis V11 variant of the V10 map (main/board/board_v10.h, #1595):
+# the same S3 pads, but U15 boots from the 4 MB in its package and U23's ALERT
+# drives a hardware arm trip, so the INA230 never puts CNVR on it.
+#   idf.py -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 build
+if(TR_MANTIS_V11)
+    if(NOT TR_BOARD_V10)
+        message(FATAL_ERROR
+            "out_computer: TR_MANTIS_V11 is the Tinker-Mantis V11 variant of the V10 "
+            "map. Build it with -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1.")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TR_MANTIS_V11=1)
+endif()
 # Every out_computer board is an ESP32-S3; assert it so a stray build dir
 # cannot produce an image for the wrong architecture.
 if(CONFIG_IDF_TARGET AND NOT "${CONFIG_IDF_TARGET}" STREQUAL "esp32s3")
@@ -95,6 +108,8 @@ if(TR_BOARD_M2 AND TR_BEETLE_V3)
     message(STATUS "out_computer: board pin map M2 + TR_BEETLE_V3 (main/board/board_m2.h, Tinker-Beetle V3 in work: the V2 map, INA230 ALERT drives the hardware arm trip, no CNVR on it)")
 elseif(TR_BOARD_M2)
     message(STATUS "out_computer: board pin map M2 (main/board/board_m2.h, Tinker-Beetle V2 in work, on-board SPI radio, seven signals moved from rev1)")
+elseif(TR_BOARD_V10 AND TR_MANTIS_V11)
+    message(STATUS "out_computer: board pin map V10 + TR_MANTIS_V11 (main/board/board_v10.h, Tinker-Mantis V11 in work: the V10 pads, 4 MB in-package boot flash, INA230 ALERT drives the hardware arm trip, no CNVR on it)")
 elseif(TR_BOARD_V10)
     message(STATUS "out_computer: board pin map V10 (main/board/board_v10.h, arm consent on GPIO14, PSRAM ring)")
 elseif(TR_BOARD_V9)

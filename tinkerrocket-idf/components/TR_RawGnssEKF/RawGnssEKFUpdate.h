@@ -51,6 +51,7 @@ template <typename T>
 template <bool kShare>
 bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGnssStats& st)
 {
+    ord_n_ = 0;                           // the receiver's order until orderRangeRates
     if (age_s < 0.0)
         age_s = 0.0;
     if (!clk_ready_ && !initClockFrom(m, n, age_s))
@@ -59,16 +60,41 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
     // the receiver's history back to the epoch
     T dp_e[3], dv_e[3];
     historyChange(age_s, dv_e, dp_e);
+    // #1626 E3: and back to its Dopplers' instants, as the update takes them
+    // (tau before the epoch; an L5-band row's rr_lag_l5_s further back). The
+    // drift step's median was formed at the epoch's velocity: 15 g at the
+    // LC86G's 55.5 ms spread it by up to 8 m/s, against its 2 m/s spread.
+    const double tau = rrLag(), tau5 = tau + p_.rr_lag_l5_s;
+    T dp_l[3], dv_l[3], dp_l5[3], dv_l5[3];
+    if (tau > 0.0)
+        historyChange(age_s + tau, dv_l, dp_l);
+    bool have_l5 = false;
+    for (int i = 0; i < n && !have_l5; ++i)
+        have_l5 = m[i].band == kBandL5 && m[i].has_rr;
+    if (have_l5 && p_.rr_lag_l5_s > 0.0)
+        historyChange(age_s + tau5, dv_l5, dp_l5);
 
     // Receiver clock steps: every satellite's innovation agrees on one
     {
-        double r[3], v[3], Tm[3][3], r_e[3], v_e[3];
+        double r[3], v[3], Tm[3][3], r_e[3], v_e[3], r_l[3], v_l[3], v_l5[3];
         if constexpr (kShare)
             frameOf(r, v, Tm);
         else
             receiverState(r, v, Tm);
         ekf_geom::backDate(r, v, Tm, dp_e, dv_e, r_e, v_e);
+        if (tau > 0.0)
+            ekf_geom::backDate(r, v, Tm, dp_l, dv_l, r_l, v_l);
+        else
+            for (int a = 0; a < 3; ++a)
+                v_l[a] = v_e[a];
+        if (have_l5 && p_.rr_lag_l5_s > 0.0)
+            ekf_geom::backDate(r, v, Tm, dp_l5, dv_l5, r_l, v_l5);
+        else
+            for (int a = 0; a < 3; ++a)
+                v_l5[a] = v_l[a];
         double inn[RawEpoch::kMaxObs], inn_rr[RawEpoch::kMaxObs], dev[RawEpoch::kMaxObs];
+        // each pseudorange's innovation variance and its own (the re-center's, E3)
+        double s_pr[RawEpoch::kMaxObs], r_pr[RawEpoch::kMaxObs];
         int ni = 0, nr = 0;
         const double b_e = clk_b_ - static_cast<double>(clk_d_) * age_s;
         for (int i = 0; i < n; ++i)
@@ -80,17 +106,35 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
                 continue;
             ekf_geom::Los L;
             if constexpr (kShare)
-            {
-                // the epoch's (TR_RawGnssEKF.h share_los), the rate as lineOfSight forms it
-                L.rho = losOf(m, n, i, t_ - age_s, r_e, L.u, L.vs);
-                L.rate = L.u[0] * (L.vs[0] - v_e[0]) + L.u[1] * (L.vs[1] - v_e[1]) + L.u[2] * (L.vs[2] - v_e[2]);
-            }
+                L.rho = losOf(m, n, i, t_ - age_s, r_e, L.u, L.vs);   // the epoch's (TR_RawGnssEKF.h share_los)
             else
                 ekf_geom::lineOfSight(m[i], r_e, v_e, L);
-            if (m[i].has_pr && ni < RawEpoch::kMaxObs)
-                inn[ni++] = m[i].pr - (L.rho + b_e + static_cast<double>(isb(m[i].sys)));
+            // a non-finite innovation into no median (the update refuses it: #1626 E7)
+            const double y_pr = m[i].pr - (L.rho + b_e + static_cast<double>(isb(m[i].sys)));
+            if (m[i].has_pr && ni < RawEpoch::kMaxObs && std::isfinite(y_pr))
+            {
+                T u_ned[3];
+                for (int a = 0; a < 3; ++a)
+                    u_ned[a] = T(Tm[a][0] * L.u[0] + Tm[a][1] * L.u[1] + Tm[a][2] * L.u[2]);
+                int hidx[10];
+                T hval[10];
+                const int hn = prRow(m[i], u_ned, age_s, hidx, hval);
+                r_pr[ni] = static_cast<double>(prVariance(m[i]));
+                s_pr[ni] = static_cast<double>(hph(hidx, hval, hn)) + r_pr[ni];
+                inn[ni++] = y_pr;
+            }
             if (m[i].has_rr && nr < RawEpoch::kMaxObs)
-                inn_rr[nr++] = m[i].rr - (L.rate + static_cast<double>(clk_d_));
+            {
+                // the range rate at the Doppler's instant (the satellite's own
+                // range acceleration over tau left out: about 0.01 m/s at the
+                // profiles' lags)
+                const double* vd = m[i].band == kBandL5 ? v_l5 : v_l;
+                const double rate =
+                    L.u[0] * (L.vs[0] - vd[0]) + L.u[1] * (L.vs[1] - vd[1]) + L.u[2] * (L.vs[2] - vd[2]);
+                const double y_rr = m[i].rr - (rate + static_cast<double>(clk_d_));
+                if (std::isfinite(y_rr))
+                    inn_rr[nr++] = y_rr;
+            }
         }
         if (ni > 0)
         {
@@ -101,8 +145,15 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
             const long k = std::lround(med / ms);
             if (k != 0 && std::fabs(med - static_cast<double>(k) * ms) < 0.1 * ms)
             {
-                clk_b_ += static_cast<double>(k) * ms;
-                st.clock_jump_ms = static_cast<int>(k);
+                // #1626 E3: on two pseudoranges at least that agree on it, as
+                // the step's below (one alone may be its own millisecond off)
+                for (int i = 0; i < ni; ++i)
+                    dev[i] = std::fabs(inn[i] - med);
+                if (ni >= 2 && ekf_update::median(dev, ni) < p_.clock_step_spread_m)
+                {
+                    clk_b_ += static_cast<double>(k) * ms;
+                    st.clock_jump_ms = static_cast<int>(k);
+                }
             }
             else if (ni >= 4 && std::fabs(med) > p_.clock_step_m)
             {
@@ -112,6 +163,38 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
                 {
                     clk_b_ += med;
                     st.clock_step_m = med;
+                }
+            }
+            else if (ni >= 4 && p_.clock_recenter)
+            {
+                // #1626 E3: a common error under clock_step_m. The gate
+                // refuses a pseudorange past sqrt(gate_chi2 * S), S its
+                // innovation variance (the bias's ~21-34 m^2 at 1 Hz, R's
+                // 37-120): from about 25-40 m. Before, the let-ins after
+                // reject_persist moved the bias some each and the counts
+                // restarted: on those numbers (the host test, drift noise
+                // 100 and sigma 8 m) 6 epochs refused at 100 m and the bias
+                // off for 9 s; 15 epochs and 21 s at 300 m. Re-centered here
+                // when the median would be refused on the median S and the
+                // rows agree with each other to within kRecenterSpread of
+                // their own sigma (a consistent epoch's median |deviation| is
+                // 0.67 sigma): a common error, the clock's. A position error
+                // spreads the rows by its geometry instead; one the filter's
+                // own covariance admits widens S, and so is the update's to
+                // share out.
+                constexpr double kRecenterSpread = 3.0;
+                for (int i = 0; i < ni; ++i)
+                    dev[i] = s_pr[i];
+                const double s_med = ekf_update::median(dev, ni);
+                if (med * med > p_.gate_chi2 * s_med)
+                {
+                    for (int i = 0; i < ni; ++i)
+                        dev[i] = std::fabs(inn[i] - med) / std::sqrt(r_pr[i] > 1e-6 ? r_pr[i] : 1e-6);
+                    if (ekf_update::median(dev, ni) < kRecenterSpread)
+                    {
+                        clk_b_ += med;
+                        st.clock_step_m = med;
+                    }
                 }
             }
         }
@@ -127,6 +210,14 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
                 if (ekf_update::median(dev, nr) < p_.drift_step_spread_mps)
                 {
                     clk_d_ += T(med);
+                    // #1626 E4: and the bias by the same step times the
+                    // epoch's age, so the bias at the epoch (b_e above, clk_b_
+                    // less the drift's run back to it) is what it was: only
+                    // the drift was measured. Without it a -71 m/s step at a
+                    // 0.1-0.25 s age moved every pseudorange 7-18 m, enough to
+                    // push an epoch into E3's refusals. initClockFrom does
+                    // the same (clk_b_ = b0 + d0 * age).
+                    clk_b_ += med * age_s;
                     st.drift_step_mps = med;
                 }
             }
@@ -165,14 +256,22 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
     const double tau5 = tau + p_.rr_lag_l5_s;
     T dp_l5[3], dv_l5[3];
     bool have_l5 = false;
-    for (int i = i0; i < i1 && !have_l5; ++i)
-        have_l5 = m[i].band == kBandL5 && m[i].has_rr;
+    for (int k = i0; k < i1 && !have_l5; ++k)
+        have_l5 = m[fuseIndex(k)].band == kBandL5 && m[fuseIndex(k)].has_rr;
     if (have_l5 && p_.rr_lag_l5_s > 0.0)
         historyChange(age_s + tau5, dv_l5, dp_l5);
     // lever_on: the antenna, not the IMU, at the epoch and the Doppler's instant
     LeverEpoch lv;
     if (p_.lever_on)
         leverBack(age_s, tau, dp_e, dv_e, dv_l, lv);
+    // #1626 E5: the displacement back to the epoch is the velocity as it
+    // stands times the age, less the IMU's part (historyChange), so each
+    // satellite takes it at the velocity the satellites before it left: a
+    // correction dv moves the epoch's receiver by -age dv, as the row has it
+    // (velocity's +age u). v0: the velocity dp_e was formed at.
+    T v0[3];
+    for (int a = 0; a < 3; ++a)
+        v0[a] = v_[a];
 
     const T att = attGate();
     T vert[3];                            // the vertical in the body frame (att_gate_vertical)
@@ -195,8 +294,10 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
     if (hdg_scaled)
         gnssAttAxis(hvert);
     const T* hdg_axis = hdg_scaled ? hvert : nullptr;
-    for (int i = i0; i < i1; ++i)
+    // [i0, i1) in orderRangeRates' order where it set one (#1626 E2), else the receiver's
+    for (int k = i0; k < i1; ++k)
     {
+        const int i = fuseIndex(k);
         const RawMeas& mi = m[i];
         // GPS, Galileo, BeiDou; GLONASS's Dopplers (its pseudorange never comes: GnssSignalProfile::pr_fused);
         // the L5 band's GPS, Galileo and BeiDou (rowKept)
@@ -210,6 +311,9 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
         // this satellite's own pseudorange update moves the receiver by
         // metres at most, turning its line of sight by ~1e-7 rad).
         double r[3], v[3], Tm[3][3], r_e[3], v_e[3];
+        T dp_s[3];
+        for (int a = 0; a < 3; ++a)
+            dp_s[a] = dp_e[a] + (v_[a] - v0[a]) * T(age_s);
         ekf_geom::Los L;
         if constexpr (kShare)
         {
@@ -221,7 +325,7 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
             {
                 double sp = 0.0;
                 for (int k = 0; k < 3; ++k)
-                    sp += Tm[k][a] * static_cast<double>(dp_e[k]);
+                    sp += Tm[k][a] * static_cast<double>(dp_s[k]);
                 r_e[a] = r[a] - sp;
             }
             L.rho = losOf(m, 0, i, t_ - age_s, r_e, L.u, L.vs);
@@ -230,7 +334,7 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
         else
         {
             receiverState(r, v, Tm);
-            ekf_geom::backDate(r, v, Tm, dp_e, dv_e, r_e, v_e);
+            ekf_geom::backDate(r, v, Tm, dp_s, dv_e, r_e, v_e);
             ekf_geom::lineOfSight(mi, r_e, v_e, L);
         }
         T u_ned[3];
@@ -286,33 +390,10 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
             const double dt_i = t_ - lastUpdOf(mi, kind);
             if (kind == 0)
             {
-                for (int a = 0; a < 3; ++a)
-                {
-                    hidx[hn] = kPos + a;
-                    hval[hn++] = -u_ned[a];
-                }
-                hidx[hn] = kClkBias;
-                hval[hn++] = T(1);
-                if (mi.sys == GNSS_SYS_GAL || mi.sys == GNSS_SYS_BDS)
-                {
-                    hidx[hn] = mi.sys == GNSS_SYS_GAL ? kIsbGal : kIsbBds;
-                    hval[hn++] = T(1);
-                }
-                if (age_s > 0.0)
-                {
-                    // the position and clock bias then: now less velocity and drift times age
-                    for (int a = 0; a < 3; ++a)
-                    {
-                        hidx[hn] = kVel + a;
-                        hval[hn++] = T(age_s) * u_ned[a];
-                    }
-                    hidx[hn] = kClkDrift;
-                    hval[hn++] = T(-age_s);
-                }
+                hn = prRow(mi, u_ned, age_s, hidx, hval);
                 const double b_e = clk_b_ - static_cast<double>(clk_d_) * age_s;
                 y = T(mi.pr - (L.rho + b_e + static_cast<double>(isb(mi.sys))));
-                const double s_w = static_cast<double>(mi.sigma_pr), s_c = static_cast<double>(mi.sigma_pr_corr);
-                R = T(s_w * s_w + s_c * s_c * ekf_geom::corrInflation(dt_i, static_cast<double>(mi.tau_pr)));
+                R = prVariance(mi);
             }
             else
             {

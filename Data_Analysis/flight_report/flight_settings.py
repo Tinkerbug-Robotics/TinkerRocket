@@ -46,7 +46,8 @@ ORIENT_NAMES = [
 ]
 ORIENT_MODES = {0: "default", 1: "manual", 2: "auto_snap", 3: "auto_exact"}
 CAMERA_TYPES = {0: "none", 1: "gopro", 2: "runcam"}
-PYRO_MODES = {0: "time_after_apogee", 1: "altitude_on_descent"}
+PYRO_MODES = {0: "time_after_apogee", 1: "altitude_on_descent",
+              2: "time_after_launch", 3: "time_after_burnout"}   # 2/3: staging, air start
 GUIDANCE_TARGET_SOURCES = {0: "overhead", 1: "geodetic_point", 2: "profile_point"}
 
 # The dynamic logging rate steps down to this after deployment

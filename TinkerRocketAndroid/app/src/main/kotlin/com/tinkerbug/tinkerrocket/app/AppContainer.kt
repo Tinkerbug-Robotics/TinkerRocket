@@ -17,7 +17,6 @@ import com.tinkerbug.tinkerrocket.session.IonosphereCache
 import com.tinkerbug.tinkerrocket.session.IonosphereSource
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStorage
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
-import com.tinkerbug.tinkerrocket.session.LastSessionStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -98,20 +97,35 @@ class AppContainer(app: Application) {
     /** Phone GPS + heading (ref-counted; consumers start/stop). */
     val phoneLocation = PhoneLocationManager(app)
     /**
-     * #1056: ONE landing predictor for the app, attached by the Map tab while
-     * it is shown and detached (subscription only) when it is not, so the
-     * pinned prediction and the cached wind profile outlive tab switches and
-     * reconnects. iOS holds its predictor the same way (a @StateObject above
-     * the map).
+     * #1056: ONE landing predictor for the app, so the pinned prediction and
+     * the cached wind profile outlive tab switches and reconnects. #1939: it
+     * follows the active device for the whole connected session
+     * ([routeDeviceBindings]), Map tab shown or not; the tab only reads it.
+     * It used to be attached only while the tab was composed, so with another
+     * tab up it fetched no pad winds and made no predictions. iOS holds its
+     * predictor the same way, on BLEFleet.
      */
     val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope)
+
+    /**
+     * Saved landings: the last three flights' landing information, on disk,
+     * for a flyer whose app closed before they reached the rocket (iOS:
+     * BLEFleet.landingLog).  Fed every rocket frame of the REAL fleet (the
+     * session factory's fix hook below; the demo fleet never reaches it) and
+     * the predictor's output (init).  Internal storage, like the profiles.
+     */
+    val landingLog = com.tinkerbug.tinkerrocket.session.LandingLog(
+        File(app.filesDir, "saved_landings.json"),
+        fleetScope,
+    )
 
     /** GitHub-releases update check (plan §1); throttled + failure-silent. */
     val updateChecker = UpdateChecker(app)
 
     /**
-     * #1600 phase 5: the GPS broadcast ionosphere a pad calibration sends,
-     * from NOAA's daily navigation file.  Internal storage, not the cache dir
+     * #1600 phase 5: the GPS broadcast ionosphere the phone sends each
+     * rocket it connects to (command 84, [DeviceSession]), from NOAA's daily
+     * navigation file.  Internal storage, not the cache dir
      * Android reclaims: the set fetched at home is the one the field needs.
      * Refreshes run on IO, off the fleet thread, and outlive the screen that
      * asked; the one at start is in the init block below.
@@ -287,9 +301,13 @@ class AppContainer(app: Application) {
                     onAutoFocus = { rid -> fleetRef.noteAutoFocus(deviceId, rid) },
                     onUserFocus = { rid -> fleetRef.recordFocus(deviceId, rid) },   // #1040
                     onIdentity = { msg, pusher -> fleetRef.onIdentityReadback(deviceId, msg, pusher) },   // #1041
-                    onRocketFix = fleetRef::recordRocketFix,
+                    onRocketFix = { t, key ->
+                        landingLog.noteFrame(t, key)
+                        fleetRef.recordRocketFix(t, key)
+                    },
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },
+                    ionosphere = ionosphere,   // command 84 on each rocket link
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }
                 session.start()
@@ -307,15 +325,20 @@ class AppContainer(app: Application) {
             transportFactory = AndroidTransportFactory(app),
             sessionFactory = sessionFactory,
             knownDevices = knownDevices,
-            lastSession = PrefsLastSessionStore(app),
+            // The one drop the fleet reconnects after on its own: the reboot a
+            // firmware update of the board's own computer causes, while the
+            // update still waits for it. Every other drop stays down until
+            // the user connects again (owner's rule, 2026-12-04).
+            rebootReconnectExpected = { id -> otaSessions[id]?.awaitsRebootReconnect == true },
         )
         fleetRef
     }
 
     /**
-     * Bind voice and profile sync to [f]'s current state.  Idempotent:
-     * `syncer.attach` early-returns for the same session+role, and the
-     * announcer assignment is last-write-wins over a stable set.
+     * Bind voice, profile sync and the landing predictor to [f]'s current
+     * state.  Idempotent: `syncer.attach` and the predictor's attach
+     * early-return for the same session, and the announcer assignment is
+     * last-write-wins over a stable set.
      *
      * MUST be called on [fleetScope] (single-writer contract).
      */
@@ -326,6 +349,10 @@ class AppContainer(app: Application) {
         val session = f.activeDeviceId.value?.let { devices[it] }?.session
         if (session != null) syncer.attach(session, profileStore) else syncer.detach()
 
+        // #1939: the landing predictor follows the same active device — the
+        // one the Map tab draws — whether or not the tab is showing.
+        landingPredictor.followActiveDevice(f, profileStore)
+
         // Voice follows the foreground base station only, never a direct
         // rocket link: that link leaves range at launch (see
         // FleetManager.voiceDevice).
@@ -334,6 +361,22 @@ class AppContainer(app: Application) {
             if (d !== voice) d.session.telemetryAnnouncer = null
         }
         voice?.session?.telemetryAnnouncer = announcer
+    }
+
+    init {
+        // Saved landings: the predictor's casts, keyed by the rocket the frame
+        // names, and display names from the roster (both on the fleet thread).
+        landingPredictor.onPrediction = { p, frame, session ->
+            if (session != null) {
+                com.tinkerbug.tinkerrocket.session.LandingLog.keyFor(session, frame)
+                    ?.let { landingLog.notePrediction(p, frame, it) }
+            }
+        }
+        landingLog.nameFor = { key ->
+            com.tinkerbug.tinkerrocket.session.RocketRoster.build(fleet.devices.value.values)
+                .firstOrNull { s -> s.key?.let { com.tinkerbug.tinkerrocket.session.LandingLog.sameRocket(it, key) } == true }
+                ?.name
+        }
     }
 
     init {
@@ -428,30 +471,6 @@ class AppNetworkStore(app: Application) {
 }
 
 /**
- * #633 cold-start resume hint, prefs-backed.
- *
- * Deliberately survives process death — that IS the case it exists for. A
- * crash, an OEM kill or a phone reboot must still resume; only an explicit
- * user disconnect clears it (FleetManager owns that rule).
- */
-private class PrefsLastSessionStore(app: Application) : LastSessionStore {
-    private val prefs = app.getSharedPreferences("last_session", Context.MODE_PRIVATE)
-
-    override fun saveLastConnected(deviceId: String, name: String) {
-        prefs.edit().putString("device_id", deviceId).putString("name", name).apply()
-    }
-
-    override fun clearLastConnected() {
-        prefs.edit().remove("device_id").remove("name").apply()
-    }
-
-    override fun loadLastConnected(): LastSessionStore.LastConnected? {
-        val id = prefs.getString("device_id", null) ?: return null
-        return LastSessionStore.LastConnected(id, prefs.getString("name", null) ?: "rocket")
-    }
-}
-
-/**
  * Active settings-set id, the board → rocket map and the rockets migration
  * flag (iOS: UserDefaults `rocketOfBoard.v1` / `rocketsMigratedV2`).
  */
@@ -495,9 +514,10 @@ class UnitStore(app: Application) {
     private val prefs = app.getSharedPreferences("display_units", Context.MODE_PRIVATE)
 
     private val _system = kotlinx.coroutines.flow.MutableStateFlow(
-        when (prefs.getString("unitSystem", "metric")) {
-            "imperial" -> com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
-            else -> com.tinkerbug.tinkerrocket.session.UnitSystem.METRIC
+        // Feet until the user picks metric (iOS UnitSystem.current does the same).
+        when (prefs.getString("unitSystem", "imperial")) {
+            "metric" -> com.tinkerbug.tinkerrocket.session.UnitSystem.METRIC
+            else -> com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
         },
     )
     val system: kotlinx.coroutines.flow.StateFlow<com.tinkerbug.tinkerrocket.session.UnitSystem> =

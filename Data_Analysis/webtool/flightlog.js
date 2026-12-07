@@ -2,7 +2,7 @@
 
    Pure functions only — no DOM, no storage, no network — so every rule here is
    tested in Node (tests/js/flightlog.test.mjs) against the same file the page
-   loads. The page, the local store and the GitHub client all build on these.
+   loads. The page, the local store and the account client all build on these.
 
    An entry joins two kinds of fact:
 
@@ -10,18 +10,15 @@
        worker — the date, the pad position, which board and firmware flew, and
        the headline numbers. The flyer does not type these, because the two
        columns most often wrong in a hand-kept log are the board and the build;
-     · what only the flyer knows — the motor, the field, how it went.
+     · what only the flyer knows — the motor, the field, how it went, and a
+       link to a video of the flight.
 
    The flyer's columns follow the hand-kept spreadsheet this replaces (Date,
    Rocket, Motor, Club/Location, Computer, Hardware, Max Alt, Max Speed,
-   Outcome, Notes), so an exported CSV drops back into it. */
+   Outcome, Notes), so an exported CSV drops back into it. The video link
+   comes last, after the spreadsheet's own columns. */
 
 export const SCHEMA = 1;
-
-// One repository per flyer, always this name, so a public log is found by its
-// owner's GitHub login alone and GitHub's repository search lists every one.
-export const REPO_NAME = "tinkerrocket-flight-log";
-export const INDEX_PATH = "flightlog.json";
 
 // A saved flight within this distance of a new pad is "the same field". Club
 // ranges move the pads around by a few hundred metres between launches; two
@@ -116,6 +113,7 @@ export function newEntry(facts, details, now = new Date(), timeZone = undefined)
     },
     outcome: OUTCOMES.some((o) => o.key === d.outcome) ? d.outcome : null,
     notes: (d.notes || "").trim(),
+    video: cleanVideoUrl(d.video) || "",
     files: { report: null, data: [] },
     source_file: f.file || null,
     created: now.toISOString(),
@@ -139,8 +137,51 @@ export function applyDetails(entry, details, now = new Date()) {
   }
   if ("outcome" in details) e.outcome = OUTCOMES.some((o) => o.key === details.outcome) ? details.outcome : null;
   if ("notes" in details) e.notes = String(details.notes || "").trim();
+  if ("video" in details) e.video = cleanVideoUrl(details.video) || "";
   e.updated = now.toISOString();
   return e;
+}
+
+// ---------- video ----------
+
+/* A link to a video of the flight — YouTube, Vimeo, a shared album — as a
+   URL the page can safely put in an href, or null when the text is not one.
+
+   Pasted text is trimmed, and a bare "youtu.be/abc" gets https://. Only http
+   and https with a domain name and no user name are accepted: another
+   flyer's entry is their JSON, so "javascript:" or "data:" must never reach
+   a link, and "https://youtube.com@elsewhere.example/" is a host in disguise.
+   Every entry read from an account goes through this before it is shown. */
+export function cleanVideoUrl(text) {
+  let s = String(text || "").trim();
+  if (!s || s.length > 2000 || /\s/.test(s)) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+    // A scheme with no "//" ("javascript:", "mailto:", "data:") is never a
+    // bare host; only "host/path" or "host:port/path" gets https:// added.
+    if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s)) return null;
+    s = `https://${s}`;
+  }
+  let u;
+  try {
+    u = new URL(s);
+  } catch (err) {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.username || u.password) return null;
+  // A domain name ending in a real top-level label. That also turns away an
+  // address: "42" parses as the host 0.0.0.42, and no video site is an IP.
+  if (!/^[^.]+(\.[^.]+)*\.[a-z][a-z0-9-]*$/i.test(u.hostname)) return null;
+  return u.href;
+}
+
+/* The site a video link goes to, for a link's text: "youtube.com". */
+export function videoSite(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch (err) {
+    return "";
+  }
 }
 
 /* A saved flight's report made again from its own files, by whatever version
@@ -321,6 +362,7 @@ const CSV_COLUMNS = [
   ["Notes", (e) => e.notes],
   ["Pad Lat", (e) => (e.location && e.location.lat != null ? String(e.location.lat) : "")],
   ["Pad Lon", (e) => (e.location && e.location.lon != null ? String(e.location.lon) : "")],
+  ["Video", (e) => e.video || ""],
 ];
 
 function round(v, places) {
@@ -338,96 +380,98 @@ export function toCSV(entries) {
   return rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
 
-// ---------- the public repository ----------
+// ---------- TinkerRocket accounts ----------
 
-/* Layout of a public log:
-
-     flightlog.json                     the index: every entry, nothing else
-     README.md                          the same log as a table, for GitHub
-     flights/<id>/report.html           the report, ready to open
-     flights/<id>/data/<name>           the flight's own files, when shared
-
-   The index is the one source of truth. README.md is regenerated from it on
-   every publish so the repository reads sensibly to someone who lands on it
-   from GitHub rather than from the tool. */
-export function flightDir(id) {
-  return `flights/${id}`;
+/* A flyer's public name in an account, or null: lowercase letters, digits
+   and dashes, 2 to 30 long, the same rule the database checks. Shown and
+   linked with an "@" in front (#/pilots/@<handle>). */
+export function cleanHandle(text) {
+  const s = String(text || "").trim().replace(/^@/, "").toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{1,29}$/.test(s) ? s : null;
 }
 
-export function emptyIndex(owner) {
-  return { schema: SCHEMA, pilot: { login: owner }, updated: null, flights: [] };
-}
-
-export function upsertIndex(index, entry, now = new Date()) {
-  const out = structuredClone(index || emptyIndex(""));
-  const pub = publicEntry(entry);
-  const i = out.flights.findIndex((e) => e.id === entry.id);
-  if (i >= 0) out.flights[i] = pub;
-  else out.flights.push(pub);
-  out.flights = sortEntries(out.flights);
-  out.updated = now.toISOString();
-  return out;
-}
-
-export function removeFromIndex(index, id, now = new Date()) {
-  const out = structuredClone(index);
-  out.flights = out.flights.filter((e) => e.id !== id);
-  out.updated = now.toISOString();
-  return out;
-}
-
-/* The entry as published: local bookkeeping stripped. */
-export function publicEntry(entry) {
+/* The entry as the account keeps it: this browser's bookkeeping stripped,
+   which says where the copy lives, not what the flight was. Entries saved
+   before accounts may still carry `published`, from a retired public log. */
+export function accountEntry(entry) {
   const e = structuredClone(entry);
   delete e.published;
   delete e.keepData;
+  delete e.cloud;
   return e;
 }
 
-/* Every path a flight occupies in the repository, for publishing or removal. */
-export function flightPaths(entry) {
-  const dir = flightDir(entry.id);
-  const paths = [];
-  if (entry.files && entry.files.report) paths.push(`${dir}/${entry.files.report}`);
-  for (const name of (entry.files && entry.files.data) || []) paths.push(`${dir}/data/${name}`);
-  return paths;
+/* The flight's liftoff as a time the database can sort by, or null. A date
+   read from a file name carries no zone, and guessing one would misplace the
+   flight by hours, so those sort last. */
+export function flownAt(entry) {
+  const iso = entry && entry.date && entry.date.utc;
+  return iso && /Z$|[+-]\d{2}:\d{2}$/.test(iso) && !isNaN(new Date(iso)) ? iso : null;
 }
 
-export function readme(index, siteUrl) {
-  const login = (index.pilot && index.pilot.login) || "";
-  const lines = [
-    `# ${login ? login + "'s " : ""}TinkerRocket flight log`,
-    "",
-    `Published from the [TinkerRocket flight analysis tool](${siteUrl}). ` +
-      `Browse it there: [${siteUrl}#/pilots/${login}](${siteUrl}#/pilots/${login}).`,
-    "",
-    "| Date | Rocket | Motor | Location | Computer | Apogee (m) | Max speed (m/s) | Outcome | Report |",
-    "|---|---|---|---|---|---:|---:|---|---|",
-  ];
-  const md = (s) => String(s || "").replace(/\|/g, "\\|").replace(/\n/g, " ");
-  for (const e of sortEntries(index.flights)) {
-    // To the tool's view of the flight, not the file: GitHub shows a linked
-    // .html file as its source, which is 9 MB of script to someone who
-    // clicked "report".
-    const report = e.files && e.files.report ? `[report](${siteUrl}#/pilots/${login}/${e.id})` : "";
-    lines.push(`| ${[
-      md(e.date && (e.date.local || e.date.utc)),
-      md(e.rocket), md(e.motor), md(e.location && e.location.name),
-      md(computerText(e.computer)),
-      round(e.results && e.results.apogee_m, 0),
-      round(e.results && e.results.max_speed_mps, 0),
-      md((OUTCOMES.find((o) => o.key === e.outcome) || {}).label),
-      report,
-    ].join(" | ")} |`);
+/* The row the account stores for an entry. */
+export function accountRow(entry, { isPublic = false, shareData = false } = {}) {
+  return {
+    id: entry.id,
+    entry: accountEntry(entry),
+    is_public: !!isPublic,
+    share_data: !!shareData && ((entry.files && entry.files.data) || []).length > 0,
+    flown_at: flownAt(entry),
+  };
+}
+
+/* Every file of a flight, by its name in the account: "report.html" and
+   "data/<name>". */
+export function accountFiles(entry) {
+  const out = [];
+  if (entry && entry.files && entry.files.report) out.push(entry.files.report);
+  for (const n of (entry && entry.files && entry.files.data) || []) out.push(`data/${n}`);
+  return out;
+}
+
+/* What saving `entry` over the account's copy `prev` must move: files to send
+   and files to delete. The report is sent when asked (it was made again) or
+   when the account has none; a log file only when the account lacks it,
+   since its bytes never change once saved. */
+export function accountChanges(entry, prev, { replaceReport = false } = {}) {
+  const have = new Set(prev ? accountFiles(prev) : []);
+  const want = accountFiles(entry);
+  const send = want.filter((n) => (n === (entry.files && entry.files.report)
+    ? replaceReport || !have.has(n) : !have.has(n)));
+  const keep = new Set(want);
+  const drop = [...have].filter((n) => !keep.has(n));
+  return { send, drop };
+}
+
+/* Whether the account holds a newer copy of a flight than this browser: it
+   was edited, or its report made again, somewhere else. */
+export function accountIsNewer(local, row) {
+  if (!row || !row.entry) return false;
+  if (!local) return true;
+  const a = row.entry.updated || "";
+  const b = local.updated || "";
+  return a > b || (row.entry.report_made || "") > (local.report_made || "");
+}
+
+/* My flights, signed in: this browser's flights and the account's, each
+   once. Where both hold a flight the newer copy is shown; `where` says which
+   copies exist ("both", "browser" or "account") and `cloud` carries the
+   account's public switch, so the list needs no other lookups. */
+export function mergeWithAccount(local, rows) {
+  const byId = new Map();
+  for (const e of local || []) byId.set(e.id, { ...e, where: "browser", cloud: null });
+  for (const r of rows || []) {
+    if (!r || !r.entry || !cleanId(r.id)) continue;
+    const cloud = { public: !!r.is_public, data: !!r.share_data, updated_at: r.updated_at || null };
+    const mine = byId.get(r.id);
+    if (!mine) {
+      byId.set(r.id, { ...r.entry, id: r.id, where: "account", cloud });
+    } else {
+      const base = accountIsNewer(mine, r) ? { ...r.entry, id: r.id } : mine;
+      byId.set(r.id, { ...base, where: "both", cloud });
+    }
   }
-  lines.push("", "Delete this repository to take the log down.", "");
-  return lines.join("\n");
-}
-
-/* A GitHub login, or null. Checked before it goes into a URL path. */
-export function cleanLogin(text) {
-  const s = String(text || "").trim().replace(/^@/, "");
-  return /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(s) ? s : null;
+  return sortEntries([...byId.values()]);
 }
 
 export function cleanId(text) {

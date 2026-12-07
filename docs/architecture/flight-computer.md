@@ -33,7 +33,7 @@ interrupt-driven, and why that poll is skipped entirely in flight.
 | **Source** | one file, [`projects/flight_computer/main/main.cpp`](../../tinkerrocket-idf/projects/flight_computer/main/main.cpp) (~7,350 lines) |
 | **Navigation** | [section map](generated/flight-computer-map.md) — 28 sections, 12 of them inside `loop_fc` |
 | **Flight loop** | 1000 Hz |
-| **Estimator** | 15-state error-state EKF at 500 Hz (loop rate ÷ `EKF_DECIMATION`) |
+| **Estimator** | One of two, by build and receiver (see [Estimation](#estimation)): GpsInsEKF, a 15-state error-state EKF at 500 Hz (loop rate ÷ `EKF_DECIMATION`), on a u-blox's fix; or the raw-GNSS filter, its own task on core 0 stepping at 100 Hz, on a raw receiver's measurements |
 | **Sensors** | IMU 960/1920/3840/7680 Hz (app-settable; default "4k Dynamic", 3840 Hz to deployment then 960; 7680 only where the board reads the IMU from its FIFO), barometer 500 Hz, magnetometer 100 Hz (V8 IIS2MDC; 200 Hz on older MMC5983MA boards), GNSS 18 Hz |
 | **Outputs** | 1–4 fin servos, 4 pyro channels, camera control, status LED |
 | **Talks to the OC** | I2S out (telemetry, master TX) + I2C out (command poll, master) |
@@ -151,8 +151,9 @@ the flight logic inside is gated to `FLIGHT_LOOP_UPDATE_RATE` (1000 Hz).
    path.
 2. **Publish magnetometer calibration status**, if a calibration is running.
 3. **Compute pressure altitude.** The ground reference tracks continuously through the
-   pre-flight states and then *freezes* at `PRELAUNCH` — see Gotchas.
-4. **Update the EKF** (every other pass, so 500 Hz).
+   pre-flight states, and only slowly once in `PRELAUNCH` (#1732) — see Gotchas.
+4. **Update the EKF** (every other pass, so 500 Hz; on the raw images, take the raw-GNSS
+   filter's latest state instead, see [Estimation](#estimation)).
 5. **Poll the Out Computer over I2C** for a pending command — skipped in flight.
 6. **Dispatch that command** — roughly 60 handlers, the largest block in the file. It
    runs only on a pass that polled: it is the tail of the poll transaction, so between
@@ -182,8 +183,8 @@ stateDiagram-v2
 
 `READY → PRELAUNCH` is the gate that says the vehicle is genuinely ready to fly: the
 Out Computer is answering, and GNSS has held a fix with at least four satellites for
-three seconds. Entering `PRELAUNCH` freezes the barometric ground reference and runs a
-pyro continuity check.
+three seconds. Entering `PRELAUNCH` slows the barometric ground reference to a follower
+of the pad's pressure (see below) and runs a pyro continuity check.
 
 The `READY → INFLIGHT` edge is the honest one. If launch is detected without those gates
 met — no GNSS lock, Out Computer not answering — the FC does not refuse to fly. It
@@ -257,10 +258,13 @@ by subtracting raw times of week, which wrap from 604800 to 0 at the week turn (
 Sunday: late Saturday afternoon on the US West Coast, evening in the East). A satellite
 tracked across the turn read a span of about -604800 s and was unusable for the rest of
 its pass, so the survey corrected nothing until satellites relocked. The span now uses
-the survey's wrap-safe difference, as its relock test and averaging step already did. On
-the GNSS board the turn still costs the survey about 50 s: the board keeps the old week
-for some seconds after it (#1722), its epochs are untimed meanwhile, and every satellite
-starts over when they resume.
+the survey's wrap-safe difference, as its relock test and averaging step already did. The
+GNSS board keeps the old week for at least 6 s after the turn, until it decodes the new one.
+That used to leave its epochs untimed for 16-22 s, and every satellite in the survey started
+over when they resumed (about 50 s). The FC now carries the week across the turn
+(`sdr_rtcm::WeekCarry`, #1722): its driver for the clock line and the fix's date, the epoch
+assembler and the replay tool all do so. Its epochs stay timed through the turn in the host
+test of the driver's path; the survey's cost there has not been re-measured.
 
 **A satellite's health follows its latest ephemeris (#1791).** The raw filter's
 ephemeris store keeps each satellite's two latest issues, and the receivers re-send them:
@@ -338,7 +342,36 @@ profile the same way on every board.
 
 ## Estimation
 
-A 15-state error-state EKF fuses IMU, barometer, magnetometer, and GNSS. The IMU feed is
+**Each image flies one navigation filter of two (#1626 K9).** Which one depends on the
+build and, on the one image, on the receiver this boot finds:
+- **The raw-GNSS filter** (`RawGnssShadow` running `RawGnssEKF`) fuses the IMU, the
+  barometer, the magnetometer and the receiver's raw measurements: pseudoranges,
+  Dopplers and, where configured, carrier phase. It flies on:
+  - the mosaic-G5 image (V8, V9);
+  - the V10 board's GNSS-board image;
+  - the PX1105R image (V9, V10);
+  - the Beetle with its PX100;
+  - the one image (`-DTR_GNSS_AUTO_RAW=1`), when this boot's receiver gives measurements
+    (`raw_nav_auto.h`, `rawNavChoice`: the one found, or with none found the one
+    remembered).
+  It runs in its own task ("Raw GNSS") on core 0 and steps at 100 Hz. Its epoch builder
+  ("GNSS meas") runs one level below it, and each epoch's work is cut into slices so that
+  neither holds the core (see the task note above). GpsInsEKF does not run there.
+- **GpsInsEKF**, described below, fuses the receiver's own fix. It flies wherever the
+  receiver gives no measurements: the u-blox, and the one image when it finds a u-blox,
+  or finds nothing and remembers nothing it could fly the raw filter on.
+
+The flight logic reads the navigation filter the same way in both cases, through `ekf`.
+On the raw images that is `RawNavAdapter` (`raw_nav_adapter.h`). It answers GpsInsEKF's
+methods from the state the raw filter publishes, carried forward through each IMU tick
+since then (#1626 K2). It reads healthy only while the filter runs and that state is
+fresh (N4). On the one image `ekf` holds both filters and hands each call to the one this
+boot chose. On the raw images step 4 of the loop pass (above) takes the raw filter's
+latest state rather than stepping a filter itself. The raw filter's task posts its own
+records to the flight log through the same I2S queue as the loop (see "Every record takes
+one entry of the I2S queue" below).
+
+GpsInsEKF, a 15-state error-state EKF, fuses IMU, barometer, magnetometer, and GNSS. The IMU feed is
 converted from the sensor library's FLU convention (X forward, Y left, Z up) to the
 filter's FRD (X forward, Y right, Z down) on the way in.
 
@@ -358,7 +391,13 @@ These gates are worth knowing:
   corruption measured is vertical, and with the IMU alone the horizontal velocity drifted
   a median 14 m/s by admission. When the barometer cannot vouch — stale, outside
   25–125 kPa, or in the transonic lockout — the filter does not fuse it either, and GNSS
-  is judged against the filter's own IMU-carried altitude instead. A barometer that stays
+  is judged against the filter's own IMU-carried altitude instead. Where the raw-GNSS
+  filter navigates, its altitude is no check on the receiver it fuses, so GNSS is judged
+  against the IMU's own height (`InertialVertical`: the accelerometer rotated by the gyro
+  from the pad, with no GNSS, barometer or filter in it; #1707). With the barometer dead
+  and that height failed too, nothing is left to judge GNSS by, and it is admitted at
+  once, as above the barometer's 25 kPa floor: held out, it would leave the apogee vote
+  no voter. A barometer that stays
   flat after burnout while GNSS climbs is judged stuck (a sealed port): it stops being
   fused and GNSS is admitted at once. Once judged stuck it also has **no apogee vote** for
   the rest of the flight (#1764): its flat reading never passes, and with the IMU's voters
@@ -522,6 +561,18 @@ neutral for the whole flight — burnout, apogee and every pyro channel are dete
 outside the servo branch, so recovery is unaffected. That is the safe failure, and the
 firmware logs a warning once if the gate is still shut five seconds after launch.
 
+**The roll PID's gains and limits are checked, and a non-finite fin command is neutral
+(#1727).** The app's PID config (kp, ki, kd and the command limits) went into both roll
+PIDs and NVS unchecked, from the config frame and again at every boot. Limits entered the
+wrong way round (min above max) held a fixed deflection on all four fins, and a NaN passed
+every clamp to the servo, where the float-to-int cast, as the 11-24 review's compile for
+the P4 reads, puts every servo on its minimum pulse (not run on a board). Both showed only in INFLIGHT, or in the ground roll test. Now a config with a
+non-finite value, a negative gain, or limits that are not min < 0 < max within 90° is
+refused whole, with the previous gains kept (`PidConfigGate.h`, which the OC's cache
+asks too). The boot also loads each roll and guidance tuning value through the bounds
+its config frame uses (`roll_tuning_bounds.h`), and `setServoAngles` drives a
+non-finite angle as 0°, the calibrated fin-zero, whatever its source.
+
 **Guidance** adds a proportional-navigation law on top. It is gated on the *same* two
 activation gates, which is the subtle part: guidance begins after **launch**, not after
 burnout. To keep guidance out of the boost phase, set `roll_delay` to approximately the
@@ -598,6 +649,50 @@ delay longer than the descent never fires, because the triggers are serviced onl
   bits then read NA and leave the pad card green. Held, the failing channel's `SH_PYRO`
   bit reads BAD whatever its continuity, until a config that passes is sent. The
   measured-continuity bits still report the e-match.
+
+### Who fires when: deployments in turn, an air start together (2026-12-02)
+
+The Out Computer cuts arm consent on 30 A, and on sustained current: 18 A for 2 ms or
+11 A for 5 ms (`pyro_fault_trip_policy.h`). On the Beetle V3 the U9 latch also cuts a short
+that pulls U9 out of full enhancement. Two e-matches firing together, plus the board,
+usually draw 11 A or more, so the FC fires its channels in groups, one group at a time
+(`pyro_sequence_policy.h`):
+
+- **A deployment channel (time after apogee, altitude on descent) fires alone.** A drogue
+  and its backup set to the same trigger fire 470 ms apart (10 ms settle, 200 ms pulse,
+  260 ms gap), so a short on the first cannot take the second, and the second finds consent
+  back up after a trip on the first.
+- **Air start and staging channels (time after launch, time after burnout) set to the same
+  trigger fire together.** An air start is never staggered: igniters lit at different
+  times give asymmetric thrust. The FC starts the group's settle on one pass and raises
+  every FIRE on one pass. The snapshot it sends as the group starts (#1760) tells the Out
+  Computer, which stands its sustained tiers down for that pulse (400 ms at most, once per
+  channel per flight). The 30 A limit stays, and so does the V3's latch.
+
+Limits that follow, for whoever sets up a flight:
+
+- **Two igniters at once at most.** That is two channels on one trigger with one igniter
+  each, or one channel with two igniters in parallel. Two J-Tek e-matches at 8.4 V draw
+  about 11-14 A, about 19 A at the low end of their resistance spread, plus up to 5.5 A of
+  board (the pair modeled, the board measured on the V10's 11-21 flight). A third igniter
+  can reach the 30 A limit. The firmware cannot count igniters. It does not refuse three
+  channels on one trigger (it fires them together); the Out Computer's console notes it.
+- **Air-start groups at least 0.47 s apart.** Two groups (an opposing pair after another,
+  say) set closer than that still fire each pair together, but the later pair fires
+  0.47 s after the earlier one, not at its set time. The Out Computer's console notes a
+  config that does this. Channels count as one group only when their triggers are met on
+  the same pass: set them to the same mode and the same delay.
+- **Two igniters on one deployment channel are at risk.** A deployment pulse keeps the
+  tiers, and a pair draws 11 A or more. Use one e-match per deployment channel.
+- **A ground fire test keeps the tiers.** Testing a channel with two igniters can trip the
+  11 A rule and lose the pulse. Test each igniter on its own channel.
+- **Beetle V3: a pair on a soft pack can trip the latch** (modeled: a pack over about
+  0.3 Ω sags VBAT_CON to about 4 V, pulling U9 out of full enhancement). The V10's pack
+  measured 0.19 Ω. Open: a hardware decision for the V3 latch before the V3 is ordered.
+
+None of this has fired on a board yet: it is host-tested
+(`test_pyro_sequence_policy`, `test_pyro_fault_trip_policy`), and the currents are the
+review's model except where marked measured.
 
 ### The energy store is NOT inert on USB-only power
 
@@ -679,11 +774,32 @@ the squib rail at boot. `safePyroOutputInit()` exists for exactly this: it pre-l
 output register to 0, detaches any peripheral signal, selects plain GPIO on the IO MUX,
 and only then enables drive, so the pad goes from high-Z straight to driving low.
 
-**The barometric ground reference freezes at `PRELAUNCH`, and it has to.** If it kept
-updating, the pressure ratio would stay near 1.0, computed altitude would stay near zero,
-the filtered altitude rate would never cross the launch threshold, and launch detection
-would deadlock. The reference tracks through `INITIALIZATION` and `READY` — typically ten
-seconds or more — so it is well settled by then.
+**The barometric ground reference only follows slowly in `PRELAUNCH`, and it has to.**
+Through `INITIALIZATION` and `READY` it is re-seeded from every steady sample. If it kept
+doing that, the pressure ratio would stay near 1.0, computed altitude would stay near
+zero, and the launch detector's baro-confirmed climb could never see the boost. But
+frozen at `PRELAUNCH` entry, as it used to be, an hour on the pad flew the weather's
+drift as an altitude error: 1.5 hPa is about 12 m on the main's height (#1732). So in
+`PRELAUNCH` it is a first-order follower with a 60 s time constant
+(`GroundRefFreeze::trackedDatum`): within a pascal or two of the weather, within half a
+metre three minutes after a carry to the pad, and still during a launch's first half
+second. In every pre-flight state `GroundRefFreeze` also holds it while the pressure
+moves faster than handling can move it, so the boost never drags the reference up with
+it (#1108). Before `PRELAUNCH` the hold rolls the reference back to the pre-motion
+pressure; in `PRELAUNCH` the follower's value already is the pad's, and it keeps it.
+
+**A sensor that does not come up at boot is left out, not waited on.** Setup runs
+before the flight loop and before an in-flight reboot's restore, so a bring-up that waits
+forever costs the whole flight. `SensorCollector::begin()` bounds every one: the barometer
+for 5 s, the GNSS receiver at its deadline (#557), the magnetometer for about 2 s (#1773),
+and the IMU for about 2 s (#1713). On a flight in progress the magnetometer gets one try and
+the IMU 100 ms. A part that does not answer, or will not configure, is turned off, and the
+boot sets `FCB_DEG_SENSORS` with a log line that names it. With no IMU the flight loop still
+runs. Launch falls to the barometer-only detector, and apogee and the deployments to the
+barometer's and GNSS's paths. Staging and air starts lock out (attitude lost), the fins stay
+off, and no navigation filter runs, since each steps on IMU samples. The IMU's driver
+clears its enable flags in `begin()`, which turns the outputs off, so a retried bring-up
+turns them on again.
 
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC

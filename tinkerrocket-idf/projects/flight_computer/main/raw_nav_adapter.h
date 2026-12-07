@@ -34,11 +34,21 @@
 // state the loop reads is the published one carried forward through the ticks
 // since: each tick a strapdown step as the raw filter takes its own
 // (TR_RawGnssEKF::propagate) -- the attitude turned by the body rate less the
-// gyro bias, the specific force less the accelerometer bias turned to NED with
-// gravity added, the velocity, then the position from it. Its biases and
+// gyro bias, the specific force less the accelerometer bias turned to NED at
+// the tick's middle attitude with gravity added, the velocity, then the
+// position from it. Its biases and
 // covariance are the filter's, as published. A new state from the filter
 // starts it over (refresh); a tick on its own carries it one more. A state
 // older than the ticks kept here is read as published (forwardShort).
+//
+// A shock (#1190, #1626 N9): a tick whose raw samples had a gyro or
+// accelerometer axis at its rail (kShadowGyroRailed, kShadowAccelRailed),
+// and each within the settle window after one (setShockGateSettle), turns
+// neither the attitude nor the specific force here, as the raw filter holds
+// its own (RawGnssShadow::Config::shock_settle_s). The trips, the held ticks
+// and whether the last was held are counted here, from the ticks main.cpp
+// hands on, as GpsInsEKF counted its updates: the shock gate's log line and
+// amber health read them.
 //
 // Healthy (isHealthy) while the raw filter runs, its state is finite, it has
 // published within kMaxStaleUs, and the state it published is no older than
@@ -156,6 +166,28 @@ public:
             k.acc[i] = s.acc[i];
             k.gyro[i] = s.gyro[i];
         }
+        // the roll through a railed gyro (setRollThrough; the raw filter's
+        // RawGnssShadow::rollTick): the roll turned at the filter's estimate,
+        // not held
+        k.roll = roll_on_ && (s.flags & gnss_raw::kShadowInFlight) && (s.flags & gnss_raw::kShadowGyroRailed)
+                 && !(s.flags & gnss_raw::kShadowAccelRailed) && (s.gyro_lost & 0x01) && !(s.gyro_lost & 0x04);
+        k.lost = k.roll ? s.gyro_lost : (uint8_t)0;
+        if (!(s.flags & (gnss_raw::kShadowGyroRailed | gnss_raw::kShadowAccelRailed)))
+            roll_last_ = s.gyro[0] - nav_.gyro_bias[0];   // the last good roll rate, until the filter's own
+        // #1190, #1626 N9: the shock gate, at the tick's own time (a roll's
+        // rail is no shock)
+        if (!k.roll && (s.flags & (gnss_raw::kShadowGyroRailed | gnss_raw::kShadowAccelRailed)))
+        {
+            shock_trips_++;
+            shock_armed_ = true;
+            shock_trip_us_ = s.time_us;
+        }
+        else if (shock_armed_ && (uint32_t)(s.time_us - shock_trip_us_) >= shock_settle_us_)
+            shock_armed_ = false;   // the settle window is over
+        k.hold = shock_armed_;
+        shock_held_ = shock_armed_;
+        if (shock_armed_)
+            shock_hold_ticks_++;
         imu_head_ = (imu_head_ + 1) % kTicks;
         if (imu_n_ < kTicks)
             imu_n_++;
@@ -178,7 +210,21 @@ public:
 
     // ---------------------------------------------------- configuration
 
-    void setShockGateSettle(uint32_t) {}
+    void setShockGateSettle(uint32_t settle_us) { shock_settle_us_ = settle_us; }
+    // The raw filter models the Earth's rotation (its Config::ekf.earth_rate,
+    // #1529): the forward takes the Earth's and the transport rate off the
+    // gyro and adds the Coriolis and transport terms to the velocity, as the
+    // filter's step does, and a start's gyro mean goes over marked as a
+    // still gyro's (ShadowSeed::gyro_bias_still), which the filter takes the
+    // Earth's rate out of
+    void setEarthRate(bool on) { earth_rate_ = on; }
+    // The raw filter rolls through a railed gyro (its Config::roll, the
+    // board's ROLL_THROUGH_RAIL): its roll's ticks are carried forward at its
+    // roll rate, not held
+    void setRollThrough(bool on) { roll_on_ = on; }
+    // A pyro channel's pulse may be flowing: the magnetometer's samples say
+    // so to the raw filter, which takes no roll from them (kShadowMagCurrent)
+    void setMagCurrent(bool on) { mag_current_ = on; }
     void setAttitudeCovariance(float, float) {}   // the raw filter's own start covariance
     void setGpsNoiseScale(float) {}               // it takes no receiver fix
     void setNoseFirstFlight(bool) {}
@@ -199,9 +245,13 @@ public:
         start_wb_[0] = (float)imu.gyro_x * kDeg2Rad;
         start_wb_[1] = (float)imu.gyro_y * kDeg2Rad;
         start_wb_[2] = (float)imu.gyro_z * kDeg2Rad;
+        start_wb_still_ = true;   // the Earth's rate in it
         start_q_[0] = 1.0f;
         start_q_[1] = start_q_[2] = start_q_[3] = 0.0f;
         restore_pending_ = false;
+        // a hold belongs to the run that tripped it (GpsInsEKF's init)
+        shock_armed_ = shock_held_ = false;
+        shock_trips_ = shock_hold_ticks_ = 0;
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
         has_start_ab_ = false;
         if (held_)
@@ -279,7 +329,7 @@ public:
             s.time_us = mag.time_us;
             for (int i = 0; i < 3; ++i)
                 s.mag[i] = m[i];
-            s.flags = mag_flags_;
+            s.flags = (uint8_t)(mag_flags_ | (mag_current_ ? gnss_raw::kShadowMagCurrent : 0));
             link_->mag.push(s);
         }
     }
@@ -296,6 +346,7 @@ public:
             start_vel_[i] = s.vel_ned_mps[i];
             start_wb_[i] = s.gyro_bias[i];
         }
+        start_wb_still_ = false;   // the raw filter's own (getState)
         for (int i = 0; i < 4; ++i)
             start_q_[i] = s.quat[i];
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
@@ -319,6 +370,7 @@ public:
             s.vel_ned[i] = start_vel_[i];
             s.gyro_bias[i] = start_wb_[i];
         }
+        s.gyro_bias_still = start_wb_still_ ? 1 : 0;
         for (int i = 0; i < 4; ++i)
             s.quat[i] = start_q_[i];
         s.declination_rad = decl_rad_;
@@ -405,6 +457,7 @@ public:
             start_wb_[i] = wb[i];
             start_ab_[i] = ab[i];
         }
+        start_wb_still_ = false;
         for (int i = 0; i < 4; ++i)
             start_q_[i] = q[i];
         has_start_ab_ = true;
@@ -517,9 +570,14 @@ public:
         // latest through the next reboot -- keeps the restored biases.
         if (!nav_.running)
         {
+            // a start's still mean as the filter would take it (setState
+            // hands it back as the filter's own)
+            float e[3] = {0.0f, 0.0f, 0.0f};
+            if (start_wb_still_ && earth_rate_)
+                earthRateBody(start_q_, start_lla_[0], e);
             for (int i = 0; i < 3; ++i)
             {
-                s.gyro_bias[i] = start_wb_[i];
+                s.gyro_bias[i] = start_wb_[i] - e[i];
                 if (has_start_ab_)
                     s.accel_bias[i] = start_ab_[i];
             }
@@ -542,11 +600,12 @@ public:
     }
 #endif
 
-    // The raw filter has no shock gate, canopy mode or gyro-bias gate: none trips.
+    // The shock gate (above): ticks that tripped it, ticks held, and the last.
+    uint32_t shockGateTrips() const { return shock_trips_; }
+    uint32_t shockGateHoldTicks() const { return shock_hold_ticks_; }
+    bool     shockGateHeld() const { return shock_held_; }
+    // The raw filter has no canopy mode or gyro-bias gate: neither trips.
     bool     underCanopy() const { return false; }
-    uint32_t shockGateTrips() const { return 0; }
-    uint32_t shockGateHoldTicks() const { return 0; }
-    bool     shockGateHeld() const { return false; }
     uint32_t gyroBiasGateTrips() const { return 0; }
     uint32_t gyroBiasClipCount() const { return 0; }
     float gyroBiasMaxDps() const
@@ -657,6 +716,9 @@ private:
         uint32_t t_us;
         float    acc[3];    // specific force, body FRD, m/s^2
         float    gyro[3];   // body FRD, rad/s
+        bool     hold;      // the shock gate holds the attitude through it
+        bool     roll;      // the roll's rail: turned at the filter's roll rate (setRollThrough)
+        uint8_t  lost;      //   the body axes lost (ShadowImu::gyro_lost)
     };
 
     void block(int i0, float (&r)[3]) const
@@ -685,8 +747,18 @@ private:
         const double d = std::fabs(1.0 - 0.0066943799901 * s * s);
         const double rew = 6378137.0 / std::sqrt(d);
         const double rns = 6378137.0 * (1.0 - 0.0066943799901) / (d * std::sqrt(d));
+        const double c = std::cos(nav_.lla[0]);
         inv_rn_ = 1.0 / (rns + nav_.lla[2]);
-        inv_re_cos_ = 1.0 / ((rew + nav_.lla[2]) * std::cos(nav_.lla[0]));
+        inv_re_cos_ = 1.0 / ((rew + nav_.lla[2]) * c);
+        if (earth_rate_)
+        {
+            // and the Earth's rate (NED) and the transport rate's factors there
+            er_ie_[0] = (float)(kOmegaE * c);
+            er_ie_[2] = (float)(-kOmegaE * s);
+            er_ire_ = (float)(inv_re_cos_ * c);    // 1 / (R_E + h)
+            er_irn_ = (float)inv_rn_;              // 1 / (R_N + h)
+            er_itan_ = (float)(inv_re_cos_ * s);   // tan(lat) / (R_E + h)
+        }
         // the ticks after its time, oldest first: none kept that far back
         // means a gap the forward would skip over -- read it as published
         int k = 0;
@@ -703,9 +775,14 @@ private:
     }
 
     // One tick, as the raw filter steps (TR_RawGnssEKF::propagate): the
-    // attitude at its start turns the specific force; the attitude is then
-    // turned by the rate over the tick (a rotation vector, exact for a constant
-    // rate); the velocity, then the position from it.
+    // attitude at the tick's middle turns the specific force (the start's,
+    // with the force turned by half the tick's rotation, #1626 E6); the
+    // attitude is then turned by the rate over the tick (a rotation vector,
+    // exact for a constant rate); the velocity, then the position from it.
+    // A tick the shock gate holds turns by no rate (#1626 N9). With the
+    // Earth's rotation (setEarthRate, #1529) the attitude turns by the gyro's
+    // rate less the rate NED turns at, and the velocity takes the Coriolis
+    // and transport terms, as the filter's step.
     void forwardTick(const Tick& k)
     {
         const float dt = (float)(int32_t)(k.t_us - fwd_t_us_) * 1.0e-6f;
@@ -715,14 +792,51 @@ private:
         const float M[3][3] = {{1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y + w * z), 2.0f * (x * z - w * y)},
                                {2.0f * (x * y - w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + w * x)},
                                {2.0f * (x * z + w * y), 2.0f * (y * z - w * x), 1.0f - 2.0f * (x * x + y * y)}};
-        float f[3], a[3];
+        const float wdt = k.hold ? 0.0f : dt;
+        float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * wdt, (k.gyro[1] - nav_.gyro_bias[1]) * wdt,
+                       (k.gyro[2] - nav_.gyro_bias[2]) * wdt};
+        float f0[3], f[3], a[3];
         for (int i = 0; i < 3; ++i)
-            f[i] = k.acc[i] - nav_.accel_bias[i];
+            f0[i] = k.acc[i] - nav_.accel_bias[i];
+        if (k.roll)
+        {
+            // the roll's rail: the filter's roll rate (or, before it has
+            // said, the last good one), a lost axis's rate 0; the specific
+            // force across the nose left out where the filter leaves it out
+            const bool rt = (nav_.roll_through & gnss_raw::kNavRollThrough) != 0;
+            th[0] = (rt ? nav_.roll_rate : roll_last_) * wdt;
+            for (int i = 1; i < 3; ++i)
+                if (k.lost & (1u << i))
+                    th[i] = 0.0f;
+            if (rt && (nav_.roll_through & gnss_raw::kNavRollNoseOnly))
+                f0[1] = f0[2] = 0.0f;
+        }
+        // the Earth's rotation (setEarthRate): the rate NED turns at,
+        // W_ie + W_en, off the gyro's (none through a hold), and the
+        // velocity's Coriolis and transport rate, 2 W_ie + W_en
+        float cvv[3] = {0.0f, 0.0f, 0.0f};
+        if (earth_rate_)
+        {
+            const float en[3] = {fwd_v_[1] * er_ire_, -fwd_v_[0] * er_irn_, -fwd_v_[1] * er_itan_};
+            const float w_in[3] = {er_ie_[0] + en[0], en[1], er_ie_[2] + en[2]};
+            for (int i = 0; i < 3; ++i)
+            {
+                th[i] -= (M[i][0] * w_in[0] + M[i][1] * w_in[1] + M[i][2] * w_in[2]) * wdt;
+                cvv[i] = 2.0f * er_ie_[i] + en[i];
+            }
+        }
+        f[0] = f0[0] + 0.5f * (th[1] * f0[2] - th[2] * f0[1]);
+        f[1] = f0[1] + 0.5f * (th[2] * f0[0] - th[0] * f0[2]);
+        f[2] = f0[2] + 0.5f * (th[0] * f0[1] - th[1] * f0[0]);
         for (int i = 0; i < 3; ++i)
             a[i] = M[0][i] * f[0] + M[1][i] * f[1] + M[2][i] * f[2];
         a[2] += kGravity;
-        const float th[3] = {(k.gyro[0] - nav_.gyro_bias[0]) * dt, (k.gyro[1] - nav_.gyro_bias[1]) * dt,
-                             (k.gyro[2] - nav_.gyro_bias[2]) * dt};
+        if (earth_rate_)
+        {
+            a[0] -= cvv[1] * fwd_v_[2] - cvv[2] * fwd_v_[1];
+            a[1] -= cvv[2] * fwd_v_[0] - cvv[0] * fwd_v_[2];
+            a[2] -= cvv[0] * fwd_v_[1] - cvv[1] * fwd_v_[0];
+        }
         const float ang = std::sqrt(th[0] * th[0] + th[1] * th[1] + th[2] * th[2]);
         float dq[4];
         if (ang > 1e-8f)
@@ -754,7 +868,25 @@ private:
         fwd_t_us_ = k.t_us;
     }
 
-    static constexpr float kGravity = 9.807f;   // the raw filter's (gravity_wgs84 off: the flight filter's G_NOMINAL)
+    // The raw filter's constant gravity (gravity_wgs84 off). With it on (the
+    // SDR and PX1105R images) the filter's normal gravity is within 0.06 m/s^2
+    // of this below 10 km: under 2 cm/s over the longest forward (kTicks,
+    // 0.29 s), which each state the filter publishes starts again from.
+    static constexpr float kGravity = 9.807f;
+    // The Earth's rate, rad/s (WGS84; TR_RawGnssEKFGeometry.h kOmegaE)
+    static constexpr double kOmegaE = 7.2921151467e-5;
+
+    // The Earth's rate in the body at attitude q (body -> NED) and latitude
+    // lat, rad: what a still gyro reads of it (TR_RawGnssEKF::earthRateBody)
+    static void earthRateBody(const float q[4], double lat, float out[3])
+    {
+        const float w = q[0], x = q[1], y = q[2], z = q[3];
+        const float wn = (float)(kOmegaE * std::cos(lat)), wd = (float)(-kOmegaE * std::sin(lat));
+        // NED -> body's north and down columns
+        out[0] = (1.0f - 2.0f * (y * y + z * z)) * wn + 2.0f * (x * z - w * y) * wd;
+        out[1] = 2.0f * (x * y - w * z) * wn + 2.0f * (y * z + w * x) * wd;
+        out[2] = 2.0f * (x * z + w * y) * wn + (1.0f - 2.0f * (x * x + y * y)) * wd;
+    }
 
     gnss_raw::ShadowLink* link_ = nullptr;
     gnss_raw::ShadowNav nav_ = {};
@@ -771,14 +903,27 @@ private:
     float    fwd_v_[3] = {};
     float    fwd_q_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     double   inv_rn_ = 0.0, inv_re_cos_ = 0.0;
+    // the Earth's rotation (setEarthRate): W_ie (NED) at the published state,
+    // and 1 / (R_E + h), 1 / (R_N + h), tan(lat) / (R_E + h) for W_en
+    bool     earth_rate_ = false;
+    float    er_ie_[3] = {};
+    float    er_ire_ = 0.0f, er_irn_ = 0.0f, er_itan_ = 0.0f;
     uint32_t fwd_short_ = 0;
     uint32_t now_us_ = 0;
+    // the shock gate (#1190, #1626 N9)
+    uint32_t shock_settle_us_ = 50000;   // setShockGateSettle (config::EKF_SHOCK_SETTLE_MS)
+    uint32_t shock_trip_us_ = 0;
+    bool     shock_armed_ = false;
+    bool     shock_held_ = false;
+    uint32_t shock_trips_ = 0;
+    uint32_t shock_hold_ticks_ = 0;
     float    sep_m_ = 0.0f;
     // the start
     double   start_lla_[3] = {};
     float    start_vel_[3] = {};
     float    start_q_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     float    start_wb_[3] = {};
+    bool     start_wb_still_ = false;   // start_wb_ is a still gyro's mean (init), not a raw filter's bias
     uint8_t  start_gen_ = 0;
     bool     restore_pending_ = false;
     // the magnetometer
@@ -789,6 +934,9 @@ private:
     bool     mag_ref_valid_ = false;
     bool     mag_suspect_ = false;
     uint8_t  mag_flags_ = 0;         // gnss_raw::kShadowMag*: none until main.cpp says
+    bool     mag_current_ = false;   // setMagCurrent
+    bool     roll_on_ = false;       // setRollThrough
+    float    roll_last_ = 0.0f;      // the last unrailed tick's roll rate, rad/s
     uint32_t mag_time_us_ = 0;
     uint32_t ticks_ = 0;
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R

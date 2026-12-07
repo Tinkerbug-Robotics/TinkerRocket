@@ -59,12 +59,23 @@ final class VideoOutcomeTests: XCTestCase {
                           "a pending save wore the checkmark")
     }
 
-    /// The three states are distinguishable in every channel — a screen that
+    /// The states are distinguishable in every channel — a screen that
     /// says "saving" while showing a green checkmark is no better than the
     /// bug.
-    func testTheThreeStatesAreDistinctEverywhere() {
-        let states: [VideoOutcome?] = [nil, .saved, .failed]
-        XCTAssertEqual(Set(states.map(\.headline)).count, 3)
-        XCTAssertEqual(Set(states.map(\.iconName)).count, 3)
+    func testTheStatesAreDistinctEverywhere() {
+        let states: [VideoOutcome?] = [nil, .saved, .failed, .notRecorded]
+        XCTAssertEqual(Set(states.map(\.headline)).count, 4)
+        XCTAssertEqual(Set(states.map(\.iconName)).count, 4)
+    }
+
+    /// No camera (the simulator, or camera access denied): the test fires
+    /// without video. The done screen must say so — not claim a save, and
+    /// not sit on "Saving video…" waiting for a save that never comes.
+    func testNotRecordedSaysNoVideo() {
+        let none: VideoOutcome? = .notRecorded
+        XCTAssertEqual(none.headline, "No video — camera unavailable")
+        XCTAssertNotEqual(none.headline, "Saving video…")
+        XCTAssertNotEqual(none.tint, .green)
+        XCTAssertNotEqual(none.iconName, "checkmark.circle.fill")
     }
 }

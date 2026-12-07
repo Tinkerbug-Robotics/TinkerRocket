@@ -257,6 +257,72 @@ bool SensorCollector::configureI2cMag()
     return false;
 }
 
+// #1713: one try at the ISM6HG256's bring-up: its ID, then the whole
+// configuration. The driver's begin() turns the outputs and the FIFO off
+// first, so a try after a partial configuration starts from the same place.
+// Says why a try failed; begin() retries it for a bounded time.
+bool SensorCollector::bringUpIsm6(uint8_t& whoami)
+{
+    whoami = 0;
+    if (ism6hg256.ReadWhoAmI(&whoami) != TR_ISM6HG256_OK)
+    {
+        ESP_LOGW(SC_TAG, "ISM6HG256 WHOAMI read failed");
+        return false;
+    }
+    if (!ism6_whoami::supported(whoami))
+    {
+        ESP_LOGW(SC_TAG, "ISM6HG256 WHOAMI mismatch, got 0x%02X expected 0x%02X or 0x%02X",
+                 whoami, ism6_whoami::WHOAMI_ISM6HG256X, ism6_whoami::WHOAMI_ISM6HGK256X);
+        return false;
+    }
+    ESP_LOGI(SC_TAG, "IMU is an %s (WHOAMI 0x%02X)", ism6_whoami::part_name(whoami), whoami);
+
+    // Initialize and configure ISM6HG256 (low-g + high-g + gyro)
+    TR_ISM6HG256Status status = TR_ISM6HG256_OK;
+    status = (TR_ISM6HG256Status)(status | ism6hg256.begin());
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_X());
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_HG_X());
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_G());
+    // #1485: in FIFO mode INT1 carries the FIFO threshold instead (below).
+    if (!ism6_fifo_)
+    {
+        status = (TR_ISM6HG256Status)(status | ism6hg256.Route_DRDY_To_INT1());
+    }
+
+    // Apply configured update rate.
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
+    ism6_rate_applied_ = (status == TR_ISM6HG256_OK);
+
+    // Full-scale settings — from the ctor (config::ISM6_*_FS on the FC),
+    // the same constants the converter scale + snapshots read (#386).
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_FullScale(ism6_low_g_fs_g_));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_FullScale(ism6_high_g_fs_g_));
+    status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_FullScale(ism6_gyro_fs_dps_));
+
+    if (ism6_fifo_)
+    {
+        if (ism6_fifo_buf_ == nullptr)
+        {
+            ism6_fifo_buf_ = (uint8_t *)heap_caps_aligned_alloc(
+                4, ((ISM6_FIFO_MAX_WORDS * Ism6FifoDecoder::WORD_BYTES) + 3u) & ~3u,
+                MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        }
+        if (ism6_fifo_buf_ == nullptr) status = TR_ISM6HG256_ERROR;
+        if (ism6hg256.ReadOdrTrim(&ism6_odr_trim_) != TR_ISM6HG256_OK) ism6_odr_trim_ = 0;
+        status = (TR_ISM6HG256Status)(status | configureIsm6Fifo(ISM6HG256_UPDATE_RATE));
+        status = (TR_ISM6HG256Status)(status | ism6hg256.Route_FifoThreshold_To_INT1());
+    }
+
+    if (status != TR_ISM6HG256_OK)
+    {
+        ESP_LOGW(SC_TAG, "ISM6HG256 initialization/configuration failed");
+        return false;
+    }
+    return true;
+}
+
 void SensorCollector::begin(uint8_t imu_execution_core) 
 {
     uint8_t i = 0;
@@ -712,94 +778,71 @@ void SensorCollector::begin(uint8_t imu_execution_core)
     ESP_LOGI(SC_TAG, "Initializing ISM6HG256...");
     if(use_ism6hg256)
     {
+        // #1713: bounded, as the barometer's and the magnetometer's are. A part
+        // that failed its WHO_AM_I read, read a wrong ID (0x00 or 0xFF from a
+        // cracked joint or a dead part) or refused a configuration write used
+        // to stop begin() here with `while (1)`: no flight loop and no
+        // in-flight reboot recovery, until the setup watchdog's restart
+        // (FcRescuePolicy::kSetupStallMs, 120 s) came up in rescue mode, which
+        // flies nothing either. Tried for about 2 s, a try every 250 ms; on a
+        // flight in progress (imuQuickTryThisBoot) for 100 ms, a try every
+        // 20 ms, since the flight resumes at once. Then no IMU: the poll task
+        // skips the part and its interrupt is never attached, and the boot
+        // reports degraded sensors (main.cpp, ism6hg256Missing).
+        constexpr uint32_t kImuBringupTimeoutMs       = 2000U;
+        constexpr uint32_t kImuFlightBringupTimeoutMs = 100U;
+        const uint32_t imu_budget_ms = imu_quick_try_ ? kImuFlightBringupTimeoutMs : kImuBringupTimeoutMs;
+        const uint32_t imu_pause_ms  = imu_quick_try_ ? 20U : 250U;
+        uint32_t imu_attempts = 0;
         uint8_t whoami = 0;
+        const bool imu_ok = SensorBringup::retryUntil(
+            [this, &whoami] { return bringUpIsm6(whoami); },
+            [imu_pause_ms] { delay_ms(imu_pause_ms); },
+            [] { return (uint32_t)millis(); }, imu_budget_ms, imu_attempts);
 
-        if (ism6hg256.ReadWhoAmI(&whoami) != TR_ISM6HG256_OK)
+        if (!imu_ok)
         {
-            ESP_LOGE(SC_TAG, "ISM6HG256 WHOAMI read failed, stopping.");
-            while (1) { delay_ms(1000); }
-        }
-        if (!ism6_whoami::supported(whoami))
-        {
-            ESP_LOGE(SC_TAG, "ISM6HG256 WHOAMI mismatch, got 0x%02X expected 0x%02X or 0x%02X",
-                     whoami, ism6_whoami::WHOAMI_ISM6HG256X, ism6_whoami::WHOAMI_ISM6HGK256X);
-            while (1) { delay_ms(1000); }
-        }
-        ESP_LOGI(SC_TAG, "IMU is an %s (WHOAMI 0x%02X)", ism6_whoami::part_name(whoami), whoami);
-
-        // Initialize and configure ISM6HG256 (low-g + high-g + gyro)
-        TR_ISM6HG256Status status = TR_ISM6HG256_OK;
-        status = (TR_ISM6HG256Status)(status | ism6hg256.begin());
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_X());
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_HG_X());
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Enable_G());
-        // #1485: in FIFO mode INT1 carries the FIFO threshold instead (below).
-        if (!ism6_fifo_)
-        {
-            status = (TR_ISM6HG256Status)(status | ism6hg256.Route_DRDY_To_INT1());
-        }
-
-        // Apply configured update rate.
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_OutputDataRate((float)ISM6HG256_UPDATE_RATE));
-        ism6_rate_applied_ = (status == TR_ISM6HG256_OK);
-
-        // Full-scale settings — from the ctor (config::ISM6_*_FS on the FC),
-        // the same constants the converter scale + snapshots read (#386).
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_X_FullScale(ism6_low_g_fs_g_));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_HG_X_FullScale(ism6_high_g_fs_g_));
-        status = (TR_ISM6HG256Status)(status | ism6hg256.Set_G_FullScale(ism6_gyro_fs_dps_));
-
-        if (ism6_fifo_)
-        {
-            if (ism6_fifo_buf_ == nullptr)
-            {
-                ism6_fifo_buf_ = (uint8_t *)heap_caps_aligned_alloc(
-                    4, ((ISM6_FIFO_MAX_WORDS * Ism6FifoDecoder::WORD_BYTES) + 3u) & ~3u,
-                    MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-            }
-            if (ism6_fifo_buf_ == nullptr) status = TR_ISM6HG256_ERROR;
-            if (ism6hg256.ReadOdrTrim(&ism6_odr_trim_) != TR_ISM6HG256_OK) ism6_odr_trim_ = 0;
-            status = (TR_ISM6HG256Status)(status | configureIsm6Fifo(ISM6HG256_UPDATE_RATE));
-            status = (TR_ISM6HG256Status)(status | ism6hg256.Route_FifoThreshold_To_INT1());
-        }
-
-        if (status != TR_ISM6HG256_OK)
-        {
-            ESP_LOGE(SC_TAG, "ISM6HG256 initialization/configuration failed, stopping.");
-            while (1) { delay_ms(1000); }
-        }
-
-        ESP_LOGI(SC_TAG, "ISM6HG256 found and initialized");
-
-        // Route DRDY to MCU via INT1 and wake polling task from ISR.
-        ism6hg256_instance = this;
-        gpio_set_direction((gpio_num_t)(ISM6HG256_INT), GPIO_MODE_INPUT);
-
-        // Flush any pending DRDY by reading the data registers.
-        // Without this, DRDY may already be HIGH before attachInterrupt
-        // is called, meaning the first rising edge is missed and the
-        // pin stays HIGH permanently (no more edges → no interrupts).
-        if (!ism6_fifo_)
-        {
-            TR_ISM6HG256_AxesRaw_t dummy_axes = {};
-            ism6hg256.Get_X_AxesRaw(&dummy_axes);
-            ism6hg256.Get_HG_X_AxesRaw(&dummy_axes);
-            ism6hg256.Get_G_AxesRaw(&dummy_axes);
-            ESP_LOGI(SC_TAG, "ISM6 DRDY flushed (pin=%d)", gpio_get_level((gpio_num_t)(ISM6HG256_INT)));
+            ESP_LOGE(SC_TAG, "ISM6HG256 did not come up after %lu attempts / %lu ms%s (last WHOAMI 0x%02X) -- "
+                             "continuing with NO IMU.",
+                     (unsigned long)imu_attempts, (unsigned long)imu_budget_ms,
+                     imu_quick_try_ ? " (a flight in progress)" : "", whoami);
+            ism6_missing_      = true;
+            use_ism6hg256      = false;
+            // a live rate change then only stages its value (setIsm6Rate)
+            ism6_rate_applied_ = false;
         }
         else
         {
-            // configureIsm6Fifo() emptied the FIFO on its way into stream mode.
-            ESP_LOGI(SC_TAG, "ISM6 FIFO capture: %u Hz nominal, %.0f Hz on this part (trim %d), watermark %u words (#1485)",
-                     (unsigned)ISM6HG256_UPDATE_RATE, (double)ism6EffectiveRate(ISM6HG256_UPDATE_RATE),
-                     (int)ism6_odr_trim_, (unsigned)ism6FifoWatermarkWords(ISM6HG256_UPDATE_RATE));
-        }
+            ESP_LOGI(SC_TAG, "ISM6HG256 found and initialized");
 
-        gpio_set_intr_type((gpio_num_t)(ISM6HG256_INT), GPIO_INTR_POSEDGE);
-        gpio_isr_handler_add((gpio_num_t)(ISM6HG256_INT), &onISM6HG256Int1Trampoline, nullptr);
-        gpio_intr_enable((gpio_num_t)(ISM6HG256_INT));
+            // Route DRDY to MCU via INT1 and wake polling task from ISR.
+            ism6hg256_instance = this;
+            gpio_set_direction((gpio_num_t)(ISM6HG256_INT), GPIO_MODE_INPUT);
+
+            // Flush any pending DRDY by reading the data registers.
+            // Without this, DRDY may already be HIGH before attachInterrupt
+            // is called, meaning the first rising edge is missed and the
+            // pin stays HIGH permanently (no more edges → no interrupts).
+            if (!ism6_fifo_)
+            {
+                TR_ISM6HG256_AxesRaw_t dummy_axes = {};
+                ism6hg256.Get_X_AxesRaw(&dummy_axes);
+                ism6hg256.Get_HG_X_AxesRaw(&dummy_axes);
+                ism6hg256.Get_G_AxesRaw(&dummy_axes);
+                ESP_LOGI(SC_TAG, "ISM6 DRDY flushed (pin=%d)", gpio_get_level((gpio_num_t)(ISM6HG256_INT)));
+            }
+            else
+            {
+                // configureIsm6Fifo() emptied the FIFO on its way into stream mode.
+                ESP_LOGI(SC_TAG, "ISM6 FIFO capture: %u Hz nominal, %.0f Hz on this part (trim %d), watermark %u words (#1485)",
+                         (unsigned)ISM6HG256_UPDATE_RATE, (double)ism6EffectiveRate(ISM6HG256_UPDATE_RATE),
+                         (int)ism6_odr_trim_, (unsigned)ism6FifoWatermarkWords(ISM6HG256_UPDATE_RATE));
+            }
+
+            gpio_set_intr_type((gpio_num_t)(ISM6HG256_INT), GPIO_INTR_POSEDGE);
+            gpio_isr_handler_add((gpio_num_t)(ISM6HG256_INT), &onISM6HG256Int1Trampoline, nullptr);
+            gpio_intr_enable((gpio_num_t)(ISM6HG256_INT));
+        }   // imu_ok
     }
 
     ESP_LOGI(SC_TAG, "Initializing GNSS (RX=%d TX=%d)...", GNSS_RX, GNSS_TX);
@@ -1731,6 +1774,11 @@ void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
     gnss_receiver.setRawEpochPeriodMs(period_ms);
 }
 
+void SensorCollector::setGNSSL5Carrier(bool on)
+{
+    gnss_receiver.setL5Carrier(on);
+}
+
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const
 {
     gnss_receiver.rawStats(out);
@@ -1894,6 +1942,11 @@ bool SensorCollector::getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) con
 void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
 {
     gnss_receiver.setRawEpochPeriodMs(period_ms);
+}
+
+void SensorCollector::setGNSSL5Carrier(bool on)
+{
+    gnss_receiver.setL5Carrier(on);
 }
 
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const

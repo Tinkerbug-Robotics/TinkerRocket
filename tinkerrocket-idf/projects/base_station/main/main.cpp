@@ -67,6 +67,7 @@
 #include <TR_BQ27Z746.h>
 #include <TR_INA230.h>            // Tinker-Base V2 cell-current monitor (U24, board_v5.h)
 #include <RocketComputerTypes.h>
+#include <UplinkAddressPolicy.h>   // #1724: never relay a pyro test to every rocket
 #include <JsonEscape.h>           // #1155 item 4: unit name in the identity readback
 // #1155 item 11: the queue's packet bound and the rocket's receive buffer are
 // the same number, or a command the queue accepts is one the rocket drops.
@@ -163,6 +164,11 @@ static uint32_t lora_low_snr_drops = 0;
 // drifts from the BS default (forced to 0 at boot, see #136).
 static uint32_t lora_netid_mismatch_drops = 0;
 
+// Three-rocket limit: telemetry from a fourth live rocket, turned away whole
+// (no tracker entry, CSV row, BLE forward or focus) so the three followed keep
+// their state. Counted and logged so a missing rocket is attributable.
+static uint32_t lora_tracker_full_drops = 0;
+
 // #150 (Seam B finding): the counter is lifetime-cumulative, so the app's
 // mismatch banner keyed on "drops > 0" never cleared after the link healed.
 // Report drops over BLE only while they are RECENT — the banner then
@@ -201,12 +207,18 @@ static TR_MAX17205G fuel_gauge(config::MAX17205_ADDR);
 static TR_BQ27Z746  bq_gauge(config::BQ27Z746_ADDR);
 // Tinker-Base V2 (HAS_CELL_INA230): the INA230 on the cell. Present = it
 // answered and took its configuration at boot. Until its first averaging
-// window completes its registers still hold the power-on zeros, so the
-// divider stands in until the conversion-ready flag has been seen once.
+// window completes its registers still hold the power-on zeros, so nothing
+// is taken from it until the conversion-ready flag has been seen once: the
+// board's divider stands in if it has one (BATT_VSENSE_GPIO >= 0), else
+// the cell reads NaN. The V2 has none since 2026-12-02.
 static TR_INA230 cell_ina(config::CELL_INA230_ADDR);
 static bool      cell_ina_present   = false;
 static bool      cell_ina_converted = false;
 static bool      bs_current_from_ina = false;   // this poll's numbers came from the INA230
+// What the cell falls back to when the INA230 cannot be read.
+static constexpr const char* kCellFallback =
+    config::BATT_VSENSE_GPIO >= 0 ? "voltage from the Volt_Read divider, no current"
+                                  : "no divider on this board: no cell voltage or current";
 
 // ==========================================================================
 // SECTION: Peripheral objects and board hardware
@@ -1045,8 +1057,10 @@ static uint32_t hop_mode_resync_count_     = 0;
 static constexpr uint32_t HOP_DISABLE_DRAIN_MAX_MS = 1500;
 static uint32_t hop_disable_drain_deadline_ms = 0;
 
-// Per-rocket tracker (replaces single last_decoded for multi-rocket support)
-static constexpr int MAX_TRACKED_ROCKETS = 4;
+// Per-rocket tracker (replaces single last_decoded for multi-rocket support).
+// One rocket per transmit slot: a fourth would have no slot and collide with
+// the others, so it is turned away instead (findOrAllocRocket).
+static constexpr int MAX_TRACKED_ROCKETS = LORA_TX_SLOT_COUNT;   // 3
 
 // ==========================================================================
 // SECTION: Multi-rocket tracker
@@ -1174,35 +1188,42 @@ static void claimTrackerSlot(int i, uint8_t rid)
     tracked_rockets[i].last_seen_ms = millis();
 }
 
+static void buildRocketViews(bs_log_policy::RocketView out[MAX_TRACKED_ROCKETS]);
+
+/// The tracker entry a rocket not yet followed may take, or -1 when all three
+/// hold live rockets (bs_log_policy::replaceableIndex has the rule).
+static int replaceableTrackerSlot(uint32_t now_ms)
+{
+    bs_log_policy::RocketView views[MAX_TRACKED_ROCKETS];
+    buildRocketViews(views);
+    return bs_log_policy::replaceableIndex(views, MAX_TRACKED_ROCKETS, now_ms,
+                                           config::TRACKER_REPLACE_QUIET_MS,
+                                           config::LOG_INFLIGHT_SAFETY_MS);
+}
+
+/// May a packet from `rid` be followed? Yes if it is followed already or the
+/// tracker has an entry it may take; no for a fourth live rocket.
+static bool trackerAdmits(uint8_t rid)
+{
+    return slotOfRid(rid) >= 0 || replaceableTrackerSlot(millis()) >= 0;
+}
+
 /// Find or allocate a tracker slot for a given rocket_id.
-/// Returns index, or -1 if all slots full.
+/// Returns index, or -1 when the tracker is full of live rockets: the
+/// newcomer is turned away rather than a followed rocket evicted.
 static int findOrAllocRocket(uint8_t rid) {
-    int free_slot = -1;
-    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++) {
-        if (tracked_rockets[i].active && tracked_rockets[i].rocket_id == rid)
-            return i;
-        if (!tracked_rockets[i].active && free_slot < 0)
-            free_slot = i;
+    const int have = slotOfRid(rid);
+    if (have >= 0) return have;
+    const int idx = replaceableTrackerSlot(millis());
+    if (idx < 0) return -1;
+    if (tracked_rockets[idx].active) {
+        ESP_LOGW(TAG, "[RX] Tracker full: rocket %u (silent %lu s) replaced by rocket %u",
+                 (unsigned)tracked_rockets[idx].rocket_id,
+                 (unsigned long)((millis() - tracked_rockets[idx].last_seen_ms) / 1000),
+                 (unsigned)rid);
     }
-    if (free_slot >= 0) {
-        claimTrackerSlot(free_slot, rid);
-        return free_slot;
-    }
-    // All slots full — evict oldest.
-    //
-    // #902: this compared the absolute millis() timestamps with a raw `<`,
-    // which is not wrap-safe.  ~49.7 days after boot millis() wraps to 0, and
-    // for the whole window after that the FRESHEST rocket (a small post-wrap
-    // value) compares as the oldest and gets evicted, while a rocket last
-    // heard days ago (a huge pre-wrap value) is kept.  Compare AGE instead —
-    // `now - then` is correct across the wrap, which is the rule
-    // bs_log_policy.h already documents for exactly this reason.
-    const int oldest_idx = bs_log_policy::evictOldestIndex(
-        tracked_rockets, MAX_TRACKED_ROCKETS, millis());
-    ESP_LOGW(TAG, "[RX] Tracker full: rocket %u evicted for rocket %u",
-             (unsigned)tracked_rockets[oldest_idx].rocket_id, (unsigned)rid);
-    claimTrackerSlot(oldest_idx, rid);
-    return oldest_idx;
+    claimTrackerSlot(idx, rid);
+    return idx;
 }
 
 // Snapshot the tracked slots for the aggregate log-close / freq-lock
@@ -1476,13 +1497,13 @@ static constexpr INA230_ConvTime CELL_INA230_CT  = INA230_ConvTime::CT_1100us;
 static constexpr uint16_t INA230_MASK_CVRF = 1u << 3;   // Mask/Enable: conversion ready
 
 // Bring the INA230 up on the bus main.cpp just created. Any failure leaves
-// cell_ina_present false, and updateBattery() reads the divider instead.
+// cell_ina_present false, and updateBattery() falls back (kCellFallback).
 static void initCellIna230()
 {
     if (i2c_master_probe(i2c_bus, config::CELL_INA230_ADDR, 50 /* ms */) != ESP_OK)
     {
-        ESP_LOGW(TAG, "[BATT] No INA230 at 0x%02X on the cell — voltage from the Volt_Read divider, no current",
-                 config::CELL_INA230_ADDR);
+        ESP_LOGW(TAG, "[BATT] No INA230 at 0x%02X on the cell — %s",
+                 config::CELL_INA230_ADDR, kCellFallback);
         return;
     }
 
@@ -1503,9 +1524,8 @@ static void initCellIna230()
                                         config::CELL_INA230_CURRENT_LSB_A, cal_want);
     if (!ok || cal_read != cal_want)
     {
-        ESP_LOGW(TAG, "[BATT] INA230 at 0x%02X answered but did not configure (CAL 0x%04X, want 0x%04X) — "
-                      "voltage from the Volt_Read divider, no current",
-                 config::CELL_INA230_ADDR, cal_read, cal_want);
+        ESP_LOGW(TAG, "[BATT] INA230 at 0x%02X answered but did not configure (CAL 0x%04X, want 0x%04X) — %s",
+                 config::CELL_INA230_ADDR, cal_read, cal_want, kCellFallback);
         return;
     }
 
@@ -1579,8 +1599,10 @@ static void updateBattery()
     {
         // No gauge on this board. The Tinker-Base V2 has an INA230 on the cell
         // and reads it first; when it is absent, has not finished its first
-        // averaging window, or stops answering, the divider is the source, as
-        // it is on every other gauge-less board (#835 item 2).
+        // averaging window, or stops answering, the divider is the source on a
+        // board that has one, as on every other gauge-less board (#835 item 2).
+        // The V2 has none (2026-12-02): readBatteryVolts() is NaN there, and so
+        // is the cell until the INA230 answers.
         CellInaRead ina = CellInaRead::Failed;
         float ina_v = NAN, ina_ma = NAN;
         if (cell_ina_present) ina = readCellIna230(ina_v, ina_ma);
@@ -1591,7 +1613,7 @@ static void updateBattery()
             bs_current = ina_ma;
         } else {
             bs_voltage = readBatteryVolts();
-            bs_current = NAN;   // the divider has no current
+            bs_current = NAN;   // a divider has no current; NaN with no divider too
         }
 
         // Say it when the INA230 drops out or comes back, not every poll. The
@@ -1604,7 +1626,7 @@ static void updateBattery()
                     ESP_LOGI(TAG, "[BATT] cell from the INA230: %.3f V, %+.0f mA",
                              (double)bs_voltage, (double)bs_current);
                 else
-                    ESP_LOGW(TAG, "[BATT] INA230 read failed — voltage from the Volt_Read divider, no current");
+                    ESP_LOGW(TAG, "[BATT] INA230 read failed — %s", kCellFallback);
                 last_ok = now_ok;
             }
         }
@@ -2888,7 +2910,8 @@ static void printStats()
         // Tinker-Base V2: + is charging, - is the base station running on the cell.
         ESP_LOGI(TAG, "[BATT] %.3f V | %.0f%% SoC (est from voltage) | %+.0f mA | from %s",
                  (double)bs_voltage, (double)bs_soc, (double)bs_current,
-                 bs_current_from_ina ? "INA230" : "Volt_Read divider");
+                 bs_current_from_ina ? "INA230"
+                                     : (config::BATT_VSENSE_GPIO >= 0 ? "Volt_Read divider" : "nothing (no INA230 reading)"));
     }
 
     // Hop diagnostics (#105).  hop_active=Y/N is the live link state; the
@@ -3302,7 +3325,9 @@ static constexpr uint32_t TXN_VERIFY_WINDOW_MS = 5000;  // Listen 5 s on NEW
 static constexpr uint32_t TXN_MAX_RELAY_MS     = 3000;  // Upper bound on relay phase
 
 /// Begin a transactional LoRa reconfigure.  Returns false (and leaves the
-/// BS config unchanged, BLE readback sent) if the preconditions fail.
+/// BS config unchanged, BLE readback sent) if the preconditions fail: the
+/// frequency is locked for flight, hopping is active, a transaction is already
+/// running, or the new channel does not fit inside the ISM band.
 static bool startLoRaTransaction(float new_freq, float new_bw,
                                  uint8_t new_sf, uint8_t new_cr, int8_t new_pwr)
 {
@@ -3321,6 +3346,22 @@ static bool startLoRaTransaction(float new_freq, float new_bw,
     if (lora_txn_state != LoRaTxnState::IDLE)
     {
         ESP_LOGW(TAG, "[TXN] Refused: transaction already in progress");
+        sendCurrentConfig();
+        return false;
+    }
+    if (!loraChannelInIsmBand(new_freq, new_bw))
+    {
+        // A BLE cmd 10 carries any float, and nothing downstream stopped one.
+        // The out computer refuses only outside its 850-930 MHz matching
+        // network, so e.g. 902.000 MHz at BW250 (half the channel below 902
+        // MHz) was relayed, applied by every rocket and committed to NVS on
+        // both ends. Outside 850-930 the rocket refused, and this radio still
+        // retuned and listened off-band for the verify window before rolling
+        // back. Refuse before the relay goes out; the readback snaps the app
+        // back. The apps offer only channels that pass this same check.
+        ESP_LOGW(TAG, "[TXN] Refused: %.3f MHz at BW%.0f leaves %.0f-%.0f MHz",
+                 (double)new_freq, (double)new_bw,
+                 (double)LORA_BAND_LO_MHZ, (double)LORA_BAND_HI_MHZ);
         sendCurrentConfig();
         return false;
     }
@@ -3549,6 +3590,9 @@ static void serviceLoRaTransaction()
 // While in flight (freqLockedForFlight()) recovery is fully disabled —
 // momentary silence during flight is expected (SNR dips) and hopping would
 // guarantee we lose the rest of the telemetry stream.
+// In Fixed Channel it runs only while the session channel is not the
+// rendezvous preset (Phase A only), to bring back a rocket that restarted
+// onto rendezvous — see bsSilenceRecoveryAllowed() in RocketComputerTypes.h.
 
 enum class RecoveryState : uint8_t {
     IDLE,
@@ -3666,20 +3710,31 @@ static void recoveryPushRocketHome()
 
 static void serviceRecovery()
 {
-    // #136/#150: in fixed mode the recovery state machine is redundant —
-    // both ends are pinned to LORA_FACTORY_RENDEZVOUS at boot, so Phase
-    // A's reconfigure is a no-op and the post-Phase-A "push rocket home"
-    // cmd 10 just blasts redundant TX retries at a rocket that's already
-    // on the right channel.  Since #150 this gate is live policy, not a
-    // placeholder: recovery runs whenever the user selects hopping mode
-    // (where the two ends genuinely can lose each other), and stays
-    // suppressed in fixed mode.
-    if (lora_hop_disabled)
+    // #136/#150: in fixed mode ON THE RENDEZVOUS PRESET the recovery state
+    // machine is redundant — both ends start there at every power-on, so
+    // Phase A's reconfigure is a no-op and the "push rocket home" cmd 10
+    // just blasts redundant TX retries at a rocket that's already on the
+    // right channel.  But once a cmd 10 has moved the session off it (a
+    // channel picked after a Frequency Scan), a rocket that restarts, or is
+    // switched on later, comes up on rendezvous where we are not listening:
+    // Phase A is then the only way to find it and move it back.  Hopping
+    // mode keeps running recovery as before.  Rule and both restart cases:
+    // bsSilenceRecoveryAllowed() in RocketComputerTypes.h.
+    if (!bsSilenceRecoveryAllowed(lora_hop_disabled,
+                                  loraIsRendezvousPreset(lora_freq_mhz, lora_sf,
+                                                         lora_bw_khz, lora_cr)))
     {
         if (recovery_state != RecoveryState::IDLE)
-            recoveryEnd("hop disabled — recovery suppressed");
+            recoveryEnd("fixed channel on rendezvous — recovery suppressed");
         return;
     }
+    // A noise scan owns the radio until the driver's finishScan() puts it
+    // back on the frequency it was last configured to.  Don't start or step
+    // recovery under it: a retune mid-scan would cut the sweep short, and
+    // the freeze leaves the radio where recovery last put it, so the state
+    // still matches when the scan ends.  (Before Fixed Channel could recover,
+    // only a hopping-mode BS with no rocket heard could hit this.)
+    if (scan_passes_remaining_ != 0) return;
     // While locked for flight, or while actively hopping with the rocket,
     // accept silence — neither is a recovery scenario.  In flight, momentary
     // SNR dips look like silence; while hopping (#40 / #41), the recovery
@@ -3733,8 +3788,10 @@ static void serviceRecovery()
                 // configured channel — walking the BS off-frequency only
                 // hides the rocket from us during the very window it's
                 // beaconing.  Just end the recovery cycle; next silence
-                // tick will start another Phase A dwell on rendezvous,
-                // which is the only place a fixed-channel rocket can be.
+                // tick will start another Phase A dwell on rendezvous.
+                // A fixed-channel rocket is either on our session channel
+                // (and will be heard there) or, after a restart, on
+                // rendezvous — never in between.
                 if (lora_hop_disabled)
                 {
                     recoveryEnd("hop disabled — skipping Phase B scan");
@@ -5123,7 +5180,7 @@ static void setup_bs()
         }
         else if (config::HAS_CELL_INA230)
         {
-            initCellIna230();   // on failure the divider below stands in
+            initCellIna230();   // on failure: the divider below if the board has one, else NaN
         }
         else if (i2c_master_probe(i2c_bus, config::BQ27Z746_ADDR, pdMS_TO_TICKS(50)) == ESP_OK)
         {
@@ -5799,6 +5856,21 @@ static void loop_bs()
                              (unsigned long)lora_netid_mismatch_drops);
                 }
             }
+            // Three-rocket limit: the tracker follows one rocket per transmit
+            // slot. A fourth live rocket is turned away here, before it can
+            // claim an entry, focus or a log row; it is followed once one of
+            // the three has gone quiet (bs_log_policy::replaceableIndex).
+            else if (!trackerAdmits(decoded.rocket_id))
+            {
+                lora_tracker_full_drops++;
+                if (lora_tracker_full_drops == 1 || lora_tracker_full_drops % 100 == 0)
+                {
+                    ESP_LOGW(TAG, "[RX] Drop: rocket %u, already following %d rockets "
+                                  "(%lu dropped)",
+                             (unsigned)decoded.rocket_id, MAX_TRACKED_ROCKETS,
+                             (unsigned long)lora_tracker_full_drops);
+                }
+            }
             else
             {
                 last_packet_ms = millis();  // netid-matched proof of life (#384)
@@ -6273,8 +6345,8 @@ static void loop_bs()
         // logging_active gate below — the lock outlives the log file, and a
         // lock that only decayed while a file happened to be open would be
         // the same bug in a smaller box.  Cheap enough to run unthrottled:
-        // buildRocketViews is 4 x 5 scalar copies (MAX_TRACKED_ROCKETS = 4)
-        // and each aggregate is at most 4 compares, against a loop_bs that
+        // buildRocketViews is 3 x 6 scalar copies (MAX_TRACKED_ROCKETS = 3)
+        // and each aggregate is at most 3 compares, against a loop_bs that
         // vTaskDelay(1)s at 1 kHz.
         // #835 item 6 residual: also CLEAR the underlying per-rocket latch
         // once its telemetry has gone stale, not just the aggregate.
@@ -6866,9 +6938,20 @@ static void loop_bs()
             uint8_t inner_cmd  = payload[1];
             const uint8_t* inner_payload = (plen > 2) ? &payload[2] : nullptr;
             size_t inner_len = (plen > 2) ? (plen - 2) : 0;
-            buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);
-            ESP_LOGI(TAG, "[BLE->UPLINK] Relay cmd=%u -> rid=%u (%u bytes)",
-                     inner_cmd, target_rid, (unsigned)inner_len);
+            // #1724: a pyro continuity test or test fire goes to one rocket,
+            // never to the broadcast id every rocket on the network accepts.
+            if (UplinkAddressPolicy::refuseRelay(inner_cmd, target_rid))
+            {
+                ESP_LOGW(TAG, "[BLE->UPLINK] Relay cmd=%u to rid=%u REFUSED: a pyro "
+                              "test must name one rocket (#1724)",
+                         inner_cmd, target_rid);
+            }
+            else
+            {
+                buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);
+                ESP_LOGI(TAG, "[BLE->UPLINK] Relay cmd=%u -> rid=%u (%u bytes)",
+                         inner_cmd, target_rid, (unsigned)inner_len);
+            }
         }
     }
     else if (ble_cmd == BLE_BS_CMD_FREQ_SCAN)

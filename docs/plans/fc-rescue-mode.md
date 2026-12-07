@@ -98,9 +98,10 @@ bookkeeping writes to RTC memory and a one-shot timer.
   if the OC serves it a valid in-flight snapshot (#846, #1176); without one it
   starts cold. So a candidate asks the OC first, with the same snapshot ask the
   normal boot uses (extracted to `fcAskOcForFlightSnapshot()`, unchanged), and
-  enters rescue mode only when the OC answers a status query and hands back no
-  flight. A silent OC or a flight in progress means a normal boot, which is
-  counted, so the board keeps trying.
+  enters rescue mode only when the OC answers a status query and gives the
+  flight ask a definitive "no flight". A silent OC, a flight in progress, or
+  snapshot reads that all fail or come back torn (#1726) mean a normal boot,
+  which is counted, so the board keeps trying.
 - **Rescue mode.** `setup_fc()` returns right after the links and the OTA
   receiver, and `app_main` starts `fcRescueTask` instead of the flight task.
   It polls the OC exactly as `loop_fc()` does, pushes `FC_IDENTITY` so the app

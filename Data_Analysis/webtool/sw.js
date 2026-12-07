@@ -16,6 +16,12 @@
 
 const CACHE = "tinkerrocket-reports";
 
+// Where TinkerRocket accounts live (self.TR_CLOUD), for the account-report
+// route below. Missing or empty, that route answers "not set up".
+try {
+  importScripts("cloud-config.js");
+} catch (err) { /* no accounts */ }
+
 // Take over on first load rather than waiting for a navigation, so the report
 // generated in this very session resolves instead of 404-ing until a reload.
 self.addEventListener("install", (ev) => ev.waitUntil(self.skipWaiting()));
@@ -26,6 +32,10 @@ self.addEventListener("fetch", (ev) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes("/public-report/")) {
     ev.respondWith(publicReport(url));
+    return;
+  }
+  if (url.pathname.includes("/account-report/")) {
+    ev.respondWith(accountReport(url));
     return;
   }
   // Only our own synthetic path. Everything else — the tool itself, the payload,
@@ -49,14 +59,14 @@ self.addEventListener("fetch", (ev) => {
   );
 });
 
-/* Someone else's published report, at a real address, with no origin.
+/* Someone else's public report, at a real address, with no origin.
 
    The tool shows another flyer's report, which is their HTML with their
    scripts. Rendered same-origin with the tool, it could read this browser's
-   saved flights and the viewer's GitHub token. Rendered from a blob or a
-   srcdoc with no origin, it is safe, but the 3D globe cannot run (CesiumJS
-   needs a real address; see the top of this file) and a tab of its own would
-   be same-origin again.
+   saved flights and the viewer's sign-in. Rendered from a blob or a srcdoc
+   with no origin, it is safe, but the 3D globe cannot run (CesiumJS needs a
+   real address; see the top of this file) and a tab of its own would be
+   same-origin again.
 
    So this worker serves it at a real URL under the tool, and every response
    carries a Content-Security-Policy sandbox without allow-same-origin. That
@@ -65,16 +75,12 @@ self.addEventListener("fetch", (ev) => {
    real address and an opaque origin, as it would opened from disk, which is
    where the globe was made to work (cesium_bundle.py).
 
-   The worker is the only way in. Without it the same URL is GitHub's 404, so
-   a report can never arrive here unsandboxed. It fetches only from
-   raw.githubusercontent.com/<login>/tinkerrocket-flight-log, with the login
-   and path checked against the same patterns the page uses.
+   The worker is the only way in. Without it the same URL is the site's 404,
+   so a report can never arrive here unsandboxed.
 
-     public-report/ping                               this worker can do it
-     public-report/<login>/flights/<id>/<file>.html   the report
+     public-report/ping                               which of these this worker does
+     account-report/<user id>/<flight id>/report.html an account's public report
 */
-const PUBLIC_RE = /\/public-report\/([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})\/(flights\/[a-z0-9][a-z0-9-]{0,80}\/[\w.\- ]{1,120}\.html)$/;
-const PUBLIC_REPO = "tinkerrocket-flight-log";
 // No allow-same-origin and no allow-top-navigation. Popups may leave the
 // sandbox so the report's links to Google Earth and Maps work as pages.
 const PUBLIC_CSP =
@@ -99,42 +105,64 @@ function publicMessage(status, text) {
       "<p style=\"font:16px system-ui;padding:2rem\">" + text + "</p>");
 }
 
-// A local stand-in for raw.githubusercontent.com, for development only: taken
-// from ?raw= when both the tool and the stand-in are on this machine.
-function rawBase(url) {
+async function publicReport(url) {
+  if (url.pathname.endsWith("/public-report/ping")) {
+    // Which public-report routes this worker serves: 2 = accounts' reports.
+    // (1, an older route, is retired.)
+    return new Response(null, { status: 204, headers: { "X-TinkerRocket-Public-Report": "2" } });
+  }
+  return publicMessage(404, "That is not a report in a TinkerRocket account.");
+}
+
+/* A public report from a TinkerRocket account, the same way: fetched from the
+   account's file bucket as a visitor would (the bucket's own rules let anyone
+   read a public flight's report and nothing else), and answered under the
+   same sandbox header. Only from the project in cloud-config.js, with the
+   owner and flight checked against strict patterns. */
+const ACCOUNT_RE = /\/account-report\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([a-z0-9][a-z0-9-]{0,80})\/report\.html$/;
+
+// The project, or a local stand-in for development: taken from ?cloud= when
+// both the tool and the stand-in are on this machine.
+function cloudProject(url) {
   const local = (host) => host === "localhost" || host === "127.0.0.1";
-  const dev = url.searchParams.get("raw");
+  const dev = url.searchParams.get("cloud");
   if (dev && local(self.location.hostname)) {
     try {
       const d = new URL(dev);
-      if (local(d.hostname)) return d.href.replace(/\/$/, "");
+      if (local(d.hostname)) return { url: d.href.replace(/\/+$/, ""), key: "dev" };
     } catch (err) { /* ignored */ }
   }
-  return "https://raw.githubusercontent.com";
+  const c = self.TR_CLOUD || {};
+  return c.url && c.key ? { url: String(c.url).replace(/\/+$/, ""), key: String(c.key) } : null;
 }
 
-async function publicReport(url) {
-  if (url.pathname.endsWith("/public-report/ping")) {
-    return new Response(null, { status: 204, headers: { "X-TinkerRocket-Public-Report": "1" } });
-  }
+async function accountReport(url) {
   let path;
   try {
     path = decodeURIComponent(url.pathname);
   } catch (err) {
     return publicMessage(400, "That report address is not valid.");
   }
-  const m = PUBLIC_RE.exec(path);
-  if (!m) return publicMessage(404, "That is not a report in a TinkerRocket flight log.");
-  const [, login, file] = m;
-  const src = `${rawBase(url)}/${encodeURIComponent(login)}/${PUBLIC_REPO}/HEAD/` +
-    file.split("/").map(encodeURIComponent).join("/");
+  const m = ACCOUNT_RE.exec(path);
+  if (!m) return publicMessage(404, "That is not a report in a TinkerRocket account.");
+  const project = cloudProject(url);
+  if (!project) return publicMessage(404, "Accounts are not set up on this site.");
+  const [, owner, id] = m;
+  const headers = { apikey: project.key };
+  // A legacy anon key is a JWT and goes in Authorization too; the newer
+  // publishable keys must not.
+  if (project.key.startsWith("eyJ")) headers.Authorization = `Bearer ${project.key}`;
   let resp;
   try {
-    resp = await fetch(src, { mode: "cors", credentials: "omit" });
+    resp = await fetch(`${project.url}/storage/v1/object/authenticated/flights/${owner}/${id}/report.html`,
+      { mode: "cors", credentials: "omit", cache: "no-store", headers });
   } catch (err) {
-    return publicMessage(502, "The report could not be fetched from GitHub. Check the connection and reload.");
+    return publicMessage(502, "The report could not be fetched. Check the connection and reload.");
   }
-  if (resp.status === 404) return publicMessage(404, "That report is not in the flyer's log any more.");
-  if (!resp.ok) return publicMessage(502, `GitHub answered ${resp.status} for that report. Try again shortly.`);
+  // Storage answers a missing object, and one the rules hide, with 400 or 404.
+  if (resp.status === 400 || resp.status === 404) {
+    return publicMessage(404, "That report is not public, or not there any more.");
+  }
+  if (!resp.ok) return publicMessage(502, `The server answered ${resp.status} for that report. Try again shortly.`);
   return publicResponse(200, resp.body);
 }

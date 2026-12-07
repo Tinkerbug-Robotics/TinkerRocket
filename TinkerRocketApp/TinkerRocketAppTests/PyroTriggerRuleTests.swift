@@ -26,16 +26,18 @@ final class PyroTriggerRuleTests: XCTestCase {
     }
 
     func testOtherModesAreRefused() {
-        for mode: UInt8 in [2, 3, 255] {
-            XCTAssertFalse(PyroTriggerRule.accepts(mode: mode, value: 1), "\(mode)")
+        for mode: UInt8 in [4, 7, 255] {
+            XCTAssertFalse(PyroTriggerRule.accepts(mode: mode, value: 1, maxTiltDeg: 20), "\(mode)")
         }
     }
 
     func testFirstRefused_NamesTheFirstFailingEnabledChannel() {
         XCTAssertNil(PyroTriggerRule.firstRefused(
-            [(true, 0, 0), (true, 1, 150), (false, 1, 0), (false, 0, 0)]))
+            [(true, 0, 0, 20, 60, 15, 15, false, 10, 10), (true, 1, 150, 20, 60, 15, 15, false, 10, 10),
+             (false, 1, 0, 20, 60, 15, 15, false, 10, 10), (false, 0, 0, 20, 60, 15, 15, false, 10, 10)]))
         XCTAssertEqual(PyroTriggerRule.firstRefused(
-            [(true, 0, 0), (false, 1, 0), (true, 1, 10), (true, 2, 1)]), 3)
+            [(true, 0, 0, 20, 60, 15, 15, false, 10, 10), (false, 1, 0, 20, 60, 15, 15, false, 10, 10),
+             (true, 1, 10, 20, 60, 15, 15, false, 10, 10), (true, 4, 1, 20, 60, 15, 15, false, 10, 10)]), 3)
         XCTAssertEqual(PyroTriggerRule.notSentText(channel: 3),
                        "Pyro settings not sent: channel 3's trigger is outside what the rocket "
                        + "accepts, so it kept its own. Everything else was sent.")
@@ -43,19 +45,19 @@ final class PyroTriggerRuleTests: XCTestCase {
 
     func testAnyRefused_ChecksOnlyEnabledChannels() {
         XCTAssertFalse(PyroTriggerRule.anyRefused(
-            [(true, 0, 0), (true, 1, 150), (false, 1, 0), (false, 7, .nan)]))
+            [(true, 0, 0, 20, 60, 15, 15, false, 10, 10), (true, 1, 150, 0, 60, 15, 15, false, 10, 10),
+             (false, 1, 0, 0, 60, 15, 15, false, 10, 10), (false, 7, .nan, 0, 60, 15, 15, false, 10, 10)]))
         XCTAssertTrue(PyroTriggerRule.anyRefused(
-            [(true, 0, 0), (true, 1, 0), (false, 0, 0), (false, 0, 0)]))
+            [(true, 0, 0, 20, 60, 15, 15, false, 10, 10), (true, 1, 0, 20, 60, 15, 15, false, 10, 10),
+             (false, 0, 0, 20, 60, 15, 15, false, 10, 10), (false, 0, 0, 20, 60, 15, 15, false, 10, 10)]))
     }
 
     func testTheProfileDefaultsPassEnabled() {
         let p = RocketProfile(name: "Test")
-        XCTAssertFalse(PyroTriggerRule.anyRefused([
-            (true, p.pyro1TriggerMode, p.pyro1TriggerValue),
-            (true, p.pyro2TriggerMode, p.pyro2TriggerValue),
-            (true, p.pyro3TriggerMode, p.pyro3TriggerValue),
-            (true, p.pyro4TriggerMode, p.pyro4TriggerValue),
-        ]))
+        XCTAssertFalse(PyroTriggerRule.anyRefused(ActiveRocketSyncer.pyroChannels(p).map {
+            (true, $0.mode, $0.value, $0.maxTiltDeg, $0.maxTiltEverDeg, $0.minHeightM, $0.minClimbMps,
+             $0.untilOn, $0.untilTiltDeg, $0.untilMaxDelayS)
+        }))
     }
 
     // MARK: - The range text
@@ -72,7 +74,7 @@ final class PyroTriggerRuleTests: XCTestCase {
             mode: 1, value: Float(UnitFormatter.displayToMeters(99, system: .imperial))))
         XCTAssertFalse(PyroTriggerRule.accepts(
             mode: 1, value: Float(UnitFormatter.displayToMeters(98, system: .imperial))))
-        XCTAssertEqual(PyroTriggerRule.rangeText(mode: 2, unitSystem: .metric), "Choose a trigger.")
+        XCTAssertEqual(PyroTriggerRule.rangeText(mode: 4, unitSystem: .metric), "Choose a trigger.")
     }
 
     // MARK: - The editors' parse
@@ -132,14 +134,16 @@ final class PyroTriggerRuleTests: XCTestCase {
         let rocket = BLEDevice(peripheral: nil, name: "TR-R-Test")
         // The OC's cache: the case where a sent config is mirrored at once.
         feed(rocket, #"{"type":"config_pyro","p2e":true,"p2m":1,"p2v":150.0,"src":"oc"}"#)
-        let refused: [(enabled: Bool, mode: UInt8, value: Float)] =
-            [(true, 0, 0), (true, 1, 0), (false, 0, 0), (false, 0, 0)]
+        let refused: [PyroChannelConfig] =
+            [(true, 0, 0, 20, 60, 15, 15, false, 10, 10), (true, 1, 0, 20, 60, 15, 15, false, 10, 10),
+             (false, 0, 0, 20, 60, 15, 15, false, 10, 10), (false, 0, 0, 20, 60, 15, 15, false, 10, 10)]
         XCTAssertFalse(rocket.sendPyroConfig(channels: refused))
         XCTAssertEqual(rocket.rocketConfig?.pyro2TriggerValue, 150,
                        "a held config never reaches the tiles")
 
-        let good: [(enabled: Bool, mode: UInt8, value: Float)] =
-            [(true, 0, 0), (true, 1, 200), (false, 0, 0), (false, 0, 0)]
+        let good: [PyroChannelConfig] =
+            [(true, 0, 0, 20, 60, 15, 15, false, 10, 10), (true, 1, 200, 20, 60, 15, 15, false, 10, 10),
+             (false, 0, 0, 20, 60, 15, 15, false, 10, 10), (false, 0, 0, 20, 60, 15, 15, false, 10, 10)]
         XCTAssertTrue(rocket.sendPyroConfig(channels: good))
         XCTAssertEqual(rocket.rocketConfig?.pyro2TriggerValue, 200)
     }

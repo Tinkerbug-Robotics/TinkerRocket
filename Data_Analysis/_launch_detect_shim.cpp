@@ -25,9 +25,12 @@ extern "C" {
 //                and imu_healthy = false, exactly as main.cpp does
 //   baro_healthy the #257 predicate at each tick
 //   p_ref        the pad datum
-//   datum_mode   0 = reference frozen at p_ref from the first tick (PRELAUNCH)
+//   datum_mode   0 = reference frozen at p_ref from the first tick (PRELAUNCH
+//                    before #1732, as the logged flights flew)
 //                1 = reference re-seeds from the sample every tick, through
 //                    GroundRefFreeze, as INITIALIZATION / READY do (#1108)
+//                2 = reference follows slowly from p_ref, through
+//                    GroundRefFreeze, as PRELAUNCH does since #1732
 //
 // Returns the tick index at which launch_flag latched, or -1.  *out_path is
 // the TR_KinematicChecks::LaunchPath value; *out_freeze_idx is the first tick
@@ -54,14 +57,17 @@ int tr_launch_replay(int n,
     {
         setMockMillis(t_ms[i]);
 
-        if (datum_mode == 1)
+        if (datum_mode == 1 || datum_mode == 2)
         {
-            // Mirrors the FC's pre-PRELAUNCH re-seed block, which runs before
-            // the kinematics call in the same pass.
+            // Mirrors the FC's pad-datum block, which runs before the
+            // kinematics call in the same pass.
             switch (GroundRefFreeze::step(gr, t_us[i], p_pa[i]))
             {
-                case GroundRefFreeze::Verdict::Track:      ref = p_pa[i]; break;
-                case GroundRefFreeze::Verdict::FreezeEdge: ref = gr.rollback_pa;
+                case GroundRefFreeze::Verdict::Track:
+                    ref = GroundRefFreeze::trackedDatum(gr, ref, t_us[i], p_pa[i],
+                                                        /*follow=*/datum_mode == 1);
+                    break;
+                case GroundRefFreeze::Verdict::FreezeEdge: ref = GroundRefFreeze::heldDatum(gr, ref, datum_mode == 1);
                                                            if (*out_freeze_idx < 0) *out_freeze_idx = i;
                                                            break;
                 case GroundRefFreeze::Verdict::Frozen:     break;

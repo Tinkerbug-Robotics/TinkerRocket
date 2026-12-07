@@ -220,10 +220,15 @@ double dist(const double a[3], const double b[3])
 // One epoch as RawGnssShadow works it, a unit a step after the first three
 // (a slice each): the change check, the satellite check, the clock, the
 // screen, each satellite's update, the close. age: the epoch's age at the
-// first unit; each step adds kStep to it. Returns the stats.
+// first unit; each step adds kStep to it. Returns the stats. units (#1626
+// K3): the lines of sight taken a satellite at a time first (losStart,
+// losTake), and the satellite check a satellite at a time (sharedRange,
+// checkOne), each with a step halfway through (the epoch's steps stay
+// within the 10 between epochs) -- the steps the same whether the lines of
+// sight are shared or not.
 template <typename T>
 RawGnssStats workEpoch(RawGnssEKF<T>& f, const RawMeas* m, double age, DopplerRef& ref, gnss_raw::SatJumpCheck& sc,
-                       double tow, bool pr, bool sliced)
+                       double tow, bool pr, bool sliced, bool units = false)
 {
     std::vector<gnss_raw::dvc::Row> rows(RawEpoch::kMaxObs);
     DopplerChangeImu imu;
@@ -236,11 +241,37 @@ RawGnssStats workEpoch(RawGnssEKF<T>& f, const RawMeas* m, double age, DopplerRe
         imuStep(f);
         age += kStep;
     };
+    if (units)
+    {
+        f.losStart(kSats, age);
+        for (int i = 0; i < kSats; ++i)
+        {
+            EXPECT_EQ(f.losTake(m), !f.params().share_los || i == kSats - 1) << i;
+            if (i == kSats / 2 - 1)
+                step();
+        }
+    }
     (void)f.dopplerChange(m, kSats, age, ref, next, rows.data(), imu);
     ref = next;
     double r[3], v[3];
     f.receiverEcefAt(age, r, v);
-    sc.check(m, kSats, tow, r, flagged, f.sharedRanges(m, kSats, age, r));
+    if (units)
+    {
+        sc.checkBegin();
+        for (int i = 0; i < kSats; ++i)
+        {
+            double rng = 0.0;
+            const bool shared = f.sharedRange(m, kSats, i, age, r, rng);
+            sc.checkOne(m, i, tow, r, flagged, shared ? &rng : nullptr);
+            if (i == kSats / 2 - 1)
+                step();
+        }
+        (void)sc.checkEnd(flagged);
+    }
+    else
+    {
+        sc.check(m, kSats, tow, r, flagged, f.sharedRanges(m, kSats, age, r));
+    }
     step();
     f.setFusePr(pr);
     if (!f.beginGnssRaw(m, kSats, age, st))
@@ -359,10 +390,99 @@ TEST(RawGnssShareLos, TheUnitsBeforeAnyUpdateGiveTheSameBits)
     EXPECT_EQ(st_on.used_rr, st_off.used_rr);
 }
 
+// #1626 K3: the epoch's lines of sight taken a satellite a call (the
+// shadow's units before its checks) are the very ones its first unit takes
+// all at once: every later unit gives the same bits. Half taken, a unit with
+// n takes them all itself, as before; with share_los off there is nothing
+// to take.
+TEST(RawGnssShareLos, TakenASatelliteAtATimeTheyAreTheSameBits)
+{
+    const auto sky = makeSky();
+    Truth tr;
+    std::mt19937 g(17);
+    RawGnssEKF<float> whole = settled(true, tr, g, sky);
+    // the change check's reference: the epoch before
+    DopplerRef ref;
+    {
+        DopplerRef tmp;
+        std::vector<gnss_raw::dvc::Row> rows0(RawEpoch::kMaxObs);
+        DopplerChangeImu imu0;
+        const auto m0 = measure(sky, tr.t, tr.r, tr.v, g);
+        (void)whole.dopplerChange(m0.data(), kSats, 0.0, tmp, ref, rows0.data(), imu0);
+    }
+    for (int s = 0; s < 10; ++s)
+    {
+        imuStep(whole);
+        tr.step(kStep);
+    }
+    const auto m = measure(sky, tr.t, tr.r, tr.v, g);
+    const double age = 0.03;
+    RawGnssEKF<float> part = whole, half = whole;
+    part.losStart(kSats, age);
+    int calls = 0;
+    while (!part.losTake(m.data()))
+        ASSERT_LT(++calls, kSats);
+    EXPECT_EQ(calls, kSats - 1);            // the last call takes the last one and says so
+    EXPECT_TRUE(part.losTake(m.data()));    // and once all are in, there is nothing more
+    half.losStart(kSats, age);
+    for (int i = 0; i < kSats / 2; ++i)
+        EXPECT_FALSE(half.losTake(m.data()));
+    DopplerRef out_w, out_p, out_h;
+    std::vector<gnss_raw::dvc::Row> rows_w(RawEpoch::kMaxObs), rows_p(RawEpoch::kMaxObs),
+        rows_h(RawEpoch::kMaxObs);
+    DopplerChangeImu imu;
+    // the change check, the epoch's first unit: in whole and in half it takes them all
+    ASSERT_EQ(whole.dopplerChange(m.data(), kSats, age, ref, out_w, rows_w.data(), imu), kSats);
+    ASSERT_EQ(part.dopplerChange(m.data(), kSats, age, ref, out_p, rows_p.data(), imu), kSats);
+    ASSERT_EQ(half.dopplerChange(m.data(), kSats, age, ref, out_h, rows_h.data(), imu), kSats);
+    EXPECT_TRUE(half.losTake(m.data()));
+    for (int i = 0; i < kSats; ++i)
+    {
+        EXPECT_EQ(out_p.y[i], out_w.y[i]) << i;
+        EXPECT_EQ(out_h.y[i], out_w.y[i]) << i;
+        for (int a = 0; a < 3; ++a)
+        {
+            EXPECT_EQ(rows_p[i].u[a], rows_w[i].u[a]) << i;
+            EXPECT_EQ(rows_h[i].u[a], rows_w[i].u[a]) << i;
+        }
+    }
+    // the satellite check's ranges, a satellite at a time and all at once
+    double r[3], v[3];
+    whole.receiverEcefAt(age, r, v);
+    const double* rw = whole.sharedRanges(m.data(), kSats, age, r);
+    ASSERT_NE(rw, nullptr);
+    for (int i = 0; i < kSats; ++i)
+    {
+        double rp = -1.0;
+        ASSERT_TRUE(part.sharedRange(m.data(), kSats, i, age, r, rp));
+        EXPECT_EQ(rp, rw[i]) << i;
+    }
+    // the clock and the first satellite's update
+    RawGnssStats st_w, st_p;
+    ASSERT_TRUE(whole.beginGnssRaw(m.data(), kSats, age, st_w));
+    ASSERT_TRUE(part.beginGnssRaw(m.data(), kSats, age, st_p));
+    EXPECT_EQ(part.clockBias(), whole.clockBias());
+    whole.updateGnssRawPart(m.data(), 0, 1, age, st_w);
+    part.updateGnssRawPart(m.data(), 0, 1, age, st_p);
+    EXPECT_EQ(part.lla()[0], whole.lla()[0]);
+    EXPECT_EQ(part.lla()[2], whole.lla()[2]);
+    for (int a = 0; a < 3; ++a)
+        EXPECT_EQ(part.velNed()[a], whole.velNed()[a]);
+    // with share_los off: nothing to take, no range shared
+    RawGnssEKF<float> off(params(false));
+    off.losStart(kSats, age);
+    EXPECT_TRUE(off.losTake(m.data()));
+    double rng = -1.0;
+    EXPECT_FALSE(off.sharedRange(m.data(), kSats, 0, age, r, rng));
+}
+
 TEST(RawGnssShareLos, AnEpochWorkedInSlicesStaysWithinMicrometresOfItsOwn)
 {
-    for (const bool sliced : {false, true})
+    // whole, sliced, and sliced with the lines of sight and the satellite
+    // check a satellite at a time (#1626 K3)
+    for (const int mode : {0, 1, 2})
     {
+        const bool sliced = mode > 0, units = mode == 2;
         const auto sky = makeSky();
         Truth tr;
         std::mt19937 g(5);
@@ -386,9 +506,9 @@ TEST(RawGnssShareLos, AnEpochWorkedInSlicesStaysWithinMicrometresOfItsOwn)
                 imuStep(on);
             }
             const RawGnssStats so = workEpoch(off, m.data(), age, ref_off, sc_off, 100.0 + 0.1 * e, e % 10 == 0,
-                                              sliced);
+                                              sliced, units);
             const RawGnssStats sn = workEpoch(on, m.data(), age, ref_on, sc_on, 100.0 + 0.1 * e, e % 10 == 0,
-                                              sliced);
+                                              sliced, units);
             used_off += so.used_pr + so.used_rr;
             used_on += sn.used_pr + sn.used_rr;
             rej_off += so.rejected_pr + so.rejected_rr;
@@ -400,11 +520,11 @@ TEST(RawGnssShareLos, AnEpochWorkedInSlicesStaysWithinMicrometresOfItsOwn)
             worst_v = std::fmax(worst_v, dist(vo, vn));
             EXPECT_EQ(sn.screen_rr, so.screen_rr);
         }
-        EXPECT_EQ(used_on, used_off) << "sliced " << sliced;
-        EXPECT_EQ(rej_on, rej_off) << "sliced " << sliced;
+        EXPECT_EQ(used_on, used_off) << "mode " << mode;
+        EXPECT_EQ(rej_on, rej_off) << "mode " << mode;
         EXPECT_GT(used_on, 40 * kSats);
-        EXPECT_LT(worst_r, 1.0e-4) << "sliced " << sliced;   // m
-        EXPECT_LT(worst_v, 1.0e-4) << "sliced " << sliced;   // m/s
+        EXPECT_LT(worst_r, 1.0e-4) << "mode " << mode;   // m
+        EXPECT_LT(worst_v, 1.0e-4) << "mode " << mode;   // m/s
         // and the satellite check judged the same
         EXPECT_EQ(sc_on.summary().judged, sc_off.summary().judged);
         EXPECT_NEAR(sc_on.summary().clock_m, sc_off.summary().clock_m, 1.0e-4);

@@ -282,6 +282,10 @@ double guidedCoastInflow(const Flight& f)
          + gnssRtcmInflow(f)
          + (f.gnss == GNSS_TYPE_SDR ? gnssSdrAidInflow() : 0.0)
          + rawGnssShadowInflow()
+         // Staging / air start: the tilt forecast's flight record, 10 a
+         // second from launch to apogee on every flight (its phase-change
+         // records are a handful a flight).
+         + framed(sizeof(PyroAscentTraceData), 1000.0 / (double)PYRO_ASCENT_TRACE_MS)
          + 220.0;   // POWERData, ~15 Hz
 }
 
@@ -427,6 +431,7 @@ double guidedCoastRecords(const Flight& f)
                 + (double)config::NON_SENSOR_UPDATE_RATE + (double)config::BMP585_UPDATE_RATE
                 + (double)config::GUIDANCE_TELEM_RATE_HZ + 10.0 + 100.0 + f.gnss_hz
                 + (double)config::FC_STATUS_RATE_HZ + 1.0
+                + 1000.0 / (double)PYRO_ASCENT_TRACE_MS   // the tilt forecast's record
                 + 15.0;   // POWERData
     for (const FrameKind& k : gnssFrameMix(f))
         recs += k.hz * recordsOf(k.bytes);

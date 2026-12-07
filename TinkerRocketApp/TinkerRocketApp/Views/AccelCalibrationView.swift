@@ -169,7 +169,7 @@ struct AccelCalibrationView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text(highGStored
-                 ? "The flight computer goes back to the raw low-g reading and drops the high-g alignment. The high-g bias stays until the next pad calibration."
+                 ? "The flight computer goes back to the raw low-g reading and drops the high-g alignment. The high-g bias stays until the next gyro calibration."
                  : "The flight computer goes back to the raw accelerometer reading.")
         }
     }
@@ -473,7 +473,7 @@ struct AccelCalibrationView: View {
         } header: {
             Text("High-g Accelerometer")
         } footer: {
-            Text("Aligns the high-g to the low-g so readings match at the switch to high-g near 16 g; ± is one standard deviation. Pad calibration keeps the alignment and remeasures the high-g offset.")
+            Text("Aligns the high-g to the low-g so readings match at the switch to high-g near 16 g; ± is one standard deviation. Gyro calibration keeps the alignment and re-measures the high-g offset.")
         }
     }
 

@@ -325,7 +325,7 @@ class HighGCalTest {
             AccelCalReadout.hgAlignment(h.copy(flags = 0x01 or 0x04)),
         )
         assertEquals("No high-g alignment stored", AccelCalReadout.hgAlignment(h.copy(flags = 0x04)))
-        assertEquals("Measured by the pad calibration", AccelCalReadout.hgSourceRow(h.copy(biasSource = 1)))
+        assertEquals("Measured by the gyro calibration", AccelCalReadout.hgSourceRow(h.copy(biasSource = 1)))
         assertEquals("Source not recorded", AccelCalReadout.hgSourceRow(h.copy(biasSource = 0)))
         assertEquals("Source not recorded", AccelCalReadout.hgSourceRow(h.copy(biasSource = 9)), "a newer source")
     }

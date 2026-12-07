@@ -77,7 +77,7 @@ private struct SettingsContent: View {
     // dashboard (front screen); this is read here only to show/edit the pyro
     // "altitude on descent" field in the chosen unit.  Display-layer only —
     // logs, exports, and the wire protocol stay SI.
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     // Editable string fields — parsed on focus loss, not per keystroke.
     @State private var sBias1 = ""
@@ -119,6 +119,20 @@ private struct SettingsContent: View {
 
     // Pyro trigger values edited as strings (seconds or meters by mode).
     @State private var sPyroValue: [String] = ["", "", "", ""]
+    // Each channel's max tilt when it fires, whole degrees (shown for an
+    // ascent mode).
+    @State private var sPyroTilt: [String] = ["", "", "", ""]
+    // Each channel's max tilt since launch, whole degrees (shown for an
+    // ascent mode).
+    @State private var sPyroTiltEver: [String] = ["", "", "", ""]
+    // Each channel's min height above the pad and min climb rate, whole
+    // units of the display unit (shown for an ascent mode).
+    @State private var sPyroMinHeight: [String] = ["", "", "", ""]
+    @State private var sPyroMinClimb: [String] = ["", "", "", ""]
+    // Each channel's delay until: the predicted tilt, whole degrees, and the
+    // max delay, seconds (shown for an ascent mode with it on).
+    @State private var sPyroUntilTilt: [String] = ["", "", "", ""]
+    @State private var sPyroUntilMax: [String] = ["", "", "", ""]
 
     // Recovery descent profile edited as strings (#191).  App-only fields:
     // consumed by the live landing predictor and Drift Cast, never sent to
@@ -293,6 +307,12 @@ private struct SettingsContent: View {
         case guidTiltBoost, guidTiltCoast
         case wpTime(Int), wpAngle(Int)
         case pyroValue(Int)   // ch index 0..3
+        case pyroTilt(Int)    // ch index 0..3: max tilt when it fires
+        case pyroTiltEver(Int) // ch index 0..3: max tilt since launch
+        case pyroMinHeight(Int) // ch index 0..3: min height above the pad
+        case pyroMinClimb(Int)  // ch index 0..3: min climb rate
+        case pyroUntilTilt(Int) // ch index 0..3: delay until's predicted tilt
+        case pyroUntilMax(Int)  // ch index 0..3: delay until's max delay
         case drogueRate, mainRate, mainDeployAlt, apogee
         case antennaX, antennaY, antennaZ
     }
@@ -332,7 +352,8 @@ private struct SettingsContent: View {
         case .guidTargetAlt, .guidNavGain, .guidMaxAccel, .guidAccelToFin, .guidMaxFin, .guidMinSpeed,
              .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast: return .guidance
         case .wpTime, .wpAngle: return .rollWaypoints
-        case .pyroValue: return .pyro
+        case .pyroValue, .pyroTilt, .pyroTiltEver, .pyroMinHeight, .pyroMinClimb,
+             .pyroUntilTilt, .pyroUntilMax: return .pyro
         case .drogueRate, .mainRate, .mainDeployAlt, .apogee: return .recovery
         case .antennaX, .antennaY, .antennaZ: return .antennaOffset
         case nil: return nil
@@ -401,6 +422,8 @@ private struct SettingsContent: View {
                     // "Initializing…" overlay this replaces took Firmware Update
                     // down with it, so an FC stuck in its boot locked out its
                     // own fix. What the out computer answers by itself stays.
+                    // Send All writes only the flight computer's settings.
+                    RocketSyncSection(flightComputerUp: false)
                     if access == .rocketOff {
                         rocketOffSection
                     } else {
@@ -509,7 +532,7 @@ private struct SettingsContent: View {
                 // The profile's saved copies; what the board holds is under
                 // Calibration (#1629).
                 summaryRow("Mag cal in profile", p.magCal == nil ? "Not saved" : "Saved")
-                summaryRow("Sensor cal in profile", p.sensorCal == nil ? "Not saved" : "Saved")
+                summaryRow("Gyro cal in profile", p.sensorCal == nil ? "Not saved" : "Saved")
             }
         }
 
@@ -699,6 +722,11 @@ private struct SettingsContent: View {
         case .camera:   cameraSections
         case .pyro:     pyroSections
         case .general:
+            // The connect-time sync section (status, calibration prompts,
+            // Send All): here since the Rockets screen became only the
+            // picker (2026-12-05). General is where the landing tab and the
+            // calibrations are.
+            if !offline { RocketSyncSection() }
             generalSections
             // #150: the network surface must exist on ROCKETS too — the
             // cmd-41 sync only reaches the device the app is connected
@@ -830,37 +858,177 @@ private struct SettingsContent: View {
     private func pyroChannelSection(_ ch: Int) -> some View {
         let enabled = pyroChannelEnabled(ch)
         let mode = Int(pyroChannelTriggerMode(ch))
+        let wireMode = UInt8(clamping: mode)
+        let ascent = PyroTriggerRule.isAscent(wireMode)
+        let altitude = PyroTriggerRule.isAltitude(wireMode)
         let idx = ch - 1
         return Section(header: configHeader("Pyro Channel \(ch)", applied: pyroApplied)) {
             Toggle("Enabled", isOn: pyroEnabledBinding(ch))
             if enabled {
+                // Four triggers since staging / air start: a menu, as four
+                // segments of this length do not fit a phone's width.
                 Picker("Trigger", selection: pyroModeBinding(ch)) {
                     Text("Time after apogee").tag(0)
                     Text("Altitude on descent").tag(1)
+                    Text("Time after launch").tag(2)
+                    Text("Time after burnout").tag(3)
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 HStack {
-                    Text(mode == 0 ? "Delay" : "Altitude")
+                    Text(PyroTriggerRule.valueLabel(mode: wireMode, untilOn: pyroChannelUntilOn(ch)))
                     Spacer()
-                    TextField(mode == 0 ? "0.0" : "0", text: $sPyroValue[idx])
+                    TextField(altitude ? "0" : "0.0", text: $sPyroValue[idx])
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 80)
                         .focused($focusedField, equals: .pyroValue(idx))
-                    Text(mode == 0 ? "s after apogee" : "\(UnitFormatter.altitudeUnit(unitSystem)) on descent")
+                    Text(pyroValueUnit(wireMode))
                         .foregroundColor(.secondary)
                 }
-                Text(mode == 0
-                    ? "Fires this many seconds after apogee."
-                    : "Fires when the rocket descends through this altitude (AGL).")
-                    .font(.caption).foregroundColor(.secondary)
-                // #1775: red, and the pyro config held back (applyPyroConfig),
-                // while this channel's saved trigger is one the rocket refuses.
-                Text(PyroTriggerRule.rangeText(mode: UInt8(clamping: mode), unitSystem: unitSystem))
-                    .font(.caption)
-                    .foregroundColor(PyroTriggerRule.accepts(mode: UInt8(clamping: mode),
-                                                             value: pyroChannelTriggerValue(ch))
-                                     ? .secondary : .red)
+                // One row for the help and the range (owner, 2026-12-06: no
+                // divider between them).
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PyroTriggerRule.triggerHelp(mode: wireMode, untilOn: pyroChannelUntilOn(ch)))
+                        .foregroundColor(.secondary)
+                    // #1775: red, and the pyro config held back (applyPyroConfig),
+                    // while this channel's saved trigger is one the rocket refuses.
+                    Text(PyroTriggerRule.rangeText(mode: wireMode, unitSystem: unitSystem))
+                        .foregroundColor(PyroTriggerRule.acceptsValue(mode: wireMode,
+                                                                      value: pyroChannelTriggerValue(ch))
+                                         ? .secondary : .red)
+                }
+                .font(.caption)
+                // Staging / air start: the channel's ascent limits (owner's
+                // decision 2026-12-06): the max tilt since launch, latched,
+                // the max tilt when it fires, the min height above the pad
+                // and min climb rate when the delay runs out, and delay
+                // until (its predicted tilt and max delay). Each
+                // caption is red, and the pyro config held back
+                // (applyPyroConfig), while the stored value is one the rocket
+                // refuses.
+                if ascent {
+                    HStack {
+                        Text("Max tilt since launch")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $sPyroTiltEver[idx])
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroTiltEver(idx))
+                        Text("\u{00B0}").foregroundColor(.secondary)
+                    }
+                    // From the tilt when it fires as typed, so the floor
+                    // follows that field before it is applied.
+                    Text(PyroTriggerRule.tiltEverRangeText(
+                        whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsTiltEver(pyroChannelMaxTiltEver(ch),
+                                                                         whenItFires: pyroChannelMaxTilt(ch))
+                                         ? .secondary : .red)
+                    HStack {
+                        Text("Max tilt when it fires")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $sPyroTilt[idx])
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroTilt(idx))
+                        Text("\u{00B0}").foregroundColor(.secondary)
+                    }
+                    Text(PyroTriggerRule.tiltRangeText)
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsTilt(pyroChannelMaxTilt(ch))
+                                         ? .secondary : .red)
+                    HStack {
+                        Text("Min height above pad")
+                        Spacer()
+                        TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
+                                                                unitSystem: unitSystem),
+                                  text: $sPyroMinHeight[idx])
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroMinHeight(idx))
+                        Text(UnitFormatter.altitudeUnit(unitSystem)).foregroundColor(.secondary)
+                    }
+                    Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsMinHeight(pyroChannelMinHeight(ch))
+                                         ? .secondary : .red)
+                    HStack {
+                        Text("Min climb rate")
+                        Spacer()
+                        TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
+                                                               unitSystem: unitSystem),
+                                  text: $sPyroMinClimb[idx])
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroMinClimb(idx))
+                        Text(UnitFormatter.speedUnit(unitSystem)).foregroundColor(.secondary)
+                    }
+                    Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsMinClimb(pyroChannelMinClimb(ch))
+                                         ? .secondary : .red)
+                    // Delay until (owner, 2026-12-06): applies on the switch,
+                    // like Enabled; its two fields commit on focus loss.
+                    Toggle("Delay until predicted tilt", isOn: pyroUntilOnBinding(ch))
+                    if pyroChannelUntilOn(ch) {
+                        HStack {
+                            Text("Predicted tilt")
+                            Spacer()
+                            TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $sPyroUntilTilt[idx])
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 80)
+                                .focused($focusedField, equals: .pyroUntilTilt(idx))
+                            Text("\u{00B0}").foregroundColor(.secondary)
+                        }
+                        // One row for the help and the range (owner,
+                        // 2026-12-06: no divider between them).
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilTiltHelpText)
+                                .foregroundColor(.secondary)
+                            // Up to the tilt when it fires as typed, as the
+                            // since-launch floor follows it.
+                            Text(PyroTriggerRule.untilTiltRangeText(
+                                whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
+                                .foregroundColor(PyroTriggerRule.acceptsUntilTilt(pyroChannelUntilTilt(ch),
+                                                                                  whenItFires: pyroChannelMaxTilt(ch))
+                                                 ? .secondary : .red)
+                        }
+                        .font(.caption)
+                        HStack {
+                            Text("Max delay")
+                            Spacer()
+                            TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
+                                      text: $sPyroUntilMax[idx])
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 80)
+                                .focused($focusedField, equals: .pyroUntilMax(idx))
+                            Text(pyroValueUnit(wireMode))
+                                .foregroundColor(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilMaxDelayHelpText)
+                                .foregroundColor(.secondary)
+                            // From the delay as typed.
+                            Text(PyroTriggerRule.untilMaxDelayRangeText(
+                                delay: PyroTriggerRule.valueToSend(
+                                    text: sPyroValue[idx], mode: wireMode, unitSystem: unitSystem,
+                                    loadedText: formatPyro(pyroChannelTriggerValue(ch), mode: wireMode),
+                                    loadedMode: wireMode, loadedValue: pyroChannelTriggerValue(ch))))
+                                .foregroundColor(PyroTriggerRule.acceptsUntilMaxDelay(pyroChannelUntilMax(ch),
+                                                                                      delay: pyroChannelTriggerValue(ch))
+                                                 ? .secondary : .red)
+                        }
+                        .font(.caption)
+                    }
+                    Text(PyroTriggerRule.ascentHelpText)
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
             // Telemetry-driven controls live in a child view so this Section's
             // child list stays structurally stable and telemetry-independent.
@@ -871,6 +1039,16 @@ private struct SettingsContent: View {
             PyroChannelTestControls(device: device, channel: ch) {
                 pyroTest = PyroTestRun(channel: $0, device: device)
             }
+        }
+    }
+
+    /// The unit beside a channel's value field.
+    private func pyroValueUnit(_ mode: UInt8) -> String {
+        switch mode {
+        case PyroTriggerRule.modeAltitudeOnDescent: return "\(UnitFormatter.altitudeUnit(unitSystem)) on descent"
+        case PyroTriggerRule.modeTimeAfterLaunch: return "s after launch"
+        case PyroTriggerRule.modeTimeAfterBurnout: return "s after burnout"
+        default: return "s after apogee"
         }
     }
 
@@ -936,6 +1114,146 @@ private struct SettingsContent: View {
         }
     }
 
+    private func pyroChannelMaxTilt(_ ch: Int) -> UInt8 {
+        switch ch {
+        case 1: return profile.pyro1MaxTiltDeg
+        case 2: return profile.pyro2MaxTiltDeg
+        case 3: return profile.pyro3MaxTiltDeg
+        case 4: return profile.pyro4MaxTiltDeg
+        default: return PyroTriggerRule.defaultMaxTiltDeg
+        }
+    }
+
+    private func setPyroMaxTilt(_ ch: Int, in p: inout RocketProfile, _ value: UInt8) {
+        switch ch {
+        case 1: p.pyro1MaxTiltDeg = value
+        case 2: p.pyro2MaxTiltDeg = value
+        case 3: p.pyro3MaxTiltDeg = value
+        case 4: p.pyro4MaxTiltDeg = value
+        default: break
+        }
+    }
+
+    private func pyroChannelMaxTiltEver(_ ch: Int) -> UInt8 {
+        switch ch {
+        case 1: return profile.pyro1MaxTiltEverDeg
+        case 2: return profile.pyro2MaxTiltEverDeg
+        case 3: return profile.pyro3MaxTiltEverDeg
+        case 4: return profile.pyro4MaxTiltEverDeg
+        default: return PyroTriggerRule.defaultMaxTiltEverDeg
+        }
+    }
+
+    private func setPyroMaxTiltEver(_ ch: Int, in p: inout RocketProfile, _ value: UInt8) {
+        switch ch {
+        case 1: p.pyro1MaxTiltEverDeg = value
+        case 2: p.pyro2MaxTiltEverDeg = value
+        case 3: p.pyro3MaxTiltEverDeg = value
+        case 4: p.pyro4MaxTiltEverDeg = value
+        default: break
+        }
+    }
+
+    private func pyroChannelMinHeight(_ ch: Int) -> Float {
+        switch ch {
+        case 1: return profile.pyro1AscentMinHeightM
+        case 2: return profile.pyro2AscentMinHeightM
+        case 3: return profile.pyro3AscentMinHeightM
+        case 4: return profile.pyro4AscentMinHeightM
+        default: return PyroTriggerRule.defaultAscentMinHeightM
+        }
+    }
+
+    private func setPyroMinHeight(_ ch: Int, in p: inout RocketProfile, _ value: Float) {
+        switch ch {
+        case 1: p.pyro1AscentMinHeightM = value
+        case 2: p.pyro2AscentMinHeightM = value
+        case 3: p.pyro3AscentMinHeightM = value
+        case 4: p.pyro4AscentMinHeightM = value
+        default: break
+        }
+    }
+
+    private func pyroChannelMinClimb(_ ch: Int) -> Float {
+        switch ch {
+        case 1: return profile.pyro1AscentMinClimbMps
+        case 2: return profile.pyro2AscentMinClimbMps
+        case 3: return profile.pyro3AscentMinClimbMps
+        case 4: return profile.pyro4AscentMinClimbMps
+        default: return PyroTriggerRule.defaultAscentMinClimbMps
+        }
+    }
+
+    private func setPyroMinClimb(_ ch: Int, in p: inout RocketProfile, _ value: Float) {
+        switch ch {
+        case 1: p.pyro1AscentMinClimbMps = value
+        case 2: p.pyro2AscentMinClimbMps = value
+        case 3: p.pyro3AscentMinClimbMps = value
+        case 4: p.pyro4AscentMinClimbMps = value
+        default: break
+        }
+    }
+
+    private func pyroChannelUntilOn(_ ch: Int) -> Bool {
+        switch ch {
+        case 1: return profile.pyro1UntilOn
+        case 2: return profile.pyro2UntilOn
+        case 3: return profile.pyro3UntilOn
+        case 4: return profile.pyro4UntilOn
+        default: return false
+        }
+    }
+
+    private func setPyroUntilOn(_ ch: Int, in p: inout RocketProfile, _ value: Bool) {
+        switch ch {
+        case 1: p.pyro1UntilOn = value
+        case 2: p.pyro2UntilOn = value
+        case 3: p.pyro3UntilOn = value
+        case 4: p.pyro4UntilOn = value
+        default: break
+        }
+    }
+
+    private func pyroChannelUntilTilt(_ ch: Int) -> UInt8 {
+        switch ch {
+        case 1: return profile.pyro1UntilTiltDeg
+        case 2: return profile.pyro2UntilTiltDeg
+        case 3: return profile.pyro3UntilTiltDeg
+        case 4: return profile.pyro4UntilTiltDeg
+        default: return PyroTriggerRule.defaultUntilTiltDeg
+        }
+    }
+
+    private func setPyroUntilTilt(_ ch: Int, in p: inout RocketProfile, _ value: UInt8) {
+        switch ch {
+        case 1: p.pyro1UntilTiltDeg = value
+        case 2: p.pyro2UntilTiltDeg = value
+        case 3: p.pyro3UntilTiltDeg = value
+        case 4: p.pyro4UntilTiltDeg = value
+        default: break
+        }
+    }
+
+    private func pyroChannelUntilMax(_ ch: Int) -> Float {
+        switch ch {
+        case 1: return profile.pyro1UntilMaxDelayS
+        case 2: return profile.pyro2UntilMaxDelayS
+        case 3: return profile.pyro3UntilMaxDelayS
+        case 4: return profile.pyro4UntilMaxDelayS
+        default: return PyroTriggerRule.defaultUntilMaxDelaySeconds
+        }
+    }
+
+    private func setPyroUntilMax(_ ch: Int, in p: inout RocketProfile, _ value: Float) {
+        switch ch {
+        case 1: p.pyro1UntilMaxDelayS = value
+        case 2: p.pyro2UntilMaxDelayS = value
+        case 3: p.pyro3UntilMaxDelayS = value
+        case 4: p.pyro4UntilMaxDelayS = value
+        default: break
+        }
+    }
+
     @ViewBuilder
     private var generalSections: some View {
         Section("Rocket") {
@@ -977,25 +1295,6 @@ private struct SettingsContent: View {
                 Text("Tumble the rocket to measure its magnetic offset. Saved with these settings and sent on connect.")
                     .font(.caption).foregroundColor(.secondary)
 
-                // Pad calibration (#1600 phase 5): the gyro/accel window plus the
-                // GNSS pad survey and the broadcast ionosphere. A screen of its
-                // own because the rocket reports progress once a second; it opens
-                // without a rocket too, to show the ionosphere the phone holds.
-                NavigationLink {
-                    PadCalibrationView(device: device)
-                        .onDisappear { device.requestCalibrationStatus() }
-                } label: {
-                    HStack {
-                        Label("Pad Calibration", systemImage: "gyroscope")
-                        Spacer()
-                        if let s = device.padCalStatus, s.state == .running {
-                            Text("\(s.calProgress)%").foregroundColor(.secondary)
-                        }
-                    }
-                }
-                Text("Keep the rocket still on the pad. Gyro and accel calibration takes about 10 s; the GNSS survey runs until launch.")
-                    .font(.caption).foregroundColor(.secondary)
-
                 // Six-face accelerometer calibration (#1629): an offset stored on
                 // the flight computer itself, which only this screen writes -- it
                 // is in no rocket profile and no connect-time sync. Gated like
@@ -1004,10 +1303,31 @@ private struct SettingsContent: View {
                     AccelCalibrationView(device: device)
                         .onDisappear { device.requestCalibrationStatus() }
                 } label: {
-                    Label("Accelerometer Calibration (Six Faces)", systemImage: "cube")
+                    Label("Accelerometer Calibration", systemImage: "cube")
                 }
                 .disabled(!canCalibrate)
-                Text("Measures the accelerometer's offset with the board on each of its six faces. Once per flight computer; stored on the board.")
+                Text("Set the board on each of its six faces to measure the accelerometer's offset. Once per flight computer; stored on the board.")
+                    .font(.caption).foregroundColor(.secondary)
+
+                // Gyro calibration: the firmware's pad calibration (#1600 phase
+                // 5, command 75). Its window measures the gyro's offset and, in
+                // the same samples, the high-g's offset against the low-g.
+                // Named for the gyro, the part only it calibrates. A screen of
+                // its own because the rocket reports progress once a second,
+                // and the GNSS pad survey's state with it.
+                NavigationLink {
+                    PadCalibrationView(device: device)
+                        .onDisappear { device.requestCalibrationStatus() }
+                } label: {
+                    HStack {
+                        Label("Gyro Calibration", systemImage: "gyroscope")
+                        Spacer()
+                        if let s = device.padCalStatus, s.state == .running {
+                            Text("\(s.calProgress)%").foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Text("Keep the rocket still for about 10 s to measure the gyro's offset. Run it before each flight.")
                     .font(.caption).foregroundColor(.secondary)
 
                 if !canCalibrate {
@@ -1898,7 +2218,32 @@ private struct SettingsContent: View {
             get: { Int(pyroChannelTriggerMode(ch)) },
             set: { newValue in
                 updateProfile { setPyroMode(ch, in: &$0, UInt8(newValue)) }
-                reloadPyroValueStrings()   // reformat for the new unit (s vs m)
+                reloadPyroValueStrings()   // reformat for the new unit (s vs m, 0.1 vs 0.01 s)
+                applyPyroConfig()
+            })
+    }
+
+    /// Delay until applies on the switch, like Enabled. Switched on, the max
+    /// delay starts at the one held (10 s unless changed), or at the delay on
+    /// screen when that is later; the field shows it before applyPyroConfig
+    /// reads the fields back.
+    private func pyroUntilOnBinding(_ ch: Int) -> Binding<Bool> {
+        Binding(
+            get: { pyroChannelUntilOn(ch) },
+            set: { newValue in
+                let idx = ch - 1
+                var start: Float?
+                if newValue {
+                    let delay = parsePyroValue(sPyroValue[idx], mode: pyroChannelTriggerMode(ch),
+                                               fallback: pyroChannelTriggerValue(ch))
+                    let held = parsePyroUntilMax(sPyroUntilMax[idx], fallback: pyroChannelUntilMax(ch))
+                    start = PyroTriggerRule.untilMaxDelayStart(held, delay: delay)
+                }
+                updateProfile {
+                    setPyroUntilOn(ch, in: &$0, newValue)
+                    if let start { setPyroUntilMax(ch, in: &$0, start) }
+                }
+                if let start { sPyroUntilMax[idx] = PyroTriggerRule.untilMaxDelayText(start) }
                 applyPyroConfig()
             })
     }
@@ -1953,13 +2298,22 @@ private struct SettingsContent: View {
         for ch in 1...4 {
             sPyroValue[ch - 1] = formatPyro(pyroChannelTriggerValue(ch),
                                              mode: pyroChannelTriggerMode(ch))
+            sPyroTilt[ch - 1] = String(pyroChannelMaxTilt(ch))
+            sPyroTiltEver[ch - 1] = String(pyroChannelMaxTiltEver(ch))
+            sPyroMinHeight[ch - 1] = PyroTriggerRule.minHeightText(pyroChannelMinHeight(ch), unitSystem: unitSystem)
+            sPyroMinClimb[ch - 1] = PyroTriggerRule.minClimbText(pyroChannelMinClimb(ch), unitSystem: unitSystem)
+            sPyroUntilTilt[ch - 1] = String(pyroChannelUntilTilt(ch))
+            sPyroUntilMax[ch - 1] = PyroTriggerRule.untilMaxDelayText(pyroChannelUntilMax(ch))
         }
     }
 
-    /// Time-after-apogee shows one decimal (seconds); altitude is stored in
-    /// metres but shown in the display unit, whole numbers (#160).
+    /// Time-after-apogee shows one decimal (seconds); an ascent delay two, as
+    /// the rocket reads it back (a staging delay of 0.75 s is not 0.8);
+    /// altitude is stored in metres but shown in the display unit, whole
+    /// numbers (#160).
     private func formatPyro(_ v: Float, mode: UInt8) -> String {
-        if mode == 0 { return String(format: "%.1f", v) }
+        if PyroTriggerRule.isAscent(mode) { return String(format: "%.2f", v) }
+        if !PyroTriggerRule.isAltitude(mode) { return String(format: "%.1f", v) }
         return String(format: "%.0f", UnitFormatter.metersToDisplay(Double(v), system: unitSystem))
     }
 
@@ -1978,6 +2332,42 @@ private struct SettingsContent: View {
         PyroTriggerRule.valueToSend(text: s, mode: mode, unitSystem: unitSystem,
                                     loadedText: formatPyro(fallback, mode: mode),
                                     loadedMode: mode, loadedValue: fallback) ?? fallback
+    }
+
+    /// A tilt field (when it fires, or since launch) back to whole degrees
+    /// (PyroTriggerRule.tiltToSend). Not a number keeps the stored one; one
+    /// outside the range the rocket accepts is stored, so the field and the
+    /// profile agree: that tilt's caption turns red and applyPyroConfig sends
+    /// nothing until it passes (#1775's rule).
+    private func parsePyroTilt(_ s: String, fallback: UInt8) -> UInt8 {
+        PyroTriggerRule.tiltToSend(text: s) ?? fallback
+    }
+
+    /// The min height field back to meters (PyroTriggerRule.minHeightToSend):
+    /// text left as reloadPyroValueStrings showed it keeps the stored value
+    /// (shown in whole units, so re-parsing it would move it); not a number
+    /// keeps it too; one outside the range is stored, and its caption turns
+    /// red, as for the tilts.
+    private func parsePyroMinHeight(_ s: String, fallback: Float) -> Float {
+        PyroTriggerRule.minHeightToSend(text: s, unitSystem: unitSystem,
+                                        loadedText: PyroTriggerRule.minHeightText(fallback, unitSystem: unitSystem),
+                                        loadedValue: fallback) ?? fallback
+    }
+
+    /// The min climb rate field back to m/s, by the height's rule.
+    private func parsePyroMinClimb(_ s: String, fallback: Float) -> Float {
+        PyroTriggerRule.minClimbToSend(text: s, unitSystem: unitSystem,
+                                       loadedText: PyroTriggerRule.minClimbText(fallback, unitSystem: unitSystem),
+                                       loadedValue: fallback) ?? fallback
+    }
+
+    /// Delay until's max delay field back to seconds
+    /// (PyroTriggerRule.untilMaxDelayToSend), by the height's rule: text left
+    /// as shown keeps the stored value, not a number keeps it too, and one
+    /// outside the range is stored with its caption red.
+    private func parsePyroUntilMax(_ s: String, fallback: Float) -> Float {
+        PyroTriggerRule.untilMaxDelayToSend(text: s, loadedText: PyroTriggerRule.untilMaxDelayText(fallback),
+                                            loadedValue: fallback) ?? fallback
     }
 
     private func formatInt(_ v: Double) -> String {
@@ -2090,28 +2480,43 @@ private struct SettingsContent: View {
     private func applyPyroConfig() {
         // Parse all four text fields back to canonical units, then push.
         var parsed: [Float] = [0, 0, 0, 0]
+        var tilts: [UInt8] = [0, 0, 0, 0]
+        var tiltsEver: [UInt8] = [0, 0, 0, 0]
+        var heights: [Float] = [0, 0, 0, 0]
+        var climbs: [Float] = [0, 0, 0, 0]
+        var untilTilts: [UInt8] = [0, 0, 0, 0]
+        var untilMaxes: [Float] = [0, 0, 0, 0]
         for ch in 1...4 {
             parsed[ch - 1] = parsePyroValue(
                 sPyroValue[ch - 1],
                 mode: pyroChannelTriggerMode(ch),
                 fallback: pyroChannelTriggerValue(ch))
+            tilts[ch - 1] = parsePyroTilt(sPyroTilt[ch - 1], fallback: pyroChannelMaxTilt(ch))
+            tiltsEver[ch - 1] = parsePyroTilt(sPyroTiltEver[ch - 1], fallback: pyroChannelMaxTiltEver(ch))
+            heights[ch - 1] = parsePyroMinHeight(sPyroMinHeight[ch - 1], fallback: pyroChannelMinHeight(ch))
+            climbs[ch - 1] = parsePyroMinClimb(sPyroMinClimb[ch - 1], fallback: pyroChannelMinClimb(ch))
+            untilTilts[ch - 1] = parsePyroTilt(sPyroUntilTilt[ch - 1], fallback: pyroChannelUntilTilt(ch))
+            untilMaxes[ch - 1] = parsePyroUntilMax(sPyroUntilMax[ch - 1], fallback: pyroChannelUntilMax(ch))
         }
         updateProfile {
-            for ch in 1...4 { setPyroValue(ch, in: &$0, parsed[ch - 1]) }
+            for ch in 1...4 {
+                setPyroValue(ch, in: &$0, parsed[ch - 1])
+                setPyroMaxTilt(ch, in: &$0, tilts[ch - 1])
+                setPyroMaxTiltEver(ch, in: &$0, tiltsEver[ch - 1])
+                setPyroMinHeight(ch, in: &$0, heights[ch - 1])
+                setPyroMinClimb(ch, in: &$0, climbs[ch - 1])
+                setPyroUntilTilt(ch, in: &$0, untilTilts[ch - 1])
+                setPyroUntilMax(ch, in: &$0, untilMaxes[ch - 1])
+            }
         }
         // #1775: every field shows what is now stored, so an entry that did
         // not parse snaps back instead of staying on screen as if it were set.
         reloadPyroValueStrings()
-        let p = profile
-        let channels: [(enabled: Bool, mode: UInt8, value: Float)] = [
-            (p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue),
-            (p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue),
-            (p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
-            (p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
-        ]
+        let channels = ActiveRocketSyncer.pyroChannels(profile)
         // #1775: this view sends on every toggle, so an edit part-way (a
-        // channel switched to altitude before its value is typed), or a value
-        // typed outside the range, holds a trigger the rocket refuses.
+        // channel switched to altitude, or to an ascent mode, before its value
+        // is typed), or a value or tilt typed outside the range, holds a
+        // trigger the rocket refuses.
         // sendPyroConfig holds such a config back; here it also gets no "Sent"
         // badge, and the channel's range caption is red until it passes.
         guard !PyroTriggerRule.anyRefused(channels) else { return }
@@ -2397,8 +2802,8 @@ private struct BoardCalibrationRows: View {
     var body: some View {
         let cal = device.calibration
         row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-        row("Accelerometer (six faces)", cal.accel, BoardCalibration.rowText(cal.accel))
-        row("Gyro (pad calibration)", cal.gyro, BoardCalibration.rowText(cal.gyro))
+        row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
+        row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
         // A refinement, not a need: never orange.
         row("High-g alignment", cal.highGAligned == true ? true : nil,
             BoardCalibration.highGRowText(cal.highGAligned))

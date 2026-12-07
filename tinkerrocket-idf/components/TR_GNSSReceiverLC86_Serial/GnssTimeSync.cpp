@@ -315,7 +315,7 @@ bool GnssTimeSync::valid() const
         return false;
     const int first = (head_ + kBins - n_) % kBins;
     const int last = (head_ + kBins - 1) % kBins;
-    return bins_[last].t - bins_[first].t >= kMinSpanS;
+    return bins_[last].t - bins_[first].t >= cfg_.min_span_s;
 }
 
 bool GnssTimeSync::mcuAt(double gps_s, int64_t& mcu_us) const

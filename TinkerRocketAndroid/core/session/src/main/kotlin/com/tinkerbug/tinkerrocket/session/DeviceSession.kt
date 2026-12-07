@@ -147,6 +147,13 @@ public class DeviceSession(
      * ([VoiceRocketPolicy]). Wire to [FleetManager.hiddenRocketKeys].
      */
     private val hiddenRockets: (() -> Set<RocketKey>)? = null,
+    /**
+     * The phone's broadcast ionosphere (iOS `IonosphereStore.shared`): sent
+     * to the rocket on this link as command 84 when its 0xD0 status shows an
+     * older stored set ([IonosphereOffer]). Wire to [AppContainer]'s one
+     * source; null sends nothing.
+     */
+    private val ionosphere: IonosphereSource? = null,
 ) : DeviceIdentityPusher {
 
     // ── Connection / link state ──────────────────────────────────────────
@@ -694,6 +701,9 @@ public class DeviceSession(
         // over 21, and the rocket on the next connection may have been
         // reflashed.  iOS gets the same from a BLEDevice per connection.
         _padCalStatus.value = null
+        // A new connection is asked again: the rocket may have been
+        // reflashed, or be another one.
+        ionoOfferedDay = 0
         // #1629: the stored offset belongs to the board on THIS link; the
         // next connection may be another board, or this one reflashed.  So
         // does the mounting code the live face hint turns lx/ly/lz with.
@@ -759,6 +769,8 @@ public class DeviceSession(
                 // deliberate no-op since #136; not ported.
             }
             is TelemetryCharMessage.ConfigPyro ->
+                _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+            is TelemetryCharMessage.ConfigPyroLim ->
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
             // #915: a malformed frame leaves the group as it was — "not
             // reported" — rather than applying half of it as verified.
@@ -1027,7 +1039,11 @@ public class DeviceSession(
                 _sensorCalFrames.tryEmit(msg.status)
                 foldCalibration(BoardCalibration(gyro = msg.status.valid))
             }
-            is FileOpsMessage.PadCal -> _padCalStatus.value = msg.status
+            is FileOpsMessage.PadCal -> {
+                val firstOfConnection = _padCalStatus.value == null
+                _padCalStatus.value = msg.status
+                offerIonosphere(msg.status.ionoGpsDay, firstOfConnection)
+            }
             is FileOpsMessage.AccelCal -> {
                 _accelCalStatus.value = msg.status
                 _accelCalFrames.tryEmit(msg.status)
@@ -1479,6 +1495,27 @@ public class DeviceSession(
     public fun requestConnectionPriorityHigh(): Unit = transport.requestConnectionPriorityHigh()
     public fun releaseConnectionPriority(): Unit = transport.releaseConnectionPriority()
 
+    // ── The broadcast ionosphere, on its own (command 84) ────────────────
+
+    /** The GPS day of the set offered on this connection (0: none yet). */
+    private var ionoOfferedDay = 0
+
+    /**
+     * From each 0xD0 frame (iOS `BLEDevice.offerIonosphere`). The first of a
+     * connection also refreshes the phone's set if it is from before today;
+     * a set that lands later goes out with the next frame. No screen and no
+     * calibration: the flight computer stores it on the ground and does
+     * nothing else (iono_offer_policy.h).
+     */
+    private fun offerIonosphere(rocketDay: Int, firstOfConnection: Boolean) {
+        val source = ionosphere ?: return
+        if (firstOfConnection) source.refreshIfStale()
+        val k = IonosphereOffer.setToSend(source.held.value?.klobuchar, rocketDay, ionoOfferedDay)
+            ?: return
+        ionoOfferedDay = k.gpsDay
+        sendCommandFrame(Commands.ionosphere(k))
+    }
+
     /** Fire-and-forget prebuilt `[cmd][payload]` frame (iOS sendRawCommand). */
     public fun sendCommandFrame(frame: ByteArray) {
         sessionScope.launch { writeCommand(frame) }
@@ -1570,6 +1607,35 @@ public class DeviceSession(
         val sf = cfg.loraSF ?: return false
         val cr = cfg.loraCR ?: return false
         sendCommandFrame(Commands.loraConfig(freq, bw, sf, cr, txPowerDbm))
+        return true
+    }
+
+    /**
+     * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
+     * power exactly as the base station reports them. iOS twin:
+     * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only
+     * caller; the user picks the channel there.
+     *
+     * One cmd 10 to the base station is the whole job: the firmware relays it
+     * to every tracked rocket on the OLD channel, switches, listens 5 s for
+     * every rocket it was hearing, and commits or rolls back (#71). So this
+     * returns "sent", not "applied", and there is no local echo; the readback
+     * the base station sends after the commit or the rollback is the truth.
+     *
+     * Refused, without sending, when [loraApplyRefusal] has a reason, and when
+     * the channel's bandwidth would spill outside 902–928 MHz
+     * ([ScanChannelPick.fitsBand]): the screen only offers channels that fit,
+     * but the base station does not range-check cmd 10 itself.
+     */
+    public fun autoApplyFrequency(freqMHz: Float): Boolean {
+        if (loraApplyRefusal() != null) return false
+        val cfg = _rocketConfig.value ?: return false
+        val bw = cfg.loraBwKHz ?: return false
+        val sf = cfg.loraSF ?: return false
+        val cr = cfg.loraCR ?: return false
+        val pwr = cfg.loraTxPower ?: return false
+        if (!ScanChannelPick.fitsBand(freqMHz, bw)) return false
+        sendCommandFrame(Commands.loraConfig(freqMHz, bw, sf, cr, pwr))
         return true
     }
 
@@ -1865,6 +1931,33 @@ public class DeviceSession(
                 pyro4Enabled = channels[3].enabled,
                 pyro4TriggerMode = channels[3].mode,
                 pyro4TriggerValue = channels[3].value,
+                // The ascent settings went in the same frame (its tail).
+                pyro1MaxTiltDeg = channels[0].maxTiltDeg,
+                pyro2MaxTiltDeg = channels[1].maxTiltDeg,
+                pyro3MaxTiltDeg = channels[2].maxTiltDeg,
+                pyro4MaxTiltDeg = channels[3].maxTiltDeg,
+                pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg,
+                pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg,
+                pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg,
+                pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg,
+                pyro1MinHeightM = channels[0].minHeightM,
+                pyro2MinHeightM = channels[1].minHeightM,
+                pyro3MinHeightM = channels[2].minHeightM,
+                pyro4MinHeightM = channels[3].minHeightM,
+                pyro1MinClimbMps = channels[0].minClimbMps,
+                pyro2MinClimbMps = channels[1].minClimbMps,
+                pyro3MinClimbMps = channels[2].minClimbMps,
+                pyro4MinClimbMps = channels[3].minClimbMps,
+                // Delay until predicted tilt as it went on the wire: 0 and 0
+                // for a channel with it off or in a recovery mode.
+                pyro1UntilTiltDeg = channels[0].wireUntilTiltDeg,
+                pyro2UntilTiltDeg = channels[1].wireUntilTiltDeg,
+                pyro3UntilTiltDeg = channels[2].wireUntilTiltDeg,
+                pyro4UntilTiltDeg = channels[3].wireUntilTiltDeg,
+                pyro1UntilMaxDelayS = channels[0].wireUntilMaxMs / 1000f,
+                pyro2UntilMaxDelayS = channels[1].wireUntilMaxMs / 1000f,
+                pyro3UntilMaxDelayS = channels[2].wireUntilMaxMs / 1000f,
+                pyro4UntilMaxDelayS = channels[3].wireUntilMaxMs / 1000f,
             )
         }
     }

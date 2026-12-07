@@ -61,7 +61,40 @@ private struct FirmwareUpdateContent: View {
     // hand-picked one go through exactly the same verdict and flash path.
     @StateObject private var catalog = FirmwareCatalogSession()
 
+    // The screen scrolls. It was a bare VStack, and on a 402 x 874 pt phone
+    // (iPhone 17) it stops fitting once a file is picked and a flash runs.
+    // SwiftUI then squeezed it instead: the Device box slid under the nav bar,
+    // Cancel and Try again fell off the bottom of the screen, and the rollback
+    // and failure messages were cut to one line (2026-12-04).
     var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                content
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // A result block is taller than the Flash button it replaces, so
+            // each new phase scrolls its status into view. Keyed on the phase,
+            // not the state: the upload's byte count changes on every chunk,
+            // and following it would drag the screen down while the user
+            // reads the image details above.
+            .onChange(of: statusPhase) { phase in
+                guard phase != .idle else { return }
+                withAnimation { proxy.scrollTo(Self.statusAnchor, anchor: .bottom) }
+            }
+        }
+        .navigationTitle("Firmware update")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(
+            isPresented: $showingFilePicker,
+            allowedContentTypes: [.data, UTType(filenameExtension: "bin") ?? .data],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFileImport(result)
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
 
             // ----- Current device state -----
@@ -138,22 +171,31 @@ private struct FirmwareUpdateContent: View {
 
             // ----- Action / status block -----
             statusBlock
-
-            Spacer(minLength: 0)
-        }
-        .padding()
-        .navigationTitle("Firmware update")
-        .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(
-            isPresented: $showingFilePicker,
-            allowedContentTypes: [.data, UTType(filenameExtension: "bin") ?? .data],
-            allowsMultipleSelection: false
-        ) { result in
-            handleFileImport(result)
+                .id(Self.statusAnchor)
         }
     }
 
     // MARK: - Action / status
+
+    private static let statusAnchor = "status"
+
+    /// `session.state` without its payload: which status block is showing.
+    private enum StatusPhase: Equatable {
+        case idle, loading, uploading, verifying, rebooting, verified, rollbackDetected, failed
+    }
+
+    private var statusPhase: StatusPhase {
+        switch session.state {
+        case .idle:             return .idle
+        case .loading:          return .loading
+        case .uploading:        return .uploading
+        case .verifying:        return .verifying
+        case .rebooting:        return .rebooting
+        case .verified:         return .verified
+        case .rollbackDetected: return .rollbackDetected
+        case .failed:           return .failed
+        }
+    }
 
     @ViewBuilder
     private var statusBlock: some View {
@@ -186,15 +228,20 @@ private struct FirmwareUpdateContent: View {
             }
 
         case .rebooting:
-            VStack(alignment: .leading, spacing: 8) {
+            // Spinner beside the text, not ProgressView("…"): inside the
+            // ScrollView the labelled form dropped this label (it is too long
+            // for one line on a 402 pt phone) and showed a bare spinner.
+            HStack(alignment: .top, spacing: 8) {
+                ProgressView()
                 // #1337: an FC relay never drops this link — the peer is the
                 // out computer, which stays up while the FC reboots behind it.
                 // Promising a reconnect there misdescribes the wait.
-                ProgressView(
-                    session.targetIsFC
-                        ? "Flight computer rebooting — waiting for it to report in…"
-                        : "Device rebooting — waiting for reconnect (60 s)…"
-                )
+                Text(session.targetIsFC
+                     ? "Flight computer rebooting — waiting for it to report in…"
+                     : "Device rebooting — waiting for reconnect (60 s)…")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
         case .verified(let newVersion):

@@ -573,7 +573,7 @@ struct FlightScene3DView: UIViewRepresentable {
 
 struct FlightTrajectoryView: View {
     let flight: CachedFlight
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var trackPoints: [TrackPoint] = []
     @State private var launchPoint: TrackPoint?

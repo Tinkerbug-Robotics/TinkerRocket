@@ -1,10 +1,11 @@
 """The out computer's two partition tables, and the switches that pick the 4 MB one.
 
-Every out computer boots from at least 8 MB of flash except the Tinker-Beetle V2's (-DTR_BOARD_M2=1): its
-ESP32-S3FH4R2 carries 4 MB in the package. An image that declares more flash than the part has stops in the bootloader,
-before any firmware runs, so that board gets partitions_4mb.csv and a 4 MB declaration from sdkconfig.defaults.flash4mb.
-No CI job builds an M2 image yet (the board is not ordered), so nothing else would notice a table that overlaps, runs
-past 4 MB, or is never selected. These tests read the sources and check each piece.
+Every out computer boots from at least 8 MB of flash except the Tinker-Beetle V2's (-DTR_BOARD_M2=1, and its V3) and
+the Tinker-Mantis V11's (-DTR_BOARD_V10=1 -DTR_MANTIS_V11=1, #1595): their ESP32-S3FH4R2 carries 4 MB in the package.
+An image that declares more flash than the part has stops in the bootloader, before any firmware runs, so those builds
+get partitions_4mb.csv and a 4 MB declaration from sdkconfig.defaults.flash4mb. None of those boards has flown, so
+nothing else would notice a table that overlaps, runs past 4 MB, or is never selected. These tests read the sources
+and check each piece. The Mantis V9 and V10 must keep the 8 MB table: their out computers boot from a 16 MB U13.
 """
 import csv
 import os
@@ -101,16 +102,22 @@ def test_the_overlay_declares_4mb_and_names_the_table():
     assert lines == ["CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y", 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb.csv"']
 
 
-def test_only_the_beetle_v2_build_takes_the_overlay_and_takes_it_last():
+def test_only_the_beetle_and_mantis_v11_builds_take_the_overlay_and_take_it_last():
     src = read(OC_CMAKE)
-    assert src.count("sdkconfig.defaults.flash4mb\")") == 1
     append = 'list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.flash4mb")'
-    assert append in src
-    # inside the M2 branch of the overlay block, after the list is set: the last file wins
+    assert src.count("sdkconfig.defaults.flash4mb\")") == 2
+    assert src.count(append) == 2
+    # one in the M2 branch and one in the V10 + TR_MANTIS_V11 branch of the overlay block, each after the list is
+    # set (the last file wins), and none in the plain V10 branch or the V9 branch after it
+    base = src.index('set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.defaults.v9")')
     m2 = src.index("    if(TR_BOARD_M2)\n        message(STATUS \"out_computer: sdkconfig overlay sdkconfig.defaults.v9")
-    nxt = src.index("    elseif(TR_BOARD_V10)", m2)
-    assert m2 < src.index(append) < nxt
-    assert src.index('set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.defaults.v9")') < src.index(append)
+    v11 = src.index("    elseif(TR_BOARD_V10 AND TR_MANTIS_V11)", m2)
+    v10 = src.index("    elseif(TR_BOARD_V10)", v11)
+    done = src.index("endif()", src.index("    else()", v10))
+    first = src.index(append)
+    second = src.index(append, first + 1)
+    assert base < m2 < first < v11 < second < v10
+    assert append not in src[v10:done], "the V10 (and the V9 below it) must keep the 8 MB table"
     # and the generated config stays per build dir, or another board's build could inherit the 4 MB table
     assert 'set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")' in src
 
@@ -120,3 +127,18 @@ def test_an_m2_image_that_does_not_declare_4mb_does_not_compile():
     guard = re.search(r"^#if defined\(ESP_PLATFORM\) && TR_BOARD_M2 && !defined\(CONFIG_ESPTOOLPY_FLASHSIZE_4MB\)\n#error ",
                       src, re.M)
     assert guard, "the boot-flash guard for TR_BOARD_M2 is gone from out_computer/main/main.cpp"
+
+
+def test_a_mantis_v11_image_that_does_not_declare_4mb_does_not_compile():
+    src = read(MAIN_CPP)
+    guard = re.search(r"^#if defined\(ESP_PLATFORM\) && TR_MANTIS_V11 && !defined\(CONFIG_ESPTOOLPY_FLASHSIZE_4MB\)\n#error ",
+                      src, re.M)
+    assert guard, "the boot-flash guard for TR_MANTIS_V11 is gone from out_computer/main/main.cpp"
+
+
+def test_the_v11_suffix_is_its_own():
+    # -v11 before -v10 in the chain: a V11 build has TR_BOARD_V10 set too
+    src = read(os.path.join(OC, "CMakeLists.txt"))
+    v11 = src.index('elseif(TR_BOARD_V10 AND TR_MANTIS_V11)\n    set(TR_BOARD_SUFFIX "-v11")')
+    v10 = src.index('elseif(TR_BOARD_V10)\n    set(TR_BOARD_SUFFIX "-v10")')
+    assert v11 < v10

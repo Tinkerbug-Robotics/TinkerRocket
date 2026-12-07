@@ -57,6 +57,12 @@ _DECODED_ELSEWHERE = {
         "decoded, and every trip is reported in the Vehicle Health section; "
         "discrete events on the out computer's clock, so there is no channel "
         "to plot on the flight's time axis",
+    # #1409: 1 Hz and on a change, stamped on the OC clock.
+    "SupplyStatus":
+        "decoded, and the supply lines, the hold-up cap and the run before a "
+        "reset are reported in the Vehicle Health section; on the out "
+        "computer's clock, so there is no channel to plot on the flight's "
+        "time axis",
 }
 
 
@@ -1587,8 +1593,10 @@ _P(
     kind=KIND_ENUM,
     note=
         "Wire version of the snapshot struct: 2 four-channel pyro, 3 adds the board-to-rocket "
-        "orientation, 4 adds the sim_flight flag. All three are 224 bytes — later versions reclaimed "
-        "padding, so the version gates MEANING, not layout.",
+        "orientation, 4 adds the sim_flight flag, 5 puts the flight maxima (and, on the raw-GNSS "
+        "filter's images, the geoid separation) where the Euler angles were, 6 makes the height the "
+        "raw-GNSS filter's above the ellipsoid on its images. All are 224 bytes — later versions "
+        "reclaimed padding, so the version gates MEANING, not layout.",
     caution=
         "A constant per flight, so it plots as a flat line; it is here to explain why b2r_* and "
         "sim_flight are empty on an older log, not to be plotted.",
@@ -1622,9 +1630,12 @@ _P(
         "the apogee vote, at this frame (GnssAscentGate); horizontal GNSS is always fused. From "
         "launch it is held_out; after burnout it is admitted once its altitude has agreed with "
         "the barometer for a second (admitted_baro_agreed), with the filter's own IMU-carried "
-        "altitude when the barometer could not vouch (admitted_filter_agreed), or at once when "
-        "the barometer was judged stuck (admitted_baro_stuck). The receiver's own filter lags or "
-        "collapses in the vertical under boost while still flagging its fixes valid.",
+        "altitude when the barometer could not vouch (admitted_filter_agreed), or, where the "
+        "raw-GNSS filter navigates, with the IMU's own height (admitted_imu_agreed). It is "
+        "admitted at once when the barometer was judged stuck (admitted_baro_stuck), lost to "
+        "altitude above about 10.4 km (admitted_above_baro), or dead with the IMU height failed "
+        "too (admitted_no_reference). The receiver's own filter lags or collapses in the "
+        "vertical under boost while still flagging its fixes valid.",
     caution=
         "None on every log from firmware before the gate — that byte was padding, and those "
         "flights fused GNSS from launch. Snapshots start at launch, so there is never a pad row.",

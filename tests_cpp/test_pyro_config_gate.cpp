@@ -88,11 +88,21 @@ TEST(PyroTriggerRc, ANonFiniteValueIsRefusedInEitherMode)
             EXPECT_EQ(pyroTriggerRc(mode, v), PYRO_CFG_REJ_VALUE) << int(mode) << " " << v;
 }
 
-TEST(PyroTriggerRc, AModeOtherThanZeroOrOneIsRefusedWhateverTheValue)
+TEST(PyroTriggerRc, AModeOtherThanZeroToThreeIsRefusedWhateverTheValue)
 {
-    for (int mode = 2; mode <= 255; ++mode)
+    // 2 and 3 are the ascent modes (staging, air start), checked in
+    // test_pyro_ascent_policy.cpp.
+    for (int mode = 4; mode <= 255; ++mode)
         for (float v : {0.0f, 1.0f, 150.0f, kNaN})
-            ASSERT_EQ(pyroTriggerRc((uint8_t)mode, v), PYRO_CFG_REJ_MODE) << mode << " " << v;
+            for (uint8_t tilt : {(uint8_t)0, (uint8_t)20})
+                ASSERT_EQ(pyroTriggerRc((uint8_t)mode, v, tilt), PYRO_CFG_REJ_MODE) << mode << " " << v;
+}
+
+TEST(PyroTriggerRc, AnAscentModeWithNoTiltLockoutIsRefused)
+{
+    // A caller with no ascent settings (the 24-byte config alone).
+    for (uint8_t mode : {(uint8_t)PYRO_TRIGGER_TIME_AFTER_LAUNCH, (uint8_t)PYRO_TRIGGER_TIME_AFTER_BURNOUT})
+        EXPECT_EQ(pyroTriggerRc(mode, 1.0f), PYRO_CFG_REJ_TILT) << int(mode);
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +175,9 @@ TEST(PyroConfigCheck, TheIssuesConfigsAreRefused)
         { "NaN delay", 1, kTime, kNaN, PYRO_CFG_REJ_VALUE },
         { "NaN altitude", 2, kAlt, kNaN, PYRO_CFG_REJ_VALUE },
         // a corrupted record or another client
-        { "mode 2", 2, 2, 150.0f, PYRO_CFG_REJ_MODE },
+        { "mode 4", 2, 4, 150.0f, PYRO_CFG_REJ_MODE },
+        // an ascent mode in the 24-byte config alone: no tilt lockout
+        { "mode 2 with no tilt", 2, 2, 1.0f, PYRO_CFG_REJ_TILT },
     };
     for (const Case& k : cases)
     {

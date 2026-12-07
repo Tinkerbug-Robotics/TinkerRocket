@@ -27755,12 +27755,12 @@
 			)
 		)
 	)
-	(footprint "Footprints:IND_SRP4020FA-2R2M"
+	(footprint "Footprints:IND_XRIM404020S2R2MGCA"
 		(layer "F.Cu")
 		(uuid "7ed54ef4-6a9f-4807-bdd4-3ecd93080783")
 		(at 91.09 147.245 -90)
-		(descr "Bourns SRP4020FA shielded power inductor, 4.1x4.1x1.9mm, bottom terminals 0.88x3.4mm with a 1.6mm gap; land per the Bourns SRP4020FA datasheet Recommended Layout: pads 1.4x3.4mm, 3.8mm overall (1.0mm gap). Coilcraft XGL4020/XFL4020 terminals (0.82x3.25mm, 1.57mm gap) also sit fully on these pads")
-		(tags "inductor SRP4020FA Bourns")
+		(descr "XR (Dongguan Xiangru) XRIM404020S2R2MGCA molded metal-powder power inductor, 4.1x4.1x2.0mm max; bottom terminals 1.4mm deep across the full 4.1mm width, 1.3mm gap. Land: pads 1.5x3.4mm, 4.1mm overall (1.1mm gap), the XR datasheet Recommend Land Pattern in length (A 4.10, B 1.10) but 3.4mm tall instead of its 4.1mm, the Bourns SRP4020FA land height, which is all the Beetle routing next to L11 allows. The XR terminals are on copper over their full length and 3.4 of their 4.1mm width; Bourns SRP4020FA terminals (0.88x3.4mm, 1.6mm gap) sit fully on these pads")
+		(tags "inductor XRIM404020 molded 4040 SRP4020FA")
 		(property "Reference" "L11"
 			(at 0 -2.9 90)
 			(layer "F.SilkS")
@@ -27796,7 +27796,7 @@
 				)
 			)
 		)
-		(property "Description" "Isat >= 4 A class"
+		(property "Description" "Isat >= 4 A class, metal-powder core; the Bourns SRP4020FA-2R2M also fits this land"
 			(at 0 0 270)
 			(layer "F.Fab")
 			(hide yes)
@@ -27807,7 +27807,7 @@
 				)
 			)
 		)
-		(property "MPN" "SRP4020FA-2R2M"
+		(property "MPN" "XRIM404020S2R2MGCA"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -27819,7 +27819,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Bourns"
+		(property "Mfr" "XR (Xiangru)"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -27914,23 +27914,23 @@
 			(uuid "d68b34a7-eb1a-4fe5-9174-b78688d10186")
 		)
 		(pad "1" smd rect
-			(at -1.2 0 270)
-			(size 1.4 3.4)
+			(at -1.3 0 270)
+			(size 1.5 3.4)
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(net "SCAP_SW")
 			(pintype "passive")
 			(uuid "3886a583-0861-4e9f-bba9-e2cb0306e0e7")
 		)
 		(pad "2" smd rect
-			(at 1.2 0 270)
-			(size 1.4 3.4)
+			(at 1.3 0 270)
+			(size 1.5 3.4)
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(net "V_SCAP")
 			(pintype "passive")
 			(uuid "b89f0595-e4a2-4e44-a411-2b6db96677a2")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/../3dmodels/IND_SRP4020FA-2R2M.step"
+		(model "${KIPRJMOD}/../3dmodels/IND_XRIM404020S2R2MGCA.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -42891,7 +42891,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -42904,7 +42904,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")

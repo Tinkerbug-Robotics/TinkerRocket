@@ -5,8 +5,10 @@ touched it: after a sim that reached its launch the average stayed frozen on the
 calibration or a reboot. The rule is pad_average.h's (PadAvg: the freeze records whose launch it was, and simReset()
 opens a sim's and restarts any other: a real flight's, a restored flight's, a rig replay's; host-tested in
 tests_cpp/test_pad_average.cpp). These tests check that main.cpp keeps the average only in that header's State,
-freezes it through freezeAtLaunch() with the add site's own flags at the launch and at an in-flight reboot's restore,
-and calls simReset() from the sim reset. main.cpp is not host-built, so they read the source.
+freezes it through freezeAtLaunch() with the add site's own flags and the time at the launch and at an in-flight
+reboot's restore, and calls simReset() from the sim reset. The average is a rolling window (the fixes 10 s to 2 min
+old), read at the time it is read and never restarted by a gyro calibration. main.cpp is not host-built, so they read
+the source.
 """
 import os
 import re
@@ -50,9 +52,17 @@ def test_the_average_is_pad_average_hs_state_and_only_its_functions_change_it():
     # nothing in main.cpp writes a field of it, or the whole of it
     writes = re.findall(r"pad_avg\s*(?:\.\s*\w+(?:\[[^\]]*\])?\s*)?(?:[+\-*/]?=(?!=)|\+\+|--)", src)
     assert writes == [], writes
-    assert block_after(src, "static void padAverageRestart() {") == "{ PadAvg::restart(pad_avg); }"
-    assert block_after(src, "static bool padAverageLla(double lla[3], float* scatter_m, uint32_t* span_ms) {") == \
-        "{ return PadAvg::lla(pad_avg, lla, scatter_m, span_ms); }"
+    assert block_after(src, "static inline bool padAverageLla(uint32_t now_ms, double lla[3], float* scatter_m, "
+                            "uint32_t* span_ms) {") == \
+        "{ return PadAvg::lla(pad_avg, now_ms, lla, scatter_m, span_ms); }"
+
+
+def test_the_status_reads_the_window_as_of_now():
+    """The 0xD0 status's pad fields: the fixes 10 s to 2 min old at this pass, or as at the freeze once frozen."""
+    src = code()
+    status = block_after(src, "static void publishPadCalStatus(uint32_t now_ms) {")
+    assert status.count("if (PadAvg::window(pad_avg, now_ms, w))") == 1
+    assert src.count("PadAvg::window(") == 1
 
 
 def test_a_fix_is_added_on_the_ellipsoid_through_the_header_and_only_while_open():
@@ -73,7 +83,7 @@ def test_the_add_site_and_the_launch_read_the_same_flags():
            "padAverageAdd(ekf_gnss.lat_rad, ekf_gnss.lon_rad, ekf_gnss.alt_m, now_ms); }"
     assert src.count(site) == 1
     assert src.count("padAverageAdd(") == 2, "the definition and the one add site"
-    freeze = "PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(" + FLAGS + "));"
+    freeze = "PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(" + FLAGS + "), millis());"
     launch = block_after(src, "static void enterInflight(uint32_t now_ms, const char* from_state) {")
     assert launch.count(freeze) == 1
     assert src.count("PadAvg::freezeAtLaunch(") == 2, "the launch and the restore"
@@ -85,7 +95,7 @@ def test_a_flight_restored_after_a_reboot_is_frozen_as_at_its_launch():
     src = code()
     i = src.index('ESP_LOGW(TAG, "[RECOVERY] INFLIGHT REBOOT RECOVERY from %s", resetReasonStr(rst));')
     restore = src[i:src.index("launch_time_millis = RestoreClock::launchMs(", i)]
-    freeze = "PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(" + FLAGS + "));"
+    freeze = "PadAvg::freezeAtLaunch(pad_avg, PadAvg::launchKind(" + FLAGS + "), millis());"
     assert restore.count(freeze) == 1, restore[:400]
     assert restore.index("rocket_state = INFLIGHT;") < restore.index(freeze)
     # after the bench restore's latch, so a restored sim is a sim's
@@ -102,7 +112,12 @@ def test_the_sim_reset_opens_or_restarts_it():
         < reset.index("ekf_gnss_feed.reset();")
 
 
-def test_the_pad_calibration_still_restarts_it():
-    body = block_after(code(), "static void padCalStart(const PadCalConfigData& cfg) {")
-    assert "if (r != SensorCalStart::Refused) { padAverageRestart();" in body
-    assert code().count("padAverageRestart()") == 2, "the definition and padCalStart"
+def test_neither_the_gyro_calibration_nor_the_ionosphere_restarts_it():
+    """A rolling window forgets a move by itself; a calibration at home must not empty the pad's 2 minutes."""
+    src = code()
+    for head in ("static void padCalStart(const PadCalConfigData& cfg) {",
+                 "static void padCalOfferIono(const PadCalConfigData& cfg) {"):
+        body = block_after(src, head)
+        assert "pad_avg" not in body and "padAverage" not in body, body
+    assert "padAverageRestart" not in src
+    assert "PadAvg::restart(" not in src, "only simReset() restarts it"

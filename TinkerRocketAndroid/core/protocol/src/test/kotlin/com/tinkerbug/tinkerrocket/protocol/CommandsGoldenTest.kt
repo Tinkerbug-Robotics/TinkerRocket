@@ -64,7 +64,7 @@ class CommandsGoldenTest {
         "cmd31_rollctl_20.bin",
         "cmd31_rollctl_legacy_16.bin",
         "cmd33_camera_1.bin",
-        "cmd34_pyro_24.bin",
+        "cmd34_pyro_76.bin",
         "cmd40_setname.bin",
         "cmd41_setnid.bin",
         "cmd42_setrid.bin",
@@ -242,17 +242,126 @@ class CommandsGoldenTest {
     }
 
     @Test
-    fun `cmd34 pyro config`() {
-        val s = side("cmd34_pyro_24.bin")
+    fun `cmd34 pyro config 76 bytes`() {
+        val s = side("cmd34_pyro_76.bin")
         val channels = s["channels"]!!.jsonArray.map {
             val c = it.jsonObject
+            // Delay until: on where the fixture carries a predicted tilt. A
+            // channel with it off holds the profile defaults, which the frame
+            // must not carry (0 and 0).
+            val untilTilt = c.i("until_tilt_deg")
             PyroChannelConfig(
                 enabled = c.i("enabled") != 0,
                 mode = c.i("mode"),
                 value = c.f("value"),
+                maxTiltDeg = c.i("max_tilt_deg"),
+                maxTiltEverDeg = c.i("max_tilt_ever_deg"),
+                minHeightM = c.f("min_height_m"),
+                minClimbMps = c.f("min_climb_mps"),
+                untilTiltOn = untilTilt != 0,
+                untilTiltDeg = if (untilTilt != 0) untilTilt else PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+                untilMaxDelayS = if (untilTilt != 0) c.i("until_max_ms") / 1000f
+                                 else PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
             )
         }
-        assertMatchesFixture("cmd34_pyro_24.bin", Commands.pyroConfig(channels))
+        // The fixture: a recovery pair, then staging (time after burnout) and
+        // air start (time after launch) with their own ascent settings; the
+        // staging channel waits for a predicted tilt of 10, up to 10 s.
+        assertEquals(listOf(0, 1, 3, 2), channels.map { it.mode })
+        assertEquals(listOf(false, false, true, false), channels.map { it.untilTiltOn })
+        assertEquals(10, channels[2].untilTiltDeg)
+        assertEquals(10.0f, channels[2].untilMaxDelayS)
+        val built = Commands.pyroConfig(channels)
+        assertEquals(77, built.size, "PyroConfigFrame must be 1+76 bytes")
+        assertMatchesFixture("cmd34_pyro_76.bin", built)
+        // Behind the cmd byte, the 24-byte PyroConfigData, then one per
+        // channel of each: the tilts when it fires (payload offsets 24-27,
+        // frame 25-28) and since launch (payload 28-31, frame 29-32), u8 ...
+        assertEquals(listOf(20, 20, 25, 15), built.slice(25..28).map { it.toInt() and 0xFF })
+        assertEquals(listOf(60, 60, 60, 45), built.slice(29..32).map { it.toInt() and 0xFF })
+        // ... then the min heights (payload 32-47) and the min climb rates
+        // (payload 48-63), f32 little-endian.
+        fun f32At(payloadOffset: Int): Float {
+            val o = 1 + payloadOffset
+            val bits = (built[o].toInt() and 0xFF) or ((built[o + 1].toInt() and 0xFF) shl 8) or
+                ((built[o + 2].toInt() and 0xFF) shl 16) or ((built[o + 3].toInt() and 0xFF) shl 24)
+            return Float.fromBits(bits)
+        }
+        assertEquals(listOf(15f, 15f, 152.4f, 30.5f), (0..3).map { f32At(32 + 4 * it) })
+        assertEquals(listOf(15f, 15f, 45.72f, 20f), (0..3).map { f32At(48 + 4 * it) })
+        // ... then delay until: the predicted tilts (payload 64-67), u8, and
+        // the max delays (payload 68-75), u16 little-endian ms.
+        assertEquals(listOf(0, 0, 10, 0), built.slice(65..68).map { it.toInt() and 0xFF })
+        fun u16At(payloadOffset: Int): Int =
+            (built[1 + payloadOffset].toInt() and 0xFF) or ((built[2 + payloadOffset].toInt() and 0xFF) shl 8)
+        assertEquals(listOf(0, 0, 10000, 0), (0..3).map { u16At(68 + 2 * it) })
+        // And every one passes the rule the rocket applies.
+        assertNull(PyroTriggerRule.firstRefused(channels))
+    }
+
+    @Test
+    fun `cmd34 delay until goes out only for an ascent channel with it on`() {
+        fun until(built: ByteArray): List<Pair<Int, Int>> = (0..3).map { i ->
+            val tilt = built[65 + i].toInt() and 0xFF
+            val ms = (built[69 + 2 * i].toInt() and 0xFF) or ((built[70 + 2 * i].toInt() and 0xFF) shl 8)
+            tilt to ms
+        }
+        val built = Commands.pyroConfig(
+            listOf(
+                // On, time after launch: its own.
+                PyroChannelConfig(true, 2, 0.5f, untilTiltOn = true, untilTiltDeg = 12, untilMaxDelayS = 12.345f),
+                // Off: 0 and 0, whatever it holds.
+                PyroChannelConfig(true, 3, 1f, untilTiltOn = false, untilTiltDeg = 15, untilMaxDelayS = 20f),
+                // On, but a recovery channel: 0 and 0.
+                PyroChannelConfig(true, 0, 1f, untilTiltOn = true, untilTiltDeg = 15, untilMaxDelayS = 20f),
+                // On and disabled: sent as held (the rocket never reads it), 60 s at the top.
+                PyroChannelConfig(false, 3, 1f, untilTiltOn = true, untilTiltDeg = 7, untilMaxDelayS = 60f),
+            ),
+        )
+        assertEquals(77, built.size)
+        // 12.345 s is 12345 ms (0x3039), little-endian.
+        assertEquals(listOf(12 to 12345, 0 to 0, 0 to 0, 7 to 60000), until(built))
+        assertEquals(listOf(0x39, 0x30), built.slice(69..70).map { it.toInt() and 0xFF })
+        // A value no u8 / u16 holds (a disabled channel's, never checked) is
+        // clamped rather than wrapped, and a NaN max delay goes as 0.
+        val wide = Commands.pyroConfig(
+            listOf(
+                PyroChannelConfig(false, 2, 1f, untilTiltOn = true, untilTiltDeg = 300, untilMaxDelayS = 100f),
+                PyroChannelConfig(false, 3, 1f, untilTiltOn = true, untilTiltDeg = -1, untilMaxDelayS = -5f),
+                PyroChannelConfig(false, 2, 1f, untilTiltOn = true, untilTiltDeg = 10, untilMaxDelayS = Float.NaN),
+                PyroChannelConfig(false, 3, 1f),
+            ),
+        )
+        assertEquals(listOf(255 to 65535, 0 to 0, 10 to 0, 0 to 0), until(wide))
+    }
+
+    @Test
+    fun `cmd34 tilt limits clamp to the u8 rather than wrap`() {
+        val built = Commands.pyroConfig(
+            listOf(
+                PyroChannelConfig(false, 0, 1f, 300, 256), PyroChannelConfig(false, 0, 1f, -4, -1),
+                PyroChannelConfig(false, 0, 1f, 255, 90), PyroChannelConfig(false, 0, 1f, 0, 0),
+            ),
+        )
+        assertEquals(listOf(255, 0, 255, 0), built.slice(25..28).map { it.toInt() and 0xFF })
+        assertEquals(listOf(255, 0, 90, 0), built.slice(29..32).map { it.toInt() and 0xFF })
+    }
+
+    @Test
+    fun `cmd34 a channel built without its ascent settings carries the profile defaults`() {
+        val built = Commands.pyroConfig(List(4) { PyroChannelConfig(false, 0, 1f) })
+        assertEquals(77, built.size)
+        assertEquals(List(4) { 20 }, built.slice(25..28).map { it.toInt() and 0xFF })
+        assertEquals(List(4) { 60 }, built.slice(29..32).map { it.toInt() and 0xFF })
+        // 15.0f is 0x41700000: 00 00 70 41, for each of the eight floats.
+        val fifteen = listOf(0x00, 0x00, 0x70, 0x41)
+        assertEquals(List(8) { fifteen }.flatten(), built.slice(33..64).map { it.toInt() and 0xFF })
+        // Delay until is off by default: 0 and 0 for every channel.
+        assertEquals(List(12) { 0 }, built.drop(65).map { it.toInt() and 0xFF })
+        val ch = PyroChannelConfig(true, 3, 1f)
+        assertEquals(false, ch.untilTiltOn)
+        assertEquals(10, ch.untilTiltDeg)
+        assertEquals(10f, ch.untilMaxDelayS)
     }
 
     @Test
@@ -530,9 +639,26 @@ class CommandsGoldenTest {
     }
 
     @Test
+    fun `cmd84 carries cmd75's payload`() {
+        // The broadcast ionosphere on its own: the same PadCalConfigData the
+        // flight computer reads after IONO_SET_PENDING.
+        val s = side("cmd75_padcal_10.bin")
+        val iono = Klobuchar(
+            raw = s["iono"]!!.jsonArray.map { it.jsonPrimitive.int },
+            gpsDay = s.i("iono_gps_day"),
+        )
+        val built = Commands.ionosphere(iono)
+        assertEquals(84, built[0].toInt() and 0xFF)
+        assertContentEquals(
+            Commands.padCalibration(iono).copyOfRange(1, 11),
+            built.copyOfRange(1, built.size),
+        )
+    }
+
+    @Test
     fun `cmd75 without an ionosphere is ten zero bytes`() {
         // gps_day 0 is the firmware's "the app has none": it keeps any set it
-        // stored, and still runs the window and restarts the pad survey.
+        // stored, and still runs the window.
         assertEquals(listOf(75) + List(10) { 0 }, Commands.padCalibration(null).map { it.toInt() })
     }
 

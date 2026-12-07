@@ -22,7 +22,7 @@ Start-of-frame bytes from [`TR_I2C_Interface.h`](https://github.com/Tinkerbug-Ro
 
 ## FC ↔ OC message types
 
-122 codes. The dispatch on both ends is a flat first-match chain, so
+127 codes. The dispatch on both ends is a flat first-match chain, so
 two handlers sharing a value means the second is silently dead — which is why
 this list is CI-enforced for uniqueness.
 
@@ -72,7 +72,7 @@ this list is CI-enforced for uniqueness.
 | `0xCB` | `CAMERA_CONFIG_PENDING` | OC → FC |  |
 | `0xCC` | `CAMERA_CONFIG_MSG` | FC → OC |  |
 | `0xCD` | `PYRO_CONFIG_PENDING` | OC → FC |  |
-| `0xCE` | `PYRO_CONFIG_MSG` | FC → OC |  |
+| `0xCE` | `PYRO_CONFIG_MSG` | OC → FC | OC→FC: 76-byte PyroConfigFrame (PyroConfigData + ascent limits) |
 | `0xCF` | `PYRO_CONT_TEST` | — | momentary arm → read continuity → disarm |
 | `0xD0` | `PYRO_FIRE_TEST` | — | test-fire a pyro channel from app |
 | `0xD1` | `IIS2MDC_MSG` | FC → OC | new-PCB IIS2MDC magnetometer raw frame |
@@ -118,7 +118,7 @@ this list is CI-enforced for uniqueness.
 | `0xF4` | `I2C_TX_RESYNC` | — |  |
 | `0xF9` | `LORA_UPLINK_MSG` | OC → log | OC→self: 13-byte LoRaUplinkData, one per uplink decode, straight to the log |
 | `0xFA` | `FC_BOOT_STATUS_MSG` | FC → OC | FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only |
-| `0xFB` | `CONFIG_REPORT_MSG` | FC → OC | FC→OC: 209-byte ConfigReportData, everything the app's config |
+| `0xFB` | `CONFIG_REPORT_MSG` | FC → OC | FC→OC: 214-byte ConfigReportData, everything the app's config |
 | `0x90` | `GNSS_SAT_MSG` | FC → OC | FC→OC over I2S: GNSSSatData, per-satellite C/N0 at every GNSS |
 | `0x91` | `RECOVERY_END_PENDING` | OC → FC |  |
 | `0x93` | `ISM6_BATCH_MSG` | FC → OC | FC→OC over I2S: a count byte, then that many ISM6HG256Data records |
@@ -150,8 +150,13 @@ this list is CI-enforced for uniqueness.
 | `0x88` | `SDR_ALIGN_STATUS_MSG` | FC → OC | FC→OC over I2S: 111-byte SdrAlignStatusData, 1 Hz on the ground with the board on J1 |
 | `0x89` | `SDR_ALIGN_CMD_PENDING` | OC → FC | OC→FC: payload follows as SDR_ALIGN_CMD_MSG |
 | `0x8A` | `SDR_ALIGN_CMD_MSG` | OC → FC | OC→FC: 2-byte SdrAlignCmdData payload |
+| `0x8B` | `IONO_SET_PENDING` | OC → FC | OC→FC: PadCalConfigData follows as PAD_CAL_CONFIG_MSG |
+| `0x70` | `SUPPLY_STATUS_MSG` | OC → log | OC→self: 42-byte SupplyStatusData, 1 Hz and on a supply line change, straight to the log |
+| `0x71` | `PYRO_ASCENT_TRACE_MSG` | FC → OC | FC→OC over I2S: 46-byte PyroAscentTraceData, 10 Hz launch to apogee + each phase change |
+| `0x72` | `PYRO_ASCENT_SETTINGS_MSG` | FC → OC | FC→OC over I2S: 93-byte PyroAscentSettingsData, once at launch |
+| `0x73` | `PYRO_ASCENT_REPORT_MSG` | FC → OC | FC→OC over I2S: 49-byte PyroAscentReportData, with each config report |
 
-> 54 of these 122 codes carry no comment in the header,
+> 53 of these 127 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant
@@ -166,12 +171,14 @@ that changes size fails the build rather than corrupting a log silently.
 |--------|-------|
 | `FlightSnapshotData` | 224 |
 | `FlightSettingsData` | 223 |
-| `ConfigReportData` | 209 |
+| `ConfigReportData` | 214 |
 | `GNSSSatData` | 202 |
-| `PadContextNav` | 124 |
+| `PadContextNav` | 135 |
 | `AccelCalStatusFrame` | 114 |
 | `SdrAlignStatusData` | 111 |
+| `PyroAscentSettingsData` | 93 |
 | `RawGnssEkfData` | 90 |
+| `PyroConfigFrame` | 76 |
 | `RollProfileData` | 76 |
 | `RollProfileData` | 76 |
 | `AccelCalHighGStatus` | 74 |
@@ -184,12 +191,16 @@ that changes size fails the build rather than corrupting a log silently.
 | `NonSensorData` | 52 |
 | `NonSensorData` | 52 |
 | `HighGCalApplyData` | 49 |
+| `PyroAscentReportData` | 49 |
+| `PyroAscentLimitsData` | 48 |
+| `PyroAscentTraceData` | 46 |
 | `RawGnssAttData` | 46 |
 | `GuidanceConfigData` | 45 |
 | `GNSSData` | 42 |
 | `GNSSData` | 42 |
 | `OutStatusQueryData` | 42 |
 | `OutStatusQueryData` | 42 |
+| `SupplyStatusData` | 42 |
 | `PadContextCal` | 41 |
 | `AccelCalStatusData` | 40 |
 | `PadCalStatusData` | 40 |
@@ -239,6 +250,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `Vec3i16` | 6 |
 | `GnssRtcmHeader` | 5 |
 | `FcBootStatusData` | 4 |
+| `PyroAscentConfigData` | 4 |
 | `ServoReplayData` | 4 |
 | `i24le_t` | 3 |
 | `ImuRateConfigData` | 2 |
@@ -259,7 +271,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-64 commands.
+65 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -292,7 +304,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 31 |  | Roll control config (RollControlConfigData, 20 B): [use_angle_control:1][pad:1][roll_delay_ms:2]… |
 | 32 |  | Guidance enable/disable: [enabled:1] |
 | 33 |  | Camera type config: [camera_type:1] |
-| 34 |  | Pyro config: 4 × {enabled:1, mode:1, value:4f} = 24 bytes |
+| 34 |  | Pyro config: PyroConfigFrame = 4 × {enabled:1, mode:1, value:4f} (24 bytes), then the ascent channels' tilt… |
 | 35 |  | Pyro continuity test — 1 byte payload: channel (1..4) |
 | 36 |  | Pyro test fire — 1 byte payload: channel (1..4) |
 | 40 |  | Set unit name — payload is UTF-8 string, max 20 bytes |
@@ -326,6 +338,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 80 |  | The high-g's six-face alignment to the low-g: store and apply the fitted matrix and bias, or clear the matrix… |
 | 81 |  | GNSS antenna offset: [known:1][x_mm:2][y_mm:2][z_mm:2], LE — the antenna's phase centre from the FC's IMU in… |
 | 83 |  | The gnss-sdr-dev board's IMU on its flight board: save, clear or restart its mounting, or ask for its report… |
+| 84 |  | The broadcast ionosphere on its own: [iono i8 x8][gps_day u16 LE], laid out as command 75 carries it. The app… |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no
@@ -420,6 +433,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_CMD_CHANNEL_SET` | `0x0F` (15) | uplink cmd: rendezvous + mask |
 | `LORA_CMD_HEARTBEAT` | `0xFE` (254) |  |
 | `LORA_CMD_HOP_PAUSE` | `0x10` (16) | uplink cmd: park on lora_freq_mhz for N ms (#90) |
+| `LORA_CMD_RECONFIGURE` | `0x0A` (10) |  |
 | `LORA_CMD_SET_HOP_DISABLED` | `0x11` (17) | uplink cmd: 1 byte payload, 0=hopping enabled (default), 1=disabled (fixed-frequency mode for diagnostics,… |
 | `LORA_CMD_SET_TX_DISABLED` | `0x44` (68) | uplink + rocket BLE cmd: 1 byte payload, 1 = "LoRa off" (mute every transmit, keep listening), 0 =… |
 | `LORA_CMD_TX_SLOT_ADJUST` | `0x52` (82) | uplink: [ref_seq u16][delta_ms i16]; delta INT16_MIN = release |

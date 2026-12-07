@@ -158,6 +158,39 @@ target_include_directories(test_servo_config_gate PRIVATE
 target_link_libraries(test_servo_config_gate GTest::gtest_main)
 gtest_discover_tests(test_servo_config_gate)
 
+# ---------- test_pid_config_gate ----------
+# #1727: PidConfigGate.h is header-only and shared by BOTH computers (the FC
+# applies and saves the roll PID config, the OC caches it for the readback);
+# these tests pin the rule both refuse by.
+add_executable(test_pid_config_gate test_pid_config_gate.cpp)
+target_include_directories(test_pid_config_gate PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_pid_config_gate GTest::gtest_main)
+gtest_discover_tests(test_pid_config_gate)
+
+# ---------- test_uplink_address_policy ----------
+# #1724: UplinkAddressPolicy.h is header-only and shared by the out computer
+# (which runs a pyro test only when the uplink names it) and the base station
+# (which never relays one to the broadcast id).
+add_executable(test_uplink_address_policy test_uplink_address_policy.cpp)
+target_include_directories(test_uplink_address_policy PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_uplink_address_policy GTest::gtest_main)
+gtest_discover_tests(test_uplink_address_policy)
+
+# ---------- test_roll_tuning_bounds ----------
+# #1727: the bounds the FC takes the roll and guidance tuning values within,
+# from the config frames and the boot's NVS load alike
+# (flight_computer/main/roll_tuning_bounds.h, pure).
+add_executable(test_roll_tuning_bounds test_roll_tuning_bounds.cpp)
+target_include_directories(test_roll_tuning_bounds PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+)
+target_link_libraries(test_roll_tuning_bounds GTest::gtest_main)
+gtest_discover_tests(test_roll_tuning_bounds)
+
 # ---------- test_rocket_computer_types ----------
 add_executable(test_rocket_computer_types test_rocket_computer_types.cpp)
 target_include_directories(test_rocket_computer_types PRIVATE
@@ -751,6 +784,17 @@ target_include_directories(test_lora_band_policy PRIVATE
 )
 target_link_libraries(test_lora_band_policy GTest::gtest_main)
 gtest_discover_tests(test_lora_band_policy)
+
+# ---------- test_lora_rendezvous_policy ----------
+# Fixed Channel after a one-sided restart: when the base station looks for a
+# restarted rocket on rendezvous, and when a rocket stays there. Header-only.
+add_executable(test_lora_rendezvous_policy test_lora_rendezvous_policy.cpp)
+target_include_directories(test_lora_rendezvous_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_rendezvous_policy GTest::gtest_main)
+gtest_discover_tests(test_lora_rendezvous_policy)
 
 # ---------- test_lora_modulation_policy (#1128) ----------
 # The LLCC68's SF-window-follows-bandwidth rule, which is what makes the order
@@ -1371,8 +1415,10 @@ gtest_discover_tests(test_dedup_reboot_policy)
 # collapses a re-pushed command onto the queued one so a settings slider can't
 # flood it; that is wrong for PYRO_CONT_TEST / PYRO_FIRE_TEST, whose payload is
 # a channel byte, so two channels merged and the earlier test was lost with no
-# ack to report it. cmd_queue_dedupe_policy.h is pure apart from the shared
-# command-id constants.
+# ack to report it. #1708: the two halves of an on/off setting (roll control,
+# gain schedule, guidance, camera) are one operation, so the FC gets the last
+# tap. cmd_queue_dedupe_policy.h is pure apart from the shared command-id
+# constants.
 add_executable(test_cmd_queue_dedupe_policy test_cmd_queue_dedupe_policy.cpp)
 target_include_directories(test_cmd_queue_dedupe_policy PRIVATE
     ${SHIM_DIR}
@@ -1381,6 +1427,21 @@ target_include_directories(test_cmd_queue_dedupe_policy PRIVATE
 )
 target_link_libraries(test_cmd_queue_dedupe_policy GTest::gtest_main)
 gtest_discover_tests(test_cmd_queue_dedupe_policy)
+
+# ---------- test_roll_readback_policy ----------
+# #1708: which copy of roll control ("sen") and the gain schedule ("gs") the
+# OC's config readback serves -- the FC's own from its config report once
+# nothing the OC staged for the setting is still on its way, the OC's cache
+# otherwise (out_computer/main/roll_readback_policy.h, pure; the test takes the
+# command ids and report bits from RocketComputerTypes.h).
+add_executable(test_roll_readback_policy test_roll_readback_policy.cpp)
+target_include_directories(test_roll_readback_policy PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_roll_readback_policy GTest::gtest_main)
+gtest_discover_tests(test_roll_readback_policy)
 
 # ---------- test_cmd_queue_session_policy (#1105) ----------
 # The OC relay queue and its serving slot outlive the FC, and the slot advances
@@ -1654,6 +1715,24 @@ target_include_directories(test_runcam_probe_policy PRIVATE
 target_link_libraries(test_runcam_probe_policy GTest::gtest_main)
 gtest_discover_tests(test_runcam_probe_policy)
 
+# ---------- test_gopro_close_policy (2026-12-04) ----------
+# The GoPro's shutter presses closed on the camera rail's current: the start
+# never presses a camera that records on its own, the stop presses only a
+# recording one and keeps the gate up until it has stopped. Decisions,
+# properties, and an end-to-end model with the OC's verdict
+# (out_computer/main/cam_draw_policy.h). Built against the V10's config.h; the
+# FC's main dir comes first so "config.h" is the FC's, not the OC's.
+add_executable(test_gopro_close_policy test_gopro_close_policy.cpp)
+target_include_directories(test_gopro_close_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_compile_definitions(test_gopro_close_policy PRIVATE TR_BOARD_V10=1 TR_MAG_DRIVER_QMC5883P=1)
+target_link_libraries(test_gopro_close_policy GTest::gtest_main)
+gtest_discover_tests(test_gopro_close_policy)
+
 # ---------- test_rail_restore_policy (#825) ----------
 # OC boot rail re-assert decision: fault reset restores, the deliberate
 # power-off reboot stands down. Pure header in the OC project.
@@ -1740,6 +1819,16 @@ target_include_directories(test_inflight_refusal_policy PRIVATE
 target_link_libraries(test_inflight_refusal_policy GTest::gtest_main)
 gtest_discover_tests(test_inflight_refusal_policy)
 
+# ---------- test_restore_radio_defer_policy ----------
+# #1715: on a restore boot the OC brings its LoRa radio up after the FC is
+# heard, so the radio's probe cannot hold arm consent low.
+add_executable(test_restore_radio_defer_policy test_restore_radio_defer_policy.cpp)
+target_include_directories(test_restore_radio_defer_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_restore_radio_defer_policy GTest::gtest_main)
+gtest_discover_tests(test_restore_radio_defer_policy)
+
 # ---------- test_arm_consent_policy (#1168) ----------
 # When the OC raises OC_ARM_EN, its half of the Beetle's two-processor pyro
 # arm: a window around each staged PYRO_FIRE_TEST, and a REAL flight held
@@ -1803,7 +1892,10 @@ gtest_discover_tests(test_supply_status_policy)
 # trips and two channels firing together never do; the hold-off is pinned to
 # the FC's own PYRO_ARM_SETTLE_MS / PYRO_FIRE_DURATION_MS (pyro_timing_fc.cpp,
 # its own library because both projects have a config.h); a dead INA230 never
-# holds consent low; SOL owns the alert pin while consent is up (#1409).
+# holds consent low; SOL owns the alert pin while consent is up (#1409). Since
+# 2026-12-02 it also trips on sustained current (18 A x 2 or 11 A x 5 polls),
+# except during an air start or staging pulse, and the FC's PYRO_PULSE_GAP_MS
+# is pinned to outlast the hold-off.
 add_library(pyro_timing_fc STATIC pyro_timing_fc.cpp)
 target_include_directories(pyro_timing_fc PRIVATE
     ${SHIM_DIR}
@@ -1818,6 +1910,21 @@ target_include_directories(test_pyro_fault_trip_policy PRIVATE
 )
 target_link_libraries(test_pyro_fault_trip_policy pyro_timing_fc GTest::gtest_main)
 gtest_discover_tests(test_pyro_fault_trip_policy)
+
+# ---------- test_pyro_sequence_policy (Beetle V3 U9 latch, 2026-12-02) ----------
+# One group at a time: a deployment channel alone, the ascent channels met on
+# one pass together (an air start is never staggered). A queued group starts
+# its settle only when no channel is in its settle or pulse and
+# PYRO_PULSE_GAP_MS after the last pulse ended. Load-bearing rows: a group's
+# FIREs rise and fall on the same pass, two groups' FIREs are never high
+# together, ARM up before every FIRE and down only after it, nothing queued is
+# dropped, a lone group is not delayed. Run on the FC's own timing.
+add_executable(test_pyro_sequence_policy test_pyro_sequence_policy.cpp)
+target_include_directories(test_pyro_sequence_policy PRIVATE
+    ${LIB_DIR}/../projects/flight_computer/main
+)
+target_link_libraries(test_pyro_sequence_policy pyro_timing_fc GTest::gtest_main)
+gtest_discover_tests(test_pyro_sequence_policy)
 
 # ---------- test_pyro_restore_policy (#1760) ----------
 # A channel that had started to fire when the FC reset is spent: the snapshot
@@ -2092,6 +2199,18 @@ target_include_directories(test_oc_board_map_M3 PRIVATE
 )
 target_link_libraries(test_oc_board_map_M3 GTest::gtest_main)
 gtest_discover_tests(test_oc_board_map_M3 TEST_PREFIX "M3.")
+# The Tinker-Mantis V11 (#1595): the V10 map with TR_MANTIS_V11, whose INA230
+# ALERT drives the hardware arm trip and still reaches GPIO18. The V10 build
+# above keeps pinning the V10's own words.
+add_executable(test_oc_board_map_V11 test_oc_board_map.cpp)
+target_compile_definitions(test_oc_board_map_V11 PRIVATE TR_BOARD_V10=1 TR_MANTIS_V11=1)
+target_include_directories(test_oc_board_map_V11 PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_oc_board_map_V11 GTest::gtest_main)
+gtest_discover_tests(test_oc_board_map_V11 TEST_PREFIX "V11.")
 
 # ---------- test_test_mode_gate_policy (#1137 item 5) ----------
 add_executable(test_test_mode_gate_policy test_test_mode_gate_policy.cpp)
@@ -2621,6 +2740,45 @@ target_include_directories(test_raw_gnss_shadow PRIVATE
 target_link_libraries(test_raw_gnss_shadow GTest::gtest_main)
 gtest_discover_tests(test_raw_gnss_shadow)
 
+# ---------- test_roll_through ----------
+# The roll through a railed gyro (TR_RawGnssShadow/RollThrough.h): the raw
+# filter's roll-through mode and its roll measurements (the magnetometer's
+# angle, the centripetal rate, the two-band carrier turn counter), the
+# centripetal's fit, the counter and the geometry-free carrier's track, and
+# the shadow flying a synthetic spin through the rail against the full hold.
+add_executable(test_roll_through test_roll_through.cpp
+    ${LIB_DIR}/TR_RawGnssShadow/RawGnssShadow.cpp
+    ${LIB_DIR}/TR_RawGnssShadow/RawGnssMeasStage.cpp
+    ${LIB_DIR}/TR_RawGnssShadow/PadSurvey.cpp
+    ${LIB_DIR}/TR_RawGnssShadow/SatJumpCheck.cpp
+    ${LIB_DIR}/TR_RawGnssShadow/FixCheck.cpp
+    ${LIB_DIR}/TR_RawGnssShadow/EphemerisFrames.cpp
+    ${LIB_DIR}/TR_RawGnssShadow/HeadingFit.cpp
+    ${LIB_DIR}/TR_RawGnssEKF/TR_RawGnssEKF.cpp
+    ${LIB_DIR}/TR_RawGnssEKF/TR_RawGnssCarrier.cpp
+    ${LIB_DIR}/TR_GNSSRaw/eph.c
+    ${LIB_DIR}/TR_GNSSRaw/atmo.c
+    ${LIB_DIR}/TR_GNSSRaw/RtcmEphemeris.cpp
+    ${LIB_DIR}/TR_GNSSRaw/EphemerisStore.cpp
+    ${LIB_DIR}/TR_GNSSRaw/RawMeasBuilder.cpp
+    ${LIB_DIR}/TR_GNSSRaw/RawMeasCarrier.cpp
+    ${LIB_DIR}/TR_GNSSRaw/RawMeasBuilderLite.cpp
+    ${LIB_DIR}/TR_GNSSReceiverLC86_Serial/Lc86Parser.cpp
+    ${LIB_DIR}/TR_GNSSReceiverLC86_Serial/Rtcm3Msm.cpp
+)
+target_include_directories(test_roll_through PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RawGnssShadow
+    ${LIB_DIR}/TR_RawGnssEKF
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+    ${LIB_DIR}/TR_GNSSReceiverLC86_Serial
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_roll_through GTest::gtest_main)
+gtest_discover_tests(test_roll_through)
+
 # ---------- test_receiver_profile ----------
 # The receiver profiles (#1600): TR_GNSSRaw/ReceiverProfile.h, and
 # TR_RawGnssShadow/ReceiverProfileApply.h putting one into the builder's, the
@@ -2711,6 +2869,18 @@ target_include_directories(test_pad_average PRIVATE
 )
 target_link_libraries(test_pad_average GTest::gtest_main)
 gtest_discover_tests(test_pad_average)
+
+# ---------- test_iono_offer_policy ----------
+# The broadcast ionosphere on its own (BLE 84 -> IONO_SET_PENDING): stored on
+# the ground, and only when newer than the set the flight computer holds
+# (flight_computer/main/iono_offer_policy.h).
+add_executable(test_iono_offer_policy test_iono_offer_policy.cpp)
+target_include_directories(test_iono_offer_policy PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # iono_offer_policy.h only
+)
+target_link_libraries(test_iono_offer_policy GTest::gtest_main)
+gtest_discover_tests(test_iono_offer_policy)
 
 # ---------- test_pad_datum_floor ----------
 # #834 item 4: when the pad datum may back the GNSS main-deploy backstop
@@ -3028,6 +3198,19 @@ target_include_directories(test_pyro_config_gate PRIVATE
 target_link_libraries(test_pyro_config_gate GTest::gtest_main)
 gtest_discover_tests(test_pyro_config_gate)
 
+# ---------- test_pyro_ascent_policy (staging / air start) ----------
+# When an ascent pyro channel (time after launch or after burnout) fires: its
+# delay, before apogee, never on a restored flight, the latched tilt lockout
+# and the hard height and climb floors; and the config check for those modes.
+# Pure headers in TR_RocketComputerTypes.
+add_executable(test_pyro_ascent_policy test_pyro_ascent_policy.cpp)
+target_include_directories(test_pyro_ascent_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_pyro_ascent_policy GTest::gtest_main)
+gtest_discover_tests(test_pyro_ascent_policy)
+
 # ---------- test_gnss_ascent_gate (owner's rule 2026-09-26) ----------
 # GNSS is held out of the EKF and the apogee vote from launch until, after
 # burnout, its altitude has agreed with the barometer (or, when the barometer
@@ -3120,6 +3303,14 @@ target_include_directories(test_modem_config_ack PRIVATE
     ${CMAKE_SOURCE_DIR}/../tinkerrocket-idf/components/TR_UART_Link)
 target_link_libraries(test_modem_config_ack GTest::gtest_main)
 gtest_discover_tests(test_modem_config_ack)
+
+# ---------- test_modem_status_watch (#1709) ----------
+add_executable(test_modem_status_watch test_modem_status_watch.cpp)
+target_include_directories(test_modem_status_watch PRIVATE
+    ${CMAKE_SOURCE_DIR}/../tinkerrocket-idf/components/TR_RadioLink
+    ${CMAKE_SOURCE_DIR}/../tinkerrocket-idf/components/TR_UART_Link)
+target_link_libraries(test_modem_status_watch GTest::gtest_main)
+gtest_discover_tests(test_modem_status_watch)
 
 # ---------- test_tx_frame_policy (#1152) ----------
 # Which TX_FRAMEs the modem accepts, and which rejections still owe the host a

@@ -156,6 +156,8 @@ Outcome fly(const Flight& f)
         ga.baro_agl_m = (float)baro_m;
         ga.baro_rate_mps = kc.d_alt_est_;
         ga.ekf_valid = false;
+        ga.imu_valid = f.inertial_healthy && !rebooted;   // InertialVertical, as main.cpp (#1707)
+        ga.imu_agl_m = (float)h;
         GnssAscentGate::step(gate, ga, gcfg);
         if (ms % 100 == 0) snap_code = GnssAscentGate::encode(gate);
 

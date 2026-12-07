@@ -22,8 +22,10 @@
 //  - An I2C bus: I2C_SCL on GPIO10 (pad 15), I2C_SDA on GPIO12 (pad 17), with
 //    5.11 k pull-ups to +3V3 (R63, R64). Its only device is U24, an INA230 on
 //    the cell (see below).
-// Unchanged from V1, pad for pad: every radio net, Volt_Read on GPIO1, USB on
-// GPIO19/20, the crystals, GPIO0/GPIO46 straps.
+//  - No cell divider: R44, R46 and C30 came off on 2026-12-02, so GPIO1
+//    (pad 6, V1's Volt_Read) is a no-connect. U24 reads the cell.
+// Unchanged from V1, pad for pad: every radio net, USB on GPIO19/20, the
+// crystals, GPIO0/GPIO46 straps.
 //
 // NOT YET RUN ON HARDWARE: no V2 board has been ordered or built. Every
 // constant below is a netlist fact; none is bench-proven.
@@ -101,15 +103,18 @@ struct board_pins
     // The address, shunt and current LSB are in config.h with the gauges'.
     static constexpr bool HAS_CELL_INA230 = true;
 
-    // --- Own-battery voltage sense (net Volt_Read) — unchanged from V4 ---
-    // Now the FALLBACK: used when the INA230 does not answer. BT2, a single
-    // 18650 charged by U5 BQ21040 (1S linear), so cells = 1.
-    // V_SWITCH -> R44 1M -> Volt_Read -> R46 1M -> GND, C30 100 nF at the pin.
-    // 12 dB for the same reason as V3: a full 4.2 V cell divides to 2.1 V,
-    // outside 6 dB's ~1.75 V calibrated range.
-    static constexpr int   BATT_VSENSE_GPIO     = 1;    // Volt_Read, ADC1_CH0
-    static constexpr float BATT_VSENSE_DIVIDER  = 2.0f; // R44 1M / R46 1M
-    static constexpr int   BATT_VSENSE_ATTEN_DB = 12;   // ADC_ATTEN_DB_12
+    // --- Own-battery voltage sense: none, the INA230 is the only source ---
+    // V1's divider (V_SWITCH -> R44 -> Volt_Read -> R46 -> GND, C30 at the
+    // pin) came off this board on 2026-12-02: U24 reads the same cell, and
+    // more exactly. BT2 is a single 18650 on U5 BQ21040 (1S linear).
+    // With no divider, the cases it used to cover report NO voltage (NaN,
+    // SoC NaN): the INA230 absent or misconfigured at boot, a failed read,
+    // and the ~2.25 s before its first averaging window completes.
+    // Declared as on the legacy gauged boards so the shared ADC path still
+    // compiles; -1 makes initAdcSense() skip it.
+    static constexpr int   BATT_VSENSE_GPIO     = -1;   // no divider (GPIO1 is a no-connect)
+    static constexpr float BATT_VSENSE_DIVIDER  = 1.0f;
+    static constexpr int   BATT_VSENSE_ATTEN_DB = 12;
 
     // --- Flight-pack charger and its dividers: not on this board ---
     static constexpr bool HAS_PACK_CHARGER = false;

@@ -19,7 +19,7 @@ struct SimulationView: View {
     @AppStorage("simBurnTimeSeconds") private var burnTimeSeconds: String = "1.5"
     @AppStorage("simDescentRateMps") private var descentRateMps: String = "5.0"
 
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     // Editable descent-rate text in the current display unit (m/s or ft/s).
     // The persisted store above stays canonical m/s; this is synced on appear
     // and whenever the unit system changes, and committed back on edit.

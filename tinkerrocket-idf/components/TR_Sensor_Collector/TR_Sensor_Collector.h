@@ -353,6 +353,7 @@ public:
     // receiver in use (TR_GNSSAuto), false or a no-op with another.
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
+    void setGNSSL5Carrier(bool on);   // the PX1105R's (the turn counter's L5-band carriers); a no-op with another
     bool getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
@@ -400,6 +401,7 @@ public:
     // for RawGnssMeasStage::addEphemeris. getGNSSEphemeris gives nothing here.
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
+    void setGNSSL5Carrier(bool on);   // the turn counter's L5-band carriers (TR_GNSSReceiverPX1105RSerial::setL5Carrier)
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
     bool getGNSSRawPairStats(TR_GNSSReceiverPX1105RSerial::RawPairStats& out) const;
@@ -495,6 +497,13 @@ public:
     // magnetometer gets one try, with no retry -- the flight resumes at once,
     // and no filter fuses the magnetometer in flight. Call before begin().
     void magOneTryThisBoot() { mag_one_try_ = true; }
+    // #1713: the ISM6HG256 (every board's IMU) did not read its ID, read a
+    // wrong one, or would not configure within its bounded bring-up: the boot
+    // went on with no IMU.
+    bool ism6hg256Missing() const { return ism6_missing_; }
+    // #1713: a flight in progress: the IMU's bring-up is tried for 100 ms,
+    // not about 2 s -- the flight resumes at once. Call before begin().
+    void imuQuickTryThisBoot() { imu_quick_try_ = true; }
 
     // Program IIS2MDC OFFSET_X/Y/Z hard-iron registers — or, behind the
     // QMC5883P seam, the driver's software offset: same raw-LSB units, same
@@ -612,6 +621,9 @@ private:
     bool mmc_missing_ = false;      // #1773: wanted, not brought up (mmc5983maMissing)
     bool mag_one_try_ = false;      // #1773: magOneTryThisBoot
     bool configureI2cMag();         // #1773: the I2C slot's part, false (and logged) if it will not configure
+    bool ism6_missing_ = false;     // #1713: wanted, not brought up (ism6hg256Missing)
+    bool imu_quick_try_ = false;    // #1713: imuQuickTryThisBoot
+    bool bringUpIsm6(uint8_t& whoami);   // #1713: one try at the IMU's ID and configuration, false (and logged)
     i2c_master_bus_handle_t iis2mdc_bus = nullptr;
     // True when iis2mdc_bus was supplied by the app (shared with other
     // devices) — the collector then must not create or delete it.

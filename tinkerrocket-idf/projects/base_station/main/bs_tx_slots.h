@@ -105,7 +105,7 @@ inline bool airtimeFits(uint8_t sf, float bw_khz, uint8_t cr)
 // keep[i] >= 0 is a slot to hold (assignment frozen in flight): those are
 // placed first, as they are; everyone else then claims a slot by the rule.
 // ---------------------------------------------------------------------------
-inline constexpr size_t kMaxRockets = 8;   // assignSlots capacity (the BS tracks 4)
+inline constexpr size_t kMaxRockets = 8;   // assignSlots capacity (the BS tracks 3)
 
 inline void assignSlots(const uint8_t* rids, const int8_t* keep, size_t n, int8_t* out)
 {

@@ -74,6 +74,7 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         sample_rates,
         vibration,
         stability,
+        staging,
         health,
         power,
         rocket_state,
@@ -115,6 +116,11 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         # step out of coast is the master flag latching.
         ("rocket_state",      rocket_state.analyze,      LEVEL_FLIGHT),
         ("stability",         stability.analyze,         LEVEL_FLIGHT),
+        # Straight after stability: the same tilt, as the board IMU read it for
+        # the staging and air-start channels, with the forecast "Delay until
+        # predicted tilt" fires on checked against it. The trace is logged on
+        # every flight, so this shows on any flight from firmware that logs it.
+        ("staging",           staging.analyze,           LEVEL_FLIGHT),
         # Only on a log with detailed GNSS data (a receiver's own measurement
         # epochs, or a satellite list): every satellite's C/N0 as a waterfall.
         # After the flight's own sections and before the record's health, since

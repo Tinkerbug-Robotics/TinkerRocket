@@ -559,7 +559,14 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   `lever_arm_b_m`) and spinning body (`sim_roll_*`, `sim_windup_k`) are the ones asked for (`--lever-arm`,
   `--lever-arm-b`; `--roll`, `--windup-k`, `--gyro-clip-dps`, `--gyro-scale-ppm`, `--roll-axis-tilt-deg`, as
   `sim_events.py` takes them); otherwise, or with `--force-events`, it is made again. A file is named by flight and
-  pattern alone, so give each roll profile its own `--events-dir` (its truth turns with it).
+  pattern alone, so give each roll profile its own `--events-dir` (its truth turns with it). The Earth's rotation
+  counts too (`META sim_earth_rate`, below): a file from before #1529 has none and is made again.
+- **The Earth's rotation on the simulated IMU (#1529).** The sim's 6-DOF flies a flat Earth that does not turn; a real
+  IMU on the same path also reads the Earth's rate (gyro) and the Coriolis force 2 W_ie x v (accelerometer), and the
+  raw filter takes both off (`--earth-rate`, above). `sim_events.py` puts them on the I rows by default (META
+  `sim_earth_rate 1`; a pickle whose sim already had them, cfg `imu_earth_rate`, is not given them twice), and
+  `sim_grid.py`'s events files with it. `sim_grid.py --earth-rate 0` flies the grid as before: the IMU without them
+  (`sim_events.py --earth-rate 0`) and the filter without the model (raw_replay `--earth-rate 0`).
 - **`sim_tables.py OUT [--against OTHER_OUT]`** writes `OUT/tables.md` and `OUT/verdict.json`: first what the runs
   assume (the guard's wiring, the 20 Hz fixes, the P1/G6 placeholders -- the 30 ms hand-over, the 500 Hz EKF
   tick, the 1 kHz loop, no epoch slicing without `--fc-unit-us` -- the port lags as a sensitivity sweep, and the
@@ -575,6 +582,11 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   (the antenna on the IMU against 0.3 m up the nose).
 - **`--reject-persist-rr N`** (an experiment on the filter's own parameter, after the profile): the Doppler's refusal
   count before a satellite is let back in (the mosaic profile's 30 epochs, 3 s at 10 Hz).
+- **`--rr-median-order 0`**: the epoch's satellites fused in the receiver's order, as before #1626 E2 (on by default:
+  the Dopplers nearest the epoch's median innovation first, `RawGnssEKF::orderRangeRates`). For a before-and-after.
+- **`--clock-recenter 0`**: the clock bias re-centered on the pseudoranges only past `clock_step_m` (1000 m), as before
+  #1626 E3 (on by default: also a common error the gate would refuse, the rows agreeing with each other). The
+  whole-millisecond branch's count and spread check and the drift step's Doppler lag stay. For a before-and-after.
 - **`--arm-args NAME=ARGS`** (repeatable): an arm of an experiment's own beside today's design -- the design flown
   with ARGS (raw_replay arguments) added, or, with NAME ending `_unaided`, its `--unaided` twin; name it in
   `--arms`. **`--rig-state FILE`**: no events file or run starts while FILE reads `active` (checked every 30 s),
@@ -795,7 +807,8 @@ python3 tools/raw_replay/extract.py --sdr OC_LOG run.events
 build/raw_replay_mosaic --in run.events --out run.csv --receiver sdr [--gnss-only-from-s X] [--cut-from-s X --cut-to-s Y]
 ```
 
-`extract.py --sdr` writes no S, A, P, F, V or K lines (a cold start on the pad from the board's own fix), each frame
+`extract.py --sdr` writes no S, A, P or V lines (a cold start on the pad from the board's own fix; the F and K lines
+ride along, but the replay places the board's epochs on a line it fits to their arrivals itself, as the driver did), each frame
 as an R line at its arrival, and every ephemeris the log carries once more at the start, marked preload (the board
 repeats each every 30 s; a log's first seconds would have none). Use `raw_replay_mosaic` (128 ephemerides, as the
 mosaic-only image).
@@ -811,8 +824,9 @@ clock steps go back into every pseudorange, phase and the time of week (its 4001
 a millisecond phase of their own). Since 2026-11-12 the replay runs the V10 image's own lines (`SdrRawFeed.h`, the
 driver's): each 4001's latch (its tag less its sub-ms shift; a record the board marks late left out) goes on the
 clock line (`GnssTimeSync`: the V1 board has no 1PPS), and each epoch handed over is placed on it at its tag,
-`--sdr-latency-ms` taken off as the board's output delay (uncalibrated: 0); until the line is valid (10 s of history)
-the epochs are untimed. Each fused epoch's Dopplers are the means of the board's ten epochs since the last
+`--sdr-latency-ms` taken off as the board's output delay (uncalibrated: 0); until the line is valid (4 s of history;
+`--line-min-span-s 10` places them as the images before #1626 T3 did) the epochs are untimed. Each fused epoch's
+Dopplers are the means of the board's ten epochs since the last
 (`SdrRawEpoch.h` SdrDopplerMean, the image's `applySdrFlightProfile`), taken 45 ms back; `--rr-pair-avg 0` flies
 each epoch's own. The board's first valid fix seeds the cold start (ellipsoidal height, no geoid).
 `--sdr-raw-steps` leaves the clock steps in, as an experiment. The board's GPS ionosphere (4001 sub-type 4, since
@@ -865,6 +879,13 @@ measurements or a barometer sample were fused within X s; 0 the old rule, from t
 `--gravity-wgs84 0|1` the raw filter's gravity (RawGnssEKFParams::gravity_wgs84). The image's IMU-free descent needs
 `--descent-imu-free 1` (or `--fw-defaults`) and, on an RF-rig events file, the V10's apogee call (`--apogee-call-s`,
 the rig run's console): without them the replay flies the IMU-coupled descent the image does not.
+
+`--earth-rate 0|1` models the Earth's rotation in the raw filter or not (RawGnssEKFParams::earth_rate, #1529: Coriolis
+and the transport rate in the velocity, the Earth's and the transport rate off the gyro). Every receiver's flight
+safeguards turn it on, so a `--receiver` replay has it unless told 0. A start from a log's own state (its S line)
+takes the Earth's rate out of the logged gyro bias where the log's filter did not model it: its pad context's
+`PCN_EARTH_RATE` flag says so, and a log without a pad context is taken to be from before; `--seed-wb-still 0|1`
+says it instead. A cold start's seed is a still gyro's mean, which always holds the rate.
 
 `--imu-tick-mean` gives each IMU tick the mean specific force over the tick before it, as the filter integrates a
 sample. Without it each tick carries its instant's, so each of a thrust curve's 0.1 s steps reaches the filter one
@@ -942,7 +963,10 @@ Beside it:
   (`scenarios/sim_<flight>_sensors.csv.gz`) as an events file on one MCU clock by GPS time (sim_events.py's I, B and
   M conventions; the frames' host stamps mapped to GPS time by the 0xE5s' lower envelope, plus `--latency-ms`, a
   stand-in for the receiver's and the UART's delay, replayed with `--px-latency-ms` at the same; raw_replay takes
-  these stamps as they are, not as frames' last bytes); `--static` for a still capture (a level, still IMU).
+  these stamps as they are, not as frames' last bytes); `--static` for a still capture (a level, still IMU). The
+  sensors CSV's flat Earth gets the Earth's rate and the Coriolis force on its IMU (#1529: `--earth-rate auto`, when
+  its header says "no earth rate", as `sim_flight_3d.py`'s does; a static capture when `--pad-lla` gives its
+  latitude; `add` or `none` decides instead; META `sim_earth_rate`).
 - `px_score.py`: the phases pad, boost, coast, apogee +-2 s and descent against the sim's truth (scorelib), for harness
   runs, a V9 rig run's on-board `[REPLAY-NAV]` (`--onboard NAME=fc_console.txt`) and the PX1105R's own fix
   (`--capture`).
@@ -1268,6 +1292,21 @@ harness for each log, its logs in `../replay/rf_oc/`), and the timing checks `ta
   the driver's own clock line (0x9D) and built by a `RawGnssMeasStage` at the filter's published position, as the GNSS
   task does; ephemerides from the pad context first, then the flight's own; the satellites the filter finds jumped go
   back to the stage.
+- The clock lines (K), as `extract.py` writes them (#1626 T9):
+  - Each is in force from its record's `time_us`, and the events sort by time, not by log order. The flight loop
+    takes up to 8 GNSS frames a pass before it drains the clock queue, and a backlog of frames waits for the link, so a
+    line can be logged after frames that arrived after it.
+  - A line's reference `mcu0_us` is `esp_timer`'s full 64 bits, while every record's `time_us` is its low 32. They part
+    by 2^32 us once the flight computer has been up 71.6 min, and a line that never restarted keeps the reference it
+    took at boot. So the K line carries `mcu0_us` moved onto the log's clock: the line's anchor (its newest second) is
+    within seconds of the record, which says how many wraps apart they are (`plot_flight_data_mini.gnss_clock_wraps`).
+    Without that, every epoch past the wrap would land 71.6 min away. Other tools compare a line with the log's stamps
+    through `gnss_clock_logged_us`.
+  - The pad context's line in force at launch (`PCX_CLOCK`) comes first where the log lost it. One is logged each time
+    the line moves, about once a second, and the log keeps 1.5-2 s before INFLIGHT, so every flight to 2026-11-21 held
+    it already (one or two lines before INFLIGHT); it is lost only where the line stopped moving for longer just before
+    launch. It goes in from its own time, or from just before the log's first IMU sample where it is older. Logs from
+    before it have no such record.
 - Epoch timing: each epoch reaches the filter when the on-board filter closed it (its logged age, less 20 ms for the
   slices before the close). The Beetle took 30-220 ms per epoch; handing them over as they arrived made them ~110 ms
   younger than on board.
@@ -1283,7 +1322,7 @@ harness for each log, its logs in `../replay/rf_oc/`), and the timing checks `ta
 
 - The epoch's work is done in one step, not a slice a step; the receiver's fix checks (FixCheck, report-only) are not
   fed; the pad survey's corrections are not restored (every rig run used the broadcast ionosphere).
-- Logs without a clock line use the first logged line for the epochs before it, or, with none at all, the frame's
+- Epochs before the first logged line use that line (or the pad context's, above), or, with none at all, the frame's
   arrival plus 25 ms (what the line sat at on r20-r25).
 
 ## How faithful it is

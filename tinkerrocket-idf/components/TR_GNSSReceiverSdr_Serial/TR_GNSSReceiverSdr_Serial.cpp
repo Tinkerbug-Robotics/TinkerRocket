@@ -246,11 +246,13 @@ void TR_GNSSReceiverSdrSerial::onFrame(const uint8_t* frame, size_t len, size_t 
             sdr_rtcm::TrFix f;
             if (sdr_rtcm::decodeTrEpoch(frame, len, e))
             {
+                e.week = week_carry_.apply(e.week, e.tow_ms);   // #1722: the week's turn
                 noteEpoch(e);
                 noteLink(frame, len, e, end_us);
             }
             else if (sdr_rtcm::decodeTrFix(frame, len, f))
             {
+                f.week = week_carry_.carried(f.week, f.tow_ms);   // #1722: and the fix's date
                 n_fixes_++;
                 n_fix_valid_ += f.valid ? 1 : 0;
                 last_fix_valid_ = f.valid;

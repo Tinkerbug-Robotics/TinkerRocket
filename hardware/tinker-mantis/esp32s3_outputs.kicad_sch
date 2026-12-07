@@ -13060,7 +13060,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 142.24 57.785 0)
 			(hide yes)
 			(show_name no)
@@ -13071,7 +13071,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 142.24 57.785 0)
 			(hide yes)
 			(show_name no)

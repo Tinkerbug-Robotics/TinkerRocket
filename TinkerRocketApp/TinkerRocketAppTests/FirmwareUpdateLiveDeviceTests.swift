@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import TinkerRocketApp
 
 /// 2026-10-16, a V9 updated over BLE: the out computer flashed fine, but then
@@ -140,5 +141,76 @@ final class FirmwareUpdateLiveDeviceTests: XCTestCase {
         connect(virtual, to: fleet)
         XCTAssertTrue(fleet.liveDevice(for: virtual) === virtual,
                       "Two nil identities must not match each other")
+    }
+
+    // MARK: - The Virtual Rocket hang (2026-12-04)
+
+    // Settings > Firmware > Update firmware… froze the app at ~98 % CPU on the
+    // Virtual Rocket. A device with no peripheral got a session keyed by a
+    // fresh UUID, so every call made a new one and wrote it into a published
+    // map. The screen's body makes that call, the write re-ran the body, and
+    // the loop never ended.
+
+    /// The same session on every call, and one per device, not one shared by
+    /// all the devices that have no peripheral.
+    func testAPeripheralLessDeviceKeepsOneSession() {
+        let fleet = BLEFleet()
+        let virtual = BLEDevice(peripheral: nil, name: "TR-B-Virtual")
+        let standIn = BLEDevice(peripheral: nil, name: "TR-R-Offline")
+        connect(virtual, to: fleet)
+
+        let session = fleet.otaSession(for: virtual)
+        XCTAssertTrue(fleet.otaSession(for: virtual) === session,
+                      "A new session per call is the loop that hung the screen")
+        XCTAssertTrue(fleet.otaSession(for: fleet.liveDevice(for: virtual)) === session,
+                      "The screen asks with the instance liveDevice gives back")
+        XCTAssertFalse(fleet.otaSession(for: standIn) === session,
+                       "Two nil identities must not share a session")
+        XCTAssertTrue(fleet.otaSessions.isEmpty,
+                      "The per-peripheral map is for links that come back after a reconnect")
+    }
+
+    /// The screen's body asks for the session, so asking must never publish,
+    /// for either kind of device, the first time or after.
+    func testGettingASessionNeverPublishes() {
+        let fleet = BLEFleet()
+        let linked = LinkedDevice(UUID())
+        let virtual = BLEDevice(peripheral: nil, name: "TR-B-Virtual")
+        connect(linked, to: fleet)
+        connect(virtual, to: fleet)
+
+        var publishes = 0
+        let watch = fleet.objectWillChange.sink { _ in publishes += 1 }
+        defer { watch.cancel() }
+        for _ in 0..<3 {
+            _ = fleet.otaSession(for: linked)
+            _ = fleet.otaSession(for: virtual)
+        }
+        XCTAssertEqual(publishes, 0, "A publish here re-runs the body that asked")
+    }
+
+    /// No peripheral, no radio link: a flash on the Virtual Rocket fails at
+    /// OTA_BEGIN with nothing sent, rather than waiting out a timeout.
+    func testAPeripheralLessSessionFailsBeforeSendingAnything() async throws {
+        let fleet = BLEFleet()
+        let virtual = BLEDevice(peripheral: nil, name: "TR-B-Virtual")
+        connect(virtual, to: fleet)
+        var sent: [UInt8] = []
+        virtual.commandTap = { cmd, _ in sent.append(cmd) }
+
+        let session = fleet.otaSession(for: virtual)
+        XCTAssertNil(session.device)
+        session.start(data: Data(repeating: 0, count: 600))
+
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if case .failed = session.state { break }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        guard case .failed(let reason) = session.state else {
+            return XCTFail("still \(session.state) after 3 s")
+        }
+        XCTAssertTrue(reason.contains("OTA_BEGIN"), reason)
+        XCTAssertTrue(sent.isEmpty, "Sent \(sent) to a device with no link")
     }
 }

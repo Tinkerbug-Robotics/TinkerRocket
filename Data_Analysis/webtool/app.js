@@ -511,8 +511,8 @@ const VIEWS = ["analyze", "flights", "flight", "pilots", "pilot", "help"];
    #/flights                 my saved flights
    #/flights/<id>            one saved flight
    #/pilots                  public logs
-   #/pilots/<login>          one flyer's log
-   #/pilots/<login>/<id>     one public flight — the link a flyer shares
+   #/pilots/@<name>          one flyer's public log
+   #/pilots/@<name>/<id>     one public flight — the link a flyer shares
    #/help, #/help/<section>  help, scrolled to a section */
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => {

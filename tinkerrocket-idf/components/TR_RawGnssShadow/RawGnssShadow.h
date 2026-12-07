@@ -17,7 +17,7 @@
 // applied with its age: the receiver is taken back to the epoch by the IMU's
 // own velocity history, however late the epoch arrived. One later than
 // max_epoch_age_s, past that history, is dropped. An epoch with no MCU time
-// yet (the time sync wants 10 s of fixes) only counts for the satellites'
+// yet (the time sync wants 4 s of samples) only counts for the satellites'
 // relock ages.
 //
 // Built elsewhere (Config::external_build, #1626). On the flight computer the
@@ -55,7 +55,8 @@
 // The ionosphere (phase 5). A pad calibration brings the GPS broadcast
 // (Klobuchar) parameters from the app, with the date of the navigation file
 // they came from (setIono; NVS keeps them across boots). They are used while
-// they are no older than iono_max_age_days by the receiver's date. Otherwise,
+// they are no older than iono_max_age_days by the receiver's date, and not
+// dated after it (#1626 T5). Otherwise,
 // and without them, the pad survey's per-satellite corrections are: on the
 // pad, against the launch site (PadSurvey.h), and frozen at liftoff -- when the
 // raw measurements vouch for the launch site (the receiver's fix can be
@@ -519,8 +520,11 @@
 // bound (none by default), not the whole rate.
 //
 // Stopping. A sensor sim, a hole in the IMU longer than max_gap_s, a state
-// that is not finite, or (on the pad) one pad_reset_m from the flight
-// filter's stops it; it starts again from the next pad seed.
+// that is not finite, or (on the pad, the shadow) one pad_reset_m from the
+// flight filter's stops it; it starts again from the next pad seed, on a tick
+// that says ground. The navigation filter's seed is the receiver's first fix,
+// never updated: one pad_reset_m from it is counted (Stats::far_steps), not a
+// stop (#1626 N3).
 //
 // Rate. It steps at most every min_step_s (25 Hz), on the time-weighted mean
 // of the flight filter's ticks since its last step: the flight filter ticks
@@ -556,6 +560,7 @@
 #include "SatJumpCheck.h"
 #include "ShadowLink.h"
 #include "RawGnssWindup.h"
+#include "RollThrough.h"
 #include "TR_RawGnssEKF.h"
 
 namespace gnss_raw
@@ -572,14 +577,16 @@ public:
                                           // latency_s, uncalibrated: 0)
         double   max_epoch_age_s = 0.6;   // later than this an epoch is dropped
         double   epoch_slice_us  = 0.0;   // the navigation filter: an epoch's work at most this long a step (0: at once)
-        double   epoch_job_max_s = 0.3;   //   but all of it once the epoch is this old (the IMU history is 0.5 s)
+        double   epoch_job_max_s = 0.3;   //   but all of it once the epoch is this old (the IMU history
+                                          //   reaches past both: withHistoryReach)
         double   log_period_s    = 0.1;   // RAW_GNSS_EKF_MSG at 10 Hz
         double   min_step_s      = 0.04;  // the filter steps at most this often (25 Hz), on
                                           // the mean of the ticks since; 0 = every tick
         double   resync_period_s = 1.0;   // the pad attitude retaken this often
         double   seed_max_age_s  = 2.0;   // a seed older than this is not started from
         double   max_gap_s       = 0.5;   // an IMU hole longer than this stops it
-        double   pad_reset_m     = 500.0; // on the pad, this far from the flight filter stops it
+        double   pad_reset_m     = 500.0; // on the pad, this far from the flight filter stops the shadow
+                                          // (the navigation filter: counted, Stats::far_steps)
         uint16_t default_week    = 2440;  // until an epoch names the GPS week (2026-10)
         int      iono_max_age_days = 30;  // broadcast parameters older than this give way to the pad survey
         PadSurvey::Config survey;
@@ -593,7 +600,7 @@ public:
         double   baro_offset_min_s = 10.0;    // and is used once it has had this long
         bool     baro_pad_fuse   = true;      // on the pad: fused (false: only its offset learned, the height left
                                               //   to the pseudoranges, the pad's zero velocity holding the vertical)
-        double   baro_hold_port_m = 2.0;      // in flight: held out while that error at the vertical speed is above this
+        double   baro_hold_port_m = 2.0;      // in flight, climbing: held out while that error at the vertical speed is above this
         double   baro_hold_max_s  = 30.0;     //   but no longer than this after launch
         // The descent without the IMU (off by default): from the apogee call
         // (kShadowApogee in flight) to the next start, the filter's IMU-free
@@ -654,6 +661,22 @@ public:
         // not stand in for the calibration.
         double   mag_dip_tol_deg = 6.0;
         double   max_bridge_s    = 5.0;       // the navigation filter bridges an IMU hole this long
+        // #1190, #1626 N9: a step with a tick whose raw samples had a gyro or
+        // accelerometer axis at its rail (kShadowGyroRailed, kShadowAccelRailed),
+        // and each step ending within this long after the last such tick, holds
+        // the attitude (RawGnssEKF::propagate's shock_hold). GpsInsEKF's settle
+        // window (main.cpp sets both from config::EKF_SHOCK_SETTLE_MS): it
+        // bridges the gaps between rail samples inside one burst (22.5 ms at
+        // most on 2026-08-29) and the ring-down after the last (~11 ms).
+        double   shock_settle_s  = 0.05;
+        // The roll through a railed gyro (RollThrough.h): off, every rail
+        // holds the attitude as above. On (the board's profile, main.cpp), a
+        // step whose railed ticks are the roll's -- in flight, the gyro railed
+        // on body x (ShadowImu::gyro_lost) and not on body z, no accelerometer
+        // rail -- turns the roll at an estimated rate instead
+        // (RawGnssEKF::enterRollThrough), with the magnetometer's angle, the
+        // centripetal rate and (tc_on) the carrier turn counter into it.
+        RollThroughProfile roll;
         double   pad_context_delay_s = 6.0;   // the pad context is written from this long after launch
         bool     external_build = false;      // the epochs come built (onBuilt): a GNSS task builds them
         // the heading from thrust (above)
@@ -907,12 +930,22 @@ public:
         kStopNone = 0, kStopSim, kStopGap, kStopNotFinite, kStopFar
     };
 
+    // The kinds of an epoch's units (Stats::unit_us_max), by name: the build,
+    // a line of sight, the Doppler change check's start, a satellite's change
+    // and the check's fit, the satellite check's start, a satellite's check,
+    // their verdict, a piece of the pad survey, a measurement's correction,
+    // the heading fit's two, the clock, the boost screen's two, a satellite's
+    // update, the carrier's two, the close.
+    static constexpr int kJobUnitKinds = 20;
+    static const char* jobUnitName(int kind);
+
     struct Stats
     {
         uint32_t imu = 0;               // IMU ticks seen
         uint32_t imu_repeats = 0;       //   with the previous one's time (skipped)
         uint32_t starts = 0, stops = 0;
         uint8_t  last_stop = kStopNone;
+        uint32_t far_steps = 0;         // the navigation filter's steps on the pad pad_reset_m from its seed
         uint32_t epochs = 0;            // raw epochs seen
         uint32_t epochs_untimed = 0;    //   with no MCU time yet
         uint32_t epochs_idle = 0;       //   while not running
@@ -928,6 +961,9 @@ public:
         uint32_t epoch_slices = 0;         // the last epoch's work, in this many slices
         uint32_t epoch_wall_us = 0;        //   from its first to its last (the filter stepping in between)
         uint32_t slice_us_max = 0;         // the longest slice
+        // the longest unit of each kind (#1626 K3): by the job's phase, as
+        // jobUnitName() names them (0: none timed)
+        uint32_t unit_us_max[kJobUnitKinds] = {};
         // the last epoch applied
         RawGnssStats last;
         double   last_age_s = 0.0;
@@ -974,6 +1010,26 @@ public:
         float    mag_dip_err_deg = 0.0f;   // the last sample the dip was taken of: its dip less the model's
         uint32_t restores = 0;             // starts in flight from a restored flight
         uint32_t gaps_bridged = 0;         // IMU holes the navigation filter stepped over
+        uint32_t shock_trips = 0;          // IMU ticks with a gyro or accelerometer axis at its rail (#1626 N9)
+        uint32_t shock_held = 0;           //   steps whose attitude was held for them (shock_settle_s)
+        // the roll through a railed gyro (Config::roll)
+        uint32_t roll_entries = 0;         // rails it rolled through
+        uint32_t roll_no_rate = 0;         //   rails held instead: no gyro rate to start from
+        uint32_t roll_steps = 0;           //   steps in it
+        uint32_t roll_nose_only = 0;       //     on the specific force along the nose only (no_meas_s)
+        uint32_t roll_shock_steps = 0;     //     with a shock besides (both transverse axes lost)
+        uint32_t roll_mag = 0;             // magnetometer angles applied
+        uint32_t roll_mag_rej = 0;         //   refused by the gate
+        uint32_t roll_mag_skip = 0;        //   not taken (uncalibrated, a current, the size, the field across or along)
+        uint32_t roll_cen = 0;             // centripetal rates applied
+        uint32_t roll_cen_rej = 0;         //   refused by the gate
+        uint32_t roll_tc = 0;              // turn counter rolls applied
+        uint32_t roll_tc_rej = 0;          //   refused by the gate
+        uint32_t roll_tc_repairs = 0;      //   slips it repaired
+        uint32_t roll_widen = 0;           // the roll's or rate's variance widened after reject_persist refusals
+        float    roll_seed_revs = 0.0f;    // the last entry's rate, rev/s
+        float    roll_fit_r_mm = 0.0f;     // the last entry's centripetal fit: r, mm (0: none taken)
+        float    roll_fit_res = 0.0f;      //   its residual, m/s^2 rms
         uint32_t pad_contexts = 0;         // launches the pad context was taken at
         // the heading from thrust
         uint32_t heading_seeds = 0;        // still pad steps it was seeded at
@@ -1099,6 +1155,20 @@ public:
     explicit RawGnssShadow(const Config& cfg);
     // What a GNSS task's stage builds with, for a shadow with this config.
     static RawGnssMeasStage::Config stageConfig(const Config& c);
+    // #1626 E8: c with the filter's IMU history spaced (hist_spacing_s) to
+    // reach back past the oldest instant an epoch's work asks of it, at any
+    // step rate: the later of max_epoch_age_s and epoch_job_max_s, the
+    // Dopplers' lags on top (rr_lag_s, rr_pair_lag_s, rr_dyn_lag_s,
+    // rr_lag_l5_s), and kHistoryReachSlackS for the step that passes the
+    // limit. The shadow runs on this. A step as long as the spacing is an
+    // entry of its own, so the shadow's 40 ms steps and the navigation
+    // filter's 10 ms are as they were: of the images' sets only the LC86G's
+    // raises it (to 5.6 ms; the mosaic's, the SDR's and the PX1105R's need
+    // under 4). A filter stepping on every tick (min_step_s 0) at 200 Hz
+    // reached 0.64 s, short of the 0.66 s an LC86G epoch's Doppler can be
+    // back-dated.
+    static constexpr double kHistoryReachSlackS = 0.05;
+    static Config withHistoryReach(const Config& c);
     // The most an antenna up to axial_m along the nose and radial_m across it
     // can move against the IMU while the body turns at rate_rps, of which
     // across_rps across the nose (m/s): |omega x r| <= axial |omega across|
@@ -1187,6 +1257,18 @@ public:
     // The last epoch's measurements (none while the next one is being built
     // over them).
     const RawMeas* lastMeasurements(int& n) const { n = job_.active ? 0 : st_.last_meas; return built_.meas; }
+    // The epoch the filter's state holds part of now (#1626 K6): worked a
+    // slice a step, an epoch is in the state from its clock step on, its
+    // measurements one at a time. stage PCE_* (RocketComputerTypes.h);
+    // PCE_NONE, and the rest 0, when the state holds none of one.
+    struct EpochInState
+    {
+        uint8_t  stage = 0;
+        uint32_t tow_ms = 0;   // its GPS time of week
+        uint8_t  meas = 0;     // its measurements as built
+        uint8_t  fused = 0;    // of them in the state, in the filter's own order
+    };
+    EpochInState epochInState() const;
     // What takes the ionosphere out now.
     uint8_t ionoSource() const;
     bool haveIono() const { return have_iono_; }
@@ -1211,8 +1293,13 @@ private:
     void startJob(double te, uint8_t imu_flags);
     void workJob(double t);
     void jobUnit(double t);
-    void jobChecks(double age, double t);
-    void jobDvCheck(double age);
+    void jobChecks(double age);
+    void jobSatCheck(int i, double age);
+    void jobSatJudge(double t);
+    void jobCorrect();
+    void jobDvStart(double age);
+    void jobDvFinish(double age);
+    enum : uint8_t { kDvJobNone, kDvJobMonitor, kDvJobFull };
     void jobScreen(double age);
     void jobScreenDry();
     bool imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs);
@@ -1240,8 +1327,12 @@ private:
     BuiltEpoch    pend_built_[2];       // built epochs waiting for it (external_build)
     int           pb_head_ = 0, npend_built_ = 0;
     // the epoch being worked (startJob .. closeJob), a slice a step
-    enum : int { kJobBuild, kJobDvCheck, kJobChecks, kJobHeading, kJobHeadingFit, kJobClock, kJobScreen,
-                 kJobScreenDry, kJobFuse, kJobCarrier, kJobCarrierFuse, kJobClose };
+    // (the phases' order is the job's; JobUnitNames in RawGnssShadow.cpp
+    // names them, for Stats::unit_us_max)
+    enum : int { kJobBuild, kJobLos, kJobDvCheck, kJobDvSat, kJobDvFit, kJobChecks, kJobSatCheck, kJobSatJudge,
+                 kJobSurvey, kJobCorrect, kJobHeading, kJobHeadingFit, kJobClock, kJobScreen, kJobScreenDry,
+                 kJobFuse, kJobCarrier, kJobCarrierFuse, kJobClose, kJobPhases };
+    static_assert(kJobPhases <= kJobUnitKinds, "Stats::unit_us_max has a slot for each phase");
     struct Job
     {
         bool          active = false;
@@ -1261,6 +1352,16 @@ private:
         double        dry_age = 0.0;      //   the epoch's age when it was copied
         RawGnssStats  dry_rs;             //   its counts
         int           fused = 0;          // measurements fused
+        // the checks a satellite a unit (#1626 K3: kJobLos to kJobCorrect)
+        int           k = 0;              //   the unit's measurement (kJobCorrect: -1 before its start)
+        uint8_t       dv_mode = 0;        //   the Doppler change check: kDvJob* (jobDvStart)
+        DopplerChangeImu dv_imu;          //   and the IMU over its interval,
+        double        dv_age = 0.0;       //   the epoch's age when its rows were taken
+        double        r_prior[3] = {};    //   the receiver at the epoch as the prior has it, ECEF
+        double        s_dyn = 0.0;        //   the loop's stress on every Doppler, m/s
+        bool          correct = false;    //   the pad survey's corrections taken out
+        double        rn = 0.0;           //   |r_approx|, for them
+        int           corrected = 0;
         bool          cr_screened = false;  // its carrier rates screened (fuse mode's own unit)
         RawGnssStats  rs;
         int64_t       t0_us = 0;
@@ -1289,6 +1390,39 @@ private:
     double        t_prev_ = 0.0;        // the last step
     double        t_tick_ = 0.0;        // the last IMU tick
     double        acc_sum_[3] = {};     // the ticks since the last step, time-weighted
+    bool          shock_step_ = false;  // a railed tick since the last step (shock_settle_s)
+    double        shock_t_ = -1.0e9;    // the last railed tick
+    // The roll through a railed gyro (Config::roll, RollThrough.h)
+    struct RollRun
+    {
+        bool    step_roll = false;      // a roll's railed tick since the last step
+        uint8_t step_lost = 0;          //   the body axes they lost (ShadowImu::gyro_lost, OR-ed)
+        double  t_roll = -1.0e9;        // the last such tick
+        bool    have_rate = false;      // the gyro's roll rate at an in-flight step it was good
+        float   rate = 0.0f;            //   it, rad/s
+        double  t_meas = 0.0;           // a roll measurement last applied (the entry's seed counts)
+        float   seed = 0.0f;            // the rate the mode started from, rad/s
+        int     rej_mag = 0, rej_cen = 0, rej_tc = 0;   // refused running
+        double  next_mag_t = -1.0e9;    // the next magnetometer sample taken (mag_period_s)
+        double  cen_sum = 0.0, cen_t = 0.0;   // the centripetal's window: a_across dt, dt
+        bool    cen_ok = false;         // the fit taken at the entry
+        double  tc_roll_prev = 0.0;     // the turn counter: the filter's roll at the last epoch
+        double  tc_t_prev = -1.0e9;     //   that epoch's time
+    };
+    RollRun        rr_;
+    CentripetalFit rr_fit_;
+    static constexpr int kRollMags = 8;
+    ShadowMag      rr_mag_[kRollMags] = {};   // in-flight magnetometer samples not yet taken
+    int            rr_nmag_ = 0;
+    RollTurnCounter rr_tc_;
+    bool          rollTick(const ShadowImu& s) const;
+    bool          rollStep(double t, bool shock_hold);
+    void          rollAfter(double t, double span, const float acc[3], bool held, uint8_t flags, int64_t time64_us);
+    void          rollMag(const ShadowMag& m, double age, double t);
+    void          rollTurns(double age, double t);   // the turn counter, an epoch's (closeJob)
+    // a roll measurement's result (RawGnssEKF's 1, 0 or -1), counted; with
+    // reject_persist refusals running, retried once on a widened variance
+    int           rollApplied(int r, int& rej, double t);
     double        gyro_sum_[3] = {};
     double        last_resync_t_ = 0.0;
     double        next_log_t_ = 0.0;
@@ -1305,6 +1439,12 @@ private:
     bool          baro_frozen_ = false; //   frozen at launch
     double        baro_launch_t_ = 0.0; //   then, the filter time
     bool          baro_seen_ = false;   //   a sample has gone into it
+    // A reboot's restore (#1626 N1), from its seed: the barometer's offset is
+    // set from the pad's height, and the hold-out timed from launch
+    bool          restore_pad_ = false; // the seed's pad height is in hand
+    double        restore_pad_h_ = 0.0; //   it, m above the ellipsoid
+    bool          restore_launch_ = false;   // the seed's time since launch is in hand
+    double        restore_launch_t_ = 0.0;   //   the launch, filter time
     double        last_baro_t_ = -1.0;  // the filter time the last sample was applied
     double        next_zupt_t_ = 0.0;   // landed: the next zero-velocity update is due
     ShadowMag     mag_ = {};            // the latest magnetometer sample, not yet applied
@@ -1449,6 +1589,12 @@ private:
     bool          wu_ref_ok_ = false;
     bool          windupRingOn() const { return cfg_.windup_k > 0.0 || cfg_.windup_monitor; }
     bool          dvJobOn() const { return cfg_.dv_check != kDvOff || cfg_.windup_monitor; }
+    // the unit after the build: the lines of sight a satellite a unit
+    // (share_los), else the Doppler change check, else the checks
+    int           afterBuild() const
+    {
+        return ekf_.params().share_los ? kJobLos : (dvJobOn() ? kJobDvCheck : kJobChecks);
+    }
     // the epoch just built (built_), age s old: its Dopplers less the
     // wind-up (windup_k), and the gyro's rate at its Doppler instant (job_.wu_p)
     void          applyWindup(double age);
@@ -1467,6 +1613,8 @@ private:
     void          setFlightGate(bool full);
     void          setGroundGate();
     float         pad_ab_[3] = {}, pad_wb_[3] = {};   // the IMU biases at the seed
+    float         pad_q_[4] = {1, 0, 0, 0};           // and the attitude (earth_rate: the hand-off turns pad_wb_'s
+                                                      // Earth's rate with the heading, handOverHeading)
     double        pad_ll_[2] = {};      // its latitude and longitude: the fit's NED is the pad's
     float         pad_Pb_[6][6] = {};
     static constexpr int kHdgQ = 4;     // fit records waiting to be taken

@@ -189,6 +189,10 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         // broadcast bytes and the GPS day it came; false before one.
         bool enableRawOutputs();
         void setRawEpochPeriodMs(uint32_t period_ms);
+        // The L5 band's carrier phases with each epoch (TimedRawEpoch::l5),
+        // for the roll through a railed gyro's turn counter (RollThrough.h):
+        // off unless set, and no L5-band rows (TR_RAW_L5) either way.
+        void setL5Carrier(bool on);
         // The Dopplers in pairs: each 0xE5 off the grid read for its
         // Dopplers, and each grid epoch's averaged with them by
         // MosaicRawEpoch.h's rule (averageDopplerPairs) before it is handed
@@ -355,6 +359,7 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
             QueueHandle_t fix_q = nullptr;       // gnss_raw::TimedFix
             bool          q_caps[3] = {};        // each made by xQueueCreateWithCaps (deleted with its own call)
             std::atomic<uint32_t> period_ms{0};
+            std::atomic<bool> l5_carrier{false};   // setL5Carrier
             std::atomic<bool> taking_epochs{false};
             std::atomic<bool> taking_eph{false};
             std::atomic<bool> taking_fix{false};

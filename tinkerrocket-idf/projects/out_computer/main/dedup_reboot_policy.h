@@ -14,8 +14,9 @@
 // false "reboot" wiped the baselines — briefly disabling replay
 // protection for every frame type — and flooded the log.
 //
-// The physical discriminator: after a REAL reboot (or a uint32 time_us
-// wrap) every subsequent frame is backstepped, because the FC's clock
+// The physical discriminator: after a REAL reboot every subsequent frame is
+// backstepped (a uint32 time_us wrap too, but that one is recognised at once,
+// see isWrap below), because the FC's clock
 // restarted; a replay burst is always followed within a couple of
 // milliseconds by fresh frames. So a reboot verdict requires the
 // backstep to PERSIST for confirm_ms with no fresh frame in between —
@@ -38,6 +39,31 @@ public:
     explicit DedupRebootPolicy(uint32_t confirm_ms = 100)
         : confirm_ms_(confirm_ms)
     {
+    }
+
+    // #1719: the FC's time_us is (uint32_t)esp_timer_get_time(), so it wraps
+    // 2^32 us (71.6 min) after the FC boots. A wrap is not a replay: the
+    // clock went on, and every later frame is "backstepped" too. Confirming
+    // it like a reboot (100 ms of persistence) dropped ~100 ms of every frame
+    // type, logged and used alike, wherever the wrap fell, in the boost or at
+    // a deployment if the board sat powered on the pad for over an hour. So a
+    // frame that lands just past the top of the clock while the high-water
+    // mark sits just below it is a wrap, and the baselines reset at once. A
+    // reboot that happens to fall in the same window resets them at once too,
+    // which is the same action.
+    static bool isWrap(uint32_t time_us, uint32_t max_time_us, uint32_t window_us)
+    {
+        return max_time_us > 0xFFFFFFFFu - window_us && time_us < window_us;
+    }
+
+    Action onFrame(bool far_backstepped, bool wrapped, uint32_t now_ms)
+    {
+        if (wrapped)
+        {
+            suspect_active_ = false;
+            return Action::RESET_BASELINE;
+        }
+        return onFrame(far_backstepped, now_ms);
     }
 
     Action onFrame(bool far_backstepped, uint32_t now_ms)

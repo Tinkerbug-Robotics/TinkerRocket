@@ -65,6 +65,7 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(sizeof(LoRaSlowData),   23u);  // #850: 1-of-6 slots; v6: + status
     EXPECT_EQ(sizeof(LoRaUplinkData), 13u);  // uplink RSSI/SNR log record (0xF9)
     EXPECT_EQ(sizeof(PyroFaultTripData), 13u);  // #1553 fault-current trip log record (0x94)
+    EXPECT_EQ(sizeof(SupplyStatusData), 42u);   // #1409 supply status log record (0x70)
     // #1658: the computer that wrote the log (0x87); the apps and Python read
     // the strings by these offsets
     EXPECT_EQ(sizeof(OcIdentityData), 68u);
@@ -583,6 +584,48 @@ TEST(RocketComputerTypes, GuidanceConfigFrame_Layout) {
     EXPECT_EQ((unsigned)f.config.guidance_law, (unsigned)GUIDE_LAW_STATION_KEEP);
     EXPECT_EQ(f.tilt.tilt_limit_boost_deg, 0.0f);
     EXPECT_EQ(f.tilt.tilt_limit_coast_deg, 0.0f);
+}
+
+TEST(RocketComputerTypes, PyroConfigFrame_Layout) {
+    // cmd 34 / PYRO_CONFIG_MSG since the ascent modes: the 24-byte
+    // PyroConfigData, then the tilt when it fires, one byte per channel at
+    // 24, then the rest of the ascent limits at 28 (since-launch tilt, min
+    // height, min climb, delay until), so the 24- and 28-byte frames stay
+    // byte-exact prefixes.
+    EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
+    EXPECT_EQ(sizeof(PyroAscentLimitsData), 48u);
+    EXPECT_EQ(sizeof(PyroConfigFrame), 76u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, config), 0u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, ascent), 24u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, limits), 28u);
+    // Fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 76 + 2 = 94.
+    EXPECT_LE(10u + 4u + 1u + 1u + sizeof(PyroConfigFrame) + 2u, 96u);
+
+    // A 24-byte frame from an older app, as the OC relays it: copied into a
+    // zeroed frame, the config intact and every tilt lockout 0 ("not set").
+    PyroConfigData c{};
+    c.ch2_enabled = 1; c.ch2_trigger_mode = PYRO_TRIGGER_ALTITUDE_ON_DESCENT; c.ch2_trigger_value = 150.0f;
+    uint8_t buf[sizeof(PyroConfigFrame)] = {};
+    memcpy(buf, &c, sizeof(c));
+    PyroConfigFrame f;
+    memcpy(&f, buf, sizeof(f));
+    EXPECT_EQ(f.config.ch2_enabled, 1u);
+    EXPECT_FLOAT_EQ(f.config.ch2_trigger_value, 150.0f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(f.ascent.max_tilt_deg[i], 0u) << i;
+    // And every ascent limit 0 ("not given": flies as before them).
+    for (int i = 0; i < 4; ++i)
+    {
+        EXPECT_EQ(f.limits.max_tilt_ever_deg[i], 0u) << i;
+        EXPECT_EQ(f.limits.min_height_m[i], 0.0f) << i;
+        EXPECT_EQ(f.limits.min_climb_mps[i], 0.0f) << i;
+        EXPECT_EQ(f.limits.until_tilt_deg[i], 0u) << i;   // delay until off
+    }
+
+    // The trigger modes are wire values.
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_APOGEE, 0u);
+    EXPECT_EQ(PYRO_TRIGGER_ALTITUDE_ON_DESCENT, 1u);
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_LAUNCH, 2u);
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_BURNOUT, 3u);
 }
 
 TEST(RocketComputerTypes, GuidanceLawCodes_MatchGuidanceLibrary) {
@@ -1386,9 +1429,11 @@ TEST(LoraMinValidSnrDb, AcceptsGenuineBorderlinePackets) {
 // field after it — and the app would then display the result as VERIFIED,
 // which is worse than the "cannot verify" state this frame exists to remove.
 TEST(RocketComputerTypes, ConfigReportData_Layout) {
-    // v5: v4's 201 bytes (v3's 194 + the 7-byte GNSS antenna offset) + the
-    // 8-byte guidance tilt limits.
-    EXPECT_EQ(sizeof(ConfigReportData), 209u);
+    // v6: v5's 209 bytes (v4's 201 + the 8-byte guidance tilt limits) + the
+    // 4-byte ascent tilt lockouts = 213, + #1708's 1-byte roll-control flags
+    // = 214, still version 6 (told apart by length).
+    EXPECT_EQ(ConfigReportData::VERSION, 6u);
+    EXPECT_EQ(sizeof(ConfigReportData), 214u);
     // Rides the same I2S frame path as everything else FC→OC.
     EXPECT_LE(sizeof(ConfigReportData), MAX_PAYLOAD);
 
@@ -1430,6 +1475,19 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // config_tilt for it.
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt),    201u);
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt) + sizeof(GuidanceTiltLimitData),
+              offsetof(ConfigReportData, pyro_ascent));
+    // v6: appended AFTER guidance_tilt, so a v5 report is a byte-exact prefix
+    // of v6 — the OC copies a v5 frame by exactly this many bytes and serves
+    // no tilt lockouts for it (such an FC refuses the ascent modes).
+    EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent),      209u);
+    EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent) + sizeof(PyroAscentConfigData),
+              offsetof(ConfigReportData, roll_ctrl));
+    // #1708: appended AFTER pyro_ascent, so a 213-byte v6 report is a
+    // byte-exact prefix — the OC copies such a frame by exactly this many
+    // bytes and serves its own cache for "sen" and "gs", and an OC from
+    // before #1708 reads a 214-byte frame's first 213 bytes as it always did.
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl),        213u);
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl) + sizeof(uint8_t),
               sizeof(ConfigReportData));
 
     // The starts are the running sum of the nested sizes — spelled out so a
@@ -1442,6 +1500,7 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(sizeof(PyroConfigData),     24u);
     EXPECT_EQ(sizeof(AntennaOffsetConfigData), 7u);
     EXPECT_EQ(sizeof(GuidanceTiltLimitData), 8u);
+    EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
 
     // Flag bits are wire ABI: the OC reads F_ORIENT_FROM_NVS to decide
     // whether to leave the FC's orientation alone or re-push its own, and
@@ -1455,13 +1514,19 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(ConfigReportData::F_PYRO_FROM_NVS,    2u);
     EXPECT_EQ(ConfigReportData::F_CAMERA_FROM_NVS,  3u);
     EXPECT_EQ(ConfigReportData::F_ANTENNA_FROM_NVS, 4u);
-    EXPECT_EQ(ConfigReportData::VERSION,            5u);
+    // Still 6 with #1708's roll_ctrl: an OC from before it takes a version-6
+    // frame of 213 bytes or more, so an FC flashed alone still reports to it.
+    EXPECT_EQ(ConfigReportData::VERSION,            6u);
+    // #1708: the roll_ctrl byte's bits, which the OC reads for "sen" and "gs".
+    EXPECT_EQ(ConfigReportData::RC_SERVO_ENABLED,   0u);
+    EXPECT_EQ(ConfigReportData::RC_GAIN_SCHED,      1u);
 }
 
 // The OC accepts every older report by copying the length that version
 // implies (its CONFIG_REPORT_MSG handler): each is the whole of the next
-// version's prefix, and a v5 report copied whole carries the antenna and the
-// tilt limits at the offsets the FC wrote them.
+// version's prefix, and a v6 report copied whole carries the antenna, the
+// tilt limits and the ascent tilt lockouts at the offsets the FC wrote them,
+// and a 214-byte one the roll byte (#1708).
 TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     ConfigReportData r;
     memset(&r, 0, sizeof(r));
@@ -1474,14 +1539,35 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     r.antenna.z_mm  = 2000;
     r.guidance_tilt.tilt_limit_boost_deg = 25.0f;
     r.guidance_tilt.tilt_limit_coast_deg = 32.5f;
+    r.pyro_ascent.max_tilt_deg[2] = 25;
+    r.pyro_ascent.max_tilt_deg[3] = 15;
+    r.roll_ctrl = (uint8_t)(1U << ConfigReportData::RC_GAIN_SCHED);   // roll control off, gain schedule on
     uint8_t wire[sizeof(ConfigReportData)];
     memcpy(wire, &r, sizeof(r));
 
-    // a v5 OC reading the whole frame
+    // an OC reading the whole 214-byte frame
+    ConfigReportData full = {};
+    memcpy(&full, wire, sizeof(full));
+    EXPECT_EQ(full.pyro_ascent.max_tilt_deg[2], 25u);
+    EXPECT_EQ(full.pyro_ascent.max_tilt_deg[3], 15u);
+    EXPECT_EQ((unsigned)full.roll_ctrl, 2u);
+
+    // a 213-byte v6 frame (an FC from before #1708), or an OC from before it
+    // reading a 214-byte one's first 213: the ascent tilt lockouts arrive,
+    // the roll byte stays the zero this OC never serves
+    ConfigReportData v6only = {};
+    memcpy(&v6only, wire, offsetof(ConfigReportData, roll_ctrl));
+    EXPECT_EQ(v6only.pyro_ascent.max_tilt_deg[2], 25u);
+    EXPECT_EQ(v6only.pyro_ascent.max_tilt_deg[3], 15u);
+    EXPECT_EQ((unsigned)v6only.roll_ctrl, 0u);
+
+    // a v5 sender's frame, copied by v5's length: the guidance tilt limits
+    // arrive, the ascent tilt lockouts stay the zeros the OC never serves
     ConfigReportData v5 = {};
-    memcpy(&v5, wire, sizeof(v5));
+    memcpy(&v5, wire, offsetof(ConfigReportData, pyro_ascent));
     EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_boost_deg, 25.0f);
     EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_coast_deg, 32.5f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(v5.pyro_ascent.max_tilt_deg[i], 0u) << i;
 
     // a v4 sender's frame, copied by v4's length: the antenna arrives, the
     // tilt limits stay the zeros the OC never serves
@@ -1596,7 +1682,10 @@ TEST(RocketComputerTypes, FlightSnapshotData_Layout) {
     // I2S frame size across FC + OC + mini. Exact-equality version gates in
     // both restore paths mean a v4 frame is refused, which is required here:
     // the same twelve bytes mean something different now.
-    EXPECT_EQ(FlightSnapshotData::VERSION, 5u);
+    // v6 (#1626 K11): the layout is v5's; ekf_pos_rrm[2] is the raw-GNSS
+    // filter's height above the ellipsoid where it is the navigation filter.
+    // The same gates refuse a v5 frame an older image left in the OC.
+    EXPECT_EQ(FlightSnapshotData::VERSION, 6u);
 
     EXPECT_EQ(offsetof(FlightSnapshotData, magic),               0u);
     EXPECT_EQ(offsetof(FlightSnapshotData, version),             4u);
@@ -1789,6 +1878,33 @@ TEST(RocketComputerTypes, OutStatusByte_CameraBits) {
                 EXPECT_EQ((b & OUT_STATUS_CAM_DRAWING_BIT) != 0, mon && draw);
                 EXPECT_EQ((b & OUT_STATUS_TOKEN_POWERED_BIT) != 0, tok);    // independent of the camera
             }
+}
+
+// 2026-12-04: bit 4, a GoPro's recording draw (cam_draw_policy.h), for the
+// FC's GoPro start and stop. Never without DRAWING, so never without MONITORED
+// or READY; the four-argument form is unchanged.
+TEST(RocketComputerTypes, OutStatusByte_CameraRecordingDrawBit) {
+    EXPECT_EQ(OUT_STATUS_CAM_REC_DRAW_BIT, 0x10u);
+    EXPECT_EQ(outStatusByte(true, false, true, true),        0x0Du);
+    EXPECT_EQ(outStatusByte(true, false, true, true, false), 0x0Du);
+    EXPECT_EQ(outStatusByte(true, false, true, true, true),  0x1Du);
+    EXPECT_EQ(outStatusByte(true, true,  true, true, true),  0x1Fu);
+    EXPECT_EQ(outStatusByte(true, false, true, false, true), 0x05u);   // not drawing: drops
+    EXPECT_EQ(outStatusByte(true, false, false, true, true), 0x01u);   // no monitor: drops
+    for (bool tok : {false, true})
+        for (bool mon : {false, true})
+            for (bool draw : {false, true})
+                for (bool rec : {false, true}) {
+                    EXPECT_EQ(outStatusByte(false, tok, mon, draw, rec), 0u);
+                    const uint8_t b = outStatusByte(true, tok, mon, draw, rec);
+                    EXPECT_EQ((b & OUT_STATUS_CAM_REC_DRAW_BIT) != 0, mon && draw && rec);
+                    EXPECT_EQ((b & OUT_STATUS_CAM_DRAWING_BIT) != 0, mon && draw);
+                    EXPECT_NE(b, 0u);
+                }
+    // The bit does not collide with the others.
+    EXPECT_EQ(OUT_STATUS_CAM_REC_DRAW_BIT &
+                  (OUT_STATUS_READY_BIT | OUT_STATUS_TOKEN_POWERED_BIT |
+                   OUT_STATUS_CAM_MONITORED_BIT | OUT_STATUS_CAM_DRAWING_BIT), 0);
 }
 
 TEST(RocketComputerTypes, OutStatusQuery_MagType_V6) {
@@ -2251,6 +2367,15 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         // OC_IDENTITY_MSG.
         MT(SDR_ALIGN_STATUS_MSG),
         MT(SDR_ALIGN_CMD_PENDING),    MT(SDR_ALIGN_CMD_MSG),
+        // the broadcast ionosphere on its own (BLE cmd 84), the 0x80 block's
+        // last free code; its payload rides PAD_CAL_CONFIG_MSG.
+        MT(IONO_SET_PENDING),
+        // #1409: OC-self-emitted supply status record, the 0x70 block's first.
+        MT(SUPPLY_STATUS_MSG),
+        // the ascent channels (staging, air start): the flight record's trace
+        // and settings, and the FC's report of the limits it holds (0x71-0x73).
+        MT(PYRO_ASCENT_TRACE_MSG),    MT(PYRO_ASCENT_SETTINGS_MSG),
+        MT(PYRO_ASCENT_REPORT_MSG),
     };
 #undef MT
 
@@ -2312,7 +2437,14 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     //       computer wrote the log, after the high-g pair.
     // 124 = 121 + the gnss-sdr-dev board's IMU: SDR_ALIGN_STATUS_MSG /
     //       SDR_ALIGN_CMD_PENDING / SDR_ALIGN_CMD_MSG (0x88-0x8A, BLE cmd 83).
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 124u)
+    // 125 = 124 + IONO_SET_PENDING (0x8B, BLE cmd 84), the broadcast
+    //       ionosphere on its own. The 0x80 block is full.
+    // 126 = 125 + SUPPLY_STATUS_MSG (0x70, #1409), the OC's supply record,
+    //       which opens the 0x70 block.
+    // 129 = 126 + the ascent records: PYRO_ASCENT_TRACE_MSG /
+    //       PYRO_ASCENT_SETTINGS_MSG (0x71/0x72) and PYRO_ASCENT_REPORT_MSG
+    //       (0x73, the FC's report of the ascent limits it holds).
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 129u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }
@@ -3143,7 +3275,7 @@ TEST(PadContextRecord, TheKindsAreTheSizesTheDecodersRead)
     EXPECT_EQ(offsetof(PadContextCal, mag_offset_set), 24u);
     EXPECT_EQ(offsetof(PadContextCal, cal_gravity_mps2), 25u);
     EXPECT_EQ(offsetof(PadContextCal, mmc_offset_counts), 29u);
-    EXPECT_EQ(sizeof(PadContextNav), 124u);
+    EXPECT_EQ(sizeof(PadContextNav), 135u);
     EXPECT_EQ(offsetof(PadContextNav, lla), 4u);
     EXPECT_EQ(offsetof(PadContextNav, quat), 40u);
     EXPECT_EQ(offsetof(PadContextNav, clk_bias_m), 80u);
@@ -3151,6 +3283,19 @@ TEST(PadContextRecord, TheKindsAreTheSizesTheDecodersRead)
     EXPECT_EQ(offsetof(PadContextNav, iono), 112u);
     EXPECT_EQ(offsetof(PadContextNav, iono_gps_day), 120u);
     EXPECT_EQ(offsetof(PadContextNav, flags), 123u);
+    // #1626 K6: after flags, so a log from before ends there (PCX_NAV_V1_SIZE)
+    EXPECT_EQ(offsetof(PadContextNav, state_time_us), PCX_NAV_V1_SIZE);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_tow_ms), 128u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_meas), 132u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_fused), 133u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_stage), 134u);
+    // the flag is a bit of its own, and the stages in the order the work goes
+    for (uint8_t b : {PCN_RUNNING, PCN_CLOCK, PCN_BARO, PCN_IONO, PCN_DECLINATION, PCN_PRIMARY})
+        EXPECT_EQ(PCN_MID_EPOCH & b, 0) << int(b);
+    EXPECT_EQ(PCE_NONE, 0);
+    EXPECT_LT(PCE_CLOCK, PCE_FUSING);
+    EXPECT_LT(PCE_FUSING, PCE_CARRIER);
+    EXPECT_LT(PCE_CARRIER, PCE_CLOSING);
     EXPECT_EQ(sizeof(PadSurveyEntry), 6u);
     EXPECT_EQ(offsetof(PadContextSurvey, rms_m), 4u);
     EXPECT_EQ(offsetof(PadContextSurvey, n), 12u);
@@ -3242,6 +3387,11 @@ TEST(RocketComputerTypes, HighGCalStructsKeepTheirWireSizes) {
     EXPECT_LE(sizeof(PadContextHeader) + sizeof(PadContextAnt), MAX_PAYLOAD);
     EXPECT_NE(PCX_ANT, PCX_HG);
     EXPECT_NE(PCX_ANT, PCX_EPH);
+    // the clock line in force at launch (#1626 T9): GNSS_CLOCK_MSG's record as it is
+    EXPECT_EQ(PCX_CLOCK, 9u);
+    for (uint8_t k : {PCX_CAL, PCX_NAV, PCX_COV, PCX_SURVEY, PCX_EPH, PCX_ACC, PCX_HG, PCX_ANT})
+        EXPECT_NE(PCX_CLOCK, k);
+    EXPECT_LE(sizeof(PadContextHeader) + sizeof(GnssClockData), MAX_PAYLOAD);
     // the OC stages config payloads behind its status frame in one 96-byte read
     EXPECT_LE(sizeof(HighGCalApplyData), 76u);
 }

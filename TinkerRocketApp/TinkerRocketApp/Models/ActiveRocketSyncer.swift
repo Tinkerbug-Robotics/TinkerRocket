@@ -130,6 +130,11 @@ final class ActiveRocketSyncer: ObservableObject {
     /// Armed once per attach, for the same reason as orientAdoptArmed: the
     /// #915 config-report frames arrive after the main config readback.
     private var extrasAdoptArmed = false
+    /// Armed once per attach, for the same reason: when the first adoption
+    /// found an ascent channel whose config_pyro_lim (the tilt since launch,
+    /// min height and min climb) had not landed.  Firmware from before that
+    /// frame never sends it, and the one-shot never fires.
+    private var pyroLimitsAdoptArmed = false
     /// Armed once per attach when the first adoption found a camera type the
     /// flight computer had not vouched for (#1472) — typically a phone that
     /// connected before power-on.  Fires when a flight-computer-sourced one
@@ -252,6 +257,7 @@ final class ActiveRocketSyncer: ObservableObject {
         sensorCalReadPending = false
         orientAdoptArmed = false
         extrasAdoptArmed = false
+        pyroLimitsAdoptArmed = false
         cameraAdoptArmed = false
         antennaAdoptArmed = false
         antennaAdopt = nil
@@ -472,6 +478,7 @@ final class ActiveRocketSyncer: ObservableObject {
 
         armOrientationAdoptIfNeeded(device: device, cfg: cfg)
         armExtrasAdoptIfNeeded(device: device, cfg: cfg)
+        armPyroLimitsAdoptIfNeeded(device: device, cfg: cfg)
         armCameraAdoptIfNeeded(device: device, cfg: cfg)
         armAntennaAdoptIfNeeded(device: device, cfg: cfg)
 
@@ -513,6 +520,24 @@ final class ActiveRocketSyncer: ObservableObject {
         device.$rocketConfig
             .compactMap { $0 }
             .filter { !$0.configReportGroupsMissing }
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.adoptRocketConfig(fromExtras: true) }
+            .store(in: &cancellables)
+    }
+
+    /// Staging / air start: config_pyro_lim rides its own frame after
+    /// config_pyro, so an adoption pass may run before it lands.  Re-adopt
+    /// once when it does, by the extras re-run (adds to the groups already
+    /// reported, never takes the antenna offset), and only while an ascent
+    /// channel's limits are still unreported.  Bounded to once per attach,
+    /// as the extras re-run is.
+    private func armPyroLimitsAdoptIfNeeded(device: BLEDevice, cfg: RocketConfig) {
+        guard cfg.pyroAscentLimitsMissing, !pyroLimitsAdoptArmed else { return }
+        pyroLimitsAdoptArmed = true
+        device.$rocketConfig
+            .compactMap { $0 }
+            .filter { !$0.pyroAscentLimitsMissing }
             .first()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.adoptRocketConfig(fromExtras: true) }
@@ -705,13 +730,26 @@ final class ActiveRocketSyncer: ObservableObject {
     }
 
     /// The four pyro channels of `profile`, as sendPyroConfig and
-    /// PyroTriggerRule take them.
-    static func pyroChannels(_ profile: RocketProfile) -> [(enabled: Bool, mode: UInt8, value: Float)] {
+    /// PyroTriggerRule take them, each with its ascent limits (tilt when it
+    /// fires, tilt since launch, min height, min climb, delay until).
+    static func pyroChannels(_ profile: RocketProfile) -> [PyroChannelConfig] {
         [
-            (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue),
-            (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue),
-            (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue),
-            (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue),
+            (profile.pyro1Enabled, profile.pyro1TriggerMode, profile.pyro1TriggerValue,
+             profile.pyro1MaxTiltDeg, profile.pyro1MaxTiltEverDeg,
+             profile.pyro1AscentMinHeightM, profile.pyro1AscentMinClimbMps,
+             profile.pyro1UntilOn, profile.pyro1UntilTiltDeg, profile.pyro1UntilMaxDelayS),
+            (profile.pyro2Enabled, profile.pyro2TriggerMode, profile.pyro2TriggerValue,
+             profile.pyro2MaxTiltDeg, profile.pyro2MaxTiltEverDeg,
+             profile.pyro2AscentMinHeightM, profile.pyro2AscentMinClimbMps,
+             profile.pyro2UntilOn, profile.pyro2UntilTiltDeg, profile.pyro2UntilMaxDelayS),
+            (profile.pyro3Enabled, profile.pyro3TriggerMode, profile.pyro3TriggerValue,
+             profile.pyro3MaxTiltDeg, profile.pyro3MaxTiltEverDeg,
+             profile.pyro3AscentMinHeightM, profile.pyro3AscentMinClimbMps,
+             profile.pyro3UntilOn, profile.pyro3UntilTiltDeg, profile.pyro3UntilMaxDelayS),
+            (profile.pyro4Enabled, profile.pyro4TriggerMode, profile.pyro4TriggerValue,
+             profile.pyro4MaxTiltDeg, profile.pyro4MaxTiltEverDeg,
+             profile.pyro4AscentMinHeightM, profile.pyro4AscentMinClimbMps,
+             profile.pyro4UntilOn, profile.pyro4UntilTiltDeg, profile.pyro4UntilMaxDelayS),
         ]
     }
 
@@ -871,12 +909,20 @@ final class ActiveRocketSyncer: ObservableObject {
             changed.append(groupPidGains)
         }
 
-        if p.servoControlEnabled != cfg.servoEnabled {
+        // #1708: only the flight computer's own roll control and gain schedule
+        // ("sensrc" / "gssrc":"fc"), by the camera's #1472 rule. Anything else
+        // is the out computer's copy of the last cmd 14 / cmd 22 it relayed,
+        // which the flight computer may not hold; adopting it let a connect
+        // write the operator's last tap into the profile while the flight
+        // computer flew something else (an FC that never got it, or a queue
+        // that delivered it out of order), and let rail-off and rail-on
+        // connects flip the profile between the two copies.
+        if cfg.servoEnabledFromFlightComputer, p.servoControlEnabled != cfg.servoEnabled {
             p.servoControlEnabled = cfg.servoEnabled
             changed.append(groupServoControl)
         }
 
-        if p.gainScheduleEnabled != cfg.gainScheduleEnabled {
+        if cfg.gainScheduleFromFlightComputer, p.gainScheduleEnabled != cfg.gainScheduleEnabled {
             p.gainScheduleEnabled = cfg.gainScheduleEnabled
             changed.append(groupGainSchedule)
         }
@@ -950,27 +996,72 @@ final class ActiveRocketSyncer: ObservableObject {
             changed.append(groupAntennaOffset)
         }
 
-        let pyro: [(Bool, UInt8, Float)] = [
-            (cfg.pyro1Enabled, cfg.pyro1TriggerMode, cfg.pyro1TriggerValue),
-            (cfg.pyro2Enabled, cfg.pyro2TriggerMode, cfg.pyro2TriggerValue),
-            (cfg.pyro3Enabled, cfg.pyro3TriggerMode, cfg.pyro3TriggerValue),
-            (cfg.pyro4Enabled, cfg.pyro4TriggerMode, cfg.pyro4TriggerValue),
-        ]
-        let profilePyro: [(Bool, UInt8, Float)] = [
-            (p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue),
-            (p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue),
-            (p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
-            (p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
-        ]
-        for i in 0..<4 where profilePyro[i].0 != pyro[i].0
-            || profilePyro[i].1 != pyro[i].1
-            || !same(profilePyro[i].2, pyro[i].2, decimals: 1) {
+        // Staging / air start: each ascent limit is adopted only where the
+        // rocket reports it, a channel in an ascent mode ("p<n>t", the tilt
+        // when it fires, in config_pyro; "p<n>te", "p<n>h" and "p<n>c", the
+        // tilt since launch, min height and min climb, in config_pyro_lim,
+        // each on its own: firmware from before config_pyro_lim reports only
+        // the first); anywhere else the profile keeps its own, as the rocket
+        // neither reads nor reports it there.  The profile's limits are the
+        // "not reported" stand-ins.  Delay until ("p<n>ut" and "p<n>um", in
+        // config_pyro_lim) likewise: reported off, the profile's switch goes
+        // off and its predicted tilt and max delay stay for when it is
+        // switched back on; reported on, all three are the rocket's.
+        let profilePyro = Self.pyroChannels(p)
+        let reportedTilt = [cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg]
+        let reportedTiltEver = [cfg.pyro1MaxTiltEverDeg, cfg.pyro2MaxTiltEverDeg,
+                                cfg.pyro3MaxTiltEverDeg, cfg.pyro4MaxTiltEverDeg]
+        let reportedHeight = [cfg.pyro1AscentMinHeightM, cfg.pyro2AscentMinHeightM,
+                              cfg.pyro3AscentMinHeightM, cfg.pyro4AscentMinHeightM]
+        let reportedClimb = [cfg.pyro1AscentMinClimbMps, cfg.pyro2AscentMinClimbMps,
+                             cfg.pyro3AscentMinClimbMps, cfg.pyro4AscentMinClimbMps]
+        let reportedUntil = [cfg.pyro1UntilTiltDeg, cfg.pyro2UntilTiltDeg,
+                             cfg.pyro3UntilTiltDeg, cfg.pyro4UntilTiltDeg]
+        var pyro = cfg.pyroChannels { profilePyro[$0 - 1] }
+        for i in 0..<4 {
+            let ascent = PyroTriggerRule.isAscent(pyro[i].mode)
+            if !ascent || reportedTilt[i] == nil { pyro[i].maxTiltDeg = profilePyro[i].maxTiltDeg }
+            if !ascent || reportedTiltEver[i] == nil { pyro[i].maxTiltEverDeg = profilePyro[i].maxTiltEverDeg }
+            if !ascent || reportedHeight[i] == nil { pyro[i].minHeightM = profilePyro[i].minHeightM }
+            if !ascent || reportedClimb[i] == nil { pyro[i].minClimbMps = profilePyro[i].minClimbMps }
+            if !ascent || reportedUntil[i] == nil {
+                pyro[i].untilOn = profilePyro[i].untilOn
+                pyro[i].untilTiltDeg = profilePyro[i].untilTiltDeg
+                pyro[i].untilMaxDelayS = profilePyro[i].untilMaxDelayS
+            }
+        }
+        // An ascent channel's delay crosses the wire to 0.01 s, a recovery
+        // channel's to 0.1; the min height and climb to 0.1; the max delay
+        // comes back to 0.01 s.
+        for i in 0..<4 where profilePyro[i].enabled != pyro[i].enabled
+            || profilePyro[i].mode != pyro[i].mode
+            || !same(profilePyro[i].value, pyro[i].value,
+                     decimals: PyroTriggerRule.isAscent(pyro[i].mode) ? 2 : 1)
+            || profilePyro[i].maxTiltDeg != pyro[i].maxTiltDeg
+            || profilePyro[i].maxTiltEverDeg != pyro[i].maxTiltEverDeg
+            || !same(profilePyro[i].minHeightM, pyro[i].minHeightM, decimals: 1)
+            || !same(profilePyro[i].minClimbMps, pyro[i].minClimbMps, decimals: 1)
+            || untilDiffers(profilePyro[i], pyro[i]) {
             changed.append("Pyro \(i + 1)")
         }
-        p.pyro1Enabled = pyro[0].0; p.pyro1TriggerMode = pyro[0].1; p.pyro1TriggerValue = pyro[0].2
-        p.pyro2Enabled = pyro[1].0; p.pyro2TriggerMode = pyro[1].1; p.pyro2TriggerValue = pyro[1].2
-        p.pyro3Enabled = pyro[2].0; p.pyro3TriggerMode = pyro[2].1; p.pyro3TriggerValue = pyro[2].2
-        p.pyro4Enabled = pyro[3].0; p.pyro4TriggerMode = pyro[3].1; p.pyro4TriggerValue = pyro[3].2
+        p.pyro1Enabled = pyro[0].enabled; p.pyro1TriggerMode = pyro[0].mode; p.pyro1TriggerValue = pyro[0].value
+        p.pyro2Enabled = pyro[1].enabled; p.pyro2TriggerMode = pyro[1].mode; p.pyro2TriggerValue = pyro[1].value
+        p.pyro3Enabled = pyro[2].enabled; p.pyro3TriggerMode = pyro[2].mode; p.pyro3TriggerValue = pyro[2].value
+        p.pyro4Enabled = pyro[3].enabled; p.pyro4TriggerMode = pyro[3].mode; p.pyro4TriggerValue = pyro[3].value
+        p.pyro1MaxTiltDeg = pyro[0].maxTiltDeg; p.pyro2MaxTiltDeg = pyro[1].maxTiltDeg
+        p.pyro3MaxTiltDeg = pyro[2].maxTiltDeg; p.pyro4MaxTiltDeg = pyro[3].maxTiltDeg
+        p.pyro1MaxTiltEverDeg = pyro[0].maxTiltEverDeg; p.pyro2MaxTiltEverDeg = pyro[1].maxTiltEverDeg
+        p.pyro3MaxTiltEverDeg = pyro[2].maxTiltEverDeg; p.pyro4MaxTiltEverDeg = pyro[3].maxTiltEverDeg
+        p.pyro1AscentMinHeightM = pyro[0].minHeightM; p.pyro2AscentMinHeightM = pyro[1].minHeightM
+        p.pyro3AscentMinHeightM = pyro[2].minHeightM; p.pyro4AscentMinHeightM = pyro[3].minHeightM
+        p.pyro1AscentMinClimbMps = pyro[0].minClimbMps; p.pyro2AscentMinClimbMps = pyro[1].minClimbMps
+        p.pyro3AscentMinClimbMps = pyro[2].minClimbMps; p.pyro4AscentMinClimbMps = pyro[3].minClimbMps
+        p.pyro1UntilOn = pyro[0].untilOn; p.pyro2UntilOn = pyro[1].untilOn
+        p.pyro3UntilOn = pyro[2].untilOn; p.pyro4UntilOn = pyro[3].untilOn
+        p.pyro1UntilTiltDeg = pyro[0].untilTiltDeg; p.pyro2UntilTiltDeg = pyro[1].untilTiltDeg
+        p.pyro3UntilTiltDeg = pyro[2].untilTiltDeg; p.pyro4UntilTiltDeg = pyro[3].untilTiltDeg
+        p.pyro1UntilMaxDelayS = pyro[0].untilMaxDelayS; p.pyro2UntilMaxDelayS = pyro[1].untilMaxDelayS
+        p.pyro3UntilMaxDelayS = pyro[2].untilMaxDelayS; p.pyro4UntilMaxDelayS = pyro[3].untilMaxDelayS
 
         // ── The #915 firmware follow-up groups ─────────────────────────────
         // Each is nil on a rocket that cannot report it (pre-report firmware,
@@ -1131,6 +1222,15 @@ final class ActiveRocketSyncer: ObservableObject {
     /// rounds ties UP and would not agree).
     static func same(_ a: Float, _ b: Float, decimals: Int) -> Bool {
         String(format: "%.\(decimals)f", a) == String(format: "%.\(decimals)f", b)
+    }
+
+    /// Whether two channels' delay until differs: the switch, or, with it on,
+    /// the predicted tilt or the max delay (to 0.01 s, as the readback
+    /// carries it).  Off, the two values are not on the wire.
+    static func untilDiffers(_ a: PyroChannelConfig, _ b: PyroChannelConfig) -> Bool {
+        if a.untilOn != b.untilOn { return true }
+        guard a.untilOn else { return false }
+        return a.untilTiltDeg != b.untilTiltDeg || !same(a.untilMaxDelayS, b.untilMaxDelayS, decimals: 2)
     }
 
     // MARK: - Mag cal

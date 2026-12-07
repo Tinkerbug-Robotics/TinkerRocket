@@ -317,6 +317,67 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var pyro4Enabled: Bool = false
     var pyro4TriggerMode: UInt8 = 0
     var pyro4TriggerValue: Float = 0.0
+    // Each channel's two tilt limits, whole degrees of the nose from
+    // vertical. The rocket reads them only for an ascent mode (2 = time after
+    // launch, 3 = time after burnout: staging, air start), but each channel's
+    // are sent whatever its mode.
+    //
+    // Max tilt WHEN IT FIRES (cmd 34 at offset 24, PyroAscentConfigData): read
+    // when the delay runs out, and while the channel waits its turn (up to
+    // about 0.5 s); over it then, the channel never fires that flight. The
+    // rocket accepts 1-45. Reported back in config_pyro ("p<n>t") for an
+    // ascent channel.
+    var pyro1MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro2MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro3MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro4MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    // Max tilt SINCE LAUNCH (cmd 34 at offset 28, PyroAscentEverData): the
+    // largest angle the nose may reach at any moment from launch to the fire,
+    // LATCHED (one moment over it and the channel never fires that flight).
+    // The rocket accepts the channel's own tilt when it fires up to 90.
+    // Reported back in config_pyro_lim ("p<n>te") for an ascent channel. A
+    // profile saved before the setting loads with the default, 60.
+    var pyro1MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    var pyro2MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    var pyro3MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    var pyro4MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    // Min height above the pad (meters) and min climb rate (m/s) when the
+    // delay runs out (cmd 34 at offsets 32 and 48, f32 each): under either
+    // then, the channel never fires that flight. Fixed at 15 and 15 until
+    // 2026-12-06, settings per channel since (owner). The rocket accepts
+    // 3-10000 m and 3-1000 m/s. Reported back in config_pyro_lim ("p<n>h",
+    // "p<n>c", one decimal) for an ascent channel. A profile saved before
+    // the settings loads with the old fixed values.
+    var pyro1AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro2AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro3AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro4AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro1AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    var pyro2AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    var pyro3AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    var pyro4AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    // Delay until (owner, 2026-12-06; cmd 34 at offsets 64 and 68): with it
+    // on, the delay is the earliest the channel fires; from then it waits
+    // until the tilt the rocket predicts 3 s ahead reaches the predicted tilt
+    // (whole degrees, 1 to the channel's own tilt when it fires), or until
+    // the max delay (seconds, on the delay's own clock: from the delay to
+    // 60), whichever comes first. Off by default; the predicted tilt and max
+    // delay are kept while it is off, though only an ascent channel with it
+    // on sends them. Reported back in config_pyro_lim ("p<n>ut", 0 = off,
+    // and "p<n>um") for an ascent channel. A profile saved before the setting
+    // loads with it off.
+    var pyro1UntilOn: Bool = false
+    var pyro2UntilOn: Bool = false
+    var pyro3UntilOn: Bool = false
+    var pyro4UntilOn: Bool = false
+    var pyro1UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro2UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro3UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro4UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro1UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    var pyro2UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    var pyro3UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    var pyro4UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
 
     // MARK: Recovery (issue #156) — descent profile for landing-point
     // prediction and drift-cast.  Stored per-airframe so different rockets
@@ -513,6 +574,34 @@ extension RocketProfile {
         pyro4Enabled = try c.decodeIfPresent(Bool.self, forKey: .pyro4Enabled) ?? defaults.pyro4Enabled
         pyro4TriggerMode = try c.decodeIfPresent(UInt8.self, forKey: .pyro4TriggerMode) ?? defaults.pyro4TriggerMode
         pyro4TriggerValue = try c.decodeIfPresent(Float.self, forKey: .pyro4TriggerValue) ?? defaults.pyro4TriggerValue
+        pyro1MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro1MaxTiltDeg) ?? defaults.pyro1MaxTiltDeg
+        pyro2MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro2MaxTiltDeg) ?? defaults.pyro2MaxTiltDeg
+        pyro3MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro3MaxTiltDeg) ?? defaults.pyro3MaxTiltDeg
+        pyro4MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro4MaxTiltDeg) ?? defaults.pyro4MaxTiltDeg
+        pyro1MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro1MaxTiltEverDeg) ?? defaults.pyro1MaxTiltEverDeg
+        pyro2MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro2MaxTiltEverDeg) ?? defaults.pyro2MaxTiltEverDeg
+        pyro3MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro3MaxTiltEverDeg) ?? defaults.pyro3MaxTiltEverDeg
+        pyro4MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro4MaxTiltEverDeg) ?? defaults.pyro4MaxTiltEverDeg
+        pyro1AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro1AscentMinHeightM) ?? defaults.pyro1AscentMinHeightM
+        pyro2AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro2AscentMinHeightM) ?? defaults.pyro2AscentMinHeightM
+        pyro3AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro3AscentMinHeightM) ?? defaults.pyro3AscentMinHeightM
+        pyro4AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro4AscentMinHeightM) ?? defaults.pyro4AscentMinHeightM
+        pyro1AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro1AscentMinClimbMps) ?? defaults.pyro1AscentMinClimbMps
+        pyro2AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro2AscentMinClimbMps) ?? defaults.pyro2AscentMinClimbMps
+        pyro3AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro3AscentMinClimbMps) ?? defaults.pyro3AscentMinClimbMps
+        pyro4AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro4AscentMinClimbMps) ?? defaults.pyro4AscentMinClimbMps
+        pyro1UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro1UntilOn) ?? defaults.pyro1UntilOn
+        pyro2UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro2UntilOn) ?? defaults.pyro2UntilOn
+        pyro3UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro3UntilOn) ?? defaults.pyro3UntilOn
+        pyro4UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro4UntilOn) ?? defaults.pyro4UntilOn
+        pyro1UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro1UntilTiltDeg) ?? defaults.pyro1UntilTiltDeg
+        pyro2UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro2UntilTiltDeg) ?? defaults.pyro2UntilTiltDeg
+        pyro3UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro3UntilTiltDeg) ?? defaults.pyro3UntilTiltDeg
+        pyro4UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro4UntilTiltDeg) ?? defaults.pyro4UntilTiltDeg
+        pyro1UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro1UntilMaxDelayS) ?? defaults.pyro1UntilMaxDelayS
+        pyro2UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro2UntilMaxDelayS) ?? defaults.pyro2UntilMaxDelayS
+        pyro3UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro3UntilMaxDelayS) ?? defaults.pyro3UntilMaxDelayS
+        pyro4UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro4UntilMaxDelayS) ?? defaults.pyro4UntilMaxDelayS
 
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? defaults.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? defaults.mainRateFps

@@ -6,6 +6,12 @@
 //  the ISM band, reads the RSSI-per-channel result back over BLE, and plots
 //  it as a bar chart so the user can pick a quiet channel.
 //
+//  On a Fixed Channel link the user then picks a channel (the quietest is
+//  preselected and marked Recommended) by tapping a bar or from the list,
+//  and Apply sends one transactional cmd 10 to the base station.  The rules
+//  for what may be picked live in ScanChannelPick; the Android twin is
+//  FreqScanScreen in ToolsScreens.kt.
+//
 
 import SwiftUI
 import Charts
@@ -16,6 +22,12 @@ struct FrequencyScanView: View {
 
     @State private var showApplyConfirm = false
     @State private var applyStatus: String? = nil    // transient "Applying…" / "Done" feedback
+    /// The channel the user picked from this scan; nil means the recommended
+    /// one.  Cleared by every new scan so the new recommendation shows.
+    @State private var pickMHz: Float? = nil
+    /// The frequency the confirm was opened for, so the alert text and the
+    /// command sent cannot disagree if the pick moves underneath the alert.
+    @State private var confirmMHz: Float? = nil
 
     // Scan parameters, persisted so the user gets the same range next time.
     @AppStorage("scanStartMHz")  private var startMHz: Double = 902.0
@@ -23,17 +35,9 @@ struct FrequencyScanView: View {
     @AppStorage("scanStepKHz")   private var stepKHz:  Double = 500.0
     @AppStorage("scanDwellMs")   private var dwellMs:  Double = 30.0
 
-    // Reference ceiling used to convert dBm into a positive "noise margin"
-    // that grows with channel quietness: margin = referenceDbm − rssi.
-    // −40 dBm is stronger than any real traffic we'll ever see in free air,
-    // so margin stays ≥ 0 in practice.
-    private let referenceDbm: Int = -40
-
-    // Bars at or above this margin are highlighted green ("comfortable").
-    // 70 dB margin corresponds to rssi ≤ −110 dBm.
-    private let quietMarginDb: Int = 70
-
-    private func marginDb(_ rssi: Int) -> Int { referenceDbm - rssi }
+    // Noise margin = −40 dBm − rssi; bars at or above 70 dB are green.
+    private let quietMarginDb: Int = ScanChannelPick.quietMarginDb
+    private func marginDb(_ rssi: Int) -> Int { ScanChannelPick.marginDb(rssi) }
 
     var body: some View {
         Form {
@@ -140,36 +144,14 @@ struct FrequencyScanView: View {
                     // it pushes to the rocket automatically (cmd 15).
                     // Offering Apply here would report success for a
                     // change the firmware rejects.
-                    Section("Auto-Apply") {
+                    Section("Change Channel") {
                         Label("Hopping: noisy channels from this scan are now skipped automatically. No frequency change needed.",
                               systemImage: "checkmark.circle")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                } else if let quiet = quietestSample {
-                    Section("Auto-Apply") {
-                        Button {
-                            showApplyConfirm = true
-                        } label: {
-                            HStack {
-                                Spacer()
-                                Image(systemName: "wand.and.stars")
-                                Text("Apply \(String(format: "%.2f", quiet.freqMHz)) MHz to Rocket + Base")
-                                Spacer()
-                            }
-                        }
-                        .disabled(applyRefusal != nil || applyStatus != nil)
-
-                        if let s = applyStatus {
-                            Text(s).font(.caption).foregroundColor(.secondary)
-                        } else if let refusal = applyRefusal {
-                            Text(refusal.rawValue)
-                                .font(.caption).foregroundColor(.orange)
-                        } else {
-                            Text("Moves every tracked rocket and the base station to this channel. Rolls back if a rocket doesn't follow.")
-                                .font(.caption).foregroundColor(.secondary)
-                        }
-                    }
+                } else {
+                    channelSection
                 }
             }
         }
@@ -180,14 +162,84 @@ struct FrequencyScanView: View {
                 Button("Done") { dismiss() }
             }
         }
-        .alert("Switch frequency?", isPresented: $showApplyConfirm) {
-            Button("Apply", role: .destructive) { applyQuietest() }
+        .alert(ScanChannelPick.confirmTitle, isPresented: $showApplyConfirm, presenting: confirmMHz) { f in
+            Button("Apply", role: .destructive) { apply(f) }
             Button("Cancel", role: .cancel) { }
-        } message: {
-            if let q = quietestSample {
-                Text("The rocket and base station switch to \(String(format: "%.2f", q.freqMHz)) MHz. Both roll back if the rocket doesn't join.")
-            }
+        } message: { f in
+            Text(ScanChannelPick.confirmMessage(f))
         }
+        .onChange(of: device.scanSamples) { _ in pickMHz = nil }
+    }
+
+    // MARK: - Channel pick (Fixed Channel only)
+
+    @ViewBuilder private var channelSection: some View {
+        Section {
+            if let bw = bandwidthKHz {
+                if let picked = pickedSample {
+                    let recommendedID = recommendedSample?.id
+                    Picker("Channel", selection: pickBinding(picked)) {
+                        ForEach(channelChoices) { s in
+                            Text(rowText(s, isRecommended: s.id == recommendedID)).tag(s.freqMHz)
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+
+                    Button {
+                        confirmMHz = picked.freqMHz
+                        showApplyConfirm = true
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                            Text(ScanChannelPick.applyLabel(picked.freqMHz))
+                            Spacer()
+                        }
+                    }
+                    .disabled(applyRefusal != nil || isCurrent(picked) || applyStatus != nil)
+
+                    if let s = applyStatus {
+                        Text(s).font(.caption).foregroundColor(.secondary)
+                    } else if let refusal = applyRefusal {
+                        Text(refusal.rawValue)
+                            .font(.caption).foregroundColor(.orange)
+                    } else if isCurrent(picked) {
+                        Text(ScanChannelPick.alreadyOnChannel)
+                            .font(.caption).foregroundColor(.secondary)
+                    } else {
+                        Text(ScanChannelPick.applyHelp)
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                } else {
+                    Text(ScanChannelPick.noChoice)
+                        .font(.caption).foregroundColor(.orange)
+                }
+                Text(ScanChannelPick.bandNote(bwKHz: bw))
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                // No bandwidth yet means no readback (or no base station):
+                // the refusal names which.
+                Text((applyRefusal ?? .configMissing).rawValue)
+                    .font(.caption).foregroundColor(.orange)
+            }
+        } header: {
+            Text("Change Channel")
+        }
+    }
+
+    private func pickBinding(_ picked: FrequencyScanSample) -> Binding<Float> {
+        Binding(get: { picked.freqMHz }, set: { pickMHz = $0 })
+    }
+
+    private func rowText(_ s: FrequencyScanSample, isRecommended: Bool) -> String {
+        ScanChannelPick.rowText(
+            freqMHz: s.freqMHz, rssiDbm: s.rssiDbm,
+            isRecommended: isRecommended,
+            isCurrent: isCurrent(s))
+    }
+
+    private func isCurrent(_ s: FrequencyScanSample) -> Bool {
+        ScanChannelPick.sameChannel(s.freqMHz, device.rocketConfig?.loraFreqMHz)
     }
 
     /// Re-evaluated on every view update so the button enables as soon as
@@ -201,10 +253,31 @@ struct FrequencyScanView: View {
         device.rocketConfig?.loraHopDisabled == false
     }
 
-    private func applyQuietest() {
-        guard let q = quietestSample else { return }
-        applyStatus = "Applying \(String(format: "%.2f", q.freqMHz)) MHz…"
-        let ok = device.autoApplyFrequency(q.freqMHz)
+    /// The base station's current bandwidth; picking needs it to know which
+    /// channels fit the band.
+    private var bandwidthKHz: Float? { device.rocketConfig?.loraBwKHz }
+
+    /// Channels on offer, low to high.  Empty while hopping (nothing to pick)
+    /// or before the readback.
+    private var channelChoices: [FrequencyScanSample] {
+        guard !hoppingMode, let bw = bandwidthKHz else { return [] }
+        return ScanChannelPick.choices(device.scanSamples, bwKHz: bw)
+    }
+
+    private var recommendedSample: FrequencyScanSample? {
+        guard !hoppingMode, let bw = bandwidthKHz else { return nil }
+        return ScanChannelPick.recommended(device.scanSamples, bwKHz: bw)
+    }
+
+    /// The channel Apply would send: the user's pick, else the recommendation.
+    private var pickedSample: FrequencyScanSample? {
+        guard !hoppingMode, let bw = bandwidthKHz else { return nil }
+        return ScanChannelPick.resolve(pickMHz: pickMHz, samples: device.scanSamples, bwKHz: bw)
+    }
+
+    private func apply(_ freqMHz: Float) {
+        applyStatus = ScanChannelPick.applyingText(freqMHz)
+        let ok = device.autoApplyFrequency(freqMHz)
         if !ok {
             applyStatus = applyRefusal.map { "Failed: \($0.rawValue)" } ?? "Failed"
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { applyStatus = nil }
@@ -279,14 +352,42 @@ struct FrequencyScanView: View {
         return startMHz...stopMHz
     }
 
+    /// Green = comfortable, orange = noisy.  On a Fixed Channel link the
+    /// picked bar is blue and bars that cannot be picked (bandwidth would
+    /// leave 902–928 MHz) are grey.
+    private func barColor(_ s: FrequencyScanSample, picked: FrequencyScanSample?,
+                          pickable: Set<UUID>?) -> Color {
+        if let picked, picked.id == s.id { return .blue }
+        if let pickable, !pickable.contains(s.id) { return Color.gray.opacity(0.4) }
+        return marginDb(s.rssiDbm) >= quietMarginDb ? .green : .orange
+    }
+
     @ViewBuilder private var chart: some View {
+        let offer = channelChoices
+        let picked = pickedSample
+        let pickable: Set<UUID>? = picked == nil ? nil : Set(offer.map(\.id))
         Chart(device.scanSamples) { s in
             BarMark(
                 x: .value("Freq", Double(s.freqMHz)),
                 y: .value("Margin", marginDb(s.rssiDbm)),
                 width: .fixed(6)
             )
-            .foregroundStyle(marginDb(s.rssiDbm) >= quietMarginDb ? Color.green : Color.orange)
+            .foregroundStyle(barColor(s, picked: picked, pickable: pickable))
+        }
+        .chartOverlay { proxy in
+            // Tap a bar to pick it.  Bars are 6 pt wide, so the tap picks the
+            // nearest channel on offer rather than demanding a direct hit.
+            GeometryReader { geo in
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onTapGesture { location in
+                        guard !offer.isEmpty else { return }
+                        // plotAreaFrame: the app still deploys to iOS 16.
+                        let x = location.x - geo[proxy.plotAreaFrame].origin.x
+                        guard let mhz: Double = proxy.value(atX: x),
+                              let hit = ScanChannelPick.nearest(toMHz: mhz, in: offer) else { return }
+                        pickMHz = hit.freqMHz
+                    }
+            }
         }
         .chartXScale(domain: chartDomain)
         .chartYScale(domain: 0...100)

@@ -1,7 +1,7 @@
 # Tinker-Beetle V2: TPU support for C130 standing upright
 
 C130 (CDA CXHP2R7205R-TW, 2 F, Ø8 × 12 mm) stands on its own two holes instead of lying on
-the GNSS shield. That leaves the BMI-S-202-C cover free to come off and snap back on (production
+the GNSS shield. That leaves the shield cover (SH2) free to come off and snap back on (production
 review item 4). The can stands 2.0 mm above the board, clear of every part under it. This
 printed TPU sleeve carries it and is staked with neutral-cure RTV to the can and to the board.
 
@@ -27,7 +27,7 @@ with zero offset, where it was the horizontal can at 4 mm.
 - **Sleeve:** 8.4 mm bore and 1.2 mm wall (three 0.4 mm perimeters), gripping the lower 8 mm of the can.
   - There's a 0.6 mm lead-in chamfer at the rim.
   - A notch in the rim marks the **+ lead** (pad 1, V_SCAP, the +x hole toward U30 and U2).
-  - The wall is trimmed flat where it passes the shield cover. It keeps 0.30 mm to the cover's outline (the frame plus the cover's 0.23 mm skirt).
+  - The wall is trimmed flat where it passes the shield cover. It keeps 0.30 mm to the cover outline the generator models: SH1's 17.8 mm courtyard plus 0.23 mm, the Laird BMI-S-202-C's skirt. Both real covers are smaller than that: the Leader Tech SMS-202-C fitted since 2026-12-02 is 17.07 mm, about 0.6 mm inside it, and the Laird was 16.96 mm.
 - **Seat:** a 45° cone inside the sleeve's base, narrowing the bore to 6.8 mm. The can's rounded bottom edge rests on it, which puts the can 2.0 mm above the board.
   - The leads pass straight down through the open centre, with 0.79 mm clearance.
 - **Foot:** grows from the sleeve's base toward the board at 45°, only into free board (0.3 mm off every courtyard and pad).

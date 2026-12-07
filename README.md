@@ -54,7 +54,7 @@ Finally, manage the flight data intuitively by uploading from the flight compute
 
 ## Data Analysis
 
-**[Analyze a flight in your browser →](https://tinkerbug-robotics.github.io/TinkerRocket/)**
+**[Analyze a flight in your browser →](https://flights.tinkerbugrobotics.com/)**
 
 Drop a flight log in and get a report back: the trajectory in 3D on satellite
 imagery, then altitude, velocity and acceleration, roll control, how apogee was
@@ -62,7 +62,8 @@ detected and by which sensor, stability, deployment and descent rates, the radio
 link, and a panel that will plot any of the ~84 logged channels against time or
 against each other.
 
-The log never leaves your machine. The page runs this repository's own
+The analysis runs on your machine: the log is uploaded only if you sign in and
+save the flight to your TinkerRocket account, or publish it. The page runs this repository's own
 `flight_report` Python package in the browser through
 [Pyodide](https://pyodide.org) — the same code the CLI runs, so a report
 generated on the site and one generated locally are the same report. There is a
@@ -542,6 +543,7 @@ The main sensor frames, with the rate each is produced at:
 | 0xF1 | LoRa Telemetry (slow) | 23 B | 0.33 Hz |
 | 0xF9 | LoRa Uplink RX | 13 B | per uplink decode |
 | 0x94 | Pyro fault-current trip | 13 B | two per trip (trip + release) |
+| 0x70 | Supply status (PG_RAIL, VBUCK_OK, hold-up cap, the run before a reset) | 42 B | 1 Hz, and on a supply line change |
 
 `0xA4` (MMC5983MA, 16 B) is the magnetometer frame from an earlier sensor, still on the
 wire so older logs decode.

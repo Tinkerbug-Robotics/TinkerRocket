@@ -1230,7 +1230,7 @@ nonisolated extension AccelCalStatus.HighG {
 
     var sourceText: String {
         switch source {
-        case .padCal?: return "measured by the pad calibration"
+        case .padCal?: return "measured by the gyro calibration"
         case .sixFaces?: return "from the six faces"
         case .none?, nil: return "source not recorded"
         }

@@ -649,6 +649,11 @@ void TR_GNSSAuto::setRawEpochPeriodMs(uint32_t period_ms)
     if (px_ != nullptr) px().setRawEpochPeriodMs(period_ms);
 }
 
+void TR_GNSSAuto::setL5Carrier(bool on)
+{
+    if (px_ != nullptr) px().setL5Carrier(on);
+}
+
 void TR_GNSSAuto::setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
 {
     if (sdr_ != nullptr) sdr().setRawEpochConfig(period_ms, mean);

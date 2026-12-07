@@ -148,6 +148,18 @@ struct board_pins
     // so chip Z points out of the back (board -Z), as a part turned over must.
     static constexpr float  ISM6HG256_ROT_Z_DEG    = 45.0f;
     static constexpr int8_t ISM6HG256_AXIS_SIGN[3] = {-1, 1, -1};
+    // The gyro's rail flag (config::EKF_SHOCK_GYRO_RAIL_FRAC), a fraction of
+    // the nominal 4000 dps on each chip axis: 1.0, the nominal full scale
+    // itself (28571 LSB). With the chip at 45 deg a roll p puts p / sqrt(2)
+    // on chip x and y, so the flag trips at 15.7 rev/s of roll, not 0.95's
+    // 14.9. The int16 clip is 4587 dps (32767 LSB, 18.0 rev/s); the readings
+    // between 4000 and 4587 dps are not trusted until a bench check shows
+    // the chip linear there (gnss-attitude-study/windup-saturated-roll).
+    static constexpr float  GYRO_RAIL_FRAC         = 1.0f;
+    // The raw filter's roll through the rail (gnss_raw::rollThroughBeetleV2,
+    // RollThrough.h): the roll turned at an estimated rate while chip x and y
+    // are railed, in place of holding all three axes.
+    static constexpr bool   ROLL_THROUGH_RAIL      = true;
     // U3, MMC5983MA, back, rotation 0. Its datasheet axes (MEMSIC MMC5983MA,
     // "Sensing direction"): X+ from pin 1 toward pin 4, Y+ from pin 16 toward
     // pin 13, Z+ into the package -- a LEFT-handed set. On this layout pin 1

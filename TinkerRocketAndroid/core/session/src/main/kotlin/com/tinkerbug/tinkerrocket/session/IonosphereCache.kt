@@ -8,7 +8,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -77,8 +76,8 @@ public class IonosphereCache(private val file: File) {
 }
 
 /**
- * Keeps an [IonosphereCache] current from NOAA's CORS archive and decides
- * what a pad calibration sends (#1600 phase 5).
+ * Keeps an [IonosphereCache] current from NOAA's CORS archive (#1600 phase
+ * 5): the set each rocket link sends as command 84 ([IonosphereOffer]).
  *
  * The file is `brdcDDD0.YYn.gz` ([Klobuchar.noaaUrl]): GPS RINEX 2, gzip,
  * with `ION ALPHA` / `ION BETA` in its header.  Today's (by the UTC date)
@@ -86,10 +85,10 @@ public class IonosphereCache(private val file: File) {
  * fallback for a 404 just after midnight or a failed fetch.  Nothing is
  * fetched while the held set is today's.
  *
- * A pad calibration never waits on the network for long:
- * [forPadCalibration] gives a stale set one short refresh, then sends what
- * the phone holds, then none.  The rocket judges the set's age by its own
- * receiver and falls back to its pad survey.
+ * Nothing ever waits on the network: refreshes run in the background, at
+ * app start and at each rocket connection, and a set that lands goes out
+ * with the rocket's next status frame.  Without one the rocket uses its pad
+ * survey; it judges a set's age by its own receiver.
  */
 public class IonosphereSource(
     /** Where refreshes run: they outlive whoever asked for them. */
@@ -120,7 +119,8 @@ public class IonosphereSource(
 
     /**
      * Fetch in the background unless the held set is today's.  The app calls
-     * it at start and when the pad calibration screen opens; it never blocks.
+     * it at start, and each rocket link at its first 0xD0 frame; it never
+     * blocks.
      * Returns the refresh to wait on — the running one, if there is one — or
      * null when there is nothing to do.
      */
@@ -129,7 +129,7 @@ public class IonosphereSource(
         if (isCurrent()) return null
         refresh?.takeIf { it.isActive }?.let { return it }
         return scope.async {
-            // A refresh that throws must not take a pad calibration with it.
+            // A refresh that throws must not take a rocket link with it.
             try {
                 fetchLatest()
             } catch (e: CancellationException) {
@@ -138,17 +138,6 @@ public class IonosphereSource(
                 null
             }
         }.also { refresh = it }
-    }
-
-    /**
-     * The set a pad calibration sends: the held one, after one quick refresh
-     * if it is not today's.  That refresh gets [timeoutMs] and then carries
-     * on in the background for the next calibration; the cache is sent
-     * meanwhile, or none.
-     */
-    public suspend fun forPadCalibration(timeoutMs: Long = QUICK_REFRESH_MS): Klobuchar? {
-        refreshIfStale()?.let { pending -> withTimeoutOrNull(timeoutMs) { pending.await() } }
-        return _held.value?.klobuchar
     }
 
     /** Today's file, else yesterday's; the first that reads is stored. */
@@ -167,9 +156,6 @@ public class IonosphereSource(
     }
 
     public companion object {
-        /** How long a starting pad calibration waits on a refresh. */
-        public const val QUICK_REFRESH_MS: Long = 5_000
-
         /**
          * The inflated file is read no further than this: the header is at
          * the top, a whole day's file is a few hundred KB, and a wrong URL
@@ -197,4 +183,21 @@ public class IonosphereSource(
             return out.toByteArray()
         }
     }
+}
+
+/**
+ * When a rocket gets the phone's set (iOS `IonosphereOffer`): command 84 on
+ * its own, sent from the rocket's 0xD0 status, and command 75 (Gyro
+ * Calibration) for firmware from before command 84.
+ */
+public object IonosphereOffer {
+    /**
+     * The phone's set when the rocket should have it: newer than the set the
+     * rocket reports storing (its 0xD0 `ionoGpsDay`; 0: none, or no report)
+     * and than any already offered on this connection.  Null otherwise, so an
+     * older phone never replaces a newer set and a refused offer is not
+     * repeated every second.
+     */
+    public fun setToSend(phone: Klobuchar?, rocketDay: Int, offeredDay: Int = 0): Klobuchar? =
+        phone?.takeIf { it.gpsDay > rocketDay && it.gpsDay > offeredDay }
 }

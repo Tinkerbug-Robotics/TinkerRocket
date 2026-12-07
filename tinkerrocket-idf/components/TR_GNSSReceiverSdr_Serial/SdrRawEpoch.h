@@ -335,6 +335,7 @@ public:
     const Config& config() const { return cfg_; }
     const Counts& counts() const { return n_; }
     const SdrDopplerMeanStats& meanStats() const { return mean_st_; }
+    const WeekCarry& weekCarry() const { return week_carry_; }   // #1722
 
     // A whole frame whose CRC checks (any message) and when its last byte
     // arrived (MCU us). True when it was the record that made an epoch whole
@@ -350,6 +351,7 @@ public:
         TrEpoch rec;
         if (number != kTrMessage || !decodeTrEpoch(frame, len, rec))
             return false;
+        rec.week = week_carry_.apply(rec.week, rec.tow_ms);   // #1722: the week's turn
         if (!have_ || rec.tow_ms != tow_ms_)
         {
             n_.lone_record++;
@@ -499,6 +501,7 @@ private:
     rtcm3::MsmCell cells_[RTCM_MSM_CAP];   // one MSM7's (2 kB): a member, off the caller's stack
     SdrDopplerMean mean_;
     SdrDopplerMeanStats mean_st_;
+    WeekCarry week_carry_;   // #1722
 };
 
 }  // namespace sdr_rtcm

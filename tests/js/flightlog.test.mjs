@@ -12,9 +12,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  applyDetails, applyFacts, canRegenerate, cleanId, cleanLogin, emptyIndex, flightId, flightPaths, localStamp,
-  locationSuggestions, motorSuggestions, newEntry, parseMotor, placeName, previousField,
-  readme, removeFromIndex, slug, sortEntries, toCSV, upsertIndex,
+  accountChanges, accountEntry, accountFiles, accountIsNewer, accountRow, applyDetails, applyFacts, canRegenerate,
+  cleanHandle, cleanId, cleanVideoUrl, flightId, flownAt, localStamp,
+  locationSuggestions, mergeWithAccount, motorSuggestions, newEntry, parseMotor, placeName, previousField,
+  slug, sortEntries, toCSV, videoSite,
 } from "../../Data_Analysis/webtool/flightlog.js";
 
 // What flight_report.log_entry.log_facts says about the Goblin's 10/24 flight.
@@ -92,7 +93,7 @@ test("a regenerated report updates the log's columns and keeps every answer the 
     outcome: "success", notes: "Nominal.",
   }, NOW, "America/New_York");
   saved.files = { report: "report.html", data: ["flight_20261024_144610.bin"] };
-  saved.published = { owner: "flyer", at: NOW.toISOString(), data: true };
+  saved.keepData = true;
   const later = new Date("2026-11-29T13:00:00Z");
   // A newer analysis: the apogee read differently, a landing distance it no
   // longer finds, and a liftoff time moved by a second.
@@ -100,7 +101,7 @@ test("a regenerated report updates the log's columns and keeps every answer the 
   const e = applyFacts(saved, facts, later);
   assert.equal(e.results.apogee_m, 851.2);
   assert.equal(e.results.landing_distance_m, null, "the results match the new report, gaps included");
-  for (const k of ["id", "rocket", "motor", "outcome", "notes", "created", "files", "published", "source_file"]) {
+  for (const k of ["id", "rocket", "motor", "outcome", "notes", "created", "files", "keepData", "source_file"]) {
     assert.deepEqual(e[k], saved[k], `${k} moved`);
   }
   assert.equal(e.location.name, "BARC");
@@ -199,40 +200,149 @@ test("the CSV opens in the spreadsheet it replaces", () => {
   assert.ok(csv.includes('"Chute ""mostly"" open,\nfin cracked"'));
 });
 
-test("publishing a flight twice replaces it, and removing it drops only that one", () => {
-  const a = newEntry(GOBLIN, { rocket: "Goblin" }, NOW, "UTC");
-  const b = newEntry({ ...GOBLIN, date_utc: "2026-10-24T18:49:11Z" }, { rocket: "Piercer Mini" }, NOW, "UTC");
-  let idx = upsertIndex(emptyIndex("flyer"), { ...a, published: { owner: "flyer" }, keepData: true }, NOW);
-  idx = upsertIndex(idx, b, NOW);
-  idx = upsertIndex(idx, { ...a, notes: "edited" }, NOW);
-  assert.equal(idx.flights.length, 2);
-  assert.equal(idx.flights.find((e) => e.id === a.id).notes, "edited");
-  assert.ok(!("published" in idx.flights[0]) && !("keepData" in idx.flights[0]), "local bookkeeping is not published");
-  assert.deepEqual(removeFromIndex(idx, a.id, NOW).flights.map((e) => e.id), [b.id]);
+// ---------- video link ----------
+
+test("a video link is any http(s) web address, tidied as pasted", () => {
+  assert.equal(cleanVideoUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"),
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s");
+  assert.equal(cleanVideoUrl("http://vimeo.com/123456"), "http://vimeo.com/123456");
+  // Whitespace from a paste, a link typed without its scheme, a shouted one.
+  assert.equal(cleanVideoUrl("  https://youtu.be/abc123\n"), "https://youtu.be/abc123");
+  assert.equal(cleanVideoUrl("youtu.be/abc123"), "https://youtu.be/abc123");
+  assert.equal(cleanVideoUrl("youtube.com:443/shorts/xyz"), "https://youtube.com/shorts/xyz");
+  assert.equal(cleanVideoUrl("HTTPS://YouTube.com/shorts/xyz"), "https://youtube.com/shorts/xyz");
 });
 
-test("a flight's repository paths are its report and its shared files", () => {
-  const e = { id: "20261024-144510-goblin", files: { report: "report.html", data: ["flight_x.bin", "lora_y.bin"] } };
-  assert.deepEqual(flightPaths(e), [
-    "flights/20261024-144510-goblin/report.html",
-    "flights/20261024-144510-goblin/data/flight_x.bin",
-    "flights/20261024-144510-goblin/data/lora_y.bin",
-  ]);
+test("nothing but a web address can become a video link", () => {
+  for (const bad of [
+    "", "   ", null, undefined, 42, "great flight", "youtube",
+    "javascript:alert(1)", "JavaScript:alert(1)", " javascript:alert(1)", "javascript://%0aalert(1)",
+    "data:text/html,<script>alert(1)</script>", "vbscript:msgbox", "file:///etc/passwd",
+    "ftp://example.com/video.mp4", "mailto:me@example.com", "localhost/video", "https://localhost:8080/",
+    "https://user:pass@example.com/video", "https://youtube.com@evil.example/", "https://.com/x",
+    "https://example.com/" + "x".repeat(2000),
+  ]) assert.equal(cleanVideoUrl(bad), null, String(bad));
 });
 
-test("the README table cannot be broken by a pipe in the notes", () => {
-  const e = newEntry(GOBLIN, { rocket: "A | B", locationName: "x|y" }, NOW, "UTC");
-  e.files.report = "report.html";
-  const md = readme(upsertIndex(emptyIndex("flyer"), e, NOW), "https://example.test/");
-  const row = md.split("\n").find((l) => l.includes("A \\| B"));
-  assert.ok(row, md);
-  assert.equal(row.split(/(?<!\\)\|/).length, 11, row);
-  assert.ok(row.includes(`(https://example.test/#/pilots/flyer/${e.id})`));
+test("the site a video link names is its host without www", () => {
+  assert.equal(videoSite("https://www.youtube.com/watch?v=abc"), "youtube.com");
+  assert.equal(videoSite("https://youtu.be/abc"), "youtu.be");
+  assert.equal(videoSite(""), "");
 });
 
-test("only real GitHub logins and well-formed ids reach a URL", () => {
-  assert.equal(cleanLogin("@octo-cat"), "octo-cat");
-  for (const bad of ["", "-x", "a--b", "a/b", "../x", "x".repeat(40)]) assert.equal(cleanLogin(bad), null, bad);
+test("the flyer's video link is kept, edited and cleared like their other columns", () => {
+  const e = newEntry(GOBLIN, { rocket: "Goblin", video: " youtu.be/abc123 " }, NOW, "UTC");
+  assert.equal(e.video, "https://youtu.be/abc123");
+  assert.equal(newEntry(GOBLIN, { rocket: "Goblin" }, NOW, "UTC").video, "");
+  // A link that is not one is never stored (the form refuses it first).
+  assert.equal(newEntry(GOBLIN, { rocket: "Goblin", video: "javascript:alert(1)" }, NOW, "UTC").video, "");
+
+  const edited = applyDetails(e, { video: "https://vimeo.com/123456" }, NOW);
+  assert.equal(edited.video, "https://vimeo.com/123456");
+  assert.equal(applyDetails(e, { notes: "windy" }, NOW).video, e.video, "an edit that leaves it out keeps it");
+  assert.equal(applyDetails(e, { video: "" }, NOW).video, "", "clearing the field removes it");
+  // A report made again keeps it: it is the flyer's, not the log's.
+  assert.equal(applyFacts(e, GOBLIN, NOW).video, e.video);
+});
+
+test("the video link is the CSV's last column, after the spreadsheet's own", () => {
+  const e = newEntry(GOBLIN, { rocket: "Goblin", video: "https://youtu.be/abc123" }, NOW, "UTC");
+  const [header, row] = toCSV([e]).split("\r\n");
+  assert.ok(header.endsWith(",Pad Lat,Pad Lon,Video"), header);
+  assert.ok(row.endsWith(",https://youtu.be/abc123"), row);
+});
+
+test("only well-formed ids reach a URL", () => {
   assert.equal(cleanId("20261024-144510-goblin"), "20261024-144510-goblin");
   for (const bad of ["../../etc", "A", "-x", "x/y"]) assert.equal(cleanId(bad), null, bad);
+});
+
+// ---------- TinkerRocket accounts ----------
+
+function savedGoblin(over = {}) {
+  const e = newEntry(GOBLIN, { rocket: "Goblin WM 4in", motor: "J350W-M" }, NOW, "America/New_York");
+  e.files = { report: "report.html", data: ["flight_20261024_144610.bin", "flight_20261024_144610.json"] };
+  e.report_made = e.updated;
+  return { ...e, ...over };
+}
+
+test("a public name is lowercase letters, digits and dashes, and keeps clear of odd input", () => {
+  assert.equal(cleanHandle("@Chris-P"), "chris-p");
+  assert.equal(cleanHandle("  goblin42 "), "goblin42");
+  assert.equal(cleanHandle("a"), null, "one letter is too short");
+  assert.equal(cleanHandle("-lead"), null);
+  assert.equal(cleanHandle("dots.not.ok"), null);
+  assert.equal(cleanHandle("x".repeat(31)), null);
+  assert.equal(cleanHandle("../etc"), null);
+});
+
+test("the account keeps the flight, not this browser's notes about where its copies are", () => {
+  const e = savedGoblin({ published: { owner: "alice" }, keepData: true, cloud: { public: true } });
+  const a = accountEntry(e);
+  assert.equal(a.published, undefined);
+  assert.equal(a.keepData, undefined);
+  assert.equal(a.cloud, undefined);
+  assert.equal(a.rocket, "Goblin WM 4in");
+  assert.equal(e.cloud.public, true, "the original is not changed");
+});
+
+test("a liftoff with a zone sorts by time; a file-name date with none sorts last rather than guessing", () => {
+  assert.equal(flownAt(savedGoblin()), "2026-10-24T14:45:10Z");
+  assert.equal(flownAt({ date: { utc: "2026-10-24T14:45:10" } }), null);
+  assert.equal(flownAt({ date: { utc: null } }), null);
+});
+
+test("an account row can only share files the flight has", () => {
+  const e = savedGoblin();
+  assert.equal(accountRow(e, { isPublic: true, shareData: true }).share_data, true);
+  assert.equal(accountRow({ ...e, files: { report: "report.html", data: [] } }, { isPublic: true, shareData: true }).share_data, false);
+  const row = accountRow(e);
+  assert.equal(row.is_public, false, "private unless asked");
+  assert.equal(row.id, e.id);
+  assert.equal(row.entry.id, row.id, "the database checks these match");
+});
+
+test("first save sends every file; saving again sends only what changed", () => {
+  const e = savedGoblin();
+  assert.deepEqual(accountFiles(e), ["report.html", "data/flight_20261024_144610.bin", "data/flight_20261024_144610.json"]);
+  assert.deepEqual(accountChanges(e, null), { send: accountFiles(e), drop: [] });
+  // An edit to the notes moves no file at all.
+  assert.deepEqual(accountChanges(e, e), { send: [], drop: [] });
+  // A report made again goes up; the log files, whose bytes never change, do not.
+  assert.deepEqual(accountChanges(e, e, { replaceReport: true }), { send: ["report.html"], drop: [] });
+  // Saved again without its files: the account's copies go.
+  const bare = { ...e, files: { report: "report.html", data: [] } };
+  assert.deepEqual(accountChanges(bare, e), { send: [], drop: ["data/flight_20261024_144610.bin", "data/flight_20261024_144610.json"] });
+});
+
+test("the account's copy wins when it was edited or its report made again somewhere else", () => {
+  const here = savedGoblin();
+  const row = (over) => ({ id: here.id, entry: { ...accountEntry(here), ...over } });
+  assert.equal(accountIsNewer(here, row({})), false, "the same copy");
+  assert.equal(accountIsNewer(here, row({ updated: "2026-10-26T00:00:00.000Z" })), true);
+  assert.equal(accountIsNewer(here, row({ report_made: "2026-10-26T00:00:00.000Z" })), true);
+  assert.equal(accountIsNewer(here, row({ updated: "2026-10-01T00:00:00.000Z" })), false, "this browser's is newer");
+  assert.equal(accountIsNewer(null, row({})), true, "not in this browser at all");
+});
+
+test("My flights, signed in, lists each flight once and says where its copies are", () => {
+  const both = savedGoblin();
+  const hereOnly = savedGoblin({ id: "20261025-100000-here-only", date: { utc: "2026-10-25T10:00:00Z" } });
+  const thereOnly = { ...accountEntry(savedGoblin()), id: "20261020-090000-there-only", date: { utc: "2026-10-20T09:00:00Z" } };
+  const edited = { ...accountEntry(both), notes: "edited on the phone", updated: "2026-10-27T00:00:00.000Z" };
+  const rows = [
+    { id: both.id, entry: edited, is_public: true, share_data: false, updated_at: "2026-10-27T00:00:01Z" },
+    { id: thereOnly.id, entry: thereOnly, is_public: false, share_data: false },
+    { id: "../bad", entry: { id: "../bad" } },
+  ];
+  const out = mergeWithAccount([both, hereOnly], rows);
+  assert.deepEqual(out.map((e) => [e.id, e.where]), [
+    ["20261025-100000-here-only", "browser"],
+    [both.id, "both"],
+    ["20261020-090000-there-only", "account"],
+  ]);
+  const b = out.find((e) => e.id === both.id);
+  assert.equal(b.notes, "edited on the phone", "the newer copy is shown");
+  assert.equal(b.cloud.public, true);
+  assert.equal(out.find((e) => e.where === "browser").cloud, null, "a stale account note is not trusted");
 });

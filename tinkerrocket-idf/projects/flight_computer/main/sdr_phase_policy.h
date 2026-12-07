@@ -80,7 +80,7 @@
 // canopy or the test flag at once, then three times 100 ms apart, then once a
 // second (sdr_aid::AidSchedule with the phase alone), looked at every pass.
 // Each is stamped in GPS time off the board's clock line at the pass that read
-// the flags. Nothing goes until that line is valid (10 s of the board's
+// the flags. Nothing goes until that line is valid (4 s of the board's
 // epochs after its first fix), and the last valid one is kept (noteLine) for
 // up to kLineHoldUs after it last moved, through a restart of the line and
 // through a stop of the board's epochs: the board sends an epoch only with an

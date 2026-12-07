@@ -219,9 +219,9 @@
  "size": 2,
  "notes": "CameraConfigData (2 = RunCam)"},
  {
- "file": "commands/cmd34_pyro_24.bin",
- "size": 25,
- "notes": "PyroConfigData: 4 x {en u8, mode u8, value f32}"},
+ "file": "commands/cmd34_pyro_76.bin",
+ "size": 77,
+ "notes": "PyroConfigFrame: PyroConfigData 4 x {en u8, mode u8, value f32} (24 B, a prefix) + 4 x u8 tilt when it fires (deg) at 24 + PyroAscentLimitsData at 28: 4 x u8 since-launch tilt (deg), 4 x f32 min height (m), 4 x f32 min climb (m/s), 0 = not given; then delay until at 64: 4 x u8 predicted tilt (deg, 0 = off), 4 x u16 LE max delay (ms); modes 2/3 = after launch/burnout (staging, air start)"},
  {
  "file": "commands/cmd40_setname.bin",
  "size": 15,

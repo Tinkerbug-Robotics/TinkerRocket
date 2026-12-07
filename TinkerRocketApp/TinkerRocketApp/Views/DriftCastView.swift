@@ -516,7 +516,7 @@ struct DriftCastView: View {
     // Display units (#160).  DriftCast is feet/knots-native (winds-aloft
     // convention); only the result readouts respect this toggle — the wind
     // profile table and ft/fps inputs stay as-is.
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     // Map state
     @State private var tileSource: TileSource = .appleHybrid

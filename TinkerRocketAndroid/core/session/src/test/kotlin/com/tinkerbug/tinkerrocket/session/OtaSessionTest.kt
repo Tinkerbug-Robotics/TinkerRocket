@@ -137,6 +137,9 @@ class OtaSessionTest {
         r.fw.emitOtaStatus("ready_to_boot", fw = "v2-new")
         advanceTimeBy(200); runCurrent()
         assertIs<OtaSession.State.Rebooting>(r.ota.state.value)
+        // The one drop the fleet reconnects after on its own (owner's rule,
+        // 2026-12-04): this flash's own reboot.
+        assertTrue(r.ota.awaitsRebootReconnect)
 
         // Device drops, the fleet destroys the session, then rebuilds it —
         // the OTA flow must survive that swap (it never captured a session).
@@ -157,6 +160,26 @@ class OtaSessionTest {
         val st = r.ota.state.value
         assertIs<OtaSession.State.Verified>(st)
         assertEquals("v2-new", st.newVersion)
+        assertFalse(r.ota.awaitsRebootReconnect, "the run is over: the fleet stops reconnecting")
+    }
+
+    /**
+     * The fleet reconnects a dropped board on its own only while an update
+     * waits for that board's reboot. Before the reboot, a drop is a drop.
+     */
+    @Test
+    fun awaitsRebootReconnect_isFalseBeforeTheReboot() = runTest {
+        val r = rig()
+        advanceTimeBy(1_200); runCurrent()
+        assertFalse(r.ota.awaitsRebootReconnect, "idle")
+        r.ota.start(image(600))
+        advanceTimeBy(100); runCurrent()
+        assertFalse(r.ota.awaitsRebootReconnect, "a drop mid-begin is a drop")
+        r.fw.emitOtaStatus("ready")
+        advanceTimeBy(500); runCurrent()
+        assertIs<OtaSession.State.Verifying>(r.ota.state.value)
+        assertFalse(r.ota.awaitsRebootReconnect, "a drop before ready_to_boot is a drop")
+        r.ota.cancel()
     }
 
     // ── The next flash after a reconnect ─────────────────────────────────
@@ -358,6 +381,7 @@ class OtaSessionTest {
             fcState.awaitingReconnect,
             "the BLE peer on an FC relay is the OC, which does not reboot",
         )
+        assertFalse(r.ota.awaitsRebootReconnect, "so a drop then is an ordinary drop")
 
         // A local flash does drop the link, so it does wait.
         val r2 = rig()
@@ -372,6 +396,7 @@ class OtaSessionTest {
         val localState = r2.ota.state.value
         assertIs<OtaSession.State.Rebooting>(localState)
         assertTrue(localState.awaitingReconnect)
+        assertTrue(r2.ota.awaitsRebootReconnect)
     }
 
     @Test
@@ -789,6 +814,7 @@ class OtaSessionTest {
         assertIs<OtaSession.State.Rebooting>(r.ota.state.value)
         r.ota.cancel()
         runCurrent()
+        assertFalse(r.ota.awaitsRebootReconnect, "a cancel ends the fleet's reboot reconnect")
 
         // Link still up, firmware unchanged: the path that read as a rollback.
         advanceTimeBy(OtaSession.RECONNECT_TIMEOUT_MS + OtaSession.FW_TIMEOUT_MS + 6_000); runCurrent()

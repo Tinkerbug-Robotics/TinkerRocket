@@ -31,6 +31,11 @@ struct ShadowImu
     float    acc[3];    // specific force, body FRD, m/s^2
     float    gyro[3];   // body FRD, rad/s (the flight filter's input is deg/s)
     uint8_t  flags;     // kShadow* below
+    // With kShadowGyroRailed: the BODY axes a railed gyro sensor axis reaches
+    // (bit 0 x, the nose; 1 y; 2 z; imu_drain::bodyAxesOf). 0 with the flag
+    // set: not known, every axis taken as lost. The roll through the rail
+    // (RollThrough.h) goes by it.
+    uint8_t  gyro_lost = 0;
 };
 static constexpr uint8_t kShadowLevel    = 0x01;  // the flight filter levels against gravity on this tick
 static constexpr uint8_t kShadowInFlight = 0x02;  // rocket_state is INFLIGHT
@@ -40,6 +45,12 @@ static constexpr uint8_t kShadowApogee   = 0x10;  // the flight computer has cal
                                                   //   latched for the flight, restored after a reboot)
 static constexpr uint8_t kShadowPrelaunch = 0x20; // rocket_state is PRELAUNCH: on the pad, the launch can come any
                                                   //   tick (the mosaic-only image's; the cap governor's hold)
+// #1190, #1626 N9: a raw sample behind this tick had a gyro axis, or a
+// high-g accelerometer axis, at its rail (the flight filter's
+// EkfIMUData::gyro_railed / accel_railed). The rate the tick carries is then
+// not the body's: RawGnssShadow holds the attitude (Config::shock_settle_s).
+static constexpr uint8_t kShadowGyroRailed  = 0x40;
+static constexpr uint8_t kShadowAccelRailed = 0x80;
 
 // A magnetometer sample (body FRD, uT): the flight filter's input. The raw
 // filter takes it as a heading on the ground where it is the navigation
@@ -56,6 +67,8 @@ struct ShadowMag
 };
 static constexpr uint8_t kShadowMagCalibrated = 0x01;  // a stored hard-iron calibration is applied
 static constexpr uint8_t kShadowMagSim        = 0x02;  // a sensor sim's or the rig replay's field: the truth's
+static constexpr uint8_t kShadowMagCurrent    = 0x04;  // a pyro channel's pulse may be flowing (main.cpp): its
+                                                       //   field is no roll (RollThroughProfile::mag_current_quiet_s)
 
 // A barometer sample the flight filter fused (the same gate: in range, not a
 // spike, not a sealed port): its height above the pad from the ground
@@ -74,6 +87,10 @@ struct ShadowSeed
     float    vel_ned[3];    // m/s
     float    quat[4];       // scalar-first, as both filters keep it
     float    gyro_bias[3];  // rad/s
+    uint8_t  gyro_bias_still;  // gyro_bias holds the Earth's rate: a still gyro's mean (the pad start's), or a
+                               // filter's that does not model the rate (GpsInsEKF's). The raw filter takes the
+                               // rate out at the seed's attitude where it models it (RawGnssEKFParams::earth_rate,
+                               // #1529); 0: a raw filter's own bias (a restore), taken as it is
     uint8_t  on_pad;        // READY or PRELAUNCH: still, and its heading is the magnetometer's
     uint8_t  pad_valid;     // the launch site below is set (the pad survey's reference, #1600 phase 5)
     float    pad_sigma_m;   // its uncertainty, m
@@ -92,6 +109,15 @@ struct ShadowSeed
     // a tilt takes up what the pad had learned
     uint8_t  has_accel_bias;
     float    accel_bias[3];    // m/s^2, body FRD
+    // A reboot's restore (#1626 N1): the pad's height, m above the ellipsoid
+    // (the restored pad reference, turned by the restored geoid separation),
+    // the barometer's offset is set from in place of the snapshot's stale
+    // height; and the time since launch, s, its hold-out is timed from in
+    // place of the restore
+    uint8_t  has_pad_height;
+    double   pad_height_m;
+    uint8_t  has_since_launch;
+    float    since_launch_s;
 };
 
 // The raw filter's navigation state, every step (core 0 -> core 1): what the
@@ -104,6 +130,7 @@ struct ShadowNav
     uint8_t  clock;            // its receiver clock taken since it (re)started: the GNSS task's cheaper build
                                // spreads the orbit solves after a gap only then (RawGnssMeasStage; in the
                                // padding too, so the struct and the frames holding it keep their size)
+    uint8_t  roll_through;     // the roll through a railed gyro (RollThrough.h): kNavRoll* below (padding too)
     double   lla[3];           // rad, rad, m (ellipsoidal)
     float    vel_ned[3];       // m/s
     float    quat[4];          // body FRD -> NED, scalar first (as GpsInsEKF)
@@ -116,7 +143,11 @@ struct ShadowNav
     uint8_t  baro_aided;       // a barometer sample fused within the last 1 s
     uint8_t  in_flight;        // its last IMU tick was INFLIGHT (the GNSS task keeps its ionosphere then)
     uint32_t epochs;           // raw epochs applied since it started
+    float    roll_rate;        // with kNavRollThrough: the roll rate the attitude turns by, rad/s about the nose
 };
+static constexpr uint8_t kNavRollThrough = 0x01;  // the roll turns at roll_rate, not the gyro's (gyro_bias is
+                                                  //   the IMU's, kept aside)
+static constexpr uint8_t kNavRollNoseOnly = 0x02; // only the specific force along the nose is integrated
 
 // The GPS broadcast ionosphere the app uploaded with a pad calibration
 // (#1600 phase 5), as the flight computer keeps it in NVS.

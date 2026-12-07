@@ -61,6 +61,10 @@ BUILDS = [
     # the ESP32-S3FH4R2's package), with a partition table cut to fit it.
     ("out_computer M2", "out_computer",
      ["sdkconfig.defaults", "sdkconfig.defaults.v9", "sdkconfig.defaults.flash4mb"]),
+    # The Tinker-Mantis V11 (-DTR_BOARD_V10=1 -DTR_MANTIS_V11=1): the Beetle's
+    # ESP32-S3FH4R2 and its overlays, in the same order.
+    ("out_computer V11", "out_computer",
+     ["sdkconfig.defaults", "sdkconfig.defaults.v9", "sdkconfig.defaults.flash4mb"]),
     ("base_station V1/V2", "base_station", ["sdkconfig.defaults"]),
     ("base_station V3", "base_station", ["sdkconfig.defaults", "sdkconfig.defaults.v3"]),
     ("base_station V4 (Tinker-Base)", "base_station", ["sdkconfig.defaults", "sdkconfig.defaults.v3"]),
@@ -81,6 +85,10 @@ BOARD_PAIRS = [
     ("tinker-beetle V2", "flight_computer M2", "out_computer M2"),
     ("tinker-mantis V9", "flight_computer V9", "out_computer V9"),
     ("tinker-mantis V10", "flight_computer V10", "out_computer V10"),
+    # No tinker-mantis V11 pair: its two processors boot from different parts
+    # (the out computer from the 4 MB in U15's package, the flight computer
+    # from U16, a 16 MB NOR, with the V10 image), so each declares the size its
+    # own table needs and they are not expected to agree.
     # V5 fits two W25Q64JV (U17 for the flight computer, U13 for the out
     # computer): 8 MB each, from the archived netlist.
     ("TinkerRocket Full V5", "flight_computer V5/V7/V8", "out_computer V5/V7/V8"),

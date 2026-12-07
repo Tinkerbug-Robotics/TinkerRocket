@@ -1907,11 +1907,11 @@
 			)
 		)
 	)
-	(footprint "RF_Shielding:Laird_Technologies_BMI-S-202-F_16.50x16.50mm"
+	(footprint "Footprints:LeaderTech_SMS-202-F_16.51x16.51mm"
 		(layer "F.Cu")
 		(uuid "219b8ceb-3c11-42ca-af16-deee3bcecf5f")
 		(at 52.54 40.815)
-		(descr "Laird Technologies BMI-S-202-F Shielding Cabinet Two Piece SMD 16.50x16.50mm, http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf")
+		(descr "Leader Tech SMS-202-F shield frame, two-piece, SMD, 16.51x16.51mm. The land of KiCad's Laird_Technologies_BMI-S-202-F footprint, unchanged: Leader Tech's SMS-202 trace pattern (a 17.32 mm ring of 0.99 mm pads with the same corner L-pads and gaps) matches it within 0.02 mm. 3D models: the repo's SMS-202-F frame and the fitted SMS-202-C cover, https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528")
 		(tags "Shielding Cabinet")
 		(property "Reference" "SH1"
 			(at 0 -9.6 0)
@@ -1925,7 +1925,7 @@
 				)
 			)
 		)
-		(property "Value" "BMI-S-202-F"
+		(property "Value" "SMS-202-F"
 			(at 0 9.6 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -1959,7 +1959,7 @@
 				)
 			)
 		)
-		(property "MPN" "BMI-S-202-F"
+		(property "MPN" "SMS-202-F"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -1972,7 +1972,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Laird (DuPont)"
+		(property "Mfr" "Leader Tech"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -1998,7 +1998,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "1798-1179-1-ND"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -2011,7 +2011,7 @@
 				)
 			)
 		)
-		(property ki_fp_filters "Laird*BMI-S-202*")
+		(property ki_fp_filters "LeaderTech*SMS-202*")
 		(path "/05d0539d-6bd7-4655-a502-9cf5886634a5/386dcfe2-8131-4b4e-8556-7771d78abc92")
 		(sheetname "/RF chain and PX100/")
 		(sheetfile "receiver.kicad_sch")
@@ -2281,7 +2281,40 @@
 			(uuid "009e2d0e-fa95-462d-bb19-2661b3deaa45")
 		)
 		(embedded_fonts no)
-		(model "${KICAD10_3DMODEL_DIR}/RF_Shielding.3dshapes/Laird_Technologies_BMI-S-202-F_16.50x16.50mm.step"
+		(model "${KIPRJMOD}/../3dmodels/LeaderTech_SMS-202-F_16.51x16.51mm.step"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/../../3dmodels/LeaderTech_SMS-202-F_16.51x16.51mm.step"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/../3dmodels/LeaderTech_SMS-202-C_17.07x17.07mm.step"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+		(model "${KIPRJMOD}/../../3dmodels/LeaderTech_SMS-202-C_17.07x17.07mm.step"
 			(offset
 				(xyz 0 0 0)
 			)

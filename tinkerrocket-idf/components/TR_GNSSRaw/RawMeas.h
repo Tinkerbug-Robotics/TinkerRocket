@@ -84,6 +84,32 @@ struct TimedRawEpoch
     // where the driver's time of week is GPS time already. In the struct's
     // tail padding, so its size is unchanged.
     float    tag_dtr_ms = 0.0f;
+    // The L5 band's carrier phases, for the roll through a railed gyro's
+    // turn counter (RollThrough.h): only where the driver is asked for them
+    // (the PX1105R's setL5Carrier), and no RawObs row of their own, so
+    // nothing else sees them. n_l5 of them, each its satellite's L5-band
+    // cell (GPS L5, Galileo E5a, BeiDou B2a) with a carrier.
+    struct L5Carrier
+    {
+        uint8_t  sys = 0, prn = 0;
+        uint8_t  slip = 0;        // the receiver's slip flag on this epoch
+        uint8_t  pad = 0;
+        uint32_t lock_ms = 0;     // its lock, ms (the receiver's minimum)
+        double   phase_m = 0.0;   // the carrier phase as a range, m (the L5 band's wavelength)
+    };
+    static constexpr int kMaxL5 = 12;
+    int       n_l5 = 0;
+    L5Carrier l5[kMaxL5] = {};
+};
+
+// One satellite's geometry-free carrier change over an epoch's interval
+// (lambda1 phi1 - lambda5 phi5, m): the stage's (RollThrough.h's GfTrack),
+// in each BuiltEpoch for the turn counter
+struct GfStep
+{
+    uint8_t sys = 0, prn = 0;
+    float   dt_s = 0.0f;
+    double  gf_d_m = 0.0;
 };
 
 // The receiver's own fix as a driver hands it to the raw-GNSS shadow, which

@@ -1,8 +1,9 @@
 # Name,   Type, SubType, Offset,  Size,    Flags
 # The out computer's partition table for a board whose boot flash is 4 MB: the
-# Tinker-Beetle V2 (-DTR_BOARD_M2=1), whose ESP32-S3FH4R2 carries its flash in
-# the package. Selected by sdkconfig.defaults.flash4mb, with the 4 MB
-# declaration that goes with it. Every other board keeps partitions.csv.
+# Tinker-Beetle V2 (-DTR_BOARD_M2=1) and the Tinker-Mantis V11 (-DTR_BOARD_V10=1
+# -DTR_MANTIS_V11=1), whose ESP32-S3FH4R2 carries its flash in the package.
+# Selected by sdkconfig.defaults.flash4mb, with the 4 MB declaration that goes
+# with it. Every other board keeps partitions.csv.
 #
 # The same partitions as partitions.csv, in the same order, with the two app
 # slots cut from 3 MB to 1.875 MB each: the largest pair that leaves room for

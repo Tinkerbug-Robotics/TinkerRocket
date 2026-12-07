@@ -12,7 +12,7 @@ struct FlightDetailView: View {
     var onDelete: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirm = false
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     /// #1658: the FC board read from the log, for a summary that predates
     /// `settings.board`. nil until read, or when the log predates it too.
     @State private var logBoard: String?

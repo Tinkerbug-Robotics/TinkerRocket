@@ -296,7 +296,7 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     ) {
                         Icon(Icons.Filled.Warning, null, tint = tr.statusBad)
                         Text(
-                            "Two rockets may be using this rocket ID — pyro commands are blocked",
+                            "Two rockets may be using this rocket ID — pyro testing is blocked",
                             color = tr.statusBad,
                             style = MaterialTheme.typography.titleMedium,
                             textAlign = TextAlign.Center,

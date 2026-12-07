@@ -247,6 +247,15 @@ struct RocketConfig {
     var pidMaxCmd: Float = 20.0
     var servoEnabled: Bool = true
     var gainScheduleEnabled: Bool = true
+    /// #1708: true when `servoEnabled` / `gainScheduleEnabled` are the flight
+    /// computer's own ("sensrc" / "gssrc":"fc"). False for the out computer's
+    /// copy of the last cmd 14 / cmd 22 it relayed ("oc": the rail off, a
+    /// command still on its way, or a flight computer too old to report it),
+    /// which the flight computer may not hold; an out computer that predates
+    /// the keys reads the same. Only the flight computer's is adopted into
+    /// the profile.
+    var servoEnabledFromFlightComputer: Bool = false
+    var gainScheduleFromFlightComputer: Bool = false
     var useAngleControl: Bool = false
     var rollDelayMs: UInt16 = 0
     /// Control-authority speed gate (m/s): roll control and guidance wait for
@@ -319,6 +328,53 @@ struct RocketConfig {
     var pyro4Enabled: Bool = false
     var pyro4TriggerMode: UInt8 = 0
     var pyro4TriggerValue: Float = 0.0
+    /// Each channel's max tilt when it fires, whole degrees (config_pyro
+    /// "p<n>t", or the last cmd 34 mirrored here).  nil = not reported: the
+    /// readback carries it only for a channel in an ascent mode (2/3), and
+    /// firmware from before the ascent modes never.  Once known it is kept
+    /// until the next report of it, never reset; RocketProfile holds the
+    /// editable copy.
+    var pyro1MaxTiltDeg: UInt8? = nil
+    var pyro2MaxTiltDeg: UInt8? = nil
+    var pyro3MaxTiltDeg: UInt8? = nil
+    var pyro4MaxTiltDeg: UInt8? = nil
+    /// Each channel's max tilt since launch, whole degrees: the limit the
+    /// rocket flies (config_pyro_lim "p<n>te", or the last cmd 34 mirrored
+    /// here).  nil = not reported, as for the tilt when it fires: only for a
+    /// channel in an ascent mode, and never by firmware from before the
+    /// setting.  A config_pyro frame on its own leaves it (and the min height
+    /// and climb below) as it is; the next config_pyro_lim refreshes them.
+    var pyro1MaxTiltEverDeg: UInt8? = nil
+    var pyro2MaxTiltEverDeg: UInt8? = nil
+    var pyro3MaxTiltEverDeg: UInt8? = nil
+    var pyro4MaxTiltEverDeg: UInt8? = nil
+    /// Each channel's min height above the pad, meters, and min climb rate,
+    /// m/s, when the delay runs out (config_pyro_lim "p<n>h" and "p<n>c", one
+    /// decimal, or the last cmd 34 mirrored here). nil = not reported, as for
+    /// the tilts: only for a channel in an ascent mode, and never by firmware
+    /// from before the settings.
+    var pyro1AscentMinHeightM: Float? = nil
+    var pyro2AscentMinHeightM: Float? = nil
+    var pyro3AscentMinHeightM: Float? = nil
+    var pyro4AscentMinHeightM: Float? = nil
+    var pyro1AscentMinClimbMps: Float? = nil
+    var pyro2AscentMinClimbMps: Float? = nil
+    var pyro3AscentMinClimbMps: Float? = nil
+    var pyro4AscentMinClimbMps: Float? = nil
+    /// Each channel's delay until, as on the wire: the predicted tilt, whole
+    /// degrees, 0 = off (config_pyro_lim "p<n>ut", or the last cmd 34
+    /// mirrored here), and the max delay, seconds ("p<n>um", two decimals),
+    /// which means nothing while the tilt is 0.  nil = not reported, as for
+    /// the other limits: only for a channel in an ascent mode, and never by
+    /// firmware from before the setting.
+    var pyro1UntilTiltDeg: UInt8? = nil
+    var pyro2UntilTiltDeg: UInt8? = nil
+    var pyro3UntilTiltDeg: UInt8? = nil
+    var pyro4UntilTiltDeg: UInt8? = nil
+    var pyro1UntilMaxDelayS: Float? = nil
+    var pyro2UntilMaxDelayS: Float? = nil
+    var pyro3UntilMaxDelayS: Float? = nil
+    var pyro4UntilMaxDelayS: Float? = nil
 
     // MARK: - #915 config report
     // nil in all three cases means "this rocket does not report it", which is
@@ -347,6 +403,51 @@ struct RocketConfig {
     var pyroStoredOnFlightComputer: Bool? = nil
     /// True when the pyro tiles show what the flight computer will fire on.
     var pyroIsFlightComputerSourced: Bool { pyroSource == .flightComputer }
+
+    /// True when a channel is in an ascent mode but its limits past the tilt
+    /// when it fires have not been reported: config_pyro_lim has not landed
+    /// yet, or the firmware predates it.
+    var pyroAscentLimitsMissing: Bool {
+        let modes = [pyro1TriggerMode, pyro2TriggerMode, pyro3TriggerMode, pyro4TriggerMode]
+        let ever = [pyro1MaxTiltEverDeg, pyro2MaxTiltEverDeg, pyro3MaxTiltEverDeg, pyro4MaxTiltEverDeg]
+        return (0..<4).contains { PyroTriggerRule.isAscent(modes[$0]) && ever[$0] == nil }
+    }
+
+    /// The four channels as sendPyroConfig and PyroTriggerRule take them.  An
+    /// ascent limit not reported (a tilt, the min height or the min climb
+    /// nil) is the one of `fallback(channel 1-4)`, the active profile's
+    /// channel: a recovery channel's, which the rocket neither reads nor
+    /// reports, still has to be sent.  The enabled flag, mode and value are
+    /// always the rocket's.  Delay until reported off (0) is off, with the
+    /// fallback's predicted tilt and max delay kept for when it is switched
+    /// back on; reported on, both are the rocket's (the max delay the
+    /// fallback's if its key was missing); not reported, all three are the
+    /// fallback's.
+    func pyroChannels(fallback: (Int) -> PyroChannelConfig) -> [PyroChannelConfig] {
+        let enabled = [pyro1Enabled, pyro2Enabled, pyro3Enabled, pyro4Enabled]
+        let mode = [pyro1TriggerMode, pyro2TriggerMode, pyro3TriggerMode, pyro4TriggerMode]
+        let value = [pyro1TriggerValue, pyro2TriggerValue, pyro3TriggerValue, pyro4TriggerValue]
+        let tilt = [pyro1MaxTiltDeg, pyro2MaxTiltDeg, pyro3MaxTiltDeg, pyro4MaxTiltDeg]
+        let tiltEver = [pyro1MaxTiltEverDeg, pyro2MaxTiltEverDeg, pyro3MaxTiltEverDeg, pyro4MaxTiltEverDeg]
+        let height = [pyro1AscentMinHeightM, pyro2AscentMinHeightM, pyro3AscentMinHeightM,
+                      pyro4AscentMinHeightM]
+        let climb = [pyro1AscentMinClimbMps, pyro2AscentMinClimbMps, pyro3AscentMinClimbMps,
+                     pyro4AscentMinClimbMps]
+        let untilTilt = [pyro1UntilTiltDeg, pyro2UntilTiltDeg, pyro3UntilTiltDeg, pyro4UntilTiltDeg]
+        let untilMax = [pyro1UntilMaxDelayS, pyro2UntilMaxDelayS, pyro3UntilMaxDelayS,
+                        pyro4UntilMaxDelayS]
+        return (0..<4).map { i in
+            let fb = fallback(i + 1)
+            // nil: not reported; 0: reported off; else: reported on.
+            let on = untilTilt[i].map { $0 != 0 }
+            return (enabled[i], mode[i], value[i],
+                    tilt[i] ?? fb.maxTiltDeg, tiltEver[i] ?? fb.maxTiltEverDeg,
+                    height[i] ?? fb.minHeightM, climb[i] ?? fb.minClimbMps,
+                    on ?? fb.untilOn,
+                    on == true ? untilTilt[i] ?? fb.untilTiltDeg : fb.untilTiltDeg,
+                    on == true ? untilMax[i] ?? fb.untilMaxDelayS : fb.untilMaxDelayS)
+        }
+    }
 
     /// True when `cameraType` is the mode the flight computer will drive
     /// (#1472) — the only camera type the profile may adopt.

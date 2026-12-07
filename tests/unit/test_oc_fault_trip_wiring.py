@@ -75,3 +75,25 @@ def test_the_consent_pin_has_no_other_writer():
     writes = [m.start() for m in re.finditer(r"gpio_(?:ll_)?set_level\([^;]*(?:kArmConsentGpio|ARM_CONSENT_PIN)", src)]
     owners = sorted({enclosing_function(src, w) for w in writes})
     assert owners == sorted({"pyroFaultAlertIsr", "pyroFaultApplyLocked", "armConsentApplyPin", "setup_oc"}), owners
+
+
+def test_the_poll_stands_the_tiers_down_only_on_the_lift():
+    # Air start and staging (2026-12-02): the sustained tiers stand down while an ascent pulse is on, and only then.
+    task = body(read(), "static void pyroFaultTask(void*)")
+    assert re.search(r"const bool tiers = !tiersLifted\(pyro_ascent_lift, now_ms\);", task)
+    assert re.search(r"pollShunt\([^;]*pyro_fault_reason,\s*tiers\)\)", task), "the poll ignores the lift"
+
+
+def test_the_lift_is_fed_only_from_kept_snapshots():
+    # A replayed (older) snapshot must not start a lift: the call sits after SnapshotReplayFilter::keep in the
+    # SNAPSHOT_MSG branch, and nothing else writes the lift.
+    src = read()
+    calls = [m.start() for m in re.finditer(r"pyroAscentLiftFromSnapshot\(snap\);", src)]
+    assert len(calls) == 1, calls
+    branch = src.rfind("else if (type == SNAPSHOT_MSG)", 0, calls[0])
+    keep = src.rfind("SnapshotReplayFilter::keep(", 0, calls[0])
+    assert 0 <= branch < keep < calls[0]
+    writers = [m.start() for m in re.finditer(r"ascentSnapshot\(pyro_ascent_lift", src)]
+    assert [enclosing_function(src, w) for w in writers] == ["pyroAscentLiftFromSnapshot"]
+    lift = body(src, "static void pyroAscentLiftFromSnapshot(const FlightSnapshotData& snap)")
+    assert "pyroTriggerIsAscent(ch.mode)" in lift and "ch.enabled" in lift, "a recovery channel would lift the tiers"

@@ -256,6 +256,10 @@ struct Args
     // the gnss-sdr-dev board (--receiver sdr, a RAW_REPLAY_SDR build): its epochs placed by their arrivals with this
     // output delay taken off (GnssTimeSync's latency_s: uncalibrated, 0), and its marks obeyed unless kept
     double sdr_latency_ms = 0.0;
+    // the clock line's history before it answers, s, on the lines the replay builds itself (the board's, and the
+    // PX1105R's with --px-tag sync): the image's own (GnssTimeSync::kMinSpanS, 4 s) unless given; 10 places the
+    // epochs as the images before #1626 T3 did
+    double line_min_span_s = -1.0;
     bool sdr_keep_marked = false;
     bool sdr_raw_steps = false;      // an experiment: the board's clock steps left in its ranges (SdrRawEpoch.h)
     std::string sdr_gps_iono;        // --gps-iono a0,..,b3: a GPS Klobuchar set as the board's, for a log made before
@@ -292,6 +296,8 @@ struct Args
     double hdg_obs_fh = -1.0, hdg_obs_tau = -1.0, hdg_obs_sigma_v = -1.0, hdg_obs_window = -1.0;
     double hdg_obs_open_g = -1.0, hdg_obs_open_hold = -1.0, hdg_obs_floor = -1.0;
     int hdg_obs_scope = -1;
+    int rr_median_order = -1;        // RawGnssEKFParams::rr_median_order (#1626 E2): 0 the receiver's order (-1: on)
+    int clock_recenter = -1;         // RawGnssEKFParams::clock_recenter (#1626 E3): 0 only past clock_step_m (-1: on)
     int reject_persist_rr = -1;      // RawGnssEKFParams::reject_persist_rr after the profile (-1: the profile's; the
                                      //   mosaic's 30 epochs, 3 s at 10 Hz): a Doppler refused this many epochs running
                                      //   is let back in
@@ -309,6 +315,9 @@ struct Args
     // the mean half an epoch earlier; -1: the profile's (off)
     int rr_pair_avg = -1;
     int gravity_wgs84 = -1;          // RawGnssEKFParams::gravity_wgs84: WGS84 normal gravity with height (-1: the image's)
+    int earth_rate = -1;             // RawGnssEKFParams::earth_rate: the Earth's rotation, #1529 (-1: the image's)
+    int seed_wb_still = -1;          // the log's start's gyro bias holds the Earth's rate (-1: its pad context's
+                                     //   PCN_EARTH_RATE says not; none, or a cold start's own mean: it does)
     double imu_free_gnss_s = -1.0;   // RawGnssShadow::Config::imu_free_gnss_s: the IMU-free descent only while GNSS or
                                      //   the barometer is live (0: from the apogee call on whatever; -1: the config's 2 s)
     int tropo_rate = -1;             // TR_BENCH_RAW_TROPO_RATE: the troposphere's rate off each Doppler (the profile's
@@ -427,12 +436,14 @@ void usage()
                  "  [--truth-t0-tow X]\n"
                  "  the mosaic-G5 (a RAW_REPLAY_MOSAIC build): [--receiver lc86g|mosaic|sdr|px1105r] [--cold-start] [--unaided]\n"
                  "  the gnss-sdr-dev board (--receiver sdr): [--sdr-latency-ms X] [--sdr-keep-marked] [--sdr-raw-steps]\n"
+                 "  the clock lines the replay builds (--receiver sdr; px1105r --px-tag sync): [--line-min-span-s X]\n"
                  "  [--gps-iono a0,a1,a2,a3,b0,b1,b2,b3|-]\n"
                  "  [--dv-imu-free-off 0|1]\n"
                  "  (px1105r: the PX1105R image -- the mosaic's design on the PX1105R's profile, flight profile and\n"
                  "  safeguards, fed whole SkyTraq frames as R lines (skytraq_feed.h); a RAW_REPLAY_PX1105R build)\n"
                  "  [--rinex FILE]... [--quorum] [--vote-guard 0|1] [--loop-hz X] [--seed-heading-deg X]\n"
-                 "  [--seed-heading-error-deg X] [--reject-persist-rr N] [--truth-nav FILE]\n"
+                 "  [--seed-heading-error-deg X] [--reject-persist-rr N] [--rr-median-order 0|1] [--clock-recenter 0|1]\n"
+                 "  [--truth-nav FILE]\n"
                  "  [--seed-gyro-dps x,y,z]\n"
                  "  [--sat-cap N] [--fuse-ms X] [--flight-state log|quorum] [--time-tag-from-boot]\n"
                  "  [--rr-pair-avg 0|1] [--rr-pair-max-diff X] [--rr-pair-sigma X] [--sim-fuse-grid] [--rr-lag-ms X]\n"
@@ -581,6 +592,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--px-seed-locks") a.px_seed_locks = std::atoi(val()) != 0;
         else if (k == "--cold-start") a.cold_start = true;
         else if (k == "--sdr-latency-ms") a.sdr_latency_ms = std::atof(val());
+        else if (k == "--line-min-span-s") a.line_min_span_s = std::atof(val());
         else if (k == "--sdr-keep-marked") a.sdr_keep_marked = true;
         else if (k == "--sdr-raw-steps") a.sdr_raw_steps = true;
         else if (k == "--gps-iono") a.sdr_gps_iono = val();
@@ -592,6 +604,8 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--seed-heading-deg") a.seed_heading_deg = std::atof(val());
         else if (k == "--seed-heading-error-deg") a.seed_heading_error_deg = std::atof(val());
         else if (k == "--reject-persist-rr") a.reject_persist_rr = std::atoi(val());
+        else if (k == "--rr-median-order") a.rr_median_order = std::atoi(val());
+        else if (k == "--clock-recenter") a.clock_recenter = std::atoi(val());
         else if (k == "--gnss-only-keep-level") a.gnss_only_keep_level = true;
         else if (k == "--dv-check") a.dv_check = std::atoi(val());
         else if (k == "--dv-sat-k") a.dv_sat_k = std::atof(val());
@@ -643,6 +657,8 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--rr-pair-avg") a.rr_pair_avg = std::atoi(val());
         else if (k == "--tropo-rate") a.tropo_rate = std::atoi(val());
         else if (k == "--gravity-wgs84") a.gravity_wgs84 = std::atoi(val());
+        else if (k == "--earth-rate") a.earth_rate = std::atoi(val());
+        else if (k == "--seed-wb-still") a.seed_wb_still = std::atoi(val());
         else if (k == "--imu-free-gnss-s") a.imu_free_gnss_s = std::atof(val());
         else if (k == "--rr-pair-max-diff") a.rr_pair_max_diff = std::atof(val());
         else if (k == "--rr-pair-sigma") a.rr_pair_sigma = std::atof(val());
@@ -1145,7 +1161,7 @@ void diagEpoch(RawGnssShadow& sh, const BuiltEpoch& b, int64_t t_us, uint8_t fla
         double y_pr = std::nan(""), y_rr = std::nan(""), el = std::nan("");
         if (phase == RawGnssShadow::kJobFuse && k < sh.built_.n)
         {
-            const RawMeas& mi = sh.built_.meas[k];
+            const RawMeas& mi = sh.built_.meas[f.fuseIndex(k)];   // the satellite fused k-th (#1626 E2)
             const double tau = f.rrLag();   // the epoch's (startJob set whether it is in pairs)
             const double ag = t - te;
             float dp_e[3], dv_e[3], dp_l[3], dv_l[3];
@@ -2146,6 +2162,11 @@ int main(int argc, char** argv)
         cfg.ekf.rr_lag_s = a.rr_lag_ms * 1.0e-3;
     if (a.rr_lag_l5_ms >= 0.0)
         cfg.ekf.rr_lag_l5_s = a.rr_lag_l5_ms * 1.0e-3;
+    // #1626 E2's order, off for a before-and-after
+    if (a.rr_median_order >= 0)
+        cfg.ekf.rr_median_order = a.rr_median_order != 0;
+    if (a.clock_recenter >= 0)
+        cfg.ekf.clock_recenter = a.clock_recenter != 0;
     // an experiment on the filter's own parameter: the Doppler's refusal count before it is let back in (the
     // profile sets it from reject_persist_s; a field of the fc/v9-raw-primary tree, as the mosaic path's)
 #if RAW_REPLAY_MOSAIC
@@ -2458,6 +2479,11 @@ int main(int argc, char** argv)
                      mosaic ? "mosaic" : "Beetle", mosaic ? 128u : 64u, mosaic ? "raw_replay_mosaic" : "raw_replay");
 #endif
 
+    // the Earth's rotation (#1529): every flying image's (the safeguards above); --earth-rate 0 flies without it
+    if (a.earth_rate >= 0)
+        cfg.ekf.earth_rate = a.earth_rate != 0;
+    std::fprintf(stderr, "the Earth's rotation: %s\n", cfg.ekf.earth_rate ? "modelled" : "off");
+
     std::unique_ptr<RawGnssShadow> shp(new RawGnssShadow(cfg));
     std::unique_ptr<RawGnssMeasStage> stp(new RawGnssMeasStage(RawGnssShadow::stageConfig(cfg)));
     RawGnssShadow& sh = *shp;
@@ -2491,8 +2517,11 @@ int main(int argc, char** argv)
     int sdr_late = 0;
     lc86::GnssTimeSync::Config sdr_tcfg;
     sdr_tcfg.latency_s = a.sdr_latency_ms * 1.0e-3;
+    if (a.line_min_span_s >= 0.0)
+        sdr_tcfg.min_span_s = a.line_min_span_s;
     std::unique_ptr<lc86::GnssTimeSync> sdr_linep(new lc86::GnssTimeSync(sdr_tcfg));
     lc86::GnssTimeSync& sdr_line = *sdr_linep;
+    sdr_rtcm::WeekCarry sdr_week_carry;   // #1722: the week across its turn, as the driver carries it
     std::unique_ptr<sdr_rtcm::SdrEpoch> sdr_ep(new sdr_rtcm::SdrEpoch());
     int sdr_untimed = 0, sdr_fixes = 0, sdr_eph = 0, sdr_eph_pre = 0;
     // The ionosphere, as the image's GNSS task takes it (raw_iono_rule.h): the board's 4001 sub-type 4 as the
@@ -2940,6 +2969,8 @@ int main(int argc, char** argv)
     rr::SkyTraqFeed::Config pcfg;
     pcfg.fuse_period_ms = fcfg.fuse_period_ms;
     pcfg.epoch_latency_s = a.px_latency_ms >= 0.0 ? a.px_latency_ms * 1.0e-3 : 0.0;
+    if (a.line_min_span_s >= 0.0)
+        pcfg.line_min_span_s = a.line_min_span_s;
     if (px && a.px_latency_ms < 0.0 && a.px_tag == "sync")
     {
         // a Beetle V2 log (#1771): its driver's line carried the delay its 1PPS measured, logged in each K line
@@ -3145,6 +3176,7 @@ int main(int argc, char** argv)
     std::unique_ptr<RawNavAdapter> adapterp(new RawNavAdapter());
     RawNavAdapter& nav_adapter = *adapterp;
     nav_adapter.attach(linkp.get());
+    nav_adapter.setEarthRate(cfg.ekf.earth_rate);   // main.cpp's startRawShadow
     // the flight's state (launch, landing): the IMU ticks' flags, a log's own state machine -- or, for an events
     // file with none behind it (a sim: META state_machine none) or --flight-state quorum, the quorum's own
     // (enterInflight on its launch flag, LANDED by landing_transition), which needs the quorum
@@ -3187,6 +3219,7 @@ int main(int argc, char** argv)
         tlinkp.reset(new gnss_raw::ShadowLink());
         tadapterp.reset(new RawNavAdapter());
         tadapterp->attach(tlinkp.get());
+        tadapterp->setEarthRate(cfg.ekf.earth_rate);
         tvotesp.reset(new rr::FlightVotes(tcfg));
         tvotesp->setInitialized(true);
     }
@@ -3211,7 +3244,10 @@ int main(int argc, char** argv)
     }
     // PNAV: 0 the launch tick, 1-3 lla, 4-6 velocity, 7-10 quaternion, 11-13 accelerometer bias, 14-16 gyro
     // bias, 17 clock bias, 18 drift, 19-20 Galileo and BeiDou offsets, 21 the barometer's offset, 22
-    // declination, 23 field, 24-31 the broadcast ionosphere, 32 its day, 33 the ionosphere's source, 34 flags
+    // declination, 23 field, 24-31 the broadcast ionosphere, 32 its day, 33 the ionosphere's source, 34 flags;
+    // then (#1626 K6; -1 each from an older log) 35 the state's own instant (its last step, at or before the
+    // tick), 36 the epoch it held part of (GPS time of week, ms), 37 its measurements, 38 those in the state,
+    // 39 the stage (PCE_*). Nothing here starts from that state; a replay that did would fuse only the rest.
     if (have_pnav && (static_cast<int>(in.pnav[34]) & 0x08))
     {
         ShadowIono io{};
@@ -3228,6 +3264,11 @@ int main(int argc, char** argv)
     if (iono_source == 2)
         std::fprintf(stderr, "WARNING: this flight's ionosphere was the pad survey's: not restored, the replay "
                              "flies without it\n");
+    if (have_pnav && in.pnav.size() >= 40 && in.pnav[39] > 0.0)
+        std::fprintf(stderr, "pad context: its state (%.1f ms before the launch tick) was part-way through the "
+                             "epoch at tow %.3f s: stage %d, %d of %d measurements in\n",
+                     (in.pnav[0] - in.pnav[35]) * 1.0e-3, in.pnav[36] * 1.0e-3, static_cast<int>(in.pnav[39]),
+                     static_cast<int>(in.pnav[38]), static_cast<int>(in.pnav[37]));
 
     // ---- the start: the first pad record, turned by the magnetometer's error difference (a cold start has none:
     // its seed is made on the pad below, once the receiver has a fix)
@@ -3245,6 +3286,11 @@ int main(int argc, char** argv)
     const double cz = std::cos(dpsi), sz = std::sin(dpsi);
     double v0[3] = {cz * S[4] - sz * S[5], sz * S[4] + cz * S[5], S[6]};
 
+    // the log's gyro bias holds the Earth's rate unless its filter modelled it (#1529: the pad context's
+    // PCN_EARTH_RATE; a log with no pad context is taken to be from before); the filter takes it out where it
+    // models the rate. (A cold start's seed is the adapter's own, a still mean.)
+    const bool log_wb_still = a.seed_wb_still >= 0 ? a.seed_wb_still != 0
+                                                   : !(have_pnav && (static_cast<int>(in.pnav[34]) & 0x80));
     ShadowSeed seed{};
     seed.time_us = static_cast<uint32_t>(t0_us);
     for (int i = 0; i < 3; ++i)
@@ -3253,6 +3299,7 @@ int main(int argc, char** argv)
         seed.vel_ned[i] = static_cast<float>(v0[i]);
         seed.gyro_bias[i] = static_cast<float>(S[14 + i] - a.pad_wb_sub[i]);
     }
+    seed.gyro_bias_still = log_wb_still ? 1 : 0;
     for (int i = 0; i < 4; ++i)
         seed.quat[i] = static_cast<float>(qs[i]);
     seed.on_pad = 1;
@@ -4278,6 +4325,7 @@ int main(int argc, char** argv)
                     }
                     if (sdr_rtcm::decodeTrEpoch(f, n, rec))
                     {
+                        rec.week = sdr_week_carry.apply(rec.week, rec.tow_ms);   // #1722, as the driver
                         if (sdr_iono_arg_due && rec.week != 0)
                         {
                             sdr_iono_arg_due = false;
@@ -5135,6 +5183,7 @@ int main(int argc, char** argv)
                 }
                 for (int i = 0; i < 4; ++i)
                     f.q_[i] = static_cast<float>(qs[i]);
+                f.seedGyroBias(f.wb_, log_wb_still);   // the Earth's rate out, as the start's seed (#1529)
                 f.clk_b_ = S[17];
                 f.clk_d_ = static_cast<float>(S[18]);
                 f.isb_[0] = static_cast<float>(S[19]);
