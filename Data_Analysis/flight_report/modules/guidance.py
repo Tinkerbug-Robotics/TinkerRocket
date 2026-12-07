@@ -1,25 +1,38 @@
-"""PN guidance performance module.
+"""Guidance — when coast guidance steered, what it asked for, and why it stopped.
 
-Decodes GuidanceTelemData (GUIDANCE_TELEM_MSG 0xCA) from the binary log and
-characterises the guided-coast phase: when guidance engaged (vs the shared
-activation delay and burnout), the commanded pitch/yaw fin deflections, the PN
-acceleration command, and the line-of-sight / closing-velocity / lateral-offset
-geometry — all aligned to flight time (T=0 at launch).
+Only on a flight that flew with guidance enabled (the log's own settings frame,
+or the sidecar's copy of it, says so) or that carries guidance frames. Any other
+flight gets no section at all: the result comes back empty and the report omits
+it, as Radio Link does on a flight with no ground station.
 
-Flags the target-too-low terminal singularity: a large fin/accel command driven
-from a near-zero lateral offset as the vehicle transits a low overhead aim-point
-(see project notes). Skips gracefully on flights with no guidance frames.
+The flight computer logs GuidanceTelemData (0xCA) two ways. While guidance
+steers, a frame every control tick with the acceleration command and the pitch
+and yaw fin commands it became. While guidance is enabled in flight but not
+steering, a status frame at ~10 Hz whose flags say why not
+(guidance_gate_policy.h). So the steering window and the reason it ended are
+read from the log rather than inferred from speed and timing, which is how the
+offline version of this module labelled a tilt-latch cutoff at 34 m/s as "CPA /
+other".
 
-Sits below the roll-PID section; roll control and guidance run concurrently in
-the firmware (shared activation delay).
+Tilt is from vertical, computed as the firmware's tilt latch computes it, so the
+number here is the one the latch compared against its limit. Stability measures
+from the pad attitude instead, and the two differ by the rail angle.
+
+Position is from the pad: the filter's position at launch is subtracted, as
+guidance does (its origin is the launch point), because the logged position is
+relative to a datum that can be tens of metres away at the prep table.
+
+Limits the log does not record — the fin limit, the tilt limits, the speed
+floor — are app-tunable and absent from the settings frame. Where a number
+depends on one, the firmware default is used and the row says so.
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any, Optional
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 _PARENT = Path(__file__).resolve().parent.parent.parent
@@ -28,297 +41,500 @@ if str(_PARENT) not in sys.path:
 
 from plot_flight_data_mini import get_array  # noqa: E402
 
+from .. import flight_settings
+from ..charts import COLORS, chart, trace
+from ..events import markers, phase_at
 from ..flight import Flight
 from ..registry import AnalysisResult
+from ..units import q
 
-# Below this airspeed the firmware drops guidance (config::PN_MIN_SPEED_MPS is
-# app-tunable; this is only used to *label* a likely deactivation cause).
-_SPEED_FLOOR_HINT_MPS = 20.0
+# config::PN_MAX_FIN_DEG. The logged pitch and yaw commands are taken before the
+# mixer clamps each fin to this, so a command past it is a fin at its stop.
+DEFAULT_FIN_LIMIT_DEG = 15.0
+
+# Why guidance was not steering, from the status frames' flags, in the order a
+# flyer should read them when a frame carries several: a latch that holds for
+# the whole flight explains more than a momentary speed dip does.
+_REASONS = (
+    ("tilt_latched", "tilt limit (latched off for the rest of the flight)"),
+    ("no_heading", "heading or board frame not trusted at launch"),
+    ("no_origin", "no launch origin"),
+    ("ekf_not_ok", "navigation filter not healthy"),
+    ("too_slow", "below the guidance speed floor"),
+    ("fins_held", "fins held neutral (roll delay, speed gate, or ejection)"),
+)
+# Before guidance first engages the fins can only be held for the roll delay or
+# the speed gate; ejection is not yet a possibility, so the row does not say it.
+_BEFORE_ENGAGE = {"fins_held": "fins held neutral (roll delay or speed gate)"}
+# A status frame with no reason set: proportional navigation passed its closest
+# approach to the aim point and stops on its own.
+_PAST_CPA = "past closest approach to the aim point"
+
+# Steering frames arrive every control tick (~250 Hz). A gap longer than this
+# is guidance dropping out and coming back, not a late frame.
+_SEGMENT_GAP_S = 0.1
+
+# Commanded vs achieved acceleration. Fitted over coast only: under thrust a
+# tilted motor pushes the rocket sideways whatever the fins do. The command is
+# shifted by up to _LAG_MAX_S to find the response delay, and the fit window
+# starts that far into coast steering so every shift stays inside it.
+_FIT_MIN_S = 1.0
+_LAG_MAX_S = 0.5
+_LAG_STEP_S = 0.02
+_GRID_DT_S = 0.01
+_SMOOTH_S = 0.05
+# Below this the command barely moves and a fit is noise.
+_FIT_MIN_CMD_STD = 0.3   # m/s²
+# A correlation below this is reported as no clear response rather than a gain.
+_FIT_MIN_R = 0.3
+
+# Worth a warning: the fins at their stops for this share of the steering (when
+# it steered long enough for the share to mean something), or the rocket
+# already this far over before guidance had a chance to act.
+_SAT_WARN_FRAC = 0.25
+_SAT_WARN_MIN_S = 0.5
+_TILT_BEFORE_WARN_DEG = 10.0
 
 
-def _launch_time_s(ns: list, t0: int) -> float | None:
-    for r in ns:
-        if r.get("launch"):
-            return (r["time_us"] - t0) / 1e6
-    return None
+def _enabled(flight: Flight) -> Optional[bool]:
+    """Whether the flight flew with guidance enabled; None when nothing says."""
+    settings, _ = flight_settings.from_flight(flight)
+    if settings is not None:
+        return bool(settings.get("guidance_enabled"))
+    rc = ((flight.sidecar or {}).get("settings") or {}).get("roll_control") or {}
+    flag = rc.get("guidance_enabled")
+    return None if flag is None else bool(flag)
 
 
-def _at_time(t_query, t_series, y_series):
-    """Interpolate y(t_query) from a (possibly unsorted) NonSensor series."""
-    order = np.argsort(t_series, kind="stable")
-    return float(np.interp(t_query, t_series[order], y_series[order]))
+def tilt_from_vertical(ns: list[dict[str, Any]]) -> np.ndarray:
+    """Nose angle from vertical, degrees, as the firmware's tilt latch computes it.
+
+    cos(tilt) is the nose's up component: the attitude frame is NED, so it is
+    minus the third row of the body-X column (main.cpp, the guidance tilt gate).
+    """
+    q0, q1, q2, q3 = (get_array(ns, k) for k in ("q0", "q1", "q2", "q3"))
+    nose_up = np.clip(-2.0 * (q1 * q3 - q0 * q2), -1.0, 1.0)
+    return np.degrees(np.arccos(nose_up))
+
+
+def reasons(frame: dict[str, Any], before_engage: bool = False) -> list[str]:
+    """A status frame's reasons, in words, most explanatory first."""
+    words = {**dict(_REASONS), **(_BEFORE_ENGAGE if before_engage else {})}
+    return [words[key] for key, _ in _REASONS if frame.get(key)]
+
+
+def segments(t: np.ndarray, gap_s: float = _SEGMENT_GAP_S) -> list[tuple[float, float]]:
+    """(start, end) of each unbroken run of steering frames."""
+    if t.size == 0:
+        return []
+    breaks = np.flatnonzero(np.diff(t) > gap_s)
+    starts = np.r_[0, breaks + 1]
+    ends = np.r_[breaks, t.size - 1]
+    return [(float(t[a]), float(t[b])) for a, b in zip(starts, ends)]
+
+
+def achieved_accel(t: np.ndarray, v: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """Acceleration along one axis on `grid` (uniform, _GRID_DT_S apart), from
+    velocity smoothed over _SMOOTH_S.
+
+    Smoothed on a grid padded past both ends and then trimmed, so the moving
+    average never runs off the end of the data: a zero-padded edge reads as a
+    sudden step in velocity, and differentiating it puts a spike at each end.
+    """
+    k = max(1, int(round(_SMOOTH_S / _GRID_DT_S)))
+    padded = np.r_[grid[0] - _GRID_DT_S * np.arange(k, 0, -1), grid,
+                   grid[-1] + _GRID_DT_S * np.arange(1, k + 1)]
+    vs = np.convolve(np.interp(padded, t, v), np.ones(k) / k, mode="same")
+    return np.gradient(vs, padded)[k:-k]
+
+
+def response_fit(t_ns, e_vel, n_vel, tg, a_e, a_n, start: float, end: float
+                 ) -> Optional[dict[str, float]]:
+    """How the rocket's horizontal acceleration followed the command.
+
+    Both axes are fitted together, each about its own mean: drag on the
+    horizontal velocity is a slow offset, not a response. Returns the lag with
+    the best correlation, the achieved/commanded gain at that lag, and r; or
+    None when the window is too short or the command too flat to fit.
+    """
+    start += _LAG_MAX_S
+    if end - start < _FIT_MIN_S:
+        return None
+    pad = 3 * _SMOOTH_S
+    grid = np.arange(start - pad, end + pad, _GRID_DT_S)
+    inside = (grid >= start) & (grid <= end)
+    got_e = achieved_accel(t_ns, e_vel, grid)[inside]
+    got_n = achieved_accel(t_ns, n_vel, grid)[inside]
+    got = np.r_[got_e - got_e.mean(), got_n - got_n.mean()]
+    best: Optional[dict[str, float]] = None
+    for lag in np.arange(0.0, _LAG_MAX_S + 1e-9, _LAG_STEP_S):
+        ce = np.interp(grid[inside] - lag, tg, a_e)
+        cn = np.interp(grid[inside] - lag, tg, a_n)
+        cmd = np.r_[ce - ce.mean(), cn - cn.mean()]
+        if np.std(cmd) < _FIT_MIN_CMD_STD or np.std(got) == 0:
+            continue
+        r = float(np.corrcoef(cmd, got)[0, 1])
+        if best is None or r > best["r"]:
+            best = {"lag_s": float(lag), "gain": float(cmd @ got / (cmd @ cmd)), "r": r,
+                    "window_s": float(end - start)}
+    return best
+
+
+def _hline(y: float) -> dict[str, Any]:
+    return {"type": "line", "xref": "paper", "x0": 0, "x1": 1, "yref": "y",
+            "y0": y, "y1": y, "line": {"color": "#999", "width": 1, "dash": "dot"}}
+
+
+def _band(x0: float, x1: float) -> dict[str, Any]:
+    """The steering window, shaded behind the data."""
+    return {"type": "rect", "xref": "x", "yref": "paper", "x0": x0, "x1": x1,
+            "y0": 0, "y1": 1, "fillcolor": COLORS[2], "opacity": 0.08,
+            "line": {"width": 0}, "layer": "below"}
+
+
+def _add_shapes(spec: Optional[dict], shapes: list[dict]) -> None:
+    if spec:
+        spec["layout"].setdefault("shapes", []).extend(shapes)
+
+
+def _at(t_query: float, t: np.ndarray, y: np.ndarray) -> float:
+    return float(np.interp(t_query, t, y))
+
+
+def _when(flight: Flight, t: float, launch: float) -> str:
+    phase = phase_at(flight, t)
+    return f"T+{t - launch:.2f} s" + (f", {phase}" if phase else "")
 
 
 def analyze(flight: Flight) -> AnalysisResult:
-    result = AnalysisResult(name="guidance", title="Guidance (PN) Performance")
-    recs = flight.records
+    result = AnalysisResult(name="guidance", title="Guidance")
+    frames = flight.records.get("Guidance") or []
+    enabled = _enabled(flight)
+    if not frames and not enabled:
+        return result   # not a guidance flight: no section
+
     t0 = flight.t0_us
-    g_all = recs.get("Guidance") or []
-    ns = recs.get("NonSensor") or []
-    # Steering frames only.  Frames with the active bit clear are the ~10 Hz
-    # status stream sent while guidance is enabled in flight but not steering,
-    # their flags saying why (guidance_gate_policy.h).
-    g = [r for r in g_all if r.get("active", True)]
-    status = [r for r in g_all if not r.get("active", True)]
-
-    if status:
-        # no_heading is either the magnetometer or AUTO's exact frame (#1785):
-        # one bit, so the launch log line says which
-        names = {"no_heading": "no_heading (the magnetometer, or AUTO's exact frame)"}
-        reasons = [names.get(k, k) for k in ("tilt_latched", "too_slow", "ekf_not_ok", "no_origin",
-                                             "no_heading", "fins_held")
-                   if any(r.get(k) for r in status)]
+    ns = flight.records.get("NonSensor") or []
+    if not frames:
         result.warnings.append(
-            "Guidance was enabled but not steering for part or all of the flight; "
-            "reasons seen: " + (", ".join(reasons) if reasons else "none flagged (PN past CPA)") + ".")
-    if not g:
-        if not status:
-            result.warnings.append("No guidance frames (GUIDANCE_TELEM_MSG) — not a guidance flight.")
+            "Guidance was enabled, but the log holds no guidance frames: it never "
+            "steered, and nothing in the log says why. Firmware that streams the "
+            "guidance status frames records the reason.")
         return result
-    if not ns:
-        result.warnings.append("Need NonSensor records to align guidance to flight time.")
+    if t0 is None or not ns or "q0" not in ns[0]:
+        result.warnings.append("No attitude or position records to align guidance with.")
         return result
 
-    sidecar = flight.sidecar
-    rc = (sidecar.get("settings") or {}).get("roll_control") or {}
-    servo = (sidecar.get("settings") or {}).get("servo") or {}
-    delay_ms = rc.get("delay_ms")
-    burnout_t = sidecar.get("burnout_time_s")
-    burnout_t = float(burnout_t) if burnout_t not in (None, "") else None
-    apogee_t = sidecar.get("apogee_time_s")
-    apogee_t = float(apogee_t) if apogee_t not in (None, "") else None
-    fin_max = servo.get("fin_max_deg")
+    ev = markers(flight)
+    launch = ev["launch"]
+    if launch is None:
+        result.warnings.append("No launch in the log, so nothing to measure guidance from.")
+        return result
 
-    # ── Launch-relative time bases ──
-    launch_t = _launch_time_s(ns, t0)
-    if launch_t is None:
-        launch_t = (g[0]["time_us"] - t0) / 1e6  # fall back to first guidance frame
-    tg = (get_array(g, "time_us") - t0) / 1e6 - launch_t
+    # ── Series ──
+    tg_all = (get_array(frames, "time_us") - t0) / 1e6
+    order = np.argsort(tg_all, kind="stable")
+    frames = [frames[i] for i in order]
+    tg_all = tg_all[order]
+    active = np.array([bool(f.get("active", True)) for f in frames])
+    steer = [f for f, a in zip(frames, active) if a]
+    status = [(t, f) for t, f, a in zip(tg_all, frames, active) if not a]
+    tg = tg_all[active]
 
-    t_ns = (get_array(ns, "time_us") - t0) / 1e6 - launch_t
-    alt = get_array(ns, "u_pos")
-    speed_ns = np.sqrt(get_array(ns, "e_vel") ** 2 +
-                       get_array(ns, "n_vel") ** 2 +
-                       get_array(ns, "u_vel") ** 2)
-    roll_cmd = get_array(ns, "roll_cmd")
+    t_ns = (get_array(ns, "time_us") - t0) / 1e6
+    o = np.argsort(t_ns, kind="stable")
+    ns = [ns[i] for i in o]
+    t_ns = t_ns[o]
+    tilt = tilt_from_vertical(ns)
+    e_vel, n_vel, u_vel = (get_array(ns, k) for k in ("e_vel", "n_vel", "u_vel"))
+    speed = np.sqrt(e_vel ** 2 + n_vel ** 2 + u_vel ** 2)
+    h_speed = np.hypot(e_vel, n_vel)
+    e_pos = get_array(ns, "e_pos") - _at(launch, t_ns, get_array(ns, "e_pos"))
+    n_pos = get_array(ns, "n_pos") - _at(launch, t_ns, get_array(ns, "n_pos"))
+    height = get_array(ns, "u_pos") - _at(launch, t_ns, get_array(ns, "u_pos"))
+    dist = np.hypot(e_pos, n_pos)
 
-    # ── Guidance channels ──
-    pitch_fin = get_array(g, "pitch_fin_cmd")
-    yaw_fin = get_array(g, "yaw_fin_cmd")
-    los = get_array(g, "los_angle")
-    vcl = get_array(g, "closing_vel")
-    latoff = get_array(g, "lateral_offset")
-    a_n = get_array(g, "accel_cmd_n")
-    a_e = get_array(g, "accel_cmd_e")
-    a_mag = np.hypot(a_n, a_e)
-
-    # Legacy 15-byte logs have no fin-command fields (decoded as None → object array).
-    has_fin = bool(g[0].get("pitch_fin_cmd") is not None)
-
-    # ── Rate / window ──
-    dt = np.diff(tg)
-    rate_hz = float(1.0 / np.median(dt)) if dt.size and np.median(dt) > 0 else float("nan")
-    t_engage, t_cutoff = float(tg.min()), float(tg.max())
-
-    alt_engage = _at_time(t_engage, t_ns, alt)
-    alt_cutoff = _at_time(t_cutoff, t_ns, alt)
-    spd_cutoff = _at_time(t_cutoff, t_ns, speed_ns)
-
-    # ── Deactivation-cause heuristic ──
-    lat_cutoff = float(latoff[-1])
-    fin_peak = float(max(np.max(np.abs(pitch_fin)), np.max(np.abs(yaw_fin)))) if has_fin else float("nan")
-    before_apogee = (apogee_t is not None) and (t_cutoff < apogee_t - 1.0)
-    # Singularity signature: fin command pinned high while lateral offset ~0,
-    # cutoff well before apogee (vehicle transited a low overhead target,
-    # range→0 → 1/range blow-up).
-    singular = (before_apogee and abs(lat_cutoff) < 1.0 and has_fin and
-                fin_max is not None and fin_peak >= 0.8 * float(fin_max))
-    if spd_cutoff <= _SPEED_FLOOR_HINT_MPS and not singular:
-        deact = f"airspeed floor (~{spd_cutoff:.0f} m/s, pn_min_speed)"
-    elif singular:
-        deact = "CPA at low overhead target (range→0 singularity)"
-    elif apogee_t is not None and t_cutoff >= apogee_t - 1.0:
-        deact = "near apogee"
+    settings, _ = flight_settings.from_flight(flight)
+    settings = settings or {}
+    station_keep = bool(settings.get("guidance_station_keep"))
+    tgt_src = settings.get("guid_tgt_src")
+    aim = (0.0, 0.0)
+    if tgt_src not in (None, 0):
+        aim = (float(settings.get("guid_tgt_e_m") or 0.0), float(settings.get("guid_tgt_n_m") or 0.0))
+    if station_keep:
+        mode = "Station-keeping over the pad"
+    elif aim == (0.0, 0.0):
+        mode = "Proportional navigation, aim point over the pad"
     else:
-        deact = f"CPA / other (alt {alt_cutoff:.0f} m, {spd_cutoff:.0f} m/s)"
+        src = flight_settings.GUIDANCE_TARGET_SOURCES.get(tgt_src, f"source {tgt_src}")
+        mode = (f"Proportional navigation, aim point {aim[0]:+.0f} m E, {aim[1]:+.0f} m N "
+                f"of the pad ({src.replace('_', ' ')})")
 
-    # ── Metrics ──
-    metrics: dict[str, object] = {
-        "guidance_frames": len(g),
-        "log_rate_hz": round(rate_hz) if np.isfinite(rate_hz) else "—",
-        "active_window_s": f"T+{t_engage:.2f} .. T+{t_cutoff:.2f}  ({t_cutoff - t_engage:.2f} s)",
-        "engaged_after_launch_ms": round(t_engage * 1000),
-        "activation_delay_ms": delay_ms if delay_ms is not None else "—",
-    }
-    if burnout_t is not None:
-        metrics["engaged_vs_burnout"] = (
-            f"during boost (burnout T+{burnout_t:.2f})" if t_engage < burnout_t
-            else f"post-burnout (burnout T+{burnout_t:.2f})")
-    metrics["engage_alt_m"] = round(alt_engage, 1)
-    metrics["cutoff_alt_m"] = round(alt_cutoff, 1)
-    metrics["cutoff_speed_mps"] = round(spd_cutoff, 1)
-    metrics["deactivation_cause"] = deact
+    # Status frames from launch on: on the pad they say only "not launched".
+    flown = [(t, f) for t, f in status if t >= launch - 0.05]
+    end_of_interest = next((ev[k] for k in ("ejection", "apogee") if ev.get(k) is not None),
+                           float(t_ns[-1]))
+
+    steering: list[tuple[str, Any]] = [("Mode", mode)]
+    attitude: list[tuple[str, Any]] = []
+    fins: list[tuple[str, Any]] = []
+    position: list[tuple[str, Any]] = []
+    response: list[tuple[str, Any]] = []
+
+    if not steer:
+        seen = []
+        for _, f in flown:
+            for r in reasons(f):
+                if r not in seen:
+                    seen.append(r)
+        result.warnings.append(
+            "Guidance was enabled but never steered. Reasons the flight computer gave: "
+            + (", ".join(seen) if seen else "none flagged") + ".")
+        boost_end = ev["burnout"] if ev["burnout"] is not None else launch + 1.0
+        boost = (t_ns >= launch) & (t_ns <= boost_end)
+        if boost.any():
+            attitude.append(("Max tilt under thrust", q(float(tilt[boost].max()), "°", 1)))
+        latched = next((t for t, f in flown if f.get("tilt_latched")), None)
+        if latched is not None:
+            steering.append(("Tilt latch tripped", _when(flight, latched, launch)))
+            attitude.append(("Tilt when the latch tripped", q(_at(latched, t_ns, tilt), "°", 1)))
+        result.groups = [g for g in (
+            {"name": "Steering", "rows": steering},
+            {"name": "Tilt from vertical", "rows": attitude},
+        ) if g["rows"]]
+        _charts_no_steer(result, t_ns, tilt, launch, end_of_interest, ev)
+        return result
+
+    # ── Steering window ──
+    segs = segments(tg)
+    t_on, t_off = segs[0][0], segs[-1][1]
+    steered_s = sum(b - a for a, b in segs)
+    steering.append(("Engaged", _when(flight, t_on, launch)))
+    steering.append(("Stopped", _when(flight, t_off, launch)))
+    steering.append(("Steered for", q(steered_s, "s", 2,
+                                      suffix=f" in {len(segs)} stretches" if len(segs) > 1 else "")))
+
+    before = [r for t, f in flown if t < t_on for r in reasons(f)]
+    if before:
+        # The last reason before engaging is what it was waiting on.
+        last = next(reasons(f, before_engage=True) for t, f in reversed(flown)
+                    if t < t_on and reasons(f))
+        steering.append(("Waiting on", ", ".join(last)))
+    after = next((f for t, f in flown if t > t_off), None)
+    if after is None:
+        stop_reason = "not logged (firmware before the status frames)"
+    else:
+        rs = reasons(after)
+        stop_reason = rs[0] if rs else (_PAST_CPA if not station_keep else "none flagged")
+    steering.append(("Stopped by", stop_reason))
+    steering.append(("Speed at engage", q(_at(t_on, t_ns, speed), "m/s", 1)))
+    steering.append(("Speed at stop", q(_at(t_off, t_ns, speed), "m/s", 1)))
+    steering.append(("Height at stop", q(_at(t_off, t_ns, height), "m", 1)))
+
+    # ── Tilt from vertical ──
+    pre = (t_ns >= launch) & (t_ns <= t_on)
+    during = (t_ns >= t_on) & (t_ns <= t_off)
+    tilt_pre = float(tilt[pre].max()) if pre.any() else None
+    tilt_on = _at(t_on, t_ns, tilt)
+    tilt_off = _at(t_off, t_ns, tilt)
+    if tilt_pre is not None:
+        attitude.append(("Max before engaging", q(tilt_pre, "°", 1)))
+    attitude.append(("At engage", q(tilt_on, "°", 1)))
+    if during.any():
+        attitude.append(("Max while steering", q(float(tilt[during].max()), "°", 1)))
+    attitude.append(("At stop", q(tilt_off, "°", 1)))
+
+    # ── Fin commands ──
+    has_fin = steer[0].get("pitch_fin_cmd") is not None
+    a_e = get_array(steer, "accel_cmd_e")
+    a_n = get_array(steer, "accel_cmd_n")
+    a_mag = np.hypot(a_e, a_n)
+    pitch = yaw = None
+    sat_frac = None
     if has_fin:
-        metrics["pitch_fin_cmd_deg"] = f"[{pitch_fin.min():+.1f}, {pitch_fin.max():+.1f}]"
-        metrics["yaw_fin_cmd_deg"] = f"[{yaw_fin.min():+.1f}, {yaw_fin.max():+.1f}]"
-        metrics["peak_fin_cmd_deg"] = round(fin_peak, 1)
-        if fin_max is not None:
-            metrics["fin_limit_deg"] = fin_max
+        pitch = get_array(steer, "pitch_fin_cmd")
+        yaw = get_array(steer, "yaw_fin_cmd")
+        fins.append(("Pitch command", f"{pitch.min():+.1f}° to {pitch.max():+.1f}°"))
+        fins.append(("Yaw command", f"{yaw.min():+.1f}° to {yaw.max():+.1f}°"))
+        beyond = np.maximum(np.abs(pitch), np.abs(yaw)) > DEFAULT_FIN_LIMIT_DEG
+        sat_frac = float(beyond.mean())
+        # The label says "default" because the limit is app-tunable and the log
+        # does not record it.
+        fins.append((f"Past the fin limit ({DEFAULT_FIN_LIMIT_DEG:.0f}° default)",
+                     f"{100 * sat_frac:.0f}% of steering"))
     else:
-        metrics["fin_cmd"] = "— (legacy 15-byte log, no fin-command fields)"
-    metrics["pn_accel_cmd_mps2"] = f"[{a_mag.min():.1f}, {a_mag.max():.1f}]"
-    metrics["los_angle_deg"] = f"[{los.min():.1f}, {los.max():.1f}]"
-    metrics["closing_vel_mps"] = f"[{vcl.min():.1f}, {vcl.max():.1f}]"
-    metrics["lateral_offset_m"] = f"{float(latoff[0]):.1f} → {float(latoff[-1]):.1f}"
-    metrics["max_lateral_offset_m"] = round(float(np.max(np.abs(latoff))), 2)
+        fins.append(("Pitch and yaw commands", "not logged (15-byte guidance frames)"))
+    fins.append(("Peak acceleration command", q(float(a_mag.max()), "m/s²", 1)))
+    fins.append(("Mean acceleration command", q(float(a_mag.mean()), "m/s²", 1)))
 
-    # Lateral-drift effectiveness: slope of the offset over the first vs last
-    # 0.5 s of guidance. If the late rate < early rate, guidance is slowing the
-    # drift; if it grows, guidance is not arresting the lateral motion.
-    def _drift_rate(t_lo, t_hi):
-        m = (tg >= t_lo) & (tg <= t_hi)
-        if m.sum() >= 3:
-            return float(np.polyfit(tg[m], latoff[m], 1)[0])
-        return float("nan")
-    rate_early = _drift_rate(t_engage, t_engage + 0.5)
-    rate_late = _drift_rate(t_cutoff - 0.5, t_cutoff)
-    if np.isfinite(rate_early) and np.isfinite(rate_late):
-        verdict = ("slowing drift" if rate_late < rate_early - 0.2
-                   else "not arresting drift" if rate_late > 0.2
-                   else "drift held")
-        metrics["drift_rate_early_late_mps"] = (
-            f"{rate_early:+.1f} → {rate_late:+.1f}  ({verdict})")
-    if rc.get("guidance_enabled") is not None:
-        metrics["guidance_enabled"] = rc.get("guidance_enabled")
-    result.metrics = metrics
+    # ── Position from the pad ──
+    position.append(("At engage", q(_at(t_on, t_ns, dist), "m", 1)))
+    if during.any():
+        position.append(("Max while steering", q(float(dist[during].max()), "m", 1)))
+    position.append(("At stop", q(_at(t_off, t_ns, dist), "m", 1)))
+    if ev["apogee"] is not None:
+        position.append(("At apogee", q(_at(ev["apogee"], t_ns, dist), "m", 1)))
+    if aim != (0.0, 0.0):
+        d_aim = np.hypot(e_pos - aim[0], n_pos - aim[1])
+        position.append(("From the aim point at stop", q(_at(t_off, t_ns, d_aim), "m", 1)))
+        if ev["apogee"] is not None:
+            position.append(("From the aim point at apogee", q(_at(ev["apogee"], t_ns, d_aim), "m", 1)))
+    position.append(("Drift speed at engage", q(_at(t_on, t_ns, h_speed), "m/s", 1)))
+    position.append(("Drift speed at stop", q(_at(t_off, t_ns, h_speed), "m/s", 1)))
+
+    # ── Response: commanded vs achieved horizontal acceleration, in coast ──
+    coast_from = max(t_on, ev["burnout"]) if ev["burnout"] is not None else None
+    fit = None
+    if coast_from is not None:
+        fit = response_fit(t_ns, e_vel, n_vel, tg, a_e, a_n, coast_from, t_off)
+    if coast_from is None:
+        response.append(("Fit", "no burnout measured, so no coast to fit"))
+    elif t_off <= coast_from:
+        response.append(("Fit", "no coast steering: all of it was under thrust"))
+    elif fit is None:
+        response.append(("Fit", f"needs {_FIT_MIN_S + _LAG_MAX_S:.1f} s of coast steering, "
+                                f"had {t_off - coast_from:.1f} s"))
+    elif fit["r"] < _FIT_MIN_R:
+        response.append(("Fit", f"no clear response (r = {fit['r']:.2f})"))
+    else:
+        response.append(("Achieved ÷ commanded", f"{fit['gain']:.2f}"))
+        response.append(("Lag", q(fit["lag_s"], "s", 2)))
+        response.append(("Correlation", f"r = {fit['r']:.2f}"))
+        response.append(("Fitted over", q(fit["window_s"], "s", 1, suffix=" of coast steering")))
+
+    result.groups = [g for g in (
+        {"name": "Steering", "rows": steering},
+        {"name": "Tilt from vertical", "rows": attitude},
+        {"name": "Fin commands", "rows": fins},
+        {"name": "Distance from the pad", "rows": position},
+        {"name": "Response", "rows": response},
+    ) if g["rows"]]
 
     # ── Warnings ──
-    if singular:
+    if tilt_pre is not None and tilt_pre > _TILT_BEFORE_WARN_DEG:
         result.warnings.append(
-            f"Command-saturation signature: peak fin cmd {fin_peak:.0f}° "
-            f"(limit {fin_max}°) from a near-zero lateral offset, cutoff at "
-            f"{alt_cutoff:.0f} m — well below apogee. Consistent with the PN "
-            f"terminal singularity when the overhead target altitude is set "
-            f"below apogee (vehicle transits the aim-point, range→0).")
-    if has_fin and fin_max is not None and fin_peak >= float(fin_max):
+            f"The rocket had tilted {tilt_pre:.0f}° from vertical before guidance engaged "
+            f"at T+{t_on - launch:.2f} s. Until then the fins are held neutral, so nothing "
+            "corrects the turn off the rail.")
+    if after is not None and after.get("tilt_latched"):
         result.warnings.append(
-            f"Pitch/yaw fin command saturated at the {fin_max}° servo limit.")
+            f"Guidance stopped at T+{t_off - launch:.2f} s when the tilt reached about "
+            f"{tilt_off:.0f}° and the tilt limit latched it off for the rest of the flight.")
+    if sat_frac is not None and sat_frac >= _SAT_WARN_FRAC and steered_s >= _SAT_WARN_MIN_S:
+        result.warnings.append(
+            f"The pitch or yaw command was past the {DEFAULT_FIN_LIMIT_DEG:.0f}° fin limit for "
+            f"{100 * sat_frac:.0f}% of the steering, so the fins were at their stops and "
+            "guidance got less than it asked for.")
+    if (stop_reason == _PAST_CPA and ev["apogee"] is not None and t_off < ev["apogee"] - 1.0):
+        result.warnings.append(
+            f"Proportional navigation passed its closest approach at T+{t_off - launch:.2f} s, "
+            f"{ev['apogee'] - t_off:.1f} s before apogee. An aim point below apogee ends "
+            "guidance early, and the command grows sharply as the range closes.")
+    rc_cmd = get_array(ns, "roll_cmd")
+    if during.any() and np.all(rc_cmd[during] == 0):
+        result.warnings.append(
+            "The roll command reads 0 for the whole steering window. That is the log, not "
+            "the fins: firmware before #1948 did not record the roll command guidance flies, "
+            "so the Roll section's command trace is blank here.")
 
-    # ── Figure 1: control output + guidance geometry/dynamics ──
-    pad = 0.3
-    win = (t_ns >= t_engage - pad) & (t_ns <= t_cutoff + pad)
+    result.note = ("From the guidance frames the flight computer logs while guidance is enabled "
+                   "in flight. The shaded band on each chart is the steering window.")
 
-    def _shade(ax):
-        ax.axvspan(t_engage, t_cutoff, color="tab:green", alpha=0.10,
-                   label="guidance active")
-        if burnout_t is not None and t_engage - pad <= burnout_t <= t_cutoff + pad:
-            ax.axvline(burnout_t, color="tab:purple", ls=":", lw=1.0, label="burnout")
+    # ── Charts ──
+    x0 = launch - 0.2
+    x1 = max(end_of_interest, t_off + 0.5)
+    events = {k: round(v - launch, 3) for k, v in ev.items()
+              if v is not None and k in ("launch", "burnout", "ejection", "apogee") and v <= x1}
+    win = (t_ns >= x0) & (t_ns <= x1)
+    band = _band(t_on - launch, t_off - launch)
+    xs = t_ns - launch
 
-    fig, axes = plt.subplots(3, 1, figsize=(12, 11), sharex=True)
-
-    # Panel 0 — control output: commanded fin deflections + roll cmd
-    ax = axes[0]; _shade(ax)
     if has_fin:
-        ax.plot(tg, pitch_fin, color="tab:red", lw=1.3, label="pitch fin cmd")
-        ax.plot(tg, yaw_fin, color="tab:green", lw=1.3, label="yaw fin cmd")
-    ax.plot(t_ns[win], roll_cmd[win], color="tab:orange", lw=0.9, alpha=0.7,
-            label="roll cmd (NonSensor)")
-    if fin_max is not None and has_fin and fin_peak >= 0.5 * float(fin_max):
-        ax.axhline(float(fin_max), color="0.5", ls="--", lw=0.8)
-        ax.axhline(-float(fin_max), color="0.5", ls="--", lw=0.8,
-                   label=f"servo limit ±{fin_max}°")
-    ax.set_ylabel("Commanded deflection (deg)")
-    ax.set_title("Control output — guidance fin commands (pre-mix) + roll command")
-    ax.legend(loc="upper left", fontsize=8)
-    ax.grid(True, alpha=0.3)
+        spec = chart(
+            "chart-guid-fins", "Guidance fin commands (before the mixer)",
+            [trace(tg - launch, pitch, "Pitch", COLORS[3]),
+             trace(tg - launch, yaw, "Yaw", COLORS[0])],
+            x_title="Time since launch (s)", y_title="Fin command", y_unit="°",
+            events=events, height=320)
+        _add_shapes(spec, [band, _hline(DEFAULT_FIN_LIMIT_DEG), _hline(-DEFAULT_FIN_LIMIT_DEG)])
+        if spec:
+            spec["note"] = f"Dotted lines: the {DEFAULT_FIN_LIMIT_DEG:.0f}° default fin limit."
+            result.charts.append(spec)
 
-    # Panel 1 — geometry: LOS angle + lateral offset
-    ax = axes[1]; _shade(ax)
-    ax.plot(tg, los, color="tab:blue", lw=1.3, label="LOS angle (deg)")
-    ax.set_ylabel("LOS angle (deg)", color="tab:blue")
-    ax.tick_params(axis="y", labelcolor="tab:blue")
-    axb = ax.twinx()
-    axb.plot(tg, latoff, color="tab:purple", lw=1.3, label="lateral offset (m)")
-    axb.set_ylabel("Lateral offset (m)", color="tab:purple")
-    axb.tick_params(axis="y", labelcolor="tab:purple")
-    ax.set_title("Guidance geometry — line-of-sight angle & lateral offset")
-    ax.grid(True, alpha=0.3)
+    spec = chart(
+        "chart-guid-tilt", "Tilt from vertical",
+        [trace(xs[win], tilt[win], "Tilt", COLORS[7])],
+        x_title="Time since launch (s)", y_title="Tilt", y_unit="°",
+        events=events, height=300)
+    _add_shapes(spec, [band])
+    if spec:
+        result.charts.append(spec)
 
-    # Panel 2 — dynamics: closing velocity + PN accel command magnitude
-    ax = axes[2]; _shade(ax)
-    ax.plot(tg, vcl, color="0.35", lw=1.3, label="closing velocity (m/s)")
-    ax.set_ylabel("Closing velocity (m/s)", color="0.35")
-    ax.set_xlabel("Time since launch (s)")
-    axb = ax.twinx()
-    axb.plot(tg, a_mag, color="tab:red", lw=1.3, label="|PN accel cmd| (m/s²)")
-    axb.set_ylabel("|PN accel cmd| (m/s²)", color="tab:red")
-    axb.tick_params(axis="y", labelcolor="tab:red")
-    ax.set_title("Closing velocity & PN acceleration command")
-    ax.grid(True, alpha=0.3)
+    # Coast steering when there is enough of it to read; under thrust the motor's
+    # sideways push swamps the response and sets the axis scale.
+    coast_charted = coast_from is not None and t_off - coast_from >= 0.5
+    lo = coast_from - 0.1 if coast_charted else t_on - 0.2
+    hi = t_off + 0.2
+    grid = np.arange(lo, hi, _GRID_DT_S)
+    in_cmd = (tg >= lo) & (tg <= hi)
+    if grid.size > 10:
+        got_e = achieved_accel(t_ns, e_vel, grid)
+        got_n = achieved_accel(t_ns, n_vel, grid)
+        spec = chart(
+            "chart-guid-accel", "Horizontal acceleration: commanded vs achieved"
+            + (", in coast" if coast_charted else ""),
+            [trace(tg[in_cmd] - launch, a_e[in_cmd], "East, commanded", COLORS[0]),
+             trace(grid - launch, got_e, "East, achieved", COLORS[9]),
+             trace(tg[in_cmd] - launch, a_n[in_cmd], "North, commanded", COLORS[1]),
+             trace(grid - launch, got_n, "North, achieved", COLORS[8])],
+            x_title="Time since launch (s)", y_title="Acceleration", y_unit="m/s²",
+            events={k: v for k, v in events.items() if lo - launch <= v <= hi - launch},
+            height=340)
+        _add_shapes(spec, [band])
+        if spec:
+            spec["note"] = (
+                "Achieved is the filter's horizontal velocity, differentiated. "
+                + ("Coast only: under thrust a tilted motor also pushes the rocket sideways."
+                   if coast_charted else
+                   "All of this steering was under thrust, where a tilted motor also pushes "
+                   "the rocket sideways, so achieved is not a response to the command alone."))
+            result.charts.append(spec)
 
-    fig.tight_layout()
-    result.figures.append(fig)
-
-    # ── Figure 2: ground-track drift (was guidance arresting the lateral drift?) ──
-    e_pos = get_array(ns, "e_pos")
-    n_pos = get_array(ns, "n_pos")
-    gmask = (t_ns >= t_engage) & (t_ns <= t_cutoff)
-    if gmask.sum() > 5:
-        # Sorted NonSensor series for interpolating position at tick times.
-        order = np.argsort(t_ns, kind="stable")
-        ts_s, es_s, ns_s = t_ns[order], e_pos[order], n_pos[order]
-
-        def _pos(tq):
-            return (float(np.interp(tq, ts_s, es_s)),
-                    float(np.interp(tq, ts_s, ns_s)))
-
-        fig2, ax = plt.subplots(figsize=(8, 8))
-        # Pre-guidance track (launch → guidance ON) then the guided segment, so
-        # you can see the drift that was already present when guidance engaged.
-        pre = (t_ns >= 0.0) & (t_ns <= t_engage)
-        if pre.sum() > 1:
-            ax.plot(e_pos[pre], n_pos[pre], color="0.7", lw=1.2,
-                    label="pre-guidance (launch→ON)")
-        ax.plot(e_pos[gmask], n_pos[gmask], color="tab:green", lw=2.2,
-                label="guidance active")
-        # Overhead target is straight up over the pad → origin in the E-N plane.
-        ax.scatter([0], [0], marker="+", s=170, color="k", lw=1.6,
-                   label="pad / overhead target")
-
-        # 0.5 s ticks along the guided segment: tick SPACING = lateral drift
-        # speed, so even spacing ⇒ constant drift (guidance not arresting it),
-        # bunching ⇒ drift slowing.
-        first_tick = np.ceil(t_engage / 0.5) * 0.5
-        for tt in np.arange(first_tick, t_cutoff, 0.5):
-            ex, nx = _pos(tt)
-            ax.scatter([ex], [nx], color="tab:green", s=16, zorder=5)
-            ax.annotate(f"{tt:.1f}s", (ex, nx), fontsize=7, color="0.3",
-                        xytext=(4, 0), textcoords="offset points", va="center")
-
-        # ON / OFF annotations with the lateral offset at each end.
-        ex0, nx0 = _pos(t_engage)
-        ex1, nx1 = _pos(t_cutoff)
-        ax.annotate(
-            f"guidance ON\nT+{t_engage:.2f} s · offset {float(latoff[0]):.1f} m",
-            (ex0, nx0), xytext=(24, 12), textcoords="offset points", fontsize=8,
-            color="tab:green", ha="left",
-            arrowprops=dict(arrowstyle="->", color="tab:green"),
-            bbox=dict(boxstyle="round", fc="white", ec="tab:green", alpha=0.9))
-        ax.annotate(
-            f"guidance OFF\nT+{t_cutoff:.2f} s · offset {float(latoff[-1]):.1f} m",
-            (ex1, nx1), xytext=(24, -28), textcoords="offset points", fontsize=8,
-            color="tab:red", ha="left",
-            arrowprops=dict(arrowstyle="->", color="tab:red"),
-            bbox=dict(boxstyle="round", fc="white", ec="tab:red", alpha=0.9))
-
-        ax.set_xlabel("East (m)")
-        ax.set_ylabel("North (m)")
-        ax.set_title("Ground track — lateral drift during guided coast\n"
-                     "(0.5 s ticks; even spacing ⇒ drift not arrested)")
-        ax.axis("equal")
-        ax.legend(loc="best", fontsize=8)
-        ax.grid(True, alpha=0.3)
-        fig2.tight_layout()
-        result.figures.append(fig2)
+    track = (t_ns >= launch) & (t_ns <= end_of_interest)
+    seg_pre = track & (t_ns <= t_on)
+    seg_on = track & during
+    seg_post = track & (t_ns >= t_off)
+    traces = [
+        trace(e_pos[seg_pre], n_pos[seg_pre], "Before steering", COLORS[7]),
+        trace(e_pos[seg_on], n_pos[seg_on], "Steering", COLORS[2]),
+        trace(e_pos[seg_post], n_pos[seg_post], "After steering", COLORS[1]),
+        trace([0.0], [0.0], "Pad", "#000", size=10),
+    ]
+    if aim != (0.0, 0.0):
+        traces.append(trace([aim[0]], [aim[1]], "Aim point", COLORS[3], size=10))
+    for tr in traces:
+        if tr:
+            tr["hovertemplate"] = f"{tr['name']}<br>E %{{x:.1f}} m, N %{{y:.1f}} m<extra></extra>"
+    spec = chart(
+        "chart-guid-track", "Ground track from the pad, launch to "
+        + ("ejection" if ev.get("ejection") is not None else "apogee"),
+        traces, x_title="East", y_title="North", x_unit="m", y_unit="m",
+        equal_aspect=True, height=420)
+    if spec:
+        result.charts.append(spec)
 
     return result
+
+
+def _charts_no_steer(result: AnalysisResult, t_ns, tilt, launch, end, ev) -> None:
+    """A flight that never steered still has the tilt that stopped it."""
+    win = (t_ns >= launch - 0.2) & (t_ns <= end)
+    events = {k: round(v - launch, 3) for k, v in ev.items()
+              if v is not None and k in ("launch", "burnout", "ejection", "apogee") and v <= end}
+    spec = chart(
+        "chart-guid-tilt", "Tilt from vertical",
+        [trace(t_ns[win] - launch, tilt[win], "Tilt", COLORS[7])],
+        x_title="Time since launch (s)", y_title="Tilt", y_unit="°",
+        events=events, height=300)
+    if spec:
+        result.charts.append(spec)
