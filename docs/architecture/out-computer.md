@@ -516,9 +516,12 @@ parsed an `INFLIGHT` frame, and a charge the FC fires before then is spent into 
 stage. The LoRa modem's probe alone held `loop_oc` for up to 2.5 s of that. So on a restore
 boot `initPeripherals()` starts the I2S parser without the radio, and `loop_oc` brings the
 radio up once the FC has been heard (or after 3 s), servicing consent first
-(`restore_radio_defer_policy.h`). Consent still waits for the FC's own word. The boot log's
-"#1715: restore boot -- FC heard at N ms" line is where a bench restore reads the window
-that is left. Until that first frame, a restore boot also refuses the BLE power-off and the
+(`restore_radio_defer_policy.h`). A restore boot also skips setup's 500 ms boot delay and the
+32 kHz crystal retry, which can hold setup for up to 2 s on the warm reset where #541 saw the
+crystal fail. Only a cold boot enters light sleep, the one thing the crystal is for. Consent
+still waits for the FC's own word. The boot log's "#1715: restore boot -- FC heard at N ms"
+line is where a bench restore reads the window that is left: the chip's boot, the BLE start,
+and the NAND logger's bring-up ahead of the I2S parser. Until that first frame, a restore boot also refuses the BLE power-off and the
 self-OTA (#1723): the OC knows a flight may be in progress before it knows the phase.
 
 **A download with the rail off used to leave the link fast.** The slow-parameter
