@@ -81,6 +81,7 @@
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
 #include "pyro_restore_policy.h"    // #1760: a fire that had started is not repeated after a reset
 #include "pyro_sequence_policy.h"   // one pyro channel at a time (Beetle V3 U9 latch, 2026-12-02)
+#include "pad_cont_policy.h"        // #1716: pad continuity read once a second (host-tested)
 #include "restore_control_policy.h" // #1769: roll control after a restore waits for a trusted velocity
 #include "restore_clock_policy.h"   // #1777: the restored flight clock counts this boot from its start
 #include "landed_sends_policy.h"    // #1779: the LANDED clear, retried and repeated, and END_FLIGHT
@@ -2026,6 +2027,23 @@ static void pyroSafeAll()
     ESP_LOGI(TAG, "[PYRO] All channels safed");
 }
 
+// Give a CONT pad back to plain GPIO input. Defensive: peripheral defaults can
+// re-grab the ESP32-P4 IO MUX between boot and a read. gpio_reset_pin() is
+// safe on an input pad (initPyroPins says why); never call this on a FIRE or ARM
+// pad. The app's Test Continuity runs it before each read, the pad reader
+// (#1716) each time it starts.
+static void pyroContPinReclaim(gpio_num_t cont_pin)
+{
+    esp_gpio_revoke(1ULL << cont_pin);
+    gpio_reset_pin(cont_pin);
+    gpio_config_t cont_cfg = {};
+    cont_cfg.pin_bit_mask = 1ULL << cont_pin;
+    cont_cfg.mode         = GPIO_MODE_INPUT;
+    cont_cfg.pull_up_en   = GPIO_PULLUP_DISABLE;
+    cont_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    gpio_config(&cont_cfg);
+}
+
 // Sample the CONT pins of the channels in `mask` (bit i = channel i+1) into
 // raw[]. On every board but V5 that is a bare read: VPP feeds the sense
 // divider, so the arm is not part of the sense path.
@@ -2108,6 +2126,68 @@ static void pyroPrelaunchContTest(uint32_t /*now_ms*/)
     portEXIT_CRITICAL(&pyro_spinlock);
     ESP_LOGI(TAG, "[PYRO] Prelaunch CONT: ch1 raw=%d cont=%d  ch2 raw=%d cont=%d  ch3 raw=%d cont=%d  ch4 raw=%d cont=%d",
              raw[0], cont[0], raw[1], cont[1], raw[2], cont[2], raw[3], cont[3]);
+}
+
+// #1716: the pad continuity reader (pad_cont_policy.h). Every pass; reads the
+// four CONT pins once a second in READY and PRELAUNCH, and a reading replaces
+// the reported one after PadCont::kAgree reads in a row agree on it. Before
+// this, outside a fire the pins were read only at the READY -> PRELAUNCH edge
+// and on the app's Test Continuity, and that one reading stood for the whole
+// pad wait. Runs at loop level, so it reads during ground and servo tests
+// too. Off on a board whose read needs the arm up (V5), after the lockout,
+// and while the arm is up or a channel has left Idle.
+static PadCont::Channel pad_cont_ch[4];
+static bool     pad_cont_running = false;   // read on an earlier pass, not paused since
+static uint32_t pad_cont_last_ms = 0;
+
+static void servicePadContinuity(uint32_t now_ms)
+{
+    bool arm_up;
+    bool all_idle = true;
+    portENTER_CRITICAL(&pyro_spinlock);
+    arm_up = pyro_arm_pin_state;
+    for (int i = 0; i < 4; ++i) {
+        if (pyro_ch[i].state != PyroChState::Idle) all_idle = false;
+    }
+    portEXIT_CRITICAL(&pyro_spinlock);
+
+    if (!PadCont::active(rocket_state, config::PYRO_CONT_NEEDS_ARM, post_flight_lockout,
+                         arm_up, all_idle)) {
+        if (pad_cont_running) {
+            for (int i = 0; i < 4; ++i) PadCont::reset(pad_cont_ch[i]);
+            pad_cont_running = false;
+        }
+        return;
+    }
+    if (!PadCont::due(pad_cont_running, now_ms, pad_cont_last_ms)) return;
+    if (!pad_cont_running) {
+        for (uint8_t pin : PYRO_CONT_PINS) pyroContPinReclaim((gpio_num_t)pin);
+    }
+    pad_cont_running = true;
+    pad_cont_last_ms = now_ms;
+
+    // A bare read: PadCont::active() is false on a board that needs the arm.
+    int raw[4];
+    for (int i = 0; i < 4; ++i) raw[i] = gpio_get_level((gpio_num_t)PYRO_CONT_PINS[i]);
+
+    bool changed[4] = {};
+    bool was_known[4], was_cont[4], now_cont[4];
+    portENTER_CRITICAL(&pyro_spinlock);
+    for (int i = 0; i < 4; ++i) {
+        was_known[i] = pyro_ch[i].cont_known;
+        was_cont[i]  = pyro_ch[i].cont;
+        changed[i]   = PadCont::feed(pad_cont_ch[i], pyroContFromRaw(raw[i]),
+                                     pyro_ch[i].cont_known, pyro_ch[i].cont);
+        now_cont[i]  = pyro_ch[i].cont;
+    }
+    portEXIT_CRITICAL(&pyro_spinlock);
+
+    for (int i = 0; i < 4; ++i) {
+        if (!changed[i]) continue;
+        ESP_LOGI(TAG, "[PYRO] Pad CONT ch%d: %s -> %s (raw=%d)", i + 1,
+                 !was_known[i] ? "not tested" : (was_cont[i] ? "continuity" : "open"),
+                 now_cont[i] ? "continuity" : "open", raw[i]);
+    }
 }
 
 // Called each main-loop tick during INFLIGHT (and benign elsewhere — no
@@ -2429,10 +2509,10 @@ static void servicePyroChannels(uint32_t now_ms)
     }
 
     // While ARM is HIGH (only during a channel's fire window in flight),
-    // refresh its CONT bit. Outside a fire window the cached value from the
-    // last pad test stands. (#382 comment fix: on the current PCB the CONT
-    // divider is VPP-fed and always readable (#264) — ARM=LOW does NOT float
-    // CONT; we just don't bother re-sampling outside fire windows.)
+    // refresh its CONT bit. On the pad servicePadContinuity() reads the pins
+    // once a second (#1716; on the current PCB the CONT divider is VPP-fed and
+    // always readable, #264). In flight outside a fire window the last
+    // reading stands.
     if (pyro_arm_pin_state) {
         for (int i = 0; i < 4; ++i) {
             // #1154 item 5: ArmSettle ONLY.  A read taken during Firing is
@@ -15427,19 +15507,7 @@ static void loop_fc()
                         ESP_LOGW(TAG, "[PYRO CONT TEST] Invalid channel %u", ch);
                     } else {
                         const int idx = ch - 1;
-                        const gpio_num_t cont_pin = (gpio_num_t)PYRO_CONT_PINS[idx];
-
-                        // Defensive CONT-pad reclaim — peripheral defaults
-                        // can re-grab the ESP32-P4 IO MUX between boot and
-                        // the test.
-                        esp_gpio_revoke(1ULL << cont_pin);
-                        gpio_reset_pin(cont_pin);
-                        gpio_config_t cont_cfg = {};
-                        cont_cfg.pin_bit_mask = 1ULL << cont_pin;
-                        cont_cfg.mode         = GPIO_MODE_INPUT;
-                        cont_cfg.pull_up_en   = GPIO_PULLUP_DISABLE;
-                        cont_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
-                        gpio_config(&cont_cfg);
+                        pyroContPinReclaim((gpio_num_t)PYRO_CONT_PINS[idx]);
 
                         int raw4[4] = {};
                         if (!pyroReadContRaw((uint8_t)(1u << idx), raw4)) {
@@ -16929,6 +16997,11 @@ static void loop_fc()
             }
         }
 
+        // #1716: pad continuity, once a second in READY and PRELAUNCH. At
+        // loop level, not in the state machine, so it reads during ground and
+        // servo tests too.
+        servicePadContinuity(now_ms);
+
         TR_LP_LAP(GATES);
 
         // ==========================================================================
@@ -17292,6 +17365,10 @@ static void loop_fc()
                     // this is a synchronous single read of the VPP-fed CONT
                     // dividers (#264) — no arm pulse, no multi-tick sequence.
                     // V5 alone pulses the arm for 10 ms: pyroReadContRaw.)
+                    // #1716: on every other board the pad reader
+                    // (servicePadContinuity) has been reading since READY and
+                    // carries on from this read; on V5 this read and Test
+                    // Continuity are the only pad reads.
                     pyroPrelaunchContTest(now_ms);
                     ESP_LOGI(TAG, "[STATE] READY -> PRELAUNCH");
                 }
@@ -18401,9 +18478,10 @@ static void loop_fc()
             non_sensor_data.flags |= NSF_SIM_ACTIVE;
         non_sensor_data.rocket_state = (uint8_t)rocket_state;
         // 4-channel pyro status byte: bit pairs (cont, fired) per channel.
-        // CONT bits reflect the last known reading (set during a CONT test
-        // or while ARM is asserted mid-fire). Channels never measured stay
-        // 0 — iOS UI surfaces "unknown" until the prelaunch test runs.
+        // CONT bits reflect the last known reading: the pad reader's (once a
+        // second in READY and PRELAUNCH, #1716), a CONT test's, the PRELAUNCH
+        // edge's, or a channel's ArmSettle read mid-fire. Channels never
+        // measured stay 0 — the apps show "not tested" until the first read.
         {
             uint8_t ps = 0;
             static constexpr uint8_t CONT_BITS[4]  = {

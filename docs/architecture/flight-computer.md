@@ -184,7 +184,8 @@ stateDiagram-v2
 `READY → PRELAUNCH` is the gate that says the vehicle is genuinely ready to fly: the
 Out Computer is answering, and GNSS has held a fix with at least four satellites for
 three seconds. Entering `PRELAUNCH` slows the barometric ground reference to a follower
-of the pad's pressure (see below) and runs a pyro continuity check.
+of the pad's pressure (see below) and reads pyro continuity once, on every board but V5 on
+top of the pad reader's once-a-second reads (see Pyro).
 
 The `READY → INFLIGHT` edge is the honest one. If launch is detected without those gates
 met — no GNSS lock, Out Computer not answering — the FC does not refuse to fly. It
@@ -626,6 +627,28 @@ sensing, and an arm/fire pair. They are serviced only from the `INFLIGHT` state,
 
 The initialization sequence is deliberately hand-rolled — see Gotchas. This is the one
 part of the FC that can do something irreversible to a person standing nearby.
+
+### Pad continuity, once a second (#1716)
+
+`servicePadContinuity()` reads the four continuity pins once a second in `READY` and
+`PRELAUNCH` (`pad_cont_policy.h`). A reading replaces the reported one only after two reads
+in a row agree on it, so a change shows within 1 to 2 s and one spike on a pin cannot flip a
+channel. Before this, outside a fire the FC read the pins only at the `READY → PRELAUNCH`
+edge and on the app's Test Continuity, and reported that one reading for the whole pad wait:
+a lead pulled out on the rail kept showing continuity, and an e-match connected after the
+GNSS fix showed open until someone tapped Test Continuity. Both one-shot reads still land at
+once, and the reader carries on from what they found.
+
+- It runs at loop level, so it reads during ground and servo tests too.
+- It is a bare pin read with the arm down: on every board but V5 the divider runs from the
+  FC's own supply (#264). V5 reads continuity only with the arm up, so it keeps the
+  `PRELAUNCH` read and Test Continuity and has no reader.
+- It does not read after the post-flight lockout, or while the arm is up or a channel has
+  left Idle (a channel mid-pulse reads open either way). In flight the `ArmSettle` read
+  refreshes a channel as it fires.
+- Each time it starts it gives the four pads back to plain GPIO input, as Test Continuity
+  does before its read, and it logs each change (`[PYRO] Pad CONT chN: continuity -> open`).
+- On USB power alone every channel still reads as continuity: that comes from the hardware.
 
 ### Triggers that cannot fire (#1775)
 

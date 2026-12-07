@@ -1941,6 +1941,20 @@ target_include_directories(test_pyro_sequence_policy PRIVATE
 target_link_libraries(test_pyro_sequence_policy pyro_timing_fc GTest::gtest_main)
 gtest_discover_tests(test_pyro_sequence_policy)
 
+# ---------- test_pad_cont_policy (#1716) ----------
+# Pad continuity: the FC reads the four pins once a second in READY and
+# PRELAUNCH, never on V5 (its read raises the arm), after the post-flight
+# lockout, or with the arm up or a channel out of Idle. A change stands after
+# two reads in a row agree, so one spike never flips a channel, and the
+# one-shot reads (the PRELAUNCH edge, Test Continuity) still land at once.
+add_executable(test_pad_cont_policy test_pad_cont_policy.cpp)
+target_include_directories(test_pad_cont_policy PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_cont_policy.h only
+)
+target_link_libraries(test_pad_cont_policy GTest::gtest_main)
+gtest_discover_tests(test_pad_cont_policy)
+
 # ---------- test_pyro_restore_policy (#1760) ----------
 # A channel that had started to fire when the FC reset is spent: the snapshot
 # records it as started from its settle on (sent on the pass it leaves Idle),
