@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.min
 
 /**
@@ -44,10 +43,9 @@ import kotlin.math.min
  *    nothing weakly-referenced to protect.  No analog needed.
  *  - **#571 `willRestoreState` / CB state restoration**: iOS-only.  Android
  *    has no OS-level BLE state restoration for a relaunched process; the
- *    analog is a foreground service keeping the process alive plus a rescan
- *    on cold start (app layer, not this class).  The #571 lesson that DOES
- *    carry over — never keep only the first of several restored links — is
- *    moot here because every device gets its own record and watcher.
+ *    foreground service keeps the process (and its links) alive.  A cold
+ *    start resumes nothing: the #633 resume was removed with the owner's
+ *    no-auto-reconnect rule (see [handleDisconnect]).
  *  - **CBCentralManager power-state gating** ("Bluetooth not ready" /
  *    "poweredOff" statuses): adapter state is owned by the platform
  *    [BleScanner]/[TransportFactory] implementations.
@@ -68,11 +66,14 @@ public class FleetManager<S : Any>(
     /** Injected clock (no wall-clock reads in the session layer). */
     private val nowMillis: () -> Long = System::currentTimeMillis,
     /**
-     * Where the "we were connected when the app went away" hint lives (#633).
-     * Defaults to an in-memory no-op so tests and any existing construction
-     * keep working; the app supplies a persistent one.
+     * Whether a firmware update is waiting for the board [deviceId] to come
+     * back from the reboot the update caused ([OtaSession.awaitsRebootReconnect]):
+     * the one drop the fleet reconnects after on its own. Asked at the drop
+     * and again before every attempt, so the reconnect stops once the update
+     * ends. The fleet does not own the OTA sessions (the app container does),
+     * hence a predicate; the default says no, so nothing ever reconnects.
      */
-    private val lastSession: LastSessionStore = LastSessionStore.InMemory(),
+    private val rebootReconnectExpected: (deviceId: String) -> Boolean = { false },
 ) {
 
     // ------------------------------------------------------------- published
@@ -82,9 +83,8 @@ public class FleetManager<S : Any>(
 
     /**
      * #394: true only when the user explicitly asked to add a device (the
-     * "Add" button); false for automatic/background scans (reconnect
-     * fallback, endgame search).  The dashboard's "Add Device" sheet gates on
-     * this so a returning unit re-pairing silently doesn't pop an unsolicited
+     * "Add" button); false for any other scan.  The dashboard's "Add Device"
+     * sheet gates on this so a background scan doesn't pop an unsolicited
      * modal.
      */
     private val _userInitiatedScan = MutableStateFlow(false)
@@ -107,7 +107,11 @@ public class FleetManager<S : Any>(
     private val _devices = MutableStateFlow<Map<String, FleetDevice<S>>>(linkedMapOf())
     public val devices: StateFlow<Map<String, FleetDevice<S>>> = _devices.asStateFlow()
 
-    /** #1088: true while any reconnect ladder is running — drives the Stop control. */
+    /**
+     * #1088: true while any reconnect is running — drives the Stop control.
+     * Since the owner's no-auto-reconnect rule that is only ever the reboot
+     * reconnect of a firmware update ([launchReconnectLadder]).
+     */
     private val _reconnecting = MutableStateFlow(false)
     public val isReconnecting: StateFlow<Boolean> = _reconnecting.asStateFlow()
 
@@ -115,20 +119,15 @@ public class FleetManager<S : Any>(
 
     /**
      * True while the app still INTENDS to hold a link: a device is connected,
-     * or a reconnect ladder is still trying to get one back.
+     * or a firmware update's reboot reconnect is still trying to get one back.
      *
      * #829: the foreground service keys off this rather than [devices].
-     * [handleDisconnect] removes the device from [devices] BEFORE the ladder
-     * starts, so on a single-device fleet every transient drop looked like
-     * "fleet is empty" and tore down the service that exists to keep the
-     * process — and its BLE links — alive, at exactly the moment the link
-     * needed recovering.
+     * [handleDisconnect] removes the device from [devices] BEFORE the
+     * reconnect starts, so during an update's reboot the fleet looks empty
+     * while the update still needs the process alive to see the board return.
      *
-     * Note there is no "the ladder gave up" state to wait for: the endgame in
-     * [launchReconnectLadder] is an unbounded sighting wait, deliberately, so
-     * a flight in progress is never abandoned. What clears this is a user
-     * disconnect, which cancels the ladder — or the ladder's job dying with
-     * the scope.
+     * An ordinary drop no longer reconnects, so after one this is true only if
+     * another device is still connected.
      */
     public val linkActive: StateFlow<Boolean> = _linkActive.asStateFlow()
 
@@ -202,41 +201,24 @@ public class FleetManager<S : Any>(
      *  generation = "same physical device, new connection". */
     private val generations = mutableMapOf<String, Int>()
 
-    /** Devices whose next Disconnected event is user-requested (suppresses
-     *  the reconnect ladder).  Per-device, unlike the iOS single global
-     *  `userInitiatedDisconnect` flag — see docs/android-parity-ledger.md (the global flag drops
-     *  suppression for the 2nd device of a disconnectAll). */
+    /** Devices whose next Disconnected event is user-requested.  Since no
+     *  drop reconnects, this now picks the status line ("Disconnected" vs
+     *  "Disconnected from <name>"), the scan-list clear, and keeps a user
+     *  disconnect out of the reboot reconnect.  Per-device — see
+     *  docs/android-parity-ledger.md (a global flag drops the 2nd device of a
+     *  disconnectAll). */
     private val pendingUserDisconnects = mutableSetOf<String>()
 
     private var scanJob: Job? = null
     private var scanEpoch: Int = 0
     private val reconnectJobs = mutableMapOf<String, Job>()
-    private var resumeJob: Job? = null
     private val connectJobs = mutableMapOf<String, Job>()
 
     public companion object {
         public const val SCAN_TIMEOUT_MS: Long = 15_000
 
-        /** #291: was 3 (~7 s); raised for flight dropouts. */
+        /** Attempts of a firmware update's reboot reconnect. */
         public const val MAX_RECONNECT_ATTEMPTS: Int = 8
-
-        /**
-         * How long a cold-start resume waits to SEE the last device before
-         * giving up (#633).  Bounded on purpose — the mid-flight endgame waits
-         * forever because a flight is in the air; at startup nothing is, and an
-         * endless background scan is just battery.  20 s covers a board that is
-         * already powered and advertising, which is the case worth serving.
-         */
-        public const val RESUME_SIGHTING_TIMEOUT_MS: Long = 20_000
-
-        /**
-         * Pacing for the endgame's sighting-wait loop (#830).  Each iteration
-         * opens and tears down its own platform scan, and Android silently
-         * throttles an app that starts more than 5 scans per 30 s
-         * (SCAN_FAILED_SCANNING_TOO_FREQUENTLY) — which the scanner surfaces
-         * as a flow failure.  8 s keeps the loop under ~4 starts per 30 s.
-         */
-        public const val ENDGAME_RETRY_DELAY_MS: Long = 8_000
 
         /**
          * Backoff before reconnect attempt `n` (1-based): `min(8, 2^(n-1))` s
@@ -262,7 +244,7 @@ public class FleetManager<S : Any>(
      * end-of-scan status messages.
      *
      * @param userInitiated #394 — true ONLY for the explicit "Add Device"
-     *   action; reconnect/background scans pass false so UI gated on
+     *   action; background scans pass false so UI gated on
      *   [userInitiatedScan] doesn't pop.
      */
     public fun scan(userInitiated: Boolean = false) {
@@ -403,21 +385,22 @@ public class FleetManager<S : Any>(
         val name = discovered?.name ?: "Unknown"
         _statusMessage.value = "Connecting to $name..."
         connectJobs[deviceId]?.cancel()
-        // A user-driven connect supersedes any in-flight reconnect ladder —
+        // A user-driven connect supersedes any in-flight reboot reconnect —
         // two concurrent tryConnects for one device would race adoption
         // (Phase 2 review).
         reconnectJobs.remove(deviceId)?.cancel()
         refreshLinkActive()
+        // A failed connect is the user's to retry: no ladder follows it.
         connectJobs[deviceId] = scope.launch {
-            if (!tryConnect(deviceId, name, autoConnect = false)) {
+            if (!tryConnect(deviceId, name)) {
                 _statusMessage.value = "Connection failed"
             }
         }
     }
 
     /**
-     * User-initiated disconnect of one device.  Suppresses the reconnect
-     * ladder for THIS device's next Disconnected event (per-device — see
+     * User-initiated disconnect of one device.  Marks THIS device's next
+     * Disconnected event as the user's (per-device — see
      * docs/android-parity-ledger.md, iOS global-flag divergence).
      */
     public fun disconnect(deviceId: String) {
@@ -427,12 +410,10 @@ public class FleetManager<S : Any>(
     }
 
     /**
-     * #1088: give up on a reconnect ladder the operator no longer wants.
+     * #1088: give up on a reconnect the operator no longer wants (since the
+     * no-auto-reconnect rule, only a firmware update's reboot reconnect).
      * [disconnect] cannot do it — it needs the device in [devices], and
-     * `_devices` is empty for a ladder's whole run — so until now a ladder ran
-     * to its end (or forever, in the endgame) with no way to stop it. Also
-     * clears the resume hint, since a cancelled reconnect is the operator
-     * saying "not this one".
+     * `_devices` is empty for a reconnect's whole run.
      */
     public fun cancelReconnect(deviceId: String) {
         val job = reconnectJobs.remove(deviceId) ?: return
@@ -442,7 +423,7 @@ public class FleetManager<S : Any>(
         refreshLinkActive()
     }
 
-    /** Cancel every running reconnect ladder (the scanner's Stop control). */
+    /** Cancel every running reconnect (the scanner's Stop control). */
     public fun cancelAllReconnects() {
         if (reconnectJobs.none { it.value.isActive }) return
         reconnectJobs.values.forEach { it.cancel() }
@@ -462,15 +443,20 @@ public class FleetManager<S : Any>(
     /**
      * Create a transport, connect it, and adopt the session on success.
      * Returns false on failure (the caller decides retry policy).
+     *
+     * Always a direct connect (`autoConnect = false`). The background
+     * `autoConnect = true` kind was used only by the reconnect endgame and the
+     * cold-start resume, both removed with the no-auto-reconnect rule: a
+     * parked connect is exactly what brings a dropped board back on its own.
      */
-    private suspend fun tryConnect(deviceId: String, name: String, autoConnect: Boolean): Boolean {
-        val transport = transportFactory.create(deviceId, autoConnect)
+    private suspend fun tryConnect(deviceId: String, name: String): Boolean {
+        val transport = transportFactory.create(deviceId, autoConnect = false)
         // Disconnect watcher: registered UNDISPATCHED *before* connect() so a
         // drop in the connect window can never be missed — transport.events
         // has NO replay guarantee (BleTransport contract; Phase 2 review).
         // The watcher is scoped to THIS transport: handleDisconnect ignores
-        // ghosts (see there).  One event drives the full teardown+reconnect
-        // decision (iOS didDisconnectPeripheral).
+        // ghosts (see there).  One event drives the full teardown
+        // (iOS didDisconnectPeripheral).
         val watcher = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             transport.events.filterIsInstance<TransportEvent.Disconnected>().first()
             handleDisconnect(deviceId, transport)
@@ -478,12 +464,6 @@ public class FleetManager<S : Any>(
         return try {
             transport.connect()
             adopt(deviceId, name, transport)
-            // #633: remember what we were talking to, so a cold start can
-            // resume it.  Written on every successful connect, cleared only by
-            // an explicit user disconnect — so "was connected" survives a
-            // crash, an OEM kill, or a phone reboot, which are exactly the
-            // cases the field cares about.
-            lastSession.saveLastConnected(deviceId, name)
             true
         } catch (_: Exception) {
             watcher.cancel()
@@ -543,10 +523,28 @@ public class FleetManager<S : Any>(
         )
         _devices.value = LinkedHashMap(_devices.value).also { it[deviceId] = device }
         refreshLinkActive()
+        // A board that connects never takes the dashboard from one already on
+        // it: it becomes active only when nothing is.
         if (_activeDeviceId.value == null) _activeDeviceId.value = deviceId
         _statusMessage.value = "Connected to $advertisedName"
     }
 
+    /**
+     * A link ended.  A board that dropped stays disconnected until the user
+     * connects to it again (owner's rule, 2026-12-04): with one board on a good
+     * link and another on an intermittent one, the old reconnect ladder kept
+     * reviving the flaky one.  No reconnect, no scan, no parked connect.
+     *
+     * The one exception is a deliberate flow: a firmware update of the board's
+     * own computer reboots it and waits for it to come back
+     * ([OtaSession] step 6), so that drop — and only while
+     * [rebootReconnectExpected] says the update still waits — takes the
+     * reconnect in [launchReconnectLadder].
+     *
+     * The other boards are left alone: only this device's session goes, and
+     * the active device changes only when it is the one that dropped (it then
+     * falls to the next connected device, or none).
+     */
     private fun handleDisconnect(deviceId: String, transport: BleTransport) {
         val dev = _devices.value[deviceId]
         // Connection-scoped: a GHOST event (a replaced/failed transport's
@@ -565,174 +563,67 @@ public class FleetManager<S : Any>(
         if (pendingUserDisconnects.remove(deviceId)) {
             reconnectJobs.remove(deviceId)?.cancel()
             // The user walked away from THIS device — but another may still be
-            // connected or mid-ladder, so recompute rather than clearing.
+            // connected, so recompute rather than clearing.
             refreshLinkActive()
             _statusMessage.value = "Disconnected"
             _discoveredDevices.value = emptyList()
-            // Deliberate: walking away is the ONE case we don't resume from.
-            // Anything else (crash, OEM kill, reboot, battery pull) leaves the
-            // hint in place (#633).
-            lastSession.clearLastConnected()
             return
         }
 
-        // Unexpected drop → reconnect ladder.
-        launchReconnectLadder(deviceId, dev?.advertisedName ?: "rocket")
-    }
+        // Nothing was adopted for this device: a failed connect's late event
+        // (the user's own, or an attempt of a running reboot reconnect, which
+        // already owns what happens next). There is no drop to report.
+        if (dev == null) return
 
-    // -------------------------------------------------------- cold-start resume
-
-    /**
-     * Reconnect on a cold start to whatever we were connected to (#633).
-     *
-     * The gap this closes: mid-session recovery was already solid — a board
-     * power-cycle comes back in under 6 s — but nothing resumed after the app
-     * itself restarted.  `scan()` was only ever called from the Scan button, so
-     * a crash, an OEM kill or a phone reboot left the user tapping Scan then
-     * Connect at exactly the moment they'd rather be watching the pad.  iOS
-     * never had this: state restoration hands its connections back, and it
-     * re-scans on Bluetooth power-on.
-     *
-     * Reuses the ladder's endgame shape — scan, wait for a real advertisement,
-     * THEN autoConnect — because the rule that made that safe still applies: an
-     * `autoConnect=true` transport for an address the adapter hasn't recently
-     * seen can silently never fire, so we never autoConnect blind from a MAC.
-     *
-     * BOUNDED, unlike the mid-flight endgame's unbounded wait.  That one is
-     * unbounded on purpose: a flight is in progress and abandoning it is worse
-     * than scanning. Here nothing is in the air, and a cold start that scans
-     * forever is just a battery drain — so it gives up after
-     * [RESUME_SIGHTING_TIMEOUT_MS] and leaves the user on a normal scanner.
-     *
-     * Safe to call unconditionally at startup: no hint, or already connected,
-     * and it does nothing.
-     */
-    public fun resumeLastSession() {
-        val last = lastSession.loadLastConnected() ?: return
-        if (_devices.value.isNotEmpty()) return          // already connected
-        // #1064: a reconnect ladder for this device is already doing exactly
-        // what a resume would do. _devices is EMPTY for the whole run of a
-        // ladder (handleDisconnect removes the device before starting it), so
-        // the guard above does not cover this — and MainActivity re-runs
-        // resumeLastSession on every configuration change (no
-        // android:configChanges in the manifest). A rotation mid-ladder
-        // therefore ran tryConnect(autoConnect = true) alongside the ladder's
-        // tryConnect(autoConnect = false) for the same device; both can
-        // succeed, and the second adopt() used to overwrite the map entry,
-        // orphaning the first session with its GATT still open.
-        if (reconnectJobs[last.deviceId]?.isActive == true) return
-        resumeJob?.cancel()
-        resumeJob = scope.launch {
-            try {
-                _statusMessage.value = "Looking for ${last.name}…"
-                // Background scan — NOT user-initiated, so no modal pops (#394).
-                scan(userInitiated = false)
-                // #830: withTimeoutOrNull only converts TimeoutCancellationException.
-                // The scanner flow FAILS rather than times out when the adapter is
-                // off — bluetoothLeScanner is null and it closes with a
-                // BleTransportException — and that is a plain Exception, so it
-                // escaped this launch and the default handler killed the process.
-                // Bluetooth off + a saved session hint meant a crash on every cold
-                // start, repeating on every relaunch until the user turned the
-                // adapter on. Same failure scan() has guarded since the 2026-07-29
-                // bench; these two collections never got the same treatment.
-                val seen = withTimeoutOrNull(RESUME_SIGHTING_TIMEOUT_MS) {
-                    scanner.advertisements().first { it.deviceId == last.deviceId }
-                }
-                if (seen == null) {
-                    // Not here — say so plainly instead of implying we're still
-                    // trying.  The device list keeps whatever the scan turned up.
-                    if (_devices.value.isEmpty()) {
-                        _statusMessage.value = "${last.name} not found"
-                    }
-                    return@launch
-                }
-                // Connected by other means while we waited (user tapped it).
-                if (_devices.value.containsKey(last.deviceId)) return@launch
-                tryConnect(last.deviceId, last.name, autoConnect = true)
-            } catch (e: CancellationException) {
-                throw e          // structured cancellation is not a failure
-            } catch (e: Exception) {
-                // Nothing is in the air on a cold start, so this is purely a
-                // "say so and leave the user on a normal scanner" case.
-                if (_devices.value.isEmpty()) {
-                    _statusMessage.value = e.message ?: "Could not resume"
-                }
-            }
+        if (rebootReconnectExpected(deviceId)) {
+            launchReconnectLadder(deviceId, dev.advertisedName)
+            return
         }
+        refreshLinkActive()
+        _statusMessage.value = "Disconnected from ${dev.advertisedName}"
     }
 
     // ----------------------------------------------------- reconnect ladder
 
     /**
-     * Per-device reconnect coroutine.  Up to [MAX_RECONNECT_ATTEMPTS]
-     * direct-connect attempts spaced [reconnectBackoffMs] apart
-     * (1,2,4,8,8,8,8,8 s), then the endgame.
+     * The reboot reconnect of a firmware update, for ONE device: up to
+     * [MAX_RECONNECT_ATTEMPTS] direct-connect attempts spaced
+     * [reconnectBackoffMs] apart (1,2,4,8,8,8,8,8 s).
      *
-     * iOS endgame (#291): park a CoreBluetooth `connect()` forever (CB
-     * connects whenever the peripheral returns to range) + fall back to
-     * scanning.  Android has no trustworthy parked-connect from a bare MAC —
-     * `autoConnect=true` against an address the adapter hasn't recently seen
-     * can silently never fire.  Android analog (plan §3): **re-scan, THEN
-     * autoConnect** — keep a background scan-sighting wait alive, and only
-     * once the device is seen advertising again ask [TransportFactory] for an
-     * `autoConnect=true` transport.  Never autoConnect blind from a MAC.
+     * Runs only while [rebootReconnectExpected] says the update still waits
+     * for this board, and asks again before every attempt, so it stops once the
+     * update ends (verified, failed, cancelled).  Out of attempts, it stops:
+     * the update reports its own timeout.  The old endgame (an unbounded
+     * scan-sighting wait, then an `autoConnect = true` connect) is gone with
+     * the no-auto-reconnect rule; it existed to bring any dropped board back.
      */
     private fun launchReconnectLadder(deviceId: String, name: String) {
-        // #1088: idempotent. A ladder's own attempts produce Disconnected
-        // events of their own (a connect that reaches the link and then fails
-        // discovery, for one), and each used to CANCEL the running ladder and
-        // start a new one at attempt 1 with a fresh 8-attempt budget — so the
-        // "Reconnecting (n/8)" the operator reads could sit at 1 indefinitely
-        // and the endgame was unreachable. The running ladder already has the
-        // name it started with; leave it alone.
+        // #1088: idempotent. An attempt's own failure can produce a
+        // Disconnected event of its own (a connect that reaches the link and
+        // then fails discovery, for one); restarting at attempt 1 on each one
+        // would never run out. The running reconnect already has the name it
+        // started with; leave it alone.
         if (reconnectJobs[deviceId]?.isActive == true) return
         reconnectJobs[deviceId] = scope.launch {
             for (attempt in 1..MAX_RECONNECT_ATTEMPTS) {
+                if (!rebootReconnectExpected(deviceId)) break
                 _statusMessage.value = "Reconnecting ($attempt/$MAX_RECONNECT_ATTEMPTS)..."
                 kotlinx.coroutines.delay(reconnectBackoffMs(attempt))
                 // Reconnected by other means (user tapped it in a scan)
                 // while we were backing off — stand down (iOS guard).
                 if (_devices.value.containsKey(deviceId)) return@launch
-                if (tryConnect(deviceId, name, autoConnect = false)) return@launch
+                // The update may have ended during the backoff.
+                if (!rebootReconnectExpected(deviceId)) break
+                if (tryConnect(deviceId, name)) return@launch
             }
-
-            // Endgame: don't abandon the flight after a handful of tries.
-            _statusMessage.value = "Searching for $name…"
-            // Background UI scan so a returning device re-pairs / relists
-            // automatically — NOT user-initiated (#394: no modal).
-            scan(userInitiated = false)
-            while (true) {
-                // Unbounded sighting wait — the Android analog of the
-                // parked CB connect().  Only a fresh advertisement unlocks
-                // the autoConnect attempt (never blind from a MAC).
-                //
-                // #830: this had no guard and no timeout, so ANY scanner
-                // failure — adapter switched off, or the
-                // SCAN_FAILED_SCANNING_TOO_FREQUENTLY this very loop
-                // provokes — escaped the launch and took the process down
-                // with the rocket airborne. Neither is fatal and neither is
-                // a reason to abandon the flight: report it, pace, retry.
-                try {
-                    scanner.advertisements().first { it.deviceId == deviceId }
-                } catch (e: CancellationException) {
-                    throw e      // structured cancellation is not a failure
-                } catch (e: Exception) {
-                    _statusMessage.value = e.message ?: "Scan failed"
-                    kotlinx.coroutines.delay(ENDGAME_RETRY_DELAY_MS)
-                    continue
-                }
-                if (_devices.value.containsKey(deviceId)) return@launch
-                if (tryConnect(deviceId, name, autoConnect = true)) return@launch
-                // The sighting was real but the connect failed. Pace before
-                // opening another scan, or the retry rate itself is what
-                // trips the platform throttle.
-                kotlinx.coroutines.delay(ENDGAME_RETRY_DELAY_MS)
+            if (!_devices.value.containsKey(deviceId)) {
+                _statusMessage.value = "Disconnected from $name"
             }
         }
-        // The ladder is now the thing keeping the link "intended" — set it
+        // The reconnect is now the thing keeping the link "intended" — set it
         // before anyone can observe the empty fleet, and recompute when the
-        // job ends however it ends (reconnected, cancelled, scope torn down).
+        // job ends however it ends (reconnected, stopped, cancelled, scope
+        // torn down).
         refreshLinkActive()
         reconnectJobs[deviceId]?.invokeOnCompletion { refreshLinkActive() }
     }
@@ -773,6 +664,21 @@ public class FleetManager<S : Any>(
         }
         return baseStations().firstOrNull()
     }
+
+    /**
+     * The link that speaks: the foreground base station, and only ever a base
+     * station (iOS `BLEFleet.voiceDevice`). It speaks one rocket, the computer
+     * on screen ([DeviceSession.voiceRocketId], [VoiceRocketPolicy]), so
+     * callouts never interleave two rockets.
+     *
+     * A connected direct rocket used to win (full frame rate), with the base
+     * station as the fallback. But a direct link always leaves range at
+     * launch, so with the rocket paired on the pad voice sat on a link that
+     * was already gone until the drop was noticed, then moved to the base
+     * station mid-boost, and back whenever the rocket briefly reconnected.
+     * With no base station connected there are no callouts.
+     */
+    public fun voiceDevice(): FleetDevice<S>? = foregroundBaseStation()
 
     /** #390: explicit pair pick (null = auto / first connected BS). */
     public fun setForegroundBS(deviceId: String?) {
@@ -973,14 +879,15 @@ public data class BleAdvertisement(
 )
 
 /**
- * Transport factory seam, carrying the reconnect policy (plan §3):
+ * Transport factory seam (plan §3):
  *
- * - `autoConnect = false`: direct connect attempt — used for user connects
- *   and the timed ladder attempts against a recently-connected device.
- * - `autoConnect = true`: background/parked connect — the fleet requests it
- *   ONLY immediately after the device was sighted in a live scan (endgame
- *   RE-SCAN-THEN-autoConnect).  Implementations may trust that contract;
- *   the fleet never autoConnects blind from a stored MAC.
+ * - `autoConnect = false`: direct connect attempt — the only kind the fleet
+ *   asks for: user connects and a firmware update's reboot reconnect.
+ * - `autoConnect = true`: background/parked connect.  The fleet no longer
+ *   requests it: its two users (the reconnect endgame and the cold-start
+ *   resume) went with the no-auto-reconnect rule, since a parked connect is
+ *   what brings a dropped board back on its own.  Kept on the seam because the
+ *   platform transport still implements it.
  */
 public interface TransportFactory {
     public fun create(deviceId: String, autoConnect: Boolean): BleTransport

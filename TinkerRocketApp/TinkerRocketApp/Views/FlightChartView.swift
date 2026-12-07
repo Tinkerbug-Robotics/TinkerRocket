@@ -12,7 +12,7 @@ import Charts
 struct FlightChartView: View {
     let flight: CachedFlight
 
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var csvData: FlightCSVData?
     @State private var isLoading = true

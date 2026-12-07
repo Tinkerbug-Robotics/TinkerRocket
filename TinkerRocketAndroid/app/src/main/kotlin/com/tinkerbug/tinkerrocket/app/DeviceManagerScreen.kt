@@ -33,11 +33,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BoardCalibration
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.NetworkIdentity
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -62,7 +64,7 @@ internal object NetworkCopy {
     const val SAME_NETWORK_EXPLAINER: String =
         "Devices only hear each other on the same network ID."
     const val DEVICE_MISMATCH_WARNING: String =
-        "This device is on a different network ID than the app expects — it can't hear your other devices."
+        "This device is on a different network ID and can't hear your other devices."
 }
 
 private const val SAME_NETWORK_EXPLAINER = NetworkCopy.SAME_NETWORK_EXPLAINER
@@ -75,8 +77,15 @@ fun DeviceManagerScreen(
     network: AppNetworkStore,
     fleetScope: CoroutineScope,
     onBack: () -> Unit,
+    /** The rockets, for a flight computer's Rockets section; null leaves it out. */
+    rockets: RocketProfileStore? = null,
+    /** Opens a rocket's screen from that section. */
+    onOpenRocket: ((java.util.UUID) -> Unit)? = null,
 ) {
-    val devices by store.devices.collectAsState()
+    // docs/plans/rockets-and-devices.md: only the boards that have been set
+    // up (linked) here; a device that only connected once is not "mine".
+    val allDevices by store.devices.collectAsState()
+    val devices = allDevices.filter { it.provisioned }
     val fleetDevices by fleet.devices.collectAsState()
     val networkName by network.name.collectAsState()
     val networkId by network.id.collectAsState()
@@ -98,9 +107,12 @@ fun DeviceManagerScreen(
             fleetScope = fleetScope,
             pusher = ::pusher,
             onBack = { detailUnit = null },
+            rockets = rockets,
+            onOpenRocket = onOpenRocket,
         )
         return
     }
+    androidx.activity.compose.BackHandler(onBack = onBack)
 
     val mismatched = if (networkId > 0) devices.filter { it.effectiveNetworkID != networkId } else emptyList()
     var editingNetwork by remember { mutableStateOf(false) }
@@ -145,11 +157,10 @@ fun DeviceManagerScreen(
                     if (mismatched.isNotEmpty()) {
                         val n = mismatched.size
                         "$n device${if (n == 1) " is" else "s are"} on a different network ID " +
-                            "and can't hear the others. Moving them pushes connected devices " +
-                            "right away and queues the rest for their next connect."
+                            "and can't hear the others. Connected ones move now; the rest at " +
+                            "their next connect."
                     } else {
-                        "$SAME_NETWORK_EXPLAINER Edits to offline devices are queued and " +
-                            "apply automatically the next time each one connects."
+                        "$SAME_NETWORK_EXPLAINER Edits to offline devices apply when they next connect."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -163,8 +174,7 @@ fun DeviceManagerScreen(
                 Text("Devices", style = MaterialTheme.typography.titleMedium)
                 if (devices.isEmpty()) {
                     Text(
-                        "No devices yet. Scan and connect to a rocket or base station " +
-                            "and it will appear here.",
+                        "No devices yet. Connect to a rocket or base station and set it up.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -219,6 +229,19 @@ private fun DeviceRow(rec: KnownDevice, connected: Boolean, mismatch: Boolean, o
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // #1629: what this board's flight computer holds, as last read.
+            if (rec.deviceType == BleDeviceType.ROCKET) {
+                val cal = rec.calibration ?: BoardCalibration()
+                Text(
+                    cal.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        cal.missing.isNotEmpty() -> tr.statusWarn
+                        cal.fullyCalibrated -> tr.statusOk
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -235,6 +258,32 @@ private fun DeviceRow(rec: KnownDevice, connected: Boolean, mismatch: Boolean, o
                 Text("queued", style = MaterialTheme.typography.labelSmall, color = tr.statusPending)
             }
         }
+    }
+}
+
+/**
+ * #1629: the board's calibration, one row per sensor, and when it was read.
+ * A board never read says so rather than "not calibrated".
+ */
+@Composable
+private fun CalibrationDetailRows(cal: BoardCalibration?, connected: Boolean) {
+    val c = cal ?: BoardCalibration()
+    @Composable
+    fun row(label: String, text: String) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label)
+            Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    row("Magnetometer", BoardCalibration.rowText(c.mag))
+    row("Accelerometer", BoardCalibration.rowText(c.accel))
+    row("Gyro", BoardCalibration.rowText(c.gyro))
+    row("High-g alignment", BoardCalibration.highGRowText(c.highGAligned))
+    c.readAtMs?.let { at ->
+        row(
+            "Calibration read",
+            if (connected) "Now" else DateUtils.getRelativeTimeSpanString(at).toString(),
+        )
     }
 }
 
@@ -305,7 +354,10 @@ private fun KnownDeviceDetail(
     fleetScope: CoroutineScope,
     pusher: (String) -> DeviceSession?,
     onBack: () -> Unit,
+    rockets: RocketProfileStore? = null,
+    onOpenRocket: ((java.util.UUID) -> Unit)? = null,
 ) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val devices by store.devices.collectAsState()
     val rec = devices.firstOrNull { it.unitID == unitID }
@@ -354,7 +406,7 @@ private fun KnownDeviceDetail(
                 TextButton(onClick = { showRename = true }) { Text("Rename…") }
                 rec.pendingName?.let {
                     Text(
-                        "Rename to “$it” is queued — it applies the next time this device connects.",
+                        "Rename to “$it” queued for the next connect.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -389,13 +441,54 @@ private fun KnownDeviceDetail(
                     }
                     Text(
                         if (connected) {
-                            "Unique ID within your network (1–254). Each rocket needs a different ID."
+                            "1–254, unique within your network."
                         } else {
-                            "Unique ID within your network (1–254). Changes apply on the next connect."
+                            "1–254, unique within your network. Changes apply at the next connect."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        // docs/plans/rockets-and-devices.md: a flight computer's rockets, and
+        // the one it flies in now (its board holds one settings set: the last
+        // rocket it was in).
+        if (rec.deviceType == BleDeviceType.ROCKET && rockets != null) {
+            val rocketList by rockets.rockets.collectAsState()
+            val profiles by rockets.profiles.collectAsState()
+            val boardMap by rockets.rocketOfBoardMap.collectAsState()
+            val inRockets = rocketList.filter { r ->
+                profiles.any { it.rocketId == r.id && it.lastUsedUnitID == unitID }
+            }
+            Card {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Rockets", style = MaterialTheme.typography.titleMedium)
+                    if (inRockets.isEmpty()) {
+                        Text(
+                            "Not in a rocket yet. Add it from Rockets, or pick one at its next connect.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    inRockets.forEach { r ->
+                        val now = boardMap[unitID] == r.id
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .let { m -> onOpenRocket?.let { open -> m.clickable { open(r.id) } } ?: m }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(r.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (now) "Flies in it now" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (now) tr.statusOk else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -431,7 +524,7 @@ private fun KnownDeviceDetail(
                         DEVICE_MISMATCH_WARNING + if (connected) {
                             " Tap to sync it now."
                         } else {
-                            " Syncing queues the change for its next connect."
+                            " Syncing applies at its next connect."
                         }
                     } else {
                         SAME_NETWORK_EXPLAINER
@@ -449,6 +542,7 @@ private fun KnownDeviceDetail(
                     Text("Hardware ID")
                     Text(rec.unitID, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (rec.deviceType == BleDeviceType.ROCKET) CalibrationDetailRows(rec.calibration, connected)
                 rec.lastSeenEpochMillis?.let { seen ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Last seen")
@@ -472,7 +566,7 @@ private fun KnownDeviceDetail(
                         Text("Cancel queued changes")
                     }
                     Text(
-                        "Queued changes are pushed automatically the next time this device connects.",
+                        "Queued changes are sent when this device next connects.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -486,8 +580,8 @@ private fun KnownDeviceDetail(
                     Text("Forget This Device", color = MaterialTheme.colorScheme.error)
                 }
                 Text(
-                    "The device itself keeps its name and IDs — forgetting only removes it " +
-                        "from this app, and it will be treated as new the next time it connects.",
+                    "Removes it from this app only. The device keeps its name and IDs and is " +
+                        "set up as new at its next connect.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -510,9 +604,9 @@ private fun KnownDeviceDetail(
                     )
                     Text(
                         if (connected) {
-                            "The new name is sent to the device now."
+                            "The name is sent to the device now."
                         } else {
-                            "The device is offline — the new name applies on its next connect."
+                            "The device is offline. The name applies at its next connect."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

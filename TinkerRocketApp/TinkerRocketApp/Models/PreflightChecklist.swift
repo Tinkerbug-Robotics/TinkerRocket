@@ -59,13 +59,13 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     var defaultDetail: String {
         switch self {
         case .manual:          return ""
-        case .connected:       return "Verified from the live telemetry link."
-        case .settingsSynced:  return "The rocket has reported its settings and the active profile matches them."
+        case .connected:       return "Verified from live telemetry."
+        case .settingsSynced:  return "The rocket reported its settings and they match the app."
         case .gnssFix:         return "Position fix with enough satellites for a 3D solution."
         case .cameraRecording: return "The flight computer reports the camera is recording."
         case .loggingActive:   return "The flight computer is writing the flight log."
-        case .pyroArmed:       return "The shared ARM FET is on."
-        case .pyroContinuity:  return "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — USB power alone fakes continuity on all channels."
+        case .pyroArmed:       return "The shared pyro arming switch is on."
+        case .pyroContinuity:  return "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, every channel falsely shows continuity."
         }
     }
 }
@@ -113,10 +113,15 @@ struct PreflightItem: Codable, Equatable, Identifiable {
 struct PreflightMaster: Codable, Equatable {
     var items: [PreflightItem] = []
     var updatedAt: Date = Date()
+    /// The one-time move to the Step Menu model has run
+    /// (PreflightStore.migrateToStepMenu). From then on a rocket with no
+    /// assigned steps has none; before, it read as the whole menu.
+    var stepMenuMigrated: Bool = false
 
-    init(items: [PreflightItem] = [], updatedAt: Date = Date()) {
+    init(items: [PreflightItem] = [], updatedAt: Date = Date(), stepMenuMigrated: Bool = false) {
         self.items = items
         self.updatedAt = updatedAt
+        self.stepMenuMigrated = stepMenuMigrated
     }
 
     init(from decoder: Decoder) throws {
@@ -129,6 +134,7 @@ struct PreflightMaster: Codable, Equatable {
         // Same throw, same blast radius as the items above: a strict Date
         // decode loses the WHOLE master to one bad timestamp.
         updatedAt = lenientDate(c, .updatedAt) ?? Date()
+        stepMenuMigrated = (try? c.decodeIfPresent(Bool.self, forKey: .stepMenuMigrated)) ?? false
     }
 }
 
@@ -145,6 +151,12 @@ struct PreflightMaster: Codable, Equatable {
 /// edits without maintenance.
 struct PreflightRocketConfig: Codable, Equatable {
     var profileId: UUID
+    /// The rocket's checklist: Step Menu step ids in run order
+    /// (docs/plans/rockets-and-devices.md, "the Step Menu"). nil = never
+    /// customized: the whole Step Menu, in menu order, later additions
+    /// included. The three fields below are the pre-Step-Menu diff, read only
+    /// to migrate (PreflightStore.load).
+    var assignedIds: [UUID]? = nil
     var disabledMasterIds: [UUID] = []
     var extraItems: [PreflightItem] = []
     var orderedIds: [UUID] = []
@@ -154,13 +166,20 @@ struct PreflightRocketConfig: Codable, Equatable {
     // Explicit so lenientUUIDs can name the type in its signature — the
     // synthesized CodingKeys isn't referable from other members' signatures.
     enum CodingKeys: String, CodingKey {
-        case profileId, disabledMasterIds, extraItems, orderedIds, checked, updatedAt
+        case profileId, assignedIds, disabledMasterIds, extraItems, orderedIds, checked, updatedAt
     }
 
-    init(profileId: UUID, disabledMasterIds: [UUID] = [],
+    /// True while the pre-Step-Menu fields still hold a customization.
+    var needsStepMenuMigration: Bool {
+        assignedIds == nil
+            && !(disabledMasterIds.isEmpty && extraItems.isEmpty && orderedIds.isEmpty)
+    }
+
+    init(profileId: UUID, assignedIds: [UUID]? = nil, disabledMasterIds: [UUID] = [],
          extraItems: [PreflightItem] = [], orderedIds: [UUID] = [],
          checked: [String: Date] = [:], updatedAt: Date = Date()) {
         self.profileId = profileId
+        self.assignedIds = assignedIds
         self.disabledMasterIds = disabledMasterIds
         self.extraItems = extraItems
         self.orderedIds = orderedIds
@@ -171,6 +190,8 @@ struct PreflightRocketConfig: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         profileId = try c.decode(UUID.self, forKey: .profileId)
+        // Absent = never customized; present decodes leniently like the rest.
+        assignedIds = c.contains(.assignedIds) ? Self.lenientUUIDs(c, .assignedIds) : nil
         // Id arrays decode LENIENTLY, per entry (Android decodeUuidList
         // parity): [UUID].self would throw on one malformed element and
         // PreflightStore.load() then discards the WHOLE config — exclusions,
@@ -300,6 +321,12 @@ struct PreflightAutoContext {
     var telemetry: TelemetryData = TelemetryData()
     var syncState: ActiveRocketSyncer.SyncState = .idle
     var profile: RocketProfile? = nil
+    /// The flight computer's guidance on/off against the profile's.
+    var guidance: GuidanceStateCheck = .notApplicable
+    /// Whether the rocket's board has a camera port (AppFeatures.camera). A
+    /// profile defaults to RunCam, so without this a Beetle, which has no
+    /// camera, would wait on "Not recording" forever.
+    var cameraAvailable: Bool = true
 }
 
 struct PreflightProgress: Equatable {
@@ -315,7 +342,19 @@ enum PreflightChecklist {
     /// custom order when it has one, else master order with extras appended.
     static func effectiveItems(master: PreflightMaster,
                                config: PreflightRocketConfig?) -> [PreflightItem] {
-        guard let config else { return master.items }
+        // No list of its own: none once the Step Menu model is in (a new
+        // rocket starts empty); the whole menu before the one-time move.
+        let untouched = master.stepMenuMigrated ? [] : master.items
+        guard let config else { return untouched }
+        if let assigned = config.assignedIds {
+            let byId = Dictionary(master.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var seen = Set<UUID>()
+            return assigned.compactMap { id in
+                guard seen.insert(id).inserted else { return nil }
+                return byId[id]
+            }
+        }
+        guard config.needsStepMenuMigration else { return untouched }
         let disabled = Set(config.disabledMasterIds)
         let base = master.items.filter { !disabled.contains($0.id) } + config.extraItems
         return applyOrder(base, orderedIds: config.orderedIds)
@@ -360,6 +399,14 @@ enum PreflightChecklist {
 
         case .settingsSynced:
             if ctx.isRelay { return .notApplicable("Needs a direct connection") }
+            // Read and adopted is not enough when the rocket will fly
+            // something else: a guidance send can be lost after the adopt,
+            // and the profile then shows a guidance the flight computer does
+            // not hold (GTV Blue, 2026-11-01).  Unverified does not block —
+            // older out computers never say — the header carries that line.
+            if ctx.guidance.isMismatch, let line = ctx.guidance.message {
+                return .pending(line)
+            }
             switch ctx.syncState {
             // #915: adopted means the app read the rocket's own settings and
             // brought the profile into line — app and vehicle agree, which is
@@ -384,6 +431,9 @@ enum PreflightChecklist {
             return .pending("No fix (\(t.num_sats) sats)")
 
         case .cameraRecording:
+            if !ctx.cameraAvailable {
+                return .notApplicable("No camera on this board")
+            }
             if let p = ctx.profile, p.cameraType == 0 {
                 return .notApplicable("No camera on this rocket")
             }
@@ -434,7 +484,8 @@ enum PreflightChecklist {
 
     /// Pyro channels (1–4) enabled in the profile — the set continuity and
     /// arming are judged against.
-    /// `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent.
+    /// `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent,
+    /// 2/3 = time after launch/burnout (staging, air start: not deployments).
     private static let triggerAltitudeOnDescent: UInt8 = 1
 
     private static func triggerMode(_ p: RocketProfile, channel: Int) -> UInt8 {
@@ -459,9 +510,16 @@ enum PreflightChecklist {
     /// never touches the barometer, and apogee detection is a baro-independent
     /// quorum (#257). Advisory only — never a block. Nil when no channel is
     /// enabled: the pyro checklist items already cover that.
+    ///
+    /// An ascent channel (time after launch or after burnout: a motor igniter
+    /// or a separation charge) is not a deployment channel, so it neither
+    /// clears the advisory nor counts toward it; with only ascent channels
+    /// enabled there is no deployment channel to judge, and nil, as with none.
     static func deploymentRedundancyAdvisory(_ p: RocketProfile?) -> String? {
         guard let p = p else { return nil }
-        let channels = enabledPyroChannels(p)
+        let channels = enabledPyroChannels(p).filter {
+            !PyroTriggerRule.isAscent(triggerMode(p, channel: $0))
+        }
         guard !channels.isEmpty else { return nil }
         guard channels.allSatisfy({ triggerMode(p, channel: $0) == triggerAltitudeOnDescent })
         else { return nil }

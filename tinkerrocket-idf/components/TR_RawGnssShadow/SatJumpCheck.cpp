@@ -48,51 +48,64 @@ void SatJumpCheck::reset()
     sum_ = Summary();
 }
 
-int SatJumpCheck::check(const RawMeas* m, int n, double tow_s, const double r_prior[3], bool* flagged)
+int SatJumpCheck::check(const RawMeas* m, int n, double tow_s, const double r_prior[3], bool* flagged,
+                        const double* range)
+{
+    checkBegin();
+    for (int i = 0; i < n; ++i)
+        checkOne(m, i, tow_s, r_prior, flagged, range != nullptr ? &range[i] : nullptr);
+    return checkEnd(flagged);
+}
+
+void SatJumpCheck::checkBegin()
 {
     sum_ = Summary();
-    double d[RawEpoch::kMaxObs] = {};
-    int idx[RawEpoch::kMaxObs];
-    int nd = 0;
-    for (int i = 0; i < n; ++i)
-    {
-        flagged[i] = false;
-        const RawMeas& mi = m[i];
-        if (!mi.has_pr || mi.sys >= kSys || mi.prn >= kPrn)
-            continue;
-        Sat& s = sat_[mi.sys][mi.prn];
-        s.pr_new = mi.pr;
-        s.tow_new = tow_s;
-        const double dt = s.tow < 0.0 ? -1.0 : towDiff(tow_s, s.tow);
-        if (!(dt > 0.0 && dt <= cfg_.max_dt_s) || nd >= RawEpoch::kMaxObs)
-            continue;
-        // the pseudorange's change less the range's, as the IMU carried the receiver
-        d[nd] = (mi.pr - s.pr) - (sagnacRange(mi, r_prior) - s.range);
-        idx[nd++] = i;
-    }
-    sum_.judged = nd;
-    if (nd < cfg_.min_sats)
+    nd_ = 0;
+}
+
+void SatJumpCheck::checkOne(const RawMeas* m, int i, double tow_s, const double r_prior[3], bool* flagged,
+                            const double* range)
+{
+    flagged[i] = false;
+    const RawMeas& mi = m[i];
+    if (!mi.has_pr || mi.sys >= kSys || mi.prn >= kPrn)
+        return;
+    Sat& s = sat_[mi.sys][mi.prn];
+    s.pr_new = mi.pr;
+    s.tow_new = tow_s;
+    const double dt = s.tow < 0.0 ? -1.0 : towDiff(tow_s, s.tow);
+    if (!(dt > 0.0 && dt <= cfg_.max_dt_s) || nd_ >= RawEpoch::kMaxObs)
+        return;
+    // the pseudorange's change less the range's, as the IMU carried the receiver
+    d_[nd_] = (mi.pr - s.pr) - ((range != nullptr ? *range : sagnacRange(mi, r_prior)) - s.range);
+    idx_[nd_++] = i;
+}
+
+int SatJumpCheck::checkEnd(bool* flagged)
+{
+    sum_.judged = nd_;
+    if (nd_ < cfg_.min_sats)
         return 0;
     double sorted[RawEpoch::kMaxObs] = {};
-    for (int k = 0; k < nd; ++k)
-        sorted[k] = d[k];
-    const double clock = median(sorted, nd);
+    for (int k = 0; k < nd_; ++k)
+        sorted[k] = d_[k];
+    const double clock = median(sorted, nd_);
     sum_.clock_m = clock;
-    for (int k = 0; k < nd; ++k)
+    for (int k = 0; k < nd_; ++k)
     {
-        const double off = std::fabs(d[k] - clock);
+        const double off = std::fabs(d_[k] - clock);
         if (off > sum_.worst_m)
             sum_.worst_m = off;
         if (off > cfg_.jump_m)
         {
-            flagged[idx[k]] = true;
+            flagged[idx_[k]] = true;
             sum_.flagged++;
         }
     }
     return sum_.flagged;
 }
 
-void SatJumpCheck::commit(const RawMeas* m, int n, double tow_s, const double r_post[3])
+void SatJumpCheck::commit(const RawMeas* m, int n, double tow_s, const double r_post[3], const double* range)
 {
     for (int i = 0; i < n; ++i)
     {
@@ -103,7 +116,7 @@ void SatJumpCheck::commit(const RawMeas* m, int n, double tow_s, const double r_
         if (s.tow_new != tow_s)
             continue;                     // check() did not see it this epoch
         s.pr = s.pr_new;
-        s.range = sagnacRange(mi, r_post);
+        s.range = range != nullptr ? range[i] : sagnacRange(mi, r_post);
         s.tow = tow_s;
     }
 }

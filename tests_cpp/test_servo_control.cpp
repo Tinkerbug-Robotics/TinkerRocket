@@ -18,6 +18,7 @@
 #include <cmath>
 #include <limits>
 #include <Arduino.h>  // host shim: setMockMicros()
+#include <driver/ledc.h>
 #include "TR_ServoControl_ledc_mult.h"
 
 namespace {
@@ -55,6 +56,83 @@ protected:
         setMockMicros(now_us_);
     }
 };
+
+// ---------- #1768: no roll command while stowed or relaxed ----------
+// getRollCmdDeg() is what the FC logs as roll_cmd.  It used to keep the last
+// control pass's value through a stow or a relax -- after the apogee call,
+// a standing deflection in the log for the whole descent with the fins at
+// neutral or limp.
+
+TEST_F(ServoControlTest, StowControlZeroesTheReportedRollCommand) {
+    tick();
+    servo.control(-20.0f);   // P-only: +20 deg/s of error -> 20 deg
+    ASSERT_NEAR(servo.getRollCmdDeg(), 20.0f, 1e-4f);
+    servo.stowControl();
+    EXPECT_EQ(servo.getRollCmdDeg(), 0.0f);
+}
+
+TEST_F(ServoControlTest, IdleZeroesTheReportedRollCommand) {
+    tick();
+    servo.control(-20.0f);
+    ASSERT_NEAR(servo.getRollCmdDeg(), 20.0f, 1e-4f);
+    servo.idle();
+    EXPECT_EQ(servo.getRollCmdDeg(), 0.0f);
+    servo.idle();   // idempotent once relaxed
+    EXPECT_EQ(servo.getRollCmdDeg(), 0.0f);
+}
+
+// ---------- #1768: locked outputs drive nothing ----------
+// Once the eject has cut the servo rail the FC locks the outputs: no command
+// path may put a pulse on a signal line into the unpowered servos.
+
+TEST_F(ServoControlTest, LockedOutputsWriteNoDutyOnAnyPath) {
+    tick();
+    servo.control(-20.0f);
+    servo.beginWiggle(0);        // a sweep under way when the lock lands
+    servo.idle();
+    servo.lockOutputs(true);
+    ASSERT_TRUE(servo.outputsLocked());
+    const int duty_calls = hostLedcLog().set_duty_calls;
+    const float angles[4] = {5.0f, -5.0f, 5.0f, -5.0f};
+    tick(); servo.control(-20.0f);
+    tick(); servo.controlWithGainSchedule(-20.0f, 30.0f);
+    tick(); servo.controlAngle(10.0f, 0.0f, 0.0f, 30.0f, 1.0f, 60.0f);
+    servo.setServoAngles(angles);
+    servo.stowControl();
+    servo.beginNeutralSettle(1000);
+    EXPECT_FALSE(servo.isNeutralSettling()) << "no settle starts into a cut rail";
+    servo.serviceNeutralSettle(5000);
+    for (uint32_t t = 0; t < 2 * TR_ServoControl::kWiggleDurationMs; t += 50) servo.serviceWiggle(t);
+    servo.beginWiggle(1000);     // and one asked for after it
+    EXPECT_FALSE(servo.isWiggling()) << "no sweep starts into a cut rail";
+    for (uint32_t t = 1000; t < 1000 + 2 * TR_ServoControl::kWiggleDurationMs; t += 50) servo.serviceWiggle(t);
+    EXPECT_EQ(hostLedcLog().set_duty_calls, duty_calls);
+    EXPECT_TRUE(servo.isIdle());
+    EXPECT_FALSE(servo.isNeutralSettling());
+    EXPECT_FALSE(servo.isWiggling());
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(hostLedcLog().duty[i], 0u) << "channel " << i;
+}
+
+// A servo-timing change re-expresses each driven channel's pulse: locked, it
+// writes nothing, idled or not.
+TEST_F(ServoControlTest, LockedOutputsIgnoreATimingChange) {
+    const float angles[4] = {5.0f, 5.0f, 5.0f, 5.0f};
+    servo.setServoAngles(angles);
+    servo.lockOutputs(true);
+    const int duty_calls = hostLedcLog().set_duty_calls;
+    ASSERT_TRUE(servo.setServoTiming(100, 1000, 2000));
+    EXPECT_EQ(hostLedcLog().set_duty_calls, duty_calls);
+}
+
+TEST_F(ServoControlTest, UnlockedOutputsDriveAgain) {
+    servo.idle();
+    servo.lockOutputs(true);
+    servo.lockOutputs(false);
+    const float angles[4] = {5.0f, 5.0f, 5.0f, 5.0f};
+    servo.setServoAngles(angles);
+    EXPECT_FALSE(servo.isIdle());
+    EXPECT_NE(hostLedcLog().duty[0], 0u);
+}
 
 // ---------- controlAngle cascade behavior (unchanged by #372 fix) ----------
 
@@ -386,8 +464,9 @@ TEST_F(ServoControlTest, ANeutralSettleCompletesOnceServiced) {
     // beginNeutralSettle() is also reached from the SERVO_CONFIG trim preview
     // and SERVO_TEST_STOP -- so a settle begun in another state was never
     // serviced and the fins stayed 6 deg past neutral, energised, for the rest
-    // of the session. That half is fixed in main.cpp (the service call is now
-    // unconditional); this pins the contract it relies on.
+    // of the session. That half is fixed in main.cpp: the service call runs on
+    // every pass, and since #1770 whatever servo_en says (it was still gated
+    // on servo_enabled before); this pins the contract it relies on.
     ASSERT_TRUE(servo.setFinCalibration(-45.0f, 45.0f));
     servo.beginNeutralSettle(0);
     ASSERT_TRUE(servo.isNeutralSettling());
@@ -743,4 +822,57 @@ TEST_F(ServoControlTest, NonFiniteSpeedKeepsTheLastScheduledGains) {
     tick();
     servo.controlWithGainSchedule(10.0f, std::numeric_limits<float>::infinity());
     EXPECT_NEAR(servo.getRollCmdDeg(), scheduled, 1e-4f);
+}
+
+// ---------- #1727: a non-finite fin command is neutral, not an end stop ----------
+// A NaN passed every clamp on the way to the servo (constrain() is a ternary on
+// < and >), and the float-to-int cast in usFromFinDeg turned it into an end
+// stop: on the P4, INT_MAX, which wraps negative and saturates every servo to
+// its minimum pulse; on this host, 0, the minimum pulse plus the bias.  Either
+// way a full deflection for as long as the command stays NaN.
+
+TEST(ServoControlNonFinite, ANanOrInfiniteFinAngleIsNeutralOnEveryServo) {
+    // Biases on every servo and an asymmetric fin calibration, so neutral is
+    // neither the pulse midpoint nor the same pulse on every servo.
+    TR_ServoControl s{1, 2, 3, 4,
+                      10, -10, 20, 0,
+                      50, 1000, 2000,
+                      KP, KI, KD, MIN_CMD, MAX_CMD};
+    setMockMicros(0);
+    s.begin();
+    ASSERT_TRUE(s.setFinCalibration(-30.0f, 10.0f));
+    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    s.setServoAngles(zero);
+    // fin-zero: 1000 + 30/40 of 1000 us, plus each bias
+    const int neutral[4] = {1760, 1740, 1770, 1750};
+    for (int i = 0; i < 4; ++i) ASSERT_EQ(s.getServoPulseUs(i), neutral[i]) << "servo " << i;
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const float bad[4] = {nan, -nan, inf, -inf};
+    s.setServoAngles(bad);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(s.getServoPulseUs(i), neutral[i]) << "servo " << i;
+
+    // A finite command next to a NaN still drives its own servo.
+    const float mixed[4] = {5.0f, nan, -5.0f, nan};
+    s.setServoAngles(mixed);
+    EXPECT_EQ(s.getServoPulseUs(0), 1000 + 875 + 10);   // 35/40 of the span
+    EXPECT_EQ(s.getServoPulseUs(1), neutral[1]);
+    EXPECT_EQ(s.getServoPulseUs(2), 1000 + 625 + 20);   // 25/40
+    EXPECT_EQ(s.getServoPulseUs(3), neutral[3]);
+}
+
+TEST_F(ServoControlTest, ANanGainHoldsTheFinsNeutralNotAtAnEndStop) {
+    // What a NaN kp from the app did before the PID config gate: P = NaN *
+    // error is a NaN command from the first control tick on, through the
+    // roll clamp and the roll-reverse sign (-NaN is a NaN).
+    servo.setRollReverseMask(0x5);
+    servo.setPIDGains(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f);
+    tick();
+    servo.control(10.0f);
+    // the fixture's fin calibration is its command limits, [-60, 60]: 0 deg is 1500 us
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(servo.getServoPulseUs(i), 1500) << "servo " << i;
+    tick();
+    servo.controlWithGainSchedule(10.0f, 30.0f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(servo.getServoPulseUs(i), 1500) << "servo " << i;
 }

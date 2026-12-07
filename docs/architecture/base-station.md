@@ -1,7 +1,7 @@
 # Base Station
 
 The Base Station is the ground half of the link. It sits on the field with an antenna,
-listens for LoRa telemetry from up to four rockets at once, logs every packet to a CSV
+listens for LoRa telemetry from up to three rockets at once, logs every packet to a CSV
 on flash, relays what it hears to your phone over Bluetooth, and sends commands back up
 to the rocket. It is the only board in the system that is not on the vehicle, and the
 only one you can walk over to and pick up mid-flight.
@@ -36,19 +36,20 @@ entirely** so it can be tested without hardware.
 | **Source** | [`projects/base_station/main/main.cpp`](../../tinkerrocket-idf/projects/base_station/main/main.cpp) (~5,200 lines) + seven policy headers |
 | **Navigation** | [section map](generated/base-station-map.md) — 22 sections, 6 inside `loop_bs` |
 | **Execution** | one task, `bs_loop`, priority 5, 8 KB stack, core 1 |
-| **Listens** | LoRa 915 MHz, up to 4 rockets tracked simultaneously |
+| **Listens** | LoRa 915 MHz, up to 3 rockets tracked simultaneously, one per transmit slot |
 | **Stores** | CSV per flight — on SPIFFS (9.94 MB of the 16 MB boot NOR) on the current board; the earlier boards mount an external NAND as FAT |
 | **Talks to your phone** | BLE GATT, 20 commands |
 | **Board** | **Tinker-Base** — built as `TR_BS_BOARD=4`, not yet run on hardware. The full base station it forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
 
 ## The policy headers
 
-Seven pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
+Eight pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
 can drive it without a radio, an SD card, or a BLE stack:
 
 | Header | What it decides | Tests |
 |---|---|---|
 | [`bs_battery_soc.h`](../../tinkerrocket-idf/projects/base_station/main/bs_battery_soc.h) | voltage-based state of charge | 21 |
+| [`bs_cell_current.h`](../../tinkerrocket-idf/projects/base_station/main/bs_cell_current.h) | the Tinker-Base V2's INA230 into cell volts and charge-positive mA | 5 |
 | [`bs_pack_sense_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pack_sense_policy.h) | the flight-pack dividers into pack and per-cell voltages | 8 |
 | [`bs_uplink_txwin.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_txwin.h) | when a transmit window is open | 19 |
 | [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 14 |
@@ -56,7 +57,7 @@ can drive it without a radio, an SD card, or a BLE stack:
 | [`bs_download_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_download_policy.h) | BLE download chunking | 11 |
 | [`bs_uplink_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_policy.h) | whether an uplink may transmit now | 6 |
 
-That is 83 tests over logic that would otherwise only be exercisable by standing in a
+That is 88 tests over logic that would otherwise only be exercisable by standing in a
 field. Anything in these headers must stay free of ESP-IDF and FreeRTOS dependencies —
 `RocketComputerTypes.h` is allowed because it is pure types and host-compiles, which is
 also how the rocket-side and ground-side rules are kept from drifting apart (both ends
@@ -109,8 +110,13 @@ decodes before they are counted as proof of life.
 
 ## The tracker
 
-Up to **four rockets** are tracked at once, each slot holding last-known telemetry,
-RSSI/SNR, position, and unit name. One rocket is *focused*: the app's dashboard shows it,
+Up to **three rockets** are tracked at once, one per transmit slot, each slot holding
+last-known telemetry, RSSI/SNR, position, and unit name. A fourth live rocket is turned away
+whole (no CSV row, no BLE forward, no focus) and counted in `lora_tracker_full_drops`; it
+takes a slot only once a followed rocket has been silent for `TRACKER_REPLACE_QUIET_MS`
+(1 min) and is not in flight (`bs_log_policy::replaceableIndex`). A full tracker used to
+evict its oldest entry, so one rocket too many made the followed rockets evict each other
+at packet rate. One rocket is *focused*: the app's dashboard shows it,
 and the focus is sticky rather than following whichever packet arrived last.
 
 Logging is decoupled from focus. You can watch one rocket while recording another, which
@@ -126,7 +132,12 @@ mechanisms, each catching a different failure:
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.
-  Both are suppressed while the **flight frequency lock** holds — see below.
+  Both are suppressed while the **flight frequency lock** holds — see below. In Fixed
+  Channel only Phase A runs, and only while the session channel is not the rendezvous
+  preset (a channel picked after a scan): that is where a rocket that restarted, or was
+  switched on later, comes up (`bsSilenceRecoveryAllowed` in the shared header). On the
+  rendezvous preset itself recovery stays off, as it always has. A noise scan pauses
+  recovery until it ends.
 - **Transactional reconfigure** — changing frequency is a two-sided commit. The Base
   Station does not simply retune and hope; it confirms the rocket followed, and rolls
   back to the old frequency if not.
@@ -154,7 +165,11 @@ Each flight becomes a timestamped CSV. On the current board (`TR_BS_BOARD=3`) th
 on the SPIFFS partition of the 16 MB boot NOR — 9.94 MB, and there is no other flash on
 the board, so SPIFFS there is the design and not a demotion. The earlier boards mount an
 external SPI NAND as FAT and fall back to a small internal SPIFFS when it fails, which
-`bs_storage_policy` reports as a demotion. A log opens on
+`bs_storage_policy` reports as a demotion. The Tinker-Base V2 (`TR_BS_BOARD=5`) does the
+same with a 16 MB SPI NOR (U23, a GD25Q128E on SPI3): `esp_flash` drives the chip, the
+whole of it is registered as one external partition, and FAT mounts on it through wear
+levelling at `/extflash`, the NAND's mount point, with the NAND's bounded retry. Its
+fallback is the 1.94 MB SPIFFS in the 4 MB in-package flash. A log opens on
 first packet and closes on one of three conditions: an explicit stop, an in-flight safety
 timeout, or five minutes of silence. Writes are flushed periodically rather than per
 packet, since `fflush()` only pushes stdio buffers down to the driver.
@@ -181,6 +196,16 @@ which reach the app as `pvol` / `pc1` / `pc2` and are drawn as one line under th
 battery row, with the cell difference called out once it passes 0.1 V. A pack that arrives
 at the field imbalanced is visible before it flies.
 
+The Tinker-Base V2 (flag 5) adds an INA230 at 0x40 across a 20 mΩ high-side shunt
+between the cell's + terminal and VCC, so it reads the cell's net current: charge from
+the BQ21040 one way, the base station's draw the other. `bs_cell_current.h` turns its
+registers into the cell's own voltage (bus + shunt drop) and a current in the base
+station's convention, **positive when charging**, the same as the gauges'. The SoC is
+still the voltage curve's. Its cell divider (R44, R46, C30) came off on 2026-12-02, so the
+INA230 is the only source: if it does not answer, or has not finished its first 2.25 s
+averaging window, the voltage, SoC and current are NaN. A board with a divider still
+falls back to it (`BATT_VSENSE_GPIO >= 0`).
+
 The superseded boards (flags 1, 2) carry a gauge — MAX17205G, BQ27Z746 or MAX17303, probed
 at runtime — and `maintainBatteryFets()` keeps the BQ27Z746's protection FETs enabled: it
 ships with `FET_EN=0` and reverts to it on reset, so a fresh gauge presents as a dead
@@ -201,7 +226,11 @@ matter what either side has stored (#136). Commits still write through to NVS du
 session for BLE readback — but those values **do not drive boot configuration**. If you
 are wondering why your saved frequency did not survive a reboot: it was not supposed to.
 The one exception since #150 is `hopdis` (fixed vs. hopping), which is user-selected and
-does honour NVS.
+does honour NVS. So a channel picked after a scan lasts until either end restarts: a
+rocket that restarts alone is found on rendezvous by silence recovery and moved back to
+the session channel; a Base Station that restarts alone stays on rendezvous, and the
+rocket, hearing it there on a rendezvous visit, stays too (see the out computer's
+rendezvous section).
 
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and on
 purpose. Wiping identity is what caused the #133-era regression: the Base Station came
@@ -249,7 +278,8 @@ silkscreen reads V1, continues the flag sequence as **`TR_BS_BOARD=4`**:
 | 1 | the original PCB | `main/board/legacy/board_v1.h` |
 | 2 (default) | the V2 PCB, which predates the repo's hardware import | `main/board/legacy/board_v2.h` |
 | 3 | full base station, PCB V5/V6 (`hardware/legacy/base-station`) | `main/board/board_v3.h` |
-| 4 | Tinker-Base, silkscreen V1 (`hardware/tinker-base`) | `main/board/board_v4.h` |
+| 4 | Tinker-Base, silkscreen V1 (tag `tinker-base-v1.0.0`) | `main/board/board_v4.h` |
+| 5 | Tinker-Base, silkscreen V2 (`hardware/tinker-base`) | `main/board/board_v5.h` |
 
 Build the full base station with:
 
@@ -260,6 +290,13 @@ idf.py -B build_v3 -DTR_BS_BOARD=3 build
 and the Tinker-Base with `-B build_v4 -DTR_BS_BOARD=4`. Its map is netlist-verified
 but has not run on hardware; it drives the on-board E220 over SPI (the direct path
 below), has no I²C bus, and reads its cell on V3's divider.
+
+The Tinker-Base V2 builds with `-B build_v5 -DTR_BS_BOARD=5`, also netlist-verified
+and not yet built. Its ESP32-S3FH4R2 boots from the 4 MB in its package, so the
+build takes `sdkconfig.defaults.flash4mb` and `partitions_4mb.csv` (two 1 MB app
+slots, 1.94 MB spiffs). It adds an I²C bus (SDA GPIO12, SCL GPIO10) whose only
+device is an INA230 on the cell (see *Power*), and a 16 MB NOR log flash on
+GPIO4–7, where it logs (see *Logging*).
 
 A plain `build/` directory defaults to `TR_BS_BOARD=2`, a superseded board. Flashing
 that onto a V6 **boots without a radio**: with `USE_UART_RADIO_MODEM=false` the direct-SPI

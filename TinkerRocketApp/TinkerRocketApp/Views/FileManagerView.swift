@@ -11,6 +11,8 @@ import UniformTypeIdentifiers
 
 struct FileManagerView: View {
     @ObservedObject var device: BLEDevice
+    /// #1658: the downloaded flight records the rocket profile bound to this unit.
+    @EnvironmentObject private var profileStore: RocketProfileStore
     @State private var fileToDelete: FileInfo?
     @State private var showDeleteConfirm = false
 
@@ -166,7 +168,27 @@ struct FileManagerView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(csvError)
                                 .font(.caption)
-                            Text("The .bin was saved — only the CSV step failed.")
+                            Text("The .bin was saved; only the CSV failed.")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                }
+
+                // A download kept short of its listing (the board ended it
+                // itself) must say so too: the row turns green, and without
+                // this nothing would tell the operator bytes are missing.
+                if let warning = device.downloadWarning {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(warning)
+                                .font(.caption)
+                            Text("Update the rocket's firmware to get the whole file.")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -184,7 +206,7 @@ struct FileManagerView: View {
                             .foregroundColor(.secondary)
                         Text(device.isBaseStation ? "No LoRa logs found" : "No flights found")
                             .foregroundColor(.secondary)
-                        Text("Tap Refresh to load files")
+                        Text("Tap Refresh to load files.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -211,7 +233,9 @@ struct FileManagerView: View {
                                     onDownload: {
                                         print("Download button tapped for: \(file.name)")
 
-                                        device.downloadAndCacheFlight(file.name) { success in
+                                        let profile = profileStore.profile(boundToUnitID: device.unitID)
+                                        device.downloadAndCacheFlight(file.name,
+                                                                      rocketProfile: profile?.name) { success in
                                             if success {
                                                 print("[DOWNLOAD] Success: \(file.name)")
                                             } else {
@@ -238,7 +262,7 @@ struct FileManagerView: View {
                         }
                     } message: {
                         if let file = fileToDelete {
-                            Text("Are you sure you want to delete \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "rocket")? This cannot be undone.")
+                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "rocket"). This can't be undone.")
                         }
                     }
                     .alert("Delete \(selection.count) \(device.isBaseStation ? "LoRa Log" : "Flight")\(selection.count == 1 ? "" : "s")?",
@@ -246,7 +270,7 @@ struct FileManagerView: View {
                         Button("Delete", role: .destructive) { deleteSelected() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Are you sure you want to delete \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "rocket")? This cannot be undone.")
+                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "rocket"). This can't be undone.")
                     }
 
                     // Pagination — numbered page navigator so many saved files

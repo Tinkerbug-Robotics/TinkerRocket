@@ -1,14 +1,18 @@
 # Post-Flight Analysis Web Tool (proof of concept)
 
-Runs the repository's `flight_report` Python package **unmodified, entirely in the
+Runs TinkerRocket's `flight_report` Python package **unmodified, entirely in the
 browser** via [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly).
 Users drag in a flight's files and get the full HTML report — nothing to install,
-no server-side processing, flight data never leaves their machine.
+no server-side processing. Flight data leaves their machine only when they save
+it to a TinkerRocket account (see [Accounts](#accounts)). Served at
+https://flights.tinkerbugrobotics.com/ (GitHub Pages, custom domain).
 
 ## How it works
 
 - `index.html` / `app.js` — drop zone, live per-module progress list, report
-  viewer (iframe), download button.
+  viewer (iframe), download button, and the hash router for the views below.
+- `flightlog.js`, `store.js`, `cloud.js`, `logui.js`, `reports.js` — the
+  flight log (see [Flight log](#flight-log)). ES modules, no build step.
 - `worker.js` — a Web Worker that loads Pyodide v0.29.1 from the jsDelivr CDN,
   loads numpy/pandas/matplotlib/jinja2, unpacks `payload/flight_report_src.zip`
   into the virtual filesystem, and runs the same code path as
@@ -61,24 +65,170 @@ keeping were folded into this one and the split was removed, because the two
 drifted — the same word meant different instants in each.
 
 It is the headline read. Summary card (apogee,
-  max speed, peak boost acceleration, time to apogee, flight time, landing
-  distance and bearing), a 3D flight path on satellite imagery, then interactive
+  max speed, max thrust acceleration, peak shock, time to apogee, flight time,
+  landing distance and bearing), a 3D flight path on satellite imagery, then interactive
   charts running position -> velocity -> acceleration, roll control, apogee
-  detection, stability, per-sensor sample rates and log health. No static
+  detection, stability, per-sensor sample rates and log health. A log with
+  detailed GNSS data (the receiver's own measurement epochs: RTCM3 MSM,
+  Septentrio SBF, SkyTraq 0xE5, or a u-blox satellite list) also gets GNSS
+  Signal: every satellite's C/N0 as a waterfall, the whole log and the ascent. No static
   figures, no raw JSON dump, no parser stats.
 
-### Flight metadata
+### Flight log
 
-`Flight.metadata` holds facts the log cannot know, keyed by name. Nothing reads
-it today. It was fed by two entry-screen fields — liftoff mass and motor
-designation — which existed only to unlock the Motor Performance section; both
-the fields and the section were removed, because two inputs between dropping a
-log and reading a report is two too many. Recorded as a potential enhancement in
-[#750](https://github.com/Tinkerbug-Robotics/TinkerRocket/issues/750), which is
-also where the reasoning behind the removed figures lives.
+A report needs nothing typed. Once it is ready the page offers **Add to your
+flight log**, a short form under the progress list. It is optional, and the
+report is already showing beneath it. The columns follow the hand-kept
+spreadsheet it replaces: Date, Rocket, Motor, Club/Location, Computer, Max Alt,
+Max Speed, Outcome, Notes. **Export CSV** writes them in that order, with the
+video link last.
 
-The attribute and the worker's pass-through are kept deliberately: they are the
-whole cost of bringing that section back.
+- **Read from the log.** `flight_report/log_entry.py` runs in the worker after
+  the analysis modules: the liftoff time from the GNSS clock (the file name if
+  there is none), the pad position (median of the fixes in the 30 s before
+  first motion), the board revision and firmware commit from the settings
+  frame, and the summary card's apogee, speed, acceleration, flight time and
+  landing distance. Logs older than settings frame v9 carry no board byte, so
+  the board shows as "not recorded" rather than a guess.
+- **Typed by the flyer.** Motor (suggested from motors already in the log, and
+  parsed loosely for its impulse class and delay), location, outcome
+  (success / partial / failure), notes, and a link to a video of the flight
+  (YouTube or any other site; only the link is kept).
+- **The video link is checked everywhere it is read.** `flightlog.cleanVideoUrl`
+  takes http and https only, with a dotted host and no user name, and adds
+  `https://` to a bare `youtu.be/…`. The form will not save text that fails
+  it, and every entry from another flyer's account goes through it in
+  `sane()` before it can become an `href`, so an entry written straight to
+  the database cannot put `javascript:` behind a "Watch" link. The link opens
+  in a new tab with `noopener noreferrer`. It shows on the flight's page, as
+  "▶ Video" beside the rocket in the log tables, and as the CSV's last column
+  (after the spreadsheet's own).
+- **Location is suggested, never forced.** If an earlier flight in the log was
+  within 2 km, its name comes first. The flyer's "BARC" beats any map's
+  "Hopewell Township, NJ". Otherwise the pad is reverse-geocoded through
+  OpenStreetMap's Nominatim. Typing replaces either. A saved flight that already
+  has a name is not geocoded again.
+
+**My flights** keeps saved flights in IndexedDB in this browser, each with its
+report and, by default, the flight's own files (the `.bin`, its `.json` and any
+base-station log; the flight's `.csv` is derived from the `.bin` and left out).
+Clearing the site's data deletes them, which is why accounts and CSV export
+exist.
+
+**Regenerate report** runs a saved flight's own files through the analysis the
+page now carries and replaces its report: the way a flight saved before an
+update gets that update. `app.js` owns the one worker and hands the flight log a
+runner (`logui.setAnalyzer`) that sends its progress to the caller's status line
+instead of the Analyze page's panels, waits for the engine (starting it if this
+page never opened Analyze) and for any run already going. `flightlog.applyFacts`
+decides what moves: the log's columns (results, computer, and date and pad when
+the new analysis finds them) take the new analysis, so the entry agrees with the
+report it shows; the flyer's columns stay as typed; the id never moves, since it
+is the store key and the account's folder. A flight in the account gets the new
+report there too. **Regenerate all reports** does every flight that kept its
+`.bin`, one at a time, and lists any that failed. A flight saved without its
+files cannot be made again; analyzing its files on the Analyze page and saving
+over it does the same thing.
+
+#### Public logs
+
+Public logs come from accounts (see [Accounts](#accounts)): every flyer with a
+public flight, and the latest public flights across them. Any public flight has
+a shareable link, `#/pilots/@<name>/<id>`, and opening one does not start the
+Python engine. A link without the `@` (`#/pilots/<name>/<id>`, the form used
+before accounts) goes to the account of that name, which keeps flight ids.
+
+- **A public report never renders same-origin with this page.** The local
+  report frame is same-origin with the tool, and a public report is someone
+  else's HTML with scripts: rendered there, it could read this page's saved
+  flights and the viewer's sign-in. There are two ways to show one, tried in
+  this order:
+  1. **The tool's service worker** (the end of `sw.js`). It serves the report
+     at `account-report/<user id>/<flight id>/report.html`, fetched from the
+     account's bucket as a visitor would, and every response carries
+     `Content-Security-Policy: sandbox allow-scripts allow-popups
+     allow-popups-to-escape-sandbox allow-downloads`, with no
+     `allow-same-origin`. So the report has a real address, which the 3D globe
+     and the table of contents need, and an opaque origin (`self.origin` is
+     `"null"`; storage, IndexedDB and cookies throw). The header holds in a tab
+     of its own as well as in the frame, so "Open report in tab" goes there.
+     Without the worker the same URL is the site's 404, so a report can never
+     arrive there unsandboxed. The page pings `public-report/ping` first (it
+     answers `2`): an older worker, or none (private windows), means the next
+     option.
+  2. **A `srcdoc` frame** sandboxed `allow-scripts allow-popups
+     allow-downloads`. It is just as walled off, but has no real address. The
+     globe cannot run, and an injected stylesheet folds it away with a line
+     saying why. A tab of its own would be same-origin with the tool, so
+     "Full screen" is offered instead. A small click handler restores the
+     table-of-contents links, which such a frame kills. It runs inside the
+     same sandbox, so it adds no reach.
+- Entries read from the server are coerced to plain strings and numbers, and
+  ids and file names are checked against strict patterns before they reach a
+  URL.
+
+`#/help` (the **Help** tab) covers analysis, the log, the account, sharing, and
+the failures a flyer is likely to hit. `#/help/<section>` scrolls to one part of
+it; the account panel and the log form link there.
+
+`Flight.metadata` is still not read by any module; the log keeps the flyer's
+answers in the entry instead.
+
+#### Accounts
+
+A flyer can also keep their log in a **TinkerRocket account**: a Supabase
+project (`supabase/`), reached from the page with plain `fetch` (`cloud.js`,
+no SDK). Sign-in is an emailed code, with no password. It is off
+until `cloud-config.js` names the project; set-up is in
+[supabase/README.md](supabase/README.md).
+
+- **Signed in, every save goes to both places.** The account holds the
+  entry (the same JSON this browser keeps) in a `flights` row, and
+  the report and files in a private bucket under
+  `<user id>/<flight id>/`. Files go up before the row, so a row never names a
+  report that is not there; a log file goes up once, since its bytes never
+  change, and the report again only when it was made again
+  (`flightlog.accountChanges`).
+- **This browser is a copy.** My flights lists the account's flights and
+  this browser's, each once (`flightlog.mergeWithAccount`), and says which
+  copies exist. Opening a flight brings the two into step (`syncFlight`):
+  the account's copy when it is newer (edited or regenerated elsewhere), this
+  browser's sent up when it is. A flight opened on a new device fetches its
+  report; its log files come only when something needs them (Regenerate,
+  Download flight files).
+- **Public is a switch, enforced by the database.** A flight is private
+  until **Make public**; its report is then readable by anyone, its log files
+  only after **Share its files**, and only once the owner has a public name
+  (`#/pilots/@<name>`). The page never decides who may read what: the migration's row
+  and storage policies do, and they hold against any client.
+- **Reports stay walled off**, as [Public logs](#public-logs) describes.
+
+`dev/mock_supabase.py` answers every call the page makes from memory, with
+the database's rules written again in Python and a seeded `@alice` whose
+report tries to read the framing page's storage (it must say "blocked").
+Point the page at it with
+`localStorage.setItem("tr.dev.cloud", JSON.stringify({url: "http://127.0.0.1:8653", key: "dev"}))`.
+It tests the page, not the SQL.
+
+### Acceleration on the card
+
+Two cells, because they answer two questions.
+
+- **Max thrust acceleration** is what the motor did: the highest acceleration
+  along the rocket (body X, thrust minus drag over mass) that was *held for
+  10 ms or more* under thrust. It is the peak of a 20 ms running median, so a
+  spike shorter than 10 ms cannot move it however tall it is. Each sample comes
+  from the part the flight loop reads: low-G, or high-G where the low-G one
+  railed. It used to be the burn's largest single sample, taken from the
+  high-G part for the whole burn if one sample railed. On the 10/24 Piercer
+  Mini that read 283 G, from a 2 ms ring at liftoff, for a motor that held
+  10.5 G. On 15 of the 26 archived flights with a measured burn it overstated
+  the motor by more than 2 G. The motor section's peak and thrust-to-weight
+  use the same measure.
+- **Peak shock** is the hardest knock anywhere in the flight, and when: "at
+  touchdown, 75.5 s", "at ejection", "at liftoff", named from the measured
+  events. It must hold for two samples in a row, so a single corrupt sample
+  cannot set it.
 
 ### Deployment & Recovery
 

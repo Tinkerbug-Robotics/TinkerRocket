@@ -54,3 +54,80 @@ TEST(LoraBand, ZeroAndNegativeAreRefused) {
     EXPECT_FALSE(loraFreqInBand(0.0f));
     EXPECT_FALSE(loraFreqInBand(-915.0f));
 }
+
+// ---------------------------------------------------------------------------
+// loraChannelInIsmBand: the base station's cmd-10 gate. A fixed channel must
+// keep its whole bandwidth inside 902-928 MHz, the same edges the hop table
+// is built from. The iOS and Android ScanChannelPick tests pin the same cases,
+// so a channel the app offers is never one the base station refuses.
+// ---------------------------------------------------------------------------
+
+TEST(LoraIsmChannel, CentreRangeKeepsTheWholeBandwidthInside) {
+    // BW250: 902.125 .. 927.875 MHz.
+    EXPECT_FALSE(loraChannelInIsmBand(902.0f, 250.0f));     // half below 902
+    EXPECT_TRUE(loraChannelInIsmBand(902.125f, 250.0f));    // edge exactly
+    EXPECT_TRUE(loraChannelInIsmBand(915.0f, 250.0f));
+    EXPECT_TRUE(loraChannelInIsmBand(927.875f, 250.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(927.9f, 250.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(928.0f, 250.0f));
+    // BW125: 902.0625 .. 927.9375; BW500: 902.25 .. 927.75.
+    EXPECT_TRUE(loraChannelInIsmBand(902.0625f, 125.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(902.05f, 125.0f));
+    EXPECT_TRUE(loraChannelInIsmBand(927.9375f, 125.0f));
+    EXPECT_TRUE(loraChannelInIsmBand(902.25f, 500.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(902.125f, 500.0f));
+    EXPECT_TRUE(loraChannelInIsmBand(927.75f, 500.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(927.875f, 500.0f));
+}
+
+TEST(LoraIsmChannel, TheFactoryRendezvousPasses) {
+    EXPECT_TRUE(loraChannelInIsmBand(LORA_FACTORY_RENDEZVOUS_MHZ,
+                                     LORA_FACTORY_RENDEZVOUS_BW_KHZ));
+}
+
+TEST(LoraIsmChannel, EveryHopTableChannelPasses) {
+    // The hop table and a hand-picked channel obey the same edges.
+    for (float bw : {125.0f, 250.0f, 500.0f}) {
+        const uint8_t n = loraChannelCount(bw);
+        ASSERT_GT(n, 0) << bw;
+        for (uint8_t i = 0; i < n; i++) {
+            EXPECT_TRUE(loraChannelInIsmBand(loraChannelMHz(bw, i), bw))
+                << "BW" << bw << " channel " << (int)i;
+        }
+    }
+}
+
+TEST(LoraIsmChannel, AScanGridPointBuiltInFloatHoldsTheEdge) {
+    // 902.0 + 125 kHz * 1 / 1000, in float, as the scan frame builds it.
+    const float edge = 902.0f + (125.0f * 1.0f) / 1000.0f;
+    EXPECT_TRUE(loraChannelInIsmBand(edge, 250.0f));
+}
+
+TEST(LoraIsmChannel, StricterThanTheMatchingNetwork) {
+    // In the 850-930 MHz matching network but not in the ISM band: the out
+    // computer would accept these, the base station no longer sends them.
+    for (float f : {868.0f, 901.9f, 928.5f, 929.9f}) {
+        EXPECT_TRUE(loraFreqInBand(f)) << f;
+        EXPECT_FALSE(loraChannelInIsmBand(f, 250.0f)) << f;
+    }
+    // And everything the ISM rule accepts, the out computer accepts.
+    for (float f = 902.125f; f <= 927.875f; f += 0.25f) {
+        ASSERT_TRUE(loraChannelInIsmBand(f, 250.0f)) << f;
+        EXPECT_TRUE(loraFreqInBand(f)) << f;
+    }
+}
+
+TEST(LoraIsmChannel, CorruptValuesAreRefused) {
+    // cmd 10 is memcpy'd from a BLE payload; garbage must not pass.
+    EXPECT_FALSE(loraChannelInIsmBand(std::nanf(""), 250.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(915.0f, std::nanf("")));
+    EXPECT_FALSE(loraChannelInIsmBand(INFINITY, 250.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(-INFINITY, 250.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(915.0f, INFINITY));
+    EXPECT_FALSE(loraChannelInIsmBand(915.0f, 0.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(915.0f, -250.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(0.0f, 250.0f));
+    EXPECT_FALSE(loraChannelInIsmBand(-915.0f, 250.0f));
+    // Wider than the whole band.
+    EXPECT_FALSE(loraChannelInIsmBand(915.0f, 30000.0f));
+}

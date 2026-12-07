@@ -25,7 +25,19 @@ bool EphemerisStore::add(const gps_eph_t& e)
         if (h.sys != e.sys || h.prn != e.prn)
             continue;
         if (h.iode == e.iode && h.toe == e.toe)
-            return false;                                  // already held
+        {
+            // #1791: already held. Its health and accuracy can change within
+            // the issue, and the latest copy's are taken; its orbit, clock
+            // and group delay are the first copy's (a Galileo F/NAV copy
+            // repeats the I/NAV issue with its own clock, SbfNav.h; Galileo's
+            // BGD rides word type 5 with the health, a sub-ns change kept
+            // out).
+            if (h.health == e.health && h.ura == e.ura)
+                return false;                              // a repeat
+            pool_[i].health = e.health;
+            pool_[i].ura = e.ura;
+            return true;
+        }
         mine[n_mine++] = i;
     }
     size_t slot = used_;
@@ -78,7 +90,20 @@ const gps_eph_t* EphemerisStore::select(int sys, int prn, double t) const
             best = &h;
         }
     }
-    return (best != nullptr && best->health == 0) ? best : nullptr;
+    if (best == nullptr || best->health != 0)
+        return nullptr;
+    // #1791: a later issue held for the satellite is the one it broadcasts
+    // now, and its health is the satellite's now. A GPS issue is broadcast
+    // about 2 h before its toe, so for its first hour the one before it is
+    // still the nearest: its health, frozen when its broadcast ended, would
+    // stand for up to an hour against a flag the new one carries.
+    for (size_t i = 0; i < used_; ++i)
+    {
+        const gps_eph_t& h = pool_[i];
+        if (h.sys == sys && h.prn == prn && h.health != 0 && gps_time_diff(h.toe, best->toe) > 0.0)
+            return nullptr;
+    }
+    return best;
 }
 
 int EphemerisStore::satellites(int sys) const
@@ -96,5 +121,12 @@ int EphemerisStore::satellites(int sys) const
     }
     return n;
 }
+
+#ifdef TR_EPH_CAPACITY
+size_t EphemerisStore::builtCapacity()
+{
+    return kCapacity;
+}
+#endif
 
 }  // namespace gnss_raw

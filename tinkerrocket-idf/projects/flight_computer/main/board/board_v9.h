@@ -79,6 +79,11 @@ struct board_pins
     //                          i.e. a module OUTPUT; an INPUT to the FC.
     //   gnss-px1105r-...-ext-ant  J4.5 -> net RXD2 -> U1.15 RXD2
     //                          i.e. a module INPUT; an OUTPUT from the FC.
+    //   mosaic-go G5 harness   J1.5 <- 1k <- the receiver's PPS (10-pin
+    //                          socket pin 8); J1.1/J1.2 to its COM1 through
+    //                          1k each; J1.3 not used. A module OUTPUT, so an
+    //                          FC input, read only by the mosaic build
+    //                          (-DTR_GNSS_MOSAIC=1) as the 1PPS.
     //
     // This used to read "GNSS_RXD2 on GPIO2 (the receiver's second UART) is
     // unused by firmware", which is only true of the px1105r.  Implementing
@@ -89,13 +94,16 @@ struct board_pins
     // 1 PPS the SAM-M10Q carrier already routes to a P4 GPIO is being thrown
     // away because the header called it a UART line.
     //
-    // Nothing in firmware distinguishes the carriers at runtime — the board
-    // header hard-selects the UBlox driver and TR_GNSSReceiverUBlox_Serial has
-    // no carrier identification.  So GPIO2 stays unused: do not use it without
-    // first establishing which carrier is fitted (NVS, or the UBX MON-VER that
-    // begin() already reads).
+    // Do not use GPIO2 without first establishing which carrier is fitted.
+    // The V9 image does at boot (TR_Sensor_Collector's gnss_detect.h, which
+    // tells the u-blox from the mosaic by what each answers on pins 1-2) and
+    // the mosaic's driver reads the pin only once the mosaic is found; the
+    // u-blox path never touches it, which leaves the PX1105R's RXD2 alone.
+    // The mosaic-only build establishes it by being built (config.h
+    // GNSS_PPS_PIN). Neither ever drives the pin.
     static constexpr uint8_t GNSS_RX = 3;   // FC receives; module TXD drives this
     static constexpr uint8_t GNSS_TX = 4;   // FC drives;   module RXD listens here
+    static constexpr int8_t  GNSS_J1_PIN5 = 2;   // net GNSS_RXD2: carrier-dependent, see above
     static constexpr int8_t GNSS_RESET_N = -1;
     static constexpr int8_t GNSS_SAFEBOOT_N = -1;
 
@@ -120,6 +128,25 @@ struct board_pins
     // to the same matrix).
     static constexpr float MAG_ROT_Z_DEG_IIS2MDC  = 90.0f;
     static constexpr float MAG_ROT_Z_DEG_QMC5883P = 180.0f;
+
+    // --- IMU and MMC5983MA placement (sensor -> board frame) ---
+    // A reading is multiplied by AXIS_SIGN, chip axis by chip axis, as it is
+    // read (SensorCollector::configureAxisSigns), and the converter then turns
+    // it ROT_Z_DEG, CCW about +Z. Every sign is +1 on a board whose parts sit
+    // on the front, so what is logged is what the chip read; only a part on
+    // the back has one (board_m2.h). These were config.h's, one pair for
+    // every board, until the Beetle V2 moved its IMU and magnetometer to the
+    // back.
+    // No MMC5983MA here: its angle is still the one the status query reports.
+    static constexpr float  ISM6HG256_ROT_Z_DEG    = -45.0f;
+    static constexpr int8_t ISM6HG256_AXIS_SIGN[3] = {1, 1, 1};
+    // The gyro's rail flag (config::EKF_SHOCK_GYRO_RAIL_FRAC), a fraction of
+    // the nominal 4000 dps on each chip axis; and no roll through the rail
+    // (the raw filter holds all three axes, as before)
+    static constexpr float  GYRO_RAIL_FRAC         = 0.95f;
+    static constexpr bool   ROLL_THROUGH_RAIL      = false;
+    static constexpr float  MMC5983MA_ROT_Z_DEG    = 180.0f;
+    static constexpr int8_t MMC5983MA_AXIS_SIGN[3] = {1, 1, 1};
 
     // ### Part presence ###
     static constexpr bool USE_BMP585 = true;
@@ -199,6 +226,12 @@ struct board_pins
     static constexpr uint8_t PYRO3_CONT_PIN = 12;  // PYRO3_CONT
     static constexpr uint8_t PYRO4_FIRE_PIN = 13;  // PYRO4_FIRE
     static constexpr uint8_t PYRO4_CONT_PIN = 14;  // PYRO4_CONT
+    // One arm for all four channels: no further arm lines (V5's per-channel
+    // arms ride PYRO_ARM_GANG_PINS). Continuity reads with the arm down, and
+    // LOW means a load is present (#264).
+    static constexpr int8_t PYRO_ARM_GANG_PINS[3] = {-1, -1, -1};
+    static constexpr int  PYRO_CONT_CLOSED_LEVEL = 0;
+    static constexpr bool PYRO_CONT_NEEDS_ARM    = false;
 
     // ### Fin servos ###
     // Same four EXP nets as V8, same P4 pins. Full expansion map (net, GPIO,
@@ -250,6 +283,11 @@ struct board_pins
     static constexpr uint8_t RED_LED_PIN = 27;    // IND_1
     static constexpr uint8_t BLUE_LED_PIN = 26;   // IND_2
 
+    // No hold-up supercap sense on this board (#1409: the V10 added V_SCAP_ADC
+    // on GPIO17, V9's piezo pad).
+    static constexpr int   SCAP_ADC_PIN       = -1;
+    static constexpr float SCAP_DIVIDER_RATIO = 1.0f;   // unused with no pin
+
     // ### I2C command/config channel to the OutComputer ###
     static constexpr uint8_t ESP_SDA_PIN = 23;  // ESP_SDA (OC GPIO5)
     static constexpr uint8_t ESP_SCL_PIN = 22;  // ESP_SCL (OC GPIO6)
@@ -288,6 +326,9 @@ struct board_pins
     // and U28 (servo) are TPS22811, and only those two have IMON.
     static constexpr int GPS_ACT_PIN = 15;    // GPS_ACT — GNSS rail enable
     static constexpr int SERVO_ACT_PIN = 8;   // SERVO_ACT — servo rail enable
+    // #1768: U28 switches the servo supply (high side), so the FC may cut the
+    // rail in flight with the signal lines held low.
+    static constexpr bool SERVO_ACT_SWITCHES_SUPPLY = true;
 
     // ### Power latch — new on V9, no equivalent on V7/V8 ###
     // GPIO5 = net P4_EN_HOLD, one anode of D9 (BAV170M dual diode). The other

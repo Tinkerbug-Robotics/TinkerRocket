@@ -181,6 +181,8 @@ def _unpack_steps(spec: dict) -> dict:
     for stream in (spec.get("streams") or {}).values():
         if "td" in stream:
             stream["t"] = axis(stream.pop("td"))
+    if "td" in spec:
+        spec["t"] = axis(spec.pop("td"))
     return spec
 
 
@@ -648,7 +650,7 @@ def test_the_card_says_why_it_has_no_burn_time() -> None:
     """Three cells missing, one quiet line saying why, and no 146 G headline.
 
     The cells that count from first motion are left off. Coast still counts
-    from burnout, which is measured. Max acceleration is taken over the part of
+    from burnout, which is measured. Max thrust acceleration is taken over the part of
     the burn the log kept, not over the whole flight: that would headline the
     ejection and the landing, 146 G on this log.
     """
@@ -663,7 +665,7 @@ def test_the_card_says_why_it_has_no_burn_time() -> None:
     for label in ("Burn time", "Time to apogee", "Flight time"):
         assert label not in cells, f"{label} was measured from a guess"
     assert "Coast time" in cells
-    peak = cells["Max acceleration"]
+    peak = cells["Max thrust acceleration"]
     assert 4.0 < peak["q"].value < 6.0, peak["q"].value
     assert "after the gap" in str(peak["hint"])
 
@@ -814,7 +816,7 @@ def test_a_burnout_in_a_logging_gap_is_blank_and_says_where() -> None:
 
     No log small enough for the repo lost its burnout, so this cuts one the way
     2026-03-14 224121 lost it: every stream, from under thrust to coasting. Burn
-    time and coast time go blank and the card says why. Max acceleration keeps
+    time and coast time go blank and the card says why. Max thrust acceleration keeps
     the burn before the hole, the motor section refuses, stability leaves out
     both figures taken at burnout, the vibration windows stop at the hole's
     edges, and the ejection is still found after it.
@@ -829,7 +831,7 @@ def test_a_burnout_in_a_logging_gap_is_blank_and_says_where() -> None:
     whole = Flight.from_bin(SAMPLE_BIN)
     whole.load()
     before = measured(whole)
-    peak_before = {c["label"]: c for c in compute_summary(whole)}["Max acceleration"]
+    peak_before = {c["label"]: c for c in compute_summary(whole)}["Max thrust acceleration"]
 
     flight = Flight.from_bin(SAMPLE_BIN)
     flight.load()
@@ -847,8 +849,8 @@ def test_a_burnout_in_a_logging_gap_is_blank_and_says_where() -> None:
     for label in ("Burn time", "Coast time"):
         assert label not in cells, f"{label} was measured from a guess"
     assert "Time to apogee" in cells and "Flight time" in cells
-    # The sample flight peaks at 9.5 G early in the burn, well before the hole.
-    peak = cells["Max acceleration"]
+    # The sample flight holds its 9.0 G peak early in the burn, well before the hole.
+    peak = cells["Max thrust acceleration"]
     assert peak["q"].value == peak_before["q"].value
     assert "under thrust, before the gap" in str(peak["hint"])
 
@@ -1096,6 +1098,25 @@ def test_apogee_turnover_stays_zoomed_in(report_html: Path) -> None:
     assert r_hi > hi, "recovery chart ends before the turnover chart does"
 
 
+def test_baro_reject_note_names_the_spike_check() -> None:
+    """The apogee chart's rejection note says which check dropped the samples.
+
+    It once blamed the vehicle's speed ("too fast for pressure to be reliable"),
+    which is the transonic lockout's job. The 65 mm roll-control flight of
+    2026-10-24 peaked at 72 m/s and still lost 30 to 50% of its coast samples
+    to the spike check's rate, which a 0.6 m step tripped at the 2 ms spacing;
+    the check now also needs a 5 m step, and the note says so.
+    """
+    from flight_report.modules.apogee import _reject_note
+
+    t_raw = [i * 0.002 for i in range(1000)]           # 2 s at 500 Hz
+    note = _reject_note([0.1, 0.5, 0.9, 1.3], t_raw, 0.0, 1.0)
+    assert "spike check dropped 4 of 501 (1%) barometer samples" in note, note
+    assert "more than 5 m from the last sample it kept and faster than 300 m/s" in note, note
+    assert "too fast" not in note
+    assert "not the navigation filter's barometer gate" in note
+
+
 def test_charts_keep_every_sample(report_html: Path) -> None:
     """No decimation in the file: the chart must carry the full logged series.
 
@@ -1207,8 +1228,10 @@ def test_charts_offer_dots_lines_or_both(report_html: Path) -> None:
     """
     html = report_html.read_text(encoding="utf-8")
     for chart_id, spec in _chart_specs(html):
-        if spec.get("kind") == "3d":
-            assert f'data-chart="{chart_id}"' not in html, f"{chart_id}: a 3D chart got a draw-mode control"
+        if spec.get("kind") in ("3d", "waterfall"):
+            # A 3D path has no samples on a time axis; a C/N0 waterfall's marks
+            # are lanes of epochs, never dots or a line.
+            assert f'data-chart="{chart_id}"' not in html, f"{chart_id}: a {spec['kind']} chart got a draw-mode control"
             continue
         assert f'<div class="draw-mode" data-chart="{chart_id}"' in html, (
             f"{chart_id} has no Dots / Lines / Both control"
@@ -1273,6 +1296,173 @@ def test_imu_rate_reads_in_the_apps_words() -> None:
     assert rate(3840, True).startswith("Dynamic — 4k (3840 Hz)")
     assert rate(7680, False) == "8k (7680 Hz)"
     assert rate(960, False) == "1k (960 Hz)"
+
+
+# ---------------------------------------------------------------------------
+# Staging and air start
+#
+# Pyro trigger modes 2 (seconds after launch) and 3 (seconds after the first
+# burnout) fire a motor igniter or a separation charge on the way up, never
+# after apogee. The report used to take the first pyro fire as the ejection, and
+# the first jolt after burnout as the charge, so a staged flight's separation or
+# sustainer lighting would have been its ejection. No log small enough for the
+# repo flew one, so these set a channel's mode in the sample flight's own
+# settings frames, fire it, and draw the jolt or the burn into its IMU.
+# ---------------------------------------------------------------------------
+
+
+def _set_pyro(flight, ch: int, mode: int, value: float) -> None:
+    """Enable pyro `ch` in every settings frame the log carries, at `mode` and `value`."""
+    import struct
+
+    frames = flight.config["flight_settings_frames"]
+    at = 76 + (ch - 1) * 6
+    for i, raw in enumerate(frames):
+        frames[i] = raw[:at] + struct.pack("<BBf", 1, mode, value) + raw[at + 6:]
+
+
+def _push(flight, lo: float, hi: float, x_g: float) -> None:
+    """Body X reads `x_g` from `lo` to `hi` s, the other axes 0, on both parts."""
+    g = 9.80665
+    for r in flight.records["ISM6HG256"]:
+        s = (r["time_us"] - flight.t0_us) / 1e6
+        if lo <= s <= hi:
+            r["low_acc_x"] = r["high_acc_x"] = x_g * g
+            r["low_acc_y"] = r["high_acc_y"] = r["low_acc_z"] = r["high_acc_z"] = 0.0
+
+
+def _staged(fire_after_burnout: float = 0.5):
+    """The sample flight with pyro 3 set for staging and fired as set: its fired
+    bit rises the 0.2 s pulse after the fire. Returns (flight, before, fired)."""
+    from flight_report import events
+    from flight_report.flight import Flight
+
+    whole = Flight.from_bin(SAMPLE_BIN)
+    whole.load()
+    before = events.measured(whole)
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    _set_pyro(flight, 3, 3, fire_after_burnout)
+    fired = _fire(flight, 3, before["burnout"] + fire_after_burnout + 0.2) - 0.2
+    return flight, before, fired
+
+
+def test_a_separation_charge_is_not_the_ejection() -> None:
+    """Pyro 3 set for staging separates the stages 0.5 s after burnout: a 25 g shock.
+
+    The ejection stays with the sample flight's motor ejection, its coast time
+    and hint with it. The card shows the staging fire where it fired, the
+    deployment section says what it was set for, and nothing warns. The same fire
+    on a channel set for recovery is still taken as the ejection: the mode is
+    what makes the difference.
+    """
+    from flight_report import events
+    from flight_report.flight import Flight
+    from flight_report.modules import deployment
+    from flight_report.summary import compute_summary
+
+    flight, before, fired = _staged()
+    _push(flight, fired + 0.010, fired + 0.020, -25.0)
+
+    ev = events.measured(flight)
+    assert ev["ejection"] == before["ejection"], "the separation was taken for the ejection"
+    assert ev["burnout"] == before["burnout"]
+    assert events.ejection_channel(flight) is None
+    assert events.ascent_modes(flight) == {3: 3}
+    (a,) = events.ascent_events(flight)
+    assert a["kind"] == "staging" and a["fired"] == pytest.approx(fired)
+    assert a["lit"] is None and a["out"] is None
+    assert events.phase_at(flight, fired + 0.015) == "at staging"
+
+    cells = {c["label"]: c for c in compute_summary(flight)}
+    assert cells["Staging"]["q"].value == pytest.approx(fired - ev["launch"])
+    assert cells["Staging"]["hint"] == "pyro 3 firing, set for 0.50 s after burnout · no thrust after it"
+    assert cells["Coast time"]["q"].value == pytest.approx(before["ejection"] - before["burnout"])
+    assert cells["Coast time"]["hint"] == "burnout to ejection, found in the accelerometer"
+    assert cells["Burn time"]["hint"] == "first motion to thrust ending"
+
+    result = deployment.analyze(flight)
+    assert result.metrics["Pyro 3"] == f"fired at {fired:.2f} s (staging, set for 0.50 s after burnout)"
+    assert not [w for w in result.warnings if "Pyro 3" in w]
+
+    # The same fire and shock, on a channel set for recovery: the ejection.
+    recovery = Flight.from_bin(SAMPLE_BIN)
+    recovery.load()
+    _fire(recovery, 3, before["burnout"] + 0.7)
+    _push(recovery, fired + 0.010, fired + 0.020, -25.0)
+    assert events.measured(recovery)["ejection"] == pytest.approx(fired)
+    assert events.ejection_channel(recovery) == 3
+
+
+def test_a_sustainer_lighting_is_not_the_ejection_and_the_coast_starts_at_its_burnout() -> None:
+    """Pyro 3 lights a sustainer 0.5 s after burnout: a 12 g kick and 2 s at 3 g.
+
+    The kick clears both of the charge search's bars, so the search starts
+    once the sustainer has burned out. The ejection stays with the motor
+    ejection; the coast is counted from the sustainer's burnout, and the card
+    says so. The burn reads "under thrust" and its end "at burnout".
+    """
+    from flight_report import events
+    from flight_report.summary import compute_summary
+
+    flight, before, fired = _staged()
+    lit, out = fired + 0.30, fired + 2.30
+    _push(flight, lit, out, 3.0)
+    _push(flight, lit, lit + 0.010, 12.0)
+
+    ev = events.measured(flight)
+    assert ev["ejection"] == before["ejection"], "the sustainer lighting was taken for the ejection"
+    assert ev["burnout"] == before["burnout"], "the first motor's burnout is still the burnout"
+    (a,) = events.ascent_events(flight)
+    assert a["lit"] == pytest.approx(lit, abs=0.003)
+    assert a["out"] == pytest.approx(out, abs=0.003)
+
+    assert events.phase_at(flight, fired + 0.1) == "at staging"
+    assert events.phase_at(flight, fired + 1.5) == "under thrust"
+    assert events.phase_at(flight, a["out"] + 0.01) == "at burnout"
+    assert events.phase_at(flight, a["out"] + 1.0) == "in coast"
+
+    cells = {c["label"]: c for c in compute_summary(flight)}
+    assert cells["Burn time"]["hint"] == "first motion to the first motor's burnout"
+    assert cells["Staging"]["hint"] == (f"pyro 3 firing, set for 0.50 s after burnout · "
+                                        f"thrust after it until {a['out'] - ev['launch']:.2f} s")
+    assert cells["Coast time"]["q"].value == pytest.approx(before["ejection"] - a["out"])
+    assert cells["Coast time"]["hint"] == "last burnout to ejection, found in the accelerometer"
+
+
+def test_an_air_start_the_flight_computer_held_is_a_warning_not_a_time() -> None:
+    """Pyro 4 set for an air start 1 s after launch, which never fired.
+
+    The flight computer holds one when a lockout trips (tilt, height, climb,
+    apogee, a resumed flight). With no trace record it names them all. No cell on the card, since it has no time; the
+    deployment section says what it was set for and warns, naming the
+    lockouts, as it warns for a deployment that did not fire.
+    """
+    from flight_report import events
+    from flight_report.flight import Flight
+    from flight_report.modules import deployment
+    from flight_report.summary import compute_summary
+
+    whole = Flight.from_bin(SAMPLE_BIN)
+    whole.load()
+    before = events.measured(whole)
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    _set_pyro(flight, 4, 2, 1.0)
+
+    assert events.measured(flight) == before
+    (a,) = events.ascent_events(flight)
+    assert a["kind"] == "air start" and a["fired"] is None
+    assert not [c for c in compute_summary(flight) if c["label"].startswith("Air start")]
+
+    result = deployment.analyze(flight)
+    assert result.metrics["Pyro 4"] == ("enabled but did not fire "
+                                        "(air start, set for 1.00 s after launch; NO continuity)")
+    (warning,) = [w for w in result.warnings if w.startswith("Pyro 4")]
+    # No trace record in this log, so it names every hold; the floors are the user's, so no number.
+    assert "tilt limit" in warning and "min height or climb rate" in warning and "not connected" in warning
 
 
 def test_flight_settings_frame_decodes_every_version() -> None:
@@ -1383,6 +1573,12 @@ CATALOG_EMPTY_ON_EVERY_FIXTURE = {
     # repo, so no committed log carries one. The row stays because the next
     # flight recorded on current firmware will produce it.
     "FcStatus.fc_camera_engaged",
+    # The mosaic-only image's raw vote guard bit rides the same frame.
+    "FcStatus.fc_raw_votes_withheld",
+    # #1409: the V10's hold-up cap voltage, FcStatusData v2 — the same frame.
+    "FcStatus.scap_v",
+    # #1800: the FC's own log losses, FcStatusData v3 — the same frame.
+    "FcStatus.i2s_drops", "FcStatus.i2s_send_fails", "FcStatus.gnss_frame_drops", "FcStatus.raw_rec_drops",
 }
 
 
@@ -1621,7 +1817,7 @@ def test_motor_section_measures_the_burn_with_no_input_at_all() -> None:
     """
     result = _motor(SAMPLE_BIN)
     assert result.error is None
-    for row in ("Burn time", "Peak acceleration", "Average acceleration",
+    for row in ("Burn time", "Peak thrust acceleration", "Average acceleration",
                 "Thrust-to-weight at peak", "Impulse per kg", "Speed at burnout"):
         assert row in result.metrics, f"{row} should not need an input"
     assert not result.warnings, f"a form-free run should warn about nothing: {result.warnings}"
@@ -1631,7 +1827,7 @@ def test_motor_section_measures_the_burn_with_no_input_at_all() -> None:
     # by it — specific force over g IS the ratio. If this ever starts reading a
     # mass, that identity has been broken.
     tw = result.metrics["Thrust-to-weight at peak"]
-    peak_g = result.metrics["Peak acceleration"]
+    peak_g = result.metrics["Peak thrust acceleration"]
     assert abs(tw.value - peak_g.value) < 1e-9
 
 
@@ -1745,3 +1941,379 @@ def test_globe_reads_the_logged_origin_before_rebuilding_it() -> None:
     # A pre-#834 snapshot with no convergence flag still yields the origin.
     assert globe._logged_reference({"Snapshot": [{"ref_lat": 40.1, "ref_lon": -105.2, "ref_alt_m": 1500.0}]})[0] == (40.1, -105.2, 1500.0, None)
 
+
+
+def test_log_facts_read_the_flight_log_columns_from_the_log() -> None:
+    """The web tool's flight log fills these from the log, not from the flyer.
+
+    The sample flight predates the board-revision byte (settings frame v3), so
+    the board stays None — "not recorded", which is the truth — while the
+    firmware, the GNSS liftoff time and the pad still come through. The pad is
+    CENJARS, and the numbers are the summary card's own.
+    """
+    import json
+
+    from flight_report.flight import Flight
+    from flight_report.log_entry import log_facts
+
+    if not SAMPLE_BIN.exists():
+        pytest.skip(f"Sample flight missing: {SAMPLE_BIN}")
+    facts = log_facts(Flight.from_bin(SAMPLE_BIN))
+    json.dumps(facts)  # handed to JavaScript as JSON, so it must be plain JSON
+
+    assert facts["file"] == SAMPLE_BIN.name
+    assert facts["date_source"] == "gnss"
+    # Liftoff by the receiver's clock, which is not the file name's 17:45:32:
+    # the entry's date is when the rocket flew, from the clock that knows.
+    assert facts["date_utc"] == "2026-07-05T17:44:15Z"
+    assert abs(facts["pad"]["lat"] - 40.16307) < 1e-4
+    assert abs(facts["pad"]["lon"] - -74.08066) < 1e-4
+    assert facts["firmware"] == "0c8c132" and facts["firmware_dirty"] is False
+    assert facts["settings_version"] == 3
+    assert facts["board"] is None and facts["board_asserted"] is None
+    assert facts["apogee_m"] == pytest.approx(357.1, abs=0.5)
+    assert facts["max_speed_mps"] == pytest.approx(97.9, abs=0.5)
+    assert facts["flight_time_s"] == pytest.approx(75.2, abs=0.2)
+
+
+def test_explore_survives_fields_that_are_not_one_number() -> None:
+    """Every log from the 10/24 firmware took the time panel down.
+
+    Newer streams carry named states as text (Snapshot.gnss_admission,
+    PadCalStatus.cal_state) and whole tables per row (GNSS_SAT.sats is a list
+    of satellites, PadContext a calibration matrix, GNSS_RTCM raw bytes). The
+    section put every value through float(), and the first list ended it with
+    "float() argument must be a string or a real number, not 'list'". The
+    golden and sample flights predate those streams, so nothing caught it.
+    """
+    from types import SimpleNamespace
+
+    from flight_report.modules.explore import analyze_time
+
+    def rows(n, **fields):
+        return [{"time_us": 1000 * i, **{k: v(i) for k, v in fields.items()}} for i in range(n)]
+
+    flight = SimpleNamespace(t0_us=0, stats={}, records={
+        "Snapshot": rows(4, gnss_admission=lambda i: "held_out" if i < 2 else "admitted_baro_agreed",
+                         flight_elapsed_ms=lambda i: 100 * i),
+        "GNSS_SAT": rows(3, sats=lambda i: [{"sv_id": 1, "cno_dbhz": 30 + i}], num=lambda i: 9),
+        "PadContext": rows(2, kind=lambda i: ("cal", "acc")[i], matrix=lambda i: (1.0, 0.0, 0.0)),
+        "GNSS_RTCM": rows(2, data=lambda i: b"\xd3\x00"),
+    })
+    result = analyze_time(flight)
+    assert result.error is None, result.error
+    channels = result.datasets[0]["channels"]
+
+    # Named states plot as steps, with their names beside them.
+    adm = channels["Snapshot.gnss_admission"]
+    assert adm["kind"] == "enum" and adm["runs"] == [[0, 0], [2, 1]]
+    assert adm["caution"].endswith("Plotted as numbers: 0 = held_out, 1 = admitted_baro_agreed.")
+    assert channels["PadContext.kind"]["runs"] == [[0, 0], [1, 1]]
+    # Plain numbers are untouched beside them.
+    assert channels["Snapshot.flight_elapsed_ms"]["y"] == [0, 100, 200, 300]
+    assert channels["GNSS_SAT.num"]["const"] == 9
+
+    # Tables are left out of the picker, and the section names them.
+    for key in ("GNSS_SAT.sats", "PadContext.matrix", "GNSS_RTCM.data"):
+        assert key not in channels
+        assert key in result.metrics["Not plottable"]
+    assert "skipped" not in result.datasets[0], "bookkeeping must not ship in the payload"
+
+
+def test_thrust_acceleration_is_what_the_motor_held_not_a_spike() -> None:
+    """A 2 ms ring at liftoff is not the motor.
+
+    The 10/24 Piercer Mini's card read 283 G "under thrust" for a motor that
+    held 10.5: one sample of a liftoff transient that swung +275, -93, +22 G
+    inside 2 ms. The held peak has to ignore any spike shorter than
+    THRUST_HOLD_S however tall, and keep any plateau longer than it.
+    """
+    import numpy as np
+
+    from flight_report.imu import THRUST_HOLD_S, accel_body, sustained_peak
+
+    t = np.arange(0.0, 1.5, 1 / 7300)                 # the Piercer's IMU rate
+    x = np.full(t.size, 8.0)
+    ring = (t > 0.014) & (t < 0.016)
+    x[ring] = np.where(np.arange(ring.sum()) % 2, -93.0, 275.0)
+    level, _at = sustained_peak(t, x)
+    assert level == 8.0, level
+
+    plateau = (t > 0.30) & (t < 0.30 + 1.5 * THRUST_HOLD_S)  # an ignition spike, briefly
+    x[plateau] = 12.0
+    level, at = sustained_peak(t, x)
+    assert level == 12.0 and 0.30 < at < 0.30 + 1.5 * THRUST_HOLD_S, (level, at)
+
+    # The flight loop's own pick, sample by sample: one railed sample moves
+    # that sample to the high-G part and leaves the rest on the low-G one.
+    rows = [{"low_acc_x": 9.0, "low_acc_y": 0.0, "low_acc_z": 0.0,
+             "high_acc_x": 9.5, "high_acc_y": 0.0, "high_acc_z": 0.0,
+             "low_g_near_rail": i == 2} for i in range(5)]
+    rows[2].update(low_acc_x=156.0, high_acc_x=250.0)
+    acc, railed, which = accel_body({"ISM6HG256": rows})
+    assert list(acc[0]) == [9.0, 9.0, 250.0, 9.0, 9.0]
+    assert list(railed) == [False, False, True, False, False]
+    assert which == "low-G accelerometer, high-G where it railed"
+
+
+def test_the_card_separates_the_motor_from_the_hardest_knock() -> None:
+    """Max thrust acceleration is the motor's; Peak shock is the knock, and when.
+
+    The sample flight flew a G77: it held 9.0 G, and took its hardest knock,
+    68 G on the high-G part, at touchdown. The shock has to be held on two
+    samples in a row, so one corrupt sample cannot set it, while a real knock
+    rings for several.
+    """
+    from flight_report.flight import Flight
+    from flight_report.summary import compute_summary, peak_shock
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    cells = {c["label"]: c for c in compute_summary(flight)}
+    assert "Max acceleration" not in cells, "the old one-sample cell is back"
+    thrust = cells["Max thrust acceleration"]
+    assert 8.5 < thrust["q"].value < 9.5, thrust["q"].value
+    assert "held 10 ms or more" in str(thrust["hint"])
+    shock = cells["Peak shock"]
+    assert 60 < shock["q"].value < 75, shock["q"].value
+    assert str(shock["hint"]).startswith("at touchdown, 75.5 s"), shock["hint"]
+    assert "high-G accelerometer" in str(shock["hint"])
+
+    # One corrupt sample under the chute changes nothing; the same reading on
+    # two samples in a row is a knock, and is named for when it came. 40 s is
+    # long after the ejection the events module finds, so it moves no event.
+    def spiked(n):
+        f = Flight.from_bin(SAMPLE_BIN)
+        f.load()
+        imu = f.records["ISM6HG256"]
+        i = next(k for k, r in enumerate(imu) if (r["time_us"] - f.t0_us) / 1e6 > 40.0)
+        for r in imu[i:i + n]:   # records are m/s²: 300 G on the high-G part, the low-G one railed
+            r.update(high_acc_x=300 * 9.80665, low_acc_x=156 * 9.80665, low_g_near_rail=True)
+        return peak_shock(f)
+
+    assert spiked(1)["g"] == shock["q"].value
+    two = spiked(2)
+    assert abs(two["g"] - 300.0) < 1.0 and two["phase"] == "on descent", two
+
+
+# ---------------------------------------------------------------------------
+# GNSS Signal: every satellite's C/N0 as a waterfall, from whatever detailed
+# GNSS data the log carries. No committed fixture has any (they predate the
+# raw-GNSS logging), so the frames are built here.
+# ---------------------------------------------------------------------------
+
+def _rtcm3(bits: str) -> bytes:
+    """A bit string as one RTCM3 frame: padded to whole bytes, length and CRC-24Q."""
+    import extract_gnss_rtcm as xr
+
+    bits += "0" * (-len(bits) % 8)
+    body = int(bits, 2).to_bytes(len(bits) // 8, "big")
+    head = bytes([0xD3, len(body) >> 8, len(body) & 0xFF])
+    crc = xr.crc24q(head + body)
+    return head + body + crc.to_bytes(3, "big")
+
+
+def _msm(msg: int, epoch: int, sats: list[int], sigs: list[int], cn0: list[float]) -> bytes:
+    """An MSM4-7 frame, every cell present, its C/N0 as given (cell order:
+    satellite by satellite, each one's signals in order) and every other field 0."""
+    kind = msg % 10
+    sat_bits, ahead, width, after = {4: (18, 42, 6, 0), 5: (36, 42, 6, 15),
+                                     6: (18, 55, 10, 0), 7: (36, 55, 10, 15)}[kind]
+    scale = 16 if kind in (6, 7) else 1
+
+    def f(v: int, w: int) -> str:
+        return format(v, f"0{w}b")
+
+    sat_mask = sum(1 << (64 - s) for s in sats)
+    sig_mask = sum(1 << (32 - g) for g in sigs)
+    nc = len(sats) * len(sigs)
+    assert len(cn0) == nc
+    bits = (f(msg, 12) + f(0, 12) + f(epoch, 30) + "0" * 19 + f(sat_mask, 64) + f(sig_mask, 32)
+            + "1" * nc + "0" * (len(sats) * sat_bits + nc * ahead)
+            + "".join(f(round(c * scale), width) for c in cn0) + "0" * (nc * after))
+    return _rtcm3(bits)
+
+
+def test_msm_cn0_reads_every_msm_kind_and_agrees_with_the_msm7_reader() -> None:
+    """MSM4-7 carry C/N0 in two widths (6 bits whole dB-Hz, 10 bits in 1/16) at
+    different offsets; the waterfall reads all four, and on MSM7 it must read
+    what extract_gnss_rtcm, the reader the flight studies used, reads."""
+    import extract_gnss_rtcm as xr
+    from flight_report import gnss_cn0
+
+    frame = _msm(1077, 123_456_000, [4, 26], [2], [41.0625, 23.5])
+    sys_, tow, cells = gnss_cn0.msm_cn0(frame)
+    assert (sys_, tow) == ("G", 123_456_000)
+    assert cells == [(4, 2, 41.0625), (26, 2, 23.5)]
+    assert [c["cn0_dbhz"] for c in xr.decode_msm7(frame)[2]] == [41.0625, 23.5]
+
+    for msg in (1094, 1095, 1096, 1097):              # Galileo E1 C and E5a I, each kind
+        _s, _t, cells = gnss_cn0.msm_cn0(_msm(msg, 5000, [7], [2, 22], [44.0, 38.0]))
+        assert cells == [(7, 2, 44.0), (7, 22, 38.0)], msg
+
+    assert gnss_cn0.msm_cn0(_rtcm3(format(1019, "012b") + "0" * 480)) is None   # an ephemeris
+
+
+def test_msm_epochs_land_on_gps_time() -> None:
+    """BeiDou runs 14 s behind GPS time; GLONASS stamps day of week and Moscow
+    time of day. Both have to land on the GPS epoch their frames came with, or
+    one epoch splits into three columns."""
+    from flight_report import gnss_cn0
+
+    _s, tow, _c = gnss_cn0.msm_cn0(_msm(1127, 604_790_000, [22], [31], [40.0]))
+    assert tow == 4_000, "BeiDou's last 10 s of the week roll into the next GPS week"
+    moscow = 3 * 3_600_000 + 5_000                    # 03:00:05 Moscow is 00:00:05 UTC
+    _s, tow, _c = gnss_cn0.msm_cn0(_msm(1087, (2 << 27) | moscow, [5], [2], [40.0]))
+    assert tow == 2 * 86_400_000 + 5_000 + gnss_cn0.GPS_UTC_LEAP_S * 1000
+    _s, tow, _c = gnss_cn0.msm_cn0(_msm(1087, (7 << 27) | moscow, [5], [2], [40.0]))
+    assert tow is None, "day of week 7 is 'unknown', not a seventh day"
+
+
+def _gnss_flight(with_gnss: bool = True):
+    """A 3 s log at 10 epochs a second: G04 and G09 on L1 C/A and C22 on B1C, G09
+    lost for epochs 10-19, the launch flag at 1.5 s. Records as the parser leaves
+    them; no clock line, so the epochs take their arrival times."""
+    from types import SimpleNamespace
+
+    rtcm = []
+    for k in range(30):
+        tow = 400_000_000 + 100 * k
+        t_us = 1_000_000 + 100_000 * k + 7_000        # each epoch arrives 7 ms late
+        sats = [4] if 10 <= k < 20 else [4, 9]
+        rtcm.append({"time_us": t_us, "part": 0, "parts": 1,
+                     "data": _msm(1077, tow, sats, [2], [40.0 + k / 16] + ([29.0] * (len(sats) - 1)))})
+        rtcm.append({"time_us": t_us + 300, "part": 0, "parts": 1,
+                     "data": _msm(1127, tow - 14_000, [22], [31], [36.5])})
+    ns = [{"time_us": int(1_000_000 + s * 1e6), "launch": s >= 1.5} for s in [i * 0.01 for i in range(300)]]
+    recs = {"NonSensor": ns}
+    if with_gnss:
+        recs["GNSS_RTCM"] = rtcm
+    return SimpleNamespace(records=recs, t0_us=1_000_000)
+
+
+def test_gnss_signal_draws_a_waterfall_from_the_receivers_own_epochs() -> None:
+    """One lane a satellite, one column an epoch, blanks where it was not sent."""
+    import numpy as np
+
+    from flight_report.charts import CN0_NONE, CN0_SCALE
+    from flight_report.modules import gnss_signal
+
+    result = gnss_signal.analyze(_gnss_flight())
+    assert result.error is None
+    whole = result.charts[0]
+    assert whole["kind"] == "waterfall" and whole["id"] == "chart-cn0-waterfall"
+    assert [ln["label"].split()[0] for ln in whole["lanes"]] == ["G04", "G09", "C22"]
+    assert whole["layout"]["shapes"][0]["y0"] == 1.5, "no line between GPS and BeiDou"
+    t = np.array(whole["t"])
+    assert t.size == 30 and np.allclose(np.diff(t), 0.1)
+    assert abs(t[0] - 0.007) < 1e-6, "an epoch goes at the typical arrival without a clock line"
+    g04, g09, c22 = (np.array(ln["q"]) for ln in whole["lanes"])
+    assert list(g04[:3]) == [640, 641, 642], "C/N0 in 1/16 dB-Hz, exactly as sent"
+    assert (g09[10:20] == CN0_NONE).all() and (g09[:10] == 29 * CN0_SCALE).all()
+    assert (c22 == round(36.5 * CN0_SCALE)).all(), "BeiDou landed on other epochs than GPS"
+    count = next(tr for tr in whole["traces"] if tr["name"] == "Satellites")
+    assert count["y"][:12] == [3] * 10 + [2] * 2
+    assert "arrival" in result.metrics["Timing"]
+    assert len(result.charts) == 2 and result.charts[1]["id"] == "chart-cn0-waterfall-ascent"
+
+
+def test_gnss_signal_stays_out_without_detailed_gnss_data() -> None:
+    """A log with only fixes has no per-satellite signal: nothing to show, so the
+    section renders nothing at all (the template skips an empty result)."""
+    from flight_report.modules import gnss_signal
+
+    result = gnss_signal.analyze(_gnss_flight(with_gnss=False))
+    assert not (result.charts or result.metrics or result.warnings or result.note)
+
+
+def test_waterfall_epoch_axis_round_trips_through_the_step_encoding() -> None:
+    """The epochs ship as steps like every time axis; the page must get them back exactly."""
+    import json
+
+    from flight_report import render
+    from flight_report.modules import gnss_signal
+
+    spec = gnss_signal.analyze(_gnss_flight()).charts[0]
+    packed = json.loads(json.dumps(render._pack_chart(spec)))
+    assert "t" not in packed and "td" in packed
+    assert _unpack_steps(packed)["t"] == spec["t"]
+
+
+def test_legend_symbols_are_drawn_at_one_size_at_full_strength(report_html: Path) -> None:
+    """The key's dots took their size and fade from the trace, so a dense chart's
+    2 px, 45 % markers made 2 px, 45 % dots nobody could read a color from."""
+    html = report_html.read_text(encoding="utf-8")
+    assert 'layout.legend = Object.assign({itemsizing: "constant"}, layout.legend);' in html
+    assert ".js-plotly-plot .legend .scatterpts { opacity: 1 !important; }" in html
+
+
+# ---------------------------------------------------------------------------
+# Sample rates: under the dynamic setting the IMU logs fast to deployment and
+# slow after it, and each part is judged against its own planned rate. One
+# median over the whole log landed on the descent and could not say whether the
+# boost was logged at the rate it was meant to be.
+# ---------------------------------------------------------------------------
+
+def _rate_flight(monkeypatch, settings, fast_hz=3744.0, slow_hz=938.0, flag_s=13.0, drop=0):
+    """IMU stamps at fast_hz to the flag, one 2.75 ms switch, then slow_hz to
+    40 s; `drop` samples cut out of the fast part at 5 s. The settings decoder
+    is replaced by `settings`, since a settings frame is many bytes to build."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from flight_report import flight_settings
+
+    fast = np.arange(0.0, flag_s, 1.0 / fast_hz)
+    if drop:
+        k = int(5.0 * fast_hz)
+        fast = np.delete(fast, range(k, k + drop))
+    slow = fast[-1] + 0.00275 + np.arange(0.0, 40.0 - flag_s, 1.0 / slow_hz)
+    t_us = np.rint(np.concatenate([fast, slow]) * 1e6) + 1_000_000
+    flag_us = int(t_us[fast.size - 1]) + 1000                       # inside the switch interval
+    ns = [{"time_us": int(1_000_000 + s * 1e6), "deployed": 1_000_000 + s * 1e6 >= flag_us}
+          for s in np.arange(0.0, 40.0, 0.002)] if settings and settings.get("imu_rate_dynamic") else []
+    monkeypatch.setattr(flight_settings, "from_flight", lambda flight: (settings, []))
+    return SimpleNamespace(records={"NonSensor": ns}, t0_us=1_000_000), t_us.astype(float)
+
+
+def test_dynamic_imu_rate_is_judged_in_its_two_parts(monkeypatch) -> None:
+    from flight_report.modules import sample_rates
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 3840, "imu_rate_dynamic": True})
+    parts, switch, plan = sample_rates.imu_parts(flight, t)
+    assert [p["label"] for p in parts] == ["to deployment", "after deployment"]
+    fast, slow = parts
+    assert fast["planned_hz"] == 3840 and slow["planned_hz"] == 960
+    assert abs(fast["rate_hz"] - 3744) < 3 and abs(slow["rate_hz"] - 938) < 1
+    assert fast["missing"] == 0 and slow["missing"] == 0
+    assert abs(switch["pause_us"] - 2750) < 2, "the switch's one long interval belongs to neither part"
+    assert switch["at_us"] <= switch["flag_us"] <= switch["at_us"] + switch["pause_us"]
+    assert plan.startswith("Dynamic: 3,840 Hz")
+
+
+def test_a_short_drop_in_the_boost_is_counted_against_the_fast_rate(monkeypatch) -> None:
+    """Ten samples at 3840 Hz are 2.6 ms: under the 5 ms a gap needs, and five
+    times shorter than the slow part's own spacing, so the whole-log median
+    could never see them. Against the fast part's own spacing they are ten."""
+    from flight_report.modules import sample_rates
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 3840, "imu_rate_dynamic": True}, drop=10)
+    fast, slow = sample_rates.imu_parts(flight, t)[0]
+    assert fast["missing"] == 10 and fast["gap_count"] == 0
+    assert slow["missing"] == 0
+
+
+def test_a_fixed_rate_or_no_deployment_is_one_part(monkeypatch) -> None:
+    from flight_report.modules import sample_rates
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 1920, "imu_rate_dynamic": False},
+                             fast_hz=1920.0, slow_hz=1920.0)
+    parts, switch, plan = sample_rates.imu_parts(flight, t)
+    assert len(parts) == 1 and parts[0]["planned_hz"] == 1920 and switch is None
+    assert plan == "1,920 Hz for the whole flight"
+
+    flight, t = _rate_flight(monkeypatch, {"ism6_update_rate_hz": 3840, "imu_rate_dynamic": True})
+    flight.records["NonSensor"] = [{**r, "deployed": False} for r in flight.records["NonSensor"]]
+    parts, switch, _plan = sample_rates.imu_parts(flight, t)
+    assert len(parts) == 1 and switch is None and "no deployment flag" in parts[0]["label"]

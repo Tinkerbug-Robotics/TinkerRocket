@@ -21,10 +21,10 @@
 // #846 re-seed would then skip.
 //
 // The escape hatch is bounded by FLIGHT TIME instead. The FC forces
-// INFLIGHT -> LANDED at launch + MAX_FLIGHT_TIME_MS (flight_computer
-// main.cpp), a restored flight back-dates its launch time from the snapshot,
-// and the OC can only observe INFLIGHT after launch. So once the OC's OWN
-// first sighting of INFLIGHT is MAX_FLIGHT_TIME old, no live FC could still be
+// INFLIGHT -> LANDED by launch + MAX_FLIGHT_TIME_CEILING_MS at the latest
+// (flight_computer flight_timeout_policy.h), a restored flight back-dates its
+// launch time from the snapshot, and the OC can only observe INFLIGHT after
+// launch. So once the OC's OWN first sighting of INFLIGHT is that old, no live FC could still be
 // flying this flight, and a dead one has no deployment left to protect. It is
 // the same bound kSnapshotServeTtlMs applies to a cached snapshot, for the
 // same reason.
@@ -46,8 +46,11 @@
 
 namespace InflightRefusalPolicy {
 
-// = flight_computer MAX_FLIGHT_TIME_MS, the FC's own INFLIGHT timeout.
-inline constexpr uint32_t kMaxFlightTimeMs = 600000;
+// = flight_computer MAX_FLIGHT_TIME_CEILING_MS, the longest the FC stays
+// INFLIGHT: its timeout is 600 s, but up to 1800 s while a deployment channel
+// is still owed after apogee (V10 pre-flight review, 2026-11-18: a main due
+// at its altitude under a slow drogue from 10 km or more comes after T+600 s).
+inline constexpr uint32_t kMaxFlightTimeMs = 1800000;
 
 inline bool refuse(bool state_inflight, bool fc_frame_fresh, uint32_t inflight_age_ms)
 {
@@ -60,6 +63,27 @@ inline bool refuse(bool state_inflight, bool fc_frame_fresh, uint32_t inflight_a
 inline uint32_t holdRemainingMs(uint32_t inflight_age_ms)
 {
     return inflight_age_ms < kMaxFlightTimeMs ? kMaxFlightTimeMs - inflight_age_ms : 0;
+}
+
+// #1723: the first seconds of a restore boot. After an OC reset in flight the
+// OC knows nothing of the flight until the FC's first NonSensorData frame
+// lands: latest_rocket_state is INITIALIZATION, so refuse() above is false. The
+// deferred peripheral bring-up runs first (the 500 ms boot delay, the NAND
+// re-seed and, before #1715, the LoRa modem's probe of up to 2.5 s), so that
+// window lasts one to three seconds, and a cmd-8 power-off from a phone that
+// reconnected to the fresh advertising went through: it clears the flight
+// token, and the next boot idles with the rail off, no log, no downlink and
+// arm consent low for the rest of the flight.
+//
+// The OC does know the boot is a restore (the rail came back from RTC memory,
+// or the flight token said a flight was in progress). Until the FC has been
+// heard, a restore boot is treated as possibly mid-flight, bounded by the same
+// flight time as a silent FC (an FC that never speaks again has no flight
+// left to protect after it). Callers apply it to the power-off and the
+// self-OTA, not to arm consent: consent waits for the FC's own word.
+inline bool refuseAwaitingFc(bool restore_boot, bool fc_frame_seen, uint32_t ms_since_boot)
+{
+    return restore_boot && !fc_frame_seen && ms_since_boot < kMaxFlightTimeMs;
 }
 
 // #1147 items 8 and 9: WHICH commands the INFLIGHT rule covers.

@@ -5,8 +5,9 @@
 
 // --- Board revision (OC #411 pattern) ---
 // Pins + peripheral-presence/topology flags live in the per-board headers
-// (main/board/board_v4.h for the Tinker-Base, board_v3.h for the full base
-// station it forked from, and main/board/legacy/board_v{1,2}.h for the two
+// (main/board/board_v5.h for the Tinker-Base V2, board_v4.h for its V1,
+// board_v3.h for the full base station it forked from, and
+// main/board/legacy/board_v{1,2}.h for the two
 // superseded revisions); everything below is board-independent policy
 // and must not fork per revision. Select with a separate build dir per
 // variant (the flag is cached by CMake):
@@ -14,6 +15,7 @@
 //   V1 original:  idf.py -B build_v1 -DTR_BS_BOARD=1 build
 //   V3 new PCB:   idf.py -B build_v3 -DTR_BS_BOARD=3 build
 //   Tinker-Base:  idf.py -B build_v4 -DTR_BS_BOARD=4 build
+//   Tinker-Base V2: idf.py -B build_v5 -DTR_BS_BOARD=5 build
 // The fuel gauge is still auto-detected at runtime on the board's I2C bus
 // (BQ27Z746 0x55, then MAX17205/MAX17303 0x36 split by DevName), so it does
 // NOT depend on this switch. Pins the silicon can't probe (LoRa topology,
@@ -21,7 +23,9 @@
 #ifndef TR_BS_BOARD
 #define TR_BS_BOARD 2
 #endif
-#if TR_BS_BOARD == 4
+#if TR_BS_BOARD == 5
+#include "board/board_v5.h"
+#elif TR_BS_BOARD == 4
 #include "board/board_v4.h"
 #elif TR_BS_BOARD == 3
 #include "board/board_v3.h"
@@ -30,11 +34,15 @@
 #elif TR_BS_BOARD == 1
 #include "board/legacy/board_v1.h"
 #else
-#error "TR_BS_BOARD must be 1, 2, 3 or 4"
+#error "TR_BS_BOARD must be 1, 2, 3, 4 or 5"
 #endif
 
 struct config : board_pins
 {
+    // A board fitted with somewhere better than internal spiffs to log. Landing
+    // on spiffs on such a board is a demotion (bs_storage_policy::demoted).
+    static constexpr bool HAS_PRIMARY_STORAGE = HAS_EXT_NAND || HAS_EXT_NOR || HAS_SDMMC;
+
     // --- Debug ---
     static constexpr bool DEBUG = true;
     static constexpr uint32_t STATS_PERIOD_MS = 5000;
@@ -72,6 +80,27 @@ struct config : board_pins
     // ~2 s (20 x 100 ms) instead of jamming the queue until reboot. Generous
     // enough that a transient SPI/radio hiccup never costs a command.
     static constexpr uint8_t  UPLINK_MAX_SEND_FAILURES = 20;
+
+    // --- Transmit slots (three-rocket support, bs_tx_slots.h) ---
+    // An adjust is idempotent and re-checked after four frames, so it needs
+    // fewer blind retries than an operator command; four of them go out one
+    // per slot hole (~0.7 s). The release on "slots off" is a broadcast to
+    // every rocket, sent this many times.
+    static constexpr uint8_t  TX_SLOT_ADJUST_RETRIES   = 4;
+    static constexpr uint8_t  TX_SLOT_RELEASE_RETRIES  = 3;
+    // A rocket with no telemetry for this long gives its slot up (a tracker
+    // entry is never retired, only evicted, so a rocket renumbered or switched
+    // off would hold its slot for the session). Held slots stay held in flight.
+    static constexpr uint32_t TX_SLOT_STALE_MS         = 30000;
+    // The tracker follows at most three rockets, one per slot. A fourth is
+    // turned away until a followed rocket has been silent this long (and is not
+    // in flight); then it takes that rocket's tracker entry. One minute, like
+    // the app's "lost".
+    static constexpr uint32_t TRACKER_REPLACE_QUIET_MS = 60000;
+    // The UART radio modem has no RX-done stamp, so a frame's time is the loop's
+    // — late by the link transfer and the loop — and so is every gap-gate
+    // prediction from it. That much more clear air before its predicted starts.
+    static constexpr uint8_t  GAP_MARGIN_NO_RX_STAMP_MS = 20;
 
     // --- Uplink TX window (#506) ---
     // The radio is half-duplex, so every uplink retry is a deaf window. At
@@ -131,6 +160,25 @@ struct config : board_pins
     // timing — and half-speed NAND still beats a 1.9 MB partition.
     static constexpr uint32_t NAND_CLOCK_HZ             = 20 * 1000 * 1000;
     static constexpr uint32_t NAND_CLOCK_FALLBACK_HZ    = 10 * 1000 * 1000;
+
+    // External SPI NOR (HAS_EXT_NOR: the Tinker-Base V2's U23, a GD25Q128E).
+    // Same bring-up policy as the NAND above: NAND_MOUNT_ATTEMPTS attempts,
+    // NAND_SETTLE_MS before the first command, only the last may format, and
+    // the last runs at the fallback clock. The clocks are the NAND's: the pins
+    // go through the GPIO matrix, and a 133 MHz part has nothing to prove at
+    // 20 MHz. Whole MHz, because esp_flash takes MHz.
+    static constexpr uint32_t NOR_CLOCK_HZ              = NAND_CLOCK_HZ;
+    static constexpr uint32_t NOR_CLOCK_FALLBACK_HZ     = NAND_CLOCK_FALLBACK_HZ;
+    static_assert(NOR_CLOCK_HZ % 1000000 == 0 && NOR_CLOCK_FALLBACK_HZ % 1000000 == 0,
+                  "esp_flash_spi_device_config_t.freq_mhz is whole MHz");
+    // Ceiling on the WIP poll before esp_flash takes over: the reset that
+    // follows a flash can land in the middle of an erase the wear-levelling
+    // layer started. It erases 4 KB sectors only, and the GD25Q128E's worst
+    // 4 KB sector erase is 400 ms. An absent chip can read WIP set (MISO has
+    // no pull and floats), and then costs this much per attempt.
+    static constexpr uint32_t NOR_READY_TIMEOUT_MS      = 500;
+    static constexpr uint32_t NOR_EXPECTED_BYTES        = 16u * 1024 * 1024;   // GD25Q128E
+    static constexpr const char* NOR_PARTITION_LABEL    = "extlog";
 
     // --- LoRa CSV Logging ---
     // Close the log after 5 min of no rocket packets.  Long enough to ride
@@ -203,6 +251,24 @@ struct config : board_pins
     // EMA weight per battery poll (PWR_UPDATE_PERIOD_MS = 2 s) → ~20 s time
     // constant: rides out LoRa TX current spikes, still tracks a real discharge.
     static constexpr float SOC_FILTER_ALPHA = 0.1f;
+
+    // --- Cell-current monitor (INA230; present only where HAS_CELL_INA230) ---
+    // The Tinker-Base V2's U24 (board_v5.h). Defined on every board, as the
+    // gauge addresses above are, so main.cpp compiles one code path.
+    // A0 = A1 = GND -> 0x40. R62 = 20 mOhm (Yageo PA0805FRE470R02L; it was
+    // 2 mOhm, the Beetle's part, until 2026-11-26).
+    static constexpr uint16_t CELL_INA230_ADDR      = 0x40;
+    static constexpr float    CELL_INA230_SHUNT_OHM = 0.020f;
+    // Current LSB = the shunt ADC's own step: 2.5 uV / 20 mOhm = 0.125 mA.
+    // That makes CAL = 0.00512 / (0.125 mA * 20 mOhm) = 2048 exactly, so
+    // CURRENT = SHUNT * 2048 / 2048 with no rounding inside the part, and the
+    // register's +/-32767 counts span the shunt's whole +/-81.92 mV
+    // (+/-4.096 A, against a base station that draws well under 1 A and a
+    // BQ21040 that charges at most 450 mA). A smaller LSB adds digits, not
+    // resolution: the shunt reading underneath is still 0.125 mA per bit.
+    // CAL must stay at or below 0x7FFF (TR_INA230_Cal.h), which with this
+    // shunt means an LSB of at least 7.82 uA.
+    static constexpr float    CELL_INA230_CURRENT_LSB_A = 0.000125f;
 
     // --- Flight-pack charger (MP2672 on V3; gated by HAS_PACK_CHARGER) ---
     static constexpr uint16_t MP2672_ADDR = 0x4B;

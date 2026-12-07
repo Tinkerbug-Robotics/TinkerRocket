@@ -22,6 +22,20 @@
 #include "SimSensorModel.h"
 #include "sim_landed_hold.h"
 #include <freertos/FreeRTOS.h>
+// The builds whose rig replay takes its clock from the receiver's timed raw
+// epochs: the mosaic-only image's, the gnss-sdr-dev image's, and the rig
+// replay of the one image (TR_GNSS_AUTO_RAW with TR_RAW_NAV_RIG_REPLAY: the
+// gnss-sdr-dev board on J1, as the gnss-sdr-dev image's). The one image's
+// flight build has none of it, as before.
+#if (defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR) \
+    || ((defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW) && (defined(TR_RAW_NAV_RIG_REPLAY) && TR_RAW_NAV_RIG_REPLAY))
+#define TR_SIM_RAW_REPLAY_CLOCK 1
+#else
+#define TR_SIM_RAW_REPLAY_CLOCK 0
+#endif
+#if TR_SIM_RAW_REPLAY_CLOCK
+#include <atomic>
+#endif
 
 class SensorCollectorSim
 {
@@ -53,7 +67,14 @@ public:
 
     // Raw GNSS for the raw-GNSS shadow filter (#1600).  Same rule again: a
     // real sky must not meet a simulated IMU, so while a sim runs the real
-    // epochs and ephemerides are consumed and dropped.
+    // epochs and ephemerides are consumed and dropped.  Except the mosaic-G5's
+    // ephemerides (its navigation blocks), passed on in a sim too: they say
+    // where the satellites are, not what the IMU did, and the filter's stage
+    // only files them; and that receiver sends each one once (when it
+    // changes, or on a resend at link setup and launch), where the Beetle V1's
+    // LC86G repeated them every second, so one dropped in a sim on the pad would be
+    // missing until its next upload, hours on. (The PX1105R image's decoded
+    // ephemerides likewise: getGNSSEphemerisDecoded below.)
     bool enableGNSSRawOutputs() { return real_.enableGNSSRawOutputs(); }
     bool getGNSSRawEpoch(gnss_raw::TimedRawEpoch& out);
     bool getGNSSEphemeris(uint8_t* out, size_t cap, size_t& len);
@@ -63,8 +84,102 @@ public:
     //
     // The rig replay is the exception to all four rules above (startReplay):
     // its sky is the flight's, so the receiver's output passes through, and
-    // each fix's GPS time sets the replay's clock.
+    // each fix's GPS time sets the replay's clock -- on the mosaic-G5, which
+    // hands no timed fix, each timed raw epoch's (getGNSSRawEpoch).
     bool getGNSSFix(gnss_raw::TimedFix& out);
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+    // The image that flies the raw-GNSS filter on every receiver giving
+    // measurements: the three images' calls, by the mosaic's and the
+    // PX1105R's rules -- the receiver's GPS ionosphere a real sky's while
+    // idle, none while a sim runs (the last one decoded, not consumed); the
+    // grid, the pairs, the bands and the board's Doppler means straight to the
+    // receiver; the PX1105R's decoded ephemerides passed on in a sim too, as
+    // the mosaic's blocks and the board's RTCM3 are. Its rig replay build
+    // (the gnss-sdr-dev board on J1) takes the sky's day and ionosphere as
+    // the gnss-sdr-dev image's does.
+    bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
+#if TR_SIM_RAW_REPLAY_CLOCK
+    uint16_t replaySkyGpsDay() const { return replay_sky_day_.load(std::memory_order_acquire); }
+#else
+    uint16_t replaySkyGpsDay() const { return 0; }
+#endif
+    void setGNSSRawEpochPeriodMs(uint32_t period_ms) { real_.setGNSSRawEpochPeriodMs(period_ms); }
+    void setGNSSL5Carrier(bool on) { real_.setGNSSL5Carrier(on); }
+    bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
+    {
+        return real_.setGNSSRawDopplerPairing(c);
+    }
+    bool setGNSSRawMultiband(const mosaic::MosaicMultibandConfig& c, float windup_k)
+    {
+        return real_.setGNSSRawMultiband(c, windup_k);
+    }
+    void noteGNSSRollRate(float p_rps) { real_.noteGNSSRollRate(p_rps); }
+    bool getGNSSEphemerisDecoded(gps_eph_t& out) { return real_.getGNSSEphemerisDecoded(out); }
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+    {
+        real_.setGNSSRawEpochConfig(period_ms, mean);
+    }
+#elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
+    // The mosaic-only image's GPS ionosphere, by the same rule: a real sky's
+    // while idle or in the rig replay, none while a sim runs. It is the last
+    // one decoded, not consumed, so the GNSS task finds it again after the
+    // sim. The fused grid goes straight to the receiver.
+    //
+    // A replay build that carries the rig sky's own set
+    // (-DTR_SIM_REPLAY_GPS_IONO, the Klobuchar bytes of its SignalSim
+    // scenario's broadcast file) hands that set over instead, dated the sky's
+    // day, as the receiver's: the rig's files are too short to broadcast
+    // GPSIon (subframe 4 page 18 comes once every 12.5 min; the three flights'
+    // files hold pages 21-25 and 1-4 only), so without it the filter builds
+    // the sky with whatever set NVS kept, or none.
+    bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
+    // The rig replay's sky: its GPS day (days since 1980-01-06, the carried
+    // flight's ignition); 0 until the replay starts (startReplay, at the end
+    // of setup -- after the GNSS task has read the NVS set) or when none runs.
+    // main.cpp's ionosphere rule takes no set before it is known, and none
+    // dated more than a day from it (raw_iono_rule.h offerRigReplay): neither
+    // a pad calibration's from today nor a set the receiver decoded from the
+    // real sky before its cold start. Read from the GNSS task.
+    uint16_t replaySkyGpsDay() const { return replay_sky_day_.load(std::memory_order_acquire); }
+    void setGNSSRawEpochPeriodMs(uint32_t period_ms) { real_.setGNSSRawEpochPeriodMs(period_ms); }
+    bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
+    {
+        return real_.setGNSSRawDopplerPairing(c);
+    }
+    bool setGNSSRawMultiband(const mosaic::MosaicMultibandConfig& c, float windup_k)
+    {
+        return real_.setGNSSRawMultiband(c, windup_k);
+    }
+    // the replayed IMU's roll, as the real one's: the receiver is real in a sim
+    void noteGNSSRollRate(float p_rps) { real_.noteGNSSRollRate(p_rps); }
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    // The PX1105R image's, by the mosaic's rules (no rig replay on this
+    // image): its GPS ionosphere a real sky's while idle, none while a sim
+    // runs (the last one decoded, not consumed); the fused grid and the
+    // Dopplers in pairs straight to the receiver; and the ephemerides its
+    // driver decoded from the subframes, passed on while a sim runs too, as
+    // the mosaic's navigation blocks are: they say where the satellites are,
+    // not what the IMU did, and the stage only files them.
+    bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
+    void setGNSSRawEpochPeriodMs(uint32_t period_ms) { real_.setGNSSRawEpochPeriodMs(period_ms); }
+    void setGNSSL5Carrier(bool on) { real_.setGNSSL5Carrier(on); }
+    bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
+    {
+        return real_.setGNSSRawDopplerPairing(c);
+    }
+    bool getGNSSEphemerisDecoded(gps_eph_t& out) { return real_.getGNSSEphemerisDecoded(out); }
+#endif
+#if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
+    // The SDR raw-nav image's fused grid and Doppler means go straight to the
+    // board's driver; its ionosphere (the board's 4001 sub-type 4) and its
+    // sky's day as the mosaic's, by the same rule (getGNSSBroadcastIono).
+    bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
+    uint16_t replaySkyGpsDay() const { return replay_sky_day_.load(std::memory_order_acquire); }
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+    {
+        real_.setGNSSRawEpochConfig(period_ms, mean);
+    }
+#endif
 
     // Debug passthrough
     void getISM6HG256DebugSnapshot(ISM6HG256DebugSnapshot& snapshot_out) const;
@@ -77,7 +192,7 @@ public:
     // while a sim is active — synthetic data has no bias to measure.  The
     // values below are copied from the real collector on Committed and are
     // unchanged otherwise.
-    bool          startCalibration(float rotation_z_deg = 0.0f);
+    bool          startCalibration(float rotation_z_deg = 0.0f, const float* hg_alignment = nullptr);
     SensorCalPoll pollCalibration();
     void          cancelCalibration();
     bool          calibrationInProgress() const { return real_.calibrationInProgress(); }
@@ -107,6 +222,20 @@ public:
     // out geodetically correct after the converter re-applies the forward
     // rotation (mirrors configureSimRotation for the ISM6).
     void configureSimIis2mdcRotation(float rot_z_deg);
+    // The MMC5983MA's, the same way (config::MMC5983MA_ROT_Z_DEG): only a board
+    // with the part gets its samples replaced (the V7, the Tinker-Beetle V2).
+    // Its axis signs (a part on the back) need nothing here: the collector
+    // applies them as it reads, ahead of this wrapper, so the converter sees a
+    // front part turned only about Z, and that is what the sim encodes.
+    void configureSimMmcRotation(float rot_z_deg);
+    // The MMC5983MA's hard-iron offset, centered counts, that the converter
+    // takes off (SensorConverter::setMMCOffset; the FC sets both together).
+    // The MMC has no offset register: a real board's counts carry its hard
+    // iron and the converter subtracts it.  So the sim adds the offset to the
+    // counts it packs, and the subtraction lands on the sim's field, as it
+    // does on the bench.  (The IIS2MDC needs nothing: the chip subtracts, and
+    // the sim packs what comes out of it.)
+    void setSimMmcOffset(int32_t cx, int32_t cy, int32_t cz);
     // Board→rocket mounting rotation (row-major, v_rocket = R * v_board).
     // The sim's physics are rocket-frame; encoders apply the INVERSE so the
     // forward conversion (chip rotZ, then board→rocket) reproduces the
@@ -166,6 +295,11 @@ public:
     // False in a build without a flight, or if the carried one does not load.
     bool startReplay();
     bool isReplay() const { return replay_on_; }
+    // A GPS instant on the MCU clock (esp_timer, us) from a receiver whose
+    // driver hands no timed fix: the gnss-sdr-dev board's GPS-to-MCU line,
+    // which the flight loop drains (GnssClockData). It sets the replay's
+    // clock as a timed fix does. Nothing outside a replay.
+    void replayNoteTime(double gps_s, int64_t mcu_us);
 
     // For the console.
     struct ReplayStatus
@@ -178,6 +312,23 @@ public:
         float    last_fix_t_s = 0.0f; // the latest of the rig's fixes, s from ignition
     };
     void replayStatus(ReplayStatus& out) const;
+#if TR_SIM_RAW_REPLAY_CLOCK
+    // The replay's time (s from ignition) at a recent 32-bit MCU stamp
+    // (micros(): a sample's, a navigation state's); false before the clock.
+    bool replayTAt(uint32_t time_us, double& t_s) const;
+    // The high-g bias the converter takes off (m/s^2, board frame:
+    // SensorConverter::setHighGBias), which the replayed high-g counts then
+    // carry (packISM6): where the low-g rail hands over to the high-g channel
+    // the flight's own specific force comes out, and the log's conversion and
+    // the offline harness, which take the logged bias off, agree with the
+    // flight computer. main.cpp hands the converter's over each IMU window.
+    void setReplayHighGBias(float bx, float by, float bz)
+    {
+        replay_hg_bias_[0] = bx;
+        replay_hg_bias_[1] = by;
+        replay_hg_bias_[2] = bz;
+    }
+#endif
 
 private:
     // ========================================================================
@@ -223,6 +374,9 @@ private:
     // Inverse rotation (board frame → sensor frame) for IIS2MDC encoding (#463)
     float iis_inv_c_ = 1.0f;
     float iis_inv_s_ = 0.0f;
+    float mmc_inv_c_ = 1.0f;    // configureSimMmcRotation
+    float mmc_inv_s_ = 0.0f;
+    int32_t mmc_off_[3] = {0, 0, 0};   // setSimMmcOffset
 
     // Inverse board→rocket rotation (rocket frame → board frame), i.e. the
     // transpose of the configured mounting matrix.  Identity by default.
@@ -335,12 +489,20 @@ private:
     float replay_last_t_ = 0.0f;             // the latest IMU sample's (replayStatus)
     bool  replay_last_have_t_ = false;
     uint8_t replay_last_phase_ = 0;
+#if TR_SIM_RAW_REPLAY_CLOCK
+    float replay_hg_bias_[3] = {};           // setReplayHighGBias
+    std::atomic<uint16_t> replay_sky_day_{0};   // replaySkyGpsDay
+    uint32_t replay_pps_seen_ = 0;           // the driver's 1PPS checks handed to the clock (replayNoteEpoch)
+#endif
 
     // The flight at a sensor sample's instant (its 32-bit stamp, micros()).
     void replaySampleAt(uint32_t time_us, sim_replay::Sample& s, bool is_imu);
     // The field the magnetometer reads in that attitude, rocket frame, uT.
     void replayField(const sim_replay::Sample& s, float b[3]) const;
     void replayNoteFix(const gnss_raw::TimedFix& f);
+#if TR_SIM_RAW_REPLAY_CLOCK
+    void replayNoteEpoch(const gnss_raw::TimedRawEpoch& e);
+#endif
 };
 
 #endif // SENSOR_COLLECTOR_SIM_H

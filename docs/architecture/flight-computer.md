@@ -33,12 +33,12 @@ interrupt-driven, and why that poll is skipped entirely in flight.
 | **Source** | one file, [`projects/flight_computer/main/main.cpp`](../../tinkerrocket-idf/projects/flight_computer/main/main.cpp) (~7,350 lines) |
 | **Navigation** | [section map](generated/flight-computer-map.md) — 28 sections, 12 of them inside `loop_fc` |
 | **Flight loop** | 1000 Hz |
-| **Estimator** | 15-state error-state EKF at 500 Hz (loop rate ÷ `EKF_DECIMATION`) |
+| **Estimator** | One of two, by build and receiver (see [Estimation](#estimation)): GpsInsEKF, a 15-state error-state EKF at 500 Hz (loop rate ÷ `EKF_DECIMATION`), on a u-blox's fix; or the raw-GNSS filter, its own task on core 0 stepping at 100 Hz, on a raw receiver's measurements |
 | **Sensors** | IMU 960/1920/3840/7680 Hz (app-settable; default "4k Dynamic", 3840 Hz to deployment then 960; 7680 only where the board reads the IMU from its FIFO), barometer 500 Hz, magnetometer 100 Hz (V8 IIS2MDC; 200 Hz on older MMC5983MA boards), GNSS 18 Hz |
 | **Outputs** | 1–4 fin servos, 4 pyro channels, camera control, status LED |
 | **Talks to the OC** | I2S out (telemetry, master TX) + I2C out (command poll, master) |
 
-## Two cores, five tasks
+## Two cores and their tasks
 
 This is the FC's defining structure, and it is the opposite arrangement from the Out
 Computer. Sensor acquisition gets its own core so that nothing the flight loop does can
@@ -48,10 +48,12 @@ starve it.
 flowchart LR
     subgraph C0["Core 0 — sensor core"]
         direction TB
-        IMU["Poll IMU Data<br/>prio 4, 8 KB"]
-        GNSS["Poll GNSS Data<br/>prio 3, 4 KB"]
-        MAG["Poll Mag Data<br/>prio 3, 4 KB"]
-        SEND["I2S Sender<br/>prio 2, 4 KB"]
+        IMU["Poll IMU Data<br/>prio 5, 8 KB"]
+        GNSS["Poll GNSS Data<br/>prio 4, 4-8 KB"]
+        MAG["Poll Mag Data<br/>prio 4, 4 KB"]
+        SEND["I2S Sender<br/>prio 3, 4 KB"]
+        RAW["Raw GNSS (raw images)<br/>prio 2"]
+        MEAS["GNSS meas (raw images)<br/>prio 1"]
     end
     subgraph C1["Core 1 — flight core"]
         direction TB
@@ -69,8 +71,45 @@ system — and is subscribed to the task watchdog. Its 16 KB stack is not arbitr
 EKF's `timeUpdate()` and `measUpdate()` allocate roughly 7.5 KB of temporary 15×15
 matrices on the stack per call.
 
+That stack is one block of internal RAM, and `setup_fc()` leaves little of it, so
+`app_main` creates the flight task before any other task of its own (the rescue task
+replaces it). A bench image once created its benchmark task first and the flight task
+never started (Beetle, 2026-10-26). `tinkerrocket-idf/tools/check_flight_task_first.py`
+now fails the Docs workflow on that order. If the flight task still cannot be created,
+`app_main` reports boot step `FCB_NO_FLIGHT_LOOP` (65) every 500 ms, and the apps say the
+flight computer is not running instead of "Flight computer ready". A bench image built with
+`-DTR_TEST_NO_FLIGHT_LOOP=1` starves the flight task on purpose to show it.
+
+**The raw images' two tasks sit below the I2S sender (#1798).** Where the raw-GNSS filter
+flies (the V8, V9 and V10 board's raw images, the Beetle V2), its own task ("Raw
+GNSS") and its epoch builder ("GNSS meas") run on core 0 too, the builder below the filter
+so that it runs only while the filter sleeps. The builder was at priority 0, the idle
+task's level. With time slicing on and the idle task never yielding (IDF v6.0), the two
+alternated every tick, so by #1798's model of the scheduler the builder had about half of
+the time the core had left, and its `build_us` read about twice its CPU time. It is now one level above idle, and every task
+above it moved up one level with it, so each keeps its order and its company: the I2S
+sender alone at its level above the filter, V_SCAP beside the filter, the GNSS and
+magnetometer polls together under the IMU. The levels are in one header,
+`TR_Sensor_Collector/sensor_core_prio.h`. One relation did change: the main task, which
+finishes `setup_fc()` on core 0 at priority 1, used to time-slice with the filter and now
+sits below it, beside the builder, from the filter's start to the end of setup (a restored
+flight's recovery included). The new layout's effect on `build_us`, the epoch age at close,
+I2S drops and a recovery boot's setup time has not been measured, on either the P4 or an S3.
+
+On the Beetle V2 the filter and the builder run from internal RAM (`raw_gnss_iram.lf`),
+the placement measured on the Beetle V1's S3. That placement kept the cheaper epoch build
+(`RawMeasBuilderLite`) in flash, since the V1's profile never ran it; the V2 flies the
+PX1105R image's profile, which builds lite ten times a second. The cheaper build is now
+in internal RAM with the rest of the builder, and the RTCM ephemeris decoder, which the
+PX100 never feeds, is back in flash (#1796): 3.3 KB more internal RAM in all, which the
+first board's boot-time memory line has to show room for. The EKF has the same mismatch,
+left for now: the V2's profile shares an epoch's geometry among its updates and it always
+flies its antenna's offset, and the EKF's code for both stays in flash while the forms it
+does not use stay in internal RAM. How much core 0 any of this costs on the S3 is not
+measured: no Beetle V2 has been built.
+
 The IMU task reads the chip's FIFO where the board header turns that on
-(`ISM6_FIFO_CAPTURE`: the mini and V9/V10; #1485), a burst at a time on the FIFO-threshold
+(`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold
 interrupt, and times each sample from the burst's sample count (`imu_sample_clock.h`);
 elsewhere it reads one sample per data-ready edge. The magnetometer has its own task
 since #1485: its I2C read inside the IMU task was holding the IMU off for milliseconds
@@ -81,6 +120,24 @@ also what a past bug ate through: when a blocking I2C poll stalled `loop_fc()`, 
 piled up and were silently dropped, with nothing in the telemetry to say so. The IMU
 queue is now deep enough to ride out a stall, and an overflow raises `NSF2_FC_IMU_DROP`
 in the telemetry flags so the drop is visible rather than inferred (#474).
+
+**A u-blox that goes silent is set up again (#1787).** The u-blox driver sets the
+SAM-M10Q up once, in `begin()`: 460800 baud, UBX-only output, auto NAV-PVT and NAV-SAT.
+Its carrier leaves V_BCKP open, so a blip of the receiver's supply with the FC up (a
+pack bounce the supercap rides, a J1 contact) would bring it back at its factory rate
+with NMEA only. Nothing set it up again, so the FC would fly the rest of the flight with
+no GNSS. That was traced in the code; the blip itself has not been seen on a bench. The
+PX1105R and mosaic links already go back to probing after a silence. The u-blox driver
+now does the same from the GNSS poll task: after 3 s with no NAV-PVT
+(`ublox_link_watch.h`) it relinks. It probes, on the pins that worked, the rate `begin()`
+found the receiver at, then 38400 and 9600, then 460800. Then it standardizes the rate to
+460800 and sends `begin()`'s configuration again, with no OTP check, factory default or
+reset. It re-rates the UART driver `begin()` installed rather than reinstalling it. A relink
+blocks the poll task, which serves only GNSS: about 1.9 s for each rate that does not
+answer, up to about 13 s in all, and the GNSS poll's timing counters record it. One that
+finds nothing tries again 5 s later. The receiver still cold-starts after the blip, so the
+blip still costs GNSS until its next fix; the relink is what lets that fix arrive. A
+receiver `begin()` never found at boot is not looked for again.
 
 ## What one loop pass does
 
@@ -94,8 +151,9 @@ the flight logic inside is gated to `FLIGHT_LOOP_UPDATE_RATE` (1000 Hz).
    path.
 2. **Publish magnetometer calibration status**, if a calibration is running.
 3. **Compute pressure altitude.** The ground reference tracks continuously through the
-   pre-flight states and then *freezes* at `PRELAUNCH` — see Gotchas.
-4. **Update the EKF** (every other pass, so 500 Hz).
+   pre-flight states, and only slowly once in `PRELAUNCH` (#1732) — see Gotchas.
+4. **Update the EKF** (every other pass, so 500 Hz; on the raw images, take the raw-GNSS
+   filter's latest state instead, see [Estimation](#estimation)).
 5. **Poll the Out Computer over I2C** for a pending command — skipped in flight.
 6. **Dispatch that command** — roughly 60 handlers, the largest block in the file. It
    runs only on a pass that polled: it is the tail of the poll transaction, so between
@@ -125,8 +183,8 @@ stateDiagram-v2
 
 `READY → PRELAUNCH` is the gate that says the vehicle is genuinely ready to fly: the
 Out Computer is answering, and GNSS has held a fix with at least four satellites for
-three seconds. Entering `PRELAUNCH` freezes the barometric ground reference and runs a
-pyro continuity check.
+three seconds. Entering `PRELAUNCH` slows the barometric ground reference to a follower
+of the pad's pressure (see below) and runs a pyro continuity check.
 
 The `READY → INFLIGHT` edge is the honest one. If launch is detected without those gates
 met — no GNSS lock, Out Computer not answering — the FC does not refuse to fly. It
@@ -153,6 +211,117 @@ start a second flight without a reboot (#317). The simulator's Stop command is t
 deliberate re-arm, and it counts only when a sim flight was started this boot; a Stop
 that reaches a real flight's `LANDED` is ignored (#1113).
 
+**A sim given up after launch ends the OC's log of it (#1780).** When a sim's landing
+hold gives up (90 s with the FC not in `LANDED`, #971), the FC treats it as a Stop and
+drops to `READY` (#1104). The OC opened the sim's log on the FC's launch flag. It ends a
+log on END_FLIGHT, which the FC sends from `LANDED`, on a user Stop, which the OC acts on
+itself, and on its own log stop or power-off. The give-up is none of these, so the log
+stayed open, the pad wait was written into the sim's flight, and the next real flight was
+appended to it. If the open range then ran into the next stored flight, the real flight's
+pages were dropped. Now the FC sends END_FLIGHT
+for a sim given up after launch, retried until it is queued
+(`sim_flight::endsOcLog`, `serviceOcLogEnd`). What is still owed is dropped at the next
+launch, whose log it must not end. A sim given up before launch is left alone: the OC
+holds only the flight it prepared at `PRELAUNCH`, which the next real flight uses.
+
+**A sim's reset opens the pad average a sim's launch froze (#1783).** The raw-GNSS
+filter's pad survey measures each satellite against the pad average, the receiver's
+fixes until launch (`pad_average.h`), and the FC freezes the average at every launch, a
+sim's included. The sim reset never opened it again, so after a sim that reached its
+launch the average stayed frozen on the fixes from before the sim until a pad
+calibration or a reboot. A rocket carried from the prep table to the rail after a sim
+was surveyed against the prep table: within about 27 m the survey's corrections pulled
+the raw filter's position there, and further away it corrected nothing. Now the freeze
+records whose launch it was, and the sim reset acts on it:
+- a sim's freeze is opened again with its fixes kept. The average never takes a sim's
+  fixes, so it goes on as it would have with no sim;
+- a real flight's is restarted, as a reboot would, since a sim Start in `LANDED`
+  re-arms the FC for another flight. A flight restored after an in-flight reboot is
+  frozen as at its launch, so it is restarted too;
+- a rig replay's is restarted as well: its average is the replayed scene's pad, and a
+  replay starts only at boot.
+
+**The pad average fills on every raw receiver (#1790).** It holds ellipsoidal heights,
+so it drops a fix whose receiver gives no geoid separation. The PX1105R and the GNSS
+board give heights on the ellipsoid already, but their drivers said they had no
+separation. So in every image that navigates on them (the Beetle V2's; the V10 board's
+one image, PX1105R image and GNSS-board image; the V9's PX1105R image) the average never
+filled: the pad survey never ran, and the app's pad card showed no pad average.
+`gnss_geoid_policy.h` now gives the separation by receiver: the mosaic-G5's own once it
+has reported it, a known 0 for the PX1105R and the GNSS board, and none for the u-blox.
+The two drivers and the one image's auto driver give it through that rule, and the
+collector passes it on in every build with one of them.
+
+**The pad survey holds across the GPS week turn (#1789).** The survey uses a
+satellite's correction once it has 30 s of residuals behind it. That span was measured
+by subtracting raw times of week, which wrap from 604800 to 0 at the week turn (00:00 GPS
+Sunday: late Saturday afternoon on the US West Coast, evening in the East). A satellite
+tracked across the turn read a span of about -604800 s and was unusable for the rest of
+its pass, so the survey corrected nothing until satellites relocked. The span now uses
+the survey's wrap-safe difference, as its relock test and averaging step already did. The
+GNSS board keeps the old week for at least 6 s after the turn, until it decodes the new one.
+That used to leave its epochs untimed for 16-22 s, and every satellite in the survey started
+over when they resumed (about 50 s). The FC now carries the week across the turn
+(`sdr_rtcm::WeekCarry`, #1722): its driver for the clock line and the fix's date, the epoch
+assembler and the replay tool all do so. Its epochs stay timed through the turn in the host
+test of the driver's path; the survey's cost there has not been re-measured.
+
+**A satellite's health follows its latest ephemeris (#1791).** The raw filter's
+ephemeris store keeps each satellite's two latest issues, and the receivers re-send them:
+the GNSS board every 30 s, the PX1105R/PX100 as its subframes complete, and the mosaic-G5
+at each resend the FC asks for (on the pad, at PRELAUNCH, at launch and after landing). A
+copy of a held issue, the same IODE and toe, was dropped as a repeat. But a satellite's
+health can change within an issue (Galileo's E1-B status travels in word type 5, apart from
+the IODnav), so a satellite flagged that way was fused until its next issue, about 10
+minutes for Galileo, and one cleared stayed refused as long. Now a copy's health and
+accuracy replace the held ones; the first copy's orbit, clock and group delay are kept (a
+Galileo F/NAV copy repeats the I/NAV issue with its own clock, and the mosaic's decoder
+refuses it, `SbfNav.h`). And a later issue held for a satellite is the one it broadcasts
+now: flagged, it refuses the satellite though the issue before it is still the nearest. A
+GPS issue is broadcast about 2 hours before its toe, so that flag used to wait up to an
+hour. On the GNSS board a Galileo health change within an issue does not reach the FC yet:
+the board re-sends an issue only when its IODnav or toe changes, which is for its own
+firmware. The mosaic-G5, by its reference guide, drops the measurements of a signal it
+knows is unhealthy, so there the fix's use is the reverse, a satellite cleared within its
+issue.
+
+**The raw filter's height above the pad follows its ionosphere.** Where the raw-GNSS
+filter navigates, the pad datum is the filter's own position, averaged for 2 minutes from
+when it is GNSS-aided and then frozen until launch, and the filter's height above the pad
+(`imu_pos`'s up: telemetry's `u_pos`, the log, guidance, and the apogee velocity vote's
+15 m floor) is the filter's height less it. The filter's height moves when its ionosphere
+changes: its source (none, the broadcast set, the pad survey's corrections), or its model
+chosen anew under the same source. The datum did not follow, so that height carried the
+change; when the change fell inside the datum's 2 minutes, the share of the average before
+it did. Now a change on the pad that holds for 5 s starts a height datum of the filter's
+own for that one height, and 60 s after the change it starts over once more, from a filter
+that has followed it (`pad_datum_iono_policy.h`; the raw filter counts each choice of its
+ionosphere on every built epoch, and the boot's first choice is not a change). It takes
+only the fixes the pad datum would, with the filter still. The 60 s is an assumption read
+from the code, not measured. The pad datum itself, its fix count and every height taken
+from the receiver's own fix (the GNSS backstop's AGL, the GNSS ascent gate's) are as they
+were: the receiver's fix does not move with the raw filter's ionosphere, and a restarted
+datum could rest on a filter re-seeded on the pad. East and north, the reboot snapshot and
+a degraded start keep the pad datum too.
+
+**The RTCM path checks an ephemeris's week too (#1792).** The raw filter's ephemeris store
+places a satellite by second of week alone, so a copy a whole number of weeks old (a
+receiver's stored copy, sent at its start) is taken as today's, and can keep being selected
+over today's copy until the satellite's next issue. The drivers' path (`addEphemeris`: the
+mosaic-G5, the PX1105R/PX100) has refused a toe more than 4 h from the receiver's time since
+#1645; the RTCM path (`onEphemeris`: the GNSS board) filed it. Now both take the same check
+(`eph_week_check.h`). RTCM's week is taken as the week of transmission. A GPS set is sent up
+to 2 h before its toe, so one sent late on Saturday for a toe early on Sunday carries the
+week before; a Galileo or BeiDou set is sent after its toe, so one with a toe late on
+Saturday, sent after the turn, carries the week after. The check allows each. What that lets
+through is hours around the week turn: a GPS copy exactly a week old with a toe in the
+week's first 2 h, and, by any rule that takes RTCM's week as given, a Galileo or BeiDou copy
+sent just after a turn with a toe in the hour before it, a week later. A copy filed before
+any epoch named the week, or under another week, is checked at the first epoch that names
+it, before that epoch places a satellite by it, and goes if it is a day or more off. Whether
+the GNSS board ever sends a stored copy weeks old, and which week its RTCM carries, is not
+measured.
+
 `MAG_CALIBRATION` is a bench-only state entered by app command and refused in
 `INFLIGHT`/`LANDED`. While in it, kinematic checks are skipped, EKF init is inhibited, and
 pyro servicing cannot run — the user is physically tumbling the rocket, and every automatic
@@ -163,13 +332,50 @@ and since #1153 that includes the simulator's Start: it used to reset the flight
 session — a Stop, or the sim's own give-up — now ends it and restores the persisted
 offsets, as a reboot would.
 
+The session calibrates whichever magnetometer the board runs. With the I2C slot's chip
+(IIS2MDC, or the QMC5883P behind it), the offset goes into that chip. With an MMC5983MA
+(the Tinker-Beetle V2, or a V7 whose slot probe found nothing), the chip has no offset
+register, so the converter subtracts the offset in software. The calibrator, the NVS
+record and the apps see the MMC's counts restated at the IIS2MDC's 0.15 µT
+(`TR_MagCalibrator/mag_cal_mmc.h`), so a saved calibration round-trips through a rocket
+profile the same way on every board.
+
 ## Estimation
 
-A 15-state error-state EKF fuses IMU, barometer, magnetometer, and GNSS. The IMU feed is
+**Each image flies one navigation filter of two (#1626 K9).** Which one depends on the
+build and, on the one image, on the receiver this boot finds:
+- **The raw-GNSS filter** (`RawGnssShadow` running `RawGnssEKF`) fuses the IMU, the
+  barometer, the magnetometer and the receiver's raw measurements: pseudoranges,
+  Dopplers and, where configured, carrier phase. It flies on:
+  - the mosaic-G5 image (V8, V9);
+  - the V10 board's GNSS-board image;
+  - the PX1105R image (V9, V10);
+  - the Beetle with its PX100;
+  - the one image (`-DTR_GNSS_AUTO_RAW=1`), when this boot's receiver gives measurements
+    (`raw_nav_auto.h`, `rawNavChoice`: the one found, or with none found the one
+    remembered).
+  It runs in its own task ("Raw GNSS") on core 0 and steps at 100 Hz. Its epoch builder
+  ("GNSS meas") runs one level below it, and each epoch's work is cut into slices so that
+  neither holds the core (see the task note above). GpsInsEKF does not run there.
+- **GpsInsEKF**, described below, fuses the receiver's own fix. It flies wherever the
+  receiver gives no measurements: the u-blox, and the one image when it finds a u-blox,
+  or finds nothing and remembers nothing it could fly the raw filter on.
+
+The flight logic reads the navigation filter the same way in both cases, through `ekf`.
+On the raw images that is `RawNavAdapter` (`raw_nav_adapter.h`). It answers GpsInsEKF's
+methods from the state the raw filter publishes, carried forward through each IMU tick
+since then (#1626 K2). It reads healthy only while the filter runs and that state is
+fresh (N4). On the one image `ekf` holds both filters and hands each call to the one this
+boot chose. On the raw images step 4 of the loop pass (above) takes the raw filter's
+latest state rather than stepping a filter itself. The raw filter's task posts its own
+records to the flight log through the same I2S queue as the loop (see "Every record takes
+one entry of the I2S queue" below).
+
+GpsInsEKF, a 15-state error-state EKF, fuses IMU, barometer, magnetometer, and GNSS. The IMU feed is
 converted from the sensor library's FLU convention (X forward, Y left, Z up) to the
 filter's FRD (X forward, Y right, Z down) on the way in.
 
-Three gates are worth knowing:
+These gates are worth knowing:
 
 - **The GNSS vertical is held out of the filter from launch until it qualifies**
   (`GnssAscentGate.h`). The receiver runs its own navigation filter, and under boost that
@@ -185,9 +391,17 @@ Three gates are worth knowing:
   corruption measured is vertical, and with the IMU alone the horizontal velocity drifted
   a median 14 m/s by admission. When the barometer cannot vouch — stale, outside
   25–125 kPa, or in the transonic lockout — the filter does not fuse it either, and GNSS
-  is judged against the filter's own IMU-carried altitude instead. A barometer that stays
+  is judged against the filter's own IMU-carried altitude instead. Where the raw-GNSS
+  filter navigates, its altitude is no check on the receiver it fuses, so GNSS is judged
+  against the IMU's own height (`InertialVertical`: the accelerometer rotated by the gyro
+  from the pad, with no GNSS, barometer or filter in it; #1707). With the barometer dead
+  and that height failed too, nothing is left to judge GNSS by, and it is admitted at
+  once, as above the barometer's 25 kPa floor: held out, it would leave the apogee vote
+  no voter. A barometer that stays
   flat after burnout while GNSS climbs is judged stuck (a sealed port): it stops being
-  fused and GNSS is admitted at once. Until admission GNSS also has **no apogee vote**.
+  fused and GNSS is admitted at once. Once judged stuck it also has **no apogee vote** for
+  the rest of the flight (#1764): its flat reading never passes, and with the IMU's voters
+  out it held the vote at one of two. Until admission GNSS also has **no apogee vote**.
   The state rides the flight snapshot (`gnss_admission`), so the log shows when and why
   the GNSS vertical came back.
 - **GNSS acceptance** requires a 3D fix, a minimum satellite count, a horizontal-accuracy
@@ -222,6 +436,21 @@ Three gates are worth knowing:
   heading set on the pad held through the climb on the gyro, while fusing it in flight
   lost it after the nose burst (#1586 revisits this). All of this needs a calibrated
   magnetometer — an uncalibrated one fails the magnitude check and is not fused at all.
+- **The magnitude check is against the model's field at the pad datum, or none (#1788).**
+  A degraded start before any usable fix (no receiver, one that failed its bring-up, or
+  none usable in time) has no pad datum. Its zeros put the model at 0 N 0 E, 31.8 µT with
+  −30.2° of dip, and a calibrated magnetometer at a mid-latitude site (46–58 µT, a dip of
+  60–67°) failed every sample. It was never fused for the session, and the pad card's
+  Mag went amber. The start now hands both filters no reference when there is no pad
+  datum (`mag_reference_policy.h`), and the zeros also clear one an earlier start set (a
+  sim's site). With no reference both filters keep the legacy 15–80 µT window (the raw
+  filter's seed then carries no size or dip), and both take a heading only from a
+  magnetometer whose stored hard-iron calibration is applied (or a sim's field), as the
+  raw filter always has (#1590). The window alone would pass most of an uncalibrated
+  magnetometer's attitudes. The pad card's Mag is amber when the filter's verdict is
+  cal-suspect: off the model's size with a reference, no calibration without one. The
+  declination with no pad datum is the configured one, 0 by default, so that heading is
+  magnetic, off by the site's declination (about 12° at 35° N 118° W).
 
 Once the landing detector has called it, the rocket itself becomes a measurement. The
 filter fuses a **zero-velocity update** at 10 Hz for as long as the landed verdict holds
@@ -251,6 +480,63 @@ held out (above), a horizontal fix no longer reaches the vertical through the co
 either — once the barometer stopped masking it, that leak alone ran the Rolly Polly V
 replay's ascent altitude 12 m RMS off.
 
+**A filter restarted in flight keeps the barometer's offset (#1795).** On the raw-GNSS
+images a navigation filter that stops in flight (a state gone non-finite, an IMU hole over
+5 s, the IMU clock running back a second or more) is restarted from its last good state
+through the restore path. The restart cleared the barometer's offset learned on the pad, so
+the first sample after it took the offset afresh against the filter's height at that
+instant. At speed the static port is off by its dynamic-pressure error (above), the new
+offset took that error in, and it stayed frozen to landing: for a port that reads low, by
+the issue's estimate, a restart at 150 m/s near 1,000 m leaves the height about 90 m high.
+The 30 s barometer hold-out also ran again from the restart. Now a restart keeps the offset
+the filter already has this boot (learned on the pad, or taken at a reboot's restore) and,
+once frozen, the hold-out's time since launch (`RawGnssShadow::start`). In a host test that
+restarts the filter at 151 m/s about 1,400 m up, with no satellites and the barometer
+reading low by the port model, the height at the top of the coast matches the truth to
+0.1 m, where the old code ends 74 m high: the port's error at the restart. A filter with no
+offset yet still takes one at its first sample, as a reboot's restore does; the reboot's
+start height is rebased on the barometer first when one vouches for it in time
+(`raw_nav_policy.h`, `RestoreHold`).
+
+**After a frame change on the pad the filter starts again at once (#1784).** A re-snap
+of the board-to-rocket frame on AUTO, or an orientation set from the app, clears the
+navigation filter so it starts again in the new frame. It started only on the next fix
+that passed gate 3 (under 2 m/s), and the estimator runs in PRELAUNCH too. So a re-snap
+from the last still window just before ignition could fly the rocket with no navigation
+filter: no raw filter feed, no barometer fusion, no transonic lockout, guidance off. On
+the raw-filter images a start on the pad reached the raw filter only through its next
+seed, at most once a second, so a launch before it flew the raw filter in the old frame.
+Now the filter starts from the held fix (`frame_restart_policy.h`) as soon as that fix
+passed gate 3 and is under 0.5 s old, the start's gyro ring has refilled in the new frame
+(about 20 ms), and the rocket is at rest on the pad, within 2 s of the change; otherwise
+on the next slow fix, as before. While the ring refills no start of any kind runs, so a
+fix on the change's own pass, or a degraded start then, no longer starts the filter from
+the old frame's gravity. A second change while a restart pends marks it again. Every
+start sends the raw filter its seed on the next tick.
+
+**On the Beetle V2 the PX100's 1PPS takes the receiver's delay off its epochs (#1771).**
+The PX1105R driver places each raw epoch on the FC's clock by when its 0xE5 frame's first
+byte arrived (`GnssTimeSync`, the arrival line). That line sits late by the receiver's own
+delay from an epoch to its output, which was never measured: every epoch was fused that
+much late, about 3 m/s of velocity error per 30 ms at 10 g in the boost. The Beetle V2
+wires the PX100's 1PPS to GPIO47. Each rising edge is taken to mark a whole GPS second
+once the receiver has a fix. That is SkyTraq's description, assumed, not measured on this
+board. So the line, read at the edge, says how far behind GPS time it sits. The driver
+takes the median of the last eight edges (`Px1105rPps.h`) and sets the line's latency to
+it as the line moves. Every epoch and fix is then placed on its instant, to within the
+line's wander between its one-second refits (0.1 ms in the host test's simulated wire),
+and every `GNSS_CLOCK_MSG` logs the delay as `latency_s`. Edges with no fix, before the
+line is valid, or more than 0.1 s behind their second are refused. A run of edges that
+does not agree within 2 ms is never taken up. Once taken up, the delay is kept if the
+pulses stop. A pulse at a steady offset from the GPS second inside that window would be
+taken as part of the delay, and nothing on board tells it apart: a scope on the pulse
+against the UART, once on a Beetle V2, settles it. The receiver profile's
+`epoch_latency_s` stays 0, or the filter would take it off twice. The V9's and V10's
+PX1105R carrier has no 1PPS on the FC, so its epochs stay late by the delay. A Beetle
+V2's log gives the PX100's, which the carrier's may share (assumed: the same receiver,
+but the delay also holds whatever it sends before the 0xE5, which the message set and
+rate decide).
+
 ## Control
 
 Two mutually exclusive modes, chosen in the app.
@@ -275,6 +561,18 @@ neutral for the whole flight — burnout, apogee and every pyro channel are dete
 outside the servo branch, so recovery is unaffected. That is the safe failure, and the
 firmware logs a warning once if the gate is still shut five seconds after launch.
 
+**The roll PID's gains and limits are checked, and a non-finite fin command is neutral
+(#1727).** The app's PID config (kp, ki, kd and the command limits) went into both roll
+PIDs and NVS unchecked, from the config frame and again at every boot. Limits entered the
+wrong way round (min above max) held a fixed deflection on all four fins, and a NaN passed
+every clamp to the servo, where the float-to-int cast, as the 11-24 review's compile for
+the P4 reads, puts every servo on its minimum pulse (not run on a board). Both showed only in INFLIGHT, or in the ground roll test. Now a config with a
+non-finite value, a negative gain, or limits that are not min < 0 < max within 90° is
+refused whole, with the previous gains kept (`PidConfigGate.h`, which the OC's cache
+asks too). The boot also loads each roll and guidance tuning value through the bounds
+its config frame uses (`roll_tuning_bounds.h`), and `setServoAngles` drives a
+non-finite angle as 0°, the calibrated fin-zero, whatever its source.
+
 **Guidance** adds a proportional-navigation law on top. It is gated on the *same* two
 activation gates, which is the subtle part: guidance begins after **launch**, not after
 burnout. To keep guidance out of the boost phase, set `roll_delay` to approximately the
@@ -286,6 +584,40 @@ of the flight and the vehicle reverts to roll-only. Before the activation gates 
 whenever the EKF is unhealthy, the control path falls back to a pure gyro rate-null that
 needs no state estimate at all.
 
+**When guidance comes back, its step starts over (#1786).** Guidance drops out for any
+pass that does not take the guided branch, such as an unhealthy EKF (on the raw images, a
+filter that stopped, or one restarting in flight) or a stale IMU. In a sim, or a restored
+flight's command window, servo control can also be turned off from the app; a real flight
+does not poll for commands. The guidance law's step was the time since the last guided pass,
+and the guided branch's roll PID took its own from the time since its last call, so the
+first guided pass after a drop-out stepped by the whole outage. The roll PID's I term took
+Ki × error × outage at once and kept it: about 3° of roll fin after a 3 s stale IMU with
+the airframe rolling at 100 °/s. After a sim earlier in the power cycle, the guidance law's
+first step of a flight was the whole pad wait. Now both take one step
+(`guided_clock_policy.h`), and on the first guided pass after any pass without guidance it
+is the loop's period, 1 ms. `guidance_active`, which every such pass clears, is what says
+so. On that pass the roll PID's derivative starts over from the rate at the return, and its
+I term, the fin trim, is kept. A pass with servo control off resets the roll-only
+controller, as a stale IMU does, and turning guidance off from the app resets it as the
+handback from guidance does (#568), so neither steps it by a gap either.
+
+**AUTO keeps a board's axis on a rail up to 20°, and guidance refuses the exact frame
+(#1785).** On AUTO (the default) the FC re-derives the board-to-rocket rotation from pad
+gravity and latches it at launch. Pad "up" within 5° of rocket +X keeps the frame; within
+the snap tolerance of a board axis it snaps to that axis; further, it takes the exact
+rotation for an off-axis mount; an exact frame gives way to the axis as soon as pad "up"
+is within the snap tolerance of it. Gravity cannot tell an off-axis mount from a tilted rail,
+and with the snap at 15° a correctly mounted board on a 15-20° rail was taken for an
+off-axis mount: rocket +X pointed straight up on the pad, the rail angle off the
+airframe, and the tilt latch read low by that angle. The snap is now 20°, the steepest
+rail these rockets fly and the high-power codes' limit (`orient_auto_policy.h`); a board
+mounted 15-20° off an axis now snaps to the axis instead, that far off the airframe. A
+steeper rail, or a mount further off an axis, still gives the exact rotation, and guidance
+does not steer in it: launch latches the frame's trust beside the heading's, and its
+reason is the same `GF_NO_HEADING` bit (the flight report says which it can be). Roll
+control still runs in it. No manual code describes an off-axis mount (the 24 are
+axis-aligned), so a board meant to fly guidance has to be mounted along an axis.
+
 ## Pyro
 
 Four independent channels, each with a configurable trigger mode and value, continuity
@@ -294,6 +626,73 @@ sensing, and an arm/fire pair. They are serviced only from the `INFLIGHT` state,
 
 The initialization sequence is deliberately hand-rolled — see Gotchas. This is the one
 part of the FC that can do something irreversible to a person standing nearby.
+
+### Triggers that cannot fire (#1775)
+
+An enabled channel's trigger must pass one check (`PyroConfigGate.h`, shared with the
+Out Computer): mode 0 or 1, a finite value, a delay of 0 to 120 s after apogee, or an
+altitude of at least 30 m above the pad on descent. The 120 s is a policy bound: a
+deployment by time is a drogue or its backup, and a main is set by altitude. Each of the values it refuses leaves the
+channel unable to fire when it is needed. A mode other than 0 or 1 matches neither trigger
+branch. A NaN value never passes a comparison. An altitude at or below 0 m fires at
+touchdown on a trusted barometer, or never if the landing site is higher than the pad. A
+delay longer than the descent never fires, because the triggers are serviced only in
+`INFLIGHT`. A disabled channel is not checked: nothing reads its trigger.
+
+- **A config frame that fails is refused whole.** The FC keeps the config it holds, logs the
+  failing channel and rule, and marks its config report to be re-sent, as an accepted
+  frame's is. The Out Computer refuses the same frame before relaying it (command 34) and
+  re-sends the pyro readback, so the app's tiles show what the rocket holds. Neither app
+  sends one.
+- **A stored record that fails is held as stored.** This can happen with a record saved before
+  the check, or a corrupted one. Dropping it would disable all four channels, whose health
+  bits then read NA and leave the pad card green. Held, the failing channel's `SH_PYRO`
+  bit reads BAD whatever its continuity, until a config that passes is sent. The
+  measured-continuity bits still report the e-match.
+
+### Who fires when: deployments in turn, an air start together (2026-12-02)
+
+The Out Computer cuts arm consent on 30 A, and on sustained current: 18 A for 2 ms or
+11 A for 5 ms (`pyro_fault_trip_policy.h`). On the Beetle V3 the U9 latch also cuts a short
+that pulls U9 out of full enhancement. Two e-matches firing together, plus the board,
+usually draw 11 A or more, so the FC fires its channels in groups, one group at a time
+(`pyro_sequence_policy.h`):
+
+- **A deployment channel (time after apogee, altitude on descent) fires alone.** A drogue
+  and its backup set to the same trigger fire 470 ms apart (10 ms settle, 200 ms pulse,
+  260 ms gap), so a short on the first cannot take the second, and the second finds consent
+  back up after a trip on the first.
+- **Air start and staging channels (time after launch, time after burnout) set to the same
+  trigger fire together.** An air start is never staggered: igniters lit at different
+  times give asymmetric thrust. The FC starts the group's settle on one pass and raises
+  every FIRE on one pass. The snapshot it sends as the group starts (#1760) tells the Out
+  Computer, which stands its sustained tiers down for that pulse (400 ms at most, once per
+  channel per flight). The 30 A limit stays, and so does the V3's latch.
+
+Limits that follow, for whoever sets up a flight:
+
+- **Two igniters at once at most.** That is two channels on one trigger with one igniter
+  each, or one channel with two igniters in parallel. Two J-Tek e-matches at 8.4 V draw
+  about 11-14 A, about 19 A at the low end of their resistance spread, plus up to 5.5 A of
+  board (the pair modeled, the board measured on the V10's 11-21 flight). A third igniter
+  can reach the 30 A limit. The firmware cannot count igniters. It does not refuse three
+  channels on one trigger (it fires them together); the Out Computer's console notes it.
+- **Air-start groups at least 0.47 s apart.** Two groups (an opposing pair after another,
+  say) set closer than that still fire each pair together, but the later pair fires
+  0.47 s after the earlier one, not at its set time. The Out Computer's console notes a
+  config that does this. Channels count as one group only when their triggers are met on
+  the same pass: set them to the same mode and the same delay.
+- **Two igniters on one deployment channel are at risk.** A deployment pulse keeps the
+  tiers, and a pair draws 11 A or more. Use one e-match per deployment channel.
+- **A ground fire test keeps the tiers.** Testing a channel with two igniters can trip the
+  11 A rule and lose the pulse. Test each igniter on its own channel.
+- **Beetle V3: a pair on a soft pack can trip the latch** (modeled: a pack over about
+  0.3 Ω sags VBAT_CON to about 4 V, pulling U9 out of full enhancement). The V10's pack
+  measured 0.19 Ω. Open: a hardware decision for the V3 latch before the V3 is ordered.
+
+None of this has fired on a board yet: it is host-tested
+(`test_pyro_sequence_policy`, `test_pyro_fault_trip_policy`), and the currents are the
+review's model except where marked measured.
 
 ### The energy store is NOT inert on USB-only power
 
@@ -332,6 +731,25 @@ clock, and a new begin supersedes a session that is still open (#1116). Left ope
 flipped link means no telemetry out, the navigation filter paused and the flight loop
 throttled, with no way back short of a battery pull.
 
+**Every record takes one entry of the I2S queue, and the log says what it lost (#1800,
+#1801).** The flight loop and the raw-GNSS filter task post every log record to a
+512-entry queue without waiting, and the sender drains it at the link's rate. A record
+that finds the queue full is dropped. Those drops, the records the sender failed to
+write, and the frames a GNSS driver lost before the loop took them were counted only on
+the console, so a hole in a log read as a sensor stall. Now `FcStatusData` v3 carries four
+counts since the FC's boot, 5 times a second: the records the queue refused, the records
+the sender failed to write, the GNSS frames the driver lost, and which of the refused
+records were the raw filter's. `plot_flight_data_mini.py` prints where they step (an FC
+reboot, its time going back, starts them over). The likeliest way to fill the queue was the GNSS receiver's log ring drained at
+once after the boot or a stall, a burst the link's average rates never showed: with
+the GNSS board on the V10 board, about 520 of the 512 entries by the link-budget test's
+model, with the IMU sent as a partial batch every loop pass. So the loop now takes a
+GNSS log frame only while fewer than 64 records wait in the queue
+(`gnss_log_drain_policy.h`): the backlog waits in the ring instead, and the same model
+peaks at 53-56 % of the queue for every receiver. A ring that overflows behind a long
+stall is the driver's count. In steady flight the queue holds a handful of records and
+nothing changes. The model is the test's, not a measurement.
+
 **I2C carries commands in.** The FC is master and polls the Out Computer every 250 ms,
 reading a combined `[status][optional config]` response of exactly 96 bytes. The protocol
 is pipelined — read the previous query's response, then send the next query — so the Out
@@ -356,11 +774,32 @@ the squib rail at boot. `safePyroOutputInit()` exists for exactly this: it pre-l
 output register to 0, detaches any peripheral signal, selects plain GPIO on the IO MUX,
 and only then enables drive, so the pad goes from high-Z straight to driving low.
 
-**The barometric ground reference freezes at `PRELAUNCH`, and it has to.** If it kept
-updating, the pressure ratio would stay near 1.0, computed altitude would stay near zero,
-the filtered altitude rate would never cross the launch threshold, and launch detection
-would deadlock. The reference tracks through `INITIALIZATION` and `READY` — typically ten
-seconds or more — so it is well settled by then.
+**The barometric ground reference only follows slowly in `PRELAUNCH`, and it has to.**
+Through `INITIALIZATION` and `READY` it is re-seeded from every steady sample. If it kept
+doing that, the pressure ratio would stay near 1.0, computed altitude would stay near
+zero, and the launch detector's baro-confirmed climb could never see the boost. But
+frozen at `PRELAUNCH` entry, as it used to be, an hour on the pad flew the weather's
+drift as an altitude error: 1.5 hPa is about 12 m on the main's height (#1732). So in
+`PRELAUNCH` it is a first-order follower with a 60 s time constant
+(`GroundRefFreeze::trackedDatum`): within a pascal or two of the weather, within half a
+metre three minutes after a carry to the pad, and still during a launch's first half
+second. In every pre-flight state `GroundRefFreeze` also holds it while the pressure
+moves faster than handling can move it, so the boost never drags the reference up with
+it (#1108). Before `PRELAUNCH` the hold rolls the reference back to the pre-motion
+pressure; in `PRELAUNCH` the follower's value already is the pad's, and it keeps it.
+
+**A sensor that does not come up at boot is left out, not waited on.** Setup runs
+before the flight loop and before an in-flight reboot's restore, so a bring-up that waits
+forever costs the whole flight. `SensorCollector::begin()` bounds every one: the barometer
+for 5 s, the GNSS receiver at its deadline (#557), the magnetometer for about 2 s (#1773),
+and the IMU for about 2 s (#1713). On a flight in progress the magnetometer gets one try and
+the IMU 100 ms. A part that does not answer, or will not configure, is turned off, and the
+boot sets `FCB_DEG_SENSORS` with a log line that names it. With no IMU the flight loop still
+runs. Launch falls to the barometer-only detector, and apogee and the deployments to the
+barometer's and GNSS's paths. Staging and air starts lock out (attitude lost), the fins stay
+off, and no navigation filter runs, since each steps on IMU samples. The IMU's driver
+clears its enable flags in `begin()`, which turns the outputs off, so a retried bring-up
+turns them on again.
 
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC
@@ -392,6 +831,30 @@ It lists the few commands that deliberately do not retry (the OTA begin and the 
 ground tests, which are not settings and whose failure the operator sees) and any gap
 still being fixed.
 
+**A setting changed on the pad can stop both cores for an NVS erase (#1799).** Most of the
+FC's config commands (servo, PID, pyro, guidance, orientation, IMU rate and others), the
+calibration applies and the pad calibration write NVS as they land, and they all run in
+`PRELAUNCH`, the automatic outdoor ground state where settings get changed. NVS skips a
+value that has not changed, so an app's resync of the same settings writes nothing. A
+changed value that fills the current page makes NVS reclaim a page and erase a 4 KB
+sector: the partition is five pages of 126 entries, and a used board keeps one free. No
+flight image sets `CONFIG_SPI_FLASH_AUTO_SUSPEND`, so for the whole erase IDF turns the
+flash cache off on both cores. The flight task, which issues the write, waits, and core 0
+spins with its non-IRAM interrupts masked, so the IMU task cannot drain the ISM6HG256's
+FIFO. That FIFO holds 511 words: about 44 ms at 3,840 Hz and 22 ms at 7,680 Hz. An erase
+longer than that loses the oldest samples, counted as `ovr` on the `[IMU FIFO]` console
+line. A sector erase takes about 45 ms, and up to 400 ms, by the W25Q128JV's datasheet;
+a V5 OC's flash measured 59-65 ms (#1659). On the pad that is a short gap in still data.
+If ignition fell inside the erase, launch would be detected late by up to the erase time,
+and the start of the boost would be missing from the IMU log and the filters (#1730 is the
+flight task's own share of a config pass). That takes a changed setting landing on an
+erase at ignition, and an erase follows a few percent of changed settings, so the writes
+stay as they are. Deferring them to `READY` or `LANDED` would lose every change made on
+the pad to a reboot before then, a power cycle or an in-flight restore among them: nothing
+re-sends the FC's settings after it reboots. Change settings before the countdown, not
+during it. Each board's erase time, and so how much IMU data it costs, is not measured;
+the bench check is the `ovr` counter across a forced NVS page reclaim.
+
 **Attitude drifts on the pad and that is not a bug.** Sitting vertical puts the vehicle
 at an Euler-angle singularity, so roll and yaw trade off against each other freely while
 the quaternion stays perfectly steady. Read the quaternion, not the Euler triple, when
@@ -403,6 +866,56 @@ would suppress `PRELAUNCH → INFLIGHT` and pyro servicing for an entire flight 
 drogue, no main, ballistic return. Launch detection now clears any active test as a
 failsafe (#363). A bench false positive merely drops you back into `READY`, which is safe.
 
+**A restored flight can come back with burnout unset, and the apogee vote waits for
+burnout.** When the Out Computer boots from a power loss with no RAM copy of the
+snapshot and no NAND frame (#1717), it serves the flight token's frame. That frame is
+copied once, on the `PRELAUNCH → INFLIGHT` edge, so it says launch, no burnout, no apogee.
+The live burnout detector (`BurnoutDetector.h`) needs 50 ms of negative axial specific
+force. Drag in the coast gives it, and so does a section hanging nose-down under the
+drogue. A section hanging from its forward end reads about +1 g on that axis for the whole
+descent. Then neither the apogee vote nor, with a healthy IMU, the barometer backstop
+(#1706) ever ran, and the main never fired. Since #1776, `RestoredBurnout.h` latches
+burnout on such a restore once both of these hold:
+- the recovery arm gate is Open;
+- this boot's own sensors show the vehicle past thrust, with the specific force at or
+  under 2 g for 250 ms and either a barometric descent of 5 m/s held 3 s or free fall
+  held 2 s.
+
+2 g alone does not rule out thrust: a long-burn or low-thrust motor can read 1-2 g late in
+its burn. The 3 s descent hold, three times the gate's own 1 s arm, is what keeps a
+static-port step near Mach 1 from reading as a descent under a burning motor (#1706).
+Under the drogue it costs about 2 s. The vote and the backstop then run as they do after
+a live burnout, with the backstop's 1 s settle. An altitude-on-descent main fires at its
+altitude, or at once if the call comes below it. A time-after-apogee channel counts from
+this boot's apogee call, so it fires that much late.
+
+The latch's own evidence is also what closes the ground case. A stale restore on a bench
+can open the gate: its boost arm is marginal against a swing, and its spin arm against an
+airframe turned by hand. But no handling gives 15 m of continuous drop or 20 m of free
+fall. A restore that also lost the IMU never latches, because the backstop then calls
+apogee without burnout (#556). This restore lists every pyro channel as unfired, so a
+drogue that fired before the reset fires again once apogee is called. A section hanging
+nose-down already did so before #1776. The fix for that is a restore that carries the
+real channel state (#1717).
+
+**A restored flight's clock counts this boot from its start.** The snapshot keeps the
+flight's times as elapsed from launch, and the restore puts them back on `time_ms()`, which
+reads 0 at this boot's start whatever the reset was. Until #1777 the restore rebased them
+on its own moment instead, so this boot's setup before the restore dropped out of the
+flight's clock. That setup is the receiver's bring-up and the asks to the OC: by the
+issue's estimate a second or two on the V10 board with a raw receiver's hint, and up to
+tens of seconds where the receiver comes up first. A time-after-apogee channel still owed
+at the reset then fired that much late. `restore_clock_policy.h` now counts from the
+boot's start. The clock misses only the snapshot's age at the reset, the reset, and the
+start before the timer runs, so it runs late by those and is never early. The age is under
+the 100 ms snapshot period while the flight loop runs, but seconds when the task watchdog
+resets a hung loop. The restore logs the setup it counted. The launch time lands below 0
+and wraps as an unsigned, so read it, and the apogee and burnout times, only as a
+difference from now. `tests/unit/test_restore_clock_wiring.py` checks every reader in
+`main.cpp`. On a restored flight the LANDED power-hold release counts an OC answer only
+from the restore (`pwr_hold::answerFromMs`), since every answer of this boot's setup would
+otherwise read as from after launch.
+
 **The EKF is handed the last accepted GNSS fix, unchanged, on every tick.** The filter
 fuses each fix's timestamp once and skips a repeat, so which fixes have been consumed is
 tracked in one place: the filter. The loop used to keep its own consumed markers and,
@@ -410,7 +923,7 @@ once they said seen, pass an all-zero position and velocity under the marker's
 timestamp. Whenever the two disagreed the filter fused a lat=0/lon=0/vel=0 fix: first on
 decimation-off ticks (#367), then on ticks where a frozen IMU timestamp skips the whole
 EKF update before its GNSS block (#1107). The feed lives in `EkfGnssFeed.h` in the EKF
-component and the mini shares it. Never hand the filter a placeholder: a real fix, or
+component. Never hand the filter a placeholder: a real fix, or
 the previous one again.
 
 **`sdkconfig` is generated and untracked, and it overrides `sdkconfig.defaults`.** Same

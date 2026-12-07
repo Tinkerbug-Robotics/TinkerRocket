@@ -14,6 +14,37 @@ import MapKit
 /// pins apart by type, without smuggling a flag through the subtitle.
 private final class PredictedLandingAnnotation: MKPointAnnotation {}
 
+/// A saved landing's pin (`LandingLog`): purple, so it never reads as the
+/// live rocket (red/orange) or the live prediction (green).
+fileprivate final class SavedLandingAnnotation: MKPointAnnotation {
+    var predicted = false
+}
+
+/// Title of a saved landing's uncertainty circle, which the renderer draws
+/// purple; the live prediction's circle has none.
+private let savedLandingCircleTitle = "saved-landing"
+
+/// One rocket's pin. `focused` (the base station's followed rocket, or the
+/// direct link) draws red and on top; the others draw orange.
+fileprivate final class RocketPinAnnotation: MKPointAnnotation {
+    var focused = false
+}
+
+/// What one rocket's pin should show. Three rockets on one base station get
+/// one each, keyed so the reconciler can tell "moved" from "new".
+struct RocketMapPin: Equatable {
+    let key: RocketKey
+    let coordinate: CLLocationCoordinate2D
+    let title: String
+    let subtitle: String?
+    let focused: Bool
+
+    static func == (a: RocketMapPin, b: RocketMapPin) -> Bool {
+        a.key == b.key && RocketMapView.sameCoordinate(a.coordinate, b.coordinate)
+            && a.title == b.title && a.subtitle == b.subtitle && a.focused == b.focused
+    }
+}
+
 /// The slice of MKMapView the pin/overlay reconciler actually uses.
 ///
 /// It exists so the reconciler can be tested without a rendering MKMapView:
@@ -27,10 +58,24 @@ protocol RocketMapSurface: AnyObject {
     func removeAnnotation(_ annotation: MKAnnotation)
     func addOverlay(_ overlay: MKOverlay)
     func removeOverlays(_ overlays: [MKOverlay])
+    /// Re-style a pin already on the map after its focus changed. Marker
+    /// views do not observe custom annotation properties, and re-adding the
+    /// pin to restyle it would dismiss its callout (#836).
+    func restyleRocketPin(_ annotation: MKAnnotation)
+}
+
+extension RocketMapSurface {
+    func restyleRocketPin(_ annotation: MKAnnotation) {}
 }
 
 extension MKMapView: RocketMapSurface {
     var drawnOverlays: [MKOverlay] { overlays }
+
+    func restyleRocketPin(_ annotation: MKAnnotation) {
+        guard let pin = annotation as? RocketPinAnnotation,
+              let marker = view(for: annotation) as? MKMarkerAnnotationView else { return }
+        RocketMapView.style(marker, for: pin)
+    }
 }
 
 struct RocketMapView: UIViewRepresentable {
@@ -40,6 +85,9 @@ struct RocketMapView: UIViewRepresentable {
     @Binding var tileSource: TileSource
     var rocketCoordinate: CLLocationCoordinate2D?
     var rocketSubtitle: String?
+    /// One pin per displayed rocket. When set it replaces the single
+    /// `rocketCoordinate` pin, which is what a caller without a fleet gets.
+    var rocketPins: [RocketMapPin]? = nil
     /// Predicted landing location (issue #156).  Nil until the predictor
     /// has a valid prediction.  Once set, it stays drawn — even after
     /// telemetry stops — so the operator has a recovery target.
@@ -51,6 +99,10 @@ struct RocketMapView: UIViewRepresentable {
     /// pin (#191).  Fixed per prediction — it shrinks as re-predictions run
     /// lower, and stays frozen once latched; 0 draws nothing.
     var predictedUncertaintyRadiusM: Double = 0
+    /// The saved landings' pins and circles (`LandingLog`), when the flyer
+    /// shows them.
+    var savedLandingPins: [SavedLandingPin] = []
+    var savedLandingCircles: [CircleKey] = []
     @Binding var region: MKCoordinateRegion
     /// #1068: cleared when the operator pans, so the camera stops tracking the
     /// rocket until Recenter asks for it back.
@@ -96,11 +148,14 @@ struct RocketMapView: UIViewRepresentable {
                                             rocket: rocketCoordinate,
                                             rocketSubtitle: rocketSubtitle,
                                             landing: predictedLandingCoordinate,
-                                            landingSubtitle: predictedLandingSubtitle)
+                                            landingSubtitle: predictedLandingSubtitle,
+                                            pins: rocketPins)
+        context.coordinator.syncSavedLandings(on: mapView, savedLandingPins)
         context.coordinator.syncDataOverlays(on: mapView,
                                              landing: predictedLandingCoordinate,
                                              uncertaintyRadiusM: predictedUncertaintyRadiusM,
-                                             descentTrack: predictedDescentTrack)
+                                             descentTrack: predictedDescentTrack,
+                                             savedCircles: savedLandingCircles)
 
         // Update region if significantly different (avoid fighting user gestures)
         let centerDelta = abs(mapView.region.center.latitude - region.center.latitude) +
@@ -134,6 +189,16 @@ struct RocketMapView: UIViewRepresentable {
         Coordinator(self)
     }
 
+    /// Focused rocket: red, filled, drawn on top. The others: orange. Every
+    /// rocket pin is `.required` so MapKit never hides one to declutter — a
+    /// missing marker reads as a missing rocket.
+    fileprivate static func style(_ view: MKMarkerAnnotationView, for pin: RocketPinAnnotation) {
+        view.markerTintColor = pin.focused ? .systemRed : .systemOrange
+        view.glyphImage = UIImage(systemName: pin.focused ? "location.fill" : "location")
+        view.displayPriority = .required
+        view.zPriority = pin.focused ? .max : .defaultUnselected
+    }
+
     class Coordinator: NSObject, MKMapViewDelegate {
         var parent: RocketMapView
         var userIsInteracting = false
@@ -142,37 +207,66 @@ struct RocketMapView: UIViewRepresentable {
 
         // Long-lived annotations, mutated in place.  Held here rather than
         // recreated in updateUIView so a callout the operator opened survives
-        // the next telemetry frame (#836 item 2).
-        let rocketAnnotation = MKPointAnnotation()
+        // the next telemetry frame (#836 item 2).  One rocket pin per key:
+        // added when its rocket joins the set, removed when it leaves, and
+        // otherwise only ever mutated.
+        fileprivate var rocketAnnotations: [RocketKey: RocketPinAnnotation] = [:]
         fileprivate let landingAnnotation = PredictedLandingAnnotation()
-        var rocketShown = false
         var landingShown = false
+        /// Saved-landing pins by `SavedLandingPin.id`, mutated in place like
+        /// the rocket pins (a tick must not dismiss an open callout).
+        fileprivate var savedAnnotations: [String: SavedLandingAnnotation] = [:]
+
+        /// Key of the lone pin a fleet-less caller draws (`rocket:`). Rocket
+        /// ID 0 is never a real rocket, so it cannot collide with one.
+        static let singleRocketKey = RocketKey(networkID: 0, rocketID: 0)
 
         // Last drawn data-overlay inputs.
         var circleKey: CircleKey?
         var trackKey: [[Double]] = []
+        var savedCircleKeys: [CircleKey] = []
+
+        /// Add, move and remove the saved-landing pins in place.
+        func syncSavedLandings(on mapView: RocketMapSurface, _ wanted: [SavedLandingPin]) {
+            let ids = Set(wanted.map(\.id))
+            for (id, a) in savedAnnotations where !ids.contains(id) {
+                mapView.removeAnnotation(a)
+                savedAnnotations[id] = nil
+            }
+            for pin in wanted {
+                if let a = savedAnnotations[pin.id] {
+                    if !RocketMapView.sameCoordinate(a.coordinate, pin.coordinate) { a.coordinate = pin.coordinate }
+                    if a.title != pin.title { a.title = pin.title }
+                    if a.subtitle != pin.subtitle { a.subtitle = pin.subtitle }
+                } else {
+                    let a = SavedLandingAnnotation()
+                    a.coordinate = pin.coordinate
+                    a.title = pin.title
+                    a.subtitle = pin.subtitle
+                    a.predicted = pin.predicted
+                    savedAnnotations[pin.id] = a
+                    mapView.addAnnotation(a)
+                }
+            }
+        }
 
         /// Update the pins IN PLACE.  Callers must not remove and re-add
         /// them: removing an annotation dismisses its callout, and this runs
         /// on the parent's 1 Hz tick (#836 item 2).
+        ///
+        /// `pins`, when given, is the whole rocket set and `rocket:` is
+        /// ignored; without it `rocket:` draws one pin titled "TinkerRocket".
         func syncAnnotations(on mapView: RocketMapSurface,
                              rocket: CLLocationCoordinate2D?,
                              rocketSubtitle: String?,
                              landing: CLLocationCoordinate2D?,
-                             landingSubtitle: String?) {
-            if let coordinate = rocket {
-                let a = rocketAnnotation
-                if !RocketMapView.sameCoordinate(a.coordinate, coordinate) { a.coordinate = coordinate }
-                if a.title != "TinkerRocket" { a.title = "TinkerRocket" }
-                if a.subtitle != rocketSubtitle { a.subtitle = rocketSubtitle }
-                if !rocketShown {
-                    mapView.addAnnotation(a)
-                    rocketShown = true
-                }
-            } else if rocketShown {
-                mapView.removeAnnotation(rocketAnnotation)
-                rocketShown = false
-            }
+                             landingSubtitle: String?,
+                             pins: [RocketMapPin]? = nil) {
+            let wanted = pins ?? rocket.map {
+                [RocketMapPin(key: Self.singleRocketKey, coordinate: $0, title: "TinkerRocket",
+                              subtitle: rocketSubtitle, focused: true)]
+            } ?? []
+            syncRocketPins(on: mapView, wanted)
 
             if let landing {
                 let a = landingAnnotation
@@ -189,6 +283,35 @@ struct RocketMapView: UIViewRepresentable {
             }
         }
 
+        /// Add a pin for each rocket that joined, remove the pin of each one
+        /// that left, and move/retitle/restyle the rest in place.
+        private func syncRocketPins(on mapView: RocketMapSurface, _ wanted: [RocketMapPin]) {
+            let wantedKeys = Set(wanted.map(\.key))
+            for (key, a) in rocketAnnotations where !wantedKeys.contains(key) {
+                mapView.removeAnnotation(a)
+                rocketAnnotations[key] = nil
+            }
+            for pin in wanted {
+                if let a = rocketAnnotations[pin.key] {
+                    if !RocketMapView.sameCoordinate(a.coordinate, pin.coordinate) { a.coordinate = pin.coordinate }
+                    if a.title != pin.title { a.title = pin.title }
+                    if a.subtitle != pin.subtitle { a.subtitle = pin.subtitle }
+                    if a.focused != pin.focused {
+                        a.focused = pin.focused
+                        mapView.restyleRocketPin(a)
+                    }
+                } else {
+                    let a = RocketPinAnnotation()
+                    a.coordinate = pin.coordinate
+                    a.title = pin.title
+                    a.subtitle = pin.subtitle
+                    a.focused = pin.focused
+                    rocketAnnotations[pin.key] = a
+                    mapView.addAnnotation(a)
+                }
+            }
+        }
+
         /// Rebuild the data overlays only when their inputs change.  They
         /// have no callout to lose, but they were being torn down and
         /// re-added on the same 1 Hz tick — re-rendering a latched
@@ -196,7 +319,8 @@ struct RocketMapView: UIViewRepresentable {
         func syncDataOverlays(on mapView: RocketMapSurface,
                               landing: CLLocationCoordinate2D?,
                               uncertaintyRadiusM: Double,
-                              descentTrack: [CLLocationCoordinate2D]) {
+                              descentTrack: [CLLocationCoordinate2D],
+                              savedCircles: [CircleKey] = []) {
             let newCircle = landing.flatMap { c -> CircleKey? in
                 uncertaintyRadiusM > 0
                     ? CircleKey(lat: c.latitude, lon: c.longitude, radius: uncertaintyRadiusM)
@@ -204,11 +328,21 @@ struct RocketMapView: UIViewRepresentable {
             }
             let newTrack = descentTrack.count >= 2
                 ? descentTrack.map { [$0.latitude, $0.longitude] } : []
-            guard newCircle != circleKey || newTrack != trackKey else { return }
+            guard newCircle != circleKey || newTrack != trackKey
+                    || savedCircles != savedCircleKeys else { return }
             circleKey = newCircle
             trackKey = newTrack
+            savedCircleKeys = savedCircles
 
             mapView.removeOverlays(mapView.drawnOverlays.filter { !($0 is MKTileOverlay) })
+
+            // Saved landings' circles first, under the live prediction.
+            for k in savedCircles {
+                let c = MKCircle(center: CLLocationCoordinate2D(latitude: k.lat, longitude: k.lon),
+                                 radius: k.radius)
+                c.title = savedLandingCircleTitle
+                mapView.addOverlay(c)
+            }
 
             // Uncertainty circle (#191).  Added before the descent polyline
             // so the dashed track renders on top of the fill.
@@ -273,6 +407,21 @@ struct RocketMapView: UIViewRepresentable {
             // below would give the flyer's own position the red rocket pin,
             // i.e. two rockets on the map and no way to tell them apart.
             if annotation is MKUserLocation { return nil }
+            if let saved = annotation as? SavedLandingAnnotation {
+                let id = "SavedLandingPin"
+                var view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
+                    as? MKMarkerAnnotationView
+                if view == nil {
+                    view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id)
+                    view?.canShowCallout = true
+                } else {
+                    view?.annotation = annotation
+                }
+                view?.markerTintColor = UIColor(TRColor.savedLanding)
+                view?.glyphImage = UIImage(systemName: saved.predicted ? "flag.fill" : "mappin")
+                view?.displayPriority = .required
+                return view
+            }
             if annotation is PredictedLandingAnnotation {
                 let id = "PredictedLandingPin"
                 var view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
@@ -295,11 +444,12 @@ struct RocketMapView: UIViewRepresentable {
                 view = MKMarkerAnnotationView(
                     annotation: annotation, reuseIdentifier: identifier
                 )
-                view?.glyphImage = UIImage(systemName: "location.fill")
-                view?.markerTintColor = .systemRed
                 view?.canShowCallout = true
             } else {
                 view?.annotation = annotation
+            }
+            if let view, let pin = annotation as? RocketPinAnnotation {
+                RocketMapView.style(view, for: pin)
             }
             return view
         }
@@ -315,6 +465,13 @@ struct RocketMapView: UIViewRepresentable {
                 r.strokeColor = .systemGreen.withAlphaComponent(0.85)
                 r.lineWidth = 2.5
                 r.lineDashPattern = [6, 6]  // dashed = "this is a prediction"
+                return r
+            }
+            if let circle = overlay as? MKCircle, circle.title == savedLandingCircleTitle {
+                let r = MKCircleRenderer(circle: circle)
+                r.strokeColor = UIColor(TRColor.savedLanding).withAlphaComponent(0.7)
+                r.lineWidth = 1.5
+                r.fillColor = UIColor(TRColor.savedLanding).withAlphaComponent(0.10)
                 return r
             }
             if let circle = overlay as? MKCircle {
@@ -337,9 +494,17 @@ struct RocketMapView: UIViewRepresentable {
 struct MapView: View {
     @ObservedObject var device: BLEDevice
     @ObservedObject var locationManager: LocationManager
-    @EnvironmentObject var profileStore: RocketProfileStore
-
-    @StateObject private var landingPredictor = LandingPredictor()
+    /// The fleet's predictor (#1939).  This screen only reads it: the fleet
+    /// attaches it for the whole connected session, so leaving the map keeps
+    /// the prediction and the pad winds, and it predicts with the map closed.
+    @ObservedObject var landingPredictor: LandingPredictor
+    /// Source of the other rockets' pins. nil draws only `device`'s rocket.
+    var fleet: BLEFleet? = nil
+    /// The last three flights' landings, for the Saved Landings panel under
+    /// the map (`LandingLog`).
+    @ObservedObject var landingLog: LandingLog
+    @AppStorage("showSavedLandings") private var showSavedLandings = false
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var tileSource: TileSource = .appleHybrid
     // Only a placeholder until onAppear picks the rocket or the phone; it is
@@ -368,6 +533,21 @@ struct MapView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            mapLayer
+            SavedLandingsPanel(
+                landings: landingLog.landings,
+                isShown: $showSavedLandings,
+                userLocation: locationManager.userLocation,
+                system: unitSystem,
+                onSelect: centerOnSavedLanding)
+        }
+        .navigationTitle("Rocket Map")
+        .navigationBarTitleDisplayMode(.inline)
+        .brandedToolbar()
+    }
+
+    private var mapLayer: some View {
         ZStack(alignment: .topTrailing) {
             // TimelineView so the "last fix Ns ago" subtitle keeps ticking
             // even when telemetry has stopped arriving — without it the age
@@ -377,10 +557,15 @@ struct MapView: View {
                     tileSource: $tileSource,
                     rocketCoordinate: rocketCoordinate,
                     rocketSubtitle: markerSubtitle(now: context.date),
+                    rocketPins: rocketPins(now: context.date),
                     predictedLandingCoordinate: landingPredictor.prediction?.landing,
                     predictedLandingSubtitle: predictedSubtitle(now: context.date),
                     predictedDescentTrack: descentTrackCoords(),
                     predictedUncertaintyRadiusM: landingPredictor.prediction?.uncertaintyMeters ?? 0,
+                    savedLandingPins: showSavedLandings
+                        ? SavedLandingMapContent.pins(for: landingLog.landings, system: unitSystem) : [],
+                    savedLandingCircles: showSavedLandings
+                        ? SavedLandingMapContent.circles(for: landingLog.landings) : [],
                     region: $region,
                     followRocket: $followRocket
                 )
@@ -408,52 +593,16 @@ struct MapView: View {
             // The name carries the "(online)" marker too: this plate is the
             // one place the active basemap is always visible, so it is where
             // "this will go blank out of signal" belongs.
-            VStack(alignment: .leading, spacing: 1) {
-                Text(tileSource.pickerLabel)
-                    .font(.caption.bold())
-                if let attr = tileSource.attribution {
-                    Text(attr)
-                        .font(.system(size: 9))
-                        .foregroundColor(.secondary)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(.ultraThinMaterial)
-            .cornerRadius(8)
-            .shadow(radius: 2)
+            MapSourcePlate(tileSource: tileSource)
             .padding(.leading, 12)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
 
             // Floating control buttons
             VStack(spacing: 12) {
-                // Map source picker + offline downloads (shared with Drift Cast).
-                Menu {
-                    // A Picker (not Buttons) so the active row gets the
-                    // framework checkmark; rows carry the online/offline
-                    // marker, which is what makes "Manage offline maps…"
-                    // below read as the answer to it.
-                    Picker("Map source", selection: $tileSource) {
-                        ForEach(TileSource.allCases) { src in
-                            Label(src.pickerLabel, systemImage: src.symbol).tag(src)
-                        }
-                    }
-                    Divider()
-                    Button {
-                        showOfflineMaps = true
-                    } label: {
-                        Label("Manage offline maps…", systemImage: "arrow.down.circle")
-                    }
-                } label: {
-                    Image(systemName: "square.stack.3d.up")
-                        .font(.system(size: 20))
-                        .foregroundColor(.primary)
-                        .frame(width: 44, height: 44)
-                        .background(.ultraThinMaterial)
-                        .cornerRadius(10)
-                        .shadow(radius: 2)
-                }
+                // Map source picker + offline downloads (shared with Drift
+                // Cast and the Saved Landings screen).
+                MapSourceMenu(tileSource: $tileSource, showOfflineMaps: $showOfflineMaps)
 
                 // Re-center on rocket — and resume following it (#1068).
                 Button(action: {
@@ -472,9 +621,6 @@ struct MapView: View {
             .padding(.trailing, 12)
             .padding(.top, 12)
         }
-        .navigationTitle("Rocket Map")
-        .navigationBarTitleDisplayMode(.inline)
-        .brandedToolbar()
         .onChange(of: device.lastValidRocketFix) { _ in
             if !hasInitializedRegion {
                 centerOnRocket()
@@ -495,10 +641,6 @@ struct MapView: View {
         .onAppear {
             centerOnRocket()
             if rocketCoordinate == nil { centerOnPhone() }
-            landingPredictor.attach(device: device, profileStore: profileStore)
-        }
-        .onDisappear {
-            landingPredictor.detach()
         }
         .sheet(isPresented: $showOfflineMaps) {
             OfflineMapsView(suggestedCenter: region.center)
@@ -548,6 +690,16 @@ struct MapView: View {
         return pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
     }
 
+    /// A Saved Landings row: show that landing, and stop following the live
+    /// rocket so its next fix does not pan away (Recenter resumes).
+    private func centerOnSavedLanding(_ l: SavedLanding) {
+        guard let target = SavedLandingMapContent.walkTarget(l) else { return }
+        followRocket = false
+        hasInitializedRegion = true
+        region = MKCoordinateRegion(
+            center: target, span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005))
+    }
+
     private func centerOnRocket() {
         guard let coordinate = rocketCoordinate else { return }
         region = MKCoordinateRegion(
@@ -576,8 +728,37 @@ struct MapView: View {
     /// the fix so a stale marker can't be mistaken for a live one.
     private func markerSubtitle(now: Date) -> String? {
         guard let fix = device.lastValidRocketFix else { return nil }
+        return fixSubtitle(fix, now: now)
+    }
+
+    private func fixSubtitle(_ fix: LastValidRocketFix, now: Date) -> String {
         let age = max(0, Int(now.timeIntervalSince(fix.fixDate)))
         return "\(fix.numSats) sats • \(formatAge(age)) ago"
+    }
+
+    /// A pin for every rocket on the dashboard that has a latched fix, titled
+    /// with its name; the one this screen's link follows is highlighted.
+    /// Read from the fleet's fix cache, filtered to the dashboard's own keys —
+    /// the cache also holds entries recorded under network 0 before an
+    /// identity readback, which must not draw a second pin.
+    private func rocketPins(now: Date) -> [RocketMapPin]? {
+        guard let fleet else { return nil }
+        let focused: RocketKey? = device.isBaseStation
+            ? device.focusRocketID.map { RocketKey(networkID: device.networkID, rocketID: $0) }
+            : (device.rocketID > 0 ? RocketKey(networkID: device.networkID, rocketID: device.rocketID) : nil)
+        return Self.rocketPins(for: fleet.dashboardRockets, fixes: fleet.lastValidRocketFixes,
+                               focused: focused) { fixSubtitle($0, now: now) }
+    }
+
+    static func rocketPins(for subjects: [RocketSubject],
+                           fixes: [RocketKey: LastValidRocketFix],
+                           focused: RocketKey?,
+                           subtitle: (LastValidRocketFix) -> String?) -> [RocketMapPin] {
+        subjects.compactMap { subject in
+            guard let key = subject.key, let fix = fixes[key] else { return nil }
+            return RocketMapPin(key: key, coordinate: fix.coordinate, title: subject.name,
+                                subtitle: subtitle(fix), focused: key == focused)
+        }
     }
 
     /// Compact age string: bare seconds under a minute, M:SS or H:MM:SS

@@ -1,15 +1,18 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.AccelCalStatus
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.GuidanceSendFlow
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
+import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.PadCalState
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -23,6 +26,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import com.tinkerbug.tinkerrocket.protocol.ConfigIdentityMsg
 
@@ -44,6 +48,7 @@ class DeviceSessionTest {
         onRocketFix: ((TelemetryData, RocketKey) -> LastValidRocketFix?)? = null,
         fixLookup: ((RocketKey) -> LastValidRocketFix?)? = null,
         knownDevices: KnownDeviceStore? = null,
+        ionosphere: IonosphereSource? = null,
         configure: FakeFirmware.() -> Unit = {},
     ): Harness {
         val fw = FakeFirmware(backgroundScope).apply(configure)
@@ -58,6 +63,7 @@ class DeviceSessionTest {
             onIdentity = onIdentity,
             onRocketFix = onRocketFix,
             fixLookup = fixLookup,
+            ionosphere = ionosphere,
         )
         focusSeed?.let { session.seedFocusRocket(it) }
         session.start()
@@ -195,7 +201,8 @@ class DeviceSessionTest {
         runCurrent()
         val channels = List(4) { i ->
             com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
-                enabled = i == 1, mode = 1, value = 42f,
+                enabled = i == 1, mode = 1, value = 42f, maxTiltDeg = 10 + i,
+                maxTiltEverDeg = 50 + i, minHeightM = 20f + i, minClimbMps = 30f + i,
             )
         }
 
@@ -217,6 +224,120 @@ class DeviceSessionTest {
         assertTrue(cfg.pyro2Enabled)
         assertEquals(42f, cfg.pyro4TriggerValue)
         assertEquals(1, cfg.pyro3TriggerMode)
+        // And the ascent settings, cmd 34's tail.
+        assertEquals(
+            listOf(10, 11, 12, 13),
+            listOf(cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg),
+        )
+        assertEquals(
+            listOf(50, 51, 52, 53),
+            listOf(cfg.pyro1MaxTiltEverDeg, cfg.pyro2MaxTiltEverDeg, cfg.pyro3MaxTiltEverDeg, cfg.pyro4MaxTiltEverDeg),
+        )
+        assertEquals(
+            listOf(20f, 21f, 22f, 23f),
+            listOf(cfg.pyro1MinHeightM, cfg.pyro2MinHeightM, cfg.pyro3MinHeightM, cfg.pyro4MinHeightM),
+        )
+        assertEquals(
+            listOf(30f, 31f, 32f, 33f),
+            listOf(cfg.pyro1MinClimbMps, cfg.pyro2MinClimbMps, cfg.pyro3MinClimbMps, cfg.pyro4MinClimbMps),
+        )
+    }
+
+    /**
+     * The mirror holds delay until as cmd 34 carried it: the predicted tilt
+     * and max delay of an ascent channel with it on, and 0 and 0 for one with
+     * it off or in a recovery mode.
+     */
+    @Test
+    fun mirrorPyroConfig_holdsDelayUntilAsItWentOnTheWire() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"type":"config_pyro","p1e":true,"p1v":1.0}""")
+        runCurrent()
+        val channels = listOf(
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 3, 1.25f, 25, untilTiltOn = true, untilTiltDeg = 12, untilMaxDelayS = 15.5f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 2, 0.75f, 15, untilTiltOn = false, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 0, 2.5f, untilTiltOn = true, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(false, 1, 150f),
+        )
+        h.session.mirrorPyroConfig(channels)
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(
+            listOf<Int?>(12, 0, 0, 0),
+            listOf(cfg.pyro1UntilTiltDeg, cfg.pyro2UntilTiltDeg, cfg.pyro3UntilTiltDeg, cfg.pyro4UntilTiltDeg),
+        )
+        assertEquals(
+            listOf<Float?>(15.5f, 0f, 0f, 0f),
+            listOf(cfg.pyro1UntilMaxDelayS, cfg.pyro2UntilMaxDelayS, cfg.pyro3UntilMaxDelayS, cfg.pyro4UntilMaxDelayS),
+        )
+    }
+
+    /**
+     * FakeFirmware with [FakeFirmware.pyroConfigEcho] takes a cmd 34 and
+     * states it back as config_pyro + config_pyro_lim, delay until included;
+     * the session folds both, and the next connect's readback says the same.
+     */
+    @Test
+    fun cmd34_roundTripsThroughTheFakeRocketsReadback() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null; pyroConfigEcho = true }
+        runCurrent()
+        val channels = listOf(
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(true, 0, 2.5f),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(true, 1, 150f),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 3, 1.25f, 25, 60, 152.4f, 45.72f, untilTiltOn = true, untilTiltDeg = 10, untilMaxDelayS = 10f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 2, 0.75f, 15, 45, 30.5f, 20f, untilTiltOn = false, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+        )
+        h.session.sendCommandFrame(com.tinkerbug.tinkerrocket.protocol.Commands.pyroConfig(channels))
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(3, cfg.pyro3TriggerMode)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(152.4f, cfg.pyro3MinHeightM)
+        assertEquals(10, cfg.pyro3UntilTiltDeg)
+        assertEquals(10f, cfg.pyro3UntilMaxDelayS)
+        assertEquals(0, cfg.pyro4UntilTiltDeg)
+        assertEquals(0f, cfg.pyro4UntilMaxDelayS)
+        // Recovery channels carry none.
+        assertNull(cfg.pyro1UntilTiltDeg)
+        assertEquals(com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        // The fake now answers cmd 20 with the same.
+        val lim = assertNotNull(h.fw.configPyroLimJson)
+        assertTrue("\"p3ut\":10,\"p3um\":10.00" in lim, lim)
+        assertTrue("\"p4ut\":0,\"p4um\":0.00" in lim, lim)
+        assertFalse("p1ut" in lim || "p2ut" in lim, lim)
+        assertFalse(h.session.hasReceivedTelemetry.value)
+    }
+
+    /** config_pyro_lim folds into the readback after config_pyro, and is no telemetry. */
+    @Test
+    fun configPyroLim_foldsIntoTheReadback_notTelemetry() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson(
+            """{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"src":"fc","fnv":true}""",
+        )
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"type":"config_pyro_lim","p3te":60,"p3h":152.4,"p3c":45.7,"src":"fc"}""")
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(152.4f, cfg.pyro3MinHeightM)
+        assertEquals(45.7f, cfg.pyro3MinClimbMps)
+        assertEquals(com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        assertFalse(h.session.hasReceivedTelemetry.value)
     }
 
     /** #1231: the mirror yields to the flight computer's own echo. */
@@ -289,6 +410,25 @@ class DeviceSessionTest {
         runCurrent()
         assertEquals("fc99", h.session.identity.value.fcFirmwareVersion)
         assertEquals("abc1234+20260722-0900", h.session.identity.value.firmwareVersion)
+    }
+
+    @Test
+    fun fcIdentity_gnssReceiverIsSetClearedAndKept() = runTest {
+        // The V9 names the receiver it found; "" (GNSS-absent) clears it; an
+        // OC that predates the key leaves it as it was.
+        val h = startedSession {
+            fcIdentityJson = """{"type":"fc_identity","fc_fw":"fc99","fc_board":"V9","oc_board":"V9","fc_gnss":"mosaic-G5"}"""
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals("mosaic-G5", h.session.identity.value.fcGnss)
+        h.fw.emitTelemetryJson("""{"type":"fc_identity","fc_fw":"fc99","fc_board":"V9","oc_board":"V9"}""")
+        runCurrent()
+        assertEquals("mosaic-G5", h.session.identity.value.fcGnss)
+        h.fw.emitTelemetryJson("""{"type":"fc_identity","fc_fw":"fc99","fc_board":"V9","oc_board":"V9","fc_gnss":""}""")
+        runCurrent()
+        assertNull(h.session.identity.value.fcGnss)
+        assertEquals("V9", h.session.identity.value.fcBoardRev)
     }
 
     // ── imu_orient caching gate ──────────────────────────────────────────
@@ -994,6 +1134,75 @@ class DeviceSessionTest {
         assertFalse(h.session.isScanning.value)
     }
 
+    // ── Frequency Scan: apply the picked channel (cmd 10) ───────────────
+
+    /** A base station with its readback in and a rocket heard just now. */
+    private fun TestScope.liveBaseStation(): Harness {
+        // The identity readback is what makes a session a base station.
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson =
+                """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        return h
+    }
+
+    @Test
+    fun autoApplyFrequency_sendsOneCmd10_withThePickAndTheCurrentModulation() = runTest {
+        // iOS ScanChannelPickTests.test_apply_sends_one_cmd10_with_the_pick_and_the_current_modulation.
+        val h = liveBaseStation()
+        assertNull(h.session.loraApplyRefusal())
+        val before = h.fw.commandFrames.size
+        assertTrue(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        val sent = h.fw.commandFrames.drop(before)
+        assertEquals(1, sent.size)
+        // Default readback: BW250 SF8 CR5 17 dBm, all kept.
+        assertContentEquals(Commands.loraConfig(920.5f, 250f, 8, 5, 17), sent.single())
+        // "Sent", not "applied": the readback after the commit is the truth.
+        assertEquals(915.0f, h.session.rocketConfig.value?.loraFreqMHz)
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesAChannelThatLeavesTheBand() = runTest {
+        // The screen never offers these, but the base station does not
+        // range-check cmd 10, so the send path refuses them too.
+        val h = liveBaseStation()
+        val before = h.fw.commandFrames.size
+        for (f in listOf(902.0f, 927.9f, 928.0f, 868.0f, Float.NaN)) {
+            assertFalse(h.session.autoApplyFrequency(f), "$f")
+        }
+        runCurrent()
+        assertEquals(before, h.fw.commandFrames.size)
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesWhenNoRocketWasHeard() = runTest {
+        val h = liveBaseStation()
+        advanceTimeBy(LoraAutoApply.MAX_BEACON_AGE_MS + 1)
+        runCurrent()
+        // Ignore the connect-time traffic that lands while the clock runs.
+        val before = h.fw.commandFrames.count { it[0].toInt() == BleCommandId.LORA_CONFIG }
+        assertEquals(LoraApplyRefusal.NO_ROCKET_PRESENT, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        assertEquals(before, h.fw.commandFrames.count { it[0].toInt() == BleCommandId.LORA_CONFIG })
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesOnARocketLink() = runTest {
+        val h = startedSession(type = BleDeviceType.ROCKET)
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(LoraApplyRefusal.NOT_BASE_STATION, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        assertTrue(h.fw.commandFrames.none { it[0].toInt() == BleCommandId.LORA_CONFIG })
+    }
+
     // ── #435 guidance echo round-trip ────────────────────────────────────
 
     @Test
@@ -1126,6 +1335,72 @@ class DeviceSessionTest {
         assertNull(h.session.padCalStatus.value)
     }
 
+    // ── The broadcast ionosphere on its own (command 84) ─────────────────
+
+    /** A phone holding [held], whose network never answers. */
+    private fun TestScope.phone(held: Klobuchar?): IonosphereSource {
+        val cache = IonosphereCache(
+            java.io.File(java.nio.file.Files.createTempDirectory("iono").toFile(), "klobuchar.json"),
+        )
+        held?.let { cache.store(IonosphereCache.Entry(it, 1L)) }
+        return IonosphereSource(backgroundScope, cache, fetch = { null }, clock = { currentTime })
+    }
+
+    private val phoneSet = Klobuchar(listOf(21, 0, -2, 0, 60, -1, -4, 3), 17082)
+
+    private fun FakeFirmware.ionoSends() =
+        commandFrames.filter { (it[0].toInt() and 0xFF) == BleCommandId.IONO_SET }
+
+    /**
+     * A rocket whose 0xD0 status shows an older stored set gets the phone's,
+     * once on this connection: no screen, no calibration (iOS
+     * IonosphereOfferTests).
+     */
+    @Test
+    fun ionosphere_aRocketShowingAnOlderSetGetsThePhonesOnce() = runTest {
+        val h = startedSession(ionosphere = phone(phoneSet))
+        advanceTimeBy(1000)
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty(), "nothing before the rocket says what it holds")
+
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        runCurrent()
+        assertEquals(1, h.fw.ionoSends().size)
+        assertContentEquals(Commands.ionosphere(phoneSet), h.fw.ionoSends().single())
+
+        // The next frames, the stored day unchanged (a refusal, or firmware
+        // from before command 84): not sent again.
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        runCurrent()
+        assertEquals(1, h.fw.ionoSends().size)
+        assertTrue(
+            h.fw.commandFrames.none { (it[0].toInt() and 0xFF) == BleCommandId.PAD_CAL_RUN },
+            "and no calibration",
+        )
+    }
+
+    @Test
+    fun ionosphere_aRocketWithTheSameOrANewerSetGetsNothing() = runTest {
+        val h = startedSession(ionosphere = phone(phoneSet))
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17082))
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17090))
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty())
+    }
+
+    @Test
+    fun ionosphere_aPhoneWithNoSetSendsNothing() = runTest {
+        val h = startedSession(ionosphere = phone(null))
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 0))
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty())
+    }
+
     // ── #634 bulk delete ─────────────────────────────────────────────────
 
     @Test
@@ -1169,5 +1444,242 @@ class DeviceSessionTest {
             before,
             h.fw.commandFrames.count { it[0].toInt() == BleCommandId.FILE_DELETE },
         )
+    }
+
+    // ── #1629: the six-face accelerometer calibration ────────────────────
+
+    private fun Harness.sentSince(before: Int): List<Int> =
+        fw.commandFrames.drop(before).map { it[0].toInt() and 0xFF }
+
+    private val storedOffset = listOf(0.0412f, -0.0273f, 0.0156f)
+
+    /** A 0xD1 frame from a board holding [storedOffset], its last window in [state]. */
+    private fun FakeFirmware.accelFrame(
+        state: Int,
+        mean: List<Float> = listOf(0f, 0f, 9.81f),
+        n: Int = 2880,
+    ): ByteArray = accelCalStatusFrame(
+        flags = AccelCalStatus.FLAG_STORED or AccelCalStatus.FLAG_APPLIED,
+        faceState = state,
+        offset = storedOffset,
+        faceMean = mean,
+        faceSd = listOf(0.012f, 0.013f, 0.014f),
+        faceN = n,
+    )
+
+    @Test
+    fun accelCalStatus_keepsEveryFrame_andIsWipedOnDisconnect() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        assertNull(h.session.accelCalStatus.value)
+        val seen = mutableListOf<AccelCalStatus>()
+        backgroundScope.launch { h.session.accelCalFrames.collect { seen += it } }
+        runCurrent()
+
+        val frame = h.fw.accelFrame(state = 2)
+        h.fw.emitFileOpsFrame(frame)
+        h.fw.emitFileOpsFrame(frame)   // byte-identical, as two refusals or a read-back can be
+        runCurrent()
+        assertEquals(2, seen.size, "every frame, equal ones included")
+        val s = assertNotNull(h.session.accelCalStatus.value)
+        assertTrue(s.stored)
+        assertEquals(storedOffset, s.offset)
+
+        // One byte short: dropped, and not read as a file list either.
+        h.fw.emitFileOpsFrame(frame.copyOf(40))
+        runCurrent()
+        assertEquals(2, seen.size)
+        assertTrue(h.session.files.value.isEmpty())
+
+        h.fw.fireDisconnect()
+        runCurrent()
+        assertNull(h.session.accelCalStatus.value)
+    }
+
+    @Test
+    fun measureAccelFace_ignoresAStaleDoneUntilItsOwnMeasuring() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        var opened = 0
+        val before = h.fw.commandFrames.size
+        val run = async { h.session.measureAccelFace(onWindowOpen = { opened++ }) }
+        runCurrent()
+        assertEquals(listOf(BleCommandId.ACC_FACE_MEASURE), h.sentSince(before))
+        assertEquals(1, h.fw.commandFrames.last().size, "78 carries no payload")
+
+        // A late answer to an earlier 77 carries the previous window's DONE.
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 2, mean = listOf(0f, 0f, 9.81f)))
+        runCurrent()
+        assertFalse(run.isCompleted, "a DONE before this window's MEASURING is not this face")
+        assertEquals(0, opened)
+
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 1, mean = listOf(0f, 0f, 0f), n = 0))
+        runCurrent()
+        assertEquals(1, opened, "the hold-still clock starts at the MEASURING")
+        assertFalse(run.isCompleted)
+
+        advanceTimeBy(3_000)
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 2, mean = listOf(-9.79f, 0.1f, 0.05f)))
+        runCurrent()
+        val m = assertIs<AccelSixFace.Measurement.Finished>(run.await())
+        assertEquals(listOf(-9.79f, 0.1f, 0.05f), m.window.faceMean)
+        assertEquals(1, opened)
+        assertEquals(listOf(BleCommandId.ACC_FACE_MEASURE), h.sentSince(before), "one 78, nothing else")
+    }
+
+    @Test
+    fun measureAccelFace_aFailedWithNoSamplesInPlaceOfMeasuringIsARefusal() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        var opened = false
+        val run = async { h.session.measureAccelFace(onWindowOpen = { opened = true }) }
+        runCurrent()
+        advanceTimeBy(400)
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 3, mean = listOf(0f, 0f, 0f), n = 0))
+        runCurrent()
+        val r = assertIs<AccelSixFace.Measurement.Refused>(run.await())
+        assertEquals(0, r.status.faceN)
+        assertFalse(opened)
+    }
+
+    @Test
+    fun measureAccelFace_noAnswerTimesOut_andWithoutALinkSendsNothing() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        val run = async { h.session.measureAccelFace() }
+        runCurrent()
+        // The MEASURING alone does not settle it.
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 1, n = 0))
+        advanceTimeBy(AccelSixFace.FACE_TIMEOUT_MS - 1)
+        runCurrent()
+        assertFalse(run.isCompleted)
+        advanceTimeBy(1)
+        runCurrent()
+        assertSame(AccelSixFace.Measurement.NoAnswer, run.await())
+
+        h.fw.fireDisconnect()
+        runCurrent()
+        val before = h.fw.commandFrames.size
+        assertSame(AccelSixFace.Measurement.NotConnected, h.session.measureAccelFace())
+        runCurrent()
+        assertEquals(before, h.fw.commandFrames.size)
+    }
+
+    /**
+     * The script's write_offset: 76, its answer, and only then the 77 whose
+     * answer is the read-back.
+     */
+    @Test
+    fun applyAccelCal_waitsForTheAnswerThenReadsBack() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        val before = h.fw.commandFrames.size
+        val run = async { h.session.applyAccelCal(storedOffset[0], storedOffset[1], storedOffset[2]) }
+        runCurrent()
+        assertContentEquals(
+            Commands.accelCalApply(storedOffset[0], storedOffset[1], storedOffset[2]),
+            h.fw.commandFrames.last(),
+        )
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf(BleCommandId.ACC_CAL_APPLY), h.sentSince(before), "no read-back before the answer")
+
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 0))
+        runCurrent()
+        assertEquals(listOf(BleCommandId.ACC_CAL_APPLY, BleCommandId.ACC_CAL_READ), h.sentSince(before))
+        assertFalse(run.isCompleted)
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 0))   // byte-identical: the read-back
+        runCurrent()
+        val a = run.await()
+        assertNotNull(a.answer)
+        assertNotNull(a.readBack)
+        assertTrue(AccelSixFace.savedAsSent(storedOffset, a.final))
+    }
+
+    @Test
+    fun applyAccelCal_aWriteRefusedInFlightIsStillReadBack() = runTest {
+        // The flight computer answers nothing to a 76 it refuses in flight or
+        // after landing; the 77 goes after 8 s anyway, and shows what it kept.
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        val before = h.fw.commandFrames.size
+        val run = async { h.session.applyAccelCal(0f, 0f, 0f) }
+        runCurrent()
+        advanceTimeBy(AccelSixFace.APPLY_TIMEOUT_MS - 1)
+        runCurrent()
+        assertEquals(listOf(BleCommandId.ACC_CAL_APPLY), h.sentSince(before))
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(BleCommandId.ACC_CAL_APPLY, BleCommandId.ACC_CAL_READ), h.sentSince(before))
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 0))
+        runCurrent()
+        val a = run.await()
+        assertNull(a.answer)
+        assertFalse(AccelSixFace.cleared(a.final), "the stored offset is still there")
+    }
+
+    /**
+     * The rocket's own link: telemetry without "imo", the mounting in the
+     * "imu_orient" message.  The live face follows the message's code, and
+     * waits once the link is gone (the telemetry mirror outlives it).
+     */
+    @Test
+    fun accelLiveFace_onADirectLink_followsTheImuOrientMessage_andWaitsOffline() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        assertSame(AccelSixFace.LiveFace.Waiting, h.session.accelLiveFace.first())
+
+        // +Z toward the nose, the pad auto-detect's snap; gravity along the nose.
+        h.fw.emitTelemetryJson("""{"type":"imu_orient","code":16,"mode":2,"name":"+Z","set":255}""")
+        h.fw.emitTelemetryJson("""{"st":"READY","fs":16,"lx":9.8,"ly":0.0,"lz":0.0}""")
+        runCurrent()
+        assertEquals(16, h.session.imuOrientationCode.value)
+        val on = assertIs<AccelSixFace.LiveFace.On>(h.session.accelLiveFace.first())
+        assertEquals(AccelSixFace.Face.Z_UP, on.face)
+
+        // Re-racked to the identity: the same board face now reads along rocket +Z.
+        h.fw.emitTelemetryJson("""{"type":"imu_orient","code":0,"mode":2,"name":"+X","set":255}""")
+        h.fw.emitTelemetryJson("""{"st":"READY","fs":16,"lx":0.0,"ly":0.0,"lz":9.8}""")
+        runCurrent()
+        assertEquals(AccelSixFace.Face.Z_UP, h.session.accelLiveFace.first().face)
+
+        // Auto-exact (mode 3), as the user's Beetle reports a face a few
+        // degrees off square: the face from the code, no tilt.
+        h.fw.emitTelemetryJson("""{"type":"imu_orient","code":16,"mode":3,"name":"+Z","set":255}""")
+        h.fw.emitTelemetryJson("""{"st":"READY","fs":16,"lx":9.8,"ly":0.0,"lz":0.0}""")
+        runCurrent()
+        assertEquals(AccelSixFace.LiveFace.OnNoTilt(AccelSixFace.Face.Z_UP), h.session.accelLiveFace.first())
+
+        h.fw.fireDisconnect()
+        runCurrent()
+        assertNull(h.session.imuOrientationCode.value)
+        assertSame(AccelSixFace.LiveFace.Waiting, h.session.accelLiveFace.first())
+    }
+
+    @Test
+    fun readAccelCal_isTheNextFrame_orNullWhenNothingAnswers() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        val run = async { h.session.readAccelCal() }
+        runCurrent()
+        assertContentEquals(byteArrayOf(BleCommandId.ACC_CAL_READ.toByte()), h.fw.commandFrames.last())
+        h.fw.emitFileOpsFrame(h.fw.accelFrame(state = 0))
+        runCurrent()
+        assertEquals(storedOffset, run.await()?.offset)
+
+        // Firmware older than the calibration never answers.
+        val silent = async { h.session.readAccelCal() }
+        runCurrent()
+        advanceTimeBy(AccelSixFace.READ_TIMEOUT_MS)
+        runCurrent()
+        assertNull(silent.await())
     }
 }

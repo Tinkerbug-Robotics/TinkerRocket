@@ -168,7 +168,7 @@ struct MagCalView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Magnetometer Hard-Iron Calibration")
                         .font(.headline)
-                    Text("Solves for the fixed magnetic offset on the rocket PCB so the magnetometer reads true Earth field. Run this once per board (or after any hardware change near the mag chip).")
+                    Text("Removes the board's fixed magnetic offset so the magnetometer reads Earth's field. Run once per board, and again after hardware changes near the magnetometer.")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
@@ -177,9 +177,9 @@ struct MagCalView: View {
 
             Section(header: Text("How it works")) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Hold the rocket clear of laptops, phones, tools, and steel surfaces.", systemImage: "1.circle.fill")
-                    Label("Tap Start — you'll see a translucent sphere of red cells with a red ball inside, like iOS's own compass calibration.  The ball shows the direction gravity is pulling through the rocket.", systemImage: "2.circle.fill")
-                    Label("Tilt the rocket to roll the ball into each red cell. Hold each cell for a moment to fill it. Tap Compute Fit once you've cleared most of the sphere.", systemImage: "3.circle.fill")
+                    Label("Hold the rocket away from laptops, phones, tools, and steel.", systemImage: "1.circle.fill")
+                    Label("Tap Start. A sphere of red cells appears; the ball inside shows which way gravity points.", systemImage: "2.circle.fill")
+                    Label("Tilt the rocket to roll the ball into each red cell, holding a moment to fill it. Tap Compute Fit when most cells are green.", systemImage: "3.circle.fill")
                 }
                 .font(.subheadline)
             }
@@ -188,7 +188,7 @@ struct MagCalView: View {
             // after Cancel doesn't look like a no-op.
             if status?.subType == .aborted {
                 Section {
-                    Label("Previous run cancelled.", systemImage: "info.circle")
+                    Label("Previous run canceled.", systemImage: "info.circle")
                         .foregroundColor(.secondary)
                 }
             }
@@ -205,7 +205,7 @@ struct MagCalView: View {
                 }
             }
 
-            Section(footer: Text("For the calibration to match what the flight computer sees, ensure the rocket is in the flight configuration before calibration.")) {
+            Section(footer: Text("Calibrate with the rocket assembled as it will fly.")) {
                 // Start button — greyed out when the rocket isn't in a
                 // valid state (in-flight, or telemetry not connected /
                 // powered).  No explanatory text below; the visual state
@@ -305,10 +305,10 @@ struct MagCalView: View {
                 let coverageMet = s.coverageBins >= MagCalConstants.minCoverageBins
                 let canFit = hasSamples && coverageMet
                 Section(footer: Text(canFit
-                    ? "Ready to fit. Keep rotating to cover any remaining cells, or tap Compute Fit when you're satisfied."
+                    ? "Ready. Keep rotating to fill more cells, or tap Compute Fit."
                     : !hasSamples
-                        ? "Collecting samples — keep rotating. Need at least \(MagCalConstants.minSamples)."
-                        : "Need at least \(MagCalConstants.minCoverageBins) of 32 cells covered before the fit can run.")) {
+                        ? "Keep rotating: need at least \(MagCalConstants.minSamples) samples."
+                        : "Keep rotating: need at least \(MagCalConstants.minCoverageBins) of 32 cells.")) {
                     Button {
                         device.sendMagCalComputeFit()
                     } label: {
@@ -382,7 +382,7 @@ struct MagCalView: View {
                             .font(.system(.body, design: .monospaced))
                     }
                     if chipLimitConcern {
-                        Text("Bias is approaching the chip's ±4915 µT OFFSET-register range — the chip may not be able to fully subtract this. Try re-calibrating; if it persists, the board may have unusual magnetics.")
+                        Text("Offset is near the chip's ±4915 µT limit and may not fully cancel. Recalibrate; if it persists, the board may have unusual magnetics.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -410,13 +410,13 @@ struct MagCalView: View {
                             .foregroundColor(.secondary)
                             .font(.system(.body, design: .monospaced))
                     }
-                    Text("\(String(format: "%.4g", s.utPerLsb)) µT per LSB. The chip subtracts these from every sample once accepted.")
+                    Text("\(String(format: "%.4g", s.utPerLsb)) µT per LSB. Subtracted from every sample once accepted.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
 
                 if s.rejectCode == .ok {
-                    Section(footer: Text("Verify is the recommended path — it programs the offset into the chip and lets you confirm with a live |B| readout. Save and apply skips verification and writes the cal to flight-computer memory immediately.")) {
+                    Section(footer: Text("Verify (recommended) loads the offset and checks it with a live |B| readout. Save and apply saves it now, unchecked.")) {
                         Button {
                             device.sendMagCalAccept()
                         } label: {
@@ -493,7 +493,7 @@ struct MagCalView: View {
                             .foregroundColor(allGood ? .green : .blue)
                         Text("Verifying calibration")
                             .font(.headline)
-                        Text("Slowly rotate the rocket through every orientation — nose up, nose down, sides, and corners. Watch the live |B| stay between 20 and 70 µT with a tight spread. Tap Done when you've covered enough orientations.")
+                        Text("Slowly rotate the rocket through every orientation: nose up, nose down, sides, and corners. |B| should stay between 20 and 70 µT with a tight spread.")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -502,7 +502,7 @@ struct MagCalView: View {
                     .padding(.vertical, 12)
                 }
                 Section(header: Text("Live |B|"),
-                        footer: Text("Min and max are tracked from the moment Verify started (or the last Retry). The fit passes when all rows below are green.")) {
+                        footer: Text("Min and max since Verify started or the last Retry. The fit passes when every row is green.")) {
                     HStack {
                         Text("Current")
                         Spacer()
@@ -551,9 +551,10 @@ struct MagCalView: View {
                             .foregroundColor(samplesMet ? .green : .secondary)
                     }
                 }
-                verifyButtonsSection(allGood: allGood)
+                verifyButtonsSection(save: MagCalVerifySave(enoughPoints: coverageMet && samplesMet,
+                                                            allGood: allGood))
                 Section(header: Text("What this does")) {
-                    Text("The fit's offset was just programmed into the magnetometer chip. The chip is now subtracting it from every raw sample, which should leave just Earth's magnetic field (~25–65 µT depending on latitude) regardless of which way the rocket is pointed.\n\nVerification confirms that's actually happening: as you rotate, the corrected |B| should stay roughly constant and inside Earth's band. If it wanders out of band or swings widely, the cal absorbed too much (or too little) and likely shouldn't be saved.\n\nAccept and Save commits the cal to flight-computer memory; Retry verification clears the min/max if you want to start fresh without redoing the whole tumble; Re-run calibration throws the proposed fit out and goes back to sampling; Abort restores the previously-saved cal.")
+                    Text("The new offset is loaded into the magnetometer, so |B| should read Earth's field (about 25–65 µT, by latitude) whichever way the rocket points. If it leaves that band or swings widely, don't save it.\n\nSave stores the calibration. Retry verification clears min and max. Re-run calibration discards this fit and samples again. Abort restores the previous calibration.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -566,31 +567,29 @@ struct MagCalView: View {
     /// ViewBuilder in verifyingSection from blowing past the type-checker's
     /// expression complexity budget.
     @ViewBuilder
-    private func verifyButtonsSection(allGood: Bool) -> some View {
-        Section(footer: Text(allGood
-            ? "All checks green — tap Accept and Save to commit the cal to flight-computer memory."
-            : "Keep rotating until every row above is green. You can still Accept and Save if you want — the gate readouts are advisory, not blocking.")) {
-            // Primary action — Accept and Save.  Always tappable; copy
-            // and colour change with gate state.  iOS dispatches either
-            // VERIFY_DONE (firmware re-checks gates, with the same data
-            // so always passes when iOS sees green) or FORCE_APPLY
-            // (firmware skips gate check).
+    private func verifyButtonsSection(save: MagCalVerifySave) -> some View {
+        Section(footer: Text(save.footer)) {
+            // Primary action.  Always tappable: dark blue "Save" once the
+            // rotation has its points, orange "Save anyway" before.  iOS
+            // dispatches either VERIFY_DONE (firmware re-checks gates, with
+            // the same data so always passes when iOS sees green) or
+            // FORCE_APPLY (firmware skips gate check).
             Button {
-                if allGood {
+                if save.allGood {
                     device.sendMagCalVerifyDone()
                 } else {
                     device.sendMagCalForceApply()
                 }
             } label: {
                 HStack {
-                    Image(systemName: allGood ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    Text(allGood ? "Accept and Save" : "Save anyway")
+                    Image(systemName: save.enoughPoints ? "square.and.arrow.down" : "exclamationmark.circle.fill")
+                    Text(save.label)
                         .fontWeight(.semibold)
                     Spacer()
                 }
                 .foregroundColor(.white)
             }
-            .listRowBackground(allGood ? Color.green : Color.orange)
+            .listRowBackground(save.enoughPoints ? TRColor.nextStep : Color.orange)
 
             // Clear iOS + FC verify accumulators; stay in VERIFYING so
             // the proposed cal stays programmed on the chip and the
@@ -648,7 +647,7 @@ struct MagCalView: View {
                         Text("Saved")
                             .font(.title2)
                             .fontWeight(.semibold)
-                        Text(String(format: "Calibration written to flight-computer memory.\nEarth field locked at %.1f µT, residual %.1f µT.",
+                        Text(String(format: "Calibration saved to the flight computer.\nEarth field %.1f µT, residual %.1f µT.",
                                     s.fieldR_uT, s.residualUT))
                             .font(.subheadline)
                             .foregroundColor(.secondary)

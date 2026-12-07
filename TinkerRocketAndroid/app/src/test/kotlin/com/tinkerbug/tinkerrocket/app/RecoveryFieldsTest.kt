@@ -1,0 +1,91 @@
+package com.tinkerbug.tinkerrocket.app
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.session.Rocket
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+/**
+ * The rocket's Recovery fields (docs/plans/rockets-and-devices.md, "Rocket
+ * page and board settings"): Apogee, Drogue Rate, Main Deploy, Main Rate —
+ * no drogue deploy (drogues open at apogee) and no Drag k (the live coast
+ * uses a fixed k).  Drift Prediction's Rocket card shows the same fields.
+ */
+@RunWith(AndroidJUnit4::class)
+class RecoveryFieldsTest {
+
+    @get:Rule val compose = createComposeRule()
+
+    private var rocket by mutableStateOf(Rocket.makeDefault("Atlas", nowMs = 0).copy(apogeeAglFt = 2950.0))
+
+    private fun show() {
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                RocketRecoveryFields(rocket) { mutate -> rocket = mutate(rocket) }
+            }
+        }
+    }
+
+    private fun top(text: String): Float =
+        compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+
+    private fun left(text: String): Float =
+        compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+
+    private fun count(text: String) =
+        compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().size
+
+    @Test
+    fun theFields_followTheSpecsOrder() {
+        show()
+        val order = listOf("Apogee ft AGL", "Drogue ft/s", "Main deploy ft AGL").map(::top)
+        assertTrue("each on its own line, in order", order.zipWithNext().all { (a, b) -> a < b })
+        // Main Deploy, then Main Rate, on one line.
+        assertEquals(top("Main deploy ft AGL"), top("Main ft/s"), 1f)
+        assertTrue(left("Main deploy ft AGL") < left("Main ft/s"))
+        compose.onNodeWithText("2950").fetchSemanticsNode()
+    }
+
+    @Test
+    fun noDrogueDeploy_andNoDragK() {
+        show()
+        for (label in listOf("Apogee ft AGL", "Drogue ft/s", "Main deploy ft AGL", "Main ft/s")) {
+            assertEquals(label, 1, count(label))
+        }
+        assertEquals(0, count("Drogue deploy ft AGL"))
+        assertEquals(0, count("Drogue at Apogee"))
+        assertEquals(0, count("Drag k 1/m"))
+        assertEquals(0, compose.onAllNodes(isToggleable()).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun theLandingCardLabels() {
+        assertEquals("2026-11-28 15:00 UTC", forecastHourLabel("2026-11-28T15:00Z"))
+        assertEquals("", forecastHourLabel(""))
+        assertEquals("2:35 (155 s)", descentTimeLabel(155.4))
+        assertEquals("0:00 (0 s)", descentTimeLabel(-3.0))
+        // The next whole hour, in the phone's zone.
+        val zone = ZoneId.of("America/Denver")
+        val now = ZonedDateTime.of(2026, 11, 27, 14, 37, 12, 0, zone).toInstant().toEpochMilli()
+        val next = ZonedDateTime.of(2026, 11, 27, 15, 0, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(next, nextWholeHourMs(now, zone))
+        val onTheHour = ZonedDateTime.of(2026, 11, 27, 15, 0, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(onTheHour + 3_600_000L, nextWholeHourMs(onTheHour, zone))
+    }
+}

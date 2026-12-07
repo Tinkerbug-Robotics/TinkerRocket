@@ -35,6 +35,7 @@ struct board_pins
     // --- Storage: external SPI NAND (FORESEE F35SQB004G) ---
     static constexpr bool HAS_SDMMC    = false;
     static constexpr bool HAS_EXT_NAND = true;
+    static constexpr bool HAS_EXT_NOR  = false;  // a SPI NOR log flash: the Tinker-Base V2 only
     static constexpr int FLASH_SCK  = 4;   // M_SCK
     static constexpr int FLASH_MOSI = 5;   // M_MOSI
     static constexpr int FLASH_CS   = 6;   // M_FLASH_CS
@@ -54,6 +55,9 @@ struct board_pins
     static constexpr bool EXPECT_MAX17303 = false;
     // #835 item 2: this board HAS a gauge; board_v3 does not.
     static constexpr bool HAS_FUEL_GAUGE = true;
+    // No INA230 on the cell; the Tinker-Base V2 (board_v5.h) is the one board
+    // that has it.
+    static constexpr bool HAS_CELL_INA230 = false;
 
     // #835 item 2: no own-battery divider on this board — the gauge reads the
     // cell directly. Declared so the shared ADC path in main.cpp compiles on

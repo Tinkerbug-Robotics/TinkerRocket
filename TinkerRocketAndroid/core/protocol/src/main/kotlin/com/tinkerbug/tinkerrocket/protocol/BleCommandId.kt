@@ -59,7 +59,7 @@ public object BleCommandId {
     public const val ROLL_CTRL_CONFIG: Int = 31    // RollControlConfigData 20 B
     public const val GUIDANCE_ENABLE: Int = 32     // [bool]
     public const val CAMERA_CONFIG: Int = 33       // CameraConfigData 1 B
-    public const val PYRO_CONFIG: Int = 34         // PyroConfigData 24 B
+    public const val PYRO_CONFIG: Int = 34         // PyroConfigFrame 76 B (24 B PyroConfigData + 4 u8 tilts when it fires + 4 u8 since launch + 4 f32 min heights + 4 f32 min climbs + 4 u8 predicted tilts + 4 u16 max delays, ms)
     public const val PYRO_CONT_TEST: Int = 35      // [ch]
     public const val PYRO_FIRE_TEST: Int = 36      // [ch]
     public const val SET_NAME: Int = 40            // utf8, firmware rejects > 20 B
@@ -92,7 +92,7 @@ public object BleCommandId {
     public const val SENSOR_CAL_APPLY_OC: Int = 62 // SensorCalApplyData 18 B
     public const val SENSOR_CAL_READ_OC: Int = 63
     public const val IMU_ORIENT: Int = 64          // [0xFF auto | code 0..23]
-    public const val GUIDANCE_CONFIG: Int = 65     // GuidanceConfigData 45 B — first 36 FROZEN (#534)
+    public const val GUIDANCE_CONFIG: Int = 65     // GuidanceConfigFrame 53 B — first 36 FROZEN (#534)
     public const val FIN_CONFIG: Int = 66          // FinConfigData 18 B
     public const val IMU_RATE: Int = 67            // [rate_hz u16] 960/1920/3840
     // "LoRa off" — [bool] 1 = hold radio silence.  Rocket link only: the BS
@@ -133,10 +133,93 @@ public object BleCommandId {
      * broadcast ionosphere the app read from the day's navigation file, and
      * that file's date ([Klobuchar]); all zero when the app has none, and the
      * rocket then keeps any set it stored. The flight computer runs the same
-     * gyro/accel window as [SENSOR_CAL_RUN], stores the ionosphere for the
-     * raw-GNSS filter and restarts its pad survey; progress comes back as
+     * gyro/accel window as [SENSOR_CAL_RUN] and stores the ionosphere for the
+     * raw-GNSS filter (its pad survey is a rolling window, not restarted);
+     * progress comes back as
      * 0xD0 file-ops frames. Firmware that predates it ignores it, which is
      * why 21 stays.
      */
     public const val PAD_CAL_RUN: Int = 75
+
+    // #1629: the low-g accelerometer's six-face hand calibration
+    // (tools/accel_cal_six_face.py is the reference flow).  The offset is a
+    // property of the flight computer board, kept in its NVS: only the
+    // calibration screen writes it — never a profile push, never the
+    // connect-time sync.  Every answer is a 0xD1 file-ops frame
+    // ([AccelCalStatus]).
+
+    /**
+     * `[offset_x f32][offset_y f32][offset_z f32]` (AccelCalApplyData 12 B),
+     * board frame, m/s²: store and apply; all zero clears it.  Refused past
+     * 1.0 m/s² on any axis (answered with what it kept) and in flight or
+     * after landing (not answered at all), so the read-back (77) is what
+     * tells.
+     */
+    public const val ACC_CAL_APPLY: Int = 76
+
+    /** No payload: answered with one 0xD1 frame (the stored offset, the last face window). */
+    public const val ACC_CAL_READ: Int = 77
+
+    /**
+     * No payload: average the low-g accelerometer over one 3 s face window.
+     * A MEASURING 0xD1 frame comes back at once, then DONE or FAILED; a
+     * refusal (in flight, after landing, in a sim) is a FAILED frame with no
+     * samples and no MEASURING before it.
+     */
+    public const val ACC_FACE_MEASURE: Int = 78
+
+    /**
+     * GNSS log: `[setting u8]` — 0 detailed (all of a Septentrio mosaic-G5's
+     * data in the log, the IMU at most 4k), 1 reduced (its position at 20 Hz
+     * and raw measurements once a second, the 8k rates open). The out
+     * computer relays it to the flight computer, which keeps it in its NVS,
+     * reports it as the config readback's `glog`, and moves `irmax` with it.
+     * Firmware that predates it ignores it.
+     */
+    public const val GNSS_LOG: Int = 79
+
+    /**
+     * #1629, the high-g: HighGCalApplyData 49 B, `[op u8][matrix f32 ×9]
+     * [bias f32 ×3]` ([HighGCalApply]) — the high-g accelerometer's six-face
+     * alignment to the low-g, M row-major and b in m/s², board frame.  op 1
+     * stores and applies them; op 0 clears M back to identity and keeps b.
+     * Answered, like 76, with a 0xD1 frame that now carries the high-g, and
+     * read back with 77.  Refused past HG_CAL_* and in flight; an older
+     * flight or out computer does not answer it at all.
+     */
+    public const val HG_CAL_APPLY: Int = 80
+
+    /**
+     * GNSS antenna offset: `[known u8][x_mm i16][y_mm i16][z_mm i16]` (7 B,
+     * little-endian) — from the flight computer's IMU to the GNSS antenna's
+     * phase center along the board's own axes (+X forward, +Y left, +Z up out
+     * of the component side), or unknown (known 0, then all zeros). The
+     * flight computer refuses a component outside -2000..2000 mm, keeps the
+     * rest in its NVS, rotates it into the rocket frame with its own mounting
+     * setting, and reports it as the config readback's `antk`/`antx`/`anty`/
+     * `antz`. Only the raw-GNSS navigation filter uses it (a mosaic-G5, a
+     * PX1105R / PX100 or the GNSS board). Firmware that predates it ignores it.
+     */
+    public const val ANTENNA_OFFSET: Int = 81
+
+    /**
+     * The gnss-sdr-dev board's IMU mounting: SdrAlignCmdData 2 B, `[op u8]
+     * [id u8]` ([SdrAlignCommand]: 1 save, 2 clear, 3 restart, 4 report; the
+     * app's id). The flight computer sends it to the board until the board
+     * echoes it and answers with 0xD2 frames ([SdrAlignStatus]) carrying the
+     * id; it refuses in flight, after a flight, during a magnetometer
+     * calibration and with no board on J1.
+     */
+    public const val SDR_ALIGN: Int = 83
+
+    /**
+     * The broadcast ionosphere on its own: PadCalConfigData 10 B,
+     * `[iono i8 ×8][gps_day u16]`, laid out as [PAD_CAL_RUN] carries it.
+     * [DeviceSession] sends it when a rocket's 0xD0 status shows an older
+     * stored set than the phone holds, once per connection; the flight
+     * computer stores it on the ground when it is newer than its own, and
+     * runs no calibration and leaves the pad survey alone. Firmware that
+     * predates it ignores it, which is why [PAD_CAL_RUN] still carries a set.
+     */
+    public const val IONO_SET: Int = 84
 }

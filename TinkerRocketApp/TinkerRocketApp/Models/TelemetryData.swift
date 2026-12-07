@@ -59,6 +59,10 @@ struct TelemetryData: Codable {
     /// one (Eagle Claw flew at 0 m on 14+ satellites).
     var gnss_h_acc_m: Int? = nil      // "hacc"
     var state: String = "UNKNOWN"     // Rocket state
+    /// #1766: "st" was in the frame. Absent, "UNKNOWN" means no state yet;
+    /// present, it is the firmware not naming the state (a newer FC's state
+    /// through an older OC or base station, a corrupt byte).
+    var state_received: Bool = false
     var active_file: String = ""
     var rx_kbs: Float?                // I2C RX rate kB/s
     var wr_kbs: Float?                // Flash write rate kB/s
@@ -209,6 +213,11 @@ struct TelemetryData: Codable {
     // Source rocket identity (base station relay only, nil for direct BLE)
     var source_rocket_id: Int?        // rocket_id from LoRa header
     var source_unit_name: String?     // rocket unit name from LoRa beacon
+    /// Base station: two rockets appear to share this rocket ID ("dup", 1 =
+    /// suspected; omitted when clear). Any nonzero value counts — it gates
+    /// pyro commands, so an unexpected value fails toward blocking.
+    var duplicate_id: Int?
+    var duplicateIDSuspected: Bool { (duplicate_id ?? 0) != 0 }
 
     // Telemetry freshness status (#95).  Sent by the BS in periodic-push
     // payloads; absent from RX-path payloads (which are always live).  iOS
@@ -282,6 +291,67 @@ struct TelemetryData: Codable {
     // the app on both the direct-BLE and base-station-relay paths.
     var gnssAbsentMode: Bool { shState(22) == .bad }
 
+    // The GNSS board's own IMU ("gi"): whether that board's tracking loops are
+    // using its IMU.  A plain integer with the SensorHealth values (0 not
+    // applicable, 1 OK, 2 degraded, 3 bad), NOT part of the "h" bitfield.  The
+    // out computer sends it while the flight computer reports it, and a base
+    // station relays it from the LoRa slow frame, so on a base-station link it
+    // updates every 3 s.  It is absent from older firmware and from a v5 rocket
+    // or base station, so nil means "not applicable", never "fine".  Advisory
+    // only, like Mag.
+    var gnss_imu_state: Int?
+    var gnssImuHealth: SensorHealth {
+        gnss_imu_state.flatMap(SensorHealth.init(rawValue:)) ?? .na
+    }
+    /// One plain sentence on what the GNSS IMU dot means, or nil when the row
+    /// is hidden.  Read out by VoiceOver as the dot's hint.  Android twin:
+    /// `gnssImuHealthDetail(SensorHealth)`.
+    static func gnssImuHealthDetail(_ state: SensorHealth) -> String? {
+        switch state {
+        case .ok:
+            return "The GNSS board's IMU is fully aiding its tracking loops."
+        case .degraded:
+            return "The GNSS board's IMU is not fully aiding: it aids the vertical only"
+                + " until it knows its heading (the six-face calibration with the GNSS board"
+                + " on J1 gives it one; run it again if the board was moved), or its IMU is off in the board's settings."
+        case .bad:
+            return "The GNSS board stopped using its IMU: its at-rest check failed"
+                + " or its samples stopped."
+        case .na:
+            return nil
+        }
+    }
+
+    // #1755: on AUTO board-to-rocket mounting, whether a still moment on the
+    // pad confirmed the frame lately ("mo"): the flight computer flies the
+    // frame its last still pad window found, and a board snapped on a prep
+    // table, then racked on a rail swaying too much to finish one, flies the
+    // table's.  A plain integer with the SensorHealth values (0 not
+    // applicable, 1 OK: a window in the last 30 s, 2 degraded: none), NOT part
+    // of the "h" bitfield.  0 or absent on a manual mounting code, off the pad
+    // (anything but READY and PRELAUNCH), from older firmware on either board,
+    // and from an older base station, so nil means "not applicable", never
+    // "fine".  On a base-station link it updates every 3 s.  Degraded holds
+    // "Ready to fly" to amber, never red (flightReadiness).
+    var mount_state: Int?
+    var mountHealth: SensorHealth {
+        mount_state.flatMap(SensorHealth.init(rawValue:)) ?? .na
+    }
+    /// One plain sentence on what the Mounting dot means, or nil when the row
+    /// is hidden.  Read out by VoiceOver as the dot's hint.  Android twin:
+    /// `mountHealthDetail(SensorHealth)`.
+    static func mountHealthDetail(_ state: SensorHealth) -> String? {
+        switch state {
+        case .ok:
+            return "The board found which way its nose points from a still moment on the pad in the last 30 s."
+        case .degraded, .bad:
+            return "The AUTO mounting has not been confirmed by a still moment on the pad in the last 30 s:"
+                + " let the rocket sit still on the rail, or set a manual mounting code."
+        case .na:
+            return nil
+        }
+    }
+
     // #1166: the out computer's verdict on the hold-up supercap ("hu").
     enum HoldupState: Int { case charging = 1, charged = 2, notCharging = 3, noReading = 4, notFitted = 5 }
     var holdupState: HoldupState? { holdup_state.flatMap(HoldupState.init(rawValue:)) }
@@ -338,20 +408,24 @@ struct TelemetryData: Codable {
             head += a >= 40.9 ? " — pack ≥ 40.9 A (clipped)"
                               : String(format: " — pack %.1f A", a)
         }
-        return head + ", arm consent dropped 250 ms. Shorted e-match or harness:"
-            + " that channel likely did not fire. Inspect before flying."
+        return head + ". A shorted e-match or harness likely kept that channel from firing."
+            + " Inspect before flying."
     }
 
     /// #1553: the live pyro config can fire more channels at once than the
     /// 30 A trip covers (2), so a clean multi-channel event could trip and
     /// lose those pulses.  ~9.6 A per e-match plus ~5 A of board.  Advisory
-    /// only — the fix is to stagger the triggers.  Android twin:
-    /// `pyroOverlapAdvisoryText(Int?)`.
+    /// only — the fix is to stagger deployment triggers; an air start is never
+    /// staggered (owner rule 2026-12-02), so there the fix is two igniters at
+    /// most.  Firmware from 2026-12-02 on fires deployment channels one at a
+    /// time and an air start's together, and never sends "pfo", so this shows
+    /// only for older firmware.  Android twin: `pyroOverlapAdvisoryText(Int?)`.
     var pyroOverlapAdvisoryText: String? {
         guard let n = pyro_overlap, n > 2 else { return nil }
         let amps = Int((Double(n) * 9.6 + 5).rounded())
-        return "Pyro config fires \(n) channels at once (~\(amps) A) — over the"
-            + " 30 A fault trip, which would cut them mid-pulse. Stagger the triggers."
+        return "\(n) pyro channels fire at once (~\(amps) A), over the 30 A fault trip,"
+            + " so some may not fire. Stagger deployment triggers."
+            + " Never stagger an air start: light no more than two igniters at once."
     }
     func pyroHealth(channel: Int) -> SensorHealth {   // channel 1...4; .na = not configured
         guard (1...4).contains(channel) else { return .na }
@@ -376,7 +450,11 @@ struct TelemetryData: Codable {
 
     // Rows for the pre-launch health card.  Core sensors always shown; a pyro
     // channel appears only when configured for the flight (state != .na).
-    struct SensorHealthRow: Identifiable { let name: String; let state: SensorHealth; var id: String { name } }
+    // `detail` is an optional plain-language line (VoiceOver hint).
+    struct SensorHealthRow: Identifiable {
+        let name: String; let state: SensorHealth; var detail: String? = nil
+        var id: String { name }
+    }
     var sensorHealthRows: [SensorHealthRow] {
         var rows = [
             SensorHealthRow(name: "Baro",    state: baroHealth),
@@ -386,6 +464,14 @@ struct TelemetryData: Codable {
             SensorHealthRow(name: "Battery", state: battHealth),
             SensorHealthRow(name: "Mag",     state: magHealth),
         ]
+        if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
+            rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
+                                        detail: Self.gnssImuHealthDetail(gnssImuHealth)))
+        }
+        if mountHealth != .na {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
+            rows.append(SensorHealthRow(name: "Mounting", state: mountHealth,
+                                        detail: Self.mountHealthDetail(mountHealth)))
+        }
         if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
             rows.append(SensorHealthRow(name: "Storage", state: storageHealth))
         }
@@ -398,24 +484,49 @@ struct TelemetryData: Codable {
     // Go/no-go rollup (#303).  Red = a hard fault waiting won't fix (baro/IMU/
     // battery BAD, a full/failing flight-log store, or a configured pyro with no
     // continuity).  Green needs every required item OK — including EKF
-    // initialized/converged and a GNSS fix.  Mag is advisory and never gates.
+    // initialized/converged and a GNSS fix.  Mag and the GNSS board's IMU
+    // ("gi") are advisory and never gate: neither is read below.
     // Storage is OC-reported: absent (N/A) on older firmware → ignored, not red.
+    // #1755: an AUTO mounting not confirmed on the pad lately ("mo" degraded)
+    // holds green back to amber but never turns it red: the frame is most
+    // often still right, and the flight computer's thrust-axis check stands
+    // guard in the boost.  N/A (a manual code, off the pad, older firmware or
+    // BS) is ignored.
     // Amber = anything in between.
-    enum FlightReadiness { case unknown, ready, caution, notReady
+    // #1766: and only on the pad. A launch is armed in READY and PRELAUNCH; in
+    // any other state the sensors say nothing about flying. LANDED above all:
+    // the flight computer holds it (#317) until a power-cycle, or a flown-out
+    // sim's (sim_active, NSF_SIM_ACTIVE) until its Stop, and a rocket launched
+    // from it never enters INFLIGHT -- no deployment, no flight log. Its card
+    // said "Ready to fly". INFLIGHT reads "In flight" (grey, no alarm); any
+    // other state, a state the firmware could not name ("UNKNOWN" received)
+    // included, reads "Do not fly". No state received yet: the sensors alone.
+    enum FlightReadiness { case unknown, ready, caution, notReady, landed, landedSim, inFlight
         var label: String {
-            switch self { case .unknown:  return "Waiting for telemetry…"
-                          case .ready:    return "Ready to fly"
-                          case .caution:  return "Not ready — check sensors"
-                          case .notReady: return "Do not fly" }
+            switch self { case .unknown:   return "Waiting for telemetry…"
+                          case .ready:     return "Ready to fly"
+                          case .caution:   return "Not ready — check sensors"
+                          case .notReady:  return "Do not fly"
+                          case .landed:    return "Do not fly — LANDED: power-cycle to re-arm"
+                          case .landedSim: return "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
+                          case .inFlight:  return "In flight" }
         }
     }
     var flightReadiness: FlightReadiness {
         guard hasSensorHealth else { return .unknown }
+        switch state {
+        case "READY", "PRELAUNCH":             break
+        case "LANDED":                         return sim_active ? .landedSim : .landed
+        case "INFLIGHT":                       return .inFlight
+        case "UNKNOWN" where !state_received:  break   // no state yet: the sensors alone
+        default:                               return .notReady
+        }
         let hardFault = [baroHealth, imuHealth, battHealth, storageHealth].contains(.bad)
             || (1...4).contains { pyroHealth(channel: $0) == .bad }
         if hardFault { return .notReady }
         var mustBeOK = [baroHealth, imuHealth, battHealth, ekfHealth, gnssHealth]
         if storageHealth != .na { mustBeOK.append(storageHealth) }   // #281/#278: low/full space gates green
+        if mountHealth != .na { mustBeOK.append(mountHealth) }       // #1755: amber at worst (not in hardFault)
         for ch in 1...4 where pyroHealth(channel: ch) != .na { mustBeOK.append(pyroHealth(channel: ch)) }
         return mustBeOK.allSatisfy { $0 == .ok } ? .ready : .caution
     }
@@ -445,6 +556,13 @@ struct TelemetryData: Codable {
         /// (flight_computer fc_rescue_policy.h).  Outside the progress range on
         /// the wire, hence the explicit value.
         case rescue = 64
+        /// FCB_NO_FLIGHT_LOOP: setup finished, but the flight task could not be
+        /// created (too little internal RAM for its stack), so no flight loop
+        /// runs: no data, no commands, no flight.  It used to stop at COMPLETE
+        /// and read "Flight computer ready" while the dashboard sat on
+        /// "Syncing…" (Beetle bench image, 2026-10-26).  Only another image
+        /// fixes it, flashed over USB: the app's update needs the flight loop.
+        case noFlightLoop = 65
         var label: String {
             switch self {
             case .links:    return "Linking to flight computer"
@@ -454,6 +572,7 @@ struct TelemetryData: Codable {
             case .servos:   return "Starting servos"
             case .complete: return "Flight computer ready"
             case .rescue:   return "Rescue mode — ready for a firmware update"
+            case .noFlightLoop: return "Flight computer not running — no flight loop"
             }
         }
     }
@@ -470,6 +589,10 @@ struct TelemetryData: Codable {
         /// The FC is in rescue mode: it will not finish booting on its own, and
         /// a flight computer firmware update is the thing it is waiting for.
         var isRescue: Bool { knownStep == .rescue }
+
+        /// The FC finished starting but runs no flight loop, and nothing the
+        /// app can send will change that.
+        var isNoFlightLoop: Bool { knownStep == .noFlightLoop }
 
         // FCB_DEG_* (RocketComputerTypes.h).  A set bit means the step finished
         // DEGRADED and boot CONTINUED — nothing stopped, which is exactly why
@@ -515,10 +638,12 @@ struct TelemetryData: Codable {
         /// every frame, so a wedged boot and a just-started one carry the same
         /// "bt" — only the dwell separates them.  FCB_COMPLETE is exempt: the
         /// FC has finished and the app is just waiting for the first real
-        /// NonSensorData to arrive.  So is rescue mode, which stays put by
-        /// design: "no progress" would only tell the operator to keep waiting.
+        /// NonSensorData to arrive.  So are rescue mode and "no flight loop",
+        /// which stay put by design: "no progress" would only tell the operator
+        /// to keep waiting.
         func isStalled(dwell: TimeInterval) -> Bool {
-            knownStep != .complete && !isRescue && dwell >= Self.stallAfter(knownStep)
+            knownStep != .complete && !isRescue && !isNoFlightLoop
+                && dwell >= Self.stallAfter(knownStep)
         }
 
         /// The secondary line.  `dwell` defaults to 0 = "just seen", so a caller
@@ -609,8 +734,11 @@ struct TelemetryData: Codable {
         case flight_status_bits = "fs"
         case pyro_status_bits = "ps"  // packed bitfield: b0=armed (global), then (cont,fired) per channel 1..4
         case sensor_health = "h"      // #303 scorecard: 2 bits/sensor, see RocketComputerTypes.h
+        case gnss_imu_state = "gi"    // GNSS board IMU: SensorHealth value; BS link: every 3 s
+        case mount_state = "mo"       // #1755: AUTO mounting confirmed on the pad lately; BS link: every 3 s
         case source_rocket_id = "rid"
         case source_unit_name = "run"
+        case duplicate_id = "dup"      // three rockets, one base station
         case data_status = "ds"        // #95
         case data_age_ms = "age"       // #95
         case fields_trimmed = "tr"     // #282: frame trimmed to fit MTU
@@ -670,6 +798,7 @@ struct TelemetryData: Codable {
         // number or a string, like every other numeric key here.
         gnss_h_acc_m = flexInt(.gnss_h_acc_m)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "UNKNOWN"
+        state_received = c.contains(.state)
         active_file = try c.decodeIfPresent(String.self, forKey: .active_file) ?? ""
         rx_kbs = try c.decodeIfPresent(Float.self, forKey: .rx_kbs)
         wr_kbs = try c.decodeIfPresent(Float.self, forKey: .wr_kbs)
@@ -713,8 +842,11 @@ struct TelemetryData: Codable {
         flight_status_bits = flexInt(.flight_status_bits) ?? 0   // #293: tolerant
         pyro_status_bits = flexInt(.pyro_status_bits) ?? 0       // #293: tolerant
         sensor_health = flexInt(.sensor_health) ?? 0                 // #571
+        gnss_imu_state = flexInt(.gnss_imu_state)                    // absent stays nil = N/A
+        mount_state = flexInt(.mount_state)                          // #1755: absent stays nil = N/A
         source_rocket_id = flexInt(.source_rocket_id)                // #571: rid is the demux key
         source_unit_name = try c.decodeIfPresent(String.self, forKey: .source_unit_name)
+        duplicate_id = flexInt(.duplicate_id)
         // #95: missing "ds" → .live (older firmware doesn't emit it)
         let dsRaw = flexInt(.data_status) ?? 0                       // #571
         data_status = DataStatus(rawValue: dsRaw) ?? .live

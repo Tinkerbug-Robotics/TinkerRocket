@@ -50,7 +50,7 @@ struct OnboardingView: View {
                 .font(.title)
                 .fontWeight(.bold)
 
-            Text("Choose a network name for your devices. This keeps your rockets and base stations separate from others at the same field.")
+            Text("Name your network. It keeps your rockets and base stations separate from others at the field.")
                 .font(.body)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)

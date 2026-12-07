@@ -129,28 +129,28 @@ struct MagCalStatus: Equatable {
     /// interference.  instantaneousFieldUT carries the worst observed |B|.
     var rejectMessage: String {
         switch rejectCode {
-        case .ok:            return "Looks good"
-        case .rTooLow:       return "Field magnitude too low — interference?"
-        case .rTooHigh:      return "Field magnitude too high — magnet nearby?"
-        case .highResidual:  return "Sphere fit poor — likely soft-iron distortion"
-        case .lowCoverage:   return "Insufficient orientation coverage — keep tumbling"
+        case .ok:            return "Fit accepted"
+        case .rTooLow:       return "Fitted field too low (< 20 µT). Tumble again."
+        case .rTooHigh:      return "Fitted field too high (> 80 µT). Move away from magnets and steel."
+        case .highResidual:  return "Poor sphere fit. Tumble again."
+        case .lowCoverage:   return "Not enough orientations. Keep tumbling."
         case .verifyTooHigh:
-            return String(format: "Verify failed — corrected |B| reached %.1f µT (above 70 µT cap). Try moving away from interference.",
+            return String(format: "Verify failed: |B| reached %.1f µT, over the 70 µT limit. Move away from interference.",
                           instantaneousFieldUT)
         case .verifyTooLow:
-            return String(format: "Verify failed — corrected |B| dropped to %.1f µT (below 20 µT floor). Cal may be over-subtracting.",
+            return String(format: "Verify failed: |B| dropped to %.1f µT, under the 20 µT limit. Re-run the calibration.",
                           instantaneousFieldUT)
         case .verifyRangeWide:
-            return String(format: "Verify failed — corrected |B| swung too widely (worst %.1f µT, spread > 25 µT). Hard-iron residual remained large.",
+            return String(format: "Verify failed: |B| swung more than 25 µT (worst %.1f µT). Re-run the calibration.",
                           instantaneousFieldUT)
         case .verifyLowCoverage:
-            return "Verify failed — didn't rotate the rocket through enough orientations during the verify window.  Keep rotating, then tap Done."
+            return "Verify failed: not enough orientations. Keep rotating."
         case .verifyFewSamples:
-            return "Verify failed — not enough samples accumulated.  Verify longer next time."
+            return "Verify failed: not enough samples. Verify for longer."
         case .verifyFailed:
             // Legacy code path — kept for back-compat with older firmware
             // builds that haven't migrated to the specific sub-codes.
-            return String(format: "Verify failed — corrected |B| reached %.1f µT.",
+            return String(format: "Verify failed: |B| reached %.1f µT.",
                           instantaneousFieldUT)
         }
     }
@@ -402,5 +402,30 @@ enum MagCalConstants {
     static let verifyRangeUT: Float      = 25.0
     static let verifyMinCoverageBins: UInt8 = 8
     static let verifyMinSamples: UInt16  = 100
+}
+
+/// The verify screen's Save button: "Save", in the next-step blue, once the
+/// rotation has its points (coverage and samples met); "Save anyway", in
+/// orange, before. It sends VERIFY_DONE when every row is green and
+/// FORCE_APPLY otherwise: the FC re-checks the gates on VERIFY_DONE and
+/// would send a red |B| row back to REVIEW.
+nonisolated struct MagCalVerifySave: Equatable {
+    /// Coverage and samples are met.
+    let enoughPoints: Bool
+    /// Every row is green, the |B| rows too.
+    let allGood: Bool
+
+    var label: String { enoughPoints ? "Save" : "Save anyway" }
+
+    /// The line under the buttons.
+    var footer: String {
+        if allGood {
+            return "All checks green. Tap Save to store the calibration."
+        }
+        if enoughPoints {
+            return "A |B| row is red: move away from magnetic objects, or re-run the calibration. Save keeps it anyway; Retry verification starts over."
+        }
+        return "Keep rotating until coverage and samples are green. Save anyway skips the checks."
+    }
 }
 

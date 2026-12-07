@@ -94,6 +94,18 @@ public class OtaSession(
             else -> false
         }
 
+    /**
+     * True while this flash is waiting for its board to come back from the
+     * reboot the flash itself caused: the one link drop the fleet reconnects
+     * after on its own (`FleetManager`'s `rebootReconnectExpected`). Every
+     * other drop stays disconnected until the user connects again. False on an
+     * FC relay (the BLE peer, the out computer, does not reboot) and false
+     * again as soon as the run ends, so a reconnect in progress stops at its
+     * next attempt.
+     */
+    public val awaitsRebootReconnect: Boolean
+        get() = (_state.value as? State.Rebooting)?.awaitingReconnect == true
+
     /** Start (or restart) an OTA run for [image]. */
     public fun start(image: ByteArray, targetIsFc: Boolean = false) {
         job?.cancel()
@@ -302,7 +314,9 @@ public class OtaSession(
         }
 
         // 6. Reconnect — the fleet builds a NEW session for the same device,
-        // which sessionLookup() starts returning.
+        // which sessionLookup() starts returning. The fleet only reconnects
+        // this drop because awaitsRebootReconnect is true here; any other drop
+        // stays down until the user connects.
         if (!awaitPredicate(RECONNECT_TIMEOUT_MS) { sessionLookup()?.isConnected?.value == true }) {
             _state.value = State.Failed(
                 "Device did not reconnect within ${RECONNECT_TIMEOUT_MS / 1000}s — try power-cycling",

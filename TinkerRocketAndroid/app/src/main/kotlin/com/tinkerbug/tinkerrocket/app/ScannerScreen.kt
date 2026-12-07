@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PinDrop
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material3.Button
@@ -72,8 +73,9 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
 
 /**
  * The top screen, mirroring the iOS layout (design pass 2026-07-30, iOS =
- * reference): stacked full-width semantic buttons (Saved Flights / My
- * Devices / Reverse Drift Cast), the Scan button + dot-status pill, and the
+ * reference): stacked full-width semantic buttons (Rockets / My Devices /
+ * Saved Flights / Preflight Checklist / Reverse Drift Cast), the Scan button
+ * + dot-status pill, and the
  * Available Devices card whose rows are the connect controls — with the
  * Virtual Rocket as the last row of the card, because it connects like a
  * device.  Android-only content keeps its place: the update banner (sideload
@@ -88,9 +90,11 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
 fun ScannerScreen(
     fleet: FleetManager<DeviceSession>,
     onDemo: () -> Unit,
+    onRockets: () -> Unit = {},
     onMyDevices: () -> Unit = {},
     onSavedFlights: () -> Unit = {},
-    onDriftCast: () -> Unit = {},
+    onSavedLandings: () -> Unit = {},
+    onDriftPrediction: () -> Unit = {},
     onPreflight: () -> Unit = {},
     updateVersion: String? = null,
     onGetUpdate: () -> Unit = {},
@@ -162,23 +166,39 @@ fun ScannerScreen(
             }
         }
 
+        // docs/plans/rockets-and-devices.md: Rockets at the top, then My
+        // Devices (the boards), then the rest.
         TrActionButton(
-            "Saved Flights", tr.savedFlights, onSavedFlights,
-            icon = Icons.Filled.Inventory2,
+            "Rockets", tr.deviceRocket, onRockets,
+            icon = Icons.Filled.RocketLaunch,
         )
         TrActionButton(
             "My Devices", tr.myDevices, onMyDevices,
             icon = Icons.AutoMirrored.Filled.ListAlt,
         )
-        // Master pre-flight checklist: the template every rocket's checklist
-        // starts from, editable with no device connected (build it at home,
+        TrActionButton(
+            "Saved Flights", tr.savedFlights, onSavedFlights,
+            icon = Icons.Filled.Inventory2,
+        )
+        // The last three flights' landings on a map, with no board and no
+        // signal needed: for a flyer whose app closed before they reached
+        // the rocket.  iOS front-page twin.
+        TrActionButton(
+            "Saved Landings", tr.savedLanding, onSavedLandings,
+            icon = Icons.Filled.PinDrop,
+        )
+        // Preflight Checklist: the Step Menu every rocket's checklist is
+        // assigned from, editable with no device connected (build it at home,
         // run it at the pad from the dashboard advisory).  iOS front-page twin.
         TrActionButton(
             "Preflight Checklist", tr.preflight, onPreflight,
             icon = Icons.Filled.Checklist,
         )
+        // Drift Prediction: where a rocket lands from the forecast winds.  The
+        // Reverse Drift Cast (aim point for a target) is a guidance tool, in
+        // a board's Guidance settings (docs/plans/rockets-and-devices.md).
         TrActionButton(
-            "Reverse Drift Cast", tr.driftCast, onDriftCast,
+            "Drift Prediction", tr.driftCast, onDriftPrediction,
             icon = Icons.Filled.Air,
         )
 
@@ -376,14 +396,14 @@ fun PermissionScreen(
     ) {
         Text("Bluetooth access needed", style = MaterialTheme.typography.titleLarge)
         Text(
-            "TinkerRocket finds and talks to your flight computers over " +
-                "Bluetooth. Nearby-devices permission is required.",
+            "TinkerRocket needs Nearby devices permission to reach your " +
+                "flight computers over Bluetooth.",
             style = MaterialTheme.typography.bodyMedium,
         )
         if (permanentlyDenied) {
             Text(
-                "Permission was denied, so Android will not ask again. " +
-                    "Turn on Nearby devices in Settings › Permissions.",
+                "Android won't ask again. Turn on Nearby devices in " +
+                    "Settings › Permissions.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Button(onClick = onOpenSettings) { Text("Open Settings") }

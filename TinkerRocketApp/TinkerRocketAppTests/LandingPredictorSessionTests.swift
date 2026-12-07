@@ -1,0 +1,278 @@
+//
+//  LandingPredictorSessionTests.swift
+//  TinkerRocketAppTests
+//
+//  #1939: the landing predictor runs for the whole connected session, map
+//  open or not.
+//
+//  It was the map screen's own @StateObject: `MapView` attached it in
+//  `onAppear` and `detach()`ed it in `onDisappear`, and `detach()` cleared the
+//  prediction and the wind profile.  Going back to the dashboard mid-flight
+//  lost the pin, and a map never opened on the pad never fetched winds.  The
+//  predictor is `BLEFleet.landingPredictor` now, routed onto the map's link by
+//  the fleet's own bindings; the map only reads it.  These tests drive the
+//  routing the way the radio does — device state changes and telemetry frames.
+//
+
+import XCTest
+import SwiftUI
+import MapKit
+import Combine
+@testable import TinkerRocketApp
+
+@MainActor
+final class LandingPredictorSessionTests: XCTestCase {
+
+    /// A link with a peripheral identity, which a test cannot build a
+    /// CBPeripheral for (same shape as BLEFleetLinkDropTests').
+    final class LinkedDevice: BLEDevice {
+        private let linkID: UUID
+        init(_ linkID: UUID, name: String) {
+            self.linkID = linkID
+            super.init(peripheral: nil, name: name)
+        }
+        override var peripheralID: UUID? { linkID }
+    }
+
+    /// Lets a test take the map off screen, as the back button does.
+    final class Screen: ObservableObject {
+        @Published var showMap = true
+    }
+
+    private var tempDir: URL!
+    private var defaults: UserDefaults!
+    private var window: UIWindow?
+    private let suite = "LandingPredictorSessionTests"
+
+    override func setUp() async throws {
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lp-session-\(UUID().uuidString)")
+        defaults = UserDefaults(suiteName: suite)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    // Async, so the hosted screen and the fleet are released inside a task
+    // (the iOS 26.2 isolated-deinit rule).
+    override func tearDown() async throws {
+        window?.isHidden = true
+        window?.rootViewController = nil
+        window = nil
+        try? FileManager.default.removeItem(at: tempDir)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    // MARK: - Setup
+
+    private struct Rig {
+        let fleet: BLEFleet
+        let store: RocketProfileStore
+        let rocket: BLEDevice
+        let fetches: Counter
+    }
+
+    final class Counter { var n = 0 }
+
+    private func wind() -> WindProfile {
+        WindProfile(
+            layers: [WindLayer(altFt: 0, speedKts: 10, directionDeg: 250),
+                     WindLayer(altFt: 2000, speedKts: 15, directionDeg: 250)],
+            groundElevFt: 0, fetchTime: "", location: (39.0, -76.1))
+    }
+
+    /// A fleet whose predictor has the dashboard's hand-off (the store) and a
+    /// stub fetch, and a connected rocket.  No map anywhere.
+    private func makeRig(link: UUID = UUID()) -> Rig {
+        let fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
+        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
+        let rocketProfile = store.addRocket(name: "Follow")
+        store.moveBoard("U1", to: rocketProfile.id)
+        store.setActive(store.settings(rocketId: rocketProfile.id, unitID: "U1")?.id)
+        XCTAssertNotNil(store.activeProfile)
+
+        let fetches = Counter()
+        let w = wind()
+        fleet.landingPredictor.profileStore = store
+        fleet.landingPredictor.windFetcher = { _, _, _ in fetches.n += 1; return w }
+
+        let rocket = LinkedDevice(link, name: "TR-R-Follow")
+        join(rocket, to: fleet)
+        return Rig(fleet: fleet, store: store, rocket: rocket, fetches: fetches)
+    }
+
+    /// What `BLEFleet.adopt` does, minus CoreBluetooth: the `isConnected`
+    /// edge is what re-routes (see AnnouncerRoutingTests).
+    private func join(_ device: BLEDevice, to fleet: BLEFleet) {
+        device.fleet = fleet
+        fleet.devices.append(device)
+        device.isConnected = true
+    }
+
+    private func padFrame() -> Data {
+        #"{"st":"READY","lat":39.0,"lon":-76.1,"nsat":8}"#.data(using: .utf8)!
+    }
+
+    /// Under drogue: 300 m up, falling at 20 m/s.
+    private func descentFrame(lat: Double) -> Data {
+        #"{"st":"INFLIGHT","lat":\#(lat),"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}"#
+            .data(using: .utf8)!
+    }
+
+    /// The predictor hears telemetry one main-queue hop after the frame, and
+    /// the wind fetch is a Task: wait for `condition`, up to `seconds`.
+    private func waitUntil(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    private func settle(_ seconds: TimeInterval = 0.5) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    private func mapViews(_ v: UIView) -> [MKMapView] {
+        ((v as? MKMapView).map { [$0] } ?? []) + v.subviews.flatMap(mapViews)
+    }
+
+    // MARK: - Tests
+
+    /// The map was never opened: the pad frame still fetches the winds, and
+    /// the predictor still predicts.
+    func testPadWindsAreFetchedWithTheMapClosed() async {
+        let rig = makeRig()
+        XCTAssertTrue(rig.fleet.landingPredictor.device === rig.rocket,
+                      "the fleet attached the predictor on connect")
+
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { rig.fleet.landingPredictor.windProfile != nil }
+
+        XCTAssertEqual(rig.fetches.n, 1, "the pad frame fetched the winds with no map open")
+        XCTAssertNotNil(rig.fleet.landingPredictor.windProfile)
+        XCTAssertNotNil(rig.fleet.landingPredictor.prediction, "and it predicts (the pin at the pad)")
+    }
+
+    /// THE regression: open the map, get a prediction, go back to the
+    /// dashboard.  The prediction and the winds stay, and the predictor keeps
+    /// following the flight with the map closed.
+    func testPredictionSurvivesLeavingTheMap() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { predictor.windProfile != nil }
+        let padWinds = try XCTUnwrap(predictor.windProfile)
+
+        // The map, as the dashboard's toolbar link builds it.
+        let screen = Screen()
+        let root = NavigationView {
+            ScreenSwitch(screen: screen, rocket: rig.rocket, fleet: rig.fleet)
+        }
+        .navigationViewStyle(.stack)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        w.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        w.rootViewController = UIHostingController(rootView: root)
+        w.makeKeyAndVisible()
+        window = w
+        await settle()
+        XCTAssertFalse(mapViews(w).isEmpty, "the map is on screen")
+
+        rig.rocket.parseTelemetryData(descentFrame(lat: 39.000))
+        await waitUntil { (predictor.prediction?.snapshotAltAglFt ?? 0) > 100 }   // the descent frame, not the pad pin
+        let pinned = try XCTUnwrap(predictor.prediction)
+        // FROM 250° drifts it east; still air would land it straight below.
+        XCTAssertGreaterThan(pinned.landing.longitude - pinned.snapshot.longitude, 0.001,
+                             "cast with the pad winds")
+
+        // Back to the dashboard.
+        screen.showMap = false
+        await settle()
+        XCTAssertTrue(mapViews(w).isEmpty, "the map is gone")
+
+        XCTAssertEqual(predictor.prediction, pinned, "leaving the map keeps the prediction")
+        XCTAssertEqual(predictor.windProfile?.layers.map(\.speedKts), padWinds.layers.map(\.speedKts),
+                       "and the pad winds")
+        XCTAssertTrue(predictor.device === rig.rocket, "and stays attached")
+
+        // The flight goes on with the map closed.
+        rig.rocket.parseTelemetryData(descentFrame(lat: 39.001))
+        await waitUntil { predictor.prediction?.snapshot.latitude == 39.001 }
+        XCTAssertEqual(try XCTUnwrap(predictor.prediction).snapshot.latitude, 39.001, accuracy: 1e-9,
+                       "it re-predicts with the map closed")
+        XCTAssertEqual(rig.fetches.n, 1)
+    }
+
+    /// A link drop and a reconnect (a NEW BLEDevice for the same peripheral)
+    /// keep the pin and the winds; another device resets them (#1056's rule).
+    func testReconnectKeepsTheStateAndAnotherDeviceResetsIt() async throws {
+        let link = UUID()
+        let rig = makeRig(link: link)
+        let predictor = rig.fleet.landingPredictor
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { predictor.windProfile != nil }
+        rig.rocket.parseTelemetryData(descentFrame(lat: 39.0))
+        await waitUntil { (predictor.prediction?.snapshotAltAglFt ?? 0) > 100 }   // the descent frame, not the pad pin
+        let pinned = try XCTUnwrap(predictor.prediction)
+
+        // The link drops: the fleet drops the object.
+        rig.rocket.isConnected = false
+        rig.fleet.devices.removeAll { $0 === rig.rocket }
+        await settle(0.1)
+        XCTAssertNil(predictor.device, "nothing to follow")
+        XCTAssertEqual(predictor.prediction, pinned, "the pin survives the drop")
+        XCTAssertNotNil(predictor.windProfile)
+
+        // Reconnect: a new object for the same peripheral.
+        let again = LinkedDevice(link, name: "TR-R-Follow")
+        join(again, to: rig.fleet)
+        await settle(0.1)
+        XCTAssertTrue(predictor.device === again)
+        XCTAssertEqual(predictor.prediction, pinned, "a reconnect keeps the pin")
+        XCTAssertNotNil(predictor.windProfile, "and the winds")
+        again.parseTelemetryData(descentFrame(lat: 39.002))
+        await waitUntil { predictor.prediction?.snapshot.latitude == 39.002 }
+        XCTAssertEqual(try XCTUnwrap(predictor.prediction).snapshot.latitude, 39.002, accuracy: 1e-9)
+
+        // Another rocket entirely.
+        again.isConnected = false
+        rig.fleet.devices.removeAll { $0 === again }
+        join(LinkedDevice(UUID(), name: "TR-R-Other"), to: rig.fleet)
+        await settle(0.1)
+        XCTAssertNil(predictor.prediction, "another device starts clean")
+        XCTAssertNil(predictor.windProfile)
+    }
+
+    /// Re-routing is constant (every roster change, every isConnected edge),
+    /// so attaching the link already followed must not re-subscribe: that
+    /// would replay the last frame through the casts each time.
+    func testRerouteToTheSameLinkIsANoOp() async {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        rig.rocket.parseTelemetryData(descentFrame(lat: 39.0))
+        await waitUntil { predictor.prediction != nil }
+        let first = predictor.prediction
+
+        rig.fleet.routeDeviceBindings()
+        rig.fleet.routeDeviceBindings()
+        await settle(0.1)
+        XCTAssertEqual(predictor.prediction, first, "no replayed frame re-predicted")
+    }
+}
+
+/// The dashboard ↔ map switch: the map built exactly as the toolbar link
+/// builds it, removed when `showMap` goes false.
+private struct ScreenSwitch: View {
+    @ObservedObject var screen: LandingPredictorSessionTests.Screen
+    let rocket: BLEDevice
+    let fleet: BLEFleet
+    @StateObject private var locationManager = LocationManager()
+
+    var body: some View {
+        if screen.showMap {
+            MapView(device: rocket, locationManager: locationManager,
+                    landingPredictor: fleet.landingPredictor, fleet: fleet,
+                    landingLog: fleet.landingLog)
+        } else {
+            Text("Dashboard")
+        }
+    }
+}

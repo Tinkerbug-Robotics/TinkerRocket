@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <utility>
 
 #include "TR_RawGnssEKF.h"
 #include "raw_nav_adapter.h"
@@ -73,9 +74,12 @@ TEST(RawNavAdapter, BeforeTheRawFilterRunsItAnswersWhereItWillStart)
     EXPECT_NEAR(s.lla[2], 32.4 + kSep, 1e-4);    // above the ellipsoid
     EXPECT_FLOAT_EQ(s.quat[2], 0.70710678f);
     EXPECT_NEAR(s.gyro_bias[2], 0.5f * float(kDeg), 1e-7f);
+    EXPECT_EQ(s.gyro_bias_still, 1);             // a still mean: the Earth's rate in it (#1529)
     EXPECT_EQ(s.have_declination, 1);
     EXPECT_NEAR(s.declination_rad, -11.6f * float(kDeg), 1e-6f);
     EXPECT_NEAR(s.field_ut, 50.3f, 0.1f);
+    EXPECT_EQ(s.have_dip, 1);                    // #1590: the field's dip below the horizontal
+    EXPECT_NEAR(s.dip_rad, std::atan2(45.5, std::hypot(21.0, 4.3)), 1e-6);   // 64.8 deg
     EXPECT_EQ(s.restore, 0);
     EXPECT_EQ(s.start_gen, 1);
 
@@ -92,6 +96,13 @@ TEST(RawNavAdapter, BeforeTheRawFilterRunsItAnswersWhereItWillStart)
     ekf.init(imu, gnss, EkfMagData());
     ekf.startSeed(s);
     EXPECT_EQ(s.start_gen, 2);
+
+    // a model the adapter will not take (#1304's 20-70 uT): no size, no dip
+    const float weak[3] = {5.0f, 0.0f, 10.0f};
+    ekf.setMagReference(weak);
+    ekf.startSeed(s);
+    EXPECT_EQ(s.field_ut, 0.0f);
+    EXPECT_EQ(s.have_dip, 0);
 }
 
 TEST(RawNavAdapter, RunningItAnswersFromTheRawFilter)
@@ -202,6 +213,7 @@ TEST(RawNavAdapter, TheSnapshotRestoresTheRawFiltersOwnHeight)
     ShadowSeed s{};
     after.startSeed(s);
     EXPECT_EQ(s.restore, 1);
+    EXPECT_EQ(s.gyro_bias_still, 0);             // the raw filter's own bias (#1529)
     EXPECT_NEAR(s.lla[2], 612.5, 1e-4);
     EXPECT_FLOAT_EQ(s.vel_ned[2], -90.0f);
     for (int i = 0; i < 4; ++i)
@@ -235,6 +247,90 @@ TEST(RawNavAdapter, TheMagnetometerGoesToTheRawFilterOnce)
     m.mag_z = 60.0;                               // 68 uT: a hard iron
     ekf.update(true, EkfIMUData(), EkfGNSSDataLLA(), m);
     EXPECT_TRUE(ekf.getMagCalSuspect());
+}
+
+TEST(RawNavAdapter, EachMagnetometerSampleSaysWhetherItsHardIronIsOut)
+{
+    // #1590: main.cpp says each pass whether a stored hard-iron calibration
+    // is applied and whether the field is a sim's (the rig replay's too);
+    // every sample handed on from then carries it. Until it says, none.
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    EkfMagData m;
+    m.mag_x = 30.0;
+    m.mag_y = 10.0;
+    m.mag_z = 38.0;
+    ShadowMag got{};
+    const struct
+    {
+        bool    set, cal, sim;
+        uint8_t flags;
+    } cases[] = {
+        {false, false, false, 0},                                                  // never said: not out
+        {true, true, false, gnss_raw::kShadowMagCalibrated},                       // calibrated
+        {true, false, true, gnss_raw::kShadowMagSim},                              // a sim, or the replay
+        {true, true, true, gnss_raw::kShadowMagCalibrated | gnss_raw::kShadowMagSim},
+        {true, false, false, 0},                                                   // calibration gone again
+    };
+    uint32_t t = 1000;
+    for (const auto& c : cases)
+    {
+        if (c.set)
+            ekf.setMagCalibration(c.cal, c.sim);
+        m.time_us = t += 20000;
+        ekf.update(true, EkfIMUData(), EkfGNSSDataLLA(), m);
+        ASSERT_TRUE(link.mag.pop(got));
+        EXPECT_EQ(got.flags, c.flags) << c.cal << c.sim;
+        EXPECT_FLOAT_EQ(got.mag[0], 30.0f);
+    }
+}
+
+TEST(RawNavAdapter, WithNoModelTheCalibrationIsTheVerdict)
+{
+    // #1788: a start with no pad datum hands the adapter no model. Its verdict
+    // (the pad card's Mag) is then the calibration, as the raw filter refuses
+    // a sample without one; a new reference, or none, starts the verdict over.
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    const float none[3] = {0.0f, 0.0f, 0.0f};
+    ekf.setMagReference(none);
+    ASSERT_FALSE(ekf.getMagReferenceValid());
+    EkfMagData m;
+    m.mag_x = 30.0;
+    m.mag_y = 10.0;
+    m.mag_z = 38.0;                               // 49.4 uT
+    ShadowMag got{};
+    const struct
+    {
+        bool cal, sim, suspect;
+    } cases[] = {
+        {false, false, true},                     // no calibration: not fused, amber
+        {true, false, false},
+        {false, true, false},                     // a sim's field: the truth's
+        {false, false, true},
+    };
+    uint32_t t = 1000;
+    for (const auto& c : cases)
+    {
+        ekf.setMagCalibration(c.cal, c.sim);
+        m.time_us = t += 20000;
+        ekf.update(true, EkfIMUData(), EkfGNSSDataLLA(), m);
+        ASSERT_TRUE(link.mag.pop(got));
+        EXPECT_EQ(ekf.getMagCalSuspect(), c.suspect) << c.cal << c.sim;
+    }
+    // a model, and a sample its size fails: suspect; none again: no verdict
+    // until the next sample
+    const float ref[3] = {21.0f, -4.3f, 45.5f};   // 50.3 uT
+    ekf.setMagReference(ref);
+    m.mag_z = 60.0;                               // 68 uT
+    m.time_us = t += 20000;
+    ekf.update(true, EkfIMUData(), EkfGNSSDataLLA(), m);
+    ASSERT_TRUE(ekf.getMagCalSuspect());
+    ekf.setMagCalibration(true, false);
+    ekf.setMagReference(none);
+    EXPECT_FALSE(ekf.getMagCalSuspect());
 }
 
 // ------------------------------------------- brought forward to now (#1626 K2)
@@ -377,6 +473,191 @@ TEST(RawNavAdapter, ItCarriesTheStateForwardAsTheRawFilterWould)
     EXPECT_GT(dot, 1.0f - 1e-6f);                 // the same attitude
     // and it moved: 50 ms of 15 g and a third of a turn of spin
     EXPECT_GT(std::fabs(v[2] - v0[2]), 5.0f);
+}
+
+TEST(RawNavAdapter, ItCarriesTheEarthsRotationForwardAsTheRawFilterDoes)
+{
+    // #1529: with the raw filter modelling the Earth's rotation, a 1 km/s
+    // climb carried forward 190 ms (a state stays healthy 200) lands where
+    // the filter's own steps take it -- Coriolis and the transport rate in
+    // the velocity, the Earth's rate off the gyro -- and not where a forward
+    // without them would (0.02 m/s off by then: 0.115 m/s^2 of Coriolis)
+    const uint32_t t0 = 9000000;
+    gnss_raw::RawGnssEKFParams p;
+    p.earth_rate = true;
+    gnss_raw::RawGnssEKF<float> f{p};
+    const double lla0[3] = {32.99 * kDeg, -106.97 * kDeg, 30000.0};
+    const float v0[3] = {150.0f, -220.0f, -1000.0f};
+    const float q0[4] = {0.70710678f, 0.0f, 0.70710678f, 0.0f};   // nose up
+    f.init(lla0, v0, q0, t0 * 1e-6);
+    ShadowNav n{};
+    n.time_us = t0;
+    for (int i = 0; i < 3; ++i)
+    {
+        n.lla[i] = f.lla()[i];
+        n.vel_ned[i] = f.velNed()[i];
+    }
+    for (int i = 0; i < 4; ++i)
+        n.quat[i] = f.quat()[i];
+    n.running = 1;
+    ShadowLink link, link_off;
+    RawNavAdapter ekf, off;
+    ekf.attach(&link);
+    off.attach(&link_off);
+    ekf.setEarthRate(true);
+    link.nav.write(n);
+    link_off.nav.write(n);
+    ekf.refresh(t0 + 500);
+    off.refresh(t0 + 500);
+    const float acc[3] = {9.0f, 0.4f, -0.3f};     // a coast's drag
+    const float gyro[3] = {0.5f, 0.02f, -0.01f};
+    const int N = 76;
+    for (int i = 1; i <= N; ++i)
+    {
+        f.propagate(acc, gyro, 0.0025f);
+        ekf.noteImu(tick(t0 + i * 2500, acc, gyro));
+        off.noteImu(tick(t0 + i * 2500, acc, gyro));
+    }
+    ekf.refresh(t0 + N * 2500 + 500);
+    off.refresh(t0 + N * 2500 + 500);
+    ASSERT_TRUE(ekf.isHealthy());
+    float v[3], vo[3], q[4];
+    ekf.getVelEst(v);
+    off.getVelEst(vo);
+    ekf.getQuaternion(q);
+    double d2 = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_NEAR(v[i], f.velNed()[i], 2e-3f) << i;
+        d2 += (vo[i] - f.velNed()[i]) * (vo[i] - f.velNed()[i]);
+    }
+    EXPECT_GT(std::sqrt(d2), 0.015);              // without them
+    const float dot = std::fabs(q[0] * f.quat()[0] + q[1] * f.quat()[1] + q[2] * f.quat()[2] + q[3] * f.quat()[3]);
+    EXPECT_GT(dot, 1.0f - 1e-6f);
+    double pos[3];
+    ekf.getPosEst(pos);
+    EXPECT_NEAR(pos[2], f.lla()[2], 1e-3);
+}
+
+TEST(RawNavAdapter, AShockHoldsTheForwardsAttitudeAsTheRawFilterDoes)
+{
+    // #1190, #1626 N9: 15 g along the nose with ticks 5-8 railed (4500 dps
+    // across the nose) and the settle window after them (50 ms from the last,
+    // +20 ms: ticks 9-27): the forward holds its attitude through them, as
+    // the raw filter's propagate does with shock_hold, and counts them for
+    // the shock gate's log line and amber health. Tick 28 turns it again.
+    const uint32_t t0 = 9000000;
+    gnss_raw::RawGnssEKF<float> f{gnss_raw::RawGnssEKFParams{}};
+    const double lla0[3] = {32.99 * kDeg, -106.97 * kDeg, 1800.0};
+    const float v0[3] = {5.0f, -3.0f, -80.0f};
+    const float q0[4] = {0.70710678f, 0.0f, 0.70710678f, 0.0f};   // nose up
+    f.init(lla0, v0, q0, t0 * 1e-6);
+    ShadowNav n{};
+    n.time_us = t0;
+    for (int i = 0; i < 3; ++i)
+    {
+        n.lla[i] = f.lla()[i];
+        n.vel_ned[i] = f.velNed()[i];
+    }
+    for (int i = 0; i < 4; ++i)
+        n.quat[i] = f.quat()[i];
+    n.running = 1;
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    ekf.setShockGateSettle(50000);
+    link.nav.write(n);
+    ekf.refresh(t0 + 500);
+    const float acc[3] = {147.1f, 0.3f, -0.2f};
+    const float calm[3] = {0.0f, 0.2f, 0.0f};
+    const float railed[3] = {0.0f, 78.5f, -78.5f};
+    for (int i = 1; i <= 40; ++i)                 // 100 ms of ticks
+    {
+        const bool rail = i >= 5 && i <= 8;
+        const bool hold = i >= 5 && i <= 27;
+        const float* w = i >= 5 && i <= 12 ? railed : calm;   // 9-12: the ring-down, unflagged
+        gnss_raw::ShadowImu s = tick(t0 + i * 2500, acc, w);
+        if (rail)
+            s.flags = gnss_raw::kShadowGyroRailed;
+        f.propagate(acc, w, 0.0025f, hold);
+        ekf.noteImu(s);
+        EXPECT_EQ(ekf.shockGateHeld(), hold) << i;
+    }
+    ekf.refresh(t0 + 100500);
+    float v[3], q[4];
+    ekf.getVelEst(v);
+    ekf.getQuaternion(q);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(v[i], f.velNed()[i], 2e-3f) << i;
+    const float dot = std::fabs(q[0] * f.quat()[0] + q[1] * f.quat()[1] + q[2] * f.quat()[2] + q[3] * f.quat()[3]);
+    EXPECT_GT(dot, 1.0f - 1e-6f);                 // the same attitude
+    EXPECT_EQ(ekf.shockGateTrips(), 4u);
+    EXPECT_EQ(ekf.shockGateHoldTicks(), 23u);
+    // and the calm pitch before and after the hold turned it: 4 + 13 ticks at 0.2 rad/s
+    const float dq0 = std::fabs(q[0] * q0[0] + q[1] * q0[1] + q[2] * q0[2] + q[3] * q0[3]);
+    EXPECT_NEAR(2.0f * std::acos(std::fmin(1.0f, dq0)), 0.2f * 17 * 0.0025f, 1e-3f);
+}
+
+TEST(RawNavAdapter, TheRollsRailIsTurnedAtTheFiltersRollRateNotHeld)
+{
+    // The Beetle on its roll's rail (setRollThrough): in flight, chip x and y
+    // past the rail, so body x and y lost and body z good. The forward turns
+    // the roll at the raw filter's roll rate (before the filter has said, at
+    // the last good one), keeps the lost y at 0, and trips no shock gate.
+    // With the filter's nose-only flag the force across the nose is left out.
+    const uint32_t t0 = 9000000;
+    const float f[3] = {20.0f, 60.0f, 0.0f};          // along the nose, and across it
+    const float good[3] = {90.0f, 0.0f, 0.0f};        // 14.3 rev/s, under the rail
+    const float railed[3] = {78.5f, 70.0f, 0.0f};     // what the rail reads, and a lost y
+    auto run = [&](bool roll_on, uint8_t nav_flags, float (&q)[4], float (&v)[3]) {
+        ShadowLink link;
+        RawNavAdapter ekf;
+        ekf.attach(&link);
+        ekf.setShockGateSettle(50000);
+        ekf.setRollThrough(roll_on);
+        ShadowNav n = levelNav(t0);
+        n.roll_through = nav_flags;
+        n.roll_rate = 100.0f;                         // 15.9 rev/s
+        ekf.noteImu(tick(t0, f, good));               // the last good rate
+        link.nav.write(n);
+        ekf.refresh(t0 + 500);
+        for (int i = 1; i <= 16; ++i)                 // 40 ms on the rail
+        {
+            gnss_raw::ShadowImu s = tick(t0 + i * 2500, f, railed);
+            s.flags = gnss_raw::kShadowInFlight | gnss_raw::kShadowGyroRailed;
+            s.gyro_lost = 0x03;
+            ekf.noteImu(s);
+        }
+        ekf.refresh(t0 + 16 * 2500 + 500);
+        ekf.getQuaternion(q);
+        ekf.getVelEst(v);
+        return std::make_pair(ekf.shockGateTrips(), ekf.shockGateHeld());
+    };
+    float q[4], v[3];
+    // the filter's roll rate: 4 rad about the nose, nothing about y or z
+    auto g = run(true, gnss_raw::kNavRollThrough, q, v);
+    EXPECT_EQ(g.first, 0u);
+    EXPECT_FALSE(g.second);
+    EXPECT_NEAR(q[0], std::cos(2.0f), 1e-4f);
+    EXPECT_NEAR(q[1], std::sin(2.0f), 1e-4f);
+    EXPECT_NEAR(q[2], 0.0f, 1e-4f);
+    EXPECT_NEAR(q[3], 0.0f, 1e-4f);
+    const float v_east = v[1];
+    EXPECT_GT(std::fabs(v_east), 0.1f);               // the force across the nose, turned with the roll
+    // nose only: the roll the same, the across force left out
+    run(true, gnss_raw::kNavRollThrough | gnss_raw::kNavRollNoseOnly, q, v);
+    EXPECT_NEAR(q[1], std::sin(2.0f), 1e-4f);
+    EXPECT_NEAR(v[1], 0.0f, 1e-4f);
+    EXPECT_NEAR(v[0], 20.0f + 20.0f * 0.04f, 1e-3f);
+    // the filter has not said yet: the last good rate, 3.6 rad
+    run(true, 0, q, v);
+    EXPECT_NEAR(q[0], std::cos(1.8f), 1e-4f);
+    EXPECT_NEAR(q[1], std::sin(1.8f), 1e-4f);
+    // off: the shock gate holds the attitude, as before
+    g = run(false, gnss_raw::kNavRollThrough, q, v);
+    EXPECT_EQ(g.first, 16u);
+    EXPECT_TRUE(g.second);
+    EXPECT_NEAR(q[0], 1.0f, 1e-6f);
 }
 
 TEST(RawNavAdapter, ANewStateFromTheFilterStartsTheForwardOver)

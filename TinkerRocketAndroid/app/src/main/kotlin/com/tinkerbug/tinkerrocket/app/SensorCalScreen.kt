@@ -43,25 +43,28 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.PadCalRun
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SensorCalRun
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.IonosphereOffer
 import com.tinkerbug.tinkerrocket.session.IonosphereSource
 import com.tinkerbug.tinkerrocket.session.PadCalReadout
 import com.tinkerbug.tinkerrocket.session.SensorCalGravity
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.ZoneId
 import java.util.Locale
 
 /**
- * Pad calibration (#1600 phase 5; #1059 before it) — the port of iOS
- * OnPadCalibrationView, on the dashboard's Tools row beside mag cal.  One
- * tap runs the flight computer's gyro + high-g calibration, restarts its
- * GNSS pad survey, and hands it the day's broadcast ionosphere for the
- * raw-GNSS filter.
+ * Gyro calibration: the firmware's pad calibration (#1600 phase 5; #1059
+ * before it) — the port of iOS PadCalibrationView, on the dashboard's Tools
+ * row as "Gyro cal" after mag and accel cal, and in Settings → Calibration.  One
+ * tap runs the flight computer's gyro + high-g calibration at once.  The GNSS
+ * pad survey shown with it is a rolling window of the last 2 minutes that
+ * nothing restarts (pad_average.h).  The broadcast ionosphere is no part of this
+ * screen: each rocket link sends it on its own (command 84, [DeviceSession]).
+ * Command 75 carries the phone's set only while the rocket still shows an
+ * older one ([IonosphereOffer]), which is firmware from before command 84.
  *
- * The logic lives elsewhere: [IonosphereSource.forPadCalibration] picks the
- * set to send (one short refresh at most, then the phone's cache, then
- * none); [ActiveRocketSyncer.runPadCalibration] sends command 75 — or 21 to a
+ * The logic lives elsewhere: [ActiveRocketSyncer.runPadCalibration] sends
+ * command 75 — or 21 to a
  * rocket that predates it — and snapshots the 0xCB answer into the active
  * profile; [PadCalReadout] words the 0xD0 status.  This screen is the
  * button, the live status and the report.
@@ -83,21 +86,15 @@ fun SensorCalScreen(
     val telemetry by session.telemetry.collectAsState()
     val connected by session.isConnected.collectAsState()
     val padCal by session.padCalStatus.collectAsState()
-    val phoneIono = ionosphere?.held?.collectAsState()?.value
     val units = LocalUnitSystem.current
     val tr = TrTheme.colors
     val scope = rememberCoroutineScope()
 
     var running by remember { mutableStateOf(false) }
-    var fetchingIono by remember { mutableStateOf(false) }
     var startedAtMs by remember { mutableStateOf(0L) }
     var elapsedS by remember { mutableStateOf(0L) }
     var result by remember { mutableStateOf<PadCalRun?>(null) }
     var gravity by remember { mutableStateOf<SensorCalGravity.Warning?>(null) }
-
-    // Opening the screen is a moment to bring the phone's set up to date.  It
-    // never holds anything up: the refresh runs in the background.
-    LaunchedEffect(ionosphere) { ionosphere?.refreshIfStale() }
 
     // The 0xD0 frames keep coming while the rocket is on the ground, so the
     // screen stays on while it shows them.  MainActivity's #385 flag already
@@ -126,11 +123,13 @@ fun SensorCalScreen(
         result = null
         gravity = null
         startedAtMs = System.currentTimeMillis()
+        // No fetch and no wait: what the phone holds, and only if the rocket
+        // shows an older set (no status: firmware from before 0xD0).
+        val iono = IonosphereOffer.setToSend(
+            ionosphere?.held?.value?.klobuchar,
+            rocketDay = session.padCalStatus.value?.ionoGpsDay ?: 0,
+        )
         scope.launch {
-            fetchingIono = true
-            val iono = ionosphere?.forPadCalibration()
-            fetchingIono = false
-            startedAtMs = System.currentTimeMillis()
             val r = sy.runPadCalibration(iono) { System.currentTimeMillis() }
             result = r
             running = false
@@ -160,16 +159,13 @@ fun SensorCalScreen(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Dashboard") }
-            Text("Pad Calibration", style = MaterialTheme.typography.titleLarge)
+            Text("Gyro Calibration", style = MaterialTheme.typography.titleLarge)
         }
 
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Place the rocket on its pad and keep it still. The gyro & accelerometer " +
-                        "calibration takes about 10 seconds; the GNSS pad survey keeps going " +
-                        "until launch. The gyro & accel offsets are saved to the active " +
-                        "profile and re-applied on connect.",
+                    "Set the rocket down and keep it still for about 10 s.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -183,32 +179,25 @@ fun SensorCalScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             when {
-                                fetchingIono -> "Getting today's ionosphere…"
                                 live -> "Calibrating — keep the rocket still"
                                 else -> "Calibrating… ${elapsedS}s — keep the rocket still"
                             },
                         )
                     } else {
-                        Text("Start pad calibration")
+                        Text("Start gyro calibration")
                     }
                 }
                 when {
                     !connected -> Text("Not connected.", style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
                     !telemetry.pwrPinOn -> Text(
-                        "Power on the rocket to run the calibration.",
+                        "Power on the rocket to calibrate it.",
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                     refusedState -> Text(
-                        "The rocket refuses a calibration after launch (state ${telemetry.state}) " +
-                            "and keeps the one it has.",
+                        "Refused after launch (${telemetry.state}). The rocket keeps its current calibration.",
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                 }
-                Text(
-                    PadCalReadout.phoneIonosphere(phoneIono, ZoneId.systemDefault()),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
 
@@ -217,7 +206,7 @@ fun SensorCalScreen(
                 s,
                 // 75 is out, and no frame has shown its window yet: the state
                 // on screen is still the one from before the tap.
-                starting = running && !fetchingIono && s.calState != PadCalState.RUNNING,
+                starting = running && s.calState != PadCalState.RUNNING,
                 answer = result?.takeUnless { it.legacy }?.sensorCal,
             )
             if (s.rawGnss) GnssCard(s)
@@ -230,12 +219,11 @@ fun SensorCalScreen(
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Accelerometer warning", style = MaterialTheme.typography.titleSmall, color = tr.statusWarn)
                     Text(
-                        "Low-G accelerometer magnitude (" +
+                        "Low-g accelerometer reads " +
                             UnitFormatter.acceleration(w.magnitudeMps2.toDouble(), units) +
-                            ") differs from expected gravity (" +
+                            ", ${String.format(Locale.ROOT, "%.1f", w.errorPct)}% off gravity (" +
                             UnitFormatter.acceleration(SensorCalGravity.G_MPS2.toDouble(), units) +
-                            ") by ${String.format(Locale.ROOT, "%.1f", w.errorPct)}%. " +
-                            "Consider running a bench calibration before flight.",
+                            "). Consider running a bench calibration before flight.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -250,7 +238,7 @@ private fun GyroAccelCard(s: PadCalStatus, starting: Boolean, answer: SensorCalR
     val tr = TrTheme.colors
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Gyro & accel", style = MaterialTheme.typography.titleMedium)
+            Text("Gyro", style = MaterialTheme.typography.titleMedium)
             when {
                 starting -> {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -278,21 +266,25 @@ private fun GyroAccelCard(s: PadCalStatus, starting: Boolean, answer: SensorCalR
                     )
                 }
             }
+            Text(
+                PadCalReadout.WINDOW_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             when (answer) {
                 is SensorCalRun.Answered ->
                     if (answer.status.valid) {
                         SavedCal(answer.status, answer.saved)
                     } else {
                         Text(
-                            "The rocket holds no gyro & accel calibration.",
+                            "The rocket holds no gyro calibration.",
                             style = MaterialTheme.typography.bodySmall,
                             color = tr.statusWarn,
                         )
                     }
                 SensorCalRun.NoAnswer -> Text(
-                    "No calibration status came back in " +
-                        "${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. The rocket keeps " +
-                        "whatever it had.",
+                    "No answer in ${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. " +
+                        "The rocket keeps its previous calibration.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.statusWarn,
                 )
@@ -311,6 +303,11 @@ private fun GnssCard(s: PadCalStatus) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("GNSS pad survey", style = MaterialTheme.typography.titleMedium)
             PadCalReadout.gnss(s).forEach { ReadoutText(it) }
+            Text(
+                PadCalReadout.SURVEY_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -335,9 +332,9 @@ private fun SavedCal(status: SensorCalStatus, saved: Boolean) {
     val tr = TrTheme.colors
     val units = LocalUnitSystem.current
     Text(
-        if (saved) "Saved to the active profile, tagged with this board."
-        else "Not saved to a profile: there is no active profile, or the board " +
-            "id has not arrived yet — Settings offers an Import once it has.",
+        if (saved) "Saved to the active profile."
+        else "Not saved: no active profile, or the board ID hasn't arrived yet. " +
+            "Settings offers Import once it has.",
         style = MaterialTheme.typography.bodySmall,
         color = if (saved) MaterialTheme.colorScheme.onSurfaceVariant else tr.statusWarn,
     )
@@ -363,17 +360,15 @@ private fun ResultCard(r: SensorCalRun) {
                     if (!r.ranWindow) {
                         Text("Refused", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                         Text(
-                            "The rocket answered in $secs s without opening a calibration window. " +
-                                "It refuses after a launch is detected, in flight, after landing, " +
-                                "or while a window is already open — and keeps its previous " +
-                                "calibration.",
+                            "The rocket answered in $secs s without calibrating. It refuses after " +
+                                "launch, after landing, or while a calibration is already running, " +
+                                "and keeps its previous calibration.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else if (!r.status.valid) {
                         Text("No calibration", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                         Text(
-                            "The window closed after $secs s but the rocket holds no calibration — " +
-                                "it was rejected. Check the rocket was still and try again.",
+                            "Rejected after $secs s. Keep the rocket still and try again.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else {
@@ -385,10 +380,9 @@ private fun ResultCard(r: SensorCalRun) {
                 SensorCalRun.NoAnswer -> {
                     Text("No answer", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                     Text(
-                        "No calibration status came back in " +
-                            "${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. The rocket keeps " +
-                            "whatever it had. Only a direct link runs this — the base station " +
-                            "does not relay it.",
+                        "No answer in ${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. " +
+                            "The rocket keeps its previous calibration. Connect to the rocket directly; " +
+                            "the base station doesn't relay this.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

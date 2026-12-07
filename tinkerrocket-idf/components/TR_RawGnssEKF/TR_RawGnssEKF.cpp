@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "RawGnssEKFGeometry.h"
+#include "RawGnssEKFUpdate.h"
 #include "gnss/types.h"
 
 namespace gnss_raw
@@ -12,11 +14,19 @@ namespace gnss_raw
 namespace
 {
 
-constexpr double kC      = 299792458.0;
-constexpr double kOmegaE = 7.2921151467e-5;     // rad/s, the Sagnac turn
+// the geometry every update predicts with (RawGnssEKFGeometry.h, shared with
+// TR_RawGnssCarrier.cpp's once-an-epoch code)
+using ekf_geom::kC;
+using ekf_geom::kOmegaE;
+using ekf_geom::Los;
+using ekf_geom::lineOfSight;
+using ekf_geom::satRangeAccel;
+using ekf_geom::corrInflation;
+using ekf_geom::backDate;
+
 constexpr double kRe     = 6378137.0;           // m
 constexpr double kE2     = 0.0066943799901;     // as TR_GpsInsEKF and the prototype
-constexpr double kG0     = 9.807;               // the flight filter's G_NOMINAL
+constexpr double kG0     = 9.807;               // gravity_wgs84 off: GpsInsEKF's G_NOMINAL (its own gravity is WGS84's since #1530)
 constexpr double kNever  = -1.0e9;              // no update yet
 
 // WGS84 normal gravity (gnss repo tc_ekf.py gravity_wgs84)
@@ -33,80 +43,8 @@ void earthRad(double lat, double& rew, double& rns)
     rns = kRe * (1.0 - kE2) / (d * std::sqrt(d));
 }
 
-// The predicted range (without the receiver clock), range rate (without its
-// drift) and line of sight: the satellite at transmit time, turned by the
-// Earth's rotation over the travel time (tc_ekf.py _los).
-struct Los
-{
-    double rho, rate, u[3], vs[3];
-};
-
-void lineOfSight(const RawMeas& m, const double r[3], const double v[3], Los& L)
-{
-    const double* rs = m.sat_pos;
-    double d0 = rs[0] - r[0], d1 = rs[1] - r[1], d2 = rs[2] - r[2];
-    double rho = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-    double c = 1.0, s = 0.0, rr[3] = {rs[0], rs[1], rs[2]};
-    for (int it = 0; it < 2; ++it)
-    {
-        const double th = kOmegaE * rho / kC;
-        c = std::cos(th);
-        s = std::sin(th);
-        rr[0] = c * rs[0] + s * rs[1];
-        rr[1] = -s * rs[0] + c * rs[1];
-        rr[2] = rs[2];
-        d0 = rr[0] - r[0]; d1 = rr[1] - r[1]; d2 = rr[2] - r[2];
-        rho = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-    }
-    const double* vs = m.sat_vel;
-    L.vs[0] = c * vs[0] + s * vs[1];
-    L.vs[1] = -s * vs[0] + c * vs[1];
-    L.vs[2] = vs[2];
-    L.rho = rho;
-    L.u[0] = d0 / rho; L.u[1] = d1 / rho; L.u[2] = d2 / rho;
-    L.rate = L.u[0] * (L.vs[0] - v[0]) + L.u[1] * (L.vs[1] - v[1]) + L.u[2] * (L.vs[2] - v[2]);
-}
-
-// The range acceleration a still receiver sees from the satellite's own
-// motion: along the line of sight, plus the line of sight turning.
-double satRangeAccel(const RawMeas& m, const Los& L, const double v[3])
-{
-    double dvv = 0.0, ua = 0.0;
-    for (int k = 0; k < 3; ++k)
-    {
-        const double dv = L.vs[k] - v[k];
-        dvv += dv * dv;
-        ua += L.u[k] * m.sat_acc[k];
-    }
-    return ua + (dvv - L.rate * L.rate) / L.rho;
-}
-
-// Variance factor for a first-order Gauss-Markov error sampled every dt and
-// fused as if white: (1 + rho) / (1 - rho), rho = exp(-dt / tau).
-double corrInflation(double dt, double tau)
-{
-    if (tau <= 0.0 || dt <= 0.0)
-        return 1.0;
-    const double rho = std::exp(-dt / tau);
-    return rho < 1.0 - 1e-12 ? (1.0 + rho) / (1.0 - rho) : 1e12;
-}
-
-// numpy's median: the mean of the two middle values for an even count.
-double median(double* v, int n)
-{
-    for (int i = 1; i < n; ++i)
-    {
-        const double x = v[i];
-        int j = i - 1;
-        while (j >= 0 && v[j] > x)
-        {
-            v[j + 1] = v[j];
-            --j;
-        }
-        v[j + 1] = x;
-    }
-    return (n % 2) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
-}
+// numpy's median (RawGnssEKFUpdate.h's, the clock step's)
+using ekf_update::median;
 
 template <typename T>
 void quat2dcm(const T q[4], T M[3][3])
@@ -137,13 +75,38 @@ void normalize4(T q[4])
 
 }  // namespace
 
+// beginGnssRaw's and updateGnssRawPart's share_los form (RawGnssEKFUpdate.h):
+// TR_RawGnssCarrier.cpp's, in flash on the Beetle -- never instantiated here
+#define TR_RAW_GNSS_UPDATE_EXTERN(T)                                                                              \
+    extern template bool RawGnssEKF<T>::beginGnssRawAs<true>(const RawMeas*, int, double, RawGnssStats&);        \
+    extern template void RawGnssEKF<T>::updateGnssRawPartAs<true>(const RawMeas*, int, int, double, RawGnssStats&);
+TR_RAW_GNSS_UPDATE_EXTERN(float)
+TR_RAW_GNSS_UPDATE_EXTERN(double)
+#undef TR_RAW_GNSS_UPDATE_EXTERN
+
+template <typename T>
+void RawGnssEKF<T>::clearRejectArrays()
+{
+    std::memset(rejects_, 0, sizeof(rejects_));
+    std::memset(rejects_l5_, 0, sizeof(rejects_l5_));
+}
+
+template <typename T>
+void RawGnssEKF<T>::neverUpdated()
+{
+    for (int s = 0; s < GNSS_SYS_COUNT; ++s)
+        for (int k = 0; k < 64; ++k)
+            last_upd_[s][k][0] = last_upd_[s][k][1] = kNever;
+    for (int s = 0; s < kL5Sys; ++s)
+        for (int k = 0; k < 64; ++k)
+            last_upd_l5_[s][k][0] = last_upd_l5_[s][k][1] = kNever;
+}
+
 template <typename T>
 RawGnssEKF<T>::RawGnssEKF(const RawGnssEKFParams& p)
 {
     setParams(p);
-    for (int s = 0; s < 3; ++s)
-        for (int k = 0; k < 64; ++k)
-            last_upd_[s][k][0] = last_upd_[s][k][1] = kNever;
+    neverUpdated();
 }
 
 template <typename T>
@@ -159,6 +122,57 @@ void RawGnssEKF<T>::setParams(const RawGnssEKFParams& p)
     q_clkb_ = T(p.clk_bias_psd);
     q_clkd_ = T(p.clk_drift_psd);
     q_isb_  = T(p.isb_psd);
+    q_cv_   = T(p.imu_free_acc_psd);
+}
+
+template <typename T>
+void RawGnssEKF<T>::setImuFree(bool on)
+{
+    if (on == imu_free_)
+        return;
+    imu_free_ = on;
+    if (!on)
+        return;
+    // the navigation states (position, velocity, clock, system offsets) apart
+    // from the inertial ones (attitude, accelerometer bias, gyro bias)
+    for (int i = 0; i < N; ++i)
+    {
+        const bool nav_i = i < kAtt || i >= kClkBias;
+        for (int j = kAtt; j < kClkBias; ++j)
+            if (nav_i)
+                P_[i][j] = P_[j][i] = T(0);
+    }
+    const T floor = T(p_.imu_free_vel_sigma * p_.imu_free_vel_sigma);
+    for (int a = 0; a < 3; ++a)
+        if (P_[kVel + a][kVel + a] < floor)
+            P_[kVel + a][kVel + a] = floor;
+    const T pfloor = T(p_.imu_free_pos_sigma * p_.imu_free_pos_sigma);
+    for (int a = 0; a < 2; ++a)
+        if (P_[kPos + a][kPos + a] < pfloor)
+            P_[kPos + a][kPos + a] = pfloor;
+    // what the gate refused under the IMU's state is judged afresh
+    clearRejectArrays();
+}
+
+template <typename T>
+void RawGnssEKF<T>::reanchorVelocity(const double dv_ned[3], double dclk_mps, T vel_sigma, T pos_sigma)
+{
+    for (int a = 0; a < 3; ++a)
+        v_[a] += T(dv_ned[a]);
+    clk_d_ += T(dclk_mps);
+    for (int a = 0; a < 3; ++a)
+    {
+        const int i = kVel + a;
+        for (int j = 0; j < N; ++j)
+            if (j != i)
+                P_[i][j] = P_[j][i] = T(0);
+        P_[i][i] = vel_sigma * vel_sigma;
+    }
+    const T pfloor = pos_sigma * pos_sigma;
+    for (int a = 0; a < 3; ++a)
+        if (P_[kPos + a][kPos + a] < pfloor)
+            P_[kPos + a][kPos + a] = pfloor;
+    clearRejectArrays();
 }
 
 template <typename T>
@@ -178,23 +192,56 @@ void RawGnssEKF<T>::init(const double lla[3], const T v_ned[3], const T q[4], do
     isb_[0] = isb_[1] = T(0);
     clk_ready_ = false;
     g_excess_ = g_peak_ = T(0);
+    f_lp_g_ = T(1);
+    rr_dyn_lag_ = 0.0;
+    rate_peak_ = rate_across_peak_ = T(0);
+    att_hold_ = false;
+    imu_free_ = false;
+    shock_held_s_ = T(0);
+    rt_on_ = rt_nose_only_ = false;
+    rt_lost_ = 0;
+    rt_lost_s_ = rt_rate_ = T(0);
+    rt_roll_ = 0.0;
     t_ = t0;
+    // hdg_obs_mode: no push and no boost yet (applied or not stays the shadow's)
+    fh_ew_[0] = fh_ew_[1] = T(0);
+    hdg_open_t_ = kNever;
+    hdg_obs_s_ = T(1);
 
     std::memset(P_, 0, sizeof(P_));
     const double d[N] = {
         p_.p0_pos, p_.p0_pos, p_.p0_pos, p_.p0_vel, p_.p0_vel, p_.p0_vel,
-        p_.p0_att, p_.p0_att, p_.p0_hdg, p_.p0_abias, p_.p0_abias, p_.p0_abias,
+        p_.p0_att, p_.p0_att, p_.p0_att, p_.p0_abias, p_.p0_abias, p_.p0_abias,
         p_.p0_wbias, p_.p0_wbias, p_.p0_wbias, p_.p0_clk_bias, p_.p0_clk_drift,
         p_.p0_isb, p_.p0_isb};
     for (int i = 0; i < N; ++i)
         P_[i][i] = T(d[i] * d[i]);
+    // The attitude: p0_att about the two horizontal axes, p0_hdg about the
+    // vertical -- NED down in the body frame, at the attitude it starts from
+    // (#1626 N10): setHeadingSigma on p0_att's sphere (a rotation's sigma,
+    // twice the half-angle's). On body z, as it was, a nose-up rocket's "any
+    // heading" lay across it, a tilt the levelling then took, and its real
+    // heading had the tilt's p0_att. A level start (q = 1) is what it was. So
+    // q must be the best attitude there is, not a placeholder: the navigation
+    // filter's pad seed is the accelerometer's tilt (main.cpp's
+    // quatFromAccelHeading), and the levelling moves it a fraction of a
+    // degree. (A start degrees off gave some of the heading's variance to the
+    // levelling as the linearization moved -- 3 deg: 57 deg of heading was 41
+    // after 10 s -- until the levelling was made heading-free,
+    // level_heading_free.) A body far off its start, an identity start on a
+    // nose-up rocket, would leave the heading p0_att's, as before.
+    setHeadingSigma(T(2.0 * p_.p0_hdg));
 
     hhead_ = hn_ = 0;
     hopen_ = t0;
-    std::memset(rejects_, 0, sizeof(rejects_));
-    for (int s = 0; s < 3; ++s)
-        for (int k = 0; k < 64; ++k)
-            last_upd_[s][k][0] = last_upd_[s][k][1] = kNever;
+    clearRejectArrays();
+    neverUpdated();
+    // the carrier: no receiver kept, nothing screened
+    cr_cur_.valid = cr_prev_.valid = false;
+    cr_ninfo_ = cr_nfuse_ = 0;
+    cr_roll_sum_ = cr_roll_t_ = 0.0;
+    for (int i = 0; i < 3; ++i)
+        cr_ex_[i] = 0.0;
 }
 
 template <typename T>
@@ -211,10 +258,157 @@ void RawGnssEKF<T>::setQuaternion(const T q[4])
 }
 
 template <typename T>
-void RawGnssEKF<T>::seedGyroBias(const T gyro_mean[3])
+void RawGnssEKF<T>::seedGyroBias(const T gyro[3], bool still_mean)
+{
+    T e[3] = {T(0), T(0), T(0)};
+    if (still_mean)
+        earthRateBody(q_, lla_[0], e);
+    for (int i = 0; i < 3; ++i)
+        wb_[i] = gyro[i] - e[i];
+}
+
+
+template <typename T>
+void RawGnssEKF<T>::setHeadingSigma(T sigma_rad)
+{
+    T M[3][3];
+    quat2dcm(q_, M);
+    const T e[3] = {M[0][2], M[1][2], M[2][2]};       // the vertical in the body frame
+    // the attitude rows and columns without their part about e (Q = I - e e^T)
+    for (int j = 0; j < N; ++j)
+    {
+        if (j >= kAtt && j < kAtt + 3)
+            continue;
+        const T d = e[0] * P_[kAtt][j] + e[1] * P_[kAtt + 1][j] + e[2] * P_[kAtt + 2][j];
+        for (int a = 0; a < 3; ++a)
+            P_[kAtt + a][j] = P_[j][kAtt + a] = P_[kAtt + a][j] - e[a] * d;
+    }
+    T B[3][3], QB[3][3];
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b)
+            B[a][b] = P_[kAtt + a][kAtt + b];
+    for (int b = 0; b < 3; ++b)
+    {
+        const T d = e[0] * B[0][b] + e[1] * B[1][b] + e[2] * B[2][b];
+        for (int a = 0; a < 3; ++a)
+            QB[a][b] = B[a][b] - e[a] * d;
+    }
+    // the state is the half-angle's vector part: a rotation sigma is sigma/2 there
+    const T s2 = T(0.25) * sigma_rad * sigma_rad;
+    for (int a = 0; a < 3; ++a)
+    {
+        const T d = QB[a][0] * e[0] + QB[a][1] * e[1] + QB[a][2] * e[2];
+        for (int b = 0; b < 3; ++b)
+            P_[kAtt + a][kAtt + b] = QB[a][b] - d * e[b] + s2 * e[a] * e[b];
+    }
+    symmetrize();
+}
+
+template <typename T>
+void RawGnssEKF<T>::setTiltSigmaFloor(T sigma_rad)
+{
+    if (!(sigma_rad > T(0)))
+        return;
+    T M[3][3];
+    quat2dcm(q_, M);                                   // NED -> body: columns 0 and 1 are north and east in it
+    // the state is the half-angle's vector part: a rotation sigma is sigma/2 there
+    const T floor2 = T(0.25) * sigma_rad * sigma_rad;
+    // north, then east (the one's deficit leaves the other's variance as it was)
+    for (int k = 0; k < 2; ++k)
+    {
+        T v = T(0);
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                v += M[a][k] * P_[kAtt + a][kAtt + b] * M[b][k];
+        const T d = floor2 - v;
+        if (d > T(0))
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b)
+                    P_[kAtt + a][kAtt + b] += d * (M[a][k] * M[b][k]);   // (a, b) and (b, a) alike: P stays symmetric
+    }
+}
+
+template <typename T>
+void RawGnssEKF<T>::turnHeading(T dpsi)
+{
+    // body -> NED, then about NED down: q' = qz(dpsi) q
+    const T qz[4] = {std::cos(T(0.5) * dpsi), T(0), T(0), std::sin(T(0.5) * dpsi)};
+    T qn[4];
+    quatMult(qz, q_, qn);
+    for (int i = 0; i < 4; ++i)
+        q_[i] = qn[i];
+    normalize4(q_);
+}
+
+template <typename T>
+void RawGnssEKF<T>::setBiases(const T ab[3], const T wb[3], const T Pb[6][6])
 {
     for (int i = 0; i < 3; ++i)
-        wb_[i] = gyro_mean[i];
+    {
+        ab_[i] = ab[i];
+        wb_[i] = wb[i];
+    }
+    for (int i = kAccBias; i < kAccBias + 6; ++i)
+        for (int j = 0; j < N; ++j)
+            P_[i][j] = P_[j][i] = T(0);
+    for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j)
+            P_[kAccBias + i][kAccBias + j] = Pb[i][j];
+    symmetrize();
+}
+
+template <typename T>
+void RawGnssEKF<T>::biasCovariance(T Pb[6][6]) const
+{
+    for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j)
+            Pb[i][j] = P_[kAccBias + i][kAccBias + j];
+}
+
+template <typename T>
+void RawGnssEKF<T>::releaseVelocity(T sigma)
+{
+    T d[3];
+    for (int a = 0; a < 3; ++a)
+        d[a] = P_[kVel + a][kVel + a] > sigma * sigma ? P_[kVel + a][kVel + a] : sigma * sigma;
+    for (int i = kVel; i < kVel + 3; ++i)
+        for (int j = 0; j < N; ++j)
+            P_[i][j] = P_[j][i] = T(0);
+    for (int a = 0; a < 3; ++a)
+        P_[kVel + a][kVel + a] = d[a];
+}
+
+template <typename T>
+void RawGnssEKF<T>::clearRejects()
+{
+    clearRejectArrays();
+}
+
+template <typename T>
+void RawGnssEKF<T>::inflateRestoreSigmas(T pos_m, T vel_mps, T att_rad)
+{
+    // the state is the attitude's half-angle: a rotation sigma is sigma/2 there
+    const T var[3] = {pos_m * pos_m, vel_mps * vel_mps, T(0.25) * att_rad * att_rad};
+    const bool set[3] = {pos_m > T(0), vel_mps > T(0), att_rad > T(0)};
+    const int base[3] = {kPos, kVel, kAtt};
+    for (int b = 0; b < 3; ++b)
+    {
+        if (!set[b])
+            continue;
+        for (int i = base[b]; i < base[b] + 3; ++i)
+        {
+            for (int j = 0; j < N; ++j)
+                P_[i][j] = P_[j][i] = T(0);
+            P_[i][i] = var[b];
+        }
+    }
+}
+
+template <typename T>
+void RawGnssEKF<T>::setAccelBias(const T ab[3])
+{
+    for (int i = 0; i < 3; ++i)
+        ab_[i] = ab[i];
 }
 
 template <typename T>
@@ -256,6 +450,14 @@ T RawGnssEKF<T>::takeGPeak()
 }
 
 template <typename T>
+void RawGnssEKF<T>::takeRatePeak(T& all, T& across)
+{
+    all = rate_peak_;
+    across = rate_across_peak_;
+    rate_peak_ = rate_across_peak_ = T(0);
+}
+
+template <typename T>
 void RawGnssEKF<T>::gravityNed(T g[3]) const
 {
     if (!p_.gravity_wgs84)
@@ -265,19 +467,47 @@ void RawGnssEKF<T>::gravityNed(T g[3]) const
         return;
     }
     // Somigliana on the ellipsoid, the second-order height term, and the
-    // small north component above it (tc_ekf.py gravity_wgs84)
+    // small north component above it (tc_ekf.py gravity_wgs84). Its latitude
+    // part is worked out again only once the latitude has moved 1e-4 rad
+    // (600 m; Somigliana's slope is ~0.05 m/s^2 a radian, so 5e-6 m/s^2):
+    // three sines and a root are soft double on the P4, every IMU step
     const double lat = lla_[0], h = lla_[2];
-    const double s2 = std::sin(lat) * std::sin(lat);
-    const double g0 = kGammaE * (1.0 + kSomK * s2) / std::sqrt(1.0 - kE2 * s2);
-    const double gd = g0 * (1.0 - 2.0 / kRe * (1.0 + kFlat + kGravM - 2.0 * kFlat * s2) * h
-                            + 3.0 / (kRe * kRe) * h * h);
-    g[0] = T(-8.08e-9 * h * std::sin(2.0 * lat));
+    if (!(std::fabs(lat - grav_lat_) <= 1.0e-4))
+    {
+        const double s2 = std::sin(lat) * std::sin(lat);
+        grav_g0_ = kGammaE * (1.0 + kSomK * s2) / std::sqrt(1.0 - kE2 * s2);
+        grav_c1_ = 2.0 / kRe * (1.0 + kFlat + kGravM - 2.0 * kFlat * s2);
+        grav_n_ = -8.08e-9 * std::sin(2.0 * lat);
+        grav_lat_ = lat;
+    }
+    g[0] = T(grav_n_ * h);
     g[1] = T(0);
-    g[2] = T(gd);
+    g[2] = T(grav_g0_ * (1.0 - grav_c1_ * h + 3.0 / (kRe * kRe) * h * h));
+}
+
+// W_ie = Omega [cos lat, 0, -sin lat]; W_en = [v_E / (R_E + h),
+// -v_N / (R_N + h), -v_E tan(lat) / (R_E + h)] (NED). The latitude's part is
+// worked out again only once the latitude has moved 1e-4 rad, as gravity's
+// (a sine, a cosine and earthRad's root, soft double on the P4; earthRatesLat,
+// TR_RawGnssCarrier.cpp's): W_ie is then at most 7e-9 rad/s off.
+template <typename T>
+void RawGnssEKF<T>::earthRates(T w_ie[3], T w_en[3]) const
+{
+    const double lat = lla_[0];
+    if (!(std::fabs(lat - er_lat_) <= 1.0e-4))
+        earthRatesLat(lat);
+    w_ie[0] = static_cast<T>(kOmegaE * er_cos_);
+    w_ie[1] = T(0);
+    w_ie[2] = static_cast<T>(-kOmegaE * er_sin_);
+    // in T: the boards' float divides are the FPU's, double's are not
+    const T re = static_cast<T>(er_rew_ + lla_[2]), rn = static_cast<T>(er_rns_ + lla_[2]);
+    w_en[0] = v_[1] / re;
+    w_en[1] = -v_[0] / rn;
+    w_en[2] = -v_[1] * static_cast<T>(er_tan_) / re;
 }
 
 template <typename T>
-void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
+void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt, bool shock_hold)
 {
     // the pre-propagation attitude, as the flight filter
     T Tn2b[3][3], Tb2n[3][3];
@@ -287,15 +517,61 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
             Tb2n[j][i] = Tn2b[i][j];
     T g[3];
     gravityNed(g);
-    T w[3], a_b[3];
+    // f_b: the specific force (what the accelerometer measures, less its
+    // bias); a_b: the body's kinematic acceleration, with gravity, which the
+    // state integrates. The covariance takes f_b (#1626 E1).
+    T w[3], f_b[3], a_b[3];
     for (int i = 0; i < 3; ++i)
         w[i] = gyro[i] - wb_[i];
+    if (rt_on_)
+    {
+        // the roll through a railed gyro: the roll at its estimate (the gyro
+        // bias's state about the nose carries -p), a lost axis's rate 0
+        w[0] = -wb_[0];
+        for (int i = 1; i < 3; ++i)
+            if (rt_lost_ & (1u << i))
+                w[i] = T(0);
+    }
+    // wq: the body's rate, inertial; none through a shock hold (#1626 N9)
+    const T wq[3] = {shock_hold ? T(0) : w[0], shock_hold ? T(0) : w[1], shock_hold ? T(0) : w[2]};
+    // wn: the rate the attitude turns by, relative to NED. With earth_rate
+    // (#1529) the rate NED itself turns at, W_ie + W_en, comes off the
+    // gyro's, in the body; not through a hold, which turns by nothing.
+    // c_vv: the velocity's Coriolis and transport rate, 2 W_ie + W_en
+    T wn[3] = {wq[0], wq[1], wq[2]};
+    T c_vv[3] = {T(0), T(0), T(0)};
+    if (p_.earth_rate)
+    {
+        T w_ie[3], w_en[3];
+        earthRates(w_ie, w_en);
+        const T w_in[3] = {w_ie[0] + w_en[0], w_ie[1] + w_en[1], w_ie[2] + w_en[2]};
+        if (!shock_hold)
+            for (int i = 0; i < 3; ++i)
+                wn[i] -= Tn2b[i][0] * w_in[0] + Tn2b[i][1] * w_in[1] + Tn2b[i][2] * w_in[2];
+        for (int i = 0; i < 3; ++i)
+            c_vv[i] = T(2) * w_ie[i] + w_en[i];
+    }
+    // th: the rotation over the step. #1626 E6: the specific force is the
+    // step's mean, so it turns to NED at the step's middle, not its start:
+    // over a constant rate the body turns it by th x f / 2 in the mean
+    // (Tb2n (f + th x f / 2), first order in th). At the start's attitude a
+    // 15 g boost pitching over at 0.2 rad/s ran 0.15 m/s^2 off across the
+    // nose at 10 ms steps.
+    const T th[3] = {wn[0] * dt, wn[1] * dt, wn[2] * dt};
     for (int i = 0; i < 3; ++i)
-        a_b[i] = (acc[i] - ab_[i]) + (Tn2b[i][0] * g[0] + Tn2b[i][1] * g[1] + Tn2b[i][2] * g[2]);
+        f_b[i] = acc[i] - ab_[i];
+    if (rt_on_ && rt_nose_only_)
+        f_b[1] = f_b[2] = T(0);   // the roll unknown: the specific force along the nose only
+    {
+        const T f_m[3] = {f_b[0] + T(0.5) * (th[1] * f_b[2] - th[2] * f_b[1]),
+                          f_b[1] + T(0.5) * (th[2] * f_b[0] - th[0] * f_b[2]),
+                          f_b[2] + T(0.5) * (th[0] * f_b[1] - th[1] * f_b[0])};
+        for (int i = 0; i < 3; ++i)
+            a_b[i] = f_m[i] + (Tn2b[i][0] * g[0] + Tn2b[i][1] * g[1] + Tn2b[i][2] * g[2]);
+    }
 
     // attitude: rotation vector, exact for a constant rate over the step
     {
-        const T th[3] = {w[0] * dt, w[1] * dt, w[2] * dt};
         const T ang = std::sqrt(th[0] * th[0] + th[1] * th[1] + th[2] * th[2]);
         T dq[4];
         if (ang > T(1e-8))
@@ -321,9 +597,19 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
         normalize4(q_);
     }
 
-    // velocity, then position from it
+    // velocity, then position from it (the IMU-free mode: the velocity held)
     for (int i = 0; i < 3; ++i)
-        a_ned_[i] = Tb2n[i][0] * a_b[0] + Tb2n[i][1] * a_b[1] + Tb2n[i][2] * a_b[2];
+        a_ned_[i] = imu_free_ ? T(0) : Tb2n[i][0] * a_b[0] + Tb2n[i][1] * a_b[1] + Tb2n[i][2] * a_b[2];
+    const bool coriolis = p_.earth_rate && !imu_free_;
+    if (coriolis)
+    {
+        // -(2 W_ie + W_en) x v (#1529): in the velocity increments the
+        // history keeps too
+        const T cx[3] = {c_vv[1] * v_[2] - c_vv[2] * v_[1], c_vv[2] * v_[0] - c_vv[0] * v_[2],
+                         c_vv[0] * v_[1] - c_vv[1] * v_[0]};
+        for (int i = 0; i < 3; ++i)
+            a_ned_[i] -= cx[i];
+    }
     for (int i = 0; i < 3; ++i)
         v_[i] += a_ned_[i] * dt;
     {
@@ -342,29 +628,116 @@ void RawGnssEKF<T>::propagate(const T acc[3], const T gyro[3], T dt)
     g_excess_ = fn / T(kG0) - T(1);
     if (g_excess_ > g_peak_)
         g_peak_ = g_excess_;
+    if (p_.rr_dyn_lag_s > 0.0)
+    {
+        // the specific force the Doppler's lag under thrust goes by (dynLagFor)
+        const T kf = p_.f_lp_tau_s > static_cast<double>(dt) ? dt / T(p_.f_lp_tau_s) : T(1);
+        f_lp_g_ += kf * (fn / T(kG0) - f_lp_g_);
+    }
+    if (track_rate_)
+    {
+        const T across = std::sqrt(w[1] * w[1] + w[2] * w[2]);
+        const T all = std::sqrt(w[0] * w[0] + across * across);
+        if (all > rate_peak_)
+            rate_peak_ = all;
+        if (across > rate_across_peak_)
+            rate_across_peak_ = across;
+    }
 
-    propagateCovariance(Tb2n, a_b, w, g[2], dt);
+    propagateCovariance(Tb2n, f_b, wq, g[2], dt, coriolis ? c_vv : nullptr);
+    rt_roll_ += static_cast<double>(wq[0]) * static_cast<double>(dt);
+    rt_rate_ = w[0];
+    for (int i = 0; i < 3; ++i)
+        w_last_[i] = wq[i];
+    if (rt_on_)
+        rollStep(dt);
+    if (shock_hold)
+    {
+        // the rotation the hold may have missed: a hold of T seconds ends
+        // (sigma T / 2)^2 wider, grown from the last step's T to this one's
+        const T t0 = shock_held_s_;
+        shock_held_s_ += dt;
+        const T s = T(0.5 * kShockHoldRateSigma);
+        const T add = s * s * (shock_held_s_ * shock_held_s_ - t0 * t0);
+        for (int i = kAtt; i < kAtt + 3; ++i)
+            P_[i][i] += add;
+        stabilize();   // a hold that never ends still stops at the attitude's cap
+    }
+    else
+        shock_held_s_ = T(0);
     clk_b_ += static_cast<double>(clk_d_) * static_cast<double>(dt);
     t_ += static_cast<double>(dt);
+    if (p_.hdg_obs_mode != kHdgObsOff)
+    {
+        // what turns a heading error into a velocity error: the specific
+        // force's horizontal part (gravity has none to speak of), its vector
+        // averaged over hdg_obs_tau_s; and the boost, which keeps the gate open
+        const T tau = T(p_.hdg_obs_tau_s);
+        const T k = tau > dt ? dt / tau : T(1);
+        for (int i = 0; i < 2; ++i)
+        {
+            const T fh = Tb2n[i][0] * f_b[0] + Tb2n[i][1] * f_b[1] + Tb2n[i][2] * f_b[2];
+            fh_ew_[i] += k * (fh - fh_ew_[i]);
+        }
+        if (static_cast<double>(g_excess_) + 1.0 > p_.hdg_obs_open_g)
+            hdg_open_t_ = t_;
+    }
     pushHistory(dt, a_ned_);
+    if (p_.lever_on)
+        pushLever(wq);
+    // the carrier's noise grows with the roll rate (body x, the nose): its
+    // mean size until the next screen
+    if (p_.cr_mode != kCarrierOff)
+    {
+        cr_roll_sum_ += std::fabs(static_cast<double>(w[0])) * static_cast<double>(dt);
+        cr_roll_t_ += static_cast<double>(dt);
+    }
 }
 
 // P <- (I + F dt) P (I + F dt)' + Qd, Qd = Qc dt + (F Qc + Qc F') dt^2 / 2,
 // touching only F's non-zero blocks (the flight filter's sparse form):
 //   F[0:3, 3:6]   = I                    F[5, 2] = 2 g / R
-//   F[3:6, 6:9]   = -2 Tb2n [a_b x]      F[3:6, 9:12] = -Tb2n
+//   F[3:6, 6:9]   = -2 Tb2n [f_b x]      F[3:6, 9:12] = -Tb2n
 //   F[6:9, 6:9]   = -[w x]               F[6:9, 12:15] = -I / 2
 //   F[9:12]       = -I / tau_a           F[12:15] = -I / tau_w
 //   F[15, 16]     = 1
+//   F[3:6, 3:6]   = -[c_vv x], c_vv = 2 W_ie + W_en (earth_rate, #1529;
+//                   W_en's own change with the velocity left out, as #1529
+//                   proposes: a part in 6e-5 of the velocity's at 1 km/s)
+// w is the gyro's rate, inertial, with earth_rate too: the attitude's error
+// is the body's, and in the body it turns at w_nb + Tn2b W_in = w_ib.
+// The tilt to velocity is the specific force's (#1626 E1): v' = Tb2n f + g,
+// and gravity, in NED, does not turn with the attitude, so q = q^ (x) [1, a]
+// gives dv' = -2 Tb2n [f x] a. Built from the kinematic acceleration, as
+// GpsInsEKF's still is, it said a tilt theta drives no velocity on the pad or
+// under a chute, where it drives g theta, and g theta in a coast, where it
+// drives none.
+// F[5, 2] is gravity's gradient with height, kept with gravity_wgs84 off:
+// the mechanization's gravity is then a constant, but the world's is not, so
+// a height error still carries a gravity error, 2 g / R per meter (3.1e-6
+// /s^2). What the constant leaves out, its offset from normal gravity at the
+// height the state has (0.03 m/s^2 at the equator, 0.06 at 10 km there), is
+// not modeled.
 // Qc is diagonal: the accelerometer noise is the same on every axis, so
 // Tb2n diag(q) Tb2n' = q I.
 template <typename T>
-void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T a_b[3], const T w_b[3],
-                                        T g_d, T dt)
+void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T f_b[3], const T w_b[3],
+                                        T g_d, T dt, const T* c_vv)
 {
-    T Fva[3][3], Fvb[3][3], Fww[3][3];
+    T Fva[3][3], Fvb[3][3], Fww[3][3], Fvv[3][3] = {};
+    const bool cv = c_vv != nullptr;
+    if (cv)
     {
-        const T sa[3][3] = {{T(0), -a_b[2], a_b[1]}, {a_b[2], T(0), -a_b[0]}, {-a_b[1], a_b[0], T(0)}};
+        // -[c x]
+        Fvv[0][1] = c_vv[2];
+        Fvv[0][2] = -c_vv[1];
+        Fvv[1][0] = -c_vv[2];
+        Fvv[1][2] = c_vv[0];
+        Fvv[2][0] = c_vv[1];
+        Fvv[2][1] = -c_vv[0];
+    }
+    {
+        const T sa[3][3] = {{T(0), -f_b[2], f_b[1]}, {f_b[2], T(0), -f_b[0]}, {-f_b[1], f_b[0], T(0)}};
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 3; ++j)
             {
@@ -376,8 +749,22 @@ void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T a_b[3], cons
             for (int j = 0; j < 3; ++j)
                 Fww[i][j] = -sw[i][j];
     }
+    // the IMU-free mode: nothing of the attitude or the accelerometer bias
+    // reaches the velocity, which walks on its own noise instead
+    if (imu_free_)
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                Fva[i][j] = Fvb[i][j] = T(0);
+    const T q_vel = imu_free_ ? q_cv_ : q_acc_;
     const T f52 = T(2) * g_d / T(kRe);
     const T half = T(0.5);
+    // att_exact: the attitude's own block of Phi, Ra = exp(-[w x] dt), and its
+    // gyro bias's, Ga, in place of I - [w x] dt and -I dt / 2
+    // (attExactBlocks, TR_RawGnssCarrier.cpp: in flash on the Beetle, which
+    // never turns it on)
+    T Ra[3][3] = {}, Ga[3][3] = {};
+    if (p_.att_exact)
+        attExactBlocks(w_b, dt, Ra, Ga);
 
     // rows: A = (I + F dt) P
     T A[N][N];
@@ -393,17 +780,34 @@ void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T a_b[3], cons
                 s += Fva[i][k] * P_[6 + k][j] + Fvb[i][k] * P_[9 + k][j];
             if (i == 2)
                 s += f52 * P_[2][j];
+            if (cv)
+                for (int k = 0; k < 3; ++k)
+                    s += Fvv[i][k] * P_[3 + k][j];
             A[3 + i][j] += dt * s;
         }
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < N; ++j)
-        {
-            T s = T(0);
-            for (int k = 0; k < 3; ++k)
-                s += Fww[i][k] * P_[6 + k][j];
-            s -= half * P_[12 + i][j];
-            A[6 + i][j] += dt * s;
-        }
+    if (!p_.att_exact)
+    {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < N; ++j)
+            {
+                T s = T(0);
+                for (int k = 0; k < 3; ++k)
+                    s += Fww[i][k] * P_[6 + k][j];
+                s -= half * P_[12 + i][j];
+                A[6 + i][j] += dt * s;
+            }
+    }
+    else
+    {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < N; ++j)
+            {
+                T s = T(0);
+                for (int k = 0; k < 3; ++k)
+                    s += Ra[i][k] * P_[6 + k][j] + Ga[i][k] * P_[12 + k][j];
+                A[6 + i][j] = s;
+            }
+    }
     const T dab = T(1) + dt * f_ab_, dwb = T(1) + dt * f_wb_;
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < N; ++j)
@@ -430,15 +834,31 @@ void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T a_b[3], cons
                 s += Ai[6 + k] * Fva[j][k] + Ai[9 + k] * Fvb[j][k];
             if (j == 2)
                 s += f52 * Ai[2];
+            if (cv)
+                for (int k = 0; k < 3; ++k)
+                    s += Ai[3 + k] * Fvv[j][k];
             Pi[3 + j] += dt * s;
         }
-        for (int j = 0; j < 3; ++j)
+        if (!p_.att_exact)
         {
-            T s = T(0);
-            for (int k = 0; k < 3; ++k)
-                s += Ai[6 + k] * Fww[j][k];
-            s -= half * Ai[12 + j];
-            Pi[6 + j] += dt * s;
+            for (int j = 0; j < 3; ++j)
+            {
+                T s = T(0);
+                for (int k = 0; k < 3; ++k)
+                    s += Ai[6 + k] * Fww[j][k];
+                s -= half * Ai[12 + j];
+                Pi[6 + j] += dt * s;
+            }
+        }
+        else
+        {
+            for (int j = 0; j < 3; ++j)
+            {
+                T s = T(0);
+                for (int k = 0; k < 3; ++k)
+                    s += Ai[6 + k] * Ra[j][k] + Ai[12 + k] * Ga[j][k];
+                Pi[6 + j] = s;
+            }
         }
         for (int j = 0; j < 3; ++j)
         {
@@ -448,15 +868,24 @@ void RawGnssEKF<T>::propagateCovariance(const T Tb2n[3][3], const T a_b[3], cons
         Pi[15] += dt * Ai[16];
     }
 
-    // Qd
+    // Qd; the accelerometer's noise grown by the specific force past 1 g
+    // (a_noise_per_g), but not in the descent's IMU-free mode, which uses no
+    // accelerometer (q_vel is its constant-velocity noise there)
     const T h2 = half * dt * dt;
+    T q_v = q_vel;
+    if (!imu_free_ && p_.a_noise_per_g > 0.0)
+    {
+        const T ex = std::sqrt(f_b[0] * f_b[0] + f_b[1] * f_b[1] + f_b[2] * f_b[2]) - T(kG0);
+        if (ex > T(0))
+            q_v += (T(p_.a_noise_per_g) * ex) * (T(p_.a_noise_per_g) * ex);
+    }
     for (int i = 0; i < 3; ++i)
     {
-        P_[3 + i][3 + i] += dt * q_acc_;
+        P_[3 + i][3 + i] += dt * q_v;
         P_[6 + i][6 + i] += dt * q_att_;
         P_[9 + i][9 + i] += dt * q_ab_ + h2 * T(2) * f_ab_ * q_ab_;
         P_[12 + i][12 + i] += dt * q_wb_ + h2 * T(2) * f_wb_ * q_wb_;
-        const T pv = h2 * q_acc_;                       // position-velocity
+        const T pv = h2 * q_v;                          // position-velocity
         P_[i][3 + i] += pv;
         P_[3 + i][i] += pv;
         const T aw = h2 * (-half) * q_wb_;              // attitude-gyro bias
@@ -514,15 +943,17 @@ void RawGnssEKF<T>::stabilize()
             P_[i][i] = floor;
             continue;
         }
-        if (P_[i][i] > pmax[i])
+        // the roll through a railed gyro: the gyro bias about the nose is the roll rate
+        const T cap = rt_on_ && i == kGyroBias ? rt_cap2_ : pmax[i];
+        if (P_[i][i] > cap)
         {
-            const T s = std::sqrt(pmax[i] / P_[i][i]);
+            const T s = std::sqrt(cap / P_[i][i]);
             for (int j = 0; j < N; ++j)
             {
                 P_[i][j] *= s;
                 P_[j][i] *= s;
             }
-            P_[i][i] = pmax[i];
+            P_[i][i] = cap;
         }
     }
 }
@@ -537,6 +968,43 @@ T RawGnssEKF<T>::hph(const int* hidx, const T* hval, int hn) const
     return s;
 }
 
+template <typename T>
+int RawGnssEKF<T>::prRow(const RawMeas& m, const T u_ned[3], double age_s, int* hidx, T* hval) const
+{
+    int hn = 0;
+    for (int a = 0; a < 3; ++a)
+    {
+        hidx[hn] = kPos + a;
+        hval[hn++] = -u_ned[a];
+    }
+    hidx[hn] = kClkBias;
+    hval[hn++] = T(1);
+    if (m.sys == GNSS_SYS_GAL || m.sys == GNSS_SYS_BDS)
+    {
+        hidx[hn] = m.sys == GNSS_SYS_GAL ? kIsbGal : kIsbBds;
+        hval[hn++] = T(1);
+    }
+    if (age_s > 0.0)
+    {
+        // the position and clock bias then: now less velocity and drift times age
+        for (int a = 0; a < 3; ++a)
+        {
+            hidx[hn] = kVel + a;
+            hval[hn++] = T(age_s) * u_ned[a];
+        }
+        hidx[hn] = kClkDrift;
+        hval[hn++] = T(-age_s);
+    }
+    return hn;
+}
+
+template <typename T>
+T RawGnssEKF<T>::prVariance(const RawMeas& m) const
+{
+    const double s_w = static_cast<double>(m.sigma_pr), s_c = static_cast<double>(m.sigma_pr_corr);
+    return T(s_w * s_w + s_c * s_c * ekf_geom::corrInflation(t_ - lastUpdOf(m, 0), static_cast<double>(m.tau_pr)));
+}
+
 // One scalar measurement (H sparse: hval at columns hidx), innovation y,
 // variance R. gate > 0: refused, nothing changed, when y^2 / S exceeds it.
 // att scales the gain's attitude rows. Joseph form exploiting the rank-1 K H
@@ -545,7 +1013,8 @@ T RawGnssEKF<T>::hph(const int* hidx, const T* hval, int hn) const
 // applied, 0 refused by the gate, -1 for a non-positive S.
 template <typename T>
 int RawGnssEKF<T>::scalarUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T att,
-                                T dx[N], T* nis, uint32_t kmask)
+                                T dx[N], T* nis, uint32_t kmask, const T* att_axis, const T* att_off_axis,
+                                T off_keep)
 {
     T HP[N] = {};
     for (int m = 0; m < hn; ++m)
@@ -563,19 +1032,41 @@ int RawGnssEKF<T>::scalarUpdate(const int* hidx, const T* hval, int hn, T y, T R
     const T Sinv = T(1) / S;
     if (nis)
         *nis = y * y * Sinv;
-    if (gate > T(0) && y * y * Sinv > gate)
+    // #1626 E7: a NaN innovation failed `y * y * Sinv > gate` and so passed,
+    // and with the gate off (0) nothing tested it at all: the state went NaN
+    // and the filter stopped for the flight. Refused like any other.
+    if (!std::isfinite(static_cast<double>(y)))
+        return 0;
+    if (gate > T(0) && !(y * y * Sinv <= gate))
         return 0;
 
     T K[N];
     for (int i = 0; i < N; ++i)
         K[i] = HP[i] * Sinv;
-    if (att != T(1))
-        for (int i = kAtt; i < kAtt + 3; ++i)
-            K[i] *= att;
+    gateGain(K, att, att_axis);
     if (kmask != 0xFFFFFFFFu)
         for (int i = 0; i < N; ++i)
             if (!(kmask & (1u << i)))
                 K[i] = T(0);
+    if (att_off_axis != nullptr)
+    {
+        // nothing about the axis: the attitude's and the gyro bias's
+        // corrections across it only (the Joseph form below keeps P exact for
+        // the gain so altered: the attitude about the axis, the gyro bias
+        // along it and their covariance come through as they were)
+        const int bases[2] = {kAtt, kGyroBias};
+        for (int base : bases)
+        {
+            T d = att_off_axis[0] * K[base] + att_off_axis[1] * K[base + 1] + att_off_axis[2] * K[base + 2];
+            // off_keep: that share along the axis kept, the rest taken off
+            // (0, the levelling's, takes it all: the line skipped, so the
+            // arithmetic is the levelling's own)
+            if (off_keep != T(0))
+                d *= T(1) - off_keep;
+            for (int a = 0; a < 3; ++a)
+                K[base + a] -= att_off_axis[a] * d;
+        }
+    }
 
     for (int i = 0; i < N; ++i)
         for (int j = 0; j < N; ++j)
@@ -601,13 +1092,38 @@ int RawGnssEKF<T>::scalarUpdate(const int* hidx, const T* hval, int hn, T y, T R
 }
 
 template <typename T>
+void RawGnssEKF<T>::gateGain(T K[N], T att, const T* att_axis)
+{
+    if (att != T(1))
+        for (int i = kAtt; i < kAtt + 3; ++i)
+            K[i] *= att;
+    if (att_axis != nullptr)
+    {
+        // only along the axis: the attitude's correction, and the gyro bias's
+        // (across the vertical a gyro bias integrates into a tilt)
+        const int bases[2] = {kAtt, kGyroBias};
+        for (int base : bases)
+        {
+            const T d = att_axis[0] * K[base] + att_axis[1] * K[base + 1] + att_axis[2] * K[base + 2];
+            for (int a = 0; a < 3; ++a)
+                K[base + a] = att_axis[a] * d;
+        }
+    }
+}
+
+template <typename T>
 void RawGnssEKF<T>::inject(const T dx[N])
 {
-    double rew, rns;
-    earthRad(lla_[0], rew, rns);
-    lla_[2] -= static_cast<double>(dx[2]);
-    lla_[0] += static_cast<double>(dx[0]) / (rns + lla_[2]);
-    lla_[1] += static_cast<double>(dx[1]) / ((rew + lla_[2]) * std::cos(lla_[0]));
+    if (p_.share_los)
+        injectLla(dx);   // the radii kept, the frame carried (TR_RawGnssCarrier.cpp)
+    else
+    {
+        double rew, rns;
+        earthRad(lla_[0], rew, rns);
+        lla_[2] -= static_cast<double>(dx[2]);
+        lla_[0] += static_cast<double>(dx[0]) / (rns + lla_[2]);
+        lla_[1] += static_cast<double>(dx[1]) / ((rew + lla_[2]) * std::cos(lla_[0]));
+    }
     for (int i = 0; i < 3; ++i)
     {
         v_[i] += dx[kVel + i];
@@ -618,6 +1134,7 @@ void RawGnssEKF<T>::inject(const T dx[N])
     clk_d_ += dx[kClkDrift];
     isb_[0] += dx[kIsbGal];
     isb_[1] += dx[kIsbBds];
+    rt_roll_ += 2.0 * static_cast<double>(dx[kAtt]);   // rollAngle: the correction's turn about the nose
     T dq[4] = {T(1), dx[kAtt], dx[kAtt + 1], dx[kAtt + 2]};
     normalize4(dq);
     T qn[4];
@@ -625,6 +1142,21 @@ void RawGnssEKF<T>::inject(const T dx[N])
     for (int i = 0; i < 4; ++i)
         q_[i] = qn[i];
     normalize4(q_);
+    // The carrier's receiver snapshots (an epoch's, the one before's): a
+    // correction now moves the trajectory at an earlier time t by dp - dv
+    // (now - t), to first order -- whatever made it
+    if (p_.cr_mode != kCarrierOff)
+    {
+        CrSnap* snaps[2] = {&cr_cur_, &cr_prev_};
+        for (CrSnap* sn : snaps)
+        {
+            if (!sn->valid)
+                continue;
+            const double age = t_ - sn->t;
+            for (int i = 0; i < 3; ++i)
+                sn->d_ned[i] += static_cast<double>(dx[kPos + i]) - static_cast<double>(dx[kVel + i]) * age;
+        }
+    }
 }
 
 // How much of a GNSS correction reaches the attitude: cos^4 pitch, as the
@@ -633,13 +1165,27 @@ void RawGnssEKF<T>::inject(const T dx[N])
 template <typename T>
 T RawGnssEKF<T>::attGate() const
 {
-    if (!p_.att_gate_cos4)
+    if (!p_.att_gate_cos4 || p_.att_gate_vertical)
         return T(1);
     T M[3][3];
     quat2dcm(q_, M);
     const T sp = -M[0][2];
     const T c2 = T(1) - sp * sp;
     return c2 * c2;
+}
+
+// The axis a GNSS correction's attitude part is held to: the vertical in the
+// body frame (vert) with att_gate_vertical, else none. With attGate and
+// gateGain, the attitude gate every GNSS update -- range, range rate,
+// carrier -- goes through.
+template <typename T>
+const T* RawGnssEKF<T>::gnssAttAxis(T vert[3]) const
+{
+    T M[3][3];
+    quat2dcm(q_, M);
+    for (int a = 0; a < 3; ++a)
+        vert[a] = M[a][2];
+    return p_.att_gate_vertical ? vert : nullptr;
 }
 
 template <typename T>
@@ -656,6 +1202,15 @@ void RawGnssEKF<T>::updateAccelLevel(const T acc[3])
     const T val[3][3] = {{T(2) * ag[2], T(-2) * ag[1], T(1)},
                          {T(-2) * ag[2], T(2) * ag[0], T(1)},
                          {T(2) * ag[1], T(-2) * ag[0], T(1)}};
+    // Gravity says nothing of a turn about the vertical (its H has no part
+    // along it), but through the attitude's correlations with the tilt and
+    // the accelerometer bias the gain would turn the heading, and move the
+    // gyro bias along the vertical that turns it later: those rows, along the
+    // vertical in the body frame -- NED down, M's third column -- are zeroed
+    // (level_heading_free, TR_RawGnssEKF.h). The dual of the GNSS heading
+    // gate (att_gate_vertical), which keeps only them.
+    const T vert[3] = {M[0][2], M[1][2], M[2][2]};
+    const T* off = p_.level_heading_free ? vert : nullptr;
     // One vector update with R = accel_var I, as three scalar ones on the
     // same linearization: each innovation less what the rows before it
     // already corrected, the correction injected once at the end.
@@ -667,7 +1222,7 @@ void RawGnssEKF<T>::updateAccelLevel(const T acc[3])
         for (int m = 0; m < 3; ++m)
             yr -= val[r][m] * dx_sum[idx[r][m]];
         T dx[N];
-        if (scalarUpdate(idx[r], val[r], 3, yr, R, T(0), T(1), dx, nullptr) == 1)
+        if (scalarUpdate(idx[r], val[r], 3, yr, R, T(0), T(1), dx, nullptr, 0xFFFFFFFFu, nullptr, off) == 1)
             for (int i = 0; i < N; ++i)
                 dx_sum[i] += dx[i];
     }
@@ -816,34 +1371,47 @@ bool RawGnssEKF<T>::updateMagHeading(const T acc[3], const T mag[3], bool accel_
 template <typename T>
 void RawGnssEKF<T>::pushHistory(T dt, const T a_ned[3])
 {
-    if (hn_ > 0 && (t_ - hopen_) < p_.hist_spacing_s)
+    // the carrier's integration excess, this step's: a dt^2 / 2
+    if (p_.cr_mode != kCarrierOff)
+        for (int i = 0; i < 3; ++i)
+            cr_ex_[i] += static_cast<double>(T(0.5) * a_ned[i] * dt * dt);
+    // #1626 E8: a step goes into the newest entry until that entry spans
+    // hist_spacing_s, so every entry but the newest spans at least that much
+    // and the ring reaches back (kHist - 2) hist_spacing_s at any step rate.
+    // It went in only while the entry would still span less: steps under the
+    // spacing gave entries under it (3 ms steps at 4 ms: 3 ms entries, 0.38 s).
+    if (hn_ > 0 && (hist_[(hhead_ + kHist - 1) % kHist].t - hopen_) < p_.hist_spacing_s)
     {
         Hist& e = hist_[(hhead_ + kHist - 1) % kHist];
         e.t = t_;
         for (int i = 0; i < 3; ++i)
-        {
             e.dv[i] += a_ned[i] * dt;
-            e.dp[i] += v_[i] * dt;
-        }
         return;
     }
     hopen_ = hn_ > 0 ? hist_[(hhead_ + kHist - 1) % kHist].t : t_ - static_cast<double>(dt);
     Hist& e = hist_[hhead_];
     e.t = t_;
     for (int i = 0; i < 3; ++i)
-    {
         e.dv[i] = a_ned[i] * dt;
-        e.dp[i] = v_[i] * dt;
-    }
     hhead_ = (hhead_ + 1) % kHist;
     if (hn_ < kHist)
         hn_++;
 }
 
-// v(now) - v(now - tau) and p(now) - p(now - tau), NED, from the IMU's own
-// increments (no filter corrections in them), interpolated within an entry
-// (tc_ekf.py velocity_change). Where the history does not reach back that
-// far: the last acceleration and the velocity times tau, and false.
+// v(now) - v(now - tau) and p(now) - p(now - tau), NED: the velocity change
+// from the IMU's own increments (no filter corrections in them), interpolated
+// within an entry (tc_ekf.py velocity_change); the displacement the velocity
+// as it stands less what the IMU added since each instant, each entry's
+// acceleration constant (as imuMotion builds its own). #1626 E5: the
+// displacement was the filter's past velocities times dt, so a velocity
+// correction earlier in the epoch (an earlier satellite's) moved the state
+// but not the epoch it was back-dated to, where the update's row (velocity's
+// +age u) has it move by -age dv: later satellites saw the epoch's receiver
+// age x the corrections off. Where the history does not reach back that far:
+// the last acceleration's, and false. Every caller takes the fallback as it
+// is: RawGnssShadow spaces the history to reach past the oldest epoch it
+// fuses (withHistoryReach), so it falls back only in the first steps after
+// init, before the ring has filled that far.
 template <typename T>
 bool RawGnssEKF<T>::historyChange(double tau, T dv[3], T dp[3]) const
 {
@@ -855,32 +1423,40 @@ bool RawGnssEKF<T>::historyChange(double tau, T dv[3], T dp[3]) const
     auto at = [&](int k) -> const Hist& { return hist_[(hhead_ + kHist - hn_ + k) % kHist]; };
     if (hn_ > 1 && at(0).t <= t0 && at(hn_ - 1).t >= t_ - 1e-9)
     {
-        T sv[3] = {}, sp[3] = {};
+        // sv: the velocity the IMU added from each entry's start to now; D:
+        // its integral over [t0, now] (the velocity still to come at s, over
+        // an entry V after it plus its own d * (b.t - s) / len)
+        T sv[3] = {};
+        double D[3] = {0.0, 0.0, 0.0};
         for (int k = hn_ - 1; k > 0; --k)
         {
             const Hist& b = at(k);
             const Hist& a = at(k - 1);
-            if (a.t <= t0)
-            {
-                const T w = b.t > a.t ? T((t0 - a.t) / (b.t - a.t)) : T(0);
-                for (int i = 0; i < 3; ++i)
-                {
-                    dv[i] = sv[i] + (T(1) - w) * b.dv[i];
-                    dp[i] = sp[i] + (T(1) - w) * b.dp[i];
-                }
-                return true;
-            }
+            const bool last = a.t <= t0;
+            const double len = b.t - a.t;
+            const double seg = last ? b.t - t0 : len;
+            const T w = last && len > 0.0 ? T((t0 - a.t) / len) : T(0);
             for (int i = 0; i < 3; ++i)
             {
-                sv[i] += b.dv[i];
-                sp[i] += b.dp[i];
+                const T d = (T(1) - w) * b.dv[i];
+                D[i] += (static_cast<double>(sv[i]) + 0.5 * static_cast<double>(d)) * seg;
+                sv[i] += d;
+            }
+            if (last)
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    dv[i] = sv[i];
+                    dp[i] = T(static_cast<double>(v_[i]) * tau - D[i]);
+                }
+                return true;
             }
         }
     }
     for (int i = 0; i < 3; ++i)
     {
         dv[i] = a_ned_[i] * T(tau);
-        dp[i] = v_[i] * T(tau);
+        dp[i] = T(static_cast<double>(v_[i]) * tau - 0.5 * static_cast<double>(a_ned_[i]) * tau * tau);
     }
     return false;
 }
@@ -912,36 +1488,16 @@ void RawGnssEKF<T>::receiverEcef(double r[3], double v[3]) const
     receiverState(r, v, Tm);
 }
 
-namespace
-{
-
-// The receiver at the epoch: now less the NED displacement and velocity
-// change since (both NED, turned to ECEF by the present frame).
-template <typename T>
-void backDate(const double r[3], const double v[3], const double Tm[3][3], const T dp[3], const T dv[3],
-              double r_e[3], double v_e[3])
-{
-    for (int i = 0; i < 3; ++i)
-    {
-        double sp = 0.0, sv = 0.0;
-        for (int k = 0; k < 3; ++k)
-        {
-            sp += Tm[k][i] * static_cast<double>(dp[k]);
-            sv += Tm[k][i] * static_cast<double>(dv[k]);
-        }
-        r_e[i] = r[i] - sp;
-        v_e[i] = v[i] - sv;
-    }
-}
-
-}  // namespace
 
 template <typename T>
 void RawGnssEKF<T>::receiverEcefAt(double age_s, double r_e[3], double v_e[3]) const
 {
     double r[3], v[3], Tm[3][3];
     T dp[3], dv[3];
-    receiverState(r, v, Tm);
+    if (p_.share_los)
+        frameOf(r, v, Tm);
+    else
+        receiverState(r, v, Tm);
     historyChange(age_s, dv, dp);
     backDate(r, v, Tm, dp, dv, r_e, v_e);
 }
@@ -1045,233 +1601,22 @@ RawGnssStats RawGnssEKF<T>::updateGnssRaw(const RawMeas* m, int n, double age_s)
     RawGnssStats st;
     if (beginGnssRaw(m, n, age_s, st))
         updateGnssRawPart(m, 0, n, age_s, st);
+    if (beginCarrier(m, n, age_s, st) > 0)
+        fuseCarrier(m, st);
+    endCarrier(st);
     return st;
-}
-
-template <typename T>
-bool RawGnssEKF<T>::beginGnssRaw(const RawMeas* m, int n, double age_s, RawGnssStats& st)
-{
-    if (age_s < 0.0)
-        age_s = 0.0;
-    if (!clk_ready_ && !initClockFrom(m, n, age_s))
-        return false;
-
-    // the receiver's history back to the epoch
-    T dp_e[3], dv_e[3];
-    historyChange(age_s, dv_e, dp_e);
-
-    // Receiver clock steps: every satellite's innovation agrees on one
-    {
-        double r[3], v[3], Tm[3][3], r_e[3], v_e[3];
-        receiverState(r, v, Tm);
-        backDate(r, v, Tm, dp_e, dv_e, r_e, v_e);
-        double inn[RawEpoch::kMaxObs], inn_rr[RawEpoch::kMaxObs], dev[RawEpoch::kMaxObs];
-        int ni = 0, nr = 0;
-        const double b_e = clk_b_ - static_cast<double>(clk_d_) * age_s;
-        for (int i = 0; i < n; ++i)
-        {
-            if (m[i].sys > GNSS_SYS_BDS)
-                continue;
-            Los L;
-            lineOfSight(m[i], r_e, v_e, L);
-            if (m[i].has_pr && ni < RawEpoch::kMaxObs)
-                inn[ni++] = m[i].pr - (L.rho + b_e + static_cast<double>(isb(m[i].sys)));
-            if (m[i].has_rr && nr < RawEpoch::kMaxObs)
-                inn_rr[nr++] = m[i].rr - (L.rate + static_cast<double>(clk_d_));
-        }
-        if (ni > 0)
-        {
-            for (int i = 0; i < ni; ++i)
-                dev[i] = inn[i];
-            const double med = median(dev, ni);
-            const double ms = kC * 1e-3;
-            const long k = std::lround(med / ms);
-            if (k != 0 && std::fabs(med - static_cast<double>(k) * ms) < 0.1 * ms)
-            {
-                clk_b_ += static_cast<double>(k) * ms;
-                st.clock_jump_ms = static_cast<int>(k);
-            }
-            else if (ni >= 4 && std::fabs(med) > p_.clock_step_m)
-            {
-                for (int i = 0; i < ni; ++i)
-                    dev[i] = std::fabs(inn[i] - med);
-                if (median(dev, ni) < p_.clock_step_spread_m)
-                {
-                    clk_b_ += med;
-                    st.clock_step_m = med;
-                }
-            }
-        }
-        if (nr >= 4)
-        {
-            for (int i = 0; i < nr; ++i)
-                dev[i] = inn_rr[i];
-            const double med = median(dev, nr);
-            if (std::fabs(med) > p_.drift_step_mps)
-            {
-                for (int i = 0; i < nr; ++i)
-                    dev[i] = std::fabs(inn_rr[i] - med);
-                if (median(dev, nr) < p_.drift_step_spread_mps)
-                {
-                    clk_d_ += T(med);
-                    st.drift_step_mps = med;
-                }
-            }
-        }
-    }
-    return true;
-}
-
-template <typename T>
-void RawGnssEKF<T>::updateGnssRawPart(const RawMeas* m, int i0, int i1, double age_s, RawGnssStats& st)
-{
-    if (age_s < 0.0)
-        age_s = 0.0;
-    // the receiver's history back to the epoch, and to its Doppler's instant,
-    // as it stands now: a part fused later takes the epoch back further
-    const double tau = p_.rr_lag_s > 0.0 ? p_.rr_lag_s : 0.0;
-    T dp_e[3], dv_e[3], dp_l[3], dv_l[3];
-    historyChange(age_s, dv_e, dp_e);
-    historyChange(age_s + tau, dv_l, dp_l);
-
-    const T att = attGate();
-    for (int i = i0; i < i1; ++i)
-    {
-        const RawMeas& mi = m[i];
-        if (mi.sys > GNSS_SYS_BDS || mi.prn >= 64)
-            continue;
-        if (!mi.has_pr && !mi.has_rr)
-            continue;
-        // The geometry once per satellite, at the state every satellite
-        // before it left (the prototype redoes it per measurement too, but
-        // this satellite's own pseudorange update moves the receiver by
-        // metres at most, turning its line of sight by ~1e-7 rad).
-        double r[3], v[3], Tm[3][3], r_e[3], v_e[3];
-        receiverState(r, v, Tm);
-        backDate(r, v, Tm, dp_e, dv_e, r_e, v_e);
-        Los L;
-        lineOfSight(mi, r_e, v_e, L);
-        T u_ned[3];
-        for (int a = 0; a < 3; ++a)
-            u_ned[a] = T(Tm[a][0] * L.u[0] + Tm[a][1] * L.u[1] + Tm[a][2] * L.u[2]);
-        for (int kind = 0; kind < 2; ++kind)
-        {
-            if (kind == 0 ? !mi.has_pr : !mi.has_rr)
-                continue;
-            double pred_rate = 0.0;
-            if (kind == 1)
-            {
-                // the receiver's velocity as the pseudorange update left it,
-                // taken back to the Doppler's instant (a late Doppler: tau
-                // before the epoch, the satellite's own range acceleration
-                // backed out)
-                double vr[3], v_l[3];
-                for (int a = 0; a < 3; ++a)
-                    vr[a] = Tm[0][a] * static_cast<double>(v_[0]) + Tm[1][a] * static_cast<double>(v_[1])
-                          + Tm[2][a] * static_cast<double>(v_[2]);
-                const T* dv = tau > 0.0 ? dv_l : dv_e;
-                for (int a = 0; a < 3; ++a)
-                    v_l[a] = vr[a] - (Tm[0][a] * static_cast<double>(dv[0]) + Tm[1][a] * static_cast<double>(dv[1])
-                                      + Tm[2][a] * static_cast<double>(dv[2]));
-                Los Lr = L;
-                Lr.rate = 0.0;
-                for (int a = 0; a < 3; ++a)
-                    Lr.rate += L.u[a] * (L.vs[a] - v_l[a]);
-                pred_rate = tau > 0.0 ? Lr.rate - tau * satRangeAccel(mi, Lr, v_l) : Lr.rate;
-            }
-
-            int hidx[9];
-            T hval[9];
-            int hn = 0;
-            T y, R;
-            const double dt_i = t_ - last_upd_[mi.sys][mi.prn][kind];
-            if (kind == 0)
-            {
-                for (int a = 0; a < 3; ++a)
-                {
-                    hidx[hn] = kPos + a;
-                    hval[hn++] = -u_ned[a];
-                }
-                hidx[hn] = kClkBias;
-                hval[hn++] = T(1);
-                if (mi.sys == GNSS_SYS_GAL || mi.sys == GNSS_SYS_BDS)
-                {
-                    hidx[hn] = mi.sys == GNSS_SYS_GAL ? kIsbGal : kIsbBds;
-                    hval[hn++] = T(1);
-                }
-                if (age_s > 0.0)
-                {
-                    // the position and clock bias then: now less velocity and drift times age
-                    for (int a = 0; a < 3; ++a)
-                    {
-                        hidx[hn] = kVel + a;
-                        hval[hn++] = T(age_s) * u_ned[a];
-                    }
-                    hidx[hn] = kClkDrift;
-                    hval[hn++] = T(-age_s);
-                }
-                const double b_e = clk_b_ - static_cast<double>(clk_d_) * age_s;
-                y = T(mi.pr - (L.rho + b_e + static_cast<double>(isb(mi.sys))));
-                const double s_w = static_cast<double>(mi.sigma_pr), s_c = static_cast<double>(mi.sigma_pr_corr);
-                R = T(s_w * s_w + s_c * s_c * corrInflation(dt_i, static_cast<double>(mi.tau_pr)));
-            }
-            else
-            {
-                for (int a = 0; a < 3; ++a)
-                {
-                    hidx[hn] = kVel + a;
-                    hval[hn++] = -u_ned[a];
-                }
-                hidx[hn] = kClkDrift;
-                hval[hn++] = T(1);
-                y = T(mi.rr - (pred_rate + static_cast<double>(clk_d_)));
-                const double s_r = static_cast<double>(mi.sigma_rr);
-                R = T(s_r * s_r * corrInflation(dt_i, static_cast<double>(mi.tau_rr)));
-            }
-
-            uint8_t& rej = rejects_[mi.sys][mi.prn][kind];
-            T gate = T(p_.gate_chi2);
-            if (rej >= p_.reject_persist)
-            {
-                // persistent disagreement: the filter is the suspect, so let
-                // it in, its variance scaled by its NIS over the gate (the
-                // prototype's rule: on R alone, it would just have passed)
-                gate = T(0);
-                const T nis0 = y * y / (hph(hidx, hval, hn) + R);
-                if (nis0 > T(p_.gate_chi2))
-                    R *= nis0 / T(p_.gate_chi2);
-            }
-            T dx[N];
-            T nis = T(0);
-            const bool ok = scalarUpdate(hidx, hval, hn, y, R, gate, att, dx, &nis) == 1;
-            if (ok)
-            {
-                inject(dx);
-                stabilize();
-                last_upd_[mi.sys][mi.prn][kind] = t_;
-                rej = 0;
-                if (static_cast<float>(nis) > st.nis_max)
-                    st.nis_max = static_cast<float>(nis);
-                if (kind == 0)
-                    st.used_pr++;
-                else
-                    st.used_rr++;
-            }
-            else
-            {
-                if (rej < 255)
-                    rej++;
-                if (kind == 0)
-                    st.rejected_pr++;
-                else
-                    st.rejected_rr++;
-            }
-        }
-    }
 }
 
 template class RawGnssEKF<float>;
 template class RawGnssEKF<double>;
+// beginGnssRaw's and updateGnssRawPart's own form (RawGnssEKFUpdate.h);
+// share_los's is TR_RawGnssCarrier.cpp's
+#define TR_RAW_GNSS_UPDATE_INSTANTIATE(T)                                                                         \
+    template bool RawGnssEKF<T>::beginGnssRawAs<false>(const RawMeas*, int, double, RawGnssStats&);              \
+    template void RawGnssEKF<T>::updateGnssRawPartAs<false>(const RawMeas*, int, int, double, RawGnssStats&);
+TR_RAW_GNSS_UPDATE_INSTANTIATE(float)
+TR_RAW_GNSS_UPDATE_INSTANTIATE(double)
+#undef TR_RAW_GNSS_UPDATE_INSTANTIATE
 
 double sagnacRange(const RawMeas& m, const double r[3])
 {
@@ -1279,6 +1624,36 @@ double sagnacRange(const RawMeas& m, const double r[3])
     Los L;
     lineOfSight(m, r, still, L);
     return L.rho;
+}
+
+namespace ekf_detail
+{
+
+double sagnacLos(const double rs[3], const double r[3], double u[3])
+{
+    const double still[3] = {0.0, 0.0, 0.0};
+    Los L;
+    lineOfSight(rs, still, r, still, L);
+    for (int a = 0; a < 3; ++a)
+        u[a] = L.u[a];
+    return L.rho;
+}
+
+double medianOf(double* v, int n)
+{
+    return median(v, n);
+}
+
+}  // namespace ekf_detail
+
+double stillRangeRate(const RawMeas& m, const double r[3], double u[3])
+{
+    const double still[3] = {0.0, 0.0, 0.0};
+    Los L;
+    lineOfSight(m, r, still, L);
+    for (int a = 0; a < 3; ++a)
+        u[a] = L.u[a];
+    return L.rate;
 }
 
 }  // namespace gnss_raw

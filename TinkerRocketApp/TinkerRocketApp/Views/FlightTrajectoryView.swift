@@ -573,7 +573,7 @@ struct FlightScene3DView: UIViewRepresentable {
 
 struct FlightTrajectoryView: View {
     let flight: CachedFlight
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var trackPoints: [TrackPoint] = []
     @State private var launchPoint: TrackPoint?
@@ -608,7 +608,7 @@ struct FlightTrajectoryView: View {
                     Image(systemName: "location.slash")
                         .font(.system(size: 48))
                         .foregroundColor(.secondary)
-                    Text("No GPS data in this flight")
+                    Text("No position data in this log")
                         .font(.headline)
                         .foregroundColor(.secondary)
                 }

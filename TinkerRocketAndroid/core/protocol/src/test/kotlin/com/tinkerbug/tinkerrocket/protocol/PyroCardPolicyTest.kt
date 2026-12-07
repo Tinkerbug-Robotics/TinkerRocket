@@ -73,15 +73,22 @@ class PyroCardPolicyTest {
     }
 
     /**
-     * No test button on a relay: the stand-back LoRa test (cmds 35/36) is
-     * iOS-only, so the button would send a direct-link cmd 35 into a base
-     * station — nothing happens, and the silence reads as a fault.
+     * #1650: on a relay the button is the stand-back LoRa test, and the only
+     * gate is the relay path: a fresh focused rocket whose ID is not shared.
+     * The rail, armed and fired bits never cross LoRa, so they cannot gate it
+     * (a zeroed rail bit must not hide the test).
      */
     @Test
-    fun noTestButtonOnARelay() {
+    fun relayTestButtonFollowsThePathOnly() {
         assertFalse(PyroCardPolicy.showTestButton(
             isBaseStation = true, armed = false, fired = false,
             inflight = false, powerPinOn = true))
+        assertFalse(PyroCardPolicy.showTestButton(
+            isBaseStation = true, armed = false, fired = false,
+            inflight = false, powerPinOn = true, relayPathReady = false))
+        assertTrue(PyroCardPolicy.showTestButton(
+            isBaseStation = true, armed = false, fired = false,
+            inflight = false, powerPinOn = false, relayPathReady = true))
     }
 
     /** The direct-link gate is unchanged, including the rail check. */
@@ -139,11 +146,11 @@ class PyroCardPolicyTest {
                               pyroStoredOnFlightComputer = true)
         assertNull(note(fc))
         assertNull(note(fc.copy(pyroStoredOnFlightComputer = null)))
-        assertEquals("Flight computer has no stored deployment config. Send settings to set one.",
+        assertEquals("Flight computer has no deployment settings. Send settings to set them.",
                      note(fc.copy(pyroStoredOnFlightComputer = false)))
         val oc = RocketConfig(pyroSource = PyroConfigSource.OUT_COMPUTER_CACHE)
         assertEquals("Not confirmed by the flight computer.", note(oc, power = true))
-        assertEquals("Flight computer is off. Showing the out computer's stored copy.",
+        assertEquals("Flight computer is off. Showing the last settings it reported.",
                      note(oc, power = false))
         assertEquals("Not confirmed by the flight computer.",
                      note(RocketConfig(pyroSource = PyroConfigSource.UNKNOWN)))

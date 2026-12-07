@@ -111,6 +111,27 @@ _EJECT_BEFORE_LANDING_S = 1.0
 # config.h, 200 ms since the first firmware. See pyro_fires().
 _PYRO_PULSE_S = 0.200
 
+# Staging and air start. Pyro trigger modes 2 (seconds after launch: air start)
+# and 3 (seconds after the first burnout: staging) fire a motor igniter or a
+# separation charge on the way up, never after apogee (the flight computer's
+# PyroAscentPolicy.h). The log's FlightSettingsData says which mode each channel
+# flew. Neither is the recovery ejection, and the jolt each leaves is not the
+# charge the accelerometer search looks for: a separation charge's shock clears
+# both of its bars, and so does a sustainer lighting.
+ASCENT_MODES = {2: "air start", 3: "staging"}
+# A motor the fire lit pushes along the rocket within this long. An igniter
+# lights a motor well inside it; a channel that only separates a stage, or an
+# igniter that failed, never pushes at all.
+_ASCENT_LIGHT_S = 2.0
+# Pushing: body X over this, held this long. Under it is drag and noise, and the
+# separation charge's own spike is over in well under the hold.
+_ASCENT_LIT_G = 0.5
+_ASCENT_LIT_HOLD_S = 0.1
+# With no motor lit, the fire's own shock is over this long after it. A charge's
+# transient peaks within 27 ms and rings out inside 164 ms on every flight in
+# the archive (see _EJECT_PEAK_S); this is margin.
+_ASCENT_SETTLE_S = 0.5
+
 # Below this the barometer is looking at weather, not a flight. Guards the
 # fallback peak: a log recorded on a bench has an argmax like any other, and
 # without this it is reported as an apogee.
@@ -120,6 +141,9 @@ _CACHE_KEY = "_measured_events"
 _GAP_CACHE_KEY = "_launch_gap"
 _BURNOUT_GAP_CACHE_KEY = "_burnout_gap"
 _EJECTION_CHANNEL_KEY = "_ejection_channel"
+_ASCENT_MODES_KEY = "_ascent_modes"
+_ASCENT_EVENTS_KEY = "_ascent_events"
+_ASCENT_TRACE_KEY = "_ascent_trace"
 
 
 def _flags(recs) -> list:
@@ -360,6 +384,165 @@ def pyro_fires(flight) -> dict[int, float]:
     return fires
 
 
+def ascent_modes(flight) -> dict[int, int]:
+    """{channel: trigger mode} for each pyro channel the flight flew set for an
+    ascent event (staging, air start), from the settings the log recorded.
+
+    Empty when the log has no settings frame (older firmware, a bench capture)
+    or no channel in an ascent mode, which leaves every other answer here as it
+    was before the ascent modes existed. Cached per flight.
+    """
+    cached = getattr(flight, "__dict__", {}).get(_ASCENT_MODES_KEY)
+    if cached is not None:
+        return cached
+    modes: dict[int, int] = {}
+    if getattr(flight, "config", None) is not None and getattr(flight, "t0_us", None) is not None:
+        from .flight_settings import from_flight
+
+        settings, _warnings = from_flight(flight)
+        for i, ch in enumerate((settings or {}).get("pyro") or []):
+            if ch.get("enabled") and ch.get("mode") in ASCENT_MODES:
+                modes[i + 1] = int(ch["mode"])
+    if hasattr(flight, "__dict__"):
+        flight.__dict__[_ASCENT_MODES_KEY] = modes
+    return modes
+
+
+def _recovery_fires(flight) -> dict[int, float]:
+    """pyro_fires(), less the channels set for staging or air start."""
+    ascent = ascent_modes(flight)
+    return {ch: at for ch, at in pyro_fires(flight).items() if ch not in ascent}
+
+
+def _ascent_burn(t, ax, fired: float) -> tuple[Optional[float], Optional[float]]:
+    """(lit, out) for a motor an ascent fire at `fired` lit: when body X first held
+    over _ASCENT_LIT_G within _ASCENT_LIGHT_S of the fire, and when it turned
+    negative and held there, as true_burnout() finds the first motor's end.
+
+    (None, None) when nothing pushed: a separation charge, or an igniter that
+    did not light its motor. (lit, None) when the log ends, or loses the end in
+    a hole, still under thrust. An air start fired during the first motor's burn
+    reads as lit at once, and out is then the end of everything burning.
+    """
+    if t is None or ax is None:
+        return None, None
+    lit = None
+    for i in np.flatnonzero((t > fired) & (t <= fired + _ASCENT_LIGHT_S) & (ax > _ASCENT_LIT_G)):
+        held = (t >= t[i]) & (t <= t[i] + _ASCENT_LIT_HOLD_S)
+        if float(np.min(ax[held])) > _ASCENT_LIT_G:
+            lit = int(i)
+            break
+    if lit is None:
+        return None, None
+    for i in np.flatnonzero((t > t[lit]) & (ax < _COAST_AXIAL_G)):
+        i = int(i)
+        held = (t >= t[i]) & (t <= t[i] + _COAST_HOLD_S)
+        if held.any() and float(np.max(ax[held])) < _COAST_AXIAL_G:
+            if t[i] - t[i - 1] > _GAP_S:
+                return float(t[lit]), None
+            return float(t[lit]), _cross(t, ax, i, _COAST_AXIAL_G)
+    return float(t[lit]), None
+
+
+def ascent_trace(flight) -> dict[int, dict[str, Any]]:
+    """What the flight computer read and decided for each staging or air-start
+    channel, from the log's PyroAscentTrace records (PYRO_ASCENT_TRACE_MSG).
+
+    {channel: {"waited_s" (when delay until began to wait, or None),
+    "decided_s" (the pass it came due or was locked out), "cause"
+    ("delay", "predicted_tilt", "max_delay"; None if never due), "lockout"
+    (None, or the reason it never fired), "tilt_deg", "pred_tilt_deg",
+    "height_m", "climb_mps" (what it read on that pass)}} for each channel
+    the records show as an ascent channel. Seconds since t0. Empty for a log
+    without the records (firmware before them). Cached per flight.
+    """
+    cached = getattr(flight, "__dict__", {}).get(_ASCENT_TRACE_KEY)
+    if cached is not None:
+        return cached
+    out: dict[int, dict[str, Any]] = {}
+    recs = (getattr(flight, "records", None) or {}).get("PyroAscentTrace") or []
+    t0 = getattr(flight, "t0_us", None)
+    if recs and t0 is not None:
+        for r in recs:
+            t = (r["time_us"] - t0) / 1e6
+            for i, ch in enumerate(r["channels"]):
+                if ch["phase"] == "off":
+                    continue
+                e = out.setdefault(i + 1, {"waited_s": None, "decided_s": None, "cause": None,
+                                           "lockout": None, "tilt_deg": None, "pred_tilt_deg": None,
+                                           "height_m": None, "climb_mps": None})
+                if ch["phase"] == "wait_tilt" and e["waited_s"] is None:
+                    e["waited_s"] = t
+                if e["decided_s"] is None and ch["phase"] in ("firing", "fired", "locked_out"):
+                    e.update(decided_s=t, cause=ch["cause"], lockout=ch["lockout"],
+                             tilt_deg=r["tilt_deg"], pred_tilt_deg=r["pred_tilt_deg"],
+                             height_m=r["height_m"], climb_mps=r["climb_mps"])
+                # A channel that came due and was then locked out while it
+                # waited its turn keeps its cause and takes the lockout.
+                elif ch["phase"] == "locked_out" and e["lockout"] is None:
+                    e["lockout"] = ch["lockout"]
+    if hasattr(flight, "__dict__"):
+        flight.__dict__[_ASCENT_TRACE_KEY] = out
+    return out
+
+
+def ascent_events(flight) -> list[dict[str, Any]]:
+    """Each channel the flight flew set for staging or air start, in channel order.
+
+    {"channel", "mode", "kind" ("staging" or "air start"), "set_s" (its delay),
+    "fired" (dated as pyro_fires() dates it, or None: the flight computer held
+    it), "lit" and "out" (a motor it lit, from _ascent_burn; None when nothing
+    pushed), "until" (delay until as flown: {"tilt_deg", "max_s"}, or None when
+    off or not logged), "trace" (ascent_trace()'s entry, or None)}. Seconds
+    since t0. Empty on a flight with no ascent channel. Cached per flight.
+    """
+    cached = flight.__dict__.get(_ASCENT_EVENTS_KEY)
+    if cached is not None:
+        return cached
+    modes = ascent_modes(flight)
+    out: list[dict[str, Any]] = []
+    if modes:
+        from .flight_settings import from_flight
+
+        settings, _warnings = from_flight(flight)
+        fires = pyro_fires(flight)
+        t, _g, ax = _accel_series(flight)
+        flown = ((getattr(flight, "config", None) or {}).get("pyro_ascent_settings") or {}).get("channels")
+        traced = ascent_trace(flight)
+        for ch, mode in sorted(modes.items()):
+            fired = fires.get(ch)
+            lit, burned_out = _ascent_burn(t, ax, fired) if fired is not None else (None, None)
+            until = None
+            if flown and flown[ch - 1].get("until_tilt_deg"):
+                until = {"tilt_deg": flown[ch - 1]["until_tilt_deg"], "max_s": flown[ch - 1]["until_max_s"]}
+            out.append({
+                "channel": ch, "mode": mode, "kind": ASCENT_MODES[mode],
+                "set_s": float(settings["pyro"][ch - 1]["value"]),
+                "fired": fired, "lit": lit, "out": burned_out,
+                "until": until, "trace": traced.get(ch),
+            })
+    flight.__dict__[_ASCENT_EVENTS_KEY] = out
+    return out
+
+
+def _ascent_clear(flight, t, ax) -> Optional[float]:
+    """When the last ascent event's jolts are over, or None with none fired.
+
+    After a motor it lit burns out, or _ASCENT_SETTLE_S after a fire that lit
+    nothing. A motor still burning when the log ends (or whose end fell in a
+    hole) leaves nothing after it to search: infinity.
+    """
+    fires = [at for ch, at in pyro_fires(flight).items() if ch in ascent_modes(flight)]
+    if not fires:
+        return None
+    clear = None
+    for fired in fires:
+        lit, burned_out = _ascent_burn(t, ax, fired)
+        end = fired + _ASCENT_SETTLE_S if lit is None else (burned_out if burned_out is not None else float("inf"))
+        clear = end if clear is None else max(clear, end)
+    return clear
+
+
 def ejection(flight, t, g, burnout: Optional[float], landed: Optional[float]) -> Optional[float]:
     """When the recovery system was first deployed: the earlier of the first pyro
     channel to fire and the charge the accelerometer finds.
@@ -376,6 +559,10 @@ def ejection(flight, t, g, burnout: Optional[float], landed: Optional[float]) ->
     A motor ejection logs nothing, so its charge is found in the accelerometer:
     the first transient between burnout and touchdown that clears both bars.
 
+    A channel set for staging or air start is neither (ascent_modes): its fire
+    is not the ejection, and the search starts only once its jolts are over,
+    after a motor it lit has burned out (_ascent_clear).
+
     The first, not the largest. What follows a charge can hit the airframe
     harder than the charge did: 211 g half a second after a 43 g charge on the
     2026-08-29 54 mm Rolly Polly, 63 g three seconds after a 33 g one on the
@@ -391,9 +578,17 @@ def ejection(flight, t, g, burnout: Optional[float], landed: Optional[float]) ->
     return _ejection(flight, t, g, burnout, landed)[0]
 
 
-def _ejection(flight, t, g, burnout, landed) -> tuple[Optional[float], Optional[int]]:
-    """(ejection, the pyro channel it was, or None when the accelerometer found it)."""
-    fires = pyro_fires(flight)
+def _ejection(flight, t, g, burnout, landed, ax=None) -> tuple[Optional[float], Optional[int]]:
+    """(ejection, the pyro channel it was, or None when the accelerometer found it).
+
+    `ax` is body X on `t`, for finding a motor a staging or air-start fire lit;
+    without it such a fire's jolts are taken to be over _ASCENT_SETTLE_S after it.
+    """
+    fires = _recovery_fires(flight)
+    if burnout is not None:
+        clear = _ascent_clear(flight, t, ax)
+        if clear is not None:
+            burnout = max(burnout, clear)
     charge = _charge(t, g, burnout, landed)
     if fires:
         ch = min(fires, key=fires.get)
@@ -528,7 +723,7 @@ def measured(flight) -> dict[str, Optional[float]]:
     # A burn that ended inside a hole was over by the time the log came back, so
     # the charge is looked for from there.
     coasting = out["burnout"] if burnout_hole is None else burnout_hole[1]
-    out["ejection"], channel = _ejection(flight, t, g, coasting, out["landed"])
+    out["ejection"], channel = _ejection(flight, t, g, coasting, out["landed"], ax)
     out["apogee"] = true_apogee(flight, out["launch"])
 
     flight.__dict__[_GAP_CACHE_KEY] = gap
@@ -536,6 +731,68 @@ def measured(flight) -> dict[str, Optional[float]]:
     flight.__dict__[_EJECTION_CHANNEL_KEY] = channel
     flight.__dict__[_CACHE_KEY] = out
     return out
+
+
+# How near an event a moment has to be to be called "at" it, in seconds
+# (before, after). Liftoff and burnout are instants; an ejection's shock
+# continues through the deployment that follows. The FC's landed flag usually
+# sits on the touchdown impact itself (within 0.1 s on 16 archived flights),
+# but not always: 2026-05-17 V2 flagged landed at 7.6 s and took its hardest
+# knock 9.5 s later. So the touchdown window is generous, and a knock far from
+# every event is called "on descent" or "after landing", never guessed at.
+_AT_LIFTOFF = (0.05, 0.10)
+_AT_BURNOUT = (0.05, 0.05)
+_AT_EJECTION = (0.10, 1.0)
+_AT_TOUCHDOWN = (3.0, 2.0)
+# A staging or air-start fire: a separation charge's shock, or a motor lighting.
+_AT_ASCENT_FIRE = (0.05, 0.5)
+
+
+def phase_at(flight, t: float) -> Optional[str]:
+    """What the rocket was doing at `t` seconds, in words a flyer uses.
+
+    "on the pad", "at liftoff", "under thrust", "at burnout", "in coast",
+    "at staging", "at air start", "at ejection", "on descent", "at touchdown"
+    or "after landing" — or None when the log measured too few events to say.
+    For naming where the flight's hardest knock came from: on the archived
+    flights it is the touchdown or the ejection far more often than the motor.
+
+    A flight with staging or air-start channels (ascent_events) also has their
+    fires, and the burn of any motor they lit is "under thrust" with its end
+    "at burnout", as the first motor's is.
+    """
+    ev = measured(flight)
+    launch, burnout, eject, landed = ev["launch"], ev["burnout"], ev["ejection"], ev["landed"]
+
+    def near(event, span):
+        return event is not None and event - span[0] <= t <= event + span[1]
+
+    if launch is not None and t < launch - _AT_LIFTOFF[0]:
+        return "on the pad"
+    if near(launch, _AT_LIFTOFF):
+        return "at liftoff"
+    if burnout is not None and launch is not None and t < burnout - _AT_BURNOUT[0]:
+        return "under thrust"
+    if near(burnout, _AT_BURNOUT):
+        return "at burnout"
+    for a in ascent_events(flight):
+        if near(a["fired"], _AT_ASCENT_FIRE):
+            return f"at {a['kind']}"
+        if a["lit"] is not None and a["lit"] <= t and (a["out"] is None or t < a["out"] - _AT_BURNOUT[0]):
+            return "under thrust"
+        if near(a["out"], _AT_BURNOUT):
+            return "at burnout"
+    if near(eject, _AT_EJECTION):
+        return "at ejection"
+    if near(landed, _AT_TOUCHDOWN):
+        return "at touchdown"
+    if landed is not None and t > landed:
+        return "after landing"
+    if eject is not None and t > eject:
+        return "on descent"
+    if burnout is not None and t > burnout:
+        return "in coast"
+    return None
 
 
 def launch_gap(flight) -> Optional[tuple[float, float]]:

@@ -61,6 +61,13 @@ public:
         // the card keeps a rolling buffer instead of evicting one flight per arm.
         // Clamped to the flight region; 0 means "reclaim only just enough to fit".
         uint16_t auto_evict_target_free_blocks = 0;
+        // #1758: the room, unbroken, to clear for the new flight at arm when
+        // auto_evict_oldest is on. Eviction also continues oldest-first until
+        // the stretch the flight starts in holds this many FREE blocks from its
+        // start. A flight is one contiguous range and nothing evicts in flight,
+        // so a total-free floor alone let a long flight's log end at the next
+        // stored flight. Clamped to the flight region; 0 = no room target.
+        uint16_t auto_evict_target_room_blocks = 0;
 
         // #1279 follow-up: run the boot recovery scan OFF the caller's thread.
         // begin() then returns as soon as the bitmap and index are loaded, and
@@ -105,6 +112,24 @@ public:
     // genuinely free blocks to 44 (#1235 item 3). The #315 eviction floor has
     // always been measured this way; the health verdict now is too.
     uint32_t regionFreeBlocks() const;
+
+    // #1758: the room a flight has to log in. room_blocks is the most blocks
+    // its range can ever hold: the FREE blocks from its start until a stored
+    // flight or the region end stops it (BAD blocks are stepped over, and a
+    // flight cannot continue in a second range). While a flight is active,
+    // that is the blocks it holds plus those it can still extend into.
+    // Otherwise it is what the next prepareFlight() would give: with
+    // auto_evict_oldest, after the evictions it would make, planned on a copy
+    // of the bitmap with nothing deleted. region_free_blocks is
+    // regionFreeBlocks() on the same terms, and evictions is how many stored
+    // flights that arm would delete. All zero before begin() or after a failed
+    // recovery.
+    struct FlightRoom {
+        uint32_t room_blocks        = 0;
+        uint32_t region_free_blocks = 0;
+        uint32_t evictions          = 0;
+    };
+    FlightRoom flightRoom();
 
     // Active-flight accessors (stable after prepareFlight, before finalizeFlight).
     bool      isFlightActive()     const { return flight_active_; }
@@ -211,8 +236,9 @@ public:
     // #1127: true when begin()'s brownout-recovery scan failed. The stored
     // flights stay listable, readable and DELETABLE — deleting is the remedy
     // when the scan failed because the index was full — but prepareFlight()
-    // and writeFrame() refuse, because the orphaned range is unresolved and a
-    // new allocation could land on it.
+    // refuses, because the orphaned range is unresolved and a new allocation
+    // could land on it. A flight already being logged when a deferred scan
+    // fails keeps logging: its range is apart from every orphan.
     bool          recoveryFailed() const { return recovery_failed_; }
 
     // #1279 follow-up. True between a defer_recovery begin() and the
@@ -223,17 +249,79 @@ public:
     // scan: findContiguousFree only ever hands out BLOCK_FREE blocks, and an
     // orphaned run is BLOCK_ALLOCATED, so a new flight cannot land on one
     // whether or not recovery has run. What the scan adds is RECOVERING the
-    // data in those runs and freeing their unused tails.
+    // data in those runs and freeing their unused tails. A flight may be armed
+    // and logged while it runs: the scan skips the active flight's range, does
+    // each page read under the object lock, and a flight armed meanwhile gets
+    // an id above every orphan's.
     bool          recoveryDeferred() const { return recovery_deferred_; }
 
     // Run the deferred scan to completion. Call from a task that can afford
     // minutes; it takes the object lock only in short bursts (never across the
     // page reads), so writeFrame and the download path are not stalled behind
-    // it. No-op unless begin() deferred. The budget is deliberately NOT
+    // it: one page read per burst. No-op unless begin() deferred. The budget is deliberately NOT
     // enforced here — it exists to stop the scan holding up a caller, and a
     // deferred scan holds up nobody.
     Status        runDeferredRecovery();
+
+    // #1717: the newest orphaned flight's tail, found without the scan.
+    //
+    // A flight cut off by a reboot is an ALLOCATED range that no index entry
+    // covers. runDeferredRecovery() indexes it, but it reads every page of the
+    // run, which is minutes for a long flight, and an out computer resuming a
+    // flight has to hand the flight computer its last snapshot within seconds.
+    // This finds the same flight's end from far fewer reads:
+    //   - page 0 of every orphaned block (each block holds one flight, and its
+    //     page 0 is written first), for the newest flight id and its last
+    //     block (a flight's range is contiguous and written in block order).
+    //     begin() with defer_recovery has just read those pages for
+    //     orphanNextIdAtBoot, so its answer is used while nothing has changed
+    //     since, and the sweep is not repeated;
+    //   - that block's pages from the top down, for its last valid page
+    //     (a block's pages program in order);
+    //   - then the last `window_pages` pages, oldest first, into `sink`.
+    // The flight must be newer than every stored flight: an orphan older than
+    // a flight logged after it is history, not a flight in progress.
+    //
+    // Read-only: nothing is indexed, freed or persisted, and runDeferredRecovery
+    // later indexes the same flight as before. Each page read is one burst
+    // under the object lock, as the scan's are. The active flight is skipped.
+    struct OrphanTail {
+        uint32_t flight_id   = 0;
+        uint32_t start_block = 0;   // the flight's lowest orphaned block
+        uint32_t last_seq    = 0;   // its last valid page's seq_number (its identity
+                                    // with the id and start block; not a page count)
+        uint32_t pages_read  = 0;   // NAND page reads this call made
+        // The window reached the sink up to and including the last page. When
+        // false the stream's final word is unknown (that page read back bad
+        // the second time), so the caller must not trust what it found.
+        bool     end_fed     = false;
+        // Pages of the flight inside the window that were not fed: a page
+        // that read back bad, or a block of the flight whose page 0 did. Its
+        // frames are lost, and one of them could have been the FC's LANDED
+        // clear, so a caller restoring a flight should require none (#846's
+        // indexed path likewise refuses on any read error).
+        uint32_t gaps        = 0;
+    };
+    // One page's payload, oldest first. `gap` is true when a page before it
+    // in the window could not be read (a bad CRC, a read error, a block not
+    // found), so a frame spanning that gap is broken.
+    using TailSink = void (*)(void* ctx, const uint8_t* payload, size_t len, bool gap);
+    // NotFound when there is no orphan newer than every stored flight; Ok with
+    // `out` filled otherwise. `sink` may be null to locate the flight only.
+    // The window takes four blocks at most: the last block's pages and three
+    // before it.
+    Status        newestOrphanTail(uint32_t window_pages, TailSink sink, void* ctx,
+                                   OrphanTail& out);
+
     const Config& config() const        { return cfg_; }
+#ifndef ESP_PLATFORM
+    // Host tests only: does the calling thread hold the object lock? Lets a
+    // test check, from inside the NAND backend, that a read is made under it.
+    bool lockHeldByThisThreadForTest() const { return mutex_.heldByThisThread(); }
+    // Host tests only: make newestOrphanTail sweep the blocks itself, as it
+    // does once begin()'s sweep is out of date.
+    void forgetBootOrphanForTest() { forgetBootOrphan(); }
+#endif
     // #671: runtime geometry captured from the backend at begin(). Valid only
     // after begin(); before it these return the legacy figures. The flush
     // task's chunk quantum and the tail-scan window are denominated in
@@ -315,14 +403,30 @@ private:
 
     // #315 rolling buffer. evictOldestLocked deletes the single oldest eligible
     // (finalized, non-active) flight and returns true, or false when the index
-    // holds nothing eligible. evictOldestToTargetLocked repeats it oldest-first
-    // until the pending prealloc fits, an index slot is free, AND free blocks
-    // reach cfg_.auto_evict_target_free_blocks — or nothing eligible remains;
-    // it returns the number of flights evicted. Both assume mutex_ is held and
-    // are reached only from prepareFlightLocked (arm time — no active flight to
-    // hit, since the active allocation is never in the index).
+    // holds nothing eligible. evictOldestToTargetLocked deletes the oldest
+    // flights planEvictionsLocked counts, and returns how many went. Both
+    // assume mutex_ is held and are reached only from prepareFlightLocked (arm
+    // time — no active flight to hit, since the active allocation is never in
+    // the index).
     bool     evictOldestLocked();
     uint32_t evictOldestToTargetLocked();
+
+    // #315 / #1758: the eviction plan, made on a copy of bitmap_ freed the way
+    // deleteFlightLocked frees, in evictOldestLocked's order: how many of the
+    // oldest flights must go until the prealloc fits, an index slot is free,
+    // free blocks reach cfg_.auto_evict_target_free_blocks AND the new
+    // flight's room reaches cfg_.auto_evict_target_room_blocks, with the room
+    // and free count it then leaves. When the goals cannot all be met, the
+    // fewest evictions that give the most room there is (none when no flight
+    // can start at all). With auto_evict_oldest off it plans none. Not inlined,
+    // so the 512-byte copy is never on the stack under the deletes it plans.
+    // Assumes mutex_ is held.
+    [[gnu::noinline]] FlightRoom planEvictionsLocked() const;
+    // flightRoom()'s cache key: a hash of what the plan reads.
+    uint32_t planKeyLocked() const;
+    FlightRoom room_cache_;
+    uint32_t   room_cache_key_   = 0;
+    bool       room_cache_valid_ = false;
 
     // On a mid-block program failure, retire `bad_block` (relative index
     // `rel_block`) and relocate the `valid_pages` pages already written at its
@@ -349,6 +453,27 @@ private:
     // the last valid page, synthesize a partial FlightIndexEntry, and persist.
     // Orphaned ranges with no valid pages are released back to FREE.
     Status scanForBrownoutRecovery(bool enforce_budget);
+    // Is `block` inside an index entry's range? Caller holds mutex_ (or runs
+    // before anything else can).
+    bool     blockInIndexLocked(uint32_t block) const;
+    // begin() with defer_recovery: one past the highest flight_id on page 0 of
+    // any orphaned block, so a flight armed before the scan adopts the orphans
+    // never shares an id with one (0 when there are none).
+    uint32_t orphanNextIdAtBoot();
+    uint32_t orphan_next_id_ = 0;
+    // #1717: what orphanNextIdAtBoot's sweep found, for newestOrphanTail to
+    // use instead of reading every orphaned block's page 0 again. Valid until
+    // anything changes the blocks or the index (a flight prepared, finalized
+    // or deleted, an eviction, a bad block, the deferred scan).
+    struct BootOrphan {
+        bool     valid     = false;   // the sweep ran and nothing has changed since
+        bool     found     = false;   // it saw an orphan
+        uint32_t id        = 0;
+        uint32_t first_blk = 0;
+        uint32_t last_blk  = 0;
+    };
+    BootOrphan boot_orphan_;
+    void forgetBootOrphan() { boot_orphan_.valid = false; }
 };
 
 }  // namespace tr_flightlog

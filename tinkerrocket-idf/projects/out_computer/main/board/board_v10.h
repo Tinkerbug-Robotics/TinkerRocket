@@ -7,10 +7,22 @@
 //   idf.py -B build_v10 -DTR_BOARD_V10=1 build
 //
 // The map of the Tinker-Mantis V10 as ordered: tag tinker-mantis-v10.0.0
-// (86aa08de). The fabbed V9 is board_v9.h; the V11 in work changes no S3 pad
-// as of 2026-10-10, but needs its own fault-trip threshold (#1595). Derived 2026-10-10 (#1593) from a pad -> pinfunction ->
-// net walk of U15 against the V9 tag, and a kicad-cli netlist export of the
-// V10 schematic for the circuits behind each new pin.
+// (86aa08de). The fabbed V9 is board_v9.h. Derived 2026-10-10 (#1593) from a
+// pad -> pinfunction -> net walk of U15 against the V9 tag, and a kicad-cli
+// netlist export of the V10 schematic for the circuits behind each new pin.
+//
+// The Tinker-Mantis V11 (in work, #1882) uses this map too, as a variant
+// (#1595):
+//   idf.py -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 build
+// It has the same S3 pads (config.h has the 2026-12-06 pad walk) and differs
+// in two things a V10 image gets wrong:
+//   - U15 is an ESP32-S3FH4R2 that boots from the 4 MB in its package; the
+//     V10's U13 NOR is gone. A V11 image declares 4 MB with
+//     partitions_4mb.csv (sdkconfig.defaults.flash4mb); the V10's 8 MB
+//     declaration stops a V11 in its bootloader.
+//   - U23's ALERT drives a hardware arm trip (INA_ALERT_DRIVES_ARM_TRIP below).
+// It names itself "V11" and stamps "-v11", so the OTA receiver keeps V10 and
+// V11 images apart. Its flight computer runs the V10 image: no P4 pad changed.
 //
 // Every S3 pin V9 uses is unchanged (the I2S nets were renamed ESP_* ->
 // ESP_I2S_*). V10 ADDS four pins, all on pads that are bare on V9:
@@ -59,6 +71,18 @@ struct board_pins
     // takes the falling edge in pyroFaultAlertIsr and drops OC_ARM_EN at once;
     // the shunt poll stays as the backstop.
     static constexpr int INA_ALERT_PIN = 18;     // INA_ALERT
+    // The V10 as ordered has no hardware arm trip on ALERT. The V11 adds one
+    // (#1882): INA_ALERT low turns on Q15, and Q16 pulls U9's gate low; R151
+    // adds a desaturation latch that holds U9 off until every FIRE line is
+    // low (the #1900 firmware rules apply to it). ALERT still reaches GPIO18
+    // there, so the edge ISR stays as well. An image that puts CNVR on ALERT
+    // holds U9 off on a V11; the V10's words do it only with consent down
+    // (pyro_fault_trip_policy.h, Mask/Enable), and the V11's never do.
+#if TR_MANTIS_V11
+    static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = true;    // Q15/Q16 -> U9 (V11)
+#else
+    static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;   // GPIO18 only (V10)
+#endif
 
     // --- Supply status inputs (#1409, #1593) ---
     // Read as plain inputs, no internal pulls (each has its own), and reported
@@ -128,9 +152,12 @@ struct board_pins
     // --- High-side-switch current monitors (TPS22811 U26/U28), as on V9 ---
     // ILOAD = V(pin) / (IMON_GAIN_A_PER_A * R). Calibrate before trusting amps.
     // No hold-up sense on this processor: V10's V_SCAP_ADC goes to the flight
-    // computer's GPIO17, and nothing reads it yet (#1409).
+    // computer's GPIO17 (the V11's too).
     static constexpr int   SCAP_ADC_PIN       = -1;
     static constexpr float SCAP_DIVIDER_RATIO = 1.0f;    // unused with no pin
+    // #1409: the flight computer reads it instead and sends it in
+    // FcStatusData.scap_mv; the #1166 verdict runs here on that value.
+    static constexpr bool  SCAP_FROM_FC       = true;
     static constexpr int   CAM_IMON_GPIO      = 8;         // CAM_IMON, ADC1_CH7
     static constexpr int   SERVO_IMON_GPIO    = 9;         // SERVO_IMON, ADC1_CH8
     static constexpr float IMON_GAIN_A_PER_A  = 95.3e-6f;  // TPS22811 GIMON typ

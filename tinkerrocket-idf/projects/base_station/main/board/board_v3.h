@@ -68,6 +68,7 @@ struct board_pins
     // designed. Logging goes to the spiffs partition on U1.
     static constexpr bool HAS_SDMMC    = false;
     static constexpr bool HAS_EXT_NAND = false;
+    static constexpr bool HAS_EXT_NOR  = false;  // a SPI NOR log flash: the Tinker-Base V2 only
     static constexpr int FLASH_SCK  = -1;
     static constexpr int FLASH_MOSI = -1;
     static constexpr int FLASH_CS   = -1;
@@ -90,6 +91,9 @@ struct board_pins
     // forever behind `if (!fuel_gauge_present) return;`.
     static constexpr bool EXPECT_MAX17303 = false;
     static constexpr bool HAS_FUEL_GAUGE  = false;
+    // No INA230 on the cell; the Tinker-Base V2 (board_v5.h) is the one board
+    // that has it.
+    static constexpr bool HAS_CELL_INA230 = false;
 
     // --- Own-battery voltage sense (net Volt_Read) ---
     // BT2 is a SINGLE 18650 (BH-18650-A5BJ001-2D) charged by U5 BQ21040, a 1S

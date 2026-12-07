@@ -188,6 +188,16 @@ final class PreflightChecklistTests: XCTestCase {
             .notApplicable("No camera on this rocket"))
     }
 
+    /// A Beetle has no camera port, and a profile defaults to RunCam: the step
+    /// must stand aside for the board rather than wait on "Not recording".
+    func testCameraRecordingStandsAsideOnABoardWithoutACamera() {
+        let withCam = RocketProfile.makeDefault(name: "cam")   // cameraType 2 = RunCam
+        var ctx = connectedCtx(fs: 0, profile: withCam)
+        ctx.cameraAvailable = false
+        XCTAssertEqual(PreflightChecklist.autoStatus(.cameraRecording, in: ctx),
+                       .notApplicable("No camera on this board"))
+    }
+
     func testLoggingActiveReadsFsBit() {
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .loggingActive, in: connectedCtx(fs: 0x40)), .satisfied)
@@ -375,6 +385,15 @@ final class PreflightChecklistTests: XCTestCase {
         // #257: apogee detection is a baro-independent quorum.
         XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 1), (true, 0)])))
         XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 0)])))
+    }
+
+    /// Staging / air start: an ascent channel (mode 2 or 3) is not a
+    /// deployment channel, so it neither clears the advisory nor raises it.
+    func testAnAscentChannelIsNotADeploymentChannel() {
+        XCTAssertNotNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 1), (true, 2)])))
+        XCTAssertNotNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 3), (true, 1)])))
+        XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 2), (true, 3)])))
+        XCTAssertNil(PreflightChecklist.deploymentRedundancyAdvisory(profile([(true, 2), (true, 0)])))
     }
 
     func testAdvisoryIsSilentWithNoChannelsAndNoProfile() {

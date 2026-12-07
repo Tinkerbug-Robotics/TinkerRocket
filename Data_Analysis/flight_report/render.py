@@ -110,7 +110,15 @@ def _pack_chart(chart: dict) -> dict:
             traces.append(t)
             continue
         traces.append({**{k: v for k, v in t.items() if k != "x"}, "xd": steps})
-    return {**chart, "traces": traces, "stepDiv": _STEP_DIV}
+    out = {**chart, "traces": traces, "stepDiv": _STEP_DIV}
+    # A C/N0 waterfall's epochs are one axis every lane shares, and 100 epochs a
+    # second is exactly the regular run the steps fold away.
+    if chart.get("kind") == "waterfall":
+        steps = _pack_axis(chart.get("t"))
+        if steps is not None:
+            del out["t"]
+            out["td"] = steps
+    return out
 
 
 def _pack_dataset(d: dict) -> dict:

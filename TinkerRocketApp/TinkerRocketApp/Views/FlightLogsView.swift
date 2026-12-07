@@ -29,7 +29,7 @@ struct FlightLogsView: View {
                     Text("No downloaded flights yet")
                         .font(.headline)
                         .foregroundColor(.secondary)
-                    Text("Connect to a rocket or base station and download flight data to see it here.")
+                    Text("Connect to a rocket or base station and download a flight to see it here.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -113,7 +113,7 @@ struct FlightLogsView: View {
                     Button("Delete", role: .destructive) { deleteSelected() }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Are you sure you want to delete \(selection.count) downloaded flight\(selection.count == 1 ? "" : "s")? This removes the local copy only.")
+                    Text("Removes \(selection.count) flight\(selection.count == 1 ? "" : "s") from this phone only. This cannot be undone.")
                 }
             }
         }
@@ -143,7 +143,7 @@ struct FlightLogsView: View {
 
 struct FlightLogRow: View {
     let flight: CachedFlight
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
         HStack(spacing: 12) {
@@ -153,8 +153,18 @@ struct FlightLogRow: View {
 
             // Title and subtitle
             VStack(alignment: .leading, spacing: 4) {
-                Text(flight.displayTitle)
-                    .font(.body)
+                // #1658: the rocket beside the date, so flights from several
+                // rockets on one base station can be told apart in the list.
+                HStack(spacing: 6) {
+                    Text(flight.displayTitle)
+                        .font(.body)
+                    if let rocket = flight.rocketLabel {
+                        Text(rocket)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
 
                 HStack(spacing: 6) {
                     Text(formatFileSize(flight.size))

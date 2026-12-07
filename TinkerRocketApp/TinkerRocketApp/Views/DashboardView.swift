@@ -115,8 +115,10 @@ struct DashboardView: View {
     @StateObject private var locationManager = LocationManager()
     @EnvironmentObject private var profileStore: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var activeSheet: DashboardSheet?
+    /// The board whose "which rocket" prompt the user dismissed.
+    @State private var dismissedWhichRocketFor: String?
     @State private var showProvisioning = false
 
     /// Toolbar speaker icon — color reflects audio session readiness so the
@@ -156,8 +158,45 @@ struct DashboardView: View {
                             locationManager: locationManager,
                             activeSheet: $activeSheet
                         )
+                        // Marks the rocket the callouts follow (chip and
+                        // section header) while voice is on.
+                        .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
                     } else {
                         // --- Not connected ---
+                        // Rockets: every rocket and each board's settings in
+                        // it, editable with nothing connected
+                        // (docs/plans/rockets-and-devices.md).
+                        NavigationLink(destination: RocketProfileView(device: nil)) {
+                            HStack {
+                                Image("RocketIcon")
+                                    .resizable().renderingMode(.template)
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 20, height: 20)
+                                Text("Rockets")
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(.orange)
+                            .foregroundColor(.white)
+                            .cornerRadius(TRShape.radiusButton)
+                        }
+
+                        // The boards that have been set up — rocket and base
+                        // station hardware — to rename and manage network IDs,
+                        // including while they're offline (edits queue and
+                        // apply on the next connect).
+                        NavigationLink(destination: DeviceManagerView(fleet: fleet)) {
+                            HStack {
+                                Image(systemName: "list.bullet.rectangle")
+                                Text("My Devices")
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(.indigo)
+                            .foregroundColor(.white)
+                            .cornerRadius(TRShape.radiusButton)
+                        }
+
                         NavigationLink(destination: FlightLogsView()) {
                             HStack {
                                 Image(systemName: "archivebox.fill")
@@ -170,17 +209,18 @@ struct DashboardView: View {
                             .cornerRadius(TRShape.radiusButton)
                         }
 
-                        // One place to rename any known rocket/base station and
-                        // manage network IDs — including while they're offline
-                        // (edits queue and apply on the next connect).
-                        NavigationLink(destination: DeviceManagerView(fleet: fleet)) {
+                        // The last three flights' landings on a map, with no
+                        // board and no signal needed: for a flyer whose app
+                        // closed before they reached the rocket.
+                        NavigationLink(destination: SavedLandingsMapView(landingLog: fleet.landingLog,
+                                                                         locationManager: locationManager)) {
                             HStack {
-                                Image(systemName: "list.bullet.rectangle")
-                                Text("My Devices")
+                                Image(systemName: "mappin.and.ellipse")
+                                Text("Saved Landings")
                             }
                             .frame(maxWidth: .infinity)
                             .padding()
-                            .background(.indigo)
+                            .background(TRColor.savedLanding)
                             .foregroundColor(.white)
                             .cornerRadius(TRShape.radiusButton)
                         }
@@ -206,7 +246,7 @@ struct DashboardView: View {
                         } label: {
                             HStack {
                                 Image(systemName: "wind")
-                                Text("Reverse Drift Cast")
+                                Text("Drift Prediction")
                             }
                             .frame(maxWidth: .infinity)
                             .padding()
@@ -271,7 +311,7 @@ struct DashboardView: View {
                     // #390: toolbar screens (files/map/settings) target the
                     // foreground base station when one is connected — it is
                     // the session's infrastructure — else the first link.
-                    if let device = fleet.foregroundBaseStation ?? fleet.activeDevice {
+                    if let device = fleet.toolbarDevice {
                         HStack(spacing: 16) {
                             // Rocket icon → pick / manage rocket profiles (#132).
                             // Hidden on a base station: rocket selection is
@@ -293,7 +333,10 @@ struct DashboardView: View {
                                 Image(systemName: "book.fill")
                             }
 
-                            NavigationLink(destination: MapView(device: device, locationManager: locationManager)) {
+                            NavigationLink(destination: MapView(device: device, locationManager: locationManager,
+                                                                landingPredictor: fleet.landingPredictor,
+                                                                fleet: fleet,
+                                                                landingLog: fleet.landingLog)) {
                                 Image(systemName: "map.fill")
                             }
 
@@ -374,19 +417,33 @@ struct DashboardView: View {
                 // on every fleet change, so a reconnect hands the open sheet
                 // the rebuilt BLEDevice (see DashboardSheet.live(in:)).
                 switch sheet.live(in: fleet) {
-                // Reverse Drift Cast is a standalone wind/trajectory tool — it
-                // runs with no live device (#42).  "Send to Unit" inside the
-                // view is the only part gated on an active connection.
+                // Drift Prediction: where a rocket lands, from forecast winds;
+                // no device needed. Reverse Drift Cast (the aim point) is in a
+                // board's Guidance settings (docs/plans/rockets-and-devices.md).
                 case .driftCast:
-                    DriftCastView(device: fleet.activeDevice)
+                    DriftPredictionView()
                 case .simulator(let device):
                     SimulationView(device: device)
                 case .settings(let device):
                     SettingsView(device: device)
                 case .servoTest(let device):
+                    // A base station relays the test to its focused rocket, so
+                    // the fin limits are THAT rocket's — never the active
+                    // profile, which belongs to the last direct link. No bound
+                    // profile means no known limits, so no test.
+                    let profile = device.isBaseStation
+                        ? device.focusRocketID.flatMap { rid in
+                            profileStore.profile(
+                                networkID: device.networkID, rocketID: rid,
+                                name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
+                                knownDevices: fleet.knownDevices)
+                        }
+                        : profileStore.activeProfile
                     ServoTestView(device: device,
-                                  finMinDeg: Double(profileStore.activeProfile?.finMinDeg ?? -20),
-                                  finMaxDeg: Double(profileStore.activeProfile?.finMaxDeg ?? 20))
+                                  finMinDeg: Double(profile?.finMinDeg ?? -20),
+                                  finMaxDeg: Double(profile?.finMaxDeg ?? 20),
+                                  unavailableReason: device.isBaseStation && profile == nil
+                                      ? ServoTestView.unboundRelayReason : nil)
                 case .frequencyScan(let device):
                     // #150: restored — the scan pipeline (cmd 60 → 0xAA
                     // blob → scanSamples) survived #136 intact; while
@@ -404,7 +461,30 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $showProvisioning) {
             if let device = fleet.activeDevice {
-                DeviceProvisioningSheet(device: device, store: fleet.knownDevices)
+                DeviceProvisioningSheet(device: device, store: fleet.knownDevices, fleet: fleet)
+            }
+        }
+        // A set-up board in no rocket (its rocket was deleted, or it predates
+        // rockets with no profile): ask which rocket it is in. It closes by
+        // itself once one is picked; dismissed, it stays away for that board
+        // (the Rockets page still offers the choice).
+        .sheet(isPresented: Binding(
+            get: {
+                guard syncer.syncState == .needsRocket, !showProvisioning,
+                      let device = fleet.directRocket, !device.unitID.isEmpty,
+                      fleet.knownDevices.isProvisioned(device.unitID) else { return false }
+                return dismissedWhichRocketFor != device.unitID
+            },
+            set: { shown in
+                if !shown { dismissedWhichRocketFor = fleet.directRocket?.unitID }
+            }
+        )) {
+            if let device = fleet.directRocket {
+                NavigationStack {
+                    Form { WhichRocketSection(device: device) }
+                        .navigationTitle("Choose Rocket")
+                        .navigationBarTitleDisplayMode(.inline)
+                }
             }
         }
         .sheet(isPresented: Binding(
@@ -444,7 +524,7 @@ struct DashboardView: View {
     /// BLEDevice objects exist or matter: appear, connect/disconnect, device
     /// list changes (reconnects create a new object), pair switches.
     ///
-    /// Hand the fleet the two things it routes, and nothing more.
+    /// Hand the fleet the things it routes, and nothing more.
     ///
     /// Both used to be DECIDED here, and must not be: these are view
     /// callbacks, and SwiftUI does not run them while the app is backgrounded,
@@ -459,6 +539,9 @@ struct DashboardView: View {
         // #813: lets a deployment be graded against this rocket's own
         // expected descent rates.  Weak on the announcer's side.
         flightAnnouncer.profileStore = profileStore
+        // #1939: the landing predictor is the fleet's and runs with the map
+        // closed; it reads the active rocket's recovery settings from here.
+        fleet.landingPredictor.profileStore = profileStore
 
         // Profiles only push over a direct rocket link; the base station is a
         // read-only display and never receives one.
@@ -484,28 +567,12 @@ struct ConnectedFleetView: View {
     @ObservedObject var locationManager: LocationManager
     @Binding var activeSheet: DashboardSheet?
 
-    /// Roster scoped to what this screen is about: rockets carried by the
-    /// foreground base station, plus anything directly connected (an
-    /// explicit user action always shows), plus identifying links.
-    private var scopedSubjects: [RocketSubject] {
-        let foreground = fleet.foregroundBaseStation
-        return fleet.rockets.filter { subject in
-            if subject.direct != nil { return true }
-            guard let fg = foreground else { return false }
-            return subject.relays.contains { $0.baseStation === fg }
-        }
-    }
-
-    private var displayedSubjects: [RocketSubject] {
-        scopedSubjects.filter { subject in
-            guard let key = subject.key else { return true }
-            return !fleet.hiddenRocketKeys.contains(key)
-        }
-    }
-
     var body: some View {
-        let subjects = scopedSubjects
-        let displayed = displayedSubjects
+        // Roster scoped to what this screen is about (BLEFleet.scopedRockets:
+        // the foreground base station's rockets plus direct links), and the
+        // part of it not hidden. The map draws the same set.
+        let subjects = fleet.scopedRockets
+        let displayed = fleet.dashboardRockets
         let multi = displayed.count > 1
         let foregroundBS = fleet.foregroundBaseStation
 
@@ -541,6 +608,12 @@ struct ConnectedFleetView: View {
                 }
         }
 
+        if let mismatch = FirmwareStamp.mismatchLine(
+            FirmwareMismatchRow.units(baseStation: foregroundBS, rockets: displayed,
+                                      knownDevices: fleet.knownDevices)) {
+            FirmwareMismatchRow(text: mismatch)
+        }
+
         ForEach(displayed) { subject in
             if let direct = subject.direct {
                 DirectRocketSection(subject: subject,
@@ -566,7 +639,10 @@ struct ConnectedFleetView: View {
                                        remote: relay.remote,
                                        collapsible: multi,
                                        fleet: fleet,
-                                       locationManager: locationManager)
+                                       locationManager: locationManager,
+                                       followTarget: foregroundBS.flatMap { bs in
+                                           subject.relays.contains { $0.baseStation === bs } ? bs : nil
+                                       })
             }
         }
 
@@ -590,6 +666,7 @@ private struct DirectRocketSection: View {
     @Binding var activeSheet: DashboardSheet?
     let collapsible: Bool
     @State private var collapsed = false
+    @Environment(\.voiceCalloutsOn) private var voiceOn
 
     var body: some View {
         // Header only when it does real work: separating sections and
@@ -599,7 +676,8 @@ private struct DirectRocketSection: View {
         if collapsible {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
-                                collapsed: $collapsed)
+                                collapsed: $collapsed,
+                                speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
         if collapsed {
             CollapsedRocketSummary(telemetry: device.telemetry)
@@ -624,18 +702,34 @@ private struct FocusedRelaySection: View {
     @Binding var activeSheet: DashboardSheet?
     let collapsible: Bool
     @State private var collapsed = false
+    @Environment(\.voiceCalloutsOn) private var voiceOn
+
+    private var identityLine: String? {
+        guard let key = subject.key else { return nil }
+        return fleet.knownDevices.rocket(networkID: key.networkID, rocketID: key.rocketID,
+                                         name: subject.freshestRelay?.remote.unitName)
+            .flatMap { FirmwareStamp.identityLine(for: $0) }
+    }
 
     var body: some View {
         // Same solo-redundancy rule as DirectRocketSection: the BS strip
-        // right above already says which rocket its radio follows.
-        if collapsible {
+        // right above already says which rocket its radio follows — unless
+        // the header has something the strip cannot say (a shared rocket ID,
+        // or a flown rocket gone quiet).
+        if collapsible || RocketSectionHeader.needsHeaderWhenSolo(
+            subject, flown: subject.key.map { fleet.flownRockets.contains($0) } ?? false) {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
-                                collapsed: $collapsed)
+                                collapsed: $collapsed,
+                                identityLine: identityLine,
+                                speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
         if collapsed {
             CollapsedRocketSummary(telemetry: bs.telemetry)
         } else {
+            // #1629: the followed rocket's board is known only from its last
+            // Bluetooth link; the base station's own reads say nothing of it.
+            RegistryCalibrationLine(subject: subject, knownDevices: fleet.knownDevices)
             ConnectedDashboardView(device: bs,
                                    fleet: fleet,
                                    locationManager: locationManager,
@@ -682,7 +776,7 @@ struct ConnectedDashboardView: View {
                 ProgressView()
                 Text("Waiting for telemetry…")
                     .font(.headline)
-                Text("Power state unknown until the first frame arrives.")
+                Text("Power state unknown until telemetry arrives.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -693,7 +787,8 @@ struct ConnectedDashboardView: View {
             //     battery + power on button ---
             BatteryView(telemetry: device.telemetry, isBaseStation: false)
 
-            if device.telemetry.cam_current != nil || device.telemetry.servo_current != nil {
+            if device.features.railCurrent,
+               device.telemetry.cam_current != nil || device.telemetry.servo_current != nil {
                 RailPowerView(telemetry: device.telemetry)
             }
 
@@ -885,6 +980,27 @@ struct ConnectedDashboardView: View {
                     .frame(maxWidth: .infinity)
                     .opacity(staleOpacity)
                 }
+
+                // #1629: what this board's flight computer lacks for
+                // calibration, as the board said it — never the profile, and
+                // never a calibration not read yet. Same quiet line and rule
+                // as the advisories above: no recolour, no arm block. It
+                // opens Settings, which lists each sensor.
+                if !device.isBaseStation,
+                   let calLine = device.calibration.notCalibratedLine {
+                    Button { activeSheet = .settings(device) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle")
+                            Text(calLine)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.orange)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             // #557: the FC lost its GNSS module and is flying a baro+IMU-only
@@ -895,6 +1011,13 @@ struct ConnectedDashboardView: View {
             if showRocketViews && device.telemetry.gnssAbsentMode {
                 GnssAbsentBannerView()
                     .opacity(staleOpacity)
+            }
+
+            // Store edition (AppEdition.swift): it supports the Beetle only.
+            // Anything else still connects and shows its telemetry, but its
+            // board-specific screens are hidden, so say why.
+            if !device.features.boardSupported {
+                UnsupportedBoardBannerView()
             }
 
             // #393: gate on the rocket's REPORTED sim state (fs bit 8) OR the
@@ -936,6 +1059,7 @@ struct ConnectedDashboardView: View {
                 trackingHealthy: dataStatus == .live,
                 directOrientationName: device.imuOrientationName,
                 directOrientationMode: device.imuOrientationMode,
+                directGnssReceiver: device.fcGnss,
                 staleOpacity: staleOpacity,
                 // Same signal the STALE banner above is drawn from, so the
                 // banner and the held verdict can never disagree.
@@ -944,7 +1068,9 @@ struct ConnectedDashboardView: View {
                 showRocketViews: showRocketViews,
                 // On SYNCING (searching, no rocket data yet) keep the BS-only
                 // battery so the operator still has a live indicator.
-                showBSOnlyBattery: device.isBaseStation && dataStatus == .syncing
+                showBSOnlyBattery: device.isBaseStation && dataStatus == .syncing,
+                showsCamera: device.features.camera,
+                showsRailCurrent: device.features.railCurrent
             )
 
             if !device.isBaseStation {
@@ -954,11 +1080,21 @@ struct ConnectedDashboardView: View {
                 // armed/fired bits exist on this path, continuity comes from
                 // the health scorecard, and a tile tap opens the stand-back
                 // LoRa test rather than the config sheet.
+                // The FOCUSED rocket's own profile — the active profile is
+                // whichever rocket was last connected over Bluetooth, which
+                // with three rockets on one base station is usually another
+                // one. Unbound (never on a direct link): channels show off.
+                let focusedProfile = device.focusRocketID.flatMap { rid in
+                    profileStore.profile(
+                        networkID: device.networkID, rocketID: rid,
+                        name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
+                        knownDevices: fleet.knownDevices)
+                }
                 PyroChannelsView(
                     device: device,
                     relayMode: true,
                     configProvider: { ch in
-                        let p = profileStore.activeProfile
+                        let p = focusedProfile
                         switch ch {
                         case 1: return (p?.pyro1Enabled ?? false, p?.pyro1TriggerMode ?? 0, p?.pyro1TriggerValue ?? 0)
                         case 2: return (p?.pyro2Enabled ?? false, p?.pyro2TriggerMode ?? 0, p?.pyro2TriggerValue ?? 0)
@@ -966,7 +1102,8 @@ struct ConnectedDashboardView: View {
                         default: return (p?.pyro4Enabled ?? false, p?.pyro4TriggerMode ?? 0, p?.pyro4TriggerValue ?? 0)
                         }
                     },
-                    onTest: { pyroTestChannel = $0 })
+                    onTest: { pyroTestChannel = $0 },
+                    unknownConfigNote: focusedProfile == nil ? PyroChannelsView.unboundRelayPyroNote : nil)
                 // Stand-back pyro test over LoRa. Presented from the cards
                 // themselves — this branch is a view sequence, not a single
                 // container, so there is nothing else to hang it on.
@@ -1038,6 +1175,9 @@ struct RocketTelemetryCards: View {
     /// instead, so callers only supply the direct-link values.
     var directOrientationName: String = ""
     var directOrientationMode: IMUOrientationMode = .unknown
+    /// The GNSS receiver the flight computer found, for a DIRECT link (the
+    /// OC's fc_identity readback; a BS link does not relay it).
+    var directGnssReceiver: String? = nil
     /// Dimming applied while the stream is stale; 1.0 when live.
     var staleOpacity: Double = 1.0
     /// Age of the newest frame while the stream is NOT live, else nil.  Only
@@ -1051,6 +1191,12 @@ struct RocketTelemetryCards: View {
     /// BS link that is syncing: show the BS-only battery so the operator keeps
     /// a live indicator before any rocket data arrives.
     var showBSOnlyBattery: Bool = false
+    /// Whether the rocket's board has a camera port (AppFeatures.camera): the
+    /// Status card's Camera badge goes when it has none.
+    var showsCamera: Bool = true
+    /// Whether the Rail Current card can show (AppFeatures.railCurrent): not
+    /// for a board with no camera and no fin servos.
+    var showsRailCurrent: Bool = true
 
     var body: some View {
         Group {
@@ -1083,7 +1229,7 @@ struct RocketTelemetryCards: View {
                 // #850: rail currents sit with the rest of the live telemetry,
                 // not only on the pre-power-on screen — a stalling servo is a
                 // thing you watch WHILE it is running.
-                if telemetry.cam_current != nil || telemetry.servo_current != nil {
+                if showsRailCurrent, telemetry.cam_current != nil || telemetry.servo_current != nil {
                     RailPowerView(telemetry: telemetry)
                         .opacity(staleOpacity)
                 }
@@ -1108,7 +1254,8 @@ struct RocketTelemetryCards: View {
 
             Group {
                 if showRocketViews {
-                    GPSView(telemetry: telemetry, compact: true)
+                    GPSView(telemetry: telemetry, compact: true,
+                            receiver: isBaseStation ? nil : directGnssReceiver)
                         .opacity(staleOpacity)
                 }
 
@@ -1122,7 +1269,8 @@ struct RocketTelemetryCards: View {
                         .opacity(staleOpacity)
                 }
 
-                StatusFlagsView(telemetry: telemetry, isBaseStation: isBaseStation)
+                StatusFlagsView(telemetry: telemetry, isBaseStation: isBaseStation,
+                                showsCamera: showsCamera)
                     .opacity(showRocketViews ? staleOpacity : 1.0)
 
                 // Flight-event flag chips — Android → iOS back-port
@@ -1354,9 +1502,9 @@ struct RocketStateView: View {
 
     var bootLineColor: Color {
         guard let boot else { return .secondary }   // waiting on a silent FC
-        // Rescue mode never "stalls" (it stays put by design), but it is no
-        // more a healthy boot than a stalled one is.
-        return (boot.isRescue || boot.isStalled(dwell: bootDwell) ||
+        // Rescue mode and "no flight loop" never "stall" (they stay put by
+        // design), but neither is any more a healthy boot than a stalled one.
+        return (boot.isRescue || boot.isNoFlightLoop || boot.isStalled(dwell: bootDwell) ||
                 !boot.degradedSubsystems.isEmpty)
             ? .orange : .secondary
     }
@@ -1418,7 +1566,9 @@ struct RocketStateView: View {
 /// Driven by the packed "h" bitfield (FC sensors/EKF + OC battery); the parent
 /// only renders it once the rocket actually reports a scorecard.  The rollup
 /// rule lives in TelemetryData.flightReadiness — EKF-init and a GNSS fix gate
-/// green, configured pyros must have continuity, and mag is advisory.
+/// green, configured pyros must have continuity, an AUTO mounting not confirmed
+/// on the pad lately holds it to amber (#1755), and mag and the GNSS board's
+/// IMU are advisory.
 /// The compact per-subsystem dot row inside HealthCardView's horizontal
 /// scroller.  Split out so the render test can draw it directly —
 /// ImageRenderer produces empty output for ScrollView children.
@@ -1471,8 +1621,14 @@ struct HealthDotRow: View {
                             Text(row.name)
                                 .font(.caption2)
                                 .lineLimit(1)
+                                // "GNSS IMU" is the longest name; at six to a
+                                // line on a narrow phone it would truncate to
+                                // "GNSS…" beside the GNSS dot.  Shrink first.
+                                .minimumScaleFactor(0.7)
                         }
                         .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint(row.detail ?? "")
                     }
                 }
             }
@@ -1522,7 +1678,8 @@ struct HealthCardView: View {
         switch telemetry.flightReadiness {
         case .ready:    return .green
         case .caution:  return .orange
-        case .notReady: return .red
+        case .notReady, .landed, .landedSim: return .red
+        case .inFlight: return .gray
         case .unknown:  return .gray
         }
     }
@@ -1531,7 +1688,8 @@ struct HealthCardView: View {
         switch telemetry.flightReadiness {
         case .ready:    return "checkmark.seal.fill"
         case .caution:  return "exclamationmark.triangle.fill"
-        case .notReady: return "xmark.octagon.fill"
+        case .notReady, .landed, .landedSim: return "xmark.octagon.fill"
+        case .inFlight: return "airplane"
         case .unknown:  return "hourglass"
         }
     }
@@ -1598,7 +1756,7 @@ struct TelemetryStatusBanner: View {
     }
     private var subtitle: String {
         switch status {
-        case .syncing: return "Base station hasn't received any telemetry yet. Power on the rocket and wait for the link to sync."
+        case .syncing: return "No telemetry yet. Power on the rocket and wait for the link."
         case .stale:   return "Last packet \(formatElapsed(ms: ageMs)) ago. Showing cached values."
         case .live:    return ""
         }
@@ -1634,7 +1792,7 @@ struct SimModeBannerView: View {
                 Text("SIM MODE")
                     .font(.system(size: 36, weight: .bold, design: .monospaced))
                     .foregroundColor(.orange)
-                Text("Flight simulation active")
+                Text("Simulated flight. The rocket is not moving.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1673,9 +1831,8 @@ struct GnssAbsentBannerView: View {
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
             }
             .foregroundColor(.orange)
-            Text("Flying on baro + IMU only: no position or ground track, "
-                 + "landing prediction and guidance are off. Apogee, deployment "
-                 + "and landing detection are unaffected.")
+            Text("No position, landing prediction or guidance. "
+                 + "Apogee, deployment and landing detection still work.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -1691,6 +1848,29 @@ struct GnssAbsentBannerView: View {
     }
 }
 
+/// Store edition only: the connected rocket is not a Beetle. It still
+/// connects and shows its telemetry; its board-specific screens are hidden.
+struct UnsupportedBoardBannerView: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Flight computer not supported")
+                    .font(.subheadline.weight(.semibold))
+                Text("This app supports the Beetle only. "
+                     + "Settings and tools for this flight computer are hidden.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12))
+        .cornerRadius(10)
+    }
+}
+
 struct GroundTestBannerView: View {
     var onStop: () -> Void
 
@@ -1700,7 +1880,7 @@ struct GroundTestBannerView: View {
                 Text("GROUND TEST")
                     .font(.system(size: 36, weight: .bold, design: .monospaced))
                     .foregroundColor(.blue)
-                Text("Servos responding to live sensors")
+                Text("Fins move with live sensors. Keep clear.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1908,9 +2088,8 @@ struct StorageBarView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("A launch was not recorded")
                     .font(.subheadline).fontWeight(.medium)
-                Text("The rocket launched while the app was transferring files, "
-                     + "so the flight computer's data for that ascent was never "
-                     + "received. It cannot be recovered.")
+                Text("The rocket launched during a file transfer. "
+                     + "That flight's data can't be recovered.")
                     .font(.caption).foregroundColor(.secondary)
                 Button("Acknowledge") {
                     device.sendRawCommand(73)
@@ -1940,14 +2119,13 @@ struct StorageBarView: View {
             // total/used happened to be in the frame — numbers that mean
             // nothing. Nothing is being logged in this state.
             if unmounted {
-                warning("Base station storage is not mounted — nothing will be "
-                        + "logged. Power-cycle the base station.")
+                warning("Storage not mounted, so nothing is logged. "
+                        + "Power-cycle the base station.")
             } else if fallback {
                 // A reboot usually clears it, which is worth saying out loud
                 // because the alternative is deciding not to fly.
-                warning("External NAND not mounted — logging to internal flash. "
-                        + "Capacity is ~2 MB instead of 512 MB. Power-cycle the "
-                        + "base station before flying.")
+                warning("External NAND not mounted. Logging to internal flash "
+                        + "(~2 MB, not 512 MB). Power-cycle the base station before flying.")
             }
             // #1083: an unmounted volume reports all zeros, so the bar renders
             // empty and the legend reads "Free 0 B" — a precise description of
@@ -2092,12 +2270,23 @@ struct BatteryRow: View {
 struct GPSView: View {
     let telemetry: TelemetryData
     var compact: Bool = false
+    /// The receiver the flight computer found ("u-blox", "mosaic-G5"), under
+    /// the title: a V9 finds its receiver at boot, and this is how the pad
+    /// sees which. nil shows nothing.
+    var receiver: String? = nil
 
     var body: some View {
         if compact {
             HStack(spacing: 12) {
-                Text("GPS")
-                    .font(.headline)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("GPS")
+                        .font(.headline)
+                    if let receiver {
+                        Text(receiver)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
                 Text(telemetry.coordinatesDisplay)
                     .font(.system(.caption, design: .monospaced))
                 Spacer()
@@ -2119,6 +2308,9 @@ struct GPSView: View {
                 HStack(spacing: 20) {
                     DataItem(label: "Satellites", value: "\(telemetry.num_sats)")
                     DataItem(label: "GDOP", value: telemetry.gdop.map { String(format: "%.1f", $0) } ?? "N/A")
+                    if let receiver {
+                        DataItem(label: "Receiver", value: receiver)
+                    }
                 }
             }
             .padding()
@@ -2239,7 +2431,7 @@ struct IMURow: View {
     let decimals: Int
     // Acceleration rows convert to g in imperial; gyro (°/s) stays as-is.
     var isAcceleration: Bool = false
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     private var displayUnit: String {
         isAcceleration ? UnitFormatter.accelerationUnit(unitSystem) : unit
@@ -2343,6 +2535,8 @@ struct FlightEventFlagsView: View {
 struct StatusFlagsView: View {
     let telemetry: TelemetryData
     var isBaseStation: Bool = false
+    /// No Camera badge for a board without a camera port (AppFeatures.camera).
+    var showsCamera: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2350,10 +2544,12 @@ struct StatusFlagsView: View {
                 .font(.headline)
 
             HStack(spacing: 20) {
-                StatusBadge(
-                    label: "Camera",
-                    active: telemetry.camera_recording
-                )
+                if showsCamera {
+                    StatusBadge(
+                        label: "Camera",
+                        active: telemetry.camera_recording
+                    )
+                }
                 StatusBadge(
                     label: isBaseStation ? "Rocket Log" : "Logging",
                     active: telemetry.rocketLoggingActive
@@ -2680,8 +2876,15 @@ struct PyroChannelsView: View {
     var configProvider: ((Int) -> (enabled: Bool, mode: UInt8, value: Float))? = nil
     /// Relay mode: open the stand-back LoRa test for this channel.
     var onTest: ((Int) -> Void)? = nil
+    /// Relay mode with no profile bound to the rocket: its trigger settings
+    /// are not known, so the tiles say so instead of "Disabled" and this line
+    /// says why. The stand-back test still works — it needs no profile.
+    var unknownConfigNote: String? = nil
 
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    static let unboundRelayPyroNote =
+        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them."
+
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var showPyroSheet = false
     @State private var editingChannel: Int = 1
     @State private var contTestChannel: Int = 0   // 0 = none, 1 = CH1, 2 = CH2
@@ -2712,6 +2915,11 @@ struct PyroChannelsView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
+            if relayMode, let unknownConfigNote {
+                Text(unknownConfigNote)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2729,12 +2937,12 @@ struct PyroChannelsView: View {
         switch cfg.pyroSource {
         case .flightComputer:
             return cfg.pyroStoredOnFlightComputer == false
-                ? "Flight computer has no stored deployment config. Send settings to set one."
+                ? "Flight computer has no deployment settings. Send settings to set them."
                 : nil
         case .outComputerCache:
             return device.telemetry.pwr_pin_on
                 ? "Not confirmed by the flight computer."
-                : "Flight computer is off. Showing the out computer's stored copy."
+                : "Flight computer is off. Showing the last settings it reported."
         case .unknown:
             return "Not confirmed by the flight computer."
         }
@@ -2817,7 +3025,9 @@ struct PyroChannelsView: View {
                             }
                         }
                     }
-                    Text(enabled ? triggerDescription(mode: mode, value: value) : "Disabled")
+                    Text(relayMode && unknownConfigNote != nil
+                         ? "Trigger unknown"
+                         : (enabled ? triggerDescription(mode: mode, value: value) : "Disabled"))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -2862,13 +3072,10 @@ struct PyroChannelsView: View {
         .cornerRadius(8)
     }
 
+    /// An ascent channel (staging, air start) shows its own trigger
+    /// ("1.25s after burnout"): it is not a deployment.
     func triggerDescription(mode: UInt8, value: Float) -> String {
-        if mode == 0 {
-            return String(format: "%.1fs after apogee", value)
-        }
-        // Altitude on descent: stored in meters, shown in the display unit.
-        let alt = UnitFormatter.metersToDisplay(Double(value), system: unitSystem)
-        return String(format: "%.0f%@ on descent", alt, UnitFormatter.altitudeUnit(unitSystem))
+        PyroTriggerRule.triggerDescription(mode: mode, value: value, unitSystem: unitSystem)
     }
 }
 
@@ -2877,11 +3084,211 @@ struct PyroConfigSheet: View {
     @EnvironmentObject var store: RocketProfileStore
     let channel: Int
     @Environment(\.dismiss) var dismiss
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var enabled: Bool = false
-    @State private var triggerMode: Int = 0  // 0=time, 1=altitude
+    // 0 = time after apogee, 1 = altitude on descent, 2 = time after launch,
+    // 3 = time after burnout (PyroTriggerRule).
+    @State private var triggerMode: Int = 0
     @State private var triggerValue: String = ""
+    // Staging / air start: the channel's max tilt when it fires and max tilt
+    // since launch, whole degrees, and its min height above the pad and min
+    // climb rate, in the display unit.
+    @State private var tiltText: String = ""
+    @State private var tiltEverText: String = ""
+    @State private var minHeightText: String = ""
+    @State private var minClimbText: String = ""
+    // Delay until: on or off, its predicted tilt, whole degrees, and its max
+    // delay, seconds.
+    @State private var untilOn: Bool = false
+    @State private var untilTiltText: String = ""
+    @State private var untilMaxText: String = ""
+    // #1775: the trigger as it was loaded, so text left unchanged sends the
+    // stored value rather than a re-parse of its rounded display.
+    @State private var loadedMode: Int = 0
+    @State private var loadedValue: Float = 0
+    @State private var loadedText: String = ""
+    @State private var loadedTilt: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    @State private var loadedTiltEver: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    @State private var loadedMinHeight: Float = PyroTriggerRule.defaultAscentMinHeightM
+    @State private var loadedMinClimb: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    @State private var loadedMinHeightText: String = ""
+    @State private var loadedMinClimbText: String = ""
+    @State private var loadedUntilTilt: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    // The max delay the field's text stands for while unchanged: as loaded,
+    // or where switching delay until on started it.
+    @State private var loadedUntilMax: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    @State private var loadedUntilMaxText: String = ""
+
+    /// #1775: what Save would send for the value, nil when it cannot be sent.
+    private var pendingValue: Float? {
+        PyroTriggerRule.valueToSend(text: triggerValue, mode: UInt8(clamping: triggerMode),
+                                    unitSystem: unitSystem, loadedText: loadedText,
+                                    loadedMode: UInt8(clamping: loadedMode),
+                                    loadedValue: loadedValue)
+    }
+
+    /// What Save would send for the max tilt when it fires, nil when it is
+    /// not a number.
+    private var pendingTilt: UInt8? {
+        PyroTriggerRule.tiltToSend(text: tiltText)
+    }
+
+    /// What Save would send for the max tilt since launch, nil when it is not
+    /// a number.
+    private var pendingTiltEver: UInt8? {
+        PyroTriggerRule.tiltToSend(text: tiltEverText)
+    }
+
+    /// What Save would send for the min height, meters, nil when it is not a
+    /// number. Text left as loaded keeps the stored value.
+    private var pendingMinHeight: Float? {
+        PyroTriggerRule.minHeightToSend(text: minHeightText, unitSystem: unitSystem,
+                                        loadedText: loadedMinHeightText, loadedValue: loadedMinHeight)
+    }
+
+    /// What Save would send for the min climb rate, m/s, by the height's rule.
+    private var pendingMinClimb: Float? {
+        PyroTriggerRule.minClimbToSend(text: minClimbText, unitSystem: unitSystem,
+                                       loadedText: loadedMinClimbText, loadedValue: loadedMinClimb)
+    }
+
+    /// What Save would send for delay until's predicted tilt, nil when it is
+    /// not a number.
+    private var pendingUntilTilt: UInt8? {
+        PyroTriggerRule.tiltToSend(text: untilTiltText)
+    }
+
+    /// What Save would send for delay until's max delay, seconds, nil when it
+    /// is not a number. Text left as loaded keeps the stored value.
+    private var pendingUntilMax: Float? {
+        PyroTriggerRule.untilMaxDelayToSend(text: untilMaxText, loadedText: loadedUntilMaxText,
+                                            loadedValue: loadedUntilMax)
+    }
+
+    /// Switched on, the max delay starts at the one held (10 s unless
+    /// changed), or at the delay entered when that is later.
+    private var untilOnBinding: Binding<Bool> {
+        Binding(
+            get: { untilOn },
+            set: { newValue in
+                untilOn = newValue
+                guard newValue, let delay = pendingValue else { return }
+                let held = pendingUntilMax ?? loadedUntilMax
+                let start = PyroTriggerRule.untilMaxDelayStart(held, delay: delay)
+                guard start != held else { return }
+                loadedUntilMax = start
+                loadedUntilMaxText = PyroTriggerRule.untilMaxDelayText(start)
+                untilMaxText = loadedUntilMaxText
+            })
+    }
+
+    private var isAscent: Bool { PyroTriggerRule.isAscent(UInt8(clamping: triggerMode)) }
+
+    /// The four channels as the rocket holds them. An ascent limit the
+    /// rocket has reported none of (a recovery channel's, which it neither
+    /// reads nor reports, or one firmware from before it never sends) is the
+    /// active profile's, as the whole-profile push would send it; with no
+    /// profile, the defaults.
+    private func heldChannels(_ cfg: RocketConfig) -> [PyroChannelConfig] {
+        let fallback = ActiveRocketSyncer.pyroChannels(store.activeProfile ?? RocketProfile(name: ""))
+        return cfg.pyroChannels { fallback[$0 - 1] }
+    }
+
+    /// #1775: another enabled channel the rocket holds with a trigger it
+    /// refuses (a config saved before the check). Save sends all four, and the
+    /// rocket refuses the whole frame, so that one must be set first.
+    private var otherRefusedChannel: Int? {
+        guard let cfg = device.rocketConfig else { return nil }
+        let held = heldChannels(cfg)
+        return (1...4).first { ch in
+            ch != channel && PyroTriggerRule.anyRefused([held[ch - 1]])
+        }
+    }
+
+    /// #1775: Save sends only a config the rocket accepts; it would refuse any
+    /// other and keep the one it holds.
+    private var canSave: Bool {
+        if otherRefusedChannel != nil { return false }
+        guard enabled else { return true }
+        guard let v = pendingValue else { return false }
+        guard isAscent else {
+            return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v)
+        }
+        guard let tilt = pendingTilt, let ever = pendingTiltEver,
+              let height = pendingMinHeight, let climb = pendingMinClimb else { return false }
+        // Delay until's two fields are read only with it on.
+        var untilTilt: UInt8 = 0
+        var untilMax: Float = 0
+        if untilOn {
+            guard let t = pendingUntilTilt, let m = pendingUntilMax else { return false }
+            untilTilt = t
+            untilMax = m
+        }
+        return PyroTriggerRule.accepts(mode: UInt8(clamping: triggerMode), value: v,
+                                       maxTiltDeg: tilt, maxTiltEverDeg: ever,
+                                       minHeightM: height, minClimbMps: climb,
+                                       untilOn: untilOn, untilTiltDeg: untilTilt, untilMaxDelayS: untilMax)
+    }
+
+    private var captionText: String {
+        if let other = otherRefusedChannel {
+            // Two such channels would each wait on the other here; Settings
+            // edits all four before it sends.
+            return "Channel \(other) holds a trigger the rocket refuses, so it would refuse this save "
+                + "too. Set channel \(other) first, or all four in Settings."
+        }
+        let range = PyroTriggerRule.rangeText(mode: UInt8(clamping: triggerMode), unitSystem: unitSystem)
+        return (enabled && pendingValue == nil) ? "Enter a number. " + range : range
+    }
+
+    /// The max tilt when it fires caption, red while it holds Save off.
+    private var tiltCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let tilt = pendingTilt else { return false }
+        return PyroTriggerRule.acceptsTilt(tilt)
+    }
+
+    /// The max tilt since launch caption, red while it holds Save off. Its
+    /// floor is the tilt when it fires as entered (1 while that is not a
+    /// number).
+    private var tiltEverCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let ever = pendingTiltEver else { return false }
+        return PyroTriggerRule.acceptsTiltEver(ever,
+                                               whenItFires: pendingTilt ?? PyroTriggerRule.minTiltDegrees)
+    }
+
+    /// The min height caption, red while it holds Save off.
+    private var minHeightCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let height = pendingMinHeight else { return false }
+        return PyroTriggerRule.acceptsMinHeight(height)
+    }
+
+    /// The min climb rate caption, red while it holds Save off.
+    private var minClimbCaptionOK: Bool {
+        guard enabled else { return true }
+        guard let climb = pendingMinClimb else { return false }
+        return PyroTriggerRule.acceptsMinClimb(climb)
+    }
+
+    /// The predicted tilt caption, red while it holds Save off. Its ceiling
+    /// is the tilt when it fires as entered (45 while that is not a number).
+    private var untilTiltCaptionOK: Bool {
+        guard enabled, untilOn else { return true }
+        guard let t = pendingUntilTilt else { return false }
+        return PyroTriggerRule.acceptsUntilTilt(t, whenItFires: pendingTilt ?? PyroTriggerRule.maxTiltDegrees)
+    }
+
+    /// The max delay caption, red while it holds Save off. Its floor is the
+    /// delay as entered (the stored delay while that is not a number, as
+    /// saveAndSend falls back).
+    private var untilMaxCaptionOK: Bool {
+        guard enabled, untilOn else { return true }
+        guard let m = pendingUntilMax else { return false }
+        return PyroTriggerRule.acceptsUntilMaxDelay(m, delay: pendingValue ?? loadedValue)
+    }
 
     var body: some View {
         NavigationView {
@@ -2891,15 +3298,117 @@ struct PyroConfigSheet: View {
                 Picker("Trigger", selection: $triggerMode) {
                     Text("Time after apogee").tag(0)
                     Text("Altitude on descent").tag(1)
+                    Text("Time after launch").tag(2)
+                    Text("Time after burnout").tag(3)
                 }
 
                 HStack {
-                    Text(triggerMode == 0 ? "Delay (s)" : "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))")
+                    Text(PyroTriggerRule.isAltitude(UInt8(clamping: triggerMode))
+                         ? "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))"
+                         : "\(PyroTriggerRule.valueLabel(mode: UInt8(clamping: triggerMode), untilOn: untilOn)) (s)")
                     Spacer()
                     TextField("Value", text: $triggerValue)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 100)
+                }
+
+                // Always present, so the Form's rows do not change while the
+                // value field has focus; red while Save is held off.
+                Text(captionText)
+                    .font(.caption)
+                    .foregroundColor(canSave ? .secondary : .red)
+
+                // Staging / air start: the two tilt limits. These rows change
+                // with the trigger picker only, never while a field is typed in.
+                if isAscent {
+                    HStack {
+                        Text("Max tilt since launch (\u{00B0})")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $tiltEverText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.tiltEverRangeText(whenItFires: pendingTilt))
+                        .font(.caption)
+                        .foregroundColor(tiltEverCaptionOK ? .secondary : .red)
+                    HStack {
+                        Text("Max tilt when it fires (\u{00B0})")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $tiltText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.tiltRangeText)
+                        .font(.caption)
+                        .foregroundColor(tiltCaptionOK ? .secondary : .red)
+                    HStack {
+                        Text("Min height above pad (\(UnitFormatter.altitudeUnit(unitSystem)))")
+                        Spacer()
+                        TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
+                                                                unitSystem: unitSystem),
+                                  text: $minHeightText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(minHeightCaptionOK ? .secondary : .red)
+                    HStack {
+                        Text("Min climb rate (\(UnitFormatter.speedUnit(unitSystem)))")
+                        Spacer()
+                        TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
+                                                               unitSystem: unitSystem),
+                                  text: $minClimbText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
+                    Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(minClimbCaptionOK ? .secondary : .red)
+                    // Delay until: its two rows change with the switch only.
+                    Toggle("Delay until predicted tilt", isOn: untilOnBinding)
+                    if untilOn {
+                        HStack {
+                            Text("Predicted tilt (\u{00B0})")
+                            Spacer()
+                            TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $untilTiltText)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 100)
+                        }
+                        // One row for the help and the range, as in Settings.
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilTiltHelpText)
+                                .foregroundColor(.secondary)
+                            Text(PyroTriggerRule.untilTiltRangeText(whenItFires: pendingTilt))
+                                .foregroundColor(untilTiltCaptionOK ? .secondary : .red)
+                        }
+                        .font(.caption)
+                        HStack {
+                            Text("Max delay (s)")
+                            Spacer()
+                            TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
+                                      text: $untilMaxText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 100)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilMaxDelayHelpText)
+                                .foregroundColor(.secondary)
+                            Text(PyroTriggerRule.untilMaxDelayRangeText(delay: pendingValue))
+                                .foregroundColor(untilMaxCaptionOK ? .secondary : .red)
+                        }
+                        .font(.caption)
+                    }
+                    Text(PyroTriggerRule.ascentHelpText)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
             .navigationTitle("Pyro Channel \(channel)")
@@ -2910,6 +3419,7 @@ struct PyroConfigSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { saveAndSend(); dismiss() }
+                        .disabled(!canSave)
                 }
             }
             .onAppear { loadCurrent() }
@@ -2937,50 +3447,109 @@ struct PyroConfigSheet: View {
             triggerValue = formatTriggerValue(cfg.pyro4TriggerValue, mode: triggerMode)
         default: break
         }
+        loadedMode = triggerMode
+        loadedText = triggerValue
+        switch channel {
+        case 1: loadedValue = cfg.pyro1TriggerValue
+        case 2: loadedValue = cfg.pyro2TriggerValue
+        case 3: loadedValue = cfg.pyro3TriggerValue
+        case 4: loadedValue = cfg.pyro4TriggerValue
+        default: break
+        }
+        if (1...4).contains(channel) {
+            let held = heldChannels(cfg)[channel - 1]
+            loadedTilt = held.maxTiltDeg
+            loadedTiltEver = held.maxTiltEverDeg
+            loadedMinHeight = held.minHeightM
+            loadedMinClimb = held.minClimbMps
+            untilOn = held.untilOn
+            loadedUntilTilt = held.untilTiltDeg
+            loadedUntilMax = held.untilMaxDelayS
+        }
+        tiltText = String(loadedTilt)
+        tiltEverText = String(loadedTiltEver)
+        loadedMinHeightText = PyroTriggerRule.minHeightText(loadedMinHeight, unitSystem: unitSystem)
+        loadedMinClimbText = PyroTriggerRule.minClimbText(loadedMinClimb, unitSystem: unitSystem)
+        minHeightText = loadedMinHeightText
+        minClimbText = loadedMinClimbText
+        untilTiltText = String(loadedUntilTilt)
+        loadedUntilMaxText = PyroTriggerRule.untilMaxDelayText(loadedUntilMax)
+        untilMaxText = loadedUntilMaxText
     }
 
-    /// Time stays in seconds; altitude is stored in meters but shown/edited
-    /// in the display unit.
+    /// Time stays in seconds (two decimals for an ascent delay, as the rocket
+    /// reads it back); altitude is stored in meters but shown/edited in the
+    /// display unit.
     private func formatTriggerValue(_ v: Float, mode: Int) -> String {
-        if mode == 0 { return String(format: "%.1f", v) }
+        let m = UInt8(clamping: mode)
+        if PyroTriggerRule.isAscent(m) { return String(format: "%.2f", v) }
+        if !PyroTriggerRule.isAltitude(m) { return String(format: "%.1f", v) }
         return String(format: "%.0f", UnitFormatter.metersToDisplay(Double(v), system: unitSystem))
     }
 
-    private func parseTriggerValue(_ s: String, mode: Int) -> Float {
-        let entered = Float(s) ?? 0
-        if mode == 0 { return entered }
-        return Float(UnitFormatter.displayToMeters(Double(entered), system: unitSystem))
-    }
-
     func saveAndSend() {
-        let val = parseTriggerValue(triggerValue, mode: triggerMode)
+        // #1775: Save is disabled unless canSave; this guards a call that
+        // bypasses the button. A disabled channel whose text does not parse
+        // keeps its stored value: it is never read, and never sent as 0.
+        guard canSave else { return }
+        let val = pendingValue ?? loadedValue
+        // A disabled channel's, or a recovery channel's, tilt text that does
+        // not parse keeps the stored limit, as the value does.
+        let tilt = pendingTilt ?? loadedTilt
+        let tiltEver = pendingTiltEver ?? loadedTiltEver
+        let minHeight = pendingMinHeight ?? loadedMinHeight
+        let minClimb = pendingMinClimb ?? loadedMinClimb
+        // Delay until as the readback carries it: the predicted tilt, 0 when
+        // off (heldChannels then keeps the profile's two values).
+        let untilTilt: UInt8 = untilOn ? (pendingUntilTilt ?? loadedUntilTilt) : 0
+        let untilMax = pendingUntilMax ?? loadedUntilMax
         guard var cfg = device.rocketConfig else { return }
         switch channel {
         case 1:
             cfg.pyro1Enabled = enabled
             cfg.pyro1TriggerMode = UInt8(triggerMode)
             cfg.pyro1TriggerValue = val
+            cfg.pyro1MaxTiltDeg = tilt
+            cfg.pyro1MaxTiltEverDeg = tiltEver
+            cfg.pyro1AscentMinHeightM = minHeight
+            cfg.pyro1AscentMinClimbMps = minClimb
+            cfg.pyro1UntilTiltDeg = untilTilt
+            cfg.pyro1UntilMaxDelayS = untilMax
         case 2:
             cfg.pyro2Enabled = enabled
             cfg.pyro2TriggerMode = UInt8(triggerMode)
             cfg.pyro2TriggerValue = val
+            cfg.pyro2MaxTiltDeg = tilt
+            cfg.pyro2MaxTiltEverDeg = tiltEver
+            cfg.pyro2AscentMinHeightM = minHeight
+            cfg.pyro2AscentMinClimbMps = minClimb
+            cfg.pyro2UntilTiltDeg = untilTilt
+            cfg.pyro2UntilMaxDelayS = untilMax
         case 3:
             cfg.pyro3Enabled = enabled
             cfg.pyro3TriggerMode = UInt8(triggerMode)
             cfg.pyro3TriggerValue = val
+            cfg.pyro3MaxTiltDeg = tilt
+            cfg.pyro3MaxTiltEverDeg = tiltEver
+            cfg.pyro3AscentMinHeightM = minHeight
+            cfg.pyro3AscentMinClimbMps = minClimb
+            cfg.pyro3UntilTiltDeg = untilTilt
+            cfg.pyro3UntilMaxDelayS = untilMax
         case 4:
             cfg.pyro4Enabled = enabled
             cfg.pyro4TriggerMode = UInt8(triggerMode)
             cfg.pyro4TriggerValue = val
+            cfg.pyro4MaxTiltDeg = tilt
+            cfg.pyro4MaxTiltEverDeg = tiltEver
+            cfg.pyro4AscentMinHeightM = minHeight
+            cfg.pyro4AscentMinClimbMps = minClimb
+            cfg.pyro4UntilTiltDeg = untilTilt
+            cfg.pyro4UntilMaxDelayS = untilMax
         default: return
         }
         device.rocketConfig = cfg
-        device.sendPyroConfig(channels: [
-            (cfg.pyro1Enabled, cfg.pyro1TriggerMode, cfg.pyro1TriggerValue),
-            (cfg.pyro2Enabled, cfg.pyro2TriggerMode, cfg.pyro2TriggerValue),
-            (cfg.pyro3Enabled, cfg.pyro3TriggerMode, cfg.pyro3TriggerValue),
-            (cfg.pyro4Enabled, cfg.pyro4TriggerMode, cfg.pyro4TriggerValue),
-        ])
+        let channels = heldChannels(cfg)
+        device.sendPyroConfig(channels: channels)
         // Persist pyro config to the active rocket profile too (#132) so the
         // connect-time syncer doesn't push a stale value back over this edit.
         if let id = store.activeId {
@@ -2997,6 +3566,34 @@ struct PyroConfigSheet: View {
                 $0.pyro4Enabled = cfg.pyro4Enabled
                 $0.pyro4TriggerMode = cfg.pyro4TriggerMode
                 $0.pyro4TriggerValue = cfg.pyro4TriggerValue
+                $0.pyro1MaxTiltDeg = channels[0].maxTiltDeg
+                $0.pyro2MaxTiltDeg = channels[1].maxTiltDeg
+                $0.pyro3MaxTiltDeg = channels[2].maxTiltDeg
+                $0.pyro4MaxTiltDeg = channels[3].maxTiltDeg
+                $0.pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg
+                $0.pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg
+                $0.pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg
+                $0.pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg
+                $0.pyro1AscentMinHeightM = channels[0].minHeightM
+                $0.pyro2AscentMinHeightM = channels[1].minHeightM
+                $0.pyro3AscentMinHeightM = channels[2].minHeightM
+                $0.pyro4AscentMinHeightM = channels[3].minHeightM
+                $0.pyro1AscentMinClimbMps = channels[0].minClimbMps
+                $0.pyro2AscentMinClimbMps = channels[1].minClimbMps
+                $0.pyro3AscentMinClimbMps = channels[2].minClimbMps
+                $0.pyro4AscentMinClimbMps = channels[3].minClimbMps
+                $0.pyro1UntilOn = channels[0].untilOn
+                $0.pyro2UntilOn = channels[1].untilOn
+                $0.pyro3UntilOn = channels[2].untilOn
+                $0.pyro4UntilOn = channels[3].untilOn
+                $0.pyro1UntilTiltDeg = channels[0].untilTiltDeg
+                $0.pyro2UntilTiltDeg = channels[1].untilTiltDeg
+                $0.pyro3UntilTiltDeg = channels[2].untilTiltDeg
+                $0.pyro4UntilTiltDeg = channels[3].untilTiltDeg
+                $0.pyro1UntilMaxDelayS = channels[0].untilMaxDelayS
+                $0.pyro2UntilMaxDelayS = channels[1].untilMaxDelayS
+                $0.pyro3UntilMaxDelayS = channels[2].untilMaxDelayS
+                $0.pyro4UntilMaxDelayS = channels[3].untilMaxDelayS
             }
         }
     }
@@ -3012,42 +3609,45 @@ struct ControlsView: View {
             Text("Controls")
                 .font(.headline)
 
-            Button(action: {
-                // #390: on a BS link, target the focused rocket explicitly
-                // (cmd 50 relay) with the desired state computed from ITS
-                // telemetry — the legacy BS camera toggle broadcast to every
-                // rocket in range and keyed its on/off decision off whichever
-                // rocket was heard last.
-                if device.isBaseStation, let rid = device.focusRocketID {
-                    let desired: UInt8 = device.telemetry.camera_recording ? 0 : 1
-                    device.sendRelayCommand(targetRocketID: rid,
-                                            innerCommand: 1,
-                                            innerPayload: Data([desired]))
-                } else {
-                    // Direct link: send the desired state too.  A bare toggle
-                    // inverts whenever the app and the OC disagree about the
-                    // current state (a "start" tap stopping the camera —
-                    // bench 2026-08-16); firmware still accepts the bare form.
-                    let desired: UInt8 = device.telemetry.camera_recording ? 0 : 1
-                    device.sendRawCommand(1, payload: Data([desired]))
+            // Boards with a camera port only (AppFeatures.camera).
+            if device.features.camera {
+                Button(action: {
+                    // #390: on a BS link, target the focused rocket explicitly
+                    // (cmd 50 relay) with the desired state computed from ITS
+                    // telemetry — the legacy BS camera toggle broadcast to every
+                    // rocket in range and keyed its on/off decision off whichever
+                    // rocket was heard last.
+                    if device.isBaseStation, let rid = device.focusRocketID {
+                        let desired: UInt8 = device.telemetry.camera_recording ? 0 : 1
+                        device.sendRelayCommand(targetRocketID: rid,
+                                                innerCommand: 1,
+                                                innerPayload: Data([desired]))
+                    } else {
+                        // Direct link: send the desired state too.  A bare toggle
+                        // inverts whenever the app and the OC disagree about the
+                        // current state (a "start" tap stopping the camera —
+                        // bench 2026-08-16); firmware still accepts the bare form.
+                        let desired: UInt8 = device.telemetry.camera_recording ? 0 : 1
+                        device.sendRawCommand(1, payload: Data([desired]))
+                    }
+                }) {
+                    HStack {
+                        Image(systemName: device.telemetry.camera_recording ? "video.fill" : "video")
+                        Text(device.telemetry.camera_recording ? "Stop Camera" : "Start Camera")
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(device.telemetry.camera_recording ? Color.red : Color.blue)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
                 }
-            }) {
-                HStack {
-                    Image(systemName: device.telemetry.camera_recording ? "video.fill" : "video")
-                    Text(device.telemetry.camera_recording ? "Stop Camera" : "Start Camera")
-                }
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(device.telemetry.camera_recording ? Color.red : Color.blue)
-                .foregroundColor(.white)
-                .cornerRadius(10)
+                // #1089: on a base-station link with nothing focused, a bare cmd 1
+                // makes the BS recompute the target from its own guessed state and
+                // broadcast the toggle to every rocket in range. Disable it, the
+                // same guard the rocket-log button below already carries. Android
+                // greys both.
+                .disabled(device.isBaseStation && device.focusRocketID == nil)
             }
-            // #1089: on a base-station link with nothing focused, a bare cmd 1
-            // makes the BS recompute the target from its own guessed state and
-            // broadcast the toggle to every rocket in range. Disable it, the
-            // same guard the rocket-log button below already carries. Android
-            // greys both.
-            .disabled(device.isBaseStation && device.focusRocketID == nil)
 
             // Rocket flash recording and the BS CSV are separate controls
             // (phone-tested): the rocket starts NOT logging while the BS
@@ -3178,8 +3778,10 @@ struct TestingControlsView: View {
 
                 // Ground Test button — direct links only (#390): the BS has
                 // no dispatch for cmds 15/16, so on a relay link this was a
-                // dead button that silently dropped the tap.
-                if !device.isBaseStation {
+                // dead button that silently dropped the tap. It drives the
+                // fins from live sensors, so only where there are fin servos
+                // (AppFeatures.finControl).
+                if !device.isBaseStation && device.features.finControl {
                     Button(action: toggleGroundTest) {
                         HStack {
                             Image(systemName: device.groundTestActive ? "stop.fill" : "gyroscope")
@@ -3200,29 +3802,31 @@ struct TestingControlsView: View {
                     HStack(spacing: 6) {
                         ProgressView()
                             .scaleEffect(0.8)
-                        Text("Waiting for GPS fix (\(device.telemetry.num_sats) sats) — ground test needs attitude from EKF")
+                        Text("Waiting for a GPS fix (\(device.telemetry.num_sats) sats). Ground test needs it for attitude.")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
                     .padding(.horizontal, 8)
                 }
 
-                // Servo Test button
-                Button {
-                    activeSheet = .servoTest(device)
-                } label: {
-                    HStack {
-                        Image(systemName: "slider.horizontal.3")
-                        Text("Servo Test")
+                // Servo Test button — fin boards only (AppFeatures.finControl).
+                if device.features.finControl {
+                    Button {
+                        activeSheet = .servoTest(device)
+                    } label: {
+                        HStack {
+                            Image(systemName: "slider.horizontal.3")
+                            Text("Servo Test")
+                        }
+                        .font(.system(.body, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .foregroundColor(.white)
+                        .background(canStartGroundTest ? Color.teal : Color.teal.opacity(0.4))
+                        .cornerRadius(10)
                     }
-                    .font(.system(.body, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .foregroundColor(.white)
-                    .background(canStartGroundTest ? Color.teal : Color.teal.opacity(0.4))
-                    .cornerRadius(10)
+                    .disabled(!canStartGroundTest)
                 }
-                .disabled(!canStartGroundTest)
 
                 // #150: Frequency Scan, back on this card (the #390 detail
                 // screen it briefly moved to was cut — the strip is a
@@ -3262,7 +3866,7 @@ struct TestingControlsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The rocket flies the full pipeline on synthetic sensors. Pyro channels sequence and report but are dry-fired — no charges are energized (requires current FC firmware).")
+            Text("The rocket flies on synthetic sensors. With current firmware, pyro channels dry-fire and no charges are energized.")
         }
     }
 
@@ -3343,7 +3947,7 @@ struct SignalStrengthView: View {
     /// #390: true while the BS is live-tracking its focused rocket — the
     /// netid-drops line renders as info instead of a warning then.
     var trackingHealthy: Bool = false
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
         VStack(spacing: 10) {
@@ -3445,12 +4049,12 @@ struct SignalStrengthView: View {
             // counter exists for: drops while hearing NO rocket.
             if isBaseStation, let drops = telemetry.netid_drops, drops > 0 {
                 if trackingHealthy {
-                    Label("Hearing \(drops) packets from other networks (another pair nearby is normal)",
+                    Label("Hearing \(drops) packets from other networks. Normal if another pair is nearby.",
                           systemImage: "info.circle")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
-                    Label("NetID mismatch: \(drops) packets dropped — a device is on the wrong network ID (see Settings ▸ Network)",
+                    Label("Network ID mismatch: \(drops) packets dropped. Check Settings ▸ Network.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundColor(.orange)
@@ -3464,7 +4068,7 @@ struct SignalStrengthView: View {
             // this since #570 and neither app decoded it, so the blackout it
             // exists to explain stayed silent (#838 item 4).
             if isBaseStation, let drops = telemetry.size_drops, drops > 0 {
-                Label("Protocol mismatch: \(drops) packets dropped — the rocket and base station were flashed from different builds; re-flash both",
+                Label("Protocol mismatch: \(drops) packets dropped. Flash the rocket and base station from the same build.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundColor(.orange)

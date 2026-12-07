@@ -33,6 +33,9 @@ struct TinkerRocketAppApp: App {
             // Today's broadcast ionosphere for pad calibrations (#1600 phase
             // 5), fetched while there is signal; nothing waits for it.
             .task { IonosphereStore.shared.refreshIfStale() }
+            // Old per-rocket checklists → the Step Menu model, once; it needs
+            // every rocket's id, so it runs here where both stores exist.
+            .task { preflightStore.migrateToStepMenu(rocketIds: profileStore.rockets.map(\.id)) }
         }
     }
 }

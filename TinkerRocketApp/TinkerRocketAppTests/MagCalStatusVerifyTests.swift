@@ -94,4 +94,21 @@ final class MagCalStatusVerifyTests: XCTestCase {
                            "Missing rejectMessage for \(code)")
         }
     }
+
+    /// The verify screen's Save button: orange "Save anyway" until coverage
+    /// and samples are met, then "Save" (dark blue), whether or not the |B|
+    /// rows are green; those decide only VERIFY_DONE over FORCE_APPLY.
+    func testTheVerifySaveButtonSaysSaveOnceThereAreEnoughPoints() {
+        let early = MagCalVerifySave(enoughPoints: false, allGood: false)
+        XCTAssertEqual(early.label, "Save anyway")
+        XCTAssertEqual(early.footer, "Keep rotating until coverage and samples are green. Save anyway skips the checks.")
+
+        let redB = MagCalVerifySave(enoughPoints: true, allGood: false)
+        XCTAssertEqual(redB.label, "Save")
+        XCTAssertTrue(redB.footer.hasPrefix("A |B| row is red:"))
+
+        let green = MagCalVerifySave(enoughPoints: true, allGood: true)
+        XCTAssertEqual(green.label, "Save")
+        XCTAssertEqual(green.footer, "All checks green. Tap Save to store the calibration.")
+    }
 }

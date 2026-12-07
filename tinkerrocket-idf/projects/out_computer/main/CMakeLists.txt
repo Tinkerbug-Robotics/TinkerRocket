@@ -22,18 +22,20 @@ idf_component_register(
         app_update
         esp_app_format
         nvs_flash
-        efuse            # #822: ESP_EFUSE_PSRAM_CAP board-vs-silicon check
+        spi_flash        # #1659: spi_flash_cache_enabled() in the I2S RX ISR
+        efuse           # #822: ESP_EFUSE_PSRAM_CAP board-vs-silicon check
         esp_adc          # #850: camera/servo IMON reads (adc_oneshot + adc_cali)
 )
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Wno-format -Wno-narrowing)
 
 # Board revision selection (#411). Exactly one flag, and it is MANDATORY:
 #
+#   idf.py -B build_v5 -DTR_BOARD_V5=1 build   # legacy V5 board (TinkerRocket Full V5, archived)
 #   idf.py -B build_v7 -DTR_BOARD_V7=1 build   # legacy V7 board
 #   idf.py -B build_v8 -DTR_BOARD_V8=1 build   # V8 bench boards (MRAM fitted)
 #   idf.py -B build_v9 -DTR_BOARD_V9=1 build   # V9 (no MRAM, PSRAM ring)
 #   idf.py -B build_v10 -DTR_BOARD_V10=1 build # V10 (V9 + arm consent, INA_ALERT, PG_RAIL, VBUCK_OK)
-#   idf.py -B build_m1 -DTR_BOARD_M1=1 build   # Tinker-Beetle rev1
+#   idf.py -B build_m2 -DTR_BOARD_M2=1 build   # Tinker-Beetle V2 (in work, not ordered; 4 MB flash and its own partition table)
 #
 # There used to be a V7 default, i.e. `idf.py build` compiled the map of a
 # revision nobody owns, and did it silently. That was already a trap — V7's
@@ -47,7 +49,7 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Wno-format -Wno-narr
 # The build-dir name stays cosmetic — the board comes ONLY from the flag — but
 # use a separate -B dir per variant anyway, since CMake caches it.
 set(_tr_oc_board_flags "")
-foreach(_tr_flag TR_BOARD_V7 TR_BOARD_V8 TR_BOARD_V9 TR_BOARD_V10 TR_BOARD_M1)
+foreach(_tr_flag TR_BOARD_V5 TR_BOARD_V7 TR_BOARD_V8 TR_BOARD_V9 TR_BOARD_V10 TR_BOARD_M2)
     if(${_tr_flag})
         list(APPEND _tr_oc_board_flags ${_tr_flag})
     endif()
@@ -56,11 +58,12 @@ list(LENGTH _tr_oc_board_flags _tr_oc_board_flag_count)
 if(_tr_oc_board_flag_count EQUAL 0)
     message(FATAL_ERROR
         "out_computer: no board revision selected. Pass exactly one of "
-        "-DTR_BOARD_V7=1 / -DTR_BOARD_V8=1 / -DTR_BOARD_V9=1 / -DTR_BOARD_V10=1 / "
-        "-DTR_BOARD_M1=1 (V9 is the Tinker-Mantis as fabbed at tag "
-        "rocket-computer-v9.0.0, V10 the Tinker-Mantis as ordered at tag "
-        "tinker-mantis-v10.0.0; M1 is the Tinker-Beetle rev1, "
-        "hardware/tinker-beetle). There is no default: the old one was V7, whose "
+        "-DTR_BOARD_V5=1 / -DTR_BOARD_V7=1 / -DTR_BOARD_V8=1 / -DTR_BOARD_V9=1 / "
+        "-DTR_BOARD_V10=1 / -DTR_BOARD_M2=1 (V9 is the Tinker-Mantis "
+        "as fabbed at tag rocket-computer-v9.0.0, V10 the Tinker-Mantis as ordered at tag "
+        "tinker-mantis-v10.0.0, and -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 the V11 in work; "
+        "M2 is the Tinker-Beetle V2 "
+        "in work, hardware/tinker-beetle). There is no default: the old one was V7, whose "
         "PWR_PIN (GPIO6) is ESP_SCL on every later board, V9 and V10 need the "
         "sdkconfig overlay that enables the PSRAM log ring, and V10's arm needs "
         "this processor's consent.")
@@ -71,6 +74,29 @@ elseif(NOT _tr_oc_board_flag_count EQUAL 1)
         "dir per variant — a stale CMake cache is the usual cause.")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ${_tr_oc_board_flags}=1)
+# The Tinker-Beetle V3 variant of the M2 map (main/board/board_m2.h): U23's
+# ALERT drives a hardware arm trip there, so the INA230 never puts CNVR on it.
+#   idf.py -B build_m3 -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1 build
+if(TR_BEETLE_V3)
+    if(NOT TR_BOARD_M2)
+        message(FATAL_ERROR
+            "out_computer: TR_BEETLE_V3 is the Tinker-Beetle V3 variant of the M2 "
+            "map. Build it with -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1.")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TR_BEETLE_V3=1)
+endif()
+# The Tinker-Mantis V11 variant of the V10 map (main/board/board_v10.h, #1595):
+# the same S3 pads, but U15 boots from the 4 MB in its package and U23's ALERT
+# drives a hardware arm trip, so the INA230 never puts CNVR on it.
+#   idf.py -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 build
+if(TR_MANTIS_V11)
+    if(NOT TR_BOARD_V10)
+        message(FATAL_ERROR
+            "out_computer: TR_MANTIS_V11 is the Tinker-Mantis V11 variant of the V10 "
+            "map. Build it with -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1.")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TR_MANTIS_V11=1)
+endif()
 # Every out_computer board is an ESP32-S3; assert it so a stray build dir
 # cannot produce an image for the wrong architecture.
 if(CONFIG_IDF_TARGET AND NOT "${CONFIG_IDF_TARGET}" STREQUAL "esp32s3")
@@ -78,8 +104,12 @@ if(CONFIG_IDF_TARGET AND NOT "${CONFIG_IDF_TARGET}" STREQUAL "esp32s3")
         "out_computer: every board revision is an ESP32-S3, but this build dir is "
         "configured for '${CONFIG_IDF_TARGET}'. Use a fresh build dir.")
 endif()
-if(TR_BOARD_M1)
-    message(STATUS "out_computer: board pin map M1 (main/board/board_m1.h, Tinker-Beetle rev1, on-board SPI radio)")
+if(TR_BOARD_M2 AND TR_BEETLE_V3)
+    message(STATUS "out_computer: board pin map M2 + TR_BEETLE_V3 (main/board/board_m2.h, Tinker-Beetle V3 in work: the V2 map, INA230 ALERT drives the hardware arm trip, no CNVR on it)")
+elseif(TR_BOARD_M2)
+    message(STATUS "out_computer: board pin map M2 (main/board/board_m2.h, Tinker-Beetle V2 in work, on-board SPI radio, seven signals moved from rev1)")
+elseif(TR_BOARD_V10 AND TR_MANTIS_V11)
+    message(STATUS "out_computer: board pin map V10 + TR_MANTIS_V11 (main/board/board_v10.h, Tinker-Mantis V11 in work: the V10 pads, 4 MB in-package boot flash, INA230 ALERT drives the hardware arm trip, no CNVR on it)")
 elseif(TR_BOARD_V10)
     message(STATUS "out_computer: board pin map V10 (main/board/board_v10.h, arm consent on GPIO14, PSRAM ring)")
 elseif(TR_BOARD_V9)

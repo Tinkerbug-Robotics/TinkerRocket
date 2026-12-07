@@ -19,7 +19,7 @@
 //  RocketProfile — the complete GUI-editable set — NOT the flight
 //  FlightSettingsData snapshot.  The two are non-overlapping supersets by
 //  design: app-only recovery fields (drogueRateFps, mainRateFps,
-//  mainDeployAltAglFt, ballisticDragK, notes, waypoint metadata) never reach
+//  mainDeployAltAglFt, notes, waypoint metadata) never reach
 //  the flight .bin, and snapshot-only fields (d_lpf_hz, gain-schedule params,
 //  roll_rate_set_point, IMU full-scales) aren't part of the editable profile.
 //  So a field "missing from the export" is intended, not an omission.
@@ -87,11 +87,23 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var notes: String = ""
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
-    /// Hardware ID of the last flight computer this profile was applied to.
-    /// Drives a soft pre-select so connecting a known rocket lands on the
-    /// profile last flown on it.  The user always confirms — no auto-apply
-    /// without a selected active profile.
+    /// The board this settings set is for (docs/plans/rockets-and-devices.md).
+    /// nil = the rocket's starting settings, used for the first board added to
+    /// it. Not exclusive: a board has a settings set in each rocket it flies
+    /// in, but at most one per rocket. (The key predates rockets, when it was
+    /// the one profile bound to a board.)
     var lastUsedUnitID: String? = nil
+    /// The rocket this settings set belongs to. nil only on a profile written
+    /// before rockets existed, until RocketProfileStore migrates it.
+    var rocketId: UUID? = nil
+    /// Config groups (ConfigGroup raw names) edited while the board was not
+    /// connected in this rocket, or owed after the board moved here: sent the
+    /// next time it connects in this rocket, and kept against its readback.
+    var pendingGroups: [String] = []
+    /// When these settings were last read from or sent to the board. nil =
+    /// never: they hold only defaults, so moving the board here reads the
+    /// board rather than overwriting it with them.
+    var boardReadAt: Date? = nil
 
     // MARK: Rocket toggles
     var servoControlEnabled: Bool = true
@@ -127,6 +139,13 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var pnKpPos: Float = 0.8            // config::PN_KP_POS_PER_S2
     var pnKdVel: Float = 1.5            // config::PN_KD_VEL_PER_S
     var pnGuidanceLaw: UInt8 = 0        // config::GUIDANCE_LAW_DEFAULT (0 = PN, 1 = station-keep)
+    // Guidance tilt limits (cmd 65 tail, offsets 45/49): the off-vertical
+    // angle above which the FC latches guidance off for the rest of the
+    // flight, before and after burnout.  Defaults MUST equal config.h.  The
+    // FC accepts (0, 60] deg; reported back in config_tilt by firmware that
+    // has them.
+    var pnTiltLimitBoostDeg: Float = 15.0   // config::GUIDANCE_TILT_LIMIT_BOOST_DEG
+    var pnTiltLimitCoastDeg: Float = 20.0   // config::GUIDANCE_TILT_LIMIT_COAST_DEG
     var cameraType: UInt8 = 2          // 0=None, 1=GoPro, 2=RunCam
     /// IMU mounting orientation: 0xFF = auto (pad-gravity detect), 0..23 =
     /// manual board→rocket code. Manual fixes the roll clocking the control
@@ -186,6 +205,49 @@ struct RocketProfile: Codable, Equatable, Identifiable {
         ImuRateChoice(label: "4k", setting: 3840, peakHz: 3840),
         ImuRateChoice(label: "8k", setting: 7680, peakHz: 7680),
     ]
+
+    /// GNSS log (BLE cmd 79): what the rocket logs of a Septentrio
+    /// mosaic-G5's data. `gnssLogDetailed` (0, the default) logs all of it,
+    /// raw measurements included, and holds the IMU at 4k; `gnssLogReduced`
+    /// (1) logs the position at 20 Hz and the raw measurements once a second,
+    /// which leaves room for the 8k rates. The receiver's own microSD card
+    /// keeps everything either way. No other receiver has data this changes.
+    var gnssLogSetting: UInt8 = RocketProfile.gnssLogDetailed
+
+    /// `GNSS_LOG_DETAILED` / `GNSS_LOG_REDUCED` in RocketComputerTypes.h.
+    static let gnssLogDetailed: UInt8 = 0
+    static let gnssLogReduced: UInt8 = 1
+
+    /// GNSS antenna offset (BLE cmd 81): from the flight computer's IMU to
+    /// the GNSS antenna's phase center, in millimeters along the BOARD's own
+    /// axes (+X forward, +Y left, +Z up out of the component side — the axes
+    /// the six-face accelerometer calibration names). The flight computer
+    /// rotates it into the rocket frame with its own mounting setting, so the
+    /// app never needs the mounting. Unknown (the default) is today's
+    /// behavior: the navigation filter allows for an antenna up to 30 cm
+    /// away. Unknown always stores zeros, as it goes on the wire. Only the
+    /// raw-GNSS navigation filter uses it (a mosaic-G5, a PX1105R / PX100 or
+    /// the GNSS board).
+    var antennaOffsetKnown: Bool = false
+    var antennaXMm: Int16 = 0
+    var antennaYMm: Int16 = 0
+    var antennaZMm: Int16 = 0
+
+    /// The four antenna fields as one value. Setting `.unknown` (or any
+    /// offset with `known == false`) stores zeros.
+    var antennaOffset: AntennaOffset {
+        get {
+            antennaOffsetKnown
+                ? AntennaOffset(known: true, xMm: antennaXMm, yMm: antennaYMm, zMm: antennaZMm)
+                : .unknown
+        }
+        set {
+            antennaOffsetKnown = newValue.known
+            antennaXMm = newValue.known ? newValue.xMm : 0
+            antennaYMm = newValue.known ? newValue.yMm : 0
+            antennaZMm = newValue.known ? newValue.zMm : 0
+        }
+    }
 
     // MARK: Servo
     // #561: default 0 (neutral) to match config.h SERVO_BIAS_N and biases 2-4.
@@ -255,6 +317,67 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var pyro4Enabled: Bool = false
     var pyro4TriggerMode: UInt8 = 0
     var pyro4TriggerValue: Float = 0.0
+    // Each channel's two tilt limits, whole degrees of the nose from
+    // vertical. The rocket reads them only for an ascent mode (2 = time after
+    // launch, 3 = time after burnout: staging, air start), but each channel's
+    // are sent whatever its mode.
+    //
+    // Max tilt WHEN IT FIRES (cmd 34 at offset 24, PyroAscentConfigData): read
+    // when the delay runs out, and while the channel waits its turn (up to
+    // about 0.5 s); over it then, the channel never fires that flight. The
+    // rocket accepts 1-45. Reported back in config_pyro ("p<n>t") for an
+    // ascent channel.
+    var pyro1MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro2MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro3MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    var pyro4MaxTiltDeg: UInt8 = PyroTriggerRule.defaultMaxTiltDeg
+    // Max tilt SINCE LAUNCH (cmd 34 at offset 28, PyroAscentEverData): the
+    // largest angle the nose may reach at any moment from launch to the fire,
+    // LATCHED (one moment over it and the channel never fires that flight).
+    // The rocket accepts the channel's own tilt when it fires up to 90.
+    // Reported back in config_pyro_lim ("p<n>te") for an ascent channel. A
+    // profile saved before the setting loads with the default, 60.
+    var pyro1MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    var pyro2MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    var pyro3MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    var pyro4MaxTiltEverDeg: UInt8 = PyroTriggerRule.defaultMaxTiltEverDeg
+    // Min height above the pad (meters) and min climb rate (m/s) when the
+    // delay runs out (cmd 34 at offsets 32 and 48, f32 each): under either
+    // then, the channel never fires that flight. Fixed at 15 and 15 until
+    // 2026-12-06, settings per channel since (owner). The rocket accepts
+    // 3-10000 m and 3-1000 m/s. Reported back in config_pyro_lim ("p<n>h",
+    // "p<n>c", one decimal) for an ascent channel. A profile saved before
+    // the settings loads with the old fixed values.
+    var pyro1AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro2AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro3AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro4AscentMinHeightM: Float = PyroTriggerRule.defaultAscentMinHeightM
+    var pyro1AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    var pyro2AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    var pyro3AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    var pyro4AscentMinClimbMps: Float = PyroTriggerRule.defaultAscentMinClimbMps
+    // Delay until (owner, 2026-12-06; cmd 34 at offsets 64 and 68): with it
+    // on, the delay is the earliest the channel fires; from then it waits
+    // until the tilt the rocket predicts 3 s ahead reaches the predicted tilt
+    // (whole degrees, 1 to the channel's own tilt when it fires), or until
+    // the max delay (seconds, on the delay's own clock: from the delay to
+    // 60), whichever comes first. Off by default; the predicted tilt and max
+    // delay are kept while it is off, though only an ascent channel with it
+    // on sends them. Reported back in config_pyro_lim ("p<n>ut", 0 = off,
+    // and "p<n>um") for an ascent channel. A profile saved before the setting
+    // loads with it off.
+    var pyro1UntilOn: Bool = false
+    var pyro2UntilOn: Bool = false
+    var pyro3UntilOn: Bool = false
+    var pyro4UntilOn: Bool = false
+    var pyro1UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro2UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro3UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro4UntilTiltDeg: UInt8 = PyroTriggerRule.defaultUntilTiltDeg
+    var pyro1UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    var pyro2UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    var pyro3UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
+    var pyro4UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
 
     // MARK: Recovery (issue #156) — descent profile for landing-point
     // prediction and drift-cast.  Stored per-airframe so different rockets
@@ -266,11 +389,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var mainRateFps: Double = 12.0
     /// Altitude AGL at which the main pyro fires (drogue→main transition).
     var mainDeployAltAglFt: Double = 700.0
-    /// Quadratic drag coefficient k (1/m) for the coast-to-apogee ballistic
-    /// propagation.  Default 5e-4 ≈ terminal velocity ~140 m/s, in the
-    /// ballpark for typical 54–65 mm airframes.  Operator can refine in
-    /// the rocket-edit UI.
-    var ballisticDragK: Double = 5e-4
+    // (ballisticDragK was dropped 2026-11-27: the coast uses coastDragK.
+    // Files that still carry the key decode with it ignored.)
 
     // MARK: Calibration (per physical airframe / board)
     var magCal: MagCalData? = nil
@@ -356,6 +476,9 @@ extension RocketProfile {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? defaults.createdAt
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? defaults.updatedAt
         lastUsedUnitID = try c.decodeIfPresent(String.self, forKey: .lastUsedUnitID)
+        rocketId = try c.decodeIfPresent(UUID.self, forKey: .rocketId)
+        pendingGroups = try c.decodeIfPresent([String].self, forKey: .pendingGroups) ?? []
+        boardReadAt = try c.decodeIfPresent(Date.self, forKey: .boardReadAt)
 
         servoControlEnabled = try c.decodeIfPresent(Bool.self, forKey: .servoControlEnabled) ?? defaults.servoControlEnabled
         gainScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .gainScheduleEnabled) ?? defaults.gainScheduleEnabled
@@ -378,9 +501,32 @@ extension RocketProfile {
         pnKpPos = try c.decodeIfPresent(Float.self, forKey: .pnKpPos) ?? defaults.pnKpPos
         pnKdVel = try c.decodeIfPresent(Float.self, forKey: .pnKdVel) ?? defaults.pnKdVel
         pnGuidanceLaw = try c.decodeIfPresent(UInt8.self, forKey: .pnGuidanceLaw) ?? defaults.pnGuidanceLaw
+        pnTiltLimitBoostDeg = try c.decodeIfPresent(Float.self, forKey: .pnTiltLimitBoostDeg) ?? defaults.pnTiltLimitBoostDeg
+        pnTiltLimitCoastDeg = try c.decodeIfPresent(Float.self, forKey: .pnTiltLimitCoastDeg) ?? defaults.pnTiltLimitCoastDeg
         cameraType = try c.decodeIfPresent(UInt8.self, forKey: .cameraType) ?? defaults.cameraType
         imuOrientSetting = try c.decodeIfPresent(UInt8.self, forKey: .imuOrientSetting) ?? defaults.imuOrientSetting
         imuRateHz = try c.decodeIfPresent(UInt16.self, forKey: .imuRateHz) ?? defaults.imuRateHz
+        // A value that is neither setting reads as the default, as the
+        // firmware reads its NVS.
+        let gnssLog = try c.decodeIfPresent(UInt8.self, forKey: .gnssLogSetting) ?? defaults.gnssLogSetting
+        gnssLogSetting = gnssLog <= RocketProfile.gnssLogReduced ? gnssLog : defaults.gnssLogSetting
+        // The antenna offset reads as one value: a profile from before the
+        // setting, or one holding anything the firmware would refuse (a
+        // component outside ±2000 mm, a wrong type), reads as Unknown rather
+        // than failing the whole profile. Decoded as Int, not Int16, so an
+        // out-of-range number is a value to reject rather than a throw.
+        let antKnown = try? c.decodeIfPresent(Bool.self, forKey: .antennaOffsetKnown)
+        let antX = try? c.decodeIfPresent(Int.self, forKey: .antennaXMm)
+        let antY = try? c.decodeIfPresent(Int.self, forKey: .antennaYMm)
+        let antZ = try? c.decodeIfPresent(Int.self, forKey: .antennaZMm)
+        var ant: AntennaOffset? = nil
+        if antKnown == true, let x = antX, let y = antY, let z = antZ {
+            ant = AntennaOffset(known: 1, xMm: x, yMm: y, zMm: z)
+        }
+        antennaOffsetKnown = ant?.known ?? false
+        antennaXMm = ant?.xMm ?? 0
+        antennaYMm = ant?.yMm ?? 0
+        antennaZMm = ant?.zMm ?? 0
 
         servoBias1 = try c.decodeIfPresent(Int16.self, forKey: .servoBias1) ?? defaults.servoBias1
         servoBias2 = try c.decodeIfPresent(Int16.self, forKey: .servoBias2) ?? defaults.servoBias2
@@ -428,13 +574,107 @@ extension RocketProfile {
         pyro4Enabled = try c.decodeIfPresent(Bool.self, forKey: .pyro4Enabled) ?? defaults.pyro4Enabled
         pyro4TriggerMode = try c.decodeIfPresent(UInt8.self, forKey: .pyro4TriggerMode) ?? defaults.pyro4TriggerMode
         pyro4TriggerValue = try c.decodeIfPresent(Float.self, forKey: .pyro4TriggerValue) ?? defaults.pyro4TriggerValue
+        pyro1MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro1MaxTiltDeg) ?? defaults.pyro1MaxTiltDeg
+        pyro2MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro2MaxTiltDeg) ?? defaults.pyro2MaxTiltDeg
+        pyro3MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro3MaxTiltDeg) ?? defaults.pyro3MaxTiltDeg
+        pyro4MaxTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro4MaxTiltDeg) ?? defaults.pyro4MaxTiltDeg
+        pyro1MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro1MaxTiltEverDeg) ?? defaults.pyro1MaxTiltEverDeg
+        pyro2MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro2MaxTiltEverDeg) ?? defaults.pyro2MaxTiltEverDeg
+        pyro3MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro3MaxTiltEverDeg) ?? defaults.pyro3MaxTiltEverDeg
+        pyro4MaxTiltEverDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro4MaxTiltEverDeg) ?? defaults.pyro4MaxTiltEverDeg
+        pyro1AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro1AscentMinHeightM) ?? defaults.pyro1AscentMinHeightM
+        pyro2AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro2AscentMinHeightM) ?? defaults.pyro2AscentMinHeightM
+        pyro3AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro3AscentMinHeightM) ?? defaults.pyro3AscentMinHeightM
+        pyro4AscentMinHeightM = try c.decodeIfPresent(Float.self, forKey: .pyro4AscentMinHeightM) ?? defaults.pyro4AscentMinHeightM
+        pyro1AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro1AscentMinClimbMps) ?? defaults.pyro1AscentMinClimbMps
+        pyro2AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro2AscentMinClimbMps) ?? defaults.pyro2AscentMinClimbMps
+        pyro3AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro3AscentMinClimbMps) ?? defaults.pyro3AscentMinClimbMps
+        pyro4AscentMinClimbMps = try c.decodeIfPresent(Float.self, forKey: .pyro4AscentMinClimbMps) ?? defaults.pyro4AscentMinClimbMps
+        pyro1UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro1UntilOn) ?? defaults.pyro1UntilOn
+        pyro2UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro2UntilOn) ?? defaults.pyro2UntilOn
+        pyro3UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro3UntilOn) ?? defaults.pyro3UntilOn
+        pyro4UntilOn = try c.decodeIfPresent(Bool.self, forKey: .pyro4UntilOn) ?? defaults.pyro4UntilOn
+        pyro1UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro1UntilTiltDeg) ?? defaults.pyro1UntilTiltDeg
+        pyro2UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro2UntilTiltDeg) ?? defaults.pyro2UntilTiltDeg
+        pyro3UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro3UntilTiltDeg) ?? defaults.pyro3UntilTiltDeg
+        pyro4UntilTiltDeg = try c.decodeIfPresent(UInt8.self, forKey: .pyro4UntilTiltDeg) ?? defaults.pyro4UntilTiltDeg
+        pyro1UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro1UntilMaxDelayS) ?? defaults.pyro1UntilMaxDelayS
+        pyro2UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro2UntilMaxDelayS) ?? defaults.pyro2UntilMaxDelayS
+        pyro3UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro3UntilMaxDelayS) ?? defaults.pyro3UntilMaxDelayS
+        pyro4UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro4UntilMaxDelayS) ?? defaults.pyro4UntilMaxDelayS
 
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? defaults.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? defaults.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? defaults.mainDeployAltAglFt
-        ballisticDragK = try c.decodeIfPresent(Double.self, forKey: .ballisticDragK) ?? defaults.ballisticDragK
 
         magCal = try c.decodeIfPresent(MagCalData.self, forKey: .magCal)
         sensorCal = try c.decodeIfPresent(SensorCalData.self, forKey: .sensorCal)
+    }
+}
+
+// MARK: - GNSS antenna offset (cmd 81)
+
+/// Where the GNSS antenna's phase center sits relative to the flight
+/// computer's IMU, in millimeters along the board's own axes — or unknown.
+/// One value for the profile, the `"antk"/"antx"/"anty"/"antz"` readback and
+/// the cmd-81 frame `[known u8][x_mm i16][y_mm i16][z_mm i16]`. Unknown always
+/// carries zeros, as it goes on the wire.
+nonisolated struct AntennaOffset: Equatable {
+    var known: Bool
+    var xMm: Int16
+    var yMm: Int16
+    var zMm: Int16
+
+    static let unknown = AntennaOffset(known: false, xMm: 0, yMm: 0, zMm: 0)
+
+    /// The firmware refuses a component outside ±2000 mm, so the app never
+    /// holds or sends one.
+    static let limitMm = 2000
+    static let rangeMm: ClosedRange<Int> = -limitMm...limitMm
+
+    init(known: Bool, xMm: Int16, yMm: Int16, zMm: Int16) {
+        self.known = known
+        self.xMm = known ? xMm : 0
+        self.yMm = known ? yMm : 0
+        self.zMm = known ? zMm : 0
+    }
+
+    /// From the wire's integers: nil unless `known` is 0 or 1 and every
+    /// component is within ±2000 mm. Unknown keeps zeros whatever came with it.
+    init?(known: Int, xMm: Int, yMm: Int, zMm: Int) {
+        guard known == 0 || known == 1,
+              Self.rangeMm.contains(xMm), Self.rangeMm.contains(yMm), Self.rangeMm.contains(zMm)
+        else { return nil }
+        self.init(known: known == 1, xMm: Int16(xMm), yMm: Int16(yMm), zMm: Int16(zMm))
+    }
+
+    /// True when the firmware would take it.
+    var isSendable: Bool {
+        Self.rangeMm.contains(Int(xMm)) && Self.rangeMm.contains(Int(yMm))
+            && Self.rangeMm.contains(Int(zMm))
+    }
+
+    /// The cmd-81 payload, 7 bytes little-endian.
+    var payload: Data {
+        var data = Data([known ? 1 : 0])
+        for v in [xMm, yMm, zMm] {
+            let bits = UInt16(bitPattern: v)
+            data.append(UInt8(bits & 0xFF))
+            data.append(UInt8(bits >> 8))
+        }
+        return data
+    }
+
+    /// One typed component: a whole number of millimeters within ±2000, or
+    /// nil (empty, not a whole number, or out of range).
+    static func parseMm(_ text: String) -> Int16? {
+        guard let v = Int(text.trimmingCharacters(in: .whitespaces)), rangeMm.contains(v)
+        else { return nil }
+        return Int16(v)
+    }
+
+    /// How the settings screen says it, e.g. "X 312, Y -25, Z 4 mm".
+    var label: String {
+        known ? "X \(xMm), Y \(yMm), Z \(zMm) mm" : "Unknown"
     }
 }

@@ -41,6 +41,10 @@ G_MS2                  = 9.80665
 # rejected by 2+ orders of magnitude. self-scales with dt: at a 1 s
 # dropout the allowed Δ is 300 m, at 5 ms it's 1.5 m.
 MAX_BARO_RATE_MS = 300.0
+# ...and only a step of more than this from the last accepted sample is a
+# spike: at the BMP585's ~2 ms spacing the rate alone trips on 0.6 m, inside
+# a vented bay's static-port noise at speed (TR_KinematicChecks.cpp).
+MIN_BARO_SPIKE_STEP_M = 5.0
 # After this many consecutive rejects the gate accepts the next sample
 # unconditionally and reseeds — prevents a permanently wedged sensor
 # from leaving us baro-blind for the rest of the flight.
@@ -90,6 +94,18 @@ QUIESCENT_GYRO_DPS       = 5.0     # |roll_rate| < this
 QUIESCENT_ACCEL_TOL      = 0.49    # |acc_mag − 1g| < this (≈ 0.05 g)
 QUIESCENT_COUNT_HI       = 30      # ~30 s of net quiet
 QUIESCENT_COUNT_MAX      = 45
+
+
+# #1763: main.cpp counts a GNSS record as new GPS for the apogee and landing
+# votes only with a usable fix (flight_computer/main/gnss_fix_policy.h): a 3-D
+# fix (fix_mode 3 or more) with at least GNSS_MIN_SATS satellites.  Most drivers
+# publish every epoch, fix or not; a no-fix record would keep the GPS voter
+# fresh with a velocity that never reads a descent.
+GNSS_MIN_SATS = 4
+
+
+def gnss_fix_usable(fix_mode: int, num_sats: int, min_sats: int = GNSS_MIN_SATS) -> bool:
+    return fix_mode >= 3 and num_sats >= min_sats
 
 
 def _constrain(x: float, lo: float, hi: float) -> float:
@@ -251,8 +267,10 @@ class KinematicChecks:
         if new_baro:
             if self._baro_gate_init:
                 dt = max(0.001, (now_ms - self._last_baro_gate_ms) * 0.001)
-                rate = abs(pressure_altitude - self._palt_accepted) / dt
-                if (rate > MAX_BARO_RATE_MS
+                step = abs(pressure_altitude - self._palt_accepted)
+                rate = step / dt
+                if (step > MIN_BARO_SPIKE_STEP_M
+                        and rate > MAX_BARO_RATE_MS
                         and self._consec_baro_rejects < MAX_CONSEC_BARO_REJECTS):
                     # Spike: don't pass to KF, hold last good for downstream.
                     self._consec_baro_rejects += 1

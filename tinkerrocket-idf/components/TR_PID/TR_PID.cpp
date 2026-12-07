@@ -195,3 +195,11 @@ void TR_PID::resetIntegral()
 {
     integral_term = 0.0;
 }
+
+void TR_PID::restartDerivative(float measurement)
+{
+    // #1786: the integral term and first_call are kept; a PID that has never
+    // run still primes itself on its first call, as before
+    last_measurement = measurement;
+    d_filtered = 0.0f;
+}

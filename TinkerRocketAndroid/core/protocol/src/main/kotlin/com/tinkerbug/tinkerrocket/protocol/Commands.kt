@@ -231,12 +231,18 @@ public object Commands {
         frame(BleCommandId.GUIDANCE_POINT) { f64(latDeg); f64(lonDeg); f32(altitudeM) }
 
     /**
-     * cmd 65 — GuidanceConfigData, 45 B.  v1 floats LE in struct order, then
+     * cmd 65 — GuidanceConfigFrame, 53 B.  v1 floats LE in struct order, then
      * `coast_delay u16`, `enable u8`, `target_mode u8`; #534 appended
-     * `kp_pos f32`, `kd_vel f32`, `guidance_law u8` at offsets 36/40/44.
-     * THE FIRST 36 BYTES ARE FROZEN — the FC parses by offset; append only,
-     * never insert.  Both laws' parameters are always sent, regardless of
-     * which law is selected.  A 45-byte-era FC rejects a 36-byte frame.
+     * `kp_pos f32`, `kd_vel f32`, `guidance_law u8` at offsets 36/40/44
+     * (GuidanceConfigData, 45 B); v3 appends the tilt limits
+     * `tilt_limit_boost_deg f32`, `tilt_limit_coast_deg f32` at 45/49
+     * (GuidanceTiltLimitData).  THE FIRST 36 BYTES ARE FROZEN — the FC parses
+     * by offset; append only, never insert.  Both laws' parameters are always
+     * sent, regardless of which law is selected.  The FC takes each tilt limit
+     * in (0, 60] deg and keeps its previous one otherwise.  Firmware that
+     * predates the tilt limits flies the first 45 bytes and its compiled
+     * limits (its OC relays only those); a newer OC in front of an older FC
+     * gets the frame refused and logged, so update both boards.
      */
     public fun guidanceConfig(
         enabled: Boolean,
@@ -253,6 +259,8 @@ public object Commands {
         kpPos: Float,
         kdVel: Float,
         guidanceLaw: Int,
+        tiltLimitBoostDeg: Float,
+        tiltLimitCoastDeg: Float,
     ): ByteArray = frame(BleCommandId.GUIDANCE_CONFIG) {
         f32(navGain); f32(maxAccel); f32(accelToFin); f32(maxFinDeg); f32(minSpeed)
         f32(targetE); f32(targetN); f32(targetAlt)
@@ -262,6 +270,8 @@ public object Commands {
         // --- appended #534 (offsets 36/40/44) ---
         f32(kpPos); f32(kdVel)
         u8(guidanceLaw)
+        // --- appended v3: tilt limits (offsets 45/49) ---
+        f32(tiltLimitBoostDeg); f32(tiltLimitCoastDeg)
     }
 
     // ------------------------------------------------------------ fin layout
@@ -356,10 +366,60 @@ public object Commands {
     public fun imuRate(rateHz: Int): ByteArray =
         frame(BleCommandId.IMU_RATE) { u16(rateHz) }
 
+    /** cmd 79 — GNSS log: `[setting u8]`, 0 detailed or 1 reduced (what the
+     *  rocket logs of a mosaic-G5's data, and so whether the 8k IMU rates
+     *  fit). */
+    public fun gnssLog(setting: Int): ByteArray =
+        frame(BleCommandId.GNSS_LOG) { u8(setting) }
+
+    /**
+     * cmd 81 — GNSS antenna offset, 7 B: `[known u8][x_mm i16][y_mm i16]
+     * [z_mm i16]`, in the flight computer board's own axes.  Unknown
+     * (`known = false`) always goes out as zeros, whatever is passed.  A
+     * measured component outside [AntennaOffset.RANGE_MM] fails loudly (the
+     * #1054 rule): the firmware would refuse it, so no caller may build one.
+     */
+    public fun antennaOffset(known: Boolean, xMm: Int, yMm: Int, zMm: Int): ByteArray {
+        val limit = AntennaOffset.RANGE_MM
+        require(!known || (xMm in limit && yMm in limit && zMm in limit)) {
+            "antenna offset out of range: $xMm, $yMm, $zMm"
+        }
+        return frame(BleCommandId.ANTENNA_OFFSET) {
+            bool(known)
+            i16(if (known) xMm else 0)
+            i16(if (known) yMm else 0)
+            i16(if (known) zMm else 0)
+        }
+    }
+
+    /** cmd 81 from one [AntennaOffset] value (profile push, settings edit). */
+    public fun antennaOffset(offset: AntennaOffset): ByteArray =
+        antennaOffset(offset.known, offset.xMm, offset.yMm, offset.zMm)
+
     // ------------------------------------------------------------------ pyro
 
-    /** cmd 34 — PyroConfigData, 24 B: 4 × `[enabled u8][mode u8][value f32]`.
-     *  Exactly 4 channels required (iOS preconditions). */
+    /**
+     * cmd 34 — PyroConfigFrame, 76 B: PyroConfigData, 4 ×
+     * `[enabled u8][mode u8][value f32]` (24 B, unchanged), then the ascent
+     * channels' settings, each 4 × one per channel:
+     * - offset 24, `max_tilt_deg u8`: the max tilt when it fires;
+     * - offset 28, `max_tilt_ever_deg u8`: the max tilt since launch;
+     * - offset 32, `min_height_m f32`: the min height above the pad, m;
+     * - offset 48, `min_climb_mps f32`: the min climb rate, m/s;
+     * - offset 64, `until_tilt_deg u8`: "Delay until predicted tilt", the
+     *   predicted tilt, 0 = off;
+     * - offset 68, `until_max_ms u16`: its max delay, ms on the delay's clock.
+     * Every channel's are sent, whatever its mode: the rocket reads them only
+     * for an ascent mode (2, 3).  The delay-until pair is the exception: a
+     * channel with it off, or in a recovery mode, sends 0 and 0
+     * ([PyroChannelConfig.wireUntilTiltDeg]).  Exactly 4 channels required (iOS
+     * preconditions).  The out computer zero-fills a shorter frame from an
+     * older app: a 24-byte one refuses an ascent channel (no tilt when it
+     * fires) and leaves a recovery channel as it was; a since-launch tilt of
+     * 0 is "not given" (the rocket latches the tilt when it fires instead),
+     * and a floor of 0 is too (the rocket flies 15).  Firmware that predates
+     * the ascent modes refuses a config that uses them.
+     */
     public fun pyroConfig(channels: List<PyroChannelConfig>): ByteArray {
         require(channels.size == 4) { "pyro config requires exactly 4 channels" }
         return frame(BleCommandId.PYRO_CONFIG) {
@@ -368,6 +428,17 @@ public object Commands {
                 u8(ch.mode)
                 f32(ch.value)
             }
+            // --- appended: the ascent tilts when it fires (offset 24) ---
+            // Clamped to the u8 rather than wrapped: 300 must not go out as 44.
+            for (ch in channels) u8(ch.maxTiltDeg.coerceIn(0, 0xFF))
+            // --- appended: the ascent tilts since launch (offset 28) ---
+            for (ch in channels) u8(ch.maxTiltEverDeg.coerceIn(0, 0xFF))
+            // --- appended: the ascent floors (offsets 32 and 48) ---
+            for (ch in channels) f32(ch.minHeightM)
+            for (ch in channels) f32(ch.minClimbMps)
+            // --- appended: delay until predicted tilt (offsets 64 and 68) ---
+            for (ch in channels) u8(ch.wireUntilTiltDeg)
+            for (ch in channels) u16(ch.wireUntilMaxMs)
         }
     }
 
@@ -492,6 +563,52 @@ public object Commands {
             bytes(iono?.payload() ?: ByteArray(Klobuchar.PAYLOAD_LENGTH))
         }
 
+    /**
+     * cmd 84 — the broadcast ionosphere on its own, PadCalConfigData 10 B:
+     * `[iono i8 ×8][gps_day u16]`, the same bytes [padCalibration] sends.
+     */
+    public fun ionosphere(iono: Klobuchar): ByteArray =
+        frame(BleCommandId.IONO_SET) { bytes(iono.payload()) }
+
+    /**
+     * cmd 76 — AccelCalApplyData, 12 B (#1629):
+     * `[offset_x f32][offset_y f32][offset_z f32]`, the low-g accelerometer's
+     * offset in the BOARD frame (+X forward, +Y left, +Z up), m/s².  All zero
+     * clears the stored offset.  The flight computer refuses any component
+     * past 1.0 m/s² (a bad solve) and refuses in flight.
+     */
+    public fun accelCalApply(offsetX: Float, offsetY: Float, offsetZ: Float): ByteArray =
+        frame(BleCommandId.ACC_CAL_APPLY) { f32(offsetX); f32(offsetY); f32(offsetZ) }
+
+    /**
+     * cmd 80 — HighGCalApplyData, 49 B (#1629, the high-g):
+     * `[op u8][matrix f32 ×9][bias f32 ×3]`, the high-g's alignment to the
+     * low-g, M row-major and b in m/s², board frame.  [HighGCalApply.OP_STORE]
+     * stores and applies them; [HighGCalApply.OP_CLEAR] (the identity and
+     * zeros, which it ignores) sets M back to identity and keeps b.
+     */
+    public fun highGCalApply(
+        op: Int,
+        matrix: List<Float> = HighGCalApply.IDENTITY,
+        bias: List<Float> = HighGCalApply.ZERO_BIAS,
+    ): ByteArray {
+        require(matrix.size == 9) { "the alignment is a 3x3, got ${matrix.size} entries" }
+        require(bias.size == 3) { "the bias has three axes, got ${bias.size}" }
+        return frame(BleCommandId.HG_CAL_APPLY) {
+            u8(op)
+            matrix.forEach { f32(it) }
+            bias.forEach { f32(it) }
+        }
+    }
+
+    /**
+     * cmd 83 — SdrAlignCmdData, 2 B: `[op u8][id u8]`, a command about the
+     * gnss-sdr-dev board's IMU mounting ([SdrAlignCommand]) and the app's id
+     * for it, which the 0xD2 answers carry.
+     */
+    public fun sdrAlign(op: Int, id: Int): ByteArray =
+        frame(BleCommandId.SDR_ALIGN) { u8(op); u8(id) }
+
     // ------------------------------------------------------------------ scan
 
     /** cmd 60 (BS only) — frequency scan, 12 B:
@@ -595,12 +712,42 @@ public data class RollWaypoint(
 )
 
 /** One cmd-34 pyro channel: `mode` is the firmware trigger-mode enum,
- *  `value` its threshold (units depend on mode). */
+ *  `value` its threshold (units depend on mode), `maxTiltDeg` its max tilt
+ *  when it fires and `maxTiltEverDeg` its max tilt since launch (whole
+ *  degrees from vertical), `minHeightM` its min height above the pad (m) and
+ *  `minClimbMps` its min climb rate (m/s), all four read by the rocket only
+ *  for an ascent mode ([PyroTriggerRule.isAscent]).  `untilTiltOn` is its
+ *  "Delay until predicted tilt", with `untilTiltDeg` (whole degrees) and
+ *  `untilMaxDelayS` (seconds, the delay's clock), held whether it is on or
+ *  not; the rocket gets them only when it is on, for an ascent mode. */
 public data class PyroChannelConfig(
     val enabled: Boolean,
     val mode: Int,
     val value: Float,
-)
+    val maxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val maxTiltEverDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_EVER_DEG,
+    val minHeightM: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
+    val minClimbMps: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+    val untilTiltOn: Boolean = false,
+    val untilTiltDeg: Int = PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+    val untilMaxDelayS: Float = PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
+) {
+    /** Whether the rocket gets this channel's delay until: on, and an
+     *  ascent mode. */
+    private val untilOnTheWire: Boolean get() = untilTiltOn && PyroTriggerRule.isAscent(mode)
+
+    /** `until_tilt_deg` as cmd 34 carries it: the predicted tilt, or 0 (off)
+     *  when it is off or the channel is a recovery one.  Clamped to the u8
+     *  rather than wrapped, as the tilts are. */
+    val wireUntilTiltDeg: Int get() = if (untilOnTheWire) untilTiltDeg.coerceIn(0, 0xFF) else 0
+
+    /** `until_max_ms` as cmd 34 carries it: the max delay in whole ms
+     *  ([PyroTriggerRule.delayMs]), or 0 when it is off.  Clamped to the u16;
+     *  one past 60 s is refused before it is sent, so this only bounds a
+     *  disabled channel's. */
+    val wireUntilMaxMs: Int get() =
+        if (untilOnTheWire) (PyroTriggerRule.delayMs(untilMaxDelayS) ?: 0L).coerceIn(0L, 0xFFFFL).toInt() else 0
+}
 
 /**
  * Sequential little-endian writer — [LeBuffer]'s encode-side twin.  Same

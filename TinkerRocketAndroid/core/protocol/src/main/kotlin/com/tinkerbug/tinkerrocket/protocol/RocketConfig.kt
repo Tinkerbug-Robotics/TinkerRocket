@@ -52,10 +52,81 @@ public data class RocketGuidanceExtras(
     val kpPos: Float,
     val kdVel: Float,
     val guidanceLaw: Int,
+    /**
+     * The flight computer's own guidance on/off (`"gen"`), sent only while its
+     * rail is up.  null = not vouched for by the flight computer: rail off, or
+     * an out computer that predates the key.  Unlike [RocketConfig.guidanceEnabled]
+     * (the `config` frame's `"ge"`, the out computer's own copy) this is what
+     * the rocket will fly — GTV Blue, 2026-11-01, flew with guidance off while
+     * the app showed it on.
+     */
+    val enabled: Boolean? = null,
 )
+
+/**
+ * The guidance tilt limits the flight computer holds (the tail of cmd 65):
+ * guidance latches off for the rest of the flight above [boostDeg] off
+ * vertical before burnout, [coastDeg] after.  Its own `config_tilt` frame —
+ * config_guid has no room left under the notify limit.
+ */
+public data class GuidanceTilt(val boostDeg: Float, val coastDeg: Float)
 
 /** One reported roll-profile waypoint (#915). */
 public data class ReportedRollWaypoint(val timeS: Float, val angleDeg: Float)
+
+/**
+ * GNSS antenna offset (cmd 81) — port of iOS `AntennaOffset`: from the flight
+ * computer's IMU to the GNSS antenna's phase center, mm along the board's own
+ * axes, or unknown.  One value for the profile, the
+ * `"antk"/"antx"/"anty"/"antz"` readback and the cmd-81 frame.  Unknown
+ * always carries zeros, as it goes on the wire — build it through [of] or
+ * use [UNKNOWN].
+ */
+public data class AntennaOffset(
+    val known: Boolean,
+    val xMm: Int,
+    val yMm: Int,
+    val zMm: Int,
+) {
+    /** True when every component is one the firmware takes. */
+    public val isSendable: Boolean
+        get() = xMm in RANGE_MM && yMm in RANGE_MM && zMm in RANGE_MM
+
+    /** How the settings screen says it, e.g. "X 312, Y -25, Z 4 mm". */
+    public val label: String
+        get() = if (known) "X $xMm, Y $yMm, Z $zMm mm" else "Unknown"
+
+    public companion object {
+        public val UNKNOWN: AntennaOffset = AntennaOffset(false, 0, 0, 0)
+
+        /** The firmware refuses a component outside ±2000 mm. */
+        public const val LIMIT_MM: Int = 2000
+        public val RANGE_MM: IntRange = -LIMIT_MM..LIMIT_MM
+
+        /** Unknown keeps zeros whatever is passed. */
+        public fun of(known: Boolean, xMm: Int, yMm: Int, zMm: Int): AntennaOffset =
+            if (known) AntennaOffset(true, xMm, yMm, zMm) else UNKNOWN
+
+        /**
+         * From the readback's integers: null unless all four are present,
+         * `known` is 0 or 1 and every component is within ±2000 mm.
+         */
+        public fun fromWire(known: Long?, xMm: Long?, yMm: Long?, zMm: Long?): AntennaOffset? {
+            if (known == null || xMm == null || yMm == null || zMm == null) return null
+            if (known != 0L && known != 1L) return null
+            val r = -LIMIT_MM.toLong()..LIMIT_MM.toLong()
+            if (xMm !in r || yMm !in r || zMm !in r) return null
+            return of(known == 1L, xMm.toInt(), yMm.toInt(), zMm.toInt())
+        }
+
+        /**
+         * One typed component: a whole number of millimeters within ±2000,
+         * or null (empty, not a whole number, or out of range).
+         */
+        public fun parseMm(text: String): Int? =
+            text.trim().toIntOrNull()?.takeIf { it in RANGE_MM }
+    }
+}
 
 public data class RocketConfig(
     val servoBias1: Int = 0,                    // i16, "sb1" (#561: match RocketProfile/config.h)
@@ -75,6 +146,15 @@ public data class RocketConfig(
     val pidMaxCmd: Float = 20.0f,               // "pmx"
     val servoEnabled: Boolean = true,           // "sen"
     val gainScheduleEnabled: Boolean = true,    // "gs"
+    /** #1708: true when [servoEnabled] / [gainScheduleEnabled] are the flight
+     *  computer's own ("sensrc" / "gssrc":"fc"). False for the out
+     *  computer's copy of the last cmd 14 / cmd 22 it relayed ("oc": the rail
+     *  off, a command still on its way, or a flight computer too old to
+     *  report it), which the flight computer may not hold; an out computer
+     *  that predates the keys reads the same. Only the flight computer's is
+     *  adopted into the profile. */
+    val servoEnabledFromFlightComputer: Boolean = false,   // "sensrc"
+    val gainScheduleFromFlightComputer: Boolean = false,   // "gssrc"
     val useAngleControl: Boolean = false,       // "ac"
     val rollDelayMs: Int = 0,                   // u16, "rdly"
     /**
@@ -94,6 +174,11 @@ public data class RocketConfig(
      * must not mistake them for a report.  Not a wire field.
      */
     val rollGainsReported: Boolean = false,
+    /**
+     * The `config` frame's `"ge"`: the out computer's copy — its NVS from the
+     * last cmd 32 until the flight computer's frames flow.  Not the flight
+     * computer's word; see [guidanceEnabledOnFlightComputer].
+     */
     val guidanceEnabled: Boolean = false,       // "ge"
     val cameraType: Int = 2,                    // u8, "camt"
     /**
@@ -111,6 +196,20 @@ public data class RocketConfig(
     /** #1485: the fastest IMU rate this rocket flies (null = firmware from
      *  before the 8k rates, which tops out at 3840 Hz). */
     val imuRateMaxHz: Int? = null,              // u16?, "irmax"
+    /** The GNSS log setting, cmd 79: 0 detailed, 1 reduced (null = firmware
+     *  that has no such setting). */
+    val gnssLogSetting: Int? = null,            // u8?, "glog"
+    /** The GNSS antenna offset, cmd 81, in the board's own axes (null =
+     *  firmware that has no such setting, or a report missing a key or
+     *  holding a value the firmware would refuse). */
+    val antennaOffset: AntennaOffset? = null,   // "antk"/"antx"/"anty"/"antz"
+    /** True when [antennaOffset] is the flight computer's own report
+     *  ("antsrc":"fc"). False for the out computer's copy of the last cmd 81
+     *  it relayed ("oc": the rail off, or a flight computer too old to report
+     *  it), which the flight computer may not hold; an out computer that
+     *  predates the key reads the same. Only the flight computer's is adopted
+     *  into the profile. */
+    val antennaOffsetFromFlightComputer: Boolean = false,   // "antsrc"
     val loraFreqMHz: Float? = null,             // "lf"
     val loraSF: Int? = null,                    // u8?, "lsf"
     val loraBwKHz: Float? = null,               // "lbw"
@@ -143,12 +242,75 @@ public data class RocketConfig(
     val pyro4Enabled: Boolean = false,
     val pyro4TriggerMode: Int = 0,
     val pyro4TriggerValue: Float = 0.0f,
+    /**
+     * The ascent channels' max tilt when it fires, whole degrees ("p<n>t",
+     * config_pyro only).  The rocket reports one only for a channel in an
+     * ascent mode (2, 3), so null = never reported, and a frame without the
+     * key keeps the value held here: a channel in a recovery mode has no
+     * tilt limit the rocket reads, and the profile keeps its own.
+     */
+    val pyro1MaxTiltDeg: Int? = null,           // u8, "p1t"
+    val pyro2MaxTiltDeg: Int? = null,
+    val pyro3MaxTiltDeg: Int? = null,
+    val pyro4MaxTiltDeg: Int? = null,
+    /**
+     * The ascent channels' max tilt since launch, whole degrees ("p<n>te",
+     * config_pyro_lim only): the limit the rocket flies, latched from
+     * launch.  Reported only for a channel in an ascent mode, and only by
+     * firmware that has it, so null = never reported; a frame without the
+     * key keeps the value held here, as for "p<n>t", and a config_pyro frame
+     * never clears it.
+     */
+    val pyro1MaxTiltEverDeg: Int? = null,       // u8, "p1te"
+    val pyro2MaxTiltEverDeg: Int? = null,
+    val pyro3MaxTiltEverDeg: Int? = null,
+    val pyro4MaxTiltEverDeg: Int? = null,
+    /**
+     * The ascent channels' floors ("p<n>h" min height above the pad, m, and
+     * "p<n>c" min climb rate, m/s, each with 1 decimal; config_pyro_lim
+     * only), by the since-launch tilt's rule.
+     */
+    val pyro1MinHeightM: Float? = null,         // "p1h"
+    val pyro2MinHeightM: Float? = null,
+    val pyro3MinHeightM: Float? = null,
+    val pyro4MinHeightM: Float? = null,
+    val pyro1MinClimbMps: Float? = null,        // "p1c"
+    val pyro2MinClimbMps: Float? = null,
+    val pyro3MinClimbMps: Float? = null,
+    val pyro4MinClimbMps: Float? = null,
+    /**
+     * The ascent channels' "Delay until predicted tilt" (config_pyro_lim
+     * only), by the since-launch tilt's rule: "p<n>ut" the predicted tilt,
+     * whole degrees, 0 = off; "p<n>um" its max delay, seconds with 2
+     * decimals, which means something only while "p<n>ut" is not 0.
+     */
+    val pyro1UntilTiltDeg: Int? = null,         // u8, "p1ut"
+    val pyro2UntilTiltDeg: Int? = null,
+    val pyro3UntilTiltDeg: Int? = null,
+    val pyro4UntilTiltDeg: Int? = null,
+    val pyro1UntilMaxDelayS: Float? = null,     // "p1um"
+    val pyro2UntilMaxDelayS: Float? = null,
+    val pyro3UntilMaxDelayS: Float? = null,
+    val pyro4UntilMaxDelayS: Float? = null,
+    /**
+     * Where the last `config_pyro_lim` frame came from ("src", as in
+     * config_pyro), or null when none has come: a rocket with no ascent
+     * channel, or firmware that predates the frame, never sends one.
+     */
+    val pyroLimitsSource: PyroConfigSource? = null,
     // --- #915 config report ---
     // null in all three cases means "this rocket does not report it", which is
     // a real answer the UI shows as unverifiable — never a reason to invent a
     // value and present it as the vehicle's.
     val servoExtras: RocketServoExtras? = null,
     val guidanceExtras: RocketGuidanceExtras? = null,
+    /**
+     * `config_tilt`.  null = not reported: the frame comes only from a flight
+     * computer whose report carries the limits, so an older one never sends
+     * it and flies its compiled limits.  Not one of the groups
+     * [configReportGroupsMissing] waits on, for that reason.
+     */
+    val guidanceTilt: GuidanceTilt? = null,
     /**
      * null = not reported.  EMPTY = reported, and the rocket is flying
      * rate-only.  The two must not be conflated: one means "we don't know",
@@ -176,6 +338,14 @@ public data class RocketConfig(
      */
     public val cameraIsFlightComputerSourced: Boolean
         get() = cameraSource == CameraTypeSource.FLIGHT_COMPUTER
+
+    /**
+     * Guidance on/off as the flight computer holds it — the only value the
+     * profile may adopt or a screen may present as the rocket's.  null = not
+     * vouched for (see [RocketGuidanceExtras.enabled]).
+     */
+    public val guidanceEnabledOnFlightComputer: Boolean?
+        get() = guidanceExtras?.enabled
 
     /**
      * True while any of the three #915 config-report groups is still missing.
@@ -279,6 +449,8 @@ public data class ConfigMessage(
     val pmx: Float? = null,
     val sen: Boolean? = null,
     val gs: Boolean? = null,
+    val sensrc: String? = null,   // #1708
+    val gssrc: String? = null,
     val ac: Boolean? = null,
     val rdly: Long? = null,
     val rmspd: Float? = null,
@@ -289,6 +461,12 @@ public data class ConfigMessage(
     val camt: Long? = null,
     val irate: Long? = null,
     val irmax: Long? = null,
+    val glog: Long? = null,
+    val antk: Long? = null,
+    val antx: Long? = null,
+    val anty: Long? = null,
+    val antz: Long? = null,
+    val antsrc: String? = null,
     val lf: Float? = null,
     val lsf: Long? = null,
     val lbw: Float? = null,
@@ -316,6 +494,9 @@ public data class ConfigMessage(
      */
     public fun applyTo(previous: RocketConfig?): RocketConfig {
         val d = RocketConfig()
+        // All four or none; a value the firmware would refuse reads as not
+        // reported (iOS).
+        val antenna = AntennaOffset.fromWire(antk, antx, anty, antz)
         return RocketConfig(
             servoBias1 = (sb1 ?: d.servoBias1.toLong()).coerceIn(-32768, 32767).toInt(),
             servoHz = (shz ?: d.servoHz.toLong()).coerceIn(-32768, 32767).toInt(),
@@ -328,6 +509,8 @@ public data class ConfigMessage(
             pidMaxCmd = pmx ?: d.pidMaxCmd,
             servoEnabled = sen ?: d.servoEnabled,
             gainScheduleEnabled = gs ?: d.gainScheduleEnabled,
+            servoEnabledFromFlightComputer = sensrc == "fc",
+            gainScheduleFromFlightComputer = gssrc == "fc",
             useAngleControl = ac ?: d.useAngleControl,
             rollDelayMs = (rdly ?: d.rollDelayMs.toLong()).coerceIn(0, 0xFFFF).toInt(),
             // Absent on firmware built before the speed gate — keep whatever the
@@ -351,6 +534,11 @@ public data class ConfigMessage(
             imuOrientSetting = d.imuOrientSetting,   // config never carries it (iOS: fresh nil)
             imuRateHz = irate?.takeIf { it in 0..0xFFFF }?.toInt(),
             imuRateMaxHz = irmax?.takeIf { it in 0..0xFFFF }?.toInt(),
+            // Only the two settings land: anything else reads as not reported (iOS).
+            gnssLogSetting = glog?.takeIf { it in 0..1 }?.toInt(),
+            antennaOffset = antenna,
+            // Anything but "fc", absence included, is the out computer's copy.
+            antennaOffsetFromFlightComputer = antenna != null && antsrc == "fc",
             loraFreqMHz = lf,
             loraSF = lsf?.coerceIn(0, 0xFF)?.toInt(),
             loraBwKHz = lbw,
@@ -372,6 +560,31 @@ public data class ConfigMessage(
             pyro4Enabled = previous?.pyro4Enabled ?: d.pyro4Enabled,
             pyro4TriggerMode = previous?.pyro4TriggerMode ?: d.pyro4TriggerMode,
             pyro4TriggerValue = previous?.pyro4TriggerValue ?: d.pyro4TriggerValue,
+            pyro1MaxTiltDeg = previous?.pyro1MaxTiltDeg,
+            pyro2MaxTiltDeg = previous?.pyro2MaxTiltDeg,
+            pyro3MaxTiltDeg = previous?.pyro3MaxTiltDeg,
+            pyro4MaxTiltDeg = previous?.pyro4MaxTiltDeg,
+            pyro1MaxTiltEverDeg = previous?.pyro1MaxTiltEverDeg,
+            pyro2MaxTiltEverDeg = previous?.pyro2MaxTiltEverDeg,
+            pyro3MaxTiltEverDeg = previous?.pyro3MaxTiltEverDeg,
+            pyro4MaxTiltEverDeg = previous?.pyro4MaxTiltEverDeg,
+            pyro1MinHeightM = previous?.pyro1MinHeightM,
+            pyro2MinHeightM = previous?.pyro2MinHeightM,
+            pyro3MinHeightM = previous?.pyro3MinHeightM,
+            pyro4MinHeightM = previous?.pyro4MinHeightM,
+            pyro1MinClimbMps = previous?.pyro1MinClimbMps,
+            pyro2MinClimbMps = previous?.pyro2MinClimbMps,
+            pyro3MinClimbMps = previous?.pyro3MinClimbMps,
+            pyro4MinClimbMps = previous?.pyro4MinClimbMps,
+            pyro1UntilTiltDeg = previous?.pyro1UntilTiltDeg,
+            pyro2UntilTiltDeg = previous?.pyro2UntilTiltDeg,
+            pyro3UntilTiltDeg = previous?.pyro3UntilTiltDeg,
+            pyro4UntilTiltDeg = previous?.pyro4UntilTiltDeg,
+            pyro1UntilMaxDelayS = previous?.pyro1UntilMaxDelayS,
+            pyro2UntilMaxDelayS = previous?.pyro2UntilMaxDelayS,
+            pyro3UntilMaxDelayS = previous?.pyro3UntilMaxDelayS,
+            pyro4UntilMaxDelayS = previous?.pyro4UntilMaxDelayS,
+            pyroLimitsSource = previous?.pyroLimitsSource,
             pyroSource = previous?.pyroSource ?: d.pyroSource,                       // #1231
             pyroStoredOnFlightComputer = previous?.pyroStoredOnFlightComputer,
             // #915: the config report rides its own frames, so a `config`
@@ -379,6 +592,7 @@ public data class ConfigMessage(
             // "this rocket reports nothing" every readback.
             servoExtras = previous?.servoExtras,
             guidanceExtras = previous?.guidanceExtras,
+            guidanceTilt = previous?.guidanceTilt,
             rollWaypoints = previous?.rollWaypoints,
         )
     }
@@ -401,6 +615,8 @@ public data class ConfigMessage(
             pmx = JsonBridging.parseFloatIos(json, "pmx"),
             sen = JsonBridging.nsBool(json, "sen"),
             gs = JsonBridging.nsBool(json, "gs"),
+            sensrc = JsonBridging.nsString(json, "sensrc"),
+            gssrc = JsonBridging.nsString(json, "gssrc"),
             ac = JsonBridging.nsBool(json, "ac"),
             rdly = JsonBridging.nsInt(json, "rdly"),
             rmspd = JsonBridging.parseFloatIos(json, "rmspd"),
@@ -411,6 +627,12 @@ public data class ConfigMessage(
             camt = JsonBridging.nsInt(json, "camt"),
             irate = JsonBridging.nsInt(json, "irate"),
             irmax = JsonBridging.nsInt(json, "irmax"),
+            glog = JsonBridging.nsInt(json, "glog"),
+            antk = JsonBridging.nsInt(json, "antk"),
+            antx = JsonBridging.nsInt(json, "antx"),
+            anty = JsonBridging.nsInt(json, "anty"),
+            antz = JsonBridging.nsInt(json, "antz"),
+            antsrc = JsonBridging.nsString(json, "antsrc"),
             lf = JsonBridging.parseFloatIos(json, "lf"),
             lsf = JsonBridging.nsInt(json, "lsf"),
             lbw = JsonBridging.parseFloatIos(json, "lbw"),
@@ -441,6 +663,13 @@ public data class ConfigPyroMessage(
     val p4e: Boolean? = null,
     val p4m: Long? = null,
     val p4v: Float? = null,
+    /** The max tilts when it fires, `"p<n>t"`: sent only for a channel in an
+     *  ascent mode (staging / air start), whose `"p<n>v"` then has 2
+     *  decimals. */
+    val p1t: Long? = null,
+    val p2t: Long? = null,
+    val p3t: Long? = null,
+    val p4t: Long? = null,
     /** #1231 `"src"`: "fc" / "oc"; null on an OC that predates the key. */
     val src: String? = null,
     /** #1231 `"fnv"`: FC-sourced only — the FC's copy is a stored record. */
@@ -453,11 +682,16 @@ public data class ConfigPyroMessage(
     /**
      * Port of the iOS `"type":"config_pyro"` handler: base is [previous] (or
      * a fresh default when no config exists yet), pyro fields overridden only
-     * where present.  Modes are clamped to u8 (iOS traps — see NOTES).
+     * where present.  Modes are clamped to u8 (iOS traps — see NOTES).  A
+     * tilt when it fires, too; one the frame does not carry (a recovery
+     * channel's, or an out computer's that predates the ascent modes) keeps
+     * the value held, never 0.  The since-launch tilts and the floors ride
+     * [ConfigPyroLimMessage], and this frame leaves them as they are.
      */
     public fun applyTo(previous: RocketConfig?): RocketConfig {
         val base = previous ?: RocketConfig()
         fun mode(v: Long?, current: Int): Int = (v ?: current.toLong()).coerceIn(0, 0xFF).toInt()
+        fun tilt(v: Long?, current: Int?): Int? = v?.coerceIn(0, 0xFF)?.toInt() ?: current
         // #1231: no key = an OC that predates it, which is NOT the same as the
         // OC's cache — only "oc" positively says the FC was not consulted.
         val source = PyroConfigSource.fromWire(src)
@@ -479,6 +713,10 @@ public data class ConfigPyroMessage(
             pyro4Enabled = p4e ?: base.pyro4Enabled,
             pyro4TriggerMode = mode(p4m, base.pyro4TriggerMode),
             pyro4TriggerValue = p4v ?: base.pyro4TriggerValue,
+            pyro1MaxTiltDeg = tilt(p1t, base.pyro1MaxTiltDeg),
+            pyro2MaxTiltDeg = tilt(p2t, base.pyro2MaxTiltDeg),
+            pyro3MaxTiltDeg = tilt(p3t, base.pyro3MaxTiltDeg),
+            pyro4MaxTiltDeg = tilt(p4t, base.pyro4MaxTiltDeg),
             pyroSource = source,
             pyroStoredOnFlightComputer = if (source == PyroConfigSource.FLIGHT_COMPUTER) fnv else null,
             cameraType = if (camSet) camt!!.coerceIn(0, 0xFF).toInt() else base.cameraType,
@@ -501,10 +739,112 @@ public data class ConfigPyroMessage(
             p4e = JsonBridging.nsBool(json, "p4e"),
             p4m = JsonBridging.nsInt(json, "p4m"),
             p4v = JsonBridging.parseFloatIos(json, "p4v"),
+            p1t = JsonBridging.nsInt(json, "p1t"),
+            p2t = JsonBridging.nsInt(json, "p2t"),
+            p3t = JsonBridging.nsInt(json, "p3t"),
+            p4t = JsonBridging.nsInt(json, "p4t"),
             src = JsonBridging.nsString(json, "src"),
             fnv = JsonBridging.nsBool(json, "fnv"),
             camt = JsonBridging.nsInt(json, "camt"),
             camsrc = JsonBridging.nsString(json, "camsrc"),
+        )
+    }
+}
+
+/**
+ * Parsed `"type":"config_pyro_lim"` readback: the ascent channels' limits
+ * that do not fit `config_pyro` (already 243 bytes at its longest, and these
+ * keys would take it past what some BLE links carry), sent by the out
+ * computer right after it.  `"p<n>te"` the max tilt since launch (whole
+ * degrees), `"p<n>h"` the min height above the pad (m) and `"p<n>c"` the min
+ * climb rate (m/s), both 1 decimal; `"p<n>ut"` the "Delay until predicted
+ * tilt" predicted tilt (whole degrees, 0 = off) and `"p<n>um"` its max delay
+ * (s, 2 decimals; read only when `"p<n>ut"` is not 0); `"src"` as in
+ * config_pyro.
+ *
+ * It carries only the channels in an ascent mode, and comes only when one
+ * is and the source knows the limits: a rocket with no ascent channel, or
+ * firmware that predates the frame, never sends it, and the fields stay
+ * null ("not reported").  [applyTo] edits only these fields: a key the frame
+ * does not carry keeps the value held, as config_pyro's "p<n>t" does.
+ */
+public data class ConfigPyroLimMessage(
+    val p1te: Long? = null,
+    val p2te: Long? = null,
+    val p3te: Long? = null,
+    val p4te: Long? = null,
+    val p1h: Float? = null,
+    val p2h: Float? = null,
+    val p3h: Float? = null,
+    val p4h: Float? = null,
+    val p1c: Float? = null,
+    val p2c: Float? = null,
+    val p3c: Float? = null,
+    val p4c: Float? = null,
+    val p1ut: Long? = null,
+    val p2ut: Long? = null,
+    val p3ut: Long? = null,
+    val p4ut: Long? = null,
+    val p1um: Float? = null,
+    val p2um: Float? = null,
+    val p3um: Float? = null,
+    val p4um: Float? = null,
+    val src: String? = null,
+) {
+    public fun applyTo(previous: RocketConfig?): RocketConfig {
+        val base = previous ?: RocketConfig()
+        fun tilt(v: Long?, current: Int?): Int? = v?.coerceIn(0, 0xFF)?.toInt() ?: current
+        return base.copy(
+            pyro1MaxTiltEverDeg = tilt(p1te, base.pyro1MaxTiltEverDeg),
+            pyro2MaxTiltEverDeg = tilt(p2te, base.pyro2MaxTiltEverDeg),
+            pyro3MaxTiltEverDeg = tilt(p3te, base.pyro3MaxTiltEverDeg),
+            pyro4MaxTiltEverDeg = tilt(p4te, base.pyro4MaxTiltEverDeg),
+            pyro1MinHeightM = p1h ?: base.pyro1MinHeightM,
+            pyro2MinHeightM = p2h ?: base.pyro2MinHeightM,
+            pyro3MinHeightM = p3h ?: base.pyro3MinHeightM,
+            pyro4MinHeightM = p4h ?: base.pyro4MinHeightM,
+            pyro1MinClimbMps = p1c ?: base.pyro1MinClimbMps,
+            pyro2MinClimbMps = p2c ?: base.pyro2MinClimbMps,
+            pyro3MinClimbMps = p3c ?: base.pyro3MinClimbMps,
+            pyro4MinClimbMps = p4c ?: base.pyro4MinClimbMps,
+            pyro1UntilTiltDeg = tilt(p1ut, base.pyro1UntilTiltDeg),
+            pyro2UntilTiltDeg = tilt(p2ut, base.pyro2UntilTiltDeg),
+            pyro3UntilTiltDeg = tilt(p3ut, base.pyro3UntilTiltDeg),
+            pyro4UntilTiltDeg = tilt(p4ut, base.pyro4UntilTiltDeg),
+            pyro1UntilMaxDelayS = p1um ?: base.pyro1UntilMaxDelayS,
+            pyro2UntilMaxDelayS = p2um ?: base.pyro2UntilMaxDelayS,
+            pyro3UntilMaxDelayS = p3um ?: base.pyro3UntilMaxDelayS,
+            pyro4UntilMaxDelayS = p4um ?: base.pyro4UntilMaxDelayS,
+            pyroLimitsSource = PyroConfigSource.fromWire(src),
+        )
+    }
+
+    public companion object {
+        /** Field extraction; never fails (each key individually optional). */
+        public fun parse(json: JsonObject): ConfigPyroLimMessage = ConfigPyroLimMessage(
+            p1te = JsonBridging.nsInt(json, "p1te"),
+            p2te = JsonBridging.nsInt(json, "p2te"),
+            p3te = JsonBridging.nsInt(json, "p3te"),
+            p4te = JsonBridging.nsInt(json, "p4te"),
+            p1h = JsonBridging.parseFloatIos(json, "p1h"),
+            p2h = JsonBridging.parseFloatIos(json, "p2h"),
+            p3h = JsonBridging.parseFloatIos(json, "p3h"),
+            p4h = JsonBridging.parseFloatIos(json, "p4h"),
+            p1c = JsonBridging.parseFloatIos(json, "p1c"),
+            p2c = JsonBridging.parseFloatIos(json, "p2c"),
+            p3c = JsonBridging.parseFloatIos(json, "p3c"),
+            p4c = JsonBridging.parseFloatIos(json, "p4c"),
+            p1ut = JsonBridging.nsInt(json, "p1ut"),
+            p2ut = JsonBridging.nsInt(json, "p2ut"),
+            p3ut = JsonBridging.nsInt(json, "p3ut"),
+            p4ut = JsonBridging.nsInt(json, "p4ut"),
+            // A max delay that is not a finite number is not one: the value
+            // held stays, so none is ever stored as NaN.
+            p1um = JsonBridging.parseFloatIos(json, "p1um")?.takeIf { it.isFinite() },
+            p2um = JsonBridging.parseFloatIos(json, "p2um")?.takeIf { it.isFinite() },
+            p3um = JsonBridging.parseFloatIos(json, "p3um")?.takeIf { it.isFinite() },
+            p4um = JsonBridging.parseFloatIos(json, "p4um")?.takeIf { it.isFinite() },
+            src = JsonBridging.nsString(json, "src"),
         )
     }
 }
@@ -562,7 +902,20 @@ public object ConfigGuidMessage {
             targetMode = tm.coerceIn(0, 0xFF).toInt(),
             targetE = te, targetN = tn, targetAltM = ta,
             kpPos = kp, kdVel = kd, guidanceLaw = law.coerceIn(0, 0xFF).toInt(),
+            enabled = JsonBridging.nsBool(json, "gen"),
         )
+    }
+}
+
+/**
+ * Parsed `"type":"config_tilt"` readback — the guidance tilt limits
+ * (`"gtlb"` boost, `"gtlc"` coast).  Both keys are required.
+ */
+public object ConfigTiltMessage {
+    public fun parse(json: JsonObject): GuidanceTilt? {
+        val boost = JsonBridging.parseFloatIos(json, "gtlb") ?: return null
+        val coast = JsonBridging.parseFloatIos(json, "gtlc") ?: return null
+        return GuidanceTilt(boostDeg = boost, coastDeg = coast)
     }
 }
 
