@@ -412,18 +412,20 @@ details.explore > summary:hover { background: #f2f4f7; }
 
   /* OpenStreetMap's tile CDN answers a browser request that carries no Referer
      with an "Access blocked" notice tile: a valid PNG under HTTP 200, so
-     errorTileUrl never sees it and the notice is painted as imagery. A report
-     opened from disk is a file:// page, and browsers send no Referer from
-     file:// or blob: pages, so every OSM tile of a saved report came back
-     blocked while the same report served over http drew fine. OSM's documented
-     route for referrer-less clients is an X-Requested-With header. An <img>
-     cannot add headers, so on such pages the OSM layer fetches each tile itself
-     and hands the image an object URL. Served pages keep Leaflet's plain <img>
-     path: they send a Referer, and the header costs a CORS preflight per tile
-     that the volunteer servers should not pay for every reader.
+     errorTileUrl never sees it and the notice is painted as imagery. Browsers
+     send no Referer from a file:// or blob: page, nor from a page with an
+     opaque origin, whatever its address: a sandboxed page, such as a public
+     report the web tool serves under a CSP sandbox, in a tab or in a frame.
+     On those pages every OSM tile came back blocked while the same report
+     served normally drew fine. OSM's documented route for referrer-less
+     clients is an X-Requested-With header. An <img> cannot add headers, so on
+     such pages the OSM layer fetches each tile itself and hands the image an
+     object URL. Other pages keep Leaflet's plain <img> path: they send a
+     Referer, and the header costs a CORS preflight per tile that the volunteer
+     servers should not pay for every reader.
      Relies on TileLayer internals (_tiles, _tileZoom, _tileOnLoad, _tileOnError)
      of the pinned vendor/leaflet.js, 1.9.4. */
-  var REFERRERLESS = !/^https?:$/.test(location.protocol);
+  var REFERRERLESS = self.origin === "null" || !/^https?:$/.test(location.protocol);
   var HeaderTileLayer = L.TileLayer.extend({
     createTile: function (coords, done) {
       var tile = document.createElement("img");
@@ -539,8 +541,8 @@ details.explore > summary:hover { background: #f2f4f7; }
             'contributors &middot; <a href="https://www.openstreetmap.org/fixthemap">' +
             'Report a map issue</a>'
         };
-        // A page with no Referer to send (file://, blob:) gets OSM's "Access
-        // blocked" tile through a plain <img>; see HeaderTileLayer above.
+        // A page with no Referer to send (file://, blob:, sandboxed) gets OSM's
+        // "Access blocked" tile through a plain <img>; see HeaderTileLayer above.
         var streets = REFERRERLESS ? new HeaderTileLayer(OSM_URL, osmOptions)
                                    : L.tileLayer(OSM_URL, osmOptions);
         /* Esri World Imagery: worldwide, keyless, and published to z19 against
