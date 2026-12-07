@@ -93,6 +93,7 @@
 			(outputdirectory "")
 		)
 	)
+	(property "REVISION" "V1")
 	(footprint "Footprints:R_0805_Kelvin"
 		(layer "F.Cu")
 		(uuid "021eae66-f5d2-40ba-970d-5685ae6eedcb")
@@ -39862,17 +39863,6 @@
 			(font
 				(size 0.8 0.8)
 				(thickness 0.12)
-			)
-		)
-	)
-	(gr_text "JLCJLCJLCJLC"
-		(at 135 129.453 0)
-		(layer "F.SilkS")
-		(uuid "132002fe-2e9a-4f80-9ac4-a93d9b9b3037")
-		(effects
-			(font
-				(size 1 1)
-				(thickness 0.15)
 			)
 		)
 	)
