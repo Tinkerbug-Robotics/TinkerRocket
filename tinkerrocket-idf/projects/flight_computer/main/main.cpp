@@ -82,6 +82,7 @@
 #include "pyro_restore_policy.h"    // #1760: a fire that had started is not repeated after a reset
 #include "pyro_sequence_policy.h"   // one pyro channel at a time (Beetle V3 U9 latch, 2026-12-02)
 #include "pad_cont_policy.h"        // #1716: pad continuity read once a second (host-tested)
+#include "oc_poll_hold.h"           // #1730: no OC poll while launch is counting (host-tested)
 #include "restore_control_policy.h" // #1769: roll control after a restore waits for a trusted velocity
 #include "restore_clock_policy.h"   // #1777: the restored flight clock counts this boot from its start
 #include "landed_sends_policy.h"    // #1779: the LANDED clear, retried and repeated, and END_FLIGHT
@@ -13720,13 +13721,32 @@ static void loop_fc()
         // #1120 item 1: set when this pass sent an I2C_TX_RESYNC, so the rest
         // of the pass puts nothing else on a bus the OC is tearing down.
         bool resync_just_sent = false;
+        // #1730: no poll starts while a launch detector is counting, so no app
+        // command can stall the pass that confirms launch (oc_poll_hold.h). It
+        // reads the counters as the last kinematicChecks() left them, and polls
+        // again after OcPollHold::kMaxHoldMs with no launch.
+        static OcPollHold::State oc_poll_hold;
+        const OcPollHold::Action oc_poll_action =
+            OcPollHold::step(oc_poll_hold, kinematics.launchCounting(), now_ms);
+        if (oc_poll_action == OcPollHold::Action::PollPastCap && OcPollHold::reportCap(oc_poll_hold))
+        {
+            ESP_LOGW(TAG, "[I2C] a launch detector has counted for %lu ms with no launch: polling the OC "
+                          "again (#1730)",
+                     (unsigned long)OcPollHold::kMaxHoldMs);
+        }
+        // #1730: when this pass's poll started, to log a pass whose command
+        // holds the loop past OcPollHold::kSlowPassLogUs.
+        uint32_t oc_poll_t0_us = 0;
+        bool oc_cmd_dispatched = false;
         if ((rocket_state != INFLIGHT || sensor_collector.isSimActive() ||
              recovery_poll_window)
+            && oc_poll_action != OcPollHold::Action::Hold
             && (now_ms - out_ready_request_time_ms) > 250U
             && (int32_t)(now_ms - i2c_resync_grace_until_ms) >= 0)
         {
             out_ready_request_time_ms = now_ms;
             oc_polled = true;
+            oc_poll_t0_us = time_us();
 
             xSemaphoreTake(i2c_bus_mutex, portMAX_DELAY);
 
@@ -13944,6 +13964,7 @@ static void loop_fc()
                               out_pending_epoch) != 0U)
         {
             ESP_LOGI(TAG, "[I2C RX] pending_command=0x%02X", (unsigned)out_pending_command);
+            oc_cmd_dispatched = true;   // #1730: for the slow-pass log
             if (!oc_cmd_gate.admits(out_pending_command))
             {
                 // #1105: this one-shot was already being served when this boot
@@ -16273,6 +16294,15 @@ static void loop_fc()
         if (oc_polled)
         {
             xSemaphoreGive(i2c_bus_mutex);
+            // #1730: what a command pass really costs (status read, config
+            // reads, NVS commit). Console only; nothing is logged for a pass
+            // with no command, whose slow status read has its own log.
+            const uint32_t oc_pass_us = time_us() - oc_poll_t0_us;
+            if (oc_cmd_dispatched && oc_pass_us > OcPollHold::kSlowPassLogUs)
+            {
+                ESP_LOGW(TAG, "[I2C] OC poll + command 0x%02X held the flight loop %lu ms (#1730)",
+                         (unsigned)out_pending_command, (unsigned long)(oc_pass_us / 1000U));
+            }
         }
         TR_LP_LAP(CMD);
 

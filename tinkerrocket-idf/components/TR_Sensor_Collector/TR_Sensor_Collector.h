@@ -666,14 +666,20 @@ private:
     // thousands of meaningless pre-consumer drops otherwise).
     QueueHandle_t ism6Queue = nullptr;
     // 512 samples = ~67 ms of buffer at 7680 Hz (~133 ms at 3840) — sized to
-    // ABSORB the worst-case ground-state consumer stall, not merely tolerate a
-    // fraction of it.  loop_fc() services the I2C command poll inline, and its
-    // masterRead carries a 50 ms timeout (#399: aborting mid-read desyncs the OC
-    // slave TX ring, so it can't be shortened) plus up to ~15 ms of config-read
-    // retries — a ~65 ms stall.  The earlier depth-64 (33 ms @1920) let that
-    // stall silently drop IMU samples at the logging handoff (#474: a 34.6 ms
-    // all-stream hole at activateLogging with zero recorded counters); the
-    // 47.7 ms I2C-recovery stall overflowed even 64.  The depth covers the full
+    // absorb the usual ground-state consumer stall.  loop_fc() services the I2C
+    // command poll inline, and its masterRead carries a 50 ms timeout (#399:
+    // aborting mid-read desyncs the OC slave TX ring, so it can't be shortened)
+    // plus ~15 ms of config-read retry waits — a ~65 ms stall.  It does NOT
+    // cover the worst case (#1730): those retries are two direct reads with
+    // 100 ms timeouts each, and the handler then commits NVS, so a config
+    // command whose reads time out holds the loop ~0.3 s and overflows this
+    // queue at either rate.  loop_fc() starts no poll while a launch detector
+    // is counting (oc_poll_hold.h), so such a pass cannot begin in the run-up
+    // to the launch latch; one already running at ignition still can.  The
+    // earlier depth-64 (33 ms @1920) let the usual stall silently drop IMU
+    // samples at the logging handoff (#474: a 34.6 ms all-stream hole at
+    // activateLogging with zero recorded counters); the 47.7 ms I2C-recovery
+    // stall overflowed even 64.  The depth covers the usual
     // stall at every user-selectable rate, so the SPI-fed queue buffers
     // straight through it and loop_fc drains the burst on the next pass (the
     // 512-deep I2S TX queue absorbs it, ten samples a batch frame).  512 since

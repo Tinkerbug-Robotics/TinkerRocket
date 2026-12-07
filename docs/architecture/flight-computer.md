@@ -806,6 +806,22 @@ That poll is **skipped entirely during `INFLIGHT`**, with one exception: a simul
 flight keeps polling so a stop command can land mid-run. In a real flight, no app or
 ground command reaches the FC at all.
 
+**No poll starts while launch is being confirmed (#1730).** The poll and the command it
+carries run on the flight loop, ahead of launch detection in the same pass. A pass
+usually costs a few ms, but a config command whose cached bytes miss falls back to two
+I2C reads with 100 ms timeouts, and its handler then writes NVS: about 0.3 s at worst
+(from the code's timeouts; not measured). A pass like that at ignition delays the pass
+that confirms launch by as much, and past 133 ms at 3,840 Hz it overflows the IMU queue,
+which drops the oldest samples. So while a launch detector is part way through its run
+(`TR_KinematicChecks::launchCounting()`: the accel count above 2 g, or the baro-only
+climb count) the loop starts no poll (`oc_poll_hold.h`). On the 2026-05-17 boost that
+hold runs from ignition to the latch, under 250 ms. A hold that reaches 1 s with no
+launch polls again, so a counter that sticks never cuts the app off on the pad, and a
+held command costs nothing because the Out Computer repeats a command for a number of
+polls. A slow pass that started just before ignition is not helped. Any command pass
+that holds the loop more than 10 ms is logged on the console with its command, which is
+how the bench measures what a command pass really costs.
+
 ---
 
 ## Gotchas
