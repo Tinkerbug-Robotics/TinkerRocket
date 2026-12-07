@@ -80,7 +80,8 @@ A report needs nothing typed. Once it is ready the page offers **Add to your
 flight log**, a short form under the progress list. It is optional, and the
 report is already showing beneath it. The columns follow the hand-kept
 spreadsheet it replaces: Date, Rocket, Motor, Club/Location, Computer, Max Alt,
-Max Speed, Outcome, Notes. **Export CSV** writes them in that order.
+Max Speed, Outcome, Notes. **Export CSV** writes them in that order, with the
+video link last.
 
 - **Read from the log.** `flight_report/log_entry.py` runs in the worker after
   the analysis modules: the liftoff time from the GNSS clock (the file name if
@@ -91,7 +92,17 @@ Max Speed, Outcome, Notes. **Export CSV** writes them in that order.
   the board shows as "not recorded" rather than a guess.
 - **Typed by the flyer.** Motor (suggested from motors already in the log, and
   parsed loosely for its impulse class and delay), location, outcome
-  (success / partial / failure) and notes.
+  (success / partial / failure), notes, and a link to a video of the flight
+  (YouTube or any other site; only the link is kept).
+- **The video link is checked everywhere it is read.** `flightlog.cleanVideoUrl`
+  takes http and https only, with a dotted host and no user name, and adds
+  `https://` to a bare `youtu.be/…`. The form will not save text that fails
+  it, and every entry from another flyer's account goes through it in
+  `sane()` before it can become an `href`, so an entry written straight to
+  the database cannot put `javascript:` behind a "Watch" link. The link opens
+  in a new tab with `noopener noreferrer`. It shows on the flight's page, as
+  "▶ Video" beside the rocket in the log tables, and as the CSV's last column
+  (after the spreadsheet's own).
 - **Location is suggested, never forced.** If an earlier flight in the log was
   within 2 km, its name comes first. The flyer's "BARC" beats any map's
   "Hopewell Township, NJ". Otherwise the pad is reverse-geocoded through

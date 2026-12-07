@@ -10,11 +10,13 @@
        worker — the date, the pad position, which board and firmware flew, and
        the headline numbers. The flyer does not type these, because the two
        columns most often wrong in a hand-kept log are the board and the build;
-     · what only the flyer knows — the motor, the field, how it went.
+     · what only the flyer knows — the motor, the field, how it went, and a
+       link to a video of the flight.
 
    The flyer's columns follow the hand-kept spreadsheet this replaces (Date,
    Rocket, Motor, Club/Location, Computer, Hardware, Max Alt, Max Speed,
-   Outcome, Notes), so an exported CSV drops back into it. */
+   Outcome, Notes), so an exported CSV drops back into it. The video link
+   comes last, after the spreadsheet's own columns. */
 
 export const SCHEMA = 1;
 
@@ -111,6 +113,7 @@ export function newEntry(facts, details, now = new Date(), timeZone = undefined)
     },
     outcome: OUTCOMES.some((o) => o.key === d.outcome) ? d.outcome : null,
     notes: (d.notes || "").trim(),
+    video: cleanVideoUrl(d.video) || "",
     files: { report: null, data: [] },
     source_file: f.file || null,
     created: now.toISOString(),
@@ -134,8 +137,51 @@ export function applyDetails(entry, details, now = new Date()) {
   }
   if ("outcome" in details) e.outcome = OUTCOMES.some((o) => o.key === details.outcome) ? details.outcome : null;
   if ("notes" in details) e.notes = String(details.notes || "").trim();
+  if ("video" in details) e.video = cleanVideoUrl(details.video) || "";
   e.updated = now.toISOString();
   return e;
+}
+
+// ---------- video ----------
+
+/* A link to a video of the flight — YouTube, Vimeo, a shared album — as a
+   URL the page can safely put in an href, or null when the text is not one.
+
+   Pasted text is trimmed, and a bare "youtu.be/abc" gets https://. Only http
+   and https with a domain name and no user name are accepted: another
+   flyer's entry is their JSON, so "javascript:" or "data:" must never reach
+   a link, and "https://youtube.com@elsewhere.example/" is a host in disguise.
+   Every entry read from an account goes through this before it is shown. */
+export function cleanVideoUrl(text) {
+  let s = String(text || "").trim();
+  if (!s || s.length > 2000 || /\s/.test(s)) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+    // A scheme with no "//" ("javascript:", "mailto:", "data:") is never a
+    // bare host; only "host/path" or "host:port/path" gets https:// added.
+    if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s)) return null;
+    s = `https://${s}`;
+  }
+  let u;
+  try {
+    u = new URL(s);
+  } catch (err) {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.username || u.password) return null;
+  // A domain name ending in a real top-level label. That also turns away an
+  // address: "42" parses as the host 0.0.0.42, and no video site is an IP.
+  if (!/^[^.]+(\.[^.]+)*\.[a-z][a-z0-9-]*$/i.test(u.hostname)) return null;
+  return u.href;
+}
+
+/* The site a video link goes to, for a link's text: "youtube.com". */
+export function videoSite(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch (err) {
+    return "";
+  }
 }
 
 /* A saved flight's report made again from its own files, by whatever version
@@ -316,6 +362,7 @@ const CSV_COLUMNS = [
   ["Notes", (e) => e.notes],
   ["Pad Lat", (e) => (e.location && e.location.lat != null ? String(e.location.lat) : "")],
   ["Pad Lon", (e) => (e.location && e.location.lon != null ? String(e.location.lon) : "")],
+  ["Video", (e) => e.video || ""],
 ];
 
 function round(v, places) {

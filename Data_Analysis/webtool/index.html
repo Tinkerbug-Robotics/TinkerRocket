@@ -138,6 +138,7 @@
   nav .count { font-size: .75rem; color: var(--muted); margin-left: .2rem; }
   a { color: var(--accent); }
   .hint { color: var(--muted); font-size: .85rem; }
+  .hint.err { color: var(--err); }
   .muted { color: var(--muted); }
   .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
   .spacer { flex: 1; }
@@ -187,6 +188,7 @@
   table.log tbody tr { cursor: pointer; }
   table.log tbody tr:hover td { background: var(--panel-2); }
   table.log .rocket { font-weight: 600; }
+  table.log .rocket .video { margin-left: .5rem; font-weight: 500; font-size: .8rem; white-space: nowrap; }
   table.log .note { color: var(--muted); font-size: .8rem; max-width: 22rem;
                     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   table.log .nowrap { white-space: nowrap; }
@@ -418,6 +420,8 @@
         <dd>Suggested for you. If you have flown within 2 km of this pad before, your name for that field comes first. Otherwise it is the nearest town on the map. Pick a suggestion or type the club or field name.</dd>
         <dt>Outcome and notes</dt>
         <dd>Success, partial or failure, and what happened: recovery, damage, what to change next time.</dd>
+        <dt>Video</dt>
+        <dd>A link to a video of the flight on YouTube or any other video site: paste the link from the video's <i>Share</i> button. Only the link is saved; the video stays where you posted it. The flight's page and the log tables link to it.</dd>
       </dl>
       <p><b>Keep the flight's files</b> (on by default) saves the log files with the report, so you can share them, download them again, or make the report again later.</p>
     </section>
@@ -449,7 +453,7 @@
         <li>An edit or a regenerated report on one device reaches the others the next time the flight is opened there.</li>
       </ul>
       <h3>Making a flight public</h3>
-      <p>On a flight's page, <b>Make public</b> lists it under your public name on <a href="#/pilots">Public logs</a>, and <b>Copy public link</b> gives an address anyone can open. A public flight shows its report, including the GPS track and the launch site, and the details you entered. Its log files stay private unless you press <b>Share its files</b>. <b>Make private</b> takes it down again.</p>
+      <p>On a flight's page, <b>Make public</b> lists it under your public name on <a href="#/pilots">Public logs</a>, and <b>Copy public link</b> gives an address anyone can open. A public flight shows its report, including the GPS track and the launch site, and the details you entered, video link included. Its log files stay private unless you press <b>Share its files</b>. <b>Make private</b> takes it down again.</p>
       <h3>Removing things</h3>
       <ul>
         <li><b>Remove from account</b> on a flight's page deletes the account's copy and keeps the one in this browser.</li>
