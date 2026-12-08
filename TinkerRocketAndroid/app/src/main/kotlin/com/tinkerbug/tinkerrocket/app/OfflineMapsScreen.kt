@@ -71,7 +71,12 @@ import java.util.Locale
  * (iOS: OfflineMapsView + SaveAreaView, shared entry from the Rocket Map).
  */
 @Composable
-fun MapTab(container: AppContainer, session: DeviceSession?) {
+fun MapTab(
+    container: AppContainer,
+    session: DeviceSession?,
+    /** #1676: the fleet on screen (the demo's, in demo mode), for a pin per rocket. */
+    fleet: com.tinkerbug.tinkerrocket.session.FleetManager<DeviceSession>? = null,
+) {
     var route by remember { mutableStateOf("map") }
 
     // #1939: the landing predictor is the container's and runs for the whole
@@ -100,6 +105,7 @@ fun MapTab(container: AppContainer, session: DeviceSession?) {
                     onManageOffline = { route = "offline" },
                     savedLandings = if (showSaved) landings else emptyList(),
                     centerRequest = center,
+                    rocketPins = fleet?.let { rememberRocketMapPins(it, session) },
                 )
                 // Drift Cast keeps its map-screen entry.  "Offline maps" moved
                 // into the basemap menu — iOS's placement, and the one where the

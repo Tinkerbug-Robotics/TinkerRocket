@@ -812,6 +812,7 @@ public class DeviceSession(
                     ocBoardRev = msg.msg.ocBoardRev ?: cur.ocBoardRev,
                     fcGnss = if (gnss != null) gnss.ifEmpty { null } else cur.fcGnss,
                 )
+                recordFlightComputerIdentity()
             }
             is TelemetryCharMessage.ImuOrient -> onImuOrient(msg.msg)
             is TelemetryCharMessage.GuidTarget -> {
@@ -1007,8 +1008,34 @@ public class DeviceSession(
                 networkID = next.networkId,
                 rocketID = next.rocketId,
                 pusher = this,
+                firmware = msg.firmwareVersion,
             )
         }
+        // An fc_identity that beat this readback had no record to land in.
+        if (fcIdentityAwaitingRegistry) recordFlightComputerIdentity()
+    }
+
+    /** Set while an fc_identity has arrived before the config_identity that names this board's record. */
+    private var fcIdentityAwaitingRegistry = false
+
+    /**
+     * #1676: keep the registry's firmware/board copy current, so a section for
+     * this rocket heard later through a base station can still name them (iOS
+     * `recordFlightComputerIdentity`).
+     */
+    private fun recordFlightComputerIdentity() {
+        val id = _identity.value
+        if (id.unitId.isEmpty()) {
+            fcIdentityAwaitingRegistry = true
+            return
+        }
+        fcIdentityAwaitingRegistry = false
+        knownDevices?.deviceDidReportFlightComputer(
+            unitID = id.unitId,
+            fcFirmware = id.fcFirmwareVersion,
+            fcBoard = id.fcBoardRev,
+            ocBoard = id.ocBoardRev,
+        )
     }
 
     private fun onImuOrient(msg: ImuOrientMsg) {

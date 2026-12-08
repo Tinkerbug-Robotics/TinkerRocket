@@ -58,6 +58,8 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FirmwareStamp
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.RocketSubject
@@ -132,6 +134,12 @@ internal fun FleetDashboardContent(
             UnitsBar(layout.scoped, foreground, focus, hidden, fleet, voiceKey)
         }
         foreground?.let { BaseStationStrip(it, focus) }
+        // #1676 item 5: the units on the dashboard run different commits.
+        // Relayed rockets' versions are from their last Bluetooth link.
+        val records by fleet.knownDevices.devices.collectAsState()
+        FirmwareStamp.mismatchLine(
+            FirmwareStamp.units(foreground, FleetDashboard.displayed(layout.scoped, hidden), records),
+        )?.let { FirmwareMismatchRow(it) }
 
         for (section in layout.sections) {
             key(section.subject.id) {
@@ -450,6 +458,12 @@ private fun DeviceSection(
             collapsible = collapsible,
             collapsed = isCollapsed,
             onToggle = { collapsed = !collapsed },
+            // A direct link's board and firmware are on its own cards.
+            identityLine = if (section is DashboardSection.FocusedRelay) {
+                registryIdentityLine(section.subject, knownDevices, now)
+            } else {
+                null
+            },
             speaks = speaks,
         )
     }
@@ -477,6 +491,8 @@ private fun RocketSectionHeader(
     collapsed: Boolean,
     onToggle: () -> Unit,
     onFollow: (() -> Unit)? = null,
+    /** Board + firmware from the registry (relayed rockets, #1676 item 5). */
+    identityLine: String? = null,
     /** The voice callouts follow this rocket. */
     speaks: Boolean = false,
 ) {
@@ -511,6 +527,13 @@ private fun RocketSectionHeader(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            identityLine?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             FleetDashboard.duplicateIdWarning(subject, nowMs)?.let { warning ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -576,6 +599,37 @@ private fun RegistryCalibrationLine(
     }
 }
 
+/**
+ * #1676 item 5: a relayed rocket's board and firmware, from what it said over
+ * Bluetooth last time (the LoRa link carries neither), marked as such.
+ */
+@Composable
+private fun registryIdentityLine(
+    subject: RocketSubject,
+    knownDevices: KnownDeviceStore,
+    nowMs: Long,
+): String? {
+    val records by knownDevices.devices.collectAsState()
+    return FirmwareStamp.record(subject, records)?.let { FirmwareStamp.identityLine(it, nowMs) }
+}
+
+/**
+ * The dashboard's units are on different commits (iOS `FirmwareMismatchRow`):
+ * one orange line under the base-station strip.
+ */
+@Composable
+private fun FirmwareMismatchRow(text: String) {
+    val warn = TrTheme.colors.statusWarn
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(Icons.Filled.Warning, null, tint = warn, modifier = Modifier.size(14.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = warn)
+    }
+}
+
 /** One line while a section is collapsed: state · altitude · rate · battery. */
 @Composable
 private fun CollapsedRocketSummary(telemetry: TelemetryData, modifier: Modifier = Modifier) {
@@ -633,6 +687,7 @@ private fun RelayRocketSection(
         collapsed = isCollapsed,
         onToggle = { collapsed = !collapsed },
         onFollow = followTarget?.let { bs -> { bs.session.setFocusRocket(section.remote.rocketId) } },
+        identityLine = registryIdentityLine(subject, fleet.knownDevices, now),
         speaks = speaks,
     )
     if (isCollapsed) {
