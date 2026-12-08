@@ -93,6 +93,14 @@ public class FakeFirmware(
     public var configIdentityJson: String? = DEFAULT_IDENTITY_JSON
     public var fcIdentityJson: String? = null
 
+    /**
+     * A base station's transmit slots (#1676): reported as `lts` in the
+     * config readback and set by cmd 82, which answers with a fresh readback,
+     * as the base station's firmware does. null (the default) = firmware that
+     * predates the setting: no `lts`, and cmd 82 is ignored.
+     */
+    public var txSlots: Boolean? = null
+
     /** OC pushes the guid_target echo in the connect-time readback (#435). */
     public var pushEchoWithConfig: Boolean = true
 
@@ -452,11 +460,18 @@ public class FakeFirmware(
 
     // ── Command handling ─────────────────────────────────────────────────
 
+    /** [configJson] with `lts` added when this firmware reports [txSlots]. */
+    private fun configWithSlots(): String? {
+        val json = configJson ?: return null
+        val slots = txSlots ?: return json
+        return json.trimEnd().removeSuffix("}") + ",\"lts\":$slots}"
+    }
+
     private fun handleCommand(cmd: Int, payload: ByteArray) {
         when (cmd) {
             BleCommandId.REQUEST_CONFIG -> scope.launch {
                 if (configReplyDelayMs > 0) delay(configReplyDelayMs)
-                configJson?.let { emitTelemetryJson(it) }
+                configWithSlots()?.let { emitTelemetryJson(it) }
                 configPyroJson?.let { emitTelemetryJson(it) }
                 configPyroLimJson?.let { emitTelemetryJson(it) }
                 configIdentityJson?.let { emitTelemetryJson(it) }
@@ -475,6 +490,26 @@ public class FakeFirmware(
 
             BleCommandId.SET_FOCUS_ROCKET_BS ->
                 focusPins += (payload.firstOrNull()?.toInt()?.and(0xFF) ?: 0)
+
+            // The base station saves the link mode ("hopdis"), so every later
+            // readback reports it. Without this, the next readback (cmd 82's,
+            // for one) put a fixed-channel picker back to hopping.
+            BleCommandId.HOP_DISABLE_BS -> if (payload.isNotEmpty()) {
+                val disabled = payload[0].toInt() != 0
+                configJson = configJson?.replace(
+                    Regex("\"lhd\":(true|false)"), "\"lhd\":$disabled",
+                )
+            }
+
+            // The base station saves it and sends its current config
+            // (setTxSlotsEnabled + sendCurrentConfig).
+            BleCommandId.SET_TX_SLOTS_BS -> if (txSlots != null && payload.isNotEmpty()) {
+                txSlots = payload[0].toInt() != 0
+                scope.launch {
+                    configWithSlots()?.let { emitTelemetryJson(it) }
+                    configIdentityJson?.let { emitTelemetryJson(it) }
+                }
+            }
 
             BleCommandId.MAG_CAL_START_OC -> scope.launch {
                 for (frame in magCalLadder) {

@@ -203,6 +203,20 @@ public object BleCommandId {
     public const val ANTENNA_OFFSET: Int = 81
 
     /**
+     * Base station only (BLE_BS_CMD_SET_TX_SLOTS): transmit slots on or off,
+     * `[on u8]`. 1 = the base station runs slots, placing each rocket's
+     * frames in its own third of the 500 ms period (slot (rid - 1) % 3 unless
+     * taken) and telling each rocket where to put them; 0 = it stops and
+     * releases every rocket to free-running. Desired-state, never a toggle.
+     * It saves the setting and answers with a config readback whose `lts`
+     * confirms it. Rockets refuse a slot while hopping, so slots apply only on
+     * a fixed channel at SF8. Firmware that predates it reports no `lts` and
+     * is never sent it ([DeviceSession.sendLoraTxSlots]). Not 70: that is
+     * OTA_BEGIN. #1676 item 7; iOS `sendLoRaTxSlots`.
+     */
+    public const val SET_TX_SLOTS_BS: Int = 82
+
+    /**
      * The gnss-sdr-dev board's IMU mounting: SdrAlignCmdData 2 B, `[op u8]
      * [id u8]` ([SdrAlignCommand]: 1 save, 2 clear, 3 restart, 4 report; the
      * app's id). The flight computer sends it to the board until the board
