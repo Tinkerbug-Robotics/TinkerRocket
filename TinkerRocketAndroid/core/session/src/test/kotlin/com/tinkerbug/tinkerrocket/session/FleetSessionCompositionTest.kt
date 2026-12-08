@@ -283,4 +283,51 @@ class FleetSessionCompositionTest {
         // And the registry got it exactly once (through the fleet).
         assertEquals("REALLY-A-BS", c.fleet.knownDevices.device("u-9")?.name)
     }
+
+    // ── #1676 item 2: the free radio ID counts rockets the fleet hears ─────
+
+    @Test
+    fun rocketIdsInUse_includesRocketsHeardOnlyThroughTheBaseStation() = runTest {
+        val c = composed()
+        c.fleet.knownDevices.deviceDidReportIdentity("aaa", "Booster", BleDeviceType.ROCKET, 7, 1, null)
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"bs01","un":"Ground","nid":7,"dt":"B"}"""
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        // A rocket with no registry record, heard only over LoRa.
+        c.transports.created.last().emitTelemetryJson("""{"rid":3,"run":"Stranger","st":"READY"}""")
+        runCurrent()
+
+        val taken = c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "new")
+        assertEquals(setOf(1, 3), taken, "a rocket with no record still holds the ID it transmits under")
+        assertEquals(2, KnownDeviceStore.provisioningRocketID(reported = 1, taken = taken))
+        assertTrue(
+            c.fleet.rocketIdsInUse(networkId = 8, excludingUnitId = "new").isEmpty(),
+            "another network's IDs are free",
+        )
+    }
+
+    @Test
+    fun rocketIdsInUse_theBoardBeingSetUp_isNotSomeoneElse() = runTest {
+        val c = composed()
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"bs01","un":"Ground","nid":7,"dt":"B"}"""
+        connectBs(c, id = "bs:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        val bsFw = c.transports.created.last()
+        // The new board, on the air as rocket 3 and connected directly too.
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"new","un":"Fresh","nid":7,"rid":3,"dt":"R"}"""
+        connectBs(c, id = "r:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        bsFw.emitTelemetryJson("""{"rid":3,"run":"Fresh","st":"READY"}""")
+        runCurrent()
+
+        assertTrue(c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "new").isEmpty())
+        assertEquals(setOf(3), c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "other"))
+        assertEquals(3, KnownDeviceStore.provisioningRocketID(reported = 3, taken = emptySet()))
+    }
 }

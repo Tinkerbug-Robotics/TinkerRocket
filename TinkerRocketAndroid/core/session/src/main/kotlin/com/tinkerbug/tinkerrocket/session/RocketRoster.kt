@@ -78,6 +78,25 @@ public object RocketRoster {
         return subjects
     }
 
+    /**
+     * Rocket IDs the rockets the fleet hears right now hold on [networkId]
+     * (the fleet half of iOS `BLEFleet.rocketIDsInUse`): a rocket heard only
+     * through a base station has no registry record, but it still holds the
+     * ID it transmits under. The board being set up ([excludingUnitId]), heard
+     * directly and merged with its own relay under the same key, is not
+     * "someone else".
+     */
+    public fun rocketIdsHeard(
+        subjects: List<RocketSubject>,
+        networkId: Int,
+        excludingUnitId: String,
+    ): Set<Int> = subjects.mapNotNull { subject ->
+        val key = subject.key ?: return@mapNotNull null
+        if (key.networkId != networkId) return@mapNotNull null
+        if (subject.direct?.session?.identity?.value?.unitId == excludingUnitId) return@mapNotNull null
+        key.rocketId
+    }.toSet()
+
     private fun resolveName(
         key: RocketKey,
         direct: FleetDevice<DeviceSession>?,
@@ -88,6 +107,16 @@ public object RocketRoster {
         return "Rocket ${key.rocketId}"
     }
 }
+
+/**
+ * Rocket IDs taken on [networkId] by anything but [excludingUnitId] (iOS
+ * `BLEFleet.rocketIDsInUse(networkID:excludingUnitID:)`): the registry's
+ * records plus every rocket the fleet hears right now. The setup dialog
+ * pre-fills a free ID from it (#1676).
+ */
+public fun FleetManager<DeviceSession>.rocketIdsInUse(networkId: Int, excludingUnitId: String): Set<Int> =
+    knownDevices.rocketIDsInUse(networkId, excludingUnitId) +
+        RocketRoster.rocketIdsHeard(RocketRoster.build(devices.value.values), networkId, excludingUnitId)
 
 /** One base station currently relaying a rocket. */
 public data class RelayPath(

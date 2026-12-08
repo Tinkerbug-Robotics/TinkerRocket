@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.rocketIdsInUse
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -151,11 +152,23 @@ class MainActivity : ComponentActivity() {
                         provisioningIdentity.unitId != provisioningDismissedFor &&
                         !container.knownDevices.isProvisioned(provisioningIdentity.unitId)
                     if (needsProvisioning && activeDevice != null) {
+                        // #1676: the network the board will be on once saved
+                        // (the app's, which Save pushes, else its own), and the
+                        // IDs other boards hold there: the registry's and every
+                        // rocket the fleet hears. Keep the board's own ID only
+                        // while nobody else holds it; two rockets under one ID
+                        // interleave on the base station and block each
+                        // other's pyro commands.
+                        val targetNetworkId =
+                            if (appNetworkId > 0) appNetworkId else provisioningIdentity.networkId
+                        val takenRocketIds = fleet.rocketIdsInUse(targetNetworkId, provisioningIdentity.unitId)
                         DeviceProvisioningDialog(
                             unitId = provisioningIdentity.unitId,
                             initialName = provisioningIdentity.unitName
                                 .ifEmpty { activeDevice.advertisedName },
-                            initialRocketId = provisioningIdentity.rocketId ?: 1,
+                            initialRocketId = com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+                                .provisioningRocketID(provisioningIdentity.rocketId, takenRocketIds),
+                            takenRocketIds = takenRocketIds,
                             isBaseStation = activeDevice.session.isBaseStation,
                             appNetworkId = appNetworkId,
                             store = container.knownDevices,
