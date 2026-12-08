@@ -701,9 +701,10 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   `TR_GNSSReceiverMosaic_Serial/MosaicMultiband.h`). The harness and the image take their settings from the same
   `mosaicMbFlight` (the measured model, the profile's Doppler floors on the anchors) and the gyro's wind-up from the
   same `mbWindupFromGyro`, and the `--rr-mb-*` options below change them for an experiment. Each band's lag stays 0:
-  on the 10/24 Goblin boost (7.5 g) the bands lagged their anchors by 0.3-1.7 ms (GPS L2C/L5, Galileo E5b/E6, BeiDou
-  B2a) and 4.8-14 ms (Galileo E5a, BeiDou B1C/B3I); the screen's allowance takes those, and gating the lagging bands
-  out (`--rr-mb-model` with their lags) gave back half of what the combination gained on that boost. The filter
+  through the 10/24 Goblin boost (7.5 g) and the 11/21 Rolly Polly V boost (13 g peak) every band read within about
+  1 ms of its anchor, which the screen's and the common-offset monitor's allowance (3 ms times |a|) takes; replayed
+  here, neither boost tripped the monitor (#1793; the 4.8-14 ms an earlier fit gave Galileo E5a and BeiDou B1C/B3I
+  did not hold, and the header's `mosaicMbFlight` comment says what likely made it). The filter
   fuses one Doppler row a satellite from its L1-band signal (GPS L1 C/A, Galileo E1, BeiDou B1I); the mosaic also
   tracks GPS L2C and L5, Galileo E6, E5a and E5b, BeiDou B1C, B2a and B3I, and a Detailed log's MeasEpoch (the R
   lines, byte for byte) carries them all. With `--rr-multiband 1` the feed builds each epoch with
