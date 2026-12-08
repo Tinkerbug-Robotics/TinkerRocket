@@ -49,6 +49,7 @@ class DeviceSessionTest {
         fixLookup: ((RocketKey) -> LastValidRocketFix?)? = null,
         knownDevices: KnownDeviceStore? = null,
         ionosphere: IonosphereSource? = null,
+        isFlown: ((RocketKey) -> Boolean)? = null,
         configure: FakeFirmware.() -> Unit = {},
     ): Harness {
         val fw = FakeFirmware(backgroundScope).apply(configure)
@@ -64,6 +65,7 @@ class DeviceSessionTest {
             onRocketFix = onRocketFix,
             fixLookup = fixLookup,
             ionosphere = ionosphere,
+            isFlown = isFlown,
         )
         focusSeed?.let { session.seedFocusRocket(it) }
         session.start()
@@ -814,6 +816,49 @@ class DeviceSessionTest {
         h.fw.emitTelemetry(state = "READY", sourceRocketId = 3)
         runCurrent()
         assertEquals(3, h.session.focusRocketId.value)
+    }
+
+    /** The fleet's flown latch as the app wires it: every frame through [FleetManager.countsAsFlown]. */
+    private class FlownLatch {
+        val flown = mutableSetOf<RocketKey>()
+        fun note(t: TelemetryData, key: RocketKey): LastValidRocketFix? {
+            if (FleetManager.countsAsFlown(t)) flown += key
+            return null
+        }
+    }
+
+    @Test
+    fun focusPin_staysOnARocketThatHasFlown_whenItGoesQuiet() = runTest {
+        // #1676 (iOS testHeal_leavesAPinnedRocketThatHasFlownAlone).
+        val latch = FlownLatch()
+        val h = startedSession(
+            type = BleDeviceType.BASE_STATION,
+            onRocketFix = latch::note,
+            isFlown = { it in latch.flown },
+        ) { configIdentityJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"st":"INFLIGHT","fs":1,"rid":1,"run":"Booster"}""")   // auto-latch 1
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 2)
+        runCurrent()
+        assertEquals(1, h.session.focusRocketId.value)
+        assertEquals(setOf(RocketKey(0, 1)), latch.flown, "the pad rocket has not flown")
+
+        // Rocket 1 lands out of range; rocket 2 is relayed from the pad every
+        // 5 s for a minute: well past the grace window and the 15 s staleness
+        // that heal a rocket that never flew.
+        repeat(12) {
+            advanceTimeBy(5_000)
+            h.fw.emitTelemetry(state = "READY", sourceRocketId = 2)
+            runCurrent()
+        }
+        assertEquals(1, h.session.focusRocketId.value, "the rocket being recovered keeps the screen")
+        assertEquals("INFLIGHT", h.session.telemetry.value.state, "the pad rocket's frames do not take over the mirror")
+        assertEquals(listOf(1), h.fw.focusPins, "no heal → no second cmd 45")
+
+        // Follow still moves it on purpose.
+        h.session.setFocusRocket(2)
+        runCurrent()
+        assertEquals(2, h.session.focusRocketId.value)
     }
 
     // ── Identity readback hand-off (#1041) ───────────────────────────────

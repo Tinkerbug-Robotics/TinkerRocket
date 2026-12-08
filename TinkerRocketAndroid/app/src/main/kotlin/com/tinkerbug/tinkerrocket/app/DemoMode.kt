@@ -48,9 +48,10 @@ fun buildDemoFleet(context: android.content.Context, scope: CoroutineScope): Fle
                 onAutoFocus = { rid -> fleet.noteAutoFocus(deviceId, rid) },
                 onUserFocus = { rid -> fleet.recordFocus(deviceId, rid) },
                 onIdentity = { msg, pusher -> fleet.onIdentityReadback(deviceId, msg, pusher) },
-                onRocketFix = fleet::recordRocketFix,
+                onRocketFix = fleet::noteRocketFrame,
                 fixLookup = fleet::lastValidRocketFix,
                 hiddenRockets = { fleet.hiddenRocketKeys.value },
+                isFlown = fleet::isFlown,
             )
             seedFocusRocket?.let { session.seedFocusRocket(it) }
             session.start()
@@ -133,10 +134,7 @@ private suspend fun runVirtualRocket(fw: FakeFirmware) {
                     """"h":$health,"nsat":9,"vol":8.20,"soc":87.0,"palt":0.2,""" +
                     """"lat":34.6572,"lon":-118.2015}""",
             )
-            fw.emitTelemetryJson(
-                """{"rid":2,"run":"Pad Rocket","st":"READY","fs":16,"ps":2,""" +
-                    """"h":$health,"nsat":8,"vol":8.31,"palt":0.4}""",
-            )
+            emitPadRockets(fw)
             delay(1000)
         }
 
@@ -147,13 +145,8 @@ private suspend fun runVirtualRocket(fw: FakeFirmware) {
                 break
             }
             fw.emitTelemetryJson(VirtualFlightScript.frameJson(tick))
-            // Second relayed rocket sits READY on the pad (1 Hz).
-            if (tick % 5 == 0) {
-                fw.emitTelemetryJson(
-                    """{"rid":2,"run":"Pad Rocket","st":"READY","fs":16,"ps":2,""" +
-                        """"h":$health,"nsat":8,"vol":8.31,"palt":0.4}""",
-                )
-            }
+            // The other two relayed rockets sit READY on the pad (1 Hz).
+            if (tick % 5 == 0) emitPadRockets(fw)
             delay(VirtualFlightScript.TICK_MS)
         }
         // Flight over or aborted: back to the READY idle above.  The sim
@@ -167,6 +160,26 @@ private suspend fun runVirtualRocket(fw: FakeFirmware) {
             )
         }
     }
+}
+
+/**
+ * The two rockets that stay on the pad, each with a fix so the map can show a
+ * pin per rocket: Pad Rocket about 50 m north-east of the Booster, Dart about
+ * 80 m south-west.  The same frames as iOS `VirtualRocket.padRocketJSON` /
+ * `thirdRocketJSON` (#1676: three rockets, one base station, on both demos).
+ */
+private fun emitPadRockets(fw: FakeFirmware) {
+    val health = VirtualFlightScript.HEALTH
+    fw.emitTelemetryJson(
+        """{"rid":2,"run":"Pad Rocket","st":"READY","fs":16,"ps":2,""" +
+            """"h":$health,"nsat":8,"vol":8.31,"palt":0.4,""" +
+            """"lat":34.657500,"lon":-118.201100}""",
+    )
+    fw.emitTelemetryJson(
+        """{"rid":3,"run":"Dart","st":"READY","fs":16,"ps":2,""" +
+            """"h":$health,"nsat":10,"vol":7.95,"palt":0.3,""" +
+            """"lat":34.656700,"lon":-118.202200}""",
+    )
 }
 
 private class EphemeralStorage : KnownDeviceStorage {

@@ -192,6 +192,7 @@ fun DashboardScreen(
                 syncer = syncer,
                 phoneLocation = phoneLocation,
                 profileStore = profileStore,
+                knownDevices = fleet.knownDevices,
                 container = container,
                 onTool = { t -> if (t == null) onTool(null) else onToolFor(t, d.deviceId) },
                 onOpenSettings = onOpenSettings,
@@ -216,6 +217,8 @@ private fun DeviceDashboardContent(
     syncer: com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer?,
     phoneLocation: PhoneLocationManager?,
     profileStore: com.tinkerbug.tinkerrocket.session.RocketProfileStore?,
+    /** My Devices: on a relay, names the followed board whose settings the pyro tiles show (#1676). */
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
     container: AppContainer?,
     onTool: (String?) -> Unit,
     onOpenSettings: () -> Unit,
@@ -771,12 +774,35 @@ private fun DeviceDashboardContent(
             // which renders "Disabled" until the cmd-20 burst lands (~1 s).
             //
             // On a relay there is no cmd-20 readback to wait for — the config
-            // never arrives over LoRa — so the ACTIVE PROFILE stands in, which
-            // is what iOS's configProvider does on this branch. It describes
-            // what the app believes it pushed, not what the rocket echoed, and
-            // that distinction is why the card is labelled "(via LoRa)".
-            val profile = if (PyroCardPolicy.configSource(relay) ==
-                PyroCardPolicy.ConfigSource.ACTIVE_PROFILE) profileStore?.activeProfile else null
+            // never arrives over LoRa — so the FOLLOWED board's own settings
+            // stand in (#1676, iOS configProvider): (network, rocket ID) → its
+            // My Devices record → the settings bound to that board. Never the
+            // active profile: that is whichever board was last on Bluetooth,
+            // with three rockets on one base station usually another one.
+            // Unbound (never on a direct link): the tiles say so. The settings
+            // describe what the app believes it pushed, not what the rocket
+            // echoed, which is why the card is labelled "(via LoRa)".
+            val profile = if (relay && profileStore != null && knownDevices != null) {
+                // Collected so the tiles follow a focus switch, a My Devices
+                // change and a settings edit.
+                val remotes by session.remoteRockets.collectAsState()
+                val registry by knownDevices.devices.collectAsState()
+                val sets by profileStore.profiles.collectAsState()
+                val boardMap by profileStore.rocketOfBoardMap.collectAsState()
+                remember(focusRocketId, identity.networkId, remotes, registry, sets, boardMap) {
+                    focusRocketId?.let { rid ->
+                        profileStore.profileFor(
+                            networkId = identity.networkId ?: 0,
+                            rocketId = rid,
+                            name = remotes.firstOrNull { it.rocketId == rid }?.unitName,
+                            knownDevices = knownDevices,
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+            val settingsKnown = !relay || profile != null
             fun channelConfig(ch: Int): Triple<Boolean, Int, Float> {
                 profile?.let { p ->
                     return when (ch) {
@@ -827,7 +853,7 @@ private fun DeviceDashboardContent(
                 val (enabled, mode, value) = channelConfig(ch)
                 PyroTile(
                     ch = ch,
-                    text = if (enabled) triggerText(mode, value) else "Disabled",
+                    text = PyroCardPolicy.tileText(relay, settingsKnown, enabled) { triggerText(mode, value) },
                     fired = fired,
                     continuity = continuity,
                     // Always revealed on a relay: `armed` is unavailable there,
@@ -880,7 +906,8 @@ private fun DeviceDashboardContent(
                     // #1231: one quiet line, only when the tiles are NOT
                     // showing what the flight computer will fire on — or it
                     // holds nothing at all.  iOS PyroChannelsView twin.
-                    PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn)?.let { note ->
+                    (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn)
+                        ?: PyroCardPolicy.unboundNote(relay, settingsKnown))?.let { note ->
                         Text(
                             note,
                             style = MaterialTheme.typography.labelSmall,

@@ -112,7 +112,8 @@ public class DeviceSession(
      * synchronously for EVERY relayed rocket packet and for direct-rocket
      * packets, so the fleet can latch the last VALID GPS fix per (nid, rid).
      * Returns the latched fix (null when the packet carried no valid fix and
-     * nothing was latched before).  Wire to [FleetManager.recordRocketFix].
+     * nothing was latched before).  Wire to [FleetManager.noteRocketFrame],
+     * which also latches the flown set (#1676) off the same frames.
      */
     private val onRocketFix: ((TelemetryData, RocketKey) -> LastValidRocketFix?)? = null,
     /**
@@ -147,6 +148,12 @@ public class DeviceSession(
      * ([VoiceRocketPolicy]). Wire to [FleetManager.hiddenRocketKeys].
      */
     private val hiddenRockets: (() -> Set<RocketKey>)? = null,
+    /**
+     * #1676: has this rocket been seen flying this app session (iOS
+     * `fleet?.flownRockets`)? The focus heal leaves a pinned rocket that has
+     * flown alone. Wire to [FleetManager.isFlown]; null = none has.
+     */
+    private val isFlown: ((RocketKey) -> Boolean)? = null,
     /**
      * The phone's broadcast ionosphere (iOS `IonosphereStore.shared`): sent
      * to the rocket on this link as command 84 when its 0xD0 status shows an
@@ -1459,13 +1466,19 @@ public class DeviceSession(
      * not transmitted yet from losing focus to whoever speaks first; (b) stops
      * a stale roster entry from propping up a pin for a rocket that has been
      * off the air for minutes. iOS BLEDevice's relayed-frame branch verbatim.
+     *
+     * #1676: and never off a rocket that has flown. A flown rocket going quiet
+     * is a rocket on the ground out of range: the one the operator is walking
+     * to. Its section keeps the screen (lost, last fix) rather than handing it
+     * to a rocket still on the pad; Follow moves it on purpose.
      */
     private fun shouldHealFocusPin(heardRid: Int, now: Long): Boolean {
         val pinned = _focusRocketId.value ?: return false
         if (pinned == heardRid) return false
         if (now < (focusPinGraceUntilMs ?: Long.MIN_VALUE)) return false
-        val lastSeen = remoteMap[pinned]?.lastSeenMs ?: return true
-        return now - lastSeen >= FOCUS_PIN_STALE_AFTER_MS
+        val lastSeen = remoteMap[pinned]?.lastSeenMs
+        if (lastSeen != null && now - lastSeen < FOCUS_PIN_STALE_AFTER_MS) return false
+        return isFlown?.invoke(RocketKey(_identity.value.networkId ?: 0, pinned)) != true
     }
 
     // ─────────────────────────────────────────────────────────────────────

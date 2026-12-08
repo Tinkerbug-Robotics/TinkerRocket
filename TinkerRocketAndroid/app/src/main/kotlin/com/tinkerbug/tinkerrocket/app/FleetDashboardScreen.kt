@@ -94,6 +94,7 @@ internal fun FleetDashboardContent(
         .collectAsState(initial = RocketRoster.build(devices.values))
     val foregroundId by fleet.foregroundBSID.collectAsState()
     val hidden by fleet.hiddenRocketKeys.collectAsState()
+    val flown by fleet.flownRockets.collectAsState()
     val stations = FleetDashboard.baseStations(devices.values)
     val foreground = FleetDashboard.foregroundBaseStation(devices.values, foregroundId)
     val focus = foreground?.session?.focusRocketId?.collectAsState()?.value
@@ -150,9 +151,14 @@ internal fun FleetDashboardContent(
                         device = section.baseStation,
                         collapsible = layout.collapsible,
                         // Solo, the strip says which rocket the radio follows —
-                        // unless the header has something the strip cannot say.
+                        // unless the header has something the strip cannot say
+                        // (a shared rocket ID, or a flown rocket gone quiet).
                         showHeaderWhenSolo = { now ->
-                            FleetDashboard.needsHeaderWhenSolo(section.subject, now)
+                            FleetDashboard.needsHeaderWhenSolo(
+                                section.subject,
+                                flown = section.subject.key?.let { it in flown } == true,
+                                nowMs = now,
+                            )
                         },
                         deviceContent = deviceContent,
                         knownDevices = fleet.knownDevices,

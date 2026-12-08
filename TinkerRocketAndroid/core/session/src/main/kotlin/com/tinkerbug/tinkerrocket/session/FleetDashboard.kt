@@ -161,12 +161,15 @@ public object FleetDashboard {
 
     /**
      * Whether a section that hides its header when it is the only one on
-     * screen must show it anyway: the duplicate-ID warning has nowhere else
-     * to go.  (iOS also shows it for a flown rocket gone quiet; Android has
-     * no flown latch yet — parity ledger.)
+     * screen must show it anyway, because it says something the base
+     * station's strip cannot: the duplicate-ID warning, or (#1676) a rocket
+     * that has flown ([flown], [FleetManager.flownRockets]) and is now lost,
+     * the rocket being recovered. iOS `RocketSectionHeader.needsHeaderWhenSolo`.
      */
-    public fun needsHeaderWhenSolo(subject: RocketSubject, nowMs: Long): Boolean =
-        duplicateIdWarning(subject, nowMs) != null
+    public fun needsHeaderWhenSolo(subject: RocketSubject, flown: Boolean, nowMs: Long): Boolean {
+        if (duplicateIdWarning(subject, nowMs) != null) return true
+        return flown && subject.freshness(nowMs) is RocketFreshness.Lost
+    }
 
     /**
      * iOS `StaleTelemetryAdvisoryRow`: one quiet line under the state banner

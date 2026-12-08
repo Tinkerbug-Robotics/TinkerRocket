@@ -83,14 +83,48 @@ public object PyroCardPolicy {
      * Where the per-channel trigger config comes from.
      *
      * A relay never receives the cmd-20 readback — config does not travel over
-     * LoRa — so the active profile stands in, exactly as iOS's `configProvider`
-     * does on that branch. It describes what the app believes it pushed rather
-     * than what the rocket echoed, which is why the card says "(via LoRa)".
+     * LoRa — so the followed board's own settings stand in, exactly as iOS's
+     * `configProvider` does on that branch: (network, rocket ID) → its My
+     * Devices record → the settings bound to that board, in the rocket it
+     * flies in (#1676, `RocketProfileStore.profileFor`). Never the active
+     * profile, which belongs to whichever board was last on Bluetooth, with
+     * three rockets on one base station usually another one. It describes
+     * what the app believes it pushed rather than what the rocket echoed,
+     * which is why the card says "(via LoRa)".
      */
-    public enum class ConfigSource { ROCKET_READBACK, ACTIVE_PROFILE }
+    public enum class ConfigSource { ROCKET_READBACK, BOUND_PROFILE }
 
     public fun configSource(isBaseStation: Boolean): ConfigSource =
-        if (isBaseStation) ConfigSource.ACTIVE_PROFILE else ConfigSource.ROCKET_READBACK
+        if (isBaseStation) ConfigSource.BOUND_PROFILE else ConfigSource.ROCKET_READBACK
+
+    /**
+     * #1676: the line under a relay's tiles when the followed board has no
+     * bound settings (never on a direct link, so no My Devices record to
+     * name them). iOS `PyroChannelsView.unboundRelayPyroNote`. The stand-back
+     * continuity test and test fire still work: they need no settings.
+     */
+    public const val UNBOUND_RELAY_NOTE: String =
+        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them."
+
+    /** The relay note, or null: only on a relay, only with no bound settings. */
+    public fun unboundNote(isBaseStation: Boolean, settingsKnown: Boolean): String? =
+        if (isBaseStation && !settingsKnown) UNBOUND_RELAY_NOTE else null
+
+    /**
+     * A tile's trigger line: "Trigger unknown" on a relay with no bound
+     * settings (not "Disabled", which would claim a reading), else the
+     * channel's trigger or "Disabled". iOS `pyroTileForChannel`.
+     */
+    public fun tileText(
+        isBaseStation: Boolean,
+        settingsKnown: Boolean,
+        enabled: Boolean,
+        trigger: () -> String,
+    ): String = when {
+        isBaseStation && !settingsKnown -> "Trigger unknown"
+        enabled -> trigger()
+        else -> "Disabled"
+    }
 
     /** Card title; the relay form says where the numbers came from. */
     public fun title(isBaseStation: Boolean, armed: Boolean): String = when {
@@ -104,7 +138,7 @@ public object PyroCardPolicy {
      * twin.  One quiet line, only when the tiles are NOT showing what the
      * flight computer will fire on, or it holds nothing at all.  null = the
      * tiles are the FC's own stored configuration, which needs no caption.
-     * Never on a relay: those tiles are the active profile by construction.
+     * Never on a relay: those tiles are the bound settings by construction.
      */
     public fun provenanceNote(
         isBaseStation: Boolean,

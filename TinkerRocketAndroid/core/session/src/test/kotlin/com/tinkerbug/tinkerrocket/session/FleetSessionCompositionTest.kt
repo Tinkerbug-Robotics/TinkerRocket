@@ -68,8 +68,9 @@ class FleetSessionCompositionTest {
                     onAutoFocus = { rid -> fleet.noteAutoFocus(deviceId, rid) },
                     onUserFocus = { rid -> fleet.recordFocus(deviceId, rid) },
                     onIdentity = { msg, pusher -> fleet.onIdentityReadback(deviceId, msg, pusher) },
-                    onRocketFix = fleet::recordRocketFix,
+                    onRocketFix = fleet::noteRocketFrame,
                     fixLookup = fleet::lastValidRocketFix,
+                    isFlown = fleet::isFlown,
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }
                 session.start()
@@ -155,6 +156,66 @@ class FleetSessionCompositionTest {
         fw.emitTelemetryJson("""{"st":"LANDED","rid":1}""")
         runCurrent()
         assertEquals(33.7, assertNotNull(session.lastValidRocketFix.value).latitude, 1e-9)
+    }
+
+    // ── #1676: the flown latch across a reconnect (the recovery walk) ──────
+
+    /**
+     * Rocket 1 (followed, first heard) sends [rocket1] while rocket 2 sits on
+     * the pad; then the link drops on the walk and the user connects again.
+     * For a minute the base station re-pushes rocket 1's last frame, marked
+     * stale (it has not heard it since), and relays the pad rocket live.
+     * Returns the new session.
+     */
+    private fun TestScope.recoveryWalk(c: Composed, rocket1: String): DeviceSession {
+        val bsIdentity = """{"type":"config_identity","uid":"b1","un":"Ground","nid":1,"dt":"B"}"""
+        c.transports.pendingIdentityJson = bsIdentity
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        val fw1 = c.transports.created.last()
+        fw1.emitTelemetryJson(rocket1)
+        fw1.emitTelemetryJson("""{"st":"READY","rid":2,"run":"Pad Rocket"}""")
+        runCurrent()
+        fw1.fireDisconnect()
+        runCurrent()
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        val fw2 = c.transports.created.last()
+        val rePush = rocket1.replaceFirst("{", "{\"ds\":1,")
+        repeat(12) {
+            advanceTimeBy(5_000)
+            fw2.emitTelemetryJson(rePush)
+            fw2.emitTelemetryJson("""{"st":"READY","rid":2,"run":"Pad Rocket"}""")
+            runCurrent()
+        }
+        val dev = assertNotNull(c.fleet.devices.value["bs:01"])
+        assertEquals(2, dev.generation, "a new session after the reconnect")
+        return dev.session
+    }
+
+    @Test
+    fun aRocketThatFlew_keepsTheScreenThroughAReconnect() = runTest {
+        // iOS testFlownLatch_survivesTheBaseStationBeingRebuilt + the heal skip.
+        val c = composed()
+        val session = recoveryWalk(
+            c,
+            """{"st":"INFLIGHT","rid":1,"run":"Booster","fs":1,"lat":33.7,"lon":-118.4,"nsat":8}""",
+        )
+        assertEquals(setOf(RocketKey(1, 1)), c.fleet.flownRockets.value)
+        assertEquals(1, session.focusRocketId.value, "the rocket being recovered keeps the screen")
+        assertEquals(1, c.fleet.focusFor("bs:01"))
+        assertEquals(33.7, assertNotNull(session.lastValidRocketFix.value).latitude, 1e-9, "with its last fix")
+    }
+
+    @Test
+    fun aRocketThatNeverFlew_stillHealsToTheOneOnTheAir() = runTest {
+        // The #1052 heal is unchanged for a rocket that has not flown.
+        val c = composed()
+        val session = recoveryWalk(c, """{"st":"READY","rid":1,"run":"Booster"}""")
+        assertTrue(c.fleet.flownRockets.value.isEmpty())
+        assertEquals(2, session.focusRocketId.value)
     }
 
     // ── #1040 / #1041: what the session decides reaches the fleet ─────────
