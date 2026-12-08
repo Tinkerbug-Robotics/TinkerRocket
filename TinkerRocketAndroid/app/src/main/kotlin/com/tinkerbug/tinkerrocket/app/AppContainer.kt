@@ -303,10 +303,11 @@ class AppContainer(app: Application) {
                     onIdentity = { msg, pusher -> fleetRef.onIdentityReadback(deviceId, msg, pusher) },   // #1041
                     onRocketFix = { t, key ->
                         landingLog.noteFrame(t, key)
-                        fleetRef.recordRocketFix(t, key)
+                        fleetRef.noteRocketFrame(t, key)   // #1676 flown latch + #140 fix
                     },
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },
+                    isFlown = fleetRef::isFlown,   // #1676: the heal spares a flown rocket
                     ionosphere = ionosphere,   // command 84 on each rocket link
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }

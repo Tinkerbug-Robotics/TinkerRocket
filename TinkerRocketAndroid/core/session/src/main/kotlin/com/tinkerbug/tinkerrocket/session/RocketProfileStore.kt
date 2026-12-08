@@ -274,6 +274,26 @@ public class RocketProfileStore(
         return newestSetFor(unitId)
     }
 
+    /**
+     * #1676: the settings of a board heard through a base station (iOS
+     * `profile(networkID:rocketID:name:knownDevices:)`): (network, rocket ID)
+     * names its My Devices record ([KnownDeviceStore.rocket], with the relayed
+     * [name] picking between two records that share the ID), and that
+     * record's unit ID names the bound settings ([profileBoundTo]), offline
+     * edits included. Null when the board has never been on a direct
+     * Bluetooth link (no record, so no unit ID) or has no settings: never the
+     * [activeProfile], which belongs to whichever board was connected last.
+     */
+    public fun profileFor(
+        networkId: Int,
+        rocketId: Int,
+        name: String?,
+        knownDevices: KnownDeviceStore,
+    ): RocketProfile? {
+        val record = knownDevices.rocket(networkId, rocketId, name) ?: return null
+        return profileBoundTo(record.unitID)
+    }
+
     /** The most recently updated set naming [unitId] in an existing rocket. */
     internal fun newestSetFor(unitId: String): RocketProfile? =
         _profiles.value.filter { it.lastUsedUnitID == unitId && it.rocketId?.let(::rocket) != null }

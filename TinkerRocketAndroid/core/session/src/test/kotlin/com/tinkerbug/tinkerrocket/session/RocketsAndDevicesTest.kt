@@ -337,6 +337,52 @@ class RocketStoreTest {
         assertNull(store.profileBoundTo(""))
     }
 
+    /** My Devices as a phone has it after a direct link to each board. */
+    private fun registry(vararg boards: Triple<String, String, Int>, nid: Int = 7): KnownDeviceStore =
+        KnownDeviceStore(InMemoryKnownStorage(), nowEpochMillis = { 0L }).apply {
+            boards.forEach { (unit, name, rid) ->
+                deviceDidReportIdentity(unit, name, BleDeviceType.ROCKET, nid, rid, pusher = null)
+            }
+        }
+
+    @Test
+    fun profileFor_aRelayedBoard_readsItsOwnSettings_neverTheActiveSet() {
+        // #1676 (iOS profile(networkID:rocketID:name:knownDevices:)).
+        val store = store()
+        val known = registry(Triple("boardB", "Booster", 1), Triple("boardD", "Dart", 3))
+        val bSet = assertNotNull(store.addBoard("boardB", store.addRocket("Booster").id))
+        val dSet = assertNotNull(store.addBoard("boardD", store.addRocket("Dart").id))
+        store.update(bSet.id) { it.copy(pyro1Enabled = true, pyro1TriggerValue = 150f) }
+        // Dart was the last board on Bluetooth: its set is the active one.
+        store.setActive(dSet.id)
+
+        val booster = assertNotNull(store.profileFor(7, 1, "Booster", known))
+        assertEquals(bSet.id, booster.id)
+        assertTrue(booster.pyro1Enabled)
+        assertEquals(150f, booster.pyro1TriggerValue)
+        assertEquals(dSet.id, store.profileFor(7, 3, null, known)?.id)
+        // Never on a direct link: no record, so no settings, not the active set.
+        assertNull(store.profileFor(7, 2, "Pad Rocket", known))
+        assertNull(store.profileFor(8, 1, "Booster", known), "rocket IDs are per network")
+    }
+
+    @Test
+    fun profileFor_aSharedRadioId_takesTheRelayedNameToPick() {
+        val store = store()
+        val known = registry(Triple("boardB", "Booster", 1), Triple("boardS", "Sustainer", 1))
+        assertNotNull(store.addBoard("boardB", store.addRocket("Booster").id))
+        val sSet = assertNotNull(store.addBoard("boardS", store.addRocket("Sustainer").id))
+        assertEquals(sSet.id, store.profileFor(7, 1, "Sustainer", known)?.id)
+        assertNull(store.profileFor(7, 1, null, known), "no name to go on: no guess")
+        assertNull(store.profileFor(7, 1, "", known))
+    }
+
+    @Test
+    fun profileFor_aRecordWithNoSettings_isUnbound() {
+        val store = store()
+        assertNull(store.profileFor(7, 1, "Booster", registry(Triple("boardB", "Booster", 1))))
+    }
+
     @Test
     fun rockets_sortByName_dedupe_rename_andUpdate() {
         val store = store()

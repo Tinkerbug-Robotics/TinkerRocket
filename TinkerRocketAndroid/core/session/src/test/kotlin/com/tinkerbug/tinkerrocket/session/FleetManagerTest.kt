@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -658,6 +659,55 @@ class FleetManagerTest {
             h.fleet.statusMessage.value,
             "status should surface the reason in the words the pill will show",
         )
+    }
+
+    // ------------------------------------------------- flown latch (#1676)
+
+    private fun frame(
+        state: String,
+        fs: Int = 0,
+        ds: TelemetryData.DataStatus = TelemetryData.DataStatus.LIVE,
+    ) = TelemetryData(state = state, flightStatusBits = fs, dataStatus = ds)
+
+    @Test
+    fun flownLatch_setByALiveInflightLandedOrLaunchFrame() = runTest {
+        // iOS testFlownLatch_setOnLiveInflightLandedOrLaunchFlag.
+        val h = fleetHarness()
+        val k = { rid: Int -> RocketKey(7, rid) }
+        h.fleet.noteFlightProgress(frame("READY"), k(1))
+        h.fleet.noteFlightProgress(frame("PRELAUNCH"), k(1))
+        assertTrue(h.fleet.flownRockets.value.isEmpty())
+        h.fleet.noteFlightProgress(frame("INFLIGHT"), k(1))
+        h.fleet.noteFlightProgress(frame("LANDED"), k(2))
+        h.fleet.noteFlightProgress(frame("PRELAUNCH", fs = 0x01), k(3))   // launch flag
+        assertEquals(setOf(k(1), k(2), k(3)), h.fleet.flownRockets.value)
+        // A latch: the rocket reset to READY after recovery still flew.
+        h.fleet.noteFlightProgress(frame("READY"), k(1))
+        assertTrue(h.fleet.isFlown(k(1)))
+        assertFalse(h.fleet.isFlown(RocketKey(8, 1)), "rocket IDs are per network")
+    }
+
+    @Test
+    fun flownLatch_ignoresStaleRepushesAndSimulatedFlights() = runTest {
+        // iOS testFlownLatch_ignoresStaleFramesAndSimulatedFlights.
+        val h = fleetHarness()
+        val key = RocketKey(7, 1)
+        h.fleet.noteFlightProgress(frame("INFLIGHT", ds = TelemetryData.DataStatus.STALE), key)
+        h.fleet.noteFlightProgress(frame("INFLIGHT", fs = 0x101), key)   // sim bit + launch
+        h.fleet.noteFlightProgress(frame("LANDED", fs = 0x108), key)
+        assertTrue(h.fleet.flownRockets.value.isEmpty())
+    }
+
+    @Test
+    fun noteRocketFrame_latchesTheFlightAndCachesTheFix() = runTest {
+        val h = fleetHarness()
+        val key = RocketKey(7, 1)
+        val fix = h.fleet.noteRocketFrame(
+            TelemetryData(state = "INFLIGHT", latitude = 33.7, longitude = -118.4, numSats = 8),
+            key,
+        )
+        assertEquals(33.7, assertNotNull(fix).latitude, 1e-9)
+        assertTrue(h.fleet.isFlown(key))
     }
 
     @Test
