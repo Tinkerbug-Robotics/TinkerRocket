@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -37,6 +39,8 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.LandingPredictor
 import com.tinkerbug.tinkerrocket.session.LandingPrediction
 import com.tinkerbug.tinkerrocket.session.LandingSnapshotSource
+import com.tinkerbug.tinkerrocket.session.RocketKey
+import com.tinkerbug.tinkerrocket.session.RocketMapPin
 import com.tinkerbug.tinkerrocket.session.SavedLanding
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
@@ -45,11 +49,13 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
+import org.maplibre.android.style.layers.PropertyFactory.circleSortKey
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.fillColor
@@ -98,6 +104,12 @@ fun MapScreen(
     savedLandings: List<SavedLanding> = emptyList(),
     /** Move the map here once (a Saved Landings row); stops following the rocket. */
     centerRequest: MapCenterRequest? = null,
+    /**
+     * #1676: one pin per rocket on the dashboard ([rememberRocketMapPins]),
+     * named, the followed one red. Null (no fleet, e.g. Saved Landings): the
+     * followed rocket's fix alone, unlabeled, as before.
+     */
+    rocketPins: List<RocketMapPin>? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     // Phone dot runs with the map (ref-counted manager).
@@ -121,6 +133,14 @@ fun MapScreen(
     // latched for another rocket must not be drawn as it (a direct rocket link
     // has one rocket and no focus, so it passes through).
     val fix = latchedFix?.takeIf { session?.isBaseStation != true || it.rocketId == focusRocketId }
+    val pins = rocketPins ?: fix?.let { f ->
+        listOf(
+            RocketMapPin(
+                key = RocketKey(0, 0), latitude = f.latitude, longitude = f.longitude,
+                title = "", numSats = f.numSats, fixEpochMillis = f.fixEpochMillis, focused = true,
+            ),
+        )
+    }.orEmpty()
     val prediction by (
         predictor?.prediction
             ?: kotlinx.coroutines.flow.MutableStateFlow<LandingPrediction?>(null)
@@ -142,6 +162,9 @@ fun MapScreen(
 
     // The map handle once ready; state so recomposition sees it.
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
+    // Bumped on every camera move, so the pin labels (Compose, placed through
+    // the map's projection) follow a pan or zoom.
+    var cameraTick by remember { mutableStateOf(0) }
 
     // #1615: MapLibre's setup runs in the view's own remember, since the view
     // is what needs it.  On its own it was a remember returning Unit (lint
@@ -163,6 +186,8 @@ fun MapScreen(
                         follow = false
                     }
                 }
+                map.addOnCameraMoveListener { cameraTick++ }
+                map.addOnCameraIdleListener { cameraTick++ }
                 mapRef = map
             }
         }
@@ -201,7 +226,8 @@ fun MapScreen(
             installSavedLandingLayers(style, savedLandings, tr)
             installPredictionLayers(style, prediction, tr)
             installPhoneDot(style, phoneFix, tr)
-            installRocketMarker(style, fix?.latitude, fix?.longitude, tr)
+            installRocketMarker(style, pins, tr)
+            cameraTick++
         }
     }
 
@@ -233,14 +259,18 @@ fun MapScreen(
             ?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(f.lon, f.lat)))
     }
 
-    // Marker + follow tracking on fix updates (diff-based: update the source,
-    // don't rebuild the style).
+    // Pins track the fixes (diff-based: update the source, don't rebuild the
+    // style).
+    LaunchedEffect(mapRef, pins) {
+        val style = mapRef?.style ?: return@LaunchedEffect
+        style.getSourceAs<GeoJsonSource>(ROCKET_SOURCE)?.setGeoJson(rocketPinFeatures(pins))
+        cameraTick++
+    }
+
+    // Follow tracks the followed rocket's fix.
     LaunchedEffect(mapRef, fix) {
         val map = mapRef ?: return@LaunchedEffect
         val f = fix ?: return@LaunchedEffect
-        map.style?.getSourceAs<GeoJsonSource>(ROCKET_SOURCE)?.setGeoJson(
-            Feature.fromGeometry(Point.fromLngLat(f.longitude, f.latitude)),
-        )
         if (follow) {
             // First latch with the camera still at world zoom → zoom in;
             // afterwards track position only, preserving the user's zoom.
@@ -256,6 +286,12 @@ fun MapScreen(
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+
+        // #1676: each pin's name and fix age beside it. iOS shows them in the
+        // pin's callout on a tap; Android has no callouts (the marker facts
+        // are a plate since #1068), so the label is always shown. A MapLibre
+        // text layer would need a glyph server, which offline fields lack.
+        mapRef?.let { map -> RocketPinLabels(map, pins, cameraTick) }
 
         // Prediction staleness badge (top-left): color-graded so a frozen
         // prediction can't read as live; ticks once a second.
@@ -639,21 +675,121 @@ private fun installPhoneDot(style: Style, fix: PhoneLocationManager.PhoneFix?, c
 private fun formatFixAge(seconds: Long): String =
     if (seconds < 60) "${seconds}s" else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
-private fun installRocketMarker(style: Style, lat: Double?, lon: Double?, c: TrColors) {
-    val feature = if (lat != null && lon != null) {
-        Feature.fromGeometry(Point.fromLngLat(lon, lat))
-    } else {
-        null
+/**
+ * #1676: the pins for [fleet]'s dashboard rockets (the same list its sections
+ * show: scoped to the foreground base station, minus hidden ones), the one
+ * [session] follows highlighted (iOS `MapView.rocketPins(now:)`).
+ */
+@Composable
+fun rememberRocketMapPins(
+    fleet: com.tinkerbug.tinkerrocket.session.FleetManager<DeviceSession>,
+    session: DeviceSession?,
+): List<RocketMapPin> {
+    val devices by fleet.devices.collectAsState()
+    val roster by remember(devices) { com.tinkerbug.tinkerrocket.session.FleetDashboard.rosterFlow(devices.values) }
+        .collectAsState(initial = com.tinkerbug.tinkerrocket.session.RocketRoster.build(devices.values))
+    val foregroundId by fleet.foregroundBSID.collectAsState()
+    val hidden by fleet.hiddenRocketKeys.collectAsState()
+    val fixes by fleet.lastValidRocketFixes.collectAsState()
+    val identity by (
+        session?.identity
+            ?: kotlinx.coroutines.flow.MutableStateFlow(com.tinkerbug.tinkerrocket.session.DeviceIdentity())
+        ).collectAsState()
+    val focus by (session?.focusRocketId ?: kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)).collectAsState()
+    val dash = com.tinkerbug.tinkerrocket.session.FleetDashboard
+    val foreground = dash.foregroundBaseStation(devices.values, foregroundId)
+    val displayed = dash.displayed(dash.scoped(roster, foreground), hidden)
+    val focused = session?.let {
+        com.tinkerbug.tinkerrocket.session.RocketMapPins.focusedKey(
+            it.isBaseStation, identity.networkId, identity.rocketId, focus,
+        )
     }
-    val src = GeoJsonSource(ROCKET_SOURCE)
-    feature?.let { src.setGeoJson(it) }
-    style.addSource(src)
+    return com.tinkerbug.tinkerrocket.session.RocketMapPins.build(displayed, fixes, focused)
+}
+
+/**
+ * One point per pin, the followed one last and with the higher sort key so it
+ * draws on top (iOS `zPriority`), each carrying whether it is the followed one.
+ */
+private fun rocketPinFeatures(pins: List<RocketMapPin>): FeatureCollection =
+    FeatureCollection.fromFeatures(
+        pins.sortedBy { it.focused }.map { pin ->
+            Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)).apply {
+                addBooleanProperty(PIN_FOCUSED, pin.focused)
+                addNumberProperty(PIN_Z, if (pin.focused) 1 else 0)
+            }
+        },
+    )
+
+/** Followed rocket red, the others orange (iOS `RocketMapView.style`). */
+private fun installRocketMarker(style: Style, pins: List<RocketMapPin>, c: TrColors) {
+    style.addSource(GeoJsonSource(ROCKET_SOURCE, rocketPinFeatures(pins)))
     style.addLayer(
         CircleLayer(ROCKET_LAYER, ROCKET_SOURCE).withProperties(
             circleRadius(9f),
-            circleColor(c.rocketMarker.toArgb()),
+            circleColor(
+                Expression.switchCase(
+                    Expression.get(PIN_FOCUSED),
+                    Expression.color(c.rocketMarker.toArgb()),
+                    Expression.color(c.rocketMarkerOther.toArgb()),
+                ),
+            ),
+            circleSortKey(Expression.get(PIN_Z)),
             circleStrokeWidth(2.5f),
             circleStrokeColor("#FFFFFF"),
         ),
     )
+}
+
+private const val PIN_FOCUSED = "focused"
+private const val PIN_Z = "z"
+
+/**
+ * The name and fix age of each titled pin, on a plate just right of it. Placed
+ * through the map's projection; [cameraTick] is read so a pan or zoom moves
+ * them. The age ticks once a second and is graded like the marker plate, so a
+ * pin frozen on an old fix cannot read as live.
+ */
+@Composable
+@Suppress("UNUSED_PARAMETER") // cameraTick: a new value recomposes, which re-projects
+private fun RocketPinLabels(map: MapLibreMap, pins: List<RocketMapPin>, cameraTick: Int) {
+    val titled = pins.filter { it.title.isNotEmpty() }
+    if (titled.isEmpty()) return
+    val tr = TrTheme.colors
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val gapPx = with(density) { 14.dp.roundToPx() }
+    val halfPlatePx = with(density) { 12.dp.roundToPx() }
+    for (pin in titled.sortedBy { it.focused }) {
+        val pt = map.projection.toScreenLocation(LatLng(pin.latitude, pin.longitude))
+        val ageS = max(0L, (nowMs - pin.fixEpochMillis) / 1000)
+        TrMapPlate(
+            Modifier.offset { androidx.compose.ui.unit.IntOffset(pt.x.toInt() + gapPx, pt.y.toInt() - halfPlatePx) },
+        ) {
+            Text(
+                androidx.compose.ui.text.buildAnnotatedString {
+                    withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = if (pin.focused) FontWeight.Bold else FontWeight.Medium)) {
+                        append(pin.title)
+                    }
+                    withStyle(
+                        androidx.compose.ui.text.SpanStyle(
+                            color = when {
+                                ageS < 5 -> tr.statusOk
+                                ageS < 30 -> tr.statusMarginal
+                                else -> tr.statusBad
+                            },
+                        ),
+                    ) { append(" · ${formatFixAge(ageS)}") }
+                },
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        }
+    }
 }

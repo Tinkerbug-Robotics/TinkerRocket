@@ -748,6 +748,9 @@ public class FleetManager<S : Any>(
             networkID = updated.networkId,
             rocketID = updated.rocketId,
             pusher = pusher,
+            // #1676: the board's own firmware, kept for when it is heard only
+            // through a base station.
+            firmware = msg.firmwareVersion,
         )
     }
 

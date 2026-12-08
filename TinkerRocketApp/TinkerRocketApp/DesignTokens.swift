@@ -47,6 +47,7 @@ enum TRColor {
     static let landingSite = dynamic(0x34C759, 0x30D158)  // green
     static let savedLanding = dynamic(0xCB30E0, 0xDB34F2)  // purple
     static let rocketMarker = dynamic(0xFF383C, 0xFF4245)  // red
+    static let rocketMarkerOther = dynamic(0xFF8D28, 0xFF9230)  // orange
     static let userLocation = dynamic(0x0088FF, 0x0091FF)  // blue
     static let guidancePoint = dynamic(0x0088FF, 0x0091FF)  // blue
     static let driftCastBoost = dynamic(0x0088FF, 0x0091FF)  // blue

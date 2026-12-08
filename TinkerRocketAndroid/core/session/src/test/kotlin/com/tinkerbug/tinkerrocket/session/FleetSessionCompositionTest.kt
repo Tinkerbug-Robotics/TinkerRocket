@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -26,9 +27,12 @@ class FleetSessionCompositionTest {
         val created = mutableListOf<FakeFirmware>()
         /** Identity readback the NEXT minted firmware answers cmd 20 with (null = FakeFirmware's default). */
         var pendingIdentityJson: String? = null
+        /** fc_identity the NEXT minted firmware sends after its identity (null = none). */
+        var pendingFcIdentityJson: String? = null
         override fun create(deviceId: String, autoConnect: Boolean): BleTransport =
             FakeFirmware(scope).also { fw ->
                 pendingIdentityJson?.let { fw.configIdentityJson = it }
+                fw.fcIdentityJson = pendingFcIdentityJson
                 created += fw
             }
     }
@@ -329,5 +333,64 @@ class FleetSessionCompositionTest {
         assertTrue(c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "new").isEmpty())
         assertEquals(setOf(3), c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "other"))
         assertEquals(3, KnownDeviceStore.provisioningRocketID(reported = 3, taken = emptySet()))
+    }
+
+    // ── #1676 items 4 and 5: pins, and what a relayed rocket runs ─────────
+
+    @Test
+    fun aRocketSeenOverBluetooth_saysWhatItRuns_whenHeardOnlyThroughTheBaseStation() = runTest {
+        val c = composed()
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"bs01","un":"Ground","nid":7,"dt":"B","fw":"ee4fe786-bs+20261019-1830"}"""
+        connectBs(c, id = "bs:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        val bsFw = c.transports.created.last()
+
+        // Booster on the bench over Bluetooth: config_identity, then fc_identity.
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"boo","un":"Booster","nid":7,"rid":1,"dt":"R","fw":"ab12cd34-v9+20261001-0900"}"""
+        c.transports.pendingFcIdentityJson =
+            """{"type":"fc_identity","fc_fw":"ab12cd34-v9+20261001-0900","fc_board":"V9","oc_board":"V9"}"""
+        connectBs(c, id = "r:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        val rec = assertNotNull(c.fleet.knownDevices.device("boo"))
+        assertEquals("ab12cd34-v9+20261001-0900", rec.ocFirmware, "the fleet's readback path keeps fw")
+        assertEquals("ab12cd34-v9+20261001-0900", rec.fcFirmware)
+        assertEquals("V9", rec.ocBoard)
+
+        // Off Bluetooth and onto the pad: heard only through the base station,
+        // next to Dart, which was never connected directly.
+        c.fleet.disconnect("r:01")
+        runCurrent()
+        bsFw.emitTelemetryJson("""{"rid":1,"run":"Booster","st":"READY"}""")
+        bsFw.emitTelemetryJson("""{"rid":2,"run":"Dart","st":"READY"}""")
+        runCurrent()
+
+        val devices = c.fleet.devices.value.values
+        val bs = assertNotNull(devices.singleOrNull { it.deviceId == "bs:01" })
+        val subjects = FleetDashboard.displayed(
+            FleetDashboard.scoped(RocketRoster.build(devices), bs), hidden = emptySet(),
+        )
+        assertEquals(listOf("Booster", "Dart"), subjects.map { it.name })
+        assertTrue(subjects.all { it.isRelayOnly })
+
+        val records = c.fleet.knownDevices.devices.value
+        val units = FirmwareStamp.units(bs, subjects, records)
+        assertEquals(
+            listOf(bs.session.displayName, "Booster"), units.map { it.label },
+            "Dart has no record, so nothing to compare",
+        )
+        assertEquals(
+            "Firmware differs — ee4fe786: ${bs.session.displayName} · ab12cd34: Booster",
+            FirmwareStamp.mismatchLine(units),
+        )
+        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records))
+        assertTrue(
+            FirmwareStamp.identityLine(booster, System.currentTimeMillis())!!
+                .startsWith("Board V9 · fw ab12cd34 · last seen over Bluetooth "),
+        )
+        assertNull(FirmwareStamp.record(subjects[1], records))
     }
 }

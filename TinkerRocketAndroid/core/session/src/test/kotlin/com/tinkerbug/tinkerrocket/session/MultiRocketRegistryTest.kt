@@ -2,6 +2,8 @@ package com.tinkerbug.tinkerrocket.session
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -10,7 +12,8 @@ import kotlin.test.assertTrue
  * station: the free radio ID the setup dialog pre-fills, and the "Same ID
  * as …" badge in My Devices. Port of the matching iOS
  * MultiRocketRegistryTests cases (the fleet half is in
- * FleetSessionCompositionTest and RocketRosterTest).
+ * FleetSessionCompositionTest and RocketRosterTest). Item 5's firmware and
+ * board copy, the registry half, is at the end.
  */
 class MultiRocketRegistryTest {
 
@@ -135,6 +138,97 @@ class MultiRocketRegistryTest {
             listOf("bbb"),
             KnownDeviceStore.sameRocketIDIn(s.devices.value, "aaa").map { it.unitID },
             "the list form a screen uses gives the same answer",
+        )
+    }
+
+    // ── Firmware and boards from the last Bluetooth link (item 5) ────────
+
+    private val t0 = 1_800_000_000_000L
+
+    private fun refSeconds(epochMs: Long): Double =
+        epochMs / 1000.0 - KnownDevice.REFERENCE_DATE_EPOCH_SECONDS
+
+    @Test
+    fun identityReadback_keepsTheBoardsOwnFirmware_andStampsWhen() {
+        var now = t0
+        val s = KnownDeviceStore(InMemoryKnownStorage(), nowEpochMillis = { now })
+        s.deviceDidReportIdentity("aaa", "Booster", BleDeviceType.ROCKET, 7, 1, null, firmware = "ee4fe786-v9+20261019-1830")
+        val rec = assertNotNull(s.device("aaa"))
+        assertEquals("ee4fe786-v9+20261019-1830", rec.ocFirmware)
+        assertEquals(t0, rec.firmwareSeenEpochMillis)
+
+        // Pre-#8 firmware sends no "fw": what an earlier link said stays.
+        now = t0 + 60_000
+        s.deviceDidReportIdentity("aaa", "Booster", BleDeviceType.ROCKET, 7, 1, null, firmware = "")
+        s.deviceDidReportIdentity("aaa", "Booster", BleDeviceType.ROCKET, 7, 1, null)
+        val kept = assertNotNull(s.device("aaa"))
+        assertEquals("ee4fe786-v9+20261019-1830", kept.ocFirmware)
+        assertEquals(t0, kept.firmwareSeenEpochMillis, "nothing new was learned")
+        assertEquals(t0 + 60_000, kept.lastSeenEpochMillis)
+    }
+
+    @Test
+    fun flightComputerReadback_keepsTheLastGoodVersion_writesBoardsAsReported() {
+        var now = t0
+        val s = KnownDeviceStore(InMemoryKnownStorage(), nowEpochMillis = { now })
+        s.addRocket("aaa", "Booster", rid = 1)
+        s.deviceDidReportFlightComputer("aaa", fcFirmware = "ab12cd34-v9+20261001-0900", fcBoard = "V9", ocBoard = "V9")
+        assertEquals("ab12cd34-v9+20261001-0900", s.device("aaa")?.fcFirmware)
+        assertEquals("V9", s.device("aaa")?.fcBoard)
+
+        // The OC could not reach the FC this time: "unknown" is not a version.
+        now = t0 + 1_000
+        s.deviceDidReportFlightComputer("aaa", fcFirmware = "unknown", fcBoard = null, ocBoard = "V10")
+        val rec = assertNotNull(s.device("aaa"))
+        assertEquals("ab12cd34-v9+20261001-0900", rec.fcFirmware)
+        assertNull(rec.fcBoard, "unprovisioned is a real answer and replaces the old board")
+        assertEquals("V10", rec.ocBoard)
+        assertEquals(t0 + 1_000, rec.firmwareSeenEpochMillis)
+        s.deviceDidReportFlightComputer("aaa", fcFirmware = "", fcBoard = null, ocBoard = null)
+        assertEquals("ab12cd34-v9+20261001-0900", s.device("aaa")?.fcFirmware)
+    }
+
+    @Test
+    fun firmwareCopy_persistsUnderTheIosKeys() {
+        val storage = InMemoryKnownStorage()
+        val s = KnownDeviceStore(storage, nowEpochMillis = { t0 })
+        s.deviceDidReportIdentity("aaa", "Booster", BleDeviceType.ROCKET, 7, 1, null, firmware = "ee4fe786+20261019-1830")
+        s.deviceDidReportFlightComputer("aaa", "ab12cd34+20261001-0900", fcBoard = "M2", ocBoard = "V10")
+        val json = assertNotNull(storage.loadDevicesJson())
+        for (key in listOf("ocFirmware", "fcFirmware", "ocBoard", "fcBoard", "firmwareSeen")) {
+            assertTrue("\"$key\"" in json, "$key in $json")
+        }
+
+        val rec = assertNotNull(KnownDeviceStore(storage).device("aaa"))
+        assertEquals("ee4fe786+20261019-1830", rec.ocFirmware)
+        assertEquals("ab12cd34+20261001-0900", rec.fcFirmware)
+        assertEquals("V10", rec.ocBoard)
+        assertEquals("M2", rec.fcBoard)
+        assertEquals(t0, rec.firmwareSeenEpochMillis)
+    }
+
+    @Test
+    fun iosRecords_withAndWithoutTheFirmwareKeys_decode() {
+        // What iOS writes: Swift property names, Date as reference-date seconds.
+        val seen = refSeconds(t0)
+        val storage = InMemoryKnownStorage()
+        storage.saveDevicesJson(
+            """[{"unitID":"old","name":"Legacy","deviceType":"R","networkID":7,"rocketID":2,"provisioned":true,"lastSeen":$seen},""" +
+                """{"unitID":"new","name":"Dart","deviceType":"R","networkID":7,"rocketID":3,"provisioned":true,""" +
+                """"ocFirmware":"ee4fe786-v9+20261019-1830","fcFirmware":"ee4fe786-v9+20261019-1830",""" +
+                """"ocBoard":"v9","fcBoard":"v9","firmwareSeen":$seen}]""",
+        )
+        val s = KnownDeviceStore(storage)
+        val old = assertNotNull(s.device("old"), "a record from before #1676 is kept")
+        assertNull(old.ocFirmware)
+        assertNull(old.firmwareSeenEpochMillis)
+        assertFalse(old.ocBoard != null || old.fcBoard != null || old.fcFirmware != null)
+        val new = assertNotNull(s.device("new"))
+        assertEquals("v9", new.fcBoard)
+        assertEquals(t0, new.firmwareSeenEpochMillis)
+        assertEquals(
+            "Board v9 · fw ee4fe786 · last seen over Bluetooth 1 hour ago",
+            FirmwareStamp.identityLine(new, t0 + 3_600_000),
         )
     }
 }

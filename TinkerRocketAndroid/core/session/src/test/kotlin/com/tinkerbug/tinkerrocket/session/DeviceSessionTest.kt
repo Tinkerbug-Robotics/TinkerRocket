@@ -970,6 +970,31 @@ class DeviceSessionTest {
         assertEquals("Nova", assertNotNull(store.device("u-2")).name)
     }
 
+    @Test
+    fun fcIdentity_thatBeatsTheConfigIdentity_landsOnceTheBoardIsNamed() = runTest {
+        // #1676 item 5: the OC's fc_identity can arrive before the readback
+        // that says which registry record it belongs to.
+        val store = KnownDeviceStore(InMemoryKnownStorage(), nowEpochMillis = { 0L })
+        val h = startedSession(knownDevices = store) {
+            configIdentityJson = null
+            fcIdentityJson = """{"type":"fc_identity","fc_fw":"ab12cd34-v9+20261001-0900","fc_board":"V9","oc_board":"V10"}"""
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals("ab12cd34-v9+20261001-0900", h.session.identity.value.fcFirmwareVersion)
+        assertTrue(store.devices.value.isEmpty(), "no unit ID yet, so no record to write")
+
+        h.fw.emitTelemetryJson(
+            """{"type":"config_identity","uid":"u-3","un":"Dart","nid":7,"rid":3,"dt":"R","fw":"ee4fe786-v10+20261019-1830"}""",
+        )
+        runCurrent()
+        val rec = assertNotNull(store.device("u-3"))
+        assertEquals("ee4fe786-v10+20261019-1830", rec.ocFirmware)
+        assertEquals("ab12cd34-v9+20261001-0900", rec.fcFirmware)
+        assertEquals("V9", rec.fcBoard)
+        assertEquals("V10", rec.ocBoard)
+    }
+
     // ── Connection lifecycle (#1053 #1066) ───────────────────────────────
 
     @Test

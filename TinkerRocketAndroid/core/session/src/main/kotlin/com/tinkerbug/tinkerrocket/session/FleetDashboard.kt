@@ -72,12 +72,8 @@ public object FleetDashboard {
         focusRocketId: Int?,
         hidden: Set<RocketKey>,
     ): Layout {
-        // iOS scopedRockets: an explicit direct connection always shows.
-        val scoped = roster.filter { s ->
-            s.direct != null || (foreground != null && s.carriedBy(foreground))
-        }
-        // iOS dashboardRockets: an identifying link has no key to hide by.
-        val displayed = scoped.filter { s -> s.key?.let { it !in hidden } ?: true }
+        val scoped = scoped(roster, foreground)
+        val displayed = displayed(scoped, hidden)
         return Layout(
             scoped = scoped,
             sections = displayed.mapNotNull { section(it, foreground, focusRocketId) },
@@ -85,6 +81,22 @@ public object FleetDashboard {
             searchingBaseStation = foreground?.takeIf { it.session.remoteRockets.value.isEmpty() },
         )
     }
+
+    /** iOS `scopedRockets`: the foreground pair's rockets; an explicit direct connection always shows. */
+    public fun scoped(
+        roster: List<RocketSubject>,
+        foreground: FleetDevice<DeviceSession>?,
+    ): List<RocketSubject> = roster.filter { s ->
+        s.direct != null || (foreground != null && s.carriedBy(foreground))
+    }
+
+    /**
+     * iOS `dashboardRockets`: [scoped] minus the ones the user hid, one section
+     * each on the dashboard and one pin each on the map. An identifying link
+     * has no key to hide by.
+     */
+    public fun displayed(scoped: List<RocketSubject>, hidden: Set<RocketKey>): List<RocketSubject> =
+        scoped.filter { s -> s.key?.let { it !in hidden } ?: true }
 
     /**
      * Which section a displayed rocket gets (iOS `ConnectedFleetView`'s

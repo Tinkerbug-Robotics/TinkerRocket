@@ -53,6 +53,7 @@ class TrColors(
     val landingSite: Color,
     val savedLanding: Color,
     val rocketMarker: Color,
+    val rocketMarkerOther: Color,
     val userLocation: Color,
     val guidancePoint: Color,
     val driftCastBoost: Color,
@@ -102,6 +103,7 @@ val TrColorsLight = TrColors(
     landingSite = Color(0xFF34C759),  // green
     savedLanding = Color(0xFFCB30E0),  // purple
     rocketMarker = Color(0xFFFF383C),  // red
+    rocketMarkerOther = Color(0xFFFF8D28),  // orange
     userLocation = Color(0xFF0088FF),  // blue
     guidancePoint = Color(0xFF0088FF),  // blue
     driftCastBoost = Color(0xFF0088FF),  // blue
@@ -151,6 +153,7 @@ val TrColorsDark = TrColors(
     landingSite = Color(0xFF30D158),  // green
     savedLanding = Color(0xFFDB34F2),  // purple
     rocketMarker = Color(0xFFFF4245),  // red
+    rocketMarkerOther = Color(0xFFFF9230),  // orange
     userLocation = Color(0xFF0091FF),  // blue
     guidancePoint = Color(0xFF0091FF),  // blue
     driftCastBoost = Color(0xFF0091FF),  // blue
