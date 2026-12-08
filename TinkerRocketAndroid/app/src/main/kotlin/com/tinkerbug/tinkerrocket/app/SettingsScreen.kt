@@ -60,6 +60,7 @@ import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.session.LoraTxSlots
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
@@ -1764,6 +1765,36 @@ internal fun LoraSections(session: DeviceSession) {
         )
     }
 
+    // #1676 item 7: three rockets, one base station, each transmitting in its
+    // own third of the 500 ms period (cmd 82). Next to link mode because it
+    // applies in only one of them: hidden while hopping, where the base
+    // station assigns no slots and a rocket refuses one. The setting is kept
+    // and shows again on Fixed Channel. Same local echo and 3 s readback hold
+    // as the picker above. iOS SettingsView "Transmit Slots".
+    var slotsOn by remember { mutableStateOf(config?.loraTxSlots ?: LoraTxSlots.DEFAULT_ON) }
+    var slotsTouchedAtMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(config?.loraTxSlots) {
+        val reported = config?.loraTxSlots ?: return@LaunchedEffect
+        if (System.currentTimeMillis() - slotsTouchedAtMs > TX_SLOTS_HOLD_MS) slotsOn = reported
+    }
+    if (LoraTxSlots.shown(session.isBaseStation, hopping)) {
+        Section("Transmit Slots") {
+            ToggleRow(
+                "Transmit Slots",
+                slotsOn,
+                // Disabled until the base station reports "lts": older
+                // firmware is never sent the command.
+                enabled = connected && LoraTxSlots.supported(config),
+            ) { on ->
+                if (on != slotsOn && session.sendLoraTxSlots(on)) {
+                    slotsTouchedAtMs = System.currentTimeMillis()
+                    slotsOn = on
+                }
+            }
+            Caption(LoraTxSlots.footer(connected, config, slotsOn))
+        }
+    }
+
     Section("LoRa Frequency") {
         // Read-only, as on iOS. The write path is a transaction across both
         // ends and belongs with the scan that chooses the channel, not with a
@@ -1899,6 +1930,9 @@ internal fun NetworkSection(
 
 /** #150: how long a link-mode tap outranks the config readback. iOS: 3.0 s. */
 private const val LINK_MODE_HOLD_MS = 3_000L
+
+/** #1676: the same hold for the Transmit Slots switch. iOS: 3.0 s. */
+private const val TX_SLOTS_HOLD_MS = 3_000L
 
 /** Firmware's accepted TX-power range, matching the iOS stepper bounds. */
 private const val TX_POWER_MIN_DBM = -9

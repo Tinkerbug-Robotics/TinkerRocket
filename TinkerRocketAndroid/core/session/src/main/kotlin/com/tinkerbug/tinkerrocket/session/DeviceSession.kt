@@ -1599,6 +1599,27 @@ public class DeviceSession(
     }
 
     /**
+     * #1676 item 7: transmit slots on or off (cmd 82, iOS `sendLoRaTxSlots`).
+     *
+     * Base-station only, and only to a base station whose readback reports
+     * `lts` ([LoraTxSlots.supported]): firmware that predates the setting is
+     * never sent the command. Returns false without sending otherwise, so a
+     * caller that skips the UI gate still cannot send it. The base station
+     * saves the setting and answers with a config readback; the local echo
+     * (an EXISTING readback only, like [sendLoraHopDisabled]) keeps the switch
+     * honest until then.
+     */
+    public fun sendLoraTxSlots(on: Boolean): Boolean {
+        if (!isBaseStation || !isConnected.value || !LoraTxSlots.supported(_rocketConfig.value)) return false
+        sendCommandFrame(Commands.loraTxSlots(on))
+        sessionScope.launch {
+            val cfg = _rocketConfig.value ?: return@launch
+            _rocketConfig.value = cfg.copy(loraTxSlots = on)
+        }
+        return true
+    }
+
+    /**
      * #624: change LoRa TX power (cmd 10), keeping frequency, bandwidth, SF
      * and CR exactly as the base station reports them.
      *

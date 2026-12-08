@@ -230,6 +230,12 @@ public data class RocketConfig(
      * `false` positively means the radio is on the air.
      */
     val loraTxDisabled: Boolean? = null,        // "ltxd"
+    /**
+     * Transmit slots, base station only: true = the base station places each
+     * rocket's frames in its own slot. null = the firmware predates the
+     * setting, and must not be sent the command (#1676).
+     */
+    val loraTxSlots: Boolean? = null,           // "lts"
     val pyro1Enabled: Boolean = false,          // "p1e" (config_pyro only)
     val pyro1TriggerMode: Int = 0,              // u8, "p1m"
     val pyro1TriggerValue: Float = 1.0f,        // "p1v"
@@ -475,6 +481,7 @@ public data class ConfigMessage(
     val lhd: Boolean? = null,
     val lhdw: Long? = null,
     val ltxd: Boolean? = null,
+    val lts: Boolean? = null,
 ) {
     /**
      * Port of the iOS `"type":"config"` handler (BLEDevice.parseTelemetryData):
@@ -547,6 +554,7 @@ public data class ConfigMessage(
             loraHopDisabled = lhd,                   // #106 (null if device doesn't report it)
             loraHopDwell = lhdw?.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt(),
             loraTxDisabled = ltxd,                   // null if firmware predates "LoRa off"
+            loraTxSlots = lts,                       // null if firmware predates transmit slots
             // A config message does NOT carry pyro fields — preserve them.
             pyro1Enabled = previous?.pyro1Enabled ?: d.pyro1Enabled,
             pyro1TriggerMode = previous?.pyro1TriggerMode ?: d.pyro1TriggerMode,
@@ -641,6 +649,7 @@ public data class ConfigMessage(
             lhd = JsonBridging.nsBool(json, "lhd"),
             lhdw = JsonBridging.nsInt(json, "lhdw"),
             ltxd = JsonBridging.nsBool(json, "ltxd"),
+            lts = JsonBridging.nsBool(json, "lts"),
         )
     }
 }

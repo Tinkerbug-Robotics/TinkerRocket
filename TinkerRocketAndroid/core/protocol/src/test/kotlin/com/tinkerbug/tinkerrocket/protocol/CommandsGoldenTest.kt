@@ -688,6 +688,9 @@ class CommandsGoldenTest {
         // leave the rocket with no way back on the air.
         assertEquals(listOf(68, 1), Commands.loraTxDisabled(true).map { it.toInt() })
         assertEquals(listOf(68, 0), Commands.loraTxDisabled(false).map { it.toInt() })
+        // #1676: transmit slots, both directions (base station cmd 82, [on]).
+        assertEquals(listOf(82, 1), Commands.loraTxSlots(true).map { it.toInt() })
+        assertEquals(listOf(82, 0), Commands.loraTxSlots(false).map { it.toInt() })
         assertEquals(listOf(22, 0), Commands.gainScheduleEnable(false).map { it.toInt() })
         assertEquals(listOf(32, 1), Commands.guidanceEnable(true).map { it.toInt() })
         assertEquals(listOf(35, 2), Commands.pyroContTest(2).map { it.toInt() })

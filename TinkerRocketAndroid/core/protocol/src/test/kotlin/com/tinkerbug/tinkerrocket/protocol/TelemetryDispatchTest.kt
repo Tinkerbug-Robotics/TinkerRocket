@@ -160,6 +160,16 @@ class TelemetryDispatchTest {
     }
 
     @Test
+    fun `config lts decodes, and absent stays null`() {
+        // #1676 item 7: null = the base station's firmware predates transmit
+        // slots, and the app must never send it cmd 82. Only a reported
+        // true/false enables the switch.
+        assertNull(config("""{"type":"config","lhd":false,"lhdw":400}""").loraTxSlots)
+        assertEquals(true, config("""{"type":"config","lhd":false,"lhdw":400,"lts":true}""").loraTxSlots)
+        assertEquals(false, config("""{"type":"config","lhd":false,"lhdw":400,"lts":false}""").loraTxSlots)
+    }
+
+    @Test
     fun `config absent keys fall back to defaults not previous values`() {
         // iOS rebuilds from RocketConfig() — a previous non-pyro edit does
         // NOT survive a readback that omits the key.

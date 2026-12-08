@@ -861,6 +861,83 @@ class DeviceSessionTest {
         assertEquals(2, h.session.focusRocketId.value)
     }
 
+    // ── Transmit slots (#1676 item 7, base station cmd 82) ──────────────
+
+    private val bsIdentity =
+        """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
+
+    @Test
+    fun txSlots_goToABaseStationThatReportsLts_andItsReadbackConfirms() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+            txSlots = true
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots, "hydrated from lts")
+
+        assertTrue(h.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertContentEquals(byteArrayOf(82, 0), h.fw.commandFrames.last { it[0].toInt() == 82 })
+        assertEquals(false, h.fw.txSlots, "the base station saved it")
+        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots, "and its readback says so")
+
+        assertTrue(h.session.sendLoraTxSlots(true))
+        runCurrent()
+        assertContentEquals(byteArrayOf(82, 1), h.fw.commandFrames.last { it[0].toInt() == 82 })
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots)
+    }
+
+    @Test
+    fun txSlots_readbackKeepsTheFixedChannelTheBaseStationSaved() = runTest {
+        // Slots show only on a fixed channel. The base station saves the link
+        // mode, so cmd 82's readback must not put the picker back to hopping
+        // (and hide the switch the operator just tapped).
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+            txSlots = true
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        // A link-mode change needs a rocket in range (LoraAutoApply).
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertEquals(false, h.session.rocketConfig.value?.loraHopDisabled, "the fake starts hopping")
+
+        assertTrue(h.session.sendLoraHopDisabled(true))
+        runCurrent()
+        assertTrue(h.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots)
+        assertEquals(true, h.session.rocketConfig.value?.loraHopDisabled, "still a fixed channel")
+    }
+
+    @Test
+    fun txSlots_neverSentToFirmwareThatPredatesThem_norToARocket() = runTest {
+        // A base station whose readback has no "lts".
+        val old = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertNotNull(old.session.rocketConfig.value)
+        assertNull(old.session.rocketConfig.value?.loraTxSlots)
+        assertFalse(old.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertTrue(old.fw.commandFrames.none { it[0].toInt() == 82 })
+
+        // A rocket link: slots are the base station's to run.
+        val rocket = startedSession { txSlots = true }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertFalse(rocket.session.sendLoraTxSlots(true))
+        runCurrent()
+        assertTrue(rocket.fw.commandFrames.none { it[0].toInt() == 82 })
+    }
+
     // ── Identity readback hand-off (#1041) ───────────────────────────────
 
     @Test

@@ -94,6 +94,9 @@ private class DemoTransportFactory(
         // BS matches the hardware and the two platform demos are interchangeable
         // for side-by-side comparison.
         fw.configPyroJson = null
+        // Transmit slots, on as the firmware ships (#1676 item 7): the virtual
+        // base station reports "lts" and answers cmd 82, as iOS's does.
+        fw.txSlots = true
         // A real downloadable flight log: the emitter's synthetic golden
         // flight, bundled from the corpus as an asset.
         runCatching {
