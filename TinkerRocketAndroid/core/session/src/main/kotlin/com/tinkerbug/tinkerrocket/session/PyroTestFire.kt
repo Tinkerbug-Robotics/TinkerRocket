@@ -15,10 +15,11 @@ import kotlinx.coroutines.launch
 
 /**
  * One test fire of one pyro channel (#1650; iOS `PyroTestView`'s state
- * machine, without the slow-motion video, which is #1673).
+ * machine, with its video from #1673).
  *
- * FIRE starts a 10 s countdown with SAFE available throughout.  Rocket
- * logging starts at T-5 if it is off.  At T-0 the fire goes out only if
+ * FIRE starts a 10 s countdown with SAFE available throughout.  At T-5 the
+ * [recorder] starts a clip and rocket logging starts if it is off.  At T-0
+ * the fire goes out only if
  * every guard still holds, re-checked at that instant:
  * - the command path is ready ([DeviceSession.pyroCommandPathReady]): on a
  *   base-station link, the followed rocket was heard live within 3 s and no
@@ -29,10 +30,18 @@ import kotlinx.coroutines.launch
  *   refuses cmd 36 with it off, since a queued fire would go off at the next
  *   power-on.
  *
- * Five seconds after the fire, logging this test started is stopped, and on
- * a base-station link continuity is tested again.  A fired charge burns the
- * match open, and the LoRa downlink has no fired bit, so that re-test is what
- * tells the operator whether it is safe to walk up ([verdictOf]).
+ * Five seconds after the fire, the clip and the logging this test started
+ * are stopped, and on a base-station link continuity is tested again.  A
+ * fired charge burns the match open, and the LoRa downlink has no fired bit,
+ * so that re-test is what tells the operator whether it is safe to walk up
+ * ([verdictOf]).
+ *
+ * The clip, as on iOS: SAFE, a T-0 abort and [close] stop it too, and the
+ * part recorded is still saved; [State.video] says what became of this run's
+ * clip.  With nothing to record with (no [recorder], no camera, or camera
+ * access refused) the run goes on without video.  A clip that fails before
+ * T-0 ends the run with no fire; one that fails after the fire lets the
+ * post-fire window finish, so the logging stop and the re-test still happen.
  *
  * Everything runs on [scope]; the screen owns it and calls [close] when it
  * goes away.
@@ -41,6 +50,7 @@ public class PyroTestFire(
     private val session: DeviceSession,
     public val channel: Int,
     private val scope: CoroutineScope,
+    private val recorder: PyroTestRecorder? = null,
 ) {
     public enum class Phase {
         IDLE,
@@ -65,7 +75,32 @@ public class PyroTestFire(
         val fired: Boolean = false,
         /** Rocket logging is on because this test turned it on. */
         val startedLogging: Boolean = false,
+        /** This run's clip. */
+        val video: Video = Video.NONE,
+        /** The saved clip's file name, once [Video.SAVED]. */
+        val videoName: String? = null,
+        /** Why the clip was lost, once [Video.FAILED]. */
+        val videoError: String? = null,
     )
+
+    /** What became of this run's clip (iOS `VideoOutcome`, #838 item 2). */
+    public enum class Video {
+        /** No clip yet this run: it starts at T-5. */
+        NONE,
+
+        RECORDING,
+
+        /** Stopped; the clip is being saved. */
+        SAVING,
+
+        SAVED,
+
+        /** The clip was lost: see [State.videoError]. */
+        FAILED,
+
+        /** Nothing to record with: this run goes on without video. */
+        NOT_RECORDED,
+    }
 
     /** Why FIRE is disabled, or null when it is not. */
     public enum class FireBlock { NOT_CONNECTED, RAIL_OFF, ID_SHARED }
@@ -98,6 +133,9 @@ public class PyroTestFire(
     private var ticker: Job? = null
     private var refusalWatch: Job? = null
 
+    /** Counts runs, so a clip from an earlier run cannot report into this one. */
+    private var run = 0
+
     /**
      * Latch the target and test continuity once, before anything can fire
      * (iOS onAppear).  The refusal watch starts here: a cmd-36 refusal that
@@ -126,7 +164,8 @@ public class PyroTestFire(
         if (fireBlock() != null) return
         val phase = _state.value.phase
         if (phase == Phase.COUNTDOWN || phase == Phase.AFTER_FIRE) return
-        // Per run: an old error, fired flag or count must not carry over.
+        // Per run: an old error, fired flag, count or clip must not carry over.
+        run++
         _state.update { State(phase = Phase.COUNTDOWN, startedLogging = it.startedLogging) }
         ticker?.cancel()
         ticker = scope.launch {
@@ -137,21 +176,26 @@ public class PyroTestFire(
         }
     }
 
-    /** Abort the countdown: nothing is sent, and logging this test started stops. */
+    /**
+     * Abort the countdown: nothing is sent, and the clip and the logging this
+     * test started stop.  The part of the clip recorded is still saved.
+     */
     public fun safe() {
         ticker?.cancel()
         ticker = null
         stopLoggingIfStarted()
+        stopRecording()
         _state.update { it.copy(phase = Phase.IDLE, secondsRemaining = COUNTDOWN_S) }
     }
 
-    /** The screen is going away: stop the clock and any logging this test started. */
+    /** The screen is going away: stop the clock, the clip, and any logging this test started. */
     public fun close() {
         ticker?.cancel()
         ticker = null
         refusalWatch?.cancel()
         refusalWatch = null
         stopLoggingIfStarted()
+        stopRecording()
     }
 
     /**
@@ -189,7 +233,10 @@ public class PyroTestFire(
             Phase.COUNTDOWN -> {
                 val left = s.secondsRemaining - 1
                 _state.update { it.copy(secondsRemaining = left) }
-                if (left == LOGGING_AT_S) startLoggingIfOff()
+                if (left == LOGGING_AT_S) {
+                    startLoggingIfOff()
+                    startRecording()
+                }
                 if (left <= 0) fireNow() else true
             }
             Phase.AFTER_FIRE -> {
@@ -197,6 +244,7 @@ public class PyroTestFire(
                 _state.update { it.copy(afterFireRemaining = left) }
                 if (left > 0) return true
                 stopLoggingIfStarted()
+                stopRecording()
                 // Only while the base station still follows the rocket that
                 // fired: a re-test would otherwise arm the other rocket, and
                 // the verdict already says it cannot confirm.
@@ -239,6 +287,7 @@ public class PyroTestFire(
     private fun stopShort(error: String) {
         ticker = null
         stopLoggingIfStarted()
+        stopRecording()
         _state.update { it.copy(phase = Phase.DONE, error = error) }
     }
 
@@ -269,6 +318,40 @@ public class PyroTestFire(
         if (!_state.value.startedLogging) return
         session.setRocketLoggingForTest(false)
         _state.update { it.copy(startedLogging = false) }
+    }
+
+    /** T-5: start this run's clip, or note there is nothing to record with. */
+    private fun startRecording() {
+        val thisRun = run
+        val started = recorder?.start { end -> scope.launch { onRecordingEnd(thisRun, end) } } ?: false
+        _state.update { it.copy(video = if (started) Video.RECORDING else Video.NOT_RECORDED) }
+    }
+
+    /** Stop this run's clip if it is still recording; it is saved next. */
+    private fun stopRecording() {
+        if (_state.value.video != Video.RECORDING) return
+        recorder?.stop()
+        _state.update { it.copy(video = Video.SAVING) }
+    }
+
+    /**
+     * The clip of run [ofRun] was saved or lost.  A clip lost before T-0 ends
+     * the run with no fire (iOS `RecordingFailureStep.endBeforeFire`);
+     * anywhere else only the clip's line changes.
+     */
+    private fun onRecordingEnd(ofRun: Int, end: RecordingEnd) {
+        if (ofRun != run) return
+        when (end) {
+            is RecordingEnd.Saved ->
+                _state.update { it.copy(video = Video.SAVED, videoName = end.name, videoError = null) }
+            is RecordingEnd.Failed -> {
+                _state.update { it.copy(video = Video.FAILED, videoName = null, videoError = end.reason) }
+                if (_state.value.phase == Phase.COUNTDOWN) {
+                    ticker?.cancel()
+                    stopShort("Video recording failed — no fire command sent")
+                }
+            }
+        }
     }
 
     public companion object {
