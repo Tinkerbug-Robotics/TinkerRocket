@@ -102,12 +102,22 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
     // deleted, and the wording says WHERE it is being deleted from (the Files
     // screen's Delete is the device one).
     flightToDelete?.let { doomed ->
+        // A base-station log and its per-rocket CSVs (#1676 item 8): say
+        // which files go along and which stay.
+        val alsoGoes = when {
+            doomed.bsLogSplit != null ->
+                "The base station's log and the other rockets' CSVs stay. "
+            flights.any { it.bsLogName == doomed.name } ->
+                "Its per-rocket CSVs go with it. "
+            else -> ""
+        }
         AlertDialog(
             onDismissRequest = { flightToDelete = null },
             title = { Text("Delete from this phone?") },
             text = {
                 Text(
                     "Removes \"${doomed.displayName}\" from this phone only. " +
+                        alsoGoes +
                         "This cannot be undone.",
                 )
             },

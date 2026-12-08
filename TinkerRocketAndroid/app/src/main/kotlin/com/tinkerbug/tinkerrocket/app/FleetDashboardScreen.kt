@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -98,6 +99,24 @@ internal fun FleetDashboardContent(
     val hidden by fleet.hiddenRocketKeys.collectAsState()
     val flown by fleet.flownRockets.collectAsState()
     val stations = FleetDashboard.baseStations(devices.values)
+    // #1676 item 9: the units bar's Add opens the device picker over the
+    // dashboard. Only that tap opens it, so a background scan never pops it
+    // (#394).
+    var adding by remember { mutableStateOf(false) }
+    val bluetooth = rememberBluetoothAvailability()
+    if (adding) {
+        val discovered by fleet.discoveredDevices.collectAsState()
+        val scanning by fleet.isScanning.collectAsState()
+        AddDeviceDialog(
+            discovered = discovered,
+            connectedIds = devices.keys,
+            scanning = scanning,
+            bluetooth = bluetooth,
+            onScan = { fleet.scan(userInitiated = true) },
+            onConnect = { id -> fleet.connect(id); adding = false },
+            onDone = { fleet.stopScanning(); adding = false },
+        )
+    }
     val foreground = FleetDashboard.foregroundBaseStation(devices.values, foregroundId)
     val focus = foreground?.session?.focusRocketId?.collectAsState()?.value
     val layout = FleetDashboard.layout(roster, foreground, focus, hidden)
@@ -130,9 +149,13 @@ internal fun FleetDashboardContent(
         if (stations.size > 1) {
             PairSwitcher(stations, foreground) { fleet.setForegroundBS(it) }
         }
-        if (layout.scoped.isNotEmpty()) {
-            UnitsBar(layout.scoped, foreground, focus, hidden, fleet, voiceKey)
-        }
+        // Always shown, as on iOS: it ends with Add (#1676 item 9), which is
+        // the only way to reach a second board while one is connected.
+        UnitsBar(
+            layout.scoped, foreground, focus, hidden, fleet, voiceKey,
+            canAdd = bluetooth.canScan,
+            onAdd = { fleet.scan(userInitiated = true); adding = true },
+        )
         foreground?.let { BaseStationStrip(it, focus) }
         // #1676 item 5: the units on the dashboard run different commits.
         // Relayed rockets' versions are from their last Bluetooth link.
@@ -265,6 +288,7 @@ private fun PairSwitcher(
  * is filled while its rocket is on the dashboard; a tap shows or hides it (a
  * pure view filter).  The long-press menu carries the radio action (point the
  * base station at this rocket) and link management (disconnect a direct link).
+ * The bar ends with Add ([AddChip]).
  */
 @Composable
 private fun UnitsBar(
@@ -274,6 +298,8 @@ private fun UnitsBar(
     hidden: Set<com.tinkerbug.tinkerrocket.session.RocketKey>,
     fleet: FleetManager<DeviceSession>,
     voiceKey: com.tinkerbug.tinkerrocket.session.RocketKey?,
+    canAdd: Boolean,
+    onAdd: () -> Unit,
 ) {
     val now = rememberNowMs()
     Row(
@@ -301,6 +327,30 @@ private fun UnitsBar(
                 )
             }
         }
+        AddChip(enabled = canAdd, onClick = onAdd)
+    }
+}
+
+/**
+ * The bar's last chip (iOS `UnitsBarView`'s Add): scan, and connect another
+ * board while this one stays connected. Greyed out while Bluetooth cannot
+ * scan; the reason is on the scanner screen (#1413).
+ */
+@Composable
+internal fun AddChip(enabled: Boolean, onClick: () -> Unit) {
+    val tr = TrTheme.colors
+    val fg = if (enabled) tr.scan else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(tr.cardSecondary)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+        Text("Add", color = fg, style = MaterialTheme.typography.labelLarge)
     }
 }
 

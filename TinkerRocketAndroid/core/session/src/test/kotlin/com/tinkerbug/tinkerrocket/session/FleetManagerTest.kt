@@ -316,6 +316,33 @@ class FleetManagerTest {
         assertEquals(2, h.transports.calls.size, "No reconnects after disconnectAll")
     }
 
+    /**
+     * #1676 item 9: the units bar's Add, with a base station on the
+     * dashboard. Its scan lists the base station too (still advertising, as
+     * the demo board does), and a pick connects the second board beside it.
+     * The dashboard stays on the base station, and the pick ends the scan.
+     */
+    @Test
+    fun add_whileConnected_connectsASecondBoard_andKeepsTheDashboardOnTheFirst() = runTest {
+        val h = fleetHarness()
+        discoverAndConnect(h, "bs:01", "TR-B-Ground")
+
+        h.fleet.scan(userInitiated = true)
+        runCurrent()
+        h.scanner.emissions.emit(BleAdvertisement("bs:01", "TR-B-Ground", rssi = -40))
+        h.scanner.emissions.emit(BleAdvertisement("aa:02", "TR-R-Atlas", rssi = -55))
+        runCurrent()
+        assertEquals(listOf("bs:01", "aa:02"), h.fleet.discoveredDevices.value.map { it.deviceId })
+        assertTrue(h.fleet.userInitiatedScan.value)
+
+        h.fleet.connect("aa:02")
+        runCurrent()
+        assertEquals(setOf("bs:01", "aa:02"), h.fleet.devices.value.keys)
+        assertEquals("bs:01", h.fleet.activeDeviceId.value, "the dashboard stays on the board it showed")
+        assertFalse(h.fleet.isScanning.value)
+        assertFalse(h.fleet.userInitiatedScan.value)
+    }
+
     @Test
     fun activeDevice_fallsToNextOnDisconnect() = runTest {
         val h = fleetHarness()
