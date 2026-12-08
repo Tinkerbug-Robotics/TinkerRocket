@@ -196,6 +196,29 @@ public class KnownDeviceStore(
         return device(unitID)?.provisioned ?: false
     }
 
+    // MARK: - Rocket IDs (three rockets, one base station; #1676)
+
+    /**
+     * Rocket IDs the OTHER known rockets on [networkID] hold (iOS
+     * `rocketIDsInUse(networkID:excluding:)`): target values, so an ID queued
+     * for a rocket that is offline counts as taken. Base stations carry no
+     * rocket ID; a record of unknown type (pre-"dt" firmware) counts when it
+     * has one.
+     */
+    public fun rocketIDsInUse(networkID: Int, excluding: String): Set<Int> =
+        rocketIDsInUseIn(_devices.value, networkID, excluding)
+
+    /**
+     * Other known rockets on the same network with the same rocket ID as
+     * [unitID] (iOS `rocketIDConflicts(for:)`): the base station cannot tell
+     * them apart, and its transmit slots and the LoRa pyro test refuse that
+     * ID. Target values, like the list. Two different IDs that ask for the
+     * same transmit slot are not a conflict: the base station gives the
+     * second one a free slot.
+     */
+    public fun sameRocketID(unitID: String): List<KnownDevice> =
+        sameRocketIDIn(_devices.value, unitID)
+
     /**
      * Best-effort device type for a scan result, matched by advertised
      * name.  The firmware advertises the raw unit name, and renames happen
@@ -553,6 +576,47 @@ public class KnownDeviceStore(
     }
 
     public companion object {
+        /** [rocketIDsInUse] over a list a screen has already collected. */
+        public fun rocketIDsInUseIn(devices: List<KnownDevice>, networkID: Int, excluding: String): Set<Int> =
+            devices.asSequence()
+                .filter { it.unitID != excluding && it.deviceType != BleDeviceType.BASE_STATION }
+                .filter { it.effectiveNetworkID == networkID && it.effectiveRocketID > 0 }
+                .map { it.effectiveRocketID }
+                .toSet()
+
+        /** [sameRocketID] over a list a screen has already collected. */
+        public fun sameRocketIDIn(devices: List<KnownDevice>, unitID: String): List<KnownDevice> {
+            val rec = devices.firstOrNull { it.unitID == unitID } ?: return emptyList()
+            if (rec.deviceType == BleDeviceType.BASE_STATION || rec.effectiveRocketID <= 0) return emptyList()
+            return devices.filter {
+                it.unitID != unitID && it.deviceType != BleDeviceType.BASE_STATION &&
+                    it.effectiveNetworkID == rec.effectiveNetworkID &&
+                    it.effectiveRocketID == rec.effectiveRocketID
+            }
+        }
+
+        /** Lowest rocket ID from 1 that nothing in [taken] holds (1 if all are). */
+        public fun lowestFreeRocketID(taken: Set<Int>): Int =
+            VALID_ROCKET_IDS.firstOrNull { it !in taken } ?: 1
+
+        /**
+         * What the setup dialog pre-fills (iOS `provisioningRocketID`): the
+         * board's own ID when it is valid and nobody else holds it, else the
+         * lowest free one. Keeping a taken ID is how two rockets end up
+         * interleaving under one ID on the base station (the `dup` warning).
+         */
+        public fun provisioningRocketID(reported: Int, taken: Set<Int>): Int =
+            if (reported in VALID_ROCKET_IDS && reported !in taken) reported else lowestFreeRocketID(taken)
+
+        /**
+         * The My Devices badge (iOS `DeviceManagerView.conflictBadges`):
+         * "Same ID as <name>", naming every board involved; null when none.
+         */
+        public fun sameIDBadge(others: List<KnownDevice>): String? {
+            if (others.isEmpty()) return null
+            return "Same ID as " + others.joinToString(", ") { it.effectiveName.ifEmpty { it.unitID } }
+        }
+
         /** [rocket] over a list a screen has already collected. */
         public fun rocketIn(
             devices: List<KnownDevice>,
