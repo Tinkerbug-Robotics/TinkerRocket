@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PinDrop
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -40,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,6 +67,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrSpacing
 import com.tinkerbug.tinkerrocket.app.theme.TrStatusPill
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BluetoothAvailability
 import com.tinkerbug.tinkerrocket.session.BluetoothFix
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DiscoveredDevice
@@ -322,6 +325,10 @@ fun ScannerScreen(
 @Composable
 internal fun DeviceRow(
     dev: DiscoveredDevice,
+    // #1676 item 9: Add Device, over the dashboard, lists a board that is
+    // already connected with a tick and does not offer it again (iOS
+    // DevicePickerView's `alreadyConnected`).
+    connected: Boolean = false,
     onConnect: () -> Unit,
 ) {
     val tr = TrTheme.colors
@@ -331,8 +338,11 @@ internal fun DeviceRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(tr.cardSecondary, RoundedCornerShape(TrShape.radiusButton))
-            .clickable(onClick = onConnect)
+            .background(
+                if (connected) tr.statusConnected.copy(alpha = 0.1f) else tr.cardSecondary,
+                RoundedCornerShape(TrShape.radiusButton),
+            )
+            .clickable(enabled = !connected, onClick = onConnect)
             .padding(vertical = 8.dp, horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -372,8 +382,85 @@ internal fun DeviceRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        TrSignalBars(dev.rssi)
+        if (connected) {
+            // Labelled: nothing else on the row says it is connected.
+            Icon(
+                Icons.Filled.CheckCircle,
+                contentDescription = "Connected",
+                tint = tr.statusConnected,
+                modifier = Modifier.size(22.dp),
+            )
+        } else {
+            TrSignalBars(dev.rssi)
+        }
     }
+}
+
+/**
+ * #1676 item 9: "Add Device", opened by the units bar's Add while a board is
+ * connected (iOS's sheet from `UnitsBarView`, DashboardView). It lists what the
+ * scan finds. A tap connects that board beside the ones already connected,
+ * and the dashboard stays on the board it was showing. A board already
+ * connected is marked and cannot be picked again.
+ *
+ * iOS closes its sheet when the 15 s scan ends. This dialog stays open until
+ * Done or a pick, with Scan again, so the list does not vanish while it is
+ * being read.
+ */
+@Composable
+internal fun AddDeviceDialog(
+    discovered: List<DiscoveredDevice>,
+    connectedIds: Set<String>,
+    scanning: Boolean,
+    bluetooth: BluetoothAvailability,
+    onScan: () -> Unit,
+    onConnect: (String) -> Unit,
+    onDone: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Add Device") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (discovered.isEmpty()) {
+                    if (scanning) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            Text(
+                                "Searching…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (bluetooth.canScan) {
+                                "No devices found. Tap Scan again to search."
+                            } else {
+                                "No devices — ${bluetooth.headline.replaceFirstChar { it.lowercase() }}."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                discovered.forEach { dev ->
+                    DeviceRow(dev, connected = dev.deviceId in connectedIds) { onConnect(dev.deviceId) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDone) { Text("Done") } },
+        dismissButton = {
+            TextButton(onClick = onScan, enabled = !scanning && bluetooth.canScan) { Text("Scan again") }
+        },
+    )
 }
 
 /**

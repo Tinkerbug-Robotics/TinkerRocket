@@ -18,7 +18,7 @@ public enum class CachedFlightKind {
     /** On-board rocket flight ("flight_*.csv" with a paired .bin/.json). */
     ROCKET,
 
-    /** Base-station LoRa log ("lora_*.csv", CSV-only). */
+    /** Base-station LoRa log ("lora_*.csv", and its per-rocket "lora_*_rocketN.csv"). */
     LORA_LOG,
 }
 
@@ -102,6 +102,35 @@ public object FlightFiles {
      */
     public fun summaryNameForCsv(csvFilename: String): String? =
         baseNameForCsv(csvFilename)?.plus(".json")
+
+    // MARK: base-station logs: the combined CSV + one per rocket
+
+    /**
+     * The base station writes ONE log for every rocket it hears (each frame
+     * carries its rocket ID). A log holding more than one rocket is also
+     * rendered as one CSV per rocket beside the combined one:
+     * "lora_X.csv" → "lora_X_rocket2.csv". The date parser reads only the
+     * fixed-width timestamp, so the suffix keeps the log's date. Mirrors iOS
+     * `FileCache.bsRocketCSVName(combined:rocketID:)`.
+     */
+    public fun bsRocketCsvName(combined: String, rocketId: Int): String =
+        "${combined.removeSuffix(".csv")}_rocket$rocketId.csv"
+
+    /** A per-rocket CSV's combined log ("lora_X.csv") and its rocket ID. */
+    public data class BsRocketSplit(val combined: String, val rocketId: Int)
+
+    private val bsRocketSplitRegex = Regex("""^(lora_.+)_rocket([0-9]{1,3})\.csv$""")
+
+    /**
+     * For a per-rocket CSV's name: the combined CSV it was split from and its
+     * rocket. Null for any other name, and for an ID past 255 (a radio ID is
+     * one byte). Mirrors iOS `FileCache.bsRocketSplit(of:)`.
+     */
+    public fun bsRocketSplit(name: String): BsRocketSplit? {
+        val m = bsRocketSplitRegex.matchEntire(name) ?: return null
+        val id = m.groupValues[2].toInt().takeIf { it <= 255 } ?: return null
+        return BsRocketSplit(m.groupValues[1] + ".csv", id)
+    }
 
     // MARK: classification
 

@@ -412,9 +412,43 @@ public class BsLogCsvGenerator {
 
     // ---- render -----------------------------------------------------------
 
-    /** Binary base-station log -> CSV text. */
-    public fun writeCsv(bytes: ByteArray): String {
+    /** One rocket's CSV of a base-station log: its rows, plus every event. */
+    public data class RocketCsv(val rocketId: Int, val csv: String)
+
+    /** A log rendered once: the combined CSV and one CSV per rocket ID. */
+    public data class Rendered(val combined: String, val byRocket: List<RocketCsv>)
+
+    /**
+     * Binary base-station log -> CSV text.
+     *
+     * [rocketId] keeps only that rocket's rows (three rockets, one base
+     * station: the base station writes ONE log and every frame carries its
+     * rocket ID). Filtering after the parse is exact, because the forward-fill
+     * accumulator and the seq-gap counter are already kept per rocket, so a
+     * rocket's rows read the same with or without its neighbours. The
+     * base-station events stay in every rocket's file: they belong to the link
+     * (frequency, logging), which every rocket on it shares.
+     */
+    public fun writeCsv(bytes: ByteArray, rocketId: Int? = null): String {
         val (rows, events) = parse(bytes)
+        return render(if (rocketId == null) rows else rows.filter { it.rocketId == rocketId }, events)
+    }
+
+    /** The rocket IDs a log holds, ascending. */
+    public fun rocketIds(bytes: ByteArray): List<Int> =
+        parse(bytes).first.map { it.rocketId }.distinct().sorted()
+
+    /** The combined CSV and one per rocket ID, from a single parse. */
+    public fun writeCsvs(bytes: ByteArray): Rendered {
+        val (rows, events) = parse(bytes)
+        val ids = rows.map { it.rocketId }.distinct().sorted()
+        return Rendered(
+            combined = render(rows, events),
+            byRocket = ids.map { id -> RocketCsv(id, render(rows.filter { it.rocketId == id }, events)) },
+        )
+    }
+
+    private fun render(rows: List<Row>, events: List<Event>): String {
         val sb = StringBuilder()
         sb.append(COLUMNS.joinToString(",")).append('\n')
 
