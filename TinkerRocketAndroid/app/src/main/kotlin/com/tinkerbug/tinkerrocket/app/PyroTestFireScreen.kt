@@ -1,6 +1,11 @@
 package com.tinkerbug.tinkerrocket.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -35,10 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
@@ -47,6 +57,7 @@ import com.tinkerbug.tinkerrocket.session.PyroTestFire
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.FireBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Phase
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Verdict
+import com.tinkerbug.tinkerrocket.session.PyroTestFire.Video
 import kotlinx.coroutines.delay
 
 /** The dashboard tool route that opens the test fire for [channel]. */
@@ -57,23 +68,67 @@ internal fun pyroTestChannel(tool: String?): Int? =
     tool?.takeIf { it.startsWith("pyrotest:") }?.removePrefix("pyrotest:")?.toIntOrNull()?.takeIf { it in 1..4 }
 
 /**
- * Test-fire one pyro channel (#1650; iOS `PyroTestView` without the
- * slow-motion video, which is #1673).  A direct link fires over Bluetooth;
- * a base-station link fires the followed rocket over LoRa, from a distance,
- * and tests continuity again afterwards for the stand-back verdict.
+ * Test-fire one pyro channel (#1650; iOS `PyroTestView`, with its video
+ * from #1673).  A direct link fires over Bluetooth; a base-station link
+ * fires the followed rocket over LoRa, from a distance, and tests
+ * continuity again afterwards for the stand-back verdict.
  *
- * The flow and every guard live in [PyroTestFire]; this draws it.  Leaving
- * the screen (close, back, or the top bar) stops the countdown and any
+ * The flow and every guard live in [PyroTestFire]; this draws it, with the
+ * back camera's preview behind it and the clip from T-5 to T+5
+ * ([CameraXPyroRecorder]).  Camera access is asked for when the screen
+ * opens; without it the test runs with no video.  Leaving the screen
+ * (close, back, or the top bar) stops the countdown, the clip, and any
  * logging the test started.
  */
 @Composable
 internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: () -> Unit) {
     val tr = TrTheme.colors
     val scope = rememberCoroutineScope()
-    val test = remember(session, channel) { PyroTestFire(session, channel, scope) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val camera = remember(session, channel) { CameraXPyroRecorder(context.applicationContext, channel) }
+    val test = remember(session, channel) { PyroTestFire(session, channel, scope, camera) }
     LaunchedEffect(test) { test.open() }
-    DisposableEffect(test) { onDispose { test.close() } }
+    // The test stops its clip first, then the camera goes.
+    DisposableEffect(test) {
+        onDispose {
+            test.close()
+            camera.unbind()
+        }
+    }
     BackHandler { onClose() }
+
+    var cameraAllowed by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var cameraAnswered by remember { mutableStateOf(cameraAllowed) }
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        cameraAllowed = it
+        cameraAnswered = true
+    }
+    LaunchedEffect(Unit) { if (!cameraAllowed) askCamera.launch(Manifest.permission.CAMERA) }
+    var previewView by remember { mutableStateOf<PreviewView?>(null) }
+    var cameraMode by remember { mutableStateOf<CameraXPyroRecorder.Mode?>(null) }
+    var cameraFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(camera, cameraAllowed, previewView) {
+        val view = previewView
+        if (cameraAllowed && view != null) {
+            camera.onBound = { mode ->
+                cameraMode = mode
+                cameraFailed = mode == null
+            }
+            camera.bind(lifecycleOwner, view)
+        }
+    }
+    val cameraNote = when {
+        !cameraAnswered -> null
+        !cameraAllowed -> "No camera access — this test runs without video"
+        cameraFailed -> "Camera unavailable — this test runs without video"
+        else -> cameraMode?.let { if (it.slowMotion) "Video: ${it.fps} fps slow motion" else "Video: ${it.fps} fps" }
+    }
 
     val state by test.state.collectAsState()
     val connected by session.isConnected.collectAsState()
@@ -103,10 +158,20 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .padding(16.dp),
+            .background(Color.Black),
     ) {
-        Column(Modifier.fillMaxSize()) {
+        // The back camera behind everything, dimmed so the countdown reads.
+        if (cameraAllowed) {
+            AndroidView(
+                factory = { ctx ->
+                    PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+                        .also { previewView = it }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+        }
+        Column(Modifier.fillMaxSize().padding(16.dp)) {
             // Top bar: channel, path, continuity, close.
             Row(
                 Modifier.fillMaxWidth(),
@@ -145,7 +210,7 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
             }
 
             Spacer(Modifier.weight(1f))
-            CenterDisplay(state, relay, verdict)
+            CenterDisplay(state, relay, verdict, cameraNote)
             Spacer(Modifier.weight(1f))
             BottomControls(test, state, block)
         }
@@ -153,7 +218,7 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
 }
 
 @Composable
-private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Verdict?) {
+private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Verdict?, cameraNote: String?) {
     val tr = TrTheme.colors
     Column(
         Modifier.fillMaxWidth(),
@@ -161,10 +226,22 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         when (state.phase) {
-            Phase.IDLE -> state.error?.let { ErrorLine(it) }
+            Phase.IDLE -> {
+                state.error?.let { ErrorLine(it) }
+                // After SAFE: what became of the part recorded.
+                VideoLine(state)
+                if (state.video == Video.NONE) {
+                    cameraNote?.let {
+                        Text(it, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
             Phase.COUNTDOWN -> {
-                if (state.startedLogging) {
-                    Text("LOGGING", color = tr.logging, style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (state.video == Video.RECORDING) RecBadge()
+                    if (state.startedLogging) {
+                        Text("LOGGING", color = tr.logging, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
                 Text(
                     "FIRING IN",
@@ -180,6 +257,16 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                 )
             }
             Phase.AFTER_FIRE -> {
+                when (state.video) {
+                    Video.RECORDING -> RecBadge()
+                    Video.NOT_RECORDED, Video.FAILED -> Text(
+                        "NO VIDEO",
+                        color = Color.White.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    else -> Unit
+                }
                 Text(
                     "FIRE SENT",
                     color = tr.statusBad,
@@ -206,6 +293,7 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                     fontWeight = FontWeight.Bold,
                 )
                 state.error?.let { ErrorLine(it) }
+                VideoLine(state)
                 // The stand-back answer, LoRa path only: an operator on a
                 // direct link is in Bluetooth range and re-tests from
                 // Settings. Green needs positive evidence; every absence of
@@ -243,6 +331,49 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                 }
             }
         }
+    }
+}
+
+/** The red REC dot while the clip records (iOS). */
+@Composable
+private fun RecBadge() {
+    val red = TrTheme.colors.statusBad
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(red))
+        Text("REC", color = red, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** What became of this run's clip (iOS `VideoOutcome.headline`); nothing before T-5 or while recording. */
+@Composable
+private fun VideoLine(state: PyroTestFire.State) {
+    val tr = TrTheme.colors
+    when (state.video) {
+        Video.NONE, Video.RECORDING -> Unit
+        Video.SAVING -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 1.5.dp)
+            Text("Saving video…", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
+        }
+        Video.SAVED -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Video saved", color = tr.statusOk, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Movies/TinkerRocket/${state.videoName.orEmpty()}",
+                color = Color.White.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Video.FAILED -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Video save failed", color = tr.statusWarn, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            state.videoError?.let {
+                Text(it, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+            }
+        }
+        Video.NOT_RECORDED -> Text(
+            "No video — camera unavailable",
+            color = Color.White.copy(alpha = 0.75f),
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
