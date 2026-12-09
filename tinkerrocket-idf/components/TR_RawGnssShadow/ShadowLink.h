@@ -18,6 +18,7 @@
 #define RAW_GNSS_SHADOW_LINK_H
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -131,6 +132,7 @@ struct ShadowNav
                                // spreads the orbit solves after a gap only then (RawGnssMeasStage; in the
                                // padding too, so the struct and the frames holding it keep their size)
     uint8_t  roll_through;     // the roll through a railed gyro (RollThrough.h): kNavRoll* below (padding too)
+    uint8_t  heading;          // kNavHdg* below: whether its heading is unset (the padding's last byte)
     double   lla[3];           // rad, rad, m (ellipsoidal)
     float    vel_ned[3];       // m/s
     float    quat[4];          // body FRD -> NED, scalar first (as GpsInsEKF)
@@ -148,6 +150,10 @@ struct ShadowNav
 static constexpr uint8_t kNavRollThrough = 0x01;  // the roll turns at roll_rate, not the gyro's (gyro_bias is
                                                   //   the IMU's, kept aside)
 static constexpr uint8_t kNavRollNoseOnly = 0x02; // only the specific force along the nose is integrated
+static constexpr uint8_t kNavHdgUnset = 0x01;     // ShadowNav::heading: no magnetometer heading fused since the
+                                                  //   filter last started and none handed over since
+                                                  //   (RawGnssShadow::headingUnset): its heading is a guess
+static_assert(offsetof(ShadowNav, lla) == 8, "ShadowNav's flag bytes sit in the padding before lla");
 
 // The GPS broadcast ionosphere the app uploaded with a pad calibration
 // (#1600 phase 5), as the flight computer keeps it in NVS.

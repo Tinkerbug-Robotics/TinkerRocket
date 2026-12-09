@@ -117,6 +117,9 @@ def test_mount_bits(tmp_path):
     assert rows[0]["scap_v"] == 2.487
     assert rows[1]["fc_camera_engaged"] is True
     assert rows[2]["fc_raw_votes_withheld"] is True
+    # bit 7: the attitude sent to the gnss-sdr-dev board withheld (its heading unset)
+    assert pfd.FCS_SDR_ATT_WITHHELD == 0x80
+    assert [r["sdr_att_withheld"] for r in rows] == [False, False, False, True]
 
 
 def test_v3_carries_the_flight_computers_log_losses(tmp_path):

@@ -379,6 +379,21 @@ void RawGnssEKF<T>::releaseVelocity(T sigma)
 }
 
 template <typename T>
+void RawGnssEKF<T>::releaseHorizontal(T sigma_v, T sigma_p)
+{
+    const int at[4] = {kPos, kPos + 1, kVel, kVel + 1};
+    const T s2[4] = {sigma_p * sigma_p, sigma_p * sigma_p, sigma_v * sigma_v, sigma_v * sigma_v};
+    T d[4];
+    for (int a = 0; a < 4; ++a)
+        d[a] = P_[at[a]][at[a]] > s2[a] ? P_[at[a]][at[a]] : s2[a];
+    for (int a = 0; a < 4; ++a)
+        for (int j = 0; j < N; ++j)
+            P_[at[a]][j] = P_[j][at[a]] = T(0);
+    for (int a = 0; a < 4; ++a)
+        P_[at[a]][at[a]] = d[a];
+}
+
+template <typename T>
 void RawGnssEKF<T>::clearRejects()
 {
     clearRejectArrays();

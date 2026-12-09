@@ -130,6 +130,21 @@ if(RAW_REPLAY_FLIGHT_PROFILE)
         set(RAW_REPLAY_FLIGHT_PROFILE OFF)
     endif()
 endif()
+# the heading fit under the Doppler change check's latch (heading_fit_latched, --fit-latched; fc/raw-heading-handoff-latch):
+# a tree that has it (off by itself where its RawGnssShadow.h has no such setting), with the change check
+option(RAW_REPLAY_FITLATCH "the firmware tree's heading fit takes the Dopplers the change check's latch holds (heading_fit_latched)" ON)
+if(RAW_REPLAY_FITLATCH)
+    set(_tr_fl "")
+    if(EXISTS "${LIB_DIR}/TR_RawGnssShadow/RawGnssShadow.h")
+        file(STRINGS "${LIB_DIR}/TR_RawGnssShadow/RawGnssShadow.h" _tr_fl REGEX "bool +heading_fit_latched")
+    endif()
+    if(NOT _tr_fl)
+        message(STATUS "raw_replay: ${SRC_ROOT} has no heading_fit_latched: RAW_REPLAY_FITLATCH off")
+        set(RAW_REPLAY_FITLATCH OFF)
+    elseif(NOT RAW_REPLAY_DVCHECK)
+        set(RAW_REPLAY_FITLATCH OFF)
+    endif()
+endif()
 # the SkyTraq PX1105R's path (--receiver px1105r, skytraq_feed.h): its driver's pure code (SkyTraqBinary, SkyTraqNav,
 # Px1105rRawEpoch.h), the LC86G driver's GnssTimeSync it places epochs with, and the PX1105R image's flight profile and
 # safeguards (applyPx1105rFlightProfile / applyPx1105rFlightSafeguards) on the mosaic's design: a tree that has them
@@ -263,6 +278,7 @@ function(raw_replay_target name)
         RAW_REPLAY_SHARELOS=$<BOOL:${RAW_REPLAY_SHARELOS}>
         RAW_REPLAY_ROT=$<BOOL:${RAW_REPLAY_ROT}>
         RAW_REPLAY_DVHDG=$<BOOL:${RAW_REPLAY_DVHDG}>
+        RAW_REPLAY_FITLATCH=$<BOOL:${RAW_REPLAY_FITLATCH}>
         RAW_REPLAY_ANTENNA=$<BOOL:${RAW_REPLAY_ANTENNA}>
         RAW_REPLAY_BUILD_LITE=$<BOOL:${RAW_REPLAY_BUILD_LITE}>
         RAW_REPLAY_DOPAVG=$<BOOL:${RAW_REPLAY_DOPAVG}>

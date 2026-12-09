@@ -11817,7 +11817,31 @@ static void sdrAidNoteUpdate(const EkfIMUData& imu)
     s.lon = lla[1];
     for (int k = 0; k < 9; k++)
         s.b2r[k] = b2r[k];
-    sdr_aid_sender.noteFilter(s);
+#if TR_RAW_NAV_SDR
+    // The raw filter's heading a guess (no magnetometer heading fused since
+    // it started, none handed over since): the attitude withheld from its
+    // start, its rate and the rests still sent (sdr_aid_policy.h has why).
+    // The board flies its own levelling, the vertical only, until its own
+    // heading fit finds the heading or this filter hands one over.
+    s.heading_unset = ekf.headingUnset();
+#endif
+    switch (sdr_aid_sender.noteFilter(s))
+    {
+    case sdr_aid_fc::Sender::kWithholdBegan:
+        ESP_LOGE(TAG, "[SDR] *** THE ATTITUDE TO THE GNSS-SDR-DEV BOARD IS WITHHELD: the raw filter's heading is "
+                      "unset (no magnetometer heading fused since it started, none handed over). The board aids "
+                      "on its own levelling, the vertical only, until its heading fit finds the heading or this "
+                      "filter hands one over (withholding #%lu) ***",
+                 (unsigned long)sdr_aid_sender.withholdStarts());
+        break;
+    case sdr_aid_fc::Sender::kWithholdEnded:
+        ESP_LOGW(TAG, "[SDR] the attitude to the gnss-sdr-dev board goes again: the raw filter's heading is set "
+                      "(a magnetometer heading fused, or its heading fit handed one over); the board checks it "
+                      "against its own before it takes it");
+        break;
+    default:
+        break;
+    }
 }
 
 // A frame of the board's as the flight loop drains its stream: a valid fix
@@ -18830,6 +18854,9 @@ static void loop_fc()
                     fc_status.flags = fcStatusWithGnssImu(fc_status.flags, v.state);
                     fc_status.gnss_imu_why = v.why;
                 }
+                // the attitude sent to it withheld: the raw filter's heading unset (sdrAidNoteUpdate)
+                if (sensor_collector_hw.gnssType() == GNSS_TYPE_SDR && sdr_aid_sender.withholding(esp_timer_get_time()))
+                    fc_status.flags |= FCS_SDR_ATT_WITHHELD;
 #endif
                 // #1755: on AUTO mounting, whether a still pad window confirmed
                 // the frame lately (the apps' "Mounting" dot; NA on a manual

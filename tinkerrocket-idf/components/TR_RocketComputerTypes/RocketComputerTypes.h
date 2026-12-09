@@ -1924,13 +1924,24 @@ static inline uint8_t fcStatusGnssImuWhy(const uint8_t* payload, size_t len)
 // rail swaying too much to finish one, flies the table's frame). The out
 // computer passes it to the apps' health dots (telemetry key "mo"), where
 // SH_DEGRADED holds "Ready to fly" to amber, never red. An FC image from
-// before this sends 0 there: SH_NA. Bit 7 is spare.
+// before this sends 0 there: SH_NA.
 static constexpr uint8_t FCS_MOUNT_SHIFT = 5;
 static constexpr uint8_t FCS_MOUNT_MASK  = (uint8_t)(0x3u << FCS_MOUNT_SHIFT);
 static inline uint8_t fcStatusWithMount(uint8_t flags, uint8_t state)
 {
     return (uint8_t)((flags & (uint8_t)~FCS_MOUNT_MASK) | (uint8_t)((state & 0x3u) << FCS_MOUNT_SHIFT));
 }
+
+// Bit 7: the attitude the flight computer sends the gnss-sdr-dev board is
+// withheld, because the raw-GNSS filter's heading is unset -- no magnetometer
+// heading fused since it started and none handed over by its heading fit
+// (flight_computer main/sdr_aid_policy.h). The board then aids its loops on
+// its own levelling, the vertical only, until its own heading fit finds the
+// heading. On the pad it means the magnetometer has not given a heading yet.
+// Clear with no board on J1, on an image without the raw filter, and on an FC
+// image from before it. The out computer logs it with the frame; the apps do
+// not read it yet.
+static constexpr uint8_t FCS_SDR_ATT_WITHHELD = (1u << 7);
 // The out computer's side: the state in an FC_STATUS_MSG payload (v1 or v2;
 // 0 = SH_NA for a payload too short to carry the flags).
 static inline uint8_t fcStatusMount(const uint8_t* payload, size_t len)

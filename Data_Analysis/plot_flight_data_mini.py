@@ -188,6 +188,10 @@ FCS_GNSS_IMU_MASK     = 0x18
 # from before it; 1 a window in the last 30 s; 2 none).
 FCS_MOUNT_SHIFT       = 5
 FCS_MOUNT_MASK        = 0x60
+# Bit 7: the attitude sent to the gnss-sdr-dev board is withheld, the raw-GNSS
+# filter's heading unset (no magnetometer heading since it started, none
+# handed over): the board aids the vertical only until its own heading fit.
+FCS_SDR_ATT_WITHHELD  = 0x80
 MSG_NON_SENSOR        = 0xA5
 MSG_POWER             = 0xA6
 MSG_START_LOGGING     = 0xA7
@@ -2385,6 +2389,10 @@ def parse_binary_file(filepath):
                     # an AUTO mounting's pad confirmation (FCS_MOUNT_*): 0 not
                     # reported, 1 a still window in the last 30 s, 2 none
                     "mount": (fcs_flags & FCS_MOUNT_MASK) >> FCS_MOUNT_SHIFT,
+                    # FCS_SDR_ATT_WITHHELD: the attitude sent to the
+                    # gnss-sdr-dev board withheld, the raw filter's heading
+                    # unset. Always False with no board or an older image.
+                    "sdr_att_withheld": bool(fcs_flags & FCS_SDR_ATT_WITHHELD),
                     "i2s_drops": drops[0],
                     "i2s_send_fails": drops[1],
                     "gnss_frame_drops": drops[2],

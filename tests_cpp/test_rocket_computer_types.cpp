@@ -301,9 +301,9 @@ TEST(FcStatusMount, BitsSitAboveTheOthers) {
 }
 
 TEST(FcStatusMount, SetLeavesTheOtherFlagsAndTheGnssImu) {
-    // every other bit set, bit 7 (spare) included
+    // every other bit set, bit 7 (the board's attitude withheld) included
     const uint8_t others = (uint8_t)(FCS_CAMERA_ENGAGED | FCS_RAW_VOTES_WITHHELD | FCS_SCAP_SENSE
-                                     | FCS_GNSS_IMU_MASK | 0x80);
+                                     | FCS_GNSS_IMU_MASK | FCS_SDR_ATT_WITHHELD);
     for (uint8_t gi : {SH_NA, SH_OK, SH_DEGRADED, SH_BAD})
     {
         for (uint8_t st : {SH_NA, SH_OK, SH_DEGRADED, SH_BAD})
@@ -323,6 +323,25 @@ TEST(FcStatusMount, SetLeavesTheOtherFlagsAndTheGnssImu) {
     // a new state replaces the old, and only two bits are taken
     EXPECT_EQ(fcStatusWithMount(fcStatusWithMount(0, SH_BAD), SH_OK), (uint8_t)(SH_OK << FCS_MOUNT_SHIFT));
     EXPECT_EQ(fcStatusWithMount(0, 0xFF), FCS_MOUNT_MASK);
+}
+
+// The attitude the gnss-sdr-dev board is sent, withheld for an unset heading
+// (sdr_aid_policy.h): bit 7, the last spare, apart from every other field, and
+// left alone by the two-bit setters.
+TEST(FcStatusSdrAttWithheld, Bit7ApartFromTheOthers) {
+    EXPECT_EQ(FCS_SDR_ATT_WITHHELD, 0x80);
+    EXPECT_EQ(FCS_SDR_ATT_WITHHELD & (FCS_CAMERA_ENGAGED | FCS_RAW_VOTES_WITHHELD | FCS_SCAP_SENSE
+                                      | FCS_GNSS_IMU_MASK | FCS_MOUNT_MASK), 0);
+    for (uint8_t st : {SH_NA, SH_OK, SH_DEGRADED, SH_BAD})
+    {
+        EXPECT_EQ(fcStatusWithGnssImu(FCS_SDR_ATT_WITHHELD, st) & FCS_SDR_ATT_WITHHELD, FCS_SDR_ATT_WITHHELD);
+        EXPECT_EQ(fcStatusWithMount(FCS_SDR_ATT_WITHHELD, st) & FCS_SDR_ATT_WITHHELD, FCS_SDR_ATT_WITHHELD);
+        EXPECT_EQ(fcStatusWithGnssImu(0, st) & FCS_SDR_ATT_WITHHELD, 0);
+    }
+    const auto b = fcStatusBytes((uint8_t)(FCS_SDR_ATT_WITHHELD | (SH_DEGRADED << FCS_GNSS_IMU_SHIFT)), 2500);
+    EXPECT_EQ(b[offsetof(FcStatusData, flags)] & FCS_SDR_ATT_WITHHELD, FCS_SDR_ATT_WITHHELD);
+    EXPECT_EQ(fcStatusGnssImu(b.data(), b.size()), SH_DEGRADED);
+    EXPECT_EQ(fcStatusMount(b.data(), b.size()), SH_NA);
 }
 
 TEST(FcStatusMount, AnOlderImageOrNoFrameSaysNotApplicable) {
