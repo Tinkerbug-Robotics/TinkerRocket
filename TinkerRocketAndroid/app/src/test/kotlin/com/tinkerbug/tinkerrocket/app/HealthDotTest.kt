@@ -7,18 +7,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.gnssImuHealthDetail
 import com.tinkerbug.tinkerrocket.protocol.mountHealthDetail
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -29,7 +35,7 @@ import org.junit.runner.RunWith
  * health dots with a plain-language line, and TalkBack reads it as the dot's
  * state. The other dots must stay as they were: name only, no state
  * description. While the GNSS IMU dot is amber or red, its line (why, from
- * "gw") also shows under the dots.
+ * "gw") also shows under the dots, in the dot's colour.
  */
 @RunWith(AndroidJUnit4::class)
 class HealthDotTest {
@@ -60,6 +66,18 @@ class HealthDotTest {
                 RocketStatusCards(t(), isBaseStation, TelemetryData.DataStatus.LIVE, dataAgeMs = 0)
             }
         }
+    }
+
+    /**
+     * The colour a Text node is drawn in, from its laid-out style. These tests
+     * set no theme, so TrTheme.colors is TrColorsLight (LocalTrColors'
+     * default): the tokens HealthDot draws the dots in (BAD statusBad,
+     * DEGRADED statusWarn).
+     */
+    private fun SemanticsNodeInteraction.textColour(): Color {
+        val layouts = mutableListOf<TextLayoutResult>()
+        fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        return layouts.single().layoutInput.style.color
     }
 
     @Test
@@ -100,6 +118,8 @@ class HealthDotTest {
         val dot = compose.onNodeWithText("GNSS IMU").getUnclippedBoundsInRoot()
         assertTrue(line.getUnclippedBoundsInRoot().top >= dot.bottom)
         line.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        // Red under the red dot.
+        assertEquals(TrColorsLight.statusBad, line.textColour())
         // Green: no line under the dots, whatever "gw" says; the dot alone
         // carries its sentence.
         t = telemetry(gi = 1, gw = 9)
@@ -109,6 +129,16 @@ class HealthDotTest {
         compose.onNodeWithText(green).assertDoesNotExist()
         compose.onNodeWithText(imuOffLine).assertDoesNotExist()
         compose.onNodeWithText(redLine).assertDoesNotExist()
+    }
+
+    @Test
+    fun the_line_is_amber_under_an_amber_dot() {
+        // NO_ATT (6): amber while the flight computer sends the board no attitude.
+        showStatusCards({ telemetry(gi = 2, gw = 6) })
+        val noAtt = requireNotNull(gnssImuHealthDetail(TelemetryData.SensorHealth.DEGRADED, 6))
+        val line = compose.onNodeWithText(noAtt)
+        line.performScrollTo().assertIsDisplayed()
+        assertEquals(TrColorsLight.statusWarn, line.textColour())
     }
 
     @Test
