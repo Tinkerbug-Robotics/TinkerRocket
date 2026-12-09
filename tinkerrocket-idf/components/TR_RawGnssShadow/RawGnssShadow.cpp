@@ -291,6 +291,7 @@ void RawGnssShadow::navState(ShadowNav& out) const
     out.in_flight = (imu_flags_ & kShadowInFlight) ? 1 : 0;
     out.epochs = st_.epochs_applied;
     out.clock = ekf_.clockReady() ? 1 : 0;
+    out.heading = headingUnset() ? kNavHdgUnset : 0;
     if (gov_.on())
         out.sat_cap = static_cast<uint8_t>(gov_.cap());
 }
@@ -1820,6 +1821,7 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
     job_.te = te;
     job_.in_flight = (imu_flags & kShadowInFlight) != 0;
     job_.g_peak = static_cast<double>(ekf_.takeGPeak());
+    job_.fit_rr = 0;
     // the turning body (RawGnssShadow.h): the rate since the epoch before
     // sets this epoch's allowance on its Dopplers (jobChecks), whether GNSS
     // is held off the attitude for it -- on the filter itself, so the boost
@@ -2924,6 +2926,12 @@ void RawGnssShadow::jobDvFinish(double age)
         }
     }
     const float nsig2 = static_cast<float>(nvar);
+    // heading_fit_latched: on a launch with no magnetometer heading, until the hand-off, the heading fit still takes
+    // the Dopplers the latch holds out of the update (jobHeading) -- not a failed epoch's, nor one its own
+    // satellite's test holds (RawGnssShadow.h)
+    static_assert(RawEpoch::kMaxObs <= 64, "Job::fit_rr has a bit for each measurement");
+    const bool fit_takes = cfg_.heading_fit_latched && dv_latch_ && !epoch_fail && cfg_.heading_mode == kHeadingAct
+                           && hdg_unset_ && !handed_ && !hdg_apogee_;
     int held = 0;
     for (int i = 0; i < built_.n; ++i)
     {
@@ -2939,10 +2947,12 @@ void RawGnssShadow::jobDvFinish(double age)
             hold = true;
             excess = dv_epoch_excess_;
         }
+        bool own = false;
         for (int h = 0; h < n_dv_hold_; ++h)
             if (dv_hold_[h].sys == mi.sys && dv_hold_[h].prn == mi.prn)
             {
                 hold = true;
+                own = true;
                 if (dv_hold_[h].excess > excess)
                     excess = dv_hold_[h].excess;
                 break;
@@ -2951,9 +2961,15 @@ void RawGnssShadow::jobDvFinish(double age)
             continue;
         held++;
         if (cfg_.dv_deweight)
+        {
             mi.sigma_rr = std::sqrt(mi.sigma_rr * mi.sigma_rr + excess * excess);
+        }
         else
+        {
             mi.has_rr = false;
+            if (fit_takes && !own)
+                job_.fit_rr |= uint64_t(1) << i;
+        }
     }
     st_.dv_held_rr += static_cast<uint32_t>(held);
     if (held > 0)
@@ -3380,8 +3396,28 @@ bool RawGnssShadow::jobHeading(double age)
     double v_ned[3] = {}, var_h = 0.0;
     int used = 0;
     // in the pad's NED, where the fit integrates the IMU (the receiver's own
-    // is turned from it by the Earth's curve, 1.6e-4 rad a kilometre)
+    // is turned from it by the Earth's curve, 1.6e-4 rad a kilometre). With
+    // heading_fit_latched, the Dopplers the latch holds out of the update are
+    // the fit's too (jobDvFinish), and out of the update again after it
+    const uint64_t latched = job_.fit_rr;
+    int n_latched = 0;
+    for (int i = 0; i < built_.n && latched != 0; ++i)
+        if ((latched >> i) & 1u)
+        {
+            built_.meas[i].has_rr = true;
+            n_latched++;
+        }
     const bool vel = dopplerVelocityNed(built_.meas, built_.n, r, pad_ll_[0], pad_ll_[1], v_ned, var_h, used);
+    for (int i = 0; i < built_.n && latched != 0; ++i)
+        if ((latched >> i) & 1u)
+            built_.meas[i].has_rr = false;
+    // and the filter's own north and east velocity there, for a hand-off under the latch (handOverHeading)
+    {
+        const double sl = std::sin(pad_ll_[0]), cl = std::cos(pad_ll_[0]);
+        const double so = std::sin(pad_ll_[1]), co = std::cos(pad_ll_[1]);
+        job_.hdg_fv[0] = -sl * co * v[0] - sl * so * v[1] + cl * v[2];
+        job_.hdg_fv[1] = -so * v[0] + co * v[1];
+    }
     const int64_t c1 = now();
     st_.heading_vel_us = static_cast<uint32_t>(c1 - c0);
     if (st_.heading_vel_us > st_.heading_vel_us_max)
@@ -3396,6 +3432,11 @@ bool RawGnssShadow::jobHeading(double age)
         return false;                     // too slow sideways yet, or past the fit's history
     fit_last_te_ = job_.te;
     st_.heading_epochs++;
+    if (n_latched > 0)
+    {
+        st_.heading_fit_latched_epochs++;
+        st_.heading_fit_latched_rr += static_cast<uint32_t>(n_latched);
+    }
     for (int i = 0; i < 3; ++i)
         job_.hdg_v[i] = v_ned[i];
     job_.hdg_var = var_h;
@@ -3484,6 +3525,14 @@ bool RawGnssShadow::headingsApart(const HeadingFit::Result& r, double filt_minus
 // too, so the rate comes out at the turned one (pad_wb_ + e(q_pad) -
 // e(turned q_pad)); up to 2 Omega cos(lat) sin(turn / 2), 6e-5 rad/s at
 // 38 deg N for a 60 deg turn.
+// Under the change check's latch (heading_fit_latched; the fit took the
+// Dopplers it holds) no Doppler has held the velocity since the latch began,
+// so the north and east velocity go by the epoch's offset from the
+// Dopplers', and the position by that offset over the time since launch: the
+// latch then judges the Dopplers against what the old heading left as
+// unsure as it is, and the pseudoranges take the position back. The vertical
+// is left as it was, for the latch to judge: let go to
+// heading_handoff_vel_mps, a standing bias up to 5 of those would pass it.
 void RawGnssShadow::handOverHeading(const HeadingFit::Result& r, double filt_minus_fit)
 {
     const float turn = static_cast<float>(-filt_minus_fit);
@@ -3494,7 +3543,20 @@ void RawGnssShadow::handOverHeading(const HeadingFit::Result& r, double filt_min
     for (int i = 0; i < 3; ++i)
         wb[i] = pad_wb_[i] + d[i];
     ekf_.setBiases(pad_ab_, wb, pad_Pb_);
-    ekf_.releaseVelocity(static_cast<float>(cfg_.heading_handoff_vel_mps));
+    if (cfg_.heading_fit_latched && dv_latch_ && cfg_.dv_check == kDvAct && !cfg_.dv_deweight)
+    {
+        const double off = std::hypot(job_.hdg_v[0] - job_.hdg_fv[0], job_.hdg_v[1] - job_.hdg_fv[1]);
+        const double s_v = std::hypot(off, cfg_.heading_handoff_vel_mps);
+        const double s_p = off * std::max(0.0, job_.hdg_t - fit_launch_t_);
+        ekf_.releaseHorizontal(static_cast<float>(s_v), static_cast<float>(s_p));
+        st_.heading_handoff_latched++;
+        st_.heading_handoff_vel_ne_mps = static_cast<float>(s_v);
+        st_.heading_handoff_pos_ne_m = static_cast<float>(s_p);
+    }
+    else
+    {
+        ekf_.releaseVelocity(static_cast<float>(cfg_.heading_handoff_vel_mps));
+    }
     ekf_.clearRejects();
     handed_ = true;
     st_.heading_handoffs++;

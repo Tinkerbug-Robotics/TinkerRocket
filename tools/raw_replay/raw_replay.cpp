@@ -226,6 +226,8 @@ struct Args
                                             //   magnetometer's heading (--pad-sigma-deg: with it)
     double pad_sigma_unset_deg = -1.0;      // heading_pad_sigma_unset_deg (180): and with none fused at all
     double handoff_unset_deg = -1.0;        // heading_handoff_unset_deg (10): the hand-off with none (where given)
+    int fit_latched = -1;                   // heading_fit_latched (1): the fit takes the Dopplers the change check's
+                                            //   latch holds (a RAW_REPLAY_FITLATCH build; -1: the firmware's)
     double mag_recent_s = -1.0;      // heading_mag_recent_s (5 s)
     int level_heading_free = -1;     // RawGnssEKFParams::level_heading_free (1)
     int mag_flags = 2;               // each magnetometer sample's ShadowMag flags: 2 the rig's field (a sim's, the
@@ -429,7 +431,7 @@ void usage()
                  "  [--guard-tight-g X --guard-gate-chi2 X] [--cut-from-s X --cut-to-s Y] [--corrupt-at-s X --corrupt-seed N]\n"
                  "  [--corrupt-rr-mps lo,hi] [--corrupt-pr-m lo,hi] [--corrupt-pr-epoch]\n"
                  "  [--boost-screen 0|1|2] [--boost-screen-g X] [--pad-sigma-fallback-deg X] [--mag-recent-s X]\n"
-                 "  [--pad-sigma-unset-deg X] [--handoff-unset-deg X]\n"
+                 "  [--pad-sigma-unset-deg X] [--handoff-unset-deg X] [--fit-latched 0|1]\n"
                  "  [--level-heading-free 0|1] [--mag-flags N] [--compare-sequential] [--no-apogee-flag] [--apogee-call-s T]\n"
                  "  [--max-epoch-age-s X] [--vert-check-mps X] [--boost-screen-window-s X] [--rr-dyn-tau-s X]\n"
                  "  [--rr-dyn-sigma X] [--vert-release-mps X] [--rr-fit-gate X] [--fw-defaults] [--digest FILE]\n"
@@ -564,6 +566,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--pad-sigma-fallback-deg") a.pad_sigma_fallback_deg = std::atof(val());
         else if (k == "--pad-sigma-unset-deg") a.pad_sigma_unset_deg = std::atof(val());
         else if (k == "--handoff-unset-deg") a.handoff_unset_deg = std::atof(val());
+        else if (k == "--fit-latched") a.fit_latched = std::atoi(val());
         else if (k == "--mag-recent-s") a.mag_recent_s = std::atof(val());
         else if (k == "--level-heading-free") a.level_heading_free = std::atoi(val());
         else if (k == "--mag-flags") a.mag_flags = std::atoi(val());
@@ -2244,6 +2247,14 @@ int main(int argc, char** argv)
         cfg.heading_pad_sigma_unset_deg = a.pad_sigma_unset_deg;
     if (a.given.count("--handoff-unset-deg"))
         cfg.heading_handoff_unset_deg = a.handoff_unset_deg;   // below 0: never
+#if RAW_REPLAY_FITLATCH
+    if (a.fit_latched >= 0)
+        cfg.heading_fit_latched = a.fit_latched != 0;
+#else
+    if (a.fit_latched >= 0)
+        std::fprintf(stderr, "WARNING: this tree's fit never takes the Dopplers the change check's latch holds "
+                             "(RAW_REPLAY_FITLATCH=OFF): --fit-latched is ignored\n");
+#endif
     if (a.mag_recent_s >= 0.0)
         cfg.heading_mag_recent_s = a.mag_recent_s;
     if (a.level_heading_free >= 0)
@@ -3389,6 +3400,9 @@ int main(int argc, char** argv)
 #else
                  ""
 #endif
+                 ",hdg_unset"  // its heading unset: no magnetometer heading fused since its start, none handed over
+                               // (RawGnssShadow::headingUnset: the flight computer withholds its attitude from the
+                               // gnss-sdr-dev board meanwhile, sdr_aid_policy.h)
     );
 #if RAW_REPLAY_MOSAIC
     // the epochs file (RUN.csv.epochs.csv, a mosaic or cold-start replay): one row per epoch the filter closed,
@@ -3674,7 +3688,7 @@ int main(int argc, char** argv)
 #if RAW_REPLAY_DESCENT
                      ",%u"
 #endif
-                     "\n",
+                     ",%d\n",
                      t_us * 1e-6, t_us * 1e-6 + a.t_base_s, sh.running() ? 1 : 0,
                      (last_flags & kShadowInFlight) ? 1 : 0, q[0], q[1], q[2], q[3], lla[0] * kR2D, lla[1] * kR2D,
                      lla[2], n_m, e_m, d_m, v[0], v[1], v[2], att[0] * kR2D, att[1] * kR2D, att[2] * kR2D,
@@ -3689,7 +3703,7 @@ int main(int argc, char** argv)
 #if RAW_REPLAY_DESCENT
                      , static_cast<unsigned>(st.imu_free)
 #endif
-                     );
+                     , sh.headingUnset() ? 1 : 0);
         rows++;
     };
 
@@ -5354,6 +5368,18 @@ int main(int argc, char** argv)
                              static_cast<double>(fs.heading_launch_mag_age_s), fs.heading_act_launches, fs.levels,
                              fs.levels_held, fs.mag_fused, fs.mag_uncal, fs.heading_gate_apogee,
                              static_cast<double>(fs.heading_gate_apogee_s), fs.boost_dropped_dry);
+#if RAW_REPLAY_FITLATCH
+                // the fit under the change check's latch (heading_fit_latched): its setting, the epochs and
+                // Dopplers it took that the latch held, the hand-offs made under the latch and the last one's
+                // north and east velocity and position 1-sigmas let go to
+                std::fprintf(ej, "\"fit_latched\": {\"on\": %d, \"epochs\": %u, \"rr\": %u, \"handoffs\": %u, "
+                                 "\"vel_ne_mps\": %.2f, \"pos_ne_m\": %.1f, \"handoff_s\": %.3f}, ",
+                             sh.cfg_.heading_fit_latched ? 1 : 0, fs.heading_fit_latched_epochs,
+                             fs.heading_fit_latched_rr, fs.heading_handoff_latched,
+                             static_cast<double>(fs.heading_handoff_vel_ne_mps),
+                             static_cast<double>(fs.heading_handoff_pos_ne_m),
+                             fs.heading_handoffs ? static_cast<double>(fs.heading_handoff_s) : -1.0);
+#endif
 #if RAW_REPLAY_VCHECK
                 std::fprintf(ej, "\"vert\": {\"checked\": %u, \"dropped\": %u, \"dropped_t\": %s, "
                                  "\"last_dv_down\": %.2f, \"worst_kept_dv_down\": %.2f, \"threshold\": %.1f, "

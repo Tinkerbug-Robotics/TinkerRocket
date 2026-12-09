@@ -188,13 +188,56 @@
 // backwards) stalls: on the 2026-10-24 Goblin replayed with no magnetometer
 // from pad headings -150..+180 deg, GNSS alone found 9 of 12 within 10 deg by
 // the antenna's cut-out and stalled 15-65 deg off from the rest; with the
-// hand-off (T+1.2-2.2) all 12 ended within 3 deg. A magnetometer heading
-// that went stale before launch (fused, then not within
+// hand-off (T+1.2-2.2) all 12 ended within 3 deg. (The replay flew those with
+// the mosaic-G5 image's change check and its latch, there since 2026-10-18;
+// on this tree the Goblin's check failed no epoch from any of the 12 and held
+// no Doppler: the latch never shut there. Where it does: below.) A
+// magnetometer heading that went stale before launch (fused, then not within
 // heading_mag_recent_s) keeps the fallback and no hand-off: the heading is
 // still the magnetometer's, carried by the gyro. Each launch's own heading
 // 1-sigma (before act's) is kept in the stats, and a launch with no
 // magnetometer heading counted (heading_unset_launches), for the flight
 // computer to say loudly.
+//
+// The hand-off under the Doppler change check's latch (heading_fit_latched;
+// act, a launch with no magnetometer heading). The latch (dv_latch_k, below)
+// holds every Doppler out of the update until the epoch's Dopplers agree with
+// the filter's velocity as its covariance stands, with no heading allowance.
+// A heading 90-180 deg off can predict the boost's horizontal velocity tens
+// of m/s from the Dopplers', and a latch the boost began then never lets go
+// -- and the Dopplers it holds were the fit's only velocity: the fit never
+// solved, the hand-off never came. On the V10's 2026-11-21 flight replayed
+// with the GNSS board's flight safeguards from a 60 s pad (the board's own
+// recording spliced in), no magnetometer, in four IMU phases, against the V9
+// board in the nose as the reference, from pad headings -90, -135 and 180 deg
+// off (and +135 in one phase) the latch shut 0.7 s into the boost and held
+// every Doppler from then on: no hand-off, the heading 73-171 deg off at the
+// apogee call, the tilt (against the GNSS board's own heading-free attitude,
+// here and below) 8-17 deg off by then with the pseudoranges alone fused
+// under the full gate. So until the hand-off the fit takes the Dopplers
+// the latch alone holds (not a failed epoch's, nor one its own satellite's
+// test holds) while the update still does not: let go with the heading left
+// free instead, the same flights' Dopplers took the tilt 8-16 deg off within
+// the boost. A hand-off under the latch lets north's and east's velocity go
+// to the epoch's offset from the Dopplers' (with heading_handoff_vel_mps) and
+// their position to that offset times the time since launch -- the most the
+// offset could have moved it, had it all been there from launch -- and leaves
+// the vertical as the latch judges it: the latch lets go at its next level
+// test unless the vertical disagrees (let go to heading_handoff_vel_mps too,
+// a standing 15 m/s bias passed the latch's 5 sigmas at the next epoch in the
+// host harness; AHandOffUnderTheLatchLeavesTheVerticalToTheLatch holds it
+// out), and the pseudoranges take the position back. There every one of those
+// flights (the fit took 18-19 held Dopplers over 2 epochs) handed over at
+// T+2.14-2.26 s (burnout T+2.37) and fused Dopplers again from the next
+// epoch, its heading within 20 deg from T+2.2-2.3 s and 6-8 deg off at the
+// apogee call (the right pad heading's flights: 7-8), its tilt at most
+// 2.3-4.8 deg to apogee (2.3-4.5 in the boost, as before); with the position
+// kept, the 44 m the held Dopplers had left on it (one phase's 180 deg) took
+// the tilt to 6-9 deg as the pseudoranges pulled it back. Of the other
+// flights, every one with a magnetometer heading and all but one without flew
+// byte for byte as before; that one's fit, given an epoch of 7 Dopplers the
+// latch held, handed over at T+5.64 instead of 5.75, the latch let go by
+// then.
 //
 // The boost screen (boost_screen, boost_screen_g). A receiver losing lock in
 // the boost can hand over an epoch whose Dopplers are tens of m/s off: on the
@@ -359,6 +402,10 @@
 // flight only (dv_ground: on the pad too, where zero velocity holds the
 // velocity anyway); held-out Dopplers count as neither fused nor refused, so
 // the update's refusal persistence (reject_persist_rr) does not see them.
+// The level test has no heading allowance: on a launch with no magnetometer
+// heading, one far off keeps a latch the boost began on to the end, unless
+// the fit takes what it holds (heading_fit_latched: the hand-off under the
+// change check's latch, above).
 // With dv_hdg_unset_deg, a flight whose launch had no magnetometer heading
 // (none fused within heading_mag_recent_s of leaving the ground, as act's
 // launch prior judges it; a shadow that is not the navigation filter, and a
@@ -706,6 +753,10 @@ public:
         uint8_t  heading_gate = 1;               // act: what of the attitude GNSS reaches in flight, and
                                                  //   when each opens (HeadingGate: all of it from launch)
         double   heading_handoff_vel_mps = 3.0;  // act: the velocity let go to this at the hand-off
+        bool     heading_fit_latched = true;     // act, a launch with no magnetometer heading: the fit takes the
+                                                 //   Dopplers the change check's latch holds, and a hand-off under
+                                                 //   the latch lets the horizontal velocity and position go by what
+                                                 //   they show (above: the hand-off under the change check's latch)
         // Where the EKF's hdg_obs_mode (GNSS's heading gain by how well the
         // moment observes it; off by default) applies (HeadingObsScope):
         // everywhere, the pad too -- where nothing horizontal pushes, so GNSS
@@ -1064,6 +1115,11 @@ public:
         uint32_t heading_rivals = 0;       // fits another heading's valley came within heading_handoff_rival of
         float    heading_turn_deg = 0.0f;  //   the last one's turn
         float    heading_handoff_s = 0.0f; //   and when, after launch
+        uint32_t heading_fit_latched_epochs = 0;  // heading_fit_latched: epochs the fit took Dopplers the latch held
+        uint32_t heading_fit_latched_rr = 0;      //   and those Dopplers
+        uint32_t heading_handoff_latched = 0;     //   hand-offs made while the latch held them
+        float    heading_handoff_vel_ne_mps = 0.0f;  //   the last one's: north and east velocity let go to this 1-sigma
+        float    heading_handoff_pos_ne_m = 0.0f;    //   and the position to this
         HeadingFit::Result heading_last;   // the last fit
         uint32_t heading_vel_us = 0, heading_vel_us_max = 0;      // an epoch's Doppler velocity
         uint32_t heading_solve_us = 0, heading_solve_us_max = 0;  //   and its fit
@@ -1260,6 +1316,17 @@ public:
     void takeCapWindow(int& cap_min, int& cap_max, double& max_age_s) { gov_.takeWindow(cap_min, cap_max, max_age_s); }
 
     bool running() const { return running_; }
+    // The heading unset (ShadowNav::heading's kNavHdgUnset): the navigation
+    // filter running with no magnetometer heading fused since its last start
+    // and none handed over by the heading fit since. Its heading is then the
+    // start's guess (a pad's PAD_HEADING_DEG, a restore's snapshot) plus the
+    // gyro's drift, however small its own 1-sigma has grown: in the 11-21
+    // replays with the magnetometer refused it read 12-17 deg while the real
+    // error was 90-180. From the start, not the launch: what the flight
+    // computer sends from it on the pad (main.cpp sdrAidNoteUpdate) the
+    // gnss-sdr-dev board takes and keeps. A shadow's heading is the flight
+    // filter's, magnetometer and all: never unset.
+    bool headingUnset() const { return running_ && cfg_.primary && mag_fused_run_ == 0 && !handed_; }
     const Stats& stats() const { return st_; }
     const RawGnssEKF<float>& filter() const { return ekf_; }
     // The shadow's own stage (not with external_build).
@@ -1391,6 +1458,9 @@ private:
         double        hdg_var = 0.0;
         double        hdg_t = 0.0;
         int           hdg_sats = 0;
+        double        hdg_fv[2] = {};     //   the filter's north and east velocity there (the pad's NED)
+        uint64_t      fit_rr = 0;         //   heading_fit_latched: the Dopplers the latch holds that the fit
+                                          //   takes, a bit a measurement
         // the carrier wind-up: the gyro's roll rate at the Doppler's instant (rad/s), and whether it had one
         double        wu_p = 0.0;
         bool          wu_ok = false;

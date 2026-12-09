@@ -615,6 +615,10 @@ public:
     // Let the velocity go: each axis's variance at least sigma^2 (m/s), its
     // cross-covariances dropped, its value kept.
     void releaseVelocity(T sigma);
+    // Let the horizontal go: north's and east's velocity variance at least
+    // sigma_v^2 (m/s) and their position's at least sigma_p^2 (m), their
+    // cross-covariances dropped, their values kept; the vertical's as it was.
+    void releaseHorizontal(T sigma_v, T sigma_p);
     // Forget which satellites were refused (reject_persist's count): ones
     // refused under a wrong heading come back on their own merits.
     void clearRejects();

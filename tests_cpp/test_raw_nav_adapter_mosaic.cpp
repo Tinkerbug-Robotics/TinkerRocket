@@ -84,6 +84,45 @@ void runThenStop(ShadowLink& link, RawNavAdapter& ekf, float a_n = 0.0f)
 
 }  // namespace
 
+// The heading unset as the filter last said it (ShadowNav::heading,
+// RawGnssShadow::headingUnset), while it runs: the attitude main.cpp sends the
+// gnss-sdr-dev board is withheld on it. Not before it is heard from, nor once
+// its state is stale or it says it stopped.
+TEST(RawNavAdapterMosaic, TheHeadingUnsetAsTheFilterSaysItWhileItRuns)
+{
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    ekf.refresh(900000);
+    EXPECT_FALSE(ekf.headingUnset());   // nothing heard yet
+    ShadowNav n = flying(1000000, 500.0, false);
+    n.heading = gnss_raw::kNavHdgUnset;
+    link.nav.write(n);
+    ekf.refresh(1000000);
+    ASSERT_TRUE(ekf.running());
+    EXPECT_TRUE(ekf.headingUnset());
+    n.time_us = 1010000;
+    n.heading = 0;   // a magnetometer heading fused, or one handed over
+    link.nav.write(n);
+    ekf.refresh(1010000);
+    EXPECT_FALSE(ekf.headingUnset());
+    n.time_us = 1020000;
+    n.heading = gnss_raw::kNavHdgUnset;   // started over
+    link.nav.write(n);
+    ekf.refresh(1020000);
+    EXPECT_TRUE(ekf.headingUnset());
+    ekf.refresh(1020000 + RawNavAdapter::kMaxStaleUs + 1);   // nothing new since: stale
+    EXPECT_FALSE(ekf.running());
+    EXPECT_FALSE(ekf.headingUnset());
+    n.time_us = 1300000;
+    link.nav.write(n);
+    ekf.refresh(1300000);
+    EXPECT_TRUE(ekf.headingUnset());
+    link.nav.write(ShadowNav{});   // it stopped
+    ekf.refresh(1310000);
+    EXPECT_FALSE(ekf.headingUnset());
+}
+
 TEST(RawNavAdapterMosaic, TheSnapshotsGeoidSeparationGivesThePreRebootGeoidHeight)
 {
     ShadowLink link;

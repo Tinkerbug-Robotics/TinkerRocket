@@ -147,6 +147,7 @@ public:
     TR_NAV_RAW(running)
     TR_NAV_RAW(hasRun)
     TR_NAV_RAW(gnssAided)
+    TR_NAV_RAW(headingUnset)       // the attitude to the gnss-sdr-dev board withheld (sdrAidNoteUpdate)
     TR_NAV_RAW(noteImu)
     TR_NAV_RAW(forwardShort)
     TR_NAV_RAW(geoidSeparation)
