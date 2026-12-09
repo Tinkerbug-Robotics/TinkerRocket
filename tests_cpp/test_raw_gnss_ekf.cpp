@@ -2331,6 +2331,52 @@ TEST(RawGnssEKF, AHandOffPutsTheBiasesBackAndLetsTheVelocityGo)
     expectCovarianceHealthy(f);
 }
 
+TEST(RawGnssEKF, AHandOffUnderTheLatchLetsTheHorizontalGo)
+{
+    // RawGnssShadow's hand-off under the change check's latch: north's and
+    // east's velocity and position let go -- each to at least its sigma, its
+    // cross-covariances dropped, its value kept -- and the vertical's left as
+    // the filter has it, for the latch to judge as before. A sigma under the
+    // filter's own leaves that variance as it was.
+    using E = RawGnssEKF<double>;
+    Clock clk;
+    const E f0 = converged<double>(8, clk);
+    E f = f0;
+    f.releaseHorizontal(25.0, 60.0);
+    for (int a = 0; a < 2; ++a)
+    {
+        EXPECT_DOUBLE_EQ(f.P(E::kVel + a, E::kVel + a), 625.0);
+        EXPECT_DOUBLE_EQ(f.P(E::kPos + a, E::kPos + a), 3600.0);
+    }
+    EXPECT_EQ(f.P(E::kVel + 2, E::kVel + 2), f0.P(E::kVel + 2, E::kVel + 2));
+    EXPECT_EQ(f.P(E::kPos + 2, E::kPos + 2), f0.P(E::kPos + 2, E::kPos + 2));
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_EQ(f.velNed()[i], f0.velNed()[i]);
+        EXPECT_EQ(f.lla()[i], f0.lla()[i]);
+    }
+    const int ne[4] = {E::kPos, E::kPos + 1, E::kVel, E::kVel + 1};
+    for (int i : ne)
+        for (int j = 0; j < E::N; ++j)
+            if (j != i)
+                EXPECT_EQ(f.P(i, j), 0.0) << i << " " << j;
+    // the vertical's own cross-covariances, but for north and east, kept
+    for (int j = 0; j < E::N; ++j)
+    {
+        const bool horiz = j == ne[0] || j == ne[1] || j == ne[2] || j == ne[3];
+        if (!horiz)
+            EXPECT_EQ(f.P(E::kVel + 2, j), f0.P(E::kVel + 2, j)) << j;
+    }
+    expectCovarianceHealthy(f);
+
+    // sigmas under the filter's own: the variances as they were
+    E p = f0;
+    p.releaseHorizontal(1e-4, 1e-3);
+    for (int i : ne)
+        EXPECT_EQ(p.P(i, i), f0.P(i, i)) << i;
+    expectCovarianceHealthy(p);
+}
+
 TEST(RawGnssEKF, ClearingTheRefusalsForgetsThem)
 {
     // Refused twice, forgotten, then refused anew: the third refusal in a row

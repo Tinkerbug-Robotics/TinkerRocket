@@ -3880,6 +3880,7 @@ struct BoostRun
     float att_sigma_launch[3] = {};   //   and just after it
     float q_launch[4] = {};    // the filter's attitude just after the launch edge,
     float q_burnout[4] = {};   //   at burnout (T+1.5 s: one epoch, T+1, fused in the boost)
+    double tilt_max_deg = 0.0; // the filter's largest tilt error from the launch edge on (tiltErrDeg)
 };
 
 // The tilt between two attitudes, deg: a's turned about the vertical onto
@@ -3908,11 +3909,14 @@ double tiltErrDeg(const float a[4], const float b[4])
 // launch had its own prior and hand-off (2026-10-26), so they fly the
 // fallback prior and handoff_deg there too, unless tweak (applied last) says
 // otherwise. apogee_at_s: the flight computer's apogee call that long after
-// ignition (below 0: none).
+// ignition (below 0: none). doppler_fault(ts, v): a receiver whose Dopplers
+// in the epoch ts after ignition describe v (NED, m/s; the truth's lagged
+// velocity coming in) instead.
 BoostRun flyBoost(uint8_t mode, double seed_err_deg, double bias_y = 0.0, double bias_z = 0.0, bool external = false,
                   double apart = -1.0, int min_epochs = -1, double sure_deg = -1.0, double tilt_floor_deg = 0.0,
                   uint8_t gate = RawGnssShadow::kGateHeading, double handoff_deg = 10.0,
-                  const std::function<void(RawGnssShadow::Config&)>& tweak = {}, double apogee_at_s = -1.0)
+                  const std::function<void(RawGnssShadow::Config&)>& tweak = {}, double apogee_at_s = -1.0,
+                  const std::function<void(double, double[3])>& doppler_fault = {})
 {
     double lat, lon, h;
     ecef_to_geo(kGoldenRmRx, &lat, &lon, &h);
@@ -4025,15 +4029,19 @@ BoostRun flyBoost(uint8_t mode, double seed_err_deg, double bias_y = 0.0, double
         if (std::fabs(t - (t_ign + 1.5)) < 0.5 * dt)
             for (int i = 0; i < 4; ++i)
                 run.q_burnout[i] = sh.filter().quat()[i];
+        if (s.flags & gnss_raw::kShadowInFlight)
+            run.tilt_max_deg = std::max(run.tilt_max_deg, tiltErrDeg(sh.filter().quat(), run.q_true));
         // an epoch at each whole GPS second, built where the receiver truly is
         if (t + 1e-9 >= next_epoch)
         {
             const int lag_steps = static_cast<int>(std::lround(rr_lag / dt));
             const auto& vl = vel_hist[vel_hist.size() > static_cast<size_t>(lag_steps)
                                           ? vel_hist.size() - 1 - lag_steps : 0];
-            double dr[3], r[3], vlag_e[3];
+            double dr[3], r[3], vlag_e[3], vl_rx[3] = {vl[0], vl[1], vl[2]};
+            if (doppler_fault)
+                doppler_fault(static_cast<double>(next_epoch) - t_ign, vl_rx);
             nedToEcefVec(p_ned, dr);
-            nedToEcefVec(vl.data(), vlag_e);
+            nedToEcefVec(vl_rx, vlag_e);
             for (int i = 0; i < 3; ++i)
                 r[i] = r0[i] + dr[i];
             TimedRawEpoch e;
@@ -4223,6 +4231,124 @@ TEST(RawGnssShadow, ALaunchWithNoMagnetometerHeadingLetsTheHeadingGoAndHandsTheF
                                         });
         EXPECT_EQ(alone.st.heading_handoffs, 0u);
         EXPECT_GT(std::fabs(gnss_raw::headingBetween(alone.q_end, alone.q_true)) * 180.0 / kPi, 45.0);
+    }
+}
+
+namespace
+{
+// The V10 board's change check on the GNSS board, as its flight safeguards set it
+// (applyMosaicFlightSafeguards: the latch at 5 sigmas, a 1 s window that
+// starts over as a step's latch lets go, any heading allowed on a launch with
+// no magnetometer heading), the firmware's prior and hand-off for such a
+// launch, and heading_fit_latched
+std::function<void(RawGnssShadow::Config&)> sdrLatch(bool fit_latched)
+{
+    return [fit_latched](RawGnssShadow::Config& c) {
+        unsetDefaults(c);
+        c.dv_check = RawGnssShadow::kDvAct;
+        c.dv_window_s = 1.0;
+        c.dv_window_restart = true;
+        c.dv_att_allow_deg = 10.0;
+        c.dv_epoch_k = 4.0;
+        c.dv_latch_k = 5.0;
+        c.dv_ground = false;
+        c.dv_sat_k = 5.0;
+        c.dv_floor_mps = 0.03;
+        c.dv_sigma_per_g = 0.1;
+        c.dv_scale_allow = 0.01;
+        c.dv_bias_allow_mps2 = 0.1;
+        c.dv_lever_allow_m = 0.3;
+        c.dv_hold_s = 1.0;
+        c.dv_epoch_hold_s = 0.5;
+        c.dv_deweight = false;
+        c.dv_noise_tau_s = 0.0;
+        c.dv_hold_all_frac = 0.5;
+        c.dv_hdg_unset_deg = 180.0;
+        c.heading_fit_latched = fit_latched;
+    };
+}
+
+// An unset launch through that check, the whole attitude GNSS's from launch
+// (RAW_HEADING_GATE 1), every Doppler from T+1 s to T+until_s as if the
+// receiver climbed 15 m/s faster (until_s below 0: to the end)
+BoostRun flyLatched(double err_deg, bool fit_latched, double until_s)
+{
+    return flyBoost(RawGnssShadow::kHeadingAct, err_deg, 0.0, 0.0, false, -1.0, -1, -1.0, 0.0,
+                    RawGnssShadow::kGateFullLaunch, -1.0, sdrLatch(fit_latched), -1.0,
+                    [until_s](double ts, double v[3]) {
+                        if (ts > 0.999 && (until_s < 0.0 || ts < until_s + 0.001))
+                            v[2] -= 15.0;
+                    });
+}
+}  // namespace
+
+TEST(RawGnssShadow, AnUnsetHeadingIsHandedOverUnderTheChangeChecksLatch)
+{
+    // The change check's latch lets go when the Dopplers agree with the
+    // filter's velocity, with no heading allowance. Here the receiver's
+    // Dopplers are 15 m/s off from T+1 to T+4 and right again from T+5 (on the
+    // V10's 11-21 flight the GNSS board's jumped together for 0.3 s
+    // mid-boost), but with the heading 180 deg off the horizontal velocity is
+    // predicted backwards: the latch never lets go, and the Dopplers it holds
+    // out of the update were the fit's only velocity, so the hand-off never
+    // comes either. With heading_fit_latched the fit takes them -- the update
+    // still does not -- and hands over under the latch, north's and east's
+    // velocity and position let go by the Dopplers' offset: the latch lets
+    // go, the heading ends at the truth's and the tilt is pulled about half
+    // as far (5.1 deg at most against 11.4). The pseudoranges, fused
+    // throughout under the full gate, pull the tilt while the heading is
+    // wrong in both.
+    const BoostRun before = flyLatched(180.0, false, 4.0);
+    EXPECT_EQ(before.st.dv_latches, 1u);
+    EXPECT_EQ(before.st.dv_latch_releases, 0u);
+    EXPECT_EQ(before.st.heading_handoffs, 0u);
+    EXPECT_EQ(before.st.heading_fit_latched_rr, 0u);
+    EXPECT_GT(std::fabs(gnss_raw::headingBetween(before.q_end, before.q_true)) * 180.0 / kPi, 90.0);
+
+    const BoostRun after = flyLatched(180.0, true, 4.0);
+    EXPECT_EQ(after.st.dv_latches, 1u);
+    EXPECT_EQ(after.st.dv_latch_releases, 1u);
+    EXPECT_EQ(after.st.heading_handoffs, 1u);
+    EXPECT_EQ(after.st.heading_handoff_latched, 1u);
+    EXPECT_GE(after.st.heading_fit_latched_epochs, 2u);
+    EXPECT_GT(after.st.heading_fit_latched_rr, 0u);
+    EXPECT_GT(after.st.heading_handoff_vel_ne_mps, 10.0f);   // the backwards velocity's offset
+    EXPECT_GT(after.st.heading_handoff_pos_ne_m, 20.0f);
+    ASSERT_GE(after.handed_at, 0);
+    EXPECT_LE(after.recs[after.handed_at].sigma_cdeg, 1000);
+    EXPECT_LT(std::fabs(gnss_raw::headingBetween(after.q_end, after.q_true)) * 180.0 / kPi, 1.0);
+    EXPECT_LT(attErrDeg(after.q_end, after.q_true), 3.5);
+    EXPECT_LT(after.tilt_max_deg, 0.6 * before.tilt_max_deg);
+}
+
+TEST(RawGnssShadow, AHandOffUnderTheLatchLeavesTheVerticalToTheLatch)
+{
+    // The receiver's Dopplers 15 m/s off from T+1 to the end: a bias that
+    // stands, which the latch is for. The fit takes them -- their horizontal
+    // is right -- and hands the heading over under the latch; north and east
+    // are let go, the vertical is left as the latch judges it, so the latch
+    // still holds the biased Dopplers out to the end. (Let go on every axis
+    // instead, as a hand-off off the latch is, to heading_handoff_vel_mps,
+    // the 180 deg flight's latch let the bias back in at the next epoch: 15
+    // m/s is 5 sigmas of 3.) The heading ends at the truth's; without the
+    // fit's hand-off the Dopplers held leave it where the pseudoranges took
+    // it.
+    for (double err : {180.0, -135.0, 90.0})
+    {
+        SCOPED_TRACE(err);
+        const BoostRun before = flyLatched(err, false, -1.0);
+        EXPECT_EQ(before.st.dv_latch_releases, 0u);
+        EXPECT_EQ(before.st.heading_handoffs, 0u);
+        EXPECT_GT(std::fabs(gnss_raw::headingBetween(before.q_end, before.q_true)) * 180.0 / kPi, 20.0);
+
+        const BoostRun after = flyLatched(err, true, -1.0);
+        EXPECT_EQ(after.st.dv_latches, 1u);
+        EXPECT_EQ(after.st.dv_latch_releases, 0u);
+        EXPECT_EQ(after.st.heading_handoffs, 1u);
+        EXPECT_EQ(after.st.heading_handoff_latched, 1u);
+        EXPECT_EQ(after.st.dv_held_rr, before.st.dv_held_rr);
+        EXPECT_LT(std::fabs(gnss_raw::headingBetween(after.q_end, after.q_true)) * 180.0 / kPi, 1.0);
+        EXPECT_LE(after.tilt_max_deg, before.tilt_max_deg + 0.05);
     }
 }
 
