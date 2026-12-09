@@ -1414,6 +1414,20 @@ _P(
         "here'.",
 )
 _P(
+    "FcStatus.mount", "AUTO mounting confirmed on the pad",
+    kind=KIND_ENUM,
+    note=
+        "On AUTO board-to-rocket mounting, whether a still pad window confirmed the frame lately, "
+        "as the flight computer judges it (FCS_MOUNT_*, #1755, mount_health_policy.h), on the "
+        "shared health scale: 0 n/a (a manual mounting code, or off the pad: anything but READY "
+        "and PRELAUNCH), 1 a still window in the last 30 s, 2 none this boot or none in the last "
+        "30 s. The apps' \"mo\".",
+    caution=
+        "0 is 'not judged', not a pass; FC images from before #1755 send 0, and 3 is never sent. "
+        "2 holds the apps' 'Ready to fly' amber, never red: a board set on a prep table, then "
+        "racked on a rail swaying too much for a still window, flies the table's frame.",
+)
+_P(
     "NonSensor.shock_gate_trips", "EKF shock-gate trips",
     kind=KIND_COUNTER,
     note=
