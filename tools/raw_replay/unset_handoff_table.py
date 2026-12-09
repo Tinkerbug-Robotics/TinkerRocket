@@ -9,6 +9,9 @@ Per run (OUT_DIR/before and OUT_DIR/after; pP_X<X> and pP_mag), from the replay'
   boost    Dopplers fused / held from launch to the burnout (--burnout-s: 2.37 s on 2026-11-21, the bay's)
   vs X0    the heading's difference from the same phase and arm's X = 0 run (the flown pad heading) at the log's
            apogee flag, and the time from which it stays within 20 deg of it ('never': not by the flag)
+  att      where the replay writes the heading gate's column (hdg_unset: the flight computer withholds the V10
+           board's attitude from the GNSS board while it is 1, sdr_aid_policy.h), when it stops withholding it (s
+           after launch; 'pad': not withheld at launch; 'never': withheld to the apogee flag)
 Then each seed's spread over the four phases, before and after.
 
 The checks (exit 1 if one fails): every run exited 0; after, every run with no magnetometer handed over and ended
@@ -67,12 +70,15 @@ def apogee_s(cmd):
 
 
 def track(csv_path, t_end):
-    # the in-flight attitude to t_end: times and quaternions
+    # the in-flight attitude to t_end: times and quaternions, the hand-offs, and when the heading gate stopped
+    # withholding the attitude (None: no hdg_unset column)
     t, q, h = [], [], []
+    att = None
     with open(csv_path) as f:
         rd = csv.reader(f)
         hd = next(rd)
         it, iq, ih = hd.index("t_s"), hd.index("qw"), hd.index("hdg_handoffs")
+        iu = hd.index("hdg_unset") if "hdg_unset" in hd else None
         for row in rd:
             ts = float(row[it])
             if ts < 0.0:
@@ -82,7 +88,11 @@ def track(csv_path, t_end):
             t.append(ts)
             q.append([float(row[iq + k]) for k in range(4)])
             h.append(int(float(row[ih])))
-    return t, q, h
+            if iu is not None and att is None and ts <= t_end and int(float(row[iu])) == 0:
+                att = "pad" if len(t) == 1 else ts
+    if iu is not None and att is None:
+        att = "never"
+    return t, q, h, att
 
 
 def boost(epochs_path):
@@ -109,9 +119,9 @@ for arm in ARMS:
         t_apo = apogee_s(c)
         ev = json.load(open(p + ".events.json"))
         fl, dv = ev.get("fit_latched") or {}, ev.get("dv") or {}
-        t, q, h = track(p, t_apo)
+        t, q, h, att = track(p, t_apo)
         ho = next((t[i] for i in range(len(h)) if h[i] > 0), None)
-        R[arm, rn] = dict(t=t, q=q, t_apo=t_apo, handoffs=h[-1] if h else 0,
+        R[arm, rn] = dict(t=t, q=q, t_apo=t_apo, handoffs=h[-1] if h else 0, att=att,
                           handoff_s=fl.get("handoff_s") or ho, latched=fl.get("handoffs", 0),
                           fit=(fl.get("epochs", 0), fl.get("rr", 0)),
                           dv=(dv.get("latches", 0), dv.get("latch_releases", 0), dv.get("held_rr", 0)),
@@ -132,8 +142,14 @@ for (arm, rn), r in R.items():
     out = [i for i, x in enumerate(at) if x[1] >= 20.0]
     r["within20"] = at[0][0] if not out else (at[out[-1] + 1][0] if out[-1] + 1 < len(at) else "never")
 
-fmt = "%-6s %-9s | %-11s | %-9s | %-12s | %-9s | %-6s %-6s"
-print(fmt % ("arm", "run", "handed (s)", "fit took", "latch l/r/h", "boost u/h", "vsX0", "<20 at"))
+fmt = "%-6s %-9s | %-11s | %-9s | %-12s | %-9s | %-6s %-6s | %-6s"
+print(fmt % ("arm", "run", "handed (s)", "fit took", "latch l/r/h", "boost u/h", "vsX0", "<20 at", "att"))
+
+
+def att_str(v):
+    return "-" if v is None else (v if isinstance(v, str) else "%.2f" % v)
+
+
 for arm in ARMS:
     for rn in sorted({k[1] for k in R if k[0] == arm}, key=lambda s: (s[:2], seed_key(s))):
         r = R[arm, rn]
@@ -141,7 +157,7 @@ for arm in ARMS:
         w = r["within20"]
         print(fmt % (arm, rn, hs, "%d ep %d" % r["fit"], "%d/%d/%d" % r["dv"], "%d/%d" % r["boost"],
                      "-" if r["apo"] is None else "%.1f" % r["apo"],
-                     "-" if w is None else (w if isinstance(w, str) else "%.2f" % w)))
+                     "-" if w is None else (w if isinstance(w, str) else "%.2f" % w), att_str(r["att"])))
 
 
 def span(v, f="%.1f"):
@@ -152,17 +168,29 @@ def span(v, f="%.1f"):
     return f % lo if f % lo == f % hi else (f % lo) + "-" + (f % hi)
 
 
-print("\nper seed, over the phases (handed: n of 4; times in s after launch; vs X0 in deg at the apogee flag)")
-print("%-6s %-6s | %-6s %-11s | %-9s | %-17s | %-9s" % ("seed", "arm", "handed", "at", "fit rr", "boost u/h",
-                                                         "vs X0"))
+print("\nper seed, over the phases (handed: n of 4; times in s after launch; vs X0 in deg at the apogee flag; att:"
+      " the attitude no longer withheld)")
+print("%-6s %-6s | %-6s %-11s | %-9s | %-17s | %-11s | %s" % ("seed", "arm", "handed", "at", "fit rr", "boost u/h",
+                                                               "vs X0", "att"))
+
+
+def att_span(rs):
+    v = [r["att"] for r in rs]
+    if all(x is None for x in v):
+        return "-"
+    nums = [x for x in v if isinstance(x, float)]
+    words = ["%d %s" % (sum(1 for x in v if x == w), w) for w in ("pad", "never") if w in v]
+    return ", ".join(([span(nums, "%.2f")] if nums else []) + words)
+
+
 for s in sorted({k[1].split("_", 1)[1] for k in R}, key=lambda s: seed_key("p_" + s)):
     for arm in ARMS:
         rs = [R[k] for k in R if k[0] == arm and k[1].split("_", 1)[1] == s]
-        print("%-6s %-6s | %d/%d    %-11s | %-9s | %-17s | %-9s" % (
+        print("%-6s %-6s | %d/%d    %-11s | %-9s | %-17s | %-11s | %s" % (
             s, arm, sum(1 for r in rs if r["handoffs"]), len(rs),
             span([r["handoff_s"] for r in rs if r["handoffs"]], "%.2f"), span([r["fit"][1] for r in rs], "%d"),
             span([r["boost"][0] for r in rs], "%d") + " / " + span([r["boost"][1] for r in rs], "%d"),
-            span([r["apo"] for r in rs])))
+            span([r["apo"] for r in rs]), att_span(rs)))
 
 diff = []
 for rn in sorted({k[1] for k in R}):

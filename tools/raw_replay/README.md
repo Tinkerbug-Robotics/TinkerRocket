@@ -929,10 +929,13 @@ flown one, and as logged (the MAG-fused arm), with `--fit-latched 0` (`before/`)
 minute of CPU in all. The table is the replay's own, no truth: the hand-off and when (`L`: under the latch), what the
 fit took from the latch, the latch's count and the Dopplers it held, the boost's Dopplers fused and held (to the
 burnout, `--burnout-s`, 2.37 s by the bay's log), and the heading's difference from the same phase's X = 0 run at the
-log's apogee flag (T+11.70 s). It fails (exit 1) unless every unset run hands over and ends within `--within-deg` (10)
-of its X = 0, and the MAG-fused arm and X = 0, +-45 and +90 fly the same bytes in both arms.
+log's apogee flag (T+11.70 s); where the replay writes the heading gate's `hdg_unset`, also when the flight computer
+stops withholding the V10 board's attitude from the GNSS board (`att`). It fails (exit 1) unless every unset run hands
+over and ends within `--within-deg` (10) of its X = 0, and the MAG-fused arm and X = 0, +-45 and +90 fly the same
+bytes in both arms.
 
-Measured on 2026-12-08 (the four phases' spread; the `before` arm byte for byte main's at d862d49f):
+Measured on 2026-12-08 (the four phases' spread; the `before` arm byte for byte main's at d862d49f in every column
+main writes):
 
 | X (deg) | arm | handed over | at (s) | fit took (Dopplers) | boost Dopplers fused / held | vs X = 0 at the apogee flag (deg) |
 |---|---|---|---|---|---|---|
@@ -954,6 +957,16 @@ reference (the V9 nose's attitude through a coast-fitted mounting; not in this t
 heading at the apogee call went from 73-171 deg off to 6-8 (X = 0: 7-8), their tilt to then from 12-17 deg to
 2.3-4.7, and their boost's line-of-sight cost stayed 4.3-6.0 g at its peak, 1.6-2.2 g its mean: the hand-off comes
 0.1-0.2 s before the burnout.
+
+With the heading gate (the flight computer withholds the V10 board's attitude from the GNSS board while `hdg_unset`
+holds; merged with this on 2026-12-08), `att` in the same runs: before, the attitude comes back at the hand-off
+(5.17-5.76 s) in 19 unset runs and never in 13 (-90, -135 and 180 in every phase, +135 in phase A); after, in all
+32: at 2.15-2.26 s in those 13 (the heading then 9-11 deg off the study's reference, the tilt 3-6) and at 5.17-5.65 s
+in the rest. The MAG-fused arm is never withheld. The GNSS board takes an attitude only after a second of agreement
+(`IMU_ATT_TAKE_S`, gnss/imu_att.h), so no unset run gives it the V10 attitude before the burnout in either arm: its
+boost flies on the vertical part alone (3.16 g peak, 1.17 mean, against the study's reference). In the 13, after, it
+takes it at T+3.2-3.3 s, and the coast's line-of-sight cost to the apogee call goes from the vertical part's 0.03 g
+mean to 0.012-0.017 (the 0.23 g peak, at T+2.57 s, comes before).
 
 ## The V9 with the SkyTraq PX1105R (`--receiver px1105r`)
 
