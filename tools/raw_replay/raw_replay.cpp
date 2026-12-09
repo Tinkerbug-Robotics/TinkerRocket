@@ -3389,6 +3389,9 @@ int main(int argc, char** argv)
 #else
                  ""
 #endif
+                 ",hdg_unset"  // its heading unset: no magnetometer heading fused since its start, none handed over
+                               // (RawGnssShadow::headingUnset: the flight computer withholds its attitude from the
+                               // gnss-sdr-dev board meanwhile, sdr_aid_policy.h)
     );
 #if RAW_REPLAY_MOSAIC
     // the epochs file (RUN.csv.epochs.csv, a mosaic or cold-start replay): one row per epoch the filter closed,
@@ -3674,7 +3677,7 @@ int main(int argc, char** argv)
 #if RAW_REPLAY_DESCENT
                      ",%u"
 #endif
-                     "\n",
+                     ",%d\n",
                      t_us * 1e-6, t_us * 1e-6 + a.t_base_s, sh.running() ? 1 : 0,
                      (last_flags & kShadowInFlight) ? 1 : 0, q[0], q[1], q[2], q[3], lla[0] * kR2D, lla[1] * kR2D,
                      lla[2], n_m, e_m, d_m, v[0], v[1], v[2], att[0] * kR2D, att[1] * kR2D, att[2] * kR2D,
@@ -3689,7 +3692,7 @@ int main(int argc, char** argv)
 #if RAW_REPLAY_DESCENT
                      , static_cast<unsigned>(st.imu_free)
 #endif
-                     );
+                     , sh.headingUnset() ? 1 : 0);
         rows++;
     };
 

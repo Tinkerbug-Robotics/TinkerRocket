@@ -291,6 +291,7 @@ void RawGnssShadow::navState(ShadowNav& out) const
     out.in_flight = (imu_flags_ & kShadowInFlight) ? 1 : 0;
     out.epochs = st_.epochs_applied;
     out.clock = ekf_.clockReady() ? 1 : 0;
+    out.heading = headingUnset() ? kNavHdgUnset : 0;
     if (gov_.on())
         out.sat_cap = static_cast<uint8_t>(gov_.cap());
 }

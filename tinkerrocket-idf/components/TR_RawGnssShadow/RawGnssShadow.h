@@ -1260,6 +1260,17 @@ public:
     void takeCapWindow(int& cap_min, int& cap_max, double& max_age_s) { gov_.takeWindow(cap_min, cap_max, max_age_s); }
 
     bool running() const { return running_; }
+    // The heading unset (ShadowNav::heading's kNavHdgUnset): the navigation
+    // filter running with no magnetometer heading fused since its last start
+    // and none handed over by the heading fit since. Its heading is then the
+    // start's guess (a pad's PAD_HEADING_DEG, a restore's snapshot) plus the
+    // gyro's drift, however small its own 1-sigma has grown: in the 11-21
+    // replays with the magnetometer refused it read 12-17 deg while the real
+    // error was 90-180. From the start, not the launch: what the flight
+    // computer sends from it on the pad (main.cpp sdrAidNoteUpdate) the
+    // gnss-sdr-dev board takes and keeps. A shadow's heading is the flight
+    // filter's, magnetometer and all: never unset.
+    bool headingUnset() const { return running_ && cfg_.primary && mag_fused_run_ == 0 && !handed_; }
     const Stats& stats() const { return st_; }
     const RawGnssEKF<float>& filter() const { return ekf_; }
     // The shadow's own stage (not with external_build).

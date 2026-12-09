@@ -2857,6 +2857,131 @@ TEST(SdrAidFc, NotValidWithoutAFreshFilterOrAPlace)
     EXPECT_EQ(stamp_us, t + sdr_aid_fc::Sender::kAttFreshUs + 1);
 }
 
+// The raw filter's heading unset (no magnetometer heading fused since it
+// started, none handed over: RawNavAdapter::headingUnset, which main.cpp
+// sdrAidNoteUpdate puts in each update's state). The gnss-sdr-dev board takes
+// a candidate whose tilt and rates agree with its own -- neither sees a
+// heading -- then aids all three axes on it and keeps it when its frames
+// stop, so the attitude is withheld from the filter's first update, not from
+// the launch: each frame not valid, its rate still sent and stamped as ever,
+// and the rests still go. Set again (a magnetometer heading, or the filter's
+// heading fit handing one over in flight) it goes again at once. noteFilter
+// says when each withholding began and ended (main.cpp logs them), and
+// withholding() what FC_STATUS_MSG says (FCS_SDR_ATT_WITHHELD): only for a
+// fresh state.
+TEST(SdrAidFc, AnUnsetHeadingWithholdsTheAttitudeFromTheFiltersStartButNotItsRateNorTheRests)
+{
+    using Tx = sdr_aid_fc::Sender;
+    const GnssClockData line = validLine();
+    sdr_phase::Sender ph;
+    Tx tx;
+    const double lat = 40.5 * kDegToRad, lon = -112.1 * kDegToRad;
+    const Vec3 up = {-downAt(lat, lon)[0], -downAt(lat, lon)[1], -downAt(lat, lon)[2]};
+    ASSERT_TRUE(tx.noteBoardFix(ecefOf(lat, lon, 1400.0).data()));
+    const Vec3 w = {0.01, -0.02, 0.5};
+    const int64_t t0 = 20000000, t_set = t0 + 2000000, t_end = t0 + 3000000;
+    ph.noteLine(line, t0);
+    EXPECT_FALSE(tx.withholding(t0));
+    EXPECT_EQ(tx.withholdStarts(), 0u);
+    // A still window's rest, closing 1.25 s in
+    RestWindow rw;
+    rw.t0_us = t0 + 250000;
+    rw.t1_us = t0 + 1250000;
+    rw.n = 500;
+    std::copy(kStillF.begin(), kStillF.end(), rw.f);
+    rw.sd_f = 0.0042;
+    rw.still = true;
+    struct Got { int64_t now; Attitude a; };
+    std::vector<Got> att;
+    int rests = 0;
+    for (int64_t now = t0; now < t_end; now += 1000)
+    {
+        if ((now - t0) % 1000000 == 0) ph.noteLine(line, now);
+        if ((now - t0) % 2000 == 0)
+        {
+            // the filter every 2 ms from its start, its heading unset until
+            // t_set; each change said once
+            FilterState s = stateAt(now - 700, kNoseUp, w);
+            s.heading_unset = now < t_set;
+            const Tx::Withhold ch = tx.noteFilter(s);
+            if (now == t0)
+                EXPECT_EQ(ch, Tx::kWithholdBegan);   // at the first update: from the start
+            else if (now == t_set)
+                EXPECT_EQ(ch, Tx::kWithholdEnded);
+            else
+                EXPECT_EQ(ch, Tx::kWithholdSame) << now - t0;
+            EXPECT_EQ(tx.withholding(now), now < t_set) << now - t0;
+        }
+        if (now == rw.t1_us) tx.noteRest(rw);
+        uint8_t b[kMaxFrame];
+        const size_t len = tx.frame(now, ph, false, b, sizeof(b));
+        if (len == 0) continue;
+        if (len == kRestFrame)
+        {
+            Rest r;
+            ASSERT_TRUE(decode(b, len, r));
+            EXPECT_TRUE(r.valid);
+            EXPECT_LT(now, t_set);   // while the attitude is withheld
+            rests++;
+            tx.sent(now);
+            continue;
+        }
+        ASSERT_EQ(len, kAttitudeFrame);
+        Attitude a;
+        ASSERT_TRUE(decode(b, len, a));
+        att.push_back({now, a});
+        tx.sent(now);
+    }
+    EXPECT_EQ(tx.withholdStarts(), 1u);
+    EXPECT_EQ(rests, 1);
+    ASSERT_EQ(att.size(), 30u);   // ten a second throughout, withheld or not
+    for (size_t i = 0; i < att.size(); i++)
+    {
+        SCOPED_TRACE(testing::Message() << "frame " << i);
+        const Attitude& a = att[i].a;
+        EXPECT_EQ(att[i].now, t0 + static_cast<int64_t>(i) * 100000);
+        expectStamp(a.h, stampOn(line, att[i].now - 700));   // the filter state's instant, withheld or not
+        EXPECT_EQ(a.h.seq, i);
+        EXPECT_TRUE(boardTakes(a.h));
+        EXPECT_TRUE(a.rate_valid);   // the rate always
+        for (int k = 0; k < 3; k++) EXPECT_EQ(lsb(a.w[k], 1024.0), lsb(w[k], 1024.0)) << k;
+        if (att[i].now < t_set)
+        {
+            EXPECT_FALSE(a.att_valid);   // withheld from the first frame
+        }
+        else
+        {
+            EXPECT_TRUE(a.att_valid);    // at once after
+            expectNear(turn(a.q, {1, 0, 0}), up, 2e-4, "the nose");
+        }
+    }
+    // Withholding is what a fresh state says: a filter that stopped says
+    // nothing (its attitude is not valid anyway)
+    FilterState s = stateAt(t_end, kNoseUp, w);
+    s.heading_unset = true;
+    EXPECT_EQ(tx.noteFilter(s), Tx::kWithholdBegan);   // started over: a new withholding
+    EXPECT_EQ(tx.withholdStarts(), 2u);
+    EXPECT_TRUE(tx.withholding(t_end + Tx::kAttFreshUs));
+    EXPECT_FALSE(tx.withholding(t_end + Tx::kAttFreshUs + 1));
+    int64_t stamp_us = 0;
+    const Attitude a = tx.attitude(t_end + 1000, false, kLineTq, stamp_us);
+    EXPECT_FALSE(a.att_valid);
+    EXPECT_TRUE(a.rate_valid);
+    EXPECT_EQ(stamp_us, t_end);
+    // no place as well: still no attitude, its rate still
+    sdr_aid_fc::Sender nowhere;
+    EXPECT_EQ(nowhere.noteFilter(s), Tx::kWithholdBegan);
+    const Attitude b = nowhere.attitude(t_end + 1000, false, kLineTq, stamp_us);
+    EXPECT_FALSE(b.att_valid);
+    EXPECT_TRUE(b.rate_valid);
+    // A first update with the heading set (a magnetometer heading fused before
+    // the line came) begins nothing
+    sdr_aid_fc::Sender set;
+    EXPECT_EQ(set.noteFilter(stateAt(t_end, kNoseUp, w)), Tx::kWithholdSame);
+    EXPECT_EQ(set.withholdStarts(), 0u);
+    EXPECT_FALSE(set.withholding(t_end));
+}
+
 TEST(SdrAidFc, ARestGoesAfterTheAttitudeStampedAtItsWindowsMiddle)
 {
     const GnssClockData line = validLine();
