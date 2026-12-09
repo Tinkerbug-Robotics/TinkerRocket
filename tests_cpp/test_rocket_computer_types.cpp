@@ -49,10 +49,13 @@ TEST(RocketComputerTypes, KnownSizes) {
     // length decoders and the out computer must still accept.
     // #1800: v3 appends the FC's own log losses (four u32 counts); v2 (7 B)
     // stays a length decoders and the out computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    23u);
+    // v4 appends why the GNSS IMU dot is not green (one byte); v3 (23 B)
+    // stays a length decoders and the out computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    24u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
     EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
     EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
+    EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
@@ -60,6 +63,7 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, i2s_send_fails), 11u);
     EXPECT_EQ(offsetof(FcStatusData, gnss_frame_drops), 15u);
     EXPECT_EQ(offsetof(FcStatusData, raw_rec_drops), 19u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_imu_why), 23u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
     EXPECT_EQ(sizeof(LoRaSlowData),   23u);  // #850: 1-of-6 slots; v6: + status
@@ -3394,4 +3398,22 @@ TEST(RocketComputerTypes, HighGCalStructsKeepTheirWireSizes) {
     EXPECT_LE(sizeof(PadContextHeader) + sizeof(GnssClockData), MAX_PAYLOAD);
     // the OC stages config payloads behind its status frame in one 96-byte read
     EXPECT_LE(sizeof(HighGCalApplyData), 76u);
+}
+
+// v4: why the GNSS IMU dot is not green, read only from a frame long enough to
+// carry it (an FC image from before v4 says nothing: 0).
+TEST(RocketComputerTypes, FcStatusGnssImuWhy)
+{
+    FcStatusData fcs{};
+    fcs.flags = fcStatusWithGnssImu(0, SH_BAD);
+    fcs.gnss_imu_why = FCS_GNSS_IMU_WHY_IMU_OFF;
+    uint8_t buf[sizeof(FcStatusData)];
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssImu(buf, sizeof(buf)), SH_BAD);
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, sizeof(buf)), FCS_GNSS_IMU_WHY_IMU_OFF);
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, FC_STATUS_V3_SIZE), 0u);
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, FC_STATUS_V1_SIZE), 0u);
+    EXPECT_EQ(fcStatusGnssImuWhy(nullptr, sizeof(buf)), 0u);
+    EXPECT_EQ(fcStatusGnssImu(buf, FC_STATUS_V3_SIZE), SH_BAD);   // the colour from any version
+    EXPECT_LE(FCS_GNSS_IMU_WHY_COUNT, 64u);   // the codes stay small (the apps' tables)
 }

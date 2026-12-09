@@ -11738,6 +11738,7 @@ static sdr_aid_fc::Sender     sdr_aid_sender;
 static sdr_aid_fc::RestDetector sdr_rest;
 static sdr_align::Relay       sdr_align_relay;                  // the board IMU's mounting (sdrAlignStep)
 static sdr_imu_status::Tracker sdr_imu_tracker;                 // the board IMU's aiding, for FC_STATUS_MSG
+static int64_t                sdr_att_sent_us = INT64_MIN / 2;  // the last 4002 attitude sent valid (the dot's reason)
 static int64_t                sdr_tx_last_us = INT64_MIN / 2;   // the last 4002 frame of any sender
 
 static void sdrPhaseStep()
@@ -11876,6 +11877,12 @@ static void sdrAidStep()
     sdr_tx_last_us = now_us;
     if (sdr_aid::fcSubType(frame, len) == sdr_aid::kRest)
         sdr_align_relay.noteRestSent(now_us);
+    if (sdr_aid::fcSubType(frame, len) == sdr_aid::kAttitude)
+    {
+        sdr_aid::Attitude att;
+        if (sdr_aid::decode(frame, len, att) && att.att_valid)
+            sdr_att_sent_us = now_us;   // the GNSS IMU dot's reason (sdr_imu_status_policy.h)
+    }
     sdrAidLogSent(frame, len, now_us);
 }
 
@@ -18813,9 +18820,16 @@ static void loop_fc()
 #endif
 #if ((defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)) && !(defined(TR_BENCH_SDR_AID) && TR_BENCH_SDR_AID)
                 // the gnss-sdr-dev board's own IMU: aiding its loops or not (the apps' dot)
-                fc_status.flags = fcStatusWithGnssImu(
-                    fc_status.flags,
-                    sdr_imu_tracker.state(sensor_collector_hw.gnssType() == GNSS_TYPE_SDR, esp_timer_get_time()));
+                {
+                    // and why not (v4's gnss_imu_why, the apps' line under the dots), from one
+                    // verdict; this side's attitude only picks among the vertical-only reasons
+                    const int64_t t_us = esp_timer_get_time();
+                    const sdr_imu_status::Verdict v = sdr_imu_tracker.verdict(
+                        sensor_collector_hw.gnssType() == GNSS_TYPE_SDR,
+                        t_us - sdr_att_sent_us < sdr_imu_status::Tracker::kAttLiveUs, t_us);
+                    fc_status.flags = fcStatusWithGnssImu(fc_status.flags, v.state);
+                    fc_status.gnss_imu_why = v.why;
+                }
 #endif
                 // #1755: on AUTO mounting, whether a still pad window confirmed
                 // the frame lately (the apps' "Mounting" dot; NA on a manual
