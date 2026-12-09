@@ -131,4 +131,24 @@ final class BackportRenderTests: XCTestCase {
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_13_mounting")
         _ = try render(HealthCardView(telemetry: t), name: "health_card_mounting")
     }
+
+    /// The GNSS board's IMU off ("gi" 3, "gw" 9): the card draws why, in one
+    /// line under the dots. The same card with the dot green has no line, so
+    /// the line is what makes the card taller.
+    func testHealthCard_gnssImuReasonLine_rendersUnderTheDots() throws {
+        let h = 1 | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 20)
+        let off = try JSONDecoder().decode(
+            TelemetryData.self, from: "{\"h\":\(h),\"gi\":3,\"gw\":9}".data(using: .utf8)!)
+        let line = try XCTUnwrap(off.gnssImuReasonLine)
+        XCTAssertTrue(line.hasPrefix("The GNSS board's IMU is off or didn't start"), line)
+        XCTAssertEqual(off.sensorHealthRows.first { $0.name == "GNSS IMU" }?.detail, line)
+        let withLine = try render(HealthCardView(telemetry: off), name: "health_card_gnss_imu_reason")
+
+        let green = try JSONDecoder().decode(
+            TelemetryData.self, from: "{\"h\":\(h),\"gi\":1,\"gw\":9}".data(using: .utf8)!)
+        XCTAssertNil(green.gnssImuReasonLine)
+        XCTAssertEqual(green.sensorHealthRows.map(\.name), off.sensorHealthRows.map(\.name))
+        let withoutLine = try render(HealthCardView(telemetry: green), name: "health_card_gnss_imu_green")
+        XCTAssertGreaterThan(withLine.height, withoutLine.height)
+    }
 }
