@@ -1730,6 +1730,16 @@ struct HealthCardView: View {
             // used to be separate BECAUSE of the ScrollView, which is exactly
             // why the render test could not see the clipping.
             HealthDotRow(rows: telemetry.sensorHealthRows)
+
+            // The GNSS board's IMU, while its dot is amber or red: why, in one
+            // line under the dots ("gw"; without it, the colour's own line).
+            // The same sentence is the dot's VoiceOver hint.
+            if let line = telemetry.gnssImuReasonLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundColor(telemetry.gnssImuHealth == .bad ? .red : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)

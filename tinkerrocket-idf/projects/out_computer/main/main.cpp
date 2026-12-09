@@ -1560,6 +1560,10 @@ static std::atomic<uint32_t> fc_scap_rx_ms{0};
 // image from before it), for the apps' dot ("gi"). Written by processFrame,
 // read by the telemetry builders (fcGnssImuNow), hence atomic.
 static std::atomic<uint8_t> fc_gnss_imu{0};
+// And why that dot is not green, from the same frame (v4's gnss_imu_why, an
+// FCS_GNSS_IMU_WHY_* code; 0 none, or an FC image from before v4), for the
+// apps' line under the dots ("gw"). Read by fcGnssImuWhyNow.
+static std::atomic<uint8_t> fc_gnss_imu_why{0};
 // #1755: an AUTO mounting's pad confirmation, from the last FC_STATUS_MSG's
 // flags (FCS_MOUNT_*, a SensorHealthState; 0 on a manual code, off the pad,
 // or from an FC image from before it), for the apps' "Mounting" dot ("mo").
@@ -1572,6 +1576,18 @@ static uint8_t fcGnssImuNow()
 {
     if ((millis() - fc_status_last_ms) >= 1500U) return 0;
     return fc_gnss_imu.load(std::memory_order_relaxed);
+}
+
+// Why the GNSS IMU dot is not green, as the FC last reported it, while that
+// report is recent and the dot amber or red (fcGnssImuNow); 0 (not sent to the
+// apps) otherwise. State and reason are two atomics, so a frame landing between
+// a builder's loads pairs one FC_STATUS's state with the next one's reason: for
+// one telemetry frame at most, the other colour's line, or the colour's own.
+static uint8_t fcGnssImuWhyNow()
+{
+    const uint8_t gi = fcGnssImuNow();
+    if (gi != SH_DEGRADED && gi != SH_BAD) return 0;
+    return fc_gnss_imu_why.load(std::memory_order_relaxed);
 }
 
 // The mounting's pad confirmation as the FC last reported it, while that
@@ -6768,6 +6784,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             fc_camera_engaged_prev = fc_cam;
             fc_status_last_ms = millis();
             fc_gnss_imu.store(fcStatusGnssImu(payload, payload_len), std::memory_order_relaxed);
+            fc_gnss_imu_why.store(fcStatusGnssImuWhy(payload, payload_len), std::memory_order_relaxed);
             fc_mount.store(fcStatusMount(payload, payload_len), std::memory_order_relaxed);
 
             // #1409: the hold-up cap, where the sense line is the FC's. A v1
@@ -10384,6 +10401,7 @@ static void printStats()
         ble_telem.scap_voltage = holdup_scap_v;
         ble_telem.holdup_state = holdup_tracker.state;
         ble_telem.gnss_imu = fcGnssImuNow();
+        ble_telem.gnss_imu_why = fcGnssImuWhyNow();
         ble_telem.mount = fcMountNow();
         fillModemTelem(ble_telem);
         fillPyroFaultTelem(ble_telem);   // #1553
@@ -10945,6 +10963,7 @@ static void printStats()
     ble_telem.scap_voltage = holdup_scap_v;
     ble_telem.holdup_state = holdup_tracker.state;
     ble_telem.gnss_imu = fcGnssImuNow();
+    ble_telem.gnss_imu_why = fcGnssImuWhyNow();
     ble_telem.mount = fcMountNow();
     fillModemTelem(ble_telem);
     fillPyroFaultTelem(ble_telem);   // #1553

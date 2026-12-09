@@ -1177,6 +1177,17 @@ internal fun RocketStatusCards(
                             }
                         }
                     }
+                    // The GNSS board's IMU, while its dot is amber or red: why,
+                    // in one line under the dots ("gw"; without it, the
+                    // colour's own line). iOS HealthCardView twin.
+                    telemetry.gnssImuReasonLine?.let { line ->
+                        val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+                        Text(
+                            line,
+                            color = if (telemetry.gnssImuHealth == TelemetryData.SensorHealth.BAD) tr.statusBad else tr.statusWarn,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
         }

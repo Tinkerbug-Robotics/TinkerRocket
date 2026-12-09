@@ -1773,6 +1773,11 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // at all. Counts, not events: a dropped status frame loses nothing, the next
 // one carries them. 16 bytes at 5 Hz (test_i2s_link_budget). v1 and v2 frames
 // stay valid: no counts.
+//
+// v4 appends `gnss_imu_why`: why the GNSS IMU dot (flags bits 3-4) is not
+// SH_OK, one FCS_GNSS_IMU_WHY_* code (below), 0 with SH_OK or SH_NA. 1 byte
+// at 5 Hz. v1-v3 frames stay valid: no reason (the apps show the colour's own
+// line).
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -1784,18 +1789,22 @@ typedef struct __attribute__((packed))
     uint32_t i2s_send_fails;   // v3: FC records the I2S sender failed to write, since boot
     uint32_t gnss_frame_drops; // v3: GNSS frames the receiver's driver lost, since boot (0: none logged)
     uint32_t raw_rec_drops;    // v3: raw-GNSS filter records the queue refused, since boot (0: no filter)
+    uint8_t  gnss_imu_why;     // v4: why the GNSS IMU dot is not SH_OK (FCS_GNSS_IMU_WHY_*; 0 none)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 23,
-              "FcStatusData must be 23 bytes");
+static_assert(sizeof(FcStatusData) == 24,
+              "FcStatusData must be 24 bytes");
 static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
 static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
 static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
+static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
 static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
               "FcStatusData v3 only appends: v2 is its first FC_STATUS_V2_SIZE bytes");
 static_assert(FC_STATUS_V3_SIZE == offsetof(FcStatusData, raw_rec_drops) + sizeof(uint32_t),
               "FcStatusData v3 ends at its last count: a v4 only appends");
+static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_imu_why) + sizeof(uint8_t),
+              "FcStatusData v4 ends at gnss_imu_why: a v5 only appends");
 
 // A decoder's side (the host tests; the OC passes the frame through to its log
 // and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
@@ -1854,13 +1863,15 @@ static constexpr uint16_t FCS_SCAP_NO_READING = 0xFFFFu;
 // from the board's frames (flight_computer main/sdr_imu_status_policy.h): a
 // sensor-health state (SH_NA, SH_OK, SH_DEGRADED, SH_BAD, defined further
 // down). SH_NA: no gnss-sdr-dev board on J1 (or an image without its driver);
-// SH_OK: the board's IMU fully aids its tracking loops (its heading known);
-// SH_DEGRADED: the board is there and its IMU does not fully aid (the
-// vertical only until it knows its heading, which the six-face calibration's
-// mounting gives it, or off); SH_BAD: the board refused
-// or dropped its IMU (its at-rest check failed, its samples stopped). The out
-// computer passes it to the apps' health dots (telemetry key "gi"). An FC
-// image from before this sends 0 there: SH_NA.
+// SH_OK: an epoch's aiding block under 2 s old says the board's IMU fully aids
+// its tracking loops (its heading known) -- never from the mounting report
+// alone: before its first fix nothing can aid; SH_DEGRADED: the board is
+// there and its IMU does not aid yet (no fix, starting, levelling) or aids the
+// vertical only; SH_BAD: it will not aid -- its IMU off or never started, set
+// to watch only, refused by its at-rest check, or dropped (its samples
+// stopped). The out computer passes it to the apps' health dots (telemetry
+// key "gi"), and v4's gnss_imu_why beside it ("gw"). An FC image from before
+// this sends 0 there: SH_NA.
 static constexpr uint8_t FCS_GNSS_IMU_SHIFT = 3;
 static constexpr uint8_t FCS_GNSS_IMU_MASK  = (uint8_t)(0x3u << FCS_GNSS_IMU_SHIFT);
 static inline uint8_t fcStatusWithGnssImu(uint8_t flags, uint8_t state)
@@ -1873,6 +1884,33 @@ static inline uint8_t fcStatusGnssImu(const uint8_t* payload, size_t len)
 {
     if (payload == nullptr || len < FC_STATUS_V1_SIZE) return 0;
     return (uint8_t)((payload[offsetof(FcStatusData, flags)] & FCS_GNSS_IMU_MASK) >> FCS_GNSS_IMU_SHIFT);
+}
+// v4's gnss_imu_why: why the GNSS IMU dot is not SH_OK, as the flight
+// computer reads the board's frames and its own side (sdr_imu_status_policy.h).
+// APPEND-ONLY: an app shows a value it does not know as the colour's own line.
+// 0 with SH_OK and SH_NA. With SH_DEGRADED, the IMU does not aid yet or aids
+// the vertical only:
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NONE       = 0;   // none (SH_OK, SH_NA, or an FC image before v4)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_WORD    = 1;   // no frame from the board for 2 s
+static constexpr uint8_t FCS_GNSS_IMU_WHY_STARTING   = 2;   // its report: IMU off, under 10 s (its start)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_FIX     = 3;   // its report: aid asked; no epochs (no fix yet, or lost)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_SETTLING   = 4;   // epochs: aid asked, nothing given yet (its levelling)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_MOUNT   = 5;   // the vertical only: no whole mounting into this IMU
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_ATT     = 6;   // the vertical only: no valid attitude sent within 1 s
+static constexpr uint8_t FCS_GNSS_IMU_WHY_MATCHING   = 7;   // the vertical only: attitude sent, mounting whole, not agreed yet
+static constexpr uint8_t FCS_GNSS_IMU_WHY_DISAGREE   = 8;   // the vertical only: the attitude disagrees through the mounting
+// With SH_BAD, it will not aid (WATCH_ONLY also with SH_DEGRADED, its first 10 s):
+static constexpr uint8_t FCS_GNSS_IMU_WHY_IMU_OFF    = 9;   // its IMU off or never started (its settings, or U10 at boot)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_WATCH_ONLY = 10;  // its report: IMU watched only (its settings, or its at-rest check)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_PAD_CHECK  = 11;  // refused by its at-rest (pad) check
+static constexpr uint8_t FCS_GNSS_IMU_WHY_DROPPED    = 12;  // given, then dropped: samples stopped, a gap, attitude lapsed, NaN, range
+static constexpr uint8_t FCS_GNSS_IMU_WHY_COUNT      = 13;
+// The out computer's side: v4's reason in an FC_STATUS_MSG payload; 0 (none)
+// for a v1-v3 frame (an FC image from before v4).
+static inline uint8_t fcStatusGnssImuWhy(const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr || len < FC_STATUS_V4_SIZE) return 0;
+    return payload[offsetof(FcStatusData, gnss_imu_why)];
 }
 
 // Bits 5-6 (#1755): on AUTO board-to-rocket mounting, whether a still pad

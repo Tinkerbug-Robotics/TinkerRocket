@@ -1,4 +1,4 @@
-"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1, v2 and v3.
+"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1 to v4.
 
 v2 (#1409) appends scap_mv: the hold-up supercap voltage the Tinker-Mantis
 V10/V11 flight computer reads on its GPIO17, valid with FCS_SCAP_SENSE (0x04),
@@ -46,7 +46,7 @@ def v3(time_us: int, flags: int, scap_mv: int, i2s: int, gnss: int, raw: int, se
 
 def test_registered_with_every_firmware_size():
     assert pfd.MSG_FC_STATUS == 0x92
-    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23)
+    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24)
     assert pfd.FCS_SCAP_SENSE == SENSE
     assert pfd.FCS_SCAP_NO_READING == 0xFFFF
 
@@ -141,6 +141,27 @@ def test_v3_carries_the_flight_computers_log_losses(tmp_path):
     assert (rows[2]["i2s_drops"], rows[2]["i2s_send_fails"], rows[2]["gnss_frame_drops"],
             rows[2]["raw_rec_drops"]) == (70_000, 9, 3, 0x01020304)
     assert rows[2]["fc_camera_engaged"] is True
+
+
+def v4(time_us: int, flags: int, why: int) -> bytes:
+    return v3(time_us, flags, 0xFFFF, 0, 0, 0) + bytes([why])
+
+
+def test_v4_says_why_the_gnss_imu_is_not_green(tmp_path):
+    # v4 appends one byte: FCS_GNSS_IMU_WHY_*, 0 none; v1-v3 frames have none
+    p = tmp_path / "flight_fcs_v4.bin"
+    p.write_bytes(
+        frame(v3(1_000_000, 2 << 3, 0xFFFF, 0, 0, 0))     # an FC from before v4: amber, no reason
+        + frame(v4(1_200_000, 2 << 3, 6))                 # amber: the vertical only, no attitude sent
+        + frame(v4(1_400_000, 3 << 3, 9))                 # red: its IMU off
+        + frame(v4(1_600_000, 1 << 3, 0))                 # green: none
+        + b"\x00" * 16)
+    records, _stats, _config = pfd.parse_binary_file(str(p))
+    rows = records["FcStatus"]
+    assert [r["time_us"] for r in rows] == [1_000_000, 1_200_000, 1_400_000, 1_600_000]
+    assert [r["gnss_imu"] for r in rows] == [2, 2, 3, 1]
+    assert [r["gnss_imu_why"] for r in rows] == [None, 6, 9, 0]
+    assert rows[1]["i2s_drops"] == 0                       # v4 keeps v3's counts
 
 
 def row(t_s, i2s, gnss=0, raw=0, send=0):

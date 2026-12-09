@@ -1582,6 +1582,10 @@ CATALOG_EMPTY_ON_EVERY_FIXTURE = {
     "FcStatus.scap_v",
     # #1800: the FC's own log losses, FcStatusData v3 — the same frame.
     "FcStatus.i2s_drops", "FcStatus.i2s_send_fails", "FcStatus.gnss_frame_drops", "FcStatus.raw_rec_drops",
+    # The gnss-sdr-dev board's IMU aiding and, v4, why not — the same frame.
+    "FcStatus.gnss_imu", "FcStatus.gnss_imu_why",
+    # #1755: an AUTO mounting's pad confirmation — the same frame's flags.
+    "FcStatus.mount",
 }
 
 
