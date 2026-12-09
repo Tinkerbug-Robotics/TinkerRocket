@@ -954,8 +954,9 @@ main writes):
 Before and after differ in 14 runs: -90, -135 and 180 in every phase, +135 in phases A and B (B's fit took an epoch
 of 7 held Dopplers and handed over at 5.64 s instead of 5.75, the latch let go by then). Against the study's
 reference (the V9 nose's attitude through a coast-fitted mounting; not in this tree) the -90, -135 and 180 flights'
-heading at the apogee call went from 73-171 deg off to 6-8 (X = 0: 7-8), their tilt to then from 12-17 deg to
-2.3-4.7, and their boost's line-of-sight cost stayed 4.3-6.0 g at its peak, 1.6-2.2 g its mean: the hand-off comes
+heading at the apogee call went from 73-171 deg off to 6-8 (X = 0: 7-8), their tilt to then from 12.1-18.6 deg to
+8.2-11.3 (X = 0: 7.1-7.6; against the GNSS board's own heading-free attitude, from 12.1-17.0 to 2.3-4.7, X = 0:
+0.9-1.5), and their boost's line-of-sight cost stayed 4.3-6.0 g at its peak, 1.6-2.2 g its mean: the hand-off comes
 0.1-0.2 s before the burnout.
 
 With the heading gate (the flight computer withholds the V10 board's attitude from the GNSS board while `hdg_unset`

@@ -212,8 +212,9 @@
 // board in the nose as the reference, from pad headings -90, -135 and 180 deg
 // off (and +135 in one phase) the latch shut 0.7 s into the boost and held
 // every Doppler from then on: no hand-off, the heading 73-171 deg off at the
-// apogee call, the tilt 12-17 deg off by then with the pseudoranges alone
-// fused under the full gate. So until the hand-off the fit takes the Dopplers
+// apogee call, the tilt (against the GNSS board's own heading-free attitude,
+// here and below) 8-17 deg off by then with the pseudoranges alone fused
+// under the full gate. So until the hand-off the fit takes the Dopplers
 // the latch alone holds (not a failed epoch's, nor one its own satellite's
 // test holds) while the update still does not: let go with the heading left
 // free instead, the same flights' Dopplers took the tilt 8-16 deg off within
