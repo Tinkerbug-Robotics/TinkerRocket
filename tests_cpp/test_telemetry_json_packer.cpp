@@ -312,3 +312,71 @@ TEST(TelemetryJsonPacker, RelayWithFixKeepsMoreOfTier3)
     EXPECT_FALSE(has(s, "\"hy\""));
     EXPECT_FALSE(has(s, "\"run\""));
 }
+
+// The GNSS IMU dot's reason ("gw", FC_STATUS v4) on the pad: a V10's READY frame
+// with a fix, pyro continuity ("ps") and an amber or red dot. TR_BLE_To_APP
+// sends "gw" right after "gi" and leaves out an empty "af", so the frame stays
+// whole: no "tr":1, and no trim banner in the apps while the dot says why.
+TEST(TelemetryJsonPacker, V10ReadyFrameWithTheGnssImuReasonFitsWhole)
+{
+    for (uint32_t gw : {1u, 12u})
+    {
+        char buf[640];
+        TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
+        pk.addString("st", "READY");
+        pk.addInt("fs", 16);
+        pk.addInt("ps", 0x1AB);   // armed bit off, all four channels' continuity (+ fired bits: the widest)
+        pk.addInt("h", 1091445);
+        pk.addUint("mo", 1);
+        pk.addDouble("lat", 34.12345, 5);
+        pk.addDouble("lon", -117.12345, 5);
+        pk.addInt("nsat", 15);
+        pk.addInt("hacc", 2);
+        pk.addFloat("palt", 0.3f, 1);
+        pk.addFloat("arate", 0.0f, 1);
+        pk.addFloat("galt", 412.6f, 1);
+        pk.addFloat("ve", -0.0f, 1);
+        pk.addFloat("vn", 0.1f, 1);
+        pk.addFloat("vu", -0.1f, 1);
+        pk.addFloat("malt", 0.0f, 1);
+        pk.addFloat("mspd", 0.0f, 1);
+        pk.addFloat("soc", 79.3f, 1);
+        pk.addFloat("cur", -285.0f, 1);
+        pk.addFloat("vol", 7.90f, 2);
+        pk.endTier1();
+        pk.addFloat("rcmd", 0.0f, 1);
+        pk.addFloat("q0", 0.707f, 3);
+        pk.addFloat("q1", -0.012f, 3);
+        pk.addFloat("q2", 0.004f, 3);
+        pk.addFloat("q3", -0.707f, 3);
+        pk.addFloat("gx", 0.0f, 1);
+        pk.addFloat("gy", 0.0f, 1);
+        pk.addFloat("gz", 0.1f, 1);
+        pk.addFloat("lx", -0.6f, 1);
+        pk.addFloat("ly", -0.4f, 1);
+        pk.addFloat("lz", 9.8f, 1);
+        pk.addFloat("ccur", 0.0f, 2);
+        pk.addFloat("scur", 0.0f, 2);
+        pk.addFloat("scap", 2.50f, 2);
+        pk.addUint("hu", 2);
+        pk.addUint("gi", 3);
+        pk.addUint("gw", gw);
+        pk.addUint("mst", 1);
+        pk.addString("mfw", "8b2e11f5+20261122-1217");
+        pk.addFloat("rxk", 0.0f, 1);
+        pk.addFloat("wrk", 0.0f, 1);
+        pk.addUint("frx", 0);
+        pk.addUint("fdr", 0);
+        pk.addFloat("hx", -0.5f, 1);
+        pk.addFloat("hy", -1.9f, 1);
+        pk.addFloat("hz", 10.3f, 1);
+        // (no "af": the OC has no log file open)
+        pk.finish();
+        const std::string s(buf);
+        EXPECT_FALSE(pk.dropped()) << gw;
+        EXPECT_FALSE(has(s, "\"tr\"")) << gw;
+        EXPECT_LE(s.size(), 509u);
+        EXPECT_TRUE(has(s, ",\"gi\":3,\"gw\":")) << s;
+        EXPECT_TRUE(has(s, ",\"hz\":10.3}")) << s;
+    }
+}

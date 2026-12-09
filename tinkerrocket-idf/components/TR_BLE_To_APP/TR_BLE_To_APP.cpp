@@ -2224,6 +2224,10 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // The gnss-sdr-dev board's IMU aiding (a SensorHealthState): absent with
     // no board, so every other build pays nothing. The apps' "GNSS IMU" dot.
     if (data.gnss_imu != 0) { addUint("gi", data.gnss_imu); }
+    // And why it is amber or red (FC_STATUS v4's FCS_GNSS_IMU_WHY_*): the
+    // apps' line under the dots. Absent while green, and from older firmware,
+    // where the apps show the colour's own line.
+    if (data.gnss_imu >= 2 && data.gnss_imu_why != 0) { addUint("gw", data.gnss_imu_why); }
 
     // #1553: the pyro fault-current trip, same shape — absent until there is
     // something to say. A channel that did nothing in a flight has no other
@@ -2313,7 +2317,9 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     if (data.source_rocket_id > 0 && data.source_unit_name && data.source_unit_name[0]) {
         addString("run", data.source_unit_name);
     }
-    addString("af", data.active_file);
+    // No log file open: no "af" at all (both apps read it absent as ""). Its 8 B
+    // keep a V10's pad frame with "gw" whole (test_telemetry_json_packer).
+    if (data.active_file && data.active_file[0]) { addString("af", data.active_file); }
 
     // #282: if any field was dropped to stay under the MTU window, "tr":1 tells
     // the app, so the partial frame isn't a silent blackout. Its bytes are held

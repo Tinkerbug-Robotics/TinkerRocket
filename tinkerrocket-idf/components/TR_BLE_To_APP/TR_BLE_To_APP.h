@@ -69,9 +69,14 @@ public:
         // Whether the gnss-sdr-dev board's own IMU aids its tracking loops, as
         // the flight computer reports it (FC_STATUS_MSG, FCS_GNSS_IMU_*): a
         // SensorHealthState, 0 = no board on J1 or no recent report (not
-        // emitted), 1 fully aiding, 2 not fully aiding (the vertical only
-        // until it knows its heading, or off), 3 refused or dropped. Advisory.
+        // emitted), 1 fully aiding, 2 not yet or not fully aiding (the
+        // vertical only), 3 will not aid (off, watched only, refused or
+        // dropped). Advisory.
         uint8_t gnss_imu = 0;
+        // And why it is 2 or 3 (FC_STATUS_MSG v4's gnss_imu_why, an
+        // FCS_GNSS_IMU_WHY_* code): the apps' line under the dots ("gw"). 0 =
+        // none or not known (not emitted: the apps show the colour's own line).
+        uint8_t gnss_imu_why = 0;
         // #1755: on AUTO mounting, whether a still pad window confirmed the
         // frame lately, as the flight computer reports it (FC_STATUS_MSG,
         // FCS_MOUNT_*): a SensorHealthState, 0 = a manual code, off the pad
