@@ -630,6 +630,12 @@ public:
     // the raw filter's own
     bool gnssAided() const { return running() && nav_.gnss_aided != 0; }
     bool baroAided() const { return running() && nav_.baro_aided != 0; }
+    // Its heading unset (RawGnssShadow::headingUnset: no magnetometer heading
+    // fused since it last started, none handed over since): the attitude the
+    // gnss-sdr-dev board is sent is withheld while this holds (main.cpp
+    // sdrAidNoteUpdate). Only as the filter said so lately: false while it is
+    // not running (nothing is sent then anyway).
+    bool headingUnset() const { return running() && (nav_.heading & gnss_raw::kNavHdgUnset) != 0; }
     uint32_t epochs() const { return nav_.epochs; }
     uint32_t ticks() const { return ticks_; }
 

@@ -1404,6 +1404,46 @@ TEST(RawGnssShadow, AnUncalibratedMagnetometerIsNoHeading)
     EXPECT_GT(headingSigmaDeg(sh), 50.0);
 }
 
+TEST(RawGnssShadow, TheHeadingIsUnsetUntilAMagnetometerHeadingFusesAndAgainAfterARestart)
+{
+    // The heading unset (headingUnset; ShadowNav::heading's kNavHdgUnset)
+    // from the start while the magnetometer is refused (uncalibrated here),
+    // set by the first sample fused, unset again when the filter starts over
+    // (a new start_gen on the pad) until one fuses again.
+    RailPad pad;
+    const float none[3] = {};
+    RawGnssShadow sh(primaryCfg());
+    gnss_raw::ShadowNav n;
+    sh.navState(n);
+    EXPECT_FALSE(sh.headingUnset());   // not running: nothing to withhold
+    EXPECT_EQ(n.heading, 0);
+    int64_t t = pad.run(sh, kT0, 2.0, none, [](double) { return uint8_t(0); });
+    ASSERT_TRUE(sh.running());
+    EXPECT_EQ(sh.stats().mag_fused, 0u);
+    EXPECT_TRUE(sh.headingUnset());
+    sh.navState(n);
+    EXPECT_EQ(n.heading, gnss_raw::kNavHdgUnset);
+    t = pad.run(sh, t, 0.1, none, [](double) { return gnss_raw::kShadowMagCalibrated; });
+    ASSERT_GT(sh.stats().mag_fused, 0u);
+    EXPECT_FALSE(sh.headingUnset());
+    sh.navState(n);
+    EXPECT_EQ(n.heading, 0);
+    // the magnetometer refused again: still set (one was fused since the start)
+    t = pad.run(sh, t, 1.0, none, [](double) { return uint8_t(0); });
+    EXPECT_FALSE(sh.headingUnset());
+    // the flight computer started over: unset from the new start
+    const uint32_t starts = sh.stats().starts;
+    pad.seed.start_gen++;
+    t = pad.run(sh, t, 1.5, none, [](double) { return uint8_t(0); });
+    ASSERT_TRUE(sh.running());
+    EXPECT_EQ(sh.stats().starts, starts + 1);
+    EXPECT_TRUE(sh.headingUnset());
+    sh.navState(n);
+    EXPECT_EQ(n.heading, gnss_raw::kNavHdgUnset);
+    pad.run(sh, t, 0.1, none, [](double) { return gnss_raw::kShadowMagCalibrated; });
+    EXPECT_FALSE(sh.headingUnset());
+}
+
 TEST(RawGnssShadow, ACalibratedMagnetometerIsAHeading)
 {
     // The true field, its hard iron out by a stored calibration: fused, and
@@ -3881,6 +3921,13 @@ struct BoostRun
     float q_launch[4] = {};    // the filter's attitude just after the launch edge,
     float q_burnout[4] = {};   //   at burnout (T+1.5 s: one epoch, T+1, fused in the boost)
     double tilt_max_deg = 0.0; // the filter's largest tilt error from the launch edge on (tiltErrDeg)
+    // The heading unset (headingUnset, ShadowNav::heading) at each running step: on the pad, the steps and those
+    // unset; the first instant (s from ignition) it went from unset to set; at the end; steps whose ShadowNav said
+    // otherwise than headingUnset.
+    int pad_steps = 0, pad_unset = 0;
+    double set_at_s = -1.0;
+    bool unset_at_end = false;
+    int nav_mismatch = 0;
 };
 
 // The tilt between two attitudes, deg: a's turned about the vertical onto
@@ -4015,7 +4062,23 @@ BoostRun flyBoost(uint8_t mode, double seed_err_deg, double bias_y = 0.0, double
         if (apogee_at_s >= 0.0 && t >= t_ign + apogee_at_s && (s.flags & gnss_raw::kShadowInFlight))
             s.flags |= gnss_raw::kShadowApogee;
         const int64_t t64 = kT0 + static_cast<int64_t>(std::llround(t * 1e6));
+        const bool was_unset = sh.running() && sh.headingUnset();
         sh.onImu(s, t64);
+        if (sh.running())
+        {
+            gnss_raw::ShadowNav nv;
+            sh.navState(nv);
+            const bool unset = sh.headingUnset();
+            run.nav_mismatch += ((nv.heading & gnss_raw::kNavHdgUnset) != 0) != unset;
+            if (!(s.flags & gnss_raw::kShadowInFlight))
+            {
+                run.pad_steps++;
+                run.pad_unset += unset ? 1 : 0;
+            }
+            if (was_unset && !unset && run.set_at_s < 0.0)
+                run.set_at_s = t - t_ign;
+            run.unset_at_end = unset;
+        }
         if (!(s.flags & gnss_raw::kShadowInFlight))
         {
             sh.filter().attSigmaNed(run.att_sigma_pad);
@@ -4097,6 +4160,32 @@ TEST(RawGnssShadow, TheHeadingFitObservesWithoutActing)
     EXPECT_LT(last.seed_ms, 120);                            // seeded at the last still step
     EXPECT_GE(last.sats, 5);
     EXPECT_NEAR(gnss_raw::headingBetween(run.q_end, run.q_true) * 180.0 / kPi, 40.0, 5.0);
+}
+
+TEST(RawGnssShadow, TheHeadingIsUnsetFromTheStartUntilTheFitHandsOneOver)
+{
+    // No magnetometer on this pad, the start's heading 40 deg off: the heading
+    // is unset (the attitude the gnss-sdr-dev board is sent is withheld:
+    // main.cpp sdrAidNoteUpdate) from the filter's first step, through the
+    // launch edge, until act's fit hands its heading over in the boost, and
+    // set from then on. Observe hands none over: unset to the end. The
+    // navigation state says the same at every step.
+    const BoostRun act = flyBoost(RawGnssShadow::kHeadingAct, 40.0);
+    ASSERT_EQ(act.st.heading_handoffs, 1u);
+    ASSERT_GE(act.handed_at, 0);
+    EXPECT_EQ(act.st.mag_fused, 0u);
+    EXPECT_GT(act.pad_steps, 100);
+    EXPECT_EQ(act.pad_unset, act.pad_steps);   // from the start, every step on the pad
+    EXPECT_GT(act.set_at_s, 0.0);              // set in flight, at the hand-off ...
+    EXPECT_LT(act.set_at_s, 12.0);
+    EXPECT_FALSE(act.unset_at_end);            // ... and kept
+    EXPECT_EQ(act.nav_mismatch, 0);
+    const BoostRun obs = flyBoost(RawGnssShadow::kHeadingObserve, 40.0);
+    EXPECT_EQ(obs.st.heading_handoffs, 0u);
+    EXPECT_EQ(obs.pad_unset, obs.pad_steps);
+    EXPECT_EQ(obs.set_at_s, -1.0);
+    EXPECT_TRUE(obs.unset_at_end);
+    EXPECT_EQ(obs.nav_mismatch, 0);
 }
 
 TEST(RawGnssShadow, TheHeadingFitHandsItsHeadingOverOnce)
