@@ -19,10 +19,12 @@ namespace {
 bool has(const std::string& s, const char* frag) { return s.find(frag) != std::string::npos; }
 
 // The V10's direct-link frame outside with a fix, field for field as the OC
-// builds it (TR_BLE_To_APP::buildTelemetryJSON, Tier 1 to Tier 3): the frame
+// built it (TR_BLE_To_APP::buildTelemetryJSON, Tier 1 to Tier 3): the frame
 // captured over BLE on 2026-11-22 (board 2 on 8b2e11f5, 435 B with no fix yet)
 // with the position, the accuracy and a live attitude that a fix adds, and
 // (#1755) the AUTO mounting's pad confirmation a later image adds beside "h".
+// Its empty "af" is that image's: the OC now leaves "af" out with no log file
+// open (8 B less; V10ReadyFrameWithTheGnssImuReasonFitsWhole).
 void packV10WithFix(TelemetryJsonPacker& pk)
 {
     pk.addString("st", "READY");
@@ -315,8 +317,11 @@ TEST(TelemetryJsonPacker, RelayWithFixKeepsMoreOfTier3)
 
 // The GNSS IMU dot's reason ("gw", FC_STATUS v4) on the pad: a V10's READY frame
 // with a fix, pyro continuity ("ps") and an amber or red dot. TR_BLE_To_APP
-// sends "gw" right after "gi" and leaves out an empty "af", so the frame stays
-// whole: no "tr":1, and no trim banner in the apps while the dot says why.
+// sends "gw" right after "gi" and leaves out an empty "af", so this frame stays
+// whole (no "tr":1), if only by 3 B: a few more minus signs or digits (sign
+// noise, soc 100.0) still trim a READY frame, as they did before "gw", now
+// dropping "hz" where they dropped the empty "af". PRELAUNCH and flight frames
+// trim already, and "gw" can cost them a high-g axis or two.
 TEST(TelemetryJsonPacker, V10ReadyFrameWithTheGnssImuReasonFitsWhole)
 {
     for (uint32_t gw : {1u, 12u})
@@ -325,7 +330,7 @@ TEST(TelemetryJsonPacker, V10ReadyFrameWithTheGnssImuReasonFitsWhole)
         TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
         pk.addString("st", "READY");
         pk.addInt("fs", 16);
-        pk.addInt("ps", 0x1AB);   // armed bit off, all four channels' continuity (+ fired bits: the widest)
+        pk.addInt("ps", 0x0AA);   // all four channels' continuity, not armed: 3 digits, as wide as "ps" gets
         pk.addInt("h", 1091445);
         pk.addUint("mo", 1);
         pk.addDouble("lat", 34.12345, 5);

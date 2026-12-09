@@ -203,20 +203,23 @@ TEST(SdrImuStatus, NoReasonWithOkOrNotApplicable)
     t.noteAid(block(2, 1, sdr_aid::kWhyAids), kT);
     expectVerdict(t.verdict(true, false, kT), SH_OK, FCS_GNSS_IMU_WHY_NONE);
     expectVerdict(t.verdict(false, false, kT), SH_NA, FCS_GNSS_IMU_WHY_NONE);
-    // Every block and report this side can be shown: a reason whenever not OK or NA, and one the apps know
+    // Every block and report this side can be shown (imu 3: a later board's), each sent once a second for
+    // none, the report's hold and the no-report hold: a reason whenever not OK or NA, one the apps know,
+    // and every red reached
+    bool red[FCS_GNSS_IMU_WHY_COUNT] = {};
     for (int src = 0; src < 3; src++)
         for (int check = 0; check < 3; check++)
             for (int why = 0; why < 16; why++)
-                for (int imu = -1; imu < 3; imu++)
+                for (int imu = -1; imu < 4; imu++)
                     for (int64_t held : {int64_t{0}, Tracker::kWontAidUs, Tracker::kNeverGivenUs})
                     {
                         Tracker u;
-                        if (imu >= 0)
-                            u.noteAlign(report((uint8_t)imu), kT);
-                        u.noteAid(block((uint8_t)src, (uint8_t)check, (uint8_t)why), kT);
-                        if (imu >= 0)
-                            u.noteAlign(report((uint8_t)imu), kT + held);
-                        u.noteAid(block((uint8_t)src, (uint8_t)check, (uint8_t)why), kT + held);
+                        for (int64_t dt = 0; dt <= held; dt += 1'000'000)
+                        {
+                            if (imu >= 0)
+                                u.noteAlign(report((uint8_t)imu), kT + dt);
+                            u.noteAid(block((uint8_t)src, (uint8_t)check, (uint8_t)why), kT + dt);
+                        }
                         for (bool att : {false, true})
                         {
                             const Verdict v = u.verdict(true, att, kT + held);
@@ -224,10 +227,17 @@ TEST(SdrImuStatus, NoReasonWithOkOrNotApplicable)
                             if (v.state == SH_OK)
                                 EXPECT_EQ(v.why, FCS_GNSS_IMU_WHY_NONE);
                             if (v.state == SH_BAD)
+                            {
                                 EXPECT_NE(v.why, FCS_GNSS_IMU_WHY_NONE) << src << " " << check << " " << why << " " << imu;
+                                if (v.why < FCS_GNSS_IMU_WHY_COUNT)
+                                    red[v.why] = true;
+                            }
                             EXPECT_EQ(u.state(true, kT + held), v.state);   // the colour is the board's frames' alone
                         }
                     }
+    for (uint8_t why : {FCS_GNSS_IMU_WHY_IMU_OFF, FCS_GNSS_IMU_WHY_WATCH_ONLY, FCS_GNSS_IMU_WHY_PAD_CHECK,
+                        FCS_GNSS_IMU_WHY_DROPPED})
+        EXPECT_TRUE(red[why]) << int(why);
 }
 
 TEST(SdrImuStatus, ANormalBootIsNeverRed)
@@ -291,9 +301,17 @@ TEST(SdrImuStatus, TheImuOffIsRedAfterItsStart)
     // the fix comes: its epochs agree
     t.noteAid(block(0, 0, sdr_aid::kWhyAids), kT + Tracker::kWontAidUs);
     expectVerdict(t.verdict(true, true, kT + Tracker::kWontAidUs), SH_BAD, FCS_GNSS_IMU_WHY_IMU_OFF);
-    // a gap in the reports starts the wait over (the board rebooted, say)
-    t.noteAlign(report(0), kT + Tracker::kWontAidUs + Tracker::kStaleUs + 1);
-    EXPECT_EQ(t.state(true, kT + Tracker::kWontAidUs + Tracker::kStaleUs + 1), SH_DEGRADED);
+    // a lost report, then two, keeps it red (once a second: gaps of 2 s and 3 s)
+    int64_t now = kT + Tracker::kWontAidUs + 2'000'000;
+    t.noteAlign(report(0), now);
+    expectVerdict(t.verdict(true, true, now), SH_BAD, FCS_GNSS_IMU_WHY_IMU_OFF);
+    now += 3'000'000;
+    t.noteAlign(report(0), now);
+    expectVerdict(t.verdict(true, true, now), SH_BAD, FCS_GNSS_IMU_WHY_IMU_OFF);
+    // a longer silence starts the wait over (the board restarted: its IMU's start again)
+    now += Tracker::kRestartGapUs;
+    t.noteAlign(report(0), now);
+    expectVerdict(t.verdict(true, true, now), SH_DEGRADED, FCS_GNSS_IMU_WHY_STARTING);
     // and it running starts it over
     Tracker u;
     for (int64_t s = 0; s < 5; s++)
@@ -404,4 +422,81 @@ TEST(SdrImuStatus, WhyNotAidingYetAndWhyRed)
     }
     t.noteAid(block(0, 1, sdr_aid::kWhyPadCheck), kT);
     expectVerdict(t.verdict(true, true, kT), SH_BAD, FCS_GNSS_IMU_WHY_PAD_CHECK);
+}
+
+// The report comes once a second, so one lost (a bad CRC, the drain held back) leaves a 2 s gap, and with
+// the next one late the report is stale for a moment. That neither undoes a red nor makes one.
+TEST(SdrImuStatus, LostReportsNeitherClearTheRedNorMakeOne)
+{
+    // The IMU off for good: red from 10 s. The 15 s report lost and the 16 s one 50 ms late; the 22 s and
+    // 23 s ones lost. Red again the moment a report comes, never its start's amber again.
+    {
+        Tracker t;
+        int64_t first_red = -1;
+        for (int64_t s = 0; s <= 30'000'000; s += 10'000)
+        {
+            const bool lost = s == 15'000'000 || s == 16'000'000 || s == 22'000'000 || s == 23'000'000;
+            const bool due = (s % 1'000'000 == 0 && !lost) || s == 16'050'000;
+            if (due)
+                t.noteAlign(report(0), kT + s);
+            if (s % 200'000 != 0)
+                continue;   // FC_STATUS, 5 a second
+            const Verdict v = t.verdict(true, true, kT + s);
+            if (v.state == SH_BAD && first_red < 0)
+                first_red = s;
+            if (first_red < 0)
+                continue;
+            ASSERT_NE(v.why, FCS_GNSS_IMU_WHY_STARTING) << s;   // the hold never started over
+            if (v.state != SH_BAD)
+                ASSERT_EQ(v.why, FCS_GNSS_IMU_WHY_NO_WORD) << s;   // only while the report is stale
+            if (due)
+                ASSERT_EQ(v.state, SH_BAD) << s;   // red the moment one comes
+        }
+        EXPECT_EQ(first_red, Tracker::kWontAidUs);
+    }
+    // A board with the report, its IMU running, never given for 90 s after its fix (the rocket carried,
+    // never still): the rule for a board without the report is not its, however its reports come
+    {
+        Tracker t;
+        for (int64_t s = 0; s <= 90'000'000; s += 10'000)
+        {
+            const bool lost = s == 64'000'000 || s == 65'000'000 || s == 70'000'000 || s == 71'000'000;
+            if ((s % 1'000'000 == 0 && !lost) || s == 65'050'000)
+                t.noteAlign(report(2), kT + s);
+            t.noteAid(block(0, 0, sdr_aid::kWhyAids), kT + s);
+            const Verdict v = t.verdict(true, true, kT + s);
+            ASSERT_EQ(v.state, SH_DEGRADED) << s;
+            ASSERT_EQ(v.why, FCS_GNSS_IMU_WHY_SETTLING) << s;
+        }
+    }
+}
+
+// A report value no board sends yet (its imu is two bits: 3, a later image's) is not "off or watched":
+// amber with no reason of its own until the epochs say more, never red
+TEST(SdrImuStatus, ALaterBoardsImuValueIsNeverRed)
+{
+    Tracker t;
+    for (int64_t s = 0; s <= 15; s++)
+    {
+        t.noteAlign(report(3), kT + s * 1'000'000);
+        expectVerdict(t.verdict(true, true, kT + s * 1'000'000), SH_DEGRADED, FCS_GNSS_IMU_WHY_NONE);
+    }
+    t.noteAid(block(2, 1, sdr_aid::kWhyAids), kT + 15'000'000);
+    expectVerdict(t.verdict(true, true, kT + 15'000'000), SH_OK, FCS_GNSS_IMU_WHY_NONE);
+    t.noteAid(block(0, 1, sdr_aid::kWhyAids), kT + 15'010'000);
+    expectVerdict(t.verdict(true, true, kT + 15'010'000), SH_DEGRADED, FCS_GNSS_IMU_WHY_SETTLING);
+}
+
+// 2026-11-21's evening image (gnss d830612): aid asked with no whole mounting held the IMU's output back
+// (why 8), its report saying watched (1) meanwhile. The epochs say why, past the report's 10 s.
+TEST(SdrImuStatus, AnOlderBoardHeldForAMountingIsAmberWithItsReport)
+{
+    Tracker t;
+    for (int64_t s = 0; s <= 15; s++)
+    {
+        const int64_t now = kT + s * 1'000'000;
+        t.noteAlign(report(1, sdr_rtcm::TrAlign::kHaveTilt, 1), now);
+        t.noteAid(block(0, 1, sdr_aid::kWhyNoMount), now);
+        expectVerdict(t.verdict(true, true, now), SH_DEGRADED, FCS_GNSS_IMU_WHY_NO_MOUNT);
+    }
 }

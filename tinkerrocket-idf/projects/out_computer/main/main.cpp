@@ -1580,9 +1580,9 @@ static uint8_t fcGnssImuNow()
 
 // Why the GNSS IMU dot is not green, as the FC last reported it, while that
 // report is recent and the dot amber or red (fcGnssImuNow); 0 (not sent to the
-// apps) otherwise. The state and the reason are two atomics, so a builder can
-// pair them across two frames 200 ms apart: for one telemetry frame at most,
-// the earlier frame's reason or none (the apps show the colour's own line).
+// apps) otherwise. State and reason are two atomics, so a frame landing between
+// a builder's loads pairs one FC_STATUS's state with the next one's reason: for
+// one telemetry frame at most, the other colour's line, or the colour's own.
 static uint8_t fcGnssImuWhyNow()
 {
     const uint8_t gi = fcGnssImuNow();

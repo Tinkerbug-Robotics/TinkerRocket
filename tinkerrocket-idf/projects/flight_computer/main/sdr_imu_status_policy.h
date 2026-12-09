@@ -17,15 +17,19 @@
 //                start, no fix, its levelling) or aids the vertical only (its
 //                mounting, this flight computer's attitude, their agreement);
 //   SH_BAD       it will not aid: its IMU off or never started (its report
-//                says so for kWontAidUs; a board without the report: its
-//                epochs say never given and never checked for kNeverGivenUs),
-//                watched only (its report, kWontAidUs), refused by its
-//                at-rest check, or given and dropped (its samples stopped).
+//                says so for kWontAidUs; a board that has sent no report
+//                since this flight computer started: its epochs say never
+//                given and never checked for kNeverGivenUs), watched only
+//                (its report, kWontAidUs), refused by its at-rest check, or
+//                given and dropped (its samples stopped).
 // A normal boot is never SH_BAD: its report says its IMU off from its UART's
-// start to the IMU's first read (gnss_rx rx_live.c: rx_in_retry, 10 x 500 ms
-// at most), well inside kWontAidUs. The flight computer sends the state in
-// FC_STATUS_MSG's flags (FCS_GNSS_IMU_*) and the reason in its v4 byte; the
-// out computer passes them to the apps ("gi", "gw").
+// start to the IMU's first read, about 7 s at most by the board's code
+// (gnss_rx rx_live.c: rx_in_retry, 10 x 500 ms and only on ESP_ERR_NO_MEM;
+// imu.c: the IMU's SPI wait, 1 s at most, and its reset; then up to a second
+// to the next report), inside kWontAidUs; not yet measured on hardware. A lost
+// report or two does not start the hold over (kRestartGapUs). The flight
+// computer sends the state in FC_STATUS_MSG's flags (FCS_GNSS_IMU_*) and the
+// reason in its v4 byte; the out computer passes them to the apps ("gi", "gw").
 //
 // From the board's own frames as the flight loop drains them: each epoch's
 // aiding block (4001 sub-type 1, 100 a second after its first fix: what aids
@@ -55,6 +59,8 @@ class Tracker
 public:
     static constexpr int64_t kStaleUs = 2000000;         // 2 s without a frame: the board says nothing now
     static constexpr int64_t kWontAidUs = 10000000;      // its report: its IMU off or watched for 10 s
+    static constexpr int64_t kRestartGapUs = 5000000;    // no report for 5 s: the board restarted, its hold starts
+                                                         // over (one lost at 1 a second is a 2 s gap: not)
     static constexpr int64_t kNeverGivenUs = 60000000;   // no report: its epochs say never given, never checked
     static constexpr int64_t kAttLiveUs = 1000000;       // a valid attitude sent within 1 s (10 a second)
 
@@ -80,7 +86,7 @@ public:
 
     void noteAlign(const sdr_rtcm::TrAlign& al, int64_t now_us)
     {
-        if (!have_align_ || now_us - align_us_ >= kStaleUs || al.imu != align_imu_)
+        if (!have_align_ || now_us - align_us_ >= kRestartGapUs || al.imu != align_imu_)
             imu_us_ = now_us;   // since when it says this
         align_imu_ = al.imu;
         // Whole as the board counts it (the gnss repo's imu_mount.c, imu_mount_use),
@@ -121,8 +127,12 @@ public:
                 return {SH_BAD, FCS_GNSS_IMU_WHY_PAD_CHECK};
             if (v2 && aid_.why >= sdr_aid::kWhyStale && aid_.why <= sdr_aid::kWhyRange)
                 return {SH_BAD, FCS_GNSS_IMU_WHY_DROPPED};   // given to the loops, then dropped
+            // An older board (2026-11-21's evening image): watched until it has a whole mounting, its
+            // report saying 1 meanwhile, so ahead of the report's rule
+            if (v2 && aid_.why == sdr_aid::kWhyNoMount)
+                return {SH_DEGRADED, FCS_GNSS_IMU_WHY_NO_MOUNT};
         }
-        if (report && align_imu_ != 2)   // its IMU off (0: not running) or watched only (1)
+        if (report && align_imu_ < 2)   // its IMU off (0: not running) or watched only (1)
         {
             const SensorHealthState s = now_us - imu_us_ >= kWontAidUs ? SH_BAD : SH_DEGRADED;
             if (align_imu_ == 0)
@@ -131,16 +141,14 @@ public:
         }
         if (epochs)
         {
-            if (!report && never_run_ && now_us - never_us_ >= kNeverGivenUs)
-                return {SH_BAD, FCS_GNSS_IMU_WHY_IMU_OFF};   // a board without the report
-            if (v2 && aid_.why == sdr_aid::kWhyNoMount)
-                return {SH_DEGRADED, FCS_GNSS_IMU_WHY_NO_MOUNT};   // (an older board: watched until mounted)
+            if (!have_align_ && never_run_ && now_us - never_us_ >= kNeverGivenUs)
+                return {SH_BAD, FCS_GNSS_IMU_WHY_IMU_OFF};   // a board without the report (none since our start)
             if (!v2 || aid_.why == sdr_aid::kWhyAids || aid_.why == sdr_aid::kWhyLetGo)
                 return {SH_DEGRADED, FCS_GNSS_IMU_WHY_SETTLING};   // asked to aid, nothing given yet
             return {SH_DEGRADED, FCS_GNSS_IMU_WHY_NONE};
         }
-        if (report)
-            return {SH_DEGRADED, FCS_GNSS_IMU_WHY_NO_FIX};   // its IMU asked to aid; no epochs: no fix
+        if (report)   // its IMU asked to aid (2), no epochs: no fix; a later board's value (3): no reason
+            return {SH_DEGRADED, align_imu_ == 2 ? FCS_GNSS_IMU_WHY_NO_FIX : FCS_GNSS_IMU_WHY_NONE};
         return {SH_DEGRADED, FCS_GNSS_IMU_WHY_NO_WORD};
     }
 
@@ -159,7 +167,7 @@ private:
     bool    align_whole_ = false;
     int64_t align_us_ = 0;
     int64_t imu_us_ = 0;          // since when the report says align_imu_
-    bool    have_align_ = false;
+    bool    have_align_ = false;  // a report since this flight computer started (a board that sends it)
 };
 
 }  // namespace sdr_imu_status

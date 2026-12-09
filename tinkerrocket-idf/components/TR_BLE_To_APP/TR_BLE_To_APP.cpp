@@ -2318,7 +2318,7 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
         addString("run", data.source_unit_name);
     }
     // No log file open: no "af" at all (both apps read it absent as ""). Its 8 B
-    // keep a V10's pad frame with "gw" whole (test_telemetry_json_packer).
+    // keep a V10's READY frame with "gw" whole, if only just (test_telemetry_json_packer).
     if (data.active_file && data.active_file[0]) { addString("af", data.active_file); }
 
     // #282: if any field was dropped to stay under the MTU window, "tr":1 tells

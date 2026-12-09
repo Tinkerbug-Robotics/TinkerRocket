@@ -3416,4 +3416,20 @@ TEST(RocketComputerTypes, FcStatusGnssImuWhy)
     EXPECT_EQ(fcStatusGnssImuWhy(nullptr, sizeof(buf)), 0u);
     EXPECT_EQ(fcStatusGnssImu(buf, FC_STATUS_V3_SIZE), SH_BAD);   // the colour from any version
     EXPECT_LE(FCS_GNSS_IMU_WHY_COUNT, 64u);   // the codes stay small (the apps' tables)
+    // The numbers are the wire's ("gw"): both apps' tables and the log parser key on them, so a
+    // code is only ever appended, never inserted or renumbered
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NONE, 0u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_WORD, 1u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_STARTING, 2u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_FIX, 3u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_SETTLING, 4u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_MOUNT, 5u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_ATT, 6u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_MATCHING, 7u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_DISAGREE, 8u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_IMU_OFF, 9u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_WATCH_ONLY, 10u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_PAD_CHECK, 11u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_DROPPED, 12u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_COUNT, 13u);
 }

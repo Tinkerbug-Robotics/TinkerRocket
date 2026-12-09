@@ -36,4 +36,7 @@ and harvest `adb logcat -d -s BenchJson`.
 
 Consumers: parser tests may load these as lenient-decode smoke input;
 they are REFERENCE captures, not byte-pinned goldens — the firmware
-adds fields freely (additive-only contract).
+adds fields freely (additive-only contract). One exception: since
+2026-12 an empty `"af"` (no log file open) is left out, and both apps
+read it absent as `""`; `rocket_direct.jsonl` predates that and still
+carries it.
