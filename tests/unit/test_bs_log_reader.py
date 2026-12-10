@@ -129,12 +129,18 @@ def _fast_frame(seq, *, palt=1234, sats=11):
     return bytes(b)
 
 
-def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, mount=0, v5=False):
-    b = bytearray(bs_log.SIZE_OF_LORA_SLOW_V5 if v5 else bs_log.SIZE_OF_LORA_SLOW)
-    b[0:7] = _lora_hdr(seq, bs_log.LORA_FRAME_SLOW,
-                       version=bs_log.LORA_PROTO_VERSION_V5 if v5 else bs_log.LORA_PROTO_VERSION)
+def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, mount=0, region=1,
+                v5=False, v6=False):
+    size = (bs_log.SIZE_OF_LORA_SLOW_V5 if v5 else
+            bs_log.SIZE_OF_LORA_SLOW_V6 if v6 else bs_log.SIZE_OF_LORA_SLOW)
+    version = (bs_log.LORA_PROTO_VERSION_V5 if v5 else
+               bs_log.LORA_PROTO_VERSION_V6 if v6 else bs_log.LORA_PROTO_VERSION)
+    b = bytearray(size)
+    b[0:7] = _lora_hdr(seq, bs_log.LORA_FRAME_SLOW, version=version)
     if not v5:
         b[7 + 15] = gnss_imu | (mount << 2)           # v6 status
+    if not v5 and not v6:
+        b[7 + 16] = region                            # v7 region
     o = 7
     b[o:o + 3] = (2500).to_bytes(3, 'little')         # max_alt
     struct.pack_into('<h', b, o + 3, 120)             # max_speed
@@ -251,8 +257,8 @@ def test_v6_slow_frame_carries_the_gnss_imu_and_v5_reads_as_none(tmp_path):
     rows, _, _ = bs_log.read_bs_log(p)
     assert [r['frame'] for r in rows] == ['slow', 'fast', 'slow', 'slow']
     assert [r['gnss_imu'] for r in rows] == [2, 2, 3, 0]   # forward-filled across the fast frame
-    assert [r['frame_len'] for r in rows] == [23, 55, 23, 22]
-    assert [r['lora_proto'] for r in rows] == [6, 6, 6, 5]
+    assert [r['frame_len'] for r in rows] == [24, 55, 24, 22]
+    assert [r['lora_proto'] for r in rows] == [7, 7, 7, 5]
     assert rows[3]['cam_a'] == pytest.approx(0.9)          # every v5 field still read
 
 
@@ -271,12 +277,25 @@ def test_the_mount_bits_ride_beside_the_gnss_imu(tmp_path):
     assert [r['gnss_imu'] for r in rows] == [1, 1, 3, 2, 0]    # untouched by the mount bits
 
 
+def test_v7_slow_frame_carries_the_region_and_v6_reads_as_none(tmp_path):
+    p = tmp_path / 'lora_012.bin'
+    _write_log(p, [_rx_record(100, _slow_frame(0, region=9)),
+                   _rx_record(600, _fast_frame(1)),
+                   _rx_record(1100, _slow_frame(2, v6=True, gnss_imu=1))])
+    rows, _, _ = bs_log.read_bs_log(p)
+    assert [r['region'] for r in rows] == [9, 9, 0]       # forward-filled; a v6 frame: none
+    assert [r['frame_len'] for r in rows] == [24, 55, 23]
+    assert [r['lora_proto'] for r in rows] == [7, 7, 6]
+    assert rows[2]['gnss_imu'] == 1                       # v6 status still read
+
+
 def test_a_slow_frame_whose_length_disagrees_with_its_version_is_skipped(tmp_path):
     p = tmp_path / 'lora_009.bin'
-    v6_short = _slow_frame(0)[:bs_log.SIZE_OF_LORA_SLOW_V5]      # v6 header, 22 B
+    v7_short = _slow_frame(0)[:bs_log.SIZE_OF_LORA_SLOW_V6]      # v7 header, 23 B
+    v6_short = _slow_frame(3, v6=True)[:bs_log.SIZE_OF_LORA_SLOW_V5]   # v6 header, 22 B
     v5_long = _slow_frame(1, v5=True) + b'\x00'                 # v5 header, 23 B
-    _write_log(p, [_rx_record(100, v6_short), _rx_record(600, v5_long),
-                   _rx_record(1100, _fast_frame(2))])
+    _write_log(p, [_rx_record(100, v7_short), _rx_record(350, v6_short),
+                   _rx_record(600, v5_long), _rx_record(1100, _fast_frame(2))])
     rows, _, _ = bs_log.read_bs_log(p)
     assert [r['seq'] for r in rows] == [2]
     assert bs_log.telemetry_len_ok(5, bs_log.LORA_FRAME_FAST, 55)
@@ -295,7 +314,7 @@ def test_camera_bit_is_bit_7_not_the_state(tmp_path):
     assert [(r['state'], r['camera_rec']) for r in rows] == [('INFLIGHT', 0), ('PRELAUNCH', 1)]
 
 
-def test_the_v6_and_v5_goldens_read_alike():
+def test_the_v7_and_v5_goldens_read_alike():
     # Both built by the firmware's own packers (tests_cpp/wire_fixtures_lib.cpp)
     wire = REPO / 'tests_cpp' / 'fixtures' / 'wire' / 'csv'
     v6_rows, v6_events, _ = bs_log.read_bs_log(wire / 'bs_tiny.bin')
@@ -306,7 +325,9 @@ def test_the_v6_and_v5_goldens_read_alike():
     assert all(r.get('gnss_imu', 0) == 0 for r in v5_rows)
     assert {r['mount'] for r in v6_rows if r['frame'] == 'slow'} == {2}   # #1755
     assert all(r.get('mount', 0) == 0 for r in v5_rows)
-    skip = {'gnss_imu', 'mount', 'frame_len', 'lora_proto'}
+    assert {r['region'] for r in v6_rows if r['frame'] == 'slow'} == {1}  # v7: United States
+    assert all(r.get('region', 0) == 0 for r in v5_rows)
+    skip = {'gnss_imu', 'mount', 'region', 'frame_len', 'lora_proto'}
 
     def same(r):   # NaN (an unknown RSSI) compares equal to itself here
         return {k: ('nan' if isinstance(v, float) and v != v else v)

@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "LoraRegion.h"   // band profile by region (generated table + latch, meter, checks)
+
 // Logging state flag structure
 union LogStateFlags 
 {
@@ -198,6 +200,41 @@ static inline bool loraHopChangeAllowed(bool want_disabled,
 // Phase 2 will start emitting real indices.
 static constexpr float   LORA_BAND_LO_MHZ        = 902.0f;  // US ISM band low edge
 static constexpr float   LORA_BAND_HI_MHZ        = 928.0f;  // US ISM band high edge
+
+// ----------------------------------------------------------------------------
+// The region this board runs under (LoraRegion.h), and the hop band it gives.
+// ----------------------------------------------------------------------------
+// Set by the out computer when its region latch decides, and by the base
+// station when it adopts the region a rocket reports. Everything below that
+// builds a hop channel table, and the rendezvous accessors further down, read
+// it. With no region the hop table is the US 902-928 MHz one it has always
+// been (the default the host tests were written against); a board with no
+// region does not transmit, so that table is never used on the air.
+//
+// A C++17 inline variable: one instance across every translation unit.
+inline uint8_t g_lora_active_region = LORA_REGION_NONE;
+
+static inline void loraSetActiveRegion(uint8_t code)
+{
+    g_lora_active_region = loraRegionKnown(code) ? code : LORA_REGION_NONE;
+}
+static inline const LoraRegionProfile* loraActiveRegion()
+{
+    return loraRegionProfile(g_lora_active_region);
+}
+
+// The hop bands in force: the region's, or the US ones with no region. A
+// region that does not hop (a fixed-channel region) has none, so its channel
+// count is 0 and hopping is refused (loraHopDwellForLink).
+struct LoraHopBands { uint8_t n; LoraBandEdge band[2]; uint8_t min_channels; uint8_t min_channels_wide; };
+static inline LoraHopBands loraActiveHopBands()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    if (p == nullptr)
+        return LoraHopBands{1, {{LORA_BAND_LO_MHZ, LORA_BAND_HI_MHZ}, {0.0f, 0.0f}}, 50, 25};
+    return LoraHopBands{p->n_hop_bands, {p->hop_bands[0], p->hop_bands[1]},
+                        p->hop_min_channels, p->hop_min_channels_wide};
+}
 static constexpr float   LORA_CHANNEL_SPACING_X  = 1.5f;    // spacing as multiple of BW
 static constexpr uint8_t LORA_NEXT_CH_NO_HOP     = 0xFF;    // sentinel: not hopping
 
@@ -269,11 +306,35 @@ static inline bool loraFreqInBand(float freq_mhz)
     return freq_mhz >= LORA_BAND_MIN_MHZ && freq_mhz <= LORA_BAND_MAX_MHZ;
 }
 
-static constexpr float   LORA_FACTORY_RENDEZVOUS_MHZ    = 915.0f;
+// Before regions, every board met on 915.0 MHz / BW250 at 12 dBm. Those three
+// figures are now the region's (loraRendezvousMHz() and friends below); the
+// constants stay as what a board with NO region tunes its receiver to, and as
+// the values the host tests compare against with no region set. SF and CR are
+// the same in every region.
+static constexpr float   LORA_FACTORY_RENDEZVOUS_MHZ    = LORA_NO_REGION_RX_MHZ;
 static constexpr uint8_t LORA_FACTORY_RENDEZVOUS_SF     = 8;
-static constexpr float   LORA_FACTORY_RENDEZVOUS_BW_KHZ = 250.0f;
+static constexpr float   LORA_FACTORY_RENDEZVOUS_BW_KHZ = LORA_NO_REGION_RX_BW_KHZ;
 static constexpr uint8_t LORA_FACTORY_RENDEZVOUS_CR     = 5;
 static constexpr int8_t  LORA_FACTORY_RENDEZVOUS_TX_DBM = 12;
+
+// The rendezvous in force: the active region's channel and bandwidth, at the
+// region's default power (its limit, clamped to the module). Both ends start
+// every power-on here (#136); a cmd 10 moves them off it within the region.
+static inline float loraRendezvousMHz()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    return p ? p->rendezvous_mhz : LORA_FACTORY_RENDEZVOUS_MHZ;
+}
+static inline float loraRendezvousBwKHz()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    return p ? p->rendezvous_bw_khz : LORA_FACTORY_RENDEZVOUS_BW_KHZ;
+}
+static inline int8_t loraRendezvousTxDbm()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    return p ? p->fixed_default_dbm : LORA_FACTORY_RENDEZVOUS_TX_DBM;
+}
 
 // Uplink cmd 10: retune to [freq:4f][bw:4f][sf:1][cr:1][txpwr:1].
 static constexpr uint8_t LORA_CMD_RECONFIGURE = 10;
@@ -307,8 +368,8 @@ static constexpr uint8_t LORA_CMD_RECONFIGURE = 10;
 static inline bool loraIsRendezvousPreset(float freq_mhz, uint8_t sf,
                                           float bw_khz, uint8_t cr)
 {
-    const float df  = freq_mhz - LORA_FACTORY_RENDEZVOUS_MHZ;
-    const float dbw = bw_khz   - LORA_FACTORY_RENDEZVOUS_BW_KHZ;
+    const float df  = freq_mhz - loraRendezvousMHz();
+    const float dbw = bw_khz   - loraRendezvousBwKHz();
     return df >= -0.001f && df <= 0.001f &&
            dbw >= -0.5f  && dbw <= 0.5f &&
            sf == LORA_FACTORY_RENDEZVOUS_SF &&
@@ -357,16 +418,28 @@ static inline bool rocketAdoptRendezvousOnUplink(bool heard_during_rendezvous_vi
 
 // Number of channels available for a given LoRa bandwidth.  Returns 0 if
 // the BW would not fit a single channel inside the band.
-static inline uint8_t loraChannelCount(float bw_khz)
+// Channels in one band [lo, hi] (the layout described above).
+static inline int loraChannelsInBand(float lo_mhz, float hi_mhz, float bw_khz)
 {
-    if (bw_khz <= 0.0f) return 0;
     const float bw_mhz   = bw_khz / 1000.0f;
     const float spacing  = bw_mhz * LORA_CHANNEL_SPACING_X;
-    const float min_f    = LORA_BAND_LO_MHZ + bw_mhz * 0.5f;
-    const float max_f    = LORA_BAND_HI_MHZ - bw_mhz * 0.5f;
+    const float min_f    = lo_mhz + bw_mhz * 0.5f;
+    const float max_f    = hi_mhz - bw_mhz * 0.5f;
     if (max_f <= min_f) return 0;
     const float span     = max_f - min_f;
     const int   n        = (int)(span / spacing) + 1;
+    return n < 1 ? 0 : n;
+}
+
+// Region hop bands (#region): a region can hop in two bands (Brazil's 902-907.5
+// and 915-928 MHz); the table numbers the first band's channels first.
+static inline uint8_t loraChannelCount(float bw_khz)
+{
+    if (bw_khz <= 0.0f) return 0;
+    const LoraHopBands hb = loraActiveHopBands();
+    int n = 0;
+    for (uint8_t b = 0; b < hb.n && b < 2; b++)
+        n += loraChannelsInBand(hb.band[b].lo_mhz, hb.band[b].hi_mhz, bw_khz);
     if (n < 1)   return 0;
     if (n > 253) return 253;  // cap below the 0xFE/0xFF header sentinels
     return (uint8_t)n;
@@ -379,10 +452,17 @@ static inline float loraChannelMHz(float bw_khz, uint8_t idx)
 {
     const uint8_t n = loraChannelCount(bw_khz);
     if (idx >= n) return 0.0f;
+    const LoraHopBands hb = loraActiveHopBands();
     const float bw_mhz  = bw_khz / 1000.0f;
     const float spacing = bw_mhz * LORA_CHANNEL_SPACING_X;
-    const float min_f   = LORA_BAND_LO_MHZ + bw_mhz * 0.5f;
-    return min_f + spacing * (float)idx;
+    int i = idx;
+    for (uint8_t b = 0; b < hb.n && b < 2; b++)
+    {
+        const int nb = loraChannelsInBand(hb.band[b].lo_mhz, hb.band[b].hi_mhz, bw_khz);
+        if (i < nb) return hb.band[b].lo_mhz + bw_mhz * 0.5f + spacing * (float)i;
+        i -= nb;
+    }
+    return 0.0f;
 }
 
 // Slack on the ISM edges for Float rounding: a scan grid point is built in
@@ -636,7 +716,10 @@ static inline bool rocketLikelyHopping(bool hop_active,
 // carrier does not have.  See docs/plans/150-fhss-reenable.md.
 static inline uint8_t loraFhssMinChannels(float bw_khz)
 {
-    return (bw_khz <= 250.0f) ? 50 : 25;
+    // The region's figures (US/Canada/Mexico 50/25, Brazil 35, Argentina 25,
+    // Taiwan and Hong Kong 10); the US ones with no region.
+    const LoraHopBands hb = loraActiveHopBands();
+    return (bw_khz <= 250.0f) ? hb.min_channels : hb.min_channels_wide;
 }
 
 // Skip-mask bit accessors (LSB-first within each byte).
@@ -800,6 +883,11 @@ static inline uint8_t loraHopDwellForLink(uint8_t sf, float bw_khz,
                                           size_t frame_len, uint8_t cr)
 {
     if (cr != LORA_FACTORY_RENDEZVOUS_CR) return 0;
+    // A region that does not hop, or whose band holds fewer channels than it
+    // requires at this bandwidth (Taiwan and Hong Kong at BW500: 7 < 10), does
+    // not offer hopping: dwell 0 greys the option in the apps ("lhdw").
+    const uint8_t n = loraChannelCount(bw_khz);
+    if (n == 0 || n < loraFhssMinChannels(bw_khz)) return 0;
     return loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
 }
 
@@ -918,7 +1006,7 @@ static inline float loraPickQuietestChannelMHz(
     float bw_khz)
 {
     const uint8_t n = loraChannelCount(bw_khz);
-    if (scan_count == 0 || n == 0) return LORA_FACTORY_RENDEZVOUS_MHZ;
+    if (scan_count == 0 || n == 0) return loraRendezvousMHz();
     uint8_t best_idx  = 0;
     int8_t  best_rssi = INT8_MAX;
     for (uint8_t i = 0; i < n; i++)
@@ -3230,7 +3318,13 @@ static constexpr uint8_t IDENTITY_NVS_SCHEMA_VERSION = 1;
 //       #1755 took `status` bits 2-3 (LORA_SLOW_MOUNT_MASK) with no version
 //       change: a rocket from before it sends them 0 (N/A in the apps), and a
 //       base station from before it never reads them (the apps show N/A).
-static constexpr uint8_t LORA_PROTO_VERSION = 6;
+//   v7: SLOW frame 24 B, appending `region` (the LoRa region the rocket
+//       transmits under, LoraRegion.h). The FAST frame is unchanged. A v7
+//       base station still reads v6 and v5 frames, but a rocket that sends
+//       no region never tells it which region to transmit under, so it
+//       stays receive-only for that rocket.
+static constexpr uint8_t LORA_PROTO_VERSION = 7;
+static constexpr uint8_t LORA_PROTO_VERSION_V6 = 6;   // still read: no region byte
 static constexpr uint8_t LORA_PROTO_VERSION_V5 = 5;   // still read: see v6 above
 
 // Slow-hop dwell (#133) — how many consecutive packets the rocket
@@ -3395,9 +3489,16 @@ typedef struct __attribute__((packed))
     // SensorHealthState; 0 = a manual code, off the pad, or a rocket without
     // it), the apps' "Mounting" dot; bits 4-7 spare (0).
     uint8_t  status;
+
+    // v7: the LoRa region the rocket transmits under (LoraRegionProfile::code;
+    // never 0, since a rocket with no region does not transmit). A base
+    // station sweeping the rendezvous channels listen-only learns from it
+    // which region's rules to transmit under; 922.5 MHz alone is the
+    // rendezvous of 14 regions.
+    uint8_t  region;
 } LoRaSlowData;
 
-static_assert(sizeof(LoRaSlowData) == 23, "LoRaSlowData must be 23 bytes");
+static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData must be 24 bytes");
 static constexpr uint8_t LORA_SLOW_GNSS_IMU_MASK = 0x03u;   // LoRaSlowData.status bits 0-1
 static constexpr uint8_t LORA_SLOW_MOUNT_SHIFT   = 2;       // LoRaSlowData.status bits 2-3 (#1755)
 static constexpr uint8_t LORA_SLOW_MOUNT_MASK    = (uint8_t)(0x3u << LORA_SLOW_MOUNT_SHIFT);
@@ -3521,6 +3622,8 @@ typedef struct
                                     // IMU aiding, a SensorHealthState (0 = not reported)
     uint8_t mount;                  // SLOW status bits 2-3 (#1755): an AUTO mounting's
                                     // pad confirmation, a SensorHealthState (0 = not reported)
+    uint8_t region;                 // v7 SLOW byte 23: the LoRa region the rocket transmits
+                                    // under (LoraRegion.h; 0 = not reported, a v6/v5 rocket)
 } LoRaDataSI;
 
 
@@ -5661,7 +5764,7 @@ static constexpr size_t SIZE_OF_NON_SENSOR_DATA = sizeof(NonSensorData);
 // loud compile error on firmware and host builds alike. Values were
 // derived from the declared layouts; the compiler proves each line.
 static_assert(sizeof(LoRaFastData) == 55, "LoRaFastData wire size");
-static_assert(sizeof(LoRaSlowData) == 23, "LoRaSlowData wire size");
+static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData wire size");
 // Shared header — byte-identical in both frames, which is what makes
 // dispatch-before-you-know-the-size safe. If these ever diverge, a receiver
 // reads ver_type out of the middle of a payload field.
@@ -5707,6 +5810,7 @@ static_assert(offsetof(LoRaSlowData, soc_i8) == 17, "slow.soc_i8 moved");
 static_assert(offsetof(LoRaSlowData, cam_ma) == 18, "slow.cam_ma moved");
 static_assert(offsetof(LoRaSlowData, servo_ma) == 20, "slow.servo_ma moved");
 static_assert(offsetof(LoRaSlowData, status) == 22, "slow.status moved");
+static_assert(offsetof(LoRaSlowData, region) == 23, "slow.region moved");
 
 static_assert(sizeof(GNSSData) == 42, "GNSSData wire size");
 static_assert(offsetof(GNSSData, time_us) == 0, "GNSSData.time_us moved");
@@ -5809,21 +5913,33 @@ static_assert(sizeof(LoRaChannelSetSelection) == 1 + LORA_SKIP_MASK_MAX_BYTES,
 
 static constexpr size_t SIZE_OF_LORA_FAST       = sizeof(LoRaFastData);
 static constexpr size_t SIZE_OF_LORA_SLOW       = sizeof(LoRaSlowData);
+// A v6 rocket's SLOW frame: v7's without its last byte (region). Still read.
+static constexpr size_t SIZE_OF_LORA_SLOW_V6    = SIZE_OF_LORA_SLOW - 1;
+static_assert(offsetof(LoRaSlowData, region) == SIZE_OF_LORA_SLOW_V6,
+              "v7 only appends to the v6 SLOW frame");
 // A v5 rocket's SLOW frame: v6's without its last byte (status). Still read.
-static constexpr size_t SIZE_OF_LORA_SLOW_V5    = SIZE_OF_LORA_SLOW - 1;
+static constexpr size_t SIZE_OF_LORA_SLOW_V5    = SIZE_OF_LORA_SLOW_V6 - 1;
 static_assert(offsetof(LoRaSlowData, status) == SIZE_OF_LORA_SLOW_V5,
               "v6 only appends to the v5 SLOW frame");
 
+// The SLOW frame length each version sends (0: not a version this build reads).
+static inline constexpr size_t loraSlowLenForVersion(uint8_t version)
+{
+    return version == LORA_PROTO_VERSION    ? SIZE_OF_LORA_SLOW
+         : version == LORA_PROTO_VERSION_V6 ? SIZE_OF_LORA_SLOW_V6
+         : version == LORA_PROTO_VERSION_V5 ? SIZE_OF_LORA_SLOW_V5
+         : 0;
+}
+
 // Whether a received frame is telemetry this build reads: its header's
-// version and type, and its length, agree. v6 frames, and v5 ones (the same
-// FAST frame, the SLOW one a byte shorter). Anything else is a beacon (if it
+// version and type, and its length, agree. v7, v6 and v5 frames (the same
+// FAST frame; each older SLOW frame a byte shorter). Anything else is a beacon (if it
 // starts with LORA_BEACON_SYNC), corrupt, or another build's.
 static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_type, size_t len)
 {
-    return (version == LORA_PROTO_VERSION || version == LORA_PROTO_VERSION_V5)
+    return loraSlowLenForVersion(version) != 0
         && ((frame_type == LORA_FRAME_FAST && len == SIZE_OF_LORA_FAST)
-            || (frame_type == LORA_FRAME_SLOW
-                && len == (version == LORA_PROTO_VERSION ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_SLOW_V5)));
+            || (frame_type == LORA_FRAME_SLOW && len == loraSlowLenForVersion(version)));
 }
 
 // How many NUL pad bytes a name beacon needs so its length cannot be mistaken
@@ -5854,6 +5970,7 @@ static inline size_t loraBeaconPadBytes(size_t beacon_len)
     size_t pad = 0;
     while ((beacon_len + pad) == SIZE_OF_LORA_FAST ||
            (beacon_len + pad) == SIZE_OF_LORA_SLOW ||
+           (beacon_len + pad) == SIZE_OF_LORA_SLOW_V6 ||
            (beacon_len + pad) == SIZE_OF_LORA_SLOW_V5)
     {
         pad++;

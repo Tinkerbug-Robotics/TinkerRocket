@@ -1,0 +1,248 @@
+{
+  "_about": [
+    "LoRa band profiles by region: the ONE source for the firmware table",
+    "(LoraRegionTable.h), the iOS table (LoraRegionTable.swift) and the Android",
+    "table (LoraRegionTable.kt). Edit this file, then run",
+    "`python3 tools/gen_lora_regions.py`. Never hand-edit the generated files.",
+    "",
+    "Figures come from each regulator's own text, read 2026-12-10, in the study",
+    "'LoRa band by region: Phase 1 study'. Power limits are written here as the",
+    "text gives them (mW or dBm; conducted, EIRP or ERP). The generator turns",
+    "each into a conducted setting for an antenna of antenna_gain_dbi (an",
+    "assumption: the real gains are not measured), rounds down to a whole dBm",
+    "and caps at the module's range.",
+    "",
+    "code is the byte on the wire (slow frame, beacon, BLE): never renumber.",
+    "0 = no region, 0xFF = border cell (grid only).",
+    "countries are Natural Earth ADM0_A3 codes; europe_only keeps only the",
+    "parts of those countries inside Europe (not French Guiana, Reunion, ...)."
+  ],
+  "antenna_gain_dbi": 2.15,
+  "module_min_dbm": -9,
+  "module_max_dbm": 22,
+  "grid_cells_per_degree": 10,
+  "europe_box": {"lon": [-32.0, 46.0], "lat": [27.0, 72.0]},
+  "regions": [
+    {
+      "code": 1, "id": "US", "name": "United States",
+      "countries": ["USA", "PRI", "VIR", "GUM", "MNP", "ASM"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[902.0, 928.0]],
+      "fixed_limits": [{"mw": 0.75, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "hop": {"bands": [[902.0, 928.0]], "min_channels": 50, "min_channels_wide": 25,
+              "limits": [{"mw": 1000, "ref": "conducted"}]},
+      "source": "47 CFR 15.249 (50 mV/m at 3 m, fixed); 15.247 (hopping)"
+    },
+    {
+      "code": 2, "id": "CA", "name": "Canada",
+      "countries": ["CAN"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[902.0, 928.0]],
+      "fixed_limits": [{"mw": 0.75, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "hop": {"bands": [[902.0, 928.0]], "min_channels": 50, "min_channels_wide": 25,
+              "limits": [{"mw": 1000, "ref": "conducted"}, {"mw": 4000, "ref": "eirp"}]},
+      "source": "RSS-210 Annex B.10 (50 mV/m at 3 m, fixed); RSS-247 6.2 (hopping)"
+    },
+    {
+      "code": 3, "id": "MX", "name": "Mexico",
+      "countries": ["MEX"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[902.0, 928.0]],
+      "fixed_limits": [{"dbm": -49.0, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "hop": {"bands": [[902.0, 928.0]], "min_channels": 50, "min_channels_wide": 25,
+              "limits": [{"mw": 1000, "ref": "conducted"}, {"mw": 4000, "ref": "eirp"}]},
+      "source": "IFT-016-2024 (low power, fixed); IFT-008-2015 (hopping)"
+    },
+    {
+      "code": 4, "id": "BR", "name": "Brazil",
+      "countries": ["BRA"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[902.0, 907.5], [915.0, 928.0]],
+      "fixed_limits": [{"mw": 0.75, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "hop": {"bands": [[902.0, 907.5], [915.0, 928.0]], "min_channels": 35, "min_channels_wide": 35,
+              "limits": [{"mw": 1000, "ref": "conducted"}]},
+      "source": "Anatel Ato 14.448/2017: item 20.1 (fixed); 10.2.5 (hopping, 1 W with 35+ channels)"
+    },
+    {
+      "code": 5, "id": "AR", "name": "Argentina",
+      "countries": ["ARG"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[915.0, 928.0]],
+      "fixed_limits": [{"dbm": -7.0, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "hop": {"bands": [[915.0, 928.0]], "min_channels": 25, "min_channels_wide": 25,
+              "limits": [{"mw": 250, "ref": "conducted"}]},
+      "source": "Res. MM 581/2018 and Res. ENACOM 4653/2019 (hopping: 1 W with 50+ channels, 0.25 W with 25-49; dwell rule not read)"
+    },
+    {
+      "code": 6, "id": "CL", "name": "Chile",
+      "countries": ["CHL"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[913.0, 928.0]],
+      "fixed_limits": [{"mw": 500, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "lbt": {"threshold_dbm": -80, "sense_ms": 5},
+      "source": "Subtel Res. Ex. 1.985/2017 j.3 (915-928 MHz, 500 mW EIRP with a sharing technique; no LBT figures, -80 dBm / 5 ms chosen by me)"
+    },
+    {
+      "code": 7, "id": "AU", "name": "Australia",
+      "countries": ["AUS"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[915.0, 928.0]],
+      "fixed_limits": [{"mw": 1000, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "source": "ACMA LIPD Class Licence 2025, Schedule 1 (915-928 MHz, 1 W EIRP)"
+    },
+    {
+      "code": 8, "id": "NZ", "name": "New Zealand",
+      "countries": ["NZL"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[915.0, 928.0]],
+      "fixed_limits": [{"mw": 1000, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "source": "GURL for Short Range Devices, Notice 2022 (915-928 MHz, 1 W EIRP)"
+    },
+    {
+      "code": 9, "id": "EU", "name": "European Union",
+      "countries": ["AUT", "BEL", "BGR", "HRV", "CYP", "CZE", "DNK", "EST", "FIN", "FRA", "DEU", "GRC",
+                    "HUN", "IRL", "ITA", "LVA", "LTU", "LUX", "MLT", "NLD", "POL", "PRT", "ROU", "SVK",
+                    "SVN", "ESP", "SWE", "ALD"],
+      "europe_only": true,
+      "rendezvous_mhz": 869.525, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[869.4, 869.65]],
+      "fixed_limits": [{"mw": 500, "ref": "erp"}],
+      "duty_pct": 10, "max_bw_khz": 250,
+      "source": "2006/771/EC as amended, Annex band 54 (869.4-869.65 MHz, 500 mW ERP, 10%)"
+    },
+    {
+      "code": 10, "id": "UK", "name": "United Kingdom",
+      "countries": ["GBR"],
+      "rendezvous_mhz": 869.525, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[869.4, 869.65]],
+      "fixed_limits": [{"mw": 500, "ref": "erp"}],
+      "duty_pct": 10, "max_bw_khz": 250,
+      "verified": false,
+      "source": "UNVERIFIED: the EU figures; Ofcom IR 2030 not read"
+    },
+    {
+      "code": 11, "id": "RU", "name": "Russia",
+      "countries": ["RUS"],
+      "rendezvous_mhz": 868.95, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[868.7, 869.2]],
+      "fixed_limits": [{"mw": 25, "ref": "erp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "source": "GKRCh Decision 07-20-03-001 as restated by 21-58-05 and 21-60-04 (868.7-869.2 MHz, 25 mW ERP, no duty cycle; valid until 2027-05-01)"
+    },
+    {
+      "code": 12, "id": "IL", "name": "Israel",
+      "countries": ["ISR"],
+      "rendezvous_mhz": 916.0, "rendezvous_bw_khz": 125,
+      "fixed_bands": [[915.0, 917.0]],
+      "fixed_limits": [{"mw": 25, "ref": "erp"}],
+      "duty_pct": 1, "max_bw_khz": 125,
+      "source": "Wireless Telegraphy Regulations (Certificates of Conformity) 5781-2021, items 45-47 (915-917 MHz, 25 mW ERP, 1%, 200 kHz)"
+    },
+    {
+      "code": 13, "id": "ZA", "name": "South Africa",
+      "countries": ["ZAF"],
+      "rendezvous_mhz": 869.525, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[869.4, 869.65]],
+      "fixed_limits": [{"mw": 500, "ref": "erp"}],
+      "duty_pct": 10, "max_bw_khz": 250,
+      "source": "ICASA Radio Frequency Spectrum Regulations 2015, Annexure B as substituted in 2023 (869.4-869.65 MHz, 500 mW ERP; 10% duty cycle via ERC 70-03 by reference)"
+    },
+    {
+      "code": 14, "id": "IN", "name": "India",
+      "countries": ["IND"],
+      "rendezvous_mhz": 866.5, "rendezvous_bw_khz": 125,
+      "fixed_bands": [[865.0, 868.0]],
+      "fixed_limits": [{"mw": 500, "ref": "erp"}],
+      "duty_pct": 2.5, "max_bw_khz": 125,
+      "source": "G.S.R. 853(E) 2021, Table II (865-868 MHz, 500 mW ERP, 2.5%, 200 kHz)"
+    },
+    {
+      "code": 15, "id": "CN", "name": "China",
+      "countries": ["CHN"],
+      "rendezvous_mhz": 868.3, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[868.0, 868.6]],
+      "fixed_limits": [{"mw": 5, "ref": "erp"}],
+      "duty_pct": 1, "max_bw_khz": 500,
+      "source": "MIIT Announcement 2019 No. 52 (868.0-868.6 MHz, 5 mW ERP, 1%)"
+    },
+    {
+      "code": 16, "id": "JP", "name": "Japan",
+      "countries": ["JPN"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[922.3, 928.1]],
+      "center_grid": {"start_mhz": 922.5, "step_mhz": 0.2},
+      "fixed_limits": [{"mw": 20, "ref": "conducted"}, {"dbm": 16.0, "ref": "eirp"}],
+      "duty_pct": 10, "max_bw_khz": 250, "max_send_ms": 200,
+      "lbt": {"threshold_dbm": -80, "sense_ms": 5},
+      "source": "ORE 49-14(7); MIC Notices 42/49 as amended (20 mW, CS -80 dBm, 2 units <200 ms per send, 360 s per hour)"
+    },
+    {
+      "code": 17, "id": "KR", "name": "South Korea",
+      "countries": ["KOR"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[921.975, 923.425]],
+      "center_grid": {"start_mhz": 922.1, "step_mhz": 0.2},
+      "fixed_limits": [{"mw": 25, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 250, "max_send_ms": 4000,
+      "lbt": {"threshold_dbm": -65, "sense_ms": 5},
+      "source": "MSIT Notice 2026-70, Art. 8(4), USN channels 26-32 (25 mW EIRP; LBT -65 dBm for 5 ms)"
+    },
+    {
+      "code": 18, "id": "TW", "name": "Taiwan",
+      "countries": ["TWN"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[920.0, 925.0]],
+      "fixed_limits": [{"mw": 0.75, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "hop": {"bands": [[920.0, 925.0]], "min_channels": 10, "min_channels_wide": 10,
+              "limits": [{"mw": 500, "ref": "conducted"}]},
+      "source": "NCC LP0002 5.8.1 (920-925 MHz hopping, 0.5 W outdoors, 10+ channels)"
+    },
+    {
+      "code": 19, "id": "HK", "name": "Hong Kong",
+      "countries": ["HKG"],
+      "rendezvous_mhz": 919.75, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[919.5, 920.0]],
+      "fixed_limits": [{"mw": 10, "ref": "erp"}],
+      "duty_pct": 0, "max_bw_khz": 250,
+      "hop": {"bands": [[920.0, 925.0]], "min_channels": 10, "min_channels_wide": 10,
+              "limits": [{"mw": 1000, "ref": "conducted"}, {"mw": 4000, "ref": "eirp"}]},
+      "source": "OFCA class licence: 919.5-920.0 MHz at 10 mW ERP (fixed); HKCA 1078 (920-925 MHz, hopping only)"
+    },
+    {
+      "code": 20, "id": "SG", "name": "Singapore",
+      "countries": ["SGP"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[917.0, 925.0]],
+      "fixed_limits": [{"mw": 100, "ref": "erp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "source": "IMDA TS SRD Rev 3, band 30d (917-925 MHz, 100 mW ERP)"
+    },
+    {
+      "code": 21, "id": "MY", "name": "Malaysia",
+      "countries": ["MYS"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[919.0, 923.0]],
+      "fixed_limits": [{"mw": 500, "ref": "eirp"}],
+      "duty_pct": 0, "max_bw_khz": 500,
+      "source": "MCMC Class Assignment No. 2 of 2025 (919-923 MHz, 500 mW EIRP)"
+    },
+    {
+      "code": 22, "id": "TH", "name": "Thailand",
+      "countries": ["THA"],
+      "rendezvous_mhz": 922.5, "rendezvous_bw_khz": 250,
+      "fixed_bands": [[920.0, 925.0]],
+      "fixed_limits": [{"mw": 500, "ref": "eirp"}],
+      "duty_pct": 10, "max_bw_khz": 500,
+      "source": "NBTC 920-925 MHz criteria (2017) and TS 1033-2560 (500 mW EIRP, 10% per hour)"
+    }
+  ]
+}

@@ -1,0 +1,528 @@
+// LoRa band by region (LoraRegion.h, the generated LoraRegionTable.h and
+// LoraRegionGrid.h, and the region-aware parts of RocketComputerTypes.h).
+//
+// The figures checked here are the generated table's, which come from
+// tools/lora_regions/regions.json; the grid cases are places whose region is
+// not in doubt, plus border towns. Nothing here was measured on a board.
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstring>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "RocketComputerTypes.h"
+#include "LoraRegionGrid.h"
+
+namespace {
+
+uint8_t codeOf(const char* id)
+{
+    for (const auto& p : kLoraRegionProfiles)
+        if (std::strcmp(p.id, id) == 0) return p.code;
+    ADD_FAILURE() << "no region " << id;
+    return 0;
+}
+
+const LoraRegionProfile* prof(const char* id) { return loraRegionProfile(codeOf(id)); }
+
+uint8_t lookup(double lat, double lon)
+{
+    return loraRegionGridLookup(kLoraRegionGrid, kLoraRegionGridLen, lat, lon);
+}
+
+// Every test that changes the active region puts it back, so the rest of the
+// host suite keeps seeing the no-region (US 902-928 MHz) channel table.
+class ActiveRegion : public ::testing::Test
+{
+protected:
+    void TearDown() override { loraSetActiveRegion(LORA_REGION_NONE); }
+};
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// The table
+// ---------------------------------------------------------------------------
+
+TEST(LoraRegionTable, CodesRunOneToNAndIdsAreUnique)
+{
+    std::set<std::string> ids;
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        EXPECT_EQ(kLoraRegionProfiles[i].code, i + 1);
+        EXPECT_EQ(std::strlen(kLoraRegionProfiles[i].id), 2u);
+        EXPECT_TRUE(ids.insert(kLoraRegionProfiles[i].id).second) << kLoraRegionProfiles[i].id;
+    }
+    EXPECT_EQ(LORA_REGION_COUNT, 22);
+    EXPECT_EQ(loraRegionProfile(LORA_REGION_NONE), nullptr);
+    EXPECT_EQ(loraRegionProfile(LORA_REGION_BORDER), nullptr);
+    EXPECT_EQ(loraRegionProfile(LORA_REGION_COUNT + 1), nullptr);   // a newer build's region
+    EXPECT_STREQ(loraRegionId(LORA_REGION_NONE), "--");
+    EXPECT_STREQ(loraRegionId(LORA_REGION_BORDER), "XB");
+    EXPECT_STREQ(loraRegionId(codeOf("JP")), "JP");
+}
+
+TEST(LoraRegionTable, EveryRendezvousIsAFixedChannelTheRegionAllows)
+{
+    for (const auto& p : kLoraRegionProfiles)
+    {
+        EXPECT_TRUE(loraRegionChannelAllowed(&p, p.rendezvous_mhz, p.rendezvous_bw_khz)) << p.id;
+        EXPECT_GE(p.fixed_default_dbm, LORA_REGION_MODULE_MIN_DBM) << p.id;
+        EXPECT_LE(p.fixed_default_dbm, LORA_REGION_MODULE_MAX_DBM) << p.id;
+        if (p.n_hop_bands)
+        {
+            EXPECT_GE(p.hop_default_dbm, LORA_REGION_MODULE_MIN_DBM) << p.id;
+            EXPECT_LE(p.hop_default_dbm, LORA_REGION_MODULE_MAX_DBM) << p.id;
+        }
+    }
+}
+
+TEST(LoraRegionTable, SevenRendezvousChannels)
+{
+    std::set<float> ch;
+    for (const auto& p : kLoraRegionProfiles) ch.insert(p.rendezvous_mhz);
+    EXPECT_EQ(ch, (std::set<float>{922.5f, 919.75f, 916.0f, 869.525f, 868.95f, 868.3f, 866.5f}));
+}
+
+TEST(LoraRegionTable, PowerFiguresForA2dBiAntenna)
+{
+    // 0.75 mW EIRP (50 mV/m at 3 m) - 2.15 dBi = -3.4 dBm, rounded down.
+    EXPECT_EQ(prof("US")->fixed_limit_dbm, -4);
+    EXPECT_EQ(prof("US")->fixed_default_dbm, -4);
+    EXPECT_EQ(prof("US")->hop_default_dbm, 22);          // 1 W conducted, capped at the module
+    EXPECT_EQ(prof("CA")->fixed_default_dbm, -4);
+    // Mexico's fixed limit is below anything the module can send.
+    EXPECT_LT(prof("MX")->fixed_limit_dbm, LORA_REGION_MODULE_MIN_DBM);
+    EXPECT_EQ(prof("MX")->fixed_default_dbm, LORA_REGION_MODULE_MIN_DBM);
+    EXPECT_TRUE(loraRegionTxAboveLimit(prof("MX"), false, LORA_REGION_MODULE_MIN_DBM));
+    EXPECT_FALSE(loraRegionTxAboveLimit(prof("MX"), true, 22));
+    // 500 mW ERP in Europe's 869.4-869.65 MHz band: the module's 22 dBm.
+    EXPECT_EQ(prof("EU")->fixed_default_dbm, 22);
+    EXPECT_EQ(prof("EU")->duty_permille, 100);
+    // 25 mW ERP = 13.98 dBm ERP = 13.98 dBm conducted at 2.15 dBi -> 13.
+    EXPECT_EQ(prof("RU")->fixed_default_dbm, 13);
+    // Japan: 20 mW conducted (13.01 dBm) and 16 dBm EIRP (13.85 conducted).
+    EXPECT_EQ(prof("JP")->fixed_default_dbm, 13);
+    EXPECT_EQ(prof("JP")->lbt_threshold_dbm, -80);
+    EXPECT_EQ(prof("JP")->max_send_ms, 200);
+    // Korea: 25 mW EIRP - 2.15 dBi = 11.83 dBm.
+    EXPECT_EQ(prof("KR")->fixed_default_dbm, 11);
+    EXPECT_EQ(prof("KR")->lbt_threshold_dbm, -65);
+    // China: 5 mW ERP = 6.99 dBm -> 6.
+    EXPECT_EQ(prof("CN")->fixed_default_dbm, 6);
+    EXPECT_EQ(prof("CN")->duty_permille, 10);
+    EXPECT_EQ(prof("IN")->duty_permille, 25);
+    // The UK row copies the EU's figures; the Ofcom text was not read.
+    EXPECT_FALSE(prof("UK")->verified);
+    EXPECT_TRUE(prof("EU")->verified);
+    // Above the limit is the user's choice; the app warns.
+    EXPECT_TRUE(loraRegionTxAboveLimit(prof("US"), false, 12));
+    EXPECT_FALSE(loraRegionTxAboveLimit(prof("US"), false, -4));
+    EXPECT_FALSE(loraRegionTxAboveLimit(nullptr, false, 22));
+    EXPECT_EQ(loraRegionDefaultTxDbm(prof("US"), true), 22);
+    EXPECT_EQ(loraRegionDefaultTxDbm(prof("AU"), true), 22);    // no hopping there: the fixed figure
+}
+
+// ---------------------------------------------------------------------------
+// Fixed channels
+// ---------------------------------------------------------------------------
+
+TEST(LoraRegionChannel, EuropeHoldsOneBw250Channel)
+{
+    const auto* eu = prof("EU");
+    EXPECT_TRUE(loraRegionChannelAllowed(eu, 869.525f, 250.0f));
+    EXPECT_TRUE(loraRegionChannelAllowed(eu, 869.525f, 125.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(eu, 869.55f, 250.0f));    // past 869.65 MHz
+    EXPECT_FALSE(loraRegionChannelAllowed(eu, 869.525f, 500.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(eu, 915.0f, 250.0f));     // today's channel
+}
+
+TEST(LoraRegionChannel, JapanAndKoreaChannelGrids)
+{
+    const auto* jp = prof("JP");
+    EXPECT_TRUE(loraRegionChannelAllowed(jp, 922.5f, 250.0f));      // units 33 + 34
+    EXPECT_TRUE(loraRegionChannelAllowed(jp, 927.9f, 250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(jp, 922.6f, 250.0f));     // off the unit grid
+    EXPECT_FALSE(loraRegionChannelAllowed(jp, 922.3f, 250.0f));     // would bundle unit 32 with 33
+    EXPECT_FALSE(loraRegionChannelAllowed(jp, 928.1f, 250.0f));
+    const auto* kr = prof("KR");
+    EXPECT_TRUE(loraRegionChannelAllowed(kr, 922.1f, 250.0f));      // channel 26
+    EXPECT_TRUE(loraRegionChannelAllowed(kr, 922.5f, 250.0f));      // channel 28
+    EXPECT_TRUE(loraRegionChannelAllowed(kr, 923.3f, 250.0f));      // channel 32
+    EXPECT_FALSE(loraRegionChannelAllowed(kr, 921.9f, 250.0f));     // channel 25: 10 mW only
+    EXPECT_FALSE(loraRegionChannelAllowed(kr, 922.4f, 250.0f));     // not a table channel
+}
+
+TEST(LoraRegionChannel, NarrowBandRegionsAndSplitBands)
+{
+    EXPECT_TRUE(loraRegionChannelAllowed(prof("IL"), 916.0f, 125.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("IL"), 916.0f, 250.0f));   // 200 kHz limit
+    EXPECT_TRUE(loraRegionChannelAllowed(prof("IN"), 866.5f, 125.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("IN"), 866.5f, 250.0f));
+    EXPECT_TRUE(loraRegionChannelAllowed(prof("BR"), 905.0f, 250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("BR"), 910.0f, 250.0f));   // the 907.5-915 gap
+    EXPECT_TRUE(loraRegionChannelAllowed(prof("BR"), 915.125f, 250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("BR"), 915.0f, 250.0f));   // half below 915
+    EXPECT_TRUE(loraRegionChannelAllowed(prof("HK"), 919.75f, 250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("HK"), 922.5f, 250.0f));   // 920-925: hopping only
+}
+
+TEST(LoraRegionChannel, RefusesGarbageAndNoRegion)
+{
+    EXPECT_FALSE(loraRegionChannelAllowed(nullptr, 922.5f, 250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("AU"), NAN, 250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("AU"), 922.5f, NAN));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("AU"), 922.5f, 0.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("AU"), 922.5f, -250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(prof("AU"), INFINITY, 250.0f));
+}
+
+// ---------------------------------------------------------------------------
+// The grid
+// ---------------------------------------------------------------------------
+
+TEST(LoraRegionGrid, LaunchSitesAndCities)
+{
+    struct P { const char* name; double lat, lon; const char* id; };
+    const P pts[] = {
+        {"Black Rock Desert", 40.85, -119.1, "US"},   {"Spaceport America", 32.99, -106.97, "US"},
+        {"Cape Canaveral", 28.4, -80.6, "US"},        {"Honolulu", 21.3, -157.85, "US"},
+        {"San Juan", 18.45, -66.1, "US"},             {"Ottawa", 45.42, -75.7, "CA"},
+        {"Mexico City", 19.43, -99.13, "MX"},         {"Sao Paulo", -23.55, -46.63, "BR"},
+        {"Buenos Aires", -34.6, -58.4, "AR"},         {"Santiago", -33.45, -70.67, "CL"},
+        {"Woomera", -31.2, 136.8, "AU"},              {"Auckland", -36.85, 174.76, "NZ"},
+        {"Chatham Islands", -43.95, -176.55, "NZ"},   {"Berlin", 52.52, 13.4, "EU"},
+        {"Tenerife", 28.3, -16.5, "EU"},              {"Esrange", 67.89, 21.1, "EU"},
+        {"London", 51.5, -0.12, "UK"},                {"Moscow", 55.75, 37.6, "RU"},
+        {"Tel Aviv", 32.08, 34.78, "IL"},             {"Johannesburg", -26.2, 28.05, "ZA"},
+        {"New Delhi", 28.6, 77.2, "IN"},              {"Beijing", 39.9, 116.4, "CN"},
+        {"Tanegashima", 30.4, 130.97, "JP"},          {"Seoul", 37.57, 126.98, "KR"},
+        {"Taipei", 25.03, 121.56, "TW"},              {"Hong Kong", 22.32, 114.17, "HK"},
+        {"Singapore", 1.35, 103.82, "SG"},            {"Kuala Lumpur", 3.14, 101.69, "MY"},
+        {"Bangkok", 13.75, 100.5, "TH"},
+    };
+    for (const auto& p : pts)
+        EXPECT_STREQ(loraRegionId(lookup(p.lat, p.lon)), p.id) << p.name;
+}
+
+TEST(LoraRegionGrid, BordersAndUnlistedCountries)
+{
+    // Different link settings on either side: border cells.
+    EXPECT_EQ(lookup(31.76, -106.49), LORA_REGION_BORDER);   // El Paso / Ciudad Juarez
+    EXPECT_EQ(lookup(46.2, 6.14), LORA_REGION_BORDER);       // Geneva (EU / Switzerland)
+    EXPECT_EQ(lookup(-29.31, 27.48), LORA_REGION_BORDER);    // Maseru (South Africa / Lesotho)
+    // Countries not in the table, open sea and EU territory outside Europe.
+    EXPECT_EQ(lookup(47.37, 8.54), LORA_REGION_NONE);        // Zurich
+    EXPECT_EQ(lookup(59.9, 10.75), LORA_REGION_NONE);        // Oslo
+    EXPECT_EQ(lookup(30.0, -40.0), LORA_REGION_NONE);        // mid Atlantic
+    EXPECT_EQ(lookup(5.16, -52.65), LORA_REGION_NONE);       // Kourou, French Guiana
+    // Same settings either side: no border. The US and Canada share one
+    // profile, so a site near their border is simply in one of them.
+    const uint8_t windsor = lookup(42.31, -83.03);
+    EXPECT_TRUE(windsor == codeOf("US") || windsor == codeOf("CA"));
+}
+
+TEST(LoraRegionGrid, EdgesWrapAndGarbage)
+{
+    EXPECT_EQ(lookup(NAN, 0.0), LORA_REGION_NONE);
+    EXPECT_EQ(lookup(0.0, NAN), LORA_REGION_NONE);
+    EXPECT_EQ(lookup(91.0, 0.0), LORA_REGION_NONE);
+    EXPECT_EQ(lookup(0.0, 181.0), LORA_REGION_NONE);
+    (void)lookup(90.0, 180.0);    // the corners answer something without reading past the grid
+    (void)lookup(-90.0, -180.0);
+    // 180 E and 180 W are the same meridian: the same column.
+    EXPECT_EQ(lookup(-16.5, 180.0), lookup(-16.5, -180.0));
+
+    EXPECT_EQ(loraRegionGridLookup(nullptr, 0, 0.0, 0.0), LORA_REGION_NONE);
+    const uint8_t bad_magic[16] = {'X', 'R', 'G', '1'};
+    EXPECT_EQ(loraRegionGridLookup(bad_magic, sizeof bad_magic, 52.5, 13.4), LORA_REGION_NONE);
+    // Every truncation of the real grid answers without reading past its end.
+    for (size_t cut : {size_t(16), size_t(100), size_t(7216), kLoraRegionGridLen / 2, kLoraRegionGridLen - 1})
+        (void)loraRegionGridLookup(kLoraRegionGrid, cut, 52.52, 13.4);
+}
+
+// ---------------------------------------------------------------------------
+// Once per power-on
+// ---------------------------------------------------------------------------
+
+TEST(LoraRegionLatch, BootsOnTheSavedRegionAndTheFirstGoodFixSetsIt)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, codeOf("EU"), LORA_REGION_NONE);
+    LoraRegionSource src;
+    EXPECT_EQ(loraRegionEffective(l, &src), codeOf("EU"));
+    EXPECT_EQ(src, LoraRegionSource::Saved);
+
+    const uint8_t uk = codeOf("UK");
+    EXPECT_FALSE(loraRegionLatchOnFix(l, uk, 1000, false));
+    EXPECT_FALSE(loraRegionLatchOnFix(l, uk, 31000, false));
+    EXPECT_FALSE(loraRegionLatchOnFix(l, uk, 60999, false));   // third fix, but under 60 s
+    EXPECT_EQ(loraRegionEffective(l), codeOf("EU"));
+    EXPECT_TRUE(loraRegionLatchOnFix(l, uk, 61000, false));
+    EXPECT_EQ(loraRegionEffective(l, &src), uk);
+    EXPECT_EQ(src, LoraRegionSource::Fix);
+
+    // Held until power-off: a later fix elsewhere changes nothing.
+    for (uint32_t t = 70000; t < 400000; t += 10000)
+        EXPECT_FALSE(loraRegionLatchOnFix(l, codeOf("EU"), t, false));
+    EXPECT_EQ(loraRegionEffective(l), uk);
+    EXPECT_EQ(l.last_lookup, codeOf("EU"));      // still shown in the app
+}
+
+TEST(LoraRegionLatch, BorderCellsNeverCountAndBreakARun)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, LORA_REGION_NONE, LORA_REGION_NONE);
+    const uint8_t us = codeOf("US");
+    loraRegionLatchOnFix(l, us, 0, false);
+    loraRegionLatchOnFix(l, us, 30000, false);
+    loraRegionLatchOnFix(l, LORA_REGION_BORDER, 45000, false);
+    EXPECT_FALSE(loraRegionLatchOnFix(l, us, 60000, false));   // the run restarted
+    EXPECT_EQ(loraRegionEffective(l), LORA_REGION_NONE);       // silent: nothing saved
+    for (uint32_t t = 0; t < 600000; t += 10000)
+        EXPECT_FALSE(loraRegionLatchOnFix(l, LORA_REGION_BORDER, 100000 + t, false));
+    EXPECT_EQ(loraRegionEffective(l), LORA_REGION_NONE);
+}
+
+TEST(LoraRegionLatch, AConfirmedFixOutsideTheTableTurnsTheTransmitterOff)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, codeOf("EU"), LORA_REGION_NONE);
+    loraRegionLatchOnFix(l, LORA_REGION_NONE, 0, false);        // Switzerland
+    loraRegionLatchOnFix(l, LORA_REGION_NONE, 30000, false);
+    EXPECT_TRUE(loraRegionLatchOnFix(l, LORA_REGION_NONE, 60000, false));
+    LoraRegionSource src;
+    EXPECT_EQ(loraRegionEffective(l, &src), LORA_REGION_NONE);
+    EXPECT_EQ(src, LoraRegionSource::None);
+    // Only the user's pick brings it back.
+    EXPECT_TRUE(loraRegionLatchSetOverride(l, codeOf("EU"), false));
+    EXPECT_EQ(loraRegionEffective(l, &src), codeOf("EU"));
+    EXPECT_EQ(src, LoraRegionSource::Override);
+}
+
+TEST(LoraRegionLatch, NothingChangesInFlight)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, codeOf("AU"), LORA_REGION_NONE);
+    for (uint32_t t = 0; t <= 120000; t += 10000)
+        EXPECT_FALSE(loraRegionLatchOnFix(l, codeOf("NZ"), t, true));
+    EXPECT_EQ(loraRegionEffective(l), codeOf("AU"));
+    EXPECT_FALSE(loraRegionLatchSetOverride(l, codeOf("NZ"), true));
+    loraRegionLatchSetPhone(l, codeOf("NZ"), true);
+    EXPECT_EQ(loraRegionEffective(l), codeOf("AU"));
+}
+
+TEST(LoraRegionLatch, PhoneOnlyUntilTheRocketHasAFix)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, LORA_REGION_NONE, LORA_REGION_NONE);
+    EXPECT_EQ(loraRegionEffective(l), LORA_REGION_NONE);
+    loraRegionLatchSetPhone(l, codeOf("JP"), false);
+    LoraRegionSource src;
+    EXPECT_EQ(loraRegionEffective(l, &src), codeOf("JP"));
+    EXPECT_EQ(src, LoraRegionSource::Phone);
+    loraRegionLatchOnFix(l, codeOf("KR"), 0, false);
+    loraRegionLatchOnFix(l, codeOf("KR"), 30000, false);
+    loraRegionLatchOnFix(l, codeOf("KR"), 60000, false);
+    EXPECT_EQ(loraRegionEffective(l, &src), codeOf("KR"));
+    EXPECT_EQ(src, LoraRegionSource::Fix);
+    loraRegionLatchSetPhone(l, codeOf("JP"), false);
+    EXPECT_EQ(loraRegionEffective(l), codeOf("KR"));
+}
+
+TEST(LoraRegionLatch, OverrideBeatsEverythingUntilAutomatic)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, codeOf("US"), codeOf("CA"));
+    EXPECT_EQ(loraRegionEffective(l), codeOf("CA"));
+    EXPECT_FALSE(loraRegionLatchSetOverride(l, 200, false));   // unknown code refused
+    EXPECT_EQ(loraRegionEffective(l), codeOf("CA"));
+    EXPECT_TRUE(loraRegionLatchSetOverride(l, LORA_REGION_NONE, false));   // Automatic
+    EXPECT_EQ(loraRegionEffective(l), codeOf("US"));
+
+    LoraRegionLatch u;
+    loraRegionLatchBoot(u, 99, 77);                            // garbage in NVS
+    EXPECT_EQ(loraRegionEffective(u), LORA_REGION_NONE);
+}
+
+// ---------------------------------------------------------------------------
+// Hourly airtime
+// ---------------------------------------------------------------------------
+
+TEST(LoraAirtime, NoLimitAlwaysAllows)
+{
+    LoraAirtimeMeter m;
+    loraAirtimeConfigure(m, 0);
+    uint32_t gap = 99;
+    for (uint32_t t = 0; t < 7200000; t += 500)
+    {
+        EXPECT_TRUE(loraAirtimeAllow(m, t, 102, false, 0, &gap));
+        loraAirtimeRecord(m, t, 102);
+    }
+    EXPECT_EQ(gap, 0u);
+}
+
+TEST(LoraAirtime, TenPercentPadPacingKeepsTheFlightReserve)
+{
+    // EU at SF8/BW250: 94.8 ms per frame on average, 2 Hz in flight -> 190 ms/s.
+    LoraAirtimeMeter m;
+    loraAirtimeConfigure(m, 100);
+    EXPECT_EQ(m.budget_ms, 360000u);
+    const uint32_t reserve = loraAirtimeFlightReserveMs(m.budget_ms, 190);
+    EXPECT_EQ(reserve, 57000u);
+
+    // An hour on the pad, sending whenever the meter and the gap allow.
+    uint32_t last = 0, sent_ms = 0;
+    bool first = true;
+    for (uint32_t t = 0; t < 3600000; t += 100)
+    {
+        uint32_t gap = 0;
+        if (loraAirtimeAllow(m, t, 95, false, reserve, &gap) && (first || t - last >= gap))
+        {
+            loraAirtimeRecord(m, t, 95);
+            sent_ms += 95;
+            last = t;
+            first = false;
+        }
+    }
+    EXPECT_LE(sent_ms, 360000u - reserve);
+    EXPECT_GT(sent_ms, 270000u);                 // the pad still gets most of its share (~0.85 Hz)
+    // Then a five-minute flight at 2 Hz fits in what is left.
+    uint32_t flight_ok = 0;
+    for (uint32_t t = 3600000; t < 3600000 + 300000; t += 500)
+    {
+        if (loraAirtimeAllow(m, t, 95, true, reserve))
+        {
+            loraAirtimeRecord(m, t, 95);
+            flight_ok++;
+        }
+    }
+    EXPECT_EQ(flight_ok, 600u);
+    EXPECT_LE(loraAirtimeUsedMs(m, 3900000), 360000u + 95u);
+}
+
+TEST(LoraAirtime, NeverMoreThanTheBudgetInAnyHour)
+{
+    LoraAirtimeMeter m;
+    loraAirtimeConfigure(m, 10);                 // 1%: 36 s per hour
+    std::vector<std::pair<uint32_t, uint32_t>> sends;
+    for (uint32_t t = 0; t < 3 * 3600000u; t += 250)
+    {
+        if (loraAirtimeAllow(m, t, 190, true, 0))
+        {
+            loraAirtimeRecord(m, t, 190);
+            sends.push_back({t, 190});
+        }
+    }
+    // Slide an exact one-hour window over every send.
+    size_t j = 0;
+    uint64_t in_window = 0;
+    for (size_t i = 0; i < sends.size(); i++)
+    {
+        in_window += sends[i].second;
+        while (sends[i].first - sends[j].first >= 3600000u) { in_window -= sends[j].second; j++; }
+        EXPECT_LE(in_window, 36000u) << "at " << sends[i].first;
+    }
+    EXPECT_GT(sends.size(), 2 * 180u);           // and it does send again each hour
+}
+
+TEST(LoraAirtime, ReserveNeverTakesTheWholeBudget)
+{
+    EXPECT_EQ(loraAirtimeFlightReserveMs(36000, 190), 27000u);   // 1%: three quarters
+    EXPECT_EQ(loraAirtimeFlightReserveMs(360000, 190), 57000u);
+}
+
+// ---------------------------------------------------------------------------
+// The region's hop table and rendezvous
+// ---------------------------------------------------------------------------
+
+TEST_F(ActiveRegion, NoRegionKeepsTheUsTable)
+{
+    EXPECT_EQ(loraChannelCount(250.0f), 69);
+    EXPECT_EQ(loraChannelCount(125.0f), 139);
+    EXPECT_EQ(loraChannelCount(500.0f), 35);
+    EXPECT_FLOAT_EQ(loraRendezvousMHz(), 915.0f);
+    EXPECT_FLOAT_EQ(loraRendezvousBwKHz(), 250.0f);
+    EXPECT_EQ(loraRendezvousTxDbm(), 12);
+}
+
+TEST_F(ActiveRegion, HopTablesByRegion)
+{
+    loraSetActiveRegion(codeOf("US"));
+    EXPECT_EQ(loraChannelCount(250.0f), 69);
+    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+    EXPECT_FLOAT_EQ(loraRendezvousMHz(), 922.5f);
+    EXPECT_EQ(loraRendezvousTxDbm(), -4);
+
+    loraSetActiveRegion(codeOf("BR"));                       // 902-907.5 + 915-928
+    EXPECT_EQ(loraChannelCount(250.0f), 50);
+    EXPECT_FLOAT_EQ(loraChannelMHz(250.0f, 0), 902.125f);
+    EXPECT_FLOAT_EQ(loraChannelMHz(250.0f, 14), 907.375f);     // 15 below 907.5 MHz
+    EXPECT_FLOAT_EQ(loraChannelMHz(250.0f, 15), 915.125f);     // 35 above 915 MHz
+    EXPECT_FLOAT_EQ(loraChannelMHz(250.0f, 49), 927.875f);
+    EXPECT_EQ(loraChannelMHz(250.0f, 50), 0.0f);
+    EXPECT_EQ(loraFhssMinChannels(250.0f), 35);
+    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+
+    loraSetActiveRegion(codeOf("AR"));                       // 915-928
+    EXPECT_EQ(loraChannelCount(250.0f), 35);
+    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+
+    loraSetActiveRegion(codeOf("TW"));                       // 920-925, 10+ channels
+    EXPECT_EQ(loraChannelCount(250.0f), 13);
+    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+    EXPECT_EQ(loraChannelCount(500.0f), 7);
+    EXPECT_EQ(loraHopDwellForLink(7, 500.0f, SIZE_OF_LORA_BUDGET, 5), 0);   // 7 < 10: no hopping
+
+    loraSetActiveRegion(codeOf("HK"));
+    EXPECT_FLOAT_EQ(loraRendezvousMHz(), 919.75f);
+    EXPECT_EQ(loraChannelCount(250.0f), 13);
+
+    loraSetActiveRegion(codeOf("AU"));                       // fixed-channel region
+    EXPECT_EQ(loraChannelCount(250.0f), 0);
+    EXPECT_EQ(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+    EXPECT_EQ(loraRendezvousTxDbm(), 22);
+
+    loraSetActiveRegion(codeOf("IL"));
+    EXPECT_FLOAT_EQ(loraRendezvousMHz(), 916.0f);
+    EXPECT_FLOAT_EQ(loraRendezvousBwKHz(), 125.0f);
+    EXPECT_TRUE(loraIsRendezvousPreset(916.0f, 8, 125.0f, 5));
+    EXPECT_FALSE(loraIsRendezvousPreset(915.0f, 8, 250.0f, 5));
+
+    loraSetActiveRegion(200);                                // unknown: no region
+    EXPECT_EQ(g_lora_active_region, LORA_REGION_NONE);
+}
+
+// ---------------------------------------------------------------------------
+// v7 SLOW frame
+// ---------------------------------------------------------------------------
+
+TEST(LoraRegionWire, SlowFrameCarriesTheRegion)
+{
+    EXPECT_EQ(SIZE_OF_LORA_SLOW, 24u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW_V5, 22u);
+    EXPECT_EQ(offsetof(LoRaSlowData, region), 23u);
+    EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 24));
+    EXPECT_TRUE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 23));
+    EXPECT_TRUE(loraTelemetryLenOk(5, LORA_FRAME_SLOW, 22));
+    EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 23));
+    EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 24));
+    EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_FAST, 55));
+    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_FAST, 55));
+    // A name beacon never lands on any telemetry length.
+    for (size_t len = 3; len < 64; len++)
+    {
+        const size_t padded = len + loraBeaconPadBytes(len);
+        EXPECT_NE(padded, SIZE_OF_LORA_FAST);
+        EXPECT_NE(padded, SIZE_OF_LORA_SLOW);
+        EXPECT_NE(padded, SIZE_OF_LORA_SLOW_V6);
+        EXPECT_NE(padded, SIZE_OF_LORA_SLOW_V5);
+    }
+    // 23 -> 24 bytes costs no airtime at SF8/BW250 (same symbol count).
+    EXPECT_EQ(loraTimeOnAirMs(24, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS),
+              loraTimeOnAirMs(23, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS));
+}
