@@ -126,7 +126,9 @@ private:
 //   [1] SVID  [2] bits 0-3 GLONASS frequency, bits 4-7 the lock time
 //       indicator (lockTimeMinMs)  [3] C/N0, dB-Hz
 //   [4..11] pseudorange, m  [12..19] accumulated carrier, cycles
-//   [20..23] Doppler, Hz (whole hertz, truncated toward zero: dopplerHz)
+//   [20..23] Doppler, Hz: whole hertz truncated toward zero from the stock
+//       image, the receiver's own float from the e5weak images
+//       (dopplersTruncated, dopplerHz)
 //   [24..26] the pseudorange, carrier and Doppler standard deviation indices
 //   [27..28] channel indicator (kInd*)  [29..30] reserved
 // The receiver time is its own clock: the GPS instant of an epoch is the time
@@ -183,12 +185,22 @@ bool decodeRawE5(const uint8_t* body, size_t len, RawE5& out);
 // at least 50 ms * 2^k; 0 is a fresh lock.
 uint32_t lockTimeMinMs(uint8_t lock_ind);
 
-// The Doppler as the range rate needs it, Hz. The PX1105R sends whole hertz
-// truncated toward zero (half a hertz short on average, -0.095 m/s at L1:
-// the carrier phase shows it, 2026-09-26), so a whole value moves to the
-// middle of its step; a fractional value (a receiver that does not round) is
-// left alone.
-double dopplerHz(float sent);
+// Whether an 0xE5's Dopplers came truncated to whole hertz. The stock image
+// truncates each toward zero, so every one is whole. The e5weak images
+// (TinkerRocket-GNSS cocom-rig/px1105r_flash; v2 is the standard receiver
+// image since 2026-12-04) send the receiver's own float, which is whole only
+// by chance: about 1 time in 8,192 near 1-2 kHz, 1 in 512 near 16-32 kHz.
+// Either image sends a track's first epoch as the NCO Doppler, unrounded. So
+// the frame decides, by a vote of its nonzero Dopplers (cells with
+// kIndDoppler): truncated when most are whole; not on a tie, or with none.
+bool dopplersTruncated(const RawE5& e5);
+
+// The Doppler as the range rate needs it, Hz. In a truncated frame a whole
+// value moves to the middle of its step: truncation leaves it half a hertz
+// short on average (-0.095 m/s at L1: the carrier phase shows it,
+// 2026-09-26). A fractional value, or any value in a frame that is not
+// truncated, is left alone.
+double dopplerHz(float sent, bool truncated);
 
 // ── 0xDF receiver navigation state (81 B) ───────────────────────────────────
 // [1] IOD [2] navigation state [3..4] GPS week [5..12] GPS time of week, s

@@ -107,7 +107,8 @@ TEST(Px1105rRawEpochL5, TheL5BandFollowsEveryL1BandCell)
                     || (o.sys == GNSS_SYS_GAL && c.gnss == skytraq::kGnssGal)
                     || (o.sys == GNSS_SYS_BDS && c.gnss == skytraq::kGnssBds)))
             {
-                EXPECT_NEAR(o.rate_mps, -(kC / GNSS_FREQ_L5_HZ) * skytraq::dopplerHz(c.doppler_hz), 1e-9);
+                // the fixture is the stock image's: a truncated frame
+                EXPECT_NEAR(o.rate_mps, -(kC / GNSS_FREQ_L5_HZ) * skytraq::dopplerHz(c.doppler_hz, true), 1e-9);
                 EXPECT_EQ(o.pr_m, c.pr_m);
                 EXPECT_EQ(o.cn0_dbhz, static_cast<float>(c.cn0));
             }
