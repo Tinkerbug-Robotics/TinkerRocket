@@ -117,6 +117,7 @@ static inline std::string itos(int v)
 #include <TR_BLE_To_APP.h>
 #include <BleDownloadChunk.h>   // #1160 + nextSegment: what the download sends next, in what chunks
 #include <RocketComputerTypes.h>
+#include <LoraHopSchedule.h>   // several-rocket hopping: channel order + hop position
 #include <LoraRegionGrid.h>   // the region grid (68 kB flash): the rocket's own fix picks its LoRa band
 #include <RollProfileGate.h>    // #1115: shared roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>     // #1775: shared pyro trigger acceptance check (host-tested)
@@ -1633,36 +1634,48 @@ static inline void updateFreqLockFromState(RocketState s)
 // Per-packet channel-hop state (issues #40 / #41, phase 2a)
 // ----------------------------------------------------------------------------
 // hop_active_       = true once we've started hopping (PRELAUNCH/INFLIGHT).
-// hop_idx_          = index into the channel table for the channel we're
-//                     currently tuned to (or, equivalently, the channel of
-//                     the packet most recently transmitted).  Meaningless
-//                     while inactive.
-// hop_bootstrap_left_ = remaining bootstrap packets to transmit on the
-//                     static lora_freq_mhz channel before entering the
-//                     schedule.  #150 bench finding: a SINGLE bootstrap
-//                     frame carried the whole BS handoff, and three
-//                     independent BS-deaf windows ate it on the bench
-//                     (its cmd-17 mirror-retry train, a heartbeat TX,
-//                     and a recovery reconfigure racing the transition).
-//                     Now every (re)bootstrap sends a full dwell-count
-//                     of packets — same per-visit occupancy as any
-//                     scheduled dwell, so the FCC math is unchanged —
-//                     each stamped with the SCHEDULE ENTRY channel so
-//                     any one of them lets the BS park where the rocket
-//                     will arrive.  0 = on-schedule (or inactive).
+// hop_idx_          = index into the channel table of the next scheduled
+//                     frame's channel (where the radio sits between
+//                     frames: the schedule's channel one period on).
+//                     Meaningless while inactive.
+// hop_stepper_      = this rocket's position in its network's hop order
+//                     (LoraHopSchedule.h) and the start-of-hopping frames
+//                     still to send.  The position advances once per
+//                     500 ms transmit period, counted from the time between
+//                     frame attempts, whether or not a frame went out, so
+//                     the base station can tell where the rocket is from
+//                     time alone (several-rocket hopping, decided
+//                     2026-12-10).  Start-of-hopping frames: #150 bench
+//                     finding — a SINGLE bootstrap frame carried the whole
+//                     BS handoff, and three independent BS-deaf windows ate
+//                     it on the bench (its cmd-17 mirror-retry train, a
+//                     heartbeat TX, and a recovery reconfigure racing the
+//                     transition) — so every (re)start sends
+//                     LORA_HOP_BOOTSTRAP_FRAMES of them on lora_freq_mhz at
+//                     the fixed-channel power.  Like every hopping frame,
+//                     each names the schedule's channel one period on, so
+//                     any one of them tells the BS where the rocket will be.
+// hop_low_power_    = the radio is at the start-of-hopping power (below
+//                     lora_tx_power); the retune that leaves the
+//                     start-of-hopping frames restores it.
 // hop_needs_retune_ = a retune is owed (e.g. just transitioned, or just
 //                     finished a TX and need to step to the next channel).
 //                     Honoured at the top of serviceLoRa as soon as the
 //                     radio is idle (canSend()).
 //
-// The hop sequence in v2a is intentionally simple: linear (idx, idx+1, …)
-// mod the channel-set count from the active BW.  Replacing this with a
-// PRNG seeded by network_id is a follow-up; the wire format does not
-// change so it can drop in without coordination.
+// The channel order is a pseudo-random permutation of the table keyed by
+// network_id (loraHopOrderBuild), so two base stations' networks at one
+// field hop independently.  Rockets and base stations must be flashed
+// together: both ends build the order.
 static bool    hop_active_        = false;
 static uint8_t hop_idx_           = 0;
-static uint8_t hop_bootstrap_left_ = 0;
+static LoraHopStepper hop_stepper_;      // counts on every frame attempt, hopping or not
+static bool    hop_low_power_     = false;
 static bool    hop_needs_retune_  = false;
+// The network's hop order over the effective skip mask; defined below
+// network_id, which it is keyed by.
+static const LoraHopOrder* hopOrder();
+static inline int8_t hopTargetTxDbm();
 
 // #1147 item 2: true while the slow-rendezvous state machine has the radio
 // parked (on the rendezvous channel AND the rendezvous modulation).  Declared
@@ -1869,23 +1882,24 @@ static inline void updateHopFromState(RocketState s)
                              shouldHopInState(s);
     if (want_active && !hop_active_)
     {
-        // OFF → ON.  Bootstrap: a dwell-count of packets still go out on
-        // lora_freq_mhz, each announcing the schedule-entry channel, so
-        // the BS can catch ANY one of them and park where we'll arrive
-        // (see hop_bootstrap_left_).
+        // OFF → ON.  Start-of-hopping frames go out on lora_freq_mhz at the
+        // fixed-channel power, each announcing the schedule-entry channel,
+        // so the BS can catch ANY one of them and park where we'll arrive
+        // (see hop_stepper_).
         hop_active_              = true;
-        hop_bootstrap_left_      = currentHopDwell();
-        if (hop_bootstrap_left_ == 0) hop_bootstrap_left_ = 1;  // want_active guarantees dwell>0
-        hop_idx_                 = 0;
-        hop_needs_retune_        = true;  // ensure we're on lora_freq_mhz before TXing
+        loraHopStepperStart(&hop_stepper_);
+        hop_idx_                 = loraHopStepperNextChannel(&hop_stepper_, hopOrder());
+        hop_needs_retune_        = true;  // lora_freq_mhz at the start-of-hopping power
         hop_active_entered_ms    = millis();
         hop_session_uplink_count = 0;
         hop_fallback_state       = HopFallbackState::NORMAL;
-        ESP_LOGI("OC", "[HOP] Active: %u bootstrap pkt(s) on %.2f MHz, then schedule "
-                       "(%u channels at BW=%.0f kHz)",
-                 (unsigned)hop_bootstrap_left_,
-                 (double)lora_freq_mhz, (unsigned)loraChannelCount(lora_bw_khz),
-                 (double)lora_bw_khz);
+        ESP_LOGI("OC", "[HOP] Active: %u start frame(s) on %.2f MHz at %d dBm, then schedule "
+                       "(%u of %u channels at BW=%.0f kHz, network %u order, step %lu)",
+                 (unsigned)hop_stepper_.bootstrap_left,
+                 (double)lora_freq_mhz, (int)hopTargetTxDbm(),
+                 (unsigned)hopOrder()->n_active, (unsigned)loraChannelCount(lora_bw_khz),
+                 (double)lora_bw_khz, (unsigned)hopOrder()->network_id,
+                 (unsigned long)hop_stepper_.step);
     }
     else if (!want_active && hop_active_)
     {
@@ -1911,8 +1925,8 @@ static inline void updateHopFromState(RocketState s)
             hop_pause_until_ms = 0;
         }
         hop_active_         = false;
-        hop_bootstrap_left_ = 0;
-        hop_needs_retune_   = true;
+        hop_stepper_.bootstrap_left = 0;
+        hop_needs_retune_   = true;   // also restores lora_tx_power after start frames
         ESP_LOGI("OC", "[HOP] Inactive: returning to %.2f MHz", (double)lora_freq_mhz);
     }
 }
@@ -1923,7 +1937,7 @@ static inline void updateHopFromState(RocketState s)
 // current BW.
 static inline float hopTargetFreqMHz()
 {
-    if (hop_active_ && hop_bootstrap_left_ == 0 &&
+    if (hop_active_ && !loraHopStepperInBootstrap(&hop_stepper_) &&
         hop_fallback_state == HopFallbackState::NORMAL)
     {
         const float f = loraChannelMHz(lora_bw_khz, hop_idx_);
@@ -1931,6 +1945,22 @@ static inline float hopTargetFreqMHz()
         // Channel table empty (BW invalid) — fall through to static.
     }
     return lora_freq_mhz;
+}
+
+// Transmit power for the hop state.  Start-of-hopping frames are fixed-channel
+// transmissions, so they go out at the fixed-channel power: the region's
+// fixed-channel default (its limit, clamped to the module), or lora_tx_power
+// if that is lower (decided 2026-12-10: "on the rendezvous, at its limit").
+// Everything else keeps lora_tx_power.
+static inline int8_t hopTargetTxDbm()
+{
+    if (hop_active_ && loraHopStepperInBootstrap(&hop_stepper_) &&
+        hop_fallback_state == HopFallbackState::NORMAL)
+    {
+        const int8_t fixed = loraRendezvousTxDbm();
+        return (lora_tx_power < fixed) ? lora_tx_power : fixed;
+    }
+    return lora_tx_power;
 }
 
 // ==========================================================================
@@ -2165,6 +2195,41 @@ static char    unit_name[24]  = "TinkerRocket"; // default until NVS loads
 static uint8_t network_id     = config::DEFAULT_NETWORK_ID;
 static uint8_t rocket_id      = config::DEFAULT_ROCKET_ID;
 
+// Several-rocket hopping: this network's channel order over the effective
+// skip mask (LoraHopSchedule.h).  Rebuilt when the network ID, the channel
+// table (BW, region) or the mask changes; the base station builds the same.
+static const LoraHopOrder* hopOrder()
+{
+    static LoraHopOrder order;
+    static bool    built = false;
+    static uint8_t built_nid = 0;
+    static uint8_t built_n   = 0;
+    static uint8_t built_mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    const uint8_t n = loraChannelCount(lora_bw_khz);
+    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES];
+    (void)effectiveHopMask(mask, n);
+    if (!built || n != built_n || network_id != built_nid ||
+        memcmp(mask, built_mask, sizeof(mask)) != 0)
+    {
+        loraHopOrderBuild(&order, network_id, n, mask);
+        built = true;
+        built_n = n;
+        built_nid = network_id;
+        memcpy(built_mask, mask, sizeof(mask));
+    }
+    return &order;
+}
+
+// Point hop_idx_ at `ch`.  True when that moved the radio's target channel or
+// power (so a retune is owed).
+static bool hopRetarget(uint8_t ch)
+{
+    const float  f_before = hopTargetFreqMHz();
+    const int8_t p_before = hopTargetTxDbm();
+    hop_idx_ = ch;
+    return hopTargetFreqMHz() != f_before || hopTargetTxDbm() != p_before;
+}
+
 static ISM6HG256Data latest_ism6_raw = {};
 static BMP585Data latest_bmp_raw = {};
 static GNSSData latest_gnss_raw = {};
@@ -2291,7 +2356,8 @@ static uint32_t last_lora_tx_ms = 0;
 // this rocket's frames and sends uplink 82 with where its 2 Hz grid should be;
 // lora_slot remembers when the last frames went (by seq) and, once locked,
 // serviceLoRa transmits on that grid instead of free-running.  RAM only: a
-// reboot, a release, a retune, hop mode or a mute returns to free-running.
+// reboot, a release, a session config change or a mute returns to
+// free-running.  Hop mode keeps it (several-rocket hopping).
 // Reported as "tsl" in the config readback.  See lora_slot_follow_policy.h.
 static lora_slot_follow::State lora_slot;
 
@@ -7767,39 +7833,18 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     lora.network_id = network_id;
     lora.rocket_id  = rocket_id;
     lora.seq        = seq;
-    // Hop byte (#40 / #41).  Tells the BS where to expect packet seq+1.
-    // With seq-anchored slow-hop (#105 follow-up), this value is purely
-    // a sanity hint — the BS computes the same channel from the seq
-    // itself, which lets it self-correct after a single missed packet
-    // within the dwell window.  Sentinel 0xFF means "not hopping; stay
-    // on lora_freq_mhz".
+    // Hop byte (#40 / #41).  The schedule's channel one transmit period on
+    // (LoraHopSchedule.h).  The BS predicts the periods after that from its
+    // own copy of the network's order, so it keeps up after a missed frame.
+    // Sentinel 0xFF means "not hopping; stay on lora_freq_mhz".
     if (hop_active_ && hop_fallback_state == HopFallbackState::NORMAL)
     {
-        const uint8_t n = loraChannelCount(lora_bw_khz);
-        if (n == 0)
-        {
-            lora.next_channel_idx = LORA_NEXT_CH_NO_HOP;
-        }
-        else
-        {
-            // Skip-mask aware schedule (cmd-15 noise mask + the #150
-            // implicit home-channel skip).  With no valid stored mask the
-            // empty mask makes loraHopChannelForSeq degenerate to
-            // (seq/dwell) % n.
-            //
-            // Bootstrap packets (#150) all announce the SCHEDULE ENTRY
-            // channel — the channel of the first on-schedule packet,
-            // whose seq is this seq plus the remaining bootstrap count —
-            // so the BS can decode ANY one of them and park where we
-            // will arrive.  On-schedule packets announce seq+1 as always.
-            uint8_t mask_buf[LORA_SKIP_MASK_MAX_BYTES];
-            const uint8_t* mask = effectiveHopMask(mask_buf, n);
-            const uint16_t anchor_seq = (hop_bootstrap_left_ > 0)
-                ? (uint16_t)(seq + hop_bootstrap_left_)
-                : (uint16_t)(seq + 1);
-            lora.next_channel_idx = loraHopChannelForSeq(
-                anchor_seq, currentHopDwell(), mask, n);
-        }
+        // The network's order over the effective mask (cmd-15 noise mask +
+        // the #150 implicit home-channel skip).  Start-of-hopping frames
+        // (#150) name the same thing as scheduled ones, so the BS can decode
+        // ANY one of them and be on the right channel when the schedule
+        // starts.  No table (BW invalid): not hopping.
+        lora.next_channel_idx = loraHopStepperAnnounce(&hop_stepper_, hopOrder());
     }
     else if (hop_active_)
     {
@@ -7983,6 +8028,30 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     return true;
 }
 
+// Put the radio on the hop state's channel and power.  A power change (into
+// or out of the start-of-hopping frames) needs the full reconfigure; a channel
+// change alone is the lightweight per-frame retune.  False = not done (mid-TX
+// or a radio error): the caller keeps the retune owed.
+static bool hopApplyRetune()
+{
+    const float  f   = hopTargetFreqMHz();
+    const int8_t p   = hopTargetTxDbm();
+    const bool   low = (p != lora_tx_power);
+    if (low != hop_low_power_)
+    {
+        if (!lora_comms.reconfigure(f, lora_sf, lora_bw_khz, lora_cr, p,
+                                    /*wait_for_tx=*/false))
+        {
+            return false;
+        }
+        (void)lora_comms.startReceive();
+        lora_in_rx_mode = true;
+        hop_low_power_ = low;
+        return true;
+    }
+    return lora_comms.hopToFrequencyMHz(f);
+}
+
 static void serviceLoRa()
 {
     if (!config::USE_LORA_RADIO)
@@ -8018,7 +8087,7 @@ static void serviceLoRa()
         hop_fallback_state == HopFallbackState::NORMAL &&
         !rendezvousOwnsRadio())
     {
-        if (lora_comms.hopToFrequencyMHz(hopTargetFreqMHz()))
+        if (hopApplyRetune())
         {
             hop_needs_retune_ = false;
         }
@@ -8074,6 +8143,28 @@ static void serviceLoRa()
     {
         loraRegionLogHeld(now_ms);
         return;
+    }
+
+    // Several-rocket hopping: the hop position counts transmit periods, not
+    // frames that went out, so a held or late frame still lands where the
+    // base station expects it (LoraHopSchedule.h).  Counted on every attempt,
+    // hopping or not; the first one seeds a random starting step.
+    if (!hop_stepper_.have_last) loraHopStepperSeed(&hop_stepper_, esp_random());
+    const bool     had_last  = hop_stepper_.have_last;
+    const uint32_t step_prev = hop_stepper_.step;
+    loraHopStepperAttempt(&hop_stepper_, now_ms, period_ms);
+    // On time (one period after the last attempt) the frame goes on the
+    // channel the radio waited on, the one the last frame named, even if the
+    // order changed since (a new channel set, cmd 15): the base station hears
+    // it there and learns the new order from the channel it names.  Late by a
+    // period or more, or early after a random phase: the schedule's channel
+    // for this period, not the one the radio waited on.
+    const bool on_time = had_last && hop_stepper_.step == step_prev + 1u;
+    if (hop_active_ && !on_time &&
+        hopRetarget(loraHopStepperChannel(&hop_stepper_, hopOrder())) &&
+        hop_fallback_state == HopFallbackState::NORMAL && !rendezvousOwnsRadio())
+    {
+        hop_needs_retune_ = !hopApplyRetune();
     }
 
     if (!buildLoRaPayload(payload, lora_tx_seq, frame_type, payload_len))
@@ -8141,40 +8232,22 @@ static void serviceLoRa()
         // Advance the seq AFTER a successful send — failed startTransmit()
         // means nothing went over the air, so the BS shouldn't see a gap.
         lora_tx_seq++;
-
-        // Advance hop state and schedule the post-TX retune.  We can't
-        // retune here directly (TX is still in progress); the top of
-        // the next serviceLoRa iteration will catch it.  Skip during a
-        // rendezvous visit — the radio is on rendezvous mode, not in
-        // the hop sequence.
-        if (hop_active_ && hop_fallback_state == HopFallbackState::NORMAL)
-        {
-            if (hop_bootstrap_left_ > 0)
-            {
-                // A bootstrap packet just went out on lora_freq_mhz.
-                // Count it down; once it hits zero the retune below
-                // steps onto the schedule-entry channel every bootstrap
-                // frame announced.
-                hop_bootstrap_left_--;
-            }
-            // Recompute hop_idx_ from the just-incremented seq via the
-            // seq-anchored schedule.  This MUST equal the next_channel_idx
-            // we put into the packet header in buildLoRaPayload — both
-            // sides derive from the same formula so they cannot disagree.
-            const uint8_t n = loraChannelCount(lora_bw_khz);
-            if (n > 0)
-            {
-                uint8_t mask_buf[LORA_SKIP_MASK_MAX_BYTES];
-                const uint8_t* mask = effectiveHopMask(mask_buf, n);
-                hop_idx_ = loraHopChannelForSeq(
-                    lora_tx_seq, currentHopDwell(), mask, n);
-            }
-            hop_needs_retune_ = true;
-        }
     }
     else
     {
         lora_tx_fail++;
+    }
+
+    // This frame is done, sent or not: wait on the next period's channel,
+    // retuned at the top of serviceLoRa once the TX is over (send() returns
+    // when it starts).  Off-schedule frames (a rendezvous visit, a scan
+    // pause) count periods like any other, so the schedule picks up on time
+    // afterwards and the base station's prediction holds.
+    if (hop_active_)
+    {
+        loraHopStepperFrameDone(&hop_stepper_);
+        (void)hopRetarget(loraHopStepperNextChannel(&hop_stepper_, hopOrder()));
+        if (hop_fallback_state == HopFallbackState::NORMAL) hop_needs_retune_ = true;
     }
 }
 
@@ -9088,20 +9161,16 @@ static void applyTxSlotAdjust(const uint8_t* payload, uint8_t target_rid)
                  (unsigned)ref_seq, (int)delta_ms);
         return;
     }
-    // Slots are for the fixed channel with the transmitter on; those events
-    // also unlock, so a lock here would only be undone by the next one.
+    // Slots need the transmitter on; a mute also unlocks, so a lock here
+    // would only be undone by the next one.
     if (!release && lora_tx_disabled)
     {
         ESP_LOGW("LORA", "[SLOT] adjust ignored (ref_seq=%u delta=%d): LoRa transmit muted",
                  (unsigned)ref_seq, (int)delta_ms);
         return;
     }
-    if (!release && !lora_hop_disabled)
-    {
-        ESP_LOGW("LORA", "[SLOT] adjust ignored (ref_seq=%u delta=%d): hop mode enabled",
-                 (unsigned)ref_seq, (int)delta_ms);
-        return;
-    }
+    // Hop mode keeps the grid (several-rocket hopping, decided 2026-12-10):
+    // the base station retunes to each rocket's channel in that rocket's slot.
 
     const uint32_t now_ms = millis();
     const lora_slot_follow::AdjustOutcome o = lora_slot_follow::applyAdjust(
@@ -9177,6 +9246,11 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
     // rendezvous preset the BS is not listening on.
     loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
                         lora_cr, lora_tx_power);
+
+    // The caller put the radio on this config at lora_tx_power: if start-of-
+    // hopping frames are still due, the next retune lowers it again.
+    hop_low_power_ = false;
+    if (hop_active_) hop_needs_retune_ = true;
 
     // A new modulation changes every frame's airtime: the slots the
     // base station laid out no longer hold until it re-measures.
@@ -9551,8 +9625,8 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
                 hop_enable_apply_at_ms = millis() + HOP_ENABLE_DEFER_MS;
                 ESP_LOGI("LORA", "UPLINK Hop disable: ENABLED — activating in %u ms (after BS retry train)",
                          (unsigned)HOP_ENABLE_DEFER_MS);
-                // Transmit slots are a fixed-channel arrangement.
-                loraSlotUnlock("hop mode enabled");
+                // The transmit slot stays: the base station follows each
+                // hopping rocket in its slot.
             }
             else
             {
@@ -10273,10 +10347,11 @@ static void serviceLoraRegionMove()
     // below starts a fresh one on the new table, if the link mode and the new
     // region allow hopping, with its bootstrap on the new rendezvous.
     hop_active_         = false;
-    hop_bootstrap_left_ = 0;
+    hop_stepper_.bootstrap_left = 0;
     hop_fallback_state  = HopFallbackState::NORMAL;
     hop_pause_until_ms  = 0;
     hop_needs_retune_   = false;   // the radio is on lora_freq_mhz already
+    hop_low_power_      = false;   // ...at the new lora_tx_power
     rendezvous_state    = RocketRendezvousState::IDLE;
     loraCommitSessionConfig(loraRendezvousMHz(), loraRendezvousBwKHz(),
                             LORA_FACTORY_RENDEZVOUS_SF, LORA_FACTORY_RENDEZVOUS_CR,
@@ -10498,34 +10573,37 @@ static void serviceHopFallback()
         {
             if ((now - hop_fallback_phase_start_ms) < HOP_FALLBACK_VISIT_MS) return;
 
-            // Visit done.  Reconfigure back to the saved params and
-            // restart hopping with a fresh bootstrap so the BS sees a
-            // clean transition packet on lora_freq_mhz with
-            // next_channel_idx = 0.
+            // Visit done.  Reconfigure back to the saved channel and
+            // restart hopping with fresh start-of-hopping frames so the BS
+            // sees a clean transition on lora_freq_mhz.  The hop position
+            // kept counting periods through the visit, so the entry channel
+            // is where a base station still following us expects us.
             if (!lora_comms.canSend()) return;   // #1155 item 10: mid-TX, retry next pass
+            loraHopStepperStart(&hop_stepper_);
+            hop_fallback_state = HopFallbackState::NORMAL;   // hopTargetTxDbm: start-frame power
+            const int8_t start_dbm = hopTargetTxDbm();
             if (!lora_comms.reconfigure(lora_freq_mhz, lora_sf, lora_bw_khz,
-                                         lora_cr, lora_tx_power,
+                                         lora_cr, start_dbm,
                                          /*wait_for_tx=*/false))
             {
                 ESP_LOGE("OC", "[HOP] Visit failed: reconfigure back to saved params");
                 // Stay in VISITING_RENDEZVOUS; will retry on next call.
+                hop_fallback_state = HopFallbackState::VISITING_RENDEZVOUS;
                 return;
             }
             (void)lora_comms.startReceive();
             lora_in_rx_mode = true;
 
-            hop_bootstrap_left_ = currentHopDwell();
-            if (hop_bootstrap_left_ == 0) hop_bootstrap_left_ = 1;
-            hop_idx_          = 0;
+            hop_low_power_    = (start_dbm != lora_tx_power);
+            hop_idx_          = loraHopStepperNextChannel(&hop_stepper_, hopOrder());
             hop_needs_retune_ = false;  // already on lora_freq_mhz from reconfigure
-            hop_fallback_state = HopFallbackState::NORMAL;
             // Restart trigger reference so the next visit fires only
             // after a fresh QUIET window (or INITIAL if nothing
             // arrives during this pass either).
             hop_active_entered_ms = now;
             hop_session_uplink_count = 0;
-            ESP_LOGI("OC", "[HOP] Visit done — resuming hop (%u bootstrap pkt(s))",
-                     (unsigned)hop_bootstrap_left_);
+            ESP_LOGI("OC", "[HOP] Visit done — resuming hop (%u start frame(s) at %d dBm)",
+                     (unsigned)hop_stepper_.bootstrap_left, (int)start_dbm);
             break;
         }
         case HopFallbackState::PAUSED_FOR_SCAN:
@@ -10538,16 +10616,17 @@ static void serviceHopFallback()
             // both sides re-enter the table cleanly.  Use signed delta
             // to handle millis() wrap.
             if ((int32_t)(now - hop_pause_until_ms) < 0) return;
-            hop_bootstrap_left_      = currentHopDwell();
-            if (hop_bootstrap_left_ == 0) hop_bootstrap_left_ = 1;
-            hop_idx_                 = 0;
-            hop_needs_retune_        = false;  // already on lora_freq_mhz
+            loraHopStepperStart(&hop_stepper_);
+            hop_idx_                 = loraHopStepperNextChannel(&hop_stepper_, hopOrder());
+            // Already on lora_freq_mhz; the retune applies the start-of-
+            // hopping power (cmd 16 left the radio at lora_tx_power).
+            hop_needs_retune_        = true;
             hop_active_entered_ms    = now;
             hop_session_uplink_count = 0;
             hop_fallback_state       = HopFallbackState::NORMAL;
             hop_pause_until_ms       = 0;
-            ESP_LOGI("OC", "[HOP] Pause done — resuming hop (%u bootstrap pkt(s))",
-                     (unsigned)hop_bootstrap_left_);
+            ESP_LOGI("OC", "[HOP] Pause done — resuming hop (%u start frame(s))",
+                     (unsigned)hop_stepper_.bootstrap_left);
             break;
         }
     }

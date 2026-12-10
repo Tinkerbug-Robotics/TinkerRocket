@@ -45,6 +45,7 @@
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
 #include "bs_tx_slots.h"          // base-station-run transmit slots (three-rocket support)
+#include "bs_hop_follow.h"        // several-rocket hopping: one hop follow per rocket
 #include "bs_collision_watch.h"   // release rockets heard colliding (three-rocket support)
 #include "bs_battery_soc.h"       // voltage-based SoC fallback (#501)
 #include "bs_cell_current.h"      // Tinker-Base V2 INA230 -> cell volts / mA, charge positive
@@ -888,20 +889,31 @@ static inline bool freqLockedForRetune()
 // ----------------------------------------------------------------------------
 // Per-packet channel-hop state (issues #40 / #41, phase 2a — BS side)
 // ----------------------------------------------------------------------------
-// The BS is purely reactive: the rocket owns the hop sequence, and the BS
-// retunes after each successful RX based on the packet's next_channel_idx.
-// hop_active_ tracks whether we're currently following a hopping rocket;
-// hop_idx_ is the channel we're (about to be) tuned to for the next RX.
-//
-// Multi-rocket caveat (deliberately punted to a follow-up): if the BS is
-// tracking more than one rocket, only one of them can drive the hop
-// sequence at a time.  v2a follows whichever rocket's packet arrived
-// most recently, which works fine when there's just one rocket on the
-// link — the dominant case for our setup.
+// The rockets own their hop schedules; the BS follows them.  Several-rocket
+// hopping (decided 2026-12-10): every tracked rocket has its own hop follow
+// (TrackedRocket::hop, bs_hop_follow.h), predicted from each frame's
+// next_channel_idx and on-air start, and serviceHopRx() puts the radio on
+// each rocket's channel in that rocket's slot, and on lora_freq_mhz between.
+//   hop_active_       some followed rocket is hopping (recomputed every pass)
+//   hop_idx_          the last hop channel the radio was put on (app, logs)
+//   bs_rx_ch_         where the radio is now: a hop channel index, or
+//                     bs_hop_follow::kHome for lora_freq_mhz
+//   hop_needs_retune_ retune to the scheduler's choice even if bs_rx_ch_
+//                     already names it (another path moved the radio)
+//   hop_last_rx_ms_   last frame from a hopping rocket (coordinated scan)
 static bool     hop_active_       = false;
 static uint8_t  hop_idx_          = 0;
 static bool     hop_needs_retune_ = false;
 static uint32_t hop_last_rx_ms_   = 0;
+static uint8_t  bs_rx_ch_         = bs_hop_follow::kHome;
+// After a restart with hop mode on, rockets may be hopping that this BS does
+// not know: park on the order's first channel for two cycles (parkMs).
+static bool     hop_park_armed_    = false;
+static uint32_t hop_park_until_ms_ = 0;
+// This BS's own airtime per hop channel (bs_hop_follow::TxLedger).
+static bs_hop_follow::TxLedger hop_tx_ledger_;
+static uint32_t hop_ledger_refusals_ = 0;
+static uint32_t hop_retunes_         = 0;   // scheduler retunes, for [STATS]
 
 // Link mode (#106 origin, user-facing since #150): suppress hopping and
 // stay on lora_freq_mhz.  BS is the authority; the BLE handler for cmd 17
@@ -960,9 +972,41 @@ static const uint8_t* effectiveHopMask(uint8_t* buf, uint8_t n_channels)
     return buf;
 }
 
+// The network's hop order over the effective mask (LoraHopSchedule.h): the
+// order every rocket of this network builds from the same inputs.  Rebuilt
+// when the network ID, the channel table or the mask changes.
+// When this BS's own hop order last changed (a new mask, the session channel
+// moved): rockets switch to it when its cmd 15 reaches them, so for a while a
+// frame may be heard on a channel from the old order naming one from the new.
+static uint32_t hop_order_changed_ms_ = 0;
+static constexpr uint32_t HOP_DRIFT_GRACE_MS = 10000;
+
+static const LoraHopOrder& hopOrderBs()
+{
+    static LoraHopOrder order;
+    static bool    built = false;
+    static uint8_t built_nid = 0;
+    static uint8_t built_n   = 0;
+    static uint8_t built_mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    const uint8_t n = loraChannelCount(lora_bw_khz);
+    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES];
+    (void)effectiveHopMask(mask, n);
+    if (!built || n != built_n || network_id != built_nid ||
+        memcmp(mask, built_mask, sizeof(mask)) != 0)
+    {
+        if (built) hop_order_changed_ms_ = millis();
+        loraHopOrderBuild(&order, network_id, n, mask);
+        built = true;
+        built_n = n;
+        built_nid = network_id;
+        memcpy(built_mask, mask, sizeof(mask));
+    }
+    return order;
+}
+
 // Mask-drift auto-recovery (#105 follow-up).  Set in the hop RX path
-// when the rocket's announced next_channel_idx disagrees with the
-// BS-side seq-derived channel — that means BS and OC have diverged
+// when a rocket's announced next_channel_idx is not the channel after the
+// one it was heard on in this BS's order — that means BS and OC have diverged
 // skip-masks (typically: scan ran, cmd-15 push got displaced by a
 // follow-on cmd-10, OC never received the new mask).  serviceMaskDriftRepush
 // re-queues cmd 15 with a cooldown so it can't spam.
@@ -1181,7 +1225,6 @@ static uint32_t lora_total_observed_loss   = 0;   // lifetime, since boot
 //     act on first evidence (cooldown still applies).
 static constexpr uint8_t  HOP_MODE_RESYNC_STREAK      = 6;
 static constexpr uint32_t HOP_MODE_RESYNC_COOLDOWN_MS = 10000;
-static uint8_t  hop_mode_mismatch_streak_  = 0;
 static bool     hop_mode_resync_pending    = false;
 static uint32_t hop_mode_resync_last_ms_   = 0;
 static uint32_t hop_mode_resync_count_     = 0;
@@ -1239,6 +1282,11 @@ struct TrackedRocket {
     bs_tx_slots::RocketSlot       txslot  = {};
     uint32_t                      slot_key = 0;
     bool                          hopping = false;
+    // Several-rocket hopping: where this rocket is in its hop schedule, and
+    // when its own heartbeat last went (one per hopping rocket, on its channel).
+    bs_hop_follow::Follow         hop     = {};
+    uint32_t                      last_hb_ms = 0;
+    uint8_t                       hop_mismatch = 0;   // #150 direction A, this rocket's run
 };
 static TrackedRocket tracked_rockets[MAX_TRACKED_ROCKETS];
 static uint8_t active_rocket_idx = 0;  // Which rocket the BLE telemetry currently shows
@@ -1281,6 +1329,58 @@ static bool isFocusedRocket(uint8_t rid)
     const uint8_t f = effectiveFocusRid();
     return f == 0 || f == rid;
 }
+
+// Several-rocket hopping is on: the hop link mode, at a modulation that may hop.
+static bool hopFollowEnabled()
+{
+    return !lora_hop_disabled && currentHopDwell() > 0;
+}
+
+// Followed rockets: every tracked one when three FAST frames fit the slots;
+// at a slower modulation (SF9 and up at BW250) only the focused one (#390),
+// since their frames cannot be kept apart.
+static bool hopFollowUse(int i)
+{
+    if (!tracked_rockets[i].active) return false;
+    if (bs_tx_slots::airtimeFits(lora_sf, lora_bw_khz, lora_cr)) return true;
+    return isFocusedRocket(tracked_rockets[i].rocket_id);
+}
+
+// Forget every rocket's hop position (the channel table or the link mode
+// changed under them); their next frames place them again.
+static void hopFollowResetAll()
+{
+    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++) tracked_rockets[i].hop = bs_hop_follow::Follow{};
+}
+
+// Some followed rocket is on its hop schedule (heard lately or not).
+static bool hopAnyHopping()
+{
+    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+    {
+        if (hopFollowUse(i) && tracked_rockets[i].hop.mode == bs_hop_follow::Mode::Hopping) return true;
+    }
+    return false;
+}
+
+// #150 direction-A evidence starts over (a new link mode, or cmd 17 re-pushed).
+static void hopMismatchResetAll()
+{
+    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++) tracked_rockets[i].hop_mismatch = 0;
+}
+
+// The radio is where the hop scheduler last put it, on a hop channel (not
+// lora_freq_mhz, and nobody else has moved it since).
+static bool hopRadioOnHopChannel()
+{
+    if (bs_rx_ch_ == bs_hop_follow::kHome) return false;
+    if (lora_comms.currentSpreadingFactor() != lora_sf) return false;
+    const float f = loraChannelMHz(lora_bw_khz, bs_rx_ch_);
+    return f > 0.0f && fabsf(lora_comms.currentFrequencyMHz() - f) < 0.0005f;
+}
+
+// The hop scheduler may move the radio (defined with serviceHopRx).
+static bool hopRadioOurs();
 
 /// Uplink target for rocket-directed commands: the focused rocket, or
 /// broadcast while nothing has been heard yet (pre-#390 behaviour).
@@ -2380,8 +2480,8 @@ static void logHopEvent(const char* event_str, float rx_freq_mhz)
 // have to re-derive lora_freq_mhz vs loraChannelMHz(...) inline.
 static inline float currentRxFreqMHz()
 {
-    if (hop_active_) {
-        const float f = loraChannelMHz(lora_bw_khz, hop_idx_);
+    if (bs_rx_ch_ != bs_hop_follow::kHome) {
+        const float f = loraChannelMHz(lora_bw_khz, bs_rx_ch_);
         if (f > 0.0f) return f;
     }
     return lora_freq_mhz;
@@ -3062,14 +3162,16 @@ static void printStats()
     // means we just lost lock.  lifetime totals let the operator spot a
     // run with abnormally many silence events at a glance.  drift_repush
     // counts auto re-pushes of cmd 15 in response to BS/OC mask divergence.
-    ESP_LOGI(TAG, "[STATS] HOP: active=%c idx=%u session(pkts=%lu loss=%lu) lifetime(silence=%lu loss=%lu drift_repush=%lu)",
+    ESP_LOGI(TAG, "[STATS] HOP: active=%c idx=%u session(pkts=%lu loss=%lu) lifetime(silence=%lu loss=%lu drift_repush=%lu) retunes=%lu ledger_held=%lu",
              hop_active_ ? 'Y' : 'N',
              (unsigned)hop_idx_,
              (unsigned long)hop_session_total_pkts,
              (unsigned long)hop_session_observed_loss,
              (unsigned long)hop_silence_events_count,
              (unsigned long)lora_total_observed_loss,
-             (unsigned long)chset_drift_repush_count);
+             (unsigned long)chset_drift_repush_count,
+             (unsigned long)hop_retunes_,
+             (unsigned long)hop_ledger_refusals_);
 }
 
 // ==========================================================================
@@ -3267,6 +3369,103 @@ static uint32_t operatingChanKey()
     return chanKey(lora_freq_mhz, lora_sf, lora_bw_khz);
 }
 
+// Several-rocket hopping: where the head command goes.  A rocket that hops
+// waits for uplinks on the channel of its next frame (it retunes right after
+// each frame), so a command for it goes there, at most once per channel visit
+// and within this BS's airtime on that channel (bs_hop_follow::TxLedger).  A
+// broadcast takes turns over the followed rockets, a retry each.  Anything
+// else (no rocket hopping, a rocket on lora_freq_mhz or not placed yet) goes
+// on lora_freq_mhz as before.
+struct HopTxPlan
+{
+    bool     hold = false;   // wait: this visit or this channel's airtime is used up
+    bool     hop  = false;   // transmit on ch
+    uint8_t  ch   = bs_hop_follow::kHome;
+    int      idx  = -1;      // tracker index of the rocket it goes to
+    uint32_t next_start_ms = 0;
+};
+
+static HopTxPlan hopUplinkPlan(const bs_uplink_queue::Entry& e, uint32_t now_ms, uint32_t air_ms,
+                               uint32_t fast_air_ms)
+{
+    HopTxPlan plan;
+    if (!hopFollowEnabled() || !hopRadioOurs()) return plan;
+    const uint8_t target = e.buf[2];
+    int i = -1;
+    if (target == 0xFF)
+    {
+        bs_hop_follow::Follow fs[MAX_TRACKED_ROCKETS];
+        bool use[MAX_TRACKED_ROCKETS];
+        for (int k = 0; k < MAX_TRACKED_ROCKETS; k++)
+        {
+            fs[k]  = tracked_rockets[k].hop;
+            use[k] = hopFollowUse(k);
+        }
+        i = bs_hop_follow::broadcastTurn(fs, use, MAX_TRACKED_ROCKETS, e.retries_left);
+    }
+    else
+    {
+        i = slotOfRid(target);
+    }
+    if (i < 0) return plan;
+    plan.idx = i;
+    const bs_hop_follow::Follow& f = tracked_rockets[i].hop;
+    const LoraHopOrder& order = hopOrderBs();
+    uint8_t  ch = bs_hop_follow::kHome;
+    uint32_t next_start = 0;
+    if (!bs_hop_follow::listenChannel(f, order, now_ms, ch, next_start) ||
+        ch == bs_hop_follow::kHome)
+    {
+        return plan;   // on lora_freq_mhz, or not placed: lora_freq_mhz
+    }
+    if (!bs_hop_follow::visitFree(f, next_start))
+    {
+        plan.hold = true;
+        return plan;
+    }
+    if (!hop_tx_ledger_.allows(ch, air_ms, now_ms, bs_hop_follow::ledgerWindowMs(order.n_active),
+                               bs_hop_follow::ledgerBudgetMs(fast_air_ms)))
+    {
+        static uint32_t last_counted_start = 0;
+        if (next_start != last_counted_start)
+        {
+            last_counted_start = next_start;
+            hop_ledger_refusals_++;
+        }
+        plan.hold = true;
+        return plan;
+    }
+    plan.hop = true;
+    plan.ch  = ch;
+    plan.next_start_ms = next_start;
+    return plan;
+}
+
+// Put the radio where this uplink goes: the rocket's hop channel, or back on
+// lora_freq_mhz when the scheduler left it on a hop channel. False: the radio
+// cannot retune now (mid-TX); the caller tries again on a later pass.
+static bool hopTxRetune(const HopTxPlan& plan)
+{
+    const bool on_hop = hopRadioOnHopChannel();
+    uint8_t want = bs_hop_follow::kHome;
+    if (plan.hop)
+    {
+        if (on_hop && bs_rx_ch_ == plan.ch) return true;
+        want = plan.ch;
+    }
+    else if (!on_hop)
+    {
+        return true;   // already on lora_freq_mhz, or another mode owns the radio
+    }
+    const float f = (want == bs_hop_follow::kHome) ? lora_freq_mhz
+                                                   : loraChannelMHz(lora_bw_khz, want);
+    if (f <= 0.0f || !lora_comms.hopToFrequencyMHz(f)) return false;
+    bs_rx_ch_ = want;
+    if (want != bs_hop_follow::kHome) hop_idx_ = want;
+    hop_retunes_++;
+    return true;
+}
+
 static void serviceUplink()
 {
     bs_uplink_queue::Entry* tx = uplink_q.head();
@@ -3337,18 +3536,6 @@ static void serviceUplink()
     // the quiet stretch between the rocket's ~500 ms telemetry packets instead.
     // Transmitting right after the rocket's own TX is also when it is listening,
     // so this should help uplink delivery too.
-    // #150: while following a hop, never transmit with a retune still
-    // pending — the radio is on the channel of the packet we just decoded,
-    // which at dwell-1 the rocket has ALREADY left (it steps to its next
-    // channel immediately after its own TX).  One deferred pass lets the
-    // top-of-loop retune land the attempt on the channel the rocket is
-    // actually listening on.
-    if (hop_active_ && hop_needs_retune_)
-    {
-        uplink_gap_budget.pause();
-        return;
-    }
-
     bs_uplink_txwin::Params win;
     win.period_ms     = rx_cadence.periodMs();
     // Three-rocket support: the base station transmits with the same 12-symbol
@@ -3371,29 +3558,52 @@ static void serviceUplink()
     if (uplink_defer_start_ms == 0) uplink_defer_start_ms = now;
     const uint32_t deferred_for = now - uplink_defer_start_ms;
 
-    const bool focused_ok = bs_uplink_txwin::mayStartTx(now, rx_anchor, deferred_for, win);
+    bool focused_ok = bs_uplink_txwin::mayStartTx(now, rx_anchor, deferred_for, win);
+
+    // Several-rocket hopping: which channel the command's rocket waits on.
+    const uint32_t fast_air = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz, lora_cr,
+                                              LORA_TELEM_PREAMBLE_SYMS);
+    const HopTxPlan plan = hopUplinkPlan(*tx, now, win.tx_airtime_ms, fast_air);
+    if (plan.hold)
+    {
+        uplink_gap_budget.pause();
+        uplink_defer_count++;
+        return;
+    }
 
     // Three-rocket support: with several rockets on the air the focused
     // rocket's quiet stretch is somebody else's frame. Predict every fresh
     // rocket's frames and go only in a hole between them; a command that
     // finds none within its budget finishes under the focused gate above.
-    // Not while following a hop: one rocket, one schedule, today's gate.
-    const bool gap_applicable = !hop_active_;
+    // In hop mode every rocket's frame is on the radio's air (it retunes to
+    // each in its slot), and the TX costs a retune either side; for a command
+    // to a hopping rocket the fallback is that rocket only: it must be
+    // listening, between two of its frames.
+    const bool gap_applicable = true;
     bool gap_ok = false;
-    if (gap_applicable)
     {
+        const bool hop_mode = hopFollowEnabled();
+        const uint32_t key = hop_mode ? operatingChanKey() : radioChanKey();
+        const uint32_t air = win.tx_airtime_ms + (hop_mode ? 2u * bs_hop_follow::kRetuneMs : 0u);
         bs_uplink_txwin::RocketPhase phases[MAX_TRACKED_ROCKETS];
         for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
         {
             phases[i] = tracked_rockets[i].active ? tracked_rockets[i].phase
                                                   : bs_uplink_txwin::RocketPhase{};
+            if (hop_mode && phases[i].valid) phases[i].chan_key = key;
         }
-        const uint32_t fast_air = loraTimeOnAirMs(SIZE_OF_LORA_FAST,
-                                                  lora_comms.currentSpreadingFactor(),
-                                                  lora_bw_khz, lora_cr,
-                                                  LORA_TELEM_PREAMBLE_SYMS);
-        gap_ok = bs_uplink_txwin::gapClear(now, win.tx_airtime_ms, fast_air,
-                                           phases, MAX_TRACKED_ROCKETS, radioChanKey());
+        gap_ok = bs_uplink_txwin::gapClear(now, air, fast_air, phases, MAX_TRACKED_ROCKETS, key);
+        if (plan.hop)
+        {
+            // The rocket retunes to the channel its frame named once that
+            // frame is over (the top of its next LoRa pass): not before
+            // kGapMarginMs after the end of the frame heard last.
+            const bs_uplink_txwin::RocketPhase& ph = tracked_rockets[plan.idx].phase;
+            const bool settled = !ph.valid ||
+                                 (uint32_t)(now - ph.heard_ms) >= bs_uplink_txwin::kGapMarginMs;
+            gap_ok     = gap_ok && settled;
+            focused_ok = settled && bs_uplink_txwin::clearOfRocket(now, air, fast_air, ph);
+        }
     }
     const bool was_exhausted = uplink_gap_budget.exhausted;
     bs_uplink_txwin::GateMode gate = bs_uplink_txwin::GateMode::Focused;
@@ -3423,9 +3633,22 @@ static void serviceUplink()
                  (unsigned)tx->cmd(), (unsigned)deferred_for);
     }
 
+    // Put the radio where the command's rocket listens; the receive scheduler
+    // (serviceHopRx) brings it back once the TX is over.
+    if (!hopTxRetune(plan))
+    {
+        uplink_gap_budget.pause();
+        return;   // mid-TX: retry next pass
+    }
+
     if (lora_comms.send(tx->buf, tx->len))
     {
         bsRegionTxRecord(now, win.tx_airtime_ms);
+        if (plan.hop)
+        {
+            hop_tx_ledger_.add(plan.ch, win.tx_airtime_ms, now);
+            bs_hop_follow::onUplinkSent(tracked_rockets[plan.idx].hop, plan.next_start_ms);
+        }
         uplink_defer_start_ms = 0;   // this attempt got out; re-arm for the next
         uplink_tx_count++;
         uplink_tx_airtime_ms += win.tx_airtime_ms;
@@ -4348,22 +4571,6 @@ static constexpr uint32_t HEARTBEAT_RX_FRESH_MS = 5000;   // rocket "alive"
 static constexpr uint8_t  HEARTBEAT_RETRIES     = 2;
 static uint32_t last_heartbeat_tx_ms = 0;
 
-// Safe-window guard for BS uplinks while the rocket is hopping
-// (#40 / #41 phase 2b).  The rocket TXes telemetry at a fixed rate
-// (typ. 2 Hz = 500 ms cycle); after we RX a packet, we know the
-// rocket is in RX mode for the rest of its slot.  TXing within
-// ~150 ms of that RX guarantees we finish well before the rocket's
-// next TX, avoiding the desync collision pattern that broke the
-// link in phase 2a bench testing.
-static constexpr uint32_t HOP_BS_TX_SAFE_WINDOW_MS = 150;
-
-static inline bool inHopSafeWindow()
-{
-    if (!hop_active_) return true;             // not hopping → always safe
-    if (last_packet_ms == 0) return false;     // never RX'd → no anchor
-    return (millis() - last_packet_ms) <= HOP_BS_TX_SAFE_WINDOW_MS;
-}
-
 static void serviceHeartbeat()
 {
     // The flight freq-lock freezes radio PARAMETERS mid-flight (#106); a
@@ -4375,7 +4582,8 @@ static void serviceHeartbeat()
     // sim flights; loss <0.2% in every non-flight state). Fixed-channel
     // flights keep the old behavior: no hop fallback to feed, and staying
     // RX-only in flight costs nothing.
-    if (freqLockedForFlight() && !hop_active_) return;  // fixed-channel flight only
+    const bool hopping = hopFollowEnabled() && hopAnyHopping();
+    if (freqLockedForFlight() && !hopping) return;      // fixed-channel flight only
     if (lora_txn_state != LoRaTxnState::IDLE)  return;  // Don't interfere with txn
     if (recovery_state != RecoveryState::IDLE) return;  // Recovery owns the radio
     if (scan_passes_remaining_ != 0)           return;  // #136: don't TX mid-scan
@@ -4384,16 +4592,40 @@ static void serviceHeartbeat()
     // so we can't be deaf (mid-TX) when the handoff packets arrive.
     if (heartbeat_hold_until_ms != 0 &&
         (int32_t)(millis() - heartbeat_hold_until_ms) < 0) return;
-    // While hopping, only TX in the safe window right after a fresh
-    // rocket RX — see HOP_BS_TX_SAFE_WINDOW_MS comment.  With slow-hop
-    // dwell=4 (#105 follow-up) the rocket stays on a channel for 2 s,
-    // so a 250 ms heartbeat-with-retries fits comfortably inside the
-    // dwell.  Without heartbeats during hop, the rocket's
-    // hop_session_uplink_count stays 0 and its fallback fires every 30 s
-    // (HOP_FALLBACK_TRIGGER_INITIAL_MS), tearing down the session.
-    if (!inHopSafeWindow())                    return;
-
     const uint32_t now = millis();
+    if (hopping)
+    {
+        // Several-rocket hopping: a hopping rocket hears uplinks only on its
+        // own channel, and every rocket needs them (without, a hopping one's
+        // hop_session_uplink_count stays 0 and its rendezvous fallback fires
+        // every 30 s, HOP_FALLBACK_TRIGGER_INITIAL_MS; one on lora_freq_mhz
+        // starts its slow-rendezvous cycle, #71). A broadcast reaches one
+        // channel, so while any rocket hops, every rocket heard lately gets
+        // its own heartbeat, the longest-waiting first; serviceUplink sends
+        // it on that rocket's channel between its frames (lora_freq_mhz for a
+        // rocket that does not hop).
+        int pick = -1;
+        for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+        {
+            const TrackedRocket& tr = tracked_rockets[i];
+            if (!tr.active || tr.last_seen_ms == 0) continue;
+            if ((uint32_t)(now - tr.last_seen_ms) > HEARTBEAT_RX_FRESH_MS) continue;
+            if (tr.last_hb_ms != 0 && (uint32_t)(now - tr.last_hb_ms) < HEARTBEAT_INTERVAL_MS) continue;
+            if (pick < 0 || tr.last_hb_ms == 0 ||
+                (tracked_rockets[pick].last_hb_ms != 0 &&
+                 (int32_t)(tr.last_hb_ms - tracked_rockets[pick].last_hb_ms) < 0))
+            {
+                pick = i;
+            }
+        }
+        if (pick < 0) return;
+        buildUplinkPacket(LORA_CMD_HEARTBEAT, nullptr, 0, tracked_rockets[pick].rocket_id,
+                          HEARTBEAT_RETRIES);
+        tracked_rockets[pick].last_hb_ms = now;
+        last_heartbeat_tx_ms = now;
+        return;
+    }
+
     // Only heartbeat when we've recently heard the rocket.  If rocket has
     // gone silent, recovery will engage and ramp through rendezvous/scan;
     // beating into the void during that is just wasted airtime.
@@ -4757,7 +4989,7 @@ static void serviceHopModeResync()
         return;
     }
     hop_mode_resync_pending   = false;
-    hop_mode_mismatch_streak_ = 0;
+    hopMismatchResetAll();
     hop_mode_resync_last_ms_  = now;
     hop_mode_resync_count_++;
     const uint8_t desired = lora_hop_disabled ? 1 : 0;
@@ -4787,12 +5019,8 @@ static void serviceHopDisableDrain()
     prefs.begin("lora", false);
     prefs.putUChar("hopdis", 1);
     prefs.end();
-    if (hop_active_)
-    {
-        hop_active_       = false;
-        hop_needs_retune_ = true;
-    }
-    hop_mode_mismatch_streak_ = 0;
+    hop_needs_retune_ = true;   // serviceHopRx returns the radio to lora_freq_mhz
+    hopMismatchResetAll();
     ESP_LOGI(TAG, "[BLE->UPLINK] Hop disable: drain complete — fixed mode");
     sendCurrentConfig();
 }
@@ -4904,11 +5132,16 @@ static void serviceCoordinatedScan()
                 return;
             }
             (void)lora_comms.startReceive();
-            // Drop hop tracking flags so the post-scan packet from the
-            // rocket re-enters hop following cleanly (matching a fresh
-            // bootstrap, not a continuation).
-            hop_active_       = false;
-            hop_needs_retune_ = false;
+            // The radio is on lora_freq_mhz now, and every rocket that took
+            // cmd 16 waits there through its pause: they keep their schedule
+            // positions (the rocket counts periods through a pause), and the
+            // cmd-15 push after the scan goes on lora_freq_mhz to all of them.
+            bs_rx_ch_ = bs_hop_follow::kHome;
+            for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+            {
+                if (tracked_rockets[i].hop.mode == bs_hop_follow::Mode::Hopping)
+                    tracked_rockets[i].hop.off_schedule = true;
+            }
 
             if (!startNoiseScan(coord_scan_start_mhz_, coord_scan_stop_mhz_,
                                  coord_scan_step_khz_, coord_scan_dwell_ms_))
@@ -5283,15 +5516,16 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     const bool in_flight = anyRocketInFlight(now_ms);
     assignTxSlots(in_flight, now_ms);
 
-    // Never a rocket that is hopping, a rid two rockets share, or one heard off
-    // the operating channel/modulation; never while a scan, a reconfigure or
-    // silence recovery owns the radio. Only in the fixed link mode: the rocket
-    // follower refuses an adjust (and unlocks) whenever hop mode is enabled,
-    // hopping yet or not. And only into an idle uplink queue: the rocket keeps
-    // the send times of its last 16 frames, so ref_seq must still be among
-    // them when the adjust goes out.
-    const bool eligible = tx_slots.enabled && lora_hop_disabled &&
-                          !tr.hopping && !hop_active_ &&
+    // Never a rid two rockets share, or one heard off the operating
+    // modulation (a hop channel at the operating modulation counts as the
+    // operating channel: rx_key); never while a scan, a reconfigure or silence
+    // recovery owns the radio. Hopping rockets too (several-rocket hopping:
+    // each keeps its own slot, and its hop schedule counts periods, so a slot
+    // move does not move it on its schedule); a rocket on firmware older than
+    // that refuses the adjust, and the controller backs off. And only into an
+    // idle uplink queue: the rocket keeps the send times of its last 16
+    // frames, so ref_seq must still be among them when the adjust goes out.
+    const bool eligible = tx_slots.enabled &&
                           bs_dup_detect::identitySettled(tr.dup) &&
                           rx_key == operatingChanKey() &&
                           recovery_state == RecoveryState::IDLE &&
@@ -5356,7 +5590,8 @@ static void serviceCollisionWatch(uint32_t now_ms)
 {
     TR_LoRa_Comms::Stats ls = {};
     lora_comms.getStats(ls);
-    const bool armed = tx_slots.enabled && lora_hop_disabled && !hop_active_;
+    // Hop mode too: two rockets on one phase and one step share every channel.
+    const bool armed = tx_slots.enabled;
     if (!collision_watch.onTick(now_ms, ls.rx_crc_fail, armed, anyRocketInFlight(now_ms)))
     {
         return;
@@ -6084,6 +6319,169 @@ static void setup_bs()
 }
 
 // ==========================================================================
+// SECTION: Several-rocket hop following
+// ==========================================================================
+// The hop scheduler may move the radio: no noise scan, silence-recovery hunt,
+// reconfigure transaction or region sweep owns it, a coordinated scan has not
+// gone past its cmd-16 push (the rockets then wait on lora_freq_mhz), and the
+// radio is on the session modulation.
+static bool hopRadioOurs()
+{
+    return (coord_scan_state_ == CoordScanState::IDLE ||
+            coord_scan_state_ == CoordScanState::AWAITING_PAUSE) &&
+           scan_passes_remaining_ == 0 &&
+           recovery_state == RecoveryState::IDLE &&
+           lora_txn_state == LoRaTxnState::IDLE &&
+           !bs_region_sweeping &&
+           lora_comms.currentSpreadingFactor() == lora_sf;
+}
+
+// hop_active_ and the hop-session diagnostics (#105): a session runs while
+// some followed rocket is on its hop schedule and was heard within
+// HOP_SILENCE_FALLBACK_MS. It ends in silence (a hopping rocket went quiet)
+// or a state change (no rocket hops any more).
+static void hopSessionUpdate(bool active, bool any_hopping, uint32_t silence_ms, uint32_t now)
+{
+    if (active == hop_active_) return;
+    hop_active_ = active;
+    if (active)
+    {
+        hop_session_started_ms    = now;
+        hop_session_total_pkts    = 1;   // the frame that started it
+        hop_session_observed_loss = 0;
+        const LoraHopOrder& o = hopOrderBs();
+        ESP_LOGI(TAG, "[HOP] Active: following hopping rockets over %u of %u channels "
+                      "at BW=%.0f kHz, dwell=%u",
+                 (unsigned)o.n_active, (unsigned)o.n_channels, (double)lora_bw_khz,
+                 (unsigned)currentHopDwell());
+        char ev[96];
+        snprintf(ev, sizeof(ev), "hop_active idx=%u nch=%u dwell=%u",
+                 (unsigned)hop_idx_, (unsigned)o.n_active, (unsigned)currentHopDwell());
+        logHopEvent(ev, currentRxFreqMHz());
+        return;
+    }
+    const uint32_t dur_ms = (hop_session_started_ms != 0) ? (now - hop_session_started_ms) : 0;
+    // A coordinated scan silences the rockets on purpose (#90).
+    if (coord_scan_state_ == CoordScanState::IDLE)
+    {
+        char ev[96];
+        if (any_hopping)
+        {
+            hop_silence_events_count++;
+            ESP_LOGW(TAG, "[HOP] No hopping rocket heard for %u ms — still following, "
+                          "searching their channels", (unsigned)silence_ms);
+            snprintf(ev, sizeof(ev), "hop_silence duration_ms=%u pkts=%u loss=%u silence_ms=%u",
+                     (unsigned)dur_ms, (unsigned)hop_session_total_pkts,
+                     (unsigned)hop_session_observed_loss, (unsigned)silence_ms);
+        }
+        else
+        {
+            ESP_LOGI(TAG, "[HOP] Inactive (no rocket hopping): %.2f MHz", (double)lora_freq_mhz);
+            snprintf(ev, sizeof(ev), "hop_inactive duration_ms=%u pkts=%u loss=%u reason=state",
+                     (unsigned)dur_ms, (unsigned)hop_session_total_pkts,
+                     (unsigned)hop_session_observed_loss);
+        }
+        logHopEvent(ev, currentRxFreqMHz());
+    }
+    hop_session_started_ms    = 0;
+    hop_session_total_pkts    = 0;
+    hop_session_observed_loss = 0;
+}
+
+// Every pass, after the receive path: keep hop_active_ and the session
+// statistics, and put the radio on the channel of the next frame it expects
+// (bs_hop_follow::chooseRx): a rocket's window, the park channel after a
+// restart, or between windows the session channel and the channels of rockets
+// being searched. A retune right after a frame would drop it unread, so this
+// runs after the receive path and the windows close kTailMs after a frame.
+static void serviceHopRx()
+{
+    const uint32_t now     = millis();
+    const bool     enabled = hopFollowEnabled();
+
+    // A new link mode, channel table or network: every rocket's position is void.
+    static bool    seen_enabled = false;
+    static uint8_t seen_n = 0, seen_nid = 0;
+    const uint8_t  n = loraChannelCount(lora_bw_khz);
+    if (enabled != seen_enabled || n != seen_n || network_id != seen_nid)
+    {
+        hopFollowResetAll();
+        seen_enabled = enabled;
+        seen_n       = n;
+        seen_nid     = network_id;
+    }
+
+    bs_hop_follow::Follow fs[MAX_TRACKED_ROCKETS];
+    bool     use[MAX_TRACKED_ROCKETS];
+    int      focus = -1;
+    bool     any_hopping = false;
+    bool     heard_any = false;
+    uint32_t last_heard = 0;
+    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+    {
+        fs[i]  = tracked_rockets[i].hop;
+        use[i] = enabled && hopFollowUse(i);
+        if (!use[i]) continue;
+        if (isFocusedRocket(tracked_rockets[i].rocket_id)) focus = i;
+        if (fs[i].mode != bs_hop_follow::Mode::Hopping) continue;
+        any_hopping = true;
+        if (!heard_any || (int32_t)(fs[i].heard_ms - last_heard) > 0)
+        {
+            last_heard = fs[i].heard_ms;
+            heard_any  = true;
+        }
+    }
+    const uint32_t silence_ms = heard_any ? (now - last_heard) : 0;
+    hopSessionUpdate(any_hopping && heard_any && silence_ms <= HOP_SILENCE_FALLBACK_MS,
+                     any_hopping, silence_ms, now);
+
+    // Hop mode on at boot: rockets may be hopping that this BS does not know
+    // yet (it restarted under them), so park (bs_hop_follow::parkMs).
+    static bool park_checked = false;
+    if (!park_checked)
+    {
+        park_checked = true;
+        if (enabled)
+        {
+            hop_park_armed_    = true;
+            hop_park_until_ms_ = now + bs_hop_follow::parkMs(hopOrderBs().n_active);
+        }
+    }
+    if (hop_park_armed_ && (!enabled || (int32_t)(now - hop_park_until_ms_) >= 0))
+        hop_park_armed_ = false;
+
+    if (!hopRadioOurs()) return;
+    // Another mode moved the radio since this scheduler last placed it (a
+    // recovery hunt, a scan, a region move): place it again.
+    const float placed = (bs_rx_ch_ == bs_hop_follow::kHome) ? lora_freq_mhz
+                                                             : loraChannelMHz(lora_bw_khz, bs_rx_ch_);
+    const bool moved = !(placed > 0.0f) ||
+                       fabsf(lora_comms.currentFrequencyMHz() - placed) >= 0.0005f;
+
+    uint8_t want = bs_hop_follow::kHome;
+    if (enabled)
+    {
+        const LoraHopOrder& order = hopOrderBs();
+        const uint32_t fast_air = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz, lora_cr,
+                                                  LORA_TELEM_PREAMBLE_SYMS);
+        want = bs_hop_follow::chooseRx(fs, use, MAX_TRACKED_ROCKETS, order, now, fast_air, focus,
+                                       hop_park_armed_).ch;
+    }
+
+    // Retune only on a change: the UART radio board takes every retune over
+    // its link, even to the channel it is on.
+    if (want == bs_rx_ch_ && !moved && !hop_needs_retune_) return;
+    const float f = (want == bs_hop_follow::kHome) ? lora_freq_mhz
+                                                   : loraChannelMHz(lora_bw_khz, want);
+    if (f <= 0.0f) return;
+    if (!lora_comms.hopToFrequencyMHz(f)) return;   // mid-TX: next pass
+    bs_rx_ch_ = want;
+    if (want != bs_hop_follow::kHome) hop_idx_ = want;
+    hop_needs_retune_ = false;
+    hop_retunes_++;
+}
+
+// ==========================================================================
 // SECTION: Main loop
 // ==========================================================================
 static void loop_bs()
@@ -6107,57 +6505,6 @@ static void loop_bs()
     // serviceUplink finishes the cmd 16 retries (#90).
     serviceCoordinatedScan();
 
-    // Hop-silence fallback: if we've been following a hopping rocket but
-    // haven't heard from it in HOP_SILENCE_FALLBACK_MS, drop back to the
-    // static channel so the standard silence / recovery machinery can
-    // take over.  Without this, hop_active_ would pin the BS to a hop
-    // channel forever after a lost rocket — recovery itself is
-    // suppressed while hop_active_ for the opposite reason (don't
-    // recover during normal hop misses).  Suppressed during a
-    // coordinated scan (#90): the BS sweeps off the hop channel and the
-    // rocket is parked on lora_freq_mhz, so silence is expected.
-    if (hop_active_ && coord_scan_state_ == CoordScanState::IDLE &&
-        hop_last_rx_ms_ != 0 &&
-        (millis() - hop_last_rx_ms_) > HOP_SILENCE_FALLBACK_MS)
-    {
-        const uint32_t silence_ms = millis() - hop_last_rx_ms_;
-        const uint32_t dur_ms     = (hop_session_started_ms != 0)
-            ? (millis() - hop_session_started_ms) : 0;
-        ESP_LOGW(TAG, "[HOP] Silence > %u ms — falling back to static channel",
-                 (unsigned)HOP_SILENCE_FALLBACK_MS);
-        hop_silence_events_count++;
-        char ev[96];
-        snprintf(ev, sizeof(ev),
-                 "hop_silence duration_ms=%u pkts=%u loss=%u silence_ms=%u",
-                 (unsigned)dur_ms,
-                 (unsigned)hop_session_total_pkts,
-                 (unsigned)hop_session_observed_loss,
-                 (unsigned)silence_ms);
-        // Log the event row BEFORE flipping hop_active_ off so currentRxFreqMHz()
-        // still reports the hop channel we were sitting on at the moment of loss.
-        logHopEvent(ev, currentRxFreqMHz());
-        hop_session_started_ms    = 0;
-        hop_session_total_pkts    = 0;
-        hop_session_observed_loss = 0;
-        hop_active_       = false;
-        hop_needs_retune_ = true;
-    }
-
-    // Honour any pending hop retune — the RX path defers the actual
-    // setFrequency call to here so the radio finishes any in-flight
-    // operation first (#40 / #41 phase 2a).
-    if (hop_needs_retune_ && lora_comms.canSend())
-    {
-        const float target = hop_active_
-            ? loraChannelMHz(lora_bw_khz, hop_idx_)
-            : lora_freq_mhz;
-        if (target > 0.0f)
-        {
-            (void)lora_comms.hopToFrequencyMHz(target);
-        }
-        hop_needs_retune_ = false;
-    }
-
     // ==========================================================================
     // SECTION: Packet receive: beacon, telemetry, tracker
     // ==========================================================================
@@ -6175,10 +6522,19 @@ static void loop_bs()
     uint32_t rx_chan_key  = 0;
     bool     rx_timed     = false;   // rx_done_ms is good enough to time the frame
     uint8_t  rx_lead_slack = 0;      // gap-gate lead margin for a loop-time stamp
+    // Several-rocket hopping: the hop channel the radio was on, or kHome.
+    uint8_t  rx_hop_ch    = bs_hop_follow::kHome;
     if (lora_comms.readPacket(rx_buf, sizeof(rx_buf), rx_len))
     {
         const uint32_t now_rx = millis();
         rx_chan_key = radioChanKey();
+        if (hopRadioOnHopChannel())
+        {
+            // A hop channel at the operating modulation is the operating
+            // link: every rocket on it keeps its slot timing and gap phase.
+            rx_hop_ch   = bs_rx_ch_;
+            rx_chan_key = operatingChanKey();
+        }
         const uint32_t stamp = lora_comms.lastRxDoneMs();
         if (stamp != 0)
         {
@@ -6574,175 +6930,20 @@ static void loop_bs()
                     }
                 }
 
-                // Hop state follow (#40 / #41 phase 2a, seq-anchored in
-                // #105 follow-up).  The rocket and the BS both compute
-                // the channel for any seq from loraHopChannelForSeq() —
-                // identical formula, no chained handoff.  This means a
-                // single missed packet within a dwell window doesn't
-                // desync us: the next received packet's seq tells us
-                // exactly where the rocket is.  next_channel_idx in the
-                // packet header is now a sanity hint; we still honour
-                // the NO_HOP sentinel as the "not currently hopping"
-                // signal, but for the actual channel we consult seq.
-                //
-                // #150 direction B evidence: rocket announces a live hop
-                // channel — or the off-schedule marker 0xFE — while our
-                // link mode is fixed.  Never legitimate (it rebooted with
-                // a stale hopdis=0 or missed our disable).  Queue a
-                // cmd-17 re-push immediately; the service applies the
-                // cooldown.  The 0xFE case is the valuable one: the
-                // rocket is parked on the shared rendezvous LISTENING for
-                // the full visit window, so the push queued off this very
-                // frame lands while it can still hear us.
+                // #150 direction B evidence: a rocket announces a live hop
+                // channel — or the off-schedule marker 0xFE — while our link
+                // mode is fixed.  Never legitimate (it rebooted with a stale
+                // hopdis=0 or missed our disable).  Queue a cmd-17 re-push
+                // immediately; the service applies the cooldown.  The 0xFE
+                // case is the valuable one: the rocket is parked on the
+                // shared rendezvous LISTENING for the full visit window, so
+                // the push queued off this very frame lands while it can
+                // still hear us.  (Direction A, and every rocket's hop
+                // follow, are with the per-rocket tracker update below.)
                 if (lora_hop_disabled &&
                     decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP)
                 {
                     hop_mode_resync_pending = true;
-                }
-
-                // #106/#150: when the link mode is fixed, ignore the
-                // rocket's hop entirely and stay on lora_freq_mhz.  Also
-                // stay put when the current modulation can't legally hop
-                // (currentHopDwell() == 0) — the cmd-17 refusal should
-                // make that unreachable, but the gate keeps a bad state
-                // from chasing a non-compliant schedule.
-                // #390: ONE radio can follow ONE schedule — only the
-                // focused rocket drives hop state.  A second hopping
-                // rocket's packets (heard when channels coincide) must not
-                // retune us mid-dwell; before this gate, two hopping
-                // rockets made the BS chase whichever spoke last.
-                if (!lora_hop_disabled && currentHopDwell() > 0 &&
-                    isFocusedRocket(decoded.rocket_id) &&
-                    shouldHopInState(decoded.rocket_state))
-                {
-                    if (decoded.next_channel_idx == LORA_NEXT_CH_HOP_OFFSCHEDULE)
-                    {
-                        // #150 (review): rocket is hopping but momentarily
-                        // off-schedule (rendezvous visit / scan pause) —
-                        // it is transmitting on the channel we just heard
-                        // it on and returns to the schedule on its own.
-                        // Hold position; 0xFE is a marker, not a channel
-                        // index.  A rebooted BS parked on the rendezvous
-                        // sees these frames and simply waits for the
-                        // rocket's post-visit bootstrap on lora_freq_mhz.
-                        hop_mode_mismatch_streak_ = 0;
-                    }
-                    else if (decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP)
-                    {
-                        hop_mode_mismatch_streak_ = 0;
-                        const uint8_t n = loraChannelCount(lora_bw_khz);
-                        if (n > 0)
-                        {
-                            uint8_t mask_buf[LORA_SKIP_MASK_MAX_BYTES];
-                            const uint8_t* mask = effectiveHopMask(mask_buf, n);
-                            // Compute next channel from seq+1 — what the
-                            // rocket will be on for the *next* packet.
-                            // Trust the rocket's announced next_channel_idx
-                            // as the retune target — that's where the rocket
-                            // will actually transmit, regardless of whether
-                            // our local skip-mask agrees with theirs.  The
-                            // seq-derived computation below is a sanity
-                            // CHECK, not the source of truth: if it disagrees
-                            // with what the rocket announced, the masks have
-                            // drifted (cmd-15 push didn't reach this side, or
-                            // the BS just ran a fresh scan and the rocket
-                            // hasn't received the new mask yet).  In that
-                            // case the mask-warning fires but we still follow
-                            // the rocket so the link stays up.
-                            const uint8_t expected_next = loraHopChannelForSeq(
-                                (uint16_t)(decoded.seq + 1),
-                                currentHopDwell(), mask, n);
-                            // #150: bootstrap frames announce the schedule
-                            // ENTRY channel (seq + remaining bootstraps),
-                            // deliberately != f(seq+1) — so skip the drift
-                            // sanity check on the frame that STARTS a
-                            // follow session (it's a bootstrap whenever the
-                            // session is new) or a false "mask drift" warn
-                            // fires and queues a pointless cmd-15 re-push.
-                            if (hop_active_ &&
-                                decoded.next_channel_idx != expected_next) {
-                                ESP_LOGW(TAG, "[HOP] seq=%u: rocket says next=%u, "
-                                              "we'd compute next=%u (mask drift "
-                                              "— following rocket)",
-                                         (unsigned)decoded.seq,
-                                         (unsigned)decoded.next_channel_idx,
-                                         (unsigned)expected_next);
-                                // Schedule auto re-push of the mask via
-                                // cmd 15 — the rocket's mask is out of
-                                // sync with ours, fixed by re-sending
-                                // ours.  Cooldown enforced in
-                                // serviceMaskDriftRepush.
-                                chset_drift_repush_pending = true;
-                            }
-                            const bool was_active = hop_active_;
-                            hop_idx_           = decoded.next_channel_idx;
-                            hop_active_        = true;
-                            hop_needs_retune_  = true;
-                            hop_last_rx_ms_    = millis();
-                            if (!was_active)
-                            {
-                                // Start a fresh hop-session counter window
-                                // so the eventual hop_inactive / hop_silence
-                                // event reports stats for *this* session
-                                // (#105 diagnostics).
-                                hop_session_started_ms    = millis();
-                                hop_session_total_pkts    = 1;  // this packet counts
-                                hop_session_observed_loss = 0;
-                                ESP_LOGI(TAG, "[HOP] Active: %u channels at BW=%.0f kHz "
-                                              "dwell=%u, first hop -> idx=%u (%.3f MHz)",
-                                         (unsigned)n, (double)lora_bw_khz,
-                                         (unsigned)currentHopDwell(),
-                                         (unsigned)hop_idx_,
-                                         (double)loraChannelMHz(lora_bw_khz, hop_idx_));
-                                char ev[96];
-                                snprintf(ev, sizeof(ev),
-                                         "hop_active idx=%u nch=%u dwell=%u",
-                                         (unsigned)hop_idx_, (unsigned)n,
-                                         (unsigned)currentHopDwell());
-                                logHopEvent(ev,
-                                            loraChannelMHz(lora_bw_khz, hop_idx_));
-                            }
-                        }
-                    }
-                    else
-                    {
-                        // #150 direction A evidence: rocket is in a hop
-                        // state but announces NO_HOP.  Legitimate during
-                        // rendezvous visits and coordinated-scan pauses,
-                        // so require a consecutive run before treating it
-                        // as a mode mismatch (e.g. rocket rebooted before
-                        // our enable was persisted).
-                        if (hop_mode_mismatch_streak_ < 255) hop_mode_mismatch_streak_++;
-                        if (hop_mode_mismatch_streak_ >= HOP_MODE_RESYNC_STREAK)
-                        {
-                            hop_mode_resync_pending = true;
-                        }
-                    }
-                }
-                else if (hop_active_ && isFocusedRocket(decoded.rocket_id))
-                {
-                    // The FOCUSED rocket is no longer in a hop state —
-                    // return to the static configured channel so recovery /
-                    // ground comms resume on a known frequency.  Gated on
-                    // focus (#390): a background rocket's LANDED packet must
-                    // not tear down the followed rocket's hop session.
-                    hop_active_       = false;
-                    hop_needs_retune_ = true;
-                    const uint32_t dur_ms = (hop_session_started_ms != 0)
-                        ? (millis() - hop_session_started_ms) : 0;
-                    ESP_LOGI(TAG, "[HOP] Inactive (rocket state changed): "
-                                  "returning to %.2f MHz", (double)lora_freq_mhz);
-                    char ev[96];
-                    snprintf(ev, sizeof(ev),
-                             "hop_inactive duration_ms=%u pkts=%u loss=%u "
-                             "reason=state",
-                             (unsigned)dur_ms,
-                             (unsigned)hop_session_total_pkts,
-                             (unsigned)hop_session_observed_loss);
-                    logHopEvent(ev, lora_freq_mhz);
-                    hop_session_started_ms    = 0;
-                    hop_session_total_pkts    = 0;
-                    hop_session_observed_loss = 0;
                 }
 
                 last_known_camera_recording = decoded.camera_recording;
@@ -6782,6 +6983,57 @@ static void loop_bs()
                         tr.phase.lead_extra_ms = rx_lead_slack;
                     }
                     tr.hopping = (decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP);
+
+                    // Several-rocket hopping (decided 2026-12-10): fold the
+                    // frame into this rocket's own hop follow.  #106/#150:
+                    // only in the hop link mode at a modulation that may hop;
+                    // #390: at a modulation too slow for three slots, only the
+                    // focused rocket is followed.
+                    if (hopFollowEnabled() && hopFollowUse(slot))
+                    {
+                        bs_hop_follow::FrameIn in;
+                        in.next_ch_byte  = decoded.next_channel_idx;
+                        in.heard_ch      = rx_hop_ch;
+                        in.timed         = rx_timed;
+                        in.start_ms      = start_ms;
+                        in.now_ms        = millis();
+                        in.lead_extra_ms = rx_lead_slack;
+                        const bool drift = bs_hop_follow::onFrame(tr.hop, hopOrderBs(), in);
+                        if (decoded.next_channel_idx < LORA_NEXT_CH_HOP_OFFSCHEDULE)
+                            hop_last_rx_ms_ = millis();
+                        if (drift && (uint32_t)(millis() - hop_order_changed_ms_) > HOP_DRIFT_GRACE_MS)
+                        {
+                            // The rocket's order is not ours: the skip masks
+                            // drifted (a cmd-15 push missed it).  Keep
+                            // following what it announces, and re-push ours
+                            // (cooldown in serviceMaskDriftRepush).
+                            ESP_LOGW(TAG, "[HOP] rid=%u heard on idx=%u names next=%u, "
+                                          "not the next in our order (mask drift)",
+                                     (unsigned)decoded.rocket_id, (unsigned)rx_hop_ch,
+                                     (unsigned)decoded.next_channel_idx);
+                            chset_drift_repush_pending = true;
+                        }
+                    }
+
+                    // #150 direction A evidence: hop mode on here, the rocket
+                    // in a hop state, announcing NO_HOP.  Legitimate briefly
+                    // (older firmware during rendezvous visits and scan
+                    // pauses), so it takes a run of this rocket's frames.
+                    if (!lora_hop_disabled && currentHopDwell() > 0 &&
+                        shouldHopInState(decoded.rocket_state))
+                    {
+                        if (decoded.next_channel_idx == LORA_NEXT_CH_NO_HOP)
+                        {
+                            if (tr.hop_mismatch < 255) tr.hop_mismatch++;
+                            if (tr.hop_mismatch >= HOP_MODE_RESYNC_STREAK)
+                                hop_mode_resync_pending = true;
+                        }
+                        else
+                        {
+                            tr.hop_mismatch = 0;
+                        }
+                    }
+
                     serviceTxSlotsOnFrame(slot, decoded.seq, frame_type == LORA_FRAME_FAST,
                                           rx_timed, start_ms, rx_chan_key, prev_seq, millis());
                 }
@@ -6818,6 +7070,9 @@ static void loop_bs()
                      (unsigned long)lora_size_mismatch_drops);
         }
     }
+
+    // Several-rocket hopping: the radio goes where the next frame is.
+    serviceHopRx();
 
     // ==========================================================================
     // SECTION: Log lifecycle timeouts and flush
@@ -7293,14 +7548,10 @@ static void loop_bs()
                     prefs.begin("lora", false);
                     prefs.putUChar("hopdis", lora_hop_disabled ? 1 : 0);
                     prefs.end();
-                    if (lora_hop_disabled && hop_active_)
-                    {
-                        // Drop hop tracking so the next radio service tick
-                        // returns us to lora_freq_mhz.
-                        hop_active_       = false;
-                        hop_needs_retune_ = true;
-                    }
-                    hop_mode_mismatch_streak_ = 0;  // fresh mode, fresh evidence
+                    // serviceHopRx drops every rocket's hop follow and, in
+                    // the fixed mode, returns the radio to lora_freq_mhz.
+                    hop_needs_retune_ = true;
+                    hopMismatchResetAll();          // fresh mode, fresh evidence
                 }
                 if (!new_disabled)
                 {
