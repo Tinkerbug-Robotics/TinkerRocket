@@ -119,6 +119,21 @@ public object Commands {
         frame(BleCommandId.SET_TX_SLOTS_BS) { bool(on) }
 
     /**
+     * cmd 85 (both devices) — the user's LoRa region override. `[code u8]`,
+     * 0 = Automatic. Desired-state. Callers pass a code from the region table
+     * (`LoraRegion.commandCode` in :core:session sanitises one).
+     */
+    public fun setLoraRegion(code: Int): ByteArray =
+        frame(BleCommandId.SET_LORA_REGION) { u8(code) }
+
+    /**
+     * cmd 86 (both devices) — the region the phone's location looks up to.
+     * `[code u8]`, 0 = unknown (a border cell goes as 0).
+     */
+    public fun setPhoneRegion(code: Int): ByteArray =
+        frame(BleCommandId.SET_PHONE_REGION) { u8(code) }
+
+    /**
      * cmd 73 — acknowledge the blind-window launch record (#1271). No payload:
      * the out computer clears only up to what it has actually reported, so the
      * app does not need to (and cannot) name a count — the flag is one bit.

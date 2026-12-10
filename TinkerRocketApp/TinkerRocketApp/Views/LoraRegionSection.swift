@@ -1,0 +1,127 @@
+//
+//  LoraRegionSection.swift
+//  TinkerRocketApp
+//
+//  Settings: the LoRa region in force on the connected board, where it came
+//  from, and the user's override (Automatic or one of the regions). Shown on
+//  the base station's settings and on a rocket's General tab. Android twin:
+//  SettingsScreen's LoraRegionSection. Words: LoraRegionText.
+//
+
+import SwiftUI
+import Combine
+
+/// A child view, so the board's live readback stays out of SettingsView's own
+/// sections (#361). Hidden until the board reports "lrg": firmware from
+/// before regions has nothing to show or set.
+struct LoraRegionSection: View {
+    @ObservedObject var device: BLEDevice
+    @EnvironmentObject var fleet: BLEFleet
+
+    var body: some View {
+        if let cfg = device.rocketConfig, let inUse = cfg.loraRegion {
+            Section(header: Text(LoraRegionText.sectionTitle),
+                    footer: Text(LoraRegionText.footer)) {
+                Picker(LoraRegionText.pickerLabel, selection: overrideBinding) {
+                    ForEach(LoraRegion.pickerCodes, id: \.self) { code in
+                        Text(LoraRegionText.optionName(code)).tag(code)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(!device.isConnected || inFlight)
+
+                row(LoraRegionText.rowInUse,
+                    LoraRegion.name(inUse) ?? LoraRegionText.noneInUse)
+                if let source = cfg.loraRegionSource {
+                    row(LoraRegionText.rowSetBy,
+                        LoraRegionText.sourceText(source, baseStation: device.isBaseStation))
+                }
+                if device.isBaseStation {
+                    row(LoraRegionText.rowRocketReports,
+                        cfg.loraRocketRegion.flatMap(LoraRegion.name) ?? LoraRegionText.noneInUse)
+                } else {
+                    row(LoraRegionText.rowRocketFix,
+                        cfg.loraRegionFix.map(LoraRegionText.cellText) ?? LoraRegionText.noFixYet)
+                }
+                row(LoraRegionText.rowThisPhone,
+                    device.phoneRegionCell.map(LoraRegionText.cellText) ?? LoraRegionText.noLocation)
+                if let duty = cfg.loraDutyPermille, duty > 0 {
+                    row(LoraRegionText.rowAirtime,
+                        LoraRegionText.airtimeText(usedMs: cfg.loraAirtimeUsedMs ?? 0, dutyPermille: duty))
+                }
+
+                if inUse == LoraRegion.none {
+                    Text(LoraRegionText.transmitterOff)
+                        .font(.caption).foregroundColor(.orange)
+                } else if !device.isBaseStation, let warn = aboveLimitWarning(cfg, region: inUse) {
+                    // The base station shows this under its TX power control;
+                    // a rocket's power is set from there, so here it only reads.
+                    Text(warn).font(.caption).foregroundColor(.orange)
+                }
+            }
+        }
+    }
+
+    private var inFlight: Bool {
+        !device.isBaseStation && device.telemetry.state == "INFLIGHT"
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value).foregroundColor(.secondary)
+        }
+    }
+
+    private func aboveLimitWarning(_ cfg: RocketConfig, region: UInt8) -> String? {
+        guard cfg.loraPowerAboveLimit == true, let limit = cfg.loraPowerLimitDbm,
+              let p = LoraRegion.profile(region) else { return nil }
+        return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: cfg.loraHopDisabled == false))
+    }
+
+    /// The override. A change goes to this board and, per the protocol, to the
+    /// other end too: a base station relays it to its rockets, and every other
+    /// connected board, a rocket on its own link included, gets it over BLE
+    /// (`BLEDevice.sendLoRaRegionOverride(_:first:others:)`).
+    private var overrideBinding: Binding<UInt8> {
+        Binding(
+            get: { device.rocketConfig?.loraRegionOverride ?? LoraRegion.none },
+            set: { code in
+                BLEDevice.sendLoRaRegionOverride(code, first: device, others: fleet.devices)
+            }
+        )
+    }
+}
+
+/// Feeds the phone's region to a connected board (cmd 86): on appear, on
+/// (re)connect, and on every location update. Sends only when the region
+/// changes; the lookup and the send live in `LocationManager.reportRegion`.
+struct PhoneRegionReport: ViewModifier {
+    let device: BLEDevice
+    let locationManager: LocationManager
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                locationManager.forgetRegionReport(for: device)
+                locationManager.requestOneFix()
+                locationManager.reportRegion(to: device)
+            }
+            .onReceive(locationManager.$userLocation) { _ in
+                locationManager.reportRegion(to: device)
+            }
+            .onReceive(device.$isConnected.removeDuplicates()) { connected in
+                guard connected else { return }
+                locationManager.forgetRegionReport(for: device)
+                locationManager.reportRegion(to: device)
+            }
+    }
+}
+
+extension View {
+    func phoneRegionReport(_ device: BLEDevice, _ locationManager: LocationManager) -> some View {
+        modifier(PhoneRegionReport(device: device, locationManager: locationManager))
+    }
+}

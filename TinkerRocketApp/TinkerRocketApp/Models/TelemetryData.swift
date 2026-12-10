@@ -385,6 +385,11 @@ struct TelemetryData: Codable {
     // "fine".  On a base-station link it updates every 3 s.  Degraded holds
     // "Ready to fly" to amber, never red (flightReadiness).
     var mount_state: Int?
+    /// The rocket's LoRa region ("lrg"), a LoraRegion code: on the rocket's
+    /// own telemetry, and on a base station's relay from the rocket's v7 slow
+    /// frames (every 3 s). Absent (nil) when 0: no region, or a rocket from
+    /// before regions.
+    var lora_region: Int?
     var mountHealth: SensorHealth {
         mount_state.flatMap(SensorHealth.init(rawValue:)) ?? .na
     }
@@ -788,6 +793,7 @@ struct TelemetryData: Codable {
         case gnss_imu_state = "gi"    // GNSS board IMU: SensorHealth value; BS link: every 3 s
         case gnss_imu_why = "gw"      // why "gi" is 2 or 3: FCS_GNSS_IMU_WHY_*; direct link only
         case mount_state = "mo"       // #1755: AUTO mounting confirmed on the pad lately; BS link: every 3 s
+        case lora_region = "lrg"      // the rocket's LoRa region code; BS link: every 3 s
         case source_rocket_id = "rid"
         case source_unit_name = "run"
         case duplicate_id = "dup"      // three rockets, one base station
@@ -897,6 +903,7 @@ struct TelemetryData: Codable {
         gnss_imu_state = flexInt(.gnss_imu_state)                    // absent stays nil = N/A
         gnss_imu_why = flexInt(.gnss_imu_why)                        // absent stays nil: the colour's own line
         mount_state = flexInt(.mount_state)                          // #1755: absent stays nil = N/A
+        lora_region = flexInt(.lora_region)                          // absent stays nil: none reported
         source_rocket_id = flexInt(.source_rocket_id)                // #571: rid is the demux key
         source_unit_name = try c.decodeIfPresent(String.self, forKey: .source_unit_name)
         duplicate_id = flexInt(.duplicate_id)

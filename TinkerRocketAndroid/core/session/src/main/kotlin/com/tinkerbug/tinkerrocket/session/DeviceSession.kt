@@ -648,6 +648,9 @@ public class DeviceSession(
             if (isBaseStation && focus != null) {
                 writeCommand(Commands.setFocusRocket(focus))
             }
+            // The phone's region, if a location update already noted one
+            // while the link was coming up (cmd 86 is not saved).
+            _phoneRegionCell.value?.let { reportPhoneRegion(it) }
         }
     }
 
@@ -685,6 +688,7 @@ public class DeviceSession(
      */
     private fun onDisconnect() {
         _isConnected.value = false
+        phoneRegionSent = null
         rssiJob?.cancel()
         rssiJob = null
         _connectedRssi.value = null
@@ -778,6 +782,8 @@ public class DeviceSession(
             is TelemetryCharMessage.ConfigPyro ->
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
             is TelemetryCharMessage.ConfigPyroLim ->
+                _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+            is TelemetryCharMessage.ConfigRegion ->
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
             // #915: a malformed frame leaves the group as it was — "not
             // reported" — rather than applying half of it as verified.
@@ -1646,6 +1652,60 @@ public class DeviceSession(
         return true
     }
 
+    // ── LoRa region (cmds 85 and 86) ────────────────────────────────────
+
+    private val _phoneRegionCell = MutableStateFlow<Int?>(null)
+
+    /**
+     * What the phone's own location looks up to in the region grid (0 = not
+     * in the table, 255 = border cell); null with no location yet. Shown in
+     * Settings. Never sent as is: cmd 86 carries a border cell as 0. iOS
+     * `BLEDevice.phoneRegionCell`.
+     */
+    public val phoneRegionCell: StateFlow<Int?> = _phoneRegionCell.asStateFlow()
+
+    /** The last code sent with cmd 86 on this connection; null = none yet. */
+    private var phoneRegionSent: Int? = null
+
+    /**
+     * The user's LoRa region override (cmd 85, `[code]`, 0 = Automatic). To a
+     * base station it goes to the base station itself FIRST and then, relayed
+     * with cmd 50, to every rocket on its network (rid 0xFF): a base station
+     * with no region transmits nothing, so it would drop a relay that came
+     * first. The region belongs to the site, so every rocket the base station
+     * hears shares it. To a rocket it goes straight. [LoraRegionOverride]
+     * also sends it to every other connected board. The rocket refuses it in flight; the next readback then
+     * corrects the local echo, which (like [sendLoraTxDisabled]) only edits an
+     * EXISTING readback. iOS `sendLoRaRegionOverride`.
+     */
+    public fun sendLoraRegionOverride(code: Int) {
+        val c = LoraRegion.commandCode(code)
+        val frame = Commands.setLoraRegion(c)
+        val relay = if (isBaseStation) Commands.relayToRocket(0xFF, frame) else null
+        sessionScope.launch {
+            writeCommand(frame)
+            if (relay != null) writeCommand(relay)
+            val cfg = _rocketConfig.value ?: return@launch
+            _rocketConfig.value = cfg.copy(loraRegionOverride = c)
+        }
+    }
+
+    /**
+     * The phone's region, looked up on the phone ([LoraRegion.lookup]): noted
+     * for Settings, and sent as cmd 86 when it differs from the last code sent
+     * on this connection. A border cell goes as 0 (unknown), so the board
+     * keeps what it has. Only the code leaves the phone. Safe to call on every
+     * location update. iOS `LocationManager.reportRegion(to:)`.
+     */
+    public fun reportPhoneRegion(cell: Int) {
+        if (_phoneRegionCell.value != cell) _phoneRegionCell.value = cell
+        if (!_isConnected.value) return
+        val code = LoraRegion.commandCode(if (cell == LoraRegion.BORDER) LoraRegion.NONE else cell)
+        if (phoneRegionSent == code) return
+        phoneRegionSent = code
+        sendCommandFrame(Commands.setPhoneRegion(code))
+    }
+
     /**
      * #624: change LoRa TX power (cmd 10), keeping frequency, bandwidth, SF
      * and CR exactly as the base station reports them.
@@ -1695,7 +1755,8 @@ public class DeviceSession(
         val sf = cfg.loraSF ?: return false
         val cr = cfg.loraCR ?: return false
         val pwr = cfg.loraTxPower ?: return false
-        if (!ScanChannelPick.fitsBand(freqMHz, bw)) return false
+        // With a region in force, its own bands (LoRa band by region); else 902–928 MHz.
+        if (!ScanChannelPick.fitsBand(freqMHz, bw, cfg.loraRegion ?: 0)) return false
         sendCommandFrame(Commands.loraConfig(freqMHz, bw, sf, cr, pwr))
         return true
     }

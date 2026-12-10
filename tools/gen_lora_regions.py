@@ -609,9 +609,9 @@ def emit_kotlin(profiles, meta, blob):
     o.append("// (LoraRegionTable.h), and the region grid (LoraRegionGrid.h). Logic: LoraRegion.kt.")
     o.append("package com.tinkerbug.tinkerrocket.session")
     o.append("")
-    o.append("data class LoraBandEdge(val loMHz: Double, val hiMHz: Double)")
+    o.append("public data class LoraBandEdge(val loMHz: Double, val hiMHz: Double)")
     o.append("")
-    o.append("data class LoraRegionProfile(")
+    o.append("public data class LoraRegionProfile(")
     for name, typ in (("code", "Int"), ("id", "String"), ("name", "String"), ("rendezvousMHz", "Double"),
                       ("rendezvousBwKHz", "Double"), ("fixedBands", "List<LoraBandEdge>"),
                       ("gridStartMHz", "Double"), ("gridStepMHz", "Double"), ("fixedLimitDbm", "Int"),
@@ -623,12 +623,12 @@ def emit_kotlin(profiles, meta, blob):
         o.append("    val %s: %s," % (name, typ))
     o.append(")")
     o.append("")
-    o.append("object LoraRegionTable {")
-    o.append("    const val ANTENNA_GAIN_DBI = %s" % _f(meta["gain"]))
-    o.append("    const val MODULE_MIN_DBM = %d" % meta["module_min"])
-    o.append("    const val MODULE_MAX_DBM = %d" % meta["module_max"])
+    o.append("public object LoraRegionTable {")
+    o.append("    public const val ANTENNA_GAIN_DBI: Double = %s" % _f(meta["gain"]))
+    o.append("    public const val MODULE_MIN_DBM: Int = %d" % meta["module_min"])
+    o.append("    public const val MODULE_MAX_DBM: Int = %d" % meta["module_max"])
     o.append("")
-    o.append("    val profiles: List<LoraRegionProfile> = listOf(")
+    o.append("    public val profiles: List<LoraRegionProfile> = listOf(")
     for p in profiles:
         o.append("        LoraRegionProfile(%d, \"%s\", \"%s\", %s, %s, %s, %s, %s, %d, %d, %d, %d, %d, %d, %d, %s, %d, %d, %d, %d, %s)," % (
             p["code"], p["id"], p["name"], _f(p["rendezvous_mhz"]), _f(p["rendezvous_bw_khz"]),

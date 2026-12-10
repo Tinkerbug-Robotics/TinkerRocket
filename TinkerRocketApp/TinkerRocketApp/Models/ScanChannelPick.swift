@@ -58,23 +58,36 @@ enum ScanChannelPick {
         return lo...hi
     }
 
-    /// Whether a channel centred here keeps its whole bandwidth in the band.
-    static func fitsBand(freqMHz: Float, bwKHz: Float) -> Bool {
+    /// Whether a channel centred here may be offered.
+    ///
+    /// With a LoRa region in force (`region`, the base station's "lrg"), the
+    /// region's own bands, bandwidth and channel grid decide
+    /// (`LoraRegion.channelAllowed`, the same rule the firmware runs). With no
+    /// region (0: firmware from before regions, or a base station that has
+    /// none yet) this keeps the 902–928 MHz rule it always had; a base station
+    /// with no region does not transmit, so a move it cannot make anyway is
+    /// the only thing that rule can offer.
+    static func fitsBand(freqMHz: Float, bwKHz: Float, region: UInt8 = 0) -> Bool {
+        if let p = LoraRegion.profile(region) {
+            return LoraRegion.channelAllowed(p, freqMHz: Double(freqMHz), bwKHz: Double(bwKHz))
+        }
         let f = Double(freqMHz)
         guard f.isFinite, let r = centerRange(bwKHz: bwKHz) else { return false }
         return f >= r.lowerBound - edgeToleranceMHz && f <= r.upperBound + edgeToleranceMHz
     }
 
     /// The scanned channels that may be picked, low to high.
-    static func choices(_ samples: [FrequencyScanSample], bwKHz: Float) -> [FrequencyScanSample] {
+    static func choices(_ samples: [FrequencyScanSample], bwKHz: Float,
+                        region: UInt8 = 0) -> [FrequencyScanSample] {
         samples
-            .filter { fitsBand(freqMHz: $0.freqMHz, bwKHz: bwKHz) }
+            .filter { fitsBand(freqMHz: $0.freqMHz, bwKHz: bwKHz, region: region) }
             .sorted { $0.freqMHz < $1.freqMHz }
     }
 
     /// The quietest channel on offer; on a tie, the lowest frequency.
-    static func recommended(_ samples: [FrequencyScanSample], bwKHz: Float) -> FrequencyScanSample? {
-        quietest(choices(samples, bwKHz: bwKHz))
+    static func recommended(_ samples: [FrequencyScanSample], bwKHz: Float,
+                            region: UInt8 = 0) -> FrequencyScanSample? {
+        quietest(choices(samples, bwKHz: bwKHz, region: region))
     }
 
     /// What the screen acts on: the user's pick while it is still on offer,
@@ -82,8 +95,9 @@ enum ScanChannelPick {
     /// change has taken off the list falls back rather than going stale.
     static func resolve(pickMHz: Float?,
                         samples: [FrequencyScanSample],
-                        bwKHz: Float) -> FrequencyScanSample? {
-        let offer = choices(samples, bwKHz: bwKHz)
+                        bwKHz: Float,
+                        region: UInt8 = 0) -> FrequencyScanSample? {
+        let offer = choices(samples, bwKHz: bwKHz, region: region)
         if let pick = pickMHz,
            let hit = offer.first(where: { sameChannel($0.freqMHz, pick) }) {
             return hit
@@ -147,12 +161,21 @@ enum ScanChannelPick {
     static let applyHelp =
         "Moves every tracked rocket and the base station to this channel. Rolls back if a rocket doesn't follow."
 
-    static func bandNote(bwKHz: Float) -> String {
-        "Only channels whose full \(bwText(bwKHz)) kHz bandwidth stays inside 902\u{2013}928 MHz are listed."
+    static func bandNote(bwKHz: Float, region: UInt8 = 0) -> String {
+        if let p = LoraRegion.profile(region) {
+            return LoraRegionText.scanBandNote(bwText: bwText(bwKHz), regionName: p.name)
+        }
+        return "Only channels whose full \(bwText(bwKHz)) kHz bandwidth stays inside 902\u{2013}928 MHz are listed."
     }
 
     static let noChoice =
         "No channel in this scan fits inside 902\u{2013}928 MHz at the current bandwidth. Scan 902\u{2013}928 MHz."
+
+    /// `noChoice`, or its region twin naming the region's bands.
+    static func noChoice(region: UInt8) -> String {
+        guard let p = LoraRegion.profile(region), let span = LoraRegion.fixedSpan(p) else { return noChoice }
+        return LoraRegionText.scanNoChoice(regionName: p.name, loMHz: span.lo, hiMHz: span.hi)
+    }
 
     /// "250", or "62.5" for a fractional bandwidth.
     private static func bwText(_ bwKHz: Float) -> String {

@@ -467,9 +467,12 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     // #150: hopping is readback truth; null (no readback) is not hopping.
     val hopping = config?.loraHopDisabled == false
     val bw = config?.loraBwKHz
-    val offer = if (!hopping && bw != null) ScanChannelPick.choices(samples, bw) else emptyList()
-    val recommended = if (!hopping && bw != null) ScanChannelPick.recommended(samples, bw) else null
-    val picked = if (!hopping && bw != null) ScanChannelPick.resolve(pickMHz, samples, bw) else null
+    // The base station's LoRa region ("lrg"); 0 = none or firmware from before
+    // regions, which keeps the 902–928 MHz rule.
+    val region = config?.loraRegion ?: 0
+    val offer = if (!hopping && bw != null) ScanChannelPick.choices(samples, bw, region) else emptyList()
+    val recommended = if (!hopping && bw != null) ScanChannelPick.recommended(samples, bw, region) else null
+    val picked = if (!hopping && bw != null) ScanChannelPick.resolve(pickMHz, samples, bw, region) else null
     fun isCurrent(s: FrequencyScanSample) = ScanChannelPick.sameChannel(s.freqMhz, config?.loraFreqMHz)
 
     Column(
@@ -569,8 +572,8 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                             (refusal ?: LoraApplyRefusal.CONFIG_MISSING).message, warn = true,
                         )
                         picked == null -> {
-                            ScanCaption(ScanChannelPick.NO_CHOICE, warn = true)
-                            ScanCaption(ScanChannelPick.bandNote(bw))
+                            ScanCaption(ScanChannelPick.noChoice(region), warn = true)
+                            ScanCaption(ScanChannelPick.bandNote(bw, region))
                         }
                         else -> {
                             ChannelPicker(
@@ -592,7 +595,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                                 isCurrent(picked) -> ScanCaption(ScanChannelPick.ALREADY_ON_CHANNEL)
                                 else -> ScanCaption(ScanChannelPick.APPLY_HELP)
                             }
-                            ScanCaption(ScanChannelPick.bandNote(bw))
+                            ScanCaption(ScanChannelPick.bandNote(bw, region))
                         }
                     }
                 }

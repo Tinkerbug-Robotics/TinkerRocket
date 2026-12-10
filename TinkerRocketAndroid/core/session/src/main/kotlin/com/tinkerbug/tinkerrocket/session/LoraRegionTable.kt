@@ -4,9 +4,9 @@
 // (LoraRegionTable.h), and the region grid (LoraRegionGrid.h). Logic: LoraRegion.kt.
 package com.tinkerbug.tinkerrocket.session
 
-data class LoraBandEdge(val loMHz: Double, val hiMHz: Double)
+public data class LoraBandEdge(val loMHz: Double, val hiMHz: Double)
 
-data class LoraRegionProfile(
+public data class LoraRegionProfile(
     val code: Int,
     val id: String,
     val name: String,
@@ -30,12 +30,12 @@ data class LoraRegionProfile(
     val verified: Boolean,
 )
 
-object LoraRegionTable {
-    const val ANTENNA_GAIN_DBI = 2.15
-    const val MODULE_MIN_DBM = -9
-    const val MODULE_MAX_DBM = 22
+public object LoraRegionTable {
+    public const val ANTENNA_GAIN_DBI: Double = 2.15
+    public const val MODULE_MIN_DBM: Int = -9
+    public const val MODULE_MAX_DBM: Int = 22
 
-    val profiles: List<LoraRegionProfile> = listOf(
+    public val profiles: List<LoraRegionProfile> = listOf(
         LoraRegionProfile(1, "US", "United States", 922.5, 250.0, listOf(LoraBandEdge(902.0, 928.0)), 0.0, 0.0, -4, -4, 0, 500, 0, 0, 0, listOf(LoraBandEdge(902.0, 928.0)), 50, 25, 30, 22, true),
         LoraRegionProfile(2, "CA", "Canada", 922.5, 250.0, listOf(LoraBandEdge(902.0, 928.0)), 0.0, 0.0, -4, -4, 0, 500, 0, 0, 0, listOf(LoraBandEdge(902.0, 928.0)), 50, 25, 30, 22, true),
         LoraRegionProfile(3, "MX", "Mexico", 922.5, 250.0, listOf(LoraBandEdge(902.0, 928.0)), 0.0, 0.0, -52, -9, 0, 500, 0, 0, 0, listOf(LoraBandEdge(902.0, 928.0)), 50, 25, 30, 22, true),

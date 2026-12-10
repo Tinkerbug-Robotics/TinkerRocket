@@ -606,6 +606,8 @@ struct ConnectedFleetView: View {
                 .onReceive(locationManager.$userLocation) { _ in
                     locationManager.reportFix(to: bs)
                 }
+                // The phone's LoRa region (cmd 86), looked up on the phone.
+                .phoneRegionReport(bs, locationManager)
         }
 
         if let mismatch = FirmwareStamp.mismatchLine(
@@ -622,6 +624,9 @@ struct ConnectedFleetView: View {
                                     locationManager: locationManager,
                                     activeSheet: $activeSheet,
                                     collapsible: multi)
+                    // The phone's LoRa region (cmd 86) to a rocket on its own
+                    // link; only with location already allowed.
+                    .phoneRegionReport(direct, locationManager)
             } else if let bs = foregroundBS,
                       subject.key?.rocketID == bs.focusRocketID,
                       subject.relays.contains(where: { $0.baseStation === bs }) {
