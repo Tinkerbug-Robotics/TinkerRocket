@@ -134,11 +134,18 @@ static inline int8_t loraRegionDefaultTxDbm(const LoraRegionProfile* p, bool hop
 // Is tx_dbm above the region's limit for this mode? Also true where even the
 // module's lowest setting is above the limit (Mexico's and Argentina's fixed
 // channel), which is why this compares against the limit, not the default.
+// The region's power limit for this mode, as a conducted figure at the module
+// (2.15 dBi antenna assumed). May be below the module's lowest setting.
+static inline int8_t loraRegionLimitDbm(const LoraRegionProfile* p, bool hopping)
+{
+    if (p == nullptr) return LORA_REGION_MODULE_MIN_DBM;
+    return (hopping && p->n_hop_bands > 0) ? p->hop_limit_dbm : p->fixed_limit_dbm;
+}
+
 static inline bool loraRegionTxAboveLimit(const LoraRegionProfile* p, bool hopping, int8_t tx_dbm)
 {
     if (p == nullptr) return false;
-    const int8_t lim = (hopping && p->n_hop_bands > 0) ? p->hop_limit_dbm : p->fixed_limit_dbm;
-    return tx_dbm > lim;
+    return tx_dbm > loraRegionLimitDbm(p, hopping);
 }
 
 // ----------------------------------------------------------------------------
@@ -181,6 +188,41 @@ static inline bool loraRegionChannelAllowed(const LoraRegionProfile* p, float fr
         if (fabs(steps - near) * (double)p->grid_step_mhz > 0.001) return false;   // 1 kHz
     }
     return true;
+}
+
+// The longest single send a region allows (Japan 200 ms; Korea 4 s), against
+// a send's time on air. No region: nothing is allowed.
+static inline bool loraRegionSendTimeOk(const LoraRegionProfile* p, uint32_t toa_ms)
+{
+    if (p == nullptr) return false;
+    return p->max_send_ms == 0 || toa_ms <= p->max_send_ms;
+}
+
+// ----------------------------------------------------------------------------
+// The rendezvous presets a base station sweeps
+// ----------------------------------------------------------------------------
+// Every region's rendezvous channel and bandwidth, once each, in table order,
+// then the no-region channel (915.0 MHz / BW250), where a rocket from before
+// regions still is. A base station that hears no rocket listens on each in
+// turn (it never transmits there) and follows the region the rocket reports.
+struct LoraRendezvousPreset { float mhz; float bw_khz; };
+static constexpr uint8_t LORA_RENDEZVOUS_PRESETS_MAX = LORA_REGION_COUNT + 1;
+
+static inline uint8_t loraRendezvousPresets(LoraRendezvousPreset* out, uint8_t max)
+{
+    uint8_t n = 0;
+    auto add = [&](float mhz, float bw) {
+        for (uint8_t i = 0; i < n; i++)
+            if (out[i].mhz == mhz && out[i].bw_khz == bw) return;
+        if (n < max) out[n++] = LoraRendezvousPreset{mhz, bw};
+    };
+    for (uint8_t c = 1; c <= LORA_REGION_COUNT; c++)
+    {
+        const LoraRegionProfile* p = loraRegionProfile(c);
+        if (p) add(p->rendezvous_mhz, p->rendezvous_bw_khz);
+    }
+    add(LORA_NO_REGION_RX_MHZ, LORA_NO_REGION_RX_BW_KHZ);
+    return n;
 }
 
 // ----------------------------------------------------------------------------
@@ -236,8 +278,26 @@ static inline uint8_t loraRegionEffective(const LoraRegionLatch& l, LoraRegionSo
     return r;
 }
 
-// One good fix (the caller decides what is good: a 3D fix with a sane
-// accuracy). region is the grid lookup for it. Returns true when this fix
+// What counts as a good fix for the latch: a 3D fix (or GNSS + dead
+// reckoning), at least five satellites, a horizontal accuracy reported and no
+// worse than 50 m, and a position that is a position. Starting values, not
+// tuned: a region cell is about 11 km across, so 50 m is far tighter than the
+// lookup needs; the point is to refuse a receiver's first wild solutions.
+static constexpr uint8_t LORA_REGION_FIX_MIN_SATS   = 5;
+static constexpr float   LORA_REGION_FIX_MAX_HACC_M = 50.0f;
+static inline bool loraRegionFixIsGood(uint8_t fix_mode, uint8_t num_sats, float hacc_m,
+                                       double lat_deg, double lon_deg)
+{
+    if (fix_mode != 3 && fix_mode != 4) return false;
+    if (num_sats < LORA_REGION_FIX_MIN_SATS) return false;
+    if (!(hacc_m > 0.0f && hacc_m <= LORA_REGION_FIX_MAX_HACC_M)) return false;   // NaN fails
+    if (!(lat_deg >= -90.0 && lat_deg <= 90.0)) return false;
+    if (!(lon_deg >= -180.0 && lon_deg <= 180.0)) return false;
+    if (lat_deg == 0.0 && lon_deg == 0.0) return false;   // a receiver's "no position"
+    return true;
+}
+
+// One good fix (loraRegionFixIsGood). region is the grid lookup for it. Returns true when this fix
 // latched the session's region (the caller then saves it if it changed).
 //
 // Nothing changes in flight: the caller passes in_flight and the fix is only
@@ -381,4 +441,21 @@ static inline bool loraAirtimeAllow(LoraAirtimeMeter& m, uint32_t now_ms, uint32
         *min_gap_ms = (uint32_t)(((uint64_t)toa_ms * 3600000ull) / pad_budget);
     }
     return used + toa_ms <= pad_budget;
+}
+
+// A rocket's telemetry on the pad, in a region with an hourly airtime limit:
+// the gap between its frames once the pad's share of the hour paces them
+// (loraAirtimeAllow's min_gap for a FAST frame, with the same flight reserve
+// the rocket keeps).  fast_ms / slow_ms are the two frames' time on air at
+// the modulation in use, rate_hz the telemetry rate.  No limit: 0.  The base
+// station uses it to tell a quiet pad from a lost rocket.
+static inline uint32_t loraRegionPadGapMs(const LoraRegionProfile* p, uint32_t fast_ms,
+                                          uint32_t slow_ms, uint32_t rate_hz)
+{
+    if (p == nullptr || p->duty_permille == 0) return 0;
+    const uint32_t budget  = (uint32_t)p->duty_permille * 3600u;
+    const uint32_t per_s   = (5u * fast_ms + slow_ms) * rate_hz / 6u;
+    const uint32_t reserve = loraAirtimeFlightReserveMs(budget, per_s);
+    if (budget <= reserve) return 0;
+    return (uint32_t)(((uint64_t)fast_ms * 3600000ull) / (budget - reserve));
 }

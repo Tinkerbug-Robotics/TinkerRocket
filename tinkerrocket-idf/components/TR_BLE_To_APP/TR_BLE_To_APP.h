@@ -83,6 +83,10 @@ public:
         // or no recent report (not emitted), 1 confirmed in the last 30 s,
         // 2 not (the apps hold "Ready to fly" to amber).
         uint8_t mount = 0;
+        // LoRa region (LoraRegion.h code) the rocket transmits under: the
+        // rocket's own on a direct link, the v7 SLOW frame's on a relayed one.
+        // 0 = none, or a rocket from before v7 (not emitted).
+        uint8_t lora_region = 0;
         // #1553: the pyro fault-current trip. Trips this boot ("pft"; 0 = none,
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the

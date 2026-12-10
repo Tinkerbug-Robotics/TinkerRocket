@@ -271,7 +271,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-65 commands.
+67 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -339,6 +339,8 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 81 |  | GNSS antenna offset: [known:1][x_mm:2][y_mm:2][z_mm:2], LE — the antenna's phase centre from the FC's IMU in… |
 | 83 |  | The gnss-sdr-dev board's IMU on its flight board: save, clear or restart its mounting, or ask for its report… |
 | 84 |  | The broadcast ionosphere on its own: [iono i8 x8][gps_day u16 LE], laid out as command 75 carries it. The app… |
+| 85 | `LORA_CMD_SET_REGION` | LoRa region override: [code], 0 = Automatic. Works with the FC rail off: it is NVS, and the radio takes it… |
+| 86 | `BLE_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no
@@ -347,7 +349,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Base Station
 
-22 commands.
+24 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -373,6 +375,8 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 50 | `BLE_BS_CMD_RELAY_TO_ROCKET` | Relay command to a specific rocket via LoRa uplink Payload: [target_rid:1][inner_cmd:1][inner_payload:0..33… |
 | 60 | `BLE_BS_CMD_FREQ_SCAN` | Frequency scan (base-station radio, pre-launch collision avoidance). Payload: [start_mhz f32][stop_mhz… |
 | 82 | `BLE_BS_CMD_SET_TX_SLOTS` | Three-rocket support: transmit slots on/off. Payload [on]: 1 = the base station runs slots (default), 0 = it… |
+| 85 | `BLE_BS_CMD_SET_LORA_REGION` | LoRa region override for this base station: [code], 0 = Automatic. The app sends the rocket the same byte… |
+| 86 | `BLE_BS_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
 
 ## Telemetry flags
 
@@ -435,6 +439,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_CMD_HOP_PAUSE` | `0x10` (16) | uplink cmd: park on lora_freq_mhz for N ms (#90) |
 | `LORA_CMD_RECONFIGURE` | `0x0A` (10) |  |
 | `LORA_CMD_SET_HOP_DISABLED` | `0x11` (17) | uplink cmd: 1 byte payload, 0=hopping enabled (default), 1=disabled (fixed-frequency mode for diagnostics,… |
+| `LORA_CMD_SET_REGION` | `0x55` (85) | uplink + rocket BLE cmd: [code], 0 = Automatic |
 | `LORA_CMD_SET_TX_DISABLED` | `0x44` (68) | uplink + rocket BLE cmd: 1 byte payload, 1 = "LoRa off" (mute every transmit, keep listening), 0 =… |
 | `LORA_CMD_TX_SLOT_ADJUST` | `0x52` (82) | uplink: [ref_seq u16][delta_ms i16]; delta INT16_MIN = release |
 | `LORA_FRAME_FAST` | `0x00` (0) |  |

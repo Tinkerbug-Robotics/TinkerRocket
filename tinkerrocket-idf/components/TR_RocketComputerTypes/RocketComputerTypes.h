@@ -263,9 +263,10 @@ static constexpr uint8_t LORA_NEXT_CH_HOP_OFFSCHEDULE = 0xFE;
 // (OC was on 926.5 MHz from a prior test, BS on 915), and neither side
 // knew where the other was so the BS uplink couldn't push corrections.
 //
-// Both projects' config.h re-export these as `LORA_RENDEZVOUS_*` so all
-// existing call sites keep working unchanged — the move just removes the
-// possibility of the two config.h files drifting apart in source.
+// Since LoRa regions (LoraRegion.h) the frequency, bandwidth and power come
+// from the region in force: call loraRendezvousMHz() / loraRendezvousBwKHz()
+// / loraRendezvousTxDbm().  The constants below are the no-region values
+// (915.0 MHz, where a rocket with no region listens); SF and CR stay fixed.
 //
 // Frequency, BW, SF, CR, and TX power must ALL match between BS and OC for
 // the radios to decode each other (LLCC68 demodulator parameters), so the
@@ -545,6 +546,16 @@ static constexpr size_t  LORA_UPLINK_MAX_PACKET   = 40;
 // whether the rocket is trackable.  See loraTxMuteChangeAllowed() for the
 // in-flight refusal rule.
 static constexpr uint8_t LORA_CMD_SET_TX_DISABLED  = 68;  // uplink + rocket BLE cmd: 1 byte payload, 1 = "LoRa off" (mute every transmit, keep listening), 0 = transmitting (default)
+// LoRa region (LoraRegion.h). The user's override: payload [code], 0 =
+// Automatic (the rocket's fix, else the phone's region, else the saved one),
+// 1-22 a profile. Like cmd 68, ONE number for two transports: the app sends it
+// straight to a rocket over BLE, and the base station relays the same byte as
+// an uplink. Refused in flight; NVS. Not a toggle.
+static constexpr uint8_t LORA_CMD_SET_REGION        = 85;  // uplink + rocket BLE cmd: [code], 0 = Automatic
+// The region the phone's own location looks up to: payload [code], 0 = none
+// (unknown, not in the table, or a border cell). RAM only; ignored in flight
+// and once the rocket's own fix has decided. Rocket BLE only.
+static constexpr uint8_t BLE_CMD_SET_PHONE_REGION   = 86;
 // Transmit slots (up to three rockets on one base station).  The BASE STATION
 // runs them: it times each rocket's frames on its own clock and tells each
 // rocket where to put its transmit grid, so slot k (0..2) starts k * 500/3 ms
@@ -614,6 +625,12 @@ static constexpr uint8_t BLE_BS_CMD_FREQ_SCAN         = 60;
 // in the config readback.  Not a toggle.  82 because 70-72 are the BLE OTA
 // commands handled inside TR_BLE_To_APP.cpp and 81 is taken on a branch.
 static constexpr uint8_t BLE_BS_CMD_SET_TX_SLOTS      = 82;
+// LoRa region (LoraRegion.h): the base station's own override [code], 0 =
+// Automatic (the region a rocket reports, else the phone's, else the saved
+// one); NVS. And the phone's region [code], RAM only. Same numbers and
+// payloads as the rocket's 85 / 86.
+static constexpr uint8_t BLE_BS_CMD_SET_LORA_REGION   = 85;
+static constexpr uint8_t BLE_BS_CMD_SET_PHONE_REGION  = 86;
 
 // Minimum SNR (dB) for an RX packet to be considered trustworthy at the
 // given spreading factor.  Bench-confirmed in #90 follow-up: a CRC-
@@ -3320,9 +3337,10 @@ static constexpr uint8_t IDENTITY_NVS_SCHEMA_VERSION = 1;
 //       base station from before it never reads them (the apps show N/A).
 //   v7: SLOW frame 24 B, appending `region` (the LoRa region the rocket
 //       transmits under, LoraRegion.h). The FAST frame is unchanged. A v7
-//       base station still reads v6 and v5 frames, but a rocket that sends
-//       no region never tells it which region to transmit under, so it
-//       stays receive-only for that rocket.
+//       base station still reads v6 and v5 frames; a rocket that sends no
+//       region never tells it which region it is in, so the base station
+//       keeps the region the user picked, the phone's, or its saved one
+//       (with none of those it only listens).
 static constexpr uint8_t LORA_PROTO_VERSION = 7;
 static constexpr uint8_t LORA_PROTO_VERSION_V6 = 6;   // still read: no region byte
 static constexpr uint8_t LORA_PROTO_VERSION_V5 = 5;   // still read: see v6 above

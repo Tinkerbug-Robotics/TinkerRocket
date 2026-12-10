@@ -75,9 +75,13 @@ def test_the_session_branch_takes_the_record_and_the_other_takes_rendezvous():
         for field, rtc in (("lora_freq_mhz", "freq_mhz"), ("lora_sf", "sf"), ("lora_bw_khz", "bw_khz"),
                            ("lora_cr", "cr"), ("lora_tx_power", "tx_dbm")):
             assert re.search(field + r" = lora_session_rtc\." + rtc + ";", session), (field, session)
-        for field, preset in (("lora_freq_mhz", "MHZ"), ("lora_sf", "SF"), ("lora_bw_khz", "BW_KHZ"),
-                              ("lora_cr", "CR"), ("lora_tx_power", "TX_DBM")):
-            assert re.search(field + r" = LORA_FACTORY_RENDEZVOUS_" + preset + ";", rendezvous), (field, rendezvous)
+        # The rendezvous is the LoRa region's (frequency, bandwidth, power), at
+        # the fleet's SF and CR; the region is loaded before the choice.
+        for field, preset in (("lora_freq_mhz", r"loraRendezvousMHz\(\)"), ("lora_sf", "LORA_FACTORY_RENDEZVOUS_SF"),
+                              ("lora_bw_khz", r"loraRendezvousBwKHz\(\)"), ("lora_cr", "LORA_FACTORY_RENDEZVOUS_CR"),
+                              ("lora_tx_power", r"loraRendezvousTxDbm\(\)")):
+            assert re.search(field + r" = " + preset + ";", rendezvous), (field, rendezvous)
+        assert body.index("loraRegionBootLoad();") < m.start(), "region loaded before the rendezvous choice"
 
 
 def test_both_flags_are_set_before_the_early_load():
@@ -107,7 +111,7 @@ def test_a_normal_boot_wipes_the_record_before_the_early_load():
 def test_the_record_is_usable_only_off_rendezvous():
     body = function_body(OC, "static inline bool loraSessionRtcUsable()")
     assert "lora_session_rtc.magic == kLoraSessionRtcMagic" in body
-    assert "lora_session_rtc.freq_mhz != LORA_FACTORY_RENDEZVOUS_MHZ" in body
+    assert "lora_session_rtc.freq_mhz != loraRendezvousMHz()" in body
 
 
 def test_init_peripherals_runs_after_setup():

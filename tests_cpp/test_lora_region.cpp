@@ -526,3 +526,80 @@ TEST(LoraRegionWire, SlowFrameCarriesTheRegion)
     EXPECT_EQ(loraTimeOnAirMs(24, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS),
               loraTimeOnAirMs(23, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS));
 }
+
+// What the latch counts as a fix: 3D (or GNSS + dead reckoning), five
+// satellites, an accuracy reported and within 50 m, and a real position.
+TEST(LoraRegionFix, OnlyAGoodFixCounts) {
+    EXPECT_TRUE(loraRegionFixIsGood(3, 9, 2.5f, 39.08, -76.98));
+    EXPECT_TRUE(loraRegionFixIsGood(4, 5, 50.0f, -33.9, 151.2));
+    EXPECT_FALSE(loraRegionFixIsGood(2, 9, 2.5f, 39.08, -76.98));    // 2D
+    EXPECT_FALSE(loraRegionFixIsGood(5, 9, 2.5f, 39.08, -76.98));    // time only
+    EXPECT_FALSE(loraRegionFixIsGood(3, 4, 2.5f, 39.08, -76.98));    // four satellites
+    EXPECT_FALSE(loraRegionFixIsGood(3, 9, 50.5f, 39.08, -76.98));   // too coarse
+    EXPECT_FALSE(loraRegionFixIsGood(3, 9, 0.0f, 39.08, -76.98));    // no accuracy reported
+    EXPECT_FALSE(loraRegionFixIsGood(3, 9, NAN, 39.08, -76.98));
+    EXPECT_FALSE(loraRegionFixIsGood(3, 9, 2.5f, NAN, -76.98));
+    EXPECT_FALSE(loraRegionFixIsGood(3, 9, 2.5f, 91.0, 0.5));
+    EXPECT_FALSE(loraRegionFixIsGood(3, 9, 2.5f, 10.0, 180.5));
+    EXPECT_FALSE(loraRegionFixIsGood(3, 9, 2.5f, 0.0, 0.0));         // null island
+}
+
+// The base station's sweep list: the seven rendezvous channels the regions use,
+// once each, then the channel a rocket from before regions is on.
+TEST(LoraRendezvousPresets, SevenRegionChannelsAndTheOldOne) {
+    LoraRendezvousPreset ps[LORA_RENDEZVOUS_PRESETS_MAX];
+    const uint8_t n = loraRendezvousPresets(ps, LORA_RENDEZVOUS_PRESETS_MAX);
+    ASSERT_EQ(n, 8u);
+    std::set<std::pair<int, int>> got;
+    for (uint8_t i = 0; i < n; i++)
+        got.insert({(int)lround(ps[i].mhz * 1000.0), (int)lround(ps[i].bw_khz)});
+    const std::set<std::pair<int, int>> want = {
+        {922500, 250}, {919750, 250}, {916000, 125}, {869525, 250},
+        {868950, 250}, {868300, 250}, {866500, 125}, {915000, 250}};
+    EXPECT_EQ(got, want);
+    EXPECT_FLOAT_EQ(ps[n - 1].mhz, 915.0f);   // the no-region channel last
+    // A short buffer is never overrun.
+    LoraRendezvousPreset two[2];
+    EXPECT_EQ(loraRendezvousPresets(two, 2), 2u);
+}
+
+// Japan's longest single send is 200 ms and Korea's 4 s: at SF8/BW250 the 55 B
+// frame (~102 ms) fits both; SF10/BW125 (~600 ms) fits Korea only.
+TEST(LoraRegionSendTime, JapanAndKoreaCapASingleSend) {
+    const LoraRegionProfile* jp = loraRegionProfile(16);
+    const LoraRegionProfile* kr = loraRegionProfile(17);
+    const LoraRegionProfile* us = loraRegionProfile(1);
+    ASSERT_NE(jp, nullptr); ASSERT_NE(kr, nullptr); ASSERT_NE(us, nullptr);
+    const uint32_t fast_sf8  = loraTimeOnAirMs(SIZE_OF_LORA_FAST, 8, 250.0f, 5, 12);
+    const uint32_t fast_sf10 = loraTimeOnAirMs(SIZE_OF_LORA_FAST, 10, 125.0f, 5, 12);
+    EXPECT_TRUE(loraRegionSendTimeOk(jp, fast_sf8));
+    EXPECT_FALSE(loraRegionSendTimeOk(jp, fast_sf10));
+    EXPECT_TRUE(loraRegionSendTimeOk(kr, fast_sf10));
+    EXPECT_TRUE(loraRegionSendTimeOk(us, 5000));          // no cap
+    EXPECT_FALSE(loraRegionSendTimeOk(nullptr, 1));       // no region: nothing
+    EXPECT_EQ(jp->lbt_threshold_dbm, -80);
+    EXPECT_EQ(kr->lbt_threshold_dbm, -65);
+    EXPECT_EQ(us->lbt_threshold_dbm, 0);
+}
+
+// The pad's frame gap the base station allows for before it calls a rocket
+// lost: none without a limit, about a second at 10 %, about 40 s at 1 %.
+TEST(LoraRegionPadGap, TenPercentAndOnePercent) {
+    const uint32_t fast = loraTimeOnAirMs(SIZE_OF_LORA_FAST, 8, 250.0f, 5, 12);
+    const uint32_t slow = loraTimeOnAirMs(SIZE_OF_LORA_SLOW, 8, 250.0f, 5, 12);
+    LoraRegionProfile p = *loraRegionProfile(1);   // US: no limit
+    EXPECT_EQ(loraRegionPadGapMs(&p, fast, slow, 2), 0u);
+    p.duty_permille = 100;                         // 10 %
+    const uint32_t g10 = loraRegionPadGapMs(&p, fast, slow, 2);
+    EXPECT_GT(g10, 500u);  EXPECT_LT(g10, 3000u);
+    p.duty_permille = 10;                          // 1 %
+    const uint32_t g1 = loraRegionPadGapMs(&p, fast, slow, 2);
+    EXPECT_GT(g1, 20000u); EXPECT_LT(g1, 80000u);
+    // It matches the meter's own pacing for the same frame and reserve.
+    LoraAirtimeMeter m; loraAirtimeConfigure(m, 10);
+    uint32_t gap = 0;
+    const uint32_t per_s = (5u * fast + slow) * 2u / 6u;
+    (void)loraAirtimeAllow(m, 1000, fast, false, loraAirtimeFlightReserveMs(m.budget_ms, per_s), &gap);
+    EXPECT_EQ(g1, gap);
+    EXPECT_EQ(loraRegionPadGapMs(nullptr, fast, slow, 2), 0u);
+}
