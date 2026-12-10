@@ -733,8 +733,10 @@ static inline bool rocketLikelyHopping(bool hop_active,
 // carrier does not have.  See docs/plans/150-fhss-reenable.md.
 static inline uint8_t loraFhssMinChannels(float bw_khz)
 {
-    // The region's figures (US/Canada/Mexico 50/25, Brazil 35, Argentina 25,
-    // Taiwan and Hong Kong 10); the US ones with no region.
+    // The region's figures (US/Canada/Mexico/Argentina 50/25, Brazil 35,
+    // Taiwan and Hong Kong 10); the US ones with no region.  Argentina's band
+    // (915-928 MHz) fits 35 channels at BW250, so it hops there only at BW125
+    // until BW250's 20 dB bandwidth is measured at 250 kHz or more.
     const LoraHopBands hb = loraActiveHopBands();
     return (bw_khz <= 250.0f) ? hb.min_channels : hb.min_channels_wide;
 }

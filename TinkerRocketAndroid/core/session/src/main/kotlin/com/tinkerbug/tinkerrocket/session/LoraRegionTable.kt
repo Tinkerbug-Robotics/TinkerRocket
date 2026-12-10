@@ -40,7 +40,7 @@ public object LoraRegionTable {
         LoraRegionProfile(2, "CA", "Canada", 922.5, 250.0, listOf(LoraBandEdge(902.0, 928.0)), 0.0, 0.0, -4, -4, 0, 500, 0, 0, 0, listOf(LoraBandEdge(902.0, 928.0)), 50, 25, 30, 22, true),
         LoraRegionProfile(3, "MX", "Mexico", 922.5, 250.0, listOf(LoraBandEdge(902.0, 928.0)), 0.0, 0.0, -52, -9, 0, 500, 0, 0, 0, listOf(LoraBandEdge(902.0, 928.0)), 50, 25, 30, 22, true),
         LoraRegionProfile(4, "BR", "Brazil", 922.5, 250.0, listOf(LoraBandEdge(902.0, 907.5), LoraBandEdge(915.0, 928.0)), 0.0, 0.0, -4, -4, 0, 500, 0, 0, 0, listOf(LoraBandEdge(902.0, 907.5), LoraBandEdge(915.0, 928.0)), 35, 35, 30, 22, true),
-        LoraRegionProfile(5, "AR", "Argentina", 922.5, 250.0, listOf(LoraBandEdge(915.0, 928.0)), 0.0, 0.0, -10, -9, 0, 500, 0, 0, 0, listOf(LoraBandEdge(915.0, 928.0)), 25, 25, 23, 22, true),
+        LoraRegionProfile(5, "AR", "Argentina", 922.5, 250.0, listOf(LoraBandEdge(915.0, 928.0)), 0.0, 0.0, -10, -9, 0, 500, 0, 0, 0, listOf(LoraBandEdge(915.0, 928.0)), 50, 25, 23, 22, true),
         LoraRegionProfile(6, "CL", "Chile", 922.5, 250.0, listOf(LoraBandEdge(913.0, 928.0)), 0.0, 0.0, 24, 22, 0, 500, 0, -80, 5, listOf(), 0, 0, 0, 0, true),
         LoraRegionProfile(7, "AU", "Australia", 922.5, 250.0, listOf(LoraBandEdge(915.0, 928.0)), 0.0, 0.0, 27, 22, 0, 500, 0, 0, 0, listOf(), 0, 0, 0, 0, true),
         LoraRegionProfile(8, "NZ", "New Zealand", 922.5, 250.0, listOf(LoraBandEdge(915.0, 928.0)), 0.0, 0.0, 27, 22, 0, 500, 0, 0, 0, listOf(), 0, 0, 0, 0, true),

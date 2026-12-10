@@ -52,8 +52,8 @@ inline constexpr LoraRegionProfile kLoraRegionProfiles[LORA_REGION_COUNT] = {
     {3, "MX", "Mexico", 922.5f, 250.0f, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -52, -9, 0, 500, 0, 0, 0, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 30, 22, true},
     // Brazil: Anatel Ato 14.448/2017: item 20.1 (fixed); 10.2.5 (hopping, 1 W with 35+ channels)
     {4, "BR", "Brazil", 922.5f, 250.0f, 2, {{902.0f, 907.5f}, {915.0f, 928.0f}}, 0.0f, 0.0f, -4, -4, 0, 500, 0, 0, 0, 2, {{902.0f, 907.5f}, {915.0f, 928.0f}}, 35, 35, 30, 22, true},
-    // Argentina: Res. MM 581/2018 and Res. ENACOM 4653/2019 (hopping: 1 W with 50+ channels, 0.25 W with 25-49; dwell rule not read)
-    {5, "AR", "Argentina", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -10, -9, 0, 500, 0, 0, 0, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 25, 25, 23, 22, true},
+    // Argentina: Res. MM 581/2018 and Res. ENACOM 4653/2019; test norm ENACOM-Q2-63.03 V23.1 5.4.2 (1 W with 50+ hop channels, 0.25 W with 25-49), 5.4.4 (spacing >= 25 kHz and >= the 20 dB bandwidth), 5.4.5 (20 dB bandwidth >= 250 kHz: 25+ channels, 0.4 s per 10 s; below: 50+, 0.4 s per 20 s). Floor of 50 at 250 kHz and below, like the US, until the 20 dB bandwidth is measured
+    {5, "AR", "Argentina", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -10, -9, 0, 500, 0, 0, 0, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 23, 22, true},
     // Chile: Subtel Res. Ex. 1.985/2017 j.3 (915-928 MHz, 500 mW EIRP with a sharing technique; no LBT figures, -80 dBm / 5 ms chosen by me)
     {6, "CL", "Chile", 922.5f, 250.0f, 1, {{913.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 24, 22, 0, 500, 0, -80, 5, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
     // Australia: ACMA LIPD Class Licence 2025, Schedule 1 (915-928 MHz, 1 W EIRP)

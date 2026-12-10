@@ -467,9 +467,13 @@ TEST_F(ActiveRegion, HopTablesByRegion)
     EXPECT_EQ(loraFhssMinChannels(250.0f), 35);
     EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
 
-    loraSetActiveRegion(codeOf("AR"));                       // 915-928
+    loraSetActiveRegion(codeOf("AR"));                       // 915-928, 50+ at BW <= 250
     EXPECT_EQ(loraChannelCount(250.0f), 35);
-    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+    EXPECT_EQ(loraFhssMinChannels(250.0f), 50);
+    EXPECT_EQ(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);   // 35 < 50: no hopping
+    EXPECT_EQ(loraChannelCount(125.0f), 69);
+    EXPECT_GT(loraHopDwellForLink(8, 125.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+    EXPECT_EQ(loraFhssMinChannels(500.0f), 25);
 
     loraSetActiveRegion(codeOf("TW"));                       // 920-925, 10+ channels
     EXPECT_EQ(loraChannelCount(250.0f), 13);

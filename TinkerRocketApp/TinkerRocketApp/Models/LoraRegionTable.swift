@@ -64,7 +64,7 @@ enum LoraRegionTable {
                           fixedBands: [LoraBandEdge(loMHz: 915.0, hiMHz: 928.0)], gridStartMHz: 0.0, gridStepMHz: 0.0,
                           fixedLimitDbm: -10, fixedDefaultDbm: -9, dutyPermille: 0, maxBwKHz: 500, maxSendMs: 0,
                           lbtThresholdDbm: 0, lbtSenseMs: 0, hopBands: [LoraBandEdge(loMHz: 915.0, hiMHz: 928.0)],
-                          hopMinChannels: 25, hopMinChannelsWide: 25, hopLimitDbm: 23, hopDefaultDbm: 22, verified: true),
+                          hopMinChannels: 50, hopMinChannelsWide: 25, hopLimitDbm: 23, hopDefaultDbm: 22, verified: true),
         LoraRegionProfile(code: 6, id: "CL", name: "Chile", rendezvousMHz: 922.5, rendezvousBwKHz: 250.0,
                           fixedBands: [LoraBandEdge(loMHz: 913.0, hiMHz: 928.0)], gridStartMHz: 0.0, gridStepMHz: 0.0,
                           fixedLimitDbm: 24, fixedDefaultDbm: 22, dutyPermille: 0, maxBwKHz: 500, maxSendMs: 0,
