@@ -67,6 +67,7 @@ public:
 
     float currentFrequencyMHz() const override { return cfg_freq_mhz_; }
     uint8_t currentSpreadingFactor() const override { return cfg_sf_; }
+    int8_t requestedTxPowerDbm() const override { return asked_tx_power_; }
     bool isInRxMode() const override;
 
     // No DIO1 on this side of the link; the watchdog slot instead clears a
@@ -160,6 +161,9 @@ private:
     float cfg_bw_khz_ = 125.0f;
     uint8_t cfg_cr_ = 7;
     int8_t cfg_tx_power_ = 20;
+    // The power the host last asked for; cfg_tx_power_ is what the modem
+    // runs after the cap at identity_.max_tx_power_dbm.
+    int8_t asked_tx_power_ = 20;
 
     // RX queue: LoRa airtime paces arrivals (~10 Hz), the OC polls every
     // loop iteration — 4 slots is generous.

@@ -153,3 +153,81 @@ def test_an_unknown_chip_id_is_reported_not_guessed(tmp_path):
     info = image_info.parse(make_image(tmp_path, chip_id=0x00FE))
     assert info["chip"] == "chip 0x00FE"
     assert info["chip_id"] == 0x00FE
+
+
+# ── Bundles: a rocket's two images listed as a pair ──────────────────────────
+# docs/plans/rocket-firmware-bundle.md. The pair table is bundles.json.
+
+PAIRS = image_info.load_pairs(TOOL.parent / "bundles.json")
+
+
+def _pair_images(tmp_path, oc_version="abc12345-v9+20261211-1000",
+                 fc_version="abc12345-v9+20261211-1001"):
+    oc = make_image(tmp_path, "oc.bin", project="out_computer", version=oc_version)
+    fc = make_image(tmp_path, "fc.bin", project="flight_computer",
+                    version=fc_version, chip_id=0x0012)
+    return [str(oc), str(fc)]
+
+
+def test_the_pair_table_lists_every_rocket_board():
+    by_board = {p["board"]: p for p in PAIRS}
+    assert set(by_board) == {"v9", "v10", "v11", "m2", "m3"}
+    # The two boards that fly another board's flight computer image.
+    assert by_board["v11"]["fc_board"] == "v10"
+    assert by_board["m3"]["fc_board"] == "m2"
+
+
+def test_a_release_pair_is_listed_by_file(tmp_path):
+    m = image_info.manifest("fw-v1.4.0", _pair_images(tmp_path), PAIRS)
+    assert m["manifest_version"] == 1, "an extra key, not a new version"
+    assert m["bundles"] == [{"product": "tinker-mantis", "board": "v9",
+                             "oc": "oc.bin", "fc": "fc.bin"}]
+
+
+def test_without_a_pair_table_the_manifest_is_unchanged(tmp_path):
+    assert "bundles" not in image_info.manifest("fw-v1.4.0", _pair_images(tmp_path))
+
+
+def test_a_v11_pairs_with_the_v10_flight_computer_image(tmp_path):
+    m = image_info.manifest("fw-v1.4.0", _pair_images(
+        tmp_path, "abc12345-v11+1", "abc12345-v10+2"), PAIRS)
+    assert [(b["board"], b["fc"]) for b in m["bundles"]] == [("v11", "fc.bin")]
+
+
+def test_a_flight_computer_image_alone_makes_no_pair(tmp_path):
+    fc = make_image(tmp_path, "fc.bin", project="flight_computer",
+                    version="abc12345-v10+1", chip_id=0x0012)
+    assert image_info.manifest("fw-v1.4.0", [str(fc)], PAIRS)["bundles"] == []
+
+
+def test_an_out_computer_image_without_its_flight_computer_is_refused(tmp_path):
+    oc = make_image(tmp_path, "oc.bin", project="out_computer", version="abc12345-v9+1")
+    with pytest.raises(image_info.BundleError, match="no flight_computer image"):
+        image_info.manifest("fw-v1.4.0", [str(oc)], PAIRS)
+
+
+def test_a_pair_from_two_commits_is_refused(tmp_path):
+    with pytest.raises(image_info.BundleError, match="different commits"):
+        image_info.manifest("fw-v1.4.0", _pair_images(
+            tmp_path, "abc12345-v9+1", "def67890-v9+1"), PAIRS)
+
+
+def test_the_commit_is_the_text_before_the_first_dash_or_plus():
+    assert image_info.commit_of("eb631a18-dirty-v10+20261209-1141") == "eb631a18"
+    assert image_info.commit_of("eb631a18+20261209-1141") == "eb631a18"
+    assert image_info.commit_of("eb631a18") == "eb631a18"
+
+
+def test_cli_writes_bundles_and_fails_on_a_bad_pair(tmp_path):
+    ok = subprocess.run(
+        [sys.executable, str(TOOL), "--manifest", "fw-v9.9.9",
+         "--bundles", str(TOOL.parent / "bundles.json"), *_pair_images(tmp_path)],
+        capture_output=True, text=True, check=True)
+    assert json.loads(ok.stdout)["bundles"][0]["board"] == "v9"
+    bad = subprocess.run(
+        [sys.executable, str(TOOL), "--manifest", "fw-v9.9.9",
+         "--bundles", str(TOOL.parent / "bundles.json"),
+         *_pair_images(tmp_path, "abc12345-v9+1", "def67890-v9+1")],
+        capture_output=True, text=True)
+    assert bad.returncode == 1
+    assert "different commits" in bad.stderr

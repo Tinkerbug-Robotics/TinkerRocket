@@ -830,6 +830,11 @@ public class DeviceSession(
                     fcBoardRev = msg.msg.fcBoardRev ?: cur.fcBoardRev,
                     ocBoardRev = msg.msg.ocBoardRev ?: cur.ocBoardRev,
                     fcGnss = if (gnss != null) gnss.ifEmpty { null } else cur.fcGnss,
+                    // Absent is "does not say", and replaces what an earlier
+                    // message said: the flight computer behind the relay may
+                    // have changed.
+                    ocImageConfirmed = msg.msg.ocImageConfirmed,
+                    fcImageConfirmed = msg.msg.fcImageConfirmed,
                 )
                 recordFlightComputerIdentity()
             }
@@ -1784,6 +1789,26 @@ public class DeviceSession(
     }
 
     /**
+     * The hopping power (cmd 18, decided 2026-12-11), to a base station only:
+     * it takes the pick and relays it to every rocket it hears. No
+     * transaction (power does not move the channel), so it works while
+     * hopping, unlike cmd 10. Both ends keep it in RAM: the next power-on is
+     * back at the region's maximum. iOS twin: `BLEDevice.autoApplyHopTxPower`.
+     *
+     * Refused, without sending, when [loraApplyRefusal] has a reason, and when
+     * the base station reports no "lhp" (firmware from before the command).
+     * The firmware also refuses it while a rocket flies; its readback then
+     * puts the old value back. Like [autoApplyTxPower]: no local echo, the
+     * base station's readback is the confirmation.
+     */
+    public fun autoApplyHopTxPower(txPowerDbm: Int): Boolean {
+        if (loraApplyRefusal() != null) return false
+        if (_rocketConfig.value?.loraHopTxPower == null) return false
+        sendCommandFrame(Commands.loraHopTxPower(txPowerDbm))
+        return true
+    }
+
+    /**
      * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
      * power exactly as the base station reports them. iOS twin:
      * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only
@@ -2527,6 +2552,16 @@ public data class DeviceIdentity(
     val ocBoardRev: String? = null,
     /** The GNSS receiver the FC found ("u-blox", "mosaic-G5"); null for none, or not said. */
     val fcGnss: String? = null,
+    /**
+     * Whether each computer's running image has confirmed itself
+     * ("fc_identity" "oc_ok" / "fc_ok"): false while it would still go back to
+     * its previous image at a restart; null when its firmware does not say.
+     * The out computer sets the flight computer's back to false when it boots
+     * a relayed image. A rocket update waits for these
+     * (docs/plans/rocket-firmware-bundle.md, Phase 3).
+     */
+    val ocImageConfirmed: Boolean? = null,
+    val fcImageConfirmed: Boolean? = null,
 )
 
 /**

@@ -33,7 +33,8 @@ struct FirmwareUpdateView: View {
     /// follows, until the operator left Settings and came back (2026-10-16).
     var body: some View {
         let live = fleet.liveDevice(for: device)
-        FirmwareUpdateContent(device: live, session: fleet.otaSession(for: live))
+        FirmwareUpdateContent(device: live, session: fleet.otaSession(for: live),
+                              rocket: fleet.rocketUpdateSession(for: live))
     }
 }
 
@@ -43,6 +44,16 @@ private struct FirmwareUpdateContent: View {
     /// the swap; only what is read off the device changes.
     @ObservedObject var device: BLEDevice
     @ObservedObject var session: OTASession
+    /// The whole-rocket update (docs/plans/rocket-firmware-bundle.md), built
+    /// on `session`: its transfers are this screen's OTA runs.
+    @ObservedObject var rocket: RocketUpdateSession
+    @StateObject private var pairPick = RocketUpdatePick()
+    /// The one file importer serves both sources: two files for the whole
+    /// rocket, one for a single computer.
+    @State private var pickingPair = false
+    /// "One computer at a time", folded away for a rocket: the whole-rocket
+    /// update is the one to use.
+    @State private var showSingle = false
     @State private var showingFilePicker = false
     @State private var pickedFileURL: URL?
     @State private var pickedFileSize: Int = 0
@@ -88,9 +99,13 @@ private struct FirmwareUpdateContent: View {
         .fileImporter(
             isPresented: $showingFilePicker,
             allowedContentTypes: [.data, UTType(filenameExtension: "bin") ?? .data],
-            allowsMultipleSelection: false
+            allowsMultipleSelection: pickingPair
         ) { result in
-            handleFileImport(result)
+            if pickingPair {
+                pairPick.load(result, device: device)
+            } else {
+                handleFileImport(result)
+            }
         }
     }
 
@@ -104,11 +119,11 @@ private struct FirmwareUpdateContent: View {
                 LabeledRow(label: "Firmware",
                            value: device.firmwareVersion.isEmpty ? "(not reported)" : device.firmwareVersion,
                            mono: true)
-                // FC firmware is relayed by the OC (#8 Phase 4). Show it when
-                // targeting the FC so the user can watch it flip after an update
-                // (or stay put on a rollback) — the OC's own version above never
-                // changes on an FC-only OTA.
-                if targetIsFC && !device.isBaseStation {
+                // FC firmware is relayed by the OC (#8 Phase 4). Shown for every
+                // rocket so the user can watch both flip during a whole-rocket
+                // update (or stay put on a rollback) — the OC's own version
+                // above never changes on an FC-only OTA.
+                if !device.isBaseStation {
                     LabeledRow(label: "FC firmware",
                                value: device.fcFirmwareVersion.isEmpty ? "(awaiting relay…)" : device.fcFirmwareVersion,
                                mono: true)
@@ -116,6 +131,29 @@ private struct FirmwareUpdateContent: View {
                 LabeledRow(label: "Connection", value: device.isConnected ? "Connected" : "Disconnected")
             }
 
+            if device.isBaseStation {
+                singleComputer
+            } else {
+                RocketUpdateSection(device: device, session: rocket, ota: session,
+                                    pick: pairPick,
+                                    choosePair: {
+                                        pickingPair = true
+                                        showingFilePicker = true
+                                    })
+                DisclosureGroup("One computer at a time", isExpanded: $showSingle) {
+                    VStack(alignment: .leading, spacing: 16) { singleComputer }
+                        .padding(.top, 8)
+                }
+                // A rocket run drives this screen's OTA session; a second
+                // flash started from here between its steps would break it.
+                .disabled(rocket.isRunning)
+            }
+        }
+    }
+
+    /// The single-computer update: pick one image, pick the computer, flash.
+    @ViewBuilder
+    private var singleComputer: some View {
             // ----- Picked-file summary -----
             GroupBox("Firmware image") {
                 if let url = pickedFileURL {
@@ -135,7 +173,7 @@ private struct FirmwareUpdateContent: View {
                 if let verdict = imageVerdict {
                     imageVerdictView(verdict)
                 }
-                Button(action: { showingFilePicker = true }) {
+                Button(action: { pickingPair = false; showingFilePicker = true }) {
                     HStack {
                         Image(systemName: "doc.badge.plus")
                         Text(pickedFileURL == nil ? "Choose .bin…" : "Choose a different file…")
@@ -172,7 +210,6 @@ private struct FirmwareUpdateContent: View {
             // ----- Action / status block -----
             statusBlock
                 .id(Self.statusAnchor)
-        }
     }
 
     // MARK: - Action / status
@@ -273,6 +310,15 @@ private struct FirmwareUpdateContent: View {
                     Text("Failed").font(.headline)
                 }
                 Text(reason).font(.subheadline).foregroundColor(.secondary)
+                // The retry below is off while the link is down, and the app
+                // never reconnects by itself: say why, or the greyed button
+                // reads as a broken app.
+                if let hint = OTAReconnectHint.forFailedUpdate(isConnected: device.isConnected) {
+                    Label(hint, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 flashButton
             }
         }

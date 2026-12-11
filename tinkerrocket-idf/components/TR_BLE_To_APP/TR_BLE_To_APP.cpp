@@ -173,6 +173,9 @@ TR_BLE_To_APP::TR_BLE_To_APP(const char* device_name)
       command_val_handle_(0),
       file_ops_val_handle_(0),
       file_transfer_val_handle_(0),
+      // 2026-12-11: erase this device's slot one sector at a time as chunks
+      // arrive, not all at once in OTA_BEGIN. See TR_OTA_Backend_esp::Erase.
+      ota_backend_(TR_OTA_Backend_esp::Erase::SectorAsWritten),
       ota_receiver_(ota_backend_)
 {
     // Copy initial name into the mutable buffer
@@ -2268,6 +2271,10 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     }
     if (data.netid_drops > 0) {
         addUint("nidd", data.netid_drops);
+        // The ID those frames carry, so the apps can say which network the
+        // base station hears (2026-12-11 bench: 153 vs 240, and the app could
+        // only say "mismatch"). Always sent with "nidd": 0 is a real ID.
+        addUint("nidh", data.netid_heard);
     }
     // #570: size-mismatch drops (mixed-flash SIZE_OF_LORA_DATA trap) — the
     // sibling of "nidd". Zero bytes on a healthy link.
@@ -2276,6 +2283,12 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     }
 
     // Base station
+    // A noise scan in progress: the seconds left, so the apps can say the
+    // base station is scanning and carries on after the scan. Absent
+    // otherwise.
+    if (data.bs_scan_s != 0) {
+        addUint("bscn", data.bs_scan_s);
+    }
     addFloat("bsoc", data.bs_soc, 1);
     addFloat("bvol", data.bs_voltage, 2);
     addFloat("bcur", data.bs_current, 0);
@@ -2495,12 +2508,21 @@ void TR_BLE_To_APP::handleOtaBegin(const uint8_t* data, size_t length)
     ota_last_writing_notify_ms_ = 0;
     ota_pending_restart_at_ms_ = 0;
 
-    // Raise the OTA-active flag BEFORE begin(): esp_ota_begin() erases the
-    // target partition (~1-2 s of blocking SPI flash work) and the main
-    // loop's BQ27Z746 I2C poll collides with it, logging spurious
-    // i2c_master_transmit_receive failures (#17). main.cpp gates updateBattery()
-    // on isOtaActive(), so the flag has to be up before the erase starts.
-    // The status callback clears it again if begin() fails.
+    // Raise the OTA-active flag BEFORE begin() and keep it up for the whole
+    // session: the target slot is erased one 4 KB sector at a time as the
+    // chunks arrive (TR_OTA_Backend_esp::Erase::SectorAsWritten), and the main
+    // loop's gauge I2C poll collides with those erases, logging spurious
+    // i2c_master_transmit_receive failures (#17). main.cpp gates its gauge poll
+    // on isOtaActive(). The status callback clears it if begin() fails.
+    //
+    // begin() itself erases nothing, so "ready" goes out at once. It used to
+    // erase the whole image range here, on this (the NimBLE host) task:
+    // 2026-12-11, V9 out computer, 985,216 B image, ~3.5 s of erase with the
+    // main loop stalled throughout, and the phone's link dropped with reason
+    // 520 (supervision timeout; the OC's fast link set asks for 2 s) in the
+    // millisecond the erase ended. The app saw "did not accept OTA_BEGIN
+    // within 5s". docs/plans/08-ota-firmware-update.md §2.7 has what was
+    // measured and what is assumed.
     ota_session_active_ = true;
     (void)ota_receiver_.begin(total_size, data + 5);  // status pushed via callback
 }

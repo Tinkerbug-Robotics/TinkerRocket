@@ -16,8 +16,8 @@ board states otherwise. Eight boards do, and each says why in its own notes:
 
 | board | foil | why |
 |---|---|---|
-| `tinker-beetle` | **80 µm** | its 24-ball WLCSP flash is AR 0.64 at 100 µm |
-| `tinker-base` | **80 µm** | the same 24-ball WLCSP flash, AR 0.64 at 100 µm |
+| `tinker-beetle` | **80 µm** | the L5 SAW `FL3`'s 0.20 × 0.25 mm lands, AR 0.56 at 100 µm (0.69 at 80 µm); both faces. The WLCSP flash left with V2 |
+| `tinker-base` | **80 µm** | `U24`'s (INA230) exposed-pad corner panes, AR 0.663 at 100 µm, on the floor (0.83 at 80 µm). The WLCSP flash left with V2 |
 | `tinker-mantis` | **80 µm** | its two 24-ball WLCSP boot flashes (U13, U16), AR 0.64 at 100 µm |
 | `lora-daughterboard` | **80 µm** | the same 24-ball WLCSP flash, AR 0.64 at 100 µm |
 | `gnss-sam10m8-18mm-hv` | **120 µm** | u-blox requirement (UBX-22020019 R02 §4.4.1), not an area-ratio limit |

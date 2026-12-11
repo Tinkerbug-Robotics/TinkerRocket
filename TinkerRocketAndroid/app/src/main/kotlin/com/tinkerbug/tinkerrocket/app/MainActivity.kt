@@ -85,6 +85,42 @@ class MainActivity : ComponentActivity() {
         refreshPermissionState()
     }
 
+    // A .trfw handed to the instance already on top (a sender's
+    // FLAG_ACTIVITY_SINGLE_TOP) arrives here rather than in onCreate.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveRocketPackage(intent)
+    }
+
+    /**
+     * Read a file another app hands over (the VIEW intent filters in the
+     * manifest) into the inbox, which says where it waits
+     * (docs/plans/rocket-firmware-bundle.md; iOS `RocketPackageOpening`).
+     * Read here, at once, while the grant to read it holds; nothing is
+     * flashed until the firmware screen checks it against a rocket.
+     *
+     * The activity keeps the standard launch mode: a file opened from Gmail,
+     * say, opens an instance in Gmail's task, over the same process-wide
+     * fleet and inbox. singleTask would bring this task forward instead, but
+     * would also clear whatever is stacked over it on every launch.
+     */
+    private fun receiveRocketPackage(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT &&
+            uri.scheme != android.content.ContentResolver.SCHEME_FILE
+        ) {
+            return
+        }
+        val container = (application as TinkerRocketApp).container
+        val context = applicationContext
+        container.fleetScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val name = displayName(context, uri)
+            container.rocketPackages.receive(name, readRocketPackageFile(context, uri))
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as TinkerRocketApp).container
@@ -103,15 +139,24 @@ class MainActivity : ComponentActivity() {
         // it survives the activity; the banner reads the StateFlow whenever.
         container.fleetScope.launch { container.updateChecker.checkThrottled() }
 
+        // A .trfw opened from another app. Once per delivery: a rotation
+        // re-runs onCreate with the same intent, which was already read.
+        if (savedInstanceState == null) receiveRocketPackage(intent)
+
         setContent {
             // Design-token theme (iOS reference values) — see app/theme/.
             TinkerRocketTheme {
                 val unitSystem by container.units.system.collectAsState()
+                val appNetworkId by container.networkStore.id.collectAsState()
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem provides unitSystem,
+                    com.tinkerbug.tinkerrocket.app.theme.LocalAppNetworkId provides appNetworkId,
                     LocalOfflineTileCache provides container.tileCache,   // #1092 item 1
                 ) {
                 Surface(Modifier.fillMaxSize().statusBarsPadding()) {
+                    // Where an opened .trfw waits, said over whatever screen is
+                    // up (iOS RocketPackageOpening's alert).
+                    RocketPackageNotice(container.rocketPackages)
                     // #1057: the scanner is not reachable until a network name
                     // exists. Without it the app sits on network ID 0 — the
                     // firmware's factory default AND the app's "unset"
@@ -294,6 +339,15 @@ class MainActivity : ComponentActivity() {
                             // would leave the screen driving a different rocket.
                             LaunchedEffect(activeDevice.deviceId) {
                                 if (activeDevice.deviceId != toolDeviceId) tool = null
+                                // A whole-rocket firmware update outlives the out
+                                // computer's restart, which unmounts this branch
+                                // (OtaProgressScreen stands in meanwhile); its
+                                // screen comes back with the device, the run
+                                // still going (docs/plans/rocket-firmware-bundle.md).
+                                if (container.rocketUpdateRunning(activeDevice.deviceId)) {
+                                    toolDeviceId = activeDevice.deviceId
+                                    tool = "ota"
+                                }
                             }
                             fun openTool(name: String?, deviceId: String = activeDevice.deviceId) {
                                 if (name != null && deviceId != activeDevice.deviceId) {
@@ -392,6 +446,9 @@ class MainActivity : ComponentActivity() {
                                             // #1650: a direct link's Test Pyro Channel.
                                             onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
+                                            // An unfinished whole-rocket update locks
+                                            // the flight computer's settings.
+                                            rocketUpdates = container.rocketUpdates,
                                         )
                                       }
                                     }

@@ -137,6 +137,12 @@ fun SettingsScreen(
      * "Drift Prediction"): the Guidance section's row.  Null leaves it out.
      */
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)? = null,
+    /**
+     * Whole-rocket updates started on this phone: an unfinished one locks the
+     * flight computer's settings ([SettingsAccess.FIRMWARE_UPDATING],
+     * docs/plans/rocket-firmware-bundle.md).  Null (the default) holds nothing.
+     */
+    rocketUpdates: com.tinkerbug.tinkerrocket.session.RocketUpdateStore? = null,
 ) {
     val boundId by syncer.boundSettingsId.collectAsState()
     val linkUp by (
@@ -155,6 +161,7 @@ fun SettingsScreen(
         onOpenMagCal = onOpenMagCal, onOpenGyroCal = onOpenGyroCal, onOpenPyroTest = onOpenPyroTest,
         settingsId = settingsId, offline = offline, onBack = onBack,
         onOpenReverseDriftCast = onOpenReverseDriftCast,
+        rocketUpdates = rocketUpdates,
     )
 }
 
@@ -176,6 +183,7 @@ private fun SettingsBody(
     offline: Boolean,
     onBack: (() -> Unit)?,
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)?,
+    rocketUpdates: com.tinkerbug.tinkerrocket.session.RocketUpdateStore?,
 ) {
     val profiles by store.profiles.collectAsState()
     val rockets by store.rockets.collectAsState()
@@ -303,6 +311,27 @@ private fun SettingsBody(
                 ?: kotlinx.coroutines.flow.flowOf(null)
         f
     }.collectAsState(initial = null)
+    // A whole-rocket firmware update running on this rocket, or left
+    // unfinished: the versions it is judged by and this phone's runs.
+    val firmwareIds: Triple<String, String, String> by remember(session) {
+        val f: kotlinx.coroutines.flow.Flow<Triple<String, String, String>> =
+            session?.identity
+                ?.map { Triple(it.unitId, it.firmwareVersion, it.fcFirmwareVersion) }
+                ?.distinctUntilChanged()
+                ?: kotlinx.coroutines.flow.flowOf(Triple("", "", ""))
+        f
+    }.collectAsState(initial = Triple("", "", ""))
+    val noUpdates = remember { com.tinkerbug.tinkerrocket.session.RocketUpdateStore(directory = null) }
+    val updateStore = rocketUpdates ?: noUpdates
+    val updateRecords by updateStore.records.collectAsState()
+    val updatesRunning by updateStore.running.collectAsState()
+    val firmwareUpdateHeld = firmwareIds.first.isNotEmpty() &&
+        com.tinkerbug.tinkerrocket.session.RocketUpdatePlan.holdsSettings(
+            pending = updateRecords[firmwareIds.first]?.target,
+            runActive = firmwareIds.first in updatesRunning,
+            runningOc = firmwareIds.second,
+            runningFc = firmwareIds.third,
+        )
     // The connected rocket's mosaic-G5 or PX100 is logging its detailed data,
     // and that is what holds the IMU at 4k.
     val gnssLogHoldsImuAt4k = connected && haveConfig && (fcGnss == "mosaic-G5" || fcGnss == "PX1105R") &&
@@ -393,6 +422,7 @@ private fun SettingsBody(
             pwrPinOn = powerOn,
             state = rocketState,
             bootStepReported = bootNotice.stepRaw != null,
+            firmwareUpdateHeld = firmwareUpdateHeld,
         )
 
         // Send all writes only the flight computer's settings.
@@ -543,16 +573,22 @@ private fun SettingsBody(
             // Base-station only on BOTH platforms, and not a style choice:
             // rocket-side firmware rejects cmd 17 outright, and cmd 10 is the
             // base station's transactional relay-and-verify path (#71).
-            LoraSections(session)
-            if (network != null && knownDevices != null) {
-                NetworkSection(session, network, knownDevices)
-            }
+            // The network ID rides inside, right after the region.
+            LoraSections(session, network, knownDevices)
 
             return@Column
         }
 
         if (!access.allowsFlightComputerSettings) {
-            if (access == SettingsAccess.ROCKET_OFF) {
+            if (access == SettingsAccess.FIRMWARE_UPDATING) {
+                // A whole-rocket update is running or unfinished: the two
+                // computers may disagree (iOS FirmwareUpdateHeldSection).
+                GateNotice(
+                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.TITLE,
+                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.EXPLANATION,
+                    warn = true,
+                )
+            } else if (access == SettingsAccess.ROCKET_OFF) {
                 GateNotice(
                     "Rocket is off",
                     "Most settings are on the flight computer, which is off. Power on the " +
@@ -571,10 +607,9 @@ private fun SettingsBody(
                     warn = halted,
                 )
             }
-            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
-            if (session != null && network != null && knownDevices != null) {
-                NetworkSection(session, network, knownDevices)
-            }
+            // The out computer's radio, region and network ID: none of them
+            // goes through the flight computer.
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
             if (onOpenFirmware != null) {
                 Section("Firmware") {
                     OutlinedButton(onClick = onOpenFirmware) { Text("Update firmware…") }
@@ -587,15 +622,12 @@ private fun SettingsBody(
             return@Column
         }
 
-        if (session != null) RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
-
         // #624: iOS carries the Network section on the rocket General tab as
         // well as in the base-station branch, and for the same reason on both:
         // a drifted network ID is noticed while connected and must be fixable
-        // there. Android's rocket branch is one scroll rather than tabs, so it
-        // sits where the General tab's content ends.
-        if (session != null && network != null && knownDevices != null) {
-            NetworkSection(session, network, knownDevices)
+        // there. RadioSection puts it right after the region, as iOS does.
+        if (session != null) {
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
         }
 
         // ── Calibration (#1629) ──────────────────────────────────────────
@@ -1581,6 +1613,8 @@ private fun RadioSection(
     haveConfig: Boolean,
     loraTxDisabled: Boolean?,
     inflight: Boolean,
+    network: AppNetworkStore? = null,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
 ) {
     Section("Radio") {
         ToggleRow(
@@ -1606,6 +1640,11 @@ private fun RadioSection(
     // The out computer's own setting, like the switch above, so it works with
     // the flight computer off.
     if (session != null) LoraRegionSection(session, inflight)
+    // The out computer's own network ID, beside the region: both decide
+    // whether the base station hears this rocket at all.
+    if (session != null && network != null && knownDevices != null) {
+        NetworkSection(session, network, knownDevices)
+    }
 }
 
 /**
@@ -1819,7 +1858,11 @@ private fun SummaryRow(label: String, value: String) {
  * think the app is broken, and here the fix is usually "switch the rocket on".
  */
 @Composable
-internal fun LoraSections(session: DeviceSession) {
+internal fun LoraSections(
+    session: DeviceSession,
+    network: AppNetworkStore? = null,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
+) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
     val rockets by session.remoteRockets.collectAsState()
@@ -1834,6 +1877,14 @@ internal fun LoraSections(session: DeviceSession) {
     // The region decides the band, the power limit and whether the
     // transmitter runs at all, so it comes first.
     LoraRegionSection(session)
+
+    // The network ID decides whether two boards hear each other at all, so it
+    // sits with the radio settings, not under them (2026-12-11: a rocket on
+    // 153 and a base station on 240, and the user found the fix only by
+    // scrolling past every LoRa section). iOS: SettingsView.loRaSections.
+    if (network != null && knownDevices != null) {
+        NetworkSection(session, network, knownDevices)
+    }
 
     // Local echo for the picker. The readback is the truth, but it lands a
     // beat after the write, so hydrating from it unconditionally would snap
@@ -1924,11 +1975,17 @@ internal fun LoraSections(session: DeviceSession) {
     }
 
     Section("LoRa TX Power") {
-        val reported = config?.loraTxPower
-        var power by remember(reported) { mutableStateOf(reported ?: 17) }
-        // Locked while hopping: cmd 10 carries the modulation, and the
-        // firmware refuses to retune mid-hop.
-        val locked = refusal != null || hopping
+        // The power of the link mode on screen (decided 2026-12-11): hopping,
+        // the hopping power ("lhp", cmd 18); Fixed Channel, "lpw" (cmd 10).
+        // Every readback carries both, so a tap on Link Mode shows that
+        // mode's power at once.
+        val reported = LoraRegion.reportedPowerDbm(config?.loraTxPower, config?.loraHopTxPower, hopping)
+        var power by remember(reported, hopping) { mutableStateOf(reported ?: 17) }
+        // While hopping a change goes as cmd 18, which works mid-hop. Base
+        // station firmware from before it reports no "lhp" and keeps power
+        // locked while hopping (cmd 10 is refused mid-hop and would snap back).
+        val hopPowerSupported = config?.loraHopTxPower != null
+        val locked = refusal != null || (hopping && !hopPowerSupported)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1957,16 +2014,18 @@ internal fun LoraSections(session: DeviceSession) {
         // live link is better served by seeing the value first and committing
         // it deliberately.
         TextButton(
-            onClick = { session.autoApplyTxPower(power) },
+            onClick = {
+                // Hopping: the hopping power (cmd 18). Fixed Channel: cmd 10,
+                // the base station's transaction.
+                if (hopping) session.autoApplyHopTxPower(power) else session.autoApplyTxPower(power)
+            },
             enabled = !locked && power != reported,
         ) { Text(if (power == reported) "Applied" else "Apply $power dBm") }
         Caption(
             when {
                 refusal != null -> refusal.message
-                hopping -> "Locked while hopping. Switch Link Mode to Fixed Channel first."
-                else ->
-                    "Sets transmit power on the base station and rocket. Rolls back if the " +
-                        "rocket can't be reached."
+                hopping && !hopPowerSupported -> LoraRegionText.POWER_HOPPING_NEEDS_UPDATE
+                else -> txPowerFooterText(config, hopping)
             }
         )
         // LoRa region: a warning, never a block. The user can still go above.
@@ -1981,9 +2040,31 @@ internal fun LoraSections(session: DeviceSession) {
 }
 
 /**
+ * Where the power starts, and for hopping what stays on one channel and where a
+ * change goes (decided 2026-12-11). iOS `SettingsView.txPowerFooterText`: the
+ * same words.
+ */
+private fun txPowerFooterText(
+    config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
+    hopping: Boolean,
+): String {
+    val lines = mutableListOf<String>()
+    if (!hopping) lines += LoraRegionText.POWER_FIXED
+    val p = config?.loraRegion?.let { LoraRegion.profile(it) }
+    val limit = p?.let { LoraRegion.limitDbm(it, hopping) }
+    if (p != null && limit != null) {
+        lines += LoraRegionText.powerStart(p.name, hopping, LoraRegion.startDbm(p, hopping), limit)
+        if (hopping) lines += LoraRegionText.powerHopping(LoraRegion.startDbm(p, hopping = false))
+    }
+    if (hopping) lines += LoraRegionText.POWER_HOP_CHANGE
+    return lines.joinToString(" ")
+}
+
+/**
  * The pick (or the power in use) against the region's limit for the link mode
- * in use; null with no region, or under the limit. iOS
- * `SettingsView.txPowerRegionWarning`.
+ * in use; null with no region, or under the limit. The device's own figures
+ * count only while it reports the mode on screen (a tap on Link Mode shows the
+ * other mode before the readback). iOS `SettingsView.txPowerRegionWarning`.
  */
 private fun txPowerRegionWarning(
     config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
@@ -1992,8 +2073,12 @@ private fun txPowerRegionWarning(
 ): String? {
     val cfg = config ?: return null
     val p = LoraRegion.profile(cfg.loraRegion ?: return null) ?: return null
-    val limit = cfg.loraPowerLimitDbm ?: LoraRegion.limitDbm(p, hopping) ?: return null
-    if (!LoraRegion.powerAboveLimit(pickDbm, cfg.loraTxPower, cfg.loraPowerAboveLimit, limit)) return null
+    val sameMode = cfg.loraHopDisabled?.let { it != hopping } ?: true
+    val limit = (if (sameMode) cfg.loraPowerLimitDbm else null)
+        ?: LoraRegion.limitDbm(p, hopping) ?: return null
+    val reported = LoraRegion.reportedPowerDbm(cfg.loraTxPower, cfg.loraHopTxPower, hopping)
+    val reportedAbove = if (sameMode) cfg.loraPowerAboveLimit else null
+    if (!LoraRegion.powerAboveLimit(pickDbm, reported, reportedAbove, limit)) return null
     return LoraRegionText.aboveLimit(p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping))
 }
 
@@ -2046,20 +2131,21 @@ internal fun NetworkSection(
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        // iOS shows the button, then the footer: the same order and words.
         if (mismatch) {
-            Text(
-                NetworkCopy.DEVICE_MISMATCH_WARNING,
-                style = MaterialTheme.typography.bodySmall,
-                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
-            )
             TextButton(
                 onClick = {
                     knownDevices.setNetworkId(appId, identity.unitId, session)
                 },
                 enabled = connected && identity.unitId.isNotEmpty(),
             ) { Text("Set device to \"$appName\" (ID $appId)") }
+            Text(
+                NetworkCopy.settingsFooter(mismatch = true),
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
         } else {
-            Caption(NetworkCopy.SAME_NETWORK_EXPLAINER)
+            Caption(NetworkCopy.settingsFooter(mismatch = false))
         }
     }
 }

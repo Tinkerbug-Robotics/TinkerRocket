@@ -177,6 +177,34 @@ class TelemetryDataTest {
         assertEquals(9, t4.sizeDrops)
     }
 
+    @Test
+    fun `nidh names the network the base station drops, beside nidd`() {
+        // 2026-12-11: a rocket on 153, the base station on 240. The base
+        // station now sends the ID of the last frame it dropped with the count.
+        val t = decodeOk("""{"st":"PRELAUNCH","nidd":37,"nidh":153}""")
+        assertEquals(37, t.netidDrops)
+        assertEquals(153, t.netidHeard)
+        // 0 is a real ID (a device with no network set), not "absent".
+        assertEquals(0, decodeOk("""{"st":"PRELAUNCH","nidd":2,"nidh":0}""").netidHeard)
+        // Older firmware: the count alone.
+        assertNull(decodeOk("""{"st":"PRELAUNCH","nidd":2}""").netidHeard)
+        // Lenient like nidd: an off-type value must not fail the whole frame.
+        assertEquals(153, decodeOk("""{"st":"PRELAUNCH","nidd":2,"nidh":"153"}""").netidHeard)
+        assertNull(decodeOk("""{"st":"PRELAUNCH","nidd":2,"nidh":"bogus"}""").netidHeard)
+    }
+
+    @Test
+    fun `bscn carries the seconds left in the base station's noise scan`() {
+        // 2026-12-11: the boot scan (or a requested one) sends the seconds
+        // left; absent when no scan runs. iOS: testJSONDecode_BaseScanSecondsLeft.
+        assertEquals(8, decodeOk("""{"st":"READY","bscn":8}""").bsScanS)
+        assertNull(decodeOk("""{"st":"READY"}""").bsScanS)
+        assertEquals(3, decodeOk("""{"st":"READY","bscn":"3"}""").bsScanS)
+        val bogus = decodeOk("""{"st":"READY","bscn":"bogus"}""")
+        assertNull(bogus.bsScanS)
+        assertEquals("READY", bogus.state)
+    }
+
     // ── Missing keys → defaults ───────────────────────────────────────────
 
     @Test

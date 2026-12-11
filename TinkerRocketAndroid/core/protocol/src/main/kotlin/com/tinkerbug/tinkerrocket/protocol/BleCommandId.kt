@@ -47,6 +47,7 @@ public object BleCommandId {
     public const val GROUND_TEST_START: Int = 15
     public const val GROUND_TEST_STOP: Int = 16
     public const val HOP_DISABLE_BS: Int = 17      // [bool] — BS only
+    public const val HOP_TX_POWER_BS: Int = 18     // [dbm i8] — BS only: the hopping power, relayed to its rockets
     public const val REQUEST_CONFIG: Int = 20
     public const val SENSOR_CAL_RUN: Int = 21      // on-pad gyro+high-g cal, ~12 s; PAD_CAL_RUN's fallback
     public const val GAIN_SCHED_ENABLE: Int = 22   // [bool]

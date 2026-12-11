@@ -1,0 +1,31 @@
+{
+  "_comment": [
+    "What each .trfw in rocket_package/ must read as, in both apps' package readers",
+    "(iOS RocketPackage.swift, Android RocketPackage.kt). The files are written by",
+    "rocket_package/make_fixtures.py from tinkerrocket-idf/tools/make_trfw.py.",
+    "A good file gives the bundle and both images. A bad one gives one of these errors:",
+    "not_package (not a zip, or cut short), compressed (an entry is not stored),",
+    "no_manifest (manifest.json absent or not a manifest the apps read),",
+    "not_one_bundle (the manifest lists no bundle, or more than one),",
+    "missing_image (the bundle names an image the archive does not hold),",
+    "damaged (an image's size or SHA-256 differs from the manifest)."
+  ],
+  "cases": [
+    {"file": "ok.trfw", "ok": {
+      "tag": "local-c0ffee12", "product": "tinker-mantis", "board": "v10",
+      "oc_version": "c0ffee12-v10+20261211-1200", "fc_version": "c0ffee12-v10+20261211-1201",
+      "oc_size": 1024, "fc_size": 1024}},
+    {"file": "v11.trfw", "ok": {
+      "tag": "local-c0ffee12", "product": "tinker-mantis", "board": "v11",
+      "oc_version": "c0ffee12-v11+20261211-1202", "fc_version": "c0ffee12-v10+20261211-1201",
+      "oc_size": 1024, "fc_size": 1024}},
+    {"file": "compressed.trfw", "error": "compressed"},
+    {"file": "not_a_zip.trfw", "error": "not_package"},
+    {"file": "truncated.trfw", "error": "not_package"},
+    {"file": "no_manifest.trfw", "error": "no_manifest"},
+    {"file": "no_bundle.trfw", "error": "not_one_bundle"},
+    {"file": "two_bundles.trfw", "error": "not_one_bundle"},
+    {"file": "missing_image.trfw", "error": "missing_image"},
+    {"file": "damaged.trfw", "error": "damaged"}
+  ]
+}

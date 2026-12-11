@@ -552,6 +552,18 @@ struct DashboardView: View {
                 syncer.detach()
             }
         }
+
+        // A whole-rocket firmware update holds every settings send while the
+        // two computers may disagree, and hands back once it has finished
+        // (docs/plans/rocket-firmware-bundle.md).
+        syncer.settingsHold = { rocket in
+            RocketUpdateStore.shared.holdsSettings(unitID: rocket.unitID,
+                                                   runningOC: rocket.firmwareVersion,
+                                                   runningFC: rocket.fcFirmwareVersion)
+        }
+        fleet.onRocketUpdateFinished = { [syncer] unit in
+            syncer.resumeAfterHold(unitID: unit)
+        }
     }
 }
 
@@ -844,7 +856,12 @@ struct ConnectedDashboardView: View {
             let showRocketViews = DashboardVisibility.showValueViews(dataStatus)
             let staleOpacity: Double = dataStatus == .stale ? 0.5 : 1.0
 
-            if device.isBaseStation, let padPacing {
+            // A base station scanning for noise hears no rocket until the
+            // scan ends: say so before any searching or stale banner.
+            if device.isBaseStation,
+               let scanDetail = BaseScanCopy.detail(secondsLeft: device.telemetry.bs_scan_s) {
+                BaseScanBanner(detail: scanDetail)
+            } else if device.isBaseStation, let padPacing {
                 PadPacingBanner(pacing: padPacing)
             } else if device.isBaseStation && dataStatus != .live {
                 TelemetryStatusBanner(status: dataStatus,
@@ -1072,6 +1089,7 @@ struct ConnectedDashboardView: View {
                 locationManager: locationManager,
                 rocketFix: device.lastValidRocketFix,
                 trackingHealthy: dataStatus == .live,
+                baseNetworkID: device.unitID.isEmpty ? 0 : Int(device.networkID),
                 directOrientationName: device.imuOrientationName,
                 directOrientationMode: device.imuOrientationMode,
                 directGnssReceiver: device.fcGnss,
@@ -1185,6 +1203,9 @@ struct RocketTelemetryCards: View {
     var locationManager: LocationManager? = nil
     var rocketFix: LastValidRocketFix? = nil
     var trackingHealthy: Bool = false
+    /// The relaying base station's own network ID, for the Signal card's
+    /// netid-drops line (0 = not read yet).
+    var baseNetworkID: Int = 0
     /// Board→rocket mounting orientation for a DIRECT link. On a BS link the
     /// orientation is relayed in flags2 (#390) and read off the telemetry
     /// instead, so callers only supply the direct-link values.
@@ -1227,7 +1248,8 @@ struct RocketTelemetryCards: View {
                     isBaseStation: isBaseStation,
                     locationManager: isBaseStation ? locationManager : nil,
                     rocketFix: isBaseStation ? rocketFix : nil,
-                    trackingHealthy: trackingHealthy
+                    trackingHealthy: trackingHealthy,
+                    baseNetworkID: baseNetworkID
                 )
 
                 if showBSOnlyBattery {
@@ -1436,7 +1458,12 @@ struct ConnectionStatusView: View {
 //   engaging = mode on, rocket in a hop state, schedule not followed yet —
 //              the handoff is in flight (normally 1-3 s; a missed bootstrap
 //              self-heals within ~60 s)
-//   active   = the BS is following the schedule
+//   active   = the BS is following the schedule and this rocket is in a
+//              hop state.  "hch" is the BS's own state: with two rockets it
+//              rides every relayed frame while the BS hops for either one,
+//              so a rocket still at READY on the session channel reads
+//              "armed", not "Frequency Hopping" (2026-12-11 bench: the V9 at
+//              READY carried hch while the BS followed the V10).
 enum HopBadge {
     case armed, engaging, active
 }
@@ -1444,9 +1471,8 @@ enum HopBadge {
 func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
               hopChannel: Int?, state: String) -> HopBadge? {
     guard isBaseStation, hopModeOn else { return nil }
-    if hopChannel != nil { return .active }
     switch state {
-    case "PRELAUNCH", "INFLIGHT", "LANDED": return .engaging
+    case "PRELAUNCH", "INFLIGHT", "LANDED": return hopChannel != nil ? .active : .engaging
     default: return .armed
     }
 }
@@ -1778,6 +1804,33 @@ struct PadPacingBanner: View {
                 Text(LoraPadPacing.bannerTitle(gapMs: pacing.gapMs)).font(.headline)
                 Text(LoraPadPacing.bannerDetail(ageMs: pacing.ageMs, gapMs: pacing.gapMs,
                                                 regionName: pacing.regionName))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.1))
+        .cornerRadius(10)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Banner shown while the base station runs a noise scan ("bscn"): it hears
+/// no rocket until the scan ends, then carries on.  Calm, not a warning.
+/// Words: `BaseScanCopy`.
+struct BaseScanBanner: View {
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "waveform.path.ecg")
+                .font(.title2)
+                .foregroundColor(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(BaseScanCopy.title).font(.headline)
+                Text(detail)
                     .font(.caption).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -3919,7 +3972,7 @@ struct TestingControlsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The rocket flies on synthetic sensors. With current firmware, pyro channels dry-fire and no charges are energized.")
+            Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
         }
     }
 
@@ -4000,7 +4053,13 @@ struct SignalStrengthView: View {
     /// #390: true while the BS is live-tracking its focused rocket — the
     /// netid-drops line renders as info instead of a warning then.
     var trackingHealthy: Bool = false
+    /// The base station's own network ID (0 before its identity readback),
+    /// for the netid-drops line.
+    var baseNetworkID: Int = 0
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+    /// The app's network (onboarding / My Devices): which side the netid-drops
+    /// line tells the user to move.
+    @AppStorage("networkID") private var appNetworkID: Int = 0
 
     var body: some View {
         VStack(spacing: 10) {
@@ -4100,17 +4159,22 @@ struct SignalStrengthView: View {
             // on its own network id at the same site), not a fault — render
             // as info. The loud warning stays for the diagnostic case the
             // counter exists for: drops while hearing NO rocket.
-            if isBaseStation, let drops = telemetry.netid_drops, drops > 0 {
-                if trackingHealthy {
-                    Label("Hearing \(drops) packets from other networks. Normal if another pair is nearby.",
-                          systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } else {
-                    Label("Network ID mismatch: \(drops) packets dropped. Check Settings ▸ Network.",
-                          systemImage: "exclamationmark.triangle.fill")
+            // Words: NetworkCopy.dropLine, which names the ID heard ("nidh")
+            // and which device to move.
+            if isBaseStation,
+               let line = NetworkCopy.dropLine(drops: telemetry.netid_drops,
+                                               heard: telemetry.netid_heard,
+                                               baseID: baseNetworkID,
+                                               appID: appNetworkID,
+                                               trackingHealthy: trackingHealthy) {
+                if line.warn {
+                    Label(line.text, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundColor(.orange)
+                } else {
+                    Label(line.text, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
 

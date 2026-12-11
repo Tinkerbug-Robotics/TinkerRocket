@@ -274,6 +274,20 @@ public data class TelemetryData(
     val hopChannel: Int? = null,              // "hch"
     val netidDrops: Int? = null,              // "nidd"
     /**
+     * "nidh": the network ID of the last frame the base station dropped, so
+     * the dashboard can name it (2026-12-11 bench: a rocket on 153, the base
+     * station on 240, and the app could only say "mismatch").  Sent beside
+     * "nidd" only; absent from older firmware.  0 is a real ID here.
+     */
+    val netidHeard: Int? = null,              // "nidh"
+    /**
+     * "bscn": seconds left in the base station's noise scan (its boot scan,
+     * or one asked for in Frequency Scan), rounded up.  The base station hears
+     * no rocket while it scans; the dashboard says so and that it carries on
+     * after the scan.  Absent when no scan runs.  iOS: `bs_scan_s`.
+     */
+    val bsScanS: Int? = null,                 // "bscn"
+    /**
      * "szd" — LoRa frames dropped because the rocket and this base station
      * disagree about the protocol (#570, #838 item 4).  Sibling of [netidDrops]
      * and populated with the same recency window, but a different fault: nidd
@@ -1006,6 +1020,8 @@ public data class TelemetryData(
             snr = strictFloat(json, "snr"),
             hopChannel = flexInt(json, "hch"),                          // #571
             netidDrops = flexInt(json, "nidd"),                         // #571
+            netidHeard = flexInt(json, "nidh"),
+            bsScanS = flexInt(json, "bscn"),
             sizeDrops = flexInt(json, "szd"),                           // #838 item 4
             bsSoc = strictFloat(json, "bsoc"),
             bsVoltage = strictFloat(json, "bvol"),

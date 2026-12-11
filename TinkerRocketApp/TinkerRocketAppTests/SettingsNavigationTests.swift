@@ -80,8 +80,9 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(fleet)
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
-        // Active Rocket, Link Mode, Transmit Slots, LoRa Frequency, LoRa TX
-        // Power, Network, then Firmware: Version, "Update firmware…", App build.
+        // Active Rocket, Network (after the region, hidden here with no "lrg"
+        // readback), Link Mode, Transmit Slots, LoRa Frequency, LoRa TX Power,
+        // then Firmware: Version, "Update firmware…", App build.
         try await open(row: IndexPath(item: 1, section: 6), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
@@ -120,8 +121,9 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(ActiveRocketSyncer()))
         // The General tab: the tab picker, the sync section, Rocket, Recovery, Calibration, IMU
         // Mounting, IMU Logging Rate, GNSS Logging, GNSS Antenna Offset, Radio,
+        // Network (after the region, hidden here with no "lrg" readback),
         // then Firmware: Version, "Update firmware…".
-        try await open(row: IndexPath(item: 1, section: 10), expecting: "Firmware update", in: root)
+        try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
         let rebuilt = LinkedDevice(link)
@@ -153,7 +155,8 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(fleet)
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
-        try await open(row: IndexPath(item: 1, section: 10), expecting: "Firmware update", in: root)
+        // The General tab, as above: Firmware follows Radio and Network.
+        try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
 
         feed(oc, railOn: true, state: "INITIALIZATION")
         await settle()

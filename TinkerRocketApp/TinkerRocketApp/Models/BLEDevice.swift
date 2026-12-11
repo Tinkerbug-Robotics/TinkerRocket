@@ -227,6 +227,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// so the pad shows which one it took. nil when the FC found none (it
     /// flies GNSS-absent) or its firmware does not say.
     @Published var fcGnss: String?
+    /// Whether each computer's running image has confirmed itself
+    /// ("fc_identity" / "oc_ok", "fc_ok"): false while it would still go back
+    /// to its previous image at a restart. nil when its firmware does not say.
+    /// The out computer sets the flight computer's back to false when it
+    /// boots a relayed image. A rocket update waits for these
+    /// (docs/plans/rocket-firmware-bundle.md, Phase 3).
+    @Published var ocImageConfirmed: Bool?
+    @Published var fcImageConfirmed: Bool?
 
     /// Latest OTA status frame from the device (#8 phase 2). Driven by
     /// ota_status JSON notifications on the file-ops characteristic.
@@ -422,6 +430,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// replaces this instance. Not @Published: it is set while a view body is
     /// being built.
     var peripheralLessOTASession: OTASession?
+    /// The same for the whole-rocket update driver
+    /// (`BLEFleet.rocketUpdateSession(for:)`).
+    var peripheralLessRocketUpdateSession: RocketUpdateSession?
 
     // Flight voice announcer, set by `BLEFleet.routeAnnouncer` on the
     // foreground base station only.  Typed as a protocol so dispatch tests
@@ -1008,6 +1019,34 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return true
     }
 
+    /// The hopping power (cmd 18, decided 2026-12-11), to a base station only:
+    /// it takes the pick and relays it to every rocket it hears. No
+    /// transaction (power does not move the channel), so it works while
+    /// hopping, unlike cmd 10. Both ends keep it in RAM: the next power-on is
+    /// back at the region's maximum. Refused like `autoApplyTxPower`, and when
+    /// the base station reports no "lhp" (firmware from before the command).
+    /// The firmware also refuses it while a rocket flies; its readback then
+    /// puts the old value back.
+    @discardableResult
+    func autoApplyHopTxPower(_ txPower: Int8) -> Bool {
+        if let refusal = autoApplyRefusalReason() {
+            print("[TXPWR] Hopping power refused: \(refusal.rawValue)")
+            return false
+        }
+        guard rocketConfig?.loraHopTxPower != nil else {
+            print("[TXPWR] Hopping power refused: base station firmware has no hopping power")
+            return false
+        }
+        sendRawCommand(18, payload: Data([UInt8(bitPattern: txPower)]))
+        if var cfg = rocketConfig {
+            cfg.loraHopTxPower = Int(txPower)
+            cfg.loraHopTxAuto = false
+            cfg.loraPowerAboveLimit = nil   // about the old power; the readback says
+            rocketConfig = cfg
+        }
+        return true
+    }
+
     func sendLoRaConfig(freqMHz: Float, bwKHz: Float, sf: UInt8, cr: UInt8, txPower: Int8) {
         var payload = Data()
         var freq = freqMHz
@@ -1065,7 +1104,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// slot while hopping, so slots only apply in fixed-frequency mode (at
     /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
     /// Settings sends it only to a base station that reports "lts".
-    static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp"]
+    static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp",
+                                 "lhp", "lhpa"]
 
     /// Whether a readback carries any LoRa region key at all.
     static func carriesLoraRegion(_ dict: [String: Any]) -> Bool {
@@ -1081,6 +1121,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraRegionFix = existing.loraRegionFix
         cfg.loraPowerLimitDbm = existing.loraPowerLimitDbm
         cfg.loraPowerAboveLimit = existing.loraPowerAboveLimit
+        cfg.loraHopTxPower = existing.loraHopTxPower
+        cfg.loraHopTxAuto = existing.loraHopTxAuto
         cfg.loraDutyPermille = existing.loraDutyPermille
         cfg.loraAirtimeUsedMs = existing.loraAirtimeUsedMs
         cfg.loraRocketRegion = existing.loraRocketRegion
@@ -1100,6 +1142,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraRegionFix = code("lrf")
         cfg.loraPowerLimitDbm = dict["lrl"] as? Int
         cfg.loraPowerAboveLimit = dict["lra"] as? Bool
+        // The hopping power rides with the region keys: in a base station's
+        // "config", and in a rocket's "config_region" (its "config" frame is
+        // near the notify limit). Outside the int8 range reads as not reported.
+        cfg.loraHopTxPower = (dict["lhp"] as? Int).flatMap { Int8(exactly: $0) }.map(Int.init)
+        cfg.loraHopTxAuto = dict["lhpa"] as? Bool
         cfg.loraDutyPermille = (dict["lrd"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         cfg.loraAirtimeUsedMs = (dict["lru"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         cfg.loraRocketRegion = code("lrr")
@@ -3260,6 +3307,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // The receiver the FC found: "" is none (GNSS-absent), so it
             // clears; an OC that predates the key leaves the value alone.
             if let gnss = dict["fc_gnss"] as? String { fcGnss = gnss.isEmpty ? nil : gnss }
+            // Absent is "does not say", and replaces what an earlier message
+            // said: the flight computer behind the relay may have changed.
+            ocImageConfirmed = (dict["oc_ok"] as? Int).map { $0 != 0 }
+            fcImageConfirmed = (dict["fc_ok"] as? Int).map { $0 != 0 }
             print("[CFG] FC identity: fc_fw=\(fcFirmwareVersion) "
                   + "fc_board=\(fcBoardRev ?? "unprovisioned") "
                   + "oc_board=\(ocBoardRev ?? "unprovisioned") "

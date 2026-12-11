@@ -95,8 +95,19 @@ inline bool revsMatch(const char* a, const char* b)
 /// and an unprovisioned board's "mosaic-G5" as "MOSAIC". Every OC that
 /// predates the field stops at that NUL and never looks further. Null or
 /// empty `gnss` writes exactly the two-field payload.
+///
+/// `ota_ok` (optional, '1' or '0') adds a fourth field, one character: whether
+/// the running image has confirmed itself. '1': no rollback is pending
+/// (cancelled, or never armed). '0': the image booted PENDING_VERIFY and has
+/// not confirmed, so the next reset boots the previous image. The apps wait
+/// for '1' after an update instead of a fixed time
+/// (docs/plans/rocket-firmware-bundle.md, Phase 3). The third field is
+/// written then even when empty ("<version>\0<rev>\0\0" "1"), so a reader
+/// of three fields still finds no receiver. Any other value writes no
+/// fourth field.
 inline size_t encodePayload(const char* version, const char* rev,
-                            char* out, size_t out_len, const char* gnss = nullptr)
+                            char* out, size_t out_len, const char* gnss = nullptr,
+                            char ota_ok = '\0')
 {
     if (out == nullptr || out_len == 0) return 0;
     size_t n = 0;
@@ -107,14 +118,47 @@ inline size_t encodePayload(const char* version, const char* rev,
     char norm[kMaxRev + 1];
     const size_t rn = normalizeRev(rev, norm, sizeof(norm));
     for (size_t i = 0; i < rn && n < out_len; ++i) out[n++] = norm[i];
-    if (gnss == nullptr || gnss[0] == '\0') return n;
-    // The whole third field or none of it: a cut name could read as another.
+    const bool ota = (ota_ok == '0' || ota_ok == '1');
     size_t gn = 0;
-    while (gnss[gn] != '\0') ++gn;
-    if (n + 1 + gn > out_len) return n;
+    if (gnss != nullptr)
+        while (gnss[gn] != '\0') ++gn;
+    // The whole third field or none of it: a cut name could read as another.
+    if (n + 1 + gn > out_len) gn = 0;
+    if (gn == 0 && !ota) return n;
+    if (n + 1 > out_len) return n;
     out[n++] = '\0';
     for (size_t i = 0; i < gn; ++i) out[n++] = gnss[i];
+    // The fourth field whole, or not at all.
+    if (!ota || n + 2 > out_len) return n;
+    out[n++] = '\0';
+    out[n++] = ota_ok;
     return n;
+}
+
+/// The fourth field of a received payload (see encodePayload).
+enum class OtaState : uint8_t
+{
+    Unknown = 0,    ///< no fourth field: an FC that predates it
+    Pending = 1,    ///< '0': the image has not confirmed itself
+    Confirmed = 2,  ///< '1': no rollback pending
+};
+
+inline OtaState decodeOtaState(const char* payload, size_t len)
+{
+    if (payload == nullptr) return OtaState::Unknown;
+    size_t i = 0;
+    for (int field = 0; field < 3; ++field)   // past the version, revision and receiver
+    {
+        while (i < len && payload[i] != '\0') ++i;
+        if (i >= len) return OtaState::Unknown;
+        ++i;
+    }
+    if (i >= len) return OtaState::Unknown;
+    // One character, then the end or NUL padding.
+    if (i + 1 < len && payload[i + 1] != '\0') return OtaState::Unknown;
+    if (payload[i] == '1') return OtaState::Confirmed;
+    if (payload[i] == '0') return OtaState::Pending;
+    return OtaState::Unknown;
 }
 
 /// The third field of a received payload (see encodePayload): the GNSS

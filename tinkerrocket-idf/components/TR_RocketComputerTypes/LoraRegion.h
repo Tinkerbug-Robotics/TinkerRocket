@@ -148,6 +148,45 @@ static inline bool loraRegionTxAboveLimit(const LoraRegionProfile* p, bool hoppi
     return tx_dbm > loraRegionLimitDbm(p, hopping);
 }
 
+// A power the user picked, as it arrives off the air (BLE or uplink cmd 18),
+// moved into the module's range. Above the region's limit stays allowed.
+static inline int8_t loraTxPickClamp(int8_t tx_dbm)
+{
+    if (tx_dbm < LORA_REGION_MODULE_MIN_DBM) return LORA_REGION_MODULE_MIN_DBM;
+    if (tx_dbm > LORA_REGION_MODULE_MAX_DBM) return LORA_REGION_MODULE_MAX_DBM;
+    return tx_dbm;
+}
+
+// The hopping power in force: the user's pick (cmd 18), or else the most the
+// region allows while hopping, clamped to the module (decided 2026-12-11:
+// "board should raise power to the max available"). A pick lives in RAM only:
+// every power-on, and every change of region, starts again at the maximum.
+static inline int8_t loraHopTxDbm(const LoraRegionProfile* p, bool picked, int8_t pick)
+{
+    return picked ? pick : loraRegionDefaultTxDbm(p, true);
+}
+
+// The power one frame goes out at, on either end (decided 2026-12-11).
+//   Fixed Channel (hop_mode false): fixed_dbm, the one-channel power. Every
+//     power-on starts it at the region's one-channel default; the user may
+//     set any power (cmd 10), above the limit too, and the apps warn.
+//   Hopping (hop_mode true), on a hop channel: hop_dbm (loraHopTxDbm).
+//   Hopping, on one channel (the session channel before hopping starts or
+//     while READY, the start-of-hopping frames, a scan pause, an uplink to a
+//     rocket that is not hopping): the lower of hop_dbm and the region's
+//     one-channel default, so the hopping power never reaches one channel.
+// hop_mode is the link mode in force: hopping picked, and the region and the
+// modulation allow it. Rendezvous visits keep the rendezvous power, outside
+// this rule.
+static inline int8_t loraFrameTxDbm(const LoraRegionProfile* p, bool hop_mode, bool on_hop_channel,
+                                    int8_t fixed_dbm, int8_t hop_dbm)
+{
+    if (!hop_mode) return fixed_dbm;
+    if (on_hop_channel) return hop_dbm;
+    const int8_t one_channel = loraRegionDefaultTxDbm(p, false);
+    return (hop_dbm < one_channel) ? hop_dbm : one_channel;
+}
+
 // ----------------------------------------------------------------------------
 // Fixed channels
 // ----------------------------------------------------------------------------

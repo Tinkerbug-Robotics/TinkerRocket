@@ -101,6 +101,14 @@ public object Commands {
         frame(BleCommandId.HOP_DISABLE_BS) { bool(disabled) }
 
     /**
+     * cmd 18 (BS only) — the hopping power, conducted dBm: `[dbm i8]`. The base
+     * station takes it and relays it to every rocket it hears; RAM only on
+     * both ends (the next power-on is back at the region's maximum).
+     */
+    public fun loraHopTxPower(txPowerDbm: Int): ByteArray =
+        frame(BleCommandId.HOP_TX_POWER_BS) { i8(txPowerDbm) }
+
+    /**
      * cmd 68 (rocket only) — "LoRa off": mute every LoRa transmit the rocket
      * makes (telemetry, name beacon, hop schedule) while leaving its receiver
      * up, so the base station can lift the mute over the air.  `[bool]`, 1 =

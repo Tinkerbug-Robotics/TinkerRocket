@@ -134,7 +134,16 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     private static let descentInterval: TimeInterval = 10.0       // seconds between descent callouts
     private static let burnoutMinSpeed: Float = 10.0              // ignore burnout below this speed (m/s)
 
-    private static let enabledKey = "voiceAnnouncementsEnabled"
+    static let enabledKey = "voiceAnnouncementsEnabled"
+    /// Voice is on until the user turns it off. A stored choice, on or
+    /// off, always wins; only a phone that never set it gets this.
+    static let enabledByDefault = true
+
+    /// The stored voice setting, or `enabledByDefault` when the user has
+    /// never set it. `bool(forKey:)` would read an unset key as off.
+    static func storedEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? enabledByDefault
+    }
 
     // MARK: - Init
 
@@ -163,7 +172,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         }
 
         if persistEnabled {
-            isEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+            isEnabled = Self.storedEnabled()
         }
         // Activating up-front is what makes the iPhone hardware volume
         // buttons control *media* volume instead of ringer volume — that's

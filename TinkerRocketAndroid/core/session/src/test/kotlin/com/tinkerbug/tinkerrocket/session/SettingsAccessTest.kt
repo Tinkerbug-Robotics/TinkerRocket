@@ -34,6 +34,7 @@ class SettingsAccessTest {
         SettingsAccess.FULL -> "full"
         SettingsAccess.ROCKET_OFF -> "rocketOff"
         SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING -> "flightComputerNotRunning"
+        SettingsAccess.FIRMWARE_UPDATING -> "firmwareUpdating"
     }
 
     @Test
@@ -51,6 +52,8 @@ class SettingsAccessTest {
                 pwrPinOn = b("railOn"),
                 state = o["state"]!!.jsonPrimitive.content,
                 bootStepReported = b("bootStep"),
+                // A case without "held" is one with no rocket update behind it.
+                firmwareUpdateHeld = o["held"]?.jsonPrimitive?.boolean ?: false,
             )
             assertEquals(o["expect"]!!.jsonPrimitive.content, fixtureName(got), name)
         }
@@ -65,6 +68,25 @@ class SettingsAccessTest {
         assertEquals(SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING, a)
         assertFalse(a.allowsFlightComputerSettings)
         assertTrue(a.allowsOutComputerSettings, "radio, network ID and firmware stay")
+    }
+
+    /**
+     * docs/plans/rocket-firmware-bundle.md: an unfinished whole-rocket update
+     * locks the flight computer's settings ahead of every other reason, and
+     * leaves the radio, network ID and firmware update open.
+     */
+    @Test
+    fun anUnfinishedRocketUpdateLocksOnlyTheFlightComputersSettings() {
+        val a = settingsAccess(
+            isConnected = true, isBaseStation = false, hasReceivedTelemetry = true,
+            pwrPinOn = true, state = "READY", bootStepReported = false, firmwareUpdateHeld = true,
+        )
+        assertEquals(SettingsAccess.FIRMWARE_UPDATING, a)
+        assertFalse(a.allowsFlightComputerSettings)
+        assertTrue(a.allowsOutComputerSettings, "radio, network ID and firmware stay")
+        // Same words as iOS FirmwareUpdateHeldSection.
+        assertEquals("Firmware update not finished", FirmwareUpdateHeldNotice.TITLE)
+        assertTrue(FirmwareUpdateHeldNotice.EXPLANATION.contains("open Firmware below"))
     }
 
     @Test

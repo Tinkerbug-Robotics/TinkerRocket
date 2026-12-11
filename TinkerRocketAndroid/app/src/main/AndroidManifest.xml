@@ -32,6 +32,46 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- A rocket firmware file (.trfw) opened from another app
+                 (docs/plans/rocket-firmware-bundle.md; iOS: the exported type
+                 com.tinkerbug.tinkerrocket.trfw in Info.plist). MainActivity
+                 reads it into the inbox; the firmware screen takes it.
+
+                 By type: the file's own MIME type, and the two a sharing app
+                 is likely to report for it instead (a .trfw is a zip, and an
+                 unknown extension is untyped). Offered for every zip and
+                 untyped file, so the app reads the content and refuses
+                 anything that is not a package, with the reason. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.tinkerrocket.trfw" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+            </intent-filter>
+            <!-- By name, where the URI's path carries it: with any type the
+                 provider reports, and with none. pathSuffix needs API 31,
+                 which is minSdk. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathSuffix=".trfw" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".trfw" />
+            </intent-filter>
         </activity>
 
         <!-- Authority is DERIVED, not literal, so it tracks applicationId:

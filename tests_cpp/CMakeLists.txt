@@ -957,6 +957,31 @@ target_include_directories(test_tr_ota PRIVATE
 target_link_libraries(test_tr_ota GTest::gtest_main)
 gtest_discover_tests(test_tr_ota)
 
+# ---------- test_tr_ota_backend_esp (2026-12-11) ----------
+# WHEN TR_OTA_Backend_esp erases the target slot. The out computer's and base
+# station's own BLE updates erase one 4 KB sector at a time as chunks arrive
+# (a whole-image erase in OTA_BEGIN stalled the NimBLE host task ~3.5 s and
+# dropped the phone's link); the FC relay keeps the up-front erase. esp_ota_*
+# is replaced by a flash model of ESP-IDF v6.0.1's rules (fakes/esp_ota_host/
+# headers, the model in the test), and the source pin reads the repo.
+add_executable(test_tr_ota_backend_esp
+    test_tr_ota_backend_esp.cpp
+    ${LIB_DIR}/TR_OTA/TR_OTA_Backend_esp.cpp
+    ${LIB_DIR}/TR_OTA/TR_OTA_Receiver.cpp
+    ${SHIM_DIR}/sha256_impl.c
+    ${SHIM_DIR}/psa_crypto_impl.c
+)
+target_include_directories(test_tr_ota_backend_esp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/esp_ota_host
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_OTA/include
+)
+target_compile_definitions(test_tr_ota_backend_esp PRIVATE
+    TR_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+)
+target_link_libraries(test_tr_ota_backend_esp GTest::gtest_main)
+gtest_discover_tests(test_tr_ota_backend_esp)
+
 # ---------- test_bs_log_policy ----------
 # Host-side test for the base-station LoRa CSV logging policy helpers
 # (silence-close gating + sequential-filename parser).  Header lives under
@@ -1041,6 +1066,17 @@ target_include_directories(test_bs_dup_detect PRIVATE
 target_link_libraries(test_bs_dup_detect GTest::gtest_main)
 gtest_discover_tests(test_bs_dup_detect)
 
+# ---------- test_bs_name_cache ----------
+# Host-side test for the names the base station keeps across restarts: a
+# hopping rocket sends no beacon (#150), so after a restart its last name comes
+# from NVS (hop bench 2026-12-11). bs_name_cache.h is pure.
+add_executable(test_bs_name_cache test_bs_name_cache.cpp)
+target_include_directories(test_bs_name_cache PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_name_cache GTest::gtest_main)
+gtest_discover_tests(test_bs_name_cache)
+
 # ---------- test_bs_collision_watch ----------
 # Host-side test for the base station's collision watchdog (three-rocket
 # support): a steady stream of CRC failures (two rockets on one grid point)
@@ -1066,6 +1102,18 @@ target_include_directories(test_bs_tx_slots PRIVATE
 )
 target_link_libraries(test_bs_tx_slots GTest::gtest_main)
 gtest_discover_tests(test_bs_tx_slots)
+
+# ---------- test_bs_boot_scan ----------
+# Host-side test for the base station's boot noise scan and the channel list a
+# rocket on the ground is sent (bs_boot_scan.h, pure). The span tests read the
+# real region table.
+add_executable(test_bs_boot_scan test_bs_boot_scan.cpp)
+target_include_directories(test_bs_boot_scan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${LIB_DIR}/TR_RocketComputerTypes   # LoraRegionTable.h
+)
+target_link_libraries(test_bs_boot_scan GTest::gtest_main)
+gtest_discover_tests(test_bs_boot_scan)
 
 # ---------- test_bs_hop_follow ----------
 # Several-rocket hopping, the base station's half (decided 2026-12-10): one

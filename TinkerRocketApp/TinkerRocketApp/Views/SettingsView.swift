@@ -52,6 +52,9 @@ private struct SettingsContent: View {
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var fleet: BLEFleet
     @Environment(\.dismiss) var dismiss
+    /// Whole-rocket updates started on this phone: an unfinished one locks
+    /// the flight computer's settings (SettingsAccess.firmwareUpdating).
+    @ObservedObject private var rocketUpdates = RocketUpdateStore.shared
 
     /// Editing a board's settings in a rocket without that board connected
     /// there: device-state sections hide, and edits queue.
@@ -264,7 +267,11 @@ private struct SettingsContent: View {
                                 hasReceivedTelemetry: device.hasReceivedTelemetry,
                                 pwrPinOn: device.telemetry.pwr_pin_on,
                                 state: device.telemetry.state,
-                                bootStepReported: device.telemetry.fc_boot_step != nil)
+                                bootStepReported: device.telemetry.fc_boot_step != nil,
+                                firmwareUpdateHeld: rocketUpdates.holdsSettings(
+                                    unitID: device.unitID,
+                                    runningOC: device.firmwareVersion,
+                                    runningFC: device.fcFirmwareVersion))
     }
 
     /// Calibrations run on the rocket, so they need it connected AND powered
@@ -424,16 +431,18 @@ private struct SettingsContent: View {
                     // own fix. What the out computer answers by itself stays.
                     // Send All writes only the flight computer's settings.
                     RocketSyncSection(flightComputerUp: false)
-                    if access == .rocketOff {
+                    if access == .firmwareUpdating {
+                        FirmwareUpdateHeldSection()
+                    } else if access == .rocketOff {
                         rocketOffSection
                     } else {
                         FlightComputerNotRunningSection(device: device)
                     }
                     // Nothing below goes through the flight computer: the out
-                    // computer's own radio and network ID, the firmware update,
-                    // and the descent profile, which never leaves the app.
+                    // computer's own radio and network ID (radioSection carries
+                    // both), the firmware update, and the descent profile,
+                    // which never leaves the app.
                     radioSection
-                    networkSection
                     firmwareSection
                     recoverySection
                 }
@@ -480,7 +489,6 @@ private struct SettingsContent: View {
                 // Only device-owned LoRa state is hydrated from readback —
                 // every other setting is owned by the profile (app is source
                 // of truth) so we no longer pull config back into local state.
-                if let pwr = cfg.loraTxPower { txPowerDbm = Int(pwr) }
                 // #150: skip lhd hydration inside the post-tap hold window
                 // (see linkModeTouchedAt) so mid-drain readbacks can't flip
                 // the picker against the user's tap.
@@ -488,6 +496,8 @@ private struct SettingsContent: View {
                    linkModeTouchedAt.map({ Date().timeIntervalSince($0) > Self.linkModeHydrationHoldS }) ?? true {
                     linkModeHopping = !hd
                 }
+                // The power of the link mode on screen (hopping: "lhp").
+                if let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
                 // Same hold rule for the "LoRa off" switch.  nil (firmware
                 // without the setting) leaves the switch showing ON rather
                 // than inventing an OFF the rocket never reported.
@@ -536,8 +546,8 @@ private struct SettingsContent: View {
             }
         }
 
+        // The network ID rides inside, right after the region.
         loRaSections
-        networkSection
     }
 
     // #150: Network (restored from #136, with the drift bug fixed).  The
@@ -557,7 +567,7 @@ private struct SettingsContent: View {
                     .font(.system(.body, design: .monospaced))
             }
             HStack {
-                Text("Device reports")
+                Text("This device")
                 Spacer()
                 if deviceNidMismatch {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -630,6 +640,12 @@ private struct SettingsContent: View {
         // transmitter runs at all, so it comes first.
         LoraRegionSection(device: device)
 
+        // The network ID decides whether two boards hear each other at all,
+        // so it sits with the radio settings, not under them (2026-12-11: a
+        // rocket on 153 and a base station on 240, and the user found the
+        // fix only by scrolling past every LoRa section).
+        networkSection
+
         // #150: Fixed vs Hopping link-mode picker.  Applies on change (no
         // Apply button, #144); non-focusable control keeps this section
         // safe next to live readback (#361).
@@ -676,11 +692,17 @@ private struct SettingsContent: View {
                         .font(.system(.body, design: .monospaced))
                 }
             }
-            // #150: also locked while hopping — TX power rides cmd 10,
-            // which the firmware refuses mid-hop (a change would silently
-            // snap back).  Switch to Fixed first.
-            .disabled(device.autoApplyRefusalReason() != nil || linkModeHopping)
+            // While hopping a change goes as cmd 18 (decided 2026-12-11),
+            // which works mid-hop; base station firmware from before it
+            // reports no "lhp" and keeps power locked while hopping (cmd 10 is
+            // refused mid-hop and would snap back).
+            .disabled(device.autoApplyRefusalReason() != nil || (linkModeHopping && !hopPowerSupported))
             .onChange(of: txPowerDbm) { scheduleTxPowerSend($0) }
+            // A tap on Link Mode shows that mode's power at once: every
+            // readback carries both ("lpw" and "lhp").
+            .onChange(of: linkModeHopping) { _ in
+                if let cfg = device.rocketConfig, let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
+            }
         }
     }
 
@@ -742,12 +764,12 @@ private struct SettingsContent: View {
         // picker (2026-12-05). General is where the landing tab and the
         // calibrations are.
         if !offline { RocketSyncSection() }
-        generalSections
         // #150: the network surface must exist on ROCKETS too — the
         // cmd-41 sync only reaches the device the app is connected
         // to, so a drifted rocket nid would otherwise be visible only
-        // as the BS's rising drop counter, with no in-app fix.
-        if !offline { networkSection }
+        // as the BS's rising drop counter, with no in-app fix. It is in
+        // radioSection, beside the region (generalSections, connected).
+        generalSections
     }
 
     @ViewBuilder
@@ -1449,6 +1471,9 @@ private struct SettingsContent: View {
         // The out computer's own setting, like the switch above, so it works
         // with the flight computer off.
         LoraRegionSection(device: device)
+        // The out computer's own network ID, beside the region: both decide
+        // whether the base station hears this rocket at all.
+        networkSection
     }
 
     /// True once a config readback has arrived AND it carried `ltxd`.  The two
@@ -2701,12 +2726,7 @@ private struct SettingsContent: View {
     }
 
     private var networkFooter: String {
-        if deviceNidMismatch {
-            return NetworkCopy.deviceMismatchWarning
-                + " Tap to sync it."
-        }
-        return NetworkCopy.sameNetworkExplainer
-            + " Set during onboarding."
+        NetworkCopy.settingsFooter(mismatch: deviceNidMismatch)
     }
 
     // #150: hopping is unavailable when the firmware reports dwell 0 for
@@ -2778,23 +2798,38 @@ private struct SettingsContent: View {
     private func scheduleTxPowerSend(_ newValue: Int) {
         txPowerSendWork?.cancel()
         let work = DispatchWorkItem {
-            let current = device.rocketConfig?.loraTxPower.map(Int.init) ?? Int.min
-            if newValue != current { device.autoApplyTxPower(Int8(newValue)) }
+            let current = device.rocketConfig.flatMap(reportedTxPowerDbm) ?? Int.min
+            guard newValue != current else { return }
+            // Hopping: the hopping power (cmd 18). Fixed Channel: cmd 10, the
+            // base station's transaction.
+            if linkModeHopping {
+                device.autoApplyHopTxPower(Int8(newValue))
+            } else {
+                device.autoApplyTxPower(Int8(newValue))
+            }
         }
         txPowerSendWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
+
+    /// The power the board reports for the link mode on screen.
+    private func reportedTxPowerDbm(_ cfg: RocketConfig) -> Int? {
+        LoraRegion.reportedPowerDbm(txPowerDbm: cfg.loraTxPower.map(Int.init),
+                                    hopTxPowerDbm: cfg.loraHopTxPower, hopping: linkModeHopping)
+    }
+
+    /// The base station takes the hopping power (it reports "lhp").
+    private var hopPowerSupported: Bool { device.rocketConfig?.loraHopTxPower != nil }
 
     @ViewBuilder
     private var txPowerFooter: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let refusal = device.autoApplyRefusalReason() {
                 Text(refusal.rawValue).foregroundColor(.orange)
-            } else if linkModeHopping {
-                Text("Locked while hopping. Switch Link Mode to Fixed Channel first.")
-                    .foregroundColor(.orange)
+            } else if linkModeHopping && !hopPowerSupported {
+                Text(LoraRegionText.powerHoppingNeedsUpdate).foregroundColor(.orange)
             } else {
-                Text("Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.")
+                Text(txPowerFooterText)
             }
             // LoRa region: a warning, never a block. The user can still go above.
             if let warn = txPowerRegionWarning {
@@ -2803,16 +2838,37 @@ private struct SettingsContent: View {
         }
     }
 
+    /// Where the power starts, and for hopping what stays on one channel and
+    /// where a change goes (decided 2026-12-11). Android: the same words.
+    private var txPowerFooterText: String {
+        var lines: [String] = []
+        if !linkModeHopping { lines.append(LoraRegionText.powerFixed) }
+        if let code = device.rocketConfig?.loraRegion, let p = LoraRegion.profile(code),
+           let limit = LoraRegion.limitDbm(p, hopping: linkModeHopping) {
+            lines.append(LoraRegionText.powerStart(regionName: p.name, hopping: linkModeHopping,
+                                                   startDbm: LoraRegion.startDbm(p, hopping: linkModeHopping),
+                                                   limitDbm: limit))
+            if linkModeHopping {
+                lines.append(LoraRegionText.powerHopping(oneChannelDbm: LoraRegion.startDbm(p, hopping: false)))
+            }
+        }
+        if linkModeHopping { lines.append(LoraRegionText.powerHopChange) }
+        return lines.joined(separator: " ")
+    }
+
     /// The pick (or the power in use) against the region's limit for the link
-    /// mode in use. nil with no region, or under the limit.
+    /// mode in use. nil with no region, or under the limit. The device's own
+    /// figures count only while it reports the mode on screen (a tap on Link
+    /// Mode shows the other mode before the readback).
     private var txPowerRegionWarning: String? {
         guard let cfg = device.rocketConfig, let code = cfg.loraRegion,
-              let p = LoraRegion.profile(code),
-              let limit = cfg.loraPowerLimitDbm ?? LoraRegion.limitDbm(p, hopping: linkModeHopping)
-        else { return nil }
+              let p = LoraRegion.profile(code) else { return nil }
+        let sameMode = cfg.loraHopDisabled.map { $0 != linkModeHopping } ?? true
+        guard let limit = (sameMode ? cfg.loraPowerLimitDbm : nil)
+                ?? LoraRegion.limitDbm(p, hopping: linkModeHopping) else { return nil }
         guard LoraRegion.powerAboveLimit(pickDbm: txPowerDbm,
-                                         reportedDbm: cfg.loraTxPower.map(Int.init),
-                                         reportedAbove: cfg.loraPowerAboveLimit,
+                                         reportedDbm: reportedTxPowerDbm(cfg),
+                                         reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
                                          limitDbm: limit) else { return nil }
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
                                          hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping))
@@ -2947,6 +3003,29 @@ private struct PyroChannelTestControls: View {
 }
 
 // MARK: - Flight computer not running
+
+/// The flight computer's settings while a whole-rocket firmware update is
+/// running or unfinished (SettingsAccess.firmwareUpdating).
+struct FirmwareUpdateHeldSection: View {
+    var body: some View {
+        Section {
+            VStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 40))
+                    .foregroundColor(.orange)
+                Text("Firmware update not finished").font(.title3.bold())
+                    .multilineTextAlignment(.center)
+                Text("The out computer and the flight computer may be on different firmware. "
+                     + "Their settings unlock once both are updated: open Firmware below "
+                     + "and finish the update. Don't fly the rocket like this.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+        }
+    }
+}
 
 /// Stands in for the flight computer's settings while its rail is on but it is
 /// not running its flight software: still starting, stuck partway through, not

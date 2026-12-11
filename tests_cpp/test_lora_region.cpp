@@ -7,7 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <set>
 #include <string>
@@ -124,6 +126,109 @@ TEST(LoraRegionTable, PowerFiguresForA2dBiAntenna)
     EXPECT_FALSE(loraRegionTxAboveLimit(nullptr, false, 22));
     EXPECT_EQ(loraRegionDefaultTxDbm(prof("US"), true), 22);
     EXPECT_EQ(loraRegionDefaultTxDbm(prof("AU"), true), 22);    // no hopping there: the fixed figure
+}
+
+// ---------------------------------------------------------------------------
+// Power by link mode (decided 2026-12-11: "board should raise power to the max
+// available, and the user should be able to manually exceed limits with a
+// warning")
+// ---------------------------------------------------------------------------
+
+TEST(LoraHopPower, StartsAtTheMostEachHoppingRegionAllows)
+{
+    int hopping_regions = 0;
+    for (const auto& p : kLoraRegionProfiles)
+    {
+        if (p.n_hop_bands == 0) continue;
+        hopping_regions++;
+        // No pick: the region's hopping limit, clamped to the module.
+        const int want = std::min<int>(std::max<int>(p.hop_limit_dbm, LORA_REGION_MODULE_MIN_DBM),
+                                       LORA_REGION_MODULE_MAX_DBM);
+        EXPECT_EQ(loraHopTxDbm(&p, false, -9), want) << p.id;
+        EXPECT_FALSE(loraRegionTxAboveLimit(&p, true, loraHopTxDbm(&p, false, -9))) << p.id;
+        // Never below the one-channel default it replaces on hop channels.
+        EXPECT_GE(loraHopTxDbm(&p, false, -9), p.fixed_default_dbm) << p.id;
+    }
+    EXPECT_GE(hopping_regions, 7);   // US, CA, MX, BR, AR, TW, HK
+    // The regions the website guide names: 22 dBm, up from -4 (10 in Hong Kong).
+    for (const char* id : {"US", "CA", "BR", "TW"})
+    {
+        EXPECT_EQ(prof(id)->fixed_default_dbm, -4) << id;
+        EXPECT_EQ(loraHopTxDbm(prof(id), false, 0), 22) << id;
+    }
+    EXPECT_EQ(prof("HK")->fixed_default_dbm, 10);
+    EXPECT_EQ(loraHopTxDbm(prof("HK"), false, 0), 22);
+}
+
+TEST(LoraHopPower, APickReplacesTheMaximumEvenAboveTheLimit)
+{
+    EXPECT_EQ(loraHopTxDbm(prof("US"), true, 10), 10);
+    EXPECT_EQ(loraHopTxDbm(prof("US"), true, -9), -9);
+    // No hopping region in the table has a hopping limit under the module's
+    // 22 dBm, so a made-up one checks the warning case: the pick stands, and
+    // the limit check flags it.
+    LoraRegionProfile low = *prof("US");
+    low.hop_limit_dbm   = 14;
+    low.hop_default_dbm = 14;
+    EXPECT_EQ(loraHopTxDbm(&low, false, 0), 14);
+    EXPECT_EQ(loraHopTxDbm(&low, true, 20), 20);
+    EXPECT_TRUE(loraRegionTxAboveLimit(&low, true, loraHopTxDbm(&low, true, 20)));
+    EXPECT_FALSE(loraRegionTxAboveLimit(&low, true, loraHopTxDbm(&low, true, 14)));
+}
+
+TEST(LoraHopPower, APickOffTheAirIsMovedIntoTheModuleRange)
+{
+    EXPECT_EQ(loraTxPickClamp(INT8_MIN), LORA_REGION_MODULE_MIN_DBM);
+    EXPECT_EQ(loraTxPickClamp(-10), LORA_REGION_MODULE_MIN_DBM);
+    EXPECT_EQ(loraTxPickClamp(-9), -9);
+    EXPECT_EQ(loraTxPickClamp(5), 5);
+    EXPECT_EQ(loraTxPickClamp(22), 22);
+    EXPECT_EQ(loraTxPickClamp(23), LORA_REGION_MODULE_MAX_DBM);
+    EXPECT_EQ(loraTxPickClamp(INT8_MAX), LORA_REGION_MODULE_MAX_DBM);
+}
+
+TEST(LoraFramePower, FixedChannelUsesTheFixedPowerOnEveryFrame)
+{
+    // The user's Fixed Channel power, above the limit too (the apps warn).
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), false, false, -4, 22), -4);
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), false, false, 12, 22), 12);
+    EXPECT_TRUE(loraRegionTxAboveLimit(prof("US"), false, 12));
+    // "On a hop channel" cannot happen on Fixed Channel; the fixed power holds.
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), false, true, 12, 22), 12);
+    // A region that cannot hop runs Fixed Channel whatever the stored pick.
+    EXPECT_EQ(loraFrameTxDbm(prof("AU"), false, false, 22, 5), 22);
+}
+
+TEST(LoraFramePower, HoppingUsesTheHoppingPowerOnHopChannels)
+{
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), true, true, -4, 22), 22);
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), true, true, -4, 10), 10);   // a pick
+    // The Fixed Channel power does not reach hop channels, high or low.
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), true, true, -9, 22), 22);
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), true, true, 22, 5), 5);
+}
+
+TEST(LoraFramePower, OneChannelNeverGetsMoreThanItsDefaultWhileHopping)
+{
+    // Before hopping starts, READY, a scan pause, an uplink to a rocket not
+    // hopping: the one-channel default, not the hopping power.
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), true, false, -4, 22), -4);
+    EXPECT_EQ(loraFrameTxDbm(prof("HK"), true, false, 10, 22), 10);
+    // A Fixed Channel power the user raised does not leak into the hop mode.
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), true, false, 22, 22), -4);
+    // A hopping pick below the default lowers these frames too.
+    EXPECT_EQ(loraFrameTxDbm(prof("US"), true, false, -4, -9), -9);
+    for (const auto& p : kLoraRegionProfiles)
+    {
+        if (p.n_hop_bands == 0) continue;
+        for (int pick = LORA_REGION_MODULE_MIN_DBM; pick <= LORA_REGION_MODULE_MAX_DBM; pick++)
+        {
+            const int8_t one = loraFrameTxDbm(&p, true, false, LORA_REGION_MODULE_MAX_DBM,
+                                              loraHopTxDbm(&p, true, (int8_t)pick));
+            EXPECT_LE(one, p.fixed_default_dbm) << p.id << " pick " << pick;
+            EXPECT_LE(one, pick) << p.id << " pick " << pick;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
