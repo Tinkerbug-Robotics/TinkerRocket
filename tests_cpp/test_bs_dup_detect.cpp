@@ -331,3 +331,79 @@ TEST(BsDupDetectSettled, InFlightNeedsOnlyACleanSeqStream) {
     for (uint16_t q = 100; q < 104; q++) f.frame(s, q, INFLIGHT);
     EXPECT_TRUE(identitySettled(s));
 }
+
+// ---- A hopping rocket: no beacons, so a full clean seq window settles it ----
+// Hop bench 2026-12-11: after a base station restart both hopping rockets were
+// followed again within a minute, but neither beaconed (#150), so neither rid
+// settled, the slot grid was never set again, and no drift was corrected.
+
+TEST(BsDupDetectSettled, HoppingSettlesOnAFullCleanSeqWindow) {
+    State s;
+    SeqFeed f;
+    f.frame(s, 500, PRELAUNCH);                    // first contact: no history yet
+    for (uint16_t i = 1; i < kSeqWindow; i++)
+    {
+        f.frame(s, (uint16_t)(500 + i), PRELAUNCH);
+        EXPECT_FALSE(identitySettled(s, true)) << i;
+    }
+    f.frame(s, (uint16_t)(500 + kSeqWindow), PRELAUNCH);
+    EXPECT_TRUE(identitySettled(s, true));         // 16 frames, 8 s at 2 Hz
+    EXPECT_FALSE(identitySettled(s, false));       // not hopping: still the beacons
+}
+
+TEST(BsDupDetectSettled, HoppingLostFramesAreNotAnomalies) {
+    // Frames the base station missed are forward gaps, not a second rocket.
+    State s;
+    SeqFeed f;
+    uint16_t q = 900;
+    f.frame(s, q, PRELAUNCH);
+    for (int i = 0; i < kSeqWindow; i++)
+    {
+        q = (uint16_t)(q + ((i % 4 == 0) ? 3 : 1));
+        f.frame(s, q, PRELAUNCH);
+    }
+    EXPECT_TRUE(identitySettled(s, true));
+}
+
+TEST(BsDupDetectSettled, HoppingOneBackwardStepWaitsAFullWindow) {
+    State s;
+    SeqFeed f;
+    uint16_t q = 50;
+    f.frame(s, q, PRELAUNCH);
+    for (int i = 0; i < kSeqWindow; i++) f.frame(s, ++q, PRELAUNCH);
+    ASSERT_TRUE(identitySettled(s, true));
+    q = (uint16_t)(q - 5);                         // one step back
+    f.frame(s, q, PRELAUNCH);
+    EXPECT_FALSE(s.flagged);                       // one anomaly does not flag
+    EXPECT_FALSE(identitySettled(s, true));
+    for (int i = 1; i < kSeqWindow; i++)
+    {
+        f.frame(s, ++q, PRELAUNCH);
+        EXPECT_FALSE(identitySettled(s, true)) << i;
+    }
+    f.frame(s, ++q, PRELAUNCH);                    // the step has left the window
+    EXPECT_TRUE(identitySettled(s, true));
+}
+
+TEST(BsDupDetectSettled, TwoHoppingRocketsOnOneRidNeverSettle) {
+    State s;
+    int32_t last = -1;
+    for (int i = 0; i < 64; i++)
+    {
+        const uint16_t seq = (i % 2) ? (uint16_t)(4000 + i) : (uint16_t)(20 + i);
+        onTelemetry(s, last, seq, PRELAUNCH);
+        last = seq;
+        EXPECT_FALSE(identitySettled(s, true)) << i;
+    }
+}
+
+TEST(BsDupDetectSettled, HoppingStillSettlesOnBeacons) {
+    State s;
+    char name[24] = "";
+    SeqFeed f;
+    f.frame(s, 10, PRELAUNCH);
+    beacon(s, name, "RC V9");
+    f.frame(s, 11, PRELAUNCH);
+    beacon(s, name, "RC V9");
+    EXPECT_TRUE(identitySettled(s, true));
+}

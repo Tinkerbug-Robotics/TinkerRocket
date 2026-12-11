@@ -44,6 +44,7 @@
 #include "bs_uplink_queue.h"      // uplink command FIFO (#502)
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
+#include "bs_name_cache.h"        // each rocket's last name, kept across restarts
 #include "bs_tx_slots.h"          // base-station-run transmit slots (three-rocket support)
 #include "bs_hop_follow.h"        // several-rocket hopping: one hop follow per rocket
 #include "bs_collision_watch.h"   // release rockets heard colliding (three-rocket support)
@@ -1261,6 +1262,9 @@ struct TrackedRocket {
     bool       active = false;
     uint8_t    rocket_id = 0;
     char       unit_name[24] = {0};
+    // unit_name came from the names saved in NVS (bs_name_cache), not from a
+    // beacon this run: shown, but the duplicate check never sees it.
+    bool       name_remembered = false;
     LoRaDataSI last_data = {};
     float      last_rssi = NAN;
     float      last_snr  = NAN;
@@ -1299,6 +1303,11 @@ struct TrackedRocket {
     uint8_t                       hop_mismatch = 0;   // #150 direction A, this rocket's run
 };
 static TrackedRocket tracked_rockets[MAX_TRACKED_ROCKETS];
+
+// The last name each rocket beaconed, per network ID, kept in NVS across
+// restarts (bs_name_cache.h: a hopping rocket sends no beacon, #150).
+static bs_name_cache::Table rocket_names;
+static Preferences          bs_names_prefs;   // own namespace: "lora" is wiped on a schema bump
 static uint8_t active_rocket_idx = 0;  // Which rocket the BLE telemetry currently shows
 
 // ── Radio focus (#390) ──
@@ -1467,6 +1476,44 @@ static void claimTrackerSlot(int i, uint8_t rid)
     tracked_rockets[i].active       = true;
     tracked_rockets[i].rocket_id    = rid;
     tracked_rockets[i].last_seen_ms = millis();
+
+    // A rocket this base station has heard before shows its last name at once:
+    // a hopping one sends no beacon until it leaves its hop schedule.
+    if (const char* name = bs_name_cache::lookup(rocket_names, network_id, rid))
+    {
+        TrackedRocket& tr = tracked_rockets[i];
+        strncpy(tr.unit_name, name, sizeof(tr.unit_name) - 1);
+        tr.unit_name[sizeof(tr.unit_name) - 1] = '\0';
+        tr.name_remembered = true;
+        ESP_LOGI(TAG, "[NAME] rid=%u: showing its last name \"%s\" until it beacons",
+                 (unsigned)rid, tr.unit_name);
+    }
+}
+
+// Load the saved names (boot). A blob from another layout is dropped.
+static void loadRocketNames()
+{
+    rocket_names = bs_name_cache::Table{};
+    if (!bs_names_prefs.begin("rnames", true)) return;
+    bs_name_cache::Table t;
+    const size_t got = bs_names_prefs.getBytes("tbl", &t, sizeof(t));
+    bs_names_prefs.end();
+    if (got == sizeof(t) && bs_name_cache::valid(t))
+    {
+        rocket_names = t;
+        ESP_LOGI(TAG, "[NAME] %u rocket name(s) remembered", (unsigned)rocket_names.n);
+    }
+}
+
+// A beacon named this rocket: keep the name for the next restart. NVS is
+// written only when the table changes (a rocket not held, or a rename).
+static void rememberRocketName(uint8_t rid, const char* name)
+{
+    if (!bs_name_cache::remember(rocket_names, network_id, rid, name)) return;
+    if (!bs_names_prefs.begin("rnames", false)) return;
+    bs_names_prefs.putBytes("tbl", &rocket_names, sizeof(rocket_names));
+    bs_names_prefs.end();
+    ESP_LOGI(TAG, "[NAME] rid=%u name=%s saved for the next restart", (unsigned)rid, name);
 }
 
 static void buildRocketViews(bs_log_policy::RocketView out[MAX_TRACKED_ROCKETS]);
@@ -5575,16 +5622,18 @@ static void noteDupEdge(int idx, bs_dup_detect::Edge edge)
 // "While any tracked rocket is INFLIGHT": its INFLIGHT safety timer is armed
 // and has not expired (bs_log_policy disarms it on leaving INFLIGHT; a rocket
 // lost mid-flight counts for LOG_INFLIGHT_SAFETY_MS, like the log does).
+static bool rocketInFlight(int i, uint32_t now_ms)
+{
+    const auto& ls = tracked_rockets[i].log_state;
+    return tracked_rockets[i].active && ls.inflight_entry_ms != 0 &&
+           (now_ms - ls.inflight_entry_ms) < config::LOG_INFLIGHT_SAFETY_MS;
+}
+
 static bool anyRocketInFlight(uint32_t now_ms)
 {
     for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
     {
-        const auto& ls = tracked_rockets[i].log_state;
-        if (tracked_rockets[i].active && ls.inflight_entry_ms != 0 &&
-            (now_ms - ls.inflight_entry_ms) < config::LOG_INFLIGHT_SAFETY_MS)
-        {
-            return true;
-        }
+        if (rocketInFlight(i, now_ms)) return true;
     }
     return false;
 }
@@ -5660,7 +5709,7 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     // idle uplink queue: the rocket keeps the send times of its last 16
     // frames, so ref_seq must still be among them when the adjust goes out.
     const bool eligible = tx_slots.enabled &&
-                          bs_dup_detect::identitySettled(tr.dup) &&
+                          bs_dup_detect::identitySettled(tr.dup, tr.hopping) &&
                           rx_key == operatingChanKey() &&
                           recovery_state == RecoveryState::IDLE &&
                           lora_txn_state == LoRaTxnState::IDLE &&
@@ -5673,6 +5722,9 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     const bs_tx_slots::Decision d = tx_slots.evaluate(ts, true, airtime_ok, in_flight);
 
     if (d.lock)   logSlotEvent("lock", tr, d.err_ms);
+    // A locked rocket off target in one window stays locked until a window of
+    // fresh frames agrees (one late frame can set a window: bs_tx_slots.h).
+    if (d.check)  logSlotEvent("check", tr, d.err_ms, " why=one window");
     if (d.unlock) logSlotEvent("unlock", tr, d.err_ms, " why=drift");
     if (!d.adjust) return;
 
@@ -6360,6 +6412,7 @@ static void setup_bs()
         unit_name[sizeof(unit_name) - 1] = '\0';
         network_id = prefs.getUChar("nid", config::DEFAULT_NETWORK_ID);
         prefs.end();
+        loadRocketNames();
 
         // #150: the #136 boot-time force of network_id back to default is
         // gone.  Per-network IDs are user-set again (BLE cmd 41 / the
@@ -6633,8 +6686,25 @@ static void serviceHopRx()
         const LoraHopOrder& order = hopOrderBs();
         const uint32_t fast_air = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz, lora_cr,
                                                   LORA_TELEM_PREAMBLE_SYMS);
+        // A rocket in flight keeps its frames from the search for a rocket
+        // that went missing on the ground; that search resumes when the last
+        // flight ends (bs_hop_follow::kLostTurnMs).
+        static bool     was_flight      = false;
+        static uint32_t flight_start_ms = 0;
+        static uint32_t flight_end_ms   = 0;
+        bool in_flight[MAX_TRACKED_ROCKETS];
+        bool any_flight = false;
+        for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+        {
+            in_flight[i] = rocketInFlight(i, now);
+            any_flight   = any_flight || in_flight[i];
+        }
+        if (!was_flight && any_flight) flight_start_ms = now;
+        if (was_flight && !any_flight) flight_end_ms = (now != 0) ? now : 1;
+        was_flight = any_flight;
         want = bs_hop_follow::chooseRx(fs, use, MAX_TRACKED_ROCKETS, order, now, fast_air, focus,
-                                       hop_park_armed_).ch;
+                                       hop_park_armed_, in_flight, flight_end_ms,
+                                       flight_end_ms - flight_start_ms).ch;
     }
 
     // Retune only on a change: the UART radio board takes every retune over
@@ -6790,10 +6860,16 @@ static void loop_bs()
                     // Three-rocket support: two rockets on one rid take turns
                     // renaming it. Compared against the name it held so far
                     // (empty right after allocation/eviction = not a change).
+                    // A name remembered from NVS is not a beacon: to the
+                    // duplicate check this is still the rid's first name.
                     noteDupEdge(slot, bs_dup_detect::onBeacon(tracked_rockets[slot].dup,
-                                                              tracked_rockets[slot].unit_name,
+                                                              tracked_rockets[slot].name_remembered
+                                                                  ? ""
+                                                                  : tracked_rockets[slot].unit_name,
                                                               name));
                     memcpy(tracked_rockets[slot].unit_name, name, name_len + 1);
+                    tracked_rockets[slot].name_remembered = false;
+                    rememberRocketName(bcn_rid, tracked_rockets[slot].unit_name);
                     tracked_rockets[slot].last_seen_ms = millis();
                     ESP_LOGI(TAG, "[RX] Beacon: rid=%u name=%s",
                              bcn_rid, tracked_rockets[slot].unit_name);
