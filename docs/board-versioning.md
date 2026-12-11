@@ -28,15 +28,15 @@ that cannot include it — the hash changes when you commit. Tags avoid that.
 
 ```
 tinker-mantis-v<semver>                      v10.0.0 ordered; V11 in work. Earlier: rocket-computer-v9.0.0
-tinker-beetle-v<semver>                      v2.0.0 ordered 2026-11-25 (d24524e8, #1815); V3 in work. Earlier: rocket-computer-mini-v1.0.1
-tinker-base-v<semver>                        never fabricated, no tag yet
+tinker-beetle-v<semver>                      v3.0.0 ordered 2026-12-11. Earlier: v2.0.0 (d24524e8, #1815, 2026-11-25), rocket-computer-mini-v1.0.1
+tinker-base-v<semver>                        v2.0.0 ordered 2026-12-11. Earlier: v1.0.0 (f85acb89, #1546, ordered 2026-09-29)
 lora-daughterboard-v<semver>                 v4.0.0 ordered (4a7904c3) and built; V5 in work. Earlier: v3.0.0
 gnss-sam10m8-18mm-hv-v3.0.0
 gnss-px1105r-18mm-hv-v1.0.0                  the PX1105R version of the SAM-M10Q carrier; V1 (4-layer, 1.2 mm) released 2026-10-12, not yet fabricated
 gnss-px100-18mm-hv-v3.0.0                    the PX100 version of the carrier; V3 (6-layer, the Tinker-Beetle V2 GNSS section) released 2026-11-25; V4 in work. Earlier: v1.0.0 (4-layer SMA-fed prototype, ordered 2026-10-23); V2 ordered 2026-11-03, never tagged
 base-station-v5.0.0                          hardware/legacy/
 gnss-px1105r-18mm-highpower-ext-ant-v2.0.0   hardware/legacy/; the Space Bug; V3 laid out, not yet tagged
-servo-adapter-v1.0.0                         hardware/legacy/
+servo-adapter-v2.0.0                         hardware/legacy/; ordered 2026-12-11. Earlier: v1.0.0 (5e3a4268)
 gnss-sdr-dev-v0.0.0                          the GNSS SDR development board; now in the private gnss/ submodule
 ```
 
@@ -129,8 +129,9 @@ every earlier one is 8 MB.**
 | lora-daughterboard | V4 (tag `lora-daughterboard-v4.0.0`, ordered) | U22 `W25Q128JVYIQ` | 16 MB | tag BOM; the Beetle/Mantis 24-ball WLCSP part. **Measured** on the first V4 board (`9C:13:9E:28:9E:7C`) on 2026-11-14: `esptool flash-id` reads `EF 4018` (Winbond, 16 MB), and `radio_board` boots with the radio listening at 915.0 MHz SF8 |
 | lora-daughterboard | V5 (in work) | none: `U28` is an `ESP32-S3FH4R2` | 4 MB in the package | #1684. `radio_board` declares 4 MB with PSRAM off, so its image fits. No V5 board has been built. **Unmeasured** |
 | tinker-beetle (was rocket-computer-mini) | V1 (tag `rocket-computer-mini-v1.0.1`) | U13 / U33 `W25Q128JVYIQ` | 16 MB | BOM, the 24-ball WLCSP. **Measured** 2026-09-23 on the second board's out computer (`9C:13:9E:28:9E:88`): `esptool flash-id` reads JEDEC `EF 4018` (Winbond, 16 MB). The flight computer's `U33` has not been read. (The row used to name `GD25Q128ESIG` on `U13` alone and say no hardware existed.) |
-| tinker-beetle | V2 (in work) | none: `U15` and `U32` are `ESP32-S3FH4R2`s | 4 MB in the package, each | BOM (#1684). Both processors have a build that fits: `-DTR_BOARD_M2=1` declares 4 MB with a `partitions_4mb.csv` of its own in `out_computer` and in `flight_computer`. **Unmeasured** |
-| tinker-base (was base-station-mini) | V1 (not fabricated) | U1 `W25Q128JVYIQ` | 16 MB | BOM; the Beetle/Mantis WLCSP part since 2026-09-27 (was `GD25Q128ESIG`). **Unmeasured** |
+| tinker-beetle | V2 (tag `tinker-beetle-v2.0.0`) and V3 (tag `tinker-beetle-v3.0.0`, ordered 2026-12-11) | none: `U15` and `U32` are `ESP32-S3FH4R2`s | 4 MB in the package, each | BOM (#1684). Both processors have a build that fits: `-DTR_BOARD_M2=1` declares 4 MB with a `partitions_4mb.csv` of its own in `out_computer` and in `flight_computer`. **Unmeasured** |
+| tinker-base (was base-station-mini) | V1 (tag `tinker-base-v1.0.0`) | U1 `W25Q128JVYIQ` | 16 MB | BOM; the Beetle/Mantis WLCSP part since 2026-09-27 (was `GD25Q128ESIG`). **Unmeasured** |
+| tinker-base | V2 (tag `tinker-base-v2.0.0`, ordered 2026-12-11) | none: `U3` is an `ESP32-S3FH4R2` (`U23` is a 16 MB log NOR, not boot flash) | 4 MB in the package | BOM; `-DTR_BS_BOARD=5`, `partitions_4mb.csv`. **Unmeasured** |
 
 **How firmware handles it — changed 2026-09-09 (#916).** Each project now
 declares the smallest standard flash size that fits **its own partition table**,
@@ -212,6 +213,17 @@ takes effect where someone would look for it. Any root `projects/*/sdkconfig`
 left over from before is now ignored and can be deleted.
 
 ## Current state
+
+**2026-12-11 — Tinker-Beetle V3, Tinker-Base V2 and servo-adapter V2 committed as ordered and
+tagged.** The owner's 2026-12-11 saves of the Beetle and the Base are the boards ordered: main's V3
+Beetle plus one GND via, and main's V2 Base with its last open connection routed (`Net-(Q1-G1)`).
+The servo adapter is the board #1476 left (copper changed after `servo-adapter-v1.0.0`, so it is
+V2); it gained a title block with rev `V2`, and its back silkscreen shows it through `${REVISION}`.
+The tags `tinker-beetle-v3.0.0`, `tinker-base-v2.0.0` and `servo-adapter-v2.0.0` are on the commit
+that brought them in. Each board's `FABRICATION-NOTES.md` was re-measured for the revision ordered,
+the Base `bom.csv` was regenerated from its V2 schematic, and `tools/plot_gerbers.sh` now plots only
+the fab layers and split PTH/NPTH drill files. The title blocks still read V3, V2 and V2: the first
+copper change to any of these boards moves it to the next major before anything else.
 
 **2026-11-25 — Tinker-Beetle V1 retired from the firmware.** The owner
 deprecated the Beetle V1 (rev1, tag `rocket-computer-mini-v1.0.1`): its
