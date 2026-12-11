@@ -334,10 +334,10 @@ Built:
 
 - A "confirmed" flag in the identity each computer already sends. Step 2a
   then waits for the flags rather than a fixed time.
-- Decide whether the OC should refuse arm consent while its commit and the
-  FC's differ (open question 2).
+- ~~Decide whether the OC should refuse arm consent while its commit and the
+  FC's differ (open question 2).~~ Decided 2026-12-11: it does not.
 
-Built (the flag; open question 2 is still open):
+Built:
 
 - `BoardIdentity.h`: `encodePayload` takes the flag as a fourth field, and
   `decodeOtaState` reads it. Readers of three fields see the same bytes as
@@ -378,10 +378,11 @@ On a Mantis V10 and a Beetle V2, with no charges connected:
 
 1. ~~**The `.trfw` container.**~~ Decided in Phase 2: a zip with no
    compression and a small reader in each app.
-2. **Should the OC refuse to arm with a mismatched FC?** Stronger than a red
-   preflight step, but bench builds sometimes pair different commits on
-   purpose, and the commit comparison cannot see `-dirty` builds from the same
-   commit with different changes.
+2. ~~**Should the OC refuse to arm with a mismatched FC?**~~ Decided
+   2026-12-11: no. Different firmware on the two computers never blocks
+   arming. Bench builds sometimes pair different commits on purpose, and the
+   commit comparison cannot see `-dirty` builds from the same commit with
+   different changes.
 3. **More boards in the package.** The LoRa daughterboard (`radio_board`) and
    the GNSS board update separately today. Add them later as optional members
    of a bundle?
