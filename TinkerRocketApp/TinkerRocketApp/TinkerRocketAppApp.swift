@@ -36,6 +36,26 @@ struct TinkerRocketAppApp: App {
             // Old per-rocket checklists → the Step Menu model, once; it needs
             // every rocket's id, so it runs here where both stores exist.
             .task { preflightStore.migrateToStepMenu(rocketIds: profileStore.rockets.map(\.id)) }
+            // A .trfw from AirDrop, Mail or Files (docs/plans/rocket-firmware-bundle.md).
+            .modifier(RocketPackageOpening())
         }
+    }
+}
+
+/// Takes a .trfw another app opens in this one and says where it waits: the
+/// firmware screen of a connected rocket picks it up from the inbox.
+private struct RocketPackageOpening: ViewModifier {
+    @ObservedObject private var inbox = RocketPackageInbox.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onOpenURL { inbox.receive($0) }
+            .alert("Rocket firmware",
+                   isPresented: Binding(get: { inbox.notice != nil },
+                                        set: { if !$0 { inbox.notice = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(inbox.notice ?? "")
+            }
     }
 }

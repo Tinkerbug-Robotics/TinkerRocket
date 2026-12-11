@@ -52,8 +52,13 @@ import androidx.compose.material3.ButtonDefaults
 import com.tinkerbug.tinkerrocket.protocol.EspAppImage
 import com.tinkerbug.tinkerrocket.protocol.EspImage
 import com.tinkerbug.tinkerrocket.protocol.EspImageVerdict
+import com.tinkerbug.tinkerrocket.protocol.FirmwareBundle
+import com.tinkerbug.tinkerrocket.protocol.RocketPackage
+import com.tinkerbug.tinkerrocket.protocol.RocketPackageResult
 import com.tinkerbug.tinkerrocket.session.DeviceIdentity
 import com.tinkerbug.tinkerrocket.session.RocketComputer
+import com.tinkerbug.tinkerrocket.session.RocketPackageInbox
+import com.tinkerbug.tinkerrocket.session.RocketReleaseSession
 import com.tinkerbug.tinkerrocket.session.RocketUpdatePairRefusal
 import com.tinkerbug.tinkerrocket.session.RocketUpdatePairing
 import com.tinkerbug.tinkerrocket.session.RocketUpdatePlan
@@ -75,7 +80,9 @@ import java.util.Locale
  * both that and this screen being navigated away from.
  *
  * A rocket gets the whole-rocket update on top ([RocketUpdateCard],
- * docs/plans/rocket-firmware-bundle.md), and the single-computer update
+ * docs/plans/rocket-firmware-bundle.md: two picked .bin files, a .trfw picked
+ * or opened from another app, or the published release's pair), and the
+ * single-computer update
  * below it, folded away under "One computer at a time" as on iOS. The
  * [RocketUpdateSession] lives in [AppContainer] beside the OTA session it
  * drives, for the same reason.
@@ -128,6 +135,19 @@ fun FirmwareUpdateScreen(
         )
     }
     val catalogState by catalog.state.collectAsState()
+    // The published release's pair for the whole rocket (Phase 2 of
+    // docs/plans/rocket-firmware-bundle.md), from the same releases and the
+    // same phone cache as the single-image catalog above. iOS keeps it in
+    // RocketUpdateSection; here it is remembered beside `catalog` for the
+    // same scope.
+    val rocketRelease = remember {
+        RocketReleaseSession(
+            FirmwareRepository(HttpFirmwareFetch.fetch, HttpFirmwareFetch.sha256),
+            scope,
+            FirmwareCache(java.io.File(context.filesDir, "firmware"), HttpFirmwareFetch.sha256),
+            edition = currentEdition,
+        )
+    }
     // A rocket's BLE peer is the OC, which can relay the image on to the FC.
     // A base station has no FC, so it only ever flashes itself.
     var targetIsFc by remember { mutableStateOf(false) }
@@ -195,28 +215,30 @@ fun FirmwareUpdateScreen(
         }
     }
 
-    // Both files picked together: the system picker allows more than one.
+    // Both files picked together, or one .trfw: the system picker allows
+    // more than one.
     val pairPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             // Read each once, into memory, and flash those same bytes (#812).
-            val read: Result<List<ByteArray>> = withContext(Dispatchers.IO) {
-                val out = mutableListOf<ByteArray>()
+            val read: Result<List<Pair<String, ByteArray>>> = withContext(Dispatchers.IO) {
+                val out = mutableListOf<Pair<String, ByteArray>>()
                 for (uri in uris) {
+                    val name = displayName(context, uri)
                     val bytes = runCatching {
                         context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     }.getOrNull()
                         ?: return@withContext Result.failure(
-                            IllegalStateException("Could not read ${displayName(context, uri)}."),
+                            IllegalStateException("Could not read $name."),
                         )
-                    out += bytes
+                    out += name to bytes
                 }
                 Result.success(out)
             }
             pairPick = read.fold(
-                onSuccess = { pickRocketPair(it, session.identity.value) },
+                onSuccess = { loadRocketPick(it, session.identity.value) },
                 onFailure = { RocketPairPick(error = it.message) },
             )
         }
@@ -265,6 +287,9 @@ fun FirmwareUpdateScreen(
                 pick = pairPick,
                 onChoosePair = { pairPicker.launch(arrayOf("*/*")) },
                 onClearPick = { pairPick = RocketPairPick() },
+                onPick = { pairPick = it },
+                release = rocketRelease,
+                inbox = container.rocketPackages,
             )
             // A rocket run drives this screen's OTA session; a second flash
             // started from here between its steps would break it, so the
@@ -833,8 +858,11 @@ fun OtaProgressScreen(ota: OtaSession) {
     }
 }
 
-/** The picked file's name as the picker shows it, else the end of its URI. */
-private fun displayName(context: android.content.Context, uri: Uri): String =
+/**
+ * The picked file's name as the picker shows it, else the end of its URI.
+ * Also names a .trfw another app hands over (MainActivity).
+ */
+internal fun displayName(context: android.content.Context, uri: Uri): String =
     runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { c ->
             val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -856,6 +884,11 @@ internal class RocketPickedPair(
     val fcImage: EspAppImage,
     val ocVerdict: EspImageVerdict,
     val fcVerdict: EspImageVerdict,
+    /**
+     * Where the pair came from, for the card: the files picked, a .trfw's
+     * name and tag, or a release.
+     */
+    val source: String,
 ) {
     val target: RocketUpdateTarget get() = RocketUpdateTarget(ocImage.version, fcImage.version)
     val refused: Boolean
@@ -866,10 +899,46 @@ internal class RocketPickedPair(
 internal data class RocketPairPick(val pair: RocketPickedPair? = null, val error: String? = null)
 
 /**
- * Sort the picked files into a pair ([RocketUpdatePlan.pair]) and check each
- * image against the connected rocket (iOS `RocketUpdatePick.load`).
+ * Read the picked files and check them against the connected rocket: a
+ * .trfw, or the two .bin files (iOS `RocketUpdatePick.load`). [files] are
+ * each file's name and bytes, in the order picked.
  */
-internal fun pickRocketPair(datas: List<ByteArray>, identity: DeviceIdentity): RocketPairPick {
+internal fun loadRocketPick(files: List<Pair<String, ByteArray>>, identity: DeviceIdentity): RocketPairPick {
+    val single = files.singleOrNull()
+    if (single != null &&
+        (RocketPackage.looksLikePackage(single.second) ||
+            single.first.substringAfterLast('.', "").lowercase() == RocketPackage.FILE_EXTENSION)
+    ) {
+        return pickRocketPackage(single.second, single.first, identity)
+    }
+    return pickRocketPair(files.map { it.second }, identity, source = files.joinToString(" + ") { it.first })
+}
+
+/** A .trfw's two images, checked like two picked files (iOS `RocketUpdatePick.loadPackage`). */
+internal fun pickRocketPackage(data: ByteArray, name: String, identity: DeviceIdentity): RocketPairPick =
+    when (val r = RocketPackage.read(data)) {
+        is RocketPackageResult.Failed -> RocketPairPick(error = r.why.message)
+        is RocketPackageResult.Ok ->
+            pickRocketPair(listOf(r.value.oc, r.value.fc), identity, source = "$name (${r.value.tag})")
+    }
+
+/**
+ * A release's pair, downloaded and matched against its manifest, checked like
+ * two picked files: the images' own headers are the last word (iOS
+ * `RocketUpdatePick.adopt`).
+ */
+internal fun adoptRocketRelease(
+    releaseTag: String,
+    oc: ByteArray,
+    fc: ByteArray,
+    identity: DeviceIdentity,
+): RocketPairPick = pickRocketPair(listOf(oc, fc), identity, source = "Release $releaseTag")
+
+/**
+ * Sort the images into a pair ([RocketUpdatePlan.pair]) and check each
+ * against the connected rocket (iOS `RocketUpdatePick.evaluate`).
+ */
+internal fun pickRocketPair(datas: List<ByteArray>, identity: DeviceIdentity, source: String): RocketPairPick {
     val images = datas.map { EspImage.parse(it) }
     return when (val p = RocketUpdatePlan.pair(images.map { it?.projectName }, images.map { it?.version })) {
         is RocketUpdatePairing.Refuse -> RocketPairPick(error = p.why.message)
@@ -894,6 +963,7 @@ internal fun pickRocketPair(datas: List<ByteArray>, identity: DeviceIdentity): R
                             runningVersion = identity.fcFirmwareVersion,
                             provisionedBoard = identity.fcBoardRev,
                         ),
+                        source = source,
                     ),
                 )
             }
@@ -919,9 +989,15 @@ private fun RocketUpdateCard(
     pick: RocketPairPick,
     onChoosePair: () -> Unit,
     onClearPick: () -> Unit,
+    /** A new pick from a .trfw handed over or a release's pair. */
+    onPick: (RocketPairPick) -> Unit,
+    release: RocketReleaseSession,
+    inbox: RocketPackageInbox,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val phase by rocket.phase.collectAsState()
+    val releaseState by release.state.collectAsState()
+    val pending by inbox.pending.collectAsState()
     val otaState by ota.state.collectAsState()
     val identity by session.identity.collectAsState()
     val connected by session.isConnected.collectAsState()
@@ -949,6 +1025,27 @@ private fun RocketUpdateCard(
         soc = gate.soc,
     )
     val running = RocketUpdateSession.isRunning(phase)
+
+    // A .trfw opened from another app waits in the inbox for this screen: on
+    // first showing, and whenever another arrives (iOS onAppear + onChange).
+    androidx.compose.runtime.LaunchedEffect(pending) {
+        if (RocketUpdateSession.isRunning(rocket.phase.value)) return@LaunchedEffect
+        val r = inbox.take() ?: return@LaunchedEffect
+        onPick(pickRocketPackage(r.data, r.name, session.identity.value))
+    }
+    // Downloaded is terminal only for an instant: the pick takes the bytes.
+    androidx.compose.runtime.LaunchedEffect(releaseState) {
+        val done = releaseState as? RocketReleaseSession.State.Downloaded ?: return@LaunchedEffect
+        onPick(adoptRocketRelease(done.release.tag, done.oc, done.fc, session.identity.value))
+        release.reset()
+    }
+    val checkRelease = {
+        release.check(
+            ocBoard = identity.ocBoardRev,
+            runningOc = identity.firmwareVersion,
+            runningFc = identity.fcFirmwareVersion,
+        )
+    }
 
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1004,6 +1101,15 @@ private fun RocketUpdateCard(
                     socUnknown = gate.soc == null,
                     onChoosePair = onChoosePair,
                     onUpdate = { confirmingStart = true },
+                    release = {
+                        RocketReleaseBlock(
+                            state = releaseState,
+                            onCheck = checkRelease,
+                            onUse = { release.download(it) },
+                            onKeep = { release.download(it, keepOnly = true) },
+                            onCancel = { release.reset() },
+                        )
+                    },
                 )
 
                 is RocketUpdateSession.Phase.Flashing -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1115,7 +1221,7 @@ private fun RocketUpdateCard(
     }
 }
 
-/** Choose both files, see what they are, and start. */
+/** Find the release's pair or choose the files, see what they are, and start. */
 @Composable
 private fun RocketPickBlock(
     pick: RocketPairPick,
@@ -1123,17 +1229,29 @@ private fun RocketPickBlock(
     socUnknown: Boolean,
     onChoosePair: () -> Unit,
     onUpdate: () -> Unit,
+    /** The published release's pair ([RocketReleaseBlock]). */
+    release: @Composable () -> Unit,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // .bin has no registered MIME type; */* is what reaches the files.
+        release()
+
+        // .bin and .trfw have no MIME type a picker knows; */* is what reaches the files.
         OutlinedButton(onClick = onChoosePair) {
-            Text(if (pick.pair == null) "Choose both .bin files…" else "Choose different files…")
+            Text(
+                if (pick.pair == null) "Choose a .trfw or both .bin files…"
+                else "Choose different files…",
+            )
         }
         pick.error?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         val pair = pick.pair ?: return@Column
+        Text(
+            pair.source,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         RocketImageRows("Out computer", pair.ocImage, pair.ocVerdict)
         RocketImageRows("Flight computer", pair.fcImage, pair.fcVerdict)
         if (refusal != null) {
@@ -1150,6 +1268,99 @@ private fun RocketPickBlock(
             onClick = onUpdate,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Update rocket") }
+    }
+}
+
+/**
+ * The published release's pair for this rocket (Phase 2), rendered from
+ * [RocketReleaseSession.State] and nothing else (iOS `releaseBlock`). Sizes
+ * read as [humanBytes], as everywhere on this screen, where iOS uses its
+ * ByteCountFormatter.
+ */
+@Composable
+private fun RocketReleaseBlock(
+    state: RocketReleaseSession.State,
+    onCheck: () -> Unit,
+    onUse: (FirmwareBundle) -> Unit,
+    onKeep: (FirmwareBundle) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    val caption = MaterialTheme.typography.bodySmall
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    when (state) {
+        is RocketReleaseSession.State.Idle ->
+            OutlinedButton(onClick = onCheck) { Text("Check for a published release…") }
+
+        is RocketReleaseSession.State.Checking -> RocketWaitRow("Looking for a release…")
+
+        is RocketReleaseSession.State.Ready -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Release ${state.release.tag}", style = MaterialTheme.typography.bodyMedium)
+            if (state.offline) {
+                Text(
+                    "Offline: showing what this phone saved earlier. A newer release may exist.",
+                    style = caption,
+                    color = secondary,
+                )
+            }
+            val b = state.bundle
+            if (b != null) {
+                OtaRow("Out computer", b.oc.version)
+                OtaRow("Flight computer", b.fc.version)
+                if (b.oc.sha256 in state.held && b.fc.sha256 in state.held) {
+                    Text("Both images are on this phone.", style = caption, color = secondary)
+                }
+                if (state.alreadyRunning) {
+                    Text(
+                        "This rocket already runs this pair, so this is a re-flash, not an update.",
+                        style = caption,
+                        color = secondary,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = { onUse(b) }) { Text("Use this release") }
+                    TextButton(onClick = { onKeep(b) }) {
+                        Text("Download for offline use", style = caption)
+                    }
+                }
+            } else {
+                Text(
+                    if (state.boardKnown) {
+                        "This release has no firmware for this rocket's board. Use files instead."
+                    } else {
+                        "This rocket hasn't reported its board revision, so the release's pair " +
+                            "can't be chosen. Use files instead."
+                    },
+                    style = caption,
+                    color = tr.statusWarn,
+                )
+            }
+            TextButton(onClick = onCancel) { Text("Cancel", style = caption) }
+        }
+
+        is RocketReleaseSession.State.Downloading ->
+            RocketWaitRow("Downloading ${state.index} of 2: ${state.image.file}…")
+
+        // Terminal only for an instant: the card's effect hands the bytes to the pick.
+        is RocketReleaseSession.State.Downloaded ->
+            Text("Downloaded ${state.release.tag}", style = caption)
+
+        is RocketReleaseSession.State.Kept -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                "Both images of ${state.release.tag} are on this phone for offline use · " +
+                    "${humanBytes(state.bytesHeld)} of firmware held",
+                style = caption,
+            )
+            TextButton(onClick = onCheck) { Text("Back to the release", style = caption) }
+        }
+
+        is RocketReleaseSession.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(state.reason, style = caption, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = onCheck) { Text("Try again", style = caption) }
+        }
     }
 }
 

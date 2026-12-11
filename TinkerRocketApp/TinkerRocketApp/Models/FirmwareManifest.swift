@@ -37,10 +37,25 @@ nonisolated struct FirmwareImage: Equatable {
     }
 }
 
+/// One rocket's two images, to be updated together
+/// (docs/plans/rocket-firmware-bundle.md). `board` is the out computer's
+/// board, the one a pair is looked up by; the flight computer image may be
+/// another board's (a Tinker-Mantis V11 flies the V10 image).
+nonisolated struct FirmwareBundle: Equatable {
+    let product: String
+    let board: String
+    let oc: FirmwareImage
+    let fc: FirmwareImage
+}
+
 nonisolated struct FirmwareManifest: Equatable {
     let manifestVersion: Int
     let tag: String
     let images: [FirmwareImage]
+    /// The rocket pairs, from the manifest's `bundles` list; empty for a
+    /// manifest written before there were any. An extra key, not a new
+    /// manifest version: an app that does not know it reads the rest.
+    var bundles: [FirmwareBundle] = []
 
     /// The version this app understands. A newer manifest is refused rather
     /// than half-read: a field it does not know could be the one that says an
@@ -80,8 +95,27 @@ nonisolated struct FirmwareManifest: Equatable {
                 buildDate: str(o["build_date"]) ?? ""
             )
         }
-        return images.isEmpty ? nil : FirmwareManifest(manifestVersion: version,
-                                                       tag: tag, images: images)
+        guard !images.isEmpty else { return nil }
+        let rawBundles = root["bundles"] as? [[String: Any]] ?? []
+        return FirmwareManifest(manifestVersion: version, tag: tag, images: images,
+                                bundles: rawBundles.compactMap { bundle($0, images) })
+    }
+
+    /// A bundle entry resolved against the manifest's images, or nil when it
+    /// cannot be trusted as a pair: a file the manifest does not list (so has
+    /// no size or SHA-256 to check), the wrong project on either side, or two
+    /// commits. Dropped rather than shown, as an image with no SHA is.
+    private static func bundle(_ o: [String: Any], _ images: [FirmwareImage]) -> FirmwareBundle? {
+        guard let product = str(o["product"]),
+              let board = str(o["board"])?.lowercased(),
+              let ocFile = str(o["oc"]), let fcFile = str(o["fc"]),
+              let oc = images.first(where: { $0.file == ocFile }),
+              let fc = images.first(where: { $0.file == fcFile }),
+              oc.project == EspImage.projectOC, fc.project == EspImage.projectFC,
+              let ocCommit = RocketUpdatePlan.commit(of: oc.version),
+              ocCommit == RocketUpdatePlan.commit(of: fc.version)
+        else { return nil }
+        return FirmwareBundle(product: product, board: board, oc: oc, fc: fc)
     }
 
     static func parse(_ text: String) -> FirmwareManifest? { parse(Data(text.utf8)) }
@@ -176,6 +210,25 @@ nonisolated enum FirmwareCatalog {
         // first, which is a legitimate recommendation either way.
         guard let w = want else { return head.board == nil ? head : nil }
         return (head.board == w || head.board == nil) ? head : nil
+    }
+}
+
+nonisolated extension FirmwareCatalog {
+    /// The rocket pair for an out computer on `ocBoard`, or nil.
+    ///
+    /// Nil when the board is not known, rather than a guess: a pair is two
+    /// images for one board, and offering another board's would be offering
+    /// a rocket the wrong flight computer. The store edition offers a pair
+    /// only when it offers both of its images (AppFeatures.offersFirmware).
+    static func bundle(_ manifest: FirmwareManifest, ocBoard: String?,
+                       edition: AppEdition = .current) -> FirmwareBundle? {
+        guard let want = ocBoard?.trimmingCharacters(in: .whitespaces).lowercased()
+            .nilIfEmptyManifest else { return nil }
+        return manifest.bundles.first {
+            $0.board == want
+                && AppFeatures.offersFirmware($0.oc, edition: edition)
+                && AppFeatures.offersFirmware($0.fc, edition: edition)
+        }
     }
 }
 
