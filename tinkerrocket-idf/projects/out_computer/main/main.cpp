@@ -1695,9 +1695,21 @@ static void rendezvousAdoptMeetingPoint();
 // driven by the app's Fixed/Hopping link-mode picker.  NVS-backed so the
 // setting survives reboot.  Both sides must agree; the BS keeps its own
 // copy, mirrors changes here, and re-pushes on evidence of a mismatch.
-// Initialized true (fixed mode, the default) so the window between boot
-// and the NVS load can never report hop-enabled.
+// The NVS default is hopping (0) since 2026-12-10 (LORA_HOP_DEFAULT_VERSION).
+// Initialized true so the window between boot and the NVS load never hops.
 static bool    lora_hop_disabled  = true;
+
+// The one-time move to hopping (loraHopDefaultMigrate in
+// RocketComputerTypes.h), with its log line.  Both NVS loads call it; the
+// second call does nothing.
+static void loraHopDefaultMigrateLogged(Preferences& p)
+{
+    if (loraHopDefaultMigrate(p))
+    {
+        ESP_LOGW("CFG", "Link mode: hopping is the default now -- moved this board "
+                        "off Fixed Channel once (a Fixed choice made later sticks)");
+    }
+}
 
 // LoRa transmit mute — the user-facing "LoRa off" mode.  When true the OC
 // makes NO transmission of any kind: no 2 Hz telemetry, no name beacon, and
@@ -1855,6 +1867,15 @@ static bool lora_in_rx_mode = false;
 static inline uint8_t currentHopDwell()
 {
     return loraHopDwellForLink(lora_sf, lora_bw_khz, SIZE_OF_LORA_BUDGET, lora_cr);
+}
+
+// The link mode in force: hopping picked (the default since 2026-12-10) at a
+// region and modulation that may hop.  What "lhd" and the region-limit
+// readbacks report, so a region without hop bands reads as Fixed Channel.
+// The base station's hopFollowEnabled() is the same test.
+static inline bool hopModeEffective()
+{
+    return !lora_hop_disabled && currentHopDwell() > 0;
 }
 
 // #150: effective skip mask for the hop schedule = the cmd-15 noise mask
@@ -8777,7 +8798,7 @@ static void sendLoraRegionReadback()
         }
         if (rp != nullptr)
         {
-            const bool hopping = !lora_hop_disabled;
+            const bool hopping = hopModeEffective();
             j += ",\"lrl\":"; j += itos(loraRegionLimitDbm(rp, hopping));
             j += ",\"lra\":"; j += loraRegionTxAboveLimit(rp, hopping, lora_tx_power) ? "true" : "false";
             j += ",\"lrd\":"; j += itos(rp->duty_permille);
@@ -8871,7 +8892,8 @@ static void sendCurrentConfig()
     j += ",\"lbw\":"; j += fmtf(lora_bw_khz, 0);
     j += ",\"lcr\":"; j += itos(lora_cr);
     j += ",\"lpw\":"; j += itos(lora_tx_power);
-    j += ",\"lhd\":"; j += lora_hop_disabled ? "true" : "false";  // #106
+    // #106; the link mode in force, not the stored pick (hopModeEffective).
+    j += ",\"lhd\":"; j += hopModeEffective() ? "false" : "true";
     // "LoRa off" mute.  Both apps decode it lenient-optional, so absence
     // means "firmware predates the feature", not "transmitting".
     j += ",\"ltxd\":"; j += lora_tx_disabled ? "true" : "false";
@@ -12721,15 +12743,16 @@ void initPeripherals(bool restore_boot = false)
             prefs.putFloat("bw",    config::LORA_BW_KHZ);
             prefs.putUChar("cr",    config::LORA_CR);
             prefs.putChar("txpwr",  config::LORA_TX_POWER_DBM);
-            prefs.putUChar("hopdis", 1);  // #150: fixed mode is the default
+            prefs.putUChar("hopdis", 0);  // hopping, the default since 2026-12-10
             ESP_LOGI("CFG", "LoRa NVS empty -- wrote config.h defaults");
         }
+        loraHopDefaultMigrateLogged(prefs);
         lora_freq_mhz = prefs.getFloat("freq", config::LORA_FREQ_MHZ);
         lora_sf        = prefs.getUChar("sf",   config::LORA_SF);
         lora_bw_khz    = prefs.getFloat("bw",   config::LORA_BW_KHZ);
         lora_cr        = prefs.getUChar("cr",   config::LORA_CR);
         lora_tx_power  = (int8_t)prefs.getChar("txpwr", config::LORA_TX_POWER_DBM);
-        lora_hop_disabled = prefs.getUChar("hopdis", 1) != 0;  // #150: default fixed mode
+        lora_hop_disabled = prefs.getUChar("hopdis", 0) != 0;  // default hopping (LORA_HOP_DEFAULT_VERSION)
         // "LoRa off" mute.  Deliberately NOT part of the first-boot seeding
         // block above, and read whether or not "freq" exists: the mute is
         // settable over BLE with the FC rail OFF, i.e. before this function
@@ -12750,8 +12773,8 @@ void initPeripherals(bool restore_boot = false)
         // is reliable.
         // #150: lora_hop_disabled is deliberately NOT in this override
         // anymore — the link mode is user-selected (app picker → BS →
-        // uplink cmd 17) and honors NVS across reboots.  Schema v4
-        // wiped any stale pre-#150 hopdis, and the default is 1 (fixed).
+        // uplink cmd 17) and honors NVS across reboots.  Since 2026-12-10
+        // the default is 0 (hopping; LORA_HOP_DEFAULT_VERSION).
         // #1147 item 7: except on a boot that is resuming a live flight.
         // Coming back on the rendezvous preset there means transmitting where
         // the BS is not listening, and the frequency lock re-latches on the
@@ -13358,6 +13381,11 @@ static void setup_oc()
             }
         }
 
+        // The link mode, outside the isKey("freq") gate like the mute below,
+        // so a board that has never run initPeripherals() reports the
+        // default (hopping) as well.
+        loraHopDefaultMigrateLogged(prefs);
+        lora_hop_disabled = prefs.getUChar("hopdis", 0) != 0;
         if (prefs.isKey("freq"))
         {
             lora_freq_mhz = prefs.getFloat("freq", config::LORA_FREQ_MHZ);
@@ -13365,7 +13393,6 @@ static void setup_oc()
             lora_bw_khz    = prefs.getFloat("bw",   config::LORA_BW_KHZ);
             lora_cr        = prefs.getUChar("cr",    config::LORA_CR);
             lora_tx_power  = (int8_t)prefs.getChar("txpwr", config::LORA_TX_POWER_DBM);
-            lora_hop_disabled = prefs.getUChar("hopdis", 1) != 0;  // #150: default fixed mode
             ESP_LOGI("CFG", "NVS LoRa early load (cached): %.1f MHz SF%u BW%.0f CR%u %d dBm hop_disabled=%d",
                           (double)lora_freq_mhz, (unsigned)lora_sf,
                           (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power,
