@@ -543,10 +543,8 @@ private fun SettingsBody(
             // Base-station only on BOTH platforms, and not a style choice:
             // rocket-side firmware rejects cmd 17 outright, and cmd 10 is the
             // base station's transactional relay-and-verify path (#71).
-            LoraSections(session)
-            if (network != null && knownDevices != null) {
-                NetworkSection(session, network, knownDevices)
-            }
+            // The network ID rides inside, right after the region.
+            LoraSections(session, network, knownDevices)
 
             return@Column
         }
@@ -571,10 +569,9 @@ private fun SettingsBody(
                     warn = halted,
                 )
             }
-            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
-            if (session != null && network != null && knownDevices != null) {
-                NetworkSection(session, network, knownDevices)
-            }
+            // The out computer's radio, region and network ID: none of them
+            // goes through the flight computer.
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
             if (onOpenFirmware != null) {
                 Section("Firmware") {
                     OutlinedButton(onClick = onOpenFirmware) { Text("Update firmware…") }
@@ -587,15 +584,12 @@ private fun SettingsBody(
             return@Column
         }
 
-        if (session != null) RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
-
         // #624: iOS carries the Network section on the rocket General tab as
         // well as in the base-station branch, and for the same reason on both:
         // a drifted network ID is noticed while connected and must be fixable
-        // there. Android's rocket branch is one scroll rather than tabs, so it
-        // sits where the General tab's content ends.
-        if (session != null && network != null && knownDevices != null) {
-            NetworkSection(session, network, knownDevices)
+        // there. RadioSection puts it right after the region, as iOS does.
+        if (session != null) {
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
         }
 
         // ── Calibration (#1629) ──────────────────────────────────────────
@@ -1581,6 +1575,8 @@ private fun RadioSection(
     haveConfig: Boolean,
     loraTxDisabled: Boolean?,
     inflight: Boolean,
+    network: AppNetworkStore? = null,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
 ) {
     Section("Radio") {
         ToggleRow(
@@ -1606,6 +1602,11 @@ private fun RadioSection(
     // The out computer's own setting, like the switch above, so it works with
     // the flight computer off.
     if (session != null) LoraRegionSection(session, inflight)
+    // The out computer's own network ID, beside the region: both decide
+    // whether the base station hears this rocket at all.
+    if (session != null && network != null && knownDevices != null) {
+        NetworkSection(session, network, knownDevices)
+    }
 }
 
 /**
@@ -1819,7 +1820,11 @@ private fun SummaryRow(label: String, value: String) {
  * think the app is broken, and here the fix is usually "switch the rocket on".
  */
 @Composable
-internal fun LoraSections(session: DeviceSession) {
+internal fun LoraSections(
+    session: DeviceSession,
+    network: AppNetworkStore? = null,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
+) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
     val rockets by session.remoteRockets.collectAsState()
@@ -1834,6 +1839,14 @@ internal fun LoraSections(session: DeviceSession) {
     // The region decides the band, the power limit and whether the
     // transmitter runs at all, so it comes first.
     LoraRegionSection(session)
+
+    // The network ID decides whether two boards hear each other at all, so it
+    // sits with the radio settings, not under them (2026-12-11: a rocket on
+    // 153 and a base station on 240, and the user found the fix only by
+    // scrolling past every LoRa section). iOS: SettingsView.loRaSections.
+    if (network != null && knownDevices != null) {
+        NetworkSection(session, network, knownDevices)
+    }
 
     // Local echo for the picker. The readback is the truth, but it lands a
     // beat after the write, so hydrating from it unconditionally would snap
@@ -2080,20 +2093,21 @@ internal fun NetworkSection(
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        // iOS shows the button, then the footer: the same order and words.
         if (mismatch) {
-            Text(
-                NetworkCopy.DEVICE_MISMATCH_WARNING,
-                style = MaterialTheme.typography.bodySmall,
-                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
-            )
             TextButton(
                 onClick = {
                     knownDevices.setNetworkId(appId, identity.unitId, session)
                 },
                 enabled = connected && identity.unitId.isNotEmpty(),
             ) { Text("Set device to \"$appName\" (ID $appId)") }
+            Text(
+                NetworkCopy.settingsFooter(mismatch = true),
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
         } else {
-            Caption(NetworkCopy.SAME_NETWORK_EXPLAINER)
+            Caption(NetworkCopy.settingsFooter(mismatch = false))
         }
     }
 }

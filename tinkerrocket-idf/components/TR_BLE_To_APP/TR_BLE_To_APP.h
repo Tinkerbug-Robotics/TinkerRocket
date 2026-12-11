@@ -165,6 +165,10 @@ public:
         bool     hop_active = false;
         uint8_t  hop_channel_idx = 0;
         uint32_t netid_drops = 0;
+        // The network ID of the last frame the filter dropped, so the apps
+        // can name it ("nidh", sent beside "nidd" only). Meaningless while
+        // netid_drops is 0.
+        uint8_t  netid_heard = 0;
         // #570: CRC-valid packets dropped for a wrong length (mixed-flash
         // SIZE_OF_LORA_DATA trap). BS-only, recency-windowed like netid_drops;
         // 0 (the default) emits nothing on the wire.

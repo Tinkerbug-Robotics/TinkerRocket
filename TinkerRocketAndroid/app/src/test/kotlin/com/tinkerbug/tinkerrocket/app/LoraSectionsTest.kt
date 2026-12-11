@@ -1,8 +1,10 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -20,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -122,8 +125,38 @@ class LoraSectionsTest {
                 knownDevices(),
             )
         }
-        compose.onNodeWithText("Devices only hear each other on the same network ID.")
+        compose.onNodeWithText(NetworkCopy.settingsFooter(mismatch = false))
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun the_network_section_sits_with_the_lora_sections_before_link_mode() {
+        // 2026-12-11: a rocket on network ID 153 and a base station on 240,
+        // and the fix sat below LoRa TX Power, the last section on the
+        // screen. The ID decides whether the two hear each other at all, so
+        // it now follows the region (hidden here: no "lrg" readback) and
+        // comes before Link Mode, as on iOS (SettingsView.loRaSections).
+        compose.setContent {
+            Column {
+                LoraSections(
+                    session(BleDeviceType.BASE_STATION),
+                    appNetwork("Bench"),
+                    knownDevices(),
+                )
+            }
+        }
+        val network = compose.onNodeWithText("Network").getUnclippedBoundsInRoot()
+        val linkMode = compose.onNodeWithText("Link Mode").getUnclippedBoundsInRoot()
+        assertTrue("Network must come before Link Mode", network.bottom <= linkMode.top)
+        compose.onNodeWithText("This device").assertIsDisplayed()
+    }
+
+    @Test
+    fun without_the_app_network_the_lora_sections_show_no_network_section() {
+        // The sections render on their own (the other tests here); the
+        // network rows need the app's network and the device registry.
+        compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
+        compose.onAllNodesWithText("Network").assertCountEquals(0)
     }
 
     @Test

@@ -1072,6 +1072,7 @@ struct ConnectedDashboardView: View {
                 locationManager: locationManager,
                 rocketFix: device.lastValidRocketFix,
                 trackingHealthy: dataStatus == .live,
+                baseNetworkID: device.unitID.isEmpty ? 0 : Int(device.networkID),
                 directOrientationName: device.imuOrientationName,
                 directOrientationMode: device.imuOrientationMode,
                 directGnssReceiver: device.fcGnss,
@@ -1185,6 +1186,9 @@ struct RocketTelemetryCards: View {
     var locationManager: LocationManager? = nil
     var rocketFix: LastValidRocketFix? = nil
     var trackingHealthy: Bool = false
+    /// The relaying base station's own network ID, for the Signal card's
+    /// netid-drops line (0 = not read yet).
+    var baseNetworkID: Int = 0
     /// Board→rocket mounting orientation for a DIRECT link. On a BS link the
     /// orientation is relayed in flags2 (#390) and read off the telemetry
     /// instead, so callers only supply the direct-link values.
@@ -1227,7 +1231,8 @@ struct RocketTelemetryCards: View {
                     isBaseStation: isBaseStation,
                     locationManager: isBaseStation ? locationManager : nil,
                     rocketFix: isBaseStation ? rocketFix : nil,
-                    trackingHealthy: trackingHealthy
+                    trackingHealthy: trackingHealthy,
+                    baseNetworkID: baseNetworkID
                 )
 
                 if showBSOnlyBattery {
@@ -4000,7 +4005,13 @@ struct SignalStrengthView: View {
     /// #390: true while the BS is live-tracking its focused rocket — the
     /// netid-drops line renders as info instead of a warning then.
     var trackingHealthy: Bool = false
+    /// The base station's own network ID (0 before its identity readback),
+    /// for the netid-drops line.
+    var baseNetworkID: Int = 0
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+    /// The app's network (onboarding / My Devices): which side the netid-drops
+    /// line tells the user to move.
+    @AppStorage("networkID") private var appNetworkID: Int = 0
 
     var body: some View {
         VStack(spacing: 10) {
@@ -4100,17 +4111,22 @@ struct SignalStrengthView: View {
             // on its own network id at the same site), not a fault — render
             // as info. The loud warning stays for the diagnostic case the
             // counter exists for: drops while hearing NO rocket.
-            if isBaseStation, let drops = telemetry.netid_drops, drops > 0 {
-                if trackingHealthy {
-                    Label("Hearing \(drops) packets from other networks. Normal if another pair is nearby.",
-                          systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } else {
-                    Label("Network ID mismatch: \(drops) packets dropped. Check Settings ▸ Network.",
-                          systemImage: "exclamationmark.triangle.fill")
+            // Words: NetworkCopy.dropLine, which names the ID heard ("nidh")
+            // and which device to move.
+            if isBaseStation,
+               let line = NetworkCopy.dropLine(drops: telemetry.netid_drops,
+                                               heard: telemetry.netid_heard,
+                                               baseID: baseNetworkID,
+                                               appID: appNetworkID,
+                                               trackingHealthy: trackingHealthy) {
+                if line.warn {
+                    Label(line.text, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundColor(.orange)
+                } else {
+                    Label(line.text, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
 

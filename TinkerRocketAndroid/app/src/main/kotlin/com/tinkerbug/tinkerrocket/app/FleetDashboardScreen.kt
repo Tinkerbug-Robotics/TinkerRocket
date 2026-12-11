@@ -790,6 +790,7 @@ private fun RelayRocketSection(
     }
     val fixes by fleet.lastValidRocketFixes.collectAsState()
     val rssi by section.baseStation.session.connectedRssi.collectAsState()
+    val baseIdentity by section.baseStation.session.identity.collectAsState()
     Column(Modifier.alpha(opacity), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // isBaseStation: relayed frames carry the relaying BS's own battery
         // fields, so the battery card shows the Rocket and "Base Stn" rows.
@@ -804,6 +805,7 @@ private fun RelayRocketSection(
             rocketFix = subject.key?.let { fixes[it] },
             // A relayed rocket names no board: the edition decides.
             showsRailCurrent = rememberFeatures(section.baseStation.session).railCurrent,
+            baseNetworkId = if (baseIdentity.unitId.isEmpty()) 0 else baseIdentity.networkId,
         )
         RocketStatusCards(
             telemetry, isBaseStation = true, dataStatus = dataStatus, dataAgeMs = ageMs,
