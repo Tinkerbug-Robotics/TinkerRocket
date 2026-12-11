@@ -7,6 +7,9 @@
 		(legacy_teardrops no)
 	)
 	(paper "A4")
+	(title_block
+		(rev "V2")
+	)
 	(layers
 		(0 "F.Cu" signal)
 		(4 "In1.Cu" signal)
@@ -3662,7 +3665,7 @@
 			(justify left bottom)
 		)
 	)
-	(gr_text "TinkerRocket\nServo Adapter"
+	(gr_text "TinkerRocket\nServo Adapter ${REVISION}"
 		(at 84.6 78 0)
 		(layer "B.SilkS")
 		(uuid "67e1ce0b-c400-4306-85fb-78e8b6c731d5")

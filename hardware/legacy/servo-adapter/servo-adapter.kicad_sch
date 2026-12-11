@@ -4,6 +4,11 @@
 	(generator_version "10.0")
 	(uuid "1e9a08f2-3a42-4d1b-a524-659e3cb07ee3")
 	(paper "A4")
+	(title_block
+		(title "servo-adapter")
+		(rev "V2")
+		(company "TinkerRocket")
+	)
 	(lib_symbols
 		(symbol "Connector:Conn_01x06_Pin"
 			(pin_names
