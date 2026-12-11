@@ -24,6 +24,34 @@ class LoraRegionWireTest {
         assertEquals(87, BleCommandId.SET_LORA_PAD_FULL_RATE)
     }
 
+    /** cmd 18 [dbm i8]: the hopping power, to a base station (decided 2026-12-11). */
+    @Test
+    fun hopPowerBytes() {
+        assertEquals(18, BleCommandId.HOP_TX_POWER_BS)
+        assertEquals(listOf(18, 22), Commands.loraHopTxPower(22).ints())
+        assertEquals(listOf(18, 0xF7), Commands.loraHopTxPower(-9).ints())
+    }
+
+    /** "lhp"/"lhpa": a base station's "config", a rocket's "config_region"; a config frame keeps them. */
+    @Test
+    fun hopPowerReadback() {
+        val bs = config("""{"type":"config","lpw":-4,"lhd":false,"lrg":1,"lrl":30,"lhp":22,"lhpa":true}""")
+        assertEquals(-4, bs.loraTxPower, "the Fixed Channel power keeps its key")
+        assertEquals(22, bs.loraHopTxPower)
+        assertEquals(true, bs.loraHopTxAuto)
+        assertNull(config("""{"type":"config","lpw":-4}""").loraHopTxPower, "older firmware")
+
+        fun region(json: String, previous: RocketConfig?) =
+            ConfigRegionMessage.parse(Json.parseToJsonElement(json).jsonObject).applyTo(previous)
+        val rocket = region("""{"lrg":1,"lhp":25,"lhpa":false}""", null)
+        assertEquals(25, rocket.loraHopTxPower)
+        assertEquals(false, rocket.loraHopTxAuto)
+        val kept = ConfigMessage.parse(Json.parseToJsonElement("""{"type":"config","sb1":2}""").jsonObject)
+            .applyTo(rocket)
+        assertEquals(25, kept.loraHopTxPower, "config keeps it")
+        assertNull(region("""{"lrg":1,"lhp":300}""", null).loraHopTxPower, "out of range reads as not reported")
+    }
+
     @Test
     fun padRateBytes() {
         assertEquals(listOf(87, 1), Commands.setLoraPadFullRate(true).ints(), "Full rate")

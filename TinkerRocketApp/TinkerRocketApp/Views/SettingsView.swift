@@ -480,7 +480,6 @@ private struct SettingsContent: View {
                 // Only device-owned LoRa state is hydrated from readback —
                 // every other setting is owned by the profile (app is source
                 // of truth) so we no longer pull config back into local state.
-                if let pwr = cfg.loraTxPower { txPowerDbm = Int(pwr) }
                 // #150: skip lhd hydration inside the post-tap hold window
                 // (see linkModeTouchedAt) so mid-drain readbacks can't flip
                 // the picker against the user's tap.
@@ -488,6 +487,8 @@ private struct SettingsContent: View {
                    linkModeTouchedAt.map({ Date().timeIntervalSince($0) > Self.linkModeHydrationHoldS }) ?? true {
                     linkModeHopping = !hd
                 }
+                // The power of the link mode on screen (hopping: "lhp").
+                if let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
                 // Same hold rule for the "LoRa off" switch.  nil (firmware
                 // without the setting) leaves the switch showing ON rather
                 // than inventing an OFF the rocket never reported.
@@ -676,11 +677,17 @@ private struct SettingsContent: View {
                         .font(.system(.body, design: .monospaced))
                 }
             }
-            // #150: also locked while hopping — TX power rides cmd 10,
-            // which the firmware refuses mid-hop (a change would silently
-            // snap back).  Switch to Fixed first.
-            .disabled(device.autoApplyRefusalReason() != nil || linkModeHopping)
+            // While hopping a change goes as cmd 18 (decided 2026-12-11),
+            // which works mid-hop; base station firmware from before it
+            // reports no "lhp" and keeps power locked while hopping (cmd 10 is
+            // refused mid-hop and would snap back).
+            .disabled(device.autoApplyRefusalReason() != nil || (linkModeHopping && !hopPowerSupported))
             .onChange(of: txPowerDbm) { scheduleTxPowerSend($0) }
+            // A tap on Link Mode shows that mode's power at once: every
+            // readback carries both ("lpw" and "lhp").
+            .onChange(of: linkModeHopping) { _ in
+                if let cfg = device.rocketConfig, let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
+            }
         }
     }
 
@@ -2754,23 +2761,38 @@ private struct SettingsContent: View {
     private func scheduleTxPowerSend(_ newValue: Int) {
         txPowerSendWork?.cancel()
         let work = DispatchWorkItem {
-            let current = device.rocketConfig?.loraTxPower.map(Int.init) ?? Int.min
-            if newValue != current { device.autoApplyTxPower(Int8(newValue)) }
+            let current = device.rocketConfig.flatMap(reportedTxPowerDbm) ?? Int.min
+            guard newValue != current else { return }
+            // Hopping: the hopping power (cmd 18). Fixed Channel: cmd 10, the
+            // base station's transaction.
+            if linkModeHopping {
+                device.autoApplyHopTxPower(Int8(newValue))
+            } else {
+                device.autoApplyTxPower(Int8(newValue))
+            }
         }
         txPowerSendWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
+
+    /// The power the board reports for the link mode on screen.
+    private func reportedTxPowerDbm(_ cfg: RocketConfig) -> Int? {
+        LoraRegion.reportedPowerDbm(txPowerDbm: cfg.loraTxPower.map(Int.init),
+                                    hopTxPowerDbm: cfg.loraHopTxPower, hopping: linkModeHopping)
+    }
+
+    /// The base station takes the hopping power (it reports "lhp").
+    private var hopPowerSupported: Bool { device.rocketConfig?.loraHopTxPower != nil }
 
     @ViewBuilder
     private var txPowerFooter: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let refusal = device.autoApplyRefusalReason() {
                 Text(refusal.rawValue).foregroundColor(.orange)
-            } else if linkModeHopping {
-                Text("Locked while hopping. Switch Link Mode to Fixed Channel first.")
-                    .foregroundColor(.orange)
+            } else if linkModeHopping && !hopPowerSupported {
+                Text(LoraRegionText.powerHoppingNeedsUpdate).foregroundColor(.orange)
             } else {
-                Text("Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.")
+                Text(txPowerFooterText)
             }
             // LoRa region: a warning, never a block. The user can still go above.
             if let warn = txPowerRegionWarning {
@@ -2779,16 +2801,37 @@ private struct SettingsContent: View {
         }
     }
 
+    /// Where the power starts, and for hopping what stays on one channel and
+    /// where a change goes (decided 2026-12-11). Android: the same words.
+    private var txPowerFooterText: String {
+        var lines: [String] = []
+        if !linkModeHopping { lines.append(LoraRegionText.powerFixed) }
+        if let code = device.rocketConfig?.loraRegion, let p = LoraRegion.profile(code),
+           let limit = LoraRegion.limitDbm(p, hopping: linkModeHopping) {
+            lines.append(LoraRegionText.powerStart(regionName: p.name, hopping: linkModeHopping,
+                                                   startDbm: LoraRegion.startDbm(p, hopping: linkModeHopping),
+                                                   limitDbm: limit))
+            if linkModeHopping {
+                lines.append(LoraRegionText.powerHopping(oneChannelDbm: LoraRegion.startDbm(p, hopping: false)))
+            }
+        }
+        if linkModeHopping { lines.append(LoraRegionText.powerHopChange) }
+        return lines.joined(separator: " ")
+    }
+
     /// The pick (or the power in use) against the region's limit for the link
-    /// mode in use. nil with no region, or under the limit.
+    /// mode in use. nil with no region, or under the limit. The device's own
+    /// figures count only while it reports the mode on screen (a tap on Link
+    /// Mode shows the other mode before the readback).
     private var txPowerRegionWarning: String? {
         guard let cfg = device.rocketConfig, let code = cfg.loraRegion,
-              let p = LoraRegion.profile(code),
-              let limit = cfg.loraPowerLimitDbm ?? LoraRegion.limitDbm(p, hopping: linkModeHopping)
-        else { return nil }
+              let p = LoraRegion.profile(code) else { return nil }
+        let sameMode = cfg.loraHopDisabled.map { $0 != linkModeHopping } ?? true
+        guard let limit = (sameMode ? cfg.loraPowerLimitDbm : nil)
+                ?? LoraRegion.limitDbm(p, hopping: linkModeHopping) else { return nil }
         guard LoraRegion.powerAboveLimit(pickDbm: txPowerDbm,
-                                         reportedDbm: cfg.loraTxPower.map(Int.init),
-                                         reportedAbove: cfg.loraPowerAboveLimit,
+                                         reportedDbm: reportedTxPowerDbm(cfg),
+                                         reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
                                          limitDbm: limit) else { return nil }
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
                                          hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping))

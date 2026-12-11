@@ -350,7 +350,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Base Station
 
-24 commands.
+25 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -364,6 +364,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 9 | `BLE_BS_CMD_TIME_SYNC` | Time sync from phone: [year_lo][year_hi][month][day][hour][minute][second] |
 | 10 | `BLE_BS_CMD_LORA_RECONFIG` | LoRa reconfiguration — transactional (issue #71). The base station relays the new config to every rocket on… |
 | 17 | `LORA_CMD_SET_HOP_DISABLED` | BS-controlled hop enable/disable (#106). Persist locally, re-tune to lora_freq_mhz immediately if we were… |
+| 18 | `LORA_CMD_SET_HOP_TX_POWER` | The hopping power the user picked: [dbm:i8] (decided 2026-12-11: both ends hop at the most the region allows;… |
 | 20 | `BLE_BS_CMD_CONFIG_READBACK` | Config readback request |
 | 23 | `BLE_BS_CMD_LOGGING_TOGGLE` | Logging toggle: starts/stops BOTH rocket flash recording (via LoRa uplink) and base station SD card logging… |
 | 24 | `BLE_BS_CMD_SERVO_TEST_ANGLES` | Servo test angles: relay 8-byte payload to OutComputer via LoRa uplink |
@@ -440,6 +441,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_CMD_HOP_PAUSE` | `0x10` (16) | uplink cmd: park on lora_freq_mhz for N ms (#90) |
 | `LORA_CMD_RECONFIGURE` | `0x0A` (10) |  |
 | `LORA_CMD_SET_HOP_DISABLED` | `0x11` (17) | uplink cmd: 1 byte payload, 0=hopping enabled (default), 1=disabled (fixed-frequency mode for diagnostics,… |
+| `LORA_CMD_SET_HOP_TX_POWER` | `0x12` (18) | BS BLE + uplink cmd: [dbm:i8], the hopping power the user picked (RAM only: the next power-on is back at the… |
 | `LORA_CMD_SET_PAD_FULL_RATE` | `0x57` (87) | uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic |
 | `LORA_CMD_SET_REGION` | `0x55` (85) | uplink + rocket BLE cmd: [code], 0 = Automatic |
 | `LORA_CMD_SET_TX_DISABLED` | `0x44` (68) | uplink + rocket BLE cmd: 1 byte payload, 1 = "LoRa off" (mute every transmit, keep listening), 0 =… |

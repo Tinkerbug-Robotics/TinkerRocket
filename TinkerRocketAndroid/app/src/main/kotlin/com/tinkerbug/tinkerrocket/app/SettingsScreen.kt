@@ -1924,11 +1924,17 @@ internal fun LoraSections(session: DeviceSession) {
     }
 
     Section("LoRa TX Power") {
-        val reported = config?.loraTxPower
-        var power by remember(reported) { mutableStateOf(reported ?: 17) }
-        // Locked while hopping: cmd 10 carries the modulation, and the
-        // firmware refuses to retune mid-hop.
-        val locked = refusal != null || hopping
+        // The power of the link mode on screen (decided 2026-12-11): hopping,
+        // the hopping power ("lhp", cmd 18); Fixed Channel, "lpw" (cmd 10).
+        // Every readback carries both, so a tap on Link Mode shows that
+        // mode's power at once.
+        val reported = LoraRegion.reportedPowerDbm(config?.loraTxPower, config?.loraHopTxPower, hopping)
+        var power by remember(reported, hopping) { mutableStateOf(reported ?: 17) }
+        // While hopping a change goes as cmd 18, which works mid-hop. Base
+        // station firmware from before it reports no "lhp" and keeps power
+        // locked while hopping (cmd 10 is refused mid-hop and would snap back).
+        val hopPowerSupported = config?.loraHopTxPower != null
+        val locked = refusal != null || (hopping && !hopPowerSupported)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1957,16 +1963,18 @@ internal fun LoraSections(session: DeviceSession) {
         // live link is better served by seeing the value first and committing
         // it deliberately.
         TextButton(
-            onClick = { session.autoApplyTxPower(power) },
+            onClick = {
+                // Hopping: the hopping power (cmd 18). Fixed Channel: cmd 10,
+                // the base station's transaction.
+                if (hopping) session.autoApplyHopTxPower(power) else session.autoApplyTxPower(power)
+            },
             enabled = !locked && power != reported,
         ) { Text(if (power == reported) "Applied" else "Apply $power dBm") }
         Caption(
             when {
                 refusal != null -> refusal.message
-                hopping -> "Locked while hopping. Switch Link Mode to Fixed Channel first."
-                else ->
-                    "Sets transmit power on the base station and rocket. Rolls back if the " +
-                        "rocket can't be reached."
+                hopping && !hopPowerSupported -> LoraRegionText.POWER_HOPPING_NEEDS_UPDATE
+                else -> txPowerFooterText(config, hopping)
             }
         )
         // LoRa region: a warning, never a block. The user can still go above.
@@ -1981,9 +1989,31 @@ internal fun LoraSections(session: DeviceSession) {
 }
 
 /**
+ * Where the power starts, and for hopping what stays on one channel and where a
+ * change goes (decided 2026-12-11). iOS `SettingsView.txPowerFooterText`: the
+ * same words.
+ */
+private fun txPowerFooterText(
+    config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
+    hopping: Boolean,
+): String {
+    val lines = mutableListOf<String>()
+    if (!hopping) lines += LoraRegionText.POWER_FIXED
+    val p = config?.loraRegion?.let { LoraRegion.profile(it) }
+    val limit = p?.let { LoraRegion.limitDbm(it, hopping) }
+    if (p != null && limit != null) {
+        lines += LoraRegionText.powerStart(p.name, hopping, LoraRegion.startDbm(p, hopping), limit)
+        if (hopping) lines += LoraRegionText.powerHopping(LoraRegion.startDbm(p, hopping = false))
+    }
+    if (hopping) lines += LoraRegionText.POWER_HOP_CHANGE
+    return lines.joinToString(" ")
+}
+
+/**
  * The pick (or the power in use) against the region's limit for the link mode
- * in use; null with no region, or under the limit. iOS
- * `SettingsView.txPowerRegionWarning`.
+ * in use; null with no region, or under the limit. The device's own figures
+ * count only while it reports the mode on screen (a tap on Link Mode shows the
+ * other mode before the readback). iOS `SettingsView.txPowerRegionWarning`.
  */
 private fun txPowerRegionWarning(
     config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
@@ -1992,8 +2022,12 @@ private fun txPowerRegionWarning(
 ): String? {
     val cfg = config ?: return null
     val p = LoraRegion.profile(cfg.loraRegion ?: return null) ?: return null
-    val limit = cfg.loraPowerLimitDbm ?: LoraRegion.limitDbm(p, hopping) ?: return null
-    if (!LoraRegion.powerAboveLimit(pickDbm, cfg.loraTxPower, cfg.loraPowerAboveLimit, limit)) return null
+    val sameMode = cfg.loraHopDisabled?.let { it != hopping } ?: true
+    val limit = (if (sameMode) cfg.loraPowerLimitDbm else null)
+        ?: LoraRegion.limitDbm(p, hopping) ?: return null
+    val reported = LoraRegion.reportedPowerDbm(cfg.loraTxPower, cfg.loraHopTxPower, hopping)
+    val reportedAbove = if (sameMode) cfg.loraPowerAboveLimit else null
+    if (!LoraRegion.powerAboveLimit(pickDbm, reported, reportedAbove, limit)) return null
     return LoraRegionText.aboveLimit(p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping))
 }
 

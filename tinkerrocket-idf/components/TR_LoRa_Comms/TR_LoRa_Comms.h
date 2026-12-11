@@ -163,6 +163,10 @@ public:
     // different SFs, so the threshold needs to follow the radio.
     uint8_t currentSpreadingFactor() const { return cfg_sf_; }
 
+    // The transmit power the last successful begin() or reconfigure() set.
+    // hopToFrequencyMHz() leaves it alone.
+    int8_t currentTxPowerDbm() const { return cfg_tx_power_; }
+
     // ---- Spectrum scan (pre-launch collision avoidance) ------------------
     // Non-blocking channel-hopping RSSI scan. Step through a frequency range,
     // dwell in RX mode for `dwell_ms` per channel, then read instantaneous

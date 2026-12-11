@@ -212,6 +212,33 @@ final class LoraRegionTests: XCTestCase {
                        "at the limit")
     }
 
+    /// Decided 2026-12-11: hopping starts at the most the region allows for
+    /// hopping, within this radio's range; Fixed Channel at the one-channel
+    /// figure. The firmware's own test: LoraHopPower.StartsAtTheMostEachHoppingRegionAllows.
+    func testStartPowerFollowsTheLinkMode() {
+        for id in ["US", "CA", "BR", "TW"] {
+            XCTAssertEqual(LoraRegion.startDbm(profile(id), hopping: false), -4, id)
+            XCTAssertEqual(LoraRegion.startDbm(profile(id), hopping: true), 22, id)
+        }
+        XCTAssertEqual(LoraRegion.startDbm(profile("HK"), hopping: false), 10)
+        XCTAssertEqual(LoraRegion.startDbm(profile("HK"), hopping: true), 22)
+        XCTAssertEqual(LoraRegion.startDbm(profile("MX"), hopping: false), -9, "this radio's lowest setting")
+        XCTAssertEqual(LoraRegion.startDbm(profile("CL"), hopping: true), 22, "no hopping profile: the fixed figure")
+        for p in LoraRegionTable.profiles where !p.hopBands.isEmpty {
+            XCTAssertEqual(LoraRegion.startDbm(p, hopping: true),
+                           min(p.hopLimitDbm, LoraRegionTable.moduleMaxDbm), p.id)
+        }
+    }
+
+    /// The control shows the power of the link mode on screen; firmware
+    /// without the hopping power hops at "lpw".
+    func testReportedPowerFollowsTheLinkMode() {
+        XCTAssertEqual(LoraRegion.reportedPowerDbm(txPowerDbm: -4, hopTxPowerDbm: 22, hopping: true), 22)
+        XCTAssertEqual(LoraRegion.reportedPowerDbm(txPowerDbm: -4, hopTxPowerDbm: 22, hopping: false), -4)
+        XCTAssertEqual(LoraRegion.reportedPowerDbm(txPowerDbm: 12, hopTxPowerDbm: nil, hopping: true), 12)
+        XCTAssertNil(LoraRegion.reportedPowerDbm(txPowerDbm: nil, hopTxPowerDbm: nil, hopping: true))
+    }
+
     // MARK: - Words
 
     func testTextAboveLimit() {
@@ -223,6 +250,27 @@ final class LoraRegionTests: XCTestCase {
                        "The Mexico limit is -52 dBm, below this radio\u{2019}s lowest setting of -9 dBm. Switch Link Mode to Frequency Hopping to get under it.")
         XCTAssertEqual(LoraRegionText.aboveLimit(regionName: "Mexico", limitDbm: -52, hopHelps: false),
                        "The Mexico limit is -52 dBm, below this radio\u{2019}s lowest setting of -9 dBm.")
+    }
+
+    func testTextPower() {
+        XCTAssertEqual(LoraRegionText.powerStart(regionName: "United States", hopping: true, startDbm: 22, limitDbm: 30),
+                       "Rockets and the base station hop at 22 dBm, this radio\u{2019}s maximum, from every power-on (the United States hopping limit is 30 dBm).")
+        XCTAssertEqual(LoraRegionText.powerStart(regionName: "Argentina", hopping: true, startDbm: 22, limitDbm: 22),
+                       "Rockets and the base station hop at 22 dBm, the Argentina hopping limit, from every power-on.")
+        XCTAssertEqual(LoraRegionText.powerStart(regionName: "United States", hopping: false, startDbm: -4, limitDbm: -4),
+                       "Every power-on starts at -4 dBm, the United States one-channel limit.")
+        XCTAssertEqual(LoraRegionText.powerStart(regionName: "Mexico", hopping: false, startDbm: -9, limitDbm: -52),
+                       "Every power-on starts at -9 dBm, this radio\u{2019}s lowest setting.")
+        XCTAssertEqual(LoraRegionText.powerStart(regionName: "Australia", hopping: false, startDbm: 22, limitDbm: 27),
+                       "Every power-on starts at 22 dBm, this radio\u{2019}s maximum (the Australia one-channel limit is 27 dBm).")
+        XCTAssertEqual(LoraRegionText.powerHopping(oneChannelDbm: -4),
+                       "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under -4 dBm.")
+        XCTAssertEqual(LoraRegionText.powerHopChange,
+                       "A change goes to the base station and every rocket it hears, and lasts until each powers off or the region changes.")
+        XCTAssertEqual(LoraRegionText.powerFixed,
+                       "Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.")
+        XCTAssertEqual(LoraRegionText.powerHoppingNeedsUpdate,
+                       "Update this base station\u{2019}s firmware to change power while hopping.")
     }
 
     func testTextRowsAndNotices() {
@@ -246,7 +294,15 @@ final class LoraRegionTests: XCTestCase {
                    LoraRegionText.scanNoChoice(regionName: "X", loMHz: 869.4, hiMHz: 869.65),
                    LoraRegionText.padRateLabel, LoraRegionText.padRateNoLimit,
                    LoraRegionText.padRateAutomatic(regionName: "X", dutyPermille: 100),
-                   LoraRegionText.padRateFull(regionName: "X", dutyPermille: 100)]
+                   LoraRegionText.padRateFull(regionName: "X", dutyPermille: 100),
+                   LoraRegionText.powerStart(regionName: "X", hopping: true, startDbm: 22, limitDbm: 30),
+                   LoraRegionText.powerStart(regionName: "X", hopping: true, startDbm: 22, limitDbm: 22),
+                   LoraRegionText.powerStart(regionName: "X", hopping: true, startDbm: -9, limitDbm: -52),
+                   LoraRegionText.powerStart(regionName: "X", hopping: false, startDbm: -4, limitDbm: -4),
+                   LoraRegionText.powerStart(regionName: "X", hopping: false, startDbm: 22, limitDbm: 27),
+                   LoraRegionText.powerStart(regionName: "X", hopping: false, startDbm: -9, limitDbm: -52),
+                   LoraRegionText.powerHopping(oneChannelDbm: -4), LoraRegionText.powerHopChange,
+                   LoraRegionText.powerFixed, LoraRegionText.powerHoppingNeedsUpdate]
         for s in [LoraRegion.Source.none, .saved, .phone, .fix, .override] {
             all += [LoraRegionText.sourceText(s, baseStation: true), LoraRegionText.sourceText(s, baseStation: false)]
         }
@@ -397,6 +453,52 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertNil(odd?.loraRegionOverride)
         XCTAssertNil(odd?.loraDutyPermille)
         XCTAssertNil(odd?.loraAirtimeUsedMs)
+    }
+
+    /// "lhp"/"lhpa": the hopping power. A base station sends it in "config";
+    /// a rocket in "config_region", and its "config" frames keep it.
+    func testHopPowerReadback() {
+        let bs = BLEDevice(peripheral: nil, name: "TR-B-Test")
+        let b = config(bs, #"{"type":"config","lpw":-4,"lhd":false,"lrg":1,"lrl":30,"lra":false,"lhp":22,"lhpa":true}"#)
+        XCTAssertEqual(b?.loraTxPower, -4, "the Fixed Channel power keeps its key")
+        XCTAssertEqual(b?.loraHopTxPower, 22)
+        XCTAssertEqual(b?.loraHopTxAuto, true)
+
+        let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        XCTAssertNil(config(d, #"{"type":"config","lpw":-4}"#)?.loraHopTxPower, "older firmware")
+        let r = config(d, #"{"type":"config_region","lrg":1,"lhp":25,"lhpa":false}"#)
+        XCTAssertEqual(r?.loraHopTxPower, 25)
+        XCTAssertEqual(r?.loraHopTxAuto, false)
+        XCTAssertEqual(config(d, #"{"type":"config","lpw":-4}"#)?.loraHopTxPower, 25, "config keeps it")
+        XCTAssertNil(config(d, #"{"type":"config_region","lrg":1,"lhp":300}"#)?.loraHopTxPower,
+                     "out of range reads as not reported")
+    }
+
+    /// cmd 18 [dbm:i8] to a base station that reports "lhp", refused like
+    /// cmd 10 otherwise; above the limit goes too (the app warns).
+    func testHopPowerSendsCmd18() {
+        let bs = BLEDevice(peripheral: nil, name: "TR-B-Test")
+        var sent: [Data] = []
+        bs.commandTap = { cmd, payload in sent.append(Data([cmd]) + payload) }
+        _ = config(bs, #"{"type":"config","lf":915.0,"lsf":8,"lbw":250.0,"lcr":5,"lpw":-4,"lhd":false}"#)
+        bs.isConnected = true
+        bs.parseTelemetryData(Data(#"{"rid":7,"run":"Atlas","st":"READY"}"#.utf8))
+        XCTAssertNil(bs.autoApplyRefusalReason())
+
+        XCTAssertFalse(bs.autoApplyHopTxPower(18), "firmware without the hopping power")
+        XCTAssertTrue(sent.isEmpty)
+
+        _ = config(bs, #"{"type":"config","lf":915.0,"lsf":8,"lbw":250.0,"lcr":5,"lpw":-4,"lhd":false,"lhp":22,"lhpa":true,"lra":false}"#)
+        XCTAssertTrue(bs.autoApplyHopTxPower(-9))
+        XCTAssertEqual(sent, [Data([18, 0xF7])])
+        XCTAssertEqual(bs.rocketConfig?.loraHopTxPower, -9, "local echo")
+        XCTAssertEqual(bs.rocketConfig?.loraHopTxAuto, false)
+        XCTAssertNil(bs.rocketConfig?.loraPowerAboveLimit, "the readback answers for the new power")
+        XCTAssertEqual(bs.rocketConfig?.loraTxPower, -4, "the Fixed Channel power is untouched")
+
+        bs.isConnected = false
+        XCTAssertFalse(bs.autoApplyHopTxPower(22))
+        XCTAssertEqual(sent.count, 1)
     }
 
     func testTelemetryKey() throws {

@@ -1784,6 +1784,26 @@ public class DeviceSession(
     }
 
     /**
+     * The hopping power (cmd 18, decided 2026-12-11), to a base station only:
+     * it takes the pick and relays it to every rocket it hears. No
+     * transaction (power does not move the channel), so it works while
+     * hopping, unlike cmd 10. Both ends keep it in RAM: the next power-on is
+     * back at the region's maximum. iOS twin: `BLEDevice.autoApplyHopTxPower`.
+     *
+     * Refused, without sending, when [loraApplyRefusal] has a reason, and when
+     * the base station reports no "lhp" (firmware from before the command).
+     * The firmware also refuses it while a rocket flies; its readback then
+     * puts the old value back. Like [autoApplyTxPower]: no local echo, the
+     * base station's readback is the confirmation.
+     */
+    public fun autoApplyHopTxPower(txPowerDbm: Int): Boolean {
+        if (loraApplyRefusal() != null) return false
+        if (_rocketConfig.value?.loraHopTxPower == null) return false
+        sendCommandFrame(Commands.loraHopTxPower(txPowerDbm))
+        return true
+    }
+
+    /**
      * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
      * power exactly as the base station reports them. iOS twin:
      * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only

@@ -527,6 +527,7 @@ static constexpr uint8_t LORA_CMD_CHANNEL_SET     = 15;   // uplink cmd: rendezv
 static constexpr uint8_t LORA_CMD_HOP_PAUSE       = 16;   // uplink cmd: park on lora_freq_mhz for N ms (#90)
 static constexpr uint16_t LORA_HOP_PAUSE_MAX_MS   = 60000; // server-side cap on cmd 16 duration
 static constexpr uint8_t LORA_CMD_SET_HOP_DISABLED = 17;  // uplink cmd: 1 byte payload, 0=hopping enabled (default), 1=disabled (fixed-frequency mode for diagnostics, #106)
+static constexpr uint8_t LORA_CMD_SET_HOP_TX_POWER = 18;  // BS BLE + uplink cmd: [dbm:i8], the hopping power the user picked (RAM only: the next power-on is back at the region's maximum; loraHopTxDbm)
 // #1155 item 11: ONE bound for an uplink air frame, shared by the base
 // station's queue (bs_uplink_queue::kMaxPacket, static_asserted equal in
 // base_station/main.cpp) and the rocket receive buffers. Wire format
