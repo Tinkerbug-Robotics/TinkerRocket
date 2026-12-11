@@ -28,6 +28,21 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
         /// The flight computer never comes up, whatever the rail does.
         var fcDead = false
 
+        /// Phase 3: the firmware says whether each image has confirmed
+        /// itself. Off, neither says (older firmware) and the run waits fixed
+        /// times.
+        var reportsConfirmation = false
+        var ocConfirmed = true
+        var fcConfirmed = true
+        /// How long a new image takes to confirm itself, in real time.
+        var ocConfirmDelay: UInt64 = 5_000_000
+        var fcConfirmDelay: UInt64 = 20_000_000
+        var ocNeverConfirms = false
+        var fcNeverConfirms = false
+        /// "oc confirmed", "fc confirmed" and "finished", in the order they
+        /// happened.
+        var events: [String] = []
+
         var powerCommands: [Bool] = []
         /// Which computer each transfer went to, in order.
         var flashed: [RocketComputer] = []
@@ -65,7 +80,12 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
                 self.rail = false
                 self.fcRunning = false
                 self.fcKnown = false
+                self.ocConfirmed = false   // booted PENDING_VERIFY
                 self.link = Link(self)
+                guard !self.ocNeverConfirms else { return }
+                try? await Task.sleep(nanoseconds: self.ocConfirmDelay)
+                self.ocConfirmed = true
+                self.events.append("oc confirmed")
             }
         }
 
@@ -73,9 +93,18 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
         func rebootFlightComputer(into version: String) {
             fcRunning = false
             Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 5_000_000)
+                // The out computer's "fc_ok":0 for ready_to_boot reaches the
+                // phone after the status does: until then the old image's
+                // "confirmed" is the latest word.
+                try? await Task.sleep(nanoseconds: 2_000_000)
+                self.fcConfirmed = false
+                try? await Task.sleep(nanoseconds: 3_000_000)
                 if !self.fcRejectsImages { self.fcInstalled = version }
                 self.fcRunning = true
+                guard !self.fcNeverConfirms else { return }
+                try? await Task.sleep(nanoseconds: self.fcConfirmDelay)
+                self.fcConfirmed = true
+                self.events.append("fc confirmed")
             }
         }
 
@@ -93,6 +122,10 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
             var fcFirmwareVersion: String { rocket.fcKnown ? rocket.fcInstalled : "unknown" }
             var pwrPinOn: Bool { rocket.rail }
             var flightComputerServesUpdates: Bool { rocket.rail && rocket.fcRunning }
+            var ocImageConfirmed: Bool? { rocket.reportsConfirmation ? rocket.ocConfirmed : nil }
+            var fcImageConfirmed: Bool? {
+                rocket.reportsConfirmation && rocket.fcKnown ? rocket.fcConfirmed : nil
+            }
 
             private var toFC = false
             private var bytes = Data()
@@ -245,6 +278,97 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
 
         XCTAssertEqual(session.phase, .done(newTarget))
         XCTAssertEqual(rocket.flashed, [.outComputer, .flightComputer])
+    }
+
+    // MARK: - Confirmation reported (Phase 3)
+
+    func testConfirmationReported_waitsForEachImage_pastTheFixedWaits() async throws {
+        let rocket = FakeRocket(oc: oldOC, fc: oldFC)
+        rocket.reportsConfirmation = true
+        // Longer than the fixed 20 s wait (100 ms here), inside the 60 s
+        // limit (300 ms).
+        rocket.fcConfirmDelay = 180_000_000
+        let store = RocketUpdateStore(directory: nil)
+        let session = make(rocket, store: store)
+        session.onFinished = { _ in rocket.events.append("finished") }
+
+        session.start(oc: espImage(newOC), fc: espImage(newFC), target: newTarget, mode: .full)
+        try await waitUntil("the run ends") { isTerminal(session.phase) }
+
+        XCTAssertEqual(session.phase, .done(newTarget))
+        XCTAssertEqual(rocket.events, ["oc confirmed", "fc confirmed", "finished"])
+    }
+
+    func testSameBuildAgain_waitsForTheNewImage_notTheOldOnesConfirmation() async throws {
+        // Verified before the flight computer restarts (#1337), while the
+        // phone still holds the old image's "confirmed".
+        let rocket = FakeRocket(oc: newOC, fc: newFC)
+        rocket.reportsConfirmation = true
+        rocket.fcConfirmDelay = 180_000_000
+        let store = RocketUpdateStore(directory: nil)
+        let session = make(rocket, store: store)
+        session.onFinished = { _ in rocket.events.append("finished") }
+
+        session.start(oc: espImage(newOC), fc: espImage(newFC), target: newTarget, mode: .full)
+        try await waitUntil("the run ends") { isTerminal(session.phase) }
+
+        XCTAssertEqual(session.phase, .done(newTarget))
+        XCTAssertEqual(rocket.events, ["oc confirmed", "fc confirmed", "finished"])
+    }
+
+    func testFlightComputerNeverConfirms_failsAtItsLimit_andKeepsTheRun() async throws {
+        let rocket = FakeRocket(oc: oldOC, fc: oldFC)
+        rocket.reportsConfirmation = true
+        rocket.fcNeverConfirms = true
+        let store = RocketUpdateStore(directory: nil)
+        let session = make(rocket, store: store)
+
+        session.start(oc: espImage(newOC), fc: espImage(newFC), target: newTarget, mode: .full)
+        try await waitUntil("the run ends") { isTerminal(session.phase) }
+
+        guard case .failed(let reason) = session.phase else {
+            return XCTFail("expected a failure, got \(session.phase)")
+        }
+        XCTAssertTrue(reason.contains("flight computer runs the new firmware but did not confirm "
+                                      + "it within 60 s"), reason)
+        XCTAssertEqual(rocket.flashed, [.outComputer, .flightComputer])
+        XCTAssertNotNil(store.record(for: "u1"), "the run stays on record")
+    }
+
+    func testOutComputerNeverConfirms_stopsBeforeTheFlightComputer() async throws {
+        let rocket = FakeRocket(oc: oldOC, fc: oldFC)
+        rocket.reportsConfirmation = true
+        rocket.ocNeverConfirms = true
+        let store = RocketUpdateStore(directory: nil)
+        let session = make(rocket, store: store)
+
+        session.start(oc: espImage(newOC), fc: espImage(newFC), target: newTarget, mode: .full)
+        try await waitUntil("the run ends") { isTerminal(session.phase) }
+
+        guard case .failed(let reason) = session.phase else {
+            return XCTFail("expected a failure, got \(session.phase)")
+        }
+        XCTAssertTrue(reason.contains("out computer runs the new firmware but did not confirm "
+                                      + "it within 30 s"), reason)
+        XCTAssertEqual(rocket.flashed, [.outComputer])
+    }
+
+    func testTheFlagsComeFromFcIdentity_andAbsentMeansDoesNotSay() {
+        let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        d.isConnected = true
+        func feed(_ json: String) { d.parseTelemetryData(json.data(using: .utf8)) }
+        XCTAssertNil(d.ocImageConfirmed)
+        feed(#"{"type":"fc_identity","fc_fw":"abc","fc_board":"V10","oc_board":"V10","fc_gnss":"","oc_ok":1,"fc_ok":0}"#)
+        XCTAssertEqual(d.ocImageConfirmed, true)
+        XCTAssertEqual(d.fcImageConfirmed, false)
+        // An FC image that does not say, behind the same out computer.
+        feed(#"{"type":"fc_identity","fc_fw":"abc","fc_board":"V10","oc_board":"V10","fc_gnss":"","oc_ok":1}"#)
+        XCTAssertEqual(d.ocImageConfirmed, true)
+        XCTAssertNil(d.fcImageConfirmed)
+        // An out computer that predates both.
+        feed(#"{"type":"fc_identity","fc_fw":"abc","fc_board":"V10","oc_board":"V10","fc_gnss":""}"#)
+        XCTAssertNil(d.ocImageConfirmed)
+        XCTAssertNil(d.fcImageConfirmed)
     }
 
     // MARK: - Failures

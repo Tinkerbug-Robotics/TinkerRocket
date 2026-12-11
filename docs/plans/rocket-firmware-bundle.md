@@ -2,7 +2,8 @@
 
 **Status:** Phase 1 (the app, for hand-picked pairs) in PR #1985. Phase 2
 (release pairs and the `.trfw` file) built on `app/rocket-bundle-releases`,
-stacked on it. Neither run on a rocket yet. Phase 3 not started. No issue yet.
+stacked on it. Phase 3 (the "confirmed" flag) built on `fw/rocket-ota-confirmed`,
+stacked on Phase 2. None run on a rocket yet. No issue yet.
 **Written:** 2026-12-11, against main ba33b04a.
 **Products:** Tinker-Mantis and Tinker-Beetle. Both run `flight_computer` +
 `out_computer` and update the flight computer through the out computer in the
@@ -177,7 +178,7 @@ That keeps the logic simple and repairs a run that was left half done.
 | 0. Check | Images checked (`EspImage.check` for each). Rocket connected over BLE, not in flight, pyro not armed, battery above the threshold. The user confirms on one sheet that says how long it takes and that no charges should be connected. | The user taps Update | none |
 | 1. Hold settings | Settings sends are paused for this rocket (see the rules below). | at once | none |
 | 2. First computer | The OC on an upgrade, the FC on a downgrade (see the rules below). Before an FC transfer, step 3 runs first. For the OC: transfer, restart, reconnect, new version reported. | `OTASession` reports verified | existing limits; reconnect 60 s |
-| 2a. Confirm | Wait while the new image confirms itself (see "Knowing it is done"). Nothing may restart that computer before then: in a downgrade the OC's restart cuts the FC's power, and an FC image that had not confirmed itself would roll back at its next boot. | OC: its first telemetry, then 5 s. FC: 20 s | OC: 30 s for the telemetry |
+| 2a. Confirm | Wait while the new image confirms itself (see "Knowing it is done"). Nothing may restart that computer before then: in a downgrade the OC's restart cuts the FC's power, and an FC image that had not confirmed itself would roll back at its next boot. | The computer reports its image confirmed. Firmware that does not report it: OC, its first telemetry, then 5 s; FC, 20 s | OC: 30 s for the telemetry, then 30 s. FC: 60 s |
 | 3. Power the FC on | The OC's restart turned the FC off. The app sends cmd 8 with the rail on, again every 10 s while the rail still reads off. | The FC reports a version and can take an image: its flight loop runs, or it waits in rescue mode | 90 s (a healthy boot is about 25 s; the rescue plan's longest normal boot is about 50 s) |
 | 4. Second computer | The FC through the relay (or the OC on a downgrade), then its confirm wait as in 2a. | verified | existing limits |
 | 5. Check | Power the FC on again if the last step was the OC's (a downgrade). Read both versions. | Both report the versions sent | 90 s for the FC to start |
@@ -252,9 +253,25 @@ its previous image:
 - the FC confirms itself after 10 s of flight loop with the OC link proven
   (#1123).
 
-Neither tells the app. So after each transfer the run waits (step 2a): for
-the OC, its first telemetry and 5 s more; for the FC, 20 s with its power on.
-Phase 3 replaces the waits with a reported flag.
+Since Phase 3 each says so. The FC adds a fourth field to its `FC_IDENTITY`
+push, `'1'` or `'0'` (`BoardIdentity.h`), and the OC's `fc_identity` message
+carries `"oc_ok"` (its own image) and `"fc_ok"` (the FC's, relayed). A
+computer is confirmed while no rollback is pending. A key is absent when that
+computer's firmware does not report it; an absent key never reads as
+confirmed.
+
+Step 2a waits for the flag:
+
+- the OC: its first telemetry, then `"oc_ok":1` on the new link, within 30 s;
+- the FC: `"fc_ok":0` and then `"fc_ok":1`, within 60 s. A same-build flash is
+  verified before the FC restarts (#1337), while the phone may still hold the
+  old image's 1. So the OC sets `"fc_ok"` back to 0 when the FC reports
+  ready_to_boot, and the app counts a 1 only after it has seen that 0.
+
+Where a key is absent the run waits as before Phase 3: for the OC, its first
+telemetry and 5 s more; for the FC, 20 s with its power on. An image that
+reports 0 past the limit stops the run. It goes back to its previous image at
+its next restart, which brings Finish update back.
 
 ### How long it takes (estimate, not measured)
 
@@ -315,11 +332,26 @@ Built:
 
 ### Phase 3: firmware (optional, small)
 
-- A "confirmed" flag in the identity each computer already sends: the OC's
-  `config_identity` and the FC's `FC_IDENTITY` relayed by the OC. Step 5 then
-  waits for the flags rather than a fixed time.
+- A "confirmed" flag in the identity each computer already sends. Step 2a
+  then waits for the flags rather than a fixed time.
 - Decide whether the OC should refuse arm consent while its commit and the
   FC's differ (open question 2).
+
+Built (the flag; open question 2 is still open):
+
+- `BoardIdentity.h`: `encodePayload` takes the flag as a fourth field, and
+  `decodeOtaState` reads it. Readers of three fields see the same bytes as
+  before (`test_board_identity`).
+- FC: `fc_ota_confirmed` is false from a PENDING_VERIFY boot until
+  `fcMaybeMarkOtaValid` succeeds, and rides both identity pushes. Rescue mode
+  never confirms a new image, so it reports 0 there.
+- OC: `g_ota_confirmed` for its own image; `fc_ota_state` for the FC's,
+  set back to pending at ready_to_boot; both in `fc_identity`, which is
+  re-sent when either changes.
+- Both apps: `ocImageConfirmed` / `fcImageConfirmed` from `fc_identity`, and
+  the wait in `RocketUpdateSession.confirm`. Tests: the flags waited for past
+  the fixed waits, a same-build flash waiting for the new image's flag, each
+  computer never confirming, and the parse.
 
 ## Bench check before release
 
@@ -338,6 +370,9 @@ On a Mantis V10 and a Beetle V2, with no charges connected:
 7. An FC image that never proves the OC link (a test build): the FC rolls back,
    the app reports it and offers Finish update.
 8. Battery below the threshold, and the pyro armed: the run does not start.
+9. Phase 3 firmware on both, then a run to it and step 2 again: each confirm
+   wait ends when the computer reports, about 1 s for the OC and 15 to 20 s
+   for the FC. Time both.
 
 ## Open questions
 
