@@ -1,0 +1,17 @@
+{
+  "_comment": [
+    "Which out computer image goes with which flight computer image: one entry per rocket board.",
+    "Read by image_info.py --manifest --bundles (the release's bundles list) and by make_trfw.py.",
+    "board is the out computer's board suffix (the one the app looks a pair up by);",
+    "fc_board is the flight computer image's suffix, which is not always the same board:",
+    "the Tinker-Mantis V11 flies the V10 flight computer image and the Tinker-Beetle V3 the M2 one.",
+    "Plan: docs/plans/rocket-firmware-bundle.md, 'Pairs, written out'."
+  ],
+  "bundles": [
+    {"product": "tinker-mantis", "board": "v9",  "fc_board": "v9"},
+    {"product": "tinker-mantis", "board": "v10", "fc_board": "v10"},
+    {"product": "tinker-mantis", "board": "v11", "fc_board": "v10"},
+    {"product": "tinker-beetle", "board": "m2",  "fc_board": "m2"},
+    {"product": "tinker-beetle", "board": "m3",  "fc_board": "m2"}
+  ]
+}

@@ -17,6 +17,47 @@
 	<string>Microphone access is needed for video recording during pyro channel testing.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Photo library access is needed to save pyro test videos.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.tinkerbug.tinkerrocket.trfw</string>
+			<key>UTTypeDescription</key>
+			<string>TinkerRocket firmware</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>trfw</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.tinkerrocket.trfw</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>TinkerRocket firmware</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.tinkerbug.tinkerrocket.trfw</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Location access sets the launch and landing points from your current position in the drift cast tool, and shows the direction and distance to your rocket.</string>
 </dict>
