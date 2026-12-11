@@ -36,7 +36,7 @@ gnss-px1105r-18mm-hv-v1.0.0                  the PX1105R version of the SAM-M10Q
 gnss-px100-18mm-hv-v3.0.0                    the PX100 version of the carrier; V3 (6-layer, the Tinker-Beetle V2 GNSS section) released 2026-11-25; V4 in work. Earlier: v1.0.0 (4-layer SMA-fed prototype, ordered 2026-10-23); V2 ordered 2026-11-03, never tagged
 base-station-v5.0.0                          hardware/legacy/
 gnss-px1105r-18mm-highpower-ext-ant-v2.0.0   hardware/legacy/; the Space Bug; V3 laid out, not yet tagged
-servo-adapter-v2.0.0                         hardware/legacy/; ordered 2026-12-11. Earlier: v1.0.0 (5e3a4268)
+servo-adapter-v2.1.0                         hardware/legacy/; ordered 2026-12-11. Earlier: v2.0.0 (c60166ee, never fabricated), v1.0.0 (5e3a4268)
 gnss-sdr-dev-v0.0.0                          the GNSS SDR development board; now in the private gnss/ submodule
 ```
 
@@ -218,9 +218,17 @@ left over from before is now ignored and can be deleted.
 tagged.** The owner's 2026-12-11 saves of the Beetle and the Base are the boards ordered: main's V3
 Beetle plus one GND via, and main's V2 Base with its last open connection routed (`Net-(Q1-G1)`).
 The servo adapter is the board #1476 left (copper changed after `servo-adapter-v1.0.0`, so it is
-V2); it gained a title block with rev `V2`, and its back silkscreen shows it through `${REVISION}`.
-The tags `tinker-beetle-v3.0.0`, `tinker-base-v2.0.0` and `servo-adapter-v2.0.0` are on the commit
-that brought them in. Each board's `FABRICATION-NOTES.md` was re-measured for the revision ordered,
+V2); it gained a title block with rev `V2`. The tags `tinker-beetle-v3.0.0`, `tinker-base-v2.0.0` and
+`servo-adapter-v2.0.0` are on the commit that brought them in (c60166ee, #1986).
+
+The owner then fixed the servo adapter before ordering it, and it was ordered as `servo-adapter-v2.1.0`:
+- `R13` and `D1` moved off `C5`.
+- The 0.49 mm edge via moved in.
+- `J1`'s labels moved.
+- The board-name text came off.
+
+As with the GNSS boards, `servo-adapter-v2.0.0` stays where it is, never fabricated. The minor bump
+supersedes it, and the silkscreen major stays V2. The board now prints no name or revision. Each board's `FABRICATION-NOTES.md` was re-measured for the revision ordered,
 the Base `bom.csv` was regenerated from its V2 schematic, and `tools/plot_gerbers.sh` now plots only
 the fab layers and split PTH/NPTH drill files. The title blocks still read V3, V2 and V2: the first
 copper change to any of these boards moves it to the next major before anything else.
