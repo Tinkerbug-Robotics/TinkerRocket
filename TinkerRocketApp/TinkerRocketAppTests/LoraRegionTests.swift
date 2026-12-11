@@ -243,12 +243,29 @@ final class LoraRegionTests: XCTestCase {
                    LoraRegionText.aboveLimit(regionName: "X", limitDbm: -52, hopHelps: true),
                    LoraRegionText.aboveLimit(regionName: "X", limitDbm: 10, hopHelps: true),
                    LoraRegionText.scanBandNote(bwText: "250", regionName: "X"),
-                   LoraRegionText.scanNoChoice(regionName: "X", loMHz: 869.4, hiMHz: 869.65)]
+                   LoraRegionText.scanNoChoice(regionName: "X", loMHz: 869.4, hiMHz: 869.65),
+                   LoraRegionText.padRateLabel, LoraRegionText.padRateNoLimit,
+                   LoraRegionText.padRateAutomatic(regionName: "X", dutyPermille: 100),
+                   LoraRegionText.padRateFull(regionName: "X", dutyPermille: 100)]
         for s in [LoraRegion.Source.none, .saved, .phone, .fix, .override] {
             all += [LoraRegionText.sourceText(s, baseStation: true), LoraRegionText.sourceText(s, baseStation: false)]
         }
         let banned = ["legal", "compliant", "compliance", "certified", "fcc", "regulat", "permitted", "law"]
         for s in all { for w in banned { XCTAssertFalse(s.lowercased().contains(w), "\"\(w)\" in: \(s)") } }
+    }
+
+    func testTextPadRate() {
+        XCTAssertEqual(LoraRegionText.percentText(dutyPermille: 100), "10%")
+        XCTAssertEqual(LoraRegionText.percentText(dutyPermille: 25), "2.5%")
+        XCTAssertEqual(LoraRegionText.percentText(dutyPermille: 10), "1%")
+        XCTAssertEqual(LoraRegionText.padRateNote(full: false, region: code("EU"), dutyPermille: 100),
+                       "Automatic spaces pad frames to fit the European Union limit of 10% airtime per hour and keeps a share for the flight. In flight the rocket always sends every frame.")
+        XCTAssertEqual(LoraRegionText.padRateNote(full: true, region: code("IN"), dutyPermille: 25),
+                       "Full rate ignores the India limit of 2.5% airtime per hour on the pad. Turn it off to space pad frames by the limit.")
+        XCTAssertEqual(LoraRegionText.padRateNote(full: true, region: code("US"), dutyPermille: 0),
+                       LoraRegionText.padRateNoLimit)
+        XCTAssertEqual(LoraRegionText.padRateNote(full: true, region: 0, dutyPermille: 0),
+                       LoraRegionText.padRateNoLimit)
     }
 
     // MARK: - Frequency Scan with a region
@@ -346,6 +363,16 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertEqual(d.rocketConfig?.loraRegion, 9)
     }
 
+    /// "lrp": the rocket's pad rate override; a "config" frame keeps it, and
+    /// firmware without the setting leaves it nil (Settings hides the switch).
+    func testPadRateReadback() {
+        let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        XCTAssertNil(config(d, #"{"type":"config_region","lrg":9,"lrd":100}"#)?.loraPadFullRate)
+        XCTAssertEqual(config(d, #"{"type":"config_region","lrg":9,"lrd":100,"lrp":true}"#)?.loraPadFullRate, true)
+        XCTAssertEqual(config(d, #"{"type":"config","sb1":3}"#)?.loraPadFullRate, true)
+        XCTAssertEqual(config(d, #"{"type":"config_region","lrg":9,"lrd":100,"lrp":false}"#)?.loraPadFullRate, false)
+    }
+
     func testConfigKeysBaseStationAndNoRegion() {
         let bs = BLEDevice(peripheral: nil, name: "TR-B-Test")
         let cfg = config(bs, #"{"type":"config","lrg":1,"lrs":3,"lro":0,"lrl":-4,"lra":true,"lrd":0,"lrr":1}"#)
@@ -389,6 +416,18 @@ final class LoraRegionTests: XCTestCase {
         d.sendLoRaRegionOverride(9)
         XCTAssertEqual(sent, [Data([85, 9])])
         XCTAssertEqual(d.rocketConfig?.loraRegionOverride, 9, "local echo")
+    }
+
+    func testPadRateGoesStraightToTheRocket() {
+        let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        _ = config(d, #"{"type":"config_region","lrg":9,"lrd":100,"lrp":false}"#)
+        var sent: [Data] = []
+        d.commandTap = { cmd, payload in sent.append(Data([cmd]) + payload) }
+        d.sendLoRaPadFullRate(true)
+        XCTAssertEqual(d.rocketConfig?.loraPadFullRate, true, "local echo")
+        d.sendLoRaPadFullRate(false)
+        XCTAssertEqual(sent, [Data([87, 1]), Data([87, 0])])
+        XCTAssertEqual(d.rocketConfig?.loraPadFullRate, false)
     }
 
     func testOverrideToABaseStationAlsoReachesItsRockets() {

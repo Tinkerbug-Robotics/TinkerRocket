@@ -271,7 +271,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-67 commands.
+68 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -341,6 +341,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 84 |  | The broadcast ionosphere on its own: [iono i8 x8][gps_day u16 LE], laid out as command 75 carries it. The app… |
 | 85 | `LORA_CMD_SET_REGION` | LoRa region override: [code], 0 = Automatic. Works with the FC rail off: it is NVS, and the radio takes it… |
 | 86 | `BLE_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
+| 87 | `LORA_CMD_SET_PAD_FULL_RATE` | Pad telemetry rate: [full], 1 = Full rate, 0 = Automatic |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no
@@ -439,6 +440,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_CMD_HOP_PAUSE` | `0x10` (16) | uplink cmd: park on lora_freq_mhz for N ms (#90) |
 | `LORA_CMD_RECONFIGURE` | `0x0A` (10) |  |
 | `LORA_CMD_SET_HOP_DISABLED` | `0x11` (17) | uplink cmd: 1 byte payload, 0=hopping enabled (default), 1=disabled (fixed-frequency mode for diagnostics,… |
+| `LORA_CMD_SET_PAD_FULL_RATE` | `0x57` (87) | uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic |
 | `LORA_CMD_SET_REGION` | `0x55` (85) | uplink + rocket BLE cmd: [code], 0 = Automatic |
 | `LORA_CMD_SET_TX_DISABLED` | `0x44` (68) | uplink + rocket BLE cmd: 1 byte payload, 1 = "LoRa off" (mute every transmit, keep listening), 0 =… |
 | `LORA_CMD_TX_SLOT_ADJUST` | `0x52` (82) | uplink: [ref_seq u16][delta_ms i16]; delta INT16_MIN = release |

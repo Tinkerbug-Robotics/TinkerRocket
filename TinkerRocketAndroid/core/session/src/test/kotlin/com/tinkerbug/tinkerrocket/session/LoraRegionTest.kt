@@ -271,6 +271,25 @@ class LoraRegionTest {
         )
     }
 
+    @Test
+    fun text_padRate() {
+        assertEquals("10%", LoraRegionText.percentText(100))
+        assertEquals("2.5%", LoraRegionText.percentText(25))
+        assertEquals("1%", LoraRegionText.percentText(10))
+        assertEquals(
+            "Automatic spaces pad frames to fit the European Union limit of 10% airtime per hour and keeps a " +
+                "share for the flight. In flight the rocket always sends every frame.",
+            LoraRegionText.padRateNote(full = false, region = code("EU"), dutyPermille = 100),
+        )
+        assertEquals(
+            "Full rate ignores the India limit of 2.5% airtime per hour on the pad. " +
+                "Turn it off to space pad frames by the limit.",
+            LoraRegionText.padRateNote(full = true, region = code("IN"), dutyPermille = 25),
+        )
+        assertEquals(LoraRegionText.PAD_RATE_NO_LIMIT, LoraRegionText.padRateNote(true, code("US"), 0))
+        assertEquals(LoraRegionText.PAD_RATE_NO_LIMIT, LoraRegionText.padRateNote(true, 0, 0))
+    }
+
     /** The feature reports figures and how to stay within them; it makes no regulatory claims. */
     @Test
     fun text_makesNoComplianceClaims() {
@@ -279,6 +298,8 @@ class LoraRegionTest {
             LoraRegion.Source.entries.forEach { add(LoraRegionText.sourceText(it, true)); add(LoraRegionText.sourceText(it, false)) }
             add(LoraRegionText.aboveLimit("X", -52, true)); add(LoraRegionText.aboveLimit("X", 10, true))
             add(LoraRegionText.scanBandNote("250", "X")); add(LoraRegionText.scanNoChoice("X", 869.4, 869.65))
+            add(LoraRegionText.PAD_RATE_LABEL); add(LoraRegionText.PAD_RATE_NO_LIMIT)
+            add(LoraRegionText.padRateAutomatic("X", 100)); add(LoraRegionText.padRateFull("X", 100))
         }
         val banned = listOf("legal", "compliant", "compliance", "certified", "fcc", "regulat", "permitted", "law")
         for (s in all) for (w in banned) assertFalse(s.lowercase().contains(w), "\"$w\" in: $s")

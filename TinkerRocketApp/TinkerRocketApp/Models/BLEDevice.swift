@@ -1027,7 +1027,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// slot while hopping, so slots only apply in fixed-frequency mode (at
     /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
     /// Settings sends it only to a base station that reports "lts".
-    static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr"]
+    static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp"]
 
     /// Whether a readback carries any LoRa region key at all.
     static func carriesLoraRegion(_ dict: [String: Any]) -> Bool {
@@ -1046,6 +1046,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraDutyPermille = existing.loraDutyPermille
         cfg.loraAirtimeUsedMs = existing.loraAirtimeUsedMs
         cfg.loraRocketRegion = existing.loraRocketRegion
+        cfg.loraPadFullRate = existing.loraPadFullRate
     }
 
     /// The LoRa region keys of a readback (lora-region-ble-protocol.md): a
@@ -1064,6 +1065,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraDutyPermille = (dict["lrd"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         cfg.loraAirtimeUsedMs = (dict["lru"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         cfg.loraRocketRegion = code("lrr")
+        cfg.loraPadFullRate = dict["lrp"] as? Bool
     }
 
     /// An override picked on `first`'s settings, sent to `first` and then to
@@ -1100,6 +1102,19 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
         if var cfg = rocketConfig {
             cfg.loraRegionOverride = payload[0]
+            rocketConfig = cfg
+        }
+    }
+
+    /// The rocket's pad telemetry rate, cmd 87, one byte: 1 = Full rate (every
+    /// frame on the pad, the hourly airtime limit not applied there; Settings
+    /// warns), 0 = Automatic. Desired state, never a toggle. Refused by the
+    /// firmware in flight; the next readback ("lrp") corrects the local echo.
+    /// In flight the rocket sends every frame either way.
+    func sendLoRaPadFullRate(_ full: Bool) {
+        sendRawCommand(87, payload: Data([full ? 1 : 0]))
+        if var cfg = rocketConfig {
+            cfg.loraPadFullRate = full
             rocketConfig = cfg
         }
     }

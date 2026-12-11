@@ -49,6 +49,17 @@ struct LoraRegionSection: View {
                     row(LoraRegionText.rowAirtime,
                         LoraRegionText.airtimeText(usedMs: cfg.loraAirtimeUsedMs ?? 0, dutyPermille: duty))
                 }
+                // The pad rate override (cmd 87): a rocket that reports "lrp",
+                // in a region with an airtime limit, or with Full rate still on
+                // so it can be turned off anywhere.
+                if !device.isBaseStation, let full = cfg.loraPadFullRate,
+                   full || (cfg.loraDutyPermille ?? 0) > 0 {
+                    Toggle(LoraRegionText.padRateLabel, isOn: padFullRateBinding)
+                        .disabled(!device.isConnected || inFlight)
+                    Text(LoraRegionText.padRateNote(full: full, region: inUse,
+                                                    dutyPermille: cfg.loraDutyPermille ?? 0))
+                        .font(.caption).foregroundColor(full ? .orange : .secondary)
+                }
 
                 if inUse == LoraRegion.none {
                     Text(LoraRegionText.transmitterOff)
@@ -79,6 +90,14 @@ struct LoraRegionSection: View {
               let p = LoraRegion.profile(region) else { return nil }
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
                                          hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: cfg.loraHopDisabled == false))
+    }
+
+    /// The pad rate override goes to the rocket only (cmd 87).
+    private var padFullRateBinding: Binding<Bool> {
+        Binding(
+            get: { device.rocketConfig?.loraPadFullRate ?? false },
+            set: { device.sendLoRaPadFullRate($0) }
+        )
     }
 
     /// The override. A change goes to this board and, per the protocol, to the

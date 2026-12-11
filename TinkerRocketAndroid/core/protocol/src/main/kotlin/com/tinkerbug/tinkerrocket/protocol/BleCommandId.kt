@@ -255,4 +255,13 @@ public object BleCommandId {
      * phone, never the location. iOS `sendPhoneRegion`.
      */
     public const val SET_PHONE_REGION: Int = 86
+
+    /**
+     * The rocket's pad telemetry rate, `[full u8]`: 1 = Full rate (every frame
+     * on the pad, the hourly airtime limit not applied there; Settings warns),
+     * 0 = Automatic. Rocket `LORA_CMD_SET_PAD_FULL_RATE`, also a LoRa uplink
+     * command. Saved in NVS; refused in flight. In flight the rocket sends
+     * every frame either way. iOS `sendLoRaPadFullRate`.
+     */
+    public const val SET_LORA_PAD_FULL_RATE: Int = 87
 }

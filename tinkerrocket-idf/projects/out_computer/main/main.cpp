@@ -1720,11 +1720,13 @@ static LoraAirtimeMeter lora_airtime;                      // airtime per hour, 
 static uint32_t         lora_airtime_last_tx_ms = 0;
 static bool             lora_airtime_any_tx     = false;
 static uint32_t         lora_region_held_log_ms = 0;       // rate-limits the "transmit held" log
+static bool             lora_pad_full_rate      = false;   // the user's pad rate override (cmd 87), NVS "padfull"
 
 // May a transmission of toa_ms go now? No region: never. A region with an
-// hourly airtime limit: the meter decides. In flight the whole hour's budget
-// is open; on the ground a flight's worth stays in reserve and sends are
-// spaced so the pad's share lasts the hour (loraAirtimeAllow).
+// hourly airtime limit: the meter decides (loraTelemetryAirtimeAllow). In
+// flight nothing is held for airtime; on the ground a flight's worth stays in
+// reserve and sends are spaced so the pad's share lasts the hour, unless the
+// user set Full rate on the pad (cmd 87).
 static bool lora_region_lbt_missing = false;   // the region needs listen before talk; this radio path has none
 
 static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
@@ -1744,7 +1746,8 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
     const uint32_t per_s   = (5u * fast + slow) * config::LORA_TX_RATE_HZ / 6u;
     const uint32_t reserve = loraAirtimeFlightReserveMs(lora_airtime.budget_ms, per_s);
     uint32_t min_gap = 0;
-    if (!loraAirtimeAllow(lora_airtime, now_ms, toa_ms, in_flight, reserve, &min_gap)) return false;
+    if (!loraTelemetryAirtimeAllow(lora_airtime, now_ms, toa_ms, in_flight, lora_pad_full_rate,
+                                   reserve, &min_gap)) return false;
     if (!in_flight && lora_airtime_any_tx &&
         (uint32_t)(now_ms - lora_airtime_last_tx_ms) < min_gap) return false;
     return true;
@@ -1753,6 +1756,8 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
 // The user's region override (BLE or relayed uplink cmd 85); defined with the
 // rest of the region code after the rendezvous section.
 static bool applyLoraRegionOverride(uint8_t code, const char* src);
+// The user's pad rate override (BLE or relayed uplink cmd 87).
+static bool applyLoraPadFullRate(bool full, const char* src);
 
 // Every transmission that went: the meter counts it.
 static void loraRegionTxRecord(uint32_t now_ms, uint32_t toa_ms)
@@ -8679,7 +8684,7 @@ static void sendPyroConfigReadback()
 }
 
 // The LoRa region readback (lora-region-ble-protocol: lrg/lrs/lro/lrf/lrl/
-// lra/lrd/lru), a frame of its own in the config burst.
+// lra/lrd/lru/lrp), a frame of its own in the config burst.
 static void sendLoraRegionReadback()
 {
     String j = "{\"type\":\"config_region\"";
@@ -8690,6 +8695,7 @@ static void sendLoraRegionReadback()
         j += ",\"lrg\":"; j += itos(g_lora_active_region);
         j += ",\"lrs\":"; j += itos((int)rsrc);
         j += ",\"lro\":"; j += itos(lora_region_latch.override_);
+        j += ",\"lrp\":"; j += lora_pad_full_rate ? "true" : "false";
         if (lora_region_latch.have_lookup)
         {
             j += ",\"lrf\":"; j += itos(lora_region_latch.last_lookup);
@@ -9573,6 +9579,11 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         // sends the same byte straight to a rocket it is connected to).
         (void)applyLoraRegionOverride(payload[0], "UPLINK");
     }
+    else if (cmd == LORA_CMD_SET_PAD_FULL_RATE && payload_len >= 1)
+    {
+        // The user's pad rate override, relayed by the base station.
+        (void)applyLoraPadFullRate(payload[0] != 0, "UPLINK");
+    }
     else if (cmd == LORA_CMD_SET_TX_DISABLED && payload_len >= 1)
     {
         // "LoRa off" over the air.  The only genuinely useful
@@ -10207,6 +10218,7 @@ static void loraRegionBootLoad()
     {
         saved = lora_region_prefs.getUChar("saved", LORA_REGION_NONE);
         ovr   = lora_region_prefs.getUChar("ovr",   LORA_REGION_NONE);
+        lora_pad_full_rate = lora_region_prefs.getUChar("padfull", 0) != 0;
         lora_region_prefs.end();
     }
     loraRegionLatchBoot(lora_region_latch, saved, ovr);
@@ -10216,11 +10228,12 @@ static void loraRegionBootLoad()
     loraAirtimeConfigure(lora_airtime, p ? p->duty_permille : 0);
     lora_region_lbt_missing = !lora_comms.setListenBeforeTalk(p ? p->lbt_threshold_dbm : 0,
                                                               p ? p->lbt_sense_ms : 0);
-    ESP_LOGI("CFG", "[REGION] boot: %s (%s; saved %s, override %s)",
+    ESP_LOGI("CFG", "[REGION] boot: %s (%s; saved %s, override %s, pad rate %s)",
              g_lora_active_region ? loraRegionId(g_lora_active_region) : "none",
              loraRegionSourceName(src),
              lora_region_latch.saved ? loraRegionId(lora_region_latch.saved) : "none",
-             lora_region_latch.override_ ? loraRegionId(lora_region_latch.override_) : "Automatic");
+             lora_region_latch.override_ ? loraRegionId(lora_region_latch.override_) : "Automatic",
+             lora_pad_full_rate ? "Full" : "Automatic");
 }
 
 // Feed the latch from the FC's GNSS, once a second and only on a sample that
@@ -10305,6 +10318,29 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
     }
     ESP_LOGI("LORA", "%s region override: %s", src, code ? loraRegionId(code) : "Automatic");
     loraRegionApplyEffective(src);
+    sendCurrentConfig();
+    return true;
+}
+
+// The user's pad rate override (BLE or relayed uplink cmd 87): true = Full
+// rate (every frame on the pad, the hourly airtime limit not applied there),
+// false = Automatic.  Refused in flight like the region override; in flight
+// nothing is held for airtime either way.
+static bool applyLoraPadFullRate(bool full, const char* src)
+{
+    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
+    if (in_flight)
+    {
+        ESP_LOGW("LORA", "%s pad rate %s REFUSED: in flight", src, full ? "Full" : "Automatic");
+        return false;
+    }
+    if (full != lora_pad_full_rate && lora_region_prefs.begin("lregion", false))
+    {
+        lora_region_prefs.putUChar("padfull", full ? 1 : 0);
+        lora_region_prefs.end();
+    }
+    lora_pad_full_rate = full;
+    ESP_LOGI("LORA", "%s pad rate: %s", src, full ? "Full (hourly airtime limit not applied on the pad)" : "Automatic");
     sendCurrentConfig();
     return true;
 }
@@ -16024,6 +16060,15 @@ static void loop_oc()
             if (ble_app.getCommandPayloadLength() >= 1)
             {
                 (void)applyLoraRegionOverride(payload[0], "BLE");
+            }
+        }
+        else if (ble_cmd == LORA_CMD_SET_PAD_FULL_RATE)
+        {
+            // Pad telemetry rate: [full], 1 = Full rate, 0 = Automatic.
+            const uint8_t* payload = ble_app.getCommandPayload();
+            if (ble_app.getCommandPayloadLength() >= 1)
+            {
+                (void)applyLoraPadFullRate(payload[0] != 0, "BLE");
             }
         }
         else if (ble_cmd == BLE_CMD_SET_PHONE_REGION)

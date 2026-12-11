@@ -1691,6 +1691,22 @@ public class DeviceSession(
     }
 
     /**
+     * The rocket's pad telemetry rate (cmd 87, `[bool]`): true = Full rate
+     * (every frame on the pad, the hourly airtime limit not applied there;
+     * Settings warns), false = Automatic. Rocket only, straight over its own
+     * link. The rocket refuses it in flight; the next readback ("lrp") then
+     * corrects the local echo, which only edits an EXISTING readback. iOS
+     * `sendLoRaPadFullRate`.
+     */
+    public fun sendLoraPadFullRate(full: Boolean) {
+        sendCommandFrame(Commands.setLoraPadFullRate(full))
+        sessionScope.launch {
+            val cfg = _rocketConfig.value ?: return@launch
+            _rocketConfig.value = cfg.copy(loraPadFullRate = full)
+        }
+    }
+
+    /**
      * The phone's region, looked up on the phone ([LoraRegion.lookup]): noted
      * for Settings, and sent as cmd 86 when it differs from the last code sent
      * on this connection. A border cell goes as 0 (unknown), so the board

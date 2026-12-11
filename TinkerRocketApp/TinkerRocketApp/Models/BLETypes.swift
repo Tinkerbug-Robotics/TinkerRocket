@@ -336,6 +336,10 @@ struct RocketConfig {
     var loraDutyPermille: Int? = nil
     /// "lru": airtime used in the last hour, ms (only when "lrd" > 0).
     var loraAirtimeUsedMs: Int? = nil
+    /// "lrp", rocket only: the user's pad rate override (cmd 87). true = Full
+    /// rate (every frame on the pad, the hourly airtime limit not applied
+    /// there); false = Automatic. nil on firmware without the setting.
+    var loraPadFullRate: Bool? = nil
     /// "lrr", base station only: the region the latest rocket heard reports in
     /// its v7 slow frames (0 = none yet, or only rockets from before v7).
     var loraRocketRegion: UInt8? = nil

@@ -250,6 +250,7 @@ public data class RocketConfig(
     val loraDutyPermille: Int? = null,          // "lrd": airtime limit, permille of each hour
     val loraAirtimeUsedMs: Int? = null,         // "lru": airtime used in the last hour, ms
     val loraRocketRegion: Int? = null,          // "lrr", base station: what the latest rocket heard reports
+    val loraPadFullRate: Boolean? = null,       // "lrp", rocket: pad rate override (cmd 87); true = Full rate
     val pyro1Enabled: Boolean = false,          // "p1e" (config_pyro only)
     val pyro1TriggerMode: Int = 0,              // u8, "p1m"
     val pyro1TriggerValue: Float = 1.0f,        // "p1v"
@@ -505,6 +506,7 @@ public data class ConfigMessage(
     val lrd: Long? = null,
     val lru: Long? = null,
     val lrr: Long? = null,
+    val lrp: Boolean? = null,
 ) {
     /**
      * Port of the iOS `"type":"config"` handler (BLEDevice.parseTelemetryData):
@@ -631,7 +633,7 @@ public data class ConfigMessage(
             // it (with them, a Mantis board's config frame would pass the BLE
             // notify limit). So a config frame without them keeps the region
             // the last config_region gave, as the pyro fields are kept.
-            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr)
+            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp)
             if (region.carriesAny) region.applyTo(cfg) else ConfigRegionMessage.carry(previous, cfg)
         }
     }
@@ -690,6 +692,7 @@ public data class ConfigMessage(
             lrd = JsonBridging.nsInt(json, "lrd"),
             lru = JsonBridging.nsInt(json, "lru"),
             lrr = JsonBridging.nsInt(json, "lrr"),
+            lrp = JsonBridging.nsBool(json, "lrp"),
         )
     }
 }
@@ -819,11 +822,12 @@ public data class ConfigRegionMessage(
     val lrd: Long? = null,
     val lru: Long? = null,
     val lrr: Long? = null,
+    val lrp: Boolean? = null,
 ) {
     /** Whether the frame carries any region key at all. */
     public val carriesAny: Boolean
         get() = lrg != null || lrs != null || lro != null || lrf != null || lrl != null ||
-            lra != null || lrd != null || lru != null || lrr != null
+            lra != null || lrd != null || lru != null || lrr != null || lrp != null
 
     public fun applyTo(previous: RocketConfig?): RocketConfig = (previous ?: RocketConfig()).copy(
         loraRegion = lrg.regionCode(),
@@ -835,6 +839,7 @@ public data class ConfigRegionMessage(
         loraDutyPermille = lrd?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
         loraAirtimeUsedMs = lru?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
         loraRocketRegion = lrr.regionCode(),
+        loraPadFullRate = lrp,
     )
 
     private fun Long?.regionCode(): Int? = this?.takeIf { it in 0L..255L }?.toInt()
@@ -850,6 +855,7 @@ public data class ConfigRegionMessage(
             lrd = JsonBridging.nsInt(json, "lrd"),
             lru = JsonBridging.nsInt(json, "lru"),
             lrr = JsonBridging.nsInt(json, "lrr"),
+            lrp = JsonBridging.nsBool(json, "lrp"),
         )
 
         /** [into] with [from]'s region fields (none when [from] is null). */
@@ -863,6 +869,7 @@ public data class ConfigRegionMessage(
             loraDutyPermille = from?.loraDutyPermille,
             loraAirtimeUsedMs = from?.loraAirtimeUsedMs,
             loraRocketRegion = from?.loraRocketRegion,
+            loraPadFullRate = from?.loraPadFullRate,
         )
     }
 }

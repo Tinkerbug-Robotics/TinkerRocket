@@ -1672,6 +1672,23 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
         if (duty != null && duty > 0) {
             SummaryRow(LoraRegionText.ROW_AIRTIME, LoraRegionText.airtimeText(cfg.loraAirtimeUsedMs ?: 0, duty))
         }
+        // The pad rate override (cmd 87): a rocket that reports "lrp", in a
+        // region with an airtime limit, or with Full rate still on so it can be
+        // turned off anywhere. iOS LoraRegionSection.
+        val padFull = cfg.loraPadFullRate
+        if (!bs && padFull != null && (padFull || (duty ?: 0) > 0)) {
+            ToggleRow(
+                LoraRegionText.PAD_RATE_LABEL,
+                padFull,
+                enabled = connected && !inflight,
+            ) { on -> session.sendLoraPadFullRate(on) }
+            val note = LoraRegionText.padRateNote(padFull, inUse, duty ?: 0)
+            if (padFull) {
+                Text(note, style = MaterialTheme.typography.bodySmall, color = warn)
+            } else {
+                Caption(note)
+            }
+        }
         if (inUse == LoraRegion.NONE) {
             Text(LoraRegionText.TRANSMITTER_OFF, style = MaterialTheme.typography.bodySmall, color = warn)
         } else if (!bs) {

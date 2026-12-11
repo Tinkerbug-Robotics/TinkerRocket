@@ -443,6 +443,23 @@ static inline bool loraAirtimeAllow(LoraAirtimeMeter& m, uint32_t now_ms, uint32
     return used + toa_ms <= pad_budget;
 }
 
+// The rocket's telemetry against the meter (user decision 2026-12-10). In
+// flight nothing is held: the rocket never sends slower in flight, even once
+// the hour's budget is spent. On the pad the user's Full rate override (cmd 87)
+// sends every frame too, and the app warns. Otherwise loraAirtimeAllow's pad
+// rule: the flight's share kept, sends spaced. The caller records every send
+// either way, so the meter and the app's "lru" show the real total. The base
+// station's own sends use loraAirtimeAllow directly (the whole budget, no
+// reserve).
+static inline bool loraTelemetryAirtimeAllow(LoraAirtimeMeter& m, uint32_t now_ms, uint32_t toa_ms,
+                                             bool in_flight, bool pad_full_rate, uint32_t reserve_ms,
+                                             uint32_t* min_gap_ms = nullptr)
+{
+    if (min_gap_ms) *min_gap_ms = 0;
+    if (in_flight || pad_full_rate) return true;
+    return loraAirtimeAllow(m, now_ms, toa_ms, /*in_flight=*/false, reserve_ms, min_gap_ms);
+}
+
 // A rocket's telemetry on the pad, in a region with an hourly airtime limit:
 // the gap between its frames once the pad's share of the hour paces them
 // (loraAirtimeAllow's min_gap for a FAST frame, with the same flight reserve
