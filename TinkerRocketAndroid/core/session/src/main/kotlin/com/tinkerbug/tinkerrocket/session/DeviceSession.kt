@@ -535,6 +535,19 @@ public class DeviceSession(
     private val _effectiveDataAgeMs = MutableStateFlow(0L)
     public val effectiveDataAgeMs: StateFlow<Long> = _effectiveDataAgeMs.asStateFlow()
 
+    /** The focused relayed rocket between frames it spaces out on the ground. */
+    public data class PadPacing(val ageMs: Long, val gapMs: Long, val regionName: String?)
+
+    /**
+     * Non-null while the focused relayed rocket is paced on the ground
+     * ([LoraPadPacing]) and its next frame is not yet 3 s late.  The dashboard
+     * shows it in place of the stale banner.  Display only: [effectiveDataStatus]
+     * and the pyro gates keep the 3 s rule, so a pyro command still needs a
+     * frame heard in the last 3 s.  iOS `BLEDevice.focusedPadPacing`.
+     */
+    private val _focusedPadPacing = MutableStateFlow<PadPacing?>(null)
+    public val focusedPadPacing: StateFlow<PadPacing?> = _focusedPadPacing.asStateFlow()
+
     // ── Internal jobs / download state ───────────────────────────────────
 
     private var started = false
@@ -879,6 +892,8 @@ public class DeviceSession(
                     unitName = data.sourceUnitName?.takeIf { it.isNotEmpty() }
                         ?: existing.unitName,
                     lastSeenMs = if (heardNow) now else existing.lastSeenMs,
+                    recentFrames = if (heardNow) existing.recentFrames.plus(now, data.state)
+                    else existing.recentFrames,
                 )
             } else {
                 RelayedRocket(
@@ -1417,7 +1432,28 @@ public class DeviceSession(
             }
         _effectiveDataAgeMs.value =
             if (isBaseStation && age != null && age > t.dataAgeMs) age else t.dataAgeMs
+        _focusedPadPacing.value = focusedPadPacingNow(t, age)
     }
+
+    private fun focusedPadPacingNow(t: TelemetryData, age: Long?): PadPacing? {
+        if (!isBaseStation || t.dataStatus == TelemetryData.DataStatus.SYNCING || age == null) return null
+        val focus = _focusRocketId.value ?: return null
+        val remote = remoteMap[focus] ?: return null
+        val config = _rocketConfig.value
+        val gap = remote.padGapMs(config)
+        if (!LoraPadPacing.isPaced(gap) || age > LoraPadPacing.staleAfterMs(gap)) return null
+        val region = LoraPadPacing.relayRegion(remote.telemetry.loraRegion, config)
+        return PadPacing(age, gap, region?.let { LoraRegion.name(it) })
+    }
+
+    /**
+     * The focus pin's staleness bound for one relayed rocket:
+     * [FOCUS_PIN_STALE_AFTER_MS], or longer while it spaces its frames out on
+     * the ground (its next frame 3 s late), so two paced rockets do not take
+     * the focus from each other with every frame.  iOS `pinStaleAfter(for:)`.
+     */
+    private fun pinStaleAfterMs(remote: RelayedRocket): Long =
+        maxOf(FOCUS_PIN_STALE_AFTER_MS, LoraPadPacing.staleAfterMs(remote.padGapMs(_rocketConfig.value)))
 
     // ─────────────────────────────────────────────────────────────────────
     // Focus (#390)
@@ -1509,8 +1545,8 @@ public class DeviceSession(
         val pinned = _focusRocketId.value ?: return false
         if (pinned == heardRid) return false
         if (now < (focusPinGraceUntilMs ?: Long.MIN_VALUE)) return false
-        val lastSeen = remoteMap[pinned]?.lastSeenMs
-        if (lastSeen != null && now - lastSeen < FOCUS_PIN_STALE_AFTER_MS) return false
+        val pinnedRemote = remoteMap[pinned]
+        if (pinnedRemote != null && now - pinnedRemote.lastSeenMs < pinStaleAfterMs(pinnedRemote)) return false
         return isFlown?.invoke(RocketKey(_identity.value.networkId ?: 0, pinned)) != true
     }
 
@@ -2518,7 +2554,18 @@ public data class RelayedRocket(
     val nameChangeTimesMs: List<Long> = emptyList(),
     /** When two name changes inside the window were last seen; null = never. */
     val nameAlternationSeenAtMs: Long? = null,
+    /** The last few frames actually heard (live), for [padGapMs]. */
+    val recentFrames: LoraPadPacing.RecentFrames = LoraPadPacing.RecentFrames(),
 ) {
+    /**
+     * The spacing this rocket keeps between frames right now, ms; 0 = the
+     * usual rate ([LoraPadPacing.relayGapMs]).  [baseStation] is the relaying
+     * base station's readback: its region and modulation are the rocket's.
+     * iOS `RemoteRocket.padGapMs(baseStation:)`.
+     */
+    public fun padGapMs(baseStation: RocketConfig?): Long =
+        LoraPadPacing.relayGapMs(telemetry, baseStation, recentFrames.sendingFast)
+
     /**
      * #1650: true while this rocket ID looks like two rockets (iOS
      * `RemoteRocket.duplicateIDSuspected`). Two rockets set to the same ID

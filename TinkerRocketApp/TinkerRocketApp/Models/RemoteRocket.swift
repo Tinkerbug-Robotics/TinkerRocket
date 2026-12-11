@@ -39,6 +39,19 @@ class RemoteRocket: ObservableObject, Identifiable {
         self.lastHeardName = unitName.isEmpty ? nil : unitName
     }
 
+    // MARK: - Spacing on the ground
+
+    /// The last few frames actually heard (live), for `padGapMs`.
+    private(set) var recentFrames = LoraPadPacing.RecentFrames()
+
+    /// The spacing this rocket keeps between frames right now, ms; 0 = the
+    /// usual rate (`LoraPadPacing.relayGapMs`).  `config` is the relaying base
+    /// station's readback: its region and modulation are the rocket's.
+    func padGapMs(baseStation config: RocketConfig?) -> Int {
+        LoraPadPacing.relayGapMs(telemetry: telemetry, baseStation: config,
+                                 sendingFast: recentFrames.sendingFast)
+    }
+
     // MARK: - Two rockets under one ID
 
     /// Two rockets set to the same rocket ID reach the base station as ONE
@@ -100,6 +113,7 @@ class RemoteRocket: ObservableObject, Identifiable {
         // diverge.
         if telemetry.data_status == .live {
             self.lastSeen = now
+            recentFrames.note(at: now, state: telemetry.state)
         }
         if let name = unitName, !name.isEmpty {
             self.unitName = name

@@ -286,6 +286,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Rockets relay at ~2 Hz, so this is ~30 missed frames.
     static let focusPinStaleAfter: TimeInterval = 15
 
+    /// The pin's staleness bound for one relayed rocket: `focusPinStaleAfter`,
+    /// or longer while it spaces its frames out on the ground (its next frame
+    /// 3 s late), so two paced rockets do not take the focus from each other
+    /// with every frame.
+    func pinStaleAfter(for remote: RemoteRocket) -> TimeInterval {
+        let gap = remote.padGapMs(baseStation: rocketConfig)
+        return max(Self.focusPinStaleAfter, Double(LoraPadPacing.staleAfterMs(gapMs: gap)) / 1000)
+    }
+
     /// When the last telemetry frame (any kind) was decoded on this link.
     /// Roster freshness for direct rocket links reads this.
     private(set) var lastTelemetryAt: Date?
@@ -345,6 +354,35 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               let age = focusedRelayAgeMs, age > Self.relayStaleThresholdMs
         else { return telemetry.data_status }
         return .stale
+    }
+
+    /// The focused relayed rocket between frames it spaces out on the ground
+    /// (`LoraPadPacing`): how old its last frame is, the spacing, and the
+    /// region whose airtime limit sets it.
+    struct PadPacing: Equatable {
+        let ageMs: Int
+        let gapMs: Int
+        let regionName: String?
+    }
+
+    /// Non-nil while the focused relayed rocket is paced on the ground and its
+    /// next frame is not yet 3 s late.  The dashboard shows it in place of
+    /// "Telemetry stale".  Display only: `effectiveDataStatus` and the pyro
+    /// gates keep the 3 s rule, so a pyro command still needs a frame heard in
+    /// the last 3 s.
+    var focusedPadPacing: PadPacing? {
+        guard isBaseStation, telemetry.data_status != .syncing,
+              let focus = focusRocketID,
+              let remote = remoteRockets.first(where: { $0.rocketID == focus }),
+              let age = focusedRelayAgeMs
+        else { return nil }
+        let gap = remote.padGapMs(baseStation: rocketConfig)
+        guard LoraPadPacing.isPaced(gapMs: gap),
+              Int(age) <= LoraPadPacing.staleAfterMs(gapMs: gap)
+        else { return nil }
+        let region = LoraPadPacing.relayRegion(rocketReported: remote.telemetry.lora_region,
+                                               baseStation: rocketConfig)
+        return PadPacing(ageMs: Int(age), gapMs: gap, regionName: region.flatMap(LoraRegion.name))
     }
 
     var effectiveDataAgeMs: UInt32 {
@@ -3323,7 +3361,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                           Date() >= (focusPinGraceUntil ?? .distantPast),
                           !remoteRockets.contains(where: {
                               $0.rocketID == pinned &&
-                              Date().timeIntervalSince($0.lastSeen) < Self.focusPinStaleAfter
+                              Date().timeIntervalSince($0.lastSeen) < pinStaleAfter(for: $0)
                           }),
                           // A rocket that has flown going quiet is a rocket on
                           // the ground out of range — the one the operator is

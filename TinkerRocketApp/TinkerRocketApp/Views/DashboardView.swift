@@ -832,11 +832,21 @@ struct ConnectedDashboardView: View {
             // the FOCUSED rocket — with the relay mirror pinned, the BS's
             // re-push may describe a different rocket and get dropped, so
             // the frame-carried status alone could freeze at .live.
-            let dataStatus = device.effectiveDataStatus
+            //
+            // A focused rocket that spaces its frames out on the ground (an
+            // hourly airtime limit, `LoraPadPacing`) is NOT stale between
+            // them: the dashboard draws it as live with a calm banner saying
+            // when the next frame is due.  Display only: the pyro gates read
+            // effectiveDataStatus themselves and keep the 3 s rule.
+            let padPacing = device.focusedPadPacing
+            let dataStatus: TelemetryData.DataStatus =
+                padPacing != nil ? .live : device.effectiveDataStatus
             let showRocketViews = DashboardVisibility.showValueViews(dataStatus)
             let staleOpacity: Double = dataStatus == .stale ? 0.5 : 1.0
 
-            if device.isBaseStation && dataStatus != .live {
+            if device.isBaseStation, let padPacing {
+                PadPacingBanner(pacing: padPacing)
+            } else if device.isBaseStation && dataStatus != .live {
                 TelemetryStatusBanner(status: dataStatus,
                                       ageMs: device.effectiveDataAgeMs)
             }
@@ -1750,6 +1760,34 @@ struct HealthCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.systemGray6))
         .cornerRadius(10)
+    }
+}
+
+/// Banner shown while the focused relayed rocket spaces its frames out on the
+/// ground (`BLEDevice.focusedPadPacing`): calm, not a warning, because the
+/// rocket is sending exactly as often as its region's airtime limit allows.
+struct PadPacingBanner: View {
+    let pacing: BLEDevice.PadPacing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "timer")
+                .font(.title2)
+                .foregroundColor(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(LoraPadPacing.bannerTitle(gapMs: pacing.gapMs)).font(.headline)
+                Text(LoraPadPacing.bannerDetail(ageMs: pacing.ageMs, gapMs: pacing.gapMs,
+                                                regionName: pacing.regionName))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.1))
+        .cornerRadius(10)
+        .accessibilityElement(children: .combine)
     }
 }
 
