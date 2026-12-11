@@ -169,6 +169,11 @@ public:
         // can name it ("nidh", sent beside "nidd" only). Meaningless while
         // netid_drops is 0.
         uint8_t  netid_heard = 0;
+        // Seconds left in the base station's noise scan (the boot scan or a
+        // requested one), rounded up; 0 (the default) emits nothing. The apps
+        // say the base station is scanning and carries on after the scan
+        // ("bscn"). Base station only.
+        uint16_t bs_scan_s = 0;
         // #570: CRC-valid packets dropped for a wrong length (mixed-flash
         // SIZE_OF_LORA_DATA trap). BS-only, recency-windowed like netid_drops;
         // 0 (the default) emits nothing on the wire.

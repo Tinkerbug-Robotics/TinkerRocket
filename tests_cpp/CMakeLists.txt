@@ -1092,6 +1092,18 @@ target_include_directories(test_bs_tx_slots PRIVATE
 target_link_libraries(test_bs_tx_slots GTest::gtest_main)
 gtest_discover_tests(test_bs_tx_slots)
 
+# ---------- test_bs_boot_scan ----------
+# Host-side test for the base station's boot noise scan and the channel list a
+# rocket on the ground is sent (bs_boot_scan.h, pure). The span tests read the
+# real region table.
+add_executable(test_bs_boot_scan test_bs_boot_scan.cpp)
+target_include_directories(test_bs_boot_scan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${LIB_DIR}/TR_RocketComputerTypes   # LoraRegionTable.h
+)
+target_link_libraries(test_bs_boot_scan GTest::gtest_main)
+gtest_discover_tests(test_bs_boot_scan)
+
 # ---------- test_bs_hop_follow ----------
 # Several-rocket hopping, the base station's half (decided 2026-12-10): one
 # hop-follow state per rocket and the receive scheduler that retunes to each

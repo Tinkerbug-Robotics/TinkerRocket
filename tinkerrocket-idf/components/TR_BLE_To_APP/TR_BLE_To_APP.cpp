@@ -2283,6 +2283,12 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     }
 
     // Base station
+    // A noise scan in progress: the seconds left, so the apps can say the
+    // base station is scanning and carries on after the scan. Absent
+    // otherwise.
+    if (data.bs_scan_s != 0) {
+        addUint("bscn", data.bs_scan_s);
+    }
     addFloat("bsoc", data.bs_soc, 1);
     addFloat("bvol", data.bs_voltage, 2);
     addFloat("bcur", data.bs_current, 0);

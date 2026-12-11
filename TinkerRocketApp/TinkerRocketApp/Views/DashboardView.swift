@@ -844,7 +844,12 @@ struct ConnectedDashboardView: View {
             let showRocketViews = DashboardVisibility.showValueViews(dataStatus)
             let staleOpacity: Double = dataStatus == .stale ? 0.5 : 1.0
 
-            if device.isBaseStation, let padPacing {
+            // A base station scanning for noise hears no rocket until the
+            // scan ends: say so before any searching or stale banner.
+            if device.isBaseStation,
+               let scanDetail = BaseScanCopy.detail(secondsLeft: device.telemetry.bs_scan_s) {
+                BaseScanBanner(detail: scanDetail)
+            } else if device.isBaseStation, let padPacing {
                 PadPacingBanner(pacing: padPacing)
             } else if device.isBaseStation && dataStatus != .live {
                 TelemetryStatusBanner(status: dataStatus,
@@ -1783,6 +1788,33 @@ struct PadPacingBanner: View {
                 Text(LoraPadPacing.bannerTitle(gapMs: pacing.gapMs)).font(.headline)
                 Text(LoraPadPacing.bannerDetail(ageMs: pacing.ageMs, gapMs: pacing.gapMs,
                                                 regionName: pacing.regionName))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.1))
+        .cornerRadius(10)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Banner shown while the base station runs a noise scan ("bscn"): it hears
+/// no rocket until the scan ends, then carries on.  Calm, not a warning.
+/// Words: `BaseScanCopy`.
+struct BaseScanBanner: View {
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "waveform.path.ecg")
+                .font(.title2)
+                .foregroundColor(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(BaseScanCopy.title).font(.headline)
+                Text(detail)
                     .font(.caption).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -126,6 +126,20 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(bogus.state, "PRELAUNCH", "an off-type nidh must not fail the frame")
     }
 
+    /// 2026-12-11: the base station's noise scan (its boot scan, or one asked
+    /// for) sends the seconds left ("bscn"); absent when no scan runs.
+    func testJSONDecode_BaseScanSecondsLeft() throws {
+        func decode(_ s: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: s.data(using: .utf8)!)
+        }
+        XCTAssertEqual(try decode(#"{"st":"READY","bscn":8}"#).bs_scan_s, 8)
+        XCTAssertNil(try decode(#"{"st":"READY"}"#).bs_scan_s, "no scan, no key")
+        XCTAssertEqual(try decode(#"{"st":"READY","bscn":"3"}"#).bs_scan_s, 3)
+        let bogus = try decode(#"{"st":"READY","bscn":"bogus"}"#)
+        XCTAssertNil(bogus.bs_scan_s)
+        XCTAssertEqual(bogus.state, "READY", "an off-type bscn must not fail the frame")
+    }
+
     func testJSONDecode_MissingOptionals_NoCrash() throws {
         let json = "{}".data(using: .utf8)!
         // Should not crash - optionals just nil, non-optionals fall back to
