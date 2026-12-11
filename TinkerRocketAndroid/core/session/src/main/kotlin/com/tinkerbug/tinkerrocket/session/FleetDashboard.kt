@@ -153,6 +153,8 @@ public object FleetDashboard {
         val via = "via ${relay.baseStation.session.displayName}"
         return when (val f = subject.freshness(nowMs)) {
             RocketFreshness.Live -> via
+            is RocketFreshness.Paced ->
+                "$via · every ${LoraPadPacing.gapText(f.everyMs)}, last ${RocketFreshness.ageText(f.ageMs)} ago"
             is RocketFreshness.Stale -> "$via · ${f.ageMs / 1000} s ago"
             is RocketFreshness.Lost -> f.lastSeenMs?.let { seen ->
                 "$via · lost, last heard ${(nowMs - seen) / 60_000} min ago"
@@ -189,6 +191,8 @@ public object FleetDashboard {
      */
     public fun staleAdvisory(freshness: RocketFreshness, nowMs: Long): String? = when (freshness) {
         RocketFreshness.Live -> null
+        // Not a warning: the rocket sends as often as its region allows on the ground.
+        is RocketFreshness.Paced -> LoraPadPacing.cardLine(freshness.ageMs, freshness.everyMs)
         is RocketFreshness.Stale -> "Telemetry ${RocketFreshness.ageText(freshness.ageMs)} old"
         is RocketFreshness.Lost -> freshness.lastSeenMs?.let { seen ->
             "Link lost — last heard ${RocketFreshness.ageText(nowMs - seen)} ago"
