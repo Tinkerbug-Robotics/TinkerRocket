@@ -84,6 +84,7 @@ in seconds. Four things make that work, each commented where it lives:
 |---|---|
 | `app/build.gradle.kts` | `testOptions.unitTests.isIncludeAndroidResources = true`; JUnit **4** deps (Compose's harness and Robolectric are both JUnit 4, so no `useJUnitPlatform()` here); `ui-test-manifest` on `debugImplementation` for the `ComponentActivity` that `createComposeRule()` needs |
 | `app/build.gradle.kts` | `--add-opens` for four `java.base` packages. Robolectric reaches into JDK internals; emulating SDK 36 walks `ApplicationSharedMemory.create`, which without these dies on the first test |
+| `app/build.gradle.kts` | `robolectricAndroidAll`: Gradle resolves Robolectric's `android-all-instrumented` jar for SDK 36 into `build/robolectric-deps`, and the tests run with `robolectric.offline` reading it there (see the note below) |
 | `app/build.gradle.kts` | `testReleaseUnitTest` disabled. It would run the suite a second time for nothing, and fail anyway — `ui-test-manifest` is debug-only |
 | `app/src/test/resources/robolectric.properties` | `application=android.app.Application`. The real `TinkerRocketApp.onCreate` builds `AppContainer`, which calls `MapLibre.getInstance()` — JNI with no JVM build, so every test would die in setup |
 
@@ -98,8 +99,16 @@ prints "Rocket"/"Base Station" on its own line) and the preflight complete tick
 the same fact twice, the exact fault #1442 cited for leaving 44 other icons
 silent. Both are `null` again, and the suite pins the rule in both directions.
 
-Caveat: Robolectric fetches its `android-all` runtime jar from Maven on first
-use, so the suite needs network on a cold CI cache.
+Robolectric's `android-all` runtime jar (213 MB for SDK 36) comes through
+Gradle, not from Robolectric at test time. Robolectric's own fetch made one
+request with no retry, into `~/.m2`, which CI never kept, so every CI run
+downloaded it again. A dropped connection failed every UI test class at once
+(`MavenArtifactFetcher`, `java.io.IOException`) and blocked `ci-gate` with no
+test at fault; on 2026-12-11 it hit runs on two PRs. Gradle retries, and
+setup-gradle keeps the Gradle cache between runs. Another SDK level in
+`robolectric.properties`, or a Robolectric upgrade, needs its jar added to
+`robolectricAndroidAll`. Without it the tests fail at once, naming the file
+they looked for.
 
 ---
 
