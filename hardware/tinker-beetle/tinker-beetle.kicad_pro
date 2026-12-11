@@ -78,28 +78,32 @@
       ],
       "drc_exclusions": [
         [
-          "courtyards_overlap|80285000|170935000|a1dd0f0b-0497-4f0c-8534-075e02a67616|df08415a-437a-4911-b068-0da064d9e3ef",
-          "Accepted (production review 2026-11-24): R16 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
+          "courtyards_overlap|74095000|170985000|a1dd0f0b-0497-4f0c-8534-075e02a67616|dbf7d09a-765c-488c-98b6-8cd93494fddc",
+          "Accepted (production review 2026-11-24, re-keyed 2026-12-11 for V3): R15 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
         ],
         [
-          "courtyards_overlap|80295000|169955000|896ddc50-2fd6-45c8-932c-9d2e3e24731e|a1dd0f0b-0497-4f0c-8534-075e02a67616",
-          "Accepted (production review 2026-11-24): R79 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
+          "courtyards_overlap|79295000|170915000|a1dd0f0b-0497-4f0c-8534-075e02a67616|df08415a-437a-4911-b068-0da064d9e3ef",
+          "Accepted (production review 2026-11-24, re-keyed 2026-12-11 for V3): R16 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
         ],
         [
-          "courtyards_overlap|84495000|170075000|9ad5da86-717a-4d70-b1d3-aaae1b3eb4b2|a1dd0f0b-0497-4f0c-8534-075e02a67616",
-          "Accepted (production review 2026-11-24): R80 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
+          "courtyards_overlap|84905000|171015000|43c07683-b840-4b35-bf43-96f5111262b5|a1dd0f0b-0497-4f0c-8534-075e02a67616",
+          "Accepted (production review 2026-11-24, re-keyed 2026-12-11 for V3): R17 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
         ],
         [
-          "courtyards_overlap|84495000|171065000|43c07683-b840-4b35-bf43-96f5111262b5|a1dd0f0b-0497-4f0c-8534-075e02a67616",
-          "Accepted (production review 2026-11-24): R17 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
+          "courtyards_overlap|89275000|171095000|a1dd0f0b-0497-4f0c-8534-075e02a67616|b4684c85-3d93-4dcb-9f72-6eda8df1100c",
+          "Accepted (production review 2026-11-24, re-keyed 2026-12-11 for V3): R23 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
         ],
         [
-          "courtyards_overlap|89505000|171195000|a1dd0f0b-0497-4f0c-8534-075e02a67616|b4684c85-3d93-4dcb-9f72-6eda8df1100c",
-          "Accepted (production review 2026-11-24): R23 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
+          "courtyards_overlap|79305000|169965000|896ddc50-2fd6-45c8-932c-9d2e3e24731e|a1dd0f0b-0497-4f0c-8534-075e02a67616",
+          "Accepted (production review 2026-11-24, re-keyed 2026-12-11 for V3): R79 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
         ],
         [
-          "courtyards_overlap|89515000|170205000|a1dd0f0b-0497-4f0c-8534-075e02a67616|aeeaea35-7ec4-4ad2-afc1-a1bc1c39a50d",
-          "Accepted (production review 2026-11-24): R81 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
+          "courtyards_overlap|84905000|170035000|9ad5da86-717a-4d70-b1d3-aaae1b3eb4b2|a1dd0f0b-0497-4f0c-8534-075e02a67616",
+          "Accepted (production review 2026-11-24, re-keyed 2026-12-11 for V3): R80 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
+        ],
+        [
+          "courtyards_overlap|89295000|170115000|a1dd0f0b-0497-4f0c-8534-075e02a67616|aeeaea35-7ec4-4ad2-afc1-a1bc1c39a50d",
+          "Accepted (production review 2026-11-24, re-keyed 2026-12-11 for V3): R81 is an 0402 outside J2's housing; it only enters the courtyard drawn for the WAGO 2601 levers, whose tips sit about 10 mm above the board."
         ]
       ],
       "meta": {

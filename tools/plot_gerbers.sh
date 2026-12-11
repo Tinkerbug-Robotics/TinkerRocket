@@ -16,6 +16,12 @@
 # first, so a board saved with stale fills (a pour still merged into a fiducial, say) plots as DRC
 # sees it. The .kicad_pcb on disk is still not changed.
 #
+# Only the fab layers are plotted: every copper layer the board has, both pastes, silkscreens and
+# masks, and Edge.Cuts, as .gbr files with X2 attributes. A bare `pcb export gerbers` also writes the
+# Fab, courtyard, User and Margin layers (31 files on the Tinker-Beetle, whose User.Drawings carries a
+# copy of its fab notes), and a bare `pcb export drill` mixes NPTH holes into one file. The drill
+# files are split PTH / NPTH, in mm, with Gerber X2 drill maps, as the JLCPCB packages are.
+#
 # <board> is a folder under hardware/: a product-line board (tinker-mantis) or a
 # retired one under hardware/legacy/ (legacy/base-station, or just base-station).
 #
@@ -114,8 +120,15 @@ if [ "$aux_origin" -eq 1 ]; then
   gerber_opts=(--use-drill-file-origin); drill_opts=(--drill-origin plot)
 fi
 # the ${a[@]+"${a[@]}"} form keeps an empty array legal under set -u in macOS's bash 3.2
-"$KICAD_CLI" pcb export gerbers --check-zones ${gerber_opts[@]+"${gerber_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
-"$KICAD_CLI" pcb export drill   ${drill_opts[@]+"${drill_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
+# the board's copper layers, in stack order, from its (layers ...) table
+cu_layers="$(sed -n '/^	(layers/,/^	)/p' "$pcb" | sed -n 's/^		([0-9]* "\([A-Za-z0-9]*\.Cu\)".*/\1/p' | paste -sd, -)"
+[ -n "$cu_layers" ] || { echo "could not read the copper layers of $pcb" >&2; exit 1; }
+fab_layers="$cu_layers,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
+"$KICAD_CLI" pcb export gerbers --check-zones --no-protel-ext --layers "$fab_layers" \
+  ${gerber_opts[@]+"${gerber_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
+"$KICAD_CLI" pcb export drill --format excellon --excellon-units mm --excellon-zeros-format decimal \
+  --excellon-oval-format alternate --excellon-separate-th --generate-map --map-format gerberx2 \
+  ${drill_opts[@]+"${drill_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
 
 # ---- provenance record -----------------------------------------------------
 cat > "$outdir/README.txt" <<EOF

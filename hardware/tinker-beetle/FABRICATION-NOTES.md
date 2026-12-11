@@ -1,15 +1,13 @@
-# Tinker-Beetle V2 — fabrication and assembly notes
+# Tinker-Beetle V3 — fabrication and assembly notes
 
-> **These notes are for the V2 order: written 2026-11-24, re-checked 2026-11-25 against the release
-> board (tag `tinker-beetle-v2.0.0`).**
-> They replace the V1.0.1 notes (tag `rocket-computer-mini-v1.0.1`, 091601cb), which stay in git
-> history at the tag. V1 carried the Quectel LC86G module. V2 carries the SkyTraq PX100 receiver
-> with its own L1/L5 front end under a two-piece shield. So V1's LC86G items are not carried over:
-> the via-in-pad heat-path rationale, the blind module joints, the one-reflow-cycle limit and the
-> witness-pad scheme.
->
-> **V2 was ordered on 2026-11-25 from `tinker-beetle-v2.0.0` (d24524e8) with these notes.** The board
-> in work is V3: re-check every number here, and block A on Dwgs.User, before the V3 order.
+> **These notes are for the V3 order (tag `tinker-beetle-v3.0.0`), re-measured on the as-ordered board on
+> 2026-12-11.** They replace the V2 notes (tag `tinker-beetle-v2.0.0`, d24524e8), which stay in git history
+> at the tag. What changed on the board since V2: the pyro switches are the WSD20L50DN33 P-FETs `U6`-`U8`,
+> `U10` with the AON7534 arm FET `U9` and its desaturation latch `R151` (no more TPS2HC16), the INA230
+> ALERT trip `Q15`/`Q16`, the Leader Tech SMS-202-F/C shield, the TG2016SMN `Y3` on the TG2520 land, the
+> ABSTS5A2 `FL3` on the same land, the XRIM404020S2R2MGCA `L11`, moved fiducials and 794 vias (V2: 701).
+> V1's LC86G items stay retired: the via-in-pad heat-path rationale, the blind module joints, the
+> one-reflow-cycle limit and the witness-pad scheme.
 >
 > Standing rule: **never send this file to a fab house or an assembler with a `<TBD>` in it.**
 > The `README` warns that stale fab notes are the kind of error that reaches a fab house, and that
@@ -24,7 +22,7 @@ can travel in the design files.** Via protection, surface finish, inner-layer co
 stencil thickness are each absent from the gerbers, the `.gbrjob`, the Excellon drill file,
 IPC-2581 and ODB++.
 
-Board: **26.83 × 70.35 mm, 8 layers, 1.630 mm stack.** Square corners, one routed outline.
+Board: **26.83 × 70.35 mm, 8 layers, 1.630 mm stack.** 1.0 mm corner radii, one routed outline.
 F / In1 GND / In2 signal / In3 +3V3 / In4 V_MCU_SWTCH / In5 signal / In6 GND / B.
 
 ---
@@ -32,7 +30,7 @@ F / In1 GND / In2 signal / In3 +3V3 / In4 V_MCU_SWTCH / In5 signal / In6 GND / B
 ## Block A — bare-board fabrication
 
 ```
-TINKER-BEETLE V2 - FABRICATION NOTES
+TINKER-BEETLE V3 - FABRICATION NOTES
 BOARD 26.83 x 70.35 mm, 8 LAYER, 1.630 mm STACK.
 
 A1. STACKUP: JLCPCB JLC08161H-2116, EIGHT LAYER, 1.630 mm.
@@ -47,13 +45,13 @@ A2. SURFACE FINISH: ENIG. REQUIRED FOR THE 0.40 mm PITCH
     (U2, U3, U4, U18, U21, U23, U47, FL2, J6).
     DO NOT SUBSTITUTE HASL.
 
-A3. VIAS: ALL 701 VIAS FILLED WITH NON-CONDUCTIVE EPOXY AND
+A3. VIAS: ALL 794 VIAS FILLED WITH NON-CONDUCTIVE EPOXY AND
     PLATED OVER (CAPPED), IPC-4761 TYPE VII, BOTH SIDES.
     *** VIA-IN-PAD IS USED THROUGHOUT THIS BOARD. ***
-    341 VIAS ARE CENTRED IN SMD PADS AND 58 MORE CUT A PAD
+    362 VIAS ARE CENTRED IN SMD PADS AND 61 MORE CUT A PAD
     EDGE, ON BOTH FACES, UNDER PASTE: EXPOSED PADS (U5, U11,
-    U15, U18, U19, U23, U30, U32, U47), THE TPS2HC16 VBB PADS,
-    THE SHIELD FRAME LAND, J8, J3, IC PINS AND 188 PASSIVE PADS.
+    U15, U18, U19, U23, U30, U32, U47), THE SHIELD FRAME LAND,
+    J3, J8, IC PINS AND 183 PASSIVE PADS.
     NO VIA IS TO BE LEFT OPEN OR ONLY TENTED. IF THIS LINE IS
     NOT ON THE QUOTE, THE BOARD IS NOT BUILDABLE.
 
@@ -61,17 +59,19 @@ A4. CONTROLLED IMPEDANCE: NOT ORDERED. NO COUPON.
     THE RF LINES ARE DRAWN ON THE A1 TEMPLATE, ARE SHORT, AND
     THEIR MATCHES ARE TUNED ON THE BENCH:
     - GNSS L1/L5: 0.18 mm TRACK, 0.20 mm GAPS, B.Cu OVER
-      In6.Cu GND, ABOUT 50 OHM. LONGEST NET 6.0 mm.
-    - 2.4 GHz BLE (U15 TO U14): 0.18 mm, 7.8 mm IN ALL.
+      In6.Cu GND, ABOUT 50 OHM. LONGEST NET 9.9 mm.
+    - 2.4 GHz BLE (U15 TO U14): 0.18 mm, 6.6 mm IN ALL.
     - 900 MHz LORA (U16 TO J8): 0.18 mm ON B.Cu, 12.0 mm.
     DO NOT ADJUST TRACK WIDTHS FOR IMPEDANCE.
 
 A5. ALL VIAS 0.40 mm PAD ON 0.30 mm DRILL (ASPECT 5.4:1).
     MIN ANNULAR RING 0.05 mm.
 
-A6. MIN TRACK 0.10 mm. MIN SPACING 0.10 mm.
-    HOLE TO HOLE 0.25 mm BETWEEN DIFFERENT NETS, MEASURED
-    HOLE EDGE TO HOLE EDGE, NOT CENTRE TO CENTRE.
+A6. MIN TRACK 0.09 mm (SEVEN SEGMENTS ON B.Cu; EVERY OTHER
+    TRACK IS 0.10 mm OR WIDER). MIN SPACING 0.10 mm.
+    HOLE TO HOLE 0.25 mm BETWEEN DIFFERENT NETS AND 0.21 mm
+    WITHIN ONE NET, MEASURED HOLE EDGE TO HOLE EDGE, NOT
+    CENTRE TO CENTRE.
     COPPER TO BOARD EDGE 0.20 mm: ROUTE THE OUTLINE, DO NOT
     V-SCORE.
 
@@ -82,7 +82,9 @@ A7. MIXED TECHNOLOGY. PLATED HOLES: AE1 (1 x 1.00 mm),
     FINEST SMD PITCH 0.40 mm (SEE A2).
 
 A8. SOLDER MASK: U15 AND U32 HAVE 0.07 mm MASK WEBS BETWEEN
-    PADS. IF THAT IS BELOW YOUR MINIMUM, REMOVE THE WEBS
+    PADS. U23 HAS 0.07 mm WEBS BETWEEN ITS PINS AND ITS
+    EXPOSED PAD, 0.08 mm BETWEEN PINS AND 0.03 mm AT ITS FOUR
+    CORNERS. IF THAT IS BELOW YOUR MINIMUM, REMOVE THE WEBS
     (GANG RELIEF). DO NOT RESIZE ANY PAD OPENING.
 ```
 
@@ -91,7 +93,7 @@ A8. SOLDER MASK: U15 AND U32 HAVE 0.07 mm MASK WEBS BETWEEN
 ## Block B — assembly
 
 ```
-TINKER-BEETLE V2 - ASSEMBLY NOTES
+TINKER-BEETLE V3 - ASSEMBLY NOTES
 
 B1. *** STENCIL FOIL 0.08 mm, FLAT, BOTH FACES - NO STEP. ***
     LASER CUT, ELECTROPOLISHED AND NANO-COATED.
@@ -104,8 +106,7 @@ B1. *** STENCIL FOIL 0.08 mm, FLAT, BOTH FACES - NO STEP. ***
       U15         F    16.8        9        55 %   PROCESSOR
       U32         F    16.8        9        55 %   PROCESSOR
       U11         F    15.0        6        76 %   NAND
-      U9          F     6.3        1       100 %   PYRO FET
-      U6-U8,U10   F     2.0        5        82 %   PYRO SWITCH VBB
+      U6-U10      F     6.3        1       100 %   PYRO FETS, EACH
       U5          B    11.6        4        73 %   GNSS RECEIVER
       U19         B     6.9        4        67 %   EFUSE
       Q11         B     3.7        4        65 %   PACK FET
@@ -186,24 +187,39 @@ B8. C130 (CDA CXHP2R7205R-TW, 2 F 2.7 V RADIAL SUPERCAP)
     THE CAN) WITH C130 FITTED.
 
 B9. J2 (WAGO 2601-1105) IS HAND SOLDERED FROM THE FRONT AFTER
-    BOTH PASSES. FIVE 0402s (R10-R13, R19) SIT 0.43-0.49 mm
-    FROM ITS PADS: FINE TIP, THEN INSPECT FOR BRIDGES.
+    BOTH PASSES. SEVEN FRONT 0402s SIT 0.37-0.65 mm FROM ITS
+    PADS: R151 (0.37 mm, PIN 1), R10 (0.53, PIN 5), R18 AND
+    R19 (0.55, PIN 1), R12 (0.57, PINS 3/4), R11 (0.61, PIN 5)
+    AND R13 (0.65, PIN 3). FINE TIP, THEN INSPECT FOR BRIDGES
+    AND METER EACH ADJACENT PAIR OF J2 PINS: NO SHORT.
+    R151 IS A PYRO SAFETY PART: IF THE IRON MOVES IT, REFIT IT.
 
 B10. J6 (VERTICAL USB-C) IS PIN-IN-PASTE ON THE BACK PASS:
     ITS FOUR SLOTS ARE PASTED 1:1. EXPECT FILLETS ON THE BACK
     ONLY; INSPECT THE SHELL JOINTS.
 
 B11. PLACEMENT FILE: kicad-cli pcb export pos --exclude-dnp
-    --smd-only (277 PARTS PLUS 4 FIDUCIALS), THEN DROP J8
-    (B6), LEAVING 276 REFLOWED PARTS. DO NOT USE --exclude-fp-th: IT ALSO DROPS
-    J6. THE BOM EXPORT MUST HONOUR DNP (C12 IS DNP).
+    --smd-only (275 PARTS PLUS 4 FIDUCIALS), THEN DROP J8
+    (B6), LEAVING 274 REFLOWED PARTS (112 FRONT, 162 BACK).
+    DO NOT USE --exclude-fp-th: IT ALSO DROPS J6. THE BOM
+    EXPORT MUST HONOUR DNP (C12, C157 AND C158 ARE DNP).
 
 B12. ORIENTATION. POLARISED ON THE BACK: D5-D14, CR3, C130,
     AND Q11 (ITS EXPOSED PAD IS THE DRAIN; MIRRORED, THE
-    REVERSE-POLARITY PROTECTION IS SILENTLY LOST). ON THE
-    FRONT: D1-D4, D15, CR4. U14 (BLE CHIP ANTENNA, BACK): MOLEX'S
-    FEEDING-PAD CORNER GOES ON PAD 4 - CHECK IT AGAINST THE
-    MOLEX DRAWING, NOT THE FOOTPRINT'S NOTCH MARK.
+    REVERSE-POLARITY PROTECTION IS SILENTLY LOST). D11'S SILK
+    DOT IS CLIPPED BY H2'S RING: ITS CATHODE IS THE PAD NEARER
+    H2. ON THE FRONT: D1-D4, D15, CR4, AND THE FIVE FETS
+    U6-U10. THE FETS HAVE NO PIN-1 MARK ON THE SILK AND THEIR
+    FAB-LAYER CHAMFER IS ON THE PIN-5 CORNER: ORIENT THEM BY
+    THE LAND - PINS 1-4 ARE THE ROW OF FOUR SMALL PADS (PIN 4,
+    THE GATE, AT ONE END), THE 2.5 mm DRAIN PAD IS OPPOSITE.
+    U14 (BLE CHIP ANTENNA, BACK): MOLEX'S FEEDING-PAD CORNER
+    GOES ON PAD 4 - CHECK IT AGAINST THE MOLEX DRAWING, NOT
+    THE FOOTPRINT'S NOTCH MARK.
+
+B13. Y3 IS AN EPSON TG2016SMN (2.0 x 1.6 mm) ON THE TG2520
+    (2.5 x 2.0 mm) LAND, BY DESIGN. CENTRE IT ON THE FOUR
+    LANDS. THE STENCIL PRINTS THE FULL 0.8 x 1.0 mm LANDS.
 ```
 
 ---
@@ -216,25 +232,26 @@ which was built to JLC08161H-2116, so the job file and any impedance figure KiCa
 the board JLC builds.
 
 **A3 — via-in-pad is a property of the whole board, not of one part.** V1 needed it for the LC86G's
-ground pads. V2 uses it everywhere: 341 vias sit centred in SMD pads on both faces, under paste,
-including nine in the PX100's exposed pad, 24 in the shield frame's land and three in each pyro
-switch's VBB pad. An unfilled barrel there wicks the joint it sits in, so the old "all other vias
-tented" line no longer describes any via on the board. Measured 2026-11-25 on the release board
-(701 vias in all; 58 more cut a pad edge).
+ground pads. V3 uses it everywhere: 362 vias sit centred in SMD pads on both faces, under paste,
+including nine in the PX100's exposed pad and 48 in the shield frame's land (5 more cut its edge). An
+unfilled barrel there wicks the joint it sits in, so the old "all other vias tented" line no longer
+describes any via on the board. Measured 2026-12-11 on the as-ordered board (794 vias in all; 61 more
+cut a pad edge; no via touches a different-net pad). The pyro FETs' drain pads carry no via.
 
 **A4 — no impedance service.** The GNSS lines were checked with a field solver at about 50 Ω on
-the A1 template. The runs are short (6.0 mm on the longest GNSS net, 7.8 mm at 2.4 GHz, 12.0 mm at 915 MHz), so a
+the A1 template. The runs are short (9.9 mm on the longest GNSS net, C69 to L13 on the L5 path; 6.6 mm at 2.4 GHz, including the 2.76 mm stub to DNP C12; 12.0 mm at 915 MHz), so a
 few ohms of deviation costs a fraction of a dB, and the BLE and GNSS matches are tuned on the bench
 anyway (B7). A coupon would measure geometry the template already fixes.
 
 **B1 — one foil, set by the back.** FL3's five 0.20 × 0.25 mm lands fail the 0.66 area-ratio floor
-at 0.10 mm and pass at 0.08 mm; nothing else on the board fails at 0.10 mm. The front's worst
-aperture (the TPS2HC16 VBB end windows, 0.705 at 0.10 mm) would allow a 0.10 mm front foil; 0.08 mm
-on both faces keeps one foil thickness, as V1 did. Thinner foil means every coverage percentage in
+at 0.10 mm and pass at 0.08 mm; nothing else on the board fails at 0.10 mm. The ABSTS5A2 stand-in
+sits on the same land as the TA2471A it replaced, so the figures are unchanged. The front's worst
+aperture (`U4`'s 0.30 mm square lands, 0.94 at 0.08 mm and 0.75 at 0.10 mm) would allow a 0.10 mm
+front foil; 0.08 mm on both faces keeps one foil thickness, as V1 did. Thinner foil means every coverage percentage in
 the table converts to less solder than it reads as.
 
 **B2 — front first, then back.** V1 baked the back first because its 8 g GNSS module had to be on
-the top in the second pass. V2's heavy parts are all on the back, so the back goes second. The
+the top in the second pass. V3's heavy parts, like V2's, are all on the back, so the back goes second. The
 front parts that hang inverted are all far under their weight budget (estimated masses from the 3D
 models). The patch antenna is the exception at 18 g, which is why it is hand-fitted (B5).
 
@@ -269,4 +286,13 @@ board's C130 3D model shows it standing. The price is height: the back grows fro
   pad 4 (design review item 12).
 - **U5's moisture sensitivity (B3).** Not in SkyTraq's data sheet; ask them, and replace the MSL 3
   assumption with the real figure.
-- **Board copy.** Block A is also on the board's Dwgs.User layer. Keep the two identical.
+- **Pyro FET footprint (12-01 review item 5).** `U6`-`U10` and `U9` paste the whole 2.5 mm drain pad,
+  have no silk pin-1 mark, and their Fab chamfer is on the pin-5 corner (B12 covers the orientation).
+  `U8`'s gate track runs on F.Cu under the package, 0.218 mm from the drain pad. Meter `U8` gate to
+  drain at first article.
+- **`L11`'s terminals overhang its 3.4 mm pads (item 6)** onto a `V_SCAP` via and the B.Cu GND pour.
+  Measure `SCAP_SW` and `V_SCAP` to GND after reflow.
+- **`Y3`'s paste (item 8)** prints the full TG2520 lands under the TG2016 (B13).
+- **`D11`'s polarity dot** is clipped by `H2`'s ring (B12).
+- **Board copy.** Block A is also on the board's Dwgs.User layer. Keep the two identical. It is not
+  plotted (the board's plot set is copper, mask, paste, silk and Edge.Cuts).
