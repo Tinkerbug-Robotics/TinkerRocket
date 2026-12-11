@@ -858,6 +858,22 @@ class TelemetryDispatchTest {
     }
 
     @Test
+    fun `fc_identity says whether each image has confirmed itself`() {
+        fun parse(json: String) = assertIs<TelemetryCharMessage.FcIdentity>(TelemetryDispatch.parse(json)).msg
+        val both = parse("""{"type":"fc_identity","fc_fw":"abc","fc_gnss":"","oc_ok":1,"fc_ok":0}""")
+        assertEquals(true, both.ocImageConfirmed)
+        assertEquals(false, both.fcImageConfirmed)
+        // An FC image that does not say, behind an out computer that does.
+        val ocOnly = parse("""{"type":"fc_identity","fc_fw":"abc","fc_gnss":"","oc_ok":0}""")
+        assertEquals(false, ocOnly.ocImageConfirmed)
+        assertNull(ocOnly.fcImageConfirmed)
+        // An out computer that predates both.
+        val neither = parse("""{"type":"fc_identity","fc_fw":"abc","fc_gnss":""}""")
+        assertNull(neither.ocImageConfirmed)
+        assertNull(neither.fcImageConfirmed)
+    }
+
+    @Test
     fun `fc_identity names the GNSS receiver the FC found`() {
         val msg = assertIs<TelemetryCharMessage.FcIdentity>(
             TelemetryDispatch.parse(

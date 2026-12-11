@@ -45,6 +45,7 @@
 #include "bs_uplink_queue.h"      // uplink command FIFO (#502)
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
+#include "bs_name_cache.h"        // each rocket's last name, kept across restarts
 #include "bs_tx_slots.h"          // base-station-run transmit slots (three-rocket support)
 #include "bs_hop_follow.h"        // several-rocket hopping: one hop follow per rocket
 #include "bs_boot_scan.h"         // boot noise scan + each rocket's channel list on the ground
@@ -1032,7 +1033,7 @@ static uint32_t chset_drift_repush_count   = 0;  // for [STATS]
 static void loadChannelSetFromNvs();
 static void invalidateSkipMaskForBwChange();
 static void analyzeAndPushFromCachedScan();
-static void pushCurrentChannelSet();
+static void pushDriftChannelSet();
 static void serviceMaskDriftRepush();
 static void serviceHopModeResync();
 static void serviceHopDisableDrain();
@@ -1267,6 +1268,9 @@ struct TrackedRocket {
     bool       active = false;
     uint8_t    rocket_id = 0;
     char       unit_name[24] = {0};
+    // unit_name came from the names saved in NVS (bs_name_cache), not from a
+    // beacon this run: shown, but the duplicate check never sees it.
+    bool       name_remembered = false;
     LoRaDataSI last_data = {};
     float      last_rssi = NAN;
     float      last_snr  = NAN;
@@ -1306,6 +1310,11 @@ struct TrackedRocket {
     uint32_t                      chset_sent_gen = 0; // the channel list sent to it on the ground
 };
 static TrackedRocket tracked_rockets[MAX_TRACKED_ROCKETS];
+
+// The last name each rocket beaconed, per network ID, kept in NVS across
+// restarts (bs_name_cache.h: a hopping rocket sends no beacon, #150).
+static bs_name_cache::Table rocket_names;
+static Preferences          bs_names_prefs;   // own namespace: "lora" is wiped on a schema bump
 static uint8_t active_rocket_idx = 0;  // Which rocket the BLE telemetry currently shows
 
 // ── Radio focus (#390) ──
@@ -1396,6 +1405,20 @@ static bool hopAnyHopping()
     return false;
 }
 
+// A followed hopping rocket heard within bs_hop_follow::kLostHoldMs: the
+// follow is still searching for it, so silence recovery keeps off the radio.
+static bool hopLostRocketHoldsRadio(uint32_t now_ms)
+{
+    bs_hop_follow::Follow fs[MAX_TRACKED_ROCKETS];
+    bool use[MAX_TRACKED_ROCKETS];
+    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+    {
+        fs[i]  = tracked_rockets[i].hop;
+        use[i] = hopFollowUse(i);
+    }
+    return bs_hop_follow::lostHopperHoldsRadio(fs, use, MAX_TRACKED_ROCKETS, now_ms);
+}
+
 // #150 direction-A evidence starts over (a new link mode, or cmd 17 re-pushed).
 static void hopMismatchResetAll()
 {
@@ -1460,6 +1483,44 @@ static void claimTrackerSlot(int i, uint8_t rid)
     tracked_rockets[i].active       = true;
     tracked_rockets[i].rocket_id    = rid;
     tracked_rockets[i].last_seen_ms = millis();
+
+    // A rocket this base station has heard before shows its last name at once:
+    // a hopping one sends no beacon until it leaves its hop schedule.
+    if (const char* name = bs_name_cache::lookup(rocket_names, network_id, rid))
+    {
+        TrackedRocket& tr = tracked_rockets[i];
+        strncpy(tr.unit_name, name, sizeof(tr.unit_name) - 1);
+        tr.unit_name[sizeof(tr.unit_name) - 1] = '\0';
+        tr.name_remembered = true;
+        ESP_LOGI(TAG, "[NAME] rid=%u: showing its last name \"%s\" until it beacons",
+                 (unsigned)rid, tr.unit_name);
+    }
+}
+
+// Load the saved names (boot). A blob from another layout is dropped.
+static void loadRocketNames()
+{
+    rocket_names = bs_name_cache::Table{};
+    if (!bs_names_prefs.begin("rnames", true)) return;
+    bs_name_cache::Table t;
+    const size_t got = bs_names_prefs.getBytes("tbl", &t, sizeof(t));
+    bs_names_prefs.end();
+    if (got == sizeof(t) && bs_name_cache::valid(t))
+    {
+        rocket_names = t;
+        ESP_LOGI(TAG, "[NAME] %u rocket name(s) remembered", (unsigned)rocket_names.n);
+    }
+}
+
+// A beacon named this rocket: keep the name for the next restart. NVS is
+// written only when the table changes (a rocket not held, or a rename).
+static void rememberRocketName(uint8_t rid, const char* name)
+{
+    if (!bs_name_cache::remember(rocket_names, network_id, rid, name)) return;
+    if (!bs_names_prefs.begin("rnames", false)) return;
+    bs_names_prefs.putBytes("tbl", &rocket_names, sizeof(rocket_names));
+    bs_names_prefs.end();
+    ESP_LOGI(TAG, "[NAME] rid=%u name=%s saved for the next restart", (unsigned)rid, name);
 }
 
 static void buildRocketViews(bs_log_policy::RocketView out[MAX_TRACKED_ROCKETS]);
@@ -3438,6 +3499,20 @@ struct HopTxPlan
     uint32_t next_start_ms = 0;
 };
 
+// The uplink gap gate's view of the second phase a rocket's hop follow keeps
+// (bs_hop_follow::Follow::alt_*): ph's frames, moved alt_off_ms from the
+// follow's anchor. False when there is none.
+static bool hopAltPhase(int i, const bs_uplink_txwin::RocketPhase& ph,
+                        bs_uplink_txwin::RocketPhase& alt)
+{
+    const bs_hop_follow::Follow& f = tracked_rockets[i].hop;
+    if (!ph.valid || !f.alt_valid || !f.timed || f.mode == bs_hop_follow::Mode::Unknown)
+        return false;
+    alt = ph;
+    alt.start_ms = f.anchor_ms + (uint32_t)(int32_t)f.alt_off_ms;
+    return true;
+}
+
 static HopTxPlan hopUplinkPlan(const bs_uplink_queue::Entry& e, uint32_t now_ms, uint32_t air_ms,
                                uint32_t fast_air_ms)
 {
@@ -3463,6 +3538,11 @@ static HopTxPlan hopUplinkPlan(const bs_uplink_queue::Entry& e, uint32_t now_ms,
     if (i < 0) return plan;
     plan.idx = i;
     const bs_hop_follow::Follow& f = tracked_rockets[i].hop;
+    if (bs_hop_follow::inStartFrames(f, now_ms, fast_air_ms))
+    {
+        plan.hold = true;   // its start frames: it listens on lora_freq_mhz, and they time it
+        return plan;
+    }
     const LoraHopOrder& order = hopOrderBs();
     uint8_t  ch = bs_hop_follow::kHome;
     uint32_t next_start = 0;
@@ -3470,6 +3550,11 @@ static HopTxPlan hopUplinkPlan(const bs_uplink_queue::Entry& e, uint32_t now_ms,
         ch == bs_hop_follow::kHome)
     {
         return plan;   // on lora_freq_mhz, or not placed: lora_freq_mhz
+    }
+    if (bs_hop_follow::listenBusy(f, now_ms, fast_air_ms))
+    {
+        plan.hold = true;   // between its two possible phases: wait for the gap after
+        return plan;
     }
     if (!bs_hop_follow::visitFree(f, next_start))
     {
@@ -3638,14 +3723,22 @@ static void serviceUplink()
         const bool hop_mode = hopFollowEnabled();
         const uint32_t key = hop_mode ? operatingChanKey() : radioChanKey();
         const uint32_t air = win.tx_airtime_ms + (hop_mode ? 2u * bs_hop_follow::kRetuneMs : 0u);
-        bs_uplink_txwin::RocketPhase phases[MAX_TRACKED_ROCKETS];
+        // Each rocket's phase, and the second one its hop follow keeps while
+        // a frame came off its phase or a slot adjust is on its way (the
+        // rocket may send on either).
+        bs_uplink_txwin::RocketPhase phases[2 * MAX_TRACKED_ROCKETS];
+        size_t n_phases = 0;
         for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
         {
-            phases[i] = tracked_rockets[i].active ? tracked_rockets[i].phase
+            bs_uplink_txwin::RocketPhase ph = tracked_rockets[i].active
+                                                  ? tracked_rockets[i].phase
                                                   : bs_uplink_txwin::RocketPhase{};
-            if (hop_mode && phases[i].valid) phases[i].chan_key = key;
+            if (hop_mode && ph.valid) ph.chan_key = key;
+            phases[n_phases++] = ph;
+            bs_uplink_txwin::RocketPhase alt;
+            if (hopAltPhase(i, ph, alt)) phases[n_phases++] = alt;
         }
-        gap_ok = bs_uplink_txwin::gapClear(now, air, fast_air, phases, MAX_TRACKED_ROCKETS, key);
+        gap_ok = bs_uplink_txwin::gapClear(now, air, fast_air, phases, n_phases, key);
         if (plan.hop)
         {
             // The rocket retunes to the channel its frame named once that
@@ -3654,8 +3747,12 @@ static void serviceUplink()
             const bs_uplink_txwin::RocketPhase& ph = tracked_rockets[plan.idx].phase;
             const bool settled = !ph.valid ||
                                  (uint32_t)(now - ph.heard_ms) >= bs_uplink_txwin::kGapMarginMs;
+            bs_uplink_txwin::RocketPhase alt;
+            const bool alt_clear = !hopAltPhase(plan.idx, ph, alt) ||
+                                   bs_uplink_txwin::clearOfRocket(now, air, fast_air, alt);
             gap_ok     = gap_ok && settled;
-            focused_ok = settled && bs_uplink_txwin::clearOfRocket(now, air, fast_air, ph);
+            focused_ok = settled && alt_clear &&
+                         bs_uplink_txwin::clearOfRocket(now, air, fast_air, ph);
         }
     }
     const bool was_exhausted = uplink_gap_budget.exhausted;
@@ -4238,6 +4335,17 @@ static void serviceRecovery()
     {
         if (recovery_state != RecoveryState::IDLE)
             recoveryEnd(freqLockedForFlight() ? "flight locked" : "hopping active");
+        return;
+    }
+    // A hopping rocket lost for less than bs_hop_follow::kLostHoldMs is still
+    // being searched for by the hop follow, between its windows and on the
+    // session channel, where its start-of-hopping frames come after each of
+    // its rendezvous visits. Recovery's scan would take the radio off both
+    // (hop bench 2026-12-11: 82 s of recovery from 3 s after the lost rocket's
+    // last frame, and its visits came during the scan).
+    if (hopFollowEnabled() && hopLostRocketHoldsRadio(millis()))
+    {
+        if (recovery_state != RecoveryState::IDLE) recoveryEnd("hop follow searching");
         return;
     }
     // Transactional reconfigure takes priority.  A BLE Cmd 10 arriving
@@ -5042,20 +5150,28 @@ static void analyzeAndPushFromCachedScan()
     applyAndPushChannelSet(sel, lora_bw_khz);
 }
 
-// Re-push the BS's current skip-mask state to the rocket — used by the
-// mask-drift auto-recovery (#105 follow-up) when the rocket's announced
-// next_channel_idx doesn't match the BS's seq-derived expectation.  No
-// re-analysis (no scan needed); just (re-)delivers what we already have.
-// Inert if we have no mask to push.
-static void pushCurrentChannelSet()
+// Re-push the channel set this BS hops on — used by the mask-drift
+// auto-recovery (#105 follow-up) when a rocket's announced next channel
+// doesn't match this BS's order.  No re-analysis and nothing adopted or
+// saved here: it delivers what effectiveHopMask() already uses.  That is
+// the BS's own mask when it holds one for this table, else every channel
+// active (bs_hop_follow::packDriftChannelSet), so a rocket that kept a mask
+// from another BS drops it.  Before the hop bench of 2026-12-11 a BS with no
+// mask of its own pushed nothing, and a rocket with a stale mask (67 of 69
+// channels) kept an order that differed from the BS's until it rebooted.
+static void pushDriftChannelSet()
 {
-    if (skip_mask_n_ == 0) return;  // nothing to push
-    LoRaChannelSetSelection sel = {};
-    sel.n_channels = skip_mask_n_;
-    for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) {
-        sel.skip_mask[i] = skip_mask_[i];
-    }
-    applyAndPushChannelSet(sel, channel_set_bw_khz_);
+    const uint8_t table_n   = loraChannelCount(lora_bw_khz);
+    const bool    own_valid = (skip_mask_n_ == table_n &&
+                               channel_set_bw_khz_ == lora_bw_khz);
+    uint8_t payload[5 + LORA_SKIP_MASK_MAX_BYTES] = {0};
+    const size_t len = bs_hop_follow::packDriftChannelSet(payload, lora_bw_khz, table_n,
+                                                          own_valid, skip_mask_);
+    ESP_LOGI(TAG, "[CHSET] Re-pushing cmd 15: %s, %u channels at BW=%.0f kHz",
+             own_valid ? "own mask" : "all channels active",
+             (unsigned)table_n, (double)lora_bw_khz);
+    buildUplinkPacket(LORA_CMD_CHANNEL_SET, payload, len, /*target_rid=*/0xFF,
+                      /*retries=*/config::UPLINK_RETRIES);
 }
 
 // Mask-drift auto-recovery service (#105 follow-up).  Watches the flag
@@ -5080,18 +5196,14 @@ static void serviceMaskDriftRepush()
         chset_drift_repush_pending = false;
         return;
     }
-    if (skip_mask_n_ == 0) {
-        // No mask to push — likely a brand-new BS without scan results.
-        // The drift warning is informational only in this case.
-        chset_drift_repush_pending = false;
-        return;
-    }
+    // A BS with no mask of its own pushes every channel active (see
+    // pushDriftChannelSet): the drift is then a rocket's stale mask.
     chset_drift_repush_pending = false;
     chset_drift_repush_last_ms_ = now;
     chset_drift_repush_count++;
     ESP_LOGI(TAG, "[CHSET] Mask drift detected — re-pushing cmd 15 (count=%lu)",
              (unsigned long)chset_drift_repush_count);
-    pushCurrentChannelSet();
+    pushDriftChannelSet();
 }
 
 // Hop-mode resync (#150).  Consumes the evidence flag set by the hop RX
@@ -5653,21 +5765,24 @@ static void noteDupEdge(int idx, bs_dup_detect::Edge edge)
 // "While any tracked rocket is INFLIGHT": its INFLIGHT safety timer is armed
 // and has not expired (bs_log_policy disarms it on leaving INFLIGHT; a rocket
 // lost mid-flight counts for LOG_INFLIGHT_SAFETY_MS, like the log does).
+static bool rocketInFlight(int i, uint32_t now_ms)
+{
+    const auto& ls = tracked_rockets[i].log_state;
+    return tracked_rockets[i].active && ls.inflight_entry_ms != 0 &&
+           (now_ms - ls.inflight_entry_ms) < config::LOG_INFLIGHT_SAFETY_MS;
+}
+
 static bool anyRocketInFlight(uint32_t now_ms)
 {
     for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
     {
-        const auto& ls = tracked_rockets[i].log_state;
-        if (tracked_rockets[i].active && ls.inflight_entry_ms != 0 &&
-            (now_ms - ls.inflight_entry_ms) < config::LOG_INFLIGHT_SAFETY_MS)
-        {
-            return true;
-        }
+        if (rocketInFlight(i, now_ms)) return true;
     }
     return false;
 }
 
-// (Re)assign slots over the rockets heard within TX_SLOT_STALE_MS; frozen
+// (Re)assign slots over the rockets heard within TX_SLOT_STALE_MS (a hopping
+// one: TX_SLOT_HOP_HOLD_MS); frozen
 // (a rocket in flight) keeps every slot held, a silent holder's included —
 // it may only be out of range for now.
 static void assignTxSlots(bool frozen, uint32_t now_ms)
@@ -5678,8 +5793,11 @@ static void assignTxSlots(bool frozen, uint32_t now_ms)
     for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
     {
         const TrackedRocket& tr = tracked_rockets[i];
-        const bool fresh = tr.active && tr.last_telem_ms != 0 &&
-                           (now_ms - tr.last_telem_ms) < config::TX_SLOT_STALE_MS;
+        const bool fresh = tr.active &&
+                           bs_tx_slots::keepsSlot(now_ms, tr.last_telem_ms,
+                                                  tr.hop.mode == bs_hop_follow::Mode::Hopping,
+                                                  config::TX_SLOT_STALE_MS,
+                                                  config::TX_SLOT_HOP_HOLD_MS);
         const bool held  = frozen && tr.active && tr.txslot.slot >= 0;
         rids[i] = (fresh || held) ? tr.rocket_id : 0;
         keep[i] = frozen ? tr.txslot.slot : (int8_t)-1;
@@ -5734,7 +5852,7 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     // idle uplink queue: the rocket keeps the send times of its last 16
     // frames, so ref_seq must still be among them when the adjust goes out.
     const bool eligible = tx_slots.enabled &&
-                          bs_dup_detect::identitySettled(tr.dup) &&
+                          bs_dup_detect::identitySettled(tr.dup, tr.hopping) &&
                           rx_key == operatingChanKey() &&
                           recovery_state == RecoveryState::IDLE &&
                           lora_txn_state == LoRaTxnState::IDLE &&
@@ -5747,6 +5865,9 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     const bs_tx_slots::Decision d = tx_slots.evaluate(ts, true, airtime_ok, in_flight);
 
     if (d.lock)   logSlotEvent("lock", tr, d.err_ms);
+    // A locked rocket off target in one window stays locked until a window of
+    // fresh frames agrees (one late frame can set a window: bs_tx_slots.h).
+    if (d.check)  logSlotEvent("check", tr, d.err_ms, " why=one window");
     if (d.unlock) logSlotEvent("unlock", tr, d.err_ms, " why=drift");
     if (!d.adjust) return;
 
@@ -5758,6 +5879,12 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
         return;   // logged by buildUplinkPacket; the next frame tries again
     }
     bs_tx_slots::Controller::onAdjustQueued(ts, now_ms);
+    // The follow listens on the phase the adjust moves it to as well as on the
+    // one it is on, until a frame shows which (hop bench 2026-12-11: an adjust
+    // sent from one early frame was a no-op on the rocket, and the windows,
+    // anchored on that frame, missed every frame after it for minutes).
+    bs_hop_follow::expectPhase(tr.hop, d.ref_start_ms + (uint32_t)(int32_t)d.delta_ms,
+                               now_ms + bs_tx_slots::kAwaitMaxMs);
     char tail[40];
     snprintf(tail, sizeof(tail), " ref=%u d=%+d%s", (unsigned)d.ref_seq, (int)d.delta_ms,
              d.base_set ? " base" : "");
@@ -5770,7 +5897,12 @@ static void txSlotAdjustDone(uint8_t rid)
 {
     if (rid == 0xFF) return;
     const int idx = slotOfRid(rid);
-    if (idx >= 0) bs_tx_slots::Controller::onAdjustDone(tracked_rockets[idx].txslot);
+    if (idx < 0) return;
+    bs_tx_slots::Controller::onAdjustDone(tracked_rockets[idx].txslot);
+    // The last retry went out: from two periods on (the rocket's next frame
+    // after it), a frame on the old phase means the adjust did not land.
+    bs_hop_follow::expectPhaseUntil(tracked_rockets[idx].hop,
+                                    millis() + 2u * bs_hop_follow::kPeriodMs);
 }
 
 // Every pass: an adjust that never reached popUplinkHead (cannot happen while
@@ -5785,6 +5917,7 @@ static void serviceTxSlotTimeouts(uint32_t now_ms)
             ESP_LOGW(TAG, "[SLOT] rid=%u: adjust never left the uplink queue — re-checking",
                      (unsigned)tracked_rockets[i].rocket_id);
             bs_tx_slots::Controller::onAdjustDone(ts);
+            bs_hop_follow::expectPhaseUntil(tracked_rockets[i].hop, now_ms);
         }
     }
 }
@@ -6439,6 +6572,7 @@ static void setup_bs()
         unit_name[sizeof(unit_name) - 1] = '\0';
         network_id = prefs.getUChar("nid", config::DEFAULT_NETWORK_ID);
         prefs.end();
+        loadRocketNames();
 
         // #150: the #136 boot-time force of network_id back to default is
         // gone.  Per-network IDs are user-set again (BLE cmd 41 / the
@@ -6712,8 +6846,25 @@ static void serviceHopRx()
         const LoraHopOrder& order = hopOrderBs();
         const uint32_t fast_air = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz, lora_cr,
                                                   LORA_TELEM_PREAMBLE_SYMS);
+        // A rocket in flight keeps its frames from the search for a rocket
+        // that went missing on the ground; that search resumes when the last
+        // flight ends (bs_hop_follow::kLostTurnMs).
+        static bool     was_flight      = false;
+        static uint32_t flight_start_ms = 0;
+        static uint32_t flight_end_ms   = 0;
+        bool in_flight[MAX_TRACKED_ROCKETS];
+        bool any_flight = false;
+        for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+        {
+            in_flight[i] = rocketInFlight(i, now);
+            any_flight   = any_flight || in_flight[i];
+        }
+        if (!was_flight && any_flight) flight_start_ms = now;
+        if (was_flight && !any_flight) flight_end_ms = (now != 0) ? now : 1;
+        was_flight = any_flight;
         want = bs_hop_follow::chooseRx(fs, use, MAX_TRACKED_ROCKETS, order, now, fast_air, focus,
-                                       hop_park_armed_).ch;
+                                       hop_park_armed_, in_flight, flight_end_ms,
+                                       flight_end_ms - flight_start_ms).ch;
     }
 
     // Retune only on a change: the UART radio board takes every retune over
@@ -6869,10 +7020,16 @@ static void loop_bs()
                     // Three-rocket support: two rockets on one rid take turns
                     // renaming it. Compared against the name it held so far
                     // (empty right after allocation/eviction = not a change).
+                    // A name remembered from NVS is not a beacon: to the
+                    // duplicate check this is still the rid's first name.
                     noteDupEdge(slot, bs_dup_detect::onBeacon(tracked_rockets[slot].dup,
-                                                              tracked_rockets[slot].unit_name,
+                                                              tracked_rockets[slot].name_remembered
+                                                                  ? ""
+                                                                  : tracked_rockets[slot].unit_name,
                                                               name));
                     memcpy(tracked_rockets[slot].unit_name, name, name_len + 1);
+                    tracked_rockets[slot].name_remembered = false;
+                    rememberRocketName(bcn_rid, tracked_rockets[slot].unit_name);
                     tracked_rockets[slot].last_seen_ms = millis();
                     ESP_LOGI(TAG, "[RX] Beacon: rid=%u name=%s",
                              bcn_rid, tracked_rockets[slot].unit_name);

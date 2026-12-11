@@ -7814,6 +7814,11 @@ static inline void serviceHeartbeat(uint32_t now_ms)
 // boot-loops, hangs (WDT reset), or crashes never reaches the mark, so it rolls
 // back. Mirrors the OC's maybeMarkOtaValid().
 static bool fc_ota_pending_verify = false;
+// What FC_IDENTITY says about it (its fourth field, BoardIdentity.h): false
+// from a PENDING_VERIFY boot until the mark succeeds, so a failed mark keeps
+// saying so. The apps wait for it after an update
+// (docs/plans/rocket-firmware-bundle.md, Phase 3).
+static bool fc_ota_confirmed = true;
 
 // ==========================================================================
 // SECTION: Power hold latch (#848)
@@ -7921,8 +7926,11 @@ static inline void fcMaybeMarkOtaValid()
     }
     const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     if (err == ESP_OK)
+    {
+        fc_ota_confirmed = true;
         ESP_LOGW(TAG, "[OTA] new image validated: %u ms stable AND the OC link is proven (out_ready, i2s_tx_ok=%lu); rollback cancelled (#1123)",
                  (unsigned)uptime_ms, (unsigned long)i2s_tx_ok);
+    }
     else
         ESP_LOGE(TAG, "[OTA] mark_app_valid_cancel_rollback failed: %s", esp_err_to_name(err));
     fc_ota_pending_verify = false;
@@ -8735,6 +8743,7 @@ static void setup_fc()
             st == ESP_OTA_IMG_PENDING_VERIFY)
         {
             fc_ota_pending_verify = true;
+            fc_ota_confirmed = false;
             ESP_LOGW(TAG, "[OTA] running PENDING_VERIFY image (partition '%s' @ 0x%08x); "
                           "rollback armed until ~10 s stable run",
                      running->label, (unsigned)running->address);
@@ -13955,10 +13964,13 @@ static void loop_fc()
                     // Then the GNSS receiver the FC found, for the pad, and for
                     // the OC's IMU limit (imuRateMaxForGnss); an OC that
                     // predates that field reads up to the revision's NUL.
+                    // And whether this image has confirmed itself, which the
+                    // apps wait for after an update (fourth field).
                     char id_payload[64];
                     const size_t id_len = board_identity::encodePayload(
                         v, provisioned_board_rev, id_payload, sizeof(id_payload),
-                        gnssTypeName(sensor_collector_hw.gnssType()));
+                        gnssTypeName(sensor_collector_hw.gnssType()),
+                        fc_ota_confirmed ? '1' : '0');
                     (void)i2c_interface.sendMessage(
                         FC_IDENTITY, reinterpret_cast<const uint8_t*>(id_payload),
                         id_len, 10);
@@ -19324,10 +19336,13 @@ static void fcRescueTask(void*)
                     id_throttle = 0;
                     const esp_app_desc_t* d = esp_app_get_description();
                     const char* v = (d && d->version[0]) ? d->version : "unknown";
+                    // Rescue mode never confirms a new image (only the flight
+                    // loop does), so a fresh one says '0' here until it runs.
                     char id_payload[64];
                     const size_t id_len = board_identity::encodePayload(
                         v, provisioned_board_rev, id_payload, sizeof(id_payload),
-                        gnssTypeName(sensor_collector_hw.gnssType()));   // none in rescue mode
+                        gnssTypeName(sensor_collector_hw.gnssType()),   // none in rescue mode
+                        fc_ota_confirmed ? '1' : '0');
                     (void)i2c_interface.sendMessage(
                         FC_IDENTITY, reinterpret_cast<const uint8_t*>(id_payload),
                         id_len, 10);

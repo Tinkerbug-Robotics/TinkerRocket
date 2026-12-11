@@ -119,6 +119,32 @@ evict its oldest entry, so one rocket too many made the followed rockets evict e
 at packet rate. One rocket is *focused*: the app's dashboard shows it,
 and the focus is sticky rather than following whichever packet arrived last.
 
+The Base Station also keeps each rocket's last beaconed name in NVS, per network ID and
+rocket ID (`bs_name_cache.h`). It shows that name as soon as the rocket is heard after a
+restart. A hopping rocket sends no beacons (#150), so on the hop bench of 2026-12-11 a
+restarted Base Station showed "Rocket 1" and "Rocket 7" until the rockets left their hop
+schedule. A remembered name never counts as a beacon for the duplicate-ID check, and the
+next beacon replaces it. NVS is written only when a beacon brings a name the table does
+not hold.
+
+The transmit-slot controller moves a rocket only once its rocket ID looks like one rocket
+(`bs_dup_detect::identitySettled`). On the ground that takes two agreeing beacons. In
+flight a clean sequence stream is enough. A hopping rocket needs a full window of 16 frames
+(8 s) with no backward step. Without that last rule, a Base Station restarted under
+hopping rockets never set its slot grid again and corrected no drift.
+
+A rocket that is on its slot is moved only when two windows of four fresh frames in a
+row read off target (`bs_tx_slots`, logged as `slot check`). One frame that goes out more
+than half a period late reads as early, and the earliest frame sets the window. At a hop
+start the flight log's pre-create can hold the first start frame that long: on the
+2026-12-11 bench it moved the V10 236 ms off its slot for 21 s.
+
+While a hopping rocket is lost, one period in four goes to search turns for it, at a cost
+of one frame to each rocket in step (`bs_hop_follow::kLostTurnMs`). A rocket in flight
+keeps its frames: while any rocket is in flight, no turn searches for a rocket that went
+missing on the ground. The turns' 60 s leave out the flight's own time, so that search
+resumes after the flight.
+
 Logging is decoupled from focus. You can watch one rocket while recording another, which
 matters when several people are flying on one ground station.
 
@@ -128,7 +154,12 @@ This is the part worth understanding, because it is most of the file. Six indepe
 mechanisms, each catching a different failure:
 
 - **Heartbeat** — every 10 s, a quiet uplink telling the rocket "we hear you". Without it
-  the rocket cannot distinguish a healthy idle link from a dead one.
+  the rocket cannot distinguish a healthy idle link from a dead one. In hop mode no uplink
+  goes to a rocket while it may still be sending its start-of-hopping frames
+  (`bs_hop_follow::inStartFrames`): it listens on the session channel then, not on the hop
+  channel an uplink would go to, and the Base Station needs those frames to learn the
+  rocket's grid. On the hop bench of 2026-12-11 a first start frame came 405 ms late, and
+  the uplinks that followed it took the radio off the frames that would have corrected it.
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.
@@ -137,7 +168,11 @@ mechanisms, each catching a different failure:
   preset (a channel picked after a scan): that is where a rocket that restarted, or was
   switched on later, comes up (`bsSilenceRecoveryAllowed` in the shared header). On the
   rendezvous preset itself recovery stays off, as it always has. A noise scan pauses
-  recovery until it ends.
+  recovery until it ends. In hop mode recovery also waits while a hopping rocket heard
+  within the last two minutes is still being searched for (`bs_hop_follow::kLostHoldMs`):
+  the hop follow's search needs the hop channels and the session channel, and on the hop
+  bench of 2026-12-11 recovery took the radio 3 s after the lost rocket's last frame and
+  its rendezvous visits came during the scan.
 - **Transactional reconfigure** — changing frequency is a two-sided commit. The Base
   Station does not simply retune and hope; it confirms the rocket followed, and rolls
   back to the old frequency if not.
@@ -168,7 +203,10 @@ mechanisms, each catching a different failure:
 - **Auto-acquire** — one shot per power cycle: wait to hear a rocket, then converge on it.
 - **Resync services** — `serviceMaskDriftRepush`, `serviceHopModeResync`, and
   `serviceHopDisableDrain` each re-push a setting when received frames show the rocket
-  did not actually adopt it.
+  did not actually adopt it. The mask-drift re-push sends the channel set the Base
+  Station hops on: its own mask, or every channel active when it has none, so a rocket
+  that kept a mask from another Base Station drops it (before 2026-12-11 a Base Station
+  with no mask pushed nothing, and such a rocket hopped an order of its own).
 
 The common design idea: **evidence, not assumption.** The Base Station does not trust
 that a pushed setting was applied. It watches the frames coming back and re-pushes when

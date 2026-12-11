@@ -202,6 +202,53 @@ TEST(LoRaSlotFollowTiming, FailedAttemptUsesUpItsGridPoint)
     EXPECT_TRUE(txDue(s, 11000, 10500, P));
 }
 
+// ---- hopping: a far-late pass skips its grid point --------------------------
+
+TEST(LoRaSlotFollowTiming, LateSkipOnlyWhenLockedAndFarBehind)
+{
+    State free_running;
+    EXPECT_FALSE(lateSkip(free_running, 99999, P));   // no grid point to be late for
+    State s = lockedAt10000();
+    EXPECT_FALSE(lateSkip(s, 10500, P));
+    EXPECT_FALSE(lateSkip(s, 10500 + kHopLateSkipMs, P));   // late, but it sends
+    EXPECT_TRUE(lateSkip(s, 10500 + kHopLateSkipMs + 1, P));
+    EXPECT_FALSE(lateSkip(s, 10400, P));                    // before the point
+    // At most a quarter period: a shorter period skips sooner.
+    EXPECT_TRUE(lateSkip(s, 10500 + 51, 200));
+    EXPECT_FALSE(lateSkip(s, 10500 + 50, 200));
+}
+
+// The hop bench of 2026-12-11: the flight log's pre-create held the LoRa
+// service 405 ms at the hop start. The pass skips that grid point, and the
+// first start-of-hopping frame goes on the next one, on the grid.
+TEST(LoRaSlotFollowTiming, ASkippedPassKeepsTheGrid)
+{
+    State s = lockedAt10000();
+    const uint32_t stalled = 10500 + 405;
+    ASSERT_TRUE(txDue(s, stalled, 9900, P));
+    ASSERT_TRUE(lateSkip(s, stalled, P));
+    advanceGrid(s, stalled, P);
+    EXPECT_EQ(s.next_due_ms, 11000u);
+    EXPECT_FALSE(txDue(s, 10999, 9900, P));
+    ASSERT_TRUE(txDue(s, 11000, 9900, P));
+    EXPECT_FALSE(lateSkip(s, 11000, P));
+    // A stall of several periods skips to the first grid point after it.
+    const uint32_t long_stall = 11000 + 3 * P + 260;
+    ASSERT_TRUE(lateSkip(s, long_stall, P));
+    advanceGrid(s, long_stall, P);
+    EXPECT_EQ(s.next_due_ms, 11000u + 4 * P);
+    EXPECT_EQ(phaseShiftMs(10000, s.next_due_ms, P), 0);
+    // Across the millis wrap.
+    State w;
+    const uint32_t sent = 0xFFFFFE00u;
+    recordTx(w, 100, sent);
+    ASSERT_EQ(applyAdjust(w, 100, 0, sent + 20, sent, P).result, AdjustResult::Locked);
+    const uint32_t due = w.next_due_ms;   // 0xFFFFFFF4
+    ASSERT_TRUE(lateSkip(w, due + 300, P));
+    advanceGrid(w, due + 300, P);
+    EXPECT_EQ(w.next_due_ms, due + P);
+}
+
 // ---- the adjust ------------------------------------------------------------
 
 TEST(LoRaSlotFollowAdjust, DecodesLittleEndianPayload)

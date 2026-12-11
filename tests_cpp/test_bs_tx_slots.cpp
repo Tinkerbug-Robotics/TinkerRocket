@@ -107,6 +107,21 @@ TEST(BsTxSlots, AssignmentFollowsTheRidRule) {
     }
 }
 
+// A rocket keeps its slot TX_SLOT_STALE_MS after its last frame, and one that
+// hops TX_SLOT_HOP_HOLD_MS: the base station is still searching for it on its
+// phase, and a rocket moved onto that phase would hide it (hop bench
+// 2026-12-11: the slot went to the other rocket 30 s after the V9 was lost).
+TEST(BsTxSlots, AHoppingRocketKeepsItsSlotLonger) {
+    EXPECT_FALSE(keepsSlot(1000, 0, false, 30000, 120000));   // never heard
+    EXPECT_FALSE(keepsSlot(1000, 0, true, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(30999, 1000, false, 30000, 120000));
+    EXPECT_FALSE(keepsSlot(31000, 1000, false, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(31000, 1000, true, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(120999, 1000, true, 30000, 120000));
+    EXPECT_FALSE(keepsSlot(121000, 1000, true, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(500, 0xFFFFFF00u, true, 30000, 120000));   // across the wrap
+}
+
 TEST(BsTxSlots, FrozenAssignmentKeepsTheSlotsItHas) {
     // In flight: rid 4 holds slot 1 (it lost the clash with rid 1 earlier).
     // rid 2 shows up and wants slot 1 — rid 4 keeps it, rid 2 takes what is left.
@@ -204,6 +219,26 @@ TEST(BsTxSlots, SecondRocketIsMovedOntoItsSlot) {
     EXPECT_EQ(d.ref_seq, 903);
 }
 
+// The adjust says where the rocket's frames go once it takes it (Decision::
+// ref_start_ms + delta_ms), which the hop follow listens on too (expectPhase).
+// Here the window's earliest frame came 108 ms early, as the V9's did on the
+// hop bench of 2026-12-11: the rocket counts from that frame's send time.
+TEST(BsTxSlots, TheAdjustSaysWhereTheRocketGoes) {
+    Controller c;
+    RocketSlot a, b;
+    a.slot = 0;
+    b.slot = 1;
+    feed(a, 0, 10, kNoDelay);
+    ASSERT_TRUE(c.evaluate(a, true, true, false).base_set);
+    const uint32_t delays[4] = {108, 108, 0, 108};   // on 457 but one at 349
+    feed(b, 349, 900, delays);
+    const Decision d = c.evaluate(b, true, true, false);
+    ASSERT_TRUE(d.adjust);
+    EXPECT_EQ(d.ref_seq, 902);
+    EXPECT_EQ(d.ref_start_ms, 100000u + 349 + 2 * 500);
+    EXPECT_EQ(phaseDiff(d.ref_start_ms + (uint32_t)(int32_t)d.delta_ms, c.targetMs(1)), 0);
+}
+
 TEST(BsTxSlots, DeltaTakesTheShortWayRound) {
     Controller c;
     RocketSlot a, b;
@@ -258,14 +293,128 @@ TEST(BsTxSlots, LockedRocketThatDriftsOffIsUnlockedAndReadjusted) {
     Controller::onAdjustDone(a);
     feed(a, 2, 10, kNoDelay, 200000);
     ASSERT_TRUE(c.evaluate(a, true, true, false).lock);
+    // Off target in one window: still locked, and a fresh window decides.
     feed(a, 14, 20, kNoDelay, 300000);
-    const Decision d = c.evaluate(a, true, true, false);
+    Decision d = c.evaluate(a, true, true, false);
+    EXPECT_TRUE(d.check);
+    EXPECT_FALSE(d.unlock);
+    EXPECT_FALSE(d.adjust);
+    EXPECT_TRUE(a.locked);
+    EXPECT_EQ(a.n, 0);                   // the window starts again
+    // The fresh window agrees: unlocked and re-sent.
+    feed(a, 14, 30, kNoDelay, 302000);
+    d = c.evaluate(a, true, true, false);
+    EXPECT_FALSE(d.check);
     EXPECT_TRUE(d.unlock);
     EXPECT_TRUE(d.adjust);
     EXPECT_EQ(d.err_ms, 14);
+    EXPECT_FALSE(a.locked);
 }
 
-TEST(BsTxSlots, InFlightOnlyARebootIsAdjusted) {
+namespace {
+
+// A rocket on slot 0, adjusted and locked at phase 0.
+void lockAtZero(Controller& c, RocketSlot& a)
+{
+    a.slot = 0;
+    feed(a, 0, 1, kNoDelay);
+    c.evaluate(a, true, true, false);
+    Controller::onAdjustQueued(a, 0);
+    Controller::onAdjustDone(a);
+    feed(a, 0, 10, kNoDelay, 200000);
+    ASSERT_TRUE(c.evaluate(a, true, true, false).lock);
+}
+
+}  // namespace
+
+// Hop bench 2026-12-11, 09:51:33: the flight log's pre-create held the V10's
+// first start-of-hopping frame, and it went on air 264 ms after its grid point.
+// More than half a period late, it reads as 236 ms early, and the earliest
+// frame sets the window. The base station used to unlock the V10 and move it
+// 236 ms off its slot on that one frame; it took 21 s and 30 frames to undo.
+TEST(BsTxSlots, OneLateFrameDoesNotMoveALockedRocket) {
+    Controller c;
+    RocketSlot a;
+    lockAtZero(c, a);
+    const uint32_t late[4] = {0, 0, 0, 264};
+    feed(a, 0, 20, late, 300000);
+    Decision d = c.evaluate(a, true, true, false);
+    EXPECT_EQ(d.err_ms, -236);
+    EXPECT_TRUE(d.check);
+    EXPECT_FALSE(d.unlock);
+    EXPECT_FALSE(d.adjust);
+    EXPECT_TRUE(a.locked);
+    // The next frames are back on the grid: nothing moves, nothing re-locks.
+    for (int i = 0; i < 3; i++) {
+        a.onFast((uint16_t)(24 + i), 302000 + (uint32_t)i * 500, 302110 + (uint32_t)i * 500);
+        EXPECT_FALSE(c.evaluate(a, true, true, false).adjust) << "frame " << i;
+    }
+    a.onFast(27, 303500, 303610);
+    d = c.evaluate(a, true, true, false);
+    EXPECT_FALSE(d.adjust);
+    EXPECT_FALSE(d.unlock);
+    EXPECT_FALSE(d.lock);
+    EXPECT_FALSE(d.check);
+    EXPECT_EQ(d.err_ms, 0);
+    EXPECT_TRUE(a.locked);
+    EXPECT_FALSE(a.checking);
+}
+
+// Any stall from just over half a period to just under a period reads as
+// early, by anything from 250 ms down to a few ms: each one is checked first.
+TEST(BsTxSlots, EveryStallThatReadsEarlyIsCheckedFirst) {
+    for (uint32_t stall = 251; stall < 500; stall += 7) {
+        Controller c;
+        RocketSlot a;
+        lockAtZero(c, a);
+        const uint32_t late[4] = {0, 0, 0, stall};
+        feed(a, 0, 20, late, 300000);
+        const Decision d = c.evaluate(a, true, true, false);
+        if (500 - stall > kTolMs) {
+            EXPECT_TRUE(d.check) << "stall " << stall;
+        }
+        EXPECT_FALSE(d.adjust) << "stall " << stall;
+        EXPECT_TRUE(a.locked) << "stall " << stall;
+    }
+}
+
+// A check that came back on target leaves nothing behind: the next late frame
+// is checked again, not taken as the second window.
+TEST(BsTxSlots, ACheckThatCameBackOnTargetStartsOver) {
+    Controller c;
+    RocketSlot a;
+    lockAtZero(c, a);
+    const uint32_t late[4] = {0, 0, 0, 264};
+    feed(a, 0, 20, late, 300000);
+    ASSERT_TRUE(c.evaluate(a, true, true, false).check);
+    feed(a, 0, 30, kNoDelay, 302000);
+    ASSERT_FALSE(c.evaluate(a, true, true, false).adjust);
+    feed(a, 0, 40, late, 304000);
+    const Decision d = c.evaluate(a, true, true, false);
+    EXPECT_TRUE(d.check);
+    EXPECT_FALSE(d.adjust);
+    EXPECT_TRUE(a.locked);
+}
+
+// A reboot (main.cpp: the seq went backwards) resets the timing: the rocket is
+// free-running again and is adjusted on its first window, check or no check.
+TEST(BsTxSlots, ARebootDuringACheckIsAdjustedAtOnce) {
+    Controller c;
+    RocketSlot a;
+    lockAtZero(c, a);
+    const uint32_t late[4] = {0, 0, 0, 264};
+    feed(a, 0, 20, late, 300000);
+    ASSERT_TRUE(c.evaluate(a, true, true, false).check);
+    a.resetTiming();
+    EXPECT_FALSE(a.checking);
+    feed(a, 120, 0, kNoDelay, 302000);
+    const Decision d = c.evaluate(a, true, true, false);
+    EXPECT_FALSE(d.check);
+    EXPECT_TRUE(d.adjust);
+    EXPECT_EQ(d.err_ms, 120);
+}
+
+TEST(BsTxSlots, InFlightOnlyAFarMoveIsAdjusted) {
     Controller c;
     RocketSlot a;
     a.slot = 0;
@@ -280,10 +429,29 @@ TEST(BsTxSlots, InFlightOnlyARebootIsAdjusted) {
     RocketSlot drift = a;
     feed(drift, 49, 20, kNoDelay, 300000);
     EXPECT_FALSE(c.evaluate(drift, true, true, /*inflight*/true).adjust);
-    // 51 ms: that is a reboot onto a new phase — adjusted even in flight.
-    RocketSlot reboot = a;
-    feed(reboot, 51, 20, kNoDelay, 300000);
-    EXPECT_TRUE(c.evaluate(reboot, true, true, true).adjust);
+    // 51 ms in two windows in a row: the rocket moved (a reboot the seq did
+    // not show) — adjusted even in flight. One window is only checked: a frame
+    // held more than half a period reads as early, in flight as on the ground.
+    RocketSlot moved = a;
+    feed(moved, 51, 20, kNoDelay, 300000);
+    Decision d = c.evaluate(moved, true, true, true);
+    EXPECT_TRUE(d.check);
+    EXPECT_FALSE(d.adjust);
+    feed(moved, 51, 30, kNoDelay, 302000);
+    d = c.evaluate(moved, true, true, true);
+    EXPECT_TRUE(d.unlock);
+    EXPECT_TRUE(d.adjust);
+    // A late frame in flight: checked, and the rocket stays where it is.
+    RocketSlot late = a;
+    const uint32_t held[4] = {0, 0, 0, 300};
+    feed(late, 0, 20, held, 300000);
+    d = c.evaluate(late, true, true, true);
+    EXPECT_TRUE(d.check);
+    EXPECT_FALSE(d.adjust);
+    feed(late, 0, 30, kNoDelay, 302000);
+    d = c.evaluate(late, true, true, true);
+    EXPECT_FALSE(d.adjust);
+    EXPECT_TRUE(late.locked);
 }
 
 TEST(BsTxSlots, InFlightNothingNewIsStarted) {
