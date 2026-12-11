@@ -3263,6 +3263,33 @@ static_assert(sizeof(i24le_t) == 3, "i24le_t must be 3 bytes");
 //       into hopping; the wipe clears it.
 static constexpr uint8_t LORA_NVS_SCHEMA_VERSION = 4;
 
+// Link-mode default (user decision 2026-12-10): hopping wherever the region
+// hops (US, Canada, Mexico, Brazil, Argentina, Taiwan, Hong Kong).  A region
+// without hop bands stays on a fixed channel, because loraHopDwellForLink
+// returns 0 there.  NVS "hopdis" now defaults to 0 on the rocket and the base
+// station.  A board stored on Fixed Channel (1: the old default, or picked
+// before this build; the two look the same in NVS) moves to hopping once, on
+// the first boot of a build whose LORA_HOP_DEFAULT_VERSION is above its
+// stored "hopdef".  A Fixed Channel choice made after that sticks.  Not a
+// schema bump: a wipe would also clear the channel set and the "LoRa off"
+// mute.
+//   v1: 2026-12-10, hopping becomes the default.
+static constexpr uint8_t LORA_HOP_DEFAULT_VERSION = 1;
+
+// The one-time move to hopping, on the open "lora" namespace and before
+// "hopdis" is read.  Prefs is the Arduino Preferences class (or a test
+// double).  Returns true when it moved a board off a saved Fixed Channel, so
+// the caller can log it.  A second call in the same boot does nothing.
+template <typename Prefs>
+static inline bool loraHopDefaultMigrate(Prefs& p)
+{
+    if (p.getUChar("hopdef", 0) >= LORA_HOP_DEFAULT_VERSION) return false;
+    const bool was_fixed = p.getUChar("hopdis", 0) != 0;
+    p.putUChar("hopdis", 0);
+    p.putUChar("hopdef", LORA_HOP_DEFAULT_VERSION);
+    return was_fixed;
+}
+
 // Identity NVS schema version (#150).  The "identity" namespace (unit
 // name `un`, network id `nid`, and on the OC `rid`) versions SEPARATELY
 // from the "lora" namespace, and on mismatch it MIGRATES rather than

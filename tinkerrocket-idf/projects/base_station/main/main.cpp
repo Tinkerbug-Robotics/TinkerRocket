@@ -921,8 +921,8 @@ static uint32_t hop_retunes_         = 0;   // scheduler retunes, for [STATS]
 // to NVS, and uplinks the same byte to the rocket via
 // LORA_CMD_SET_HOP_DISABLED so both sides stay aligned —
 // serviceHopModeResync() re-pushes on evidence of a mismatch.
-// Initialized true (fixed mode, the default) so the window between boot
-// and the NVS load can never report hop-enabled.
+// The NVS default is hopping (0) since 2026-12-10 (LORA_HOP_DEFAULT_VERSION).
+// Initialized true so the window between boot and the NVS load never hops.
 static bool     lora_hop_disabled = true;
 
 // ==========================================================================
@@ -3196,7 +3196,10 @@ static void sendCurrentConfig()
              cfg_servo_enabled ? "true" : "false",
              (double)lora_freq_mhz, (unsigned)lora_sf,
              (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power,
-             lora_hop_disabled ? "true" : "false",
+             // The link mode in force, not the stored pick: hopping is the
+             // default (2026-12-10) and also stored in regions that cannot
+             // hop, where the link stays on one channel and reads Fixed.
+             hopFollowEnabled() ? "false" : "true",
              // #150: airtime-derived hop dwell; 0 = hopping unavailable at
              // this preset (the app greys the picker option).
              (unsigned)currentHopDwell(),
@@ -3215,7 +3218,7 @@ static void sendCurrentConfig()
         if (m > 0) n += m;
         if (rp != nullptr && n > 0 && (size_t)n < sizeof(buf))
         {
-            const bool hopping = !lora_hop_disabled;
+            const bool hopping = hopFollowEnabled();
             m = snprintf(buf + n, sizeof(buf) - (size_t)n,
                          ",\"lrl\":%d,\"lra\":%s,\"lrd\":%u",
                          (int)loraRegionLimitDbm(rp, hopping),
@@ -4139,7 +4142,9 @@ static void serviceRecovery()
     // Phase A is then the only way to find it and move it back.  Hopping
     // mode keeps running recovery as before.  Rule and both restart cases:
     // bsSilenceRecoveryAllowed() in RocketComputerTypes.h.
-    if (!bsSilenceRecoveryAllowed(lora_hop_disabled,
+    // "Fixed" here is the link mode in force (!hopFollowEnabled()): hopping is
+    // stored by default even where the region or modulation cannot hop.
+    if (!bsSilenceRecoveryAllowed(!hopFollowEnabled(),
                                   loraIsRendezvousPreset(lora_freq_mhz, lora_sf,
                                                          lora_bw_khz, lora_cr)))
     {
@@ -4215,8 +4220,9 @@ static void serviceRecovery()
                 // tick will start another Phase A dwell on rendezvous.
                 // A fixed-channel rocket is either on our session channel
                 // (and will be heard there) or, after a restart, on
-                // rendezvous — never in between.
-                if (lora_hop_disabled)
+                // rendezvous — never in between.  Fixed = the link mode in
+                // force, so a region that cannot hop counts as fixed.
+                if (!hopFollowEnabled())
                 {
                     recoveryEnd("hop disabled — skipping Phase B scan");
                 }
@@ -6041,15 +6047,23 @@ static void setup_bs()
         prefs.putFloat("bw",    config::LORA_BW_KHZ);
         prefs.putUChar("cr",    config::LORA_CR);
         prefs.putChar("txpwr",  config::LORA_TX_POWER_DBM);
-        prefs.putUChar("hopdis", 1);  // #150: fixed mode is the default
+        prefs.putUChar("hopdis", 0);  // hopping, the default since 2026-12-10
         ESP_LOGI(TAG, "[CFG] LoRa NVS empty -- wrote config.h defaults");
+    }
+    // Hopping is the link-mode default since 2026-12-10: a base station that
+    // saved the old default (Fixed Channel) moves to hopping once
+    // (LORA_HOP_DEFAULT_VERSION); a Fixed choice made after that sticks.
+    if (loraHopDefaultMigrate(prefs))
+    {
+        ESP_LOGW(TAG, "[CFG] Link mode: hopping is the default now -- moved this base "
+                      "station off Fixed Channel once (a Fixed choice made later sticks)");
     }
     lora_freq_mhz = prefs.getFloat("freq", config::LORA_FREQ_MHZ);
     lora_sf        = prefs.getUChar("sf",   config::LORA_SF);
     lora_bw_khz    = prefs.getFloat("bw",   config::LORA_BW_KHZ);
     lora_cr        = prefs.getUChar("cr",   config::LORA_CR);
     lora_tx_power  = (int8_t)prefs.getChar("txpwr", config::LORA_TX_POWER_DBM);
-    lora_hop_disabled = prefs.getUChar("hopdis", 1) != 0;  // #150: default fixed mode
+    lora_hop_disabled = prefs.getUChar("hopdis", 0) != 0;  // default hopping (LORA_HOP_DEFAULT_VERSION)
     prefs.end();
     // Three-rocket support: transmit slots, own namespace so the lora schema
     // gate above never resets the operator's choice. Default on.
@@ -6096,8 +6110,8 @@ static void setup_bs()
     // drive boot config.
     // #150: lora_hop_disabled is deliberately NOT in this override
     // anymore — the link mode is user-selected (app Fixed/Hopping picker
-    // via BLE cmd 17) and honors NVS across reboots.  Schema v4 wiped any
-    // stale pre-#150 hopdis, and the default is 1 (fixed mode).
+    // via BLE cmd 17) and honors NVS across reboots.  Since 2026-12-10 the
+    // default is 0 (hopping; LORA_HOP_DEFAULT_VERSION).
     lora_freq_mhz     = loraRendezvousMHz();
     lora_sf           = LORA_FACTORY_RENDEZVOUS_SF;
     lora_bw_khz       = loraRendezvousBwKHz();
@@ -7750,7 +7764,9 @@ static void loop_bs()
             // recently-heard landed rocket would otherwise force the
             // coordinated-pause path (pointless cmd 16 + a RESUMING
             // stall) where pre-#150 the scan ran directly.
-            const bool need_coord = !lora_hop_disabled && rocketLikelyHopping(
+            // hopFollowEnabled(): hopping stored in a region or at a
+            // modulation that cannot hop is a fixed link too.
+            const bool need_coord = hopFollowEnabled() && rocketLikelyHopping(
                 hop_active_, last_packet_ms, millis(),
                 focusedRocketState(), COORD_HOP_RECENT_MS);   // #390
 

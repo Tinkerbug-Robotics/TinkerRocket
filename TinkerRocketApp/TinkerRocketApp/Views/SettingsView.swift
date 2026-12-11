@@ -2702,8 +2702,8 @@ private struct SettingsContent: View {
             return "Hopping isn\u{2019}t available at these radio settings. Widen the bandwidth or lower the spreading factor first."
         }
         return linkModeHopping
-            ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically."
-            : "Stays on one channel. This is the default."
+            ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
+            : "Stays on one channel."
     }
 
     /// The base station reported "lts", so its firmware takes the command.
