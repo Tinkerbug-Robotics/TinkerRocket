@@ -1287,7 +1287,10 @@ TEST(BsHopFollowLoop, ASlotAdjustLosesNoFrame)
 // The rocket's grid brings every frame after the late one back (the next one
 // waits for the late one to end). The slot controller sends an adjust only
 // when the late frame reads as early (late > P/2: the earliest of its last
-// four frames), to the rocket's own grid. `fresh_before`: the base station was
+// four frames), to the rocket's own grid. That is the worst case: since the
+// bench at 09:51 that day, a rocket locked on its slot gets no adjust for one
+// late frame, only a check of a fresh window (bs_tx_slots), so no uplinks
+// beyond the heartbeat. `fresh_before`: the base station was
 // following the rocket at READY. `grid_phase`: where the rocket's grid sits on
 // the base station's clock (the bench had it near 448 ms, where the old search
 // turns, one period of the base station's own clock each, cut every frame).

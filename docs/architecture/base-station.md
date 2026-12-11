@@ -133,6 +133,12 @@ flight a clean sequence stream is enough. A hopping rocket needs a full window o
 (8 s) with no backward step. Without that last rule, a Base Station restarted under
 hopping rockets never set its slot grid again and corrected no drift.
 
+A rocket that is on its slot is moved only when two windows of four fresh frames in a
+row read off target (`bs_tx_slots`, logged as `slot check`). One frame that goes out more
+than half a period late reads as early, and the earliest frame sets the window. At a hop
+start the flight log's pre-create can hold the first start frame that long: on the
+2026-12-11 bench it moved the V10 236 ms off its slot for 21 s.
+
 While a hopping rocket is lost, one period in four goes to search turns for it, at a cost
 of one frame to each rocket in step (`bs_hop_follow::kLostTurnMs`). A rocket in flight
 keeps its frames: while any rocket is in flight, no turn searches for a rocket that went

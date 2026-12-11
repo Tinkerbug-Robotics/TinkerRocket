@@ -34,6 +34,14 @@
 //   * a rocket more than kTolMs (10 ms) off its target is adjusted; the next
 //     check waits for kWindow FAST frames received after the adjust's retries
 //     finished, and re-sends if it is still off.
+//   * a locked rocket (on target at the last check) is moved only when two
+//     fresh windows in a row read off target. One frame that went out late
+//     sets a whole window: more than half a period late, it reads as early,
+//     and the earliest frame wins (hop bench 2026-12-11, 09:51: the flight
+//     log's pre-create held the V10's first start-of-hopping frame 264 ms, the
+//     window read -236 ms, and the adjust moved a rocket that was on its slot).
+//     Drift cannot move a rocket past the tolerance between two windows (about
+//     4 ms in 9 min measured), so a second window off target is a real move.
 //   * while any rocket is INFLIGHT only a rocket more than kFlightTolMs (50 ms)
 //     off is adjusted — a reboot, not drift; the uplink costs the flight frames.
 //   * never a rocket that is hopping or on another modulation (the caller's
@@ -195,6 +203,9 @@ struct RocketSlot
     // rather than every few seconds for ever: 0, 4, 12, 28 frames of holdoff.
     uint8_t   miss_streak     = 0;
     uint8_t   holdoff         = 0;
+    // A locked rocket read off target in one window: the next window, from
+    // fresh frames only, decides whether it moved.
+    bool      checking        = false;
 
     void resetWindow() { n = 0; head = 0; }
 
@@ -208,6 +219,7 @@ struct RocketSlot
         have_err = false;
         miss_streak = 0;
         holdoff = 0;
+        checking = false;
     }
 
     void reset() { *this = RocketSlot{}; }
@@ -272,6 +284,7 @@ struct Decision
     bool     base_set  = false;  // this decision fixed the base phase
     bool     lock      = false;  // rocket newly on target
     bool     unlock    = false;  // a locked rocket found off target
+    bool     check     = false;  // a locked rocket off target in one window: a fresh one decides
     uint16_t ref_seq   = 0;
     int16_t  delta_ms  = 0;
     int16_t  err_ms    = 0;
@@ -327,12 +340,22 @@ struct Controller
         d.err_ms = (int16_t)err;
 
         const uint32_t tol = any_inflight ? kFlightTolMs : kTolMs;
+        const bool was_checking = r.checking;
+        r.checking = false;
         bool send = false;
         if (!r.adjusted)
         {
             // Free-running: put it on a grid even when it happens to be on target
             // (it will not stay there) — except in flight, unless it is far off.
             send = !any_inflight || mag > kFlightTolMs;
+        }
+        else if (mag > tol && r.locked && !was_checking)
+        {
+            // On target until now: one late frame can set this whole window.
+            // Stay locked and decide on a window of fresh frames.
+            r.checking = true;
+            r.resetWindow();
+            d.check = true;
         }
         else if (mag > tol)
         {

@@ -5722,6 +5722,9 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     const bs_tx_slots::Decision d = tx_slots.evaluate(ts, true, airtime_ok, in_flight);
 
     if (d.lock)   logSlotEvent("lock", tr, d.err_ms);
+    // A locked rocket off target in one window stays locked until a window of
+    // fresh frames agrees (one late frame can set a window: bs_tx_slots.h).
+    if (d.check)  logSlotEvent("check", tr, d.err_ms, " why=one window");
     if (d.unlock) logSlotEvent("unlock", tr, d.err_ms, " why=drift");
     if (!d.adjust) return;
 
