@@ -404,6 +404,105 @@ TEST(LoraAirtime, TenPercentPadPacingKeepsTheFlightReserve)
     EXPECT_LE(loraAirtimeUsedMs(m, 3900000), 360000u + 95u);
 }
 
+// User decision 2026-12-10: the rocket never sends slower in flight. Israel
+// (1 %, BW125: 378 ms of airtime a second at 2 Hz) spends its whole hour in
+// about 95 s; every frame still goes, and the meter still counts them.
+TEST(LoraAirtime, RocketNeverHoldsAFrameInFlight)
+{
+    LoraAirtimeMeter m;
+    loraAirtimeConfigure(m, 10);                 // 1%: 36 s per hour
+    const uint32_t reserve = loraAirtimeFlightReserveMs(m.budget_ms, 378);
+    EXPECT_EQ(reserve, 27000u);                  // capped at three quarters of the budget
+    uint32_t sent = 0;
+    for (uint32_t t = 0; t < 600000; t += 500)   // a ten-minute flight
+    {
+        uint32_t gap = 99;
+        ASSERT_TRUE(loraTelemetryAirtimeAllow(m, t, 203, /*in_flight=*/true, /*landed=*/false, /*pad_full=*/false, reserve, &gap));
+        EXPECT_EQ(gap, 0u);
+        loraAirtimeRecord(m, t, 203);
+        sent++;
+    }
+    EXPECT_EQ(sent, 1200u);
+    EXPECT_GT(loraAirtimeUsedMs(m, 600000), m.budget_ms);   // above the hour's budget, and counted
+
+    // Before a flight (READY, not landed) a spent hour holds every frame.
+    uint32_t gap = 0;
+    EXPECT_FALSE(loraTelemetryAirtimeAllow(m, 600500, 203, false, false, false, reserve, &gap));
+    // Landed (user decision 2026-12-10): the hour is spent, but a frame still
+    // goes every 10 s, so the rocket stays findable.
+    EXPECT_TRUE(loraTelemetryAirtimeAllow(m, 600500, 203, false, /*landed=*/true, false, reserve, &gap));
+    EXPECT_EQ(gap, LORA_LANDED_MAX_GAP_MS);
+}
+
+// Landed with the hour's budget left: the pad's spacing, or 10 s if that is
+// longer (Israel's pad spacing is 81 s at BW125; the EU's is 1.2 s).
+TEST(LoraAirtime, LandedNeverWaitsMoreThanTenSeconds)
+{
+    LoraAirtimeMeter il, eu;
+    loraAirtimeConfigure(il, 10);                // 1%
+    loraAirtimeConfigure(eu, 100);               // 10%
+    uint32_t gap = 0;
+    EXPECT_TRUE(loraTelemetryAirtimeAllow(il, 1000, 203, false, true, false,
+                                          loraAirtimeFlightReserveMs(il.budget_ms, 378), &gap));
+    EXPECT_EQ(gap, LORA_LANDED_MAX_GAP_MS);
+    EXPECT_TRUE(loraTelemetryAirtimeAllow(eu, 1000, 102, false, true, false,
+                                          loraAirtimeFlightReserveMs(eu.budget_ms, 190), &gap));
+    EXPECT_EQ(gap, 1211u);
+
+    // Ten landed minutes in Israel after a flight that spent the hour: one
+    // frame every 10 s, never a longer silence.
+    const uint32_t reserve = loraAirtimeFlightReserveMs(il.budget_ms, 378);
+    for (uint32_t t = 0; t < 120000; t += 500) loraAirtimeRecord(il, t, 203);   // the flight
+    uint32_t last = 0, sent = 0, longest = 0;
+    bool first = true;
+    for (uint32_t t = 120000; t < 720000; t += 500)
+    {
+        if (loraTelemetryAirtimeAllow(il, t, 203, false, true, false, reserve, &gap) &&
+            (first || t - last >= gap))
+        {
+            if (!first && t - last > longest) longest = t - last;
+            loraAirtimeRecord(il, t, 203);
+            last = t;
+            sent++;
+            first = false;
+        }
+    }
+    EXPECT_EQ(sent, 60u);
+    EXPECT_EQ(longest, LORA_LANDED_MAX_GAP_MS);
+}
+
+// The user's pad override (cmd 87): every frame on the pad, the hourly limit
+// not applied there. Automatic on the same meter holds frames.
+TEST(LoraAirtime, PadFullRateSendsEveryFrame)
+{
+    LoraAirtimeMeter full, autom;
+    loraAirtimeConfigure(full, 100);             // 10%: 360 s per hour
+    loraAirtimeConfigure(autom, 100);
+    const uint32_t reserve = loraAirtimeFlightReserveMs(full.budget_ms, 190);
+    uint32_t sent_full = 0, sent_auto = 0, last_auto = 0;
+    bool first_auto = true;
+    for (uint32_t t = 0; t < 3600000; t += 500)  // an hour on the pad at 2 Hz
+    {
+        uint32_t gap = 99;
+        ASSERT_TRUE(loraTelemetryAirtimeAllow(full, t, 102, false, false, /*pad_full=*/true, reserve, &gap));
+        EXPECT_EQ(gap, 0u);
+        loraAirtimeRecord(full, t, 102);
+        sent_full++;
+        if (loraTelemetryAirtimeAllow(autom, t, 102, false, false, false, reserve, &gap) &&
+            (first_auto || t - last_auto >= gap))
+        {
+            loraAirtimeRecord(autom, t, 102);
+            sent_auto++;
+            last_auto = t;
+            first_auto = false;
+        }
+    }
+    EXPECT_EQ(sent_full, 7200u);
+    EXPECT_GT(loraAirtimeUsedMs(full, 3599999), full.budget_ms);
+    EXPECT_LE(loraAirtimeUsedMs(autom, 3599999), autom.budget_ms - reserve);
+    EXPECT_LT(sent_auto, 3000u);                 // about one frame every 1.2 s
+}
+
 TEST(LoraAirtime, NeverMoreThanTheBudgetInAnyHour)
 {
     LoraAirtimeMeter m;

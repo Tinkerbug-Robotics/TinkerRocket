@@ -556,6 +556,14 @@ static constexpr uint8_t LORA_CMD_SET_REGION        = 85;  // uplink + rocket BL
 // (unknown, not in the table, or a border cell). RAM only; ignored in flight
 // and once the rocket's own fix has decided. Rocket BLE only.
 static constexpr uint8_t BLE_CMD_SET_PHONE_REGION   = 86;
+// Telemetry rate on the pad where the region limits airtime per hour (user
+// decision 2026-12-10): payload [full], 1 = Full rate (every frame, the hourly
+// limit not applied on the pad; the app warns), 0 = Automatic (frames spaced by
+// the limit, a share kept for the flight). In flight the rocket never holds a
+// frame for airtime either way. Like cmd 85, ONE number for two transports (BLE
+// straight to a rocket, or relayed by the base station as an uplink). Refused
+// in flight; NVS. Not a toggle.
+static constexpr uint8_t LORA_CMD_SET_PAD_FULL_RATE = 87;  // uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic
 // Transmit slots (up to three rockets on one base station).  The BASE STATION
 // runs them: it times each rocket's frames on its own clock and tells each
 // rocket where to put its transmit grid, so slot k (0..2) starts k * 500/3 ms

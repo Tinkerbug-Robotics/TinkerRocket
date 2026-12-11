@@ -443,6 +443,38 @@ static inline bool loraAirtimeAllow(LoraAirtimeMeter& m, uint32_t now_ms, uint32
     return used + toa_ms <= pad_budget;
 }
 
+// The rocket's telemetry against the meter (user decisions 2026-12-10). In
+// flight nothing is held: the rocket never sends slower in flight, even once
+// the hour's budget is spent. On the pad the user's Full rate override (cmd 87)
+// sends every frame too, and the app warns. Otherwise loraAirtimeAllow's pad
+// rule: the flight's share kept, sends spaced. Once landed the pad rule
+// applies, but a landed rocket never waits more than LORA_LANDED_MAX_GAP_MS
+// between frames, even with the hour spent, so it stays findable. The caller
+// enforces *min_gap_ms against its last send (not in flight) and records
+// every send, so the meter and the app's "lru" show the real total. The base
+// station's own sends use loraAirtimeAllow directly (the whole budget, no
+// reserve).
+static constexpr uint32_t LORA_LANDED_MAX_GAP_MS = 10000;
+static inline bool loraTelemetryAirtimeAllow(LoraAirtimeMeter& m, uint32_t now_ms, uint32_t toa_ms,
+                                             bool in_flight, bool landed, bool pad_full_rate,
+                                             uint32_t reserve_ms, uint32_t* min_gap_ms = nullptr)
+{
+    if (min_gap_ms) *min_gap_ms = 0;
+    if (in_flight || pad_full_rate) return true;
+    uint32_t gap = 0;
+    const bool ok = loraAirtimeAllow(m, now_ms, toa_ms, /*in_flight=*/false, reserve_ms, &gap);
+    if (landed)
+    {
+        // The pad's spacing, or the landed floor, whichever is shorter; with
+        // the hour spent, the floor alone.
+        if (!ok || gap > LORA_LANDED_MAX_GAP_MS) gap = LORA_LANDED_MAX_GAP_MS;
+        if (min_gap_ms) *min_gap_ms = gap;
+        return true;
+    }
+    if (min_gap_ms) *min_gap_ms = gap;
+    return ok;
+}
+
 // A rocket's telemetry on the pad, in a region with an hourly airtime limit:
 // the gap between its frames once the pad's share of the hour paces them
 // (loraAirtimeAllow's min_gap for a FAST frame, with the same flight reserve

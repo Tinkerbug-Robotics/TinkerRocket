@@ -21,6 +21,13 @@ class LoraRegionWireTest {
     fun commandIds_areTheSameOnBothDevices() {
         assertEquals(85, BleCommandId.SET_LORA_REGION)
         assertEquals(86, BleCommandId.SET_PHONE_REGION)
+        assertEquals(87, BleCommandId.SET_LORA_PAD_FULL_RATE)
+    }
+
+    @Test
+    fun padRateBytes() {
+        assertEquals(listOf(87, 1), Commands.setLoraPadFullRate(true).ints(), "Full rate")
+        assertEquals(listOf(87, 0), Commands.setLoraPadFullRate(false).ints(), "Automatic")
     }
 
     @Test
@@ -100,6 +107,20 @@ class LoraRegionWireTest {
         assertEquals(9, next.loraRegion)
         assertEquals(26, next.loraPowerLimitDbm)
         assertEquals(false, next.loraPowerAboveLimit)
+    }
+
+    /** "lrp": the rocket's pad rate override; a config frame keeps it, older firmware leaves it null. */
+    @Test
+    fun padRateReadback() {
+        fun region(json: String, previous: RocketConfig?) =
+            ConfigRegionMessage.parse(Json.parseToJsonElement(json).jsonObject).applyTo(previous)
+        assertNull(region("""{"lrg":9,"lrd":100}""", null).loraPadFullRate, "firmware without the setting")
+        val on = region("""{"lrg":9,"lrd":100,"lrp":true}""", null)
+        assertEquals(true, on.loraPadFullRate)
+        val kept = ConfigMessage.parse(Json.parseToJsonElement("""{"type":"config","sb1":2}""").jsonObject)
+            .applyTo(on)
+        assertEquals(true, kept.loraPadFullRate)
+        assertEquals(false, region("""{"lrg":9,"lrp":false}""", kept).loraPadFullRate)
     }
 
     @Test

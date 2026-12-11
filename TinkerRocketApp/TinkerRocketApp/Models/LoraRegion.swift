@@ -247,6 +247,34 @@ enum LoraRegionText {
         return hopHelps ? lead + ", or switch Link Mode to Frequency Hopping." : lead + "."
     }
 
+    // The pad telemetry rate (cmd 87, "lrp"), rocket only.
+    static let padRateLabel = "Full rate on the pad"
+
+    /// Permille of each hour as a percentage: 100 -> "10%", 25 -> "2.5%".
+    static func percentText(dutyPermille: Int) -> String {
+        dutyPermille % 10 == 0 ? "\(dutyPermille / 10)%" : "\(dutyPermille / 10).\(dutyPermille % 10)%"
+    }
+
+    /// Automatic, in a region with an airtime limit.
+    static func padRateAutomatic(regionName: String, dutyPermille: Int) -> String {
+        "Automatic spaces pad frames to fit the \(regionName) limit of \(percentText(dutyPermille: dutyPermille)) airtime per hour and keeps a share for the flight. In flight the rocket always sends every frame, and after landing at least one every 10 s."
+    }
+
+    /// Full rate, in a region with an airtime limit: a warning, never a block.
+    static func padRateFull(regionName: String, dutyPermille: Int) -> String {
+        "Full rate ignores the \(regionName) limit of \(percentText(dutyPermille: dutyPermille)) airtime per hour on the pad. Turn it off to space pad frames by the limit."
+    }
+
+    /// Full rate where the region in force has no airtime limit.
+    static let padRateNoLimit = "This region has no airtime limit, so the rocket sends every frame either way."
+
+    /// The caption under the pad rate switch.
+    static func padRateNote(full: Bool, region: UInt8, dutyPermille: Int) -> String {
+        guard dutyPermille > 0, let p = LoraRegion.profile(region) else { return padRateNoLimit }
+        return full ? padRateFull(regionName: p.name, dutyPermille: dutyPermille)
+                    : padRateAutomatic(regionName: p.name, dutyPermille: dutyPermille)
+    }
+
     /// "42 s of 360 s this hour".
     static func airtimeText(usedMs: Int, dutyPermille: Int) -> String {
         let budgetS = dutyPermille * 3600 / 1000
