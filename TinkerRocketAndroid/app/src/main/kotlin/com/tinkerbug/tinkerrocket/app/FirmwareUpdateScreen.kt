@@ -44,8 +44,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import com.tinkerbug.tinkerrocket.protocol.EspAppImage
 import com.tinkerbug.tinkerrocket.protocol.EspImage
 import com.tinkerbug.tinkerrocket.protocol.EspImageVerdict
+import com.tinkerbug.tinkerrocket.session.DeviceIdentity
+import com.tinkerbug.tinkerrocket.session.RocketComputer
+import com.tinkerbug.tinkerrocket.session.RocketUpdatePairRefusal
+import com.tinkerbug.tinkerrocket.session.RocketUpdatePairing
+import com.tinkerbug.tinkerrocket.session.RocketUpdatePlan
+import com.tinkerbug.tinkerrocket.session.RocketUpdateSession
+import com.tinkerbug.tinkerrocket.session.RocketUpdateStore
+import com.tinkerbug.tinkerrocket.session.RocketUpdateTarget
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 
 /**
@@ -56,6 +73,12 @@ import java.util.Locale
  * this screen or the DeviceSession: the fleet destroys and recreates the
  * session across the post-OTA reboot (#140), and the result must survive
  * both that and this screen being navigated away from.
+ *
+ * A rocket gets the whole-rocket update on top ([RocketUpdateCard],
+ * docs/plans/rocket-firmware-bundle.md), and the single-computer update
+ * below it, folded away under "One computer at a time" as on iOS. The
+ * [RocketUpdateSession] lives in [AppContainer] beside the OTA session it
+ * drives, for the same reason.
  */
 @Composable
 fun FirmwareUpdateScreen(
@@ -68,6 +91,16 @@ fun FirmwareUpdateScreen(
     val context = LocalContext.current
     val ota = remember(deviceId) { container.otaSessionFor(deviceId) }
     val state by ota.state.collectAsState()
+    // The whole-rocket update (docs/plans/rocket-firmware-bundle.md), built on
+    // `ota`: its transfers are this screen's OTA runs.
+    val rocket = remember(deviceId) { container.rocketUpdateSessionFor(deviceId) }
+    val rocketPhase by rocket.phase.collectAsState()
+    val rocketRunning = RocketUpdateSession.isRunning(rocketPhase)
+    // "One computer at a time", folded away for a rocket: the whole-rocket
+    // update is the one to use.
+    var showSingle by remember { mutableStateOf(false) }
+    // The two files picked for the whole rocket (iOS RocketUpdatePick).
+    var pairPick by remember(deviceId) { mutableStateOf(RocketPairPick()) }
     val identity by session.identity.collectAsState()
     val connected by session.isConnected.collectAsState()
     val mtu by session.negotiatedMtu.collectAsState()
@@ -152,17 +185,40 @@ fun FirmwareUpdateScreen(
                 withContext(Dispatchers.IO) {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: error("could not open the file")
-                    val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-                    } ?: uri.lastPathSegment.orEmpty()
-                    name to bytes
+                    displayName(context, uri) to bytes
                 }
             }.onSuccess { (name, bytes) ->
                 pickedName = name; pickedBytes = bytes; pickError = null
             }.onFailure {
                 pickError = it.message ?: "Could not read the file"
             }
+        }
+    }
+
+    // Both files picked together: the system picker allows more than one.
+    val pairPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            // Read each once, into memory, and flash those same bytes (#812).
+            val read: Result<List<ByteArray>> = withContext(Dispatchers.IO) {
+                val out = mutableListOf<ByteArray>()
+                for (uri in uris) {
+                    val bytes = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }.getOrNull()
+                        ?: return@withContext Result.failure(
+                            IllegalStateException("Could not read ${displayName(context, uri)}."),
+                        )
+                    out += bytes
+                }
+                Result.success(out)
+            }
+            pairPick = read.fold(
+                onSuccess = { pickRocketPair(it, session.identity.value) },
+                onFailure = { RocketPairPick(error = it.message) },
+            )
         }
     }
 
@@ -173,6 +229,8 @@ fun FirmwareUpdateScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // A whole-rocket run lives in AppContainer and goes on without this
+            // screen; only a transfer in progress keeps the operator here.
             TextButton(onClick = onBack, enabled = !busy) { Text("← Dashboard") }
             Text("Firmware update", style = MaterialTheme.typography.titleLarge)
         }
@@ -183,9 +241,10 @@ fun FirmwareUpdateScreen(
                 OtaRow("Name", identity.unitName.ifEmpty { session.connectedDeviceName })
                 OtaRow("Hardware ID", identity.unitId ?: "—")
                 OtaRow("Firmware", identity.firmwareVersion?.ifEmpty { null } ?: "(not reported)")
-                // The OC's own version never moves on an FC-only OTA, so show
-                // the relayed FC version whenever that's the target.
-                if (targetIsFc && !session.isBaseStation) {
+                // The OC's own version never moves on an FC-only OTA, so the
+                // relayed FC version is shown for every rocket: both flip
+                // during a whole-rocket update (or stay put on a rollback).
+                if (!session.isBaseStation) {
                     OtaRow(
                         "FC firmware",
                         identity.fcFirmwareVersion?.ifEmpty { null } ?: "(awaiting relay…)",
@@ -196,175 +255,210 @@ fun FirmwareUpdateScreen(
             }
         }
 
-        Card {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Firmware image", style = MaterialTheme.typography.titleMedium)
-                val bytes = pickedBytes
-                if (bytes != null) {
-                    OtaRow("File", pickedName ?: "—")
-                    OtaRow("Size", humanBytes(bytes.size.toLong()))
-                } else {
-                    Text(
-                        "No file selected",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                pickError?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                verdict?.let { ImageVerdictBlock(it) }
-                OutlinedButton(
-                    enabled = !busy,
-                    // .bin has no registered MIME type; */* with the SAF picker
-                    // is what actually lets the user reach a firmware file.
-                    onClick = { picker.launch(arrayOf("*/*")) },
-                ) { Text(if (bytes == null) "Choose .bin…" else "Choose a different file…") }
-
-                androidx.compose.material3.HorizontalDivider()
-                CatalogBlock(
-                    state = catalogState,
-                    busy = busy,
-                    onCheck = {
-                        catalog.check(
-                            expectedProject = expectedProject,
-                            provisionedBoard =
-                                if (targetIsFc) identity.fcBoardRev else identity.ocBoardRev,
-                            runningVersion =
-                                if (targetIsFc) identity.fcFirmwareVersion
-                                else identity.firmwareVersion,
-                        )
-                    },
-                    onDownload = { catalog.download(it) },
-                    onPrefetch = {
-                        (catalogState as? FirmwareCatalogSession.State.Ready)
-                            ?.let { catalog.prefetch(it.images) }
-                    },
-                    onDismiss = { catalog.reset() },
+        if (!session.isBaseStation) {
+            RocketUpdateCard(
+                session = session,
+                rocket = rocket,
+                ota = ota,
+                store = container.rocketUpdates,
+                fleetScope = container.fleetScope,
+                pick = pairPick,
+                onChoosePair = { pairPicker.launch(arrayOf("*/*")) },
+                onClearPick = { pairPick = RocketPairPick() },
+            )
+            // A rocket run drives this screen's OTA session; a second flash
+            // started from here between its steps would break it, so the
+            // single-computer update is closed while one runs.
+            val open = showSingle && !rocketRunning
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !rocketRunning) { showSingle = !showSingle }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "One computer at a time",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (rocketRunning) MaterialTheme.colorScheme.onSurfaceVariant
+                    else Color.Unspecified,
                 )
+                Text(if (open) "▾" else "▸", style = MaterialTheme.typography.titleMedium)
             }
         }
 
-        if (!session.isBaseStation) {
+        if (session.isBaseStation || (showSingle && !rocketRunning)) {
             Card {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Target", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Named, not "This device": the picker only appears for a
-                        // rocket, whose BLE peer IS the Out Computer, and the choice
-                        // that matters is OC vs FC — "this device" made the default
-                        // read as "the whole rocket".
-                        TargetChip("Out Computer", !targetIsFc, !busy) { targetIsFc = false }
-                        TargetChip("Flight Computer", targetIsFc, !busy) { targetIsFc = true }
-                    }
-                    if (targetIsFc) {
+                    Text("Firmware image", style = MaterialTheme.typography.titleMedium)
+                    val bytes = pickedBytes
+                    if (bytes != null) {
+                        OtaRow("File", pickedName ?: "—")
+                        OtaRow("Size", humanBytes(bytes.size.toLong()))
+                    } else {
                         Text(
-                            "Relayed through the Out Computer. Starting takes longer, and the " +
-                                "new version shows once the Flight Computer reboots.",
+                            "No file selected",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                }
-            }
-        }
+                    pickError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    verdict?.let { ImageVerdictBlock(it) }
+                    OutlinedButton(
+                        enabled = !busy,
+                        // .bin has no registered MIME type; */* with the SAF picker
+                        // is what actually lets the user reach a firmware file.
+                        onClick = { picker.launch(arrayOf("*/*")) },
+                    ) { Text(if (bytes == null) "Choose .bin…" else "Choose a different file…") }
 
-        // ── Action / status ──────────────────────────────────────────────
-        when (val s = state) {
-            is OtaSession.State.Idle -> FlashButton(
-                pickedBytes,
-                connected = connected,
-                refused = verdict is EspImageVerdict.Refuse,
-            ) {
-                ota.start(it, targetIsFc)
-            }
-
-            is OtaSession.State.Loading -> Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.padding(2.dp))
-                Text("Reading file + computing SHA…")
-            }
-
-            is OtaSession.State.Uploading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Uploading…")
-                    Text(
-                        "${humanBytes(s.bytesSent)} / ${humanBytes(s.totalBytes)}",
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
+                    androidx.compose.material3.HorizontalDivider()
+                    CatalogBlock(
+                        state = catalogState,
+                        busy = busy,
+                        onCheck = {
+                            catalog.check(
+                                expectedProject = expectedProject,
+                                provisionedBoard =
+                                    if (targetIsFc) identity.fcBoardRev else identity.ocBoardRev,
+                                runningVersion =
+                                    if (targetIsFc) identity.fcFirmwareVersion
+                                    else identity.firmwareVersion,
+                            )
+                        },
+                        onDownload = { catalog.download(it) },
+                        onPrefetch = {
+                            (catalogState as? FirmwareCatalogSession.State.Ready)
+                                ?.let { catalog.prefetch(it.images) }
+                        },
+                        onDismiss = { catalog.reset() },
                     )
                 }
-                LinearProgressIndicator(
-                    progress = {
-                        if (s.totalBytes > 0) s.bytesSent.toFloat() / s.totalBytes else 0f
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedButton(onClick = { ota.cancel() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Cancel")
+            }
+
+            if (!session.isBaseStation) {
+                Card {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Target", style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Named, not "This device": the picker only appears for a
+                            // rocket, whose BLE peer IS the Out Computer, and the choice
+                            // that matters is OC vs FC — "this device" made the default
+                            // read as "the whole rocket".
+                            TargetChip("Out Computer", !targetIsFc, !busy) { targetIsFc = false }
+                            TargetChip("Flight Computer", targetIsFc, !busy) { targetIsFc = true }
+                        }
+                        if (targetIsFc) {
+                            Text(
+                                "Relayed through the Out Computer. Starting takes longer, and the " +
+                                    "new version shows once the Flight Computer reboots.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
 
-            is OtaSession.State.Verifying -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
+            // ── Action / status ──────────────────────────────────────────────
+            when (val s = state) {
+                is OtaSession.State.Idle -> FlashButton(
+                    pickedBytes,
+                    connected = connected,
+                    refused = verdict is EspImageVerdict.Refuse,
+                ) {
+                    ota.start(it, targetIsFc)
+                }
+
+                is OtaSession.State.Loading -> Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CircularProgressIndicator(Modifier.padding(2.dp))
-                    Text("Verifying SHA on device…")
+                    Text("Reading file + computing SHA…")
                 }
-                OutlinedButton(onClick = { ota.cancel() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Cancel")
+
+                is OtaSession.State.Uploading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Uploading…")
+                        Text(
+                            "${humanBytes(s.bytesSent)} / ${humanBytes(s.totalBytes)}",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = {
+                            if (s.totalBytes > 0) s.bytesSent.toFloat() / s.totalBytes else 0f
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedButton(onClick = { ota.cancel() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cancel")
+                    }
                 }
-            }
 
-            is OtaSession.State.Rebooting -> Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.padding(2.dp))
-                // #1337: only a flash of the BLE peer's OWN firmware drops the
-                // link.  On an FC relay the peer is the out computer, which
-                // stays up while the FC reboots behind it, so there is no
-                // reconnect to wait through and promising one misreads the wait.
-                Text(
-                    if (s.awaitingReconnect) {
-                        "Device rebooting — waiting for reconnect (60 s)…"
-                    } else {
-                        "Flight computer rebooting — waiting for it to report in…"
-                    },
-                )
-            }
-
-            is OtaSession.State.Verified -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("✅ Updated successfully", style = MaterialTheme.typography.titleMedium, color = tr.statusOk)
-                OtaRow("Previous", ota.preFlashVersion.ifEmpty { "—" })
-                OtaRow("Now running", s.newVersion)
-                FlashAnotherButton { ota.reset() }
-            }
-
-            is OtaSession.State.RollbackDetected -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("↩ Rollback detected", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
-                Text(
-                    "Still running the previous firmware (${s.version}). The new image " +
-                        "likely failed to boot, so the device reverted.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlashAnotherButton { ota.reset() }
-            }
-
-            is OtaSession.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("✕ Failed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
-                Text(s.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                // A retry needs the link, and the app never reconnects by
-                // itself: say so here, as iOS does under its Try again.
-                OtaReconnectHint.forFailedUpdate(connected)?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+                is OtaSession.State.Verifying -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.padding(2.dp))
+                        Text("Verifying SHA on device…")
+                    }
+                    OutlinedButton(onClick = { ota.cancel() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cancel")
+                    }
                 }
-                FlashAnotherButton { ota.reset() }
+
+                is OtaSession.State.Rebooting -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(Modifier.padding(2.dp))
+                    // #1337: only a flash of the BLE peer's OWN firmware drops the
+                    // link.  On an FC relay the peer is the out computer, which
+                    // stays up while the FC reboots behind it, so there is no
+                    // reconnect to wait through and promising one misreads the wait.
+                    Text(
+                        if (s.awaitingReconnect) {
+                            "Device rebooting — waiting for reconnect (60 s)…"
+                        } else {
+                            "Flight computer rebooting — waiting for it to report in…"
+                        },
+                    )
+                }
+
+                is OtaSession.State.Verified -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("✅ Updated successfully", style = MaterialTheme.typography.titleMedium, color = tr.statusOk)
+                    OtaRow("Previous", ota.preFlashVersion.ifEmpty { "—" })
+                    OtaRow("Now running", s.newVersion)
+                    FlashAnotherButton { ota.reset() }
+                }
+
+                is OtaSession.State.RollbackDetected -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("↩ Rollback detected", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
+                    Text(
+                        "Still running the previous firmware (${s.version}). The new image " +
+                            "likely failed to boot, so the device reverted.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlashAnotherButton { ota.reset() }
+                }
+
+                is OtaSession.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("✕ Failed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    Text(s.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // A retry needs the link, and the app never reconnects by
+                    // itself: say so here, as iOS does under its Try again.
+                    OtaReconnectHint.forFailedUpdate(connected)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+                    }
+                    FlashAnotherButton { ota.reset() }
+                }
             }
         }
 
@@ -737,4 +831,379 @@ fun OtaProgressScreen(ota: OtaSession) {
             )
         }
     }
+}
+
+/** The picked file's name as the picker shows it, else the end of its URI. */
+private fun displayName(context: android.content.Context, uri: Uri): String =
+    runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+
+// ── Whole rocket (docs/plans/rocket-firmware-bundle.md) ──────────────────
+// iOS twin: RocketUpdateSection.swift, worded the same.
+
+/**
+ * Two picked images sorted into the out computer's and the flight computer's,
+ * each checked against the connected rocket (iOS `RocketUpdatePick.Pair`).
+ */
+internal class RocketPickedPair(
+    val oc: ByteArray,
+    val fc: ByteArray,
+    val ocImage: EspAppImage,
+    val fcImage: EspAppImage,
+    val ocVerdict: EspImageVerdict,
+    val fcVerdict: EspImageVerdict,
+) {
+    val target: RocketUpdateTarget get() = RocketUpdateTarget(ocImage.version, fcImage.version)
+    val refused: Boolean
+        get() = ocVerdict is EspImageVerdict.Refuse || fcVerdict is EspImageVerdict.Refuse
+}
+
+/** The two-file pick: a pair, or why the files are not one (iOS `RocketUpdatePick`). */
+internal data class RocketPairPick(val pair: RocketPickedPair? = null, val error: String? = null)
+
+/**
+ * Sort the picked files into a pair ([RocketUpdatePlan.pair]) and check each
+ * image against the connected rocket (iOS `RocketUpdatePick.load`).
+ */
+internal fun pickRocketPair(datas: List<ByteArray>, identity: DeviceIdentity): RocketPairPick {
+    val images = datas.map { EspImage.parse(it) }
+    return when (val p = RocketUpdatePlan.pair(images.map { it?.projectName }, images.map { it?.version })) {
+        is RocketUpdatePairing.Refuse -> RocketPairPick(error = p.why.message)
+        is RocketUpdatePairing.Pair -> {
+            val ocImage = images[p.oc]
+            val fcImage = images[p.fc]
+            if (ocImage == null || fcImage == null) {
+                RocketPairPick(error = RocketUpdatePairRefusal.NOT_FIRMWARE.message)
+            } else {
+                RocketPairPick(
+                    pair = RocketPickedPair(
+                        oc = datas[p.oc], fc = datas[p.fc], ocImage = ocImage, fcImage = fcImage,
+                        ocVerdict = EspImage.check(
+                            datas[p.oc], EspImage.PROJECT_OC, expectedChipId = 0x0009,
+                            runningVersion = identity.firmwareVersion,
+                            provisionedBoard = identity.ocBoardRev,
+                        ),
+                        // The flight computer's chip differs by board, so it is
+                        // not checked, as on the single-computer path.
+                        fcVerdict = EspImage.check(
+                            datas[p.fc], EspImage.PROJECT_FC, expectedChipId = null,
+                            runningVersion = identity.fcFirmwareVersion,
+                            provisionedBoard = identity.fcBoardRev,
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/** What a start refusal reads off the telemetry, so the card does not recompose per frame. */
+private data class RocketStartGate(val state: String, val pyroArmed: Boolean, val soc: Float?)
+
+/**
+ * "Whole rocket": pick the out computer's and the flight computer's images
+ * together and update both in one run. Every control goes through the fleet
+ * dispatcher, where the run lives.
+ */
+@Composable
+private fun RocketUpdateCard(
+    session: DeviceSession,
+    rocket: RocketUpdateSession,
+    ota: OtaSession,
+    store: RocketUpdateStore,
+    fleetScope: CoroutineScope,
+    pick: RocketPairPick,
+    onChoosePair: () -> Unit,
+    onClearPick: () -> Unit,
+) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    val phase by rocket.phase.collectAsState()
+    val otaState by ota.state.collectAsState()
+    val identity by session.identity.collectAsState()
+    val connected by session.isConnected.collectAsState()
+    val hasTelemetry by session.hasReceivedTelemetry.collectAsState()
+    val gate by remember(session) {
+        session.telemetry.map { RocketStartGate(it.state, it.pyroArmed, it.soc) }.distinctUntilChanged()
+    }.collectAsState(initial = RocketStartGate("UNKNOWN", false, null))
+    val records by store.records.collectAsState()
+    var confirmingStart by remember { mutableStateOf(false) }
+    var confirmingDiscard by remember { mutableStateOf(false) }
+
+    // State read off the rocket.
+    val record = identity.unitId.takeIf { it.isNotEmpty() }?.let { records[it] }
+    val unfinished = RocketUpdatePlan.unfinished(
+        pending = record?.target,
+        runningOc = identity.firmwareVersion,
+        runningFc = identity.fcFirmwareVersion,
+    )
+    val refusal = RocketUpdatePlan.startRefusal(
+        isConnected = connected,
+        isBaseStation = session.isBaseStation,
+        hasTelemetry = hasTelemetry,
+        state = gate.state,
+        pyroArmed = gate.pyroArmed,
+        soc = gate.soc,
+    )
+    val running = RocketUpdateSession.isRunning(phase)
+
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Whole rocket", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Updates the out computer and the flight computer together, in the right " +
+                    "order, and checks both at the end. About 3 to 5 minutes; keep the phone " +
+                    "next to the rocket.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (!running && unfinished.isNotEmpty() && record != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(tr.statusWarn.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("⚠ Update not finished", style = MaterialTheme.typography.titleSmall, color = tr.statusWarn)
+                    Text(
+                        "The update to ${RocketUpdatePlan.commit(record.target.ocVersion) ?: record.target.ocVersion} " +
+                            "still has to reach the " +
+                            unfinished.joinToString(" and ") { it.label } +
+                            ". Don't fly the rocket until it has.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    refusal?.let {
+                        Text(
+                            it.message(gate.soc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = refusal == null,
+                            onClick = { fleetScope.launch { rocket.finish() } },
+                        ) { Text("Finish update") }
+                        OutlinedButton(
+                            onClick = { confirmingDiscard = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = tr.statusBad),
+                        ) { Text("Discard") }
+                    }
+                }
+            }
+
+            when (val p = phase) {
+                is RocketUpdateSession.Phase.Idle -> RocketPickBlock(
+                    pick = pick,
+                    refusal = refusal?.message(gate.soc),
+                    socUnknown = gate.soc == null,
+                    onChoosePair = onChoosePair,
+                    onUpdate = { confirmingStart = true },
+                )
+
+                is RocketUpdateSession.Phase.Flashing -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Step ${p.step} of ${p.of}: updating the ${p.computer.label}")
+                    val up = otaState as? OtaSession.State.Uploading
+                    if (up != null) {
+                        LinearProgressIndicator(
+                            progress = { if (up.totalBytes > 0) up.bytesSent.toFloat() / up.totalBytes else 0f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "${humanBytes(up.bytesSent)} / ${humanBytes(up.totalBytes)}",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        RocketWaitRow(rocketOtaLine(otaState, p.computer))
+                    }
+                    RocketCancelButton { fleetScope.launch { rocket.cancel() } }
+                }
+
+                is RocketUpdateSession.Phase.StartingFlightComputer -> Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RocketWaitRow("Starting the flight computer…")
+                    RocketCancelButton { fleetScope.launch { rocket.cancel() } }
+                }
+
+                is RocketUpdateSession.Phase.Confirming -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RocketWaitRow("Waiting for the ${p.computer.label} to confirm its new firmware…")
+                    RocketCancelButton { fleetScope.launch { rocket.cancel() } }
+                }
+
+                is RocketUpdateSession.Phase.Done -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("✅ Rocket updated", style = MaterialTheme.typography.titleMedium, color = tr.statusOk)
+                    OtaRow("Out computer", p.target.ocVersion)
+                    OtaRow("Flight computer", p.target.fcVersion)
+                    OutlinedButton(onClick = {
+                        onClearPick()
+                        fleetScope.launch { rocket.reset() }
+                    }) { Text("Done") }
+                }
+
+                is RocketUpdateSession.Phase.Failed -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "✕ Update stopped",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(p.reason, style = MaterialTheme.typography.bodySmall)
+                    OtaReconnectHint.forFailedUpdate(connected)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+                    }
+                    OutlinedButton(onClick = { fleetScope.launch { rocket.reset() } }) { Text("OK") }
+                }
+            }
+        }
+    }
+
+    if (confirmingStart) {
+        AlertDialog(
+            onDismissRequest = { confirmingStart = false },
+            title = { Text("Update the whole rocket?") },
+            text = {
+                Text(
+                    "Both computers are updated, one after the other. The rocket is powered on " +
+                        "during the update and put back the way it was afterwards. Keep the phone " +
+                        "next to the rocket, and have no charges connected.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingStart = false
+                    val pair = pick.pair
+                    if (pair != null && !pair.refused) {
+                        fleetScope.launch {
+                            rocket.start(pair.oc, pair.fc, pair.target, RocketUpdatePlan.Mode.FULL)
+                        }
+                    }
+                }) { Text("Update") }
+            },
+            dismissButton = { TextButton(onClick = { confirmingStart = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmingDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmingDiscard = false },
+            title = { Text("Discard the unfinished update?") },
+            text = {
+                Text(
+                    "Settings are sent to the rocket again. Its two computers may still be on " +
+                        "different firmware: don't fly it until they match.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingDiscard = false
+                        val unit = identity.unitId
+                        fleetScope.launch { rocket.discard(unit) }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = tr.statusBad),
+                ) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { confirmingDiscard = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Choose both files, see what they are, and start. */
+@Composable
+private fun RocketPickBlock(
+    pick: RocketPairPick,
+    refusal: String?,
+    socUnknown: Boolean,
+    onChoosePair: () -> Unit,
+    onUpdate: () -> Unit,
+) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // .bin has no registered MIME type; */* is what reaches the files.
+        OutlinedButton(onClick = onChoosePair) {
+            Text(if (pick.pair == null) "Choose both .bin files…" else "Choose different files…")
+        }
+        pick.error?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        val pair = pick.pair ?: return@Column
+        RocketImageRows("Out computer", pair.ocImage, pair.ocVerdict)
+        RocketImageRows("Flight computer", pair.fcImage, pair.fcVerdict)
+        if (refusal != null) {
+            Text(refusal, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        } else if (socUnknown) {
+            Text(
+                "The battery's charge is not reported. Make sure it is charged.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tr.statusWarn,
+            )
+        }
+        Button(
+            enabled = !pair.refused && refusal == null,
+            onClick = onUpdate,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Update rocket") }
+    }
+}
+
+@Composable
+private fun RocketImageRows(title: String, img: EspAppImage, verdict: EspImageVerdict) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        OtaRow(title, img.version)
+        when (verdict) {
+            is EspImageVerdict.Ok -> Text(
+                "Matches this rocket",
+                style = MaterialTheme.typography.bodySmall,
+                color = tr.statusOk,
+            )
+            is EspImageVerdict.Warn -> Text(
+                verdict.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = tr.statusWarn,
+            )
+            is EspImageVerdict.Refuse -> Text(
+                verdict.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RocketWaitRow(text: String) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(Modifier.padding(2.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun RocketCancelButton(onCancel: () -> Unit) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    OutlinedButton(
+        onClick = onCancel,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = tr.statusBad),
+    ) { Text("Cancel") }
+}
+
+/** What the transfer is doing between its progress bars (iOS `otaLine`). */
+private fun rocketOtaLine(state: OtaSession.State, computer: RocketComputer): String = when (state) {
+    is OtaSession.State.Loading -> "Preparing the image…"
+    is OtaSession.State.Verifying -> "Checking the image on the ${computer.label}…"
+    is OtaSession.State.Rebooting ->
+        if (computer == RocketComputer.FLIGHT_COMPUTER) "Flight computer restarting…"
+        else "Out computer restarting, waiting for it to reconnect…"
+    else -> "Waiting for the ${computer.label}…"
 }

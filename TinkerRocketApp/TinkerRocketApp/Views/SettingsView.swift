@@ -52,6 +52,9 @@ private struct SettingsContent: View {
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var fleet: BLEFleet
     @Environment(\.dismiss) var dismiss
+    /// Whole-rocket updates started on this phone: an unfinished one locks
+    /// the flight computer's settings (SettingsAccess.firmwareUpdating).
+    @ObservedObject private var rocketUpdates = RocketUpdateStore.shared
 
     /// Editing a board's settings in a rocket without that board connected
     /// there: device-state sections hide, and edits queue.
@@ -264,7 +267,11 @@ private struct SettingsContent: View {
                                 hasReceivedTelemetry: device.hasReceivedTelemetry,
                                 pwrPinOn: device.telemetry.pwr_pin_on,
                                 state: device.telemetry.state,
-                                bootStepReported: device.telemetry.fc_boot_step != nil)
+                                bootStepReported: device.telemetry.fc_boot_step != nil,
+                                firmwareUpdateHeld: rocketUpdates.holdsSettings(
+                                    unitID: device.unitID,
+                                    runningOC: device.firmwareVersion,
+                                    runningFC: device.fcFirmwareVersion))
     }
 
     /// Calibrations run on the rocket, so they need it connected AND powered
@@ -424,7 +431,9 @@ private struct SettingsContent: View {
                     // own fix. What the out computer answers by itself stays.
                     // Send All writes only the flight computer's settings.
                     RocketSyncSection(flightComputerUp: false)
-                    if access == .rocketOff {
+                    if access == .firmwareUpdating {
+                        FirmwareUpdateHeldSection()
+                    } else if access == .rocketOff {
                         rocketOffSection
                     } else {
                         FlightComputerNotRunningSection(device: device)
@@ -2970,6 +2979,29 @@ private struct PyroChannelTestControls: View {
 }
 
 // MARK: - Flight computer not running
+
+/// The flight computer's settings while a whole-rocket firmware update is
+/// running or unfinished (SettingsAccess.firmwareUpdating).
+struct FirmwareUpdateHeldSection: View {
+    var body: some View {
+        Section {
+            VStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 40))
+                    .foregroundColor(.orange)
+                Text("Firmware update not finished").font(.title3.bold())
+                    .multilineTextAlignment(.center)
+                Text("The out computer and the flight computer may be on different firmware. "
+                     + "Their settings unlock once both are updated: open Firmware below "
+                     + "and finish the update. Don't fly the rocket like this.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+        }
+    }
+}
 
 /// Stands in for the flight computer's settings while its rail is on but it is
 /// not running its flight software: still starting, stuck partway through, not

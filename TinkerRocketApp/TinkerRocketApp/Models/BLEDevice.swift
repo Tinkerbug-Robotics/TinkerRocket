@@ -422,6 +422,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// replaces this instance. Not @Published: it is set while a view body is
     /// being built.
     var peripheralLessOTASession: OTASession?
+    /// The same for the whole-rocket update driver
+    /// (`BLEFleet.rocketUpdateSession(for:)`).
+    var peripheralLessRocketUpdateSession: RocketUpdateSession?
 
     // Flight voice announcer, set by `BLEFleet.routeAnnouncer` on the
     // foreground base station only.  Typed as a protocol so dispatch tests

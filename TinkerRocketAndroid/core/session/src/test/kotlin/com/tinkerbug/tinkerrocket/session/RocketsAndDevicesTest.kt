@@ -800,6 +800,57 @@ class RocketSyncTest {
     }
 
     /**
+     * A whole-rocket firmware update holds every send while the two computers
+     * may disagree (docs/plans/rocket-firmware-bundle.md): the offline edits
+     * stay owed, Send All sends nothing, the state says why, and once the
+     * update has finished the held edits go out. (iOS twin:
+     * testAFirmwareUpdateHoldsOfflineEditsUntilItFinishes.)
+     */
+    @Test
+    fun aFirmwareUpdateHoldsOfflineEditsUntilItFinishes() = runTest {
+        val r = rig()
+        r.store.updateOffline(r.setId) { it.copy(pidKp = 0.55f) }
+        var held = true
+        r.syncer.settingsHold = { held }
+        fun config() = r.sent().filter { it in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34) }
+
+        r.connect(this)
+
+        assertTrue(config().isEmpty(), "nothing is sent while held: ${config()}")
+        val during = assertNotNull(r.store.profile(r.setId))
+        assertEquals(0.55f, during.pidKp, "the edit is kept, not replaced by the board's")
+        assertEquals(listOf("PID"), during.pendingGroups, "still owed")
+        assertEquals(ActiveRocketSyncer.SyncState.Failed(ActiveRocketSyncer.HELD_TEXT), r.syncer.syncState.value)
+
+        r.syncer.pushProfileToRocket()
+        runCurrent()
+        assertTrue(config().isEmpty(), "Send All sends nothing while held: ${config()}")
+        assertEquals(ActiveRocketSyncer.SyncState.Failed(ActiveRocketSyncer.HELD_TEXT), r.syncer.syncState.value)
+
+        held = false
+        r.syncer.resumeAfterHold("boardA")
+        runCurrent()
+        assertEquals(listOf(13), config(), "the held PID edit goes out")
+        assertTrue(assertNotNull(r.store.profile(r.setId)).pendingGroups.isEmpty())
+        assertTrue(r.syncer.syncState.value != ActiveRocketSyncer.SyncState.Failed(ActiveRocketSyncer.HELD_TEXT))
+    }
+
+    /** Another board's update finishing is not this one's to resume. */
+    @Test
+    fun resumeAfterHold_isForTheAttachedBoardOnly() = runTest {
+        val r = rig()
+        r.store.updateOffline(r.setId) { it.copy(pidKp = 0.55f) }
+        var held = true
+        r.syncer.settingsHold = { held }
+        r.connect(this)
+        held = false
+        r.syncer.resumeAfterHold("otherBoard")
+        runCurrent()
+        assertEquals(listOf("PID"), assertNotNull(r.store.profile(r.setId)).pendingGroups)
+        assertTrue(r.sent().none { it == 13 }, "${r.sent()}")
+    }
+
+    /**
      * The board's later reports of what was just sent — the orientation
      * frame, the camera from the flight computer, the #915 report groups —
      * carry its OLD values; for the rest of the attach they do not come back.
