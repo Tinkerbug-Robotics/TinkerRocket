@@ -19,7 +19,7 @@ import kotlin.test.fail
  * round-trip test would happily pass while every implementation shared the same
  * wrong idea of the layout.
  *
- * bs_tiny.bin is a LoRa protocol v6 log (23-byte SLOW frames, status 1) and
+ * bs_tiny.bin is a LoRa protocol v7 log (24-byte SLOW frames, status 0x09, region 1) and
  * bs_tiny_v5.bin the same log as a v5 rocket sent it (22-byte SLOW frames, no
  * status byte).  Both render the ONE golden: the status byte adds no column.
  */
@@ -95,7 +95,7 @@ class BsLogCsvGoldenTest {
     }
 
     @Test
-    fun `v6 status byte decodes into the row and a v5 slow frame reads as no board`() {
+    fun `status and region bytes decode into the row and a v5 slow frame reads as none`() {
         for (rel in listOf("csv/bs_tiny.bin", "csv/bs_tiny_v5.bin")) {
             val side = WireFixtures.sidecar(rel)
             val (rows, _) = BsLogCsvGenerator().parse(WireFixtures.bytes(rel))
@@ -103,19 +103,22 @@ class BsLogCsvGoldenTest {
             assertEquals(side["slow_frames"]!!.jsonPrimitive.int, rows.count { it.frame == "slow" }, rel)
             val firstSlow = rows.indexOfFirst { it.frame == "slow" }
             assertTrue(firstSlow > 0, "$rel: a fast frame must lead the slow one")
-            assertTrue(rows.take(firstSlow).all { it.gnssImu == 0 && it.mount == 0 }, "$rel: nothing before the first slow frame")
+            assertTrue(rows.take(firstSlow).all { it.gnssImu == 0 && it.mount == 0 && it.region == 0 }, "$rel: nothing before the first slow frame")
             // Set by the slow frame and forward-filled onto the fast rows after it.
             val want = side["gnss_imu"]!!.jsonPrimitive.int
             assertTrue(rows.drop(firstSlow).all { it.gnssImu == want }, "$rel: gnss_imu $want from the slow frame on")
             // #1755: bits 2-3 of the same byte, each read apart from the other.
             val wantMount = side["mount"]!!.jsonPrimitive.int
             assertTrue(rows.drop(firstSlow).all { it.mount == wantMount }, "$rel: mount $wantMount from the slow frame on")
+            // v7: the region byte, 0 from a v5 rocket.
+            val wantRegion = side["region"]!!.jsonPrimitive.int
+            assertTrue(rows.drop(firstSlow).all { it.region == wantRegion }, "$rel: region $wantRegion from the slow frame on")
         }
     }
 
     @Test
     fun `a slow frame at the other version's length is skipped`() {
-        // v6 header on a 22-byte slow frame, and v5 header on a 23-byte one:
+        // v6 header on a 22-byte slow frame, and v5 header on a 24-byte one:
         // rewrite the version nibble of each slow frame in the other fixture.
         for ((rel, wrongVersion) in listOf("csv/bs_tiny_v5.bin" to 6, "csv/bs_tiny.bin" to 5)) {
             val bin = WireFixtures.bytes(rel)

@@ -933,8 +933,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               let sf = cfg.loraSF,
               let cr = cfg.loraCR,
               let pwr = cfg.loraTxPower else { return false }
-        guard ScanChannelPick.fitsBand(freqMHz: freqMHz, bwKHz: bw) else {
-            print("[FREQ] Auto-apply refused: \(freqMHz) MHz at BW\(bw) leaves 902-928 MHz")
+        // With a region in force, its own bands (lora-region-band); else 902-928 MHz.
+        guard ScanChannelPick.fitsBand(freqMHz: freqMHz, bwKHz: bw, region: cfg.loraRegion ?? 0) else {
+            print("[FREQ] Auto-apply refused: \(freqMHz) MHz at BW\(bw) is not a channel the region allows")
             return false
         }
 
@@ -1026,6 +1027,105 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// slot while hopping, so slots only apply in fixed-frequency mode (at
     /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
     /// Settings sends it only to a base station that reports "lts".
+    static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp"]
+
+    /// Whether a readback carries any LoRa region key at all.
+    static func carriesLoraRegion(_ dict: [String: Any]) -> Bool {
+        loraRegionKeys.contains { dict[$0] != nil }
+    }
+
+    /// `cfg` with `existing`'s region fields: a "config" frame from a rocket
+    /// carries none, and must not wipe what its "config_region" said.
+    static func copyLoraRegion(from existing: RocketConfig, into cfg: inout RocketConfig) {
+        cfg.loraRegion = existing.loraRegion
+        cfg.loraRegionSource = existing.loraRegionSource
+        cfg.loraRegionOverride = existing.loraRegionOverride
+        cfg.loraRegionFix = existing.loraRegionFix
+        cfg.loraPowerLimitDbm = existing.loraPowerLimitDbm
+        cfg.loraPowerAboveLimit = existing.loraPowerAboveLimit
+        cfg.loraDutyPermille = existing.loraDutyPermille
+        cfg.loraAirtimeUsedMs = existing.loraAirtimeUsedMs
+        cfg.loraRocketRegion = existing.loraRocketRegion
+        cfg.loraPadFullRate = existing.loraPadFullRate
+    }
+
+    /// The LoRa region keys of a readback (lora-region-ble-protocol.md): a
+    /// rocket's "config_region" frame, or a base station's "config". Replaces
+    /// every region field with what the frame says; an absent key reads as
+    /// not reported ("lrf" is absent until a good fix, "lrl" with no region).
+    /// A value out of range reads as not reported rather than as some region.
+    static func decodeLoraRegion(_ dict: [String: Any], into cfg: inout RocketConfig) {
+        func code(_ k: String) -> UInt8? { (dict[k] as? Int).flatMap { UInt8(exactly: $0) } }
+        cfg.loraRegion = code("lrg")
+        cfg.loraRegionSource = (dict["lrs"] as? Int).flatMap(LoraRegion.Source.init(rawValue:))
+        cfg.loraRegionOverride = code("lro")
+        cfg.loraRegionFix = code("lrf")
+        cfg.loraPowerLimitDbm = dict["lrl"] as? Int
+        cfg.loraPowerAboveLimit = dict["lra"] as? Bool
+        cfg.loraDutyPermille = (dict["lrd"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        cfg.loraAirtimeUsedMs = (dict["lru"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        cfg.loraRocketRegion = code("lrr")
+        cfg.loraPadFullRate = dict["lrp"] as? Bool
+    }
+
+    /// An override picked on `first`'s settings, sent to `first` and then to
+    /// every other connected board in `others` (lora-region-ble-protocol.md,
+    /// "Order and reach"). The relay a base station makes cannot reach a
+    /// rocket when neither end had a region (the rocket listens on 915.0 MHz,
+    /// the base station moves to the new region's rendezvous), so a rocket on
+    /// its own BLE link always gets its 85 over that link too.
+    static func sendLoRaRegionOverride(_ code: UInt8, first: BLEDevice, others: [BLEDevice]) {
+        first.sendLoRaRegionOverride(code)
+        for d in others where d !== first && d.isConnected {
+            d.sendLoRaRegionOverride(code)
+        }
+    }
+
+    /// What the phone's own location looks up to in the region grid (0 = not
+    /// in the table, 255 = border cell); nil with no location. Set by
+    /// `LocationManager.reportRegion(to:)`, shown in Settings. Never sent as
+    /// is: cmd 86 carries a border cell as 0.
+    @Published var phoneRegionCell: UInt8? = nil
+
+    /// The user's LoRa region override (0 = Automatic), cmd 85, one byte.
+    /// To a base station it goes to the base station itself FIRST and then,
+    /// relayed with cmd 50, to every rocket on its network (rid 0xFF): a base
+    /// station with no region transmits nothing, so it would drop a relay that
+    /// came first. The region is a property of the site, so every rocket the
+    /// base station hears shares it. To a rocket it goes straight. Refused by
+    /// the firmware in flight; the next readback corrects the local echo then.
+    func sendLoRaRegionOverride(_ code: UInt8) {
+        let payload = LoraRegion.commandPayload(code)
+        sendRawCommand(85, payload: payload)
+        if isBaseStation {
+            sendRelayCommand(targetRocketID: 0xFF, innerCommand: 85, innerPayload: payload)
+        }
+        if var cfg = rocketConfig {
+            cfg.loraRegionOverride = payload[0]
+            rocketConfig = cfg
+        }
+    }
+
+    /// The rocket's pad telemetry rate, cmd 87, one byte: 1 = Full rate (every
+    /// frame on the pad, the hourly airtime limit not applied there; Settings
+    /// warns), 0 = Automatic. Desired state, never a toggle. Refused by the
+    /// firmware in flight; the next readback ("lrp") corrects the local echo.
+    /// In flight the rocket sends every frame either way.
+    func sendLoRaPadFullRate(_ full: Bool) {
+        sendRawCommand(87, payload: Data([full ? 1 : 0]))
+        if var cfg = rocketConfig {
+            cfg.loraPadFullRate = full
+            rocketConfig = cfg
+        }
+    }
+
+    /// The region the phone's own location looks up to, cmd 86, one byte
+    /// (0 = unknown; a border cell is sent as 0). Only the code leaves the
+    /// phone. Firmware from before regions ignores the unknown command.
+    func sendPhoneRegion(_ code: UInt8) {
+        sendRawCommand(86, payload: LoraRegion.commandPayload(code))
+    }
+
     func sendLoRaTxSlots(_ on: Bool) {
         sendRawCommand(82, payload: Data([on ? 0x01 : 0x00]))
         if var cfg = rocketConfig {
@@ -2818,6 +2918,16 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.loraHopDwell = dict["lhdw"] as? Int      // #150 (0 = hopping unavailable)
             cfg.loraTxDisabled = dict["ltxd"] as? Bool   // nil if firmware predates "LoRa off"
             cfg.loraTxSlots = dict["lts"] as? Bool       // nil if firmware predates transmit slots
+            // LoRa region. A base station sends its keys in this frame; a
+            // rocket sends them in its own "config_region" frame right after
+            // it (with them, a Mantis board's config frame would pass the BLE
+            // notify limit). So a config frame without them keeps the region
+            // the last config_region gave, as the pyro fields are kept.
+            if Self.carriesLoraRegion(dict) {
+                Self.decodeLoraRegion(dict, into: &cfg)
+            } else if let existing = self.rocketConfig {
+                Self.copyLoraRegion(from: existing, into: &cfg)
+            }
             if let existing = self.rocketConfig {
                 cfg.pyro1Enabled = existing.pyro1Enabled
                 cfg.pyro1TriggerMode = existing.pyro1TriggerMode
@@ -2878,6 +2988,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             self.rocketConfig = cfg
             triggerAutoChannelSelectIfNeeded()
+            return
+        }
+
+        // LoRa region readback: "type":"config_region", a rocket's region
+        // keys in their own frame right after "config". Edits only the region
+        // fields (lora-region-ble-protocol.md).
+        if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           dict["type"] as? String == "config_region" {
+            var cfg = self.rocketConfig ?? RocketConfig()
+            Self.decodeLoraRegion(dict, into: &cfg)
+            self.rocketConfig = cfg
             return
         }
 
@@ -3505,7 +3626,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // Same pick the Frequency Scan screen recommends: the quietest
             // channel whose bandwidth fits inside 902-928 MHz.
             if let bw = rocketConfig?.loraBwKHz,
-               let quiet = ScanChannelPick.recommended(samples, bwKHz: bw) {
+               let quiet = ScanChannelPick.recommended(samples, bwKHz: bw,
+                                                       region: rocketConfig?.loraRegion ?? 0) {
                 print("[FREQ] Auto-applying quietest channel: \(quiet.freqMHz) MHz (\(quiet.rssiDbm) dBm)")
                 // #1096: latch the flag only when the apply actually lands, so
                 // FrequencyScanView's "a quiet channel was auto-selected" banner

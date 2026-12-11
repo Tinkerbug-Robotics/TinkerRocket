@@ -1407,12 +1407,13 @@ void buildCsvFlight(Builder& b) {
 // position, a fast frame that must not blank the battery, an unknown-RSSI
 // sentinel, a sequence gap, and an event record interleaved with telemetry.
 //
-// LoRa v6: written twice. bs_tiny.bin is today's (the slow frames 23 B, their
-// status byte carrying the gnss-sdr-dev board's IMU aiding, 1); bs_tiny_v5.bin
-// is the same log as a v5 rocket sent it (every frame's version 5, the slow
-// frames 22 B: no status), which a reader must still read, as the base station
-// does. Both render the same CSV (bs_tiny.expected.csv): the CSV has no column
-// for the status.
+// Written twice. bs_tiny.bin is today's, LoRa v7 (the slow frames 24 B: their
+// status byte carrying the gnss-sdr-dev board's IMU aiding, 1, and the LoRa
+// region, 1 = United States); bs_tiny_v5.bin is the same log as a v5 rocket
+// sent it (every frame's version 5, the slow frames 22 B: no status, no
+// region), which a reader must still read, as the base station does. Both
+// render the same CSV (bs_tiny.expected.csv): the CSV has no column for the
+// status or the region.
 std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     std::vector<uint8_t> stream;
     const uint8_t magic[8] = {'T', 'R', 'B', 'S', 'L', 'O', 'G',
@@ -1453,6 +1454,7 @@ std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     si.imu_orient_mode = 1;
     si.gnss_imu = 1;                // v6: the board's IMU aiding (SH_OK)
     si.mount = 2;                   // #1755: AUTO, not confirmed lately (SH_DEGRADED): status 0x09
+    si.region = 1;                  // v7: the LoRa region, United States
 
     uint32_t frames = 0;
     // seq 3 is skipped on purpose so a reader has a gap to compute.
@@ -1511,19 +1513,22 @@ void buildBsLogGolden(Builder& b) {
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW).u("gnss_imu", 1).u("mount", 2)
+              .u("region", 1)
               .done(),
           "base-station binary log built with the real packers; the CSV golden "
           "generated from it lives in tests_cpp/fixtures/csv_golden/ (app "
           "output, not emitter output); slow-frame status 0x09: GNSS IMU 1 "
-          "(bits 0-1), mounting 2 (bits 2-3, #1755)");
+          "(bits 0-1), mounting 2 (bits 2-3, #1755); v7 slow frames, 24 B, "
+          "region 1 (United States) in the last byte");
     b.add("csv", "bs_tiny_v5.bin", bsLogGoldenStream(true),
           Json().u("rx_records", 12).u("event_records", 1)
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION_V5)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW_V5).u("gnss_imu", 0).u("mount", 0)
+              .u("region", 0)
               .done(),
           "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames "
-          "with no status byte); a v6 reader must render the same CSV, "
+          "with no status byte); a v7 reader must render the same CSV, "
           "bs_tiny.expected.csv");
 }
 

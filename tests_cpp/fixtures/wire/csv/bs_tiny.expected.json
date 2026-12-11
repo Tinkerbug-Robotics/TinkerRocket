@@ -4,7 +4,8 @@
  "fast_frames": 10,
  "slow_frames": 2,
  "skipped_seq": 3,
- "lora_proto": 6,
- "slow_frame_len": 23,
+ "lora_proto": 7,
+ "slow_frame_len": 24,
  "gnss_imu": 1,
- "mount": 2}
+ "mount": 2,
+ "region": 1}

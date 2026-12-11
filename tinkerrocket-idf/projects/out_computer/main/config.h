@@ -377,15 +377,9 @@ struct config : board_pins
     static constexpr bool LORA_SYNCWORD_PRIVATE = true;
     static constexpr uint16_t LORA_TX_RATE_HZ = 2;
 
-    // Known-good rendezvous mode (issue #71).  Sourced from the shared
-    // RocketComputerTypes.h header (#105) so both BS and OC firmware are
-    // guaranteed to agree at compile time — see LORA_FACTORY_RENDEZVOUS_*
-    // there for the full justification.
-    static constexpr float   LORA_RENDEZVOUS_MHZ          = LORA_FACTORY_RENDEZVOUS_MHZ;
-    static constexpr uint8_t LORA_RENDEZVOUS_SF           = LORA_FACTORY_RENDEZVOUS_SF;
-    static constexpr float   LORA_RENDEZVOUS_BW_KHZ       = LORA_FACTORY_RENDEZVOUS_BW_KHZ;
-    static constexpr uint8_t LORA_RENDEZVOUS_CR           = LORA_FACTORY_RENDEZVOUS_CR;
-    static constexpr int8_t  LORA_RENDEZVOUS_TX_POWER_DBM = LORA_FACTORY_RENDEZVOUS_TX_DBM;
+    // The rendezvous mode (issue #71) is the LoRa region's now, so it is no
+    // longer a compile-time constant here: loraRendezvousMHz() and friends in
+    // RocketComputerTypes.h, the same on the BS and the OC (#105).
 
     // --- LoRa Uplink RX (commands from BaseStation) ---
     static constexpr uint8_t UPLINK_SYNC_BYTE = 0xCA;

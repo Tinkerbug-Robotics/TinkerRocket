@@ -46,6 +46,13 @@ jobs:
       - name: Check the protocol reference matches the wire definitions
         run: python3 tools/gen_protocol_reference.py --check
 
+      # The LoRa region table and grid: one source (tools/lora_regions/) for
+      # the rocket, the base station and both apps. A profile edit that is not
+      # regenerated, or one that changes which regions share link settings
+      # (the grid's border cells), fails here.
+      - name: Check the LoRa region tables match tools/lora_regions/
+        run: python3 tools/gen_lora_regions.py --check
+
       # #916. Over-declaring boot-NOR size boot-loops a board before app_main,
       # so no runtime assertion can catch it and no host test can either. What
       # a static check CAN catch is the tell that preceded the last occurrence:

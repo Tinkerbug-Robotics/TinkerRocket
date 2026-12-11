@@ -316,6 +316,33 @@ struct RocketConfig {
     /// places each rocket's frames in its own slot. nil = the firmware
     /// predates the setting, and must not be sent the command.
     var loraTxSlots: Bool? = nil
+    /// LoRa band by region (lora-region-ble-protocol.md). Every field is nil
+    /// on firmware from before regions, which is not the same as "no region".
+    /// "lrg": the region in force, a LoraRegion code; 0 = none, so the device
+    /// keeps its transmitter off.
+    var loraRegion: UInt8? = nil
+    /// "lrs": where `loraRegion` came from (`LoraRegion.Source`).
+    var loraRegionSource: LoraRegion.Source? = nil
+    /// "lro": the user's override; 0 = Automatic.
+    var loraRegionOverride: UInt8? = nil
+    /// "lrf", rocket only: what its latest good GNSS fix looked up (0 = not in
+    /// the table, 255 = border cell). nil until a good fix.
+    var loraRegionFix: UInt8? = nil
+    /// "lrl": the region's power limit, conducted dBm, for the link mode in use.
+    var loraPowerLimitDbm: Int? = nil
+    /// "lra": the set power is above `loraPowerLimitDbm`.
+    var loraPowerAboveLimit: Bool? = nil
+    /// "lrd": airtime limit, permille of each hour (0 = none).
+    var loraDutyPermille: Int? = nil
+    /// "lru": airtime used in the last hour, ms (only when "lrd" > 0).
+    var loraAirtimeUsedMs: Int? = nil
+    /// "lrp", rocket only: the user's pad rate override (cmd 87). true = Full
+    /// rate (every frame on the pad, the hourly airtime limit not applied
+    /// there); false = Automatic. nil on firmware without the setting.
+    var loraPadFullRate: Bool? = nil
+    /// "lrr", base station only: the region the latest rocket heard reports in
+    /// its v7 slow frames (0 = none yet, or only rockets from before v7).
+    var loraRocketRegion: UInt8? = nil
     var pyro1Enabled: Bool = false
     var pyro1TriggerMode: UInt8 = 0
     var pyro1TriggerValue: Float = 1.0

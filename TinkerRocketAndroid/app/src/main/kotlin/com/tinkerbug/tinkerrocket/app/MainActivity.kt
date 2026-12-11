@@ -357,6 +357,14 @@ class MainActivity : ComponentActivity() {
                                     // The Settings tab opens the Reverse Drift Cast in
                                     // place, from the Guidance section's row.
                                     else -> DashboardSettingsTab(container) { openReverseDriftCast ->
+                                      // A LoRa region override also goes to every
+                                      // other connected board.
+                                      androidx.compose.runtime.CompositionLocalProvider(
+                                        LocalLoraRegionPeers provides {
+                                            fleet.devices.value.values.map { it.session }
+                                                .filter { it.isConnected.value }
+                                        },
+                                      ) {
                                         SettingsScreen(
                                             store = container.profileStore,
                                             syncer = container.syncer,
@@ -385,6 +393,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
                                         )
+                                      }
                                     }
                                 }
                             }

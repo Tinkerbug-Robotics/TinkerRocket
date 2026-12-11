@@ -61,6 +61,8 @@ import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.LoraTxSlots
+import com.tinkerbug.tinkerrocket.session.LoraRegion
+import com.tinkerbug.tinkerrocket.session.LoraRegionText
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
@@ -1601,6 +1603,110 @@ private fun RadioSection(
             },
         )
     }
+    // The out computer's own setting, like the switch above, so it works with
+    // the flight computer off.
+    if (session != null) LoraRegionSection(session, inflight)
+}
+
+/**
+ * The other boards a region override also goes to: every connected board (the
+ * protocol sends an override to both ends, and a rocket on its own link gets
+ * it over BLE: [LoraRegionOverride]). Provided by the dashboard around
+ * Settings; empty elsewhere.
+ */
+internal val LocalLoraRegionPeers =
+    androidx.compose.runtime.staticCompositionLocalOf<() -> List<DeviceSession>> { { emptyList() } }
+
+/**
+ * LoRa band by region: the region in force on this board, where it came from,
+ * and the user's override (Automatic or one of the regions). iOS twin:
+ * `LoraRegionSection` (LoraRegionSection.swift). Words: [LoraRegionText].
+ *
+ * Hidden until the board reports "lrg": firmware from before regions has
+ * nothing to show or set. A child composable, so the readback recomposes
+ * only this section (#361).
+ */
+@Composable
+internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false) {
+    val config by session.rocketConfig.collectAsState()
+    val connected by session.isConnected.collectAsState()
+    val phoneCell by session.phoneRegionCell.collectAsState()
+    val peers = LocalLoraRegionPeers.current
+    val cfg = config ?: return
+    val inUse = cfg.loraRegion ?: return
+    val bs = session.isBaseStation
+    val warn = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
+
+    Section(LoraRegionText.SECTION_TITLE) {
+        val codes = LoraRegion.pickerCodes
+        DropdownField(
+            label = LoraRegionText.PICKER_LABEL,
+            options = codes.map { LoraRegionText.optionName(it) },
+            selected = codes.indexOf(cfg.loraRegionOverride ?: LoraRegion.NONE).coerceAtLeast(0),
+            onSelect = { i ->
+                com.tinkerbug.tinkerrocket.session.LoraRegionOverride.send(codes[i], session, peers())
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = connected && !(inflight && !bs),
+        )
+        SummaryRow(LoraRegionText.ROW_IN_USE, LoraRegion.name(inUse) ?: LoraRegionText.NONE_IN_USE)
+        LoraRegion.Source.fromWire(cfg.loraRegionSource)?.let {
+            SummaryRow(LoraRegionText.ROW_SET_BY, LoraRegionText.sourceText(it, bs))
+        }
+        if (bs) {
+            SummaryRow(
+                LoraRegionText.ROW_ROCKET_REPORTS,
+                cfg.loraRocketRegion?.let { LoraRegion.name(it) } ?: LoraRegionText.NONE_IN_USE,
+            )
+        } else {
+            SummaryRow(
+                LoraRegionText.ROW_ROCKET_FIX,
+                cfg.loraRegionFix?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_FIX_YET,
+            )
+        }
+        SummaryRow(
+            LoraRegionText.ROW_THIS_PHONE,
+            phoneCell?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_LOCATION,
+        )
+        val duty = cfg.loraDutyPermille
+        if (duty != null && duty > 0) {
+            SummaryRow(LoraRegionText.ROW_AIRTIME, LoraRegionText.airtimeText(cfg.loraAirtimeUsedMs ?: 0, duty))
+        }
+        // The pad rate override (cmd 87): a rocket that reports "lrp", in a
+        // region with an airtime limit, or with Full rate still on so it can be
+        // turned off anywhere. iOS LoraRegionSection.
+        val padFull = cfg.loraPadFullRate
+        if (!bs && padFull != null && (padFull || (duty ?: 0) > 0)) {
+            ToggleRow(
+                LoraRegionText.PAD_RATE_LABEL,
+                padFull,
+                enabled = connected && !inflight,
+            ) { on -> session.sendLoraPadFullRate(on) }
+            val note = LoraRegionText.padRateNote(padFull, inUse, duty ?: 0)
+            if (padFull) {
+                Text(note, style = MaterialTheme.typography.bodySmall, color = warn)
+            } else {
+                Caption(note)
+            }
+        }
+        if (inUse == LoraRegion.NONE) {
+            Text(LoraRegionText.TRANSMITTER_OFF, style = MaterialTheme.typography.bodySmall, color = warn)
+        } else if (!bs) {
+            // The base station shows this under its TX power control; a
+            // rocket's power is set from there, so here it only reads.
+            val limit = cfg.loraPowerLimitDbm
+            val p = LoraRegion.profile(inUse)
+            if (cfg.loraPowerAboveLimit == true && limit != null && p != null) {
+                Text(
+                    LoraRegionText.aboveLimit(
+                        p.name, limit, LoraRegion.hoppingRaisesLimit(p, cfg.loraHopDisabled == false)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = warn,
+                )
+            }
+        }
+        Caption(LoraRegionText.FOOTER)
+    }
 }
 
 /** What the not-running notice shows; distinct-until-changed in SettingsScreen. */
@@ -1725,6 +1831,10 @@ internal fun LoraSections(session: DeviceSession) {
     val refusal = remember(config, connected, rockets) { session.loraApplyRefusal() }
     val hoppingAvailable = LoraAutoApply.hoppingAvailable(config)
 
+    // The region decides the band, the power limit and whether the
+    // transmitter runs at all, so it comes first.
+    LoraRegionSection(session)
+
     // Local echo for the picker. The readback is the truth, but it lands a
     // beat after the write, so hydrating from it unconditionally would snap
     // the control back under the user's finger. iOS holds hydration for 3 s
@@ -1758,7 +1868,7 @@ internal fun LoraSections(session: DeviceSession) {
                     "Hopping isn’t available at these radio settings. Widen the bandwidth " +
                         "or lower the spreading factor first."
                 hopping ->
-                    "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
+                    "Hopping across the LoRa region's channel set. Rocket follows the switching automatically."
                 else ->
                     "Stays on one channel. This is the default."
             }
@@ -1858,7 +1968,32 @@ internal fun LoraSections(session: DeviceSession) {
                         "rocket can't be reached."
             }
         )
+        // LoRa region: a warning, never a block. The user can still go above.
+        txPowerRegionWarning(config, power, hopping)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
+        }
     }
+}
+
+/**
+ * The pick (or the power in use) against the region's limit for the link mode
+ * in use; null with no region, or under the limit. iOS
+ * `SettingsView.txPowerRegionWarning`.
+ */
+private fun txPowerRegionWarning(
+    config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
+    pickDbm: Int,
+    hopping: Boolean,
+): String? {
+    val cfg = config ?: return null
+    val p = LoraRegion.profile(cfg.loraRegion ?: return null) ?: return null
+    val limit = cfg.loraPowerLimitDbm ?: LoraRegion.limitDbm(p, hopping) ?: return null
+    if (!LoraRegion.powerAboveLimit(pickDbm, cfg.loraTxPower, cfg.loraPowerAboveLimit, limit)) return null
+    return LoraRegionText.aboveLimit(p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping))
 }
 
 /**
@@ -2803,10 +2938,11 @@ private fun DropdownField(
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), enabled = enabled) {
             Text("$label: ${options.getOrElse(selected) { "?" }}")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

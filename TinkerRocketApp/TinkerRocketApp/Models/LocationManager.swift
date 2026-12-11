@@ -105,6 +105,47 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         lastFixSentFrom = nil
     }
 
+    // MARK: - Phone region -> device (cmd 86)
+
+    /// The last region code sent to each device, so a location update that
+    /// stays in the same region sends nothing.
+    private var regionSent: [ObjectIdentifier: UInt8] = [:]
+
+    /// Look the current fix up in the region grid compiled into the app and
+    /// send the code to `device` as cmd 86 when it differs from the last one
+    /// sent there. The lookup runs on the phone; only the one-byte code
+    /// leaves it. A border cell goes as 0 (unknown), so the device keeps what
+    /// it has. Safe to call on every location update.
+    func reportRegion(to device: BLEDevice) {
+        guard let coord = userLocation, CLLocationCoordinate2DIsValid(coord) else { return }
+        let cell = LoraRegion.lookup(lat: coord.latitude, lon: coord.longitude)
+        if device.phoneRegionCell != cell { device.phoneRegionCell = cell }
+        guard device.isConnected else { return }
+        let code = cell == LoraRegion.border ? LoraRegion.none : cell
+        let key = ObjectIdentifier(device)
+        if regionSent[key] == code { return }
+        regionSent[key] = code
+        device.sendPhoneRegion(code)
+    }
+
+    /// Send the region again on the next report: called on (re)connect, when
+    /// the device has forgotten it (cmd 86 is not saved).
+    func forgetRegionReport(for device: BLEDevice) {
+        regionSent[ObjectIdentifier(device)] = nil
+    }
+
+    /// One fix without starting continuous updates, for a rocket connected
+    /// straight to the phone. Only when the user already allowed location:
+    /// this never asks.
+    func requestOneFix() {
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.requestLocation()
+        default:
+            break
+        }
+    }
+
     // MARK: - CLLocationManagerDelegate
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

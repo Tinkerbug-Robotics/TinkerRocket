@@ -142,6 +142,20 @@ internal fun FleetDashboardContent(
         }
     }
 
+    // LoRa region (cmd 86): the region the phone's location looks up to, to
+    // every board on a link of its own (base stations and direct rockets).
+    // Looked up on the phone against the grid in the app; only the one-byte
+    // code is sent, and only when it changes (DeviceSession.reportPhoneRegion).
+    // A new session (reconnect) changes `devices`, which sends it again.
+    if (phoneLocation != null) {
+        val regionFix by phoneLocation.location.collectAsState()
+        LaunchedEffect(devices, regionFix) {
+            val fix = regionFix ?: return@LaunchedEffect
+            val cell = com.tinkerbug.tinkerrocket.session.LoraRegion.lookup(fix.lat, fix.lon)
+            devices.values.forEach { it.session.reportPhoneRegion(cell) }
+        }
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

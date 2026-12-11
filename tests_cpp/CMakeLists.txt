@@ -3667,3 +3667,15 @@ target_include_directories(test_skytraq_nav PRIVATE
 )
 target_link_libraries(test_skytraq_nav GTest::gtest_main)
 gtest_discover_tests(test_skytraq_nav)
+
+# ---------- test_lora_region ----------
+# LoRa band by region: the generated profile table and country grid, the
+# once-per-power-on latch, the hourly airtime meter, per-region channel checks
+# and hop tables, and the v7 SLOW frame's region byte. Header-only.
+add_executable(test_lora_region test_lora_region.cpp)
+target_include_directories(test_lora_region PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_region GTest::gtest_main)
+gtest_discover_tests(test_lora_region)

@@ -7,4 +7,5 @@
  "lora_proto": 5,
  "slow_frame_len": 22,
  "gnss_imu": 0,
- "mount": 0}
+ "mount": 0,
+ "region": 0}

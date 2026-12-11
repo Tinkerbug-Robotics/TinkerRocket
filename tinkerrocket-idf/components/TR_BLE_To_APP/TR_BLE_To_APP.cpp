@@ -2123,6 +2123,7 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // Absent on a manual code and off the pad, so in flight, the
     // peak-payload case, it costs nothing.
     if (data.mount != 0) { addUint("mo", data.mount); }
+    if (data.lora_region != 0) { addUint("lrg", data.lora_region); }
 
     // GPS — 5 decimals = ~1.1 m precision, plenty for tracking and saves
     // ~4 B/frame vs 7 decimals.  iOS decodes as Double regardless.

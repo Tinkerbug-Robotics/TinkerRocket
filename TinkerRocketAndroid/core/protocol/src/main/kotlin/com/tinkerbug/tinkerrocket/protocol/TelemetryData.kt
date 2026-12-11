@@ -338,6 +338,11 @@ public data class TelemetryData(
     // applicable", never "fine".  On a base-station link it updates every 3 s.
     // Degraded holds "Ready to fly" to amber, never red.  iOS `mount_state`.
     val mountState: Int? = null,              // "mo"
+    // The rocket's LoRa region code: on the rocket's own telemetry, and on a
+    // base station's relay from the rocket's v7 slow frames (every 3 s).
+    // Absent (null) when 0: no region, or a rocket from before regions.
+    // iOS `lora_region`.
+    val loraRegion: Int? = null,              // "lrg"
 
     // Source rocket identity (base station relay only, null for direct BLE)
     val sourceRocketId: Int? = null,          // "rid"
@@ -1016,6 +1021,7 @@ public data class TelemetryData(
             gnssImuState = flexInt(json, "gi"),                         // absent stays null = NA
             gnssImuWhy = flexInt(json, "gw"),                           // absent stays null: the colour's own line
             mountState = flexInt(json, "mo"),                           // #1755: absent stays null = NA
+            loraRegion = flexInt(json, "lrg"),                          // absent stays null: none reported
             sourceRocketId = flexInt(json, "rid"),           // #571: rid is the demux key
             sourceUnitName = strictString(json, "run"),
             duplicateId = flexInt(json, "dup"),                         // #1650

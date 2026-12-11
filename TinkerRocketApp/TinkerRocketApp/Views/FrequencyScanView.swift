@@ -211,10 +211,10 @@ struct FrequencyScanView: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                 } else {
-                    Text(ScanChannelPick.noChoice)
+                    Text(ScanChannelPick.noChoice(region: regionCode))
                         .font(.caption).foregroundColor(.orange)
                 }
-                Text(ScanChannelPick.bandNote(bwKHz: bw))
+                Text(ScanChannelPick.bandNote(bwKHz: bw, region: regionCode))
                     .font(.caption).foregroundColor(.secondary)
             } else {
                 // No bandwidth yet means no readback (or no base station):
@@ -257,22 +257,27 @@ struct FrequencyScanView: View {
     /// channels fit the band.
     private var bandwidthKHz: Float? { device.rocketConfig?.loraBwKHz }
 
+    /// The base station's LoRa region in force ("lrg"); 0 = none or firmware
+    /// from before regions, which keeps the 902–928 MHz rule.
+    private var regionCode: UInt8 { device.rocketConfig?.loraRegion ?? 0 }
+
     /// Channels on offer, low to high.  Empty while hopping (nothing to pick)
     /// or before the readback.
     private var channelChoices: [FrequencyScanSample] {
         guard !hoppingMode, let bw = bandwidthKHz else { return [] }
-        return ScanChannelPick.choices(device.scanSamples, bwKHz: bw)
+        return ScanChannelPick.choices(device.scanSamples, bwKHz: bw, region: regionCode)
     }
 
     private var recommendedSample: FrequencyScanSample? {
         guard !hoppingMode, let bw = bandwidthKHz else { return nil }
-        return ScanChannelPick.recommended(device.scanSamples, bwKHz: bw)
+        return ScanChannelPick.recommended(device.scanSamples, bwKHz: bw, region: regionCode)
     }
 
     /// The channel Apply would send: the user's pick, else the recommendation.
     private var pickedSample: FrequencyScanSample? {
         guard !hoppingMode, let bw = bandwidthKHz else { return nil }
-        return ScanChannelPick.resolve(pickMHz: pickMHz, samples: device.scanSamples, bwKHz: bw)
+        return ScanChannelPick.resolve(pickMHz: pickMHz, samples: device.scanSamples, bwKHz: bw,
+                                       region: regionCode)
     }
 
     private func apply(_ freqMHz: Float) {
@@ -354,7 +359,7 @@ struct FrequencyScanView: View {
 
     /// Green = comfortable, orange = noisy.  On a Fixed Channel link the
     /// picked bar is blue and bars that cannot be picked (bandwidth would
-    /// leave 902–928 MHz) are grey.
+    /// leave the band: the region's, or 902–928 MHz with none) are grey.
     private func barColor(_ s: FrequencyScanSample, picked: FrequencyScanSample?,
                           pickable: Set<UUID>?) -> Color {
         if let picked, picked.id == s.id { return .blue }

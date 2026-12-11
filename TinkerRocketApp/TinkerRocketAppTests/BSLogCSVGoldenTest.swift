@@ -9,9 +9,10 @@ import XCTest
 /// firmware. A round-trip test would happily pass while every implementation
 /// shared the same wrong idea of the layout.
 ///
-/// bs_tiny.bin is a LoRa protocol v6 log (23-byte SLOW frames, status 1) and
-/// bs_tiny_v5.bin the same log as a v5 rocket sent it (22-byte SLOW frames, no
-/// status byte). Both render the ONE golden: the status byte adds no column.
+/// bs_tiny.bin is a LoRa protocol v7 log (24-byte SLOW frames, status 0x09,
+/// region 1) and bs_tiny_v5.bin the same log as a v5 rocket sent it (22-byte
+/// SLOW frames, no status or region byte). Both render the ONE golden: neither
+/// byte adds a column.
 final class BSLogCSVGoldenTest: XCTestCase {
 
     private var goldenDir: URL {
@@ -88,7 +89,7 @@ final class BSLogCSVGoldenTest: XCTestCase {
         }
     }
 
-    func testV6StatusByteDecodesIntoTheRowAndV5ReadsAsNoBoard() throws {
+    func testStatusAndRegionBytesDecodeIntoTheRowAndV5ReadsAsNone() throws {
         for rel in ["csv/bs_tiny.bin", "csv/bs_tiny_v5.bin"] {
             let side = WireFixtures.sidecar(rel)
             let (rows, _) = try BSLogCSVGenerator.parse(try bytes(rel))
@@ -97,7 +98,7 @@ final class BSLogCSVGoldenTest: XCTestCase {
             guard let firstSlow = rows.firstIndex(where: { $0.frame == "slow" }), firstSlow > 0 else {
                 return XCTFail("\(rel): a fast frame must lead the slow one")
             }
-            XCTAssertTrue(rows[..<firstSlow].allSatisfy { $0.gnssImu == 0 && $0.mount == 0 },
+            XCTAssertTrue(rows[..<firstSlow].allSatisfy { $0.gnssImu == 0 && $0.mount == 0 && $0.region == 0 },
                           "\(rel): nothing before the first slow frame")
             // Set by the slow frame and forward-filled onto the fast rows after it.
             let want = side.int("gnss_imu")
@@ -107,11 +108,15 @@ final class BSLogCSVGoldenTest: XCTestCase {
             let wantMount = side.int("mount")
             XCTAssertTrue(rows[firstSlow...].allSatisfy { $0.mount == wantMount },
                           "\(rel): mount \(wantMount) from the slow frame on")
+            // v7: the region byte, 0 from a v5 rocket.
+            let wantRegion = side.int("region")
+            XCTAssertTrue(rows[firstSlow...].allSatisfy { $0.region == wantRegion },
+                          "\(rel): region \(wantRegion) from the slow frame on")
         }
     }
 
     func testSlowFrameAtTheOtherVersionsLengthIsSkipped() throws {
-        // v6 header on a 22-byte slow frame, and v5 header on a 23-byte one:
+        // v6 header on a 22-byte slow frame, and v5 header on a 24-byte one:
         // rewrite the version nibble of each slow frame in the other fixture.
         for (rel, wrongVersion) in [("csv/bs_tiny_v5.bin", 6), ("csv/bs_tiny.bin", 5)] {
             var bin = try bytes(rel)

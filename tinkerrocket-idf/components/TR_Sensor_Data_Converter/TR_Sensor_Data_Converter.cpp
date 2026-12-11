@@ -717,6 +717,9 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
     // stay 0.
     out.status = (uint8_t)((in.gnss_imu & LORA_SLOW_GNSS_IMU_MASK)
                          | ((in.mount << LORA_SLOW_MOUNT_SHIFT) & LORA_SLOW_MOUNT_MASK));
+
+    // v7: the LoRa region the rocket transmits under.
+    out.region = in.region;
 }
 
 void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
@@ -739,6 +742,9 @@ void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
     // mounting state; a v6 rocket from before #1755 sends bits 2-3 as 0 too.
     out.gnss_imu = (uint8_t)(in.status & LORA_SLOW_GNSS_IMU_MASK);
     out.mount    = (uint8_t)((in.status & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT);
+
+    // v7. A v6 or v5 frame reaches here with the byte 0: no region reported.
+    out.region   = in.region;
 }
 
 // --- byte-level wrappers -----------------------------------------------------
@@ -768,6 +774,13 @@ void SensorConverter::unpackLoRaSlowBytes(const uint8_t in_bytes[SIZE_OF_LORA_SL
 {
     LoRaSlowData p{};
     memcpy(&p, in_bytes, sizeof(LoRaSlowData));
+    unpackLoRaSlow(p, out);
+}
+
+void SensorConverter::unpackLoRaSlowV6Bytes(const uint8_t in_bytes[SIZE_OF_LORA_SLOW_V6], LoRaDataSI& out)
+{
+    LoRaSlowData p{};   // region stays 0: a v6 frame has none
+    memcpy(&p, in_bytes, SIZE_OF_LORA_SLOW_V6);
     unpackLoRaSlow(p, out);
 }
 
