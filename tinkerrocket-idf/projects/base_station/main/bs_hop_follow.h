@@ -420,6 +420,14 @@ inline bool lost(const Follow& f, uint32_t now_ms, uint32_t frame_ms, uint32_t& 
 // base station's clock, so it holds that rocket's whole frame at any phase.
 // It is not longer than a period: two frames missed in a row would make every
 // rocket in step lost, and their turns would take more frames still.
+//
+// A rocket in flight keeps its frames (hop bench 2026-12-11: the turns for a
+// restarted rocket took one V9 frame in four, 8 of 41). While any rocket is
+// in flight, no turn searches for a rocket that was on the ground when it went
+// missing; one that was in flight itself still gets them (a drag race). The
+// kLostTurnMs budget leaves out the time the last flight took, so a rocket
+// that went missing on the pad just before or during a flight is searched for
+// after it, and one gone long before is not searched for again.
 inline constexpr uint32_t kLostTurnMs    = 60000;
 inline constexpr uint32_t kTurnEvery     = 4;     // periods
 // Between windows the radio takes the session channel and each searched
@@ -543,10 +551,18 @@ struct RxChoice
 // rocket in step before a lost one, then the one heard longer ago, so two
 // rockets on one phase are each heard every other period and stay fresh for
 // the slot controller to move apart; then the earlier start, then the focus.
+//
+// in_flight[i]: rocket i is in flight (or was, when it went missing); nullptr
+// = none is. flight_end_ms / flight_ms: when the last flight ended (0 = none
+// yet) and how long it took. See kLostTurnMs for what they change.
 inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const LoraHopOrder& o,
-                         uint32_t now_ms, uint32_t frame_ms, int focus, bool park)
+                         uint32_t now_ms, uint32_t frame_ms, int focus, bool park,
+                         const bool* in_flight = nullptr, uint32_t flight_end_ms = 0,
+                         uint32_t flight_ms = 0)
 {
     RxChoice best;
+    bool any_flight = false;
+    for (size_t i = 0; in_flight != nullptr && i < n; i++) any_flight = any_flight || in_flight[i];
     if (!park)
     {
         // Turn t (one in each block of kTurnEvery periods) goes to entry t % len
@@ -567,7 +583,17 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
             // A rocket still fresh is searched in its own windows (windowTry).
             uint32_t since = 0;
             if (!use[i] || fresh(fs[i], now_ms)) continue;
-            if (!lost(fs[i], now_ms, frame_ms, since) || since >= kLostTurnMs) continue;
+            if (!lost(fs[i], now_ms, frame_ms, since)) continue;
+            // A rocket in flight keeps its frames from a search for one on the ground.
+            if (any_flight && !in_flight[i]) continue;
+            if (flight_end_ms != 0 && (now_ms - flight_end_ms) < since)
+            {
+                // Missing since before the flight ended: leave out the part
+                // of the flight it was missing for.
+                const uint32_t to_end = since - (now_ms - flight_end_ms);
+                since -= (to_end < flight_ms) ? to_end : flight_ms;
+            }
+            if (since >= kLostTurnMs) continue;
             if (fs[i].mode == Mode::Hopping)
             {
                 if (len < sizeof(who))

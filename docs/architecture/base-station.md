@@ -119,6 +119,26 @@ evict its oldest entry, so one rocket too many made the followed rockets evict e
 at packet rate. One rocket is *focused*: the app's dashboard shows it,
 and the focus is sticky rather than following whichever packet arrived last.
 
+The Base Station also keeps each rocket's last beaconed name in NVS, per network ID and
+rocket ID (`bs_name_cache.h`). It shows that name as soon as the rocket is heard after a
+restart. A hopping rocket sends no beacons (#150), so on the hop bench of 2026-12-11 a
+restarted Base Station showed "Rocket 1" and "Rocket 7" until the rockets left their hop
+schedule. A remembered name never counts as a beacon for the duplicate-ID check, and the
+next beacon replaces it. NVS is written only when a beacon brings a name the table does
+not hold.
+
+The transmit-slot controller moves a rocket only once its rocket ID looks like one rocket
+(`bs_dup_detect::identitySettled`). On the ground that takes two agreeing beacons. In
+flight a clean sequence stream is enough. A hopping rocket needs a full window of 16 frames
+(8 s) with no backward step. Without that last rule, a Base Station restarted under
+hopping rockets never set its slot grid again and corrected no drift.
+
+While a hopping rocket is lost, one period in four goes to search turns for it, at a cost
+of one frame to each rocket in step (`bs_hop_follow::kLostTurnMs`). A rocket in flight
+keeps its frames: while any rocket is in flight, no turn searches for a rocket that went
+missing on the ground. The turns' 60 s leave out the flight's own time, so that search
+resumes after the flight.
+
 Logging is decoupled from focus. You can watch one rocket while recording another, which
 matters when several people are flying on one ground station.
 

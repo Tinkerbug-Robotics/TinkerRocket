@@ -64,6 +64,9 @@ struct Sim
     std::vector<SimRocket> r;
     Follow   f[3];
     bool     use[3] = {true, true, true};
+    bool     in_flight[3] = {false, false, false};
+    uint32_t flight_end = 0;   // when the last flight ended (0 = none)
+    uint32_t flight_ms  = 0;   // and how long it took
     bool     park = false;
     uint32_t park_until = 0;
     uint32_t warmup_end = 0;
@@ -189,7 +192,8 @@ struct Sim
             ul_sent++;
         }
         const RxChoice c = chooseRx(f, use, r.size(), o_base, t, F, 0,
-                                    park && (int32_t)(t - park_until) < 0);
+                                    park && (int32_t)(t - park_until) < 0,
+                                    in_flight, flight_end, flight_ms);
         const uint8_t ch_now = ((int32_t)(t - deaf_until) < 0) ? (uint8_t)0xFE : c.ch;
         if (ch_now != base_ch) base_ch_since = t;
         base_ch = ch_now;
@@ -699,6 +703,129 @@ TEST(BsHopFollowLoop, SearchTurnsStopForAGoneRocket)
     s.run(10000, 10000 + kLostTurnMs + 2000);
     const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
     s.run(10000 + kLostTurnMs + 2000, 10000 + kLostTurnMs + 32000);
+    EXPECT_EQ(s.r[0].heard - heard0, s.r[0].sent - sent0);
+}
+
+// A rocket in flight keeps its frames (hop bench 2026-12-11: the turns for a
+// restarted rocket took 8 of 41 V9 frames). Rocket 0 flies; rocket 1, on the
+// ground, goes missing: no turn searches for it while rocket 0 is in flight.
+// The control run (no flight) shows the turns would have cost frames.
+namespace {
+void runGroundRocketGoneDuringFlight(bool flying, uint32_t& sent, uint32_t& heard)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 81);
+    s.addRocket(1167, 82);
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    s.in_flight[0] = flying;
+    s.r[1].next_tx = 0xFFFFFFFFu;   // gone (switched off, or restarting)
+    const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
+    s.run(10000, 40000);
+    sent  = s.r[0].sent - sent0;
+    heard = s.r[0].heard - heard0;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, AFlyingRocketKeepsItsFramesFromASearchForAGroundRocket)
+{
+    uint32_t sent = 0, heard = 0;
+    runGroundRocketGoneDuringFlight(true, sent, heard);
+    EXPECT_GT(sent, 55u);
+    EXPECT_EQ(heard, sent);
+
+    runGroundRocketGoneDuringFlight(false, sent, heard);   // control: the turns run
+    EXPECT_LT(heard + 8, sent);
+}
+
+// A rocket missing in flight still gets the turns while another flies (a drag
+// race): the jump onto rocket 0's phase from ARocketOnAnotherRocketsPhase...,
+// with both rockets in flight, is still found.
+TEST(BsHopFollowLoop, ARocketMissingInFlightIsStillSearchedFor)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 71);
+    s.addRocket(1300, 5000);
+    s.in_flight[0] = s.in_flight[1] = true;
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    ASSERT_EQ(s.r[1].heard, s.r[1].sent);
+    s.r[1].next_tx -= 260;
+    s.run(10000, 30000);
+    const uint32_t sent1 = s.r[1].sent, heard1 = s.r[1].heard;
+    s.run(30000, 60000);
+    EXPECT_GE((s.r[1].heard - heard1) * 10, (s.r[1].sent - sent1) * 4);
+}
+
+// The turns resume after the flight, without the time it took: rocket 1
+// restarts on the pad onto rocket 0's phase while rocket 0 flies for longer
+// than kLostTurnMs. Rocket 0 keeps every frame in flight; once it lands rocket
+// 1 is found. The control run (no end time) shows it would stay unheard.
+namespace {
+uint32_t runGroundRocketAfterFlight(bool give_end, uint32_t& flight_sent, uint32_t& flight_heard)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 71);
+    s.addRocket(1300, 5000);
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    s.in_flight[0] = true;
+    s.r[1].next_tx -= 260;               // onto rocket 0's phase plus 40 ms
+    const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
+    const uint32_t land = 10000 + kLostTurnMs + 10000;
+    s.run(10000, land);
+    flight_sent  = s.r[0].sent - sent0;
+    flight_heard = s.r[0].heard - heard0;
+    s.in_flight[0] = false;
+    if (give_end)
+    {
+        s.flight_end = land;
+        s.flight_ms  = land - 10000;
+    }
+    const uint32_t heard1 = s.r[1].heard;
+    s.run(land, land + 20000);
+    return s.r[1].heard - heard1;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, TurnsResumeAfterTheFlight)
+{
+    uint32_t sent = 0, heard = 0;
+    const uint32_t found = runGroundRocketAfterFlight(true, sent, heard);
+    EXPECT_EQ(heard, sent);              // the flight kept every frame
+    EXPECT_GT(found, 10u);               // and rocket 1 is followed after it
+
+    const uint32_t control = runGroundRocketAfterFlight(false, sent, heard);
+    EXPECT_LT(control, 3u);
+}
+
+// A rocket gone long before the flight is not searched for again after it:
+// only the flight's own time is left out of its kLostTurnMs.
+TEST(BsHopFollowLoop, ARocketGoneBeforeTheFlightIsNotSearchedForAfterIt)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 81);
+    s.addRocket(1167, 82);
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    s.r[1].next_tx = 0xFFFFFFFFu;                    // gone at 10 s
+    const uint32_t lift = 10000 + kLostTurnMs + 20000;
+    s.run(10000, lift);                              // its turns ran out on the ground
+    s.in_flight[0] = true;
+    s.run(lift, lift + 30000);                       // a 30 s flight
+    s.in_flight[0] = false;
+    s.flight_end = lift + 30000;
+    s.flight_ms  = 30000;
+    const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
+    s.run(lift + 30000, lift + 60000);
     EXPECT_EQ(s.r[0].heard - heard0, s.r[0].sent - sent0);
 }
 
