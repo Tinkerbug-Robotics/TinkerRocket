@@ -4752,6 +4752,7 @@ static uint32_t chset_gen_ = 0;
 enum class BootScanState : uint8_t { PENDING, RUNNING, DONE };
 static BootScanState boot_scan_state_            = BootScanState::PENDING;
 static bool          boot_scan_unexpected_reset_ = false;    // setup_bs, from esp_reset_reason()
+static bool          boot_scan_power_on_         = true;     // setup_bs: ESP_RST_POWERON
 static const char*   boot_scan_wait_logged_      = nullptr;  // the Wait reason last printed
 
 // Held across passes so subsequent calls re-use the same parameters.
@@ -5521,6 +5522,7 @@ static void serviceBootScan()
     const LoraHopBands hb = loraActiveHopBands();   // the US band with no region: checked below
     bs_boot_scan::Inputs in;
     in.unexpected_reset = boot_scan_unexpected_reset_;
+    in.power_on         = boot_scan_power_on_;
     in.rocket_heard     = (last_packet_ms != 0);
     in.flight_locked    = freqLockedForFlight();
     in.scan_finished    = scan_results_valid_;
@@ -5892,17 +5894,21 @@ static void setup_bs()
     ESP_LOGI(TAG, "  Board: %s (TR_BS_BOARD=%d)", config::BOARD_NAME, TR_BS_BOARD);
     ESP_LOGI(TAG, "======================================");
 
-    // The boot scan (bs_boot_scan.h) never runs after an unexpected restart:
-    // a base station that crashed or browned out may be in the middle of a
-    // flight, and the scan would cost the rocket ~8 s of telemetry.
+    // The boot scan (bs_boot_scan.h) runs only after a power-on, and never
+    // after an unexpected restart: a base station that crashed or browned out
+    // may be in the middle of a flight, and the scan would cost the rocket
+    // ~8 s of telemetry.
     {
         const esp_reset_reason_t rr = esp_reset_reason();
         boot_scan_unexpected_reset_ =
             (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT ||
              rr == ESP_RST_WDT || rr == ESP_RST_BROWNOUT || rr == ESP_RST_PWR_GLITCH ||
              rr == ESP_RST_CPU_LOCKUP);
+        boot_scan_power_on_ = (rr == ESP_RST_POWERON);
         ESP_LOGI(TAG, "  Reset reason: %d%s", (int)rr,
-                 boot_scan_unexpected_reset_ ? " (unexpected: no boot scan)" : "");
+                 boot_scan_unexpected_reset_ ? " (unexpected: no boot scan)"
+                 : boot_scan_power_on_       ? " (power-on)"
+                                             : " (not a power-on: no boot scan)");
     }
 
     // OTA boot-state check (#8). If this image was just OTA-installed it

@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
+
 #include "bs_boot_scan.h"
 #include "LoraRegionTable.h"
 
@@ -62,6 +64,30 @@ TEST(BootScanDecide, NeverAfterAnUnexpectedRestart)
     Inputs in = ready();
     in.unexpected_reset = true;
     EXPECT_EQ(decide(in).verdict, Verdict::Skip);
+}
+
+// Only after a power-on: an update or a software, USB or reset-pin restart
+// keeps the saved list. A base station restarted under hopping rockets hears
+// them only 40-60 s later (hop bench 2026-12-11, 09:08), so "a rocket is
+// heard" cannot stop the scan at boot, and the scan would take most of the
+// first 10 s, when parking on the hop order's first channel finds about one
+// rocket in four.
+TEST(BootScanDecide, OnlyAfterAPowerOn)
+{
+    Inputs in = ready();
+    in.power_on = false;
+    const Decision d = decide(in);
+    EXPECT_EQ(d.verdict, Verdict::Skip);
+    ASSERT_NE(d.why, nullptr);
+    EXPECT_NE(std::string(d.why).find("power-on"), std::string::npos);
+}
+
+TEST(BootScanDecide, AnUnexpectedRestartSaysSoFirst)
+{
+    Inputs in = ready();
+    in.power_on         = false;
+    in.unexpected_reset = true;
+    EXPECT_NE(std::string(decide(in).why).find("unexpectedly"), std::string::npos);
 }
 
 TEST(BootScanDecide, NeverOnceARocketIsHeard)

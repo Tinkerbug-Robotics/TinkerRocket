@@ -16,6 +16,12 @@
 //   * never after an unexpected restart (a panic, a watchdog, a brownout): the
 //     base station may have restarted in the middle of a flight, and a
 //     rocket in flight must not lose 8 s of telemetry to a scan;
+//   * only after a power-on: an update, a software, USB or reset-pin restart
+//     keeps the saved list. A rocket heard after a restart is not a test at
+//     boot (a hopping rocket is heard 40-60 s later: hop bench 2026-12-11,
+//     09:08), and a base station restarted under hopping rockets parks on the
+//     hop order's first channel for its first 10 s, which catches about one
+//     rocket in four there; the 8 s scan would take most of that time;
 //   * never once a rocket is heard, or while the frequency is locked for a
 //     flight: the scan makes the base station deaf for its whole length;
 //   * never after a requested scan has already finished in this power-on;
@@ -53,6 +59,7 @@ enum class Verdict : uint8_t { Run, Wait, Skip };
 
 struct Inputs {
     bool unexpected_reset = false;   // panic, watchdog, brownout, power glitch
+    bool power_on         = true;    // esp_reset_reason() == ESP_RST_POWERON
     bool rocket_heard     = false;   // any frame accepted since boot
     bool flight_locked    = false;   // freqLockedForFlight()
     bool scan_finished    = false;   // a requested scan already finished this power-on
@@ -70,6 +77,8 @@ inline Decision decide(const Inputs& in)
 {
     if (in.unexpected_reset)
         return {Verdict::Skip, "the base station restarted unexpectedly, and a rocket may be in flight"};
+    if (!in.power_on)
+        return {Verdict::Skip, "not a power-on (an update, software, USB or reset-pin restart keeps the saved list)"};
     if (in.rocket_heard)
         return {Verdict::Skip, "a rocket is already heard"};
     if (in.flight_locked)
