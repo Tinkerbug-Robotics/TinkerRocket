@@ -228,6 +228,35 @@ class LoraRegionTest {
         assertFalse(LoraRegion.powerAboveLimit(13, null, reportedAbove = null, limitDbm = 13), "at the limit")
     }
 
+    /**
+     * Decided 2026-12-11: hopping starts at the most the region allows for
+     * hopping, within this radio's range; Fixed Channel at the one-channel
+     * figure. Firmware: LoraHopPower.StartsAtTheMostEachHoppingRegionAllows.
+     */
+    @Test
+    fun startPower_followsTheLinkMode() {
+        for (id in listOf("US", "CA", "BR", "TW")) {
+            assertEquals(-4, LoraRegion.startDbm(profile(id), hopping = false), id)
+            assertEquals(22, LoraRegion.startDbm(profile(id), hopping = true), id)
+        }
+        assertEquals(10, LoraRegion.startDbm(profile("HK"), hopping = false))
+        assertEquals(22, LoraRegion.startDbm(profile("HK"), hopping = true))
+        assertEquals(-9, LoraRegion.startDbm(profile("MX"), hopping = false), "this radio's lowest setting")
+        assertEquals(22, LoraRegion.startDbm(profile("CL"), hopping = true), "no hopping profile: the fixed figure")
+        for (p in LoraRegionTable.profiles.filter { it.hopBands.isNotEmpty() }) {
+            assertEquals(minOf(p.hopLimitDbm, LoraRegionTable.MODULE_MAX_DBM), LoraRegion.startDbm(p, hopping = true), p.id)
+        }
+    }
+
+    /** The control shows the power of the link mode on screen; firmware without the hopping power hops at "lpw". */
+    @Test
+    fun reportedPower_followsTheLinkMode() {
+        assertEquals(22, LoraRegion.reportedPowerDbm(-4, 22, hopping = true))
+        assertEquals(-4, LoraRegion.reportedPowerDbm(-4, 22, hopping = false))
+        assertEquals(12, LoraRegion.reportedPowerDbm(12, null, hopping = true))
+        assertNull(LoraRegion.reportedPowerDbm(null, null, hopping = true))
+    }
+
     // ── Words ───────────────────────────────────────────────────────────
 
     @Test
@@ -291,6 +320,46 @@ class LoraRegionTest {
         assertEquals(LoraRegionText.PAD_RATE_NO_LIMIT, LoraRegionText.padRateNote(true, 0, 0))
     }
 
+    @Test
+    fun text_power() {
+        assertEquals(
+            "Rockets and the base station hop at 22 dBm, this radio’s maximum, from every power-on (the United States hopping limit is 30 dBm).",
+            LoraRegionText.powerStart("United States", hopping = true, startDbm = 22, limitDbm = 30),
+        )
+        assertEquals(
+            "Rockets and the base station hop at 22 dBm, the Argentina hopping limit, from every power-on.",
+            LoraRegionText.powerStart("Argentina", hopping = true, startDbm = 22, limitDbm = 22),
+        )
+        assertEquals(
+            "Every power-on starts at -4 dBm, the United States one-channel limit.",
+            LoraRegionText.powerStart("United States", hopping = false, startDbm = -4, limitDbm = -4),
+        )
+        assertEquals(
+            "Every power-on starts at -9 dBm, this radio’s lowest setting.",
+            LoraRegionText.powerStart("Mexico", hopping = false, startDbm = -9, limitDbm = -52),
+        )
+        assertEquals(
+            "Every power-on starts at 22 dBm, this radio’s maximum (the Australia one-channel limit is 27 dBm).",
+            LoraRegionText.powerStart("Australia", hopping = false, startDbm = 22, limitDbm = 27),
+        )
+        assertEquals(
+            "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under -4 dBm.",
+            LoraRegionText.powerHopping(-4),
+        )
+        assertEquals(
+            "A change goes to the base station and every rocket it hears, and lasts until each powers off or the region changes.",
+            LoraRegionText.POWER_HOP_CHANGE,
+        )
+        assertEquals(
+            "Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.",
+            LoraRegionText.POWER_FIXED,
+        )
+        assertEquals(
+            "Update this base station’s firmware to change power while hopping.",
+            LoraRegionText.POWER_HOPPING_NEEDS_UPDATE,
+        )
+    }
+
     /** The feature reports figures and how to stay within them; it makes no regulatory claims. */
     @Test
     fun text_makesNoComplianceClaims() {
@@ -301,6 +370,12 @@ class LoraRegionTest {
             add(LoraRegionText.scanBandNote("250", "X")); add(LoraRegionText.scanNoChoice("X", 869.4, 869.65))
             add(LoraRegionText.PAD_RATE_LABEL); add(LoraRegionText.PAD_RATE_NO_LIMIT)
             add(LoraRegionText.padRateAutomatic("X", 100)); add(LoraRegionText.padRateFull("X", 100))
+            for ((hop, start, limit) in listOf(
+                Triple(true, 22, 30), Triple(true, 22, 22), Triple(true, -9, -52),
+                Triple(false, -4, -4), Triple(false, 22, 27), Triple(false, -9, -52),
+            )) add(LoraRegionText.powerStart("X", hop, start, limit))
+            add(LoraRegionText.powerHopping(-4)); add(LoraRegionText.POWER_HOP_CHANGE)
+            add(LoraRegionText.POWER_FIXED); add(LoraRegionText.POWER_HOPPING_NEEDS_UPDATE)
         }
         val banned = listOf("legal", "compliant", "compliance", "certified", "fcc", "regulat", "permitted", "law")
         for (s in all) for (w in banned) assertFalse(s.lowercase().contains(w), "\"$w\" in: $s")

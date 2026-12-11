@@ -169,6 +169,22 @@ enum LoraRegion {
         return pickDbm > limitDbm
     }
 
+    /// The power a link mode starts at on every power-on: the region's limit
+    /// for that mode, within this radio's range (firmware
+    /// loraRegionDefaultTxDbm). A region with no hopping profile uses its
+    /// fixed figure either way.
+    static func startDbm(_ p: LoraRegionProfile, hopping: Bool) -> Int {
+        (hopping && !p.hopBands.isEmpty) ? p.hopDefaultDbm : p.fixedDefaultDbm
+    }
+
+    /// The power a board reports for the link mode on screen (decided
+    /// 2026-12-11): hopping, its hopping power ("lhp", cmd 18); Fixed Channel,
+    /// "lpw" (cmd 10). Firmware from before the hopping power reports no
+    /// "lhp" and hops at "lpw".
+    static func reportedPowerDbm(txPowerDbm: Int?, hopTxPowerDbm: Int?, hopping: Bool) -> Int? {
+        hopping ? (hopTxPowerDbm ?? txPowerDbm) : txPowerDbm
+    }
+
     /// The lowest and highest edge of a region's fixed bands, for "scan here".
     static func fixedSpan(_ p: LoraRegionProfile) -> (lo: Double, hi: Double)? {
         guard let lo = p.fixedBands.map(\.loMHz).min(),
@@ -246,6 +262,48 @@ enum LoraRegionText {
         let lead = "This is above the \(regionName) limit of \(limitDbm) dBm. Lower the power to \(limitDbm) dBm or less"
         return hopHelps ? lead + ", or switch Link Mode to Frequency Hopping." : lead + "."
     }
+
+    // Transmit power (decided 2026-12-11: the boards run at the most the
+    // region allows for the link mode; the user may set more, and the app
+    // warns).
+
+    /// Where the power starts for the link mode on screen. `startDbm` is
+    /// `LoraRegion.startDbm`, `limitDbm` the region's limit for that mode.
+    static func powerStart(regionName: String, hopping: Bool, startDbm: Int, limitDbm: Int) -> String {
+        if hopping {
+            if startDbm < limitDbm {
+                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s maximum, from every power-on (the \(regionName) hopping limit is \(limitDbm) dBm)."
+            }
+            if startDbm > limitDbm {
+                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s lowest setting, from every power-on."
+            }
+            return "Rockets and the base station hop at \(startDbm) dBm, the \(regionName) hopping limit, from every power-on."
+        }
+        if startDbm < limitDbm {
+            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s maximum (the \(regionName) one-channel limit is \(limitDbm) dBm)."
+        }
+        if startDbm > limitDbm {
+            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s lowest setting."
+        }
+        return "Every power-on starts at \(startDbm) dBm, the \(regionName) one-channel limit."
+    }
+
+    /// Hopping: the cap on everything sent on one channel (the region's
+    /// one-channel start, `startDbm(p, hopping: false)`; firmware
+    /// loraFrameTxDbm and the rendezvous visits).
+    static func powerHopping(oneChannelDbm: Int) -> String {
+        "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under \(oneChannelDbm) dBm."
+    }
+
+    /// Hopping: where a change goes (BS cmd 18: the base station and every
+    /// rocket it hears, RAM only, cleared by a region change).
+    static let powerHopChange = "A change goes to the base station and every rocket it hears, and lasts until each powers off or the region changes."
+
+    /// Fixed Channel: cmd 10, the base station's transaction.
+    static let powerFixed = "Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached."
+
+    /// Hopping, on base station firmware that reports no hopping power.
+    static let powerHoppingNeedsUpdate = "Update this base station\u{2019}s firmware to change power while hopping."
 
     // The pad telemetry rate (cmd 87, "lrp"), rocket only.
     static let padRateLabel = "Full rate on the pad"

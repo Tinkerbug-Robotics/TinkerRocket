@@ -330,8 +330,17 @@ struct RocketConfig {
     var loraRegionFix: UInt8? = nil
     /// "lrl": the region's power limit, conducted dBm, for the link mode in use.
     var loraPowerLimitDbm: Int? = nil
-    /// "lra": the set power is above `loraPowerLimitDbm`.
+    /// "lra": the power of the link mode in use (`loraHopTxPower` while
+    /// hopping, `loraTxPower` on Fixed Channel) is above `loraPowerLimitDbm`.
     var loraPowerAboveLimit: Bool? = nil
+    /// "lhp": the hopping power, conducted dBm (cmd 18): the region's maximum
+    /// while hopping, within this radio's range, or the user's pick until the
+    /// board powers off. A base station sends it in "config", a rocket in
+    /// "config_region". nil = firmware from before 2026-12-11, which hops at
+    /// `loraTxPower` and keeps power locked while hopping.
+    var loraHopTxPower: Int? = nil
+    /// "lhpa": true = `loraHopTxPower` is the region's maximum, false = a pick.
+    var loraHopTxAuto: Bool? = nil
     /// "lrd": airtime limit, permille of each hour (0 = none).
     var loraDutyPermille: Int? = nil
     /// "lru": airtime used in the last hour, ms (only when "lrd" > 0).

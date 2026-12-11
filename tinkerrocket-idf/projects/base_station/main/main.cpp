@@ -145,6 +145,12 @@ static uint8_t lora_sf         = config::LORA_SF;
 static float   lora_bw_khz    = config::LORA_BW_KHZ;
 static uint8_t lora_cr         = config::LORA_CR;
 static int8_t  lora_tx_power   = config::LORA_TX_POWER_DBM;
+// The hopping power the user picked (BLE cmd 18), while bs_hop_tx_picked;
+// else the region's maximum (bsHopTxDbmNow).  RAM only: a power-on or a change
+// of region starts again at the maximum.  lora_tx_power is the Fixed Channel
+// power.
+static int8_t  bs_hop_tx_pick   = 0;
+static bool    bs_hop_tx_picked = false;
 
 // Stats tracking
 static uint32_t last_stats_ms = 0;
@@ -1150,6 +1156,7 @@ static void bsRegionApplyEffective(const char* why)
     if (old == g_lora_active_region) return;
     ESP_LOGW(TAG, "[REGION] %s -> %s (%s)", bsRegionName(old),
              bsRegionName(g_lora_active_region), why);
+    bs_hop_tx_picked = false;   // a new region starts at its own maximum
     bs_region_move_owed = true;
     sendCurrentConfig();
 }
@@ -1336,6 +1343,22 @@ static bool hopFollowEnabled()
     return !lora_hop_disabled && currentHopDwell() > 0;
 }
 
+// The hopping power in force: the user's pick (cmd 18) or the region's maximum.
+static int8_t bsHopTxDbmNow()
+{
+    return loraHopTxDbm(loraActiveRegion(), bs_hop_tx_picked, bs_hop_tx_pick);
+}
+
+// The power for one uplink (loraFrameTxDbm, decided 2026-12-11): Fixed
+// Channel, lora_tx_power; hopping, the hopping power on a rocket's hop channel
+// and on lora_freq_mhz the hopping power but never above the region's
+// one-channel default.
+static int8_t bsUplinkTxDbm(bool on_hop_channel)
+{
+    return loraFrameTxDbm(loraActiveRegion(), hopFollowEnabled(), on_hop_channel,
+                          lora_tx_power, bsHopTxDbmNow());
+}
+
 // Followed rockets: every tracked one when three FAST frames fit the slots;
 // at a slower modulation (SF9 and up at BW250) only the focused one (#390),
 // since their frames cannot be kept apart.
@@ -1381,6 +1404,8 @@ static bool hopRadioOnHopChannel()
 
 // The hop scheduler may move the radio (defined with serviceHopRx).
 static bool hopRadioOurs();
+// The radio is on the session link, where the power rule applies (ditto).
+static bool bsRadioOnSessionLink();
 
 /// Uplink target for rocket-directed commands: the focused rocket, or
 /// broadcast while nothing has been heard yet (pre-#390 behaviour).
@@ -3188,6 +3213,7 @@ static void sendCurrentConfig()
              ",\"pmn\":%.1f,\"pmx\":%.1f"
              ",\"sen\":%s"
              ",\"lf\":%.3f,\"lsf\":%u,\"lbw\":%.0f,\"lcr\":%u,\"lpw\":%d"
+             ",\"lhp\":%d,\"lhpa\":%s"
              ",\"lhd\":%s,\"lhdw\":%u,\"lts\":%s",
              (int)cfg_servo_bias1, (int)cfg_servo_hz,
              (int)cfg_servo_min, (int)cfg_servo_max,
@@ -3196,6 +3222,10 @@ static void sendCurrentConfig()
              cfg_servo_enabled ? "true" : "false",
              (double)lora_freq_mhz, (unsigned)lora_sf,
              (double)lora_bw_khz, (unsigned)lora_cr, (int)lora_tx_power,
+             // The hopping power (cmd 18) and whether it is the region's
+             // maximum (true) or the user's pick; lpw stays the Fixed Channel
+             // power, which cmd 10 sets.
+             (int)bsHopTxDbmNow(), bs_hop_tx_picked ? "false" : "true",
              // The link mode in force, not the stored pick: hopping is the
              // default (2026-12-10) and also stored in regions that cannot
              // hop, where the link stays on one channel and reads Fixed.
@@ -3218,11 +3248,15 @@ static void sendCurrentConfig()
         if (m > 0) n += m;
         if (rp != nullptr && n > 0 && (size_t)n < sizeof(buf))
         {
+            // The limit and the power of the link mode in force: hopping, the
+            // hopping power (lhp); Fixed Channel, lora_tx_power (lpw).
             const bool hopping = hopFollowEnabled();
             m = snprintf(buf + n, sizeof(buf) - (size_t)n,
                          ",\"lrl\":%d,\"lra\":%s,\"lrd\":%u",
                          (int)loraRegionLimitDbm(rp, hopping),
-                         loraRegionTxAboveLimit(rp, hopping, lora_tx_power) ? "true" : "false",
+                         loraRegionTxAboveLimit(rp, hopping,
+                                                hopping ? bsHopTxDbmNow() : lora_tx_power)
+                             ? "true" : "false",
                          (unsigned)rp->duty_permille);
             if (m > 0) n += m;
             if (rp->duty_permille > 0 && n > 0 && (size_t)n < sizeof(buf))
@@ -3642,6 +3676,27 @@ static void serviceUplink()
     {
         uplink_gap_budget.pause();
         return;   // mid-TX: retry next pass
+    }
+
+    // ...at the power for that channel (bsUplinkTxDbm): the hopping power on a
+    // rocket's hop channel, the one-channel power on lora_freq_mhz.  Only on
+    // the session link: a recovery hunt, a region sweep or a reconfigure's
+    // verify carries its own modulation and power.  The receive scheduler's
+    // retunes move the frequency only, so the radio keeps this power until an
+    // uplink on the other kind of channel.
+    if (bsRadioOnSessionLink())
+    {
+        const int8_t want = bsUplinkTxDbm(plan.hop);
+        if (want != lora_comms.requestedTxPowerDbm())
+        {
+            if (!lora_comms.reconfigure(lora_comms.currentFrequencyMHz(), lora_sf, lora_bw_khz,
+                                        lora_cr, want, /*wait_for_tx=*/false))
+            {
+                uplink_gap_budget.pause();
+                return;   // busy or a radio error: retry next pass
+            }
+            (void)lora_comms.startReceive();   // as every other reconfigure: RX until the send
+        }
     }
 
     if (lora_comms.send(tx->buf, tx->len))
@@ -6350,6 +6405,21 @@ static bool hopRadioOurs()
            lora_comms.currentSpreadingFactor() == lora_sf;
 }
 
+// The radio is on the session link (lora_freq_mhz or a rocket's hop channel,
+// at the session modulation), so an uplink's power follows the power rule
+// (bsUplinkTxDbm).  Not while a recovery hunt, a region sweep or move, a
+// noise scan, or a reconfigure's verify or rollback holds the radio: those set
+// their own modulation and power.  A reconfigure's relay goes out on the OLD
+// session channel, so it does follow the rule.
+static bool bsRadioOnSessionLink()
+{
+    return scan_passes_remaining_ == 0 &&
+           recovery_state == RecoveryState::IDLE &&
+           (lora_txn_state == LoRaTxnState::IDLE || lora_txn_state == LoRaTxnState::RELAYING) &&
+           !bs_region_sweeping && !bs_region_move_owed &&
+           lora_comms.currentSpreadingFactor() == lora_sf;
+}
+
 // hop_active_ and the hop-session diagnostics (#105): a session runs while
 // some followed rocket is on its hop schedule and was heard within
 // HOP_SILENCE_FALLBACK_MS. It ends in silence (a hopping rocket went quiet)
@@ -7579,6 +7649,40 @@ static void loop_bs()
                          lora_hop_disabled ? "DISABLED (fixed freq)" : "ENABLED");
                 sendCurrentConfig();
             }
+        }
+    }
+    else if (ble_cmd == LORA_CMD_SET_HOP_TX_POWER)
+    {
+        // The hopping power the user picked: [dbm:i8] (decided 2026-12-11:
+        // both ends hop at the most the region allows; the user may pick
+        // another power, above the limit too, and the apps warn). This base
+        // station takes it and relays it to every rocket it hears. No
+        // transaction: power does not move the channel, so both ends keep
+        // hearing each other, and it works while hopping, unlike cmd 10.
+        // Refused while a rocket flies, like cmd 17, so a pick for the pad
+        // cannot change an airborne rocket. RAM only on both ends.
+        const uint8_t* payload = ble_app.getCommandPayload();
+        const size_t payload_len = ble_app.getCommandPayloadLength();
+        if (payload_len >= 1)
+        {
+            if (freqLockedForFlight())
+            {
+                ESP_LOGW(TAG, "[BLE] Hopping power REFUSED: a rocket is in flight");
+            }
+            else
+            {
+                const int8_t pick = loraTxPickClamp((int8_t)payload[0]);
+                bs_hop_tx_pick   = pick;
+                bs_hop_tx_picked = true;
+                const uint8_t relay = (uint8_t)pick;
+                buildUplinkPacket(LORA_CMD_SET_HOP_TX_POWER, &relay, 1);
+                ESP_LOGI(TAG, "[BLE->UPLINK] Hopping power: %d dBm (%s); one channel %d dBm",
+                         (int)pick,
+                         loraRegionTxAboveLimit(loraActiveRegion(), true, pick)
+                             ? "above the region's limit" : "within the region's limit",
+                         (int)bsUplinkTxDbm(false));
+            }
+            sendCurrentConfig();   // the app's stepper snaps to what is in force
         }
     }
     else if (ble_cmd == BLE_BS_CMD_CONFIG_READBACK)

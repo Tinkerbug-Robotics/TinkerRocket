@@ -1313,6 +1313,46 @@ class DeviceSessionTest {
         assertEquals(915.0f, h.session.rocketConfig.value?.loraFreqMHz)
     }
 
+    // ── Hopping power (cmd 18, decided 2026-12-11) ──────────────────────
+
+    @Test
+    fun autoApplyHopTxPower_sendsCmd18_andTheReadbackShowsThePick() = runTest {
+        // iOS LoraRegionTests.testHopPowerSendsCmd18.
+        val h = liveBaseStation()
+        fun hopFrames() = h.fw.commandFrames.filter { (it[0].toInt() and 0xFF) == BleCommandId.HOP_TX_POWER_BS }
+        // Firmware without the hopping power: refused, nothing sent.
+        assertFalse(h.session.autoApplyHopTxPower(18))
+        runCurrent()
+        assertTrue(hopFrames().isEmpty())
+
+        h.fw.configJson = FakeFirmware.DEFAULT_CONFIG_JSON.removeSuffix("}") + ""","lhp":22,"lhpa":true}"""
+        h.fw.emitTelemetryJson(h.fw.configJson!!)
+        runCurrent()
+        assertEquals(22, h.session.rocketConfig.value?.loraHopTxPower)
+        assertEquals(true, h.session.rocketConfig.value?.loraHopTxAuto)
+
+        assertTrue(h.session.autoApplyHopTxPower(-9))
+        runCurrent()
+        assertEquals(listOf(listOf(18, 0xF7)), hopFrames().map { f -> f.map { it.toInt() and 0xFF } })
+        assertContentEquals(Commands.loraHopTxPower(-9), hopFrames().single())
+        assertEquals(-9, h.session.rocketConfig.value?.loraHopTxPower, "the base station's readback")
+        assertEquals(false, h.session.rocketConfig.value?.loraHopTxAuto)
+        assertEquals(17, h.session.rocketConfig.value?.loraTxPower, "the Fixed Channel power is untouched")
+    }
+
+    @Test
+    fun autoApplyHopTxPower_refusesWhenNoRocketWasHeard() = runTest {
+        val h = liveBaseStation()
+        h.fw.configJson = FakeFirmware.DEFAULT_CONFIG_JSON.removeSuffix("}") + ""","lhp":22,"lhpa":true}"""
+        h.fw.emitTelemetryJson(h.fw.configJson!!)
+        advanceTimeBy(LoraAutoApply.MAX_BEACON_AGE_MS + 1)
+        runCurrent()
+        assertEquals(LoraApplyRefusal.NO_ROCKET_PRESENT, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyHopTxPower(18))
+        runCurrent()
+        assertTrue(h.fw.commandFrames.none { (it[0].toInt() and 0xFF) == BleCommandId.HOP_TX_POWER_BS })
+    }
+
     @Test
     fun autoApplyFrequency_refusesAChannelThatLeavesTheBand() = runTest {
         // The screen never offers these, but the base station does not

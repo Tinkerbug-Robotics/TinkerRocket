@@ -102,6 +102,7 @@ bool UartModemBackend::begin(const Config& cfg, float freq_mhz, uint8_t sf,
     cfg_bw_khz_ = bw_khz;
     cfg_cr_ = cr;
     cfg_tx_power_ = tx_power;
+    asked_tx_power_ = tx_power;
 
     // #1163: through railUp() like every other rail change, so runRailStep()
     // is the ONLY writer of act_pin in this file and a future reader cannot
@@ -345,6 +346,7 @@ bool UartModemBackend::pushConfig(float freq_mhz, uint8_t sf, float bw_khz,
             cfg_bw_khz_ = bw_khz;
             cfg_cr_ = cr;
             cfg_tx_power_ = d.tx_power_dbm;
+            asked_tx_power_ = tx_power;   // before the cap: what the host wants
             // Any successful push satisfies a pending post-BOOT re-push —
             // e.g. a host-driven reconfigure() racing the BOOT handler.
             config_repush_pending_ = false;
@@ -828,7 +830,7 @@ void UartModemBackend::service()
         // length of any single wait: a modem mid radio-begin (>=100 ms of fixed
         // resets) simply acks a later attempt.
         if (pushConfig(cfg_freq_mhz_, cfg_sf_, cfg_bw_khz_, cfg_cr_,
-                       cfg_tx_power_, /*start_rx=*/true,
+                       asked_tx_power_, /*start_rx=*/true,
                        /*ack_timeout_ms=*/80))
         {
             config_repush_pending_ = false;

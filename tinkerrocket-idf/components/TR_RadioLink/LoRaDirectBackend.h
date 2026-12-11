@@ -44,6 +44,7 @@ public:
         return true;
     }
     uint8_t currentSpreadingFactor() const override { return lora_.currentSpreadingFactor(); }
+    int8_t requestedTxPowerDbm() const override { return lora_.currentTxPowerDbm(); }
     bool isInRxMode() const override { return lora_.isInRxMode(); }
 
     void pollDio1() override { lora_.pollDio1(); }

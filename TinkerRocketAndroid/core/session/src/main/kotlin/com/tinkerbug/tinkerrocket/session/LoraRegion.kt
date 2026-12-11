@@ -183,6 +183,24 @@ public object LoraRegion {
         return pickDbm > limitDbm
     }
 
+    /**
+     * The power a link mode starts at on every power-on: the region's limit
+     * for that mode, within this radio's range (firmware
+     * loraRegionDefaultTxDbm). A region with no hopping profile uses its
+     * fixed figure either way. iOS `LoraRegion.startDbm`.
+     */
+    public fun startDbm(p: LoraRegionProfile, hopping: Boolean): Int =
+        if (hopping && p.hopBands.isNotEmpty()) p.hopDefaultDbm else p.fixedDefaultDbm
+
+    /**
+     * The power a board reports for the link mode on screen (decided
+     * 2026-12-11): hopping, its hopping power ("lhp", cmd 18); Fixed Channel,
+     * "lpw" (cmd 10). Firmware from before the hopping power reports no "lhp"
+     * and hops at "lpw".
+     */
+    public fun reportedPowerDbm(txPowerDbm: Int?, hopTxPowerDbm: Int?, hopping: Boolean): Int? =
+        if (hopping) hopTxPowerDbm ?: txPowerDbm else txPowerDbm
+
     /** The lowest and highest edge of a region's fixed bands, for "scan here". */
     public fun fixedSpan(p: LoraRegionProfile): Pair<Double, Double>? {
         val lo = p.fixedBands.minOfOrNull { it.loMHz } ?: return null
@@ -274,6 +292,56 @@ public object LoraRegionText {
         val lead = "This is above the $regionName limit of $limitDbm dBm. Lower the power to $limitDbm dBm or less"
         return if (hopHelps) "$lead, or switch Link Mode to Frequency Hopping." else "$lead."
     }
+
+    // Transmit power (decided 2026-12-11: the boards run at the most the
+    // region allows for the link mode; the user may set more, and the app
+    // warns). iOS `LoraRegionText`: the same words.
+
+    /**
+     * Where the power starts for the link mode on screen. [startDbm] is
+     * [LoraRegion.startDbm], [limitDbm] the region's limit for that mode.
+     */
+    public fun powerStart(regionName: String, hopping: Boolean, startDbm: Int, limitDbm: Int): String {
+        if (hopping) {
+            if (startDbm < limitDbm) {
+                return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s maximum, from every power-on (the $regionName hopping limit is $limitDbm dBm)."
+            }
+            if (startDbm > limitDbm) {
+                return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s lowest setting, from every power-on."
+            }
+            return "Rockets and the base station hop at $startDbm dBm, the $regionName hopping limit, from every power-on."
+        }
+        if (startDbm < limitDbm) {
+            return "Every power-on starts at $startDbm dBm, this radio\u2019s maximum (the $regionName one-channel limit is $limitDbm dBm)."
+        }
+        if (startDbm > limitDbm) {
+            return "Every power-on starts at $startDbm dBm, this radio\u2019s lowest setting."
+        }
+        return "Every power-on starts at $startDbm dBm, the $regionName one-channel limit."
+    }
+
+    /**
+     * Hopping: the cap on everything sent on one channel (the region's
+     * one-channel start, `startDbm(p, hopping = false)`; firmware
+     * loraFrameTxDbm and the rendezvous visits).
+     */
+    public fun powerHopping(oneChannelDbm: Int): String =
+        "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under $oneChannelDbm dBm."
+
+    /**
+     * Hopping: where a change goes (BS cmd 18: the base station and every
+     * rocket it hears, RAM only, cleared by a region change).
+     */
+    public const val POWER_HOP_CHANGE: String =
+        "A change goes to the base station and every rocket it hears, and lasts until each powers off or the region changes."
+
+    /** Fixed Channel: cmd 10, the base station's transaction. */
+    public const val POWER_FIXED: String =
+        "Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached."
+
+    /** Hopping, on base station firmware that reports no hopping power. */
+    public const val POWER_HOPPING_NEEDS_UPDATE: String =
+        "Update this base station\u2019s firmware to change power while hopping."
 
     // The pad telemetry rate (cmd 87, "lrp"), rocket only.
     public const val PAD_RATE_LABEL: String = "Full rate on the pad"

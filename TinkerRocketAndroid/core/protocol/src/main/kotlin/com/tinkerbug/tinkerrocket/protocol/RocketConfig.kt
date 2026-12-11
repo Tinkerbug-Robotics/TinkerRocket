@@ -246,7 +246,14 @@ public data class RocketConfig(
     val loraRegionOverride: Int? = null,        // "lro": 0 = Automatic
     val loraRegionFix: Int? = null,             // "lrf", rocket: latest good fix (0 not in table, 255 border)
     val loraPowerLimitDbm: Int? = null,         // "lrl": conducted dBm for the link mode in use
-    val loraPowerAboveLimit: Boolean? = null,   // "lra": set power above "lrl"
+    val loraPowerAboveLimit: Boolean? = null,   // "lra": the power of the link mode in use above "lrl"
+    // "lhp": the hopping power, conducted dBm (cmd 18): the region's maximum
+    // while hopping, or the user's pick until the board powers off. A base
+    // station sends it in "config", a rocket in "config_region". null =
+    // firmware from before 2026-12-11, which hops at "lpw" and locks power
+    // while hopping.
+    val loraHopTxPower: Int? = null,
+    val loraHopTxAuto: Boolean? = null,         // "lhpa": true = the region's maximum, false = a pick
     val loraDutyPermille: Int? = null,          // "lrd": airtime limit, permille of each hour
     val loraAirtimeUsedMs: Int? = null,         // "lru": airtime used in the last hour, ms
     val loraRocketRegion: Int? = null,          // "lrr", base station: what the latest rocket heard reports
@@ -507,6 +514,8 @@ public data class ConfigMessage(
     val lru: Long? = null,
     val lrr: Long? = null,
     val lrp: Boolean? = null,
+    val lhp: Long? = null,
+    val lhpa: Boolean? = null,
 ) {
     /**
      * Port of the iOS `"type":"config"` handler (BLEDevice.parseTelemetryData):
@@ -633,7 +642,7 @@ public data class ConfigMessage(
             // it (with them, a Mantis board's config frame would pass the BLE
             // notify limit). So a config frame without them keeps the region
             // the last config_region gave, as the pyro fields are kept.
-            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp)
+            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp, lhp, lhpa)
             if (region.carriesAny) region.applyTo(cfg) else ConfigRegionMessage.carry(previous, cfg)
         }
     }
@@ -693,6 +702,8 @@ public data class ConfigMessage(
             lru = JsonBridging.nsInt(json, "lru"),
             lrr = JsonBridging.nsInt(json, "lrr"),
             lrp = JsonBridging.nsBool(json, "lrp"),
+            lhp = JsonBridging.nsInt(json, "lhp"),
+            lhpa = JsonBridging.nsBool(json, "lhpa"),
         )
     }
 }
@@ -823,11 +834,14 @@ public data class ConfigRegionMessage(
     val lru: Long? = null,
     val lrr: Long? = null,
     val lrp: Boolean? = null,
+    val lhp: Long? = null,
+    val lhpa: Boolean? = null,
 ) {
     /** Whether the frame carries any region key at all. */
     public val carriesAny: Boolean
         get() = lrg != null || lrs != null || lro != null || lrf != null || lrl != null ||
-            lra != null || lrd != null || lru != null || lrr != null || lrp != null
+            lra != null || lrd != null || lru != null || lrr != null || lrp != null ||
+            lhp != null || lhpa != null
 
     public fun applyTo(previous: RocketConfig?): RocketConfig = (previous ?: RocketConfig()).copy(
         loraRegion = lrg.regionCode(),
@@ -840,6 +854,11 @@ public data class ConfigRegionMessage(
         loraAirtimeUsedMs = lru?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
         loraRocketRegion = lrr.regionCode(),
         loraPadFullRate = lrp,
+        // The hopping power rides with the region keys (a rocket's "config"
+        // frame is near the notify limit). Outside the int8 range reads as
+        // not reported.
+        loraHopTxPower = lhp?.takeIf { it in -128L..127L }?.toInt(),
+        loraHopTxAuto = lhpa,
     )
 
     private fun Long?.regionCode(): Int? = this?.takeIf { it in 0L..255L }?.toInt()
@@ -856,6 +875,8 @@ public data class ConfigRegionMessage(
             lru = JsonBridging.nsInt(json, "lru"),
             lrr = JsonBridging.nsInt(json, "lrr"),
             lrp = JsonBridging.nsBool(json, "lrp"),
+            lhp = JsonBridging.nsInt(json, "lhp"),
+            lhpa = JsonBridging.nsBool(json, "lhpa"),
         )
 
         /** [into] with [from]'s region fields (none when [from] is null). */
@@ -870,6 +891,8 @@ public data class ConfigRegionMessage(
             loraAirtimeUsedMs = from?.loraAirtimeUsedMs,
             loraRocketRegion = from?.loraRocketRegion,
             loraPadFullRate = from?.loraPadFullRate,
+            loraHopTxPower = from?.loraHopTxPower,
+            loraHopTxAuto = from?.loraHopTxAuto,
         )
     }
 }

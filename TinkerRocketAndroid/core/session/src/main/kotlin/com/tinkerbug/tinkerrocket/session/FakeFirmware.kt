@@ -501,6 +501,17 @@ public class FakeFirmware(
                 )
             }
 
+            // The base station takes the hopping power (RAM only), reports it
+            // as a pick, and sends its current config (sendCurrentConfig).
+            // Firmware without "lhp" does not know the command.
+            BleCommandId.HOP_TX_POWER_BS -> if (payload.isNotEmpty() && configJson?.contains("\"lhp\"") == true) {
+                val dbm = payload[0].toInt()
+                configJson = configJson
+                    ?.replace(Regex("\"lhp\":-?\\d+"), "\"lhp\":$dbm")
+                    ?.replace(Regex("\"lhpa\":(true|false)"), "\"lhpa\":false")
+                scope.launch { configWithSlots()?.let { emitTelemetryJson(it) } }
+            }
+
             // The base station saves it and sends its current config
             // (setTxSlotsEnabled + sendCurrentConfig).
             BleCommandId.SET_TX_SLOTS_BS -> if (txSlots != null && payload.isNotEmpty()) {

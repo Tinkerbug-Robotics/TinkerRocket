@@ -1655,9 +1655,10 @@ static inline void updateFreqLockFromState(RocketState s)
 //                     the fixed-channel power.  Like every hopping frame,
 //                     each names the schedule's channel one period on, so
 //                     any one of them tells the BS where the rocket will be.
-// hop_low_power_    = the radio is at the start-of-hopping power (below
-//                     lora_tx_power); the retune that leaves the
-//                     start-of-hopping frames restores it.
+// lora_hop_tx_pick_ = the hopping power the user picked (uplink cmd 18), while
+//                     lora_hop_tx_picked_; else the region's maximum
+//                     (hopTxDbmNow).  RAM only: a power-on or a change of
+//                     region starts again at the maximum.
 // hop_needs_retune_ = a retune is owed (e.g. just transitioned, or just
 //                     finished a TX and need to step to the next channel).
 //                     Honoured at the top of serviceLoRa as soon as the
@@ -1670,12 +1671,14 @@ static inline void updateFreqLockFromState(RocketState s)
 static bool    hop_active_        = false;
 static uint8_t hop_idx_           = 0;
 static LoraHopStepper hop_stepper_;      // counts on every frame attempt, hopping or not
-static bool    hop_low_power_     = false;
+static int8_t  lora_hop_tx_pick_   = 0;
+static bool    lora_hop_tx_picked_ = false;
 static bool    hop_needs_retune_  = false;
 // The network's hop order over the effective skip mask; defined below
 // network_id, which it is keyed by.
 static const LoraHopOrder* hopOrder();
 static inline int8_t hopTargetTxDbm();
+static inline int8_t loraOneChannelTxDbm();
 
 // #1147 item 2: true while the slow-rendezvous state machine has the radio
 // parked (on the rendezvous channel AND the rendezvous modulation).  Declared
@@ -1911,7 +1914,8 @@ static inline void updateHopFromState(RocketState s)
     if (want_active && !hop_active_)
     {
         // OFF → ON.  Start-of-hopping frames go out on lora_freq_mhz at the
-        // fixed-channel power, each announcing the schedule-entry channel,
+        // one-channel power (loraOneChannelTxDbm), each announcing the
+        // schedule-entry channel,
         // so the BS can catch ANY one of them and park where we'll arrive
         // (see hop_stepper_).
         hop_active_              = true;
@@ -1939,7 +1943,7 @@ static inline void updateHopFromState(RocketState s)
         if (hop_fallback_state == HopFallbackState::VISITING_RENDEZVOUS)
         {
             (void)lora_comms.reconfigure(lora_freq_mhz, lora_sf, lora_bw_khz,
-                                          lora_cr, lora_tx_power);
+                                          lora_cr, loraOneChannelTxDbm());
             (void)lora_comms.startReceive();
             lora_in_rx_mode = true;
             hop_fallback_state = HopFallbackState::NORMAL;
@@ -1954,41 +1958,50 @@ static inline void updateHopFromState(RocketState s)
         }
         hop_active_         = false;
         hop_stepper_.bootstrap_left = 0;
-        hop_needs_retune_   = true;   // also restores lora_tx_power after start frames
+        hop_needs_retune_   = true;   // lora_freq_mhz, at the one-channel power
         ESP_LOGI("OC", "[HOP] Inactive: returning to %.2f MHz", (double)lora_freq_mhz);
     }
 }
 
-// Frequency the radio should currently be tuned to, given the hop state.
-// Bootstrap packets, PAUSED_FOR_SCAN (#90), and inactive all stay on
-// lora_freq_mhz; the active steady state uses the channel table for the
-// current BW.
-static inline float hopTargetFreqMHz()
+// The radio belongs on a hop channel: hopping, past the start-of-hopping
+// frames, and not paused or visiting.  Bootstrap packets, PAUSED_FOR_SCAN
+// (#90), and inactive all stay on lora_freq_mhz; the active steady state uses
+// the channel table for the current BW.
+static inline bool hopOnHopChannel()
 {
-    if (hop_active_ && !loraHopStepperInBootstrap(&hop_stepper_) &&
-        hop_fallback_state == HopFallbackState::NORMAL)
-    {
-        const float f = loraChannelMHz(lora_bw_khz, hop_idx_);
-        if (f > 0.0f) return f;
-        // Channel table empty (BW invalid) — fall through to static.
-    }
-    return lora_freq_mhz;
+    return hop_active_ && !loraHopStepperInBootstrap(&hop_stepper_) &&
+           hop_fallback_state == HopFallbackState::NORMAL &&
+           loraChannelMHz(lora_bw_khz, hop_idx_) > 0.0f;   // empty table (BW invalid): static
 }
 
-// Transmit power for the hop state.  Start-of-hopping frames are fixed-channel
-// transmissions, so they go out at the fixed-channel power: the region's
-// fixed-channel default (its limit, clamped to the module), or lora_tx_power
-// if that is lower (decided 2026-12-10: "on the rendezvous, at its limit").
-// Everything else keeps lora_tx_power.
+// Frequency the radio should currently be tuned to, given the hop state.
+static inline float hopTargetFreqMHz()
+{
+    return hopOnHopChannel() ? loraChannelMHz(lora_bw_khz, hop_idx_) : lora_freq_mhz;
+}
+
+// The hopping power in force: the user's pick (cmd 18) or the region's maximum.
+static inline int8_t hopTxDbmNow()
+{
+    return loraHopTxDbm(loraActiveRegion(), lora_hop_tx_picked_, lora_hop_tx_pick_);
+}
+
+// The power for a frame on one channel (lora_freq_mhz) in the link mode in
+// force: Fixed Channel, lora_tx_power; Hopping, the hopping power but never
+// above the region's one-channel default (loraFrameTxDbm, decided 2026-12-11).
+static inline int8_t loraOneChannelTxDbm()
+{
+    return loraFrameTxDbm(loraActiveRegion(), hopModeEffective(), /*on_hop_channel=*/false,
+                          lora_tx_power, hopTxDbmNow());
+}
+
+// Transmit power for the hop state: the hopping power on a hop channel, the
+// one-channel power on lora_freq_mhz (the start-of-hopping frames, READY, a
+// scan pause, hopping off).
 static inline int8_t hopTargetTxDbm()
 {
-    if (hop_active_ && loraHopStepperInBootstrap(&hop_stepper_) &&
-        hop_fallback_state == HopFallbackState::NORMAL)
-    {
-        const int8_t fixed = loraRendezvousTxDbm();
-        return (lora_tx_power < fixed) ? lora_tx_power : fixed;
-    }
-    return lora_tx_power;
+    return loraFrameTxDbm(loraActiveRegion(), hopModeEffective(), hopOnHopChannel(),
+                          lora_tx_power, hopTxDbmNow());
 }
 
 // ==========================================================================
@@ -8056,16 +8069,17 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     return true;
 }
 
-// Put the radio on the hop state's channel and power.  A power change (into
-// or out of the start-of-hopping frames) needs the full reconfigure; a channel
-// change alone is the lightweight per-frame retune.  False = not done (mid-TX
-// or a radio error): the caller keeps the retune owed.
+// Put the radio on the hop state's channel and power.  A power change (onto or
+// off a hop channel, a new hopping power, a new link mode) needs the full
+// reconfigure, which sets channel and power together; a channel change alone
+// is the lightweight per-frame retune.  False = not done (mid-TX or a radio
+// error): the caller keeps the retune owed, and the radio keeps a channel and
+// power that belong together (reconfigure sets the power last and rolls back).
 static bool hopApplyRetune()
 {
-    const float  f   = hopTargetFreqMHz();
-    const int8_t p   = hopTargetTxDbm();
-    const bool   low = (p != lora_tx_power);
-    if (low != hop_low_power_)
+    const float  f = hopTargetFreqMHz();
+    const int8_t p = hopTargetTxDbm();
+    if (p != lora_comms.requestedTxPowerDbm())
     {
         if (!lora_comms.reconfigure(f, lora_sf, lora_bw_khz, lora_cr, p,
                                     /*wait_for_tx=*/false))
@@ -8074,7 +8088,6 @@ static bool hopApplyRetune()
         }
         (void)lora_comms.startReceive();
         lora_in_rx_mode = true;
-        hop_low_power_ = low;
         return true;
     }
     return lora_comms.hopToFrequencyMHz(f);
@@ -8798,9 +8811,19 @@ static void sendLoraRegionReadback()
         }
         if (rp != nullptr)
         {
+            // The limit and the power of the link mode in force: hopping, the
+            // hopping power (lhp); Fixed Channel, lora_tx_power (lpw).
             const bool hopping = hopModeEffective();
             j += ",\"lrl\":"; j += itos(loraRegionLimitDbm(rp, hopping));
-            j += ",\"lra\":"; j += loraRegionTxAboveLimit(rp, hopping, lora_tx_power) ? "true" : "false";
+            j += ",\"lra\":"; j += loraRegionTxAboveLimit(rp, hopping,
+                                                         hopping ? hopTxDbmNow() : lora_tx_power)
+                                     ? "true" : "false";
+            // The hopping power (cmd 18) and whether it is the region's
+            // maximum (true) or the user's pick; lpw stays the Fixed Channel
+            // power. Here, not in the main frame, which is near the notify
+            // limit.
+            j += ",\"lhp\":"; j += itos(hopTxDbmNow());
+            j += ",\"lhpa\":"; j += lora_hop_tx_picked_ ? "false" : "true";
             j += ",\"lrd\":"; j += itos(rp->duty_permille);
             if (rp->duty_permille > 0)
             {
@@ -9277,10 +9300,10 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
     loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
                         lora_cr, lora_tx_power);
 
-    // The caller put the radio on this config at lora_tx_power: if start-of-
-    // hopping frames are still due, the next retune lowers it again.
-    hop_low_power_ = false;
-    if (hop_active_) hop_needs_retune_ = true;
+    // The caller put the radio on this config at tx_power; the hop state
+    // (hopping, or the power rule for the link mode in force) may want another
+    // channel or power, which the next retune applies.
+    hop_needs_retune_ = true;
 
     // A new modulation changes every frame's airtime: the slots the
     // base station laid out no longer hold until it re-measures.
@@ -9644,6 +9667,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
             prefs.begin("lora", false);
             prefs.putUChar("hopdis", lora_hop_disabled ? 1 : 0);
             prefs.end();
+            // The other link mode has its own power (loraFrameTxDbm): the
+            // next retune puts the radio at it.
+            hop_needs_retune_ = true;
             if (!lora_hop_disabled)
             {
                 // #150 bench finding: don't activate while the BS is
@@ -9670,6 +9696,38 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
             ESP_LOGI("LORA", "UPLINK Hop disable: already %s",
                      lora_hop_disabled ? "DISABLED" : "ENABLED");
         }
+    }
+    else if (cmd == LORA_CMD_SET_HOP_TX_POWER && payload_len >= 1)
+    {
+        // The hopping power the user picked, relayed by the base station to
+        // every rocket it hears (decided 2026-12-11: the board hops at the
+        // most the region allows; the user may pick another power, above the
+        // limit too, and the apps warn).  No transaction: power does not move
+        // the channel, so both ends keep hearing each other.  Allowed while
+        // hopping, which is when it matters; refused in flight like cmd 10
+        // and cmd 17, so a pick for a rocket on the pad cannot change one in
+        // the air.  RAM only: the next power-on or region starts again at
+        // the region's maximum.
+        if (freq_locked_for_flight || latest_rocket_state == INFLIGHT)
+        {
+            ESP_LOGW("LORA", "UPLINK Hopping power REFUSED: in flight");
+            return;
+        }
+        const int8_t pick = loraTxPickClamp((int8_t)payload[0]);
+        if (lora_hop_tx_picked_ && pick == lora_hop_tx_pick_)
+        {
+            ESP_LOGI("LORA", "UPLINK Hopping power: already %d dBm", (int)pick);
+            return;   // the base station's retries of the same pick
+        }
+        lora_hop_tx_pick_   = pick;
+        lora_hop_tx_picked_ = true;
+        hop_needs_retune_   = true;   // the next idle moment applies it
+        ESP_LOGI("LORA", "UPLINK Hopping power: %d dBm (%s); one channel %d dBm",
+                 (int)pick,
+                 loraRegionTxAboveLimit(loraActiveRegion(), true, pick) ? "above the region's limit"
+                                                                        : "within the region's limit",
+                 (int)loraOneChannelTxDbm());
+        sendCurrentConfig();
     }
     else if (cmd == LORA_CMD_SET_REGION && payload_len >= 1)
     {
@@ -9863,8 +9921,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
             ESP_LOGW("LORA", "UPLINK Cmd 16: radio busy (mid-TX) — not reconfiguring; the base station retries");
             return;
         }
+        // One channel: the one-channel power, not the hopping power.
         if (!lora_comms.reconfigure(lora_freq_mhz, lora_sf, lora_bw_khz,
-                                     lora_cr, lora_tx_power,
+                                     lora_cr, loraOneChannelTxDbm(),
                                      /*wait_for_tx=*/false))
         {
             ESP_LOGE("LORA", "UPLINK Cmd 16: reconfigure to lora_freq_mhz failed");
@@ -10180,7 +10239,7 @@ static bool rendezvousHopToRendezvousMode()
 static bool rendezvousHopToSavedMode()
 {
     if (lora_comms.reconfigure(lora_freq_mhz, lora_sf, lora_bw_khz,
-                                lora_cr, lora_tx_power,
+                                lora_cr, loraOneChannelTxDbm(),
                                 /*wait_for_tx=*/false))
     {
         lora_comms.startReceive();
@@ -10263,6 +10322,8 @@ static void loraRegionApplyEffective(const char* why)
     lora_region_lbt_missing = !lora_comms.setListenBeforeTalk(p ? p->lbt_threshold_dbm : 0,
                                                               p ? p->lbt_sense_ms : 0);
     if (old == g_lora_active_region) return;
+    // A new region starts like a power-on there: at its own maximum.
+    lora_hop_tx_picked_ = false;
 
     ESP_LOGW("OC", "[REGION] %s -> %s (%s, %s)",
              old ? loraRegionId(old) : "none",
@@ -10388,7 +10449,6 @@ static void serviceLoraRegionMove()
     hop_fallback_state  = HopFallbackState::NORMAL;
     hop_pause_until_ms  = 0;
     hop_needs_retune_   = false;   // the radio is on lora_freq_mhz already
-    hop_low_power_      = false;   // ...at the new lora_tx_power
     rendezvous_state    = RocketRendezvousState::IDLE;
     loraCommitSessionConfig(loraRendezvousMHz(), loraRendezvousBwKHz(),
                             LORA_FACTORY_RENDEZVOUS_SF, LORA_FACTORY_RENDEZVOUS_CR,
@@ -10654,7 +10714,6 @@ static void serviceHopFallback()
             (void)lora_comms.startReceive();
             lora_in_rx_mode = true;
 
-            hop_low_power_    = (start_dbm != lora_tx_power);
             hop_idx_          = loraHopStepperNextChannel(&hop_stepper_, hopOrder());
             hop_needs_retune_ = false;  // already on lora_freq_mhz from reconfigure
             // Restart trigger reference so the next visit fires only
@@ -10678,8 +10737,8 @@ static void serviceHopFallback()
             if ((int32_t)(now - hop_pause_until_ms) < 0) return;
             loraHopStepperStart(&hop_stepper_);
             hop_idx_                 = loraHopStepperNextChannel(&hop_stepper_, hopOrder());
-            // Already on lora_freq_mhz; the retune applies the start-of-
-            // hopping power (cmd 16 left the radio at lora_tx_power).
+            // Already on lora_freq_mhz at the one-channel power (cmd 16), which
+            // the start-of-hopping frames use too; the retune checks it.
             hop_needs_retune_        = true;
             hop_active_entered_ms    = now;
             hop_session_uplink_count = 0;
@@ -12669,6 +12728,9 @@ static void initLoRaRadio()
     {
         ESP_LOGE("PWR", "LoRa init failed");
     }
+    // The radio starts at lora_tx_power; in the hop link mode the power rule
+    // (loraFrameTxDbm) may want another, which the first retune applies.
+    hop_needs_retune_ = true;
 }
 
 void initPeripherals(bool restore_boot = false)
