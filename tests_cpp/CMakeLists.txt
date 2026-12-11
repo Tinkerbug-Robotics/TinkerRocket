@@ -1066,6 +1066,17 @@ target_include_directories(test_bs_dup_detect PRIVATE
 target_link_libraries(test_bs_dup_detect GTest::gtest_main)
 gtest_discover_tests(test_bs_dup_detect)
 
+# ---------- test_bs_name_cache ----------
+# Host-side test for the names the base station keeps across restarts: a
+# hopping rocket sends no beacon (#150), so after a restart its last name comes
+# from NVS (hop bench 2026-12-11). bs_name_cache.h is pure.
+add_executable(test_bs_name_cache test_bs_name_cache.cpp)
+target_include_directories(test_bs_name_cache PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_name_cache GTest::gtest_main)
+gtest_discover_tests(test_bs_name_cache)
+
 # ---------- test_bs_collision_watch ----------
 # Host-side test for the base station's collision watchdog (three-rocket
 # support): a steady stream of CRC failures (two rockets on one grid point)

@@ -80,13 +80,23 @@ inline bool seqDirty(const State& s) { return seqAnomalyCount(s) >= kSeqAnomalie
 // duplicate flag needs a few beacons to rise, so wait for kSettleVotes clean,
 // agreeing beacons first (~4-6 s on the pad). A rocket in flight sends no
 // beacons; it may be adjusted on the strength of its clean seq stream.
+//
+// A hopping rocket sends none either (#150: not while its hop schedule runs),
+// so after a base station restart it never got the votes, and the slot grid
+// was never set again (hop bench 2026-12-11: "on base=N", err=? for both
+// rockets until they went back to READY). hopping: the rocket's latest frame
+// announced a hop channel. Then a full window of kSeqWindow frames (8 s at
+// 2 Hz) without one seq anomaly settles it too. Two rockets on one rid that
+// the base station hears both of interleave their seqs, and one backward step
+// keeps it unsettled for the next kSeqWindow frames.
 inline constexpr uint8_t kSettleVotes = 2;
 
-inline bool identitySettled(const State& s)
+inline bool identitySettled(const State& s, bool hopping = false)
 {
     if (s.flagged) return false;
     if (s.in_flight) return !seqDirty(s);
-    return s.votes >= kSettleVotes;
+    if (s.votes >= kSettleVotes) return true;
+    return hopping && s.seq_frames >= kSeqWindow && seqAnomalyCount(s) == 0;
 }
 
 namespace detail {

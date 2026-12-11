@@ -117,6 +117,26 @@ inline bool txDue(const State& s, uint32_t now_ms, uint32_t last_tx_ms, uint32_t
     return (int32_t)(now_ms - s.next_due_ms) >= 0;
 }
 
+// Hopping (hop bench 2026-12-11): a locked pass this late after its grid point
+// skips the point (advanceGrid, no frame) instead of sending.  A base station
+// follows a hopping rocket in a window around each grid point, so a frame this
+// late is cut off there anyway; and a first start-of-hopping frame that went
+// out late (the flight log's pre-create held the V9's LoRa service 405 ms) gave
+// the base station a phase off the rocket's grid, and its slot controller read
+// the frame as one 95 ms early.  Above loop jitter, and at most a quarter
+// period, so a frame that does go out late still reads as late.
+inline constexpr uint32_t kHopLateSkipMs = 100;
+
+// True when the caller should skip the grid point instead of sending (only
+// while hopping: on one channel a late frame is still heard).  Free-running
+// there is no grid point to be late for: the frame goes, and the phase moves.
+inline bool lateSkip(const State& s, uint32_t now_ms, uint32_t period_ms)
+{
+    if (!s.locked) return false;
+    const uint32_t limit = (period_ms / 4u < kHopLateSkipMs) ? period_ms / 4u : kHopLateSkipMs;
+    return (int32_t)(now_ms - s.next_due_ms) > (int32_t)limit;
+}
+
 // Called where the frame is committed (with last_lora_tx_ms = now), success or
 // not, so a failed attempt uses up its grid point the way it uses up the
 // period today.  The next frame goes on the first grid point after now.

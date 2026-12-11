@@ -8195,6 +8195,18 @@ static void serviceLoRa()
     {
         return;
     }
+    // Hopping on a grid: a pass far behind its grid point (a loop stall)
+    // skips the point rather than send a frame off the grid the base station
+    // listens on (lora_slot_follow::lateSkip).  The frame keeps its seq, and
+    // the hop position counts periods, so the next one lands where the base
+    // station expects it.
+    if (hop_active_ && lora_slot_follow::lateSkip(lora_slot, now_ms, period_ms))
+    {
+        ESP_LOGW("LORA", "[SLOT] pass %ld ms after its grid point: skipped it (hopping)",
+                 (long)(int32_t)(now_ms - lora_slot.next_due_ms));
+        lora_slot_follow::advanceGrid(lora_slot, now_ms, period_ms);
+        return;
+    }
 
     // #850: five FAST frames then one SLOW, so the slow set rides every 6th
     // transmission (3.0 s at LORA_TX_RATE_HZ = 2). Keyed off the SAME seq that
