@@ -20,7 +20,9 @@
 //      restart it: the out computer confirms at its first telemetry to the
 //      phone, the flight computer after 10 s of flight loop with its link to
 //      the out computer proven (#1123). A flight computer cut off before that
-//      boots its previous image next time;
+//      boots its previous image next time. Firmware that reports it
+//      ("fc_identity" "oc_ok" / "fc_ok", Phase 3) is waited for; older
+//      firmware gets a fixed wait;
 //    - holding every settings send while the two disagree (RocketUpdateStore
 //      and ActiveRocketSyncer.settingsHold);
 //    - checking at the end that both run the versions sent, and putting the
@@ -42,6 +44,10 @@ protocol RocketUpdateLink: OTALink {
     /// The flight computer can take an image now: its flight loop runs, or it
     /// waits in rescue mode. During setup_fc() nothing serves the relay.
     var flightComputerServesUpdates: Bool { get }
+    /// Whether each computer's running image has confirmed itself; nil when
+    /// its firmware does not say (BLEDevice).
+    var ocImageConfirmed: Bool? { get }
+    var fcImageConfirmed: Bool? { get }
     func sendPowerState(railOn: Bool)
 }
 
@@ -88,13 +94,18 @@ final class RocketUpdateSession: ObservableObject {
     /// healthy boot is about 25 s, the longest normal one about 50 s
     /// (fc-rescue-mode.md).
     static let flightComputerStartSeconds: TimeInterval = 90
-    /// How long a new flight computer image runs before the next step: its
+    /// Firmware that does not say whether its image has confirmed itself:
+    /// how long a new flight computer image runs before the next step. Its
     /// own rule is 10 s of flight loop with the link proven, so this is that
     /// plus margin for the link proof.
     static let flightComputerConfirmSeconds: TimeInterval = 20
-    /// The out computer confirms at its first telemetry to the phone; this is
-    /// margin after that telemetry has been seen.
+    /// The same for the out computer, which confirms at its first telemetry
+    /// to the phone: margin after that telemetry has been seen.
     static let outComputerConfirmSeconds: TimeInterval = 5
+    /// Firmware that says: how long each new image gets to confirm itself
+    /// before the run stops. About 1 s and 20 s are normal.
+    static let outComputerConfirmLimitSeconds: TimeInterval = 30
+    static let flightComputerConfirmLimitSeconds: TimeInterval = 60
     /// How long the out computer gets to send that first telemetry once it is
     /// back on the link.
     static let outComputerTelemetrySeconds: TimeInterval = 30
@@ -215,7 +226,7 @@ final class RocketUpdateSession: ObservableObject {
                 if computer == .flightComputer { try await startFlightComputer() }
                 phase = .flashing(computer, step: i + 1, of: steps.count)
                 try await flash(computer == .outComputer ? oc : fc, computer)
-                try await confirm(computer)
+                try await confirm(computer, version: target.version(of: computer))
             }
             // A downgrade ends on the out computer, whose restart turned the
             // flight computer off; its version is unknown until it runs again.
@@ -265,9 +276,7 @@ final class RocketUpdateSession: ObservableObject {
             case .verified:
                 return
             case .rollbackDetected(let version):
-                throw RunError(message: "The \(computer.name) went back to \(version): it did not "
-                    + "keep the new image. The rocket now runs a mix of firmware; finish the update "
-                    + "or flash the previous pair before flying.")
+                throw wentBack(computer, to: version)
             case .failed(let reason):
                 throw RunError(message: "Updating the \(computer.name) failed: \(reason)")
             default:
@@ -276,20 +285,57 @@ final class RocketUpdateSession: ObservableObject {
         }
     }
 
+    private func wentBack(_ computer: RocketComputer, to version: String) -> RunError {
+        RunError(message: "The \(computer.name) went back to \(version): it did not "
+            + "keep the new image. The rocket now runs a mix of firmware; finish the update "
+            + "or flash the previous pair before flying.")
+    }
+
     /// Wait while a new image confirms itself, so the next step does not
     /// restart its computer first.
-    private func confirm(_ computer: RocketComputer) async throws {
+    private func confirm(_ computer: RocketComputer, version: String) async throws {
         phase = .confirming(computer)
-        switch computer {
-        case .outComputer:
-            // Its confirmation is its first telemetry to the connected phone.
+        if computer == .outComputer {
+            // It confirms at its first telemetry to the connected phone.
             try await waitFor(Self.outComputerTelemetrySeconds,
                               orFail: "The out computer came back but sent no telemetry.") {
                 [weak self] in self?.link?.hasReceivedTelemetry == true
             }
-            try await sleep(Self.outComputerConfirmSeconds)
-        case .flightComputer:
-            try await sleep(Self.flightComputerConfirmSeconds)
+        }
+        let fallback = computer == .outComputer ? Self.outComputerConfirmSeconds
+                                                : Self.flightComputerConfirmSeconds
+        let limit = computer == .outComputer ? Self.outComputerConfirmLimitSeconds
+                                             : Self.flightComputerConfirmLimitSeconds
+        // The flight computer's "confirmed" counts only after a "not
+        // confirmed" seen here: a same-build flash is verified before the
+        // flight computer restarts, while the old image's "confirmed" may
+        // still be the latest word. The out computer sets it to "not
+        // confirmed" at ready_to_boot, and a new image starts that way, so
+        // it is always seen. The out computer's restart brings a new link
+        // with nothing carried over, so its first answer stands.
+        var sawUnconfirmed = computer == .outComputer
+        let start = Date()
+        while true {
+            try Task.checkCancellation()
+            let l = link
+            let flag = computer == .outComputer ? l?.ocImageConfirmed : l?.fcImageConfirmed
+            let running = (computer == .outComputer ? l?.firmwareVersion : l?.fcFirmwareVersion) ?? ""
+            if RocketUpdatePlan.isKnown(running), running != version {
+                throw wentBack(computer, to: running)
+            }
+            if flag == false { sawUnconfirmed = true }
+            if flag == true, sawUnconfirmed { return }
+            let waited = Date().timeIntervalSince(start) / timeScale
+            // Firmware that does not say: the fixed wait.
+            if flag == nil, waited >= fallback { return }
+            if waited >= limit {
+                throw RunError(message: "The \(computer.name) runs the new firmware but did not "
+                    + "confirm it within \(Int(limit)) s, so it goes back to its previous firmware "
+                    + "when it restarts. Turn the rocket off and on, then tap Finish update to send "
+                    + "it again. If this happens again, the new firmware does not work on this "
+                    + "rocket: flash the previous pair.")
+            }
+            try await sleep(Self.pollSeconds)
         }
     }
 

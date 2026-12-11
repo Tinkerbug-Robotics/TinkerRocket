@@ -830,6 +830,11 @@ public class DeviceSession(
                     fcBoardRev = msg.msg.fcBoardRev ?: cur.fcBoardRev,
                     ocBoardRev = msg.msg.ocBoardRev ?: cur.ocBoardRev,
                     fcGnss = if (gnss != null) gnss.ifEmpty { null } else cur.fcGnss,
+                    // Absent is "does not say", and replaces what an earlier
+                    // message said: the flight computer behind the relay may
+                    // have changed.
+                    ocImageConfirmed = msg.msg.ocImageConfirmed,
+                    fcImageConfirmed = msg.msg.fcImageConfirmed,
                 )
                 recordFlightComputerIdentity()
             }
@@ -2547,6 +2552,16 @@ public data class DeviceIdentity(
     val ocBoardRev: String? = null,
     /** The GNSS receiver the FC found ("u-blox", "mosaic-G5"); null for none, or not said. */
     val fcGnss: String? = null,
+    /**
+     * Whether each computer's running image has confirmed itself
+     * ("fc_identity" "oc_ok" / "fc_ok"): false while it would still go back to
+     * its previous image at a restart; null when its firmware does not say.
+     * The out computer sets the flight computer's back to false when it boots
+     * a relayed image. A rocket update waits for these
+     * (docs/plans/rocket-firmware-bundle.md, Phase 3).
+     */
+    val ocImageConfirmed: Boolean? = null,
+    val fcImageConfirmed: Boolean? = null,
 )
 
 /**

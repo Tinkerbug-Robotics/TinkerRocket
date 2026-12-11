@@ -74,6 +74,21 @@ class RocketUpdateSessionTest {
         /** This many cmd 8 frames are lost on the way (#159). */
         var dropPowerCommands = 0
 
+        /**
+         * Phase 3: the firmware says whether each image has confirmed itself.
+         * Off, neither says (older firmware) and the run waits fixed times.
+         */
+        var reportsConfirmation = false
+        var ocConfirmed = true
+        var fcConfirmed = true
+        /** How long a new image takes to confirm itself. */
+        var ocConfirmDelayMs = 1_000L
+        var fcConfirmDelayMs = 4_000L
+        var ocNeverConfirms = false
+        var fcNeverConfirms = false
+        /** "oc confirmed", "fc confirmed" and "finished", in the order they happened. */
+        val events = mutableListOf<String>()
+
         /** Every cmd 8 the app sent, lost ones included. */
         val powerCommands = mutableListOf<Boolean>()
         /** Which computer each transfer went to, in order. */
@@ -91,7 +106,14 @@ class RocketUpdateSessionTest {
         }
 
         private fun fcReported() = if (fcKnown) fcInstalled else "unknown"
-        private fun fcIdentity() = """{"type":"fc_identity","fc_fw":"${fcReported()}"}"""
+        private fun fcIdentity(): String {
+            val flags = when {
+                !reportsConfirmation -> ""
+                !fcKnown -> ""","oc_ok":${if (ocConfirmed) 1 else 0}"""
+                else -> ""","oc_ok":${if (ocConfirmed) 1 else 0},"fc_ok":${if (fcConfirmed) 1 else 0}"""
+            }
+            return """{"type":"fc_identity","fc_fw":"${fcReported()}"$flags}"""
+        }
 
         private fun connect() {
             val f = FakeFirmware(scope).apply {
@@ -212,7 +234,13 @@ class RocketUpdateSessionTest {
                 rail = false
                 fcRunning = false
                 fcKnown = false
+                ocConfirmed = false   // booted PENDING_VERIFY
                 connect()
+                if (ocNeverConfirms) return@launch
+                delay(ocConfirmDelayMs)
+                ocConfirmed = true
+                publishFc()
+                events += "oc confirmed"
             }
         }
 
@@ -220,11 +248,26 @@ class RocketUpdateSessionTest {
         private fun rebootFlightComputer(version: String) {
             fcRunning = false
             scope.launch {
-                delay(3_000)
+                if (reportsConfirmation) {
+                    // The out computer's "fc_ok":0 for ready_to_boot reaches
+                    // the phone after the status does: until then the old
+                    // image's "confirmed" is the latest word.
+                    delay(200)
+                    fcConfirmed = false
+                    publishFc()
+                    delay(2_800)
+                } else {
+                    delay(3_000)
+                }
                 if (!fcRejectsImages) fcInstalled = version
                 fcRunning = true
                 publishFc()
                 emitTelemetry()
+                if (!reportsConfirmation || fcNeverConfirms) return@launch
+                delay(fcConfirmDelayMs)
+                fcConfirmed = true
+                publishFc()
+                events += "fc confirmed"
             }
         }
     }
@@ -354,6 +397,82 @@ class RocketUpdateSessionTest {
 
         assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
         assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
+    }
+
+    // ── Confirmation reported (Phase 3) ──────────────────────────────────
+
+    @Test
+    fun confirmationReported_waitsForEachImage_pastTheFixedWaits() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        rocket.reportsConfirmation = true
+        // Longer than the fixed 20 s wait, inside the 60 s limit.
+        rocket.fcConfirmDelayMs = 36_000
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+        session.onFinished = { rocket.events += "finished" }
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf("oc confirmed", "fc confirmed", "finished"), rocket.events)
+    }
+
+    @Test
+    fun sameBuildAgain_waitsForTheNewImage_notTheOldOnesConfirmation() = runTest {
+        // Verified before the flight computer restarts (#1337), while the
+        // phone still holds the old image's "confirmed".
+        val rocket = rocket(newOc, newFc)
+        rocket.reportsConfirmation = true
+        rocket.fcConfirmDelayMs = 36_000
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+        session.onFinished = { rocket.events += "finished" }
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf("oc confirmed", "fc confirmed", "finished"), rocket.events)
+    }
+
+    @Test
+    fun flightComputerNeverConfirms_failsAtItsLimit_andKeepsTheRun() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        rocket.reportsConfirmation = true
+        rocket.fcNeverConfirms = true
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
+        assertTrue(
+            "flight computer runs the new firmware but did not confirm it within 60 s" in failed.reason,
+            failed.reason,
+        )
+        assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
+        assertNotNull(store.record("u1"), "the run stays on record")
+    }
+
+    @Test
+    fun outComputerNeverConfirms_stopsBeforeTheFlightComputer() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        rocket.reportsConfirmation = true
+        rocket.ocNeverConfirms = true
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
+        assertTrue(
+            "out computer runs the new firmware but did not confirm it within 30 s" in failed.reason,
+            failed.reason,
+        )
+        assertEquals(listOf(RocketComputer.OUT_COMPUTER), rocket.flashed)
     }
 
     /** A cmd 8 lost on the way costs one retry window, not the run (#159). */

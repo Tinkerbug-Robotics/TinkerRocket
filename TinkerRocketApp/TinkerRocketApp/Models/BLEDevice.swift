@@ -227,6 +227,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// so the pad shows which one it took. nil when the FC found none (it
     /// flies GNSS-absent) or its firmware does not say.
     @Published var fcGnss: String?
+    /// Whether each computer's running image has confirmed itself
+    /// ("fc_identity" / "oc_ok", "fc_ok"): false while it would still go back
+    /// to its previous image at a restart. nil when its firmware does not say.
+    /// The out computer sets the flight computer's back to false when it
+    /// boots a relayed image. A rocket update waits for these
+    /// (docs/plans/rocket-firmware-bundle.md, Phase 3).
+    @Published var ocImageConfirmed: Bool?
+    @Published var fcImageConfirmed: Bool?
 
     /// Latest OTA status frame from the device (#8 phase 2). Driven by
     /// ota_status JSON notifications on the file-ops characteristic.
@@ -3299,6 +3307,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // The receiver the FC found: "" is none (GNSS-absent), so it
             // clears; an OC that predates the key leaves the value alone.
             if let gnss = dict["fc_gnss"] as? String { fcGnss = gnss.isEmpty ? nil : gnss }
+            // Absent is "does not say", and replaces what an earlier message
+            // said: the flight computer behind the relay may have changed.
+            ocImageConfirmed = (dict["oc_ok"] as? Int).map { $0 != 0 }
+            fcImageConfirmed = (dict["fc_ok"] as? Int).map { $0 != 0 }
             print("[CFG] FC identity: fc_fw=\(fcFirmwareVersion) "
                   + "fc_board=\(fcBoardRev ?? "unprovisioned") "
                   + "oc_board=\(ocBoardRev ?? "unprovisioned") "
