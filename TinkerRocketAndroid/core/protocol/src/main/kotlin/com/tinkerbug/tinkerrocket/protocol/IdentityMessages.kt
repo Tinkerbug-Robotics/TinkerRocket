@@ -70,6 +70,11 @@ public data class FcIdentityMsg(
     // finds its receiver at boot, so the pad shows which. "" is a real answer
     // (none came up: GNSS-absent); null is an OC that predates the key.
     val fcGnss: String? = null,       // "fc_gnss"
+    // Whether each computer's running image has confirmed itself (1/0);
+    // null when its firmware does not say. A rocket update waits for these
+    // (docs/plans/rocket-firmware-bundle.md, Phase 3).
+    val ocImageConfirmed: Boolean? = null,   // "oc_ok"
+    val fcImageConfirmed: Boolean? = null,   // "fc_ok"
 ) {
     public companion object {
         public fun parse(json: JsonObject): FcIdentityMsg =
@@ -78,6 +83,8 @@ public data class FcIdentityMsg(
                 fcBoardRev = JsonBridging.nsString(json, "fc_board")?.ifEmpty { null },
                 ocBoardRev = JsonBridging.nsString(json, "oc_board")?.ifEmpty { null },
                 fcGnss = JsonBridging.nsString(json, "fc_gnss"),
+                ocImageConfirmed = JsonBridging.nsInt(json, "oc_ok")?.let { it != 0L },
+                fcImageConfirmed = JsonBridging.nsInt(json, "fc_ok")?.let { it != 0L },
             )
     }
 }

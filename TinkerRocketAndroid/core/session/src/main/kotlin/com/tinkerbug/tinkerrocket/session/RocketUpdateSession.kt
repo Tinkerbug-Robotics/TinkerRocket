@@ -32,7 +32,9 @@ import kotlin.coroutines.cancellation.CancellationException
  *    restart it: the out computer confirms at its first telemetry to the
  *    phone, the flight computer after 10 s of flight loop with its link to the
  *    out computer proven (#1123). A flight computer cut off before that boots
- *    its previous image next time;
+ *    its previous image next time. Firmware that reports it ("fc_identity"
+ *    "oc_ok" / "fc_ok", Phase 3) is waited for; older firmware gets a fixed
+ *    wait;
  *  - holding every settings send while the two disagree ([RocketUpdateStore]
  *    and [ActiveRocketSyncer.settingsHold]);
  *  - checking at the end that both run the versions sent, and putting the
@@ -196,7 +198,7 @@ public class RocketUpdateSession(
                 if (computer == RocketComputer.FLIGHT_COMPUTER) startFlightComputer()
                 _phase.value = Phase.Flashing(computer, step = i + 1, of = steps.size)
                 flash(if (computer == RocketComputer.OUT_COMPUTER) oc else fc, computer)
-                confirm(computer)
+                confirm(computer, target.version(computer))
             }
             // A downgrade ends on the out computer, whose restart turned the
             // flight computer off; its version is unknown until it runs again.
@@ -237,32 +239,64 @@ public class RocketUpdateSession(
             currentCoroutineContext().ensureActive()
             when (val st = ota.state.value) {
                 is OtaSession.State.Verified -> return
-                is OtaSession.State.RollbackDetected -> throw RunError(
-                    "The ${computer.label} went back to ${st.version}: it did not " +
-                        "keep the new image. The rocket now runs a mix of firmware; finish the update " +
-                        "or flash the previous pair before flying.",
-                )
+                is OtaSession.State.RollbackDetected -> throw wentBack(computer, st.version)
                 is OtaSession.State.Failed -> throw RunError("Updating the ${computer.label} failed: ${st.reason}")
                 else -> delay(POLL_MS)
             }
         }
     }
 
+    private fun wentBack(computer: RocketComputer, version: String) = RunError(
+        "The ${computer.label} went back to $version: it did not " +
+            "keep the new image. The rocket now runs a mix of firmware; finish the update " +
+            "or flash the previous pair before flying.",
+    )
+
     /**
      * Wait while a new image confirms itself, so the next step does not
      * restart its computer first.
      */
-    private suspend fun confirm(computer: RocketComputer) {
+    private suspend fun confirm(computer: RocketComputer, version: String) {
         _phase.value = Phase.Confirming(computer)
-        when (computer) {
-            RocketComputer.OUT_COMPUTER -> {
-                // Its confirmation is its first telemetry to the connected phone.
-                waitFor(OUT_COMPUTER_TELEMETRY_MS, "The out computer came back but sent no telemetry.") {
-                    link?.hasReceivedTelemetry?.value == true
-                }
-                delay(OUT_COMPUTER_CONFIRM_MS)
+        val oc = computer == RocketComputer.OUT_COMPUTER
+        if (oc) {
+            // It confirms at its first telemetry to the connected phone.
+            waitFor(OUT_COMPUTER_TELEMETRY_MS, "The out computer came back but sent no telemetry.") {
+                link?.hasReceivedTelemetry?.value == true
             }
-            RocketComputer.FLIGHT_COMPUTER -> delay(FLIGHT_COMPUTER_CONFIRM_MS)
+        }
+        val fallback = if (oc) OUT_COMPUTER_CONFIRM_MS else FLIGHT_COMPUTER_CONFIRM_MS
+        val limit = if (oc) OUT_COMPUTER_CONFIRM_LIMIT_MS else FLIGHT_COMPUTER_CONFIRM_LIMIT_MS
+        // The flight computer's "confirmed" counts only after a "not
+        // confirmed" seen here: a same-build flash is verified before the
+        // flight computer restarts, while the old image's "confirmed" may
+        // still be the latest word. The out computer sets it to "not
+        // confirmed" at ready_to_boot, and a new image starts that way, so it
+        // is always seen. The out computer's restart brings a new session with
+        // nothing carried over, so its first answer stands.
+        var sawUnconfirmed = oc
+        var waited = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val id = link?.identity?.value
+            val flag = if (oc) id?.ocImageConfirmed else id?.fcImageConfirmed
+            val running = (if (oc) id?.firmwareVersion else id?.fcFirmwareVersion).orEmpty()
+            if (RocketUpdatePlan.isKnown(running) && running != version) throw wentBack(computer, running)
+            if (flag == false) sawUnconfirmed = true
+            if (flag == true && sawUnconfirmed) return
+            // Firmware that does not say: the fixed wait.
+            if (flag == null && waited >= fallback) return
+            if (waited >= limit) {
+                throw RunError(
+                    "The ${computer.label} runs the new firmware but did not " +
+                        "confirm it within ${limit / 1000} s, so it goes back to its previous firmware " +
+                        "when it restarts. Turn the rocket off and on, then tap Finish update to send " +
+                        "it again. If this happens again, the new firmware does not work on this " +
+                        "rocket: flash the previous pair.",
+                )
+            }
+            delay(POLL_MS)
+            waited += POLL_MS
         }
     }
 
@@ -339,17 +373,25 @@ public class RocketUpdateSession(
         public const val FLIGHT_COMPUTER_START_MS: Long = 90_000
 
         /**
-         * How long a new flight computer image runs before the next step: its
+         * Firmware that does not say whether its image has confirmed itself:
+         * how long a new flight computer image runs before the next step. Its
          * own rule is 10 s of flight loop with the link proven, so this is
          * that plus margin for the link proof.
          */
         public const val FLIGHT_COMPUTER_CONFIRM_MS: Long = 20_000
 
         /**
-         * The out computer confirms at its first telemetry to the phone; this
-         * is margin after that telemetry has been seen.
+         * The same for the out computer, which confirms at its first telemetry
+         * to the phone: margin after that telemetry has been seen.
          */
         public const val OUT_COMPUTER_CONFIRM_MS: Long = 5_000
+
+        /**
+         * Firmware that says: how long each new image gets to confirm itself
+         * before the run stops. About 1 s and 20 s are normal.
+         */
+        public const val OUT_COMPUTER_CONFIRM_LIMIT_MS: Long = 30_000
+        public const val FLIGHT_COMPUTER_CONFIRM_LIMIT_MS: Long = 60_000
 
         /**
          * How long the out computer gets to send that first telemetry once it

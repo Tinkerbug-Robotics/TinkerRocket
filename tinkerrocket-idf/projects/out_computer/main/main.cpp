@@ -144,21 +144,27 @@ static inline std::string itos(int v)
 // once and clear the flag. If we never get there (panic, hang, BLE init
 // failure) the bootloader auto-reverts to ota_0 on next boot.
 static bool g_ota_pending_verify = false;
+// What fc_identity's "oc_ok" says: false from a PENDING_VERIFY boot until the
+// mark succeeds, so a failed mark keeps saying so. The apps wait for it after
+// an update (docs/plans/rocket-firmware-bundle.md, Phase 3).
+static bool g_ota_confirmed = true;
 
-static inline void maybeMarkOtaValid()
+/// True when this call confirmed the image, so the caller re-publishes
+/// fc_identity (declared further down) with "oc_ok":1.
+static inline bool maybeMarkOtaValid()
 {
-    if (!g_ota_pending_verify) return;
+    if (!g_ota_pending_verify) return false;
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    g_ota_pending_verify = false;
     if (err == ESP_OK)
     {
         ESP_LOGW("OC", "OTA: new image validated, rollback cancelled");
+        g_ota_confirmed = true;
+        return true;
     }
-    else
-    {
-        ESP_LOGE("OC", "OTA: mark_app_valid_cancel_rollback failed: %s",
-                 esp_err_to_name(err));
-    }
-    g_ota_pending_verify = false;
+    ESP_LOGE("OC", "OTA: mark_app_valid_cancel_rollback failed: %s",
+             esp_err_to_name(err));
+    return false;
 }
 
 // ==========================================================================
@@ -2490,6 +2496,13 @@ static volatile bool fc_identity_dirty  = false;
 // the FC flies GNSS-absent. Relayed to the app as fc_identity's "fc_gnss",
 // and it sets the IMU limit below.
 static volatile uint8_t fc_gnss_type = GNSS_TYPE_NONE;
+// Whether the FC's image has confirmed itself, the fourth field of its
+// FC_IDENTITY push (board_identity::OtaState): Unknown from an FC that does
+// not say, and set back to Pending when the FC reports ready_to_boot for a
+// relayed image, so a "confirmed" from the image being replaced cannot reach
+// the app after it. Relayed as fc_identity's "fc_ok"
+// (docs/plans/rocket-firmware-bundle.md, Phase 3).
+static volatile uint8_t fc_ota_state = (uint8_t)board_identity::OtaState::Unknown;
 // The "config" frame carries "irmax" and "irate", and the receiver and the
 // GNSS log setting move both (a mosaic-G5 with the detailed log caps the IMU
 // at 3840 Hz): send the readback again when they do.
@@ -6198,6 +6211,14 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         board_identity::decodeGnss(reinterpret_cast<const char*>(payload), payload_len,
                                    incoming_gnss, sizeof(incoming_gnss));
         const uint8_t gnss = gnssTypeFromName(incoming_gnss);
+        // And whether its image has confirmed itself (an older FC: Unknown).
+        const uint8_t ota = (uint8_t)board_identity::decodeOtaState(
+            reinterpret_cast<const char*>(payload), payload_len);
+        if (ota != fc_ota_state)
+        {
+            fc_ota_state = ota;
+            fc_identity_dirty = true;
+        }
         if (strncmp(incoming, fc_fw_version, sizeof(fc_fw_version)) != 0 ||
             strncmp(incoming_rev, fc_board_rev, sizeof(fc_board_rev)) != 0 ||
             gnss != fc_gnss_type)
@@ -7084,6 +7105,16 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             ESP_LOGI("OC", "OTA relay: FC status state=%u err=%u bytes=%u%s",
                      (unsigned)st.state, (unsigned)st.err, (unsigned)st.bytes_written,
                      dup ? " (dup, not relayed)" : (defer_ready ? " (ready held for TX flip)" : ""));
+            // The FC boots the relayed image next, PENDING_VERIFY: until it
+            // says otherwise, its image is not confirmed. The app waits for
+            // "fc_ok":0 and then 1 after an FC update, so the old image's
+            // "confirmed" cannot end that wait (Phase 3).
+            if (!dup && st.state == OTA_RELAY_READY_TO_BOOT &&
+                fc_ota_state != (uint8_t)board_identity::OtaState::Unknown)
+            {
+                fc_ota_state = (uint8_t)board_identity::OtaState::Pending;
+                fc_identity_dirty = true;
+            }
             if (!dup && !defer_ready)
             {
                 last_relay_state_ = st.state;
@@ -8451,11 +8482,19 @@ static void sendFcIdentity()
     // placeholder string would erase that difference.
     // The GNSS receiver the FC found rides along the same way: "" when none
     // (GNSS-absent, rescue mode, or an FC that does not say), never a guess.
+    // Whether each image has confirmed itself (Phase 3): "oc_ok" always,
+    // "fc_ok" only when the FC says; an absent key is an image that does not.
+    const uint8_t fc_ota = fc_ota_state;
+    const char* fc_ok =
+        fc_ota == (uint8_t)board_identity::OtaState::Confirmed ? ",\"fc_ok\":1" :
+        fc_ota == (uint8_t)board_identity::OtaState::Pending   ? ",\"fc_ok\":0" : "";
     char buf[192];
     snprintf(buf, sizeof(buf),
              "{\"type\":\"fc_identity\",\"fc_fw\":\"%s\","
-             "\"fc_board\":\"%s\",\"oc_board\":\"%s\",\"fc_gnss\":\"%s\"}",
-             fc_fw, fc_board_rev, oc_board_rev, gnssTypeName(fc_gnss_type));
+             "\"fc_board\":\"%s\",\"oc_board\":\"%s\",\"fc_gnss\":\"%s\","
+             "\"oc_ok\":%d%s}",
+             fc_fw, fc_board_rev, oc_board_rev, gnssTypeName(fc_gnss_type),
+             g_ota_confirmed ? 1 : 0, fc_ok);
     enqueueConfigReadback(String(buf));   // #398 item 3
     ESP_LOGI("CFG", "Queued fc_identity (fc_fw=%s fc_board=%s oc_board=%s fc_gnss=%s)",
              fc_fw,
@@ -11011,7 +11050,7 @@ static void printStats()
         // after a post-OTA reboot + app reconnect — the critical place to
         // validate the new image. Gate on a live connection so we only cancel
         // rollback once we've proven BLE works end-to-end with a client (#8).
-        if (ble_app.isConnected()) maybeMarkOtaValid();
+        if (ble_app.isConnected() && maybeMarkOtaValid()) fc_identity_dirty = true;
         // #1155 item 16: keep the task-CPU profiler's baseline fresh while we
         // sit here, else the first active-mode window divided a whole rail-off
         // period of run time by 1 s (percentages in the thousands,
@@ -11692,7 +11731,9 @@ static void printStats()
     {
         ble_app.sendTelemetry(ble_telem);
         telem_send_count++;
-        maybeMarkOtaValid();   // validate a fresh OTA image once telemetry flows to a connected client (#8)
+        // Validate a fresh OTA image once telemetry flows to a connected
+        // client (#8), and tell the app it did ("oc_ok").
+        if (maybeMarkOtaValid()) fc_identity_dirty = true;
     }
     else
     {
@@ -13415,6 +13456,7 @@ static void setup_oc()
                               "rollback armed until first telemetry round-trip",
                          running->label, (unsigned)running->address);
                 g_ota_pending_verify = true;
+                g_ota_confirmed = false;
             }
             else
             {
