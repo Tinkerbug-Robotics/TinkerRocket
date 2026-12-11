@@ -1726,7 +1726,8 @@ static bool             lora_pad_full_rate      = false;   // the user's pad rat
 // hourly airtime limit: the meter decides (loraTelemetryAirtimeAllow). In
 // flight nothing is held for airtime; on the ground a flight's worth stays in
 // reserve and sends are spaced so the pad's share lasts the hour, unless the
-// user set Full rate on the pad (cmd 87).
+// user set Full rate on the pad (cmd 87). Landed, at least one frame every
+// 10 s (LORA_LANDED_MAX_GAP_MS), even with the hour spent.
 static bool lora_region_lbt_missing = false;   // the region needs listen before talk; this radio path has none
 
 static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
@@ -1737,6 +1738,7 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
     if (!loraRegionSendTimeOk(rp, toa_ms)) return false;
     if (lora_airtime.budget_ms == 0) return true;
     const bool in_flight = (latest_rocket_state == INFLIGHT);
+    const bool landed    = (latest_rocket_state == LANDED);
     // Average airtime per second of the telemetry pattern at this modulation:
     // five FAST frames to one SLOW, LORA_TX_RATE_HZ of them a second.
     const uint32_t fast = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz,
@@ -1746,7 +1748,7 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
     const uint32_t per_s   = (5u * fast + slow) * config::LORA_TX_RATE_HZ / 6u;
     const uint32_t reserve = loraAirtimeFlightReserveMs(lora_airtime.budget_ms, per_s);
     uint32_t min_gap = 0;
-    if (!loraTelemetryAirtimeAllow(lora_airtime, now_ms, toa_ms, in_flight, lora_pad_full_rate,
+    if (!loraTelemetryAirtimeAllow(lora_airtime, now_ms, toa_ms, in_flight, landed, lora_pad_full_rate,
                                    reserve, &min_gap)) return false;
     if (!in_flight && lora_airtime_any_tx &&
         (uint32_t)(now_ms - lora_airtime_last_tx_ms) < min_gap) return false;

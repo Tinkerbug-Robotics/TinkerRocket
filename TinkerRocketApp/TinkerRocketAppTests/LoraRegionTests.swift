@@ -259,7 +259,7 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertEqual(LoraRegionText.percentText(dutyPermille: 25), "2.5%")
         XCTAssertEqual(LoraRegionText.percentText(dutyPermille: 10), "1%")
         XCTAssertEqual(LoraRegionText.padRateNote(full: false, region: code("EU"), dutyPermille: 100),
-                       "Automatic spaces pad frames to fit the European Union limit of 10% airtime per hour and keeps a share for the flight. In flight the rocket always sends every frame.")
+                       "Automatic spaces pad frames to fit the European Union limit of 10% airtime per hour and keeps a share for the flight. In flight the rocket always sends every frame, and after landing at least one every 10 s.")
         XCTAssertEqual(LoraRegionText.padRateNote(full: true, region: code("IN"), dutyPermille: 25),
                        "Full rate ignores the India limit of 2.5% airtime per hour on the pad. Turn it off to space pad frames by the limit.")
         XCTAssertEqual(LoraRegionText.padRateNote(full: true, region: code("US"), dutyPermille: 0),

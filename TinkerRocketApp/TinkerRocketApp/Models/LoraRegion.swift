@@ -257,7 +257,7 @@ enum LoraRegionText {
 
     /// Automatic, in a region with an airtime limit.
     static func padRateAutomatic(regionName: String, dutyPermille: Int) -> String {
-        "Automatic spaces pad frames to fit the \(regionName) limit of \(percentText(dutyPermille: dutyPermille)) airtime per hour and keeps a share for the flight. In flight the rocket always sends every frame."
+        "Automatic spaces pad frames to fit the \(regionName) limit of \(percentText(dutyPermille: dutyPermille)) airtime per hour and keeps a share for the flight. In flight the rocket always sends every frame, and after landing at least one every 10 s."
     }
 
     /// Full rate, in a region with an airtime limit: a warning, never a block.

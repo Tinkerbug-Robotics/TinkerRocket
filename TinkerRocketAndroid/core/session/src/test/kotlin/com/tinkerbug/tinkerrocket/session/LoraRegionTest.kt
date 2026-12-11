@@ -278,7 +278,8 @@ class LoraRegionTest {
         assertEquals("1%", LoraRegionText.percentText(10))
         assertEquals(
             "Automatic spaces pad frames to fit the European Union limit of 10% airtime per hour and keeps a " +
-                "share for the flight. In flight the rocket always sends every frame.",
+                "share for the flight. In flight the rocket always sends every frame, and after landing at least " +
+                "one every 10 s.",
             LoraRegionText.padRateNote(full = false, region = code("EU"), dutyPermille = 100),
         )
         assertEquals(
