@@ -107,6 +107,16 @@ inline bool airtimeFits(uint8_t sf, float bw_khz, uint8_t cr)
 // ---------------------------------------------------------------------------
 inline constexpr size_t kMaxRockets = 8;   // assignSlots capacity (the BS tracks 3)
 
+// Does a rocket heard last at last_ms (0: never) keep its slot at now_ms? One
+// that hops keeps it hop_hold_ms (the base station is still searching for it
+// on its phase), any other stale_ms.
+inline bool keepsSlot(uint32_t now_ms, uint32_t last_ms, bool hopping,
+                      uint32_t stale_ms, uint32_t hop_hold_ms)
+{
+    if (last_ms == 0) return false;
+    return (now_ms - last_ms) < (hopping ? hop_hold_ms : stale_ms);
+}
+
 inline void assignSlots(const uint8_t* rids, const int8_t* keep, size_t n, int8_t* out)
 {
     if (n > kMaxRockets) n = kMaxRockets;
@@ -265,6 +275,11 @@ struct Decision
     uint16_t ref_seq   = 0;
     int16_t  delta_ms  = 0;
     int16_t  err_ms    = 0;
+    // On-air start of the ref_seq frame: the rocket's frames go out on
+    // ref_start_ms + delta_ms's grid once the adjust reaches it (also when the
+    // estimate came from a frame that was off its grid: the rocket counts from
+    // ref_seq's send time).
+    uint32_t ref_start_ms = 0;
 };
 
 struct Controller
@@ -343,9 +358,10 @@ struct Controller
 
         if (send)
         {
-            d.adjust   = true;
-            d.ref_seq  = ref_seq;
-            d.delta_ms = (int16_t)wrapHalf(-err);
+            d.adjust       = true;
+            d.ref_seq      = ref_seq;
+            d.delta_ms     = (int16_t)wrapHalf(-err);
+            d.ref_start_ms = ref_start;
         }
         return d;
     }

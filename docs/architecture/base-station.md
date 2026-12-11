@@ -137,7 +137,11 @@ mechanisms, each catching a different failure:
   preset (a channel picked after a scan): that is where a rocket that restarted, or was
   switched on later, comes up (`bsSilenceRecoveryAllowed` in the shared header). On the
   rendezvous preset itself recovery stays off, as it always has. A noise scan pauses
-  recovery until it ends.
+  recovery until it ends. In hop mode recovery also waits while a hopping rocket heard
+  within the last two minutes is still being searched for (`bs_hop_follow::kLostHoldMs`):
+  the hop follow's search needs the hop channels and the session channel, and on the hop
+  bench of 2026-12-11 recovery took the radio 3 s after the lost rocket's last frame and
+  its rendezvous visits came during the scan.
 - **Transactional reconfigure** — changing frequency is a two-sided commit. The Base
   Station does not simply retune and hope; it confirms the rocket followed, and rolls
   back to the old frequency if not.
@@ -153,7 +157,10 @@ mechanisms, each catching a different failure:
 - **Auto-acquire** — one shot per power cycle: wait to hear a rocket, then converge on it.
 - **Resync services** — `serviceMaskDriftRepush`, `serviceHopModeResync`, and
   `serviceHopDisableDrain` each re-push a setting when received frames show the rocket
-  did not actually adopt it.
+  did not actually adopt it. The mask-drift re-push sends the channel set the Base
+  Station hops on: its own mask, or every channel active when it has none, so a rocket
+  that kept a mask from another Base Station drops it (before 2026-12-11 a Base Station
+  with no mask pushed nothing, and such a rocket hopped an order of its own).
 
 The common design idea: **evidence, not assumption.** The Base Station does not trust
 that a pushed setting was applied. It watches the frames coming back and re-pushes when

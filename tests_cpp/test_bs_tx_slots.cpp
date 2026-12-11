@@ -107,6 +107,21 @@ TEST(BsTxSlots, AssignmentFollowsTheRidRule) {
     }
 }
 
+// A rocket keeps its slot TX_SLOT_STALE_MS after its last frame, and one that
+// hops TX_SLOT_HOP_HOLD_MS: the base station is still searching for it on its
+// phase, and a rocket moved onto that phase would hide it (hop bench
+// 2026-12-11: the slot went to the other rocket 30 s after the V9 was lost).
+TEST(BsTxSlots, AHoppingRocketKeepsItsSlotLonger) {
+    EXPECT_FALSE(keepsSlot(1000, 0, false, 30000, 120000));   // never heard
+    EXPECT_FALSE(keepsSlot(1000, 0, true, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(30999, 1000, false, 30000, 120000));
+    EXPECT_FALSE(keepsSlot(31000, 1000, false, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(31000, 1000, true, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(120999, 1000, true, 30000, 120000));
+    EXPECT_FALSE(keepsSlot(121000, 1000, true, 30000, 120000));
+    EXPECT_TRUE(keepsSlot(500, 0xFFFFFF00u, true, 30000, 120000));   // across the wrap
+}
+
 TEST(BsTxSlots, FrozenAssignmentKeepsTheSlotsItHas) {
     // In flight: rid 4 holds slot 1 (it lost the clash with rid 1 earlier).
     // rid 2 shows up and wants slot 1 — rid 4 keeps it, rid 2 takes what is left.
@@ -202,6 +217,26 @@ TEST(BsTxSlots, SecondRocketIsMovedOntoItsSlot) {
     EXPECT_EQ(d.err_ms, 30 - 167);
     EXPECT_EQ(d.delta_ms, 137);
     EXPECT_EQ(d.ref_seq, 903);
+}
+
+// The adjust says where the rocket's frames go once it takes it (Decision::
+// ref_start_ms + delta_ms), which the hop follow listens on too (expectPhase).
+// Here the window's earliest frame came 108 ms early, as the V9's did on the
+// hop bench of 2026-12-11: the rocket counts from that frame's send time.
+TEST(BsTxSlots, TheAdjustSaysWhereTheRocketGoes) {
+    Controller c;
+    RocketSlot a, b;
+    a.slot = 0;
+    b.slot = 1;
+    feed(a, 0, 10, kNoDelay);
+    ASSERT_TRUE(c.evaluate(a, true, true, false).base_set);
+    const uint32_t delays[4] = {108, 108, 0, 108};   // on 457 but one at 349
+    feed(b, 349, 900, delays);
+    const Decision d = c.evaluate(b, true, true, false);
+    ASSERT_TRUE(d.adjust);
+    EXPECT_EQ(d.ref_seq, 902);
+    EXPECT_EQ(d.ref_start_ms, 100000u + 349 + 2 * 500);
+    EXPECT_EQ(phaseDiff(d.ref_start_ms + (uint32_t)(int32_t)d.delta_ms, c.targetMs(1)), 0);
 }
 
 TEST(BsTxSlots, DeltaTakesTheShortWayRound) {
