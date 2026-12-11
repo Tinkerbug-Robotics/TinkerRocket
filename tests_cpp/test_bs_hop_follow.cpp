@@ -1051,9 +1051,12 @@ TEST(BsHopFollowLoop, TheHopBench1211Sequence)
     const uint32_t restart = 100000 + 124 + 500;
     s.r[0].next_tx = restart;             // and comes back on its phase
     s.run(100000, 160000);
-    // Its start: two start-of-hopping frames on the session channel (waited
-    // for on its schedule), the early frame, and three windows until a step on.
-    EXPECT_LE(v9_run_before, 6u);
+    // Its start costs one frame: all three start frames are heard (the window
+    // after each is on the session channel), then the early first hop frame
+    // is missed while the window after the third waits there. Its longest run
+    // before the V10 goes silent is a frame lost on 37 or 30 and the three its
+    // order (it differs there) costs after it.
+    EXPECT_LE(v9_run_before, 4u);
     // While the V10 is lost the turns take a frame in four from it, never two
     // in a row, nor one after a miss.
     EXPECT_LE(s.r[1].max_miss_run, 8u);
