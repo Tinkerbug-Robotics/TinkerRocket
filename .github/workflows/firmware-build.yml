@@ -45,6 +45,12 @@ jobs:
           # silently. V9 and V10 have no MRAM (MRAM_CS = -1) and enable the PSRAM
           # log ring via an sdkconfig overlay. V10 is built here but not yet
           # released (firmware-release.yml): no V10 has passed bring-up.
+          # The V9's and V10's flight computer rows build the one image, their
+          # default since 2026-12-11 (projects/flight_computer/CMakeLists.txt):
+          # it finds the u-blox SAM-M10Q, the mosaic-G5, the PX1105R or PX100
+          # or the gnss-sdr-dev board on J1 at boot and flies the raw-GNSS
+          # filter on each but the u-blox. -DTR_GNSS_AUTO_RAW=0 builds the auto
+          # image that flies GpsInsEKF on every receiver, which no row builds.
           - line: Tinker-Mantis
             project: flight_computer
             board: V9

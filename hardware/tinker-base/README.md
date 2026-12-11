@@ -197,9 +197,16 @@ Two things were deliberately left behind at the fork:
 
 ## Status
 
+**2026-12-11: V2 ordered, as `tinker-base-v2.0.0`.** The board file is the owner's 2026-12-11 save,
+which routes `Net-(Q1-G1)` (the protection IC's `OD` to the three FET gates) on F.Cu, the last open
+connection. `U22` is routed. Fills equal a kicad-cli refill; DRC has 0 errors, 0 unconnected and
+0 parity issues (30 warnings: silk, the `J8` library copy and the logo). `bom.csv` was regenerated from
+the V2 schematic and `FABRICATION-NOTES.md` rewritten and re-measured for V2 the same day. The
+"Not done" list below is the state before that.
+
 ### In work: in-package flash, a log flash, the USB-C, the LED resistors and the 3.3 V buck (2026-10-29/30)
 
-This is V2. The title blocks on all four sheets and on the PCB say V2. The
+This was V2 in work. The title blocks on all four sheets and on the PCB say V2. The
 PCB caught up with the schematic on 2026-10-30; see *PCB* below.
 
 - **`U3` is an ESP32-S3FH4R2**, with 4 MB flash and 2 MB PSRAM in the package.

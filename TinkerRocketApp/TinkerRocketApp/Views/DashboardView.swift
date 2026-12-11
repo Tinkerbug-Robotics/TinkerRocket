@@ -552,6 +552,18 @@ struct DashboardView: View {
                 syncer.detach()
             }
         }
+
+        // A whole-rocket firmware update holds every settings send while the
+        // two computers may disagree, and hands back once it has finished
+        // (docs/plans/rocket-firmware-bundle.md).
+        syncer.settingsHold = { rocket in
+            RocketUpdateStore.shared.holdsSettings(unitID: rocket.unitID,
+                                                   runningOC: rocket.firmwareVersion,
+                                                   runningFC: rocket.fcFirmwareVersion)
+        }
+        fleet.onRocketUpdateFinished = { [syncer] unit in
+            syncer.resumeAfterHold(unitID: unit)
+        }
     }
 }
 
@@ -3924,7 +3936,7 @@ struct TestingControlsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The rocket flies on synthetic sensors. With current firmware, pyro channels dry-fire and no charges are energized.")
+            Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
         }
     }
 

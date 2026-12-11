@@ -553,6 +553,16 @@ receiver's name and limit, and `test_imu_rate_board_parity` builds that header o
 FC does and once as the OC does, for each board, and compares the two. If you add a
 receiver, give it a name and a limit there for every build, not behind a driver define.
 
+**`fc_identity` says whether each image has confirmed itself.** `"oc_ok"` is this
+image's own state: 0 from a PENDING_VERIFY boot until `maybeMarkOtaValid` succeeds.
+`"fc_ok"` relays the fourth field of the FC's identity push (`decodeOtaState`), and is
+absent when the FC does not send one. When the FC reports ready_to_boot for a relayed
+image, the OC sets `"fc_ok"` back to 0 before the new image has said anything. A
+same-build flash is verified before the FC restarts (#1337), and without that reset the
+old image's 1 would be the app's latest word. The apps wait for each new image's 1
+after an update (docs/plans/rocket-firmware-bundle.md, Phase 3). The message is re-sent
+whenever either changes.
+
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and
 deliberately behave differently. Wiping identity is what caused the #133-era regression
 where the base station came back with a different network id and the filter silently

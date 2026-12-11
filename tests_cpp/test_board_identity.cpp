@@ -118,6 +118,90 @@ TEST(BoardIdentity, EncodeTruncatesRatherThanOverruns) {
     EXPECT_EQ(tiny[sizeof(tiny) - 1], '\0');
 }
 
+// --- Phase 3: whether the running image has confirmed itself ----------------
+//
+// The fourth field (docs/plans/rocket-firmware-bundle.md). The apps wait for
+// it after an update instead of a fixed time, so a reader that predates it
+// must still read the first three fields exactly as before, and a payload
+// without it must read as "the FC does not say", never as confirmed.
+
+static std::string bytes(const char* buf, size_t n) { return std::string(buf, n); }
+
+TEST(BoardIdentity, TheConfirmedFlagRidesAfterTheReceiver) {
+    char buf[64], ver[40], rev[kMaxRev + 1], gnss[16];
+    const size_t n = encodePayload("c0ffee12-v10+20261211-1201", "V10", buf, sizeof(buf),
+                                   "mosaic-G5", '1');
+    EXPECT_EQ(bytes(buf, n), std::string("c0ffee12-v10+20261211-1201\0V10\0mosaic-G5\0" "1", 42));
+    EXPECT_EQ(decodeOtaState(buf, n), OtaState::Confirmed);
+    // What every OC before it reads: unchanged.
+    decodePayload(buf, n, ver, sizeof(ver), rev, sizeof(rev));
+    decodeGnss(buf, n, gnss, sizeof(gnss));
+    EXPECT_STREQ(ver, "c0ffee12-v10+20261211-1201");
+    EXPECT_STREQ(rev, "V10");
+    EXPECT_STREQ(gnss, "mosaic-G5");
+}
+
+TEST(BoardIdentity, APendingImageWithNoReceiverKeepsTheThirdFieldEmpty) {
+    char buf[64], rev[kMaxRev + 1], ver[40], gnss[16];
+    const size_t n = encodePayload("abc-v9+1", "", buf, sizeof(buf), "", '0');
+    EXPECT_EQ(bytes(buf, n), std::string("abc-v9+1\0\0\0" "0", 12));
+    EXPECT_EQ(decodeOtaState(buf, n), OtaState::Pending);
+    decodePayload(buf, n, ver, sizeof(ver), rev, sizeof(rev));
+    decodeGnss(buf, n, gnss, sizeof(gnss));
+    EXPECT_STREQ(rev, "");    // unprovisioned, not "0"
+    EXPECT_STREQ(gnss, "");   // no receiver, not "0"
+}
+
+TEST(BoardIdentity, WithoutTheFlagThePayloadIsByteForByteTheOldOne) {
+    char a[64], b[64];
+    const size_t na = encodePayload("abc-v9+1", "V9", a, sizeof(a), "u-blox");
+    const size_t nb = encodePayload("abc-v9+1", "V9", b, sizeof(b), "u-blox", 'x');
+    EXPECT_EQ(bytes(a, na), std::string("abc-v9+1\0V9\0u-blox", 18));
+    EXPECT_EQ(bytes(b, nb), bytes(a, na));   // not '0' or '1': no fourth field
+    const size_t nc = encodePayload("abc-v9+1", "V9", a, sizeof(a));
+    EXPECT_EQ(bytes(a, nc), std::string("abc-v9+1\0V9", 11));
+}
+
+TEST(BoardIdentity, AnFcThatDoesNotSayIsUnknownNeverConfirmed) {
+    char buf[64];
+    size_t n = encodePayload("abc-v9+1", "V9", buf, sizeof(buf), "u-blox");
+    EXPECT_EQ(decodeOtaState(buf, n), OtaState::Unknown);
+    n = encodePayload("abc-v9+1", "V9", buf, sizeof(buf));
+    EXPECT_EQ(decodeOtaState(buf, n), OtaState::Unknown);
+    const char* legacy = "abc-v9+1";
+    EXPECT_EQ(decodeOtaState(legacy, strlen(legacy)), OtaState::Unknown);
+    EXPECT_EQ(decodeOtaState(nullptr, 0), OtaState::Unknown);
+}
+
+TEST(BoardIdentity, OnlyASingleZeroOrOneIsAFlag) {
+    const char longer[] = "v\0V9\0\0" "10";   // two characters
+    EXPECT_EQ(decodeOtaState(longer, sizeof(longer) - 1), OtaState::Unknown);
+    const char other[] = "v\0V9\0\0" "y";
+    EXPECT_EQ(decodeOtaState(other, sizeof(other) - 1), OtaState::Unknown);
+    const char empty[] = "v\0V9\0\0";        // a fourth field with nothing in it
+    EXPECT_EQ(decodeOtaState(empty, sizeof(empty)), OtaState::Unknown);
+}
+
+TEST(BoardIdentity, NulPaddingAfterTheFlagIsIgnored) {
+    char buf[32] = {0};
+    const size_t n = encodePayload("v", "V9", buf, sizeof(buf), "LC86G", '1');
+    ASSERT_LT(n, sizeof(buf));
+    EXPECT_EQ(decodeOtaState(buf, sizeof(buf)), OtaState::Confirmed);
+}
+
+TEST(BoardIdentity, TheFlagIsWrittenWholeOrNotAtAll) {
+    // "abc\0V9\0u-blox" is 13 bytes; the flag needs two more.
+    char buf[14];
+    size_t n = encodePayload("abc", "V9", buf, sizeof(buf), "u-blox", '1');
+    EXPECT_EQ(bytes(buf, n), std::string("abc\0V9\0u-blox", 13));
+    EXPECT_EQ(decodeOtaState(buf, n), OtaState::Unknown);
+    // A receiver name that does not fit is dropped; the flag still goes.
+    char small[12];
+    n = encodePayload("abc", "V9", small, sizeof(small), "mosaic-G5", '0');
+    EXPECT_EQ(bytes(small, n), std::string("abc\0V9\0\0" "0", 9));
+    EXPECT_EQ(decodeOtaState(small, n), OtaState::Pending);
+}
+
 TEST(BoardIdentity, ACorruptNvsValueCannotBecomeAnUnboundedString) {
     // The cap is why kMaxRev exists: garbage in NVS must not reach the wire.
     std::string junk(200, 'X');

@@ -23,6 +23,13 @@ on:
       # APP_DESC_OFFSET/SIZE out of the receiver header to check the probe
       # still sends enough bytes to force an identity verdict.
       - 'tools/ota_probe.py'
+      # test_image_info and test_make_trfw drive the release manifest and
+      # .trfw tools, their pair table, and the apps' .trfw fixtures.
+      - 'tinkerrocket-idf/tools/image_info.py'
+      - 'tinkerrocket-idf/tools/make_trfw.py'
+      - 'tinkerrocket-idf/tools/bundles.json'
+      - 'tests_cpp/fixtures/app_behavior/rocket_package/**'
+      - 'tests_cpp/fixtures/app_behavior/rocket_package.json'
       - 'tinkerrocket-idf/components/TR_OTA/**'
       # test_sim_replay_blob writes the rig replay's file with this tool and
       # checks the C++ reader's fixture against it (#1600).
@@ -53,6 +60,13 @@ on:
       - 'tinkerrocket-idf/components/TR_RocketComputerTypes/**'
       - 'tinkerrocket-idf/components/TR_KinematicChecks/**'
       - 'tools/ota_probe.py'
+      # test_image_info and test_make_trfw drive the release manifest and
+      # .trfw tools, their pair table, and the apps' .trfw fixtures.
+      - 'tinkerrocket-idf/tools/image_info.py'
+      - 'tinkerrocket-idf/tools/make_trfw.py'
+      - 'tinkerrocket-idf/tools/bundles.json'
+      - 'tests_cpp/fixtures/app_behavior/rocket_package/**'
+      - 'tests_cpp/fixtures/app_behavior/rocket_package.json'
       - 'tinkerrocket-idf/components/TR_OTA/**'
       # test_sim_replay_blob writes the rig replay's file with this tool and
       # checks the C++ reader's fixture against it (#1600).

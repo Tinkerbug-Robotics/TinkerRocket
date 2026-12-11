@@ -140,6 +140,18 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     private val _unreportedGroups = MutableStateFlow<List<String>>(emptyList())
     public val unreportedGroups: StateFlow<List<String>> = _unreportedGroups.asStateFlow()
 
+    /**
+     * Whether the app must send this rocket no settings now: a whole-rocket
+     * firmware update is running on it or was left unfinished, so its two
+     * computers may disagree, and a pyro config the new out computer saves is
+     * one the old flight computer refuses ([RocketUpdatePlan.holdsSettings],
+     * docs/plans/rocket-firmware-bundle.md).  Reading the rocket's settings
+     * goes on; offline edits stay owed, a move into another rocket and Send
+     * All send nothing, and the state says why ([HELD_TEXT]).  Set by
+     * AppContainer (iOS: the dashboard); nothing is held by default.
+     */
+    public var settingsHold: (DeviceSession) -> Boolean = { false }
+
     private var session: DeviceSession? = null
     private var store: RocketProfileStore? = null
     private var jobs = mutableListOf<Job>()
@@ -458,7 +470,8 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         // against the board's later reports like the rest of the queue, and
         // says so below rather than reading as sent. (iOS, the same.)
         var heldPyroChannel: Int? = null
-        if (!fromExtras) {
+        val firmwareHold = settingsHold(s)
+        if (!fromExtras && !firmwareHold) {
             // Then send the pending groups, in wire order, and nothing else is
             // owed: the board holds this set now.  They are protected from
             // the late one-shot adopts for the rest of the attach.
@@ -489,6 +502,9 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
             if (groups.isEmpty() || readingNewSet) SyncState.Synced
             else SyncState.Adopted(groups)
         heldPyroChannel?.let { _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) }
+        // Not synced while held: offline edits are still owed, and the board
+        // is not marked read, so they go out with resumeAfterHold.
+        if (firmwareHold) _syncState.value = SyncState.Failed(HELD_TEXT)
 
         armOrientationAdopt(s, cfg)
         armExtrasAdopt(s, cfg)
@@ -693,6 +709,20 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     }
 
     /**
+     * A rocket update on [unitId] finished and lifted the settings hold: read
+     * the rocket again and send what was held back (offline edits).  A move
+     * into another rocket made during the hold is not replayed; the user
+     * makes it again.  Call on the fleet dispatcher.
+     */
+    public fun resumeAfterHold(unitId: String) {
+        val s = session ?: return
+        if (s.identity.value.unitId != unitId || !s.isConnected.value || s.isBaseStation ||
+            s.rocketConfig.value == null || settingsHold(s)
+        ) return
+        adoptRocketConfig()
+    }
+
+    /**
      * Write the board's whole settings set to the connected rocket.  This is
      * the old #132 connect-time behaviour, kept as a deliberate user action:
      * provisioning a fresh board, cloning a known-good setup onto a
@@ -711,6 +741,10 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         // nothing that is this board's to send.
         val profile = boundProfile() ?: run {
             if (_syncState.value !is SyncState.NeedsRocket) _syncState.value = SyncState.NoProfile
+            return
+        }
+        if (settingsHold(s)) {
+            _syncState.value = SyncState.Failed(HELD_TEXT)
             return
         }
 
@@ -1111,6 +1145,10 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
 
     public companion object {
         public const val SYNCED_DELAY_MS: Long = 800
+
+        /** The sync state while [settingsHold] holds (iOS `heldText`). */
+        public const val HELD_TEXT: String = "Settings not sent: the firmware update has not finished. " +
+            "Finish it in Settings > Firmware."
 
         /**
          * #1059: the FC's CAL_WINDOW_US is 10 s and the I2S hop plus the BLE

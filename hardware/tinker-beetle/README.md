@@ -697,6 +697,14 @@ there is gone.
 
 ## Status
 
+**2026-12-11: V3 ordered, as `tinker-beetle-v3.0.0`.** The board file is the owner's 2026-12-11 save:
+main's V3 plus one GND via at (72.7, 125.75). Its fills equal a kicad-cli refill; DRC has 0 errors
+(the seven J2 lever-band courtyard overlaps are excluded again, re-keyed for V3 and commented in the
+`.kicad_pro`), 0 unconnected and 0 parity issues. `FABRICATION-NOTES.md` and the board's Dwgs.User copy
+of block A were re-measured for V3 the same day. The 2026-12-01 review's layout items 5, 6, 8, 10, 11
+and 13 were not taken up before the order; the fab notes' *Still open* list carries the ones the
+assembler or first article must know about.
+
 **2026-11-25: V2 ordered, V3 in work.** V2 went to JLCPCB (bare boards and stencils) as
 `tinker-beetle-v2.0.0` on d24524e8 (#1815), plotted from that tag; the package README is kept
 with the local plot in `gerbers/tinker-beetle-v2.0.0/`. The title blocks now read `V3`, so the
