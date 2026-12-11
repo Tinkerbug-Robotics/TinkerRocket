@@ -38,6 +38,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FirmwareCache
 import com.tinkerbug.tinkerrocket.session.FirmwareCatalogSession
 import com.tinkerbug.tinkerrocket.session.HttpFirmwareFetch
+import com.tinkerbug.tinkerrocket.session.OtaReconnectHint
 import com.tinkerbug.tinkerrocket.session.OtaSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -358,6 +359,11 @@ fun FirmwareUpdateScreen(
             is OtaSession.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("✕ Failed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                 Text(s.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // A retry needs the link, and the app never reconnects by
+                // itself: say so here, as iOS does under its Try again.
+                OtaReconnectHint.forFailedUpdate(connected)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+                }
                 FlashAnotherButton { ota.reset() }
             }
         }
@@ -693,6 +699,15 @@ fun OtaProgressScreen(ota: OtaSession) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
+                // This screen shows only while the device is gone from the
+                // fleet, so the phone is not connected to it.
+                OtaReconnectHint.forFailedUpdate(isConnected = false)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             is OtaSession.State.Verified -> {
                 Text("Now running ${s.newVersion}", fontFamily = FontFamily.Monospace)

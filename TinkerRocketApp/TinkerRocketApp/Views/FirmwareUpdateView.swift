@@ -273,6 +273,15 @@ private struct FirmwareUpdateContent: View {
                     Text("Failed").font(.headline)
                 }
                 Text(reason).font(.subheadline).foregroundColor(.secondary)
+                // The retry below is off while the link is down, and the app
+                // never reconnects by itself: say why, or the greyed button
+                // reads as a broken app.
+                if let hint = OTAReconnectHint.forFailedUpdate(isConnected: device.isConnected) {
+                    Label(hint, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 flashButton
             }
         }
