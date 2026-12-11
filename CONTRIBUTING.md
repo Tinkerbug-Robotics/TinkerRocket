@@ -60,7 +60,7 @@ which runs on everything. (The full set is larger; the README's CI table lists a
 | `firmware-build.yml` | full ESP-IDF build of all five firmware projects, once per board revision |
 | `sim-tests.yml` | the simulator and the sources it binds to |
 | `unit-tests.yml` | `tests/unit/` — Python ports of firmware logic, plus the base-station log reader |
-| `ios-tests.yml` | the iOS app |
+| `ios-tests.yml` | the iOS app, on PRs and on `main` (not on a push to another branch) |
 | `flight-report-tests.yml` | flight-report tooling |
 | `wire-codes.yml` | duplicate BLE command numbers |
 | `ci-gate.yml` | **every PR** — waits for the checks that ran, fails if any failed; the one check `main` requires |

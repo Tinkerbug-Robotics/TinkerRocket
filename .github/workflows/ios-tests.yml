@@ -1,7 +1,14 @@
 name: iOS Tests (XCTest)
 
+# Mac runners are the scarce ones: the org's plan runs at most five macOS jobs
+# at a time, across every PR. So this suite runs once per PR commit, not twice.
+# A push runs it only on `main`; on any other branch the pull_request run
+# covers the commit, and a branch without a PR gets the suite when one opens.
+# On 2026-12-11, 21 of the day's 62 runs were a push run of a commit that
+# also had a pull_request run.
 on:
   push:
+    branches: [main]
     paths:
       - 'TinkerRocketApp/**'
       # Golden-corpus regeneration must re-verify the Swift decoders once the
@@ -17,6 +24,18 @@ on:
       # then — the suite just runs unchanged.
       - 'tests_cpp/fixtures/wire/**'
       - '.github/workflows/ios-tests.yml'
+
+# A newer commit on a PR cancels the run of the one it replaced, which nobody
+# reads and which would otherwise hold a Mac runner for 15 to 25 minutes.
+# Keyed by PR number, so a cancelled run belongs to a commit that is no longer
+# the head, and ci-gate, which fails on a cancelled check on the head, does not
+# see it. The exception is closing and reopening a PR while its run is going:
+# the new run cancels the old one on the same commit, and ci-gate then needs a
+# re-run. Each push to `main` keys by its own commit, so no `main` run is ever
+# cancelled or queued behind another.
+concurrency:
+  group: ios-tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
