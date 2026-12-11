@@ -268,10 +268,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
                 onDismissRequest = { confirmLaunch = false },
                 title = { Text("Simulated flight") },
                 text = {
-                    Text(
-                        "The rocket flies on synthetic sensors. With current firmware, " +
-                            "pyro channels dry-fire and no charges are energized.",
-                    )
+                    Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -318,7 +315,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
         }
         Text(
             "Runs a 1D flight model on the rocket with synthetic sensor data. " +
-                "Voice, LoRa, and logging all work; pyro channels dry-fire.",
+                "Voice, LoRa, and logging all work. Pyro channels don't fire.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

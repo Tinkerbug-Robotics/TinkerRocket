@@ -1,34 +1,14 @@
 # Tinker-Base (base station) — fabrication and assembly notes
 
-> **V2 in work (2026-10-29):** everything below is V1, as ordered
-> (`tinker-base-v1.0.0`). V2 drops the WLCSP `U1` for an in-package-flash
-> ESP32-S3FH4R2 and adds a SOP-8 log flash, `U23`. Before a V2 order, rewrite
-> every `U1` line in the order block: items 2 and 7, the tightest stencil
-> aperture, and the WLCSP orientation note. The *Stencil* and *Assembly*
-> paragraphs after the block need the same rewrite. `J2` is now the GCT
-> USB4110-GF-A (all-SMT shell, two 0.65 mm NPTH pegs), so item 6's shell slots,
-> the J2 hand-solder step, `BT2`'s 0.84 mm note and the J2 line under the
-> stencil notes change too. `U9` is now the fixed 3.3 V TPS62152RGTR, so add
-> this line to the block: "U9 must be TPS62152RGTR, LCSC C2070611. Do not
-> substitute TPS62150, TPS62151 or TPS62153: same footprint, wrong output." A
-> V1 board ran its 3.3 V rail at 6.4 V, probably from a TPS63021 fitted in
-> place of the TPS63020. `BT2` is now MYOUNG's BH-18650-A6AJ012 (LCSC
-> C19184084), an open frame with two snap posts that come through the board, so
-> rewrite the `BT2` line: + (pad P) is at its key-peg end, still at the USB
-> connector, and the trim-flush note for `S1`'s posts matters more because the
-> cell now sits over the bare board. `U15` is now the Molex 47948-0001. Its
-> void is on F.Cu only: no copper under the antenna out to the board edge, with
-> ground kept on In1, In2 and B.Cu. Rewrite the block's antenna-void warning and
-> section 4 for that top-layer void, in place of the old all-layer window.
-> Replace the `U15` 0.30 mm pad note under *Stencil* with the Molex's 0.86 mm
-> square pads.
-> `C7` is now `R61` (0 Ω) and `L4` is 4.3 nH. `U24` (INA230, 0.5 mm pitch
-> QFN-16) and its 20 mΩ shunt `R62` are new on the top side. `R62` sits
-> about 1 mm from `BT2`'s pad P, so add to the `BT2` line: "solder the + tab with
-> the iron off `R62`". `U3`'s thermal pad has no vias on V2 (no via in any
-> pad on this board), so rewrite item 3 and its *Why* paragraph too. See
-> *Status* in
-> [`README.md`](README.md).
+> **These notes are for the V2 order (tag `tinker-base-v2.0.0`), re-measured on the as-ordered
+> board on 2026-12-11.** They replace the V1 notes (tag `tinker-base-v1.0.0`, f85acb89), which
+> stay in git history at the tag. V2 drops V1's WLCSP boot flash for an in-package-flash
+> ESP32-S3FH4R2, adds the SOP-8 log flash `U23`, the INA230 `U24` and its shunt `R62`, the
+> all-SMT GCT USB-C `J2`, the fixed 3.3 V TPS62152 `U9`, the open-frame MYOUNG holder `BT2` and
+> the Molex chip antenna `U15` with a top-layer-only void. No via sits in any pad on V2.
+>
+> Standing rule: **never send this file to a fab house or an assembler with a `<TBD>` in it,**
+> and after any layout change re-check every number here against the board.
 
 **Paste the block below into the fab's order notes verbatim.**
 
@@ -40,59 +20,69 @@ repo-wide and live in [`hardware/SOLDER-PASTE-CONVENTION.md`](../SOLDER-PASTE-CO
 ---
 
 ```
-TINKERROCKET TINKER-BASE (BASE STATION) - FABRICATION NOTES
+TINKERROCKET TINKER-BASE (BASE STATION) V2 - FABRICATION NOTES
 BOARD 30.3 x 90.5 mm, 4 LAYER, 1.6 mm NOMINAL.
 
-1. STACKUP: JLCPCB JLC04161H-7628, 1 oz OUTER / 0.5 oz INNER. BUILD TO THIS
-   TEMPLATE; THE RF TRACE WIDTHS ARE DRAWN FOR IT.
+1. STACKUP: JLCPCB JLC04161H-7628, 1 oz OUTER / 0.5 oz INNER. BUILD TO
+   THIS TEMPLATE; THE RF TRACE WIDTHS ARE DRAWN FOR IT.
 
 2. SURFACE FINISH: ENIG. REQUIRED FOR THE 0.4 mm PITCH QFN-56 (U3), THE
-   0.5 mm PITCH 24-BALL WLCSP (U1), THE USB-C RECEPTACLE (J2) AND THE
+   0.5 mm PITCH QFN-16s (U9, U24), THE USB-C RECEPTACLE (J2) AND THE
    EDGE-LAUNCH SMA (J8).
 
-3. VIAS: 0.45 mm PAD ON 0.30 mm DRILL, TENTED BOTH SIDES. NINE VIAS SIT
-   INSIDE U3'S THERMAL PAD, IN THE GAPS BETWEEN ITS PASTE WINDOWS; THEY ARE
-   OPEN ON THE TOP SIDE WITHIN THAT PAD'S MASK OPENING. NO OTHER VIA IS IN
-   AN SMD LAND.
+3. VIAS: 302, ALL 0.45 mm PAD ON 0.30 mm DRILL, THROUGH, TENTED BOTH
+   SIDES. NO VIA IS IN ANY SMD LAND, U3'S THERMAL PAD INCLUDED, AND NO
+   VIA RING TOUCHES AN SMD LAND'S MASK OPENING.
 
-4. RF TRACES: 0.36 mm ON F.Cu WITH A 0.15 mm GAP TO THE GROUND POUR, OVER
-   In1.Cu GROUND, DRAWN FOR 50 OHM ON THIS STACKUP. DO NOT ADJUST WIDTHS.
+4. RF TRACES: 0.36 mm ON F.Cu WITH A 0.15 mm GAP TO THE GROUND POUR,
+   OVER In1.Cu GROUND, DRAWN FOR 50 OHM ON THIS STACKUP. DO NOT ADJUST
+   WIDTHS.
    *** THE 2.4 GHz CHIP ANTENNA U15 AT THE LEFT EDGE HAS A DELIBERATE
-   COPPER-FREE WINDOW ON ALL FOUR LAYERS. DO NOT FILL IT. ***
+   COPPER-FREE WINDOW ON F.Cu ONLY, 4.0 x 3.7 mm, RUNNING OUT TO THE
+   BOARD EDGE. DO NOT FILL IT. In1, In2 AND B.Cu ARE SOLID UNDER IT
+   BY DESIGN. ***
 
-5. SOLDER MASK: THE DAM BETWEEN U3'S 0.4 mm PITCH PINS IS 0.07 mm. IF THAT
-   CANNOT BE HELD, GANG THE OPENING RATHER THAN SHRINKING THE PADS.
+5. SOLDER MASK: THE DAMS BETWEEN U3'S 0.4 mm PITCH PINS ARE 0.07 mm.
+   U24 (0.5 mm PITCH QFN-16) HAS 0.08 mm BETWEEN PINS, 0.07 mm FROM ITS
+   PINS TO ITS EXPOSED PAD AND 0.03 mm AT ITS CORNERS. IF THESE CANNOT
+   BE HELD, GANG THE OPENINGS RATHER THAN SHRINKING THE PADS.
 
-6. MINIMUM ANNULAR RING: VIAS 0.075 mm (0.45 / 0.30); J2 SHELL SLOTS 0.20 mm.
+6. MINIMUM ANNULAR RING: VIAS 0.075 mm (0.45 / 0.30); COMPONENT HOLES
+   0.275 mm (S1). BT2'S TWO TABS ARE PLATED SLOTS, 1.6 x 2.6 mm IN
+   2.8 x 3.6 mm PADS (RING 0.50 mm).
 
-7. MINIMUM TRACK AND SPACING: 0.10 mm (U1 ESCAPE).
+7. MINIMUM TRACK AND SPACING: 0.10 mm.
 
 ASSEMBLY - STENCIL
 STENCIL FOIL 0.08 mm (3 mil), FLAT - NO STEP. TOP STENCIL ONLY.
 LASER CUT, ELECTROPOLISHED AND NANO-COATED.
-TIGHTEST APERTURE: U1 WLCSP 0.254 mm ROUND, AREA RATIO 0.79 AT 0.08 mm
-(0.64 AT 0.10 mm, BELOW THE IPC-7525 FLOOR OF 0.66).
+TIGHTEST APERTURE: U24 EXPOSED-PAD CORNER PANES, 0.28 mm CHAMFERED
+SQUARES, AREA RATIO 0.83 AT 0.08 mm (0.66 AT 0.10 mm, ON THE IPC-7525
+FLOOR OF 0.66).
 
 ASSEMBLY - PLACEMENT
 - FIDUCIALS FID1-FID3, TOP SIDE.
-- U1 (24-BALL WLCSP) IS 180-DEGREE SYMMETRIC: A ROTATED PART STILL FITS AND
-  PUTS VCC ON THE GROUND BALL. CHECK THE PLACEMENT PREVIEW: BALL A1 IS THE
-  CORNER NEAREST THE SILK DOT.
+- U9 MUST BE TPS62152RGTR, LCSC C2070611. DO NOT SUBSTITUTE TPS62150,
+  TPS62151 OR TPS62153: SAME FOOTPRINT, WRONG OUTPUT.
+- U9 (TPS62152) AND U24 (INA230) ARE THE SAME 3 x 3 mm QFN-16 PACKAGE.
+  CHECK THE MARKING ON BOTH.
 - C5 IS DO-NOT-FIT.
 
 ASSEMBLY - THROUGH-HOLE AND HAND WORK
-- J2 (USB-C): SOLDER THE FOUR SHELL LEGS BY HAND OR SELECTIVE SOLDER AND
-  FILL THE BARRELS. THEY CARRY NO PASTE. KEEP THE BOTTOM FILLETS OF THE
-  TWO REAR LEGS, NEAREST BT2, FLAT: THE HOLDER'S END SITS OVER THEM.
 - J8 (EDGE SMA): FIT AFTER REFLOW, FLANGE AGAINST THE BOARD EDGE, CENTRE
   PIN AND BOTH GROUND LEGS SOLDERED.
 - S1 (PANEL PUSHBUTTON), D6 AND D9 (3 mm LEDs): TOP SIDE, THROUGH-HOLE.
-- S1'S TWO LOCATING POSTS PROTRUDE ABOUT 1.2 mm BELOW THE BOARD,
-  UNDER THE BATTERY HOLDER. TRIM THEM FLUSH BEFORE FITTING BT2.
-- BT2 (18650 HOLDER): BOTTOM SIDE, THROUGH-HOLE. THE HOLDER IS NOT
-  POLARISED: FIT IT WITH ITS + MARK AT THE USB-CONNECTOR END (PAD P) AND -
-  AT THE ANTENNA-CONNECTOR END (PAD N). PAD P IS 0.84 mm FROM J2'S NEAREST
-  PAD - NO SOLDER BRIDGE.
+- S1'S TWO LOCATING POSTS PROTRUDE ABOUT 1.2 mm BELOW THE BOARD, UNDER
+  THE CELL: THE HOLDER IS AN OPEN FRAME. TRIM THEM FLUSH, AND CUT THE
+  LEADS OF S1, D6 AND D9 SHORT, BEFORE FITTING BT2.
+- BT2 (18650 HOLDER, MYOUNG BH-18650-A6AJ012): BOTTOM SIDE. ITS TWO
+  SNAP POSTS COME THROUGH TO THE TOP SIDE - DO NOT TRIM THEM. ITS KEY
+  PEG FITS ONE WAY ONLY: + (PAD P) AT THE USB-CONNECTOR END, - (PAD N)
+  AT THE ANTENNA-CONNECTOR END. SOLDER BOTH TABS ON THE TOP SIDE, NO
+  SOLDER BRIDGE: PAD P IS 0.44 mm FROM R15, 0.72 mm FROM R14 AND
+  1.02 mm FROM J2'S PADS; PAD N IS 0.39 mm FROM U16'S PAD 7. SOLDER
+  THE + TAB WITH THE IRON OFF R62 (1.07 mm AWAY, TIED TO PAD P BY A
+  WIDE TRACK) AND OFF R15.
 ```
 
 ---
@@ -100,36 +90,47 @@ ASSEMBLY - THROUGH-HOLE AND HAND WORK
 ## Why each item is here
 
 **1 — stackup.** Both RF lines are 0.36 mm grounded coplanar waveguide over a 0.2104 mm 7628 prepreg. That width is only
-50 Ω (45–50 Ω with copper thickness) on this exact stack, so a different template changes the match.
+50 Ω (45–50 Ω with copper thickness) on this exact stack, so a different template changes the match. The stackup block
+in the board file is unchanged from V1.
 
 **2 — finish.** The finish reaches the `.gbrjob` only as a string that is easy to miss. HASL's coplanarity is wrong for
-the 0.4 mm QFN and the WLCSP.
+the 0.4 mm QFN-56 and the two 0.5 mm QFN-16s.
 
-**3 — vias.** The nine thermal-pad vias follow Espressif's rule for the S3's only ground pad (HWDG PCB layout: "at least
-nine ground vias"). They sit between the paste windows, so no paste lands on an open barrel. Every other via is tented
-by the board setup.
+**3 — vias.** No via sits in any pad on this board (owner's rule). `U3`'s exposed pad reaches In1 through 22 GND vias in
+the pour ring around it, 0.3–0.7 mm from its edge, instead of V1's nine in-pad vias. Measured 2026-12-11: no via ring
+overlaps any SMD pad copper or mask opening, custom `F.Mask` polygons included; the closest ring is 0.030 mm (the GND via
+at (57.34, 183.33) beside `U24`'s pins) and the closest hole 0.105 mm.
 
-**4 — the antenna window.** A fab or CAM operator who sees a void in the planes may "fix" it. The loop antenna works only
-against that window (Abracon AANI-CH-0070 rev A: "no copper on any layer"), and filling it detunes the antenna by an
-amount no one can predict.
+**4 — the antenna window.** Molex's 47948-0001 application note (PS-479480001 §9.3) wants no copper on the antenna's own
+layer and lets the planes below stay. The void is the rule area (47.45, 147.77)–(51.454, 151.48), open to the board edge
+at x 47.4. Inside it on F.Cu are only `U15`'s four pads, the feed track and the half-rings of the x 51.4 fence vias.
+In1 (GND), In2 (+3V3) and B.Cu (GND) are solid under it. A CAM operator who sees a void in the top pour may fill it.
 
-**5 — mask dam.** The ESP32-S3 footprint's pin openings leave 0.07 mm between neighbours, under the usual 0.10 mm
-minimum. The Tinker-Beetle was built with the same footprint and a ganged opening.
+**5 — mask dams.** The ESP32-S3 footprint's pin openings leave 0.07 mm between neighbours, under the usual 0.10 mm
+minimum; the Tinker-Beetle was built with the same footprint and a ganged opening. `U24`'s INA230 footprint (the one the
+Beetle uses) leaves 0.081 mm between pins, 0.067 mm from pins to the exposed-pad openings (16 places) and 0.029 mm at the
+four corner pin pairs. `U9` (0.104 mm), `J2` (0.10 mm) and `U22` (0.125 mm) need nothing.
 
-**6, 7 — minimums.** They are declared up front so the order doesn't sit in DFM review.
+**6, 7 — minimums.** Declared up front so the order doesn't sit in DFM review. The minimum track (0.100 mm) is on
+`CHIP_PU`, the 32 kHz crystal, `C3`, `ISET` and `U24`'s sense taps; the minimum spacing (0.100 mm) is in several places.
 
-**Stencil.** The WLCSP sets the foil. The next finest apertures are the chip antenna's 0.30 × 0.30 mm pads (U15, AR 0.94
-at 80 µm) and the ESP32-S3's 0.65 × 0.22 mm pins (U3, 1.03 at 80 µm, 0.82 at 100 µm). All of these figures come from
-the board's paste layer, where each aperture matches its pad 1:1. The only bottom-side paste apertures are J8's two
-ground pads, and J8 is hand-fitted, so no bottom stencil is needed.
+**Stencil.** `U24`'s exposed-pad corner panes set the foil: 0.0692 mm² chamfered squares, perimeter 1.043 mm, AR 0.83 at
+80 µm and 0.663 at 100 µm. Next come `U3`'s 0.65 × 0.22 mm pins (AR 1.03 at 80 µm, 0.82 at 100 µm), `U24`'s
+0.80 × 0.23 mm pins (1.12 / 0.89) and `U9`'s 0.86 × 0.26 mm pins (1.28 / 1.02). `U15`'s pads are 0.86 mm squares (AR
+2.70 at 80 µm). Exposed-pad paste coverage: `U3` 55 %, `U9` 57 %, `U22` 87 %, `U24` 40 %; those windows are paste
+polygons or paste-only pads, so plot from the board. Every other aperture matches its pad 1:1. The only bottom-side
+paste apertures are `J8`'s two ground pads, and `J8` is hand-fitted, so no bottom stencil is needed.
 
 **Assembly.**
-- **U1:** its orientation is a known failure class on this fleet. A rotated WLCSP powers the flash backwards.
-- **J2:** the shell legs are plated slots with no paste. An SMT-only build would leave the charging port held by its
-  0.3 mm signal pads alone. The holder's flat base ends 0.07 mm past the two rear slots, over the first 0.27 mm of their
-  bottom pads, so a domed fillet there props up that end of BT2.
-- **S1:** its posts land inside the battery holder's outline. DRC is silent because `npth_inside_courtyard` is ignored
-  on this board.
-- **BT2:** a holder fitted backwards reverses the cell onto the protection circuit.
+- **`U9`:** a TPS62150/1/3 fits the same land and regulates to the wrong voltage. A V1 board ran its 3.3 V rail at
+  6.4 V, probably from a substituted part.
+- **`BT2`:** both tabs are soldered on the top side, among SMD parts. A bridge from pad P to `R15` pad 1 puts the cell on
+  the USB host's CC2 pin; a bridge from pad N to `U16` pad 7 shorts B− to P− and bypasses the protection FETs. `R62`'s B+
+  pad is on the same net and tied to pad P by a 0.8 mm track, so the tab's heat will reflow it.
+- **`S1`, `D6`, `D9`:** their posts and leads land inside the open-frame holder's 20.7 mm outline, under the cell. DRC is
+  silent because `npth_inside_courtyard` is ignored on this board.
+- **Snap posts:** the one at (71.1, 121.53) is 0.41 mm from `U16`'s pads 13 and 14. At first article, check that its
+  barb clears those joints.
 
-See [`design-review-2026-09-28.md`](design-review-2026-09-28.md) for the evidence behind each item.
+See [`README.md`](README.md) *Status* for the V2 changes and
+[`design-review-2026-09-28.md`](design-review-2026-09-28.md) for the V1 evidence that still applies.
