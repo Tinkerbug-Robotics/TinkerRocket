@@ -107,6 +107,25 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertNil(t2.netid_drops, "healthy-nid frames omit nidd entirely")
     }
 
+    /// 2026-12-11: a rocket on 153, the base station on 240. The base station
+    /// now sends the ID of the last frame it dropped ("nidh") with the count.
+    func testJSONDecode_NetidHeard() throws {
+        func decode(_ s: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: s.data(using: .utf8)!)
+        }
+        let t = try decode(#"{"st":"PRELAUNCH","nidd":37,"nidh":153}"#)
+        XCTAssertEqual(t.netid_drops, 37)
+        XCTAssertEqual(t.netid_heard, 153)
+        XCTAssertEqual(try decode(#"{"st":"PRELAUNCH","nidd":2,"nidh":0}"#).netid_heard, 0,
+                       "0 is a real ID (a device with no network set), not absent")
+        XCTAssertNil(try decode(#"{"st":"PRELAUNCH","nidd":2}"#).netid_heard,
+                     "older firmware sends the count alone")
+        XCTAssertEqual(try decode(#"{"st":"PRELAUNCH","nidd":2,"nidh":"153"}"#).netid_heard, 153)
+        let bogus = try decode(#"{"st":"PRELAUNCH","nidd":2,"nidh":"bogus"}"#)
+        XCTAssertNil(bogus.netid_heard, "lenient like nidd")
+        XCTAssertEqual(bogus.state, "PRELAUNCH", "an off-type nidh must not fail the frame")
+    }
+
     func testJSONDecode_MissingOptionals_NoCrash() throws {
         let json = "{}".data(using: .utf8)!
         // Should not crash - optionals just nil, non-optionals fall back to

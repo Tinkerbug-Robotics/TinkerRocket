@@ -184,6 +184,9 @@ static uint32_t lora_tracker_full_drops = 0;
 // resurrect a stale warning.  The log/stats lines keep the lifetime count.
 static constexpr uint32_t NETID_DROP_REPORT_WINDOW_MS = 30000;
 static uint32_t lora_netid_last_drop_ms = 0;
+// The network ID of the last dropped frame ("nidh" beside "nidd"), so the
+// app can name the network it hears instead of only saying "mismatch".
+static uint8_t  lora_netid_last_heard = 0;
 
 // #570: CRC-valid packets dropped because their length is neither a beacon
 // nor either telemetry frame size — the classic mixed-flash trap
@@ -3004,6 +3007,7 @@ static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
     out.netid_drops     = (lora_netid_mismatch_drops > 0 &&
                            (millis() - lora_netid_last_drop_ms) < NETID_DROP_REPORT_WINDOW_MS)
                           ? lora_netid_mismatch_drops : 0;
+    out.netid_heard     = lora_netid_last_heard;
     // #570: same recency treatment for size-mismatch drops ("szd") — the
     // mixed-flash trap the netid surface doesn't catch.
     out.size_drops      = (lora_size_mismatch_drops > 0 &&
@@ -6859,6 +6863,7 @@ static void loop_bs()
                 // clue why.  Count it + a throttled warning so it's attributable.
                 lora_netid_mismatch_drops++;
                 lora_netid_last_drop_ms = millis();   // #150: recency for BLE reporting
+                lora_netid_last_heard = decoded.network_id;
                 if (lora_netid_mismatch_drops == 1 ||
                     lora_netid_mismatch_drops % 100 == 0)
                 {
@@ -7351,9 +7356,9 @@ static void loop_bs()
     if (millis() - last_battery_ms >= config::PWR_UPDATE_PERIOD_MS)
     {
         last_battery_ms = millis();
-        // Skip the I2C gauge poll while an OTA is in flight (#17): the
-        // esp_ota_begin() partition erase blocks the SPI flash for ~1-2 s
-        // and the gauge transaction collides with it, logging spurious
+        // Skip the I2C gauge poll while an OTA is in flight (#17): the slot's
+        // flash erases (a 4 KB sector at a time as chunks arrive) collide
+        // with the gauge transaction, logging spurious
         // i2c_master_transmit_receive failures. The telemetry push below
         // still runs so the app sees liveness + OTA status during the flash.
         if (!ble_app.isOtaActive())

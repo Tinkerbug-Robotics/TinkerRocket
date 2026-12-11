@@ -2787,7 +2787,7 @@ static inline bool enqueueI2STx(uint8_t type, const uint8_t *payload, size_t len
 // abort) arrives over I2C as pending commands; the image bytes arrive over
 // I2S in Layer 3. Status is reported back to the OC over I2S (OTA_STATUS_MSG),
 // which the OC relays up to the app as ota_status.
-static TR_OTA_Backend_esp fc_ota_backend;
+static TR_OTA_Backend_esp fc_ota_backend(TR_OTA_Backend_esp::Erase::WholeImageAtBegin);  // erase before the I2S flip
 static TR_OTA_Receiver    fc_ota_receiver(fc_ota_backend);
 
 // ==========================================================================

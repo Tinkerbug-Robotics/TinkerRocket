@@ -638,6 +638,7 @@ private fun DeviceDashboardContent(
             directGnssReceiver = identity.fcGnss,
             phoneLocation = phoneLocation,
             showsRailCurrent = features.railCurrent,
+            baseNetworkId = if (identity.unitId.isEmpty()) 0 else identity.networkId,
             // #1042: never point the arrow at a rocket other than the
             // focused one — the fix carries its rocketId for this.
             rocketFix = lastFix?.takeIf { it.rocketId == focusRocketId },
@@ -1053,6 +1054,11 @@ internal fun RocketTelemetryCards(
     rocketFix: com.tinkerbug.tinkerrocket.session.LastValidRocketFix? = null,
     /** Whether the Rail Current card can show (AppFeatures.railCurrent). */
     showsRailCurrent: Boolean = true,
+    /**
+     * The base station's own network ID, for the Signal card's network-ID drop
+     * line (0 = not read yet). iOS: RocketTelemetryCards.baseNetworkID.
+     */
+    baseNetworkId: Int = 0,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // iOS section order (screenshots 2026-07-31): the summary sits right
@@ -1071,6 +1077,7 @@ internal fun RocketTelemetryCards(
         SignalCard(
             telemetry, bleRssi, isBaseStation,
             trackingHealthy = dataStatus == TelemetryData.DataStatus.LIVE,
+            baseNetworkId = baseNetworkId,
         )
         // #1047: the base station's OWN battery is a true live reading and must
         // keep rendering — it is what says the BS is up. Only the rocket row is
@@ -2237,6 +2244,8 @@ private fun SignalCard(
     isBaseStation: Boolean,
     /** The base station is hearing its rocket live (iOS `trackingHealthy`). */
     trackingHealthy: Boolean,
+    /** The base station's own network ID; 0 before its identity readback. */
+    baseNetworkId: Int = 0,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Card(Modifier.fillMaxWidth()) {
@@ -2303,8 +2312,15 @@ private fun SignalCard(
                 // its rocket, so that reads as information.  Drops while it
                 // hears NO rocket are the fault the counter exists for — a
                 // device on the wrong network ID — and escalate to a warning
-                // (#1650, iOS SignalStrengthView).
-                netidDropsLine(telemetry.netidDrops, trackingHealthy)?.let { (text, warn) ->
+                // (#1650, iOS SignalStrengthView). The words name the ID heard
+                // ("nidh") and which device to move: NetworkCopy.dropLine.
+                NetworkCopy.dropLine(
+                    drops = telemetry.netidDrops,
+                    heard = telemetry.netidHeard,
+                    baseId = baseNetworkId,
+                    appId = com.tinkerbug.tinkerrocket.app.theme.LocalAppNetworkId.current,
+                    trackingHealthy = trackingHealthy,
+                )?.let { (text, warn) ->
                     Text(
                         text,
                         style = MaterialTheme.typography.bodySmall,
@@ -2327,19 +2343,6 @@ private fun SignalCard(
                 }
             }
         }
-    }
-}
-
-/**
- * The base station's network-ID drop line and whether it is a warning, or
- * null when nothing was dropped (#1650; iOS SignalStrengthView's nidd label).
- */
-internal fun netidDropsLine(drops: Int?, trackingHealthy: Boolean): Pair<String, Boolean>? {
-    val n = drops?.takeIf { it > 0 } ?: return null
-    return if (trackingHealthy) {
-        "Hearing $n packets from other networks. Normal if another pair is nearby." to false
-    } else {
-        "Network ID mismatch: $n packets dropped. Check Settings ▸ Network." to true
     }
 }
 

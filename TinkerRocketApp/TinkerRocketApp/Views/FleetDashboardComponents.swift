@@ -484,6 +484,7 @@ struct RelayRocketSectionView: View {
                     locationManager: locationManager,
                     rocketFix: rocketFix,
                     trackingHealthy: trackingHealthy(freshness),
+                    baseNetworkID: via.unitID.isEmpty ? 0 : Int(via.networkID),
                     staleOpacity: freshness.cardOpacity,
                     staleAgeSec: freshness.staleAgeSec(now: now),
                     // A relayed rocket names no board: the edition decides.

@@ -107,8 +107,10 @@ class MainActivity : ComponentActivity() {
             // Design-token theme (iOS reference values) — see app/theme/.
             TinkerRocketTheme {
                 val unitSystem by container.units.system.collectAsState()
+                val appNetworkId by container.networkStore.id.collectAsState()
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem provides unitSystem,
+                    com.tinkerbug.tinkerrocket.app.theme.LocalAppNetworkId provides appNetworkId,
                     LocalOfflineTileCache provides container.tileCache,   // #1092 item 1
                 ) {
                 Surface(Modifier.fillMaxSize().statusBarsPadding()) {
