@@ -21,7 +21,12 @@ Layout (esp_image_format.h), verified against real images built from this repo:
 
 Usage:
     python3 image_info.py <image.bin> [more.bin ...]      # JSON array
-    python3 image_info.py --manifest <tag> <image.bin>... # release manifest
+    python3 image_info.py --manifest <tag> [--bundles bundles.json] <image.bin>...
+                                                          # release manifest
+
+With --bundles the manifest also lists, per rocket board, the out computer and
+flight computer images that go together (docs/plans/rocket-firmware-bundle.md),
+from the pair table in bundles.json.
 """
 from __future__ import annotations
 
@@ -117,23 +122,98 @@ def board_of(version: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
-def manifest(tag: str, paths: list[str]) -> dict:
+def commit_of(version: str) -> str:
+    """The commit a version string was built from: the text before the first
+    `-` or `+` (`eb631a18-dirty-v10+20261209-1141` -> `eb631a18`). The apps'
+    FirmwareStamp.gitSha and RocketUpdatePlan.commit use the same rule."""
+    import re
+    return re.split(r"[-+]", version, maxsplit=1)[0]
+
+
+class BundleError(ValueError):
+    """A rocket's two images cannot be listed as a pair."""
+
+
+PROJECT_OC = "out_computer"
+PROJECT_FC = "flight_computer"
+
+
+def load_pairs(path: str | Path) -> list[dict]:
+    """The pair table from bundles.json: product, board (the out computer's)
+    and fc_board (the flight computer image's) for each rocket board."""
+    pairs = json.loads(Path(path).read_text())["bundles"]
+    for p in pairs:
+        for k in ("product", "board", "fc_board"):
+            if not isinstance(p.get(k), str) or not p[k]:
+                raise BundleError(f"{path}: an entry has no {k}")
+    return pairs
+
+
+def bundles(images: list[dict], pairs: list[dict]) -> list[dict]:
+    """The pairs these images complete, as manifest entries.
+
+    A pair is listed when its out computer image is here, because the out
+    computer's board is what the app looks a pair up by. Its flight computer
+    image must then be here too, and both must come from the same commit:
+    either failing is an error, not a pair quietly left out, because a release
+    that offers half a rocket is the thing this list exists to prevent. A
+    pair whose out computer image is absent is not part of this release (the
+    V10 flight computer image alone does not make a V11 pair).
+    """
+    def find(project: str, board: str) -> dict | None:
+        hits = [i for i in images if i["project"] == project and i.get("board") == board]
+        if len(hits) > 1:
+            raise BundleError(f"two {project} images for board {board}: "
+                              + ", ".join(h["file"] for h in hits))
+        return hits[0] if hits else None
+
+    out = []
+    for p in pairs:
+        oc = find(PROJECT_OC, p["board"])
+        if oc is None:
+            continue
+        fc = find(PROJECT_FC, p["fc_board"])
+        if fc is None:
+            raise BundleError(f"{p['product']} {p['board']}: {oc['file']} has no "
+                              f"{PROJECT_FC} image for board {p['fc_board']} beside it")
+        if commit_of(oc["version"]) != commit_of(fc["version"]):
+            raise BundleError(f"{p['product']} {p['board']}: {oc['file']} ({oc['version']}) and "
+                              f"{fc['file']} ({fc['version']}) come from different commits")
+        out.append({"product": p["product"], "board": p["board"],
+                    "oc": oc["file"], "fc": fc["file"]})
+    return out
+
+
+def manifest(tag: str, paths: list[str], pairs: list[dict] | None = None) -> dict:
     images = []
     for p in paths:
         info = parse(p)
         info["board"] = board_of(info["version"])
         images.append(info)
     images.sort(key=lambda i: (i["project"], i["board"] or ""))
-    return {
+    out = {
         "manifest_version": 1,
         "tag": tag,
         "images": images,
     }
+    # manifest_version stays 1: both apps refuse any other version, and an
+    # extra key is ignored by the apps that do not know it.
+    if pairs is not None:
+        out["bundles"] = bundles(images, pairs)
+    return out
 
 
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "--manifest":
-        print(json.dumps(manifest(argv[2], argv[3:]), indent=2))
+        tag, rest = argv[2], argv[3:]
+        pairs = None
+        if len(rest) >= 2 and rest[0] == "--bundles":
+            pairs, rest = load_pairs(rest[1]), rest[2:]
+        try:
+            print(json.dumps(manifest(tag, rest, pairs), indent=2))
+        except (NotAnEspImage, BundleError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         return 0
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
