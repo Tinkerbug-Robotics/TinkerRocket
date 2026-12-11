@@ -155,7 +155,7 @@ with a message saying to send the original.
 
 A `.trfw` opened from another app (AirDrop, Mail, Files) is read at once and
 waits in the app; a notice says to connect to the rocket and open the firmware
-screen, where the Whole rocket card takes it and checks it like a picked file.
+screen, where the rocket update card takes it and checks it like a picked file.
 
 Either way, the images then go through the same `EspImage.check` as a single
 file today: right project, chip and board, or no flash.
@@ -297,7 +297,7 @@ firmware.
 Built:
 
 - iOS: `RocketUpdatePlan`, `RocketUpdateStore`, `RocketUpdateSession`, the
-  "Whole rocket" section of the firmware screen (`RocketUpdateSection`), the
+  "Update the rocket" section of the firmware screen (`RocketUpdateSection`), the
   settings hold in `ActiveRocketSyncer` (`settingsHold`, `resumeAfterHold`) and
   `SettingsAccess.firmwareUpdating`, wired in `DashboardView`.
 - Android: the same in `core/session`, `FirmwareUpdateScreen` and
@@ -317,7 +317,7 @@ Built:
 
 - `bundles.json`, `image_info.py --bundles` writing `bundles`, the count check
   in `firmware-release.yml`.
-- `RocketReleaseSession`: the Whole rocket card's "Check for a published
+- `RocketReleaseSession`: the rocket update card's "Check for a published
   release…" finds the pair for the rocket's board (provisioned, or from its
   running version; never guessed), "Use this release" downloads both images
   (the phone's copies first, re-hashed), and "Download for offline use" keeps
