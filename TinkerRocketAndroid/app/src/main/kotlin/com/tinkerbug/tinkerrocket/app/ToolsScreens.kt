@@ -315,7 +315,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
         }
         Text(
             "Runs a 1D flight model on the rocket with synthetic sensor data. " +
-                "Voice, LoRa, and logging all work; pyro channels dry-fire.",
+                "Voice, LoRa, and logging all work. Pyro channels don't fire.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
