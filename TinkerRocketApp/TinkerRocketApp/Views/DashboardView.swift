@@ -1453,7 +1453,12 @@ struct ConnectionStatusView: View {
 //   engaging = mode on, rocket in a hop state, schedule not followed yet —
 //              the handoff is in flight (normally 1-3 s; a missed bootstrap
 //              self-heals within ~60 s)
-//   active   = the BS is following the schedule
+//   active   = the BS is following the schedule and this rocket is in a
+//              hop state.  "hch" is the BS's own state: with two rockets it
+//              rides every relayed frame while the BS hops for either one,
+//              so a rocket still at READY on the session channel reads
+//              "armed", not "Frequency Hopping" (2026-12-11 bench: the V9 at
+//              READY carried hch while the BS followed the V10).
 enum HopBadge {
     case armed, engaging, active
 }
@@ -1461,9 +1466,8 @@ enum HopBadge {
 func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
               hopChannel: Int?, state: String) -> HopBadge? {
     guard isBaseStation, hopModeOn else { return nil }
-    if hopChannel != nil { return .active }
     switch state {
-    case "PRELAUNCH", "INFLIGHT", "LANDED": return .engaging
+    case "PRELAUNCH", "INFLIGHT", "LANDED": return hopChannel != nil ? .active : .engaging
     default: return .armed
     }
 }
