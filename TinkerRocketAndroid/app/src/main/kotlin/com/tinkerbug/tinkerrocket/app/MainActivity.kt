@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.rocketIdsInUse
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -84,21 +85,53 @@ class MainActivity : ComponentActivity() {
         refreshPermissionState()
     }
 
+    // A .trfw handed to the instance already on top (a sender's
+    // FLAG_ACTIVITY_SINGLE_TOP) arrives here rather than in onCreate.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveRocketPackage(intent)
+    }
+
+    /**
+     * Read a file another app hands over (the VIEW intent filters in the
+     * manifest) into the inbox, which says where it waits
+     * (docs/plans/rocket-firmware-bundle.md; iOS `RocketPackageOpening`).
+     * Read here, at once, while the grant to read it holds; nothing is
+     * flashed until the firmware screen checks it against a rocket.
+     *
+     * The activity keeps the standard launch mode: a file opened from Gmail,
+     * say, opens an instance in Gmail's task, over the same process-wide
+     * fleet and inbox. singleTask would bring this task forward instead, but
+     * would also clear whatever is stacked over it on every launch.
+     */
+    private fun receiveRocketPackage(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT &&
+            uri.scheme != android.content.ContentResolver.SCHEME_FILE
+        ) {
+            return
+        }
+        val container = (application as TinkerRocketApp).container
+        val context = applicationContext
+        container.fleetScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val name = displayName(context, uri)
+            container.rocketPackages.receive(name, readRocketPackageFile(context, uri))
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as TinkerRocketApp).container
 
         permissionsGranted.value = bleGranted()
+        // No cold-start resume: the #633 one reconnected the last device on
+        // every start AND on every configuration change (a rotation re-runs
+        // onCreate), bringing a dropped board back on its own. Owner's rule,
+        // 2026-12-04: a board that dropped stays down until the user connects.
         if (!permissionsGranted.value) {
             requestPermissions.launch(blePermissions)
-        } else {
-            // #633: resume whatever we were connected to before the app went
-            // away.  Android has no CoreBluetooth state restoration, so a
-            // crash, OEM kill or reboot otherwise left the user tapping Scan
-            // then Connect.  No-ops when there's nothing to resume, and only
-            // ever after permissions are already granted — a resume must never
-            // be what triggers a permission prompt.
-            container.fleet.resumeLastSession()
         }
 
         // Update check: once per app start, one network hit per day, silent on
@@ -106,15 +139,24 @@ class MainActivity : ComponentActivity() {
         // it survives the activity; the banner reads the StateFlow whenever.
         container.fleetScope.launch { container.updateChecker.checkThrottled() }
 
+        // A .trfw opened from another app. Once per delivery: a rotation
+        // re-runs onCreate with the same intent, which was already read.
+        if (savedInstanceState == null) receiveRocketPackage(intent)
+
         setContent {
             // Design-token theme (iOS reference values) — see app/theme/.
             TinkerRocketTheme {
                 val unitSystem by container.units.system.collectAsState()
+                val appNetworkId by container.networkStore.id.collectAsState()
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem provides unitSystem,
+                    com.tinkerbug.tinkerrocket.app.theme.LocalAppNetworkId provides appNetworkId,
                     LocalOfflineTileCache provides container.tileCache,   // #1092 item 1
                 ) {
                 Surface(Modifier.fillMaxSize().statusBarsPadding()) {
+                    // Where an opened .trfw waits, said over whatever screen is
+                    // up (iOS RocketPackageOpening's alert).
+                    RocketPackageNotice(container.rocketPackages)
                     // #1057: the scanner is not reachable until a network name
                     // exists. Without it the app sits on network ID 0 — the
                     // firmware's factory default AND the app's "unset"
@@ -155,11 +197,23 @@ class MainActivity : ComponentActivity() {
                         provisioningIdentity.unitId != provisioningDismissedFor &&
                         !container.knownDevices.isProvisioned(provisioningIdentity.unitId)
                     if (needsProvisioning && activeDevice != null) {
+                        // #1676: the network the board will be on once saved
+                        // (the app's, which Save pushes, else its own), and the
+                        // IDs other boards hold there: the registry's and every
+                        // rocket the fleet hears. Keep the board's own ID only
+                        // while nobody else holds it; two rockets under one ID
+                        // interleave on the base station and block each
+                        // other's pyro commands.
+                        val targetNetworkId =
+                            if (appNetworkId > 0) appNetworkId else provisioningIdentity.networkId
+                        val takenRocketIds = fleet.rocketIdsInUse(targetNetworkId, provisioningIdentity.unitId)
                         DeviceProvisioningDialog(
                             unitId = provisioningIdentity.unitId,
                             initialName = provisioningIdentity.unitName
                                 .ifEmpty { activeDevice.advertisedName },
-                            initialRocketId = provisioningIdentity.rocketId ?: 1,
+                            initialRocketId = com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+                                .provisioningRocketID(provisioningIdentity.rocketId, takenRocketIds),
+                            takenRocketIds = takenRocketIds,
                             isBaseStation = activeDevice.session.isBaseStation,
                             appNetworkId = appNetworkId,
                             store = container.knownDevices,
@@ -285,6 +339,15 @@ class MainActivity : ComponentActivity() {
                             // would leave the screen driving a different rocket.
                             LaunchedEffect(activeDevice.deviceId) {
                                 if (activeDevice.deviceId != toolDeviceId) tool = null
+                                // A whole-rocket firmware update outlives the out
+                                // computer's restart, which unmounts this branch
+                                // (OtaProgressScreen stands in meanwhile); its
+                                // screen comes back with the device, the run
+                                // still going (docs/plans/rocket-firmware-bundle.md).
+                                if (container.rocketUpdateRunning(activeDevice.deviceId)) {
+                                    toolDeviceId = activeDevice.deviceId
+                                    tool = "ota"
+                                }
                             }
                             fun openTool(name: String?, deviceId: String = activeDevice.deviceId) {
                                 if (name != null && deviceId != activeDevice.deviceId) {
@@ -343,11 +406,19 @@ class MainActivity : ComponentActivity() {
                                     2 -> MapTab(
                                         container = container,
                                         session = activeDevice.session,
-                                        deviceKey = activeDevice.deviceId,   // #1056: reset only for another device
+                                        fleet = fleet,
                                     )
                                     // The Settings tab opens the Reverse Drift Cast in
                                     // place, from the Guidance section's row.
                                     else -> DashboardSettingsTab(container) { openReverseDriftCast ->
+                                      // A LoRa region override also goes to every
+                                      // other connected board.
+                                      androidx.compose.runtime.CompositionLocalProvider(
+                                        LocalLoraRegionPeers provides {
+                                            fleet.devices.value.values.map { it.session }
+                                                .filter { it.isConnected.value }
+                                        },
+                                      ) {
                                         SettingsScreen(
                                             store = container.profileStore,
                                             syncer = container.syncer,
@@ -368,10 +439,18 @@ class MainActivity : ComponentActivity() {
                                             // #1629: and at the dashboard's six-face
                                             // accelerometer calibration, the same way.
                                             onOpenAccelCal = { tab = 0; openTool("accelcal") },
+                                            // ...and the other two, so Settings lists all
+                                            // three calibrations as iOS does.
+                                            onOpenMagCal = { tab = 0; openTool("magcal") },
+                                            onOpenGyroCal = { tab = 0; openTool("sensorcal") },
                                             // #1650: a direct link's Test Pyro Channel.
                                             onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
+                                            // An unfinished whole-rocket update locks
+                                            // the flight computer's settings.
+                                            rocketUpdates = container.rocketUpdates,
                                         )
+                                      }
                                     }
                                 }
                             }
@@ -387,6 +466,7 @@ class MainActivity : ComponentActivity() {
                             var rocketToOpen by remember { mutableStateOf<java.util.UUID?>(null) }
                             var showMyDevices by remember { mutableStateOf(false) }
                             var showSavedFlights by remember { mutableStateOf(false) }
+                            var showSavedLandings by remember { mutableStateOf(false) }
                             var showDriftPrediction by remember { mutableStateOf(false) }
                             var showPreflight by remember { mutableStateOf(false) }
                             if (showRockets) {
@@ -420,6 +500,13 @@ class MainActivity : ComponentActivity() {
                                     container = container,
                                     onBack = { showDriftPrediction = false },
                                 )
+                            } else if (showSavedLandings) {
+                                // The saved landings on a map — no session
+                                // needed (iOS front-page entry).
+                                SavedLandingsScreen(
+                                    container = container,
+                                    onBack = { showSavedLandings = false },
+                                )
                             } else if (showSavedFlights) {
                                 // #635: local cache only — no session needed.
                                 SavedFlightsScreen(onBack = { showSavedFlights = false })
@@ -448,6 +535,7 @@ class MainActivity : ComponentActivity() {
                                     onRockets = { showRockets = true },
                                     onMyDevices = { showMyDevices = true },
                                     onSavedFlights = { showSavedFlights = true },
+                                    onSavedLandings = { showSavedLandings = true },
                                     onDriftPrediction = { showDriftPrediction = true },
                                     onPreflight = { showPreflight = true },
                                     unitStore = container.units,

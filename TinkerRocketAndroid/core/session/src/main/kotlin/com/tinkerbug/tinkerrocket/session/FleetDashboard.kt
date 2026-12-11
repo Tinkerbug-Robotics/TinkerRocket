@@ -72,12 +72,8 @@ public object FleetDashboard {
         focusRocketId: Int?,
         hidden: Set<RocketKey>,
     ): Layout {
-        // iOS scopedRockets: an explicit direct connection always shows.
-        val scoped = roster.filter { s ->
-            s.direct != null || (foreground != null && s.carriedBy(foreground))
-        }
-        // iOS dashboardRockets: an identifying link has no key to hide by.
-        val displayed = scoped.filter { s -> s.key?.let { it !in hidden } ?: true }
+        val scoped = scoped(roster, foreground)
+        val displayed = displayed(scoped, hidden)
         return Layout(
             scoped = scoped,
             sections = displayed.mapNotNull { section(it, foreground, focusRocketId) },
@@ -85,6 +81,22 @@ public object FleetDashboard {
             searchingBaseStation = foreground?.takeIf { it.session.remoteRockets.value.isEmpty() },
         )
     }
+
+    /** iOS `scopedRockets`: the foreground pair's rockets; an explicit direct connection always shows. */
+    public fun scoped(
+        roster: List<RocketSubject>,
+        foreground: FleetDevice<DeviceSession>?,
+    ): List<RocketSubject> = roster.filter { s ->
+        s.direct != null || (foreground != null && s.carriedBy(foreground))
+    }
+
+    /**
+     * iOS `dashboardRockets`: [scoped] minus the ones the user hid, one section
+     * each on the dashboard and one pin each on the map. An identifying link
+     * has no key to hide by.
+     */
+    public fun displayed(scoped: List<RocketSubject>, hidden: Set<RocketKey>): List<RocketSubject> =
+        scoped.filter { s -> s.key?.let { it !in hidden } ?: true }
 
     /**
      * Which section a displayed rocket gets (iOS `ConnectedFleetView`'s
@@ -141,6 +153,8 @@ public object FleetDashboard {
         val via = "via ${relay.baseStation.session.displayName}"
         return when (val f = subject.freshness(nowMs)) {
             RocketFreshness.Live -> via
+            is RocketFreshness.Paced ->
+                "$via · every ${LoraPadPacing.gapText(f.everyMs)}, last ${RocketFreshness.ageText(f.ageMs)} ago"
             is RocketFreshness.Stale -> "$via · ${f.ageMs / 1000} s ago"
             is RocketFreshness.Lost -> f.lastSeenMs?.let { seen ->
                 "$via · lost, last heard ${(nowMs - seen) / 60_000} min ago"
@@ -155,18 +169,21 @@ public object FleetDashboard {
     public fun duplicateIdWarning(subject: RocketSubject, nowMs: Long): String? {
         val key = subject.key ?: return null
         if (subject.relays.none { it.remote.duplicateIdSuspected(nowMs) }) return null
-        return "Two rockets may be using rocket ID ${key.rocketId}, so pyro commands are blocked. " +
+        return "Two rockets may be using rocket ID ${key.rocketId}, so pyro testing is blocked. " +
             "Give one a different ID in My Devices."
     }
 
     /**
      * Whether a section that hides its header when it is the only one on
-     * screen must show it anyway: the duplicate-ID warning has nowhere else
-     * to go.  (iOS also shows it for a flown rocket gone quiet; Android has
-     * no flown latch yet — parity ledger.)
+     * screen must show it anyway, because it says something the base
+     * station's strip cannot: the duplicate-ID warning, or (#1676) a rocket
+     * that has flown ([flown], [FleetManager.flownRockets]) and is now lost,
+     * the rocket being recovered. iOS `RocketSectionHeader.needsHeaderWhenSolo`.
      */
-    public fun needsHeaderWhenSolo(subject: RocketSubject, nowMs: Long): Boolean =
-        duplicateIdWarning(subject, nowMs) != null
+    public fun needsHeaderWhenSolo(subject: RocketSubject, flown: Boolean, nowMs: Long): Boolean {
+        if (duplicateIdWarning(subject, nowMs) != null) return true
+        return flown && subject.freshness(nowMs) is RocketFreshness.Lost
+    }
 
     /**
      * iOS `StaleTelemetryAdvisoryRow`: one quiet line under the state banner
@@ -174,6 +191,8 @@ public object FleetDashboard {
      */
     public fun staleAdvisory(freshness: RocketFreshness, nowMs: Long): String? = when (freshness) {
         RocketFreshness.Live -> null
+        // Not a warning: the rocket sends as often as its region allows on the ground.
+        is RocketFreshness.Paced -> LoraPadPacing.cardLine(freshness.ageMs, freshness.everyMs)
         is RocketFreshness.Stale -> "Telemetry ${RocketFreshness.ageText(freshness.ageMs)} old"
         is RocketFreshness.Lost -> freshness.lastSeenMs?.let { seen ->
             "Link lost — last heard ${RocketFreshness.ageText(nowMs - seen)} ago"

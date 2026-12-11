@@ -80,6 +80,62 @@ struct TrEpoch
 };
 bool decodeTrEpoch(const uint8_t* frame, size_t len, TrEpoch& out);
 
+// #1722: the GPS week across its turn (Saturday/Sunday midnight GPS time,
+// 18:59:42 EST). The board wraps its time of week on time, but it changes its
+// week number only once it decodes the new week from the broadcast message,
+// at least 6 s into the new week (longer if no channel decodes it). Until
+// then its records say (old week, small time of week): a time one week in the
+// past. Taken as it came, the FC's clock line ran backwards and restarted,
+// took the week's forward jump into its history 6 s later, placed up to one
+// epoch a week ahead and restarted again: the raw filter got no timed epoch
+// for 16-22 s, and the fix's date read a week early meanwhile.
+//
+// Every place that decodes the board's epoch records keeps one of these and
+// passes each record's week through apply() before using it (the driver: its
+// clock line and the fix's date; SdrEpochAssembler: the epochs it hands on;
+// tools/raw_replay), so they all agree. A record whose time of week falls more
+// than half a week below the last one's under the same week number is the
+// turn: the week is carried (+1) until the board's own number moves to it.
+class WeekCarry
+{
+public:
+    static constexpr uint32_t kHalfWeekMs = 302400000u;
+
+    // Each epoch record, in order: its week, carried where the board's is stale.
+    uint16_t apply(uint16_t week, uint32_t tow_ms)
+    {
+        if (carry_ && (week != stale_week_ || tow_ms >= kHalfWeekMs))
+            carry_ = false;   // the board's week caught up (or the stream jumped)
+        if (!carry_ && have_ && week != 0 && week == last_week_ && tow_ms + kHalfWeekMs < last_tow_ms_)
+        {
+            carry_ = true;
+            stale_week_ = week;
+            carries_++;
+        }
+        have_ = true;
+        last_week_ = week;
+        last_tow_ms_ = tow_ms;
+        return carried(week, tow_ms);
+    }
+    // Another record's week (the fix's), by the epochs' state, which it does
+    // not change.
+    uint16_t carried(uint16_t week, uint32_t tow_ms) const
+    {
+        return (carry_ && week == stale_week_ && tow_ms < kHalfWeekMs) ? static_cast<uint16_t>(week + 1) : week;
+    }
+    bool     carrying() const { return carry_; }
+    uint32_t carries() const { return carries_; }   // turns carried since the start
+    void     reset() { *this = WeekCarry{}; }
+
+private:
+    bool     have_ = false;
+    bool     carry_ = false;
+    uint16_t last_week_ = 0;
+    uint32_t last_tow_ms_ = 0;
+    uint16_t stale_week_ = 0;
+    uint32_t carries_ = 0;
+};
+
 // And of a sub-type 2. The position is the flight image's place for the
 // attitude it sends the board (sdr_aid_policy.h): the board's own fix, so its
 // NED is the board's.

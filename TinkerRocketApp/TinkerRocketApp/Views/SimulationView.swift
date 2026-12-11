@@ -19,7 +19,7 @@ struct SimulationView: View {
     @AppStorage("simBurnTimeSeconds") private var burnTimeSeconds: String = "1.5"
     @AppStorage("simDescentRateMps") private var descentRateMps: String = "5.0"
 
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     // Editable descent-rate text in the current display unit (m/s or ft/s).
     // The persisted store above stays canonical m/s; this is synced on appear
     // and whenever the unit system changes, and committed back on edit.
@@ -88,7 +88,7 @@ struct SimulationView: View {
                 }
 
                 Section {
-                    Text("Runs a 1D flight model on the rocket with synthetic sensor data. Voice, LoRa, and logging all work; pyro channels dry-fire.")
+                    Text("Runs a 1D flight model on the rocket with synthetic sensor data. Voice, LoRa, and logging all work. Pyro channels don't fire.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

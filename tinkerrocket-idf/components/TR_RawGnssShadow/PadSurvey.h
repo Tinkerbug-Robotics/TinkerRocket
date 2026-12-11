@@ -86,11 +86,25 @@ public:
     // one's lock age (s, RawMeasBuilder::relockAge), and the pad (ECEF, m).
     void observe(const RawMeas* m, int n, const double* lock_age_s, double tow_s, const double pad[3]);
 
+    // observe() a piece at a time (#1626 K3: the navigation filter's epoch
+    // job, a piece a unit): observeBegin with the same arguments, which stay
+    // in place until the last piece, then observeStep until it returns false.
+    // The pieces: each measurement's residual, each system's clock, each
+    // residual's update, then each one's part of the summary and of the pad's
+    // fit, and the fit -- the same bits as observe().
+    void observeBegin(const RawMeas* m, int n, const double* lock_age_s, double tow_s, const double pad[3]);
+    bool observeStep();
+
     // Take each satellite's correction out of its pseudorange; without one,
     // widen its correlated sigma by the ionosphere it keeps (r: the receiver,
     // ECEF, for the elevation). Returns how many were corrected. With none
     // in use, or the pad not vouched for (summary().pad_ok), nothing is changed.
     int correct(RawMeas* m, int n, const double r[3]) const;
+    // correct() a measurement at a time (#1626 K3): correctBegin, false if
+    // it changes nothing, then correctOne for each measurement in turn
+    // (r as correct()'s, rn its length): 1 if it took a correction.
+    bool correctBegin(const RawMeas* m, int n) const;
+    int correctOne(RawMeas& mi, const double r[3], double rn) const;
 
     // The satellite's correction (m), if one is in use.
     bool correction(int sys, int prn, double& corr_m) const;
@@ -117,11 +131,44 @@ private:
     bool usable(const Sat& s) const { return s.n > 0 && towDiff(s.last_upd, s.first) >= cfg_.min_span_s; }
     static double towDiff(double a, double b);
 
+    // observe()'s epoch, between its pieces (observeStep)
+    struct Resid
+    {
+        uint8_t sys, prn;
+        double  res;
+        double  u[3];   // the line of sight from the pad
+    };
+    enum : uint8_t { kStepResid, kStepClock, kStepUpdate, kStepSums, kStepFit, kStepDone };
+    struct Obs
+    {
+        const RawMeas* m = nullptr;
+        int            n = 0;
+        const double*  lock_age_s = nullptr;
+        double         tow_s = 0.0;
+        uint8_t        step = kStepDone;
+        int            k = 0;                    // the piece's measurement, residual or system
+        int            nr = 0, tracked = 0, settling = 0;
+        double         b[kSys] = {};             // each system's clock
+        bool           have_b[kSys] = {};
+        double         sum[kSys] = {}, sum2[kSys] = {};
+        int            nk[kSys] = {};
+        double         nrm[6][6] = {}, rhs[6] = {};
+        int            col[kSys] = {-1, -1, -1};
+        int            nu = 3, nused = 0;
+    };
+    void residOne(int i);
+    void clockOf(int sys);
+    void updateOne(int k);
+    void sumsOne(int k);
+    void fitAndSummary();
+
     Config  cfg_;
     Sat     sat_[kSys][kPrn];
     bool    have_pad_ = false;
     double  pad_[3] = {};
     Summary sum_;
+    Obs     obs_;
+    Resid   res_[RawEpoch::kMaxObs];
 };
 
 }  // namespace gnss_raw

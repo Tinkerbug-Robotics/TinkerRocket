@@ -28,6 +28,10 @@ are made against, and truth/<flight>.nav, which the truth's quorum reads) are in
         [--pause-file FILE]
     python3 tools/raw_replay/sim_tables.py OUT
 
+--earth-rate 0 flies the grid as before #1529: the events files' IMU as the sim's non-rotating Earth gives it
+(sim_events.py --earth-rate 0) and every run's filter without the Earth's rotation (raw_replay --earth-rate 0). By
+default the IMU reads the Earth's rate and the Coriolis force, and the filter models them as the flight images do.
+
 --rig-state (or --pause-file) names a file another job writes "active" into while it needs the machine quiet (a bench
 rig's timing run, say): before each events file and each run the workers read it and wait, checking every 30 s, while
 it says so.
@@ -90,17 +94,20 @@ def meta_spin(meta):
                          roll_axis_tilt_deg=meta.get("sim_roll_axis_tilt_deg")))
 
 
-def events_match(path, lever_arm, lever_b, spin=None):
+def events_match(path, lever_arm, lever_b, spin=None, earth_rate=True):
     """Whether the events file at path was made with this truth's antenna (its META lever_arm_m and lever_arm_b_m,
-    as sim_events.build writes them) and this spinning body (its META sim_roll_*, sim_windup_k: spin_key; spin None,
-    none): a file made for another --lever-arm, --lever-arm-b or roll, or one that does not say its antenna, is not
-    reused (its runs would be scored against the wrong truth). A file is named by flight and pattern alone, so a
+    as sim_events.build writes them), this spinning body (its META sim_roll_*, sim_windup_k: spin_key; spin None,
+    none) and the Earth's rotation on its IMU or not (META sim_earth_rate; a file from before #1529 does not say, and
+    has none): a file made for another --lever-arm, --lever-arm-b, roll or --earth-rate, or one that does not say its
+    antenna, is not reused (its runs would be scored against the wrong truth). A file is named by flight and pattern alone, so a
     grid's roll profiles need their own --events-dir; this keeps one from taking another's."""
     meta = read_meta(path)
     try:
         arm = float(meta["lever_arm_m"])
         arm_b = [float(x) for x in meta["lever_arm_b_m"].split()] if "lever_arm_b_m" in meta else None
         if meta_spin(meta) != spin_key(spin):
+            return False
+        if (meta.get("sim_earth_rate", "0").strip() == "1") != bool(earth_rate):
             return False
     except (KeyError, ValueError):
         return False
@@ -112,21 +119,23 @@ def events_match(path, lever_arm, lever_b, spin=None):
 
 def make_events(job):
     """One events file (job: flight, pattern, out_dir, phases_path, lever_arm, force, rig, lever_b and, optionally,
-    the spinning body's build keywords), made unless one that matches is there already."""
+    the spinning body's build keywords and the Earth's rotation on the IMU, default on), made unless one that matches
+    is there already."""
     flight, pattern, out_dir, phases_path, lever_arm, force, rig, lever_b = job[:8]
     spin = job[8] if len(job) > 8 else None
+    earth_rate = bool(job[9]) if len(job) > 9 else True
     global RIG_STATE
     RIG_STATE = rig
     name = os.path.splitext(os.path.basename(flight))[0]
     path = os.path.join(out_dir, f"{name}__{pattern}.events")
-    if os.path.exists(path) and not force and events_match(path, lever_arm, lever_b, spin):
+    if os.path.exists(path) and not force and events_match(path, lever_arm, lever_b, spin, earth_rate):
         return path, None, 0.0
     import sim_events
     rig_wait()
     t0 = time.time()
     phases = json.load(open(phases_path))["flights"]
     path, counts = sim_events.build(flight, pattern, out_dir, phases, lever_arm=lever_arm, lever_b=lever_b,
-                                    **(spin or {}))
+                                    earth_rate=earth_rate, **(spin or {}))
     return path, counts, time.time() - t0
 
 
@@ -224,6 +233,9 @@ def main():
     ap.add_argument("--gyro-clip-dps", type=float, help="the gyro's chip clipped at this an axis (sim_events.py)")
     ap.add_argument("--gyro-scale-ppm", type=float, default=0.0, help="the gyro's scale error on the added roll")
     ap.add_argument("--roll-axis-tilt-deg", type=float, default=0.0, help="the roll's axis this far off the nose")
+    ap.add_argument("--earth-rate", type=int, choices=(0, 1), default=1,
+                    help="0: the grid as before #1529, the IMU without the Earth's rotation and the filter without "
+                         "its model (sim_events.py and raw_replay --earth-rate 0); 1 (default): both with it")
     ap.add_argument("--keep-csv", default="none", help="patterns whose CSVs are kept (comma-separated; 'all')")
     ap.add_argument("--events-dir", help="where the events files go (default OUT/events; ~6 MB each, made again "
                                          "in minutes: a scratch directory will do)")
@@ -258,8 +270,8 @@ def main():
     if a.roll or a.windup_k:
         spin = dict(roll=a.roll, windup_k=a.windup_k, gyro_clip_dps=a.gyro_clip_dps, gyro_scale_ppm=a.gyro_scale_ppm,
                     roll_axis_tilt_deg=a.roll_axis_tilt_deg)
-    jobs = [(f, p, ev_dir, phases, a.lever_arm, a.force_events, a.rig_state, lever_b, spin) for f in flights
-            for p in pats]
+    jobs = [(f, p, ev_dir, phases, a.lever_arm, a.force_events, a.rig_state, lever_b, spin, a.earth_rate)
+            for f in flights for p in pats]
     events = []
     with cf.ProcessPoolExecutor(a.jobs) as ex:
         for path, counts, dt in ex.map(make_events, jobs):
@@ -273,6 +285,8 @@ def main():
         raise SystemExit(f"no harness at {a.binary}: build tools/raw_replay first")
     keep = set(a.keep_csv.split(",")) if a.keep_csv else set()
     extra = a.harness_args.split()
+    if not a.earth_rate:
+        extra = ["--earth-rate", "0"] + extra
     rjobs = [(e, m, arm, a.binary, runs_dir, scores_dir, keep, extra, arm_args, a.rig_state) for e in events
              for m in a.mags.split(",") for arm in a.arms.split(",")]
     t1 = time.time()

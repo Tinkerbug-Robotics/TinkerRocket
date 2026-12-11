@@ -6,7 +6,21 @@
 # this script only checks that it agrees with the git tag, and writes the full
 # descriptor into a README.txt beside the gerbers.
 #
-#   tools/plot_gerbers.sh <board> [--allow-dirty] [--outdir DIR]
+#   tools/plot_gerbers.sh <board> [--allow-dirty] [--outdir DIR] [--aux-origin]
+#
+# --aux-origin plots the gerbers and the drill file from the board's drill/place (aux) origin instead of KiCad's
+# page origin, so they share one frame with a placement (CPL) file exported from that origin, as a JLC
+# assembly order expects. Without it, the output is unchanged.
+#
+# The gerbers are plotted with --check-zones: kicad-cli refills any out-of-date copper pour in memory
+# first, so a board saved with stale fills (a pour still merged into a fiducial, say) plots as DRC
+# sees it. The .kicad_pcb on disk is still not changed.
+#
+# Only the fab layers are plotted: every copper layer the board has, both pastes, silkscreens and
+# masks, and Edge.Cuts, as .gbr files with X2 attributes. A bare `pcb export gerbers` also writes the
+# Fab, courtyard, User and Margin layers (31 files on the Tinker-Beetle, whose User.Drawings carries a
+# copy of its fab notes), and a bare `pcb export drill` mixes NPTH holes into one file. The drill
+# files are split PTH / NPTH, in mm, with Gerber X2 drill maps, as the JLCPCB packages are.
 #
 # <board> is a folder under hardware/: a product-line board (tinker-mantis) or a
 # retired one under hardware/legacy/ (legacy/base-station, or just base-station).
@@ -18,17 +32,18 @@ KICAD_CLI="${KICAD_CLI:-/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 board="${1:-}"; shift || true
-allow_dirty=0; outdir=""
+allow_dirty=0; outdir=""; aux_origin=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-dirty) allow_dirty=1 ;;
     --outdir) outdir="$2"; shift ;;
+    --aux-origin) aux_origin=1 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac; shift
 done
 
 if [ -z "$board" ]; then
-  echo "usage: $(basename "$0") <board> [--allow-dirty] [--outdir DIR]" >&2
+  echo "usage: $(basename "$0") <board> [--allow-dirty] [--outdir DIR] [--aux-origin]" >&2
   echo "boards:" >&2
   for d in "$REPO"/hardware/*/ "$REPO"/hardware/legacy/*/; do
     d="${d%/}"; n="$(basename "$d")"
@@ -98,8 +113,22 @@ fi
 # ---- plot ------------------------------------------------------------------
 mkdir -p "$outdir"
 echo "plotting $board  rev=${rev:-<none>}  $describe"
-"$KICAD_CLI" pcb export gerbers --output "$outdir/" "$pcb" >/dev/null
-"$KICAD_CLI" pcb export drill   --output "$outdir/" "$pcb" >/dev/null
+origin="KiCad page origin"
+gerber_opts=(); drill_opts=()
+if [ "$aux_origin" -eq 1 ]; then
+  origin="board drill/place (aux) origin"
+  gerber_opts=(--use-drill-file-origin); drill_opts=(--drill-origin plot)
+fi
+# the ${a[@]+"${a[@]}"} form keeps an empty array legal under set -u in macOS's bash 3.2
+# the board's copper layers, in stack order, from its (layers ...) table
+cu_layers="$(sed -n '/^	(layers/,/^	)/p' "$pcb" | sed -n 's/^		([0-9]* "\([A-Za-z0-9]*\.Cu\)".*/\1/p' | paste -sd, -)"
+[ -n "$cu_layers" ] || { echo "could not read the copper layers of $pcb" >&2; exit 1; }
+fab_layers="$cu_layers,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"
+"$KICAD_CLI" pcb export gerbers --check-zones --no-protel-ext --layers "$fab_layers" \
+  ${gerber_opts[@]+"${gerber_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
+"$KICAD_CLI" pcb export drill --format excellon --excellon-units mm --excellon-zeros-format decimal \
+  --excellon-oval-format alternate --excellon-separate-th --generate-map --map-format gerberx2 \
+  ${drill_opts[@]+"${drill_opts[@]}"} --output "$outdir/" "$pcb" >/dev/null
 
 # ---- provenance record -----------------------------------------------------
 cat > "$outdir/README.txt" <<EOF
@@ -109,6 +138,8 @@ Git tag             : $tag_ver
 Git describe        : $describe
 Commit              : $commit
 Plotted             : $(date -u '+%Y-%m-%dT%H:%M:%SZ')
+Coordinates from    : $origin
+Copper pours        : refilled before plotting where out of date (--check-zones)
 Tool                : $("$KICAD_CLI" --version 2>/dev/null | head -1)
 $( [ -n "$dirty" ] && echo "
 WARNING: plotted from a DIRTY working tree. These files do not correspond

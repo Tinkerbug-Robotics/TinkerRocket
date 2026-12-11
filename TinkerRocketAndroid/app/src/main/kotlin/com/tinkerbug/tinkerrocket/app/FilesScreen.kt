@@ -648,9 +648,14 @@ private suspend fun downloadAndConvert(
             // flight. Dispatch on the magic rather than the filename so a
             // renamed file still converts correctly.
             if (BsLogCsvGenerator.isBaseStationLog(result.bytes)) {
-                val csv = BsLogCsvGenerator().writeCsv(result.bytes)
-                csvFileFor(context, name).writeText(csv)
-                "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$shortNote"
+                // The combined CSV, plus one per rocket when the log holds
+                // several (three rockets, one base station; "Rocket N" in
+                // Saved Flights).
+                val rockets = FlightCache.cacheBaseStationCsvs(
+                    context, name, BsLogCsvGenerator().writeCsvs(result.bytes),
+                )
+                val perRocket = if (rockets > 0) " + one CSV for each of its $rockets rockets" else ""
+                "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$perRocket$shortNote"
             } else if (file.name.startsWith("lora_") && file.name.endsWith(".csv")) {
                 // #1062: a base-station log written before a53d337 (2026-08-25)
                 // is ASCII CSV with no TRBSLOG magic. iOS copies it straight into

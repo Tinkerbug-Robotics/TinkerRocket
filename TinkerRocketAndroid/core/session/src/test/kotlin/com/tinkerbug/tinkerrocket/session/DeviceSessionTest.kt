@@ -5,6 +5,7 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.GuidanceSendFlow
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
+import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.PadCalState
@@ -47,6 +48,8 @@ class DeviceSessionTest {
         onRocketFix: ((TelemetryData, RocketKey) -> LastValidRocketFix?)? = null,
         fixLookup: ((RocketKey) -> LastValidRocketFix?)? = null,
         knownDevices: KnownDeviceStore? = null,
+        ionosphere: IonosphereSource? = null,
+        isFlown: ((RocketKey) -> Boolean)? = null,
         configure: FakeFirmware.() -> Unit = {},
     ): Harness {
         val fw = FakeFirmware(backgroundScope).apply(configure)
@@ -61,6 +64,8 @@ class DeviceSessionTest {
             onIdentity = onIdentity,
             onRocketFix = onRocketFix,
             fixLookup = fixLookup,
+            ionosphere = ionosphere,
+            isFlown = isFlown,
         )
         focusSeed?.let { session.seedFocusRocket(it) }
         session.start()
@@ -198,7 +203,8 @@ class DeviceSessionTest {
         runCurrent()
         val channels = List(4) { i ->
             com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
-                enabled = i == 1, mode = 1, value = 42f,
+                enabled = i == 1, mode = 1, value = 42f, maxTiltDeg = 10 + i,
+                maxTiltEverDeg = 50 + i, minHeightM = 20f + i, minClimbMps = 30f + i,
             )
         }
 
@@ -220,6 +226,120 @@ class DeviceSessionTest {
         assertTrue(cfg.pyro2Enabled)
         assertEquals(42f, cfg.pyro4TriggerValue)
         assertEquals(1, cfg.pyro3TriggerMode)
+        // And the ascent settings, cmd 34's tail.
+        assertEquals(
+            listOf(10, 11, 12, 13),
+            listOf(cfg.pyro1MaxTiltDeg, cfg.pyro2MaxTiltDeg, cfg.pyro3MaxTiltDeg, cfg.pyro4MaxTiltDeg),
+        )
+        assertEquals(
+            listOf(50, 51, 52, 53),
+            listOf(cfg.pyro1MaxTiltEverDeg, cfg.pyro2MaxTiltEverDeg, cfg.pyro3MaxTiltEverDeg, cfg.pyro4MaxTiltEverDeg),
+        )
+        assertEquals(
+            listOf(20f, 21f, 22f, 23f),
+            listOf(cfg.pyro1MinHeightM, cfg.pyro2MinHeightM, cfg.pyro3MinHeightM, cfg.pyro4MinHeightM),
+        )
+        assertEquals(
+            listOf(30f, 31f, 32f, 33f),
+            listOf(cfg.pyro1MinClimbMps, cfg.pyro2MinClimbMps, cfg.pyro3MinClimbMps, cfg.pyro4MinClimbMps),
+        )
+    }
+
+    /**
+     * The mirror holds delay until as cmd 34 carried it: the predicted tilt
+     * and max delay of an ascent channel with it on, and 0 and 0 for one with
+     * it off or in a recovery mode.
+     */
+    @Test
+    fun mirrorPyroConfig_holdsDelayUntilAsItWentOnTheWire() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"type":"config_pyro","p1e":true,"p1v":1.0}""")
+        runCurrent()
+        val channels = listOf(
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 3, 1.25f, 25, untilTiltOn = true, untilTiltDeg = 12, untilMaxDelayS = 15.5f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 2, 0.75f, 15, untilTiltOn = false, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 0, 2.5f, untilTiltOn = true, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(false, 1, 150f),
+        )
+        h.session.mirrorPyroConfig(channels)
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(
+            listOf<Int?>(12, 0, 0, 0),
+            listOf(cfg.pyro1UntilTiltDeg, cfg.pyro2UntilTiltDeg, cfg.pyro3UntilTiltDeg, cfg.pyro4UntilTiltDeg),
+        )
+        assertEquals(
+            listOf<Float?>(15.5f, 0f, 0f, 0f),
+            listOf(cfg.pyro1UntilMaxDelayS, cfg.pyro2UntilMaxDelayS, cfg.pyro3UntilMaxDelayS, cfg.pyro4UntilMaxDelayS),
+        )
+    }
+
+    /**
+     * FakeFirmware with [FakeFirmware.pyroConfigEcho] takes a cmd 34 and
+     * states it back as config_pyro + config_pyro_lim, delay until included;
+     * the session folds both, and the next connect's readback says the same.
+     */
+    @Test
+    fun cmd34_roundTripsThroughTheFakeRocketsReadback() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null; pyroConfigEcho = true }
+        runCurrent()
+        val channels = listOf(
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(true, 0, 2.5f),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(true, 1, 150f),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 3, 1.25f, 25, 60, 152.4f, 45.72f, untilTiltOn = true, untilTiltDeg = 10, untilMaxDelayS = 10f,
+            ),
+            com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig(
+                true, 2, 0.75f, 15, 45, 30.5f, 20f, untilTiltOn = false, untilTiltDeg = 9, untilMaxDelayS = 20f,
+            ),
+        )
+        h.session.sendCommandFrame(com.tinkerbug.tinkerrocket.protocol.Commands.pyroConfig(channels))
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(3, cfg.pyro3TriggerMode)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(152.4f, cfg.pyro3MinHeightM)
+        assertEquals(10, cfg.pyro3UntilTiltDeg)
+        assertEquals(10f, cfg.pyro3UntilMaxDelayS)
+        assertEquals(0, cfg.pyro4UntilTiltDeg)
+        assertEquals(0f, cfg.pyro4UntilMaxDelayS)
+        // Recovery channels carry none.
+        assertNull(cfg.pyro1UntilTiltDeg)
+        assertEquals(com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        // The fake now answers cmd 20 with the same.
+        val lim = assertNotNull(h.fw.configPyroLimJson)
+        assertTrue("\"p3ut\":10,\"p3um\":10.00" in lim, lim)
+        assertTrue("\"p4ut\":0,\"p4um\":0.00" in lim, lim)
+        assertFalse("p1ut" in lim || "p2ut" in lim, lim)
+        assertFalse(h.session.hasReceivedTelemetry.value)
+    }
+
+    /** config_pyro_lim folds into the readback after config_pyro, and is no telemetry. */
+    @Test
+    fun configPyroLim_foldsIntoTheReadback_notTelemetry() = runTest {
+        val h = startedSession { configPyroJson = null; configJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson(
+            """{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"src":"fc","fnv":true}""",
+        )
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"type":"config_pyro_lim","p3te":60,"p3h":152.4,"p3c":45.7,"src":"fc"}""")
+        runCurrent()
+        val cfg = assertNotNull(h.session.rocketConfig.value)
+        assertEquals(25, cfg.pyro3MaxTiltDeg)
+        assertEquals(60, cfg.pyro3MaxTiltEverDeg)
+        assertEquals(152.4f, cfg.pyro3MinHeightM)
+        assertEquals(45.7f, cfg.pyro3MinClimbMps)
+        assertEquals(com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        assertFalse(h.session.hasReceivedTelemetry.value)
     }
 
     /** #1231: the mirror yields to the flight computer's own echo. */
@@ -698,6 +818,126 @@ class DeviceSessionTest {
         assertEquals(3, h.session.focusRocketId.value)
     }
 
+    /** The fleet's flown latch as the app wires it: every frame through [FleetManager.countsAsFlown]. */
+    private class FlownLatch {
+        val flown = mutableSetOf<RocketKey>()
+        fun note(t: TelemetryData, key: RocketKey): LastValidRocketFix? {
+            if (FleetManager.countsAsFlown(t)) flown += key
+            return null
+        }
+    }
+
+    @Test
+    fun focusPin_staysOnARocketThatHasFlown_whenItGoesQuiet() = runTest {
+        // #1676 (iOS testHeal_leavesAPinnedRocketThatHasFlownAlone).
+        val latch = FlownLatch()
+        val h = startedSession(
+            type = BleDeviceType.BASE_STATION,
+            onRocketFix = latch::note,
+            isFlown = { it in latch.flown },
+        ) { configIdentityJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"st":"INFLIGHT","fs":1,"rid":1,"run":"Booster"}""")   // auto-latch 1
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 2)
+        runCurrent()
+        assertEquals(1, h.session.focusRocketId.value)
+        assertEquals(setOf(RocketKey(0, 1)), latch.flown, "the pad rocket has not flown")
+
+        // Rocket 1 lands out of range; rocket 2 is relayed from the pad every
+        // 5 s for a minute: well past the grace window and the 15 s staleness
+        // that heal a rocket that never flew.
+        repeat(12) {
+            advanceTimeBy(5_000)
+            h.fw.emitTelemetry(state = "READY", sourceRocketId = 2)
+            runCurrent()
+        }
+        assertEquals(1, h.session.focusRocketId.value, "the rocket being recovered keeps the screen")
+        assertEquals("INFLIGHT", h.session.telemetry.value.state, "the pad rocket's frames do not take over the mirror")
+        assertEquals(listOf(1), h.fw.focusPins, "no heal → no second cmd 45")
+
+        // Follow still moves it on purpose.
+        h.session.setFocusRocket(2)
+        runCurrent()
+        assertEquals(2, h.session.focusRocketId.value)
+    }
+
+    // ── Transmit slots (#1676 item 7, base station cmd 82) ──────────────
+
+    private val bsIdentity =
+        """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
+
+    @Test
+    fun txSlots_goToABaseStationThatReportsLts_andItsReadbackConfirms() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+            txSlots = true
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots, "hydrated from lts")
+
+        assertTrue(h.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertContentEquals(byteArrayOf(82, 0), h.fw.commandFrames.last { it[0].toInt() == 82 })
+        assertEquals(false, h.fw.txSlots, "the base station saved it")
+        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots, "and its readback says so")
+
+        assertTrue(h.session.sendLoraTxSlots(true))
+        runCurrent()
+        assertContentEquals(byteArrayOf(82, 1), h.fw.commandFrames.last { it[0].toInt() == 82 })
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots)
+    }
+
+    @Test
+    fun txSlots_readbackKeepsTheFixedChannelTheBaseStationSaved() = runTest {
+        // Slots show only on a fixed channel. The base station saves the link
+        // mode, so cmd 82's readback must not put the picker back to hopping
+        // (and hide the switch the operator just tapped).
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+            txSlots = true
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        // A link-mode change needs a rocket in range (LoraAutoApply).
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertEquals(false, h.session.rocketConfig.value?.loraHopDisabled, "the fake starts hopping")
+
+        assertTrue(h.session.sendLoraHopDisabled(true))
+        runCurrent()
+        assertTrue(h.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots)
+        assertEquals(true, h.session.rocketConfig.value?.loraHopDisabled, "still a fixed channel")
+    }
+
+    @Test
+    fun txSlots_neverSentToFirmwareThatPredatesThem_norToARocket() = runTest {
+        // A base station whose readback has no "lts".
+        val old = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertNotNull(old.session.rocketConfig.value)
+        assertNull(old.session.rocketConfig.value?.loraTxSlots)
+        assertFalse(old.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertTrue(old.fw.commandFrames.none { it[0].toInt() == 82 })
+
+        // A rocket link: slots are the base station's to run.
+        val rocket = startedSession { txSlots = true }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertFalse(rocket.session.sendLoraTxSlots(true))
+        runCurrent()
+        assertTrue(rocket.fw.commandFrames.none { it[0].toInt() == 82 })
+    }
+
     // ── Identity readback hand-off (#1041) ───────────────────────────────
 
     @Test
@@ -728,6 +968,31 @@ class DeviceSessionTest {
         advanceTimeBy(1000)
         runCurrent()
         assertEquals("Nova", assertNotNull(store.device("u-2")).name)
+    }
+
+    @Test
+    fun fcIdentity_thatBeatsTheConfigIdentity_landsOnceTheBoardIsNamed() = runTest {
+        // #1676 item 5: the OC's fc_identity can arrive before the readback
+        // that says which registry record it belongs to.
+        val store = KnownDeviceStore(InMemoryKnownStorage(), nowEpochMillis = { 0L })
+        val h = startedSession(knownDevices = store) {
+            configIdentityJson = null
+            fcIdentityJson = """{"type":"fc_identity","fc_fw":"ab12cd34-v9+20261001-0900","fc_board":"V9","oc_board":"V10"}"""
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals("ab12cd34-v9+20261001-0900", h.session.identity.value.fcFirmwareVersion)
+        assertTrue(store.devices.value.isEmpty(), "no unit ID yet, so no record to write")
+
+        h.fw.emitTelemetryJson(
+            """{"type":"config_identity","uid":"u-3","un":"Dart","nid":7,"rid":3,"dt":"R","fw":"ee4fe786-v10+20261019-1830"}""",
+        )
+        runCurrent()
+        val rec = assertNotNull(store.device("u-3"))
+        assertEquals("ee4fe786-v10+20261019-1830", rec.ocFirmware)
+        assertEquals("ab12cd34-v9+20261001-0900", rec.fcFirmware)
+        assertEquals("V9", rec.fcBoard)
+        assertEquals("V10", rec.ocBoard)
     }
 
     // ── Connection lifecycle (#1053 #1066) ───────────────────────────────
@@ -1016,6 +1281,115 @@ class DeviceSessionTest {
         assertFalse(h.session.isScanning.value)
     }
 
+    // ── Frequency Scan: apply the picked channel (cmd 10) ───────────────
+
+    /** A base station with its readback in and a rocket heard just now. */
+    private fun TestScope.liveBaseStation(): Harness {
+        // The identity readback is what makes a session a base station.
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson =
+                """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        return h
+    }
+
+    @Test
+    fun autoApplyFrequency_sendsOneCmd10_withThePickAndTheCurrentModulation() = runTest {
+        // iOS ScanChannelPickTests.test_apply_sends_one_cmd10_with_the_pick_and_the_current_modulation.
+        val h = liveBaseStation()
+        assertNull(h.session.loraApplyRefusal())
+        val before = h.fw.commandFrames.size
+        assertTrue(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        val sent = h.fw.commandFrames.drop(before)
+        assertEquals(1, sent.size)
+        // Default readback: BW250 SF8 CR5 17 dBm, all kept.
+        assertContentEquals(Commands.loraConfig(920.5f, 250f, 8, 5, 17), sent.single())
+        // "Sent", not "applied": the readback after the commit is the truth.
+        assertEquals(915.0f, h.session.rocketConfig.value?.loraFreqMHz)
+    }
+
+    // ── Hopping power (cmd 18, decided 2026-12-11) ──────────────────────
+
+    @Test
+    fun autoApplyHopTxPower_sendsCmd18_andTheReadbackShowsThePick() = runTest {
+        // iOS LoraRegionTests.testHopPowerSendsCmd18.
+        val h = liveBaseStation()
+        fun hopFrames() = h.fw.commandFrames.filter { (it[0].toInt() and 0xFF) == BleCommandId.HOP_TX_POWER_BS }
+        // Firmware without the hopping power: refused, nothing sent.
+        assertFalse(h.session.autoApplyHopTxPower(18))
+        runCurrent()
+        assertTrue(hopFrames().isEmpty())
+
+        h.fw.configJson = FakeFirmware.DEFAULT_CONFIG_JSON.removeSuffix("}") + ""","lhp":22,"lhpa":true}"""
+        h.fw.emitTelemetryJson(h.fw.configJson!!)
+        runCurrent()
+        assertEquals(22, h.session.rocketConfig.value?.loraHopTxPower)
+        assertEquals(true, h.session.rocketConfig.value?.loraHopTxAuto)
+
+        assertTrue(h.session.autoApplyHopTxPower(-9))
+        runCurrent()
+        assertEquals(listOf(listOf(18, 0xF7)), hopFrames().map { f -> f.map { it.toInt() and 0xFF } })
+        assertContentEquals(Commands.loraHopTxPower(-9), hopFrames().single())
+        assertEquals(-9, h.session.rocketConfig.value?.loraHopTxPower, "the base station's readback")
+        assertEquals(false, h.session.rocketConfig.value?.loraHopTxAuto)
+        assertEquals(17, h.session.rocketConfig.value?.loraTxPower, "the Fixed Channel power is untouched")
+    }
+
+    @Test
+    fun autoApplyHopTxPower_refusesWhenNoRocketWasHeard() = runTest {
+        val h = liveBaseStation()
+        h.fw.configJson = FakeFirmware.DEFAULT_CONFIG_JSON.removeSuffix("}") + ""","lhp":22,"lhpa":true}"""
+        h.fw.emitTelemetryJson(h.fw.configJson!!)
+        advanceTimeBy(LoraAutoApply.MAX_BEACON_AGE_MS + 1)
+        runCurrent()
+        assertEquals(LoraApplyRefusal.NO_ROCKET_PRESENT, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyHopTxPower(18))
+        runCurrent()
+        assertTrue(h.fw.commandFrames.none { (it[0].toInt() and 0xFF) == BleCommandId.HOP_TX_POWER_BS })
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesAChannelThatLeavesTheBand() = runTest {
+        // The screen never offers these, but the base station does not
+        // range-check cmd 10, so the send path refuses them too.
+        val h = liveBaseStation()
+        val before = h.fw.commandFrames.size
+        for (f in listOf(902.0f, 927.9f, 928.0f, 868.0f, Float.NaN)) {
+            assertFalse(h.session.autoApplyFrequency(f), "$f")
+        }
+        runCurrent()
+        assertEquals(before, h.fw.commandFrames.size)
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesWhenNoRocketWasHeard() = runTest {
+        val h = liveBaseStation()
+        advanceTimeBy(LoraAutoApply.MAX_BEACON_AGE_MS + 1)
+        runCurrent()
+        // Ignore the connect-time traffic that lands while the clock runs.
+        val before = h.fw.commandFrames.count { it[0].toInt() == BleCommandId.LORA_CONFIG }
+        assertEquals(LoraApplyRefusal.NO_ROCKET_PRESENT, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        assertEquals(before, h.fw.commandFrames.count { it[0].toInt() == BleCommandId.LORA_CONFIG })
+    }
+
+    @Test
+    fun autoApplyFrequency_refusesOnARocketLink() = runTest {
+        val h = startedSession(type = BleDeviceType.ROCKET)
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(LoraApplyRefusal.NOT_BASE_STATION, h.session.loraApplyRefusal())
+        assertFalse(h.session.autoApplyFrequency(920.5f))
+        runCurrent()
+        assertTrue(h.fw.commandFrames.none { it[0].toInt() == BleCommandId.LORA_CONFIG })
+    }
+
     // ── #435 guidance echo round-trip ────────────────────────────────────
 
     @Test
@@ -1146,6 +1520,72 @@ class DeviceSessionTest {
         h.fw.fireDisconnect()
         runCurrent()
         assertNull(h.session.padCalStatus.value)
+    }
+
+    // ── The broadcast ionosphere on its own (command 84) ─────────────────
+
+    /** A phone holding [held], whose network never answers. */
+    private fun TestScope.phone(held: Klobuchar?): IonosphereSource {
+        val cache = IonosphereCache(
+            java.io.File(java.nio.file.Files.createTempDirectory("iono").toFile(), "klobuchar.json"),
+        )
+        held?.let { cache.store(IonosphereCache.Entry(it, 1L)) }
+        return IonosphereSource(backgroundScope, cache, fetch = { null }, clock = { currentTime })
+    }
+
+    private val phoneSet = Klobuchar(listOf(21, 0, -2, 0, 60, -1, -4, 3), 17082)
+
+    private fun FakeFirmware.ionoSends() =
+        commandFrames.filter { (it[0].toInt() and 0xFF) == BleCommandId.IONO_SET }
+
+    /**
+     * A rocket whose 0xD0 status shows an older stored set gets the phone's,
+     * once on this connection: no screen, no calibration (iOS
+     * IonosphereOfferTests).
+     */
+    @Test
+    fun ionosphere_aRocketShowingAnOlderSetGetsThePhonesOnce() = runTest {
+        val h = startedSession(ionosphere = phone(phoneSet))
+        advanceTimeBy(1000)
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty(), "nothing before the rocket says what it holds")
+
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        runCurrent()
+        assertEquals(1, h.fw.ionoSends().size)
+        assertContentEquals(Commands.ionosphere(phoneSet), h.fw.ionoSends().single())
+
+        // The next frames, the stored day unchanged (a refusal, or firmware
+        // from before command 84): not sent again.
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17070))
+        runCurrent()
+        assertEquals(1, h.fw.ionoSends().size)
+        assertTrue(
+            h.fw.commandFrames.none { (it[0].toInt() and 0xFF) == BleCommandId.PAD_CAL_RUN },
+            "and no calibration",
+        )
+    }
+
+    @Test
+    fun ionosphere_aRocketWithTheSameOrANewerSetGetsNothing() = runTest {
+        val h = startedSession(ionosphere = phone(phoneSet))
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17082))
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 17090))
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty())
+    }
+
+    @Test
+    fun ionosphere_aPhoneWithNoSetSendsNothing() = runTest {
+        val h = startedSession(ionosphere = phone(null))
+        advanceTimeBy(1000)
+        runCurrent()
+        h.fw.emitFileOpsFrame(h.fw.padCalStatusFrame(ionoGpsDay = 0))
+        runCurrent()
+        assertTrue(h.fw.ionoSends().isEmpty())
     }
 
     // ── #634 bulk delete ─────────────────────────────────────────────────

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 #include "RocketComputerTypes.h"
+#include "LoraHopSchedule.h"
 #include "GuidancePointGate.h"
 #include "RollProfileGate.h"
 
@@ -47,16 +48,29 @@ TEST(RocketComputerTypes, KnownSizes) {
     // Deliberately NOT a byte in NonSensorData — see FcStatusData.
     // #1409: v2 appends the V10's hold-up cap voltage; v1 (5 B) stays the
     // length decoders and the out computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    7u);
+    // #1800: v3 appends the FC's own log losses (four u32 counts); v2 (7 B)
+    // stays a length decoders and the out computer must still accept.
+    // v4 appends why the GNSS IMU dot is not green (one byte); v3 (23 B)
+    // stays a length decoders and the out computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    24u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
+    EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
+    EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
+    EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
+    EXPECT_EQ(offsetof(FcStatusData, i2s_drops), 7u);
+    EXPECT_EQ(offsetof(FcStatusData, i2s_send_fails), 11u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_frame_drops), 15u);
+    EXPECT_EQ(offsetof(FcStatusData, raw_rec_drops), 19u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_imu_why), 23u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
-    EXPECT_EQ(sizeof(LoRaSlowData),   23u);  // #850: 1-of-6 slots; v6: + status
+    EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region
     EXPECT_EQ(sizeof(LoRaUplinkData), 13u);  // uplink RSSI/SNR log record (0xF9)
     EXPECT_EQ(sizeof(PyroFaultTripData), 13u);  // #1553 fault-current trip log record (0x94)
+    EXPECT_EQ(sizeof(SupplyStatusData), 42u);   // #1409 supply status log record (0x70)
     // #1658: the computer that wrote the log (0x87); the apps and Python read
     // the strings by these offsets
     EXPECT_EQ(sizeof(OcIdentityData), 68u);
@@ -194,6 +208,60 @@ TEST(FcStatusScap1409, NoSenseOrAV1FrameSaysNothing) {
     EXPECT_EQ(fcStatusScapReport(nullptr, sizeof(FcStatusData), nullptr), FC_SCAP_ABSENT);
 }
 
+TEST(FcStatusScap1409, AV2FrameStillCarriesItsReading) {
+    // #1800: a v2 frame (an FC image from before the drop counts) is 7 bytes,
+    // and its V_SCAP is read as before
+    const auto b = fcStatusBytes(FCS_SCAP_SENSE, 2487);
+    uint16_t mv = 0;
+    EXPECT_EQ(fcStatusScapReport(b.data(), FC_STATUS_V2_SIZE, &mv), FC_SCAP_VOLTS);
+    EXPECT_EQ(mv, 2487u);
+    EXPECT_EQ(fcStatusScapReport(b.data(), FC_STATUS_V2_SIZE - 1, &mv), FC_SCAP_ABSENT);
+}
+
+// #1800: the FC's own log losses, counts since its boot, in v3
+TEST(FcStatusDrops1800, AV3FrameCarriesTheCounts) {
+    FcStatusData d{};
+    d.time_us = 7u;
+    d.flags = FCS_CAMERA_ENGAGED;
+    d.i2s_drops = 70000u;          // past 16 bits
+    d.i2s_send_fails = 9u;
+    d.gnss_frame_drops = 3u;
+    d.raw_rec_drops = 0x01020304u;
+    std::vector<uint8_t> b(sizeof d);
+    memcpy(b.data(), &d, sizeof d);
+    FcStatusDrops out;
+    ASSERT_TRUE(fcStatusDrops(b.data(), b.size(), &out));
+    EXPECT_EQ(out.i2s, 70000u);
+    EXPECT_EQ(out.i2s_send, 9u);
+    EXPECT_EQ(out.gnss_frames, 3u);
+    EXPECT_EQ(out.raw_recs, 0x01020304u);
+    // the bytes as the wire has them: little-endian, packed after scap_mv
+    EXPECT_EQ(b[7], 0x70);
+    EXPECT_EQ(b[8], 0x11);
+    EXPECT_EQ(b[9], 0x01);
+    EXPECT_EQ(b[11], 0x09);
+    EXPECT_EQ(b[15], 0x03);
+    EXPECT_EQ(b[19], 0x04);
+    EXPECT_EQ(b[22], 0x01);
+    // a later version that appends still reads here
+    b.push_back(0xAA);
+    FcStatusDrops later;
+    ASSERT_TRUE(fcStatusDrops(b.data(), b.size(), &later));
+    EXPECT_EQ(later.raw_recs, 0x01020304u);
+}
+
+TEST(FcStatusDrops1800, AV1OrV2FrameHasNone) {
+    const auto b = fcStatusBytes(FCS_CAMERA_ENGAGED, 2487);
+    FcStatusDrops out;
+    out.i2s = 99;
+    EXPECT_FALSE(fcStatusDrops(b.data(), FC_STATUS_V2_SIZE, &out));
+    EXPECT_FALSE(fcStatusDrops(b.data(), FC_STATUS_V3_SIZE - 1, &out));
+    EXPECT_FALSE(fcStatusDrops(b.data(), FC_STATUS_V1_SIZE, &out));
+    EXPECT_FALSE(fcStatusDrops(nullptr, sizeof(FcStatusData), &out));
+    EXPECT_EQ(out.i2s, 99u);   // untouched
+    EXPECT_TRUE(fcStatusDrops(b.data(), sizeof(FcStatusData), nullptr));
+}
+
 // The gnss-sdr-dev board's IMU aiding (FCS_GNSS_IMU_*, a SensorHealthState in
 // bits 3-4), the apps' "GNSS IMU" dot.
 TEST(FcStatusGnssImu, BitsSitAboveTheOthers) {
@@ -234,9 +302,9 @@ TEST(FcStatusMount, BitsSitAboveTheOthers) {
 }
 
 TEST(FcStatusMount, SetLeavesTheOtherFlagsAndTheGnssImu) {
-    // every other bit set, bit 7 (spare) included
+    // every other bit set, bit 7 (the board's attitude withheld) included
     const uint8_t others = (uint8_t)(FCS_CAMERA_ENGAGED | FCS_RAW_VOTES_WITHHELD | FCS_SCAP_SENSE
-                                     | FCS_GNSS_IMU_MASK | 0x80);
+                                     | FCS_GNSS_IMU_MASK | FCS_SDR_ATT_WITHHELD);
     for (uint8_t gi : {SH_NA, SH_OK, SH_DEGRADED, SH_BAD})
     {
         for (uint8_t st : {SH_NA, SH_OK, SH_DEGRADED, SH_BAD})
@@ -256,6 +324,25 @@ TEST(FcStatusMount, SetLeavesTheOtherFlagsAndTheGnssImu) {
     // a new state replaces the old, and only two bits are taken
     EXPECT_EQ(fcStatusWithMount(fcStatusWithMount(0, SH_BAD), SH_OK), (uint8_t)(SH_OK << FCS_MOUNT_SHIFT));
     EXPECT_EQ(fcStatusWithMount(0, 0xFF), FCS_MOUNT_MASK);
+}
+
+// The attitude the gnss-sdr-dev board is sent, withheld for an unset heading
+// (sdr_aid_policy.h): bit 7, the last spare, apart from every other field, and
+// left alone by the two-bit setters.
+TEST(FcStatusSdrAttWithheld, Bit7ApartFromTheOthers) {
+    EXPECT_EQ(FCS_SDR_ATT_WITHHELD, 0x80);
+    EXPECT_EQ(FCS_SDR_ATT_WITHHELD & (FCS_CAMERA_ENGAGED | FCS_RAW_VOTES_WITHHELD | FCS_SCAP_SENSE
+                                      | FCS_GNSS_IMU_MASK | FCS_MOUNT_MASK), 0);
+    for (uint8_t st : {SH_NA, SH_OK, SH_DEGRADED, SH_BAD})
+    {
+        EXPECT_EQ(fcStatusWithGnssImu(FCS_SDR_ATT_WITHHELD, st) & FCS_SDR_ATT_WITHHELD, FCS_SDR_ATT_WITHHELD);
+        EXPECT_EQ(fcStatusWithMount(FCS_SDR_ATT_WITHHELD, st) & FCS_SDR_ATT_WITHHELD, FCS_SDR_ATT_WITHHELD);
+        EXPECT_EQ(fcStatusWithGnssImu(0, st) & FCS_SDR_ATT_WITHHELD, 0);
+    }
+    const auto b = fcStatusBytes((uint8_t)(FCS_SDR_ATT_WITHHELD | (SH_DEGRADED << FCS_GNSS_IMU_SHIFT)), 2500);
+    EXPECT_EQ(b[offsetof(FcStatusData, flags)] & FCS_SDR_ATT_WITHHELD, FCS_SDR_ATT_WITHHELD);
+    EXPECT_EQ(fcStatusGnssImu(b.data(), b.size()), SH_DEGRADED);
+    EXPECT_EQ(fcStatusMount(b.data(), b.size()), SH_NA);
 }
 
 TEST(FcStatusMount, AnOlderImageOrNoFrameSaysNotApplicable) {
@@ -521,6 +608,48 @@ TEST(RocketComputerTypes, GuidanceConfigFrame_Layout) {
     EXPECT_EQ((unsigned)f.config.guidance_law, (unsigned)GUIDE_LAW_STATION_KEEP);
     EXPECT_EQ(f.tilt.tilt_limit_boost_deg, 0.0f);
     EXPECT_EQ(f.tilt.tilt_limit_coast_deg, 0.0f);
+}
+
+TEST(RocketComputerTypes, PyroConfigFrame_Layout) {
+    // cmd 34 / PYRO_CONFIG_MSG since the ascent modes: the 24-byte
+    // PyroConfigData, then the tilt when it fires, one byte per channel at
+    // 24, then the rest of the ascent limits at 28 (since-launch tilt, min
+    // height, min climb, delay until), so the 24- and 28-byte frames stay
+    // byte-exact prefixes.
+    EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
+    EXPECT_EQ(sizeof(PyroAscentLimitsData), 48u);
+    EXPECT_EQ(sizeof(PyroConfigFrame), 76u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, config), 0u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, ascent), 24u);
+    EXPECT_EQ(offsetof(PyroConfigFrame, limits), 28u);
+    // Fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 76 + 2 = 94.
+    EXPECT_LE(10u + 4u + 1u + 1u + sizeof(PyroConfigFrame) + 2u, 96u);
+
+    // A 24-byte frame from an older app, as the OC relays it: copied into a
+    // zeroed frame, the config intact and every tilt lockout 0 ("not set").
+    PyroConfigData c{};
+    c.ch2_enabled = 1; c.ch2_trigger_mode = PYRO_TRIGGER_ALTITUDE_ON_DESCENT; c.ch2_trigger_value = 150.0f;
+    uint8_t buf[sizeof(PyroConfigFrame)] = {};
+    memcpy(buf, &c, sizeof(c));
+    PyroConfigFrame f;
+    memcpy(&f, buf, sizeof(f));
+    EXPECT_EQ(f.config.ch2_enabled, 1u);
+    EXPECT_FLOAT_EQ(f.config.ch2_trigger_value, 150.0f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(f.ascent.max_tilt_deg[i], 0u) << i;
+    // And every ascent limit 0 ("not given": flies as before them).
+    for (int i = 0; i < 4; ++i)
+    {
+        EXPECT_EQ(f.limits.max_tilt_ever_deg[i], 0u) << i;
+        EXPECT_EQ(f.limits.min_height_m[i], 0.0f) << i;
+        EXPECT_EQ(f.limits.min_climb_mps[i], 0.0f) << i;
+        EXPECT_EQ(f.limits.until_tilt_deg[i], 0u) << i;   // delay until off
+    }
+
+    // The trigger modes are wire values.
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_APOGEE, 0u);
+    EXPECT_EQ(PYRO_TRIGGER_ALTITUDE_ON_DESCENT, 1u);
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_LAUNCH, 2u);
+    EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_BURNOUT, 3u);
 }
 
 TEST(RocketComputerTypes, GuidanceLawCodes_MatchGuidanceLibrary) {
@@ -1150,122 +1279,9 @@ TEST(LoraComputeObservedLoss, CustomThresholdHonoured) {
     EXPECT_EQ(loraComputeObservedLoss(0, 10, /*plausibility_max=*/10),  9);
 }
 
-// ============================================================================
-// Issue #105 follow-up: seq-anchored slow-hop channel schedule
-// ============================================================================
-
-TEST(LoraHopChannelForSeq, DwellOneMatchesNaiveModulo) {
-    // dwell=1 is the "advance every TX" baseline.  With an empty mask,
-    // channel = seq % n_channels.  Both rocket and BS compute identically.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    for (uint16_t s = 0; s < 200; s++) {
-        EXPECT_EQ(loraHopChannelForSeq(s, /*dwell=*/1, mask, /*n=*/35),
-                  (uint8_t)(s % 35)) << "seq=" << s;
-    }
-}
-
-TEST(LoraHopChannelForSeq, DwellHoldsForNPackets) {
-    // dwell=4 holds the same channel for 4 consecutive seq values then
-    // advances exactly once.  This is the slow-hop property the BS
-    // depends on for tolerating single missed packets.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 35;
-    constexpr uint8_t dwell = 4;
-    for (uint16_t s = 0; s < 4 * n; s++) {
-        EXPECT_EQ(loraHopChannelForSeq(s, dwell, mask, n),
-                  (uint8_t)((s / dwell) % n)) << "seq=" << s;
-    }
-}
-
-TEST(LoraHopChannelForSeq, U8WouldStarveChannels_U16CoversAll) {
-    // The motivation for proto v4 widening seq to 16 bits: with 8-bit
-    // seq + dwell=4, only 256/4 = 64 distinct positions exist, so any
-    // channel count > 64 starves the high-numbered channels.  Verify
-    // that with u16 we actually cover all 69 channels at BW=250.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 69;
-    constexpr uint8_t dwell = 4;
-    bool seen[256] = {false};
-    // (seq / dwell) needs to reach n-1 for full coverage; with dwell=4
-    // and n=69 that requires seq >= 4*68 = 272 — well past u8 wrap.
-    for (uint16_t s = 0; s < dwell * n; s++) {
-        seen[loraHopChannelForSeq(s, dwell, mask, n)] = true;
-    }
-    for (uint8_t i = 0; i < n; i++) {
-        EXPECT_TRUE(seen[i]) << "channel " << (int)i << " never visited";
-    }
-}
-
-TEST(LoraHopChannelForSeq, SkipMaskExcludesMaskedChannels) {
-    // Channels marked in the skip mask are never returned.  Active
-    // channels are visited in their natural order.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    loraSkipMaskSet(mask, 3);
-    loraSkipMaskSet(mask, 7);
-    loraSkipMaskSet(mask, 8);
-    constexpr uint8_t n     = 10;
-    constexpr uint8_t dwell = 1;
-    for (uint16_t s = 0; s < 50; s++) {
-        const uint8_t ch = loraHopChannelForSeq(s, dwell, mask, n);
-        EXPECT_FALSE(loraSkipMaskTest(mask, ch))
-            << "seq=" << s << " landed on masked channel " << (int)ch;
-    }
-}
-
-TEST(LoraHopChannelForSeq, SkipMaskWalksActiveChannelsInOrder) {
-    // Active channels: 0, 1, 2, 4, 5, 6, 9 (mask 3,7,8 + 7 active).
-    // dwell=1: schedule cycles 0→1→2→4→5→6→9→0→...
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    loraSkipMaskSet(mask, 3);
-    loraSkipMaskSet(mask, 7);
-    loraSkipMaskSet(mask, 8);
-    const uint8_t expected[] = { 0, 1, 2, 4, 5, 6, 9, 0, 1, 2, 4, 5, 6, 9 };
-    for (size_t i = 0; i < sizeof(expected); i++) {
-        EXPECT_EQ(loraHopChannelForSeq((uint16_t)i, 1, mask, 10), expected[i])
-            << "seq=" << i;
-    }
-}
-
-TEST(LoraHopChannelForSeq, BothSidesAgreeAcrossWrapBoundary) {
-    // The seq-anchored property means BS and rocket compute identically
-    // from the same seq.  Hammer the wrap point to verify behaviour is
-    // continuous across u16 rollover.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 69;
-    constexpr uint8_t dwell = 4;
-    // Both sides (rocket-perspective vs BS-perspective) compute the
-    // same value for any seq — just confirm the call is pure and
-    // deterministic at the wrap.
-    for (uint32_t s = 65530; s < 65540; s++) {
-        const uint16_t s16 = (uint16_t)s;
-        const uint8_t ch_a = loraHopChannelForSeq(s16, dwell, mask, n);
-        const uint8_t ch_b = loraHopChannelForSeq(s16, dwell, mask, n);
-        EXPECT_EQ(ch_a, ch_b);
-    }
-    // After u16 wrap, schedule continues from seq=0,1,2,3 → channel 0.
-    EXPECT_EQ(loraHopChannelForSeq(0, dwell, mask, n), 0);
-    EXPECT_EQ(loraHopChannelForSeq(3, dwell, mask, n), 0);
-    EXPECT_EQ(loraHopChannelForSeq(4, dwell, mask, n), 1);
-}
-
-TEST(LoraHopChannelForSeq, ZeroOrInvalidArgsAreSafe) {
-    // Defensive: callers shouldn't hit these but we don't want UB.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    EXPECT_EQ(loraHopChannelForSeq(0, 4, mask, 0),  0);  // n_channels=0
-    EXPECT_EQ(loraHopChannelForSeq(7, 0, mask, 35), 0);  // dwell=0
-}
-
-TEST(LoraHopChannelForSeq, AllMaskedFallsBackToRawMod) {
-    // FCC floor prevents this in production, but the helper must not
-    // crash.  Falls back to raw modulo so it still makes progress.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES];
-    for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) mask[i] = 0xFF;
-    constexpr uint8_t n     = 16;
-    constexpr uint8_t dwell = 4;
-    EXPECT_EQ(loraHopChannelForSeq(0,  dwell, mask, n), 0);
-    EXPECT_EQ(loraHopChannelForSeq(4,  dwell, mask, n), 1);
-    EXPECT_EQ(loraHopChannelForSeq(60, dwell, mask, n), 15);
-}
+// The seq-anchored linear schedule these tests covered was replaced on
+// 2026-12-10 by the per-network order in LoraHopSchedule.h; its tests are in
+// test_lora_hop_schedule.cpp.
 
 TEST(RocketLikelyHopping, StaleRxFalseEvenInHopState) {
     // Same recency window: ON the boundary should still pass; one ms
@@ -1324,9 +1340,11 @@ TEST(LoraMinValidSnrDb, AcceptsGenuineBorderlinePackets) {
 // field after it — and the app would then display the result as VERIFIED,
 // which is worse than the "cannot verify" state this frame exists to remove.
 TEST(RocketComputerTypes, ConfigReportData_Layout) {
-    // v5: v4's 201 bytes (v3's 194 + the 7-byte GNSS antenna offset) + the
-    // 8-byte guidance tilt limits.
-    EXPECT_EQ(sizeof(ConfigReportData), 209u);
+    // v6: v5's 209 bytes (v4's 201 + the 8-byte guidance tilt limits) + the
+    // 4-byte ascent tilt lockouts = 213, + #1708's 1-byte roll-control flags
+    // = 214, still version 6 (told apart by length).
+    EXPECT_EQ(ConfigReportData::VERSION, 6u);
+    EXPECT_EQ(sizeof(ConfigReportData), 214u);
     // Rides the same I2S frame path as everything else FC→OC.
     EXPECT_LE(sizeof(ConfigReportData), MAX_PAYLOAD);
 
@@ -1368,6 +1386,19 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // config_tilt for it.
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt),    201u);
     EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt) + sizeof(GuidanceTiltLimitData),
+              offsetof(ConfigReportData, pyro_ascent));
+    // v6: appended AFTER guidance_tilt, so a v5 report is a byte-exact prefix
+    // of v6 — the OC copies a v5 frame by exactly this many bytes and serves
+    // no tilt lockouts for it (such an FC refuses the ascent modes).
+    EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent),      209u);
+    EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent) + sizeof(PyroAscentConfigData),
+              offsetof(ConfigReportData, roll_ctrl));
+    // #1708: appended AFTER pyro_ascent, so a 213-byte v6 report is a
+    // byte-exact prefix — the OC copies such a frame by exactly this many
+    // bytes and serves its own cache for "sen" and "gs", and an OC from
+    // before #1708 reads a 214-byte frame's first 213 bytes as it always did.
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl),        213u);
+    EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl) + sizeof(uint8_t),
               sizeof(ConfigReportData));
 
     // The starts are the running sum of the nested sizes — spelled out so a
@@ -1380,6 +1411,7 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(sizeof(PyroConfigData),     24u);
     EXPECT_EQ(sizeof(AntennaOffsetConfigData), 7u);
     EXPECT_EQ(sizeof(GuidanceTiltLimitData), 8u);
+    EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
 
     // Flag bits are wire ABI: the OC reads F_ORIENT_FROM_NVS to decide
     // whether to leave the FC's orientation alone or re-push its own, and
@@ -1393,13 +1425,19 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(ConfigReportData::F_PYRO_FROM_NVS,    2u);
     EXPECT_EQ(ConfigReportData::F_CAMERA_FROM_NVS,  3u);
     EXPECT_EQ(ConfigReportData::F_ANTENNA_FROM_NVS, 4u);
-    EXPECT_EQ(ConfigReportData::VERSION,            5u);
+    // Still 6 with #1708's roll_ctrl: an OC from before it takes a version-6
+    // frame of 213 bytes or more, so an FC flashed alone still reports to it.
+    EXPECT_EQ(ConfigReportData::VERSION,            6u);
+    // #1708: the roll_ctrl byte's bits, which the OC reads for "sen" and "gs".
+    EXPECT_EQ(ConfigReportData::RC_SERVO_ENABLED,   0u);
+    EXPECT_EQ(ConfigReportData::RC_GAIN_SCHED,      1u);
 }
 
 // The OC accepts every older report by copying the length that version
 // implies (its CONFIG_REPORT_MSG handler): each is the whole of the next
-// version's prefix, and a v5 report copied whole carries the antenna and the
-// tilt limits at the offsets the FC wrote them.
+// version's prefix, and a v6 report copied whole carries the antenna, the
+// tilt limits and the ascent tilt lockouts at the offsets the FC wrote them,
+// and a 214-byte one the roll byte (#1708).
 TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     ConfigReportData r;
     memset(&r, 0, sizeof(r));
@@ -1412,14 +1450,35 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     r.antenna.z_mm  = 2000;
     r.guidance_tilt.tilt_limit_boost_deg = 25.0f;
     r.guidance_tilt.tilt_limit_coast_deg = 32.5f;
+    r.pyro_ascent.max_tilt_deg[2] = 25;
+    r.pyro_ascent.max_tilt_deg[3] = 15;
+    r.roll_ctrl = (uint8_t)(1U << ConfigReportData::RC_GAIN_SCHED);   // roll control off, gain schedule on
     uint8_t wire[sizeof(ConfigReportData)];
     memcpy(wire, &r, sizeof(r));
 
-    // a v5 OC reading the whole frame
+    // an OC reading the whole 214-byte frame
+    ConfigReportData full = {};
+    memcpy(&full, wire, sizeof(full));
+    EXPECT_EQ(full.pyro_ascent.max_tilt_deg[2], 25u);
+    EXPECT_EQ(full.pyro_ascent.max_tilt_deg[3], 15u);
+    EXPECT_EQ((unsigned)full.roll_ctrl, 2u);
+
+    // a 213-byte v6 frame (an FC from before #1708), or an OC from before it
+    // reading a 214-byte one's first 213: the ascent tilt lockouts arrive,
+    // the roll byte stays the zero this OC never serves
+    ConfigReportData v6only = {};
+    memcpy(&v6only, wire, offsetof(ConfigReportData, roll_ctrl));
+    EXPECT_EQ(v6only.pyro_ascent.max_tilt_deg[2], 25u);
+    EXPECT_EQ(v6only.pyro_ascent.max_tilt_deg[3], 15u);
+    EXPECT_EQ((unsigned)v6only.roll_ctrl, 0u);
+
+    // a v5 sender's frame, copied by v5's length: the guidance tilt limits
+    // arrive, the ascent tilt lockouts stay the zeros the OC never serves
     ConfigReportData v5 = {};
-    memcpy(&v5, wire, sizeof(v5));
+    memcpy(&v5, wire, offsetof(ConfigReportData, pyro_ascent));
     EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_boost_deg, 25.0f);
     EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_coast_deg, 32.5f);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(v5.pyro_ascent.max_tilt_deg[i], 0u) << i;
 
     // a v4 sender's frame, copied by v4's length: the antenna arrives, the
     // tilt limits stay the zeros the OC never serves
@@ -1534,7 +1593,10 @@ TEST(RocketComputerTypes, FlightSnapshotData_Layout) {
     // I2S frame size across FC + OC + mini. Exact-equality version gates in
     // both restore paths mean a v4 frame is refused, which is required here:
     // the same twelve bytes mean something different now.
-    EXPECT_EQ(FlightSnapshotData::VERSION, 5u);
+    // v6 (#1626 K11): the layout is v5's; ekf_pos_rrm[2] is the raw-GNSS
+    // filter's height above the ellipsoid where it is the navigation filter.
+    // The same gates refuse a v5 frame an older image left in the OC.
+    EXPECT_EQ(FlightSnapshotData::VERSION, 6u);
 
     EXPECT_EQ(offsetof(FlightSnapshotData, magic),               0u);
     EXPECT_EQ(offsetof(FlightSnapshotData, version),             4u);
@@ -1727,6 +1789,33 @@ TEST(RocketComputerTypes, OutStatusByte_CameraBits) {
                 EXPECT_EQ((b & OUT_STATUS_CAM_DRAWING_BIT) != 0, mon && draw);
                 EXPECT_EQ((b & OUT_STATUS_TOKEN_POWERED_BIT) != 0, tok);    // independent of the camera
             }
+}
+
+// 2026-12-04: bit 4, a GoPro's recording draw (cam_draw_policy.h), for the
+// FC's GoPro start and stop. Never without DRAWING, so never without MONITORED
+// or READY; the four-argument form is unchanged.
+TEST(RocketComputerTypes, OutStatusByte_CameraRecordingDrawBit) {
+    EXPECT_EQ(OUT_STATUS_CAM_REC_DRAW_BIT, 0x10u);
+    EXPECT_EQ(outStatusByte(true, false, true, true),        0x0Du);
+    EXPECT_EQ(outStatusByte(true, false, true, true, false), 0x0Du);
+    EXPECT_EQ(outStatusByte(true, false, true, true, true),  0x1Du);
+    EXPECT_EQ(outStatusByte(true, true,  true, true, true),  0x1Fu);
+    EXPECT_EQ(outStatusByte(true, false, true, false, true), 0x05u);   // not drawing: drops
+    EXPECT_EQ(outStatusByte(true, false, false, true, true), 0x01u);   // no monitor: drops
+    for (bool tok : {false, true})
+        for (bool mon : {false, true})
+            for (bool draw : {false, true})
+                for (bool rec : {false, true}) {
+                    EXPECT_EQ(outStatusByte(false, tok, mon, draw, rec), 0u);
+                    const uint8_t b = outStatusByte(true, tok, mon, draw, rec);
+                    EXPECT_EQ((b & OUT_STATUS_CAM_REC_DRAW_BIT) != 0, mon && draw && rec);
+                    EXPECT_EQ((b & OUT_STATUS_CAM_DRAWING_BIT) != 0, mon && draw);
+                    EXPECT_NE(b, 0u);
+                }
+    // The bit does not collide with the others.
+    EXPECT_EQ(OUT_STATUS_CAM_REC_DRAW_BIT &
+                  (OUT_STATUS_READY_BIT | OUT_STATUS_TOKEN_POWERED_BIT |
+                   OUT_STATUS_CAM_MONITORED_BIT | OUT_STATUS_CAM_DRAWING_BIT), 0);
 }
 
 TEST(RocketComputerTypes, OutStatusQuery_MagType_V6) {
@@ -2189,6 +2278,15 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         // OC_IDENTITY_MSG.
         MT(SDR_ALIGN_STATUS_MSG),
         MT(SDR_ALIGN_CMD_PENDING),    MT(SDR_ALIGN_CMD_MSG),
+        // the broadcast ionosphere on its own (BLE cmd 84), the 0x80 block's
+        // last free code; its payload rides PAD_CAL_CONFIG_MSG.
+        MT(IONO_SET_PENDING),
+        // #1409: OC-self-emitted supply status record, the 0x70 block's first.
+        MT(SUPPLY_STATUS_MSG),
+        // the ascent channels (staging, air start): the flight record's trace
+        // and settings, and the FC's report of the limits it holds (0x71-0x73).
+        MT(PYRO_ASCENT_TRACE_MSG),    MT(PYRO_ASCENT_SETTINGS_MSG),
+        MT(PYRO_ASCENT_REPORT_MSG),
     };
 #undef MT
 
@@ -2250,7 +2348,14 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     //       computer wrote the log, after the high-g pair.
     // 124 = 121 + the gnss-sdr-dev board's IMU: SDR_ALIGN_STATUS_MSG /
     //       SDR_ALIGN_CMD_PENDING / SDR_ALIGN_CMD_MSG (0x88-0x8A, BLE cmd 83).
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 124u)
+    // 125 = 124 + IONO_SET_PENDING (0x8B, BLE cmd 84), the broadcast
+    //       ionosphere on its own. The 0x80 block is full.
+    // 126 = 125 + SUPPLY_STATUS_MSG (0x70, #1409), the OC's supply record,
+    //       which opens the 0x70 block.
+    // 129 = 126 + the ascent records: PYRO_ASCENT_TRACE_MSG /
+    //       PYRO_ASCENT_SETTINGS_MSG (0x71/0x72) and PYRO_ASCENT_REPORT_MSG
+    //       (0x73, the FC's report of the ascent limits it holds).
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 129u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }
@@ -2311,23 +2416,21 @@ TEST(LoraTimeOnAir, PinsTheNumbersTheDwellTableRestsOn) {
 TEST(LoraHopDwell, AdaptiveTable) {
     using namespace fhss150;
     // The ladder the iOS picker exposes (0 = hopping unavailable, GUI
-    // greys the option).  Derived, not designed — if any row changes,
-    // either the frame grew or someone touched the budget: both are
-    // regulatory decisions that must be made consciously.
+    // greys the option).  Since 2026-12-10 every hopping rocket dwells one
+    // frame per channel (several-rocket hopping, LoraHopSchedule.h), so the
+    // only question left per row is whether one frame fits the budget.
+    // Derived, not designed — if a row flips, the frame grew or someone
+    // touched the budget: both are regulatory decisions.
     struct Row { uint8_t sf; float bw; uint8_t dwell; };
     const Row rows[] = {
-        // #850 moved four of these rows, all in the permissive direction,
-        // because the FAST frame is 55 B where the single frame was 65:
-        //   SF9/BW250  1 -> 2      SF9/BW500  3 -> 4
-        //   SF9/BW125  0 -> 1      (hopping newly PERMITTED at that rung)
-        // SF10/BW250 keeps dwell 1 but its per-visit occupancy falls 386 ->
-        // 345 ms, which is the margin the split was really for.
-        {7,  250.0f, 4}, {8,  250.0f, 3}, {9,  250.0f, 2},
+        // Before 2026-12-10 these were 4, 3, 2, 1 at BW250; 3, 1, 1 at
+        // BW125; 4, 4, 4, 2, 1 at BW500.  The 0 rows are unchanged.
+        {7,  250.0f, 1}, {8,  250.0f, 1}, {9,  250.0f, 1},
         {10, 250.0f, 1},                       // the +5 dB long-range rung
         {11, 250.0f, 0}, {12, 250.0f, 0},
-        {7,  125.0f, 3}, {8,  125.0f, 1}, {9,  125.0f, 1}, {10, 125.0f, 0},
-        {7,  500.0f, 4}, {8,  500.0f, 4}, {9,  500.0f, 4},
-        {10, 500.0f, 2}, {11, 500.0f, 1}, {12, 500.0f, 0},
+        {7,  125.0f, 1}, {8,  125.0f, 1}, {9,  125.0f, 1}, {10, 125.0f, 0},
+        {7,  500.0f, 1}, {8,  500.0f, 1}, {9,  500.0f, 1},
+        {10, 500.0f, 1}, {11, 500.0f, 1}, {12, 500.0f, 0},
     };
     for (const auto& r : rows) {
         EXPECT_EQ(loraHopDwellForConfig(r.sf, r.bw, kTelemFrameLen, kCr),
@@ -2371,6 +2474,78 @@ TEST(LoraHopDwell, FullCycleRevisitOutlastsTheFccWindow) {
     }
 }
 
+// ---- Link-mode default: hopping (2026-12-10), loraHopDefaultMigrate ----
+// A stand-in for the "lora" Preferences namespace: absent keys read the
+// caller's default, as Arduino Preferences does.
+namespace {
+struct FakeLoraPrefs {
+    std::map<std::string, uint8_t> keys;
+    int writes = 0;
+    uint8_t getUChar(const char* k, uint8_t def) const {
+        const auto it = keys.find(k);
+        return it == keys.end() ? def : it->second;
+    }
+    size_t putUChar(const char* k, uint8_t v) { keys[k] = v; writes++; return 1; }
+    // What the firmware does right after the move: read "hopdis", default 0.
+    bool hopDisabled() const { return getUChar("hopdis", 0) != 0; }
+};
+}  // namespace
+
+TEST(LoraHopDefault, NewBoardHops) {
+    FakeLoraPrefs p;   // erased NVS, or a schema wipe
+    EXPECT_FALSE(loraHopDefaultMigrate(p));   // nothing moved off Fixed
+    EXPECT_FALSE(p.hopDisabled());
+    EXPECT_EQ(p.getUChar("hopdef", 0), LORA_HOP_DEFAULT_VERSION);
+}
+
+TEST(LoraHopDefault, BoardOnTheOldFixedDefaultMovesToHoppingOnce) {
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;   // seeded by the #150 first boot, no "hopdef"
+    EXPECT_TRUE(loraHopDefaultMigrate(p));
+    EXPECT_FALSE(p.hopDisabled());
+    EXPECT_EQ(p.getUChar("hopdef", 0), LORA_HOP_DEFAULT_VERSION);
+}
+
+TEST(LoraHopDefault, BoardAlreadyHoppingStaysHopping) {
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 0;   // picked Hopping in the app before the change
+    EXPECT_FALSE(loraHopDefaultMigrate(p));
+    EXPECT_FALSE(p.hopDisabled());
+}
+
+TEST(LoraHopDefault, FixedPickedAfterTheMoveSticksAcrossBoots) {
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;
+    ASSERT_TRUE(loraHopDefaultMigrate(p));   // first boot on the new build
+    p.keys["hopdis"] = 1;                    // the user picks Fixed Channel (cmd 17)
+    const int writes = p.writes;
+    for (int boot = 0; boot < 3; boot++) {
+        EXPECT_FALSE(loraHopDefaultMigrate(p));
+        EXPECT_TRUE(p.hopDisabled());
+    }
+    EXPECT_EQ(p.writes, writes);   // no NVS writes once moved
+}
+
+TEST(LoraHopDefault, SecondCallInOneBootDoesNothing) {
+    // The rocket runs it at the early NVS load and again in initPeripherals.
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;
+    EXPECT_TRUE(loraHopDefaultMigrate(p));
+    const int writes = p.writes;
+    EXPECT_FALSE(loraHopDefaultMigrate(p));
+    EXPECT_EQ(p.writes, writes);
+}
+
+TEST(LoraHopDefault, ALaterVersionMovesBoardsAgain) {
+    // A future default change bumps LORA_HOP_DEFAULT_VERSION; a board stored
+    // at an older version takes the move again.
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;
+    p.keys["hopdef"] = (uint8_t)(LORA_HOP_DEFAULT_VERSION - 1);
+    EXPECT_TRUE(loraHopDefaultMigrate(p));
+    EXPECT_FALSE(p.hopDisabled());
+}
+
 TEST(LoraHopDwell, BeaconSuppressionDuringHopIsLoadBearing) {
     using namespace fhss150;
     // Name beacons transmit every 2 s in non-INFLIGHT states.  If one
@@ -2384,64 +2559,11 @@ TEST(LoraHopDwell, BeaconSuppressionDuringHopIsLoadBearing) {
         loraTimeOnAirMs(kBeaconLen, 10, 250.0f, kCr, LORA_TELEM_PREAMBLE_SYMS);
     EXPECT_GT(d10 * telemToaMs(10, 250.0f) + beacon_toa, 400u)
         << "if this passes, beacon suppression stopped being load-bearing";
-    // Even at SF8 (dwell 3) a beacon would leave ~zero margin: 336+61=397.
+    // At SF8 a beacon on top of three rockets' frames on one channel (dwell
+    // 1, LoraHopSchedule.h) would leave little margin: 3 x 102 + 61 = 367.
     const uint32_t beacon8 =
         loraTimeOnAirMs(kBeaconLen, 8, 250.0f, kCr, LORA_TELEM_PREAMBLE_SYMS);
     EXPECT_LE(3 * telemToaMs(8, 250.0f) + beacon8, 400u);
-}
-
-TEST(LoraHopChannelForSeq, ExactUniformityOverFullCycles) {
-    // FCC: "each frequency used equally on the average".  The
-    // deterministic round-robin is EXACTLY uniform over whole cycles —
-    // every active channel gets k*dwell packets, masked channels get 0 —
-    // from ANY starting seq.  start=0 doubles as the rocket-reboot
-    // (seq reset) case: a reboot restarts the schedule but cannot bias
-    // long-run channel use.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n = 69;             // BW250 table
-    for (uint8_t i = 0; i < 19; i++) {    // mask 19 → n_active = 50 (floor)
-        loraSkipMaskSet(mask, (uint8_t)(i * 3 + 1));
-    }
-    constexpr uint8_t  dwell    = 3;      // = loraHopDwellForConfig @ SF8/BW250
-    constexpr uint16_t n_active = 50;
-    constexpr uint16_t cycle    = dwell * n_active;
-    constexpr uint16_t k        = 3;
-    const uint16_t starts[] = {0, 12345};
-    for (uint16_t start : starts) {
-        uint32_t counts[256] = {0};
-        for (uint32_t s = start; s < (uint32_t)start + k * cycle; s++) {
-            counts[loraHopChannelForSeq((uint16_t)s, dwell, mask, n)]++;
-        }
-        for (uint8_t c = 0; c < n; c++) {
-            if (loraSkipMaskTest(mask, c)) {
-                EXPECT_EQ(counts[c], 0u) << "masked ch " << (int)c
-                                         << " start=" << start;
-            } else {
-                EXPECT_EQ(counts[c], (uint32_t)(k * dwell))
-                    << "active ch " << (int)c << " start=" << start;
-            }
-        }
-    }
-}
-
-TEST(LoraHopChannelForSeq, U16WrapKeepsLongRunUseNearUniform) {
-    // 65536 is not a whole number of cycles, so each u16 epoch hands at
-    // most one extra dwell-window to some channels.  Bound the spread —
-    // this is the long-run "equal use on average" property across seq
-    // wraps.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 69;
-    constexpr uint8_t dwell = 3;
-    uint32_t counts[256] = {0};
-    for (uint32_t s = 0; s < 65536; s++) {
-        counts[loraHopChannelForSeq((uint16_t)s, dwell, mask, n)]++;
-    }
-    uint32_t mn = UINT32_MAX, mx = 0;
-    for (uint8_t c = 0; c < n; c++) {
-        if (counts[c] < mn) mn = counts[c];
-        if (counts[c] > mx) mx = counts[c];
-    }
-    EXPECT_LE(mx - mn, (uint32_t)dwell);
 }
 
 TEST(LoraHopSchedule, ManualScanHandoffKeepsFloorAndCoverage) {
@@ -2468,18 +2590,19 @@ TEST(LoraHopSchedule, ManualScanHandoffKeepsFloorAndCoverage) {
     ASSERT_GE(n_active, loraFhssMinChannels(250.0f));
 
     const uint8_t dwell = loraHopDwellForConfig(8, 250.0f, kTelemFrameLen, kCr);
-    ASSERT_GT(dwell, 0);
+    ASSERT_EQ(dwell, 1);
+    LoraHopOrder order;
+    loraHopOrderBuild(&order, /*network_id=*/7, out.n_channels, out.skip_mask);
+    ASSERT_EQ(order.n_active, n_active);
     uint32_t counts[256] = {0};
-    const uint32_t cycle = (uint32_t)dwell * n_active;
-    for (uint32_t s = 0; s < cycle; s++) {
-        counts[loraHopChannelForSeq((uint16_t)s, dwell, out.skip_mask,
-                                    out.n_channels)]++;
+    for (uint32_t s = 0; s < n_active; s++) {
+        counts[loraHopOrderChannel(&order, s)]++;
     }
     for (uint8_t c = 0; c < out.n_channels; c++) {
         if (loraSkipMaskTest(out.skip_mask, c)) {
             EXPECT_EQ(counts[c], 0u) << "masked ch " << (int)c;
         } else {
-            EXPECT_EQ(counts[c], (uint32_t)dwell) << "active ch " << (int)c;
+            EXPECT_EQ(counts[c], 1u) << "active ch " << (int)c;
         }
     }
 }
@@ -2530,8 +2653,10 @@ TEST(LoraHomeChannelSkip, OnGridHomeIsExcludedFromTheSchedule) {
     ASSERT_TRUE(loraApplyHomeChannelSkip(mask, 250.0f, home));
     EXPECT_TRUE(loraSkipMaskTest(mask, 34));
     const uint8_t n = loraChannelCount(250.0f);
-    for (uint16_t s = 0; s < (uint16_t)(4 * n); s++) {
-        EXPECT_NE(loraHopChannelForSeq(s, 3, mask, n), 34) << "seq=" << s;
+    LoraHopOrder order;
+    loraHopOrderBuild(&order, /*network_id=*/1, n, mask);
+    for (uint32_t s = 0; s < (uint32_t)(4 * n); s++) {
+        EXPECT_NE(loraHopOrderChannel(&order, s), 34) << "step=" << s;
     }
 }
 
@@ -2923,24 +3048,29 @@ TEST(LoraHopChangeAllowed, PrelaunchStillAllowsAnEnable) {
 // exactly 22 bytes: the beacon fell through to the telemetry branch, read
 // ver_type from unit_name[2], failed the protocol-version check and was logged
 // as a firmware mismatch. That rocket never appeared in the BS's list. Since
-// v6 (SLOW 23 B, v5's 22 still read) both slow sizes are padded around.
+// v6 (SLOW 23 B, v5's 22 still read) both slow sizes are padded around, and
+// since v7 (SLOW 24 B) all three.
 
 TEST(LoraBeaconPadBytes, NineteenCharacterNameIsThePathologicalCase) {
     // 3 + 19 == SIZE_OF_LORA_SLOW_V5: the exact reported collision; 3 + 20 is
-    // v6's, so both step past both.
+    // v6's and 3 + 21 v7's, so all three step past all three.
     ASSERT_EQ(SIZE_OF_LORA_SLOW_V5, 22u);
-    ASSERT_EQ(SIZE_OF_LORA_SLOW, 23u);
-    EXPECT_EQ(loraBeaconPadBytes(3 + 19), 2u);
-    EXPECT_EQ(loraBeaconPadBytes(3 + 20), 1u);
-    EXPECT_EQ(3 + 19 + loraBeaconPadBytes(3 + 19), 24u);
-    EXPECT_EQ(3 + 20 + loraBeaconPadBytes(3 + 20), 24u);
+    ASSERT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
+    ASSERT_EQ(SIZE_OF_LORA_SLOW, 24u);
+    EXPECT_EQ(loraBeaconPadBytes(3 + 19), 3u);
+    EXPECT_EQ(loraBeaconPadBytes(3 + 20), 2u);
+    EXPECT_EQ(loraBeaconPadBytes(3 + 21), 1u);
+    EXPECT_EQ(3 + 19 + loraBeaconPadBytes(3 + 19), 25u);
+    EXPECT_EQ(3 + 20 + loraBeaconPadBytes(3 + 20), 25u);
+    EXPECT_EQ(3 + 21 + loraBeaconPadBytes(3 + 21), 25u);
 }
 
 TEST(LoraBeaconPadBytes, OrdinaryNamesAreNotPadded) {
     // Padding costs a byte of airtime, so it must apply only where needed.
     for (size_t name_len = 1; name_len <= 20; ++name_len) {
         const size_t len = 3 + name_len;
-        if (len == SIZE_OF_LORA_SLOW || len == SIZE_OF_LORA_SLOW_V5 || len == SIZE_OF_LORA_FAST) continue;
+        if (len == SIZE_OF_LORA_SLOW || len == SIZE_OF_LORA_SLOW_V6 || len == SIZE_OF_LORA_SLOW_V5 ||
+            len == SIZE_OF_LORA_FAST) continue;
         EXPECT_EQ(loraBeaconPadBytes(len), 0u) << "padded a safe name_len "
                                                << name_len;
     }
@@ -2953,6 +3083,7 @@ TEST(LoraBeaconPadBytes, NoReachableNameLengthCanCollideAfterPadding) {
         const size_t len = 3 + name_len + loraBeaconPadBytes(3 + name_len);
         EXPECT_NE(len, SIZE_OF_LORA_FAST) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW) << "name_len " << name_len;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V6) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW_V5) << "name_len " << name_len;
     }
 }
@@ -2965,7 +3096,7 @@ TEST(LoraBeaconPadBytes, PaddingWouldStepPastTwoAdjacentFrameSizes) {
     const size_t len = SIZE_OF_LORA_FAST + loraBeaconPadBytes(SIZE_OF_LORA_FAST);
     EXPECT_NE(len, SIZE_OF_LORA_FAST);
     EXPECT_NE(len, SIZE_OF_LORA_SLOW);
-    // v6's two slow sizes ARE adjacent: a v5-slow-length beacon clears both.
+    // v7's three slow sizes ARE adjacent: a v5-slow-length beacon clears all three.
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V5 + loraBeaconPadBytes(SIZE_OF_LORA_SLOW_V5), SIZE_OF_LORA_SLOW + 1);
 }
 
@@ -2985,7 +3116,7 @@ TEST(LoraBeaconPadBytes, TheBaseStationStillReadsTheSameName) {
     memcpy(&beacon[3], nineteen, 19);
     size_t len = 3 + 19;
     len += loraBeaconPadBytes(len);          // the OC's padding, verbatim
-    ASSERT_EQ(len, 24u);
+    ASSERT_EQ(len, 25u);
 
     // The base station's extraction, verbatim.
     char received[24] = {};
@@ -2997,12 +3128,18 @@ TEST(LoraBeaconPadBytes, TheBaseStationStillReadsTheSameName) {
     EXPECT_STREQ(received, nineteen);
 }
 
-// ── LoRa v6: which frames the base station reads as telemetry ──
-// v6 frames, and a v5 rocket's (the same FAST frame, the SLOW one without its
-// status byte); every other combination is a beacon, corrupt, or another build.
-TEST(LoraTelemetryLenOk, V6AndV5FramesAndNothingElse) {
-    EXPECT_EQ(LORA_PROTO_VERSION, 6u);
+// ── LoRa v7: which frames the base station reads as telemetry ──
+// v7 frames, a v6 rocket's (the SLOW one without its region byte) and a v5
+// rocket's (without its status byte too); every other combination is a
+// beacon, corrupt, or another build.
+TEST(LoraTelemetryLenOk, V7V6AndV5FramesAndNothingElse) {
+    EXPECT_EQ(LORA_PROTO_VERSION, 7u);
+    EXPECT_EQ(LORA_PROTO_VERSION_V6, 6u);
     EXPECT_EQ(LORA_PROTO_VERSION_V5, 5u);
+    EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_FAST, 55));
+    EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 24));
+    EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 23));   // v7 always sends the region
+    EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 24));
     EXPECT_TRUE(loraTelemetryLenOk(6, LORA_FRAME_FAST, 55));
     EXPECT_TRUE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 23));
     EXPECT_TRUE(loraTelemetryLenOk(5, LORA_FRAME_FAST, 55));
@@ -3012,7 +3149,7 @@ TEST(LoraTelemetryLenOk, V6AndV5FramesAndNothingElse) {
     EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 55));   // type and length disagree
     EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_FAST, 23));
     EXPECT_FALSE(loraTelemetryLenOk(4, LORA_FRAME_FAST, 55));   // another build's
-    EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 23));
+    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 24));
     EXPECT_FALSE(loraTelemetryLenOk(6, 2, 23));                 // no such frame type
 }
 
@@ -3033,13 +3170,13 @@ TEST(LoraSlowStatus, TheGnssImuBitsOnly) {
 }
 
 // #1755: bits 2-3 the mounting's pad confirmation, beside the GNSS IMU's and
-// without a version change (the frame size is v6's).
+// without a version change (the frame size was v6's; v7 appended the region).
 TEST(LoraSlowStatus, TheMountBitsSitAboveTheGnssImu) {
     EXPECT_EQ(LORA_SLOW_MOUNT_SHIFT, 2u);
     EXPECT_EQ(LORA_SLOW_MOUNT_MASK, 0x0Cu);
     EXPECT_EQ(LORA_SLOW_MOUNT_MASK & LORA_SLOW_GNSS_IMU_MASK, 0u);
-    EXPECT_EQ(LORA_PROTO_VERSION, 6u);
-    EXPECT_EQ(SIZE_OF_LORA_SLOW, 23u);
+    EXPECT_EQ(offsetof(LoRaSlowData, status), 22u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
 }
 
 // ============================================================================
@@ -3081,7 +3218,7 @@ TEST(PadContextRecord, TheKindsAreTheSizesTheDecodersRead)
     EXPECT_EQ(offsetof(PadContextCal, mag_offset_set), 24u);
     EXPECT_EQ(offsetof(PadContextCal, cal_gravity_mps2), 25u);
     EXPECT_EQ(offsetof(PadContextCal, mmc_offset_counts), 29u);
-    EXPECT_EQ(sizeof(PadContextNav), 124u);
+    EXPECT_EQ(sizeof(PadContextNav), 135u);
     EXPECT_EQ(offsetof(PadContextNav, lla), 4u);
     EXPECT_EQ(offsetof(PadContextNav, quat), 40u);
     EXPECT_EQ(offsetof(PadContextNav, clk_bias_m), 80u);
@@ -3089,6 +3226,19 @@ TEST(PadContextRecord, TheKindsAreTheSizesTheDecodersRead)
     EXPECT_EQ(offsetof(PadContextNav, iono), 112u);
     EXPECT_EQ(offsetof(PadContextNav, iono_gps_day), 120u);
     EXPECT_EQ(offsetof(PadContextNav, flags), 123u);
+    // #1626 K6: after flags, so a log from before ends there (PCX_NAV_V1_SIZE)
+    EXPECT_EQ(offsetof(PadContextNav, state_time_us), PCX_NAV_V1_SIZE);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_tow_ms), 128u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_meas), 132u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_fused), 133u);
+    EXPECT_EQ(offsetof(PadContextNav, epoch_stage), 134u);
+    // the flag is a bit of its own, and the stages in the order the work goes
+    for (uint8_t b : {PCN_RUNNING, PCN_CLOCK, PCN_BARO, PCN_IONO, PCN_DECLINATION, PCN_PRIMARY})
+        EXPECT_EQ(PCN_MID_EPOCH & b, 0) << int(b);
+    EXPECT_EQ(PCE_NONE, 0);
+    EXPECT_LT(PCE_CLOCK, PCE_FUSING);
+    EXPECT_LT(PCE_FUSING, PCE_CARRIER);
+    EXPECT_LT(PCE_CARRIER, PCE_CLOSING);
     EXPECT_EQ(sizeof(PadSurveyEntry), 6u);
     EXPECT_EQ(offsetof(PadContextSurvey, rms_m), 4u);
     EXPECT_EQ(offsetof(PadContextSurvey, n), 12u);
@@ -3180,6 +3330,45 @@ TEST(RocketComputerTypes, HighGCalStructsKeepTheirWireSizes) {
     EXPECT_LE(sizeof(PadContextHeader) + sizeof(PadContextAnt), MAX_PAYLOAD);
     EXPECT_NE(PCX_ANT, PCX_HG);
     EXPECT_NE(PCX_ANT, PCX_EPH);
+    // the clock line in force at launch (#1626 T9): GNSS_CLOCK_MSG's record as it is
+    EXPECT_EQ(PCX_CLOCK, 9u);
+    for (uint8_t k : {PCX_CAL, PCX_NAV, PCX_COV, PCX_SURVEY, PCX_EPH, PCX_ACC, PCX_HG, PCX_ANT})
+        EXPECT_NE(PCX_CLOCK, k);
+    EXPECT_LE(sizeof(PadContextHeader) + sizeof(GnssClockData), MAX_PAYLOAD);
     // the OC stages config payloads behind its status frame in one 96-byte read
     EXPECT_LE(sizeof(HighGCalApplyData), 76u);
+}
+
+// v4: why the GNSS IMU dot is not green, read only from a frame long enough to
+// carry it (an FC image from before v4 says nothing: 0).
+TEST(RocketComputerTypes, FcStatusGnssImuWhy)
+{
+    FcStatusData fcs{};
+    fcs.flags = fcStatusWithGnssImu(0, SH_BAD);
+    fcs.gnss_imu_why = FCS_GNSS_IMU_WHY_IMU_OFF;
+    uint8_t buf[sizeof(FcStatusData)];
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssImu(buf, sizeof(buf)), SH_BAD);
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, sizeof(buf)), FCS_GNSS_IMU_WHY_IMU_OFF);
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, FC_STATUS_V3_SIZE), 0u);
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, FC_STATUS_V1_SIZE), 0u);
+    EXPECT_EQ(fcStatusGnssImuWhy(nullptr, sizeof(buf)), 0u);
+    EXPECT_EQ(fcStatusGnssImu(buf, FC_STATUS_V3_SIZE), SH_BAD);   // the colour from any version
+    EXPECT_LE(FCS_GNSS_IMU_WHY_COUNT, 64u);   // the codes stay small (the apps' tables)
+    // The numbers are the wire's ("gw"): both apps' tables and the log parser key on them, so a
+    // code is only ever appended, never inserted or renumbered
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NONE, 0u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_WORD, 1u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_STARTING, 2u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_FIX, 3u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_SETTLING, 4u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_MOUNT, 5u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_NO_ATT, 6u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_MATCHING, 7u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_DISAGREE, 8u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_IMU_OFF, 9u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_WATCH_ONLY, 10u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_PAD_CHECK, 11u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_DROPPED, 12u);
+    EXPECT_EQ(FCS_GNSS_IMU_WHY_COUNT, 13u);
 }

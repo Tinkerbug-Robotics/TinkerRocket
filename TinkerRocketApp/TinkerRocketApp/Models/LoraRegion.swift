@@ -1,0 +1,354 @@
+//
+//  LoraRegion.swift
+//  TinkerRocketApp
+//
+//  LoRa band by region: the logic beside the generated table
+//  (LoraRegionTable.swift, from tools/lora_regions/regions.json). The firmware
+//  runs the same rules from LoraRegion.h; the Android twin is `LoraRegion` in
+//  :core:session. Change all three or none.
+//
+//  Offline only. The phone's location is looked up here, against the grid
+//  compiled into the app, and only the one-byte region code ever leaves the
+//  phone (BLE cmd 86).
+//
+
+import Foundation
+
+enum LoraRegion {
+
+    /// No region: sea, a country outside the table, or nothing known yet. A
+    /// device with no region keeps its transmitter off.
+    static let none: UInt8 = 0x00
+    /// A grid cell where two regions with different link settings meet.
+    static let border: UInt8 = 0xFF
+
+    /// Where the region in force came from ("lrs"). On a base station, `fix`
+    /// means the rocket reported it in its slow frames.
+    enum Source: Int {
+        case none = 0, saved = 1, phone = 2, fix = 3, override = 4
+    }
+
+    // MARK: - Table
+
+    static func profile(_ code: UInt8) -> LoraRegionProfile? {
+        guard code >= 1, Int(code) <= LoraRegionTable.profiles.count else { return nil }
+        let p = LoraRegionTable.profiles[Int(code) - 1]
+        return p.code == code ? p : LoraRegionTable.profiles.first { $0.code == code }
+    }
+
+    static func name(_ code: UInt8) -> String? { profile(code)?.name }
+
+    /// Automatic first, then every region in table order: the picker's list.
+    static var pickerCodes: [UInt8] { [none] + LoraRegionTable.profiles.map(\.code) }
+
+    // MARK: - Grid
+
+    /// The compiled-in grid, decoded once.
+    static let grid: [UInt8] = {
+        guard let d = Data(base64Encoded: LoraRegionTable.gridBase64,
+                           options: .ignoreUnknownCharacters) else { return [] }
+        return [UInt8](d)
+    }()
+
+    /// Region code of the cell holding (lat, lon) in the compiled-in grid.
+    static func lookup(lat: Double, lon: Double) -> UInt8 {
+        lookup(grid, lat: lat, lon: lon)
+    }
+
+    /// Region code of the cell holding (lat, lon): 0 none, 1...N, or `border`.
+    /// A literal port of `loraRegionGridLookup` (and of `decode_cell` in
+    /// tools/gen_lora_regions.py, the reference). Bounds-checked throughout:
+    /// a malformed grid answers "no region", never "some region".
+    static func lookup(_ g: [UInt8], lat: Double, lon: Double) -> UInt8 {
+        let len = g.count
+        guard len >= 16 else { return none }
+        guard g[0] == 0x4C, g[1] == 0x52, g[2] == 0x47, g[3] == 0x31 else { return none }  // "LRG1"
+        guard lat >= -90.0, lat <= 90.0, lon >= -180.0, lon <= 180.0 else { return none }   // also NaN
+        let k = Int(g[4])
+        let rows = Int(g[6]) | (Int(g[7]) << 8)
+        let cols = Int(g[8]) | (Int(g[9]) << 8)
+        guard k > 0, rows > 0, cols > 0 else { return none }
+        let base = 16 + 4 * rows
+        guard base <= len else { return none }
+
+        var r = Int(floor((90.0 - lat) * Double(k)))
+        if r < 0 { r = 0 }
+        if r >= rows { r = rows - 1 }
+        var c = Int(floor((lon + 180.0) * Double(k))) % cols
+        if c < 0 { c += cols }
+
+        let o = 16 + 4 * r
+        let off = Int(g[o]) | (Int(g[o + 1]) << 8) | (Int(g[o + 2]) << 16) | (Int(g[o + 3]) << 24)
+        var pos = base + off
+        var acc = 0
+        while pos < len {
+            let v = g[pos]
+            pos += 1
+            var n = 0
+            var shift = 0
+            while true {
+                if pos >= len || shift > 28 { return none }
+                let b = g[pos]
+                pos += 1
+                n |= Int(b & 0x7F) << shift
+                shift += 7
+                if b & 0x80 == 0 { break }
+            }
+            acc += n
+            if c < acc { return v }
+            if acc >= cols { break }
+        }
+        return none
+    }
+
+    /// What the app sends as the phone's region (cmd 86): a border cell is
+    /// sent as "unknown" (0), so the device keeps what it has.
+    static func phoneRegion(lat: Double, lon: Double) -> UInt8 {
+        let r = lookup(lat: lat, lon: lon)
+        return r == border ? none : r
+    }
+
+    // MARK: - Channels and power
+
+    /// Slack on band edges and grid points for float rounding (100 Hz), as
+    /// LORA_REGION_EDGE_SLACK_MHZ.
+    static let edgeSlackMHz: Double = 0.0001
+
+    /// May a fixed channel centred at `freqMHz`, `bwKHz` wide, be used in this
+    /// region? A port of `loraRegionChannelAllowed`: the whole channel inside
+    /// one of the region's fixed bands, a bandwidth the region allows, and on
+    /// the region's channel grid where it has one (Japan, Korea). NaN, zero,
+    /// negative and no region are all refused.
+    static func channelAllowed(_ p: LoraRegionProfile?, freqMHz: Double, bwKHz: Double) -> Bool {
+        guard let p else { return false }
+        guard bwKHz > 0, freqMHz > 0, bwKHz.isFinite, freqMHz.isFinite else { return false }
+        if bwKHz > Double(p.maxBwKHz) + 0.5 { return false }
+        let half = bwKHz / 2000.0
+        var inside = false
+        for band in p.fixedBands.prefix(2) {
+            let lo = band.loMHz + half
+            let hi = band.hiMHz - half
+            if lo > hi + edgeSlackMHz { continue }
+            if freqMHz >= lo - edgeSlackMHz && freqMHz <= hi + edgeSlackMHz { inside = true }
+        }
+        if !inside { return false }
+        if p.gridStepMHz > 0 {
+            let steps = (freqMHz - p.gridStartMHz) / p.gridStepMHz
+            let near = (steps + 0.5).rounded(.down)
+            if near < 0 { return false }
+            if abs(steps - near) * p.gridStepMHz > 0.001 { return false }   // 1 kHz
+        }
+        return true
+    }
+
+    static func channelAllowed(code: UInt8, freqMHz: Float, bwKHz: Float) -> Bool {
+        channelAllowed(profile(code), freqMHz: Double(freqMHz), bwKHz: Double(bwKHz))
+    }
+
+    /// The region's power limit, conducted dBm, for the link mode in use (a
+    /// region with no hopping profile uses its fixed figure either way). The
+    /// device reports the same figure as "lrl"; this is for a pick the user
+    /// has not sent yet.
+    static func limitDbm(_ p: LoraRegionProfile?, hopping: Bool) -> Int? {
+        guard let p else { return nil }
+        return (hopping && !p.hopBands.isEmpty) ? p.hopLimitDbm : p.fixedLimitDbm
+    }
+
+    /// Would switching to Frequency Hopping raise the limit? Only for a region
+    /// with a hopping profile, from Fixed Channel, where the hop figure is higher.
+    static func hoppingRaisesLimit(_ p: LoraRegionProfile, hopping: Bool) -> Bool {
+        !hopping && !p.hopBands.isEmpty && p.hopLimitDbm > p.fixedLimitDbm
+    }
+
+    /// Is a power pick above the limit? While the pick is the power the
+    /// device reports, the device's own answer ("lra") decides; a pick not
+    /// yet sent is compared with the limit here.
+    static func powerAboveLimit(pickDbm: Int, reportedDbm: Int?, reportedAbove: Bool?,
+                                limitDbm: Int) -> Bool {
+        if pickDbm == reportedDbm, let reportedAbove { return reportedAbove }
+        return pickDbm > limitDbm
+    }
+
+    /// The power a link mode starts at on every power-on: the region's limit
+    /// for that mode, within this radio's range (firmware
+    /// loraRegionDefaultTxDbm). A region with no hopping profile uses its
+    /// fixed figure either way.
+    static func startDbm(_ p: LoraRegionProfile, hopping: Bool) -> Int {
+        (hopping && !p.hopBands.isEmpty) ? p.hopDefaultDbm : p.fixedDefaultDbm
+    }
+
+    /// The power a board reports for the link mode on screen (decided
+    /// 2026-12-11): hopping, its hopping power ("lhp", cmd 18); Fixed Channel,
+    /// "lpw" (cmd 10). Firmware from before the hopping power reports no
+    /// "lhp" and hops at "lpw".
+    static func reportedPowerDbm(txPowerDbm: Int?, hopTxPowerDbm: Int?, hopping: Bool) -> Int? {
+        hopping ? (hopTxPowerDbm ?? txPowerDbm) : txPowerDbm
+    }
+
+    /// The lowest and highest edge of a region's fixed bands, for "scan here".
+    static func fixedSpan(_ p: LoraRegionProfile) -> (lo: Double, hi: Double)? {
+        guard let lo = p.fixedBands.map(\.loMHz).min(),
+              let hi = p.fixedBands.map(\.hiMHz).max() else { return nil }
+        return (lo, hi)
+    }
+
+    // MARK: - Commands
+
+    /// Payload for cmd 85 (the override: 0 = Automatic) and cmd 86 (the
+    /// phone's region): one byte. A code the table doesn't know goes as 0.
+    static func commandPayload(_ code: UInt8) -> Data {
+        Data([code == none || profile(code) != nil ? code : none])
+    }
+}
+
+/// Every user-facing string the LoRa region feature adds, in one place so the
+/// wording can be reviewed as a set. The Android twin is `LoraRegionText` in
+/// :core:session: same words. No regulatory claims: the app reports the
+/// region's figures and says how to stay within them, nothing more.
+enum LoraRegionText {
+
+    static let sectionTitle = "LoRa Region"
+    static let pickerLabel = "Region"
+    static let automatic = "Automatic"
+
+    static let rowInUse = "In use"
+    static let rowSetBy = "Set by"
+    static let rowRocketFix = "Rocket\u{2019}s GNSS fix"
+    static let rowRocketReports = "Rocket reports"
+    static let rowThisPhone = "This phone"
+    static let rowAirtime = "Airtime"
+
+    static let noneInUse = "None"
+    static let noFixYet = "No fix yet"
+    static let noLocation = "No location"
+    static let borderArea = "Border area"
+    static let notInList = "Not in the list"
+
+    static func optionName(_ code: UInt8) -> String {
+        code == LoraRegion.none ? automatic : (LoraRegion.name(code) ?? "Region \(code)")
+    }
+
+    /// What a looked-up cell reads as: a region's name, a border area, or a
+    /// place outside the list.
+    static func cellText(_ code: UInt8) -> String {
+        if code == LoraRegion.border { return borderArea }
+        return LoraRegion.name(code) ?? notInList
+    }
+
+    static func sourceText(_ source: LoraRegion.Source, baseStation: Bool) -> String {
+        switch source {
+        case .none:     return "Nothing yet"
+        case .saved:    return "Last region this board used"
+        case .phone:    return "This phone\u{2019}s location"
+        case .fix:      return baseStation ? "The rocket\u{2019}s report" : "The rocket\u{2019}s GNSS fix"
+        case .override: return "Your choice"
+        }
+    }
+
+    static let footer =
+        "Automatic uses the rocket\u{2019}s GNSS fix, or this phone\u{2019}s location until the rocket has a fix. The region sets the channel and the power limit."
+
+    /// lrg == 0: the device keeps its transmitter off.
+    static let transmitterOff =
+        "LoRa transmit is off until a region is set. Wait for the rocket\u{2019}s GNSS fix, allow location for this app, or pick a region."
+
+    /// Power above the region's limit for the link mode in use. `hopHelps`:
+    /// Frequency Hopping has a higher limit there (`hoppingRaisesLimit`).
+    static func aboveLimit(regionName: String, limitDbm: Int, hopHelps: Bool) -> String {
+        if limitDbm < LoraRegionTable.moduleMinDbm {
+            let lead = "The \(regionName) limit is \(limitDbm) dBm, below this radio\u{2019}s lowest setting of \(LoraRegionTable.moduleMinDbm) dBm."
+            return hopHelps ? lead + " Switch Link Mode to Frequency Hopping to get under it." : lead
+        }
+        let lead = "This is above the \(regionName) limit of \(limitDbm) dBm. Lower the power to \(limitDbm) dBm or less"
+        return hopHelps ? lead + ", or switch Link Mode to Frequency Hopping." : lead + "."
+    }
+
+    // Transmit power (decided 2026-12-11: the boards run at the most the
+    // region allows for the link mode; the user may set more, and the app
+    // warns).
+
+    /// Where the power starts for the link mode on screen. `startDbm` is
+    /// `LoraRegion.startDbm`, `limitDbm` the region's limit for that mode.
+    static func powerStart(regionName: String, hopping: Bool, startDbm: Int, limitDbm: Int) -> String {
+        if hopping {
+            if startDbm < limitDbm {
+                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s maximum, from every power-on (the \(regionName) hopping limit is \(limitDbm) dBm)."
+            }
+            if startDbm > limitDbm {
+                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s lowest setting, from every power-on."
+            }
+            return "Rockets and the base station hop at \(startDbm) dBm, the \(regionName) hopping limit, from every power-on."
+        }
+        if startDbm < limitDbm {
+            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s maximum (the \(regionName) one-channel limit is \(limitDbm) dBm)."
+        }
+        if startDbm > limitDbm {
+            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s lowest setting."
+        }
+        return "Every power-on starts at \(startDbm) dBm, the \(regionName) one-channel limit."
+    }
+
+    /// Hopping: the cap on everything sent on one channel (the region's
+    /// one-channel start, `startDbm(p, hopping: false)`; firmware
+    /// loraFrameTxDbm and the rendezvous visits).
+    static func powerHopping(oneChannelDbm: Int) -> String {
+        "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under \(oneChannelDbm) dBm."
+    }
+
+    /// Hopping: where a change goes (BS cmd 18: the base station and every
+    /// rocket it hears, RAM only, cleared by a region change).
+    static let powerHopChange = "A change goes to the base station and every rocket it hears, and lasts until each powers off or the region changes."
+
+    /// Fixed Channel: cmd 10, the base station's transaction.
+    static let powerFixed = "Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached."
+
+    /// Hopping, on base station firmware that reports no hopping power.
+    static let powerHoppingNeedsUpdate = "Update this base station\u{2019}s firmware to change power while hopping."
+
+    // The pad telemetry rate (cmd 87, "lrp"), rocket only.
+    static let padRateLabel = "Full rate on the pad"
+
+    /// Permille of each hour as a percentage: 100 -> "10%", 25 -> "2.5%".
+    static func percentText(dutyPermille: Int) -> String {
+        dutyPermille % 10 == 0 ? "\(dutyPermille / 10)%" : "\(dutyPermille / 10).\(dutyPermille % 10)%"
+    }
+
+    /// Automatic, in a region with an airtime limit.
+    static func padRateAutomatic(regionName: String, dutyPermille: Int) -> String {
+        "Automatic spaces pad frames to fit the \(regionName) limit of \(percentText(dutyPermille: dutyPermille)) airtime per hour and keeps a share for the flight. In flight the rocket always sends every frame, and after landing at least one every 10 s."
+    }
+
+    /// Full rate, in a region with an airtime limit: a warning, never a block.
+    static func padRateFull(regionName: String, dutyPermille: Int) -> String {
+        "Full rate ignores the \(regionName) limit of \(percentText(dutyPermille: dutyPermille)) airtime per hour on the pad. Turn it off to space pad frames by the limit."
+    }
+
+    /// Full rate where the region in force has no airtime limit.
+    static let padRateNoLimit = "This region has no airtime limit, so the rocket sends every frame either way."
+
+    /// The caption under the pad rate switch.
+    static func padRateNote(full: Bool, region: UInt8, dutyPermille: Int) -> String {
+        guard dutyPermille > 0, let p = LoraRegion.profile(region) else { return padRateNoLimit }
+        return full ? padRateFull(regionName: p.name, dutyPermille: dutyPermille)
+                    : padRateAutomatic(regionName: p.name, dutyPermille: dutyPermille)
+    }
+
+    /// "42 s of 360 s this hour".
+    static func airtimeText(usedMs: Int, dutyPermille: Int) -> String {
+        let budgetS = dutyPermille * 3600 / 1000
+        return "\(usedMs / 1000) s of \(budgetS) s this hour"
+    }
+
+    // Frequency Scan, with a region in force.
+    static func scanBandNote(bwText: String, regionName: String) -> String {
+        "Only channels whose full \(bwText) kHz bandwidth fits the \(regionName) bands are listed."
+    }
+
+    static func scanNoChoice(regionName: String, loMHz: Double, hiMHz: Double) -> String {
+        "No channel in this scan fits the \(regionName) bands at the current bandwidth. Scan \(mhz(loMHz))\u{2013}\(mhz(hiMHz)) MHz."
+    }
+
+    private static func mhz(_ v: Double) -> String {
+        v == v.rounded() ? String(format: "%.0f", v) : String(format: "%g", v)
+    }
+}

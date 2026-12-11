@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "RocketComputerTypes.h"
@@ -46,13 +47,69 @@ inline constexpr bool cmdQueueKeyIncludesSelector(uint8_t cmd)
     return cmd == PYRO_CONT_TEST || cmd == PYRO_FIRE_TEST;
 }
 
+// #1708: the two halves of one on/off setting are ONE operation. Each half has
+// its own command id, so keyed on the id alone a later DISABLE replaced an
+// earlier queued DISABLE in that earlier slot, AHEAD of the ENABLE queued
+// between them: taps OFF, ON, OFF with the FC rail off (the queue holds) gave
+// [DISABLE, ENABLE], and the FC applied ENABLE last and saved it to its NVS,
+// while the OC's readback ("sen") showed OFF. (The 11-18 review's host model
+// of this queue; not run on a board.)
+//
+// Keyed on the setting instead, a tap takes the queued tap of that setting,
+// whichever half it was, OUT of its slot, and is appended as the newest
+// command (main.cpp: cmdQueueRemoveAt, then the normal append), so the FC gets
+// the last choice, once, and after everything queued before it. The last part
+// matters for guidance: GUIDANCE_CONFIG (cmd 65) carries an enable byte too,
+// so a tap left in an earlier slot would run before a config queued after
+// that slot, and the config's older enable would win.
+//
+// Only the settings the FC takes as a state, where the last choice is all
+// that matters: roll control, the gain schedule, guidance, and the camera's
+// desired state. NOT the start/stop of a sequence (the sim, the ground test,
+// a servo test or replay): their start is a one-shot that moves hardware
+// (cmdIsOneShotActuating), and a stop must reach the sequence already running.
+inline constexpr bool cmdQueueIsOnOffSetting(uint8_t cmd)
+{
+    return cmd == SERVO_CTRL_ENABLE || cmd == SERVO_CTRL_DISABLE ||
+           cmd == GAIN_SCHED_ENABLE || cmd == GAIN_SCHED_DISABLE ||
+           cmd == GUIDANCE_ENABLE   || cmd == GUIDANCE_DISABLE   ||
+           cmd == CAMERA_START      || cmd == CAMERA_STOP;
+}
+
+// The id that names the operation: the ENABLE / START half of an on/off
+// setting, any other command's own id.
+inline constexpr uint8_t cmdQueueOperationId(uint8_t cmd)
+{
+    return (cmd == SERVO_CTRL_DISABLE) ? SERVO_CTRL_ENABLE
+         : (cmd == GAIN_SCHED_DISABLE) ? GAIN_SCHED_ENABLE
+         : (cmd == GUIDANCE_DISABLE)   ? GUIDANCE_ENABLE
+         : (cmd == CAMERA_STOP)        ? CAMERA_START
+         : cmd;
+}
+
+// Takes the entry `i` places from the head out of the ring, closing the gap
+// (the entries after it move up one, in order). The caller holds the lock.
+template <typename Entry, size_t N>
+inline void cmdQueueRemoveAt(Entry (&ring)[N], size_t head, size_t& count, size_t i)
+{
+    if (i >= count) return;
+    for (size_t k = i; k + 1 < count; k++)
+    {
+        ring[(head + k) % N] = ring[(head + k + 1) % N];
+    }
+    count--;
+}
+
 // The dedupe predicate. `queued_sel` / `new_sel` are the first payload byte
 // (pass 0 when the entry carries no payload — selector-keyed commands always
 // carry one, so the value is never consulted for the command-only case).
+// A match means the new entry replaces the queued one: in its slot for a
+// payload command (latest value wins, position kept), or by taking it out
+// and going to the tail for an on/off setting (#1708, above).
 inline constexpr bool cmdQueueSameOperation(uint8_t queued_cmd, uint8_t queued_sel,
                                             uint8_t new_cmd, uint8_t new_sel)
 {
-    if (queued_cmd != new_cmd)
+    if (cmdQueueOperationId(queued_cmd) != cmdQueueOperationId(new_cmd))
     {
         return false;
     }

@@ -89,8 +89,10 @@ right edge where the AANI was, its body 0.45 mm from the edge, with fixing pad 3
 and feed pad 4 on the edge side and the feed toward the radio, as on the V9.
 Fixing pads 1-3 are left unconnected. The match is Molex's L network on the
 existing pi footprints: `L1` 4.3 nH (`LQW15AN4N3C00D`, the V9's part) to ground,
-`R148` 0 Ω in the series position that was `C7` (5.1 pF), and `C12` still DNP as
-the antenna-side tuning slot. Molex's reference is a 100 x 40 mm two-layer
+and `C12` still DNP as the antenna-side tuning slot. The series position that was
+`C7` (5.1 pF) held `R148`, a 0 Ω link, until 2026-12-01; now the feed track runs
+straight from `U14` to the via that takes `LNA_IN` to `U15`, with `L1` on that via.
+Molex's reference is a 100 x 40 mm two-layer
 board with the antenna at a corner, so check the match with a VNA on the first
 article.
 
@@ -107,8 +109,10 @@ Bourns FDP2009N122157H4 diplexer (`FL1`) -> one LNA per band (`U12` AT2659S on L
 behind a 915 MHz trap, `L14` + `C159` to ground with `C160` across, for the board's own LoRa
 transmitter, which the diplexer's low-band port passes) -> the band SAWs (`FL2` B39162B9621P810, `FL3` TA2471A) -> SkyTraq's L-matches ->
 the PX100, with its 26 MHz TCXO (`Y3`), 32.768 kHz crystal (`Y5`), DC/DC parts
-and decoupling, under a one-piece Laird BMI-S-102 shield (`SH1`; since 2026-11-20 it replaces the two-piece
-BMI-S-202-F frame and cover on the same land pattern, so it no longer opens).
+and decoupling, under a two-piece shield: the Leader Tech SMS-202-F frame (`SH1`), reflowed with the back, and its
+snap-on SMS-202-C cover (`SH2`), fitted by hand once AE1's pin is soldered and the front end tuned; it comes off for
+rework. Until 2026-12-02 the pair was Laird's BMI-S-202-F and -C on the same land. Leader Tech's costs about 35% less
+per board at reel quantities (DigiKey, 700-1,400 boards), and its drawing gives the frame's window, which Laird's does not.
 Left off from the carrier: its supply (LDO, header, ferrites; the receiver runs
 from `V_MCU_SWTCH`, as the LC86G did), the antenna-bias network and jumper (the
 patch is passive, so ANT_BIAS, pin 9, is open), the active-antenna bypass
@@ -152,7 +156,7 @@ the +X side of the pads). On the board it points up the board as V1's did,
 with its + leg (`V_SCAP`) on the right, nearer `U47`; turning the 10 mm
 footprint round would have put + on the left. As placed it lies over the GNSS
 shield (`SH1`), which is also on the back. The charge settings are the Mantis's
-already (`R135` 6.65 k, `R136` 22.1 k), so only the hold time changes: about
+already (`R135` 6.65 k, `R136` 22.1 k, a 22 k part since 2026-11-30), so only the hold time changes: about
 8.5 s at 190 mA and 5 s at 300 mA, against 21 s and 13.6 s, and it charges in
 about 50 s instead of two minutes. The cell's 280 mOhm DC resistance (the HV1020
 is about 40) trims the high-current end.
@@ -247,7 +251,8 @@ unpowered while the out computer boots.
 
 **The flight computer's GPIO3 did not stay bare, and this file said it had
 until 2026-08-30.** The supercap hold-up rework landed `VBUCK_OK` on it, through
-the `R137` 100 k / `R138` 360 k divider off `V_BUCK` (`R138` was 1 M until #1000
+the `R137` 49.9 k / `R138` 180 k divider off `V_BUCK` (100 k / 360 k until 2026-11-30, the same
+0.783 ratio from a stocked 180 k reel; `R138` was 1 M until #1000
 lowered it to put the node inside ADC range; GPIO3 is `ADC1_CH2` and `C152`
 100 nF sits across the tap). That keeps the property the
 move was made for — the pad has a defined level at reset, set by a passive
@@ -310,6 +315,36 @@ pin (U23 pin 3) is not connected, so the poll is the only path; the next
 revision routes it, and adds a fuse per channel (#1554). Three or more channels
 firing at once can reach 30 A legitimately, so stagger triggers that would
 coincide; the app warns when a config can do that.
+
+**2026-12-02: a desaturation latch on `U9` (`R151`).** The 2026-12-01 review
+(item 1 of [`design-review-2026-12-01.md`](design-review-2026-12-01.md)) found that
+most shorts never reach the 30 A trip. `U9`'s gate is fed from `VBAT_CON`, so in a
+short its drive sags with the pack. `U9` then limits the current itself at about
+11–30 A, taking 19–82 W for the whole 200 ms pulse against about 23 W rated
+(modeled). `R151` (22 k, the same part as `R136`) runs from `PYRO_GND`, which is
+`U9`'s drain, into `Q16`'s input. That is the transistor that already pulls `U9`'s
+gate low on an INA230 `ALERT` trip.
+- Once `U9`'s drain-source voltage passes about 0.9 V (0.65 V hot, 1.0 V cold),
+  `Q16` turns `U9` off. Modeled, a hard short is cut in about 6–17 µs.
+- `PYRO_GND` then rises toward the pack through the fault and holds `Q16` on until
+  every fire line is low. The latch releases 40–55 µs after.
+- In a good fire `U9` stays fully on at tens of millivolts, so the latch never
+  trips.
+
+It is half the fix: partial shorts that leave `U9` fully on (about 17–30 A) still
+need the out computer's current rule (item 21 of the review). That rule and the
+flight computer's firing order are in the firmware since #1900 (2026-12-03):
+- Deployment channels fire one at a time, 0.47 s apart.
+- An air start's channels fire together, never staggered. The out computer's
+  sustained-current rule stands down for that pulse; the 30 A trip and the latch
+  stay.
+- At most two igniters fire at once.
+
+Open before the V3 order: in the model, two igniters fired together on a pack
+softer than about 0.3 Ω sag `VBAT_CON` enough to trip the latch, and that fire is
+lost. Neither the latch nor the rules have been bench-tested; item 30 of the review
+is the check. A non-flight V10 has the same stage and can take `R151` as a bodge
+first.
 
 **2026-09-02: the window watchdog is gone.** The 2026-08-28 rework had a
 supervisor on the flight computer's `CHIP_PU` that reset it whenever GPIO8
@@ -572,6 +607,71 @@ Three stale items were listed here; **all three are now resolved** (2026-09-03):
 with the local plot in `gerbers/tinker-beetle-v2.0.0/`. The title blocks now read `V3`, so the
 back silkscreen (`Beetle\n${REVISION}`) says V3 for the next order. The V1 text below is history.
 
+**2026-11-27: V3 drops four BOM lines** (91 part numbers to 87; still 281 parts). Only values and
+part numbers changed: every footprint, pad and net is the same, so the layout needed nothing.
+
+- `R61` 33.2 k to 49.9 k, `R62` 5.11 k to 49.9 k, `R63` 5.11 k to 100 k. Once PR1 and CP2 are both
+  above VREF (1.01-1.1 V), `U21` (TPS2121) just compares them, so only the two ratios matter:
+  CP2 = VBATT x 0.333 (was 0.249) and PR1 = VBUS x 0.667 (was 0.5). USB still gives way to the
+  battery below VBUS = 0.499 x VBATT (was 0.498), 4.19 V on a full 2S pack. The USB divider draws
+  33 uA instead of 0.49 mA. PR1 now reaches its 6 V absolute maximum at VBUS = 9.0 V instead of
+  12 V; the USB-C port is a 5 V sink that never asks for more.
+- `D7` and `D11` blue XL-1005UBC to green XL-1005UGC, an InGaN emerald die (3.0 V at 25 mA, the
+  blue is 3.3 V at 20 mA), so `D11` on the GPIO45 strap keeps a high forward voltage. All five
+  LEDs are green now.
+- `R25` 10 ohm to 22 ohm, the LNA feed: about 0.2 V across it at the LNAs' 9 mA, so `V_LNA` is
+  2.7-2.85 V on supercap hold-up. The AT2659S is rated 1.4-3.6 V and the ATR2652S 1.5-3.6 V.
+- `C63` 470 pF to 100 pF, the U12 input DC block, now on the `C64`/`C69`/`C70`/`C72` line. Both
+  caps are past self-resonance at 1575 MHz, where their reactances differ by under 1 ohm against
+  `L12`'s 74 ohm, inside its 2 % tolerance. This is the one point where the L1 path departs from
+  the AT2659S data sheet and from the PX100 carrier.
+
+**2026-11-30: LED colors and LED resistors** (owner). `D7` (PPS) is white XL-1005UWC, `D10` (`IND_1`)
+red NCD0402R1, the red LED the Mantis and LoRa use, and `D11` (`IND_2`) blue XL-1005UBC; `D6` and `D8`
+stay green. `D10` and `D11` follow the firmware's names: GPIO48 (`RED_LED_PIN`) is the steady power
+light and GPIO45 (`BLUE_LED_PIN`) the blinking heartbeat, so the heartbeat is blue on the V2 and the
+V3 alike (the V2's `D10` is green). All five series resistors (`R65`, `R66`, `R68`, `R70`, `R71`) go
+from 10 k to 5.11 k, the
+board's other common value, which about doubles each LED's current: roughly 0.15 mA for the InGaN
+colors and 0.3 mA for the red from 3.3 V (estimates from typical forward voltages, not measured).
+The 11-27 note above was wrong about `D11`: its color does not matter for the GPIO45 strap. GPIO45
+drives the anode through `R71` and the cathode goes to GND, so the LED can only pull the pin down.
+
+**2026-11-30: three values moved to reels on hand** (owner). `R137` / `R138`, the `VBUCK_OK` divider,
+go from 100 k / 360 k to 49.9 k / 180 k: the same 0.783 ratio, so the flight computer's readings do
+not change. All eight 22 ohm parts become 27 ohm: `R38`/`R39` and `R112`/`R113` (the USB data-line
+series resistors), `R25` (the LNA feed, now about 0.24 V across it), `R3` (the USB switch's supply
+filter), `R21` (the trip transistor's collector into the arming FET's gate) and `R132` (`Q12`'s base,
+which already has 2.2 k inside). `C160`, the 915 MHz trap's L5-side capacitor, is 5 pF instead of
+5.1 pF: at 1176 MHz the trap still looks like about 450 ohm to the L5 path (330 ohm with 5.1 pF).
+`R45` and `R85` (7.15 k and 13.7 k in the eFuse's undervoltage/overvoltage divider) are standard
+1 % parts, RC0402FR-077K15L and RC0402FR-0713K7L, in place of the 0.1 % RT0402BRD parts; `R44` in
+the same divider was already 1 %. With all three at 1 % the worst case puts the cutoffs at
+6.85-7.07 V and 10.4-10.8 V, against about 7.0 V and 10.6 V nominal. `R136`, the TPS61094's
+charge-current code resistor, is 22 k (1 %) in place of 22.1 k: the chip picks one of 16 fixed codes,
+and 22 k sits 0.45 % from the 22.1 k (100 mA) code while the codes either side are 27-30 % away.
+`C56`, the 0 ohm link between the TCXO (`Y3`) and the PX100's TCXO_I, is gone (2026-12-01): the TCXO
+drives TCXO_I directly, as in SkyTraq's reference and on the PX100 carriers, which boot and track that
+way. There is no longer a spot for a DC-cut capacitor there.
+`R148`, the 0 ohm series link in the BLE antenna match, is gone too (2026-12-01). On the bottom copper the
+feed now runs 1.7 mm from `U14`'s feed pad to the `LNA_IN` via, where `L1` connects, instead of
+6.8 mm around through `R148`. `C12`'s unfitted pad stays on a 2.8 mm branch off the feed: an open
+stub that small is about 0.3 pF to ground at 2.44 GHz (estimated, not measured), and it is still the
+antenna-side tuning slot. There is no longer a series slot in the BLE match: the Molex antenna has
+worked well on earlier boards (the V9 flew it), and the Beetle's BLE link only needs short range.
+Check on the first article that USB enumerates and flashes on both processors.
+
+**2026-12-02: the out computer's 32 kHz crystal is the 12.5 pF part again.** `Y1` goes from Abracon's
+ABS07-32.768KHZ-9-T (9 pF load) to the ABS07-32.768KHZ-T (12.5 pF load), the part `Y5` (the PX100's
+RTC crystal) already uses, and its load caps `C19`/`C21` go from 12 pF to 22 pF (Samsung
+CL05C220JB5NNNC). This is the pairing the Tinker-Base and the Mantis use on their out computers, and
+the one this board had until the V2 work of 2026-10-30: two 22 pF in series is 11 pF, and the pins
+and this layout's traces add about 2-3 pF (the 2026-09-21 review's estimate), against the crystal's
+12.5 pF. Same footprint and land, so only part fields changed. The Beetle keeps the same number of
+part lines (the 22 pF joins, the 9 pF crystal leaves), the crystal costs about $0.23 less, and the
+Beetle and the Tinker-Base now share the crystal and the cap. Check on the first article that the
+out computer's boot log shows no 32 kHz crystal fallback warning.
+
 **This board is `V1`.** The title block carries `(rev "V1")` and the back
 silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the
 board from one place and cannot drift from the documentation.
@@ -596,6 +696,14 @@ working plot, never the release — the stale 2026-08-31 archive that used to si
 there is gone.
 
 ## Status
+
+**2026-12-11: V3 ordered, as `tinker-beetle-v3.0.0`.** The board file is the owner's 2026-12-11 save:
+main's V3 plus one GND via at (72.7, 125.75). Its fills equal a kicad-cli refill; DRC has 0 errors
+(the seven J2 lever-band courtyard overlaps are excluded again, re-keyed for V3 and commented in the
+`.kicad_pro`), 0 unconnected and 0 parity issues. `FABRICATION-NOTES.md` and the board's Dwgs.User copy
+of block A were re-measured for V3 the same day. The 2026-12-01 review's layout items 5, 6, 8, 10, 11
+and 13 were not taken up before the order; the fab notes' *Still open* list carries the ones the
+assembler or first article must know about.
 
 **2026-11-25: V2 ordered, V3 in work.** V2 went to JLCPCB (bare boards and stencils) as
 `tinker-beetle-v2.0.0` on d24524e8 (#1815), plotted from that tag; the package README is kept

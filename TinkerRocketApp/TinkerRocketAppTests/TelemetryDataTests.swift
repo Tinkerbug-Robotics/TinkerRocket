@@ -107,6 +107,25 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertNil(t2.netid_drops, "healthy-nid frames omit nidd entirely")
     }
 
+    /// 2026-12-11: a rocket on 153, the base station on 240. The base station
+    /// now sends the ID of the last frame it dropped ("nidh") with the count.
+    func testJSONDecode_NetidHeard() throws {
+        func decode(_ s: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: s.data(using: .utf8)!)
+        }
+        let t = try decode(#"{"st":"PRELAUNCH","nidd":37,"nidh":153}"#)
+        XCTAssertEqual(t.netid_drops, 37)
+        XCTAssertEqual(t.netid_heard, 153)
+        XCTAssertEqual(try decode(#"{"st":"PRELAUNCH","nidd":2,"nidh":0}"#).netid_heard, 0,
+                       "0 is a real ID (a device with no network set), not absent")
+        XCTAssertNil(try decode(#"{"st":"PRELAUNCH","nidd":2}"#).netid_heard,
+                     "older firmware sends the count alone")
+        XCTAssertEqual(try decode(#"{"st":"PRELAUNCH","nidd":2,"nidh":"153"}"#).netid_heard, 153)
+        let bogus = try decode(#"{"st":"PRELAUNCH","nidd":2,"nidh":"bogus"}"#)
+        XCTAssertNil(bogus.netid_heard, "lenient like nidd")
+        XCTAssertEqual(bogus.state, "PRELAUNCH", "an off-type nidh must not fail the frame")
+    }
+
     func testJSONDecode_MissingOptionals_NoCrash() throws {
         let json = "{}".data(using: .utf8)!
         // Should not crash - optionals just nil, non-optionals fall back to
@@ -390,6 +409,36 @@ final class TelemetryDataTests: XCTestCase {
                                         from: "{\"h\":\(health)\(giPart)}".data(using: .utf8)!)
     }
 
+    /// `"h"` and `"gi"` plus an optional `"gw"`; nil leaves a key out entirely,
+    /// the way a base station and older firmware on either board send the frame.
+    private func decode(health: Int, gi: String?, gw: String?) throws -> TelemetryData {
+        let giPart = gi.map { ",\"gi\":\($0)" } ?? ""
+        let gwPart = gw.map { ",\"gw\":\($0)" } ?? ""
+        return try JSONDecoder().decode(TelemetryData.self,
+                                        from: "{\"h\":\(health)\(giPart)\(gwPart)}".data(using: .utf8)!)
+    }
+
+    /// The GNSS IMU dot's text, word for word, identical on Android
+    /// (TelemetryDataTest): green's hint, the colour's own line when there is
+    /// no reason ("gw" absent or unknown), and the line for each reason code.
+    private static let gnssImuGreenLine = "The GNSS board's IMU is fully aiding its tracking loops."
+    private static let gnssImuAmberLine = "The GNSS board's IMU isn't fully aiding yet."
+    private static let gnssImuRedLine = "The GNSS board's IMU isn't aiding."
+    private static let gnssImuReasonLines: [Int: String] = [
+        1: "Waiting for the GNSS board to report on its IMU.",
+        2: "The GNSS board's IMU is starting.",
+        3: "The GNSS board's IMU starts aiding once the board has a fix.",
+        4: "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
+        5: "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
+        6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+        7: "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
+        8: "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
+        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
+        10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
+        11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
+        12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+    ]
+
     /// "gi" is a plain integer with the SensorHealth values, not a bitfield.
     /// Absent = not applicable; so is a value this build does not know.
     func testGnssImu_KeyDecodes() throws {
@@ -418,7 +467,8 @@ final class TelemetryDataTests: XCTestCase {
     }
 
     /// The row appears only when "gi" is present and not 0, right after Mag
-    /// (its advisory sibling), with the matching state and plain-language line.
+    /// (its advisory sibling), with the matching state and plain-language line:
+    /// with no "gw", amber and red get the colour's own line.
     func testGnssImu_RowOnlyWhenPresentAndNonZero() throws {
         let h = pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok, storage: .ok)
         for gi in [nil, "0"] {
@@ -427,12 +477,9 @@ final class TelemetryDataTests: XCTestCase {
             XCTAssertEqual(t.sensorHealthRows.count, 7, "6 core + Storage")
         }
         let expected: [(String, TelemetryData.SensorHealth, String)] = [
-            ("1", .ok, "The GNSS board's IMU is fully aiding its tracking loops."),
-            ("2", .degraded, "The GNSS board's IMU is not fully aiding: it aids the vertical only"
-                + " until it knows its heading (the six-face calibration with the GNSS board"
-                + " on J1 gives it one; run it again if the board was moved), or its IMU is off in the board's settings."),
-            ("3", .bad, "The GNSS board stopped using its IMU: its at-rest check failed"
-                + " or its samples stopped."),
+            ("1", .ok, Self.gnssImuGreenLine),
+            ("2", .degraded, Self.gnssImuAmberLine),
+            ("3", .bad, Self.gnssImuRedLine),
         ]
         for (gi, state, detail) in expected {
             let t = try decode(health: h, gi: gi)
@@ -449,7 +496,7 @@ final class TelemetryDataTests: XCTestCase {
     }
 
     /// Advisory only, like Mag: no "gi" value moves the go/no-go verdict, in
-    /// any of its four outcomes.
+    /// any of its four outcomes, and neither does the reason beside it ("gw").
     func testGnssImu_NeverChangesReadiness() throws {
         let cases: [(Int, TelemetryData.FlightReadiness)] = [
             (pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok, storage: .ok), .ready),
@@ -461,8 +508,102 @@ final class TelemetryDataTests: XCTestCase {
             for gi in [nil, "0", "1", "2", "3", "4"] {
                 XCTAssertEqual(try decode(health: h, gi: gi).flightReadiness, verdict,
                                "h \(h), gi \(gi ?? "absent")")
+                for gw in ["1", "6", "9", "10", "11", "12", "13", "\"x\""] {
+                    XCTAssertEqual(try decode(health: h, gi: gi, gw: gw).flightReadiness, verdict,
+                                   "h \(h), gi \(gi ?? "absent"), gw \(gw)")
+                }
             }
         }
+    }
+
+    // MARK: - Why the GNSS board's IMU dot is amber or red ("gw")
+
+    /// "gw" is the flight computer's reason code (FCS_GNSS_IMU_WHY_*), a plain
+    /// integer beside "gi".  Absent: no reason, so the colour's own line.  Each
+    /// code 1-12 has its line; a code this build does not know (13 and up from
+    /// a newer out computer, or 0, which is never sent) gets the colour's own
+    /// line.
+    func testGnssImu_ReasonKeyDecodes() throws {
+        let absent = try decode(health: 1, gi: "2", gw: nil)
+        XCTAssertNil(absent.gnss_imu_why)
+        XCTAssertEqual(absent.gnssImuReasonLine, Self.gnssImuAmberLine)
+        XCTAssertEqual(try decode(health: 1, gi: "3", gw: nil).gnssImuReasonLine, Self.gnssImuRedLine)
+
+        XCTAssertEqual(Self.gnssImuReasonLines.keys.sorted(), Array(1...12))
+        for (why, line) in Self.gnssImuReasonLines {
+            for gi in ["2", "3"] {
+                let t = try decode(health: 1, gi: gi, gw: "\(why)")
+                XCTAssertEqual(t.gnss_imu_why, why)
+                XCTAssertEqual(t.gnssImuReasonLine, line, "gi \(gi), gw \(why)")
+            }
+        }
+        for gw in ["0", "13", "255", "-1"] {
+            XCTAssertEqual(try decode(health: 1, gi: "2", gw: gw).gnssImuReasonLine,
+                           Self.gnssImuAmberLine, "gw \(gw)")
+            XCTAssertEqual(try decode(health: 1, gi: "3", gw: gw).gnssImuReasonLine,
+                           Self.gnssImuRedLine, "gw \(gw)")
+        }
+        // #571 tolerance: a float or string on the wire still decodes, and
+        // never costs the rest of the frame; one that is no number at all
+        // reads as no reason.
+        XCTAssertEqual(try decode(health: 1, gi: "3", gw: "9.0").gnssImuReasonLine,
+                       Self.gnssImuReasonLines[9])
+        let str = try decode(health: 1, gi: "2", gw: "\"6\"")
+        XCTAssertEqual(str.gnss_imu_why, 6)
+        XCTAssertEqual(str.gnssImuReasonLine, Self.gnssImuReasonLines[6])
+        XCTAssertEqual(str.baroHealth, .ok)
+        let junk = try decode(health: 1, gi: "2", gw: "\"x\"")
+        XCTAssertNil(junk.gnss_imu_why)
+        XCTAssertEqual(junk.gnssImuHealth, .degraded)
+        XCTAssertEqual(junk.gnssImuReasonLine, Self.gnssImuAmberLine)
+        // "gw" lives outside "h" and only explains "gi": it changes neither.
+        let gwOnly = try decode(health: 0, gi: nil, gw: "9")
+        XCTAssertEqual(gwOnly.sensor_health, 0)
+        XCTAssertFalse(gwOnly.hasSensorHealth)
+        XCTAssertEqual(gwOnly.gnssImuHealth, .na)
+        XCTAssertNil(gwOnly.gnssImuReasonLine)
+        XCTAssertEqual(try decode(health: 1, gi: "2", gw: "11").gnssImuHealth, .degraded)
+        XCTAssertEqual(try decode(health: 1, gi: "1", gw: "9").gnssImuHealth, .ok)
+    }
+
+    /// The line under the dots shows only while the GNSS IMU dot is amber or
+    /// red, and it is the dot's VoiceOver hint word for word.  Green keeps its
+    /// own hint and no line, whatever "gw" says; no dot, no line.  A base
+    /// station never sends "gw", so over one the colour's own line shows.
+    func testGnssImu_ReasonLineOnlyWhenAmberOrRed() throws {
+        let h = pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok, storage: .ok)
+        let green = try decode(health: h, gi: "1", gw: "9")
+        XCTAssertNil(green.gnssImuReasonLine)
+        XCTAssertEqual(green.sensorHealthRows.first { $0.name == "GNSS IMU" }?.detail, Self.gnssImuGreenLine)
+        for gi in [nil, "0", "4"] {
+            let t = try decode(health: h, gi: gi, gw: "9")
+            XCTAssertNil(t.gnssImuReasonLine, "gi \(gi ?? "absent")")
+            XCTAssertFalse(t.sensorHealthRows.contains { $0.name == "GNSS IMU" }, "gi \(gi ?? "absent")")
+        }
+        // The IMU off: red, its line, and the dot's hint is the same sentence.
+        let off = try decode(health: h, gi: "3", gw: "9")
+        XCTAssertEqual(off.gnssImuReasonLine, Self.gnssImuReasonLines[9])
+        let row = try XCTUnwrap(off.sensorHealthRows.first { $0.name == "GNSS IMU" })
+        XCTAssertEqual(row.state, .bad)
+        XCTAssertEqual(row.detail, off.gnssImuReasonLine)
+        // Amber or red, with a reason, an unknown one or none: the line is the hint.
+        for gi in ["2", "3"] {
+            for gw in [nil, "1", "6", "10", "13"] {
+                let t = try decode(health: h, gi: gi, gw: gw)
+                let line = try XCTUnwrap(t.gnssImuReasonLine, "gi \(gi), gw \(gw ?? "absent")")
+                XCTAssertEqual(t.sensorHealthRows.first { $0.name == "GNSS IMU" }?.detail, line,
+                               "gi \(gi), gw \(gw ?? "absent")")
+            }
+        }
+        // A base-station link: "gi" every 3 s, never "gw".
+        XCTAssertEqual(try decode(health: h, gi: "2", gw: nil).gnssImuReasonLine, Self.gnssImuAmberLine)
+        XCTAssertEqual(try decode(health: h, gi: "3", gw: nil).gnssImuReasonLine, Self.gnssImuRedLine)
+        // The sentence alone: a reason never changes green or N/A.
+        XCTAssertEqual(TelemetryData.gnssImuHealthDetail(.ok, why: 9), Self.gnssImuGreenLine)
+        XCTAssertNil(TelemetryData.gnssImuHealthDetail(.na, why: 9))
+        XCTAssertEqual(TelemetryData.gnssImuHealthDetail(.degraded), Self.gnssImuAmberLine)
+        XCTAssertEqual(TelemetryData.gnssImuHealthDetail(.bad), Self.gnssImuRedLine)
+        XCTAssertEqual(TelemetryData.gnssImuHealthDetail(.bad, why: 12), Self.gnssImuReasonLines[12])
     }
 
     // MARK: - AUTO mounting confirmed on the pad ("mo", #1755)
@@ -871,11 +1012,13 @@ final class SizeDropDecodeTests: XCTestCase {
         let three = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pfo": 3}"#.utf8))
         XCTAssertEqual(three.pyroOverlapAdvisoryText,
                        "3 pyro channels fire at once (~34 A), over the 30 A fault trip,"
-                       + " so some may not fire. Stagger the triggers.")
+                       + " so some may not fire. Stagger deployment triggers."
+                       + " Never stagger an air start: light no more than two igniters at once.")
         let four = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pfo": 4}"#.utf8))
         XCTAssertEqual(four.pyroOverlapAdvisoryText,
                        "4 pyro channels fire at once (~43 A), over the 30 A fault trip,"
-                       + " so some may not fire. Stagger the triggers.")
+                       + " so some may not fire. Stagger deployment triggers."
+                       + " Never stagger an air start: light no more than two igniters at once.")
         // Two is inside the trip's cover: nothing to say even if it arrives.
         let two = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pfo": 2}"#.utf8))
         XCTAssertNil(two.pyroOverlapAdvisoryText)

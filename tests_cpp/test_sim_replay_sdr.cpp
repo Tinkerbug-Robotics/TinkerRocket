@@ -4,7 +4,7 @@
 //
 // The board's driver hands no timed fix: the flight loop drains the
 // GPS-to-MCU line its RTCM epochs build (GnssClockData, about once a second
-// once it is valid, 10 s of epochs after the board's first fix), and each
+// once it is valid, 4 s of epochs after the board's first fix), and each
 // record puts the drain's own instant in GPS time (lc86::gnssClockGpsAt),
 // which SensorCollectorSim::replayNoteTime hands the clock as a fix. These pin
 // that those records follow the pad and freeze the clock as the LC86G's fixes
@@ -69,8 +69,8 @@ TEST(ReplayClockSdrLine, ABoardLineFollowsThePadAndFreezesBeforeIgnition)
 {
     ReplayClock clk;
     clk.reset(hotshotHeader());
-    // The board's first fix 48 s into the scene, its line valid 10 s later
-    // (T-62 s); the V10 up 30 s before the scene, its crystal 17 ppm fast
+    // The board's first fix 48 s into the scene, its line valid by T-62 s;
+    // the V10 up 30 s before the scene, its crystal 17 ppm fast
     const double drift = 17e-6;
     const int64_t mcu_ign_us = 180'000'000;   // ignition on the MCU, as the line puts it
     const GnssClockData line = boardLine(kIgnitionGps, mcu_ign_us, drift);

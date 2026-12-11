@@ -47,6 +47,7 @@ public object BleCommandId {
     public const val GROUND_TEST_START: Int = 15
     public const val GROUND_TEST_STOP: Int = 16
     public const val HOP_DISABLE_BS: Int = 17      // [bool] — BS only
+    public const val HOP_TX_POWER_BS: Int = 18     // [dbm i8] — BS only: the hopping power, relayed to its rockets
     public const val REQUEST_CONFIG: Int = 20
     public const val SENSOR_CAL_RUN: Int = 21      // on-pad gyro+high-g cal, ~12 s; PAD_CAL_RUN's fallback
     public const val GAIN_SCHED_ENABLE: Int = 22   // [bool]
@@ -59,7 +60,7 @@ public object BleCommandId {
     public const val ROLL_CTRL_CONFIG: Int = 31    // RollControlConfigData 20 B
     public const val GUIDANCE_ENABLE: Int = 32     // [bool]
     public const val CAMERA_CONFIG: Int = 33       // CameraConfigData 1 B
-    public const val PYRO_CONFIG: Int = 34         // PyroConfigData 24 B
+    public const val PYRO_CONFIG: Int = 34         // PyroConfigFrame 76 B (24 B PyroConfigData + 4 u8 tilts when it fires + 4 u8 since launch + 4 f32 min heights + 4 f32 min climbs + 4 u8 predicted tilts + 4 u16 max delays, ms)
     public const val PYRO_CONT_TEST: Int = 35      // [ch]
     public const val PYRO_FIRE_TEST: Int = 36      // [ch]
     public const val SET_NAME: Int = 40            // utf8, firmware rejects > 20 B
@@ -133,8 +134,9 @@ public object BleCommandId {
      * broadcast ionosphere the app read from the day's navigation file, and
      * that file's date ([Klobuchar]); all zero when the app has none, and the
      * rocket then keeps any set it stored. The flight computer runs the same
-     * gyro/accel window as [SENSOR_CAL_RUN], stores the ionosphere for the
-     * raw-GNSS filter and restarts its pad survey; progress comes back as
+     * gyro/accel window as [SENSOR_CAL_RUN] and stores the ionosphere for the
+     * raw-GNSS filter (its pad survey is a rolling window, not restarted);
+     * progress comes back as
      * 0xD0 file-ops frames. Firmware that predates it ignores it, which is
      * why 21 stays.
      */
@@ -196,10 +198,24 @@ public object BleCommandId {
      * flight computer refuses a component outside -2000..2000 mm, keeps the
      * rest in its NVS, rotates it into the rocket frame with its own mounting
      * setting, and reports it as the config readback's `antk`/`antx`/`anty`/
-     * `antz`. Only the mosaic-G5's navigation filter uses it. Firmware that
-     * predates it ignores it.
+     * `antz`. Only the raw-GNSS navigation filter uses it (a mosaic-G5, a
+     * PX1105R / PX100 or the GNSS board). Firmware that predates it ignores it.
      */
     public const val ANTENNA_OFFSET: Int = 81
+
+    /**
+     * Base station only (BLE_BS_CMD_SET_TX_SLOTS): transmit slots on or off,
+     * `[on u8]`. 1 = the base station runs slots, placing each rocket's
+     * frames in its own third of the 500 ms period (slot (rid - 1) % 3 unless
+     * taken) and telling each rocket where to put them; 0 = it stops and
+     * releases every rocket to free-running. Desired-state, never a toggle.
+     * It saves the setting and answers with a config readback whose `lts`
+     * confirms it. Rockets refuse a slot while hopping, so slots apply only on
+     * a fixed channel at SF8. Firmware that predates it reports no `lts` and
+     * is never sent it ([DeviceSession.sendLoraTxSlots]). Not 70: that is
+     * OTA_BEGIN. #1676 item 7; iOS `sendLoRaTxSlots`.
+     */
+    public const val SET_TX_SLOTS_BS: Int = 82
 
     /**
      * The gnss-sdr-dev board's IMU mounting: SdrAlignCmdData 2 B, `[op u8]
@@ -210,4 +226,43 @@ public object BleCommandId {
      * calibration and with no board on J1.
      */
     public const val SDR_ALIGN: Int = 83
+
+    /**
+     * The broadcast ionosphere on its own: PadCalConfigData 10 B,
+     * `[iono i8 ×8][gps_day u16]`, laid out as [PAD_CAL_RUN] carries it.
+     * [DeviceSession] sends it when a rocket's 0xD0 status shows an older
+     * stored set than the phone holds, once per connection; the flight
+     * computer stores it on the ground when it is newer than its own, and
+     * runs no calibration and leaves the pad survey alone. Firmware that
+     * predates it ignores it, which is why [PAD_CAL_RUN] still carries a set.
+     */
+    public const val IONO_SET: Int = 84
+
+    /**
+     * The user's LoRa region override, `[code u8]` (0 = Automatic, 1-22 a
+     * region code). The same number on both devices: rocket
+     * `LORA_CMD_SET_REGION` (also a LoRa uplink command, so the base station
+     * relays it with [RELAY_TO_ROCKET_BS]) and base station
+     * `BLE_BS_CMD_SET_LORA_REGION`. Saved in NVS; the rocket refuses it in
+     * flight. iOS `sendLoRaRegionOverride`.
+     */
+    public const val SET_LORA_REGION: Int = 85
+
+    /**
+     * The region the phone's own location looks up to, `[code u8]` (0 =
+     * unknown; a border cell is sent as 0). Rocket `BLE_CMD_SET_PHONE_REGION`,
+     * base station `BLE_BS_CMD_SET_PHONE_REGION`. Not saved; ignored in flight
+     * and once the rocket's own fix has decided. Only the code leaves the
+     * phone, never the location. iOS `sendPhoneRegion`.
+     */
+    public const val SET_PHONE_REGION: Int = 86
+
+    /**
+     * The rocket's pad telemetry rate, `[full u8]`: 1 = Full rate (every frame
+     * on the pad, the hourly airtime limit not applied there; Settings warns),
+     * 0 = Automatic. Rocket `LORA_CMD_SET_PAD_FULL_RATE`, also a LoRa uplink
+     * command. Saved in NVS; refused in flight. In flight the rocket sends
+     * every frame either way. iOS `sendLoRaPadFullRate`.
+     */
+    public const val SET_LORA_PAD_FULL_RATE: Int = 87
 }

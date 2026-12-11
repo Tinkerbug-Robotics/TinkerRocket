@@ -679,7 +679,7 @@ TEST(RawGnssAntenna, TheLatchsLevelPutsTheLeverBackAsTheChangeDoes)
 namespace
 {
 
-// The Doppler change check's epoch test (RawGnssShadow::jobDvCheck,
+// The Doppler change check's epoch test (RawGnssShadow::jobDvFinish,
 // DopplerChange.h) on one interval set here: the antenna r_b on a body going
 // from C1 to C2 while its rate goes from w1 to w2 (its largest wp), over dt,
 // the IMU's specific-force change sf (NED); the filter's attitude the truth's

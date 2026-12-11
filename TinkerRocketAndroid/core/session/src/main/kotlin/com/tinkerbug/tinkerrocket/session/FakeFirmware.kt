@@ -11,7 +11,9 @@ import com.tinkerbug.tinkerrocket.protocol.AccelCalStatus
 import com.tinkerbug.tinkerrocket.protocol.HighGBiasSource
 import com.tinkerbug.tinkerrocket.protocol.HighGCalApply
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
+import java.util.Locale
 
 /**
  * Scripted [BleTransport] modeling an OC / BS peripheral for virtual-time
@@ -22,8 +24,9 @@ import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
  * Behavior modeled (mirroring the real firmware paths the iOS app exercises):
  *  - CCCD enables gate notification delivery per characteristic (a
  *    notification to an un-subscribed characteristic is dropped, like BLE);
- *  - cmd 20 answers with canned config + config_pyro + config_identity JSON
- *    (each individually nullable) plus an optional fc_identity and the OC's
+ *  - cmd 20 answers with canned config + config_pyro (+ an optional
+ *    config_pyro_lim) + config_identity JSON (each individually nullable)
+ *    plus an optional fc_identity and the OC's
  *    connect-time guid_target echo push;
  *  - cmd 28 echoes guid_target with seq bump + rc rules (accept → GEO_ACTIVE
  *    + f32-rounded coordinates; reject → rc set, target state untouched);
@@ -36,6 +39,9 @@ import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
  *  - cmd 50 emits a scripted mag-cal ladder of 0xCA frames;
  *  - cmd 60 emits a scripted 0xAA scan result;
  *  - cmd 8 optionally answers with a pwr_pin_on telemetry frame;
+ *  - with [pyroConfigEcho], cmd 34 is held as the rocket's pyro config and
+ *    stated back as config_pyro + config_pyro_lim ([pyroReadbackJson]),
+ *    then and in every later cmd 20 answer;
  *  - with an [accelCal] board, cmds 76, 77 and 80 answer with its 0xD1
  *    frame as the flight computer does (#1629), the high-g part included
  *    unless it models an older flight or out computer.
@@ -81,8 +87,19 @@ public class FakeFirmware(
     public var configReplyDelayMs: Long = 0
     public var configJson: String? = DEFAULT_CONFIG_JSON
     public var configPyroJson: String? = DEFAULT_CONFIG_PYRO_JSON
+    /** The ascent channels' other limits, right after config_pyro; null (the
+     *  default) = a rocket with no ascent channel, or older firmware. */
+    public var configPyroLimJson: String? = null
     public var configIdentityJson: String? = DEFAULT_IDENTITY_JSON
     public var fcIdentityJson: String? = null
+
+    /**
+     * A base station's transmit slots (#1676): reported as `lts` in the
+     * config readback and set by cmd 82, which answers with a fresh readback,
+     * as the base station's firmware does. null (the default) = firmware that
+     * predates the setting: no `lts`, and cmd 82 is ignored.
+     */
+    public var txSlots: Boolean? = null
 
     /** OC pushes the guid_target echo in the connect-time readback (#435). */
     public var pushEchoWithConfig: Boolean = true
@@ -116,6 +133,16 @@ public class FakeFirmware(
 
     /** Non-null: cmd 8 answers with a pwr_pin_on telemetry frame after this delay. */
     public var powerToggleReplyDelayMs: Long? = null
+
+    /**
+     * true: a cmd 34 frame is taken as the rocket's pyro config (a shorter
+     * one zero-filled, as the out computer does; none refused) and stated
+     * back as the flight computer's: config_pyro, then config_pyro_lim, at
+     * once and in every later cmd 20 answer ([configPyroJson] and
+     * [configPyroLimJson] are replaced).  false (the default): cmd 34 is
+     * recorded and nothing else.
+     */
+    public var pyroConfigEcho: Boolean = false
 
     /**
      * Non-null: a flight computer with the six-face calibration behind this
@@ -433,12 +460,20 @@ public class FakeFirmware(
 
     // ── Command handling ─────────────────────────────────────────────────
 
+    /** [configJson] with `lts` added when this firmware reports [txSlots]. */
+    private fun configWithSlots(): String? {
+        val json = configJson ?: return null
+        val slots = txSlots ?: return json
+        return json.trimEnd().removeSuffix("}") + ",\"lts\":$slots}"
+    }
+
     private fun handleCommand(cmd: Int, payload: ByteArray) {
         when (cmd) {
             BleCommandId.REQUEST_CONFIG -> scope.launch {
                 if (configReplyDelayMs > 0) delay(configReplyDelayMs)
-                configJson?.let { emitTelemetryJson(it) }
+                configWithSlots()?.let { emitTelemetryJson(it) }
                 configPyroJson?.let { emitTelemetryJson(it) }
+                configPyroLimJson?.let { emitTelemetryJson(it) }
                 configIdentityJson?.let { emitTelemetryJson(it) }
                 fcIdentityJson?.let { emitTelemetryJson(it) }
                 if (pushEchoWithConfig) emitGuidEcho()
@@ -456,6 +491,37 @@ public class FakeFirmware(
             BleCommandId.SET_FOCUS_ROCKET_BS ->
                 focusPins += (payload.firstOrNull()?.toInt()?.and(0xFF) ?: 0)
 
+            // The base station saves the link mode ("hopdis"), so every later
+            // readback reports it. Without this, the next readback (cmd 82's,
+            // for one) put a fixed-channel picker back to hopping.
+            BleCommandId.HOP_DISABLE_BS -> if (payload.isNotEmpty()) {
+                val disabled = payload[0].toInt() != 0
+                configJson = configJson?.replace(
+                    Regex("\"lhd\":(true|false)"), "\"lhd\":$disabled",
+                )
+            }
+
+            // The base station takes the hopping power (RAM only), reports it
+            // as a pick, and sends its current config (sendCurrentConfig).
+            // Firmware without "lhp" does not know the command.
+            BleCommandId.HOP_TX_POWER_BS -> if (payload.isNotEmpty() && configJson?.contains("\"lhp\"") == true) {
+                val dbm = payload[0].toInt()
+                configJson = configJson
+                    ?.replace(Regex("\"lhp\":-?\\d+"), "\"lhp\":$dbm")
+                    ?.replace(Regex("\"lhpa\":(true|false)"), "\"lhpa\":false")
+                scope.launch { configWithSlots()?.let { emitTelemetryJson(it) } }
+            }
+
+            // The base station saves it and sends its current config
+            // (setTxSlotsEnabled + sendCurrentConfig).
+            BleCommandId.SET_TX_SLOTS_BS -> if (txSlots != null && payload.isNotEmpty()) {
+                txSlots = payload[0].toInt() != 0
+                scope.launch {
+                    configWithSlots()?.let { emitTelemetryJson(it) }
+                    configIdentityJson?.let { emitTelemetryJson(it) }
+                }
+            }
+
             BleCommandId.MAG_CAL_START_OC -> scope.launch {
                 for (frame in magCalLadder) {
                     if (magCalFrameDelayMs > 0) delay(magCalFrameDelayMs)
@@ -472,6 +538,16 @@ public class FakeFirmware(
                 scope.launch {
                     if (ms > 0) delay(ms)
                     emitTelemetry(pwrPinOn = true)
+                }
+            }
+
+            BleCommandId.PYRO_CONFIG -> if (pyroConfigEcho) {
+                val (pyro, lim) = pyroReadbackJson(payload)
+                configPyroJson = pyro
+                configPyroLimJson = lim
+                scope.launch {
+                    emitTelemetryJson(pyro)
+                    lim?.let { emitTelemetryJson(it) }
                 }
             }
 
@@ -683,6 +759,58 @@ public class FakeFirmware(
         public const val DEFAULT_CONFIG_PYRO_JSON: String =
             """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":1.0,"p2e":false,"p2m":1,""" +
                 """"p2v":100.0,"p3e":false,"p3m":0,"p3v":0.0,"p4e":false,"p4m":0,"p4v":0.0}"""
+
+        /**
+         * The readback the out computer builds from a cmd-34 payload
+         * (PyroConfigFrame, 76 B; a shorter one zero-filled), as the flight
+         * computer's ("src":"fc"): config_pyro, and config_pyro_lim for the
+         * channels in an ascent mode, or null when none is.  Each ascent
+         * value is what the channel flies, a "not given" 0 read as the
+         * rocket reads it (PyroConfigGate.h): "p<n>te", "p<n>h", "p<n>c",
+         * then delay until's "p<n>ut" (0 = off) and "p<n>um" (s, 2 decimals).
+         */
+        public fun pyroReadbackJson(payload: ByteArray): Pair<String, String?> {
+            val f = LeBuffer(payload.copyOf(PYRO_CONFIG_FRAME_BYTES))
+            val en = BooleanArray(4)
+            val mode = IntArray(4)
+            val value = FloatArray(4)
+            for (i in 0 until 4) {
+                en[i] = f.u8() != 0
+                mode[i] = f.u8()
+                value[i] = f.f32()
+            }
+            val tilt = IntArray(4) { f.u8() }
+            val ever = IntArray(4) { f.u8() }
+            val height = FloatArray(4) { f.f32() }
+            val climb = FloatArray(4) { f.f32() }
+            val untilTilt = IntArray(4) { f.u8() }
+            val untilMaxMs = IntArray(4) { f.u16() }
+            fun fmt(v: Double, decimals: Int) = String.format(Locale.ROOT, "%.${decimals}f", v)
+            val pyro = StringBuilder("{\"type\":\"config_pyro\"")
+            val lim = StringBuilder("{\"type\":\"config_pyro_lim\"")
+            var anyAscent = false
+            for (i in 0 until 4) {
+                val n = i + 1
+                val ascent = PyroTriggerRule.isAscent(mode[i])
+                pyro.append(",\"p${n}e\":${en[i]},\"p${n}m\":${mode[i]}")
+                pyro.append(",\"p${n}v\":${fmt(value[i].toDouble(), if (ascent) 2 else 1)}")
+                if (!ascent) continue
+                anyAscent = true
+                pyro.append(",\"p${n}t\":${tilt[i]}")
+                val te = if (ever[i] != 0) ever[i] else tilt[i]
+                val h = if (height[i] != 0f) height[i] else PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M
+                val c = if (climb[i] != 0f) climb[i] else PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS
+                lim.append(",\"p${n}te\":$te,\"p${n}h\":${fmt(h.toDouble(), 1)},\"p${n}c\":${fmt(c.toDouble(), 1)}")
+                lim.append(",\"p${n}ut\":${untilTilt[i]},\"p${n}um\":${fmt(untilMaxMs[i] / 1000.0, 2)}")
+            }
+            pyro.append(",\"src\":\"fc\",\"fnv\":true}")
+            lim.append(",\"src\":\"fc\"}")
+            return pyro.toString() to (if (anyAscent) lim.toString() else null)
+        }
+
+        /** PyroConfigFrame's size: 24 B of channels, the 4 tilts when it
+         *  fires, then PyroAscentLimitsData's 48 B. */
+        private const val PYRO_CONFIG_FRAME_BYTES = 76
 
         public const val DEFAULT_IDENTITY_JSON: String =
             """{"type":"config_identity","uid":"a1b2c3d4","un":"Atlas","nid":1,"rid":3,""" +

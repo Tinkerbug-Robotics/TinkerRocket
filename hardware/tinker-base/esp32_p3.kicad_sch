@@ -4639,6 +4639,10 @@
 		(uuid "ff239d5a-eee6-473c-b44e-b16af7957edc")
 	)
 	(no_connect
+		(at 171.45 59.055)
+		(uuid "d8f40715-9d96-4792-9fb2-b9d9935ae11f")
+	)
+	(no_connect
 		(at 120.65 107.315)
 		(uuid "f59e8f97-ac32-4119-a745-73998b73ca3b")
 	)
@@ -4696,7 +4700,7 @@
 	)
 	(wire
 		(pts
-			(xy 63.5 36.195) (xy 67.31 36.195)
+			(xy 63.5 36.195) (xy 86.995 36.195)
 		)
 		(stroke
 			(width 0)
@@ -5039,16 +5043,6 @@
 			(type default)
 		)
 		(uuid "85d88a28-c466-40fc-abdd-7ad1890e40c0")
-	)
-	(wire
-		(pts
-			(xy 74.93 36.195) (xy 86.995 36.195)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "8929c023-d367-49bf-bcdd-c1ef74996ea4")
 	)
 	(wire
 		(pts
@@ -5737,30 +5731,6 @@
 		(uuid "aa306249-2608-4105-a48c-64f2e206b567")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 98.8424 161.2106 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-	)
-	(global_label "Volt_Read"
-		(shape input)
-		(at 171.45 59.055 0)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left)
-		)
-		(uuid "b5dffeb9-9e43-4d03-99e7-86f409dbad6b")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 183.6879 59.055 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6701,7 +6671,7 @@
 				)
 			)
 		)
-		(property "Value" "22"
+		(property "Value" "27"
 			(at 187.325 98.425 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6744,7 +6714,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 187.325 102.235 0)
 			(hide yes)
 			(show_name no)
@@ -7613,109 +7583,6 @@
 	)
 	(symbol
 		(lib_id "Device:R_US")
-		(at 71.12 36.195 90)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "21811464-a1cf-4f20-bf47-d9580471283b")
-		(property "Reference" "R61"
-			(at 72.39 32.385 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "0"
-			(at 74.93 40.005 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
-			(at 72.0852 40.005 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 71.12 36.195 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Resistor, US symbol"
-			(at 71.12 36.195 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "RC0402JR-070RL"
-			(at 71.12 36.195 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Yageo"
-			(at 71.12 36.195 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "c2b59793-e304-4d74-b19c-8a3a2e2292d6")
-		)
-		(pin "2"
-			(uuid "b41df932-978a-41ab-b640-7df30e028a34")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
-					(reference "R61")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Device:R_US")
 		(at 19.05 182.88 0)
 		(unit 1)
 		(body_style 1)
@@ -8279,7 +8146,7 @@
 				)
 			)
 		)
-		(property "Value" "22"
+		(property "Value" "27"
 			(at 196.215 95.885 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8322,7 +8189,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0722RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 196.215 99.695 0)
 			(hide yes)
 			(show_name no)
@@ -8738,7 +8605,7 @@
 				)
 			)
 		)
-		(property "MPN" "LQW15AN24NH00D"
+		(property "MPN" "MLG1005S24NHTD25"
 			(at 100.965 63.5 0)
 			(hide yes)
 			(show_name no)
@@ -8749,7 +8616,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Murata"
+		(property "Mfr" "TDK"
 			(at 100.965 63.5 0)
 			(hide yes)
 			(show_name no)

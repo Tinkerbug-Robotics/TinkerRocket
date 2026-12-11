@@ -28,8 +28,16 @@ struct RocketKey: Hashable {
 /// How recently a rocket was heard from, across its best link.
 /// Thresholds mirror the BS firmware's BLE_TELEMETRY_STALE_MS (3 s) so the
 /// app and the base station agree on what "stale" means.
+///
+/// A relayed rocket on the ground in a region with an hourly airtime limit
+/// sends one frame every `every` seconds (`LoraPadPacing`): up to ~80 s apart
+/// at SF8 in Israel.  Between those frames it is `.paced`, not stale; it goes
+/// stale once the next frame is 3 s late, and lost after three missed frames
+/// (never sooner than the usual minute).  In flight the usual rule applies.
 enum RocketFreshness: Equatable {
     case live
+    /// Heard within its expected spacing on the ground; `every` is that spacing.
+    case paced(age: TimeInterval, every: TimeInterval)
     case stale(age: TimeInterval)
     case lost(lastSeen: Date?)
 
@@ -54,26 +62,36 @@ enum RocketFreshness: Equatable {
     /// rocket does not change appearance when it gains or loses focus.
     var cardOpacity: Double {
         switch self {
-        case .live:  return 1.0
-        case .stale: return 0.5
-        case .lost:  return 0.35
+        case .live, .paced: return 1.0
+        case .stale:        return 0.5
+        case .lost:         return 0.35
         }
     }
 
-    /// Age to hand the go/no-go card, or nil while live.
+    /// Age to hand the go/no-go card, or nil while live.  A paced rocket's
+    /// verdict is not held: its last frame is the newest it will send until
+    /// the next one is due.
     func staleAgeSec(now: Date = Date()) -> TimeInterval? {
         switch self {
-        case .live:               return nil
+        case .live, .paced:       return nil
         case .stale(let age):     return age
         case .lost(let seen):     return seen.map { now.timeIntervalSince($0) } ?? .infinity
         }
     }
 
-    static func from(lastSeen: Date?, now: Date) -> RocketFreshness {
+    /// `padGapMs`: the spacing the rocket keeps between frames right now
+    /// (`LoraPadPacing.relayGapMs`); 0 = the usual rate.
+    static func from(lastSeen: Date?, now: Date, padGapMs: Int = 0) -> RocketFreshness {
         guard let seen = lastSeen else { return .lost(lastSeen: nil) }
         let age = now.timeIntervalSince(seen)
-        if age <= staleAfter { return .live }
-        if age <= lostAfter { return .stale(age: age) }
+        let paced = LoraPadPacing.isPaced(gapMs: padGapMs)
+        let staleAfterSec = paced
+            ? Double(LoraPadPacing.staleAfterMs(gapMs: padGapMs)) / 1000 : staleAfter
+        let lostAfterSec = max(lostAfter, Double(LoraPadPacing.lostAfterMs(gapMs: padGapMs)) / 1000)
+        if age <= staleAfterSec {
+            return paced ? .paced(age: age, every: Double(padGapMs) / 1000) : .live
+        }
+        if age <= lostAfterSec { return .stale(age: age) }
         return .lost(lastSeen: seen)
     }
 }
@@ -136,7 +154,16 @@ struct RocketSubject: Identifiable {
     }
 
     func freshness(now: Date = Date()) -> RocketFreshness {
-        RocketFreshness.from(lastSeen: lastSeen, now: now)
+        RocketFreshness.from(lastSeen: lastSeen, now: now, padGapMs: padGapMs)
+    }
+
+    /// The spacing this rocket keeps between frames right now, ms: 0 over a
+    /// direct link (Bluetooth is not paced) or at the usual rate, else its
+    /// freshest relay's pad spacing (`LoraPadPacing.relayGapMs`).
+    var padGapMs: Int {
+        if let d = direct, d.isConnected { return 0 }
+        guard let relay = freshestRelay else { return 0 }
+        return relay.remote.padGapMs(baseStation: relay.baseStation.rocketConfig)
     }
 
     /// Preferred transport for commands: a live direct BLE link

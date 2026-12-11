@@ -44,16 +44,18 @@
 //     spans either;
 //   - cn0_dbhz: the receiver's whole dB-Hz.
 //
-// The time tag. Without a 1PPS (the carrier's J3 pin 5 is the receiver's
-// RXD2) the MCU clock is placed against GPS time by when each 0xE5 arrives
-// (lc86::GnssTimeSync, the LC86G's envelope, with the profile's
-// epoch_latency_s, which the filter takes off): when its first byte arrived
+// The time tag. The MCU clock is placed against GPS time by when each 0xE5
+// arrives (lc86::GnssTimeSync, the LC86G's envelope, with the profile's
+// epoch_latency_s, 0, which the filter takes off): when its first byte arrived
 // (frameStartUs, #1771), not its last. The last byte's time carries the
 // frame's own wire time -- the frame is 21 bytes plus 31 a signal, 7-15 ms at
 // 921600 baud for 20-45 signals -- which moves with the signal count. The
 // first byte's leaves the receiver's own delay from the epoch to the start of
-// that frame: taken as the same every epoch, though unmeasured (anything the
-// receiver sends before the 0xE5 in an epoch's burst is in it too). The
+// that frame (anything the receiver sends before the 0xE5 in an epoch's burst
+// is in it too). With no 1PPS (the V9's and V10's carrier: its J3 pin 5 is
+// the receiver's RXD2) that delay stays in, unmeasured. On the Beetle V2 the
+// PX100's 1PPS reaches the FC, and the driver sets the line's latency to the
+// delay each pulse measures (Px1105rPps.h). The
 // epoch's GPS instant is its time of week less the
 // receiver's clock bias, from the 0xDF that follows each 0xE5: the last one,
 // carried 50 ms by its drift (-0.6 us a second), as the mosaic carries its
@@ -332,6 +334,37 @@ inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_r
         o.phase_m = o.has_phase ? lambda * c.carrier_cyc : 0.0;
     }
     return out.n;
+}
+
+// The L5 band's carrier phases alone (TimedRawEpoch::l5), for the roll
+// through a railed gyro's turn counter: each GPS, Galileo or BeiDou L5-band
+// cell (filterSignal's) with a carrier and a lock, at most max of them. No
+// RawObs rows and nothing noted into the lock state: the L1 band's epoch and
+// its locks are rawEpochFromE5's as before. Returns how many.
+inline int l5CarriersFromE5(const skytraq::RawE5& in, gnss_raw::TimedRawEpoch::L5Carrier* out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < in.n && n < max; ++i)
+    {
+        const skytraq::RawCell& c = in.cell[i];
+        uint8_t band = gnss_raw::kBandL1;
+        const int sys = filterSignal(c, false, true, band);
+        if (sys < 0 || band != gnss_raw::kBandL5 || sys > GNSS_SYS_BDS)
+            continue;
+        if (!(c.ind & skytraq::kIndCarrier) || !std::isfinite(c.carrier_cyc))
+            continue;
+        const uint32_t lock = skytraq::lockTimeMinMs(c.lock_ind);
+        if (lock == 0)
+            continue;
+        gnss_raw::TimedRawEpoch::L5Carrier& o = out[n++];
+        o.sys = static_cast<uint8_t>(sys);
+        o.prn = c.svid;
+        o.slip = (c.ind & skytraq::kIndSlip) ? 1 : 0;
+        o.pad = 0;
+        o.lock_ms = lock;
+        o.phase_m = kC / GNSS_FREQ_L5_HZ * c.carrier_cyc;
+    }
+    return n;
 }
 
 // When a byte arrived on the FC's clock, us: a UART read at rd_us that

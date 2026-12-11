@@ -65,6 +65,66 @@ internal object NetworkCopy {
         "Devices only hear each other on the same network ID."
     const val DEVICE_MISMATCH_WARNING: String =
         "This device is on a different network ID and can't hear your other devices."
+
+    /** The footer of a device's Settings ▸ Network section (iOS `settingsFooter`). */
+    fun settingsFooter(mismatch: Boolean): String =
+        if (mismatch) {
+            "$DEVICE_MISMATCH_WARNING Tap \"Set device to …\" to move it to your network."
+        } else {
+            "$SAME_NETWORK_EXPLAINER Rename your network in My Devices."
+        }
+
+    /**
+     * The base station's line for the LoRa frames it dropped because they
+     * carry another network ID ("nidd", and since 2026-12-11 the ID itself,
+     * "nidh"), and whether it is a warning; null when nothing was dropped.
+     *
+     * While the base station tracks its rocket, another pair nearby is normal
+     * traffic (#390, #1650), so that reads as information. With no rocket
+     * heard it is the fault the counter exists for, and the line names both
+     * IDs and the fix: the 2026-12-11 bench (rocket 153, base station 240)
+     * found "Set device to …" only by searching for it.
+     *
+     * [baseId] is this base station's own network ID (0 before its identity
+     * readback); [appId] the app's network ID (onboarding / My Devices, 0 =
+     * unset). iOS: `NetworkCopy.dropLine`, same words.
+     */
+    fun dropLine(
+        drops: Int?,
+        heard: Int?,
+        baseId: Int,
+        appId: Int,
+        trackingHealthy: Boolean,
+    ): Pair<String, Boolean>? {
+        val n = drops?.takeIf { it > 0 } ?: return null
+        val packets = if (n == 1) "1 packet" else "$n packets"
+        if (trackingHealthy) {
+            val from = heard?.let { "network ID $it" } ?: "other networks"
+            return "Hearing $packets from $from. Normal if another pair is nearby." to false
+        }
+        val text = StringBuilder("Network ID mismatch: ")
+        if (heard != null) {
+            text.append(
+                if (baseId > 0) "this base station is on ID $baseId and dropped $packets from ID $heard."
+                else "this base station dropped $packets from ID $heard.",
+            )
+        } else {
+            text.append("$packets dropped.")
+        }
+        val moveAll = "tap \"Move all devices to ID $appId\" in My Devices."
+        when {
+            appId <= 0 -> text.append(" Give all your devices one network in My Devices.")
+            baseId > 0 && baseId != appId -> text.append(
+                " To move this base station to ID $appId, tap \"Set device to …\" in " +
+                    "Settings ▸ Network, or $moveAll",
+            )
+            else -> text.append(
+                " Connect to ${if (heard == null) "the" else "that"} rocket and tap " +
+                    "\"Set device to …\" in its Settings ▸ Network, or $moveAll",
+            )
+        }
+        return text.toString() to true
+    }
 }
 
 private const val SAME_NETWORK_EXPLAINER = NetworkCopy.SAME_NETWORK_EXPLAINER
@@ -184,6 +244,11 @@ fun DeviceManagerScreen(
                         rec = rec,
                         connected = pusher(rec.unitID) != null,
                         mismatch = networkId > 0 && rec.effectiveNetworkID != networkId,
+                        // #1676: every other board on its network under its
+                        // radio ID (iOS checks every record, as here).
+                        sameIdBadge = KnownDeviceStore.sameIDBadge(
+                            KnownDeviceStore.sameRocketIDIn(allDevices, rec.unitID),
+                        ),
                         onClick = { detailUnit = rec.unitID },
                     )
                 }
@@ -206,7 +271,13 @@ fun DeviceManagerScreen(
 // ── Rows / dialogs ──────────────────────────────────────────────────────
 
 @Composable
-private fun DeviceRow(rec: KnownDevice, connected: Boolean, mismatch: Boolean, onClick: () -> Unit) {
+private fun DeviceRow(
+    rec: KnownDevice,
+    connected: Boolean,
+    mismatch: Boolean,
+    sameIdBadge: String?,
+    onClick: () -> Unit,
+) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
@@ -240,6 +311,16 @@ private fun DeviceRow(rec: KnownDevice, connected: Boolean, mismatch: Boolean, o
                         cal.fullyCalibrated -> tr.statusOk
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                )
+            }
+            // #1676: the base station cannot tell two boards under one radio
+            // ID apart, and the LoRa pyro test refuses that ID.
+            sameIdBadge?.let {
+                Text(
+                    "⚠ $it",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    color = tr.statusBad,
                 )
             }
         }

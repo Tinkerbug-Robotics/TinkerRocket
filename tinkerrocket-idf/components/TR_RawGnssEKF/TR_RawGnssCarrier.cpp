@@ -8,7 +8,9 @@
 // never turns it on), and the epoch's shared geometry (share_los: losOf,
 // frameOf, injectLla, which every update's inject takes with it on, and the
 // share_los form of beginGnssRaw and updateGnssRawPart, RawGnssEKFUpdate.h's;
-// the Beetle never turns it on either). Once an epoch, so apart from the
+// the Beetle never turns it on either), and the Earth's rotation's rare
+// parts (earth_rate: what a still gyro reads of it, at a start and a heading's
+// hand-off, and the latitude's part of its rates). Once an epoch, so apart from the
 // filter's per-step code: on the Beetle this file stays in flash where the
 // rest of the filter runs from internal RAM (raw_gnss_iram.lf), 11 kB less of
 // it. Its per-step part -- the receiver snapshots that every correction moves
@@ -67,14 +69,16 @@ void bodyToNed(const T q[4], T C[3][3])
 
 // This epoch's receiver, age_s back: now less the history's displacement
 // since (NED, into ECEF by the present frame: beginGnssRaw's back-dating),
-// and the integration's excess to then. Corrections from here move it
-// (inject).
+// and the integration's excess as it stands. That displacement is the path's
+// own (historyChange), so the position taken back by it keeps the excess the
+// integration gathered since the epoch: the excess to set against it is
+// today's, not the epoch's (crEnds takes the change between two snapshots).
+// Corrections from here move it (inject).
 template <typename T>
 void RawGnssEKF<T>::crSnapshot(double age_s, const T dp_e[3])
 {
-    double r[3], v[3], Tm[3][3], ex[3];
+    double r[3], v[3], Tm[3][3];
     receiverState(r, v, Tm);
-    historyExcess(age_s, ex);
     for (int i = 0; i < 3; ++i)
     {
         double sp = 0.0;
@@ -82,44 +86,10 @@ void RawGnssEKF<T>::crSnapshot(double age_s, const T dp_e[3])
             sp += Tm[k][i] * static_cast<double>(dp_e[k]);
         cr_cur_.r[i] = r[i] - sp;
         cr_cur_.d_ned[i] = 0.0;
-        cr_cur_.ex[i] = cr_ex_[i] - ex[i];
+        cr_cur_.ex[i] = cr_ex_[i];
     }
     cr_cur_.t = t_ - age_s;
     cr_cur_.valid = true;
-}
-
-// The integration excess over the last tau: whole entries' and the part of
-// the one tau falls in after it (a step's excess grows as the square of its
-// time: (1 - w)^2 of it). Past the history: the last acceleration's.
-template <typename T>
-void RawGnssEKF<T>::historyExcess(double tau, double ex[3]) const
-{
-    for (int i = 0; i < 3; ++i)
-        ex[i] = 0.0;
-    if (tau <= 0.0)
-        return;
-    const double t0 = t_ - tau;
-    auto at = [&](int k) -> const Hist& { return hist_[(hhead_ + kHist - hn_ + k) % kHist]; };
-    if (hn_ > 1 && at(0).t <= t0 && at(hn_ - 1).t >= t_ - 1e-9)
-    {
-        double s[3] = {0.0, 0.0, 0.0};
-        for (int k = hn_ - 1; k > 0; --k)
-        {
-            const Hist& b = at(k);
-            const Hist& a = at(k - 1);
-            if (a.t <= t0)
-            {
-                const double w = b.t > a.t ? (t0 - a.t) / (b.t - a.t) : 0.0;
-                for (int i = 0; i < 3; ++i)
-                    ex[i] = s[i] + (1.0 - w) * (1.0 - w) * static_cast<double>(b.ex[i]);
-                return;
-            }
-            for (int i = 0; i < 3; ++i)
-                s[i] += static_cast<double>(b.ex[i]);
-        }
-    }
-    for (int i = 0; i < 3; ++i)
-        ex[i] = 0.5 * static_cast<double>(a_ned_[i]) * tau * tau;
 }
 
 // One carrier rate with the epoch's common rate c on the augmented state
@@ -675,6 +645,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     st.screen_rr = st.screen_refused = 0;
     st.screen_fit_n = 0;
     vfit_valid_ = false;
+    vfit_n_ = 0;
     st.screen_dv_down_mps = 0.0f;
     st.screen_fit_out = 0;
     // the rows in the filter's own scratch, not on the task's stack (1.8 KB free on the rig)
@@ -755,6 +726,8 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
         hidx[hn] = kClkDrift;
         hval[hn++] = T(1);
         const T y = T(mi.rr - (pred_rate + static_cast<double>(clk_d_)));
+        if (!std::isfinite(static_cast<double>(y)))
+            continue;                     // #1626 E7: never into the fit (scalarUpdate refuses it too)
         // lever_on: the update's lever terms, fused or considered (R below takes them)
         T r_lev = T(0);
         if (p_.lever_on)
@@ -766,6 +739,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
             Hf[nfit][3] = 1.0;
             yf[nfit] = mi.rr - (pred_rate + static_cast<double>(clk_d_));
             sf[nfit] = mi.sigma_rr > 0.0f ? static_cast<double>(mi.sigma_rr) : 1.0;
+            vfit_idx_[nfit] = static_cast<uint8_t>(i);
             nfit++;
         }
         const double s_r = static_cast<double>(mi.sigma_rr);
@@ -790,6 +764,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
         if (!(S > T(0)) || (gate > T(0) && y * y * (T(1) / S) > gate))
             st.screen_refused++;
     }
+    vfit_n_ = nfit;
     // the fit: four unknowns, so four Dopplers at least
     int nin = 0, nout = 0;
     double x[4];
@@ -801,6 +776,55 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     for (int i = 0; i < 4; ++i)
         vfit_x_[i] = x[i];
     vfit_valid_ = true;
+}
+
+// #1626 E2's order (TR_RawGnssEKF.h): the median of the screen's Doppler
+// innovations at the prior, the epoch's common part; each row's distance from
+// it in its own 1-sigmas, sorted nearest first (an insertion sort, stable:
+// equal ones keep the receiver's order). Then the satellites with no screened
+// row -- no Doppler, the L5 band, GLONASS -- in the receiver's order.
+template <typename T>
+void RawGnssEKF<T>::orderRangeRates(int n)
+{
+    ord_n_ = 0;
+    if (!p_.rr_median_order || vfit_n_ < 3 || n <= 0)
+        return;
+    if (n > RawEpoch::kMaxObs)
+        n = RawEpoch::kMaxObs;
+    float z[RawEpoch::kMaxObs];           // the innovations sorted, then the rows' distances in order
+    for (int j = 0; j < vfit_n_; ++j)
+    {
+        const float y = static_cast<float>(vfit_y_[j]);
+        int p = j;
+        for (; p > 0 && z[p - 1] > y; --p)
+            z[p] = z[p - 1];
+        z[p] = y;
+    }
+    const int h = vfit_n_ / 2;
+    const double med = (vfit_n_ % 2) ? double(z[h]) : 0.5 * (double(z[h - 1]) + double(z[h]));
+    uint64_t taken = 0;
+    int k = 0;
+    for (int j = 0; j < vfit_n_; ++j)
+    {
+        const int i = vfit_idx_[j];
+        if (i >= n || (taken >> i) & 1u)
+            continue;
+        const float zj = static_cast<float>(std::fabs(vfit_y_[j] - med) / vfit_s_[j]);
+        int p = k;
+        for (; p > 0 && z[p - 1] > zj; --p)
+        {
+            z[p] = z[p - 1];
+            ord_[p] = ord_[p - 1];
+        }
+        z[p] = zj;
+        ord_[p] = static_cast<uint8_t>(i);
+        taken |= uint64_t(1) << i;
+        k++;
+    }
+    for (int i = 0; i < n; ++i)
+        if (!((taken >> i) & 1u))
+            ord_[k++] = static_cast<uint8_t>(i);
+    ord_n_ = n;
 }
 
 // The vertical check's fit (screenRangeRates): rows H (velocity NED, clock
@@ -941,42 +965,59 @@ template <typename T>
 int RawGnssEKF<T>::dopplerChange(const RawMeas* m, int n, double age_s, const DopplerRef& ref, DopplerRef& out,
                                  dvc::Row* rows, DopplerChangeImu& imu) const
 {
+    dopplerChangeBegin(age_s, ref, out, imu);
+    for (int i = 0; i < n; ++i)
+        dopplerChangeOne(m, n, i, ref, out, rows, imu);
+    return dv_ctx_.nr;
+}
+
+// Its start: the epoch's receiver, back-dated, its velocity at this end's
+// Doppler, the antenna's against it and ref's carried by the IMU (dv_ctx_),
+// and out's own. Each satellite's row reads only these, never the state.
+template <typename T>
+void RawGnssEKF<T>::dopplerChangeBegin(double age_s, const DopplerRef& ref, DopplerRef& out,
+                                       DopplerChangeImu& imu) const
+{
+    DvCtx& c = dv_ctx_;
     imu = DopplerChangeImu();
     if (age_s < 0.0)
         age_s = 0.0;
     const double tau = rrLag();
+    c.tau = tau;
     T dp_e[3], dv_e[3], dp_l[3], dv_l[3];
     historyChange(age_s, dv_e, dp_e);
     historyChange(age_s + tau, dv_l, dp_l);
-    double r[3], v[3], Tm[3][3], r_e[3], v_e[3];
+    double r[3], v[3];
     const bool share = p_.share_los;
+    c.share = share;
     if (share)
-        frameOf(r, v, Tm);
+        frameOf(r, v, c.Tm);
     else
-        receiverState(r, v, Tm);
-    backDate(r, v, Tm, dp_e, dv_e, r_e, v_e);
+        receiverState(r, v, c.Tm);
+    backDate(r, v, c.Tm, dp_e, dv_e, c.r_e, c.v_e);
     const T* dv = tau > 0.0 ? dv_l : dv_e;
     // the filter's velocity at this end's Doppler (NED), and its time
-    double v_now[3];
     for (int a = 0; a < 3; ++a)
-        v_now[a] = static_cast<double>(v_[a]) - static_cast<double>(dv[a]);
+        c.v_now[a] = static_cast<double>(v_[a]) - static_cast<double>(dv[a]);
     const double t_now = t_ - age_s - tau;
     // lever_on: the antenna's velocity against the IMU at this end, in every
     // prediction here (ref's has its own end's in its y), so the change is
     // the antenna's: the IMU's change and the lever's
-    double v_lev[3] = {0.0, 0.0, 0.0};
+    for (int a = 0; a < 3; ++a)
+        c.v_lev[a] = 0.0;
     if (p_.lever_on)
     {
         T pl[3], vl[3];
         leverAt(age_s + tau, pl, vl);
         for (int a = 0; a < 3; ++a)
         {
-            v_lev[a] = static_cast<double>(vl[a]);
+            c.v_lev[a] = static_cast<double>(vl[a]);
             imu.v_lev[a] = static_cast<float>(vl[a]);
         }
     }
     // ref's velocity carried to this end by the IMU alone
-    double v_imu[3] = {0.0, 0.0, 0.0};
+    for (int a = 0; a < 3; ++a)
+        c.v_imu[a] = 0.0;
     if (ref.valid && ref.n > 0)
     {
         T dvi[3], dpi[3];
@@ -991,101 +1032,107 @@ int RawGnssEKF<T>::dopplerChange(const RawMeas* m, int n, double age_s, const Do
                 imu.dv[a] = static_cast<float>(dvi[a]);
                 imu.dv_sf[a] = static_cast<float>(static_cast<double>(dvi[a])
                                                   - static_cast<double>(g[a]) * imu.dt);
-                v_imu[a] = static_cast<double>(ref.v_ned[a]) + static_cast<double>(dvi[a]);
+                c.v_imu[a] = static_cast<double>(ref.v_ned[a]) + static_cast<double>(dvi[a]);
             }
         }
     }
     out.valid = true;
     out.t = t_now;
     for (int a = 0; a < 3; ++a)
-        out.v_ned[a] = static_cast<float>(v_now[a]);
+        out.v_ned[a] = static_cast<float>(c.v_now[a]);
     out.n = 0;
-    int nr = 0;
+    c.nr = 0;
     // rr_float: the update's prediction, the receiver's part in NED (TR_RawGnssEKF.h)
-    const bool rrf = share && p_.rr_float && tau <= 0.0;
-    const double te = t_ - age_s;
-    for (int i = 0; i < n; ++i)
+    c.rrf = share && p_.rr_float && tau <= 0.0;
+    c.te = t_ - age_s;
+}
+
+// Measurement i's part: out's entry for its Doppler and, with ref's, its row.
+template <typename T>
+void RawGnssEKF<T>::dopplerChangeOne(const RawMeas* m, int n, int i, const DopplerRef& ref, DopplerRef& out,
+                                     dvc::Row* rows, const DopplerChangeImu& imu) const
+{
+    DvCtx& c = dv_ctx_;   // mutable: its row count grows a satellite at a time
+    const double tau = c.tau;
+    const bool rrf = c.rrf;
+    const RawMeas& mi = m[i];
+    // the L1 band's GPS, Galileo and BeiDou: one instant an epoch here (an
+    // L5-band Doppler is rr_lag_l5_s further back: the update's alone)
+    if (mi.sys > GNSS_SYS_BDS || mi.prn >= 64 || !mi.has_rr || mi.band != kBandL1)
+        return;
+    Los L;
+    if (c.share)
     {
-        const RawMeas& mi = m[i];
-        // the L1 band's GPS, Galileo and BeiDou: one instant an epoch here (an
-        // L5-band Doppler is rr_lag_l5_s further back: the update's alone)
-        if (mi.sys > GNSS_SYS_BDS || mi.prn >= 64 || !mi.has_rr || mi.band != kBandL1)
-            continue;
-        Los L;
-        if (share)
-        {
-            L.rho = losOf(m, n, i, te, r_e, L.u, L.vs);   // the epoch's (TR_RawGnssEKF.h share_los)
-            L.rate = 0.0;
-        }
-        else
-            lineOfSight(mi, r_e, v_e, L);
-        double u_ned[3];
-        for (int a = 0; a < 3; ++a)
-            u_ned[a] = Tm[a][0] * L.u[0] + Tm[a][1] * L.u[1] + Tm[a][2] * L.u[2];
-        // the satellite's part of the predicted rate, and the receiver's at a velocity (NED)
-        double us = 0.0;
-        for (int a = 0; a < 3; ++a)
-            us += L.u[a] * L.vs[a];
-        T uf[3] = {};
-        if (rrf)
-            for (int a = 0; a < 3; ++a)
-                uf[a] = T(u_ned[a]);
-        auto pred = [&](const double vi[3]) {
-            double ve[3], va[3];
-            const double* vn = vi;
-            if (p_.lever_on)
-            {
-                for (int a = 0; a < 3; ++a)
-                    va[a] = vi[a] + v_lev[a];   // the antenna's
-                vn = va;
-            }
-            if (rrf)
-            {
-                const T vf[3] = {T(vn[0]), T(vn[1]), T(vn[2])};
-                return rrFloat(us, uf, vf);
-            }
-            for (int a = 0; a < 3; ++a)
-                ve[a] = Tm[0][a] * vn[0] + Tm[1][a] * vn[1] + Tm[2][a] * vn[2];
-            Los Lr = L;
-            Lr.rate = us - (L.u[0] * ve[0] + L.u[1] * ve[1] + L.u[2] * ve[2]);
-            return tau > 0.0 ? Lr.rate - tau * (rr_paired_ ? pairAccel(i, mi, Lr, ve) : satRangeAccel(mi, Lr, ve))
-                             : Lr.rate;
-        };
-        const int iout = out.n;
-        if (out.n < RawEpoch::kMaxObs)
-        {
-            out.sys[out.n] = mi.sys;
-            out.prn[out.n] = mi.prn;
-            out.y[out.n] = mi.rr - pred(v_now);
-            out.s[out.n] = mi.sigma_rr;
-            for (int a = 0; a < 3; ++a)
-                out.u[out.n][a] = static_cast<float>(u_ned[a]);
-            out.n++;
-        }
-        if (!imu.ok)
-            continue;
-        int j = -1;
-        for (int k = 0; k < ref.n; ++k)
-            if (ref.sys[k] == mi.sys && ref.prn[k] == mi.prn)
-            {
-                j = k;
-                break;
-            }
-        if (j < 0 || nr >= RawEpoch::kMaxObs)
-            continue;
-        dvc::Row& row = rows[nr++];
-        for (int a = 0; a < 3; ++a)
-            row.u[a] = u_ned[a];
-        row.z = (mi.rr - pred(v_imu)) - ref.y[j];
-        const double si = static_cast<double>(mi.sigma_rr), sj = static_cast<double>(ref.s[j]);
-        row.s = std::sqrt(si * si + sj * sj);
-        row.im = i;
-        row.iref = j;
-        row.iout = iout < RawEpoch::kMaxObs ? iout : -1;
-        row.in = true;
-        row.e = 0.0;
+        L.rho = losOf(m, n, i, c.te, c.r_e, L.u, L.vs);   // the epoch's (TR_RawGnssEKF.h share_los)
+        L.rate = 0.0;
     }
-    return nr;
+    else
+        lineOfSight(mi, c.r_e, c.v_e, L);
+    double u_ned[3];
+    for (int a = 0; a < 3; ++a)
+        u_ned[a] = c.Tm[a][0] * L.u[0] + c.Tm[a][1] * L.u[1] + c.Tm[a][2] * L.u[2];
+    // the satellite's part of the predicted rate, and the receiver's at a velocity (NED)
+    double us = 0.0;
+    for (int a = 0; a < 3; ++a)
+        us += L.u[a] * L.vs[a];
+    T uf[3] = {};
+    if (rrf)
+        for (int a = 0; a < 3; ++a)
+            uf[a] = T(u_ned[a]);
+    auto pred = [&](const double vi[3]) {
+        double ve[3], va[3];
+        const double* vn = vi;
+        if (p_.lever_on)
+        {
+            for (int a = 0; a < 3; ++a)
+                va[a] = vi[a] + c.v_lev[a];   // the antenna's
+            vn = va;
+        }
+        if (rrf)
+        {
+            const T vf[3] = {T(vn[0]), T(vn[1]), T(vn[2])};
+            return rrFloat(us, uf, vf);
+        }
+        for (int a = 0; a < 3; ++a)
+            ve[a] = c.Tm[0][a] * vn[0] + c.Tm[1][a] * vn[1] + c.Tm[2][a] * vn[2];
+        Los Lr = L;
+        Lr.rate = us - (L.u[0] * ve[0] + L.u[1] * ve[1] + L.u[2] * ve[2]);
+        return tau > 0.0 ? Lr.rate - tau * (rr_paired_ ? pairAccel(i, mi, Lr, ve) : satRangeAccel(mi, Lr, ve))
+                         : Lr.rate;
+    };
+    const int iout = out.n;
+    if (out.n < RawEpoch::kMaxObs)
+    {
+        out.sys[out.n] = mi.sys;
+        out.prn[out.n] = mi.prn;
+        out.y[out.n] = mi.rr - pred(c.v_now);
+        out.s[out.n] = mi.sigma_rr;
+        for (int a = 0; a < 3; ++a)
+            out.u[out.n][a] = static_cast<float>(u_ned[a]);
+        out.n++;
+    }
+    if (!imu.ok)
+        return;
+    int j = -1;
+    for (int k = 0; k < ref.n; ++k)
+        if (ref.sys[k] == mi.sys && ref.prn[k] == mi.prn)
+        {
+            j = k;
+            break;
+        }
+    if (j < 0 || c.nr >= RawEpoch::kMaxObs)
+        return;
+    dvc::Row& row = rows[c.nr++];
+    for (int a = 0; a < 3; ++a)
+        row.u[a] = u_ned[a];
+    row.z = (mi.rr - pred(c.v_imu)) - ref.y[j];
+    const double si = static_cast<double>(mi.sigma_rr), sj = static_cast<double>(ref.s[j]);
+    row.s = std::sqrt(si * si + sj * sj);
+    row.im = i;
+    row.iref = j;
+    row.iout = iout < RawEpoch::kMaxObs ? iout : -1;
+    row.in = true;
+    row.e = 0.0;
 }
 
 // share_los (TR_RawGnssEKF.h): the epoch's lines of sight, every satellite's
@@ -1094,31 +1141,76 @@ int RawGnssEKF<T>::dopplerChange(const RawMeas* m, int n, double age_s, const Do
 template <typename T>
 void RawGnssEKF<T>::losFill(const RawMeas* m, int n, double te, const double r[3]) const
 {
+    losBegin(n, te, r);
     LosShare& S = los_;
-    const double still[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < S.n; ++i)
+        losOne(m[i], i);
+    S.next = S.n;
+    S.valid = true;
+}
+
+template <typename T>
+void RawGnssEKF<T>::losBegin(int n, double te, const double r[3]) const
+{
+    LosShare& S = los_;
+    S.valid = false;
     S.te = te;
     S.n = n < RawEpoch::kMaxObs ? n : RawEpoch::kMaxObs;
+    S.next = 0;
     for (int a = 0; a < 3; ++a)
         S.r0[a] = r[a];
-    for (int i = 0; i < S.n; ++i)
+}
+
+template <typename T>
+void RawGnssEKF<T>::losOne(const RawMeas& mi, int i) const
+{
+    LosShare& S = los_;
+    const double still[3] = {0.0, 0.0, 0.0};
+    S.sys[i] = mi.sys;
+    S.prn[i] = mi.prn;
+    S.sx[i] = mi.sat_pos[0];
+    S.ok[i] = mi.sys <= GNSS_SYS_BDS || mi.sys == GNSS_SYS_GLO;   // GLONASS's for its Dopplers
+    if (!S.ok[i])
+        return;
+    Los L;
+    lineOfSight(mi, S.r0, still, L);
+    S.rho[i] = L.rho;
+    for (int a = 0; a < 3; ++a)
     {
-        const RawMeas& mi = m[i];
-        S.sys[i] = mi.sys;
-        S.prn[i] = mi.prn;
-        S.sx[i] = mi.sat_pos[0];
-        S.ok[i] = mi.sys <= GNSS_SYS_BDS || mi.sys == GNSS_SYS_GLO;   // GLONASS's for its Dopplers
-        if (!S.ok[i])
-            continue;
-        Los L;
-        lineOfSight(mi, r, still, L);
-        S.rho[i] = L.rho;
-        for (int a = 0; a < 3; ++a)
-        {
-            S.u[i][a] = L.u[a];
-            S.vs[i][a] = L.vs[a];
-        }
+        S.u[i][a] = L.u[a];
+        S.vs[i][a] = L.vs[a];
     }
-    S.valid = true;
+}
+
+// losFill a satellite a unit (TR_RawGnssEKF.h, #1626 K3): at the receiver
+// the epoch's first unit would take them at (dopplerChange's, the satellite
+// check's), which it then finds them taken at, the same bits.
+template <typename T>
+void RawGnssEKF<T>::losStart(int n, double age_s) const
+{
+    if (!p_.share_los)
+        return;
+    if (age_s < 0.0)
+        age_s = 0.0;
+    double r[3], v[3];
+    receiverEcefAt(age_s, r, v);
+    losBegin(n, t_ - age_s, r);
+}
+
+template <typename T>
+bool RawGnssEKF<T>::losTake(const RawMeas* m) const
+{
+    LosShare& S = los_;
+    if (!p_.share_los || S.valid)
+        return true;
+    if (S.next < S.n)
+    {
+        losOne(m[S.next], S.next);
+        S.next++;
+    }
+    if (S.next >= S.n)
+        S.valid = true;
+    return S.valid;
 }
 
 // Satellite i's range, line of sight and turned velocity at r: from the
@@ -1266,13 +1358,22 @@ const double* RawGnssEKF<T>::sharedRanges(const RawMeas* m, int n, double age_s,
 {
     if (!p_.share_los)
         return nullptr;
-    const double te = t_ - (age_s > 0.0 ? age_s : 0.0);
     LosShare& S = los_;
-    double u[3], vs[3];
     const int nn = n < RawEpoch::kMaxObs ? n : RawEpoch::kMaxObs;
     for (int i = 0; i < nn; ++i)
-        S.rng[i] = m[i].has_pr && m[i].sys <= GNSS_SYS_BDS ? losOf(m, n, i, te, r, u, vs) : 0.0;
+        (void)sharedRange(m, n, i, age_s, r, S.rng[i]);
     return S.rng;
+}
+
+template <typename T>
+bool RawGnssEKF<T>::sharedRange(const RawMeas* m, int n, int i, double age_s, const double r[3], double& rng) const
+{
+    if (!p_.share_los)
+        return false;
+    const double te = t_ - (age_s > 0.0 ? age_s : 0.0);
+    double u[3], vs[3];
+    rng = m[i].has_pr && m[i].sys <= GNSS_SYS_BDS ? losOf(m, n, i, te, r, u, vs) : 0.0;
+    return true;
 }
 
 // The Doppler's prediction with rr_float (TR_RawGnssEKF.h): the satellite's
@@ -1301,6 +1402,11 @@ RawGnssEKF<T>::LosShare::LosShare() = default;
     template void RawGnssEKF<T>::frameOf(double[3], double[3], double[3][3]) const;                              \
     template void RawGnssEKF<T>::injectLla(const T[RawGnssEKF<T>::N]);                                           \
     template const double* RawGnssEKF<T>::sharedRanges(const RawMeas*, int, double, const double[3]) const;      \
+    template bool RawGnssEKF<T>::sharedRange(const RawMeas*, int, int, double, const double[3], double&) const;  \
+    template void RawGnssEKF<T>::losBegin(int, double, const double[3]) const;                                    \
+    template void RawGnssEKF<T>::losOne(const RawMeas&, int) const;                                              \
+    template void RawGnssEKF<T>::losStart(int, double) const;                                                    \
+    template bool RawGnssEKF<T>::losTake(const RawMeas*) const;                                                  \
     template double RawGnssEKF<T>::rrFloat(double, const T[3], const T[3]);                                      \
     template RawGnssEKF<T>::LosShare::LosShare();                                                                 \
     template bool RawGnssEKF<T>::beginGnssRawAs<true>(const RawMeas*, int, double, RawGnssStats&);               \
@@ -1592,10 +1698,206 @@ void RawGnssEKF<T>::attExactBlocks(const T w_b[3], T dt, T Ra[3][3], T Ga[3][3])
         }
 }
 
+// ---- The roll through a railed gyro (TR_RawGnssEKF.h's enterRollThrough;
+// RawGnssShadow drives it). Here, with the carrier's code, in flash on the
+// Beetle (main/raw_gnss_iram.lf): it runs only while a rail lasts, and
+// propagate's own part outside it is a flag's test.
+template <typename T>
+void RawGnssEKF<T>::enterRollThrough(T rate_rad_s, T sigma0_rad_s, T walk, T cap, T roll_walk)
+{
+    if (rt_on_)
+        return;
+    rt_on_ = true;
+    rt_wbx_ = wb_[0];
+    rt_pwbx_ = P_[kGyroBias][kGyroBias];
+    rt_walk2_ = walk * walk;
+    rt_cap2_ = cap * cap;
+    rt_roll_walk2_ = T(0.25) * roll_walk * roll_walk;   // half-angle units
+    rt_lost_s_ = T(0);
+    // the state now carries -p: a rate the gyro bias's covariance says
+    // nothing about
+    wb_[0] = -rate_rad_s;
+    for (int j = 0; j < N; ++j)
+        P_[kGyroBias][j] = P_[j][kGyroBias] = T(0);
+    P_[kGyroBias][kGyroBias] = sigma0_rad_s * sigma0_rad_s;
+}
+
+template <typename T>
+void RawGnssEKF<T>::exitRollThrough()
+{
+    if (!rt_on_)
+        return;
+    rt_on_ = false;
+    rt_nose_only_ = false;
+    rt_lost_ = 0;
+    rt_lost_s_ = T(0);
+    wb_[0] = rt_wbx_;
+    for (int j = 0; j < N; ++j)
+        P_[kGyroBias][j] = P_[j][kGyroBias] = T(0);
+    P_[kGyroBias][kGyroBias] = rt_pwbx_;
+}
+
+template <typename T>
+void RawGnssEKF<T>::rollStep(T dt)
+{
+    // the rate's random walk, and the roll's own
+    P_[kGyroBias][kGyroBias] += rt_walk2_ * dt;
+    P_[kAtt][kAtt] += rt_roll_walk2_ * dt;
+    // a lost axis: its rate taken as 0, so its angle's 1-sigma grows as
+    // sigma T over the T s it has been lost (half-angle units), grown from
+    // the last step's T to this one's
+    if (rt_lost_ & 0x06u)
+    {
+        const T t0 = rt_lost_s_;
+        rt_lost_s_ += dt;
+        const T s = T(0.5) * rt_lost_sigma_;
+        const T add = s * s * (rt_lost_s_ * rt_lost_s_ - t0 * t0);
+        for (int i = 1; i < 3; ++i)
+            if (rt_lost_ & (1u << i))
+                P_[kAtt + i][kAtt + i] += add;
+    }
+    stabilize();
+}
+
+// A roll measurement's update: its gain on the attitude about the nose and
+// the rate only (scalarUpdate's kmask and att_axis), injected.
+template <typename T>
+int RawGnssEKF<T>::rollUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T* nis)
+{
+    static const T kNose[3] = {T(1), T(0), T(0)};
+    const uint32_t mask = (7u << kAtt) | (7u << kGyroBias);
+    T dx[N];
+    const int r = scalarUpdate(hidx, hval, hn, y, R, gate, T(1), dx, nis, mask, kNose);
+    if (r == 1)
+        inject(dx);
+    return r;
+}
+
+// The field across the nose: psi = atan2(m_z, m_y). The body sees the field
+// m = Tn2b b; with the attitude's error a (q = q^ (x) [1, a]) m = m^ + m^ x 2a,
+// so dpsi = 2 (-a_x + m_x m_y / rho^2 a_y + m_x m_z / rho^2 a_z), rho^2 =
+// m_y^2 + m_z^2. A sample age_s old saw the roll then: psi then = psi now +
+// p age (a roll p turns the field the other way in the body), and the rate's
+// state is -p, so its column is -age.
+template <typename T>
+int RawGnssEKF<T>::updateRollMag(const T b_ned[3], const T mb[3], T age_s, T R, T gate, T min_cross, T along_tol,
+                                 T* nis, T* y_out)
+{
+    if (!rt_on_)
+        return -1;
+    T C[3][3];
+    bodyToNed(q_, C);
+    T m[3];   // the model's field in the body: C' b
+    for (int i = 0; i < 3; ++i)
+        m[i] = C[0][i] * b_ned[0] + C[1][i] * b_ned[1] + C[2][i] * b_ned[2];
+    const T rho2 = m[1] * m[1] + m[2] * m[2];
+    if (!(rho2 >= min_cross * min_cross) || !(rho2 > T(0)))
+        return -1;
+    if (!(mb[1] * mb[1] + mb[2] * mb[2] >= min_cross * min_cross))
+        return -2;
+    if (!(std::fabs(mb[0] - m[0]) <= along_tol))
+        return -3;
+    const T pi = T(3.14159265358979323846);
+    T y = std::atan2(mb[2], mb[1]) - (std::atan2(m[2], m[1]) + rollRate() * age_s);
+    while (y > pi)
+        y -= T(2) * pi;
+    while (y < -pi)
+        y += T(2) * pi;
+    if (y_out != nullptr)
+        *y_out = y;
+    const int hidx[4] = {kAtt, kAtt + 1, kAtt + 2, kGyroBias};
+    const T hval[4] = {T(-2), T(2) * m[0] * m[1] / rho2, T(2) * m[0] * m[2] / rho2, -age_s};
+    return rollUpdate(hidx, hval, 4, y, R, gate, nis);
+}
+
+// The rate's state is -p: its column -1
+template <typename T>
+int RawGnssEKF<T>::updateRollRate(T rate, T R, T gate, T* nis)
+{
+    if (!rt_on_)
+        return -1;
+    const int hidx[1] = {kGyroBias};
+    const T hval[1] = {T(-1)};
+    return rollUpdate(hidx, hval, 1, rate - rollRate(), R, gate, nis);
+}
+
+// The roll age_s ago: rollAngle - p age; a correction a_x turns it by 2 a_x,
+// the rate's state (-p) by +age per unit
+template <typename T>
+int RawGnssEKF<T>::updateRollAngle(double roll_then, T age_s, T R, T gate, T* nis)
+{
+    if (!rt_on_)
+        return -1;
+    const double pred = rt_roll_ - static_cast<double>(rollRate()) * static_cast<double>(age_s);
+    const int hidx[2] = {kAtt, kGyroBias};
+    const T hval[2] = {T(2), age_s};
+    return rollUpdate(hidx, hval, 2, static_cast<T>(roll_then - pred), R, gate, nis);
+}
+
+template <typename T>
+void RawGnssEKF<T>::widenRoll(T d_att, T d_rate)
+{
+    if (d_att > T(0))
+        P_[kAtt][kAtt] += d_att;
+    if (d_rate > T(0))
+        P_[kGyroBias][kGyroBias] += d_rate;
+    stabilize();
+}
+
+// ---- The Earth's rotation's rare parts (#1529, earth_rate) ----
+// What a still gyro reads of the Earth's rate (a start's seed, a heading's
+// hand-off) and the latitude's part of the step's rates, worked out again
+// only once the latitude has moved (earthRates, TR_RawGnssEKF.cpp's).
+
+template <typename T>
+void RawGnssEKF<T>::earthRateBody(const T q[4], double lat, T out[3]) const
+{
+    out[0] = out[1] = out[2] = T(0);
+    if (!p_.earth_rate)
+        return;
+    T C[3][3];
+    bodyToNed(q, C);
+    const T wn = static_cast<T>(ekf_geom::kOmegaE * std::cos(lat));
+    const T wd = static_cast<T>(-ekf_geom::kOmegaE * std::sin(lat));
+    for (int i = 0; i < 3; ++i)
+        out[i] = C[0][i] * wn + C[2][i] * wd;   // C' turns NED to the body
+}
+
+template <typename T>
+void RawGnssEKF<T>::earthRateTurnChange(const T q[4], double lat, T turn, T out[3]) const
+{
+    out[0] = out[1] = out[2] = T(0);
+    if (!p_.earth_rate)
+        return;
+    // qz(turn) q, qz about NED down (turnHeading's)
+    const T c = std::cos(T(0.5) * turn), s = std::sin(T(0.5) * turn);
+    const T qt[4] = {c * q[0] - s * q[3], c * q[1] - s * q[2], c * q[2] + s * q[1], c * q[3] + s * q[0]};
+    T e0[3], e1[3];
+    earthRateBody(q, lat, e0);
+    earthRateBody(qt, lat, e1);
+    for (int i = 0; i < 3; ++i)
+        out[i] = e0[i] - e1[i];
+}
+
+template <typename T>
+void RawGnssEKF<T>::earthRatesLat(double lat) const
+{
+    er_sin_ = std::sin(lat);
+    er_cos_ = std::cos(lat);
+    er_tan_ = er_sin_ / er_cos_;
+    // the radii (TR_RawGnssEKF.cpp's earthRad, WGS84)
+    const double e2 = 0.0066943799901, d = std::fabs(1.0 - e2 * er_sin_ * er_sin_);
+    er_rew_ = 6378137.0 / std::sqrt(d);
+    er_rns_ = 6378137.0 * (1.0 - e2) / (d * std::sqrt(d));
+    er_lat_ = lat;
+}
+
 // Each member here, for both scalars (TR_RawGnssEKF.cpp instantiates the rest).
 #define TR_RAW_GNSS_CARRIER_INSTANTIATE(T)                                                                        \
     template void RawGnssEKF<T>::crSnapshot(double, const T[3]);                                                 \
-    template void RawGnssEKF<T>::historyExcess(double, double[3]) const;                                         \
+    template void RawGnssEKF<T>::earthRateBody(const T[4], double, T[3]) const;                                  \
+    template void RawGnssEKF<T>::earthRateTurnChange(const T[4], double, T, T[3]) const;                         \
+    template void RawGnssEKF<T>::earthRatesLat(double) const;                                                    \
     template int RawGnssEKF<T>::carrierUpdate(const int*, const T*, int, T, T, T, const T*, T[RawGnssEKF<T>::N], \
                                               T&, T*);                                                           \
     template void RawGnssEKF<T>::crEnds(const double[3][3], double[3], double[3]) const;                         \
@@ -1605,12 +1907,17 @@ void RawGnssEKF<T>::attExactBlocks(const T w_b[3], T dt, T Ra[3][3], T Ga[3][3])
     template void RawGnssEKF<T>::fuseCarrier(const RawMeas*, RawGnssStats&);                                     \
     template void RawGnssEKF<T>::endCarrier(RawGnssStats&);                                                      \
     template void RawGnssEKF<T>::screenRangeRates(const RawMeas*, int, double, RawGnssStats&) const;           \
+    template void RawGnssEKF<T>::orderRangeRates(int);                                                           \
     template bool RawGnssEKF<T>::fitVelocityClock(const double[][4], const double*, const double*, const bool*, int, \
                                                   double[4]);                                                   \
     template bool RawGnssEKF<T>::verticalFit(const double[][4], const double*, const double*, bool*, int, double[4],  \
                                              int&, int&);                                                       \
     template int RawGnssEKF<T>::dopplerChange(const RawMeas*, int, double, const DopplerRef&, DopplerRef&,         \
                                               dvc::Row*, DopplerChangeImu&) const;                              \
+    template void RawGnssEKF<T>::dopplerChangeBegin(double, const DopplerRef&, DopplerRef&, DopplerChangeImu&)    \
+        const;                                                                                                    \
+    template void RawGnssEKF<T>::dopplerChangeOne(const RawMeas*, int, int, const DopplerRef&, DopplerRef&,      \
+                                                  dvc::Row*, const DopplerChangeImu&) const;                    \
     template double RawGnssEKF<T>::pairAccel(int, const RawMeas&, const Los&, const double[3]) const;           \
     template T RawGnssEKF<T>::hdgObsScaleNow(double) const;                                                     \
     template void RawGnssEKF<T>::setLever(bool, const double[3], uint8_t);                                       \
@@ -1618,7 +1925,15 @@ void RawGnssEKF<T>::attExactBlocks(const T w_b[3], T dt, T Ra[3][3], T Ga[3][3])
     template void RawGnssEKF<T>::leverAt(double, T[3], T[3], T[3], T[4]) const;                                  \
     template void RawGnssEKF<T>::leverBack(double, double, T[3], T[3], T[3], LeverEpoch&) const;                 \
     template int RawGnssEKF<T>::leverRows(const T[3], const LeverEpoch&, int*, T*, int, T&) const;              \
-    template void RawGnssEKF<T>::attExactBlocks(const T[3], T, T[3][3], T[3][3]) const;
+    template void RawGnssEKF<T>::attExactBlocks(const T[3], T, T[3][3], T[3][3]) const;                       \
+    template void RawGnssEKF<T>::enterRollThrough(T, T, T, T, T);                                                 \
+    template void RawGnssEKF<T>::exitRollThrough();                                                              \
+    template void RawGnssEKF<T>::rollStep(T);                                                                    \
+    template int RawGnssEKF<T>::rollUpdate(const int*, const T*, int, T, T, T, T*);                              \
+    template int RawGnssEKF<T>::updateRollMag(const T[3], const T[3], T, T, T, T, T, T*, T*);                    \
+    template int RawGnssEKF<T>::updateRollRate(T, T, T, T*);                                                     \
+    template int RawGnssEKF<T>::updateRollAngle(double, T, T, T, T*);                                            \
+    template void RawGnssEKF<T>::widenRoll(T, T);
 TR_RAW_GNSS_CARRIER_INSTANTIATE(float)
 TR_RAW_GNSS_CARRIER_INSTANTIATE(double)
 #undef TR_RAW_GNSS_CARRIER_INSTANTIATE

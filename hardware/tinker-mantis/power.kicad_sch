@@ -10025,7 +10025,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Footprints:IND_SRP4020FA-2R2M"
+		(property "Footprint" "Footprints:IND_XRIM404020S2R2MGCA"
 			(at 240.03 74.93 0)
 			(hide yes)
 			(show_name no)
@@ -10047,7 +10047,7 @@
 				)
 			)
 		)
-		(property "Description" "Isat >= 4 A class"
+		(property "Description" "Isat >= 4 A class, metal-powder core; the Bourns SRP4020FA-2R2M also fits this land"
 			(at 240.03 74.93 0)
 			(hide yes)
 			(show_name no)
@@ -10058,7 +10058,7 @@
 				)
 			)
 		)
-		(property "MPN" "SRP4020FA-2R2M"
+		(property "MPN" "XRIM404020S2R2MGCA"
 			(at 240.03 74.93 0)
 			(hide yes)
 			(show_name no)
@@ -10069,7 +10069,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Bourns"
+		(property "Mfr" "XR (Xiangru)"
 			(at 240.03 74.93 0)
 			(hide yes)
 			(show_name no)

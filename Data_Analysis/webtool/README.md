@@ -1,15 +1,17 @@
 # Post-Flight Analysis Web Tool (proof of concept)
 
-Runs the repository's `flight_report` Python package **unmodified, entirely in the
+Runs TinkerRocket's `flight_report` Python package **unmodified, entirely in the
 browser** via [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly).
 Users drag in a flight's files and get the full HTML report — nothing to install,
-no server-side processing, flight data never leaves their machine.
+no server-side processing. Flight data leaves their machine only when they save
+it to a TinkerRocket account (see [Accounts](#accounts)). Served at
+https://flights.tinkerbugrobotics.com/ (GitHub Pages, custom domain).
 
 ## How it works
 
 - `index.html` / `app.js` — drop zone, live per-module progress list, report
   viewer (iframe), download button, and the hash router for the views below.
-- `flightlog.js`, `store.js`, `github.js`, `logui.js`, `reports.js` — the
+- `flightlog.js`, `store.js`, `cloud.js`, `logui.js`, `reports.js` — the
   flight log (see [Flight log](#flight-log)). ES modules, no build step.
 - `worker.js` — a Web Worker that loads Pyodide v0.29.1 from the jsDelivr CDN,
   loads numpy/pandas/matplotlib/jinja2, unpacks `payload/flight_report_src.zip`
@@ -78,7 +80,8 @@ A report needs nothing typed. Once it is ready the page offers **Add to your
 flight log**, a short form under the progress list. It is optional, and the
 report is already showing beneath it. The columns follow the hand-kept
 spreadsheet it replaces: Date, Rocket, Motor, Club/Location, Computer, Max Alt,
-Max Speed, Outcome, Notes. **Export CSV** writes them in that order.
+Max Speed, Outcome, Notes. **Export CSV** writes them in that order, with the
+video link last.
 
 - **Read from the log.** `flight_report/log_entry.py` runs in the worker after
   the analysis modules: the liftoff time from the GNSS clock (the file name if
@@ -89,7 +92,17 @@ Max Speed, Outcome, Notes. **Export CSV** writes them in that order.
   the board shows as "not recorded" rather than a guess.
 - **Typed by the flyer.** Motor (suggested from motors already in the log, and
   parsed loosely for its impulse class and delay), location, outcome
-  (success / partial / failure) and notes.
+  (success / partial / failure), notes, and a link to a video of the flight
+  (YouTube or any other site; only the link is kept).
+- **The video link is checked everywhere it is read.** `flightlog.cleanVideoUrl`
+  takes http and https only, with a dotted host and no user name, and adds
+  `https://` to a bare `youtu.be/…`. The form will not save text that fails
+  it, and every entry from another flyer's account goes through it in
+  `sane()` before it can become an `href`, so an entry written straight to
+  the database cannot put `javascript:` behind a "Watch" link. The link opens
+  in a new tab with `noopener noreferrer`. It shows on the flight's page, as
+  "▶ Video" beside the rocket in the log tables, and as the CSV's last column
+  (after the spreadsheet's own).
 - **Location is suggested, never forced.** If an earlier flight in the log was
   within 2 km, its name comes first. The flyer's "BARC" beats any map's
   "Hopewell Township, NJ". Otherwise the pad is reverse-geocoded through
@@ -99,7 +112,7 @@ Max Speed, Outcome, Notes. **Export CSV** writes them in that order.
 **My flights** keeps saved flights in IndexedDB in this browser, each with its
 report and, by default, the flight's own files (the `.bin`, its `.json` and any
 base-station log; the flight's `.csv` is derived from the `.bin` and left out).
-Clearing the site's data deletes them, which is why publishing and CSV export
+Clearing the site's data deletes them, which is why accounts and CSV export
 exist.
 
 **Regenerate report** runs a saved flight's own files through the analysis the
@@ -111,88 +124,91 @@ page never opened Analyze) and for any run already going. `flightlog.applyFacts`
 decides what moves: the log's columns (results, computer, and date and pad when
 the new analysis finds them) take the new analysis, so the entry agrees with the
 report it shows; the flyer's columns stay as typed; the id never moves, since it
-is the store key and the public folder. A published flight is re-published with
-the new report. **Regenerate all reports** does every flight that kept its
+is the store key and the account's folder. A flight in the account gets the new
+report there too. **Regenerate all reports** does every flight that kept its
 `.bin`, one at a time, and lists any that failed. A flight saved without its
 files cannot be made again; analyzing its files on the Analyze page and saving
 over it does the same thing.
 
 #### Public logs
 
-There is no server, so a public log lives in the flyer's own **public GitHub
-repository named `tinkerrocket-flight-log`**:
+Public logs come from accounts (see [Accounts](#accounts)): every flyer with a
+public flight, and the latest public flights across them. Any public flight has
+a shareable link, `#/pilots/@<name>/<id>`, and opening one does not start the
+Python engine. A link without the `@` (`#/pilots/<name>/<id>`, the form used
+before accounts) goes to the account of that name, which keeps flight ids.
 
-```
-flightlog.json                  every entry; the one source of truth
-README.md                       the same log as a table, regenerated each publish
-flights/<id>/report.html
-flights/<id>/data/<file>        the flight's files, if the flyer shares them
-```
-
-- **Reading needs no sign-in.** Public logs lists every repository with that
-  name through GitHub's repository search (ten searches a minute without a
-  token), and reads each index from `raw.githubusercontent.com`. Any flight has
-  a shareable link, `#/pilots/<login>/<id>`, and opening one does not start the
-  Python engine.
-- **Writing uses a fine-grained token** that the flyer creates for that one
-  repository with Contents: Read and write. GitHub pre-fills the form from the
-  link on the page. It is kept in this browser's localStorage and sent only to
-  `api.github.com`. Each publish is one commit through the Git Data API (blobs,
-  tree, commit, then a ref update that is not forced). If another browser
-  published in between, the update fails, and the client rereads the index and
-  tries again rather than dropping that flight. An edit to the notes re-sends
-  the index and README, not the 9 MB report.
 - **A public report never renders same-origin with this page.** The local
   report frame is same-origin with the tool, and a public report is someone
   else's HTML with scripts: rendered there, it could read this page's saved
-  flights and the viewer's token. There are three ways to show one, tried in
+  flights and the viewer's sign-in. There are two ways to show one, tried in
   this order:
-  1. **The flyer's GitHub Pages site**, when they have Pages on
-     (`<login>.github.io/tinkerrocket-flight-log/…`). `github.io` is on the
-     public suffix list, so that is a different site from ours. The Pages URL
-     is computed from the login, never read from the index.
-  2. **The tool's service worker** (the end of `sw.js`). It serves the report
-     at `public-report/<login>/flights/<id>/<file>.html`, fetched from
-     `raw.githubusercontent.com`, and every response carries
+  1. **The tool's service worker** (the end of `sw.js`). It serves the report
+     at `account-report/<user id>/<flight id>/report.html`, fetched from the
+     account's bucket as a visitor would, and every response carries
      `Content-Security-Policy: sandbox allow-scripts allow-popups
      allow-popups-to-escape-sandbox allow-downloads`, with no
      `allow-same-origin`. So the report has a real address, which the 3D globe
      and the table of contents need, and an opaque origin (`self.origin` is
      `"null"`; storage, IndexedDB and cookies throw). The header holds in a tab
      of its own as well as in the frame, so "Open report in tab" goes there.
-     Without the worker the same URL is GitHub's 404, so a report can never
-     arrive there unsandboxed. The page pings `public-report/ping` first: an
-     older worker, or none (private windows), means the next option.
-  3. **A `srcdoc` frame** sandboxed `allow-scripts allow-popups
-     allow-downloads`, from `raw.githubusercontent.com`. It is just as walled
-     off, but has no real address. The globe cannot run, and an injected
-     stylesheet folds it away with a line saying why. A tab of its own would
-     be same-origin with the tool, so "Full screen" is offered instead. A
-     small click handler restores the table-of-contents links, which such a
-     frame kills. It runs inside the same sandbox, so it adds no reach.
-  Pages used to be required, and a flyer who had not switched it on published
-  reports nobody could open. It is now optional, and adds only an address of
-  the flyer's own.
-- Entries from a public index are coerced to plain strings and numbers, and
+     Without the worker the same URL is the site's 404, so a report can never
+     arrive there unsandboxed. The page pings `public-report/ping` first (it
+     answers `2`): an older worker, or none (private windows), means the next
+     option.
+  2. **A `srcdoc` frame** sandboxed `allow-scripts allow-popups
+     allow-downloads`. It is just as walled off, but has no real address. The
+     globe cannot run, and an injected stylesheet folds it away with a line
+     saying why. A tab of its own would be same-origin with the tool, so
+     "Full screen" is offered instead. A small click handler restores the
+     table-of-contents links, which such a frame kills. It runs inside the
+     same sandbox, so it adds no reach.
+- Entries read from the server are coerced to plain strings and numbers, and
   ids and file names are checked against strict patterns before they reach a
   URL.
 
-**Set-up** asks for the flyer's GitHub login first, because the Pages
-settings and token links are built from it; until it is typed they are
-disabled rather than pointing at a GitHub 404. Once it is typed, each step
-checks GitHub and shows whether the repository exists (an unauthenticated
-read, sixty an hour) and whether Pages is serving it. The repository is made
-with a README so `main` exists when the flyer reaches the Pages step.
-`#/help` (the **Help** tab) covers analysis, the log, set-up, taking a log
-down, and the failures a flyer is likely to hit. `#/help/<section>` scrolls to
-one part of it; the setup panel and the log form link there.
-
-`dev/mock_github.py` stands in for the API, raw and Pages hosts so all of this
-can be driven locally (instructions in its docstring). It seeds a flyer whose
-report tries to read the framing page's storage, and it should say "blocked".
+`#/help` (the **Help** tab) covers analysis, the log, the account, sharing, and
+the failures a flyer is likely to hit. `#/help/<section>` scrolls to one part of
+it; the account panel and the log form link there.
 
 `Flight.metadata` is still not read by any module; the log keeps the flyer's
 answers in the entry instead.
+
+#### Accounts
+
+A flyer can also keep their log in a **TinkerRocket account**: a Supabase
+project (`supabase/`), reached from the page with plain `fetch` (`cloud.js`,
+no SDK). Sign-in is an emailed code, with no password. It is off
+until `cloud-config.js` names the project; set-up is in
+[supabase/README.md](supabase/README.md).
+
+- **Signed in, every save goes to both places.** The account holds the
+  entry (the same JSON this browser keeps) in a `flights` row, and
+  the report and files in a private bucket under
+  `<user id>/<flight id>/`. Files go up before the row, so a row never names a
+  report that is not there; a log file goes up once, since its bytes never
+  change, and the report again only when it was made again
+  (`flightlog.accountChanges`).
+- **This browser is a copy.** My flights lists the account's flights and
+  this browser's, each once (`flightlog.mergeWithAccount`), and says which
+  copies exist. Opening a flight brings the two into step (`syncFlight`):
+  the account's copy when it is newer (edited or regenerated elsewhere), this
+  browser's sent up when it is. A flight opened on a new device fetches its
+  report; its log files come only when something needs them (Regenerate,
+  Download flight files).
+- **Public is a switch, enforced by the database.** A flight is private
+  until **Make public**; its report is then readable by anyone, its log files
+  only after **Share its files**, and only once the owner has a public name
+  (`#/pilots/@<name>`). The page never decides who may read what: the migration's row
+  and storage policies do, and they hold against any client.
+- **Reports stay walled off**, as [Public logs](#public-logs) describes.
+
+`dev/mock_supabase.py` answers every call the page makes from memory, with
+the database's rules written again in Python and a seeded `@alice` whose
+report tries to read the framing page's storage (it must say "blocked").
+Point the page at it with
+`localStorage.setItem("tr.dev.cloud", JSON.stringify({url: "http://127.0.0.1:8653", key: "dev"}))`.
+It tests the page, not the SQL.
 
 ### Acceleration on the card
 
@@ -287,14 +303,18 @@ to work out which field to walk into. Notes:
   SVG); only the imagery is missing. The container is styled as graph paper and
   failed tiles resolve to a transparent pixel, so an offline map reads as a plot
   rather than a broken page.
-- **Opened from disk, the OSM layer fetches its own tiles.** OSM's tile CDN
-  answers a browser request that carries no Referer with an "Access blocked"
-  notice tile, served as a valid PNG under HTTP 200, so `errorTileUrl` never
-  sees it and the notice is painted as imagery. A `file://` or `blob:` page
-  never sends a Referer. On such pages the layer fetches each tile with the
-  `X-Requested-With` header the OSM wiki names for referrer-less clients and
-  hands the image an object URL. Served pages keep the plain `<img>` path: they
-  send a Referer, and the header costs a CORS preflight per tile.
+- **Opened from disk or sandboxed, the OSM layer fetches its own tiles.** OSM's
+  tile CDN answers a browser request that carries no Referer with an "Access
+  blocked" notice tile, served as a valid PNG under HTTP 200, so `errorTileUrl`
+  never sees it and the notice is painted as imagery. A `file://` or `blob:`
+  page never sends a Referer, and neither does a page with an opaque origin,
+  which is what a public report is: the service worker serves it under a CSP
+  sandbox, in a tab or in a frame. On such pages the layer fetches each tile
+  with the `X-Requested-With` header the OSM wiki names for referrer-less
+  clients and hands the image an object URL. Other pages keep the plain `<img>`
+  path: they send a Referer, and the header costs a CORS preflight per tile.
+  Reports made before the sandbox case was added are widened by the service
+  worker as it serves them (`upgradeReport` in sw.js).
 - **Tiles are deliberately not cached into the file.** The OSM tile policy
   forbids bulk downloading and states plainly that offline use of
   `tile.openstreetmap.org` is not permitted; a report with baked-in tiles is a

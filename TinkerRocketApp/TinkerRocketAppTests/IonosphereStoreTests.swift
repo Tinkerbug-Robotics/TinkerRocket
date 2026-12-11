@@ -2,9 +2,9 @@ import Compression
 import XCTest
 @testable import TinkerRocketApp
 
-/// #1600 phase 5: the broadcast ionosphere a pad calibration sends — gzip as
-/// NOAA serves it, today's file then yesterday's, and the copy the phone keeps
-/// for a field with no signal. The network is a fake; the gzip is built here.
+/// #1600 phase 5: the broadcast ionosphere the phone sends its rockets — gzip
+/// as NOAA serves it, today's file then yesterday's, and the copy the phone
+/// keeps for a field with no signal. The network is a fake; the gzip is built here.
 final class IonosphereStoreTests: XCTestCase {
 
     // 2026-10-13T12:00:00Z: GPS day 17082, the file of day-of-year 286.
@@ -146,23 +146,22 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         XCTAssertNil(s.held)
         XCTAssertFalse(s.isCurrent)
 
-        let k = await s.setForPadCalibration()
+        await s.refresh()
+        let k = s.held?.klobuchar
         XCTAssertEqual(k?.raw, broadcast)
         XCTAssertEqual(k?.gpsDay, 17082)
         XCTAssertEqual(net.requests, [todayURL])
         XCTAssertEqual(s.held?.fetchedAt, now)
         XCTAssertTrue(s.isCurrent)
 
-        // The next launch holds it without a network, and a current set goes
-        // out without asking for it again.
+        // The next launch holds it without a network, and a current set is
+        // not asked for again.
         let offline = FakeNet()
         let next = store(offline, cache)
         XCTAssertEqual(next.held, s.held)
-        let again = await next.setForPadCalibration()
-        XCTAssertEqual(again, k)
-        XCTAssertEqual(offline.requests, [])
         next.refreshIfStale()
         XCTAssertFalse(next.isRefreshing, "nothing to refresh")
+        XCTAssertEqual(offline.requests, [])
     }
 
     @MainActor
@@ -170,7 +169,8 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         let (cache, _) = scratchCache()
         let net = FakeNet([yesterdayURL: Self.gzip(header, name: "brdc2850.26n")])
         let s = store(net, cache)
-        let k = await s.setForPadCalibration()
+        await s.refresh()
+        let k = s.held?.klobuchar
         XCTAssertEqual(k?.raw, broadcast)
         XCTAssertEqual(k?.gpsDay, 17081, "the file's own date, not today's")
         XCTAssertEqual(net.requests, [todayURL, yesterdayURL])
@@ -178,23 +178,23 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
     }
 
     @MainActor
-    func testBothMissingSendsTheCachedSet() async {
+    func testBothMissingKeepsTheCachedSet() async {
         let (cache, _) = scratchCache()
         XCTAssertTrue(cache.store(older()))
         let net = FakeNet()
         let s = store(net, cache)
         XCTAssertEqual(s.held, older())
-        let k = await s.setForPadCalibration()
-        XCTAssertEqual(k, older().klobuchar)
+        await s.refresh()
         XCTAssertEqual(s.held, older(), "an old set beats none")
         XCTAssertEqual(net.requests, [todayURL, yesterdayURL])
     }
 
     @MainActor
-    func testNoSetAnywhereSendsNone() async {
+    func testNoSetAnywhereHoldsNone() async {
         let (cache, _) = scratchCache()
-        let k = await store(FakeNet(), cache).setForPadCalibration()
-        XCTAssertNil(k)
+        let s = store(FakeNet(), cache)
+        await s.refresh()
+        XCTAssertNil(s.held)
     }
 
     @MainActor
@@ -203,38 +203,10 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         let net = FakeNet([todayURL: Self.gzip(headerWithoutIon),
                            yesterdayURL: Self.gzip(headerWithoutIon)])
         let s = store(net, cache)
-        let k = await s.setForPadCalibration()
-        XCTAssertNil(k)
+        await s.refresh()
         XCTAssertNil(s.held)
         XCTAssertEqual(net.requests, [todayURL, yesterdayURL])
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "nothing written")
-    }
-
-    @MainActor
-    func testASlowNetworkIsWaitedOnFiveSecondsAtMostAndTheCacheSent() async throws {
-        let (cache, _) = scratchCache()
-        cache.store(older())
-        let net = FakeNet([todayURL: Self.gzip(header)], delay: 1.0)
-        let s = store(net, cache)
-        let started = Date()
-        let k = await s.setForPadCalibration(timeout: 0.2)
-        XCTAssertEqual(k, older().klobuchar)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.9, "the calibration did not wait it out")
-        XCTAssertEqual(IonosphereStore.calibrationRefreshTimeout, 5)
-        // Not cut off: the fetch lands for the next calibration.
-        try await waitUntil { s.held?.klobuchar.gpsDay == 17082 }
-        XCTAssertEqual(net.requests, [todayURL])
-    }
-
-    @MainActor
-    func testACalibrationWaitsOnTheRefreshAlreadyRunning() async {
-        let (cache, _) = scratchCache()
-        let net = FakeNet([todayURL: Self.gzip(header)], delay: 0.2)
-        let s = store(net, cache)
-        s.refreshIfStale()   // the app's start
-        let k = await s.setForPadCalibration(timeout: 3)
-        XCTAssertEqual(k?.gpsDay, 17082)
-        XCTAssertEqual(net.requests, [todayURL], "one fetch, not two")
     }
 
     @MainActor

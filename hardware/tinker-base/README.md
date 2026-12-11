@@ -100,9 +100,13 @@ From the 2026-09-28 [design review](design-review-2026-09-28.md):
 
 `TH1` feeds the BQ21040's `TS` pin, which gates charging on temperature. It is a
 10 kΩ-at-25 °C NTC, B25/85 = 3435 K, ±1 % on both, in an 0603 chip package, on
-the component side at the far end of the board from the charger. `R53` (210 kΩ,
-`TS` to ground) is TI's TTDM-defeat resistor and is unchanged — with the same
-resistance-temperature curve the charger's temperature window does not move.
+the component side at the far end of the board from the charger. `R53` (`TS`
+to ground) is TI's TTDM-defeat resistor. The thermistor's curve did not change
+when it moved, so the charger's temperature window did not move either.
+`R53` was 210 kΩ until 2026-12-02 and is now 180 kΩ (`RC0402FR-07180KL`), the
+Beetle's value. That moves the window by about 0.2–0.5 °C (typical figures):
+the hot limit from 40.6 °C to 40.4 °C, the cold limit from +0.25 °C to
+−0.25 °C. 180 kΩ is still under the 258 kΩ TTDM limit.
 
 Until 2026-08-27 `TH1` was a two-pin 2.54 mm land for a **leaded** thermistor of
 that same curve, meant to be taped to the 18650 so `TS` read *cell* temperature.
@@ -193,9 +197,16 @@ Two things were deliberately left behind at the fork:
 
 ## Status
 
+**2026-12-11: V2 ordered, as `tinker-base-v2.0.0`.** The board file is the owner's 2026-12-11 save,
+which routes `Net-(Q1-G1)` (the protection IC's `OD` to the three FET gates) on F.Cu, the last open
+connection. `U22` is routed. Fills equal a kicad-cli refill; DRC has 0 errors, 0 unconnected and
+0 parity issues (30 warnings: silk, the `J8` library copy and the logo). `bom.csv` was regenerated from
+the V2 schematic and `FABRICATION-NOTES.md` rewritten and re-measured for V2 the same day. The
+"Not done" list below is the state before that.
+
 ### In work: in-package flash, a log flash, the USB-C, the LED resistors and the 3.3 V buck (2026-10-29/30)
 
-This is V2. The title blocks on all four sheets and on the PCB say V2. The
+This was V2 in work. The title blocks on all four sheets and on the PCB say V2. The
 PCB caught up with the schematic on 2026-10-30; see *PCB* below.
 
 - **`U3` is an ESP32-S3FH4R2**, with 4 MB flash and 2 MB PSRAM in the package.
@@ -242,7 +253,8 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
   and 1 kΩ, and these two were the only 150 Ω parts, so the BOM keeps the same
   line count. At a typical 2.0 V drop, `D6` (green, from `+3V3`) runs about
   4 mA instead of about 9 mA. `D9` (blue, from the battery through `U5`'s
-  `CHG`) runs about 2–4 mA at a 3.0 V drop instead of 5–8 mA.
+  `CHG`) runs about 2–4 mA at a 3.0 V drop instead of 5–8 mA. Since
+  2026-12-02 both are 1 kΩ (see *Beetle parts on the Base* below).
 - **`U9` is a TPS62152RGTR** (2026-10-30), the fixed 3.3 V, 1 A buck the
   Beetle and Mantis use (LCSC C2070611), in place of the TPS63020 buck-boost.
   `R13` and `R16` are gone; nothing sets the output any more.
@@ -292,6 +304,8 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
     4.3 nH (`LQW15AN4N3C00D`, the old base station's and the V9's part) to
     ground. `C7` (5.1 pF) becomes `R61`, a 0 Ω link (`RC0402JR-070RL`), with
     the same symbol uuid. `C5` stays unfitted as the antenna-side tuning slot.
+    Since 2026-12-02 `R61` is gone and the link is copper (see *Beetle parts on
+    the Base* below).
   - **Wiring:** fixing pads 1-3 are no-connect, and the ground symbol on the
     AANI's ground pins is gone. The feed net is now `Net-(U15-Feed)`, and the
     RF net-class pattern that was `Net-(C5-Pad1)` follows it.
@@ -350,8 +364,8 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
     moved next to the output column, and `C88` moved to the right of `U22`.
     - **F.Cu pours:** SW joins pins 1–3 to `L9` pad 1. `+3V3` takes in `L9`
       pad 2, the output caps, VOS and the pull-up ends of `R58` and `R59`.
-      V_SWITCH takes in PVIN, AVIN, EN, the input caps, `U22`'s outputs
-      and `R44`.
+      V_SWITCH takes in PVIN, AVIN, EN, the input caps and `U22`'s outputs
+      (and `R44` until the divider came off on 2026-12-02).
     - **Ground:** PGND, FB, AGND and DEF tie to the exposed pad on F.Cu.
       Since 2026-11-26 the pad has no via (no via in any pad on this board,
       owner's rule): two GND vias to In1 sit just outside the package
@@ -378,8 +392,9 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
       sat in `U23`'s ground pad, and one by the crystal. `C17`/`C18`'s ground
       via is back at (55.425, 151.6); without it their ground was an island.
     - **`Volt_Read`** used to run diagonally on B.Cu under the old buck. It
-      now runs straight down x = 54.2 and turns under `U22`'s top edge, which
-      frees B.Cu under the input caps.
+      then ran straight down x = 54.2 and turned under `U22`'s top edge, which
+      freed B.Cu under the input caps. The net is gone since 2026-12-02; see
+      *The `Volt_Read` divider is gone*.
   - **`J2`** is on the GCT land at (63.06, 189.0). The front face of its fab
     outline is at y = 195.33, the same as HRO's, so the case's USB slot lines
     up.
@@ -415,7 +430,8 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
     - **Post at (55.1, 176.73):** `U22` moves 0.1 mm left and `C88` moves to
       (54.7, 174.55). `U22`'s ON line goes round under the hole to a via at
       (58.3, 174.1). On B.Cu, D+ and D− come down at x = 57.0 and 57.23
-      instead of 55.27 and 55.49, and `Volt_Read` turns at y = 174.6.
+      instead of 55.27 and 55.49, and `Volt_Read` turned at y = 174.6 (gone
+      since 2026-12-02).
     - **Key peg:** `D6` moves 3.36 mm right, to (75.0, 182.05), with `R54`
       below it. At x = 74, its leads would sit under the holder's side wall
       (x = 73.45). The `3v3` label is now above `D6` at (74.03, 180.35).
@@ -469,16 +485,99 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
     over ±41 A, where the base station draws well under 1 A. 20 mΩ gives
     0.125 mA per bit over ±4.1 A. It drops 9 mV at the 450 mA charge
     current and dissipates 4 mW there, against the part's 0.4 W rating.
+- **Beetle parts on the Base (2026-12-02).** Ten parts move to values the
+  Beetle already buys, the 0 Ω link goes, and the load switch becomes the
+  Beetle's TPS22810. The BOM loses five lines. Nine leave: 22 Ω, 1 MΩ, 2 kΩ,
+  210 kΩ, 100 Ω, 330 Ω, 0 Ω, 2.2 nF and the TPS22918. Four arrive: 27 Ω,
+  180 kΩ, 1 kΩ and the TPS22810. The 100 kΩ and 10 nF lines were already on
+  this board.
+  - `R3` and `R4` (USB D+ and D−) go from 22 Ω to 27 Ω (`RC0402FR-0727RL`),
+    the Beetle's USB series value.
+  - `R44` and `R46` (the `V_SWITCH` divider to `Volt_Read`) go from 1 MΩ to
+    100 kΩ (`RC0402FR-07100KL`). The ratio stays 0.5. They draw about 21 µA
+    while the board is switched on and nothing while it is off. (Later the
+    same day both came off with `C30`; see *The `Volt_Read` divider is
+    gone*.)
+  - `R57` (the DW01A's `VM`) goes from 2 kΩ to 1 kΩ (`RC0402FR-071KL`), the
+    app-note value; the 2026-09-28 review flagged 2 kΩ.
+  - `R55` (the DW01A's `VCC`) goes from 100 Ω to 1 kΩ. That is off the app
+    note: it shifts the trip points by about 3–6 mV, and a reversed cell
+    pushes about 3.5 mA into the DW01A instead of 35 mA.
+  - `R53` goes from 210 kΩ to 180 kΩ; see *The battery thermistor is
+    board-mounted*.
+  - `R41` and `R54` (the LED resistors) go from 330 Ω to 1 kΩ. `D6` runs
+    about 1.3 mA and `D9` about 0.7–1.3 mA, a third of the 330 Ω currents.
+  - `R61`, the 0 Ω link from the Molex feed to `L4`, is gone, as the Beetle's
+    `R148` went. The schematic runs one wire through its spot, and the board
+    a 0.36 mm F.Cu track between its old pad centers. `Net-(U3-LNA_IN)`
+    merged into the feed net, which keeps the name `Net-(U15-Feed)`, so the
+    RF net-class pattern still matches.
+  - `U22` goes from the TPS22918DBVR (SOT-23-6) to the TPS22810DRVR (WSON-6,
+    2 × 2 mm, exposed pad to ground), the Beetle's `U30`. `C88` on its `CT`
+    pin goes from 2.2 nF to 10 nF (`CL05B103KB5NNNC`), the Beetle's value:
+    about 0.55–0.75 ms rise and about 0.1 A of inrush into the `V_SWITCH`
+    caps. `QOD` stays tied to `VOUT`. The symbol is the Custom library's
+    `TPS22810DRVR` as it stands, with its pins in a different order, so the
+    top left corner of *Power Switch* is redrawn. `VIN` takes its own VCC
+    symbol, because the old VCC wire would have crossed the `ON` wire now
+    that `VIN` sits above `EN/UVLO`. `C88` sits under `CT`, and the ground
+    symbol sits on the GND pin. The `ON` net is now `Net-(U22-EN/UVLO)`.
+  - **PCB: placed, not routed.** The WSON sits at the old `U22` origin,
+    (51.27, 176.12), at 90°, with pin 1 in the same corner as before.
+    Removed: the old footprint; its `VCC`, `ON` and `CT` pad stubs; and three
+    vias the exposed pad would have covered (no via in any pad on this
+    board). Two of those vias were the GND vias under the old body. The
+    third was the `Volt_Read` via at (50.34, 176.25), and its F.Cu stub went
+    with it. Still to route: `VIN`, `EN/UVLO`, `CT`, `VOUT` and `QOD` to the
+    `V_SWITCH` pour. `Volt_Read` no longer needs routing around the part;
+    the divider came off the same day (below).
+  - **Checked:** the netlist changes only at `U22`, at `R61` and in the two
+    renamed nets, and the ten other swaps change only the value and the MPN.
+    ERC goes from 400 to 394. The TPS22918's `QOD`/`VOUT` output clash and its
+    library mismatch are gone. The one new warning is the new symbol's GND
+    pin, which sits off the 50 mil grid in the library symbol (as on the
+    Beetle). DRC after a zone refill goes from 30 to 42, and every new item is
+    at `U22`: 7 unconnected items and 5 dangling track ends left for the
+    routing, plus `U22`'s pin-1 dot on top of the board's own pin-1 circle.
+    There are no new errors and no parity issues, and
+    `tools/check_board_parity.py` passes with 97 symbols.
+- **The `Volt_Read` divider is gone (2026-12-02).** `U24`, the INA230 on
+  the cell, reads the cell's voltage (its bus pin on VCC plus the shunt
+  drop) and its current, so the `V_SWITCH` divider to GPIO1 was only the
+  firmware's fallback.
+  - *Battery* sheet: `R44`, `R46` and `C30` are off, with their two GND
+    symbols, the `V_SWITCH` and `Volt_Read` labels, their wires and
+    junction, and the "1S Battery Voltage" heading.
+  - *ESP32* sheet: GPIO1 (`U3` pad 6) has a no-connect flag where the
+    `Volt_Read` label was.
+  - PCB: the three footprints are gone, and so is all `Volt_Read` copper:
+    14 tracks and the via at (57.38, 151.25). `R44`'s `V_SWITCH` stub went
+    with them. `U3` pad 6 is on its own unconnected net.
+  - Firmware: PR #1902 (merged 2026-12-03, 4afdc5e5) sets
+    `BATT_VSENSE_GPIO` to −1 for board 5. The cases the divider covered
+    now report no voltage: the INA230 absent or misconfigured at boot, a
+    failed read, and the ~2.25 s before its first averaging window
+    completes.
+  - The board goes from 89 to 86 parts. The 100 kΩ and 100 nF lines stay,
+    at 2 and 13 on this board.
+  - **Checked:** the netlist changes only in the three parts and `U3`
+    pad 6. ERC goes from 394 to 382, and every item gone is a warning
+    (off-grid wire ends and two GND library mismatches). DRC after a zone
+    refill goes from 41 to 37, with no parity issues. The `VCC`
+    unconnected item at `U22` is the same pending `VIN` route.
+    `tools/check_board_parity.py` passes with 94 symbols.
 - **Not done:**
+  - PCB: route `U22` (the TPS22810 from 2026-12-02).
   - `FABRICATION-NOTES.md` item 3 and its *Why* paragraph: `U3`'s thermal
     pad has no vias since 2026-11-26. This board takes no via in any pad
     (owner), so the nine V1 thermal-pad vias are gone and item 3 needs its
     V2 rewrite.
   - PCB: the gerbers and the position file are not re-plotted. That waits for
     a V2 order.
-  - Firmware: SPIFFS mounted on the external NOR (`U23`) over SPI3. The V2
-    board header (board 5: the 4 MB partition table, and the INA230 at 0x40
-    with a 20 mΩ shunt on GPIO12/GPIO10) is PR #1825, not yet merged.
+  - Firmware: not run on hardware. The V2 board header (board 5: the 4 MB
+    partition table, and the INA230 at 0x40 with a 20 mΩ shunt on
+    GPIO12/GPIO10) is merged (PR #1825), and so is logging to the external
+    NOR `U23` (PR #1828).
   - `bom.csv` and `FABRICATION-NOTES.md`, which still describe V1.
 
 ### V1

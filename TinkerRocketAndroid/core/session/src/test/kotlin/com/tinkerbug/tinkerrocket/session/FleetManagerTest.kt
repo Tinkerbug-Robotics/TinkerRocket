@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -315,6 +316,33 @@ class FleetManagerTest {
         assertEquals(2, h.transports.calls.size, "No reconnects after disconnectAll")
     }
 
+    /**
+     * #1676 item 9: the units bar's Add, with a base station on the
+     * dashboard. Its scan lists the base station too (still advertising, as
+     * the demo board does), and a pick connects the second board beside it.
+     * The dashboard stays on the base station, and the pick ends the scan.
+     */
+    @Test
+    fun add_whileConnected_connectsASecondBoard_andKeepsTheDashboardOnTheFirst() = runTest {
+        val h = fleetHarness()
+        discoverAndConnect(h, "bs:01", "TR-B-Ground")
+
+        h.fleet.scan(userInitiated = true)
+        runCurrent()
+        h.scanner.emissions.emit(BleAdvertisement("bs:01", "TR-B-Ground", rssi = -40))
+        h.scanner.emissions.emit(BleAdvertisement("aa:02", "TR-R-Atlas", rssi = -55))
+        runCurrent()
+        assertEquals(listOf("bs:01", "aa:02"), h.fleet.discoveredDevices.value.map { it.deviceId })
+        assertTrue(h.fleet.userInitiatedScan.value)
+
+        h.fleet.connect("aa:02")
+        runCurrent()
+        assertEquals(setOf("bs:01", "aa:02"), h.fleet.devices.value.keys)
+        assertEquals("bs:01", h.fleet.activeDeviceId.value, "the dashboard stays on the board it showed")
+        assertFalse(h.fleet.isScanning.value)
+        assertFalse(h.fleet.userInitiatedScan.value)
+    }
+
     @Test
     fun activeDevice_fallsToNextOnDisconnect() = runTest {
         val h = fleetHarness()
@@ -362,10 +390,11 @@ class FleetManagerTest {
         runCurrent()
         assertEquals(2, h.fleet.focusFor("bs:01"))
         assertEquals(pushesBefore, transport.writes.size, "recordFocus never writes cmd 45")
-        // …and it is what a reconnect seeds from.
+        // …and it is what the next connect seeds from (the user's own: a drop
+        // no longer reconnects).
         transport.dropUnexpectedly()
         runCurrent()
-        advanceTimeBy(1_000)
+        h.fleet.connect("bs:01")
         runCurrent()
         assertEquals(2, h.sessions.created.last().seededFocus)
         // #1041: the fleet's resolved type rides along into the session seed.
@@ -391,10 +420,11 @@ class FleetManagerTest {
         h.fleet.setFocus("bs:01", rocketId = 3)
         runCurrent()
 
-        // Unexpected drop → ladder reconnects 1 s later on a NEW transport.
+        // Unexpected drop, then the user connects again on a NEW transport
+        // (a drop no longer reconnects on its own).
         h.transports.lastFor("bs:01").dropUnexpectedly()
         runCurrent()
-        advanceTimeBy(1_000)
+        h.fleet.connect("bs:01")
         runCurrent()
 
         val dev = assertNotNull(h.fleet.devices.value["bs:01"])
@@ -445,7 +475,9 @@ class FleetManagerTest {
     fun cancelAllReconnects_stopsALadderNothingElseCouldReach() = runTest {
         val h = fleetHarness()
         discoverAndConnect(h, "aa:01", "TR-R-Atlas")
-        h.transports.failAllConnects = true          // keep the ladder running
+        // The only reconnect left: a firmware update's reboot.
+        h.rebootExpected += "aa:01"
+        h.transports.failAllConnects = true          // keep the reconnect running
         h.transports.lastFor("aa:01").dropUnexpectedly()
         runCurrent()
         advanceTimeBy(1_500)
@@ -465,30 +497,6 @@ class FleetManagerTest {
         advanceTimeBy(60_000)
         runCurrent()
         assertEquals(settled, h.transports.calls.size, "a cancelled ladder makes no more attempts")
-    }
-
-    // ------------------------------------------------ resume vs ladder (#1064)
-
-    @Test
-    fun resumeLastSession_yieldsToARunningReconnectLadder() = runTest {
-        val h = fleetHarness()
-        discoverAndConnect(h, "aa:01", "TR-R-Atlas")
-        h.lastSession.saveLastConnected("aa:01", "TR-R-Atlas")
-        val connectsBefore = h.transports.calls.size
-        // An unexpected drop starts the ladder; _devices is empty for its whole
-        // run, so resumeLastSession's "already connected" guard does not apply.
-        h.transports.lastFor("aa:01").dropUnexpectedly()
-        runCurrent()
-        assertTrue(h.fleet.devices.value.isEmpty())
-        // A configuration change re-runs MainActivity.onCreate → resume.
-        h.fleet.resumeLastSession()
-        runCurrent()
-        assertEquals(connectsBefore, h.transports.calls.size, "the resume did not start a second connect")
-        // The ladder still gets its device back.
-        advanceTimeBy(1_000)
-        runCurrent()
-        assertEquals(1, h.fleet.devices.value.size)
-        assertEquals(2, assertNotNull(h.fleet.devices.value["aa:01"]).generation)
     }
 
     @Test
@@ -680,6 +688,55 @@ class FleetManagerTest {
         )
     }
 
+    // ------------------------------------------------- flown latch (#1676)
+
+    private fun frame(
+        state: String,
+        fs: Int = 0,
+        ds: TelemetryData.DataStatus = TelemetryData.DataStatus.LIVE,
+    ) = TelemetryData(state = state, flightStatusBits = fs, dataStatus = ds)
+
+    @Test
+    fun flownLatch_setByALiveInflightLandedOrLaunchFrame() = runTest {
+        // iOS testFlownLatch_setOnLiveInflightLandedOrLaunchFlag.
+        val h = fleetHarness()
+        val k = { rid: Int -> RocketKey(7, rid) }
+        h.fleet.noteFlightProgress(frame("READY"), k(1))
+        h.fleet.noteFlightProgress(frame("PRELAUNCH"), k(1))
+        assertTrue(h.fleet.flownRockets.value.isEmpty())
+        h.fleet.noteFlightProgress(frame("INFLIGHT"), k(1))
+        h.fleet.noteFlightProgress(frame("LANDED"), k(2))
+        h.fleet.noteFlightProgress(frame("PRELAUNCH", fs = 0x01), k(3))   // launch flag
+        assertEquals(setOf(k(1), k(2), k(3)), h.fleet.flownRockets.value)
+        // A latch: the rocket reset to READY after recovery still flew.
+        h.fleet.noteFlightProgress(frame("READY"), k(1))
+        assertTrue(h.fleet.isFlown(k(1)))
+        assertFalse(h.fleet.isFlown(RocketKey(8, 1)), "rocket IDs are per network")
+    }
+
+    @Test
+    fun flownLatch_ignoresStaleRepushesAndSimulatedFlights() = runTest {
+        // iOS testFlownLatch_ignoresStaleFramesAndSimulatedFlights.
+        val h = fleetHarness()
+        val key = RocketKey(7, 1)
+        h.fleet.noteFlightProgress(frame("INFLIGHT", ds = TelemetryData.DataStatus.STALE), key)
+        h.fleet.noteFlightProgress(frame("INFLIGHT", fs = 0x101), key)   // sim bit + launch
+        h.fleet.noteFlightProgress(frame("LANDED", fs = 0x108), key)
+        assertTrue(h.fleet.flownRockets.value.isEmpty())
+    }
+
+    @Test
+    fun noteRocketFrame_latchesTheFlightAndCachesTheFix() = runTest {
+        val h = fleetHarness()
+        val key = RocketKey(7, 1)
+        val fix = h.fleet.noteRocketFrame(
+            TelemetryData(state = "INFLIGHT", latitude = 33.7, longitude = -118.4, numSats = 8),
+            key,
+        )
+        assertEquals(33.7, assertNotNull(fix).latitude, 1e-9)
+        assertTrue(h.fleet.isFlown(key))
+    }
+
     @Test
     fun scannerRecoversOnASubsequentScan_afterAFailure() = runTest {
         val h = fleetHarness()
@@ -693,84 +750,5 @@ class FleetManagerTest {
         h.fleet.scan(userInitiated = true)
         runCurrent()
         assertTrue(h.fleet.isScanning.value, "a later scan should start normally")
-    }
-
-    // ── #633 cold-start resume ───────────────────────────────────────────
-
-    @Test
-    fun connectRecordsTheResumeHint_andUserDisconnectClearsIt() = runTest {
-        val h = fleetHarness()
-        discoverAndConnect(h, "aa:01", "TR-R-Rocket")
-        assertEquals("aa:01", h.lastSession.loadLastConnected()?.deviceId)
-
-        // Walking away is the one case we must NOT resume from.
-        h.fleet.disconnect("aa:01")
-        runCurrent()
-        assertNull(h.lastSession.loadLastConnected(), "user disconnect must clear the hint")
-    }
-
-    @Test
-    fun unexpectedDropKeepsTheHint_soARestartCanResume() = runTest {
-        val h = fleetHarness()
-        discoverAndConnect(h, "aa:01", "TR-R-Rocket")
-        // Not user-initiated: a crash/OEM kill/reboot looks like this.
-        h.transports.lastFor("aa:01").dropUnexpectedly()
-        runCurrent()
-        assertEquals(
-            "aa:01",
-            h.lastSession.loadLastConnected()?.deviceId,
-            "an unexpected drop must leave the hint for a cold start",
-        )
-    }
-
-    @Test
-    fun resumeLastSession_scansThenConnectsOnceSighted() = runTest {
-        val h = fleetHarness()
-        h.lastSession.saveLastConnected("aa:01", "TR-R-Rocket")
-
-        h.fleet.resumeLastSession()
-        runCurrent()
-        // Scanning, and NOT user-initiated — a resume must not pop a modal (#394).
-        assertTrue(h.fleet.isScanning.value, "resume should start a scan")
-        assertFalse(h.fleet.userInitiatedScan.value, "resume scan must be silent")
-        assertTrue(h.fleet.devices.value.isEmpty(), "must not connect before a sighting")
-
-        // Only a real advertisement unlocks the connect — never blind from a MAC.
-        h.scanner.emissions.emit(BleAdvertisement("aa:01", "TR-R-Rocket", rssi = -40))
-        advanceTimeBy(500); runCurrent()
-        assertTrue(h.fleet.devices.value.containsKey("aa:01"), "should have reconnected")
-    }
-
-    @Test
-    fun resumeLastSession_givesUpBoundedWhenTheDeviceIsAbsent() = runTest {
-        val h = fleetHarness()
-        h.lastSession.saveLastConnected("aa:01", "TR-R-Rocket")
-        h.fleet.resumeLastSession()
-        runCurrent()
-
-        // Never sighted: bounded wait, unlike the mid-flight endgame.
-        advanceTimeBy(FleetManager.RESUME_SIGHTING_TIMEOUT_MS + 1_000)
-        runCurrent()
-        assertTrue(h.fleet.devices.value.isEmpty())
-        assertTrue(
-            h.fleet.statusMessage.value.contains("not found", ignoreCase = true),
-            "should say so plainly, was '${h.fleet.statusMessage.value}'",
-        )
-    }
-
-    @Test
-    fun resumeLastSession_isANoOpWithNoHintOrWhenAlreadyConnected() = runTest {
-        val h = fleetHarness()
-        // No hint at all.
-        h.fleet.resumeLastSession()
-        runCurrent()
-        assertFalse(h.fleet.isScanning.value, "nothing to resume — must not scan")
-
-        // Already connected: a hint exists but there's nothing to do.
-        discoverAndConnect(h, "aa:01", "TR-R-Rocket")
-        val before = h.fleet.statusMessage.value
-        h.fleet.resumeLastSession()
-        runCurrent()
-        assertEquals(before, h.fleet.statusMessage.value, "should not disturb a live session")
     }
 }

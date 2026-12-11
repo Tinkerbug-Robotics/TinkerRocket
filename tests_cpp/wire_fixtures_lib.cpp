@@ -1037,15 +1037,42 @@ void buildCommands(Builder& b) {
     b.add("commands", "cmd33_camera_1.bin", cmd(33, bytesOf(CameraConfigData{2})),
           Json().u("cmd", 33).u("camera_type", 2).done(), "CameraConfigData (2 = RunCam)");
 
-    b.add("commands", "cmd34_pyro_24.bin", cmd(34, bytesOf(canonicalPyro())),
-          Json().u("cmd", 34)
-              .raw("channels",
-                   "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5},"
-                   "{\"enabled\": 1, \"mode\": 1, \"value\": 150},"
-                   "{\"enabled\": 0, \"mode\": 0, \"value\": 0},"
-                   "{\"enabled\": 1, \"mode\": 0, \"value\": 8.75}]")
-              .done(),
-          "PyroConfigData: 4 x {en u8, mode u8, value f32}");
+    {
+        // Staging / air start: ch3 after burnout, ch4 after launch, each with
+        // its tilt when it fires (tail at 24) and the rest of its limits (tail
+        // at 28: since-launch tilt, min height, min climb, delay until); ch1/ch2
+        // the usual drogue and main, carrying the apps' defaults.  ch3 waits
+        // for a 10 deg predicted tilt up to 10 s after burnout; ch4 has delay
+        // until off.
+        PyroConfigFrame f{};
+        f.config = canonicalPyro();
+        f.config.ch3_enabled = 1; f.config.ch3_trigger_mode = PYRO_TRIGGER_TIME_AFTER_BURNOUT;
+        f.config.ch3_trigger_value = 1.25f;
+        f.config.ch4_enabled = 1; f.config.ch4_trigger_mode = PYRO_TRIGGER_TIME_AFTER_LAUNCH;
+        f.config.ch4_trigger_value = 0.75f;
+        f.ascent.max_tilt_deg[0] = 20; f.ascent.max_tilt_deg[1] = 20;
+        f.ascent.max_tilt_deg[2] = 25; f.ascent.max_tilt_deg[3] = 15;
+        f.limits.max_tilt_ever_deg[0] = 60; f.limits.max_tilt_ever_deg[1] = 60;
+        f.limits.max_tilt_ever_deg[2] = 60; f.limits.max_tilt_ever_deg[3] = 45;
+        f.limits.min_height_m[0] = 15.0f; f.limits.min_height_m[1] = 15.0f;
+        f.limits.min_height_m[2] = 152.4f; f.limits.min_height_m[3] = 30.5f;
+        f.limits.min_climb_mps[0] = 15.0f; f.limits.min_climb_mps[1] = 15.0f;
+        f.limits.min_climb_mps[2] = 45.72f; f.limits.min_climb_mps[3] = 20.0f;
+        f.limits.until_tilt_deg[2] = 10; f.limits.until_max_ms[2] = 10000;
+        b.add("commands", "cmd34_pyro_76.bin", cmd(34, bytesOf(f)),
+              Json().u("cmd", 34)
+                  .raw("channels",
+                       "[{\"enabled\": 1, \"mode\": 0, \"value\": 2.5, \"max_tilt_deg\": 20, \"max_tilt_ever_deg\": 60, \"min_height_m\": 15.0, \"min_climb_mps\": 15.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0},"
+                       "{\"enabled\": 1, \"mode\": 1, \"value\": 150, \"max_tilt_deg\": 20, \"max_tilt_ever_deg\": 60, \"min_height_m\": 15.0, \"min_climb_mps\": 15.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0},"
+                       "{\"enabled\": 1, \"mode\": 3, \"value\": 1.25, \"max_tilt_deg\": 25, \"max_tilt_ever_deg\": 60, \"min_height_m\": 152.4, \"min_climb_mps\": 45.72, \"until_tilt_deg\": 10, \"until_max_ms\": 10000},"
+                       "{\"enabled\": 1, \"mode\": 2, \"value\": 0.75, \"max_tilt_deg\": 15, \"max_tilt_ever_deg\": 45, \"min_height_m\": 30.5, \"min_climb_mps\": 20.0, \"until_tilt_deg\": 0, \"until_max_ms\": 0}]")
+                  .done(),
+              "PyroConfigFrame: PyroConfigData 4 x {en u8, mode u8, value f32} (24 B, a prefix) + "
+              "4 x u8 tilt when it fires (deg) at 24 + PyroAscentLimitsData at 28: 4 x u8 since-launch "
+              "tilt (deg), 4 x f32 min height (m), 4 x f32 min climb (m/s), 0 = not given; then delay "
+              "until at 64: 4 x u8 predicted tilt (deg, 0 = off), 4 x u16 LE max delay (ms); "
+              "modes 2/3 = after launch/burnout (staging, air start)");
+    }
 
     b.add("commands", "cmd40_setname.bin", cmd(40, strBytes("RollyPolly III")),
           Json().u("cmd", 40).str("name", "RollyPolly III").u("payload_len", 14).done(),
@@ -1380,12 +1407,13 @@ void buildCsvFlight(Builder& b) {
 // position, a fast frame that must not blank the battery, an unknown-RSSI
 // sentinel, a sequence gap, and an event record interleaved with telemetry.
 //
-// LoRa v6: written twice. bs_tiny.bin is today's (the slow frames 23 B, their
-// status byte carrying the gnss-sdr-dev board's IMU aiding, 1); bs_tiny_v5.bin
-// is the same log as a v5 rocket sent it (every frame's version 5, the slow
-// frames 22 B: no status), which a reader must still read, as the base station
-// does. Both render the same CSV (bs_tiny.expected.csv): the CSV has no column
-// for the status.
+// Written twice. bs_tiny.bin is today's, LoRa v7 (the slow frames 24 B: their
+// status byte carrying the gnss-sdr-dev board's IMU aiding, 1, and the LoRa
+// region, 1 = United States); bs_tiny_v5.bin is the same log as a v5 rocket
+// sent it (every frame's version 5, the slow frames 22 B: no status, no
+// region), which a reader must still read, as the base station does. Both
+// render the same CSV (bs_tiny.expected.csv): the CSV has no column for the
+// status or the region.
 std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     std::vector<uint8_t> stream;
     const uint8_t magic[8] = {'T', 'R', 'B', 'S', 'L', 'O', 'G',
@@ -1426,6 +1454,7 @@ std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     si.imu_orient_mode = 1;
     si.gnss_imu = 1;                // v6: the board's IMU aiding (SH_OK)
     si.mount = 2;                   // #1755: AUTO, not confirmed lately (SH_DEGRADED): status 0x09
+    si.region = 1;                  // v7: the LoRa region, United States
 
     uint32_t frames = 0;
     // seq 3 is skipped on purpose so a reader has a gap to compute.
@@ -1484,19 +1513,22 @@ void buildBsLogGolden(Builder& b) {
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW).u("gnss_imu", 1).u("mount", 2)
+              .u("region", 1)
               .done(),
           "base-station binary log built with the real packers; the CSV golden "
           "generated from it lives in tests_cpp/fixtures/csv_golden/ (app "
           "output, not emitter output); slow-frame status 0x09: GNSS IMU 1 "
-          "(bits 0-1), mounting 2 (bits 2-3, #1755)");
+          "(bits 0-1), mounting 2 (bits 2-3, #1755); v7 slow frames, 24 B, "
+          "region 1 (United States) in the last byte");
     b.add("csv", "bs_tiny_v5.bin", bsLogGoldenStream(true),
           Json().u("rx_records", 12).u("event_records", 1)
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION_V5)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW_V5).u("gnss_imu", 0).u("mount", 0)
+              .u("region", 0)
               .done(),
           "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames "
-          "with no status byte); a v6 reader must render the same CSV, "
+          "with no status byte); a v7 reader must render the same CSV, "
           "bs_tiny.expected.csv");
 }
 

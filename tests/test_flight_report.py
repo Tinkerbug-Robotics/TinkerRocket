@@ -28,11 +28,11 @@ if str(REPO_ROOT / "Data_Analysis") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "Data_Analysis"))
 
 # Sections that must not appear. Most of the second report's modules were
-# deleted outright; these two remain on disk and must stay out of the report —
-# guidance because no real flight carries a guidance frame, sensor_charts
-# because overview now draws those series itself.
+# deleted outright; this one remains on disk and must stay out of the report,
+# because overview now draws those series itself. Guidance used to be listed
+# here too; it is a flight section now, shown only on a guidance flight (see
+# test_guidance_stays_out_of_a_flight_flown_without_it).
 DETAILED_SECTIONS = [
-    'id="guidance"',
     'id="sensor_charts"',
 ]
 
@@ -253,17 +253,20 @@ def test_osm_layer_survives_a_referrerless_page(report_html: Path) -> None:
     """A report opened from disk must not paint OSM's "Access blocked" tile.
 
     tile.openstreetmap.org answers a browser request that carries no Referer
-    with a notice tile under HTTP 200, which errorTileUrl cannot catch, and a
-    file:// page never sends one. The template's answer is a tile layer that
-    fetches with the X-Requested-With header OSM documents for referrer-less
-    clients, used only when the page has no http(s) origin. Guard both halves:
-    the header, and the gate that keeps served pages on the plain <img> path,
-    where a Referer goes out and no per-tile preflight is spent.
+    with a notice tile under HTTP 200, which errorTileUrl cannot catch. A
+    file:// page never sends one, and neither does a page with an opaque
+    origin: the web tool serves public reports under a CSP sandbox, so a
+    public report in a tab or a frame sends none either. The template's answer
+    is a tile layer that fetches with the X-Requested-With header OSM documents
+    for referrer-less clients, used only on such pages. Guard both halves: the
+    header, and the gate that keeps other pages on the plain <img> path, where
+    a Referer goes out and no per-tile preflight is spent.
     """
     html = report_html.read_text(encoding="utf-8")
     assert 'class="map-spec"' in html, "fixture report carries no ground-track map"
     assert '"X-Requested-With": "XMLHttpRequest"' in html, "OSM layer lost its header fetch"
     assert "!/^https?:$/.test(location.protocol)" in html, "referrer-less gate is gone"
+    assert 'self.origin === "null"' in html, "sandboxed (opaque-origin) pages lost the header fetch"
     assert "new HeaderTileLayer(OSM_URL, osmOptions)" in html
     assert "L.tileLayer(OSM_URL, osmOptions)" in html, "served pages must keep the <img> path"
 
@@ -1298,6 +1301,173 @@ def test_imu_rate_reads_in_the_apps_words() -> None:
     assert rate(960, False) == "1k (960 Hz)"
 
 
+# ---------------------------------------------------------------------------
+# Staging and air start
+#
+# Pyro trigger modes 2 (seconds after launch) and 3 (seconds after the first
+# burnout) fire a motor igniter or a separation charge on the way up, never
+# after apogee. The report used to take the first pyro fire as the ejection, and
+# the first jolt after burnout as the charge, so a staged flight's separation or
+# sustainer lighting would have been its ejection. No log small enough for the
+# repo flew one, so these set a channel's mode in the sample flight's own
+# settings frames, fire it, and draw the jolt or the burn into its IMU.
+# ---------------------------------------------------------------------------
+
+
+def _set_pyro(flight, ch: int, mode: int, value: float) -> None:
+    """Enable pyro `ch` in every settings frame the log carries, at `mode` and `value`."""
+    import struct
+
+    frames = flight.config["flight_settings_frames"]
+    at = 76 + (ch - 1) * 6
+    for i, raw in enumerate(frames):
+        frames[i] = raw[:at] + struct.pack("<BBf", 1, mode, value) + raw[at + 6:]
+
+
+def _push(flight, lo: float, hi: float, x_g: float) -> None:
+    """Body X reads `x_g` from `lo` to `hi` s, the other axes 0, on both parts."""
+    g = 9.80665
+    for r in flight.records["ISM6HG256"]:
+        s = (r["time_us"] - flight.t0_us) / 1e6
+        if lo <= s <= hi:
+            r["low_acc_x"] = r["high_acc_x"] = x_g * g
+            r["low_acc_y"] = r["high_acc_y"] = r["low_acc_z"] = r["high_acc_z"] = 0.0
+
+
+def _staged(fire_after_burnout: float = 0.5):
+    """The sample flight with pyro 3 set for staging and fired as set: its fired
+    bit rises the 0.2 s pulse after the fire. Returns (flight, before, fired)."""
+    from flight_report import events
+    from flight_report.flight import Flight
+
+    whole = Flight.from_bin(SAMPLE_BIN)
+    whole.load()
+    before = events.measured(whole)
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    _set_pyro(flight, 3, 3, fire_after_burnout)
+    fired = _fire(flight, 3, before["burnout"] + fire_after_burnout + 0.2) - 0.2
+    return flight, before, fired
+
+
+def test_a_separation_charge_is_not_the_ejection() -> None:
+    """Pyro 3 set for staging separates the stages 0.5 s after burnout: a 25 g shock.
+
+    The ejection stays with the sample flight's motor ejection, its coast time
+    and hint with it. The card shows the staging fire where it fired, the
+    deployment section says what it was set for, and nothing warns. The same fire
+    on a channel set for recovery is still taken as the ejection: the mode is
+    what makes the difference.
+    """
+    from flight_report import events
+    from flight_report.flight import Flight
+    from flight_report.modules import deployment
+    from flight_report.summary import compute_summary
+
+    flight, before, fired = _staged()
+    _push(flight, fired + 0.010, fired + 0.020, -25.0)
+
+    ev = events.measured(flight)
+    assert ev["ejection"] == before["ejection"], "the separation was taken for the ejection"
+    assert ev["burnout"] == before["burnout"]
+    assert events.ejection_channel(flight) is None
+    assert events.ascent_modes(flight) == {3: 3}
+    (a,) = events.ascent_events(flight)
+    assert a["kind"] == "staging" and a["fired"] == pytest.approx(fired)
+    assert a["lit"] is None and a["out"] is None
+    assert events.phase_at(flight, fired + 0.015) == "at staging"
+
+    cells = {c["label"]: c for c in compute_summary(flight)}
+    assert cells["Staging"]["q"].value == pytest.approx(fired - ev["launch"])
+    assert cells["Staging"]["hint"] == "pyro 3 firing, set for 0.50 s after burnout · no thrust after it"
+    assert cells["Coast time"]["q"].value == pytest.approx(before["ejection"] - before["burnout"])
+    assert cells["Coast time"]["hint"] == "burnout to ejection, found in the accelerometer"
+    assert cells["Burn time"]["hint"] == "first motion to thrust ending"
+
+    result = deployment.analyze(flight)
+    assert result.metrics["Pyro 3"] == f"fired at {fired:.2f} s (staging, set for 0.50 s after burnout)"
+    assert not [w for w in result.warnings if "Pyro 3" in w]
+
+    # The same fire and shock, on a channel set for recovery: the ejection.
+    recovery = Flight.from_bin(SAMPLE_BIN)
+    recovery.load()
+    _fire(recovery, 3, before["burnout"] + 0.7)
+    _push(recovery, fired + 0.010, fired + 0.020, -25.0)
+    assert events.measured(recovery)["ejection"] == pytest.approx(fired)
+    assert events.ejection_channel(recovery) == 3
+
+
+def test_a_sustainer_lighting_is_not_the_ejection_and_the_coast_starts_at_its_burnout() -> None:
+    """Pyro 3 lights a sustainer 0.5 s after burnout: a 12 g kick and 2 s at 3 g.
+
+    The kick clears both of the charge search's bars, so the search starts
+    once the sustainer has burned out. The ejection stays with the motor
+    ejection; the coast is counted from the sustainer's burnout, and the card
+    says so. The burn reads "under thrust" and its end "at burnout".
+    """
+    from flight_report import events
+    from flight_report.summary import compute_summary
+
+    flight, before, fired = _staged()
+    lit, out = fired + 0.30, fired + 2.30
+    _push(flight, lit, out, 3.0)
+    _push(flight, lit, lit + 0.010, 12.0)
+
+    ev = events.measured(flight)
+    assert ev["ejection"] == before["ejection"], "the sustainer lighting was taken for the ejection"
+    assert ev["burnout"] == before["burnout"], "the first motor's burnout is still the burnout"
+    (a,) = events.ascent_events(flight)
+    assert a["lit"] == pytest.approx(lit, abs=0.003)
+    assert a["out"] == pytest.approx(out, abs=0.003)
+
+    assert events.phase_at(flight, fired + 0.1) == "at staging"
+    assert events.phase_at(flight, fired + 1.5) == "under thrust"
+    assert events.phase_at(flight, a["out"] + 0.01) == "at burnout"
+    assert events.phase_at(flight, a["out"] + 1.0) == "in coast"
+
+    cells = {c["label"]: c for c in compute_summary(flight)}
+    assert cells["Burn time"]["hint"] == "first motion to the first motor's burnout"
+    assert cells["Staging"]["hint"] == (f"pyro 3 firing, set for 0.50 s after burnout · "
+                                        f"thrust after it until {a['out'] - ev['launch']:.2f} s")
+    assert cells["Coast time"]["q"].value == pytest.approx(before["ejection"] - a["out"])
+    assert cells["Coast time"]["hint"] == "last burnout to ejection, found in the accelerometer"
+
+
+def test_an_air_start_the_flight_computer_held_is_a_warning_not_a_time() -> None:
+    """Pyro 4 set for an air start 1 s after launch, which never fired.
+
+    The flight computer holds one when a lockout trips (tilt, height, climb,
+    apogee, a resumed flight). With no trace record it names them all. No cell on the card, since it has no time; the
+    deployment section says what it was set for and warns, naming the
+    lockouts, as it warns for a deployment that did not fire.
+    """
+    from flight_report import events
+    from flight_report.flight import Flight
+    from flight_report.modules import deployment
+    from flight_report.summary import compute_summary
+
+    whole = Flight.from_bin(SAMPLE_BIN)
+    whole.load()
+    before = events.measured(whole)
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    _set_pyro(flight, 4, 2, 1.0)
+
+    assert events.measured(flight) == before
+    (a,) = events.ascent_events(flight)
+    assert a["kind"] == "air start" and a["fired"] is None
+    assert not [c for c in compute_summary(flight) if c["label"].startswith("Air start")]
+
+    result = deployment.analyze(flight)
+    assert result.metrics["Pyro 4"] == ("enabled but did not fire "
+                                        "(air start, set for 1.00 s after launch; NO continuity)")
+    (warning,) = [w for w in result.warnings if w.startswith("Pyro 4")]
+    # No trace record in this log, so it names every hold; the floors are the user's, so no number.
+    assert "tilt limit" in warning and "min height or climb rate" in warning and "not connected" in warning
+
+
 def test_flight_settings_frame_decodes_every_version() -> None:
     """The decoder reads what a frame's length covers and nothing more.
 
@@ -1410,6 +1580,12 @@ CATALOG_EMPTY_ON_EVERY_FIXTURE = {
     "FcStatus.fc_raw_votes_withheld",
     # #1409: the V10's hold-up cap voltage, FcStatusData v2 — the same frame.
     "FcStatus.scap_v",
+    # #1800: the FC's own log losses, FcStatusData v3 — the same frame.
+    "FcStatus.i2s_drops", "FcStatus.i2s_send_fails", "FcStatus.gnss_frame_drops", "FcStatus.raw_rec_drops",
+    # The gnss-sdr-dev board's IMU aiding and, v4, why not — the same frame.
+    "FcStatus.gnss_imu", "FcStatus.gnss_imu_why",
+    # #1755: an AUTO mounting's pad confirmation — the same frame's flags.
+    "FcStatus.mount",
 }
 
 
@@ -2148,3 +2324,159 @@ def test_a_fixed_rate_or_no_deployment_is_one_part(monkeypatch) -> None:
     flight.records["NonSensor"] = [{**r, "deployed": False} for r in flight.records["NonSensor"]]
     parts, switch, _plan = sample_rates.imu_parts(flight, t)
     assert len(parts) == 1 and switch is None and "no deployment flag" in parts[0]["label"]
+
+
+# ── Guidance ──────────────────────────────────────────────────────────────────
+# No committed log flew guidance, so these put guidance frames into the sample
+# flight, which did not: its attitude, position and events are real, and the
+# frames say when guidance steered and why it stopped.
+
+def _guided_flight(steer: tuple[float, float] | None = (0.5, 2.5),
+                   before: str = "fins_held", after: str = "too_slow",
+                   saturated: float = 0.3):
+    """The sample flight with guidance frames from launch on.
+
+    Status frames at 10 Hz flagged `before` until `steer` starts, steering
+    frames at 250 Hz through it — the pitch command past the 15° limit for the
+    first `saturated` share — then status frames flagged `after` to launch +6 s.
+    `steer=None` never steers: every status frame carries `after`.
+    """
+    import numpy as np
+
+    from flight_report.events import markers
+    from flight_report.flight import Flight
+    from plot_flight_data_mini import GUID_FLAG_REASONS
+
+    flight = Flight.from_bin(SAMPLE_BIN)
+    launch, t0 = markers(flight)["launch"], flight.t0_us
+    assert launch is not None
+
+    def frame(t: float, active: bool, flag: str | None = None, **cmd) -> dict:
+        f = {"time_us": int(t0 + (launch + t) * 1e6), "active": active, "burnout": False,
+             "accel_cmd_n": 0.0, "accel_cmd_e": 0.0, "lateral_offset": 0.0,
+             "los_angle": 0.0, "closing_vel": 0.0, "pitch_fin_cmd": 0.0, "yaw_fin_cmd": 0.0}
+        f.update({k: k == flag for k in GUID_FLAG_REASONS})
+        f.update(cmd)
+        return f
+
+    on, off = steer if steer else (6.0, 6.0)
+    frames = [frame(t, False, before if steer else after) for t in np.arange(0.0, on, 0.1)]
+    if steer:
+        ts = np.arange(on, off + 1e-9, 1 / 250)
+        n_sat = int(round(saturated * ts.size))
+        frames += [frame(t, True, pitch_fin_cmd=20.0 if i < n_sat else 5.0,
+                         accel_cmd_e=2.0 * np.sin(2 * np.pi * 0.5 * t))
+                   for i, t in enumerate(ts)]
+        frames += [frame(t, False, after) for t in np.arange(off + 0.05, 6.0, 0.1)]
+    flight.records["Guidance"] = frames
+    return flight, launch
+
+
+def _rows(result) -> dict[str, dict[str, str]]:
+    return {g["name"]: {k: str(v) for k, v in g["rows"]} for g in result.groups}
+
+
+def test_guidance_stays_out_of_a_flight_flown_without_it(report_html: Path) -> None:
+    """Neither enabled nor logged: no section, not a "not a guidance flight" line."""
+    from flight_report.flight import Flight
+    from flight_report.modules import guidance
+
+    result = guidance.analyze(Flight.from_bin(SAMPLE_BIN))
+    assert not (result.charts or result.metrics or result.groups or result.warnings
+                or result.note or result.error)
+    assert 'id="guidance"' not in report_html.read_text(encoding="utf-8")
+
+
+def test_guidance_reads_its_window_and_stop_reason_from_the_log() -> None:
+    from flight_report.modules import guidance
+
+    flight, _ = _guided_flight()
+    result = guidance.analyze(flight)
+    assert result.error is None
+    rows = _rows(result)
+    steering = rows["Steering"]
+    assert steering["Engaged"].startswith("T+0.50 s")
+    assert steering["Stopped"].startswith("T+2.50 s")
+    assert steering["Steered for"] == "2.00 s"
+    assert steering["Waiting on"] == "fins held neutral (roll delay or speed gate)", \
+        "ejection cannot be what holds the fins before guidance first engages"
+    assert steering["Stopped by"] == "below the guidance speed floor"
+    assert rows["Fin commands"]["Past the fin limit (15° default)"] == "30% of steering"
+    assert any("past the 15° fin limit for 30%" in w for w in result.warnings)
+    assert {"Tilt from vertical", "Distance from the pad", "Response"} <= set(rows)
+    assert [c["id"] for c in result.charts] == [
+        "chart-guid-fins", "chart-guid-tilt", "chart-guid-accel", "chart-guid-track"]
+
+
+def test_guidance_names_the_tilt_latch_when_it_ends_the_steering() -> None:
+    from flight_report.modules import guidance
+
+    flight, _ = _guided_flight(steer=(0.5, 0.8), after="tilt_latched")
+    result = guidance.analyze(flight)
+    assert _rows(result)["Steering"]["Stopped by"].startswith("tilt limit")
+    assert any("tilt limit latched it off" in w for w in result.warnings)
+    assert not any("fin limit" in w for w in result.warnings), \
+        "0.3 s of steering is too short for a saturation share to mean anything"
+
+
+def test_guidance_that_never_steered_says_why() -> None:
+    from flight_report.modules import guidance
+
+    flight, _ = _guided_flight(steer=None, after="tilt_latched")
+    result = guidance.analyze(flight)
+    assert any("never steered" in w and "tilt limit" in w for w in result.warnings)
+    rows = _rows(result)
+    assert "Tilt when the latch tripped" in rows["Tilt from vertical"]
+    assert [c["id"] for c in result.charts] == ["chart-guid-tilt"]
+
+
+def test_guidance_enabled_with_no_frames_is_still_a_section(monkeypatch) -> None:
+    from flight_report.flight import Flight
+    from flight_report.modules import guidance
+
+    monkeypatch.setattr(guidance, "_enabled", lambda flight: True)
+    result = guidance.analyze(Flight.from_bin(SAMPLE_BIN))
+    assert any("no guidance frames" in w for w in result.warnings)
+
+
+def test_guidance_segments_split_on_a_dropout() -> None:
+    import numpy as np
+
+    from flight_report.modules.guidance import segments
+
+    t = np.r_[np.arange(1.0, 2.0, 0.004), np.arange(2.5, 3.0, 0.004)]
+    (a0, a1), (b0, b1) = segments(t)
+    assert (a0, b0) == (1.0, 2.5) and abs(a1 - 1.996) < 1e-9 and abs(b1 - 2.996) < 1e-9
+    assert segments(np.array([])) == []
+
+
+def test_guidance_response_fit_recovers_a_known_gain_and_lag() -> None:
+    """Velocity built from 0.6 × the command 0.2 s late must read back as that."""
+    import numpy as np
+
+    from flight_report.modules.guidance import response_fit
+
+    t = np.arange(0.0, 6.0, 0.002)
+    a_e = 3.0 * np.sin(2 * np.pi * 0.4 * t)
+    a_n = 2.0 * np.cos(2 * np.pi * 0.7 * t)
+    got_e = 0.6 * np.interp(t - 0.2, t, a_e)
+    got_n = 0.6 * np.interp(t - 0.2, t, a_n)
+    e_vel = np.cumsum(got_e) * 0.002
+    n_vel = np.cumsum(got_n) * 0.002
+    fit = response_fit(t, e_vel, n_vel, t, a_e, a_n, 1.0, 5.0)
+    assert fit is not None
+    assert abs(fit["lag_s"] - 0.2) < 0.03
+    assert abs(fit["gain"] - 0.6) < 0.05 and fit["r"] > 0.98
+    assert response_fit(t, e_vel, n_vel, t, a_e, a_n, 1.0, 2.0) is None, "too short to fit"
+
+
+def test_guidance_tilt_is_from_vertical_as_the_latch_measures_it() -> None:
+    import math
+
+    from flight_report.modules.guidance import tilt_from_vertical
+
+    c = math.cos(math.pi / 4)
+    nose_up = {"q0": c, "q1": 0.0, "q2": c, "q3": 0.0}       # body X along -D
+    level = {"q0": 1.0, "q1": 0.0, "q2": 0.0, "q3": 0.0}     # body X along N
+    tilt = tilt_from_vertical([nose_up, level])
+    assert abs(tilt[0]) < 1e-6 and abs(tilt[1] - 90.0) < 1e-6

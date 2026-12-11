@@ -33,7 +33,8 @@ struct FirmwareUpdateView: View {
     /// follows, until the operator left Settings and came back (2026-10-16).
     var body: some View {
         let live = fleet.liveDevice(for: device)
-        FirmwareUpdateContent(device: live, session: fleet.otaSession(for: live))
+        FirmwareUpdateContent(device: live, session: fleet.otaSession(for: live),
+                              rocket: fleet.rocketUpdateSession(for: live))
     }
 }
 
@@ -43,6 +44,16 @@ private struct FirmwareUpdateContent: View {
     /// the swap; only what is read off the device changes.
     @ObservedObject var device: BLEDevice
     @ObservedObject var session: OTASession
+    /// The whole-rocket update (docs/plans/rocket-firmware-bundle.md), built
+    /// on `session`: its transfers are this screen's OTA runs.
+    @ObservedObject var rocket: RocketUpdateSession
+    @StateObject private var pairPick = RocketUpdatePick()
+    /// The one file importer serves both sources: two files for the whole
+    /// rocket, one for a single computer.
+    @State private var pickingPair = false
+    /// "One computer at a time", folded away for a rocket: the whole-rocket
+    /// update is the one to use.
+    @State private var showSingle = false
     @State private var showingFilePicker = false
     @State private var pickedFileURL: URL?
     @State private var pickedFileSize: Int = 0
@@ -61,7 +72,44 @@ private struct FirmwareUpdateContent: View {
     // hand-picked one go through exactly the same verdict and flash path.
     @StateObject private var catalog = FirmwareCatalogSession()
 
+    // The screen scrolls. It was a bare VStack, and on a 402 x 874 pt phone
+    // (iPhone 17) it stops fitting once a file is picked and a flash runs.
+    // SwiftUI then squeezed it instead: the Device box slid under the nav bar,
+    // Cancel and Try again fell off the bottom of the screen, and the rollback
+    // and failure messages were cut to one line (2026-12-04).
     var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                content
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // A result block is taller than the Flash button it replaces, so
+            // each new phase scrolls its status into view. Keyed on the phase,
+            // not the state: the upload's byte count changes on every chunk,
+            // and following it would drag the screen down while the user
+            // reads the image details above.
+            .onChange(of: statusPhase) { phase in
+                guard phase != .idle else { return }
+                withAnimation { proxy.scrollTo(Self.statusAnchor, anchor: .bottom) }
+            }
+        }
+        .navigationTitle("Firmware update")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(
+            isPresented: $showingFilePicker,
+            allowedContentTypes: [.data, UTType(filenameExtension: "bin") ?? .data],
+            allowsMultipleSelection: pickingPair
+        ) { result in
+            if pickingPair {
+                pairPick.load(result, device: device)
+            } else {
+                handleFileImport(result)
+            }
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
 
             // ----- Current device state -----
@@ -71,11 +119,11 @@ private struct FirmwareUpdateContent: View {
                 LabeledRow(label: "Firmware",
                            value: device.firmwareVersion.isEmpty ? "(not reported)" : device.firmwareVersion,
                            mono: true)
-                // FC firmware is relayed by the OC (#8 Phase 4). Show it when
-                // targeting the FC so the user can watch it flip after an update
-                // (or stay put on a rollback) — the OC's own version above never
-                // changes on an FC-only OTA.
-                if targetIsFC && !device.isBaseStation {
+                // FC firmware is relayed by the OC (#8 Phase 4). Shown for every
+                // rocket so the user can watch both flip during a whole-rocket
+                // update (or stay put on a rollback) — the OC's own version
+                // above never changes on an FC-only OTA.
+                if !device.isBaseStation {
                     LabeledRow(label: "FC firmware",
                                value: device.fcFirmwareVersion.isEmpty ? "(awaiting relay…)" : device.fcFirmwareVersion,
                                mono: true)
@@ -83,6 +131,29 @@ private struct FirmwareUpdateContent: View {
                 LabeledRow(label: "Connection", value: device.isConnected ? "Connected" : "Disconnected")
             }
 
+            if device.isBaseStation {
+                singleComputer
+            } else {
+                RocketUpdateSection(device: device, session: rocket, ota: session,
+                                    pick: pairPick,
+                                    choosePair: {
+                                        pickingPair = true
+                                        showingFilePicker = true
+                                    })
+                DisclosureGroup("One computer at a time", isExpanded: $showSingle) {
+                    VStack(alignment: .leading, spacing: 16) { singleComputer }
+                        .padding(.top, 8)
+                }
+                // A rocket run drives this screen's OTA session; a second
+                // flash started from here between its steps would break it.
+                .disabled(rocket.isRunning)
+            }
+        }
+    }
+
+    /// The single-computer update: pick one image, pick the computer, flash.
+    @ViewBuilder
+    private var singleComputer: some View {
             // ----- Picked-file summary -----
             GroupBox("Firmware image") {
                 if let url = pickedFileURL {
@@ -102,7 +173,7 @@ private struct FirmwareUpdateContent: View {
                 if let verdict = imageVerdict {
                     imageVerdictView(verdict)
                 }
-                Button(action: { showingFilePicker = true }) {
+                Button(action: { pickingPair = false; showingFilePicker = true }) {
                     HStack {
                         Image(systemName: "doc.badge.plus")
                         Text(pickedFileURL == nil ? "Choose .bin…" : "Choose a different file…")
@@ -138,22 +209,30 @@ private struct FirmwareUpdateContent: View {
 
             // ----- Action / status block -----
             statusBlock
-
-            Spacer(minLength: 0)
-        }
-        .padding()
-        .navigationTitle("Firmware update")
-        .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(
-            isPresented: $showingFilePicker,
-            allowedContentTypes: [.data, UTType(filenameExtension: "bin") ?? .data],
-            allowsMultipleSelection: false
-        ) { result in
-            handleFileImport(result)
-        }
+                .id(Self.statusAnchor)
     }
 
     // MARK: - Action / status
+
+    private static let statusAnchor = "status"
+
+    /// `session.state` without its payload: which status block is showing.
+    private enum StatusPhase: Equatable {
+        case idle, loading, uploading, verifying, rebooting, verified, rollbackDetected, failed
+    }
+
+    private var statusPhase: StatusPhase {
+        switch session.state {
+        case .idle:             return .idle
+        case .loading:          return .loading
+        case .uploading:        return .uploading
+        case .verifying:        return .verifying
+        case .rebooting:        return .rebooting
+        case .verified:         return .verified
+        case .rollbackDetected: return .rollbackDetected
+        case .failed:           return .failed
+        }
+    }
 
     @ViewBuilder
     private var statusBlock: some View {
@@ -186,15 +265,20 @@ private struct FirmwareUpdateContent: View {
             }
 
         case .rebooting:
-            VStack(alignment: .leading, spacing: 8) {
+            // Spinner beside the text, not ProgressView("…"): inside the
+            // ScrollView the labelled form dropped this label (it is too long
+            // for one line on a 402 pt phone) and showed a bare spinner.
+            HStack(alignment: .top, spacing: 8) {
+                ProgressView()
                 // #1337: an FC relay never drops this link — the peer is the
                 // out computer, which stays up while the FC reboots behind it.
                 // Promising a reconnect there misdescribes the wait.
-                ProgressView(
-                    session.targetIsFC
-                        ? "Flight computer rebooting — waiting for it to report in…"
-                        : "Device rebooting — waiting for reconnect (60 s)…"
-                )
+                Text(session.targetIsFC
+                     ? "Flight computer rebooting — waiting for it to report in…"
+                     : "Device rebooting — waiting for reconnect (60 s)…")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
         case .verified(let newVersion):
@@ -226,6 +310,15 @@ private struct FirmwareUpdateContent: View {
                     Text("Failed").font(.headline)
                 }
                 Text(reason).font(.subheadline).foregroundColor(.secondary)
+                // The retry below is off while the link is down, and the app
+                // never reconnects by itself: say why, or the greyed button
+                // reads as a broken app.
+                if let hint = OTAReconnectHint.forFailedUpdate(isConnected: device.isConnected) {
+                    Label(hint, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 flashButton
             }
         }

@@ -40,6 +40,7 @@ final class SettingsAccessTests: XCTestCase {
         case .full:                     return "full"
         case .rocketOff:                return "rocketOff"
         case .flightComputerNotRunning: return "flightComputerNotRunning"
+        case .firmwareUpdating:         return "firmwareUpdating"
         }
     }
 
@@ -56,7 +57,8 @@ final class SettingsAccessTests: XCTestCase {
                 hasReceivedTelemetry: try XCTUnwrap(c["telemetry"] as? Bool),
                 pwrPinOn: try XCTUnwrap(c["railOn"] as? Bool),
                 state: try XCTUnwrap(c["state"] as? String),
-                bootStepReported: try XCTUnwrap(c["bootStep"] as? Bool))
+                bootStepReported: try XCTUnwrap(c["bootStep"] as? Bool),
+                firmwareUpdateHeld: (c["held"] as? Bool) ?? false)
             XCTAssertEqual(Self.fixtureName(got), try XCTUnwrap(c["expect"] as? String), name)
         }
     }

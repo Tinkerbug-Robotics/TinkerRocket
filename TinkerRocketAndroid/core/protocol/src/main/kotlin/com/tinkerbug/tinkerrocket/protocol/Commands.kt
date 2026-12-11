@@ -101,6 +101,14 @@ public object Commands {
         frame(BleCommandId.HOP_DISABLE_BS) { bool(disabled) }
 
     /**
+     * cmd 18 (BS only) — the hopping power, conducted dBm: `[dbm i8]`. The base
+     * station takes it and relays it to every rocket it hears; RAM only on
+     * both ends (the next power-on is back at the region's maximum).
+     */
+    public fun loraHopTxPower(txPowerDbm: Int): ByteArray =
+        frame(BleCommandId.HOP_TX_POWER_BS) { i8(txPowerDbm) }
+
+    /**
      * cmd 68 (rocket only) — "LoRa off": mute every LoRa transmit the rocket
      * makes (telemetry, name beacon, hop schedule) while leaving its receiver
      * up, so the base station can lift the mute over the air.  `[bool]`, 1 =
@@ -110,6 +118,35 @@ public object Commands {
      */
     public fun loraTxDisabled(disabled: Boolean): ByteArray =
         frame(BleCommandId.LORA_TX_DISABLE_OC) { bool(disabled) }
+
+    /**
+     * cmd 82 (base station only) — transmit slots on or off. `[bool]`, 1 = the
+     * base station runs slots. Desired-state, never a toggle, like cmd 68.
+     */
+    public fun loraTxSlots(on: Boolean): ByteArray =
+        frame(BleCommandId.SET_TX_SLOTS_BS) { bool(on) }
+
+    /**
+     * cmd 85 (both devices) — the user's LoRa region override. `[code u8]`,
+     * 0 = Automatic. Desired-state. Callers pass a code from the region table
+     * (`LoraRegion.commandCode` in :core:session sanitises one).
+     */
+    public fun setLoraRegion(code: Int): ByteArray =
+        frame(BleCommandId.SET_LORA_REGION) { u8(code) }
+
+    /**
+     * cmd 86 (both devices) — the region the phone's location looks up to.
+     * `[code u8]`, 0 = unknown (a border cell goes as 0).
+     */
+    public fun setPhoneRegion(code: Int): ByteArray =
+        frame(BleCommandId.SET_PHONE_REGION) { u8(code) }
+
+    /**
+     * cmd 87 (rocket) — the pad telemetry rate. `[bool]`, 1 = Full rate,
+     * 0 = Automatic. Desired-state, never a toggle.
+     */
+    public fun setLoraPadFullRate(full: Boolean): ByteArray =
+        frame(BleCommandId.SET_LORA_PAD_FULL_RATE) { bool(full) }
 
     /**
      * cmd 73 — acknowledge the blind-window launch record (#1271). No payload:
@@ -398,8 +435,28 @@ public object Commands {
 
     // ------------------------------------------------------------------ pyro
 
-    /** cmd 34 — PyroConfigData, 24 B: 4 × `[enabled u8][mode u8][value f32]`.
-     *  Exactly 4 channels required (iOS preconditions). */
+    /**
+     * cmd 34 — PyroConfigFrame, 76 B: PyroConfigData, 4 ×
+     * `[enabled u8][mode u8][value f32]` (24 B, unchanged), then the ascent
+     * channels' settings, each 4 × one per channel:
+     * - offset 24, `max_tilt_deg u8`: the max tilt when it fires;
+     * - offset 28, `max_tilt_ever_deg u8`: the max tilt since launch;
+     * - offset 32, `min_height_m f32`: the min height above the pad, m;
+     * - offset 48, `min_climb_mps f32`: the min climb rate, m/s;
+     * - offset 64, `until_tilt_deg u8`: "Delay until predicted tilt", the
+     *   predicted tilt, 0 = off;
+     * - offset 68, `until_max_ms u16`: its max delay, ms on the delay's clock.
+     * Every channel's are sent, whatever its mode: the rocket reads them only
+     * for an ascent mode (2, 3).  The delay-until pair is the exception: a
+     * channel with it off, or in a recovery mode, sends 0 and 0
+     * ([PyroChannelConfig.wireUntilTiltDeg]).  Exactly 4 channels required (iOS
+     * preconditions).  The out computer zero-fills a shorter frame from an
+     * older app: a 24-byte one refuses an ascent channel (no tilt when it
+     * fires) and leaves a recovery channel as it was; a since-launch tilt of
+     * 0 is "not given" (the rocket latches the tilt when it fires instead),
+     * and a floor of 0 is too (the rocket flies 15).  Firmware that predates
+     * the ascent modes refuses a config that uses them.
+     */
     public fun pyroConfig(channels: List<PyroChannelConfig>): ByteArray {
         require(channels.size == 4) { "pyro config requires exactly 4 channels" }
         return frame(BleCommandId.PYRO_CONFIG) {
@@ -408,6 +465,17 @@ public object Commands {
                 u8(ch.mode)
                 f32(ch.value)
             }
+            // --- appended: the ascent tilts when it fires (offset 24) ---
+            // Clamped to the u8 rather than wrapped: 300 must not go out as 44.
+            for (ch in channels) u8(ch.maxTiltDeg.coerceIn(0, 0xFF))
+            // --- appended: the ascent tilts since launch (offset 28) ---
+            for (ch in channels) u8(ch.maxTiltEverDeg.coerceIn(0, 0xFF))
+            // --- appended: the ascent floors (offsets 32 and 48) ---
+            for (ch in channels) f32(ch.minHeightM)
+            for (ch in channels) f32(ch.minClimbMps)
+            // --- appended: delay until predicted tilt (offsets 64 and 68) ---
+            for (ch in channels) u8(ch.wireUntilTiltDeg)
+            for (ch in channels) u16(ch.wireUntilMaxMs)
         }
     }
 
@@ -531,6 +599,13 @@ public object Commands {
         frame(BleCommandId.PAD_CAL_RUN) {
             bytes(iono?.payload() ?: ByteArray(Klobuchar.PAYLOAD_LENGTH))
         }
+
+    /**
+     * cmd 84 — the broadcast ionosphere on its own, PadCalConfigData 10 B:
+     * `[iono i8 ×8][gps_day u16]`, the same bytes [padCalibration] sends.
+     */
+    public fun ionosphere(iono: Klobuchar): ByteArray =
+        frame(BleCommandId.IONO_SET) { bytes(iono.payload()) }
 
     /**
      * cmd 76 — AccelCalApplyData, 12 B (#1629):
@@ -674,12 +749,42 @@ public data class RollWaypoint(
 )
 
 /** One cmd-34 pyro channel: `mode` is the firmware trigger-mode enum,
- *  `value` its threshold (units depend on mode). */
+ *  `value` its threshold (units depend on mode), `maxTiltDeg` its max tilt
+ *  when it fires and `maxTiltEverDeg` its max tilt since launch (whole
+ *  degrees from vertical), `minHeightM` its min height above the pad (m) and
+ *  `minClimbMps` its min climb rate (m/s), all four read by the rocket only
+ *  for an ascent mode ([PyroTriggerRule.isAscent]).  `untilTiltOn` is its
+ *  "Delay until predicted tilt", with `untilTiltDeg` (whole degrees) and
+ *  `untilMaxDelayS` (seconds, the delay's clock), held whether it is on or
+ *  not; the rocket gets them only when it is on, for an ascent mode. */
 public data class PyroChannelConfig(
     val enabled: Boolean,
     val mode: Int,
     val value: Float,
-)
+    val maxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val maxTiltEverDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_EVER_DEG,
+    val minHeightM: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
+    val minClimbMps: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+    val untilTiltOn: Boolean = false,
+    val untilTiltDeg: Int = PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+    val untilMaxDelayS: Float = PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
+) {
+    /** Whether the rocket gets this channel's delay until: on, and an
+     *  ascent mode. */
+    private val untilOnTheWire: Boolean get() = untilTiltOn && PyroTriggerRule.isAscent(mode)
+
+    /** `until_tilt_deg` as cmd 34 carries it: the predicted tilt, or 0 (off)
+     *  when it is off or the channel is a recovery one.  Clamped to the u8
+     *  rather than wrapped, as the tilts are. */
+    val wireUntilTiltDeg: Int get() = if (untilOnTheWire) untilTiltDeg.coerceIn(0, 0xFF) else 0
+
+    /** `until_max_ms` as cmd 34 carries it: the max delay in whole ms
+     *  ([PyroTriggerRule.delayMs]), or 0 when it is off.  Clamped to the u16;
+     *  one past 60 s is refused before it is sent, so this only bounds a
+     *  disabled channel's. */
+    val wireUntilMaxMs: Int get() =
+        if (untilOnTheWire) (PyroTriggerRule.delayMs(untilMaxDelayS) ?: 0L).coerceIn(0L, 0xFFFFL).toInt() else 0
+}
 
 /**
  * Sequential little-endian writer — [LeBuffer]'s encode-side twin.  Same

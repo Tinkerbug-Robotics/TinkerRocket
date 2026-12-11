@@ -71,47 +71,66 @@ import java.util.Locale
  * (iOS: OfflineMapsView + SaveAreaView, shared entry from the Rocket Map).
  */
 @Composable
-fun MapTab(container: AppContainer, session: DeviceSession?, deviceKey: String? = null) {
+fun MapTab(
+    container: AppContainer,
+    session: DeviceSession?,
+    /** #1676: the fleet on screen (the demo's, in demo mode), for a pin per rocket. */
+    fleet: com.tinkerbug.tinkerrocket.session.FleetManager<DeviceSession>? = null,
+) {
     var route by remember { mutableStateOf("map") }
 
-    // Landing predictor follows the map's lifecycle (iOS: attach onAppear,
-    // detach onDisappear) — telemetry-rate work only runs while it's shown.
-    // #1056: the predictor is the container's, not this tab's. MapTab is torn
-    // down on every tab switch and re-attached on every reconnect (a new
-    // DeviceSession each time), and a `remember`ed predictor lost its pinned
-    // prediction and cached wind on both. attach() re-subscribes and keeps
-    // the state; only a DIFFERENT device (deviceKey) resets it.
+    // #1939: the landing predictor is the container's and runs for the whole
+    // connected session (AppContainer.routeDeviceBindings); this tab only
+    // reads it. It used to attach here and detach on dispose, so with another
+    // tab showing it fetched no pad winds and made no predictions.
     val predictor = container.landingPredictor
-    DisposableEffect(session, deviceKey) {
-        session?.let { predictor.attach(it, container.profileStore, deviceKey = deviceKey ?: it.connectedDeviceName) }
-        onDispose { predictor.detach() }
-    }
+
+    // Saved landings: the switch and rows under the map (iOS MapView's panel).
+    val landings by container.landingLog.landings.collectAsState()
+    val phone by container.phoneLocation.location.collectAsState()
+    val system by container.units.system.collectAsState()
+    var showSaved by rememberShowSavedLandings()
+    var center by remember { mutableStateOf<MapCenterRequest?>(null) }
+    var nonce by remember { mutableStateOf(0) }
 
     when (route) {
-        "map" -> Box(Modifier.fillMaxSize()) {
-            MapScreen(
-                proxy = container.tileProxy,
-                session = session,
-                predictor = predictor,
-                phoneLocation = container.phoneLocation,
-                googleAvailable = container.googleMapsAvailable,
-                onManageOffline = { route = "offline" },
-            )
-            // Drift Cast keeps its map-screen entry.  "Offline maps" moved
-            // into the basemap menu — iOS's placement, and the one where the
-            // "(online)" row markers make it read as the answer to them.
-            // Plated for the reason everything on this screen now is: bare
-            // text over tile imagery is a contrast coin flip.
-            TrMapPlate(
-                Modifier.align(Alignment.BottomEnd).padding(TrSpacing.rowSpacing),
-                onClick = { route = "driftcast" },
-            ) {
-                Text(
-                    "Drift Cast",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        "map" -> Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) {
+                MapScreen(
+                    proxy = container.tileProxy,
+                    session = session,
+                    predictor = predictor,
+                    phoneLocation = container.phoneLocation,
+                    googleAvailable = container.googleMapsAvailable,
+                    onManageOffline = { route = "offline" },
+                    savedLandings = if (showSaved) landings else emptyList(),
+                    centerRequest = center,
+                    rocketPins = fleet?.let { rememberRocketMapPins(it, session) },
                 )
+                // Drift Cast keeps its map-screen entry.  "Offline maps" moved
+                // into the basemap menu — iOS's placement, and the one where the
+                // "(online)" row markers make it read as the answer to them.
+                // Plated for the reason everything on this screen now is: bare
+                // text over tile imagery is a contrast coin flip.
+                TrMapPlate(
+                    Modifier.align(Alignment.BottomEnd).padding(TrSpacing.rowSpacing),
+                    onClick = { route = "driftcast" },
+                ) {
+                    Text(
+                        "Drift Cast",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
             }
+            SavedLandingsPanel(
+                landings = landings,
+                shown = showSaved,
+                onShownChange = { showSaved = it },
+                phone = phone,
+                system = system,
+                onSelect = { l -> centerOn(l, ++nonce)?.let { center = it } },
+            )
         }
         "offline" -> OfflineMapsScreen(
             container = container,

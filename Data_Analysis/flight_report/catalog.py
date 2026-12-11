@@ -57,6 +57,12 @@ _DECODED_ELSEWHERE = {
         "decoded, and every trip is reported in the Vehicle Health section; "
         "discrete events on the out computer's clock, so there is no channel "
         "to plot on the flight's time axis",
+    # #1409: 1 Hz and on a change, stamped on the OC clock.
+    "SupplyStatus":
+        "decoded, and the supply lines, the hold-up cap and the run before a "
+        "reset are reported in the Vehicle Health section; on the out "
+        "computer's clock, so there is no channel to plot on the flight's "
+        "time axis",
 }
 
 
@@ -1325,6 +1331,103 @@ _P(
         "is gone, so a falling trace is a hold-up event; ~1 s resolution cannot time a short one.",
 )
 _P(
+    "FcStatus.i2s_drops", "FC records dropped (I2S queue)",
+    kind=KIND_COUNTER,
+    note=
+        "Records the flight computer's I2S queue refused (full, or a payload too long for it), "
+        "counted since the FC's boot and carried in every 5 Hz FC_STATUS_MSG (FcStatusData v3, "
+        "#1800). Every stream goes through that queue, so a step here is almost always a hole in "
+        "the log on the FC's side: IMU batches, NonSensor, barometer, GNSS frames and filter "
+        "records alike.",
+    caution=
+        "A count, not an event: a step tells when (to within 200 ms) and how many, not which "
+        "records. A few senders retry a refused record (the landed snapshot clear and END_FLIGHT, "
+        "the GNSS board's align status), so their refusals count without a hole. Starts over at "
+        "an FC reboot. None on logs from before FcStatusData v3. The out computer's own "
+        "receive-side losses are LogBufferStats', not these.",
+)
+_P(
+    "FcStatus.i2s_send_fails", "FC records lost on the I2S write",
+    kind=KIND_COUNTER,
+    note=
+        "Records the I2S sender took off the queue and then failed to write (a timeout, a short "
+        "write, the link not running), counted since the FC's boot (#1800). Each is a record "
+        "missing from the log, as a refused one is; together with i2s_drops they are every "
+        "record the FC's side lost.",
+    caution=
+        "Starts over at an FC reboot. None on logs from before FcStatusData v3. During an OTA the "
+        "link is turned around and nothing is sent, so nothing counts here then.",
+)
+_P(
+    "FcStatus.gnss_frame_drops", "FC GNSS frames lost (driver)",
+    kind=KIND_COUNTER,
+    note=
+        "Frames the GNSS receiver's driver lost before the flight loop logged them: its log ring "
+        "full, a frame too long, or one cut short (#1800). Counted since the FC's boot. A frame "
+        "that fits in one GNSS_RTCM record leaves no gap marker of its own when lost, so this is "
+        "the only witness for it.",
+    caution=
+        "0 on a receiver that logs no frames (the u-blox) and on images with none. Starts over at "
+        "an FC reboot. None on logs from before FcStatusData v3. Frames the driver handed over "
+        "and the I2S queue then refused are in i2s_drops instead. Behind a long stall the ring "
+        "can also overflow with frames the log would have cut anyway (the REDUCED GNSS log, a "
+        "sensor sim), so a step is an upper bound on frames the log lost.",
+)
+_P(
+    "FcStatus.raw_rec_drops", "FC raw-filter records dropped",
+    kind=KIND_COUNTER,
+    note=
+        "The raw-GNSS filter task's records (its state, attitude, pad context and the like) "
+        "the I2S queue refused, counted since the FC's boot (#1800). They are also in "
+        "i2s_drops; this says which of those were the filter's.",
+    caution=
+        "0 on images with no raw-GNSS filter. Starts over at an FC reboot. None on logs from "
+        "before FcStatusData v3.",
+)
+_P(
+    "FcStatus.gnss_imu", "GNSS board IMU aiding",
+    kind=KIND_ENUM,
+    note=
+        "Whether the gnss-sdr-dev board's own IMU aids its tracking loops, as the flight computer "
+        "reads the board's frames (FCS_GNSS_IMU_*, 5 Hz on FC_STATUS_MSG; the apps' GNSS IMU dot): "
+        "0 no board on J1, 1 fully aiding, 2 not yet or the vertical only, 3 will not aid (its IMU "
+        "off or never started, watched only, refused by its at-rest check, or dropped).",
+    caution=
+        "Advisory, never part of go/no-go. 0 is 'no board', not healthy. From FcStatusData v4 on, 1 "
+        "comes only from the board's per-epoch aiding block, so never before its first fix; older "
+        "images could read 1 from the mounting report alone.",
+)
+_P(
+    "FcStatus.gnss_imu_why", "GNSS board IMU: why not aiding",
+    kind=KIND_ENUM,
+    note=
+        "FcStatusData v4: why gnss_imu is not 1 (FCS_GNSS_IMU_WHY_*, the apps' line under the "
+        "dots): 0 none, 1 no word from the board, 2 its IMU starting, 3 no fix (no epochs), 4 "
+        "settling (asked to aid, nothing given yet), 5 no whole mounting, 6 no valid attitude "
+        "sent to the board within 1 s, 7 checking the flight computer's attitude, 8 the mounting "
+        "disagrees with it, 9 its IMU off or never started, 10 watched only, 11 refused by its "
+        "at-rest check, 12 dropped when its data stopped.",
+    caution=
+        "None on logs from before v4; 0 with gnss_imu 0 or 1. A 3 after the dot was green means "
+        "the board's epochs stopped (a lost fix, or none in the boost), not that it never had a "
+        "fix. Codes are append-only: a later image's unknown code is 'not aiding, no reason known "
+        "here'.",
+)
+_P(
+    "FcStatus.mount", "AUTO mounting confirmed on the pad",
+    kind=KIND_ENUM,
+    note=
+        "On AUTO board-to-rocket mounting, whether a still pad window confirmed the frame lately, "
+        "as the flight computer judges it (FCS_MOUNT_*, #1755, mount_health_policy.h), on the "
+        "shared health scale: 0 n/a (a manual mounting code, or off the pad: anything but READY "
+        "and PRELAUNCH), 1 a still window in the last 30 s, 2 none this boot or none in the last "
+        "30 s. The apps' \"mo\".",
+    caution=
+        "0 is 'not judged', not a pass; FC images from before #1755 send 0, and 3 is never sent. "
+        "2 holds the apps' 'Ready to fly' amber, never red: a board set on a prep table, then "
+        "racked on a rail swaying too much for a still window, flies the table's frame.",
+)
+_P(
     "NonSensor.shock_gate_trips", "EKF shock-gate trips",
     kind=KIND_COUNTER,
     note=
@@ -1533,8 +1636,10 @@ _P(
     kind=KIND_ENUM,
     note=
         "Wire version of the snapshot struct: 2 four-channel pyro, 3 adds the board-to-rocket "
-        "orientation, 4 adds the sim_flight flag. All three are 224 bytes — later versions reclaimed "
-        "padding, so the version gates MEANING, not layout.",
+        "orientation, 4 adds the sim_flight flag, 5 puts the flight maxima (and, on the raw-GNSS "
+        "filter's images, the geoid separation) where the Euler angles were, 6 makes the height the "
+        "raw-GNSS filter's above the ellipsoid on its images. All are 224 bytes — later versions "
+        "reclaimed padding, so the version gates MEANING, not layout.",
     caution=
         "A constant per flight, so it plots as a flat line; it is here to explain why b2r_* and "
         "sim_flight are empty on an older log, not to be plotted.",
@@ -1568,9 +1673,12 @@ _P(
         "the apogee vote, at this frame (GnssAscentGate); horizontal GNSS is always fused. From "
         "launch it is held_out; after burnout it is admitted once its altitude has agreed with "
         "the barometer for a second (admitted_baro_agreed), with the filter's own IMU-carried "
-        "altitude when the barometer could not vouch (admitted_filter_agreed), or at once when "
-        "the barometer was judged stuck (admitted_baro_stuck). The receiver's own filter lags or "
-        "collapses in the vertical under boost while still flagging its fixes valid.",
+        "altitude when the barometer could not vouch (admitted_filter_agreed), or, where the "
+        "raw-GNSS filter navigates, with the IMU's own height (admitted_imu_agreed). It is "
+        "admitted at once when the barometer was judged stuck (admitted_baro_stuck), lost to "
+        "altitude above about 10.4 km (admitted_above_baro), or dead with the IMU height failed "
+        "too (admitted_no_reference). The receiver's own filter lags or collapses in the "
+        "vertical under boost while still flagging its fixes valid.",
     caution=
         "None on every log from firmware before the gate — that byte was padding, and those "
         "flights fused GNSS from launch. Snapshots start at launch, so there is never a pad row.",

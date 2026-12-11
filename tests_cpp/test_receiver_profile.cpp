@@ -10,6 +10,7 @@
 // epoch's and the ephemeris store's capacities.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <type_traits>
@@ -111,6 +112,8 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.clock_step_spread_m, b.clock_step_spread_m);
     EXPECT_EQ(a.drift_step_mps, b.drift_step_mps);
     EXPECT_EQ(a.drift_step_spread_mps, b.drift_step_spread_mps);
+    EXPECT_EQ(a.rr_median_order, b.rr_median_order);
+    EXPECT_EQ(a.clock_recenter, b.clock_recenter);
     EXPECT_EQ(a.rr_lag_s, b.rr_lag_s);
     EXPECT_EQ(a.rr_lag_l5_s, b.rr_lag_l5_s);
     for (int k = 0; k < gnss_raw::kProfileSys; ++k)
@@ -141,6 +144,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.p0_clk_drift, b.p0_clk_drift);
     EXPECT_EQ(a.p0_isb, b.p0_isb);
     EXPECT_EQ(a.gravity_wgs84, b.gravity_wgs84);
+    EXPECT_EQ(a.earth_rate, b.earth_rate);
     EXPECT_EQ(a.hist_spacing_s, b.hist_spacing_s);
     EXPECT_EQ(a.att_exact, b.att_exact);
     EXPECT_EQ(a.imu_free_acc_psd, b.imu_free_acc_psd);
@@ -243,7 +247,17 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // bridge_sigma_m, the EKF's rr_lag_l5_s and l5_carrier_hz[], each in its
 // comparator above; the shadow's Config grew only by the builder's and the
 // EKF's, which it holds: no field of its own.)
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 600,
+// (2026-12-03: RawGnssEKFParams::rr_median_order, #1626 E2, in expectSameEkf;
+// the shadow's Config grew by it alone. RawGnssEKFParams::clock_recenter,
+// #1626 E3, in expectSameEkf: it took the padding after rr_median_order.)
+// (2026-12-03: RawGnssShadow::Config::shock_settle_s, #1626 N9, pinned in
+// TheShadowSafeguardDefaultsAreTheBeetles.)
+// (2026-12-05: RawGnssShadow::Config::roll, the roll through a railed gyro
+// (RollThrough.h), off by default: pinned in
+// TheShadowSafeguardDefaultsAreTheBeetles, its Beetle V2 values in
+// test_roll_through.cpp. 2026-12-07: the turn counter's anchor, check and
+// magnetometer-offset values, 2568 -> 2624, pinned there too.)
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
               "RawMeasBuilder::Config changed: add the field to expectSameBuilder, then update this size");
@@ -251,7 +265,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2240,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2624,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -308,6 +322,8 @@ TEST(ReceiverProfile, TheLc86gProfileIsWhatTheFilterFlewWith)
     EXPECT_EQ(e.clock_step_spread_m, 200.0);
     EXPECT_EQ(e.drift_step_mps, 10.0);
     EXPECT_EQ(e.drift_step_spread_mps, 2.0);
+    EXPECT_TRUE(e.rr_median_order);                  // #1626 E2: every receiver's
+    EXPECT_TRUE(e.clock_recenter);                   // #1626 E3: every receiver's
     EXPECT_EQ(e.p0_clk_bias, 30.0);
     EXPECT_EQ(e.p0_clk_drift, 5.0);
     EXPECT_EQ(e.p0_isb, 30.0);
@@ -484,6 +500,10 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
     EXPECT_FALSE(mo.ekf.gravity_wgs84);
     // #1767: the coast release is every receiver's, the mosaic's included
     EXPECT_EQ(mo.vert_coast_release_s, 1.0);
+    // #1529: and the Earth's rotation
+    EXPECT_TRUE(mo.ekf.earth_rate);
+    EXPECT_TRUE(px.ekf.earth_rate);
+    EXPECT_TRUE(sd.ekf.earth_rate);
     EXPECT_EQ(px.vert_coast_release_s, 1.0);
     EXPECT_EQ(sd.vert_coast_release_s, 1.0);
 }
@@ -677,6 +697,10 @@ TEST(ReceiverProfile, TheSdrImagesSafeguardsAreTheMosaicsLessTheWindupAndTheChan
     EXPECT_TRUE(s.dv_imu_free_off);
     EXPECT_EQ(m.windup_k, 0.99);
     EXPECT_EQ(s.windup_k, 0.0);
+    // the Earth's rotation, every image's (#1529); off unless an image sets it
+    EXPECT_FALSE(d.ekf.earth_rate);
+    EXPECT_TRUE(m.ekf.earth_rate);
+    EXPECT_TRUE(s.ekf.earth_rate);
     // and WGS84 normal gravity, which the mosaic's and the Beetle's do not fly
     EXPECT_FALSE(d.ekf.gravity_wgs84);
     EXPECT_FALSE(m.ekf.gravity_wgs84);
@@ -922,6 +946,7 @@ TEST(ReceiverProfile, ARefusalsLetInIsKeptInTime)
 void takeFlightSafeguards(RawGnssShadow::Config& r, const RawGnssShadow::Config& b)
 {
     r.vert_coast_release_s = b.vert_coast_release_s;   // #1767
+    r.ekf.earth_rate = b.ekf.earth_rate;               // #1529
     r.dv_check = b.dv_check;
     r.dv_window_s = b.dv_window_s;
     r.dv_window_restart = b.dv_window_restart;
@@ -1301,6 +1326,50 @@ TEST(ReceiverProfile, TheMosaicFlightProfileIsTheOwnersSetAndNothingElse)
     EXPECT_EQ(def.sat_cap, 0);
 }
 
+TEST(ReceiverProfile, EveryImagesHistoryFloorIsUnderItsStep)
+{
+    // #1626 E8: RawGnssShadow spaces the IMU history to reach its oldest
+    // epoch (withHistoryReach). On every image's set, layered as main.cpp
+    // layers them, that spacing is under the navigation filter's 10 ms step
+    // (main.cpp min_step_s), so the history is still an entry a step there:
+    // the flight images are as they were.
+    auto shadowFor = [](GnssReceiverProfile p, int image) {
+        if (image == 1)
+            gnss_raw::applyMosaicFlightProfile(p);
+        if (image == 2)
+            gnss_raw::applySdrFlightProfile(p);
+        if (image == 3)
+            gnss_raw::applyPx1105rFlightProfile(p);
+        RawGnssShadow::Config c;
+        c.primary = true;
+        c.min_step_s = 0.01;
+        gnss_raw::applyReceiverProfile(p, c);
+        if (image == 1)
+            gnss_raw::applyMosaicFlightSafeguards(c);
+        if (image == 2)
+        {
+            gnss_raw::applySdrDopplerMeans(p, c);
+            gnss_raw::applySdrFlightSafeguards(c);
+        }
+        if (image == 3)
+            gnss_raw::applyPx1105rFlightSafeguards(c);
+        return RawGnssShadow::withHistoryReach(c);
+    };
+    const RawGnssShadow::Config lc = shadowFor(gnss_raw::lc86gProfile(), 0);
+    const RawGnssShadow::Config mo = shadowFor(gnss_raw::mosaicG5Profile(), 1);
+    const RawGnssShadow::Config sd = shadowFor(gnss_raw::sdrDevProfile(), 2);
+    const RawGnssShadow::Config px = shadowFor(gnss_raw::px1105rProfile(), 3);
+    for (const RawGnssShadow::Config* c : {&lc, &mo, &sd, &px})
+    {
+        EXPECT_GE(c->ekf.hist_spacing_s, 0.004);
+        EXPECT_LT(c->ekf.hist_spacing_s, 0.008);   // 2 ms under the step: a step 10 ms less its jitter
+        const double back = std::max(c->max_epoch_age_s, c->epoch_job_max_s) + c->ekf.rr_lag_s
+                          + c->ekf.rr_pair_lag_s + c->ekf.rr_dyn_lag_s + c->ekf.rr_lag_l5_s;
+        EXPECT_GE(126.0 * c->ekf.hist_spacing_s, back);
+    }
+    EXPECT_EQ(mo.ekf.hist_spacing_s, 0.004);       // the mosaic's 0.3 s reaches inside the default
+}
+
 TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
 {
     // Every RawGnssShadow::Config default, literally: the Beetle's navigation
@@ -1369,6 +1438,13 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(c.mag_legacy_max_ut, 80.0);
     EXPECT_EQ(c.mag_dip_tol_deg, 6.0);
     EXPECT_EQ(c.max_bridge_s, 5.0);
+    EXPECT_EQ(c.shock_settle_s, 0.05);      // #1626 N9: GpsInsEKF's settle window (config::EKF_SHOCK_SETTLE_MS)
+    // the roll through a railed gyro: off; the Beetle V2's board flag
+    // (ROLL_THROUGH_RAIL) applies rollThroughBeetleV2() in startRawShadow
+    EXPECT_FALSE(c.roll.on);
+    EXPECT_FALSE(c.roll.mag_on);
+    EXPECT_FALSE(c.roll.cen_on);
+    EXPECT_FALSE(c.roll.tc_on);
     EXPECT_EQ(c.pad_context_delay_s, 6.0);
     EXPECT_FALSE(c.external_build);
     EXPECT_EQ(c.heading_mode, RawGnssShadow::kHeadingOff);

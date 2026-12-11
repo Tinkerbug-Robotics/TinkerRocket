@@ -69,21 +69,33 @@ public:
         // Whether the gnss-sdr-dev board's own IMU aids its tracking loops, as
         // the flight computer reports it (FC_STATUS_MSG, FCS_GNSS_IMU_*): a
         // SensorHealthState, 0 = no board on J1 or no recent report (not
-        // emitted), 1 fully aiding, 2 not fully aiding (the vertical only
-        // until it knows its heading, or off), 3 refused or dropped. Advisory.
+        // emitted), 1 fully aiding, 2 not yet or not fully aiding (the
+        // vertical only), 3 will not aid (off, watched only, refused or
+        // dropped). Advisory.
         uint8_t gnss_imu = 0;
+        // And why it is 2 or 3 (FC_STATUS_MSG v4's gnss_imu_why, an
+        // FCS_GNSS_IMU_WHY_* code): the apps' line under the dots ("gw"). 0 =
+        // none or not known (not emitted: the apps show the colour's own line).
+        uint8_t gnss_imu_why = 0;
         // #1755: on AUTO mounting, whether a still pad window confirmed the
         // frame lately, as the flight computer reports it (FC_STATUS_MSG,
         // FCS_MOUNT_*): a SensorHealthState, 0 = a manual code, off the pad
         // or no recent report (not emitted), 1 confirmed in the last 30 s,
         // 2 not (the apps hold "Ready to fly" to amber).
         uint8_t mount = 0;
+        // LoRa region (LoraRegion.h code) the rocket transmits under: the
+        // rocket's own on a direct link, the v7 SLOW frame's on a relayed one.
+        // 0 = none, or a rocket from before v7 (not emitted).
+        uint8_t lora_region = 0;
         // #1553: the pyro fault-current trip. Trips this boot ("pft"; 0 = none,
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the
         // live pyro config can fire at once, emitted ("pfo") only when it is
-        // more than the 30 A trip covers. All absent on boards without a
-        // consent stage (V7/V8/V9), which have no trip.
+        // more than the 30 A trip covers. Since 2026-12-02 the FC fires
+        // deployment channels one at a time and an air start's together with
+        // the sustained tiers down, so the OC leaves "pfo" at 0 and never
+        // emits it; older firmware still can. All absent on boards without a consent
+        // stage (V7/V8/V9), which have no trip.
         uint16_t pyro_fault_trips  = 0;
         float    pyro_fault_peak_a = NAN;
         uint8_t  pyro_overlap      = 0;
@@ -153,6 +165,10 @@ public:
         bool     hop_active = false;
         uint8_t  hop_channel_idx = 0;
         uint32_t netid_drops = 0;
+        // The network ID of the last frame the filter dropped, so the apps
+        // can name it ("nidh", sent beside "nidd" only). Meaningless while
+        // netid_drops is 0.
+        uint8_t  netid_heard = 0;
         // #570: CRC-valid packets dropped for a wrong length (mixed-flash
         // SIZE_OF_LORA_DATA trap). BS-only, recency-windowed like netid_drops;
         // 0 (the default) emits nothing on the wire.
@@ -518,8 +534,9 @@ public:
     int8_t connRssi() const;
 
     // True from OTA_BEGIN until the session ends (finish→reboot, abort, or
-    // failure). main.cpp gates I2C battery-gauge polling on this so the
-    // esp_ota_begin() flash erase doesn't collide with the I2C bus (#17).
+    // failure). main.cpp gates I2C battery-gauge polling on this so the slot's
+    // sector erases, which run as the chunks arrive, don't collide with the
+    // I2C bus (#17).
     bool isOtaActive() const { return ota_session_active_; }
 
 private:
@@ -592,6 +609,9 @@ private:
     // Owned here because the OTA flow lives entirely on BLE characteristics
     // (cmd 10/11/12 on the command channel, chunks on file-transfer, status
     // JSON on file-ops). main.cpp only needs to drive validation post-boot.
+    // Constructed with Erase::SectorAsWritten (see the constructor): every
+    // call into it runs on the NimBLE host task, so no call may erase more
+    // than the sector a chunk reaches.
     TR_OTA_Backend_esp ota_backend_;
     TR_OTA_Receiver    ota_receiver_;
     // When non-zero, loop() calls esp_restart() once millis() reaches it.
@@ -630,9 +650,9 @@ private:
     // queue isn't saturated mid-flash.
     uint32_t ota_last_writing_notify_ms_ = 0;
     // True for the duration of an OTA session (#17). Read cross-task by
-    // main.cpp via isOtaActive() to pause I2C battery polling during the
-    // esp_ota_begin() flash erase. volatile: written on the NimBLE host
-    // task, read on the main loop task.
+    // main.cpp via isOtaActive() to pause I2C battery polling while the slot
+    // is erased and written. volatile: written on the NimBLE host task, read
+    // on the main loop task.
     volatile bool ota_session_active_ = false;
 
     // ---- OTA relay delegate (#8 Phase 4, OC only) --------------------------
@@ -683,7 +703,7 @@ public:
     // OTA_BEGIN/OTA_FINISH for target==0 are handled entirely in this class,
     // on the NimBLE host task, and never reach the host's main-loop dispatch
     // — so the host, the only party that knows the rocket state, registers a
-    // veto instead. Consulted before esp_ota_begin() erases the partition and
+    // veto instead. Consulted before esp_ota_begin() opens the session and
     // again before OTA_FINISH sets the boot partition and arms the reboot. A
     // false return refuses with ota_status verify_failed / inflight_refused
     // and changes nothing else (no session flag, no erase, no receiver state).

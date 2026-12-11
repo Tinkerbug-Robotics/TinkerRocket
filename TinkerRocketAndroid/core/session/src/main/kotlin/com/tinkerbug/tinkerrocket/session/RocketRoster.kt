@@ -78,6 +78,25 @@ public object RocketRoster {
         return subjects
     }
 
+    /**
+     * Rocket IDs the rockets the fleet hears right now hold on [networkId]
+     * (the fleet half of iOS `BLEFleet.rocketIDsInUse`): a rocket heard only
+     * through a base station has no registry record, but it still holds the
+     * ID it transmits under. The board being set up ([excludingUnitId]), heard
+     * directly and merged with its own relay under the same key, is not
+     * "someone else".
+     */
+    public fun rocketIdsHeard(
+        subjects: List<RocketSubject>,
+        networkId: Int,
+        excludingUnitId: String,
+    ): Set<Int> = subjects.mapNotNull { subject ->
+        val key = subject.key ?: return@mapNotNull null
+        if (key.networkId != networkId) return@mapNotNull null
+        if (subject.direct?.session?.identity?.value?.unitId == excludingUnitId) return@mapNotNull null
+        key.rocketId
+    }.toSet()
+
     private fun resolveName(
         key: RocketKey,
         direct: FleetDevice<DeviceSession>?,
@@ -88,6 +107,16 @@ public object RocketRoster {
         return "Rocket ${key.rocketId}"
     }
 }
+
+/**
+ * Rocket IDs taken on [networkId] by anything but [excludingUnitId] (iOS
+ * `BLEFleet.rocketIDsInUse(networkID:excludingUnitID:)`): the registry's
+ * records plus every rocket the fleet hears right now. The setup dialog
+ * pre-fills a free ID from it (#1676).
+ */
+public fun FleetManager<DeviceSession>.rocketIdsInUse(networkId: Int, excludingUnitId: String): Set<Int> =
+    knownDevices.rocketIDsInUse(networkId, excludingUnitId) +
+        RocketRoster.rocketIdsHeard(RocketRoster.build(devices.value.values), networkId, excludingUnitId)
 
 /** One base station currently relaying a rocket. */
 public data class RelayPath(
@@ -110,9 +139,18 @@ public sealed interface RocketCommandLink {
  * How recently a rocket was heard, across its best link.  Thresholds mirror
  * the BS firmware's BLE_TELEMETRY_STALE_MS (3 s) so the app and the base
  * station agree on what "stale" means.
+ *
+ * A relayed rocket on the ground in a region with an hourly airtime limit
+ * sends one frame every [Paced.everyMs] ([LoraPadPacing]): up to ~80 s apart
+ * at SF8 in Israel.  Between those frames it is [Paced], not stale; it goes
+ * stale once the next frame is 3 s late, and lost after three missed frames
+ * (never sooner than the usual minute).  In flight the usual rule applies.
+ * iOS `RocketFreshness`.
  */
 public sealed interface RocketFreshness {
     public data object Live : RocketFreshness
+    /** Heard within its expected spacing on the ground; [everyMs] is that spacing. */
+    public data class Paced(val ageMs: Long, val everyMs: Long) : RocketFreshness
     public data class Stale(val ageMs: Long) : RocketFreshness
     public data class Lost(val lastSeenMs: Long?) : RocketFreshness
 
@@ -123,7 +161,7 @@ public sealed interface RocketFreshness {
      */
     public val cardOpacity: Float
         get() = when (this) {
-            Live -> 1f
+            Live, is Paced -> 1f
             is Stale -> 0.5f
             is Lost -> 0.35f
         }
@@ -139,12 +177,19 @@ public sealed interface RocketFreshness {
             return if (sec < 60) "$sec s" else "${sec / 60} min"
         }
 
-        public fun from(lastSeenMs: Long?, nowMs: Long): RocketFreshness {
+        /**
+         * [padGapMs]: the spacing the rocket keeps between frames right now
+         * ([LoraPadPacing.relayGapMs]); 0 = the usual rate.
+         */
+        public fun from(lastSeenMs: Long?, nowMs: Long, padGapMs: Long = 0): RocketFreshness {
             if (lastSeenMs == null) return Lost(null)
             val age = nowMs - lastSeenMs
+            val paced = LoraPadPacing.isPaced(padGapMs)
+            val staleAfter = if (paced) LoraPadPacing.staleAfterMs(padGapMs) else STALE_AFTER_MS
+            val lostAfter = maxOf(LOST_AFTER_MS, LoraPadPacing.lostAfterMs(padGapMs))
             return when {
-                age <= STALE_AFTER_MS -> Live
-                age <= LOST_AFTER_MS -> Stale(age)
+                age <= staleAfter -> if (paced) Paced(age, padGapMs) else Live
+                age <= lostAfter -> Stale(age)
                 else -> Lost(lastSeenMs)
             }
         }
@@ -200,7 +245,20 @@ public data class RocketSubject(
         }
 
     public fun freshness(nowMs: Long): RocketFreshness =
-        RocketFreshness.from(lastSeenMs, nowMs)
+        RocketFreshness.from(lastSeenMs, nowMs, padGapMs)
+
+    /**
+     * The spacing this rocket keeps between frames right now, ms: 0 over a
+     * direct link (Bluetooth is not paced) or at the usual rate, else its
+     * freshest relay's pad spacing ([LoraPadPacing.relayGapMs]).  iOS
+     * `RocketSubject.padGapMs`.
+     */
+    public val padGapMs: Long
+        get() {
+            direct?.let { if (it.session.isConnected.value) return 0 }
+            val relay = freshestRelay ?: return 0
+            return relay.remote.padGapMs(relay.baseStation.session.rocketConfig.value)
+        }
 
     /**
      * Preferred transport for commands: a live direct BLE link

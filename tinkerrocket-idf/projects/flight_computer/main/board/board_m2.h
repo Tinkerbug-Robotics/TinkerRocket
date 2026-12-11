@@ -105,16 +105,17 @@ struct board_pins
     static constexpr int GNSS_RESET_N = -1;    // not wired
     static constexpr int GNSS_SAFEBOOT_N = -1; // not wired
     // The PX100's 1PPS (U5 pin 31) reaches GPIO47 (pad 37, SPICLK_P) beside
-    // the D7 LED it lights. A fact of the board, not yet read: the PX1105R
-    // driver takes no PPS (config.h's GNSS_PPS_PIN stays -1 for it), so the
-    // pad is never configured. GPIO47 sits on VDD_SPI, which the GPIO45 strap
-    // holds at 3.3 V ("Indicators" below).
+    // the D7 LED it lights. The PX1105R driver reads it (config.h
+    // GNSS_PPS_PIN, #1771): an input with its pull-down, an interrupt on each
+    // rising edge, which measures the receiver's delay to its output
+    // (Px1105rPps.h). GPIO47 sits on VDD_SPI, which the GPIO45 strap holds at
+    // 3.3 V ("Indicators" below).
     //
     // GPIO47 IS SPICLK_P (pad 37) AND GPIO48 IS SPICLK_N (pad 36), not the
     // other way round (ESP-IDF io_mux_reg.h: IO_MUX_GPIO47_REG =
     // PERIPHS_IO_MUX_SPICLK_P_U). They serve octal PSRAM only; this part's
     // PSRAM is quad, so both behave as ordinary GPIO.
-    static constexpr int GNSS_PPS_PAD = 47;    // PPS (pad 37) — not read yet
+    static constexpr int GNSS_PPS_PAD = 47;    // PPS (pad 37), read by the PX1105R driver
 
     // --- Sensor chip selects ---
     static constexpr int MMC5983MA_CS = 1;      // MAG_CS (pad 6, 10 k pull-up R118)
@@ -147,6 +148,18 @@ struct board_pins
     // so chip Z points out of the back (board -Z), as a part turned over must.
     static constexpr float  ISM6HG256_ROT_Z_DEG    = 45.0f;
     static constexpr int8_t ISM6HG256_AXIS_SIGN[3] = {-1, 1, -1};
+    // The gyro's rail flag (config::EKF_SHOCK_GYRO_RAIL_FRAC), a fraction of
+    // the nominal 4000 dps on each chip axis: 1.0, the nominal full scale
+    // itself (28571 LSB). With the chip at 45 deg a roll p puts p / sqrt(2)
+    // on chip x and y, so the flag trips at 15.7 rev/s of roll, not 0.95's
+    // 14.9. The int16 clip is 4587 dps (32767 LSB, 18.0 rev/s); the readings
+    // between 4000 and 4587 dps are not trusted until a bench check shows
+    // the chip linear there (gnss-attitude-study/windup-saturated-roll).
+    static constexpr float  GYRO_RAIL_FRAC         = 1.0f;
+    // The raw filter's roll through the rail (gnss_raw::rollThroughBeetleV2,
+    // RollThrough.h): the roll turned at an estimated rate while chip x and y
+    // are railed, in place of holding all three axes.
+    static constexpr bool   ROLL_THROUGH_RAIL      = true;
     // U3, MMC5983MA, back, rotation 0. Its datasheet axes (MEMSIC MMC5983MA,
     // "Sensing direction"): X+ from pin 1 toward pin 4, Y+ from pin 16 toward
     // pin 13, Z+ into the package -- a LEFT-handed set. On this layout pin 1

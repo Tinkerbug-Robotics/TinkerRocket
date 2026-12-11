@@ -57,6 +57,29 @@
 //     not fuse it and the GNSS vertical is held out, so the EKF's own
 //     altitude is the IMU dead-reckoned from the last trusted anchor.  The
 //     same band is applied against that altitude instead.
+//   * Where the raw-GNSS filter navigates, its altitude is no reference: it
+//     fuses the same receiver (the caller's ekf_valid is false).  There a
+//     barometer that could not vouch held GNSS out for the rest of the
+//     flight.  Now the IMU's own height takes the filter's place (owner's
+//     decision, 2026-12-06, #1707): InertialVertical, the accelerometer
+//     rotated by the gyro from the pad, with no GNSS, barometer or filter in
+//     it.  Same band, same dwell; a valid filter altitude still comes first.
+//     Replayed on the 11-21 Rolly Polly V flight (GNSS board, 1 Hz fixes,
+//     burnout T+2.4 s) with the barometer dead from launch: admitted at
+//     T+3.9 s, the IMU height within 3.5 m of the fix at every fix to T+14.
+//     A fix made 50 m or 150 m low at burnout, converging, was held out to
+//     T+5.9 and T+9.9, as the good barometer would have held it.  With
+//     test_inertial_vertical's sensor errors (simulated, 0.4-10 km flights)
+//     the IMU height's own error peaks at apogee at about a quarter of the
+//     band, half at twice the errors.
+//   * Dead with no reference left -- stale, or outside 25-125 kPa and not
+//     under its floor, with no filter altitude and InertialVertical failed
+//     (an IMU gap or a railed gyro in flight, or a reboot's restored flight):
+//     GNSS is admitted at once with no cross-check, as above the range
+//     (2026-12-06, #1707).  Held out, it would leave the apogee vote no voter
+//     at all: the accelerometer and gyro voters need InertialVertical, and
+//     the barometer backstop a healthy barometer.  The transonic lockout
+//     alone never admits this way: it ends, and the barometer vouches again.
 //   * Stuck — a sealed or taped static port reads fresh, in range and flat.
 //     The ascent mirror of MainDeployGate's Layer 1 catches it: after burnout
 //     and before apogee, a barometer flat to 1 m/s while GNSS says the
@@ -127,6 +150,10 @@ enum class Reason : uint8_t {
     FilterAgreed = 2,   // barometer could not vouch; agreed with the EKF
     BaroStuck    = 3,   // barometer judged stuck; GNSS is the only reference
     AboveBaro    = 4,   // barometer lost to altitude (#1707); GNSS taken as is
+    ImuAgreed    = 5,   // barometer could not vouch, no filter altitude; agreed
+                        // with the IMU's own height (#1707)
+    NoReference  = 6,   // barometer dead, no filter altitude, IMU failed (#1707);
+                        // GNSS taken as is
 };
 
 struct Config {
@@ -164,6 +191,10 @@ struct Inputs {
     // gnss_agl_m's wherever ekf_valid is set: no raw-GNSS filter).
     bool     ekf_valid     = false;
     float    ekf_agl_m     = 0.0f;
+    // The IMU's own height above the pad (InertialVertical: no GNSS,
+    // barometer or filter in it), the reference after the filter's (#1707).
+    bool     imu_valid     = false;  // InertialVertical::healthy()
+    float    imu_agl_m     = 0.0f;   // InertialVertical::heightM()
 };
 
 struct State {
@@ -175,7 +206,9 @@ struct State {
     uint32_t pad_last_ms      = 0;
     // Agreement dwell.
     bool     agreeing         = false;
-    bool     agree_on_baro    = false;   // which reference the run is against
+    Reason   agree_ref        = Reason::None;   // which reference the run is
+                                                // against (BaroAgreed,
+                                                // FilterAgreed or ImuAgreed)
     uint32_t agree_since_ms   = 0;
     bool     have_fix         = false;
     uint32_t last_fix_id      = 0;
@@ -346,6 +379,15 @@ inline void step(State& st, const Inputs& in, const Config& cfg = Config{})
         return;
     }
 
+    // Dead -- stale, or outside its range and not under its floor -- with
+    // nothing left to judge GNSS by: taken as is, as above the range (#1707).
+    // The transonic lockout alone does not count: it ends.
+    if (!in.baro_healthy && !in.ekf_valid && !in.imu_valid && in.gnss_fix_ok)
+    {
+        admit(Reason::NoReference, 0.0f, 0.0f);
+        return;
+    }
+
     if (!new_fix)
     {
         if (st.agreeing && (uint32_t)(in.now_ms - st.last_fix_ms) > cfg.max_fix_gap_ms)
@@ -360,14 +402,19 @@ inline void step(State& st, const Inputs& in, const Config& cfg = Config{})
     st.last_fix_ms = in.now_ms;
 
     // The reference: the barometer when it can vouch, else the EKF's own
-    // altitude (IMU-carried: GNSS is held out and the barometer not fused).
+    // altitude (IMU-carried: GNSS is held out and the barometer not fused),
+    // else the IMU's own height (#1707).
     const bool on_baro = in.baro_healthy && !in.baro_locked && !st.baro_stuck;
-    if (!on_baro && !in.ekf_valid)
+    Reason ref_as;
+    float  ref;
+    if (on_baro)            { ref_as = Reason::BaroAgreed;   ref = in.baro_agl_m; }
+    else if (in.ekf_valid)  { ref_as = Reason::FilterAgreed; ref = in.ekf_agl_m;  }
+    else if (in.imu_valid)  { ref_as = Reason::ImuAgreed;    ref = in.imu_agl_m;  }
+    else
     {
         st.agreeing = false;
         return;
     }
-    const float ref    = on_baro ? in.baro_agl_m : in.ekf_agl_m;
     const float gnss   = in.gnss_agl_m - (st.pad_offset_valid ? st.pad_offset_m : 0.0f);
     const float diff   = gnss - ref;
     const float band_m = band(ref, cfg);
@@ -377,15 +424,15 @@ inline void step(State& st, const Inputs& in, const Config& cfg = Config{})
         st.agreeing = false;
         return;
     }
-    if (!st.agreeing || !contiguous || st.agree_on_baro != on_baro)
+    if (!st.agreeing || !contiguous || st.agree_ref != ref_as)
     {
         st.agreeing       = true;
-        st.agree_on_baro  = on_baro;
+        st.agree_ref      = ref_as;
         st.agree_since_ms = in.now_ms;
         return;
     }
     if ((uint32_t)(in.now_ms - st.agree_since_ms) >= cfg.agree_dwell_ms)
-        admit(on_baro ? Reason::BaroAgreed : Reason::FilterAgreed, diff, band_m);
+        admit(ref_as, diff, band_m);
 }
 
 // ---------------------------------------------------------------------------
@@ -394,7 +441,9 @@ inline void step(State& st, const Inputs& in, const Config& cfg = Config{})
 // byte and means "not recorded".
 //   low nibble: 1 pad, 2 held out, 3 admitted (baro agreed),
 //               4 admitted (filter agreed), 5 admitted (barometer stuck),
-//               6 admitted (barometer lost to altitude, #1707)
+//               6 admitted (barometer lost to altitude, #1707),
+//               7 admitted (IMU height agreed, #1707),
+//               8 admitted (barometer dead, no reference left, #1707)
 //   bit 6:      the barometer has been judged stuck this flight: no apogee
 //               vote (#1764; 0 from every older writer)
 //   bit 7:      the barometer is judged stuck now (EKF not fusing it)
@@ -405,6 +454,8 @@ static constexpr uint8_t CODE_BARO_AGREED  = 3;
 static constexpr uint8_t CODE_EKF_AGREED   = 4;
 static constexpr uint8_t CODE_BARO_STUCK   = 5;
 static constexpr uint8_t CODE_ABOVE_BARO   = 6;
+static constexpr uint8_t CODE_IMU_AGREED   = 7;
+static constexpr uint8_t CODE_NO_REFERENCE = 8;
 static constexpr uint8_t CODE_STUCK_SEEN_BIT = 0x40;
 static constexpr uint8_t CODE_STUCK_BIT    = 0x80;
 
@@ -417,6 +468,8 @@ inline uint8_t encode(const State& st)
         c = (st.reason == Reason::FilterAgreed) ? CODE_EKF_AGREED
           : (st.reason == Reason::BaroStuck)    ? CODE_BARO_STUCK
           : (st.reason == Reason::AboveBaro)    ? CODE_ABOVE_BARO
+          : (st.reason == Reason::ImuAgreed)    ? CODE_IMU_AGREED
+          : (st.reason == Reason::NoReference)  ? CODE_NO_REFERENCE
           :                                       CODE_BARO_AGREED;
     }
     if (st.baro_stuck) c |= CODE_STUCK_BIT;
@@ -440,6 +493,8 @@ inline void restore(State& st, uint8_t code, uint32_t now_ms)
         case CODE_EKF_AGREED:  st.phase = Phase::Admitted; st.reason = Reason::FilterAgreed; break;
         case CODE_BARO_STUCK:  st.phase = Phase::Admitted; st.reason = Reason::BaroStuck;    break;
         case CODE_ABOVE_BARO:  st.phase = Phase::Admitted; st.reason = Reason::AboveBaro;    break;
+        case CODE_IMU_AGREED:  st.phase = Phase::Admitted; st.reason = Reason::ImuAgreed;    break;
+        case CODE_NO_REFERENCE: st.phase = Phase::Admitted; st.reason = Reason::NoReference; break;
         default: break;   // held out
     }
     if (st.phase == Phase::Admitted) st.admitted_ms = now_ms;

@@ -322,6 +322,13 @@ bool TR_LoRa_Comms::send(const uint8_t* payload, size_t len)
         return false;
     }
 
+    // Listen before talk (a region that requires it): the backstop for a
+    // caller that did not ask canSend().  Not a radio fault: nothing went out.
+    if (!lbtClear())
+    {
+        return false;
+    }
+
     // Switch out of RX mode if active
     rx_mode_ = false;
     rx_done_ = false;
@@ -348,7 +355,30 @@ bool TR_LoRa_Comms::send(const uint8_t* payload, size_t len)
 
 bool TR_LoRa_Comms::canSend() const
 {
-    return enabled_ && !tx_ongoing_ && !isScanActive();  // #379: not mid-scan
+    return enabled_ && !tx_ongoing_ && !isScanActive()  // #379: not mid-scan
+        && lbtClear();
+}
+
+void TR_LoRa_Comms::setListenBeforeTalk(int8_t threshold_dbm, uint8_t sense_ms)
+{
+    lbt_threshold_dbm_ = threshold_dbm;
+    lbt_sense_ms_      = sense_ms;
+}
+
+// Listen before talk: clear when off; when on, only with the receiver up on
+// this channel for sense_ms and the instantaneous RSSI below the threshold.
+// The receiver restarts after every transmit and retune, so the sense time
+// runs from then.  getRSSI(false) reads the SX126x's instantaneous RSSI
+// (GetRssiInst), valid only in RX.
+bool TR_LoRa_Comms::lbtClear() const
+{
+    if (lbt_threshold_dbm_ == 0) return true;
+    if (!enabled_ || radio_ == nullptr || !rx_mode_) return false;
+    if ((uint32_t)(millis() - rx_since_ms_) < (uint32_t)lbt_sense_ms_) return false;
+    const float rssi = radio_->getRSSI(false);
+    if (rssi < (float)lbt_threshold_dbm_) return true;
+    lbt_busy_++;
+    return false;
 }
 
 void TR_LoRa_Comms::getStats(Stats& out) const
@@ -370,6 +400,7 @@ bool TR_LoRa_Comms::startReceive()
     }
 
     rx_mode_ = true;
+    rx_since_ms_ = millis();   // listen before talk counts its sense time from here
     rx_done_ = false;
     tx_ongoing_ = false;
     tx_started_ms_ = 0;  // watchdog clear (#105)
@@ -574,6 +605,7 @@ void TR_LoRa_Comms::serviceTxWatchdog()
     if (radio_->startReceive() == RADIOLIB_ERR_NONE)
     {
         rx_mode_ = true;
+        rx_since_ms_ = millis();
         rx_done_ = false;
     }
     else

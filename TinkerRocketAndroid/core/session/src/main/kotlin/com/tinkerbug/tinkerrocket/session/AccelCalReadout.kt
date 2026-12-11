@@ -98,7 +98,7 @@ public object AccelCalReadout {
     public const val CLEAR_ALL_CONFIRM_TITLE: String = "Clear the stored calibration?"
     public const val CLEAR_ALL_CONFIRM_TEXT: String =
         "The flight computer goes back to the raw low-g reading and drops the high-g " +
-            "alignment. The high-g bias stays until the next pad calibration."
+            "alignment. The high-g bias stays until the next gyro calibration."
     public const val CLEAR_ALL_CONFIRM: String = "Clear Calibration"
 
     // ── The high-g ────────────────────────────────────────────────────────
@@ -108,7 +108,7 @@ public object AccelCalReadout {
     public const val HG_PASSED: String = "Passed: saved with the offset"
     public const val HG_FOOTER: String =
         "Aligns the high-g to the low-g so readings match at the switch to high-g near 16 g; " +
-            "± is one standard deviation. Pad calibration keeps the alignment and remeasures the " +
+            "± is one standard deviation. Gyro calibration keeps the alignment and re-measures the " +
             "high-g offset."
     /** Under the stored offset, from a frame with no high-g part. */
     public const val HG_NOT_SENT: String =
@@ -116,9 +116,9 @@ public object AccelCalReadout {
 
     // ── The Settings entry (iOS SettingsView's Calibration section) ───────
 
-    public const val ENTRY: String = "Accelerometer Calibration (Six Faces)"
+    public const val ENTRY: String = "Accelerometer Calibration"
     public const val ENTRY_CAPTION: String =
-        "Measures the accelerometer's offset with the board on each of its six faces. Once " +
+        "Set the board on each of its six faces to measure the accelerometer's offset. Once " +
             "per flight computer; stored on the board."
     public const val ENTRY_POWER: String = "Power on the rocket to run calibrations."
 
@@ -356,7 +356,7 @@ public object AccelCalReadout {
 
     /** What wrote the bias in use, lower case as iOS's sourceText. */
     public fun hgSource(h: AccelCalStatus.HighG): String = when (h.source) {
-        HighGBiasSource.PAD_CAL -> "measured by the pad calibration"
+        HighGBiasSource.PAD_CAL -> "measured by the gyro calibration"
         HighGBiasSource.SIX_FACES -> "from the six faces"
         HighGBiasSource.NONE, null -> "source not recorded"
     }

@@ -20,7 +20,23 @@ int TR_OTA_Backend_esp::begin(size_t image_size)
         return -2;
     }
 
-    esp_err_t err = esp_ota_begin(partition_, image_size, &handle_);
+    // Refuse an image that cannot fit before anything is erased. With the
+    // whole-image erase, esp_ota_begin() found this itself (the erase range ran
+    // off the partition). With the sector-as-written erase nothing is erased
+    // up front, so without this check an oversize image would only fail when
+    // esp_ota_write() reached the end of the slot, after the whole transfer.
+    if (image_size == 0 || image_size > partition_->size)
+    {
+        ESP_LOGE(TAG, "image size %u does not fit partition '%s' (%u bytes)",
+                 (unsigned)image_size, partition_->label, (unsigned)partition_->size);
+        partition_ = nullptr;
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    const bool as_written = (erase_ == Erase::SectorAsWritten);
+    esp_err_t err = esp_ota_begin(partition_,
+                                  as_written ? OTA_WITH_SEQUENTIAL_WRITES : image_size,
+                                  &handle_);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "esp_ota_begin(size=%u): %s", (unsigned)image_size, esp_err_to_name(err));
@@ -29,8 +45,9 @@ int TR_OTA_Backend_esp::begin(size_t image_size)
     }
 
     session_active_ = true;
-    ESP_LOGI(TAG, "OTA begin: partition '%s' @ 0x%08x, size=%u",
-             partition_->label, (unsigned)partition_->address, (unsigned)image_size);
+    ESP_LOGI(TAG, "OTA begin: partition '%s' @ 0x%08x, size=%u, erase %s",
+             partition_->label, (unsigned)partition_->address, (unsigned)image_size,
+             as_written ? "per sector as written" : "whole image done");
     return 0;
 }
 

@@ -663,12 +663,22 @@ struct config : board_pins
     // On the auto image the mosaic's driver reads it only once the mosaic is
     // found; a u-blox carrier's TIMEPULSE on the same pin is never read.
     static constexpr int8_t GNSS_PPS_PIN = GNSS_J1_PIN5;
+#elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && defined(TR_BOARD_M2) && TR_BOARD_M2
+    // The Tinker-Beetle V2 solders the PX100 on, and its 1PPS reaches GPIO47
+    // (board_m2.h): the PX1105R driver measures the receiver's delay with it
+    // and takes it off every epoch (Px1105rPps.h, #1771).
+    static constexpr int8_t GNSS_PPS_PIN = board_pins::GNSS_PPS_PAD;
 #elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
     // NEVER J1 pin 5 on the PX1105R carrier: there it is the receiver's RXD2,
     // an input (board_v9.h). No 1PPS reaches the FC; the pin is left alone.
     static constexpr int8_t GNSS_PPS_PIN = -1;
 #else
     static constexpr int8_t GNSS_PPS_PIN = -1;
+#endif
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R && !(defined(TR_BOARD_M2) && TR_BOARD_M2)
+    // The collector hands the PX1105R driver whatever pin this is (#1771): on
+    // the V9's and V10's carrier J1 pin 5 is the receiver's RXD2, an input
+    static_assert(GNSS_PPS_PIN < 0, "config.h: the PX1105R carrier on the V9/V10 has no 1PPS on the FC (J1 pin 5 is its RXD2)");
 #endif
     static constexpr uint16_t BMP585_UPDATE_RATE = 500;
     // MMC5983MA hardware supports 1/10/20/50/100/200/1000 Hz only.
@@ -898,13 +908,31 @@ struct config : board_pins
     static constexpr uint16_t GOPRO_STOP_PULSE_MS  = 200;    // stop press width (separate knob)
     // 15 s, up from 10 s: a bench run ended with a large, corrupted file, and
     // closing a long recording is the step whose cost grows with the file.
-    static constexpr uint32_t GOPRO_FINALIZE_MS    = 15000;  // stop press -> gate off (file close)
+    // Since 2026-12-04 this fixed wait applies only with no rail verdict; with
+    // one the gate drops GOPRO_CLOSE_SETTLE_MS after the recording draw ends.
+    static constexpr uint32_t GOPRO_FINALIZE_MS    = 15000;  // no verdict: stop press -> gate off
     // Start-press release -> earliest stop press.  The press is a TOGGLE and
     // the camera takes a moment to get a recording under way; a stop press
     // that lands inside that window (a stop, sim reset or power-off right
     // after the start) can be swallowed, and the camera then records straight
     // into the power cut.  The stop is held back, never dropped.
     static constexpr uint32_t GOPRO_MIN_RECORD_MS  = 3000;
+    // 2026-12-04: the GoPro stop's power-off is closed on the camera rail's
+    // current (gopro_close_policy.h).  The start and the stop press are as
+    // before; the OC reports a GoPro's recording draw, and the FC keeps the
+    // gate up until GOPRO_CLOSE_SETTLE_MS after the camera leaves it, pressing
+    // once more if the camera is still recording GOPRO_REPRESS_MS after the
+    // stop press.  With no monitor the stop is exactly the old one
+    // (GOPRO_FINALIZE_MS after the press).  Rolly Polly V's 11-21 clip lost
+    // its index to a power cut while it was still recording.
+    // Owner 12-04: power off 15 s after the recording current ends (10 s on
+    // the first bench run; the owner asked for more margin).  The OC's 0.5 s
+    // debounce and the 250 ms poll put the FC's view of the end up to ~0.8 s
+    // behind the rail, so the gate drops ~15.5-15.8 s after it.
+    static constexpr uint32_t GOPRO_CLOSE_SETTLE_MS  = 15000;  // recording draw ended -> gate off
+    static constexpr uint32_t GOPRO_REPRESS_MS       = 10000;  // still recording this long after a press: press again
+    static constexpr uint32_t GOPRO_CLOSE_CAP_MS     = 35000;  // stop -> gate off, whatever the camera does
+    static constexpr uint8_t  GOPRO_MAX_STOP_PRESSES = 2;      // the stop press and one retry
 
     // Time to keep the camera rolling after LANDED before issuing the stop.
     // Captures post-impact footage and, critically, removes the inline
@@ -982,16 +1010,31 @@ struct config : board_pins
     // bound a shorted match: the fire loop runs straight from the pack with
     // nothing limiting current, ~60-115 A on 2S, past the channel FET's and
     // Q11's single-pulse IDM in well under 200 ms (#1553, layout review
-    // 2026-09-29 D1). What bounds it is the OC's fault-current trip, which
-    // drops arm consent on an INA230 over-limit (out_computer
+    // 2026-09-29 D1). On a real pack U9 often limits a short itself to
+    // 11-30 A, under the 30 A limit (Beetle V3 review 2026-12-01, item 1).
+    // What bounds it is the OC's fault-current trip, which drops arm consent
+    // on an INA230 reading of 30 A, or 18 A for 2 ms, or 11 A for 5 ms (the
+    // last two stand down for an air-start or staging pulse; out_computer
     // pyro_fault_trip_policy.h, whose hold-off is pinned to this value and
-    // PYRO_ARM_SETTLE_MS by test_pyro_fault_trip_policy), and the per-channel
-    // fuse of #1554. Shortening the pulse toward the all-fire time cuts the
-    // copper's fault energy in proportion but not the first-millisecond peak.
+    // PYRO_ARM_SETTLE_MS by test_pyro_fault_trip_policy), the Beetle V3's U9
+    // desat latch (R151), and the per-channel fuse of #1554. Shortening the
+    // pulse toward the all-fire time cuts the copper's fault energy in
+    // proportion but not the first-millisecond peak.
     static constexpr uint32_t PYRO_FIRE_DURATION_MS    = 200;
     // Time between raising ARM and pulsing FIRE, giving the upstream arming
     // FET its turn-on settle margin. Consumed ONLY by the fire paths.
     static constexpr uint32_t PYRO_ARM_SETTLE_MS       = 10;
+    // One group at a time (Beetle V3 review, design-review-2026-12-01, items
+    // 1 and 21; pyro_sequence_policy.h): a recovery channel, or the ascent
+    // channels met on one pass, which fire together. A group's ARM settle
+    // starts no sooner than this after the last pulse ended (its FIRE low).
+    // Longer than the out computer's 250 ms fault-trip hold-off, so a group
+    // queued behind a shorted one finds consent back up; on the Beetle V3 it
+    // also lets the U9 desat latch (R151) release before the next FIRE.
+    // Settle + pulse + gap = 470 ms is the least time between two groups'
+    // FIRE: two air-start pairs set closer fire that far apart. Pinned
+    // against the out computer's kFcPulseGapMs by test_pyro_fault_trip_policy.
+    static constexpr uint32_t PYRO_PULSE_GAP_MS        = 260;
     // V5 only (PYRO_CONT_NEEDS_ARM): how long the arm is up before a pad
     // continuity read, so the VN5E160's supply and its off-state open-load
     // diagnostic settle. 10 ms is what the V5-era firmware used (0908dc8c).
@@ -1225,14 +1268,15 @@ struct config : board_pins
     // rockets, and a value inside the sensor's range is a measurement whatever
     // this airframe can or cannot do.
     //   GYRO_RAIL_FRAC:  a gyro axis at or beyond this fraction of the nominal
-    //     full scale (0.95 × 4000 = 3800 dps; the ST digital rail is 4587).
+    //     full scale, the board header's (0.95 × 4000 = 3800 dps; the Beetle
+    //     V2's 1.0, 4000 dps; the ST digital rail is 4587).
     //   ACCEL_RAIL_FRAC: a high-g accelerometer axis at or beyond this fraction
     //     of its full scale (0.95 × 256 = 243 g).  The low-g channel's rail is
     //     handled by the channel switch, not here.
     //   SETTLE_MS: hold after the LAST trip.  Bridges the gaps between the rail
     //     samples inside one burst (22.5 ms was the longest on 2026-08-29) and
     //     the ring-down after the last one (~11 ms there).
-    static constexpr float    EKF_SHOCK_GYRO_RAIL_FRAC  = 0.95f;
+    static constexpr float    EKF_SHOCK_GYRO_RAIL_FRAC  = board_pins::GYRO_RAIL_FRAC;
     static constexpr float    EKF_SHOCK_ACCEL_RAIL_FRAC = 0.95f;
     static constexpr uint32_t EKF_SHOCK_SETTLE_MS       = 50u;
 
@@ -1488,7 +1532,9 @@ struct config : board_pins
     // SLOW path — descent-rate collapse (the canopy signature).
     // Arm above 18 m/s, confirm sustained below 10 m/s. Drogue descent runs
     // 25-30 m/s and a main 5-7 m/s, so the gap is wide; the 200 ms dwell
-    // rejects the momentary rate wobble at inflation.
+    // rejects the momentary rate wobble at inflation. It arms only once the
+    // FC has called apogee (#1896): the baro rate's dip at burnout armed it
+    // in the coast on two 05-17 flights.
     static constexpr float    DEPLOY_BALLISTIC_MPS    = 18.0f;
     static constexpr float    DEPLOY_CANOPY_MPS       = 10.0f;
     static constexpr uint16_t DEPLOY_CANOPY_COUNT     = 200;    // ~200 ms
@@ -1497,6 +1543,16 @@ struct config : board_pins
     // a short-burn motor whose burnout latches while the airframe is still in
     // the high-vibration part of the flight.
     static constexpr uint32_t DEPLOY_LAUNCH_LOCKOUT_MS = 1000;
+    //
+    // #1733: before apogee the detector watches only once the coast is quiet:
+    // under 2 g for ~100 ms, latched (tr::deploymentWatching).  A hard
+    // supersonic coast's drag (16 g at burnout on a Mach 1.7 boost) and the
+    // static port's noise at that dynamic pressure otherwise meet both fast
+    // features at burnout.  The coasts we fly are ~1-2 g, so this opens about
+    // 100 ms after burnout on them.
+    static constexpr float    DEPLOY_COAST_QUIET_G     = 2.0f;
+    static constexpr float    DEPLOY_COAST_QUIET_MS2   = DEPLOY_COAST_QUIET_G * 9.80665f;
+    static constexpr uint16_t DEPLOY_COAST_QUIET_COUNT = 100;   // ~100 ms
 
     // ### Ground Test ###
     // Attitude-hold gain: virtual accel command per unit tilt (m/s² per rad)

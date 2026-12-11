@@ -30,6 +30,7 @@
 #include "gnss_detect.h"
 #include "fixtures/gnss_detect_sbf.h"
 #include "fixtures/sdr_rtcm_stream.h"
+#include "Rtcm3Msm.h"   // rtcm3::crc24q, for #1725's frames
 
 using namespace gnss_detect;
 
@@ -1329,6 +1330,113 @@ TEST(GnssDetectSdr, StandardRtcmIsNotTheBoard)
     d.feed(kSdrStream, 53, 3);   // the fix: a 4001
     EXPECT_TRUE(d.done());
     EXPECT_EQ(d.found(), GNSS_TYPE_SDR);
+}
+
+// ── #1725: a mosaic's text inside the board's binary is no mosaic ─────
+
+namespace {
+
+// An RTCM3 frame whose CRC-24Q checks, numbered as an MSM7, whose payload
+// holds a mosaic's prompt and a command reply: what the board's binary forms
+// now and then.
+std::vector<uint8_t> textyFrame()
+{
+    std::vector<uint8_t> payload = {static_cast<uint8_t>(1077 >> 4), static_cast<uint8_t>((1077 & 0xF) << 4)};
+    const std::string text = "\rCOM1>\r\n$R: setDataInOut\r\n";
+    payload.insert(payload.end(), text.begin(), text.end());
+    while (payload.size() < 60) payload.push_back(0x5A);
+    std::vector<uint8_t> f = {0xD3, static_cast<uint8_t>(payload.size() >> 8),
+                              static_cast<uint8_t>(payload.size() & 0xFF)};
+    f.insert(f.end(), payload.begin(), payload.end());
+    const uint32_t crc = rtcm3::crc24q(f.data(), f.size());
+    f.push_back(static_cast<uint8_t>(crc >> 16));
+    f.push_back(static_cast<uint8_t>(crc >> 8));
+    f.push_back(static_cast<uint8_t>(crc));
+    return f;
+}
+
+// The board streaming those frames every 10 ms at its 2 Mbaud, and no 4001
+// (before its first fix its status comes a second apart). It takes no
+// commands.
+struct FakeTextyBoard : Receiver
+{
+    size_t frames = 0;
+    void tick(uint32_t now_ms, const Line&, Line& to_host) override
+    {
+        if (now_ms < next_ms_) return;
+        to_host.send(textyFrame(), sdr_rtcm::kBaud, secs(now_ms));
+        frames++;
+        next_ms_ = now_ms + 10;
+    }
+
+private:
+    uint32_t next_ms_ = 0;
+};
+
+}  // namespace
+
+TEST(GnssDetectSdr, TheBoardsFramesWithAMosaicsTextInThemAreNoMosaic)
+{
+    // Every hint's plan, the one image's (px1105r) and the others: the board's
+    // own listening probe asked no mosaic, and the mosaic's 2 Mbaud probe
+    // hears CRC-checked RTCM3 beside the text. Before #1725 the first prompt
+    // finished the plan as a mosaic.
+    for (bool px1105r : {false, true})
+    {
+        for (uint8_t hint : {GNSS_TYPE_NONE, GNSS_TYPE_UBLOX, GNSS_TYPE_MOSAIC, GNSS_TYPE_SDR})
+        {
+            FakeTextyBoard b;
+            const Result r = detect(&b, planFor(hint, 460800, false, px1105r), 4000, 20000);
+            EXPECT_NE(r.found, GNSS_TYPE_MOSAIC) << "hint " << int(hint) << (px1105r ? " px1105r" : "");
+            EXPECT_GT(b.frames, 100u);
+        }
+    }
+}
+
+TEST(GnssDetect, AMosaicThatOnlyAnswersItsCrIsFoundAtItsProbesEnd)
+{
+    // Not set up: silent until the CR, then its prompt. At its 2 Mbaud the
+    // prompt counts once the probe's window has passed with no RTCM3 beside it.
+    FakeMosaic m;
+    m.set_up = false;
+    const Result r = detect(&m, planFor(GNSS_TYPE_MOSAIC, 0, false));
+    EXPECT_EQ(r.found, GNSS_TYPE_MOSAIC);
+    EXPECT_EQ(r.proof, Proof::PROMPT);
+    EXPECT_EQ(r.baud, kMosaicTargetBaud);
+    EXPECT_EQ(r.probes, 1u);
+    EXPECT_GE(r.ms, static_cast<uint32_t>(kMosaicTargetListenMs));
+    EXPECT_LT(r.ms, static_cast<uint32_t>(kMosaicTargetListenMs) + 20);
+    EXPECT_EQ(m.prompts, 1);
+}
+
+TEST(GnssBringUp, AMosaicProvenButNotBroughtUpLeavesTheHintItFound)
+{
+    // #1725: the boot started with the board remembered; a proof that was
+    // not the mosaic's sends the mosaic driver, which fails. The hint is not
+    // to become the mosaic's.
+    BringUp b;
+    b.start(GNSS_TYPE_SDR, 0, false);
+    b.detected(GNSS_TYPE_MOSAIC);
+    ASSERT_EQ(b.step(), Step::BEGIN_MOSAIC);
+    b.driverResult(false);
+    EXPECT_EQ(b.step(), Step::DONE);
+    EXPECT_EQ(b.active(), GNSS_TYPE_NONE);
+    EXPECT_EQ(b.hint(), GNSS_TYPE_SDR);
+    EXPECT_FALSE(b.hintChanged());
+    // A remembered mosaic that fails stays remembered (one that never answers
+    // the probes is forgotten, as before).
+    BringUp m;
+    m.start(GNSS_TYPE_MOSAIC, 0, false);
+    m.detected(GNSS_TYPE_MOSAIC);
+    m.driverResult(false);
+    EXPECT_EQ(m.hint(), GNSS_TYPE_MOSAIC);
+    // And one that comes up is remembered.
+    BringUp u;
+    u.start(GNSS_TYPE_NONE, 0, false);
+    u.detected(GNSS_TYPE_MOSAIC);
+    u.driverResult(true);
+    EXPECT_EQ(u.active(), GNSS_TYPE_MOSAIC);
+    EXPECT_EQ(u.hint(), GNSS_TYPE_MOSAIC);
 }
 
 TEST(GnssDetectPlan, TheBoardIsInEveryPlanOnce)

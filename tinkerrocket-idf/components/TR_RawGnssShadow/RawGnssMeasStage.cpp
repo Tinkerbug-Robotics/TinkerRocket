@@ -179,7 +179,10 @@ void RawGnssMeasStage::chooseIono(bool in_flight, BuiltEpoch& out)
     if (!in_flight)
     {
         int age = 0;
-        const bool use = have_iono_ && (!ionoAgeDays(age) || age <= cfg_.iono_max_age_days);
+        // #1626 T5: a set dated after the receiver's date is not today's either
+        // (on the rig the NVS set was from a pad 45 days after the scenario's
+        // sky, and its Klobuchar was applied to that sky)
+        const bool use = have_iono_ && (!ionoAgeDays(age) || (age >= 0 && age <= cfg_.iono_max_age_days));
         if (iono_dirty_ || use != use_broadcast_)
         {
             builder_.setIono(use ? RawMeasBuilder::ionoFromBroadcast(iono_in_.raw) : gps_iono_t{});
@@ -257,6 +260,8 @@ bool RawGnssMeasStage::offer(const TimedRawEpoch& e, const ShadowNav& nav, Built
     geo_to_ecef(nav.lla[0], nav.lla[1], nav.lla[2], r);
     // the filter's vertical velocity, for the troposphere's rate (the builder's tropo_rate)
     builder_.setClimbRate(-static_cast<double>(nav.vel_ned[2]));
+    // the turn counter's geometry-free carrier (none without the L5 band's carriers)
+    out.n_gf = e.n_l5 > 0 ? gf_.step(e, out.gf, TimedRawEpoch::kMaxL5) : 0;
     if (cfg_.meas.lite)
     {
         offerLite(e, nav, r, out);

@@ -31,6 +31,7 @@
 // only place the arithmetic is exercised without a rocket on the bench.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include "RocketComputerTypes.h"
 
@@ -81,6 +82,33 @@ namespace imu_drain
         const int32_t q = (sum >= 0) ? ((sum + half) / (int32_t)n)
                                      : -(((-sum) + half) / (int32_t)n);
         return (int16_t)q;
+    }
+
+    // The body axes a set of railed gyro SENSOR axes reach (bit 0 x, 1 y,
+    // 2 z): the chip turned rot_z_deg about Z on the board (its axis signs
+    // move no rate between axes), then the board turned into the rocket by
+    // R (row-major, v_rocket = R v_board). FLU or FRD alike: the two differ
+    // in signs only. A body axis takes some of a railed one where its
+    // weight is past 0.05 -- on a chip at 45 deg a roll rails x and y, and
+    // both reach body x and y; body z (chip z) stays good.
+    inline uint8_t bodyAxesOf(uint8_t chip_mask, float rot_z_deg, const float R[9])
+    {
+        if (chip_mask == 0)
+            return 0;
+        const float a = rot_z_deg * (float)(3.14159265358979323846 / 180.0);
+        const float c = std::cos(a), s = std::sin(a);
+        const float rz[3][3] = {{c, -s, 0.0f}, {s, c, 0.0f}, {0.0f, 0.0f, 1.0f}};
+        uint8_t out = 0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+            {
+                if (!(chip_mask & (1u << j)))
+                    continue;
+                const float w = R[3 * i + 0] * rz[0][j] + R[3 * i + 1] * rz[1][j] + R[3 * i + 2] * rz[2][j];
+                if (std::fabs(w) > 0.05f)
+                    out |= (uint8_t)(1u << i);
+            }
+        return out;
     }
 }
 
@@ -153,6 +181,14 @@ struct ImuDrainWindow
     bool highGAbove(int32_t thresh_lsb) const
     {
         return anyAbove(max_hg, thresh_lsb);
+    }
+    // Which gyro SENSOR axes were past it (bit 0 x, 1 y, 2 z): the raw
+    // filter's roll through the rail goes by the axes, not the verdict
+    // (imu_drain::bodyAxesOf turns them into the body's)
+    uint8_t gyroAxesAbove(int32_t thresh_lsb) const
+    {
+        return (uint8_t)((max_gy[0] > thresh_lsb ? 1u : 0u) | (max_gy[1] > thresh_lsb ? 2u : 0u)
+                         | (max_gy[2] > thresh_lsb ? 4u : 0u));
     }
 
     static bool anyAbove(const int32_t (&mx)[3], int32_t thresh_lsb)

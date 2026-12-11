@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import java.io.File
+import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.FlightFiles
 import com.tinkerbug.tinkerrocket.protocol.FlightSettingsData
 import com.tinkerbug.tinkerrocket.protocol.FlightSource
@@ -130,9 +131,26 @@ internal object FlightCache {
          * when the summary predates the field; the row then reads the log.
          */
         val fcBoard: String? = null,
+        /**
+         * One rocket's CSV of a base-station log ([bsLogSplit] is set by
+         * [listSavedFlights] for "lora_X_rocketN.csv"): the rocket, and the
+         * combined log it was split from. Null for the combined log and for
+         * everything else.
+         */
+        val bsLogSplit: FlightFiles.BsRocketSplit? = null,
     ) {
-        /** A unit-qualified cache name reads "flight_3 · a1cae150". */
+        /** The rocket a per-rocket CSV holds; null for every other entry. */
+        val bsLogRocketId: Int? get() = bsLogSplit?.rocketId
+
+        /** The `.bin`-form name of the log a per-rocket CSV was split from. */
+        val bsLogName: String? get() = bsLogSplit?.combined?.let { it.removeSuffix(".csv") + ".bin" }
+
+        /**
+         * A unit-qualified cache name reads "flight_3 · a1cae150"; one rocket's
+         * CSV of a base-station log reads "lora_20261024_101500 · Rocket 2".
+         */
         val displayName: String get() {
+            bsLogSplit?.let { return "${it.combined.removeSuffix(".csv")} · Rocket ${it.rocketId}" }
             val stem = name.removeSuffix(".bin")
             val unit = unitIdInCacheName(name) ?: return stem
             return stem.dropLast(unit.length + 2) + " · " + unit
@@ -148,18 +166,24 @@ internal object FlightCache {
      * Unions both directories rather than listing one: a `.bin` whose CSV
      * conversion failed still belongs in the list (it can be shared and
      * re-converted), and a `.csv` whose `.bin` was cleared is still chartable.
+     *
+     * A base-station log that holds several rockets also has one CSV per
+     * rocket ([cacheBaseStationCsvs]). Each is its own entry, right under the
+     * log in rocket order, sharing the log's `.bin` (iOS
+     * `FileCache.listCachedFlights`).
      */
     fun listSavedFlights(context: Context): List<SavedFlight> {
         val bins = binDir(context).listFiles()?.filter { it.isFile && it.name.endsWith(".bin") }
             ?: emptyList()
-        val csvs = csvDir(context).listFiles()?.filter { it.isFile && it.name.endsWith(".csv") }
+        val allCsvs = csvDir(context).listFiles()?.filter { it.isFile && it.name.endsWith(".csv") }
             ?: emptyList()
+        val (splitCsvs, csvs) = allCsvs.partition { FlightFiles.bsRocketSplit(it.name) != null }
 
         val names = LinkedHashSet<String>()
         bins.forEach { names += it.name }
         csvs.forEach { names += it.name.removeSuffix(".csv") + ".bin" }
 
-        return names.map { name ->
+        val flights = names.map { name ->
             val bin = bins.firstOrNull { it.name == name }
             val csv = csvs.firstOrNull { it.name == name.removeSuffix(".bin") + ".csv" }
             // #1658: one read, three independent decodes (#1077): a block that
@@ -178,7 +202,66 @@ internal object FlightCache {
                 source = summaryText?.let(FlightSummary::sourceFromJson),
                 fcBoard = summaryText?.let(FlightSummary::boardFromJson),
             )
-        }.sortedByDescending { it.lastModified }
+        }
+        val splits = splitCsvs.map { csv ->
+            val split = FlightFiles.bsRocketSplit(csv.name)!!
+            val logBin = split.combined.removeSuffix(".csv") + ".bin"
+            SavedFlight(
+                name = csv.name.removeSuffix(".csv") + ".bin",
+                // The log's .bin rides along on Share: the post-flight tools
+                // read the binary, and it belongs to every rocket in it.
+                bin = bins.firstOrNull { it.name == logBin },
+                csv = csv,
+                // Its own size: the shared .bin's would read as if each rocket
+                // had the whole log.
+                sizeBytes = csv.length(),
+                lastModified = csv.lastModified(),
+                bsLogSplit = split,
+            )
+        }
+        return newestFirst(flights + splits)
+    }
+
+    /**
+     * Newest first, with each base-station log's per-rocket CSVs right under
+     * it in rocket order. They are written a moment after the combined one,
+     * so their own dates would put them above it; they sort by the log's.
+     */
+    private fun newestFirst(all: List<SavedFlight>): List<SavedFlight> {
+        val modified = all.associate { it.name to it.lastModified }
+        fun date(f: SavedFlight): Long =
+            f.bsLogName?.let { modified[it] } ?: f.lastModified
+        return all.sortedWith(
+            compareByDescending<SavedFlight> { date(it) }
+                .thenBy { it.bsLogName ?: it.name }
+                .thenBy { it.bsLogRocketId ?: -1 },
+        )
+    }
+
+    /**
+     * Render a base-station log into the CSV cache: the combined CSV under the
+     * usual name and, when the log holds more than one rocket, one CSV per
+     * rocket ID beside it. A single-rocket log gets no split, because it would
+     * be the combined file again. Splits left by an earlier rendering of the
+     * same log are removed first, so a re-download cannot leave a rocket that
+     * is no longer in it. Returns how many per-rocket CSVs were written.
+     * iOS `FileCache.cacheBaseStationLogCSVs`.
+     */
+    fun cacheBaseStationCsvs(context: Context, name: String, rendered: BsLogCsvGenerator.Rendered): Int {
+        val combined = csvFileFor(context, name)
+        combined.writeText(rendered.combined)
+        removeBaseStationSplits(context, combined.name)
+        if (rendered.byRocket.size < 2) return 0
+        for (r in rendered.byRocket) {
+            File(csvDir(context), FlightFiles.bsRocketCsvName(combined.name, r.rocketId)).writeText(r.csv)
+        }
+        return rendered.byRocket.size
+    }
+
+    private fun removeBaseStationSplits(context: Context, combinedCsvName: String) {
+        csvDir(context).listFiles()
+            ?.filter { FlightFiles.bsRocketSplit(it.name)?.combined == combinedCsvName }
+            ?.forEach { runCatching { it.delete() } }
     }
 
     /**
@@ -203,6 +286,16 @@ internal object FlightCache {
      * is the other verb, on the Files screen).
      */
     fun deleteSavedFlight(context: Context, flight: SavedFlight) {
+        // One rocket's CSV of a shared base-station log: the .bin and the
+        // combined CSV belong to every rocket in it, so they stay.
+        if (flight.bsLogSplit != null) {
+            flight.csv?.let { runCatching { it.delete() } }
+            return
+        }
+        // A base-station log takes its per-rocket CSVs with it.
+        if (flight.name.startsWith("lora_")) {
+            removeBaseStationSplits(context, csvFileFor(context, flight.name).name)
+        }
         listOfNotNull(
             flight.bin,
             flight.csv,

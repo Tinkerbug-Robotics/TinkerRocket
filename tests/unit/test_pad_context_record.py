@@ -54,6 +54,12 @@ def nav(time_us=7_000_000, flags=0x2F) -> bytes:
         17037, 1, flags)
 
 
+def nav_k6(state_time_us=5_118_456, tow_ms=584_638_200, meas=14, fused=6, stage=2, flags=0x6F,
+           time_us=7_000_000) -> bytes:
+    """The record as #1626 K6 writes it: the older one, then the state's instant and the epoch it held part of."""
+    return nav(time_us, flags) + struct.pack("<IIBBB", state_time_us, tow_ms, meas, fused, stage)
+
+
 def cov(part: int, first: int, n: int, parts: int = 4) -> bytes:
     return header(3, part, parts) + struct.pack(f"<HBB{n}f", first, n, 0, *[float(first + i) for i in range(n)])
 
@@ -87,7 +93,8 @@ def test_registered_as_variable_length():
     assert pfd.MSG_PAD_CONTEXT == 0x9E
     assert pfd.MSG_NAMES[0x9E] == "PadContext"
     assert pfd.MSG_EXPECTED_LEN[0x9E] is None
-    assert (pfd.PAD_CONTEXT_HDR_LEN, pfd.SIZE_OF_PCX_CAL, pfd.SIZE_OF_PCX_NAV) == (7, 41, 124)
+    assert (pfd.PAD_CONTEXT_HDR_LEN, pfd.SIZE_OF_PCX_CAL, pfd.SIZE_OF_PCX_NAV) == (7, 41, 135)
+    assert pfd.SIZE_OF_PCX_NAV_V1 == 124                              # a log from before #1626 K6
     assert pfd.PCX_COV_VALUES == 190
 
 
@@ -120,7 +127,8 @@ def test_decode_each_kind():
 
 def test_malformed_is_not_decoded():
     assert pfd.decode_pad_context(b"\x00" * 6) is None
-    assert pfd.decode_pad_context(header(9)) is None                  # no such kind
+    assert pfd.decode_pad_context(header(10)) is None                 # no such kind
+    assert pfd.decode_pad_context(header(9)) is None                  # a clock line, without its 68 bytes
     assert pfd.decode_pad_context(header(2, 1, 1) + nav()[7:]) is None  # part past parts
     assert pfd.decode_pad_context(header(2, 0, 0) + nav()[7:]) is None
     assert pfd.decode_pad_context(cal()[:-1]) is None
@@ -372,3 +380,97 @@ def test_the_mmc_offset_comes_off_before_scaling():
     assert abs(pfd.decode_mmc_centered(raw, -34406) - 50.0) < 1e-9
     assert abs(pfd.decode_mmc_centered(raw) - (8192 - 34406) * pfd.MMC_UT_PER_COUNT) < 1e-9
     assert pfd.decode_mmc_centered(131072) == 0.0
+
+
+def clock(time_us=6_000_000, line_us=4_998_000, seq=611, flags=0x03) -> bytes:
+    # PCX_CLOCK: the GPS-to-MCU line (GnssClockData) in force when the flight loop went in flight
+    return header(9, time_us=time_us) + struct.pack(
+        "<I I I q d d d d f f I H B B", line_us, seq, 2440 * 604800 + 345600, 36_000_000,
+        0.012, 4_460.0, 8e-6, 0.0, 0.2, 3.0, 4000, 0, 64, flags)
+
+
+def test_decode_the_clock_line_in_force_at_launch():
+    # #1626 T9: beside PCX_CAL -- the log's pre-launch ring can end after the last line logged on the pad
+    assert pfd.PAD_CONTEXT_KINDS[9] == "clock"
+    r = pfd.decode_pad_context(clock())
+    assert (r["kind"], r["time_us"]) == ("clock", 6_000_000)       # the record's: when it was written
+    ln = r["line"]
+    assert ln["time_us"] == 4_998_000 and ln["seq"] == 611          # the line's own: when it took effect
+    assert ln["mcu0_us"] == 36_000_000 and ln["t_ref_s"] == 4_460.0 and ln["valid"]
+    assert pfd.decode_pad_context(clock()[:-1]) is None
+    assert pfd.decode_pad_context(clock() + b"\x00") is None
+    ctx = pfd.join_pad_context([pfd.decode_pad_context(p) for p in [cal(), acc(), hg(), ant(), clock()] + launch()[1:]])
+    assert ctx["clock"]["seq"] == 611 and ctx["clock"]["time_us"] == 4_998_000
+    assert ctx["missing"] == []
+    # a log from before it, or a board with no line (a u-blox), or a reboot in flight: none, and nothing missing
+    old = pfd.join_pad_context([pfd.decode_pad_context(p) for p in launch()])
+    assert old["clock"] is None and old["missing"] == []
+    # each launch its own
+    two = [pfd.decode_pad_context(p) for p in [cal(), clock(seq=611)] + launch()[1:]
+           + [cal(80_000_000), clock(80_000_000, seq=1200)] + launch(90_000_000)[1:]]
+    assert pfd.join_pad_context(two, 0)["clock"]["seq"] == 611
+    assert pfd.join_pad_context(two, 1)["clock"]["seq"] == 1200
+
+
+def test_decode_where_the_state_was_in_its_epoch():
+    # #1626 K6: the launch tick can find the navigation filter part-way through an epoch it works a slice a step;
+    # the record says which, how far, and the instant the state was at (its last step)
+    n = pfd.decode_pad_context(nav_k6())
+    assert n["filter_time_us"] == 5_123_456 and n["state_time_us"] == 5_118_456
+    assert n["mid_epoch"] and n["primary"] and n["running"]
+    assert (n["epoch_tow_ms"], n["epoch_meas"], n["epoch_fused"], n["epoch_stage"]) == (584_638_200, 14, 6, "fusing")
+    assert n["lat_rad"] == 0.5759 and n["iono_gps_day"] == 17037             # the rest where it was
+    # none part-way: the flag clear, the stage "none"
+    n = pfd.decode_pad_context(nav_k6(tow_ms=0, meas=0, fused=0, stage=0, flags=0x2F))
+    assert not n["mid_epoch"] and n["epoch_stage"] == "none" and n["state_time_us"] == 5_118_456
+    for stage, name in ((1, "clock"), (3, "carrier"), (4, "closing")):
+        assert pfd.decode_pad_context(nav_k6(stage=stage))["epoch_stage"] == name
+    # a log from before: not known (its state may have been part-way too), and nothing else changes
+    old = pfd.decode_pad_context(nav())
+    assert old["state_time_us"] is None and old["mid_epoch"] is None and old["epoch_stage"] is None
+    assert old["filter_time_us"] == 5_123_456 and old["clk_bias_m"] == 12345.678
+    # #1529: whether the filter modelled the Earth's rotation (its gyro bias is then without the Earth's rate)
+    assert not n["earth_rate"] and not old["earth_rate"]
+    assert pfd.decode_pad_context(nav_k6(flags=0xAF))["earth_rate"]
+    # one byte short of either: not decoded
+    assert pfd.decode_pad_context(nav_k6()[:-1]) is None
+    # a launch joins the same either way
+    ctx = pfd.join_pad_context([pfd.decode_pad_context(p) for p in [cal(), nav_k6()] + launch()[2:]])
+    assert ctx["missing"] == [] and ctx["nav"]["epoch_fused"] == 6
+
+
+def test_the_replay_extractor_writes_where_the_state_was_in_its_epoch():
+    # tools/raw_replay/extract.py: PNAV's values 35-39, the state's instant on the log's clock and the epoch; -1
+    # each from a log written before the record carried them
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "raw_replay_extract", Path(__file__).resolve().parents[2] / "tools" / "raw_replay" / "extract.py")
+    ex = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ex)
+    n = pfd.decode_pad_context(nav_k6())
+    assert ex.pnav_k6(n, 5_000_000) == [5_118_456, 584_638_200, 14, 6, 2]
+    # past the 32-bit wrap, unwrapped as the launch tick is
+    assert ex.pnav_k6(n, 5_000_000 + (1 << 32))[0] == 5_118_456 + (1 << 32)
+    assert ex.pnav_k6(pfd.decode_pad_context(nav()), 5_000_000) == [-1] * 5
+    # a filter not running: no instant
+    assert ex.pnav_k6(pfd.decode_pad_context(nav_k6(state_time_us=0, stage=0, flags=0)), 5_000_000)[0] == 0
+
+
+def test_the_flight_loop_writes_the_line_it_logged_before_inflight():
+    # main.cpp is not host-built: the drain keeps each line it logs while not in flight, and the pad context's
+    # calibrations write the one kept, if any, as PCX_CLOCK
+    import re
+    src = (REPO_ROOT / "tinkerrocket-idf" / "projects" / "flight_computer" / "main" / "main.cpp").read_text()
+    src = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", src, flags=re.S))
+    flat = re.sub(r"\s+", " ", src)
+    drain = re.search(r"while \(sensor_collector_hw\.getGNSSClockLine\(clk\)\) \{(.*?)\}", flat)
+    assert drain, "the clock drain"
+    body = drain.group(1)
+    assert body.index("enqueueI2STx(GNSS_CLOCK_MSG") < body.index("pad_clock_line = clk")
+    assert re.search(r"if \(rocket_state != INFLIGHT\) \{ pad_clock_line = clk; pad_clock_held = true;", body)
+    cal_fn = re.search(r"static void sendPadContextCal\(\)\s*\{(.*?)\n\}", src, flags=re.S)
+    assert cal_fn
+    fn = re.sub(r"\s+", " ", cal_fn.group(1))
+    assert re.search(r"if \(pad_clock_held\) \{.*?kind = PCX_CLOCK;.*?\.c = pad_clock_line;.*?"
+                     r"enqueueI2STx\(PAD_CONTEXT_MSG", fn)
+    assert flat.count("pad_clock_held = true") == 1                  # nothing else marks one held

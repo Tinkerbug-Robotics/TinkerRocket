@@ -54,7 +54,7 @@ Finally, manage the flight data intuitively by uploading from the flight compute
 
 ## Data Analysis
 
-**[Analyze a flight in your browser →](https://tinkerbug-robotics.github.io/TinkerRocket/)**
+**[Analyze a flight in your browser →](https://flights.tinkerbugrobotics.com/)**
 
 Drop a flight log in and get a report back: the trajectory in 3D on satellite
 imagery, then altitude, velocity and acceleration, roll control, how apogee was
@@ -62,7 +62,8 @@ detected and by which sensor, stability, deployment and descent rates, the radio
 link, and a panel that will plot any of the ~84 logged channels against time or
 against each other.
 
-The log never leaves your machine. The page runs this repository's own
+The analysis runs on your machine: the log is uploaded only if you sign in and
+save the flight to your TinkerRocket account, or publish it. The page runs this repository's own
 `flight_report` Python package in the browser through
 [Pyodide](https://pyodide.org) — the same code the CLI runs, so a report
 generated on the site and one generated locally are the same report. There is a
@@ -500,7 +501,7 @@ Fifteen GitHub Actions workflows run automatically, each path-filtered to what i
 | **firmware-build.yml** | Full ESP-IDF build of `flight_computer`, `out_computer`, `base_station`, `radio_board` and `pyro_channel_test` — 22 jobs, since the board-flagged projects build once per revision, grouped by line: the product builds (Tinker-Mantis V9 and V10, the V9's [mosaic-only raw-GNSS navigation image](docs/builds/v9-mosaic-rawnav.md), Beetle `M2`, Tinker-Base V4 and the V3 image its release slot carries until V4 has run on hardware, LoRa), the legacy ones (V5/V7/V8 and the V8's auto and mosaic-only images, base station V2) and the bench tool under `projects/bench/` (Docker: `espressif/idf:v6.0.1`) |
 | **sim-tests.yml** | pytest for `tinkerrocket-sim/` and the component sources it binds to |
 | **unit-tests.yml** | pytest for `tests/unit/` and `tests/test_roll_profile_semantics.py` — the Python ports of firmware logic (apogee detector, landing detector, mag-scale auto-select) and the base-station binary log reader, whose field offsets are asserted against the C structs in `RocketComputerTypes.h` |
-| **ios-tests.yml** | XCTest for `TinkerRocketApp/` |
+| **ios-tests.yml** | XCTest for `TinkerRocketApp/` — on pull requests, and on pushes to `main` only. Mac runners are capped at five jobs at a time, so a PR commit runs the suite once, not once for the push and again for the PR, and a newer commit on a PR cancels its predecessor's run |
 | **android-tests.yml** | Pure-JVM JUnit for `TinkerRocketAndroid/` (protocol/session/maps modules) against the same golden-vector corpus the C++ and iOS suites consume, then `tools/check_android_tests_ran.py`: every `@Test` the sources declare must appear in the JUnit XML, per module — JUnit 5 silently skips a Kotlin test whose expression body returns non-Unit, and the suite stays green. Last, `tools/check_android_api_level.py`: no module's compiled classes may call a Java or Android API above minSdk, checked against the SDK's `api-versions.xml`. The `kotlin("jvm")` modules compile against JDK 21 and lint's NewApi check skips them, which is how a call that needs API 33 crashed Android 12 (#1612) |
 | **firmware-release.yml** | Product firmware and a manifest on `fw-v*` tag push — the four product-line images (the Tinker-Mantis V9 pair, the Tinker-Base and the LoRa daughterboard; the Tinker-Mantis V10 and the Beetle V2 are built but not released until each passes bring-up), named for their product. Reads each image's own `esp_app_desc_t` to build the manifest rather than trusting the build matrix, refuses a `flight_computer` image built on the guidance stub, and fails unless all four are present. Manual dry run available, which stops before publishing (#773) |
 | **firmware-release-legacy.yml** | The same, for boards no longer offered, on `fw-legacy-v*` tag push — V7/V8 rocket computers, base station V2. Neither app offers these (both look for `fw-v` tags only); they are for flashing by hand. Published with `--latest=false` |
@@ -539,9 +540,10 @@ The main sensor frames, with the rate each is produced at:
 | 0xA6 | Power | 14 B | 100 Hz |
 | 0xD1 | IIS2MDC (Mag) | 10 B | 100 Hz |
 | 0xF1 | LoRa Telemetry (fast) | 55 B | 1.67 Hz |
-| 0xF1 | LoRa Telemetry (slow) | 23 B | 0.33 Hz |
+| 0xF1 | LoRa Telemetry (slow) | 24 B | 0.33 Hz |
 | 0xF9 | LoRa Uplink RX | 13 B | per uplink decode |
 | 0x94 | Pyro fault-current trip | 13 B | two per trip (trip + release) |
+| 0x70 | Supply status (PG_RAIL, VBUCK_OK, hold-up cap, the run before a reset) | 42 B | 1 Hz, and on a supply line change |
 
 `0xA4` (MMC5983MA, 16 B) is the magnetometer frame from an earlier sensor, still on the
 wire so older logs decode.

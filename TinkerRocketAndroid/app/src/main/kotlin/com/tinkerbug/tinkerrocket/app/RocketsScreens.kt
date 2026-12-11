@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -58,7 +59,10 @@ import java.util.UUID
  *
  * Reached from the front page (no device) and from the connected
  * dashboard's rocket button, where [session] is the directly connected
- * rocket and its sync section sits at the top of the list.
+ * rocket. With that board connected the screen is only the picker
+ * ([RocketPickerScreen], user 2026-12-05): its sync section and calibration
+ * prompts are at the top of its Settings screen, and "Edit rockets" opens
+ * the list.
  *
  * Every store mutation hops to the fleet dispatcher (single-writer contract).
  */
@@ -73,6 +77,9 @@ fun RocketsNavigator(
     var settingsId by remember { mutableStateOf<UUID?>(null) }
     var checklistFor by remember { mutableStateOf<UUID?>(null) }
     var reverseCastFor by remember { mutableStateOf<UUID?>(null) }
+    // With a board connected: the list (rename, delete, rocket pages) is
+    // opened from the picker's "Edit rockets", and back returns to the picker.
+    var editing by remember { mutableStateOf(false) }
     val store = container.profileStore
     val rockets by store.rockets.collectAsState()
 
@@ -94,6 +101,9 @@ fun RocketsNavigator(
             settingsId = id,
             onBack = { settingsId = null },
             onOpenReverseDriftCast = { reverseCastFor = it },
+            // A live board with an unfinished whole-rocket update stays
+            // locked here too (iOS SettingsView reads the store everywhere).
+            rocketUpdates = container.rocketUpdates,
         )
         return
     }
@@ -119,12 +129,157 @@ fun RocketsNavigator(
         )
         return
     }
+    val identity by (
+        session?.identity ?: kotlinx.coroutines.flow.MutableStateFlow(
+            com.tinkerbug.tinkerrocket.session.DeviceIdentity(),
+        )
+        ).collectAsState()
+    val connected by (
+        session?.isConnected ?: kotlinx.coroutines.flow.MutableStateFlow(false)
+        ).collectAsState()
+    val known by container.knownDevices.devices.collectAsState()
+    val pickerUnit = identity.unitId.takeIf { it.isNotEmpty() && session?.isBaseStation == false && connected }
+    if (pickerUnit != null && !editing) {
+        BackHandler(onBack = onBack)
+        RocketPickerScreen(
+            store = store,
+            unitId = pickerUnit,
+            board = boardName(pickerUnit, known),
+            known = known,
+            fleetScope = container.fleetScope,
+            onDone = onBack,
+            onEdit = { editing = true },
+        )
+        return
+    }
     RocketsListScreen(
         container = container,
         session = session,
         onOpen = { rocketId = it },
-        onBack = onBack,
+        onBack = { if (pickerUnit != null) editing = false else onBack() },
     )
+}
+
+// ── The picker (a board connected directly) ─────────────────────────────
+
+/**
+ * The rockets, a check on the one [unitId] flies in, "New rocket" and "Edit
+ * rockets": nothing else (user, 2026-12-05: "just let me pick the rocket I
+ * want to fly this board in this time. calibration and other settings can be
+ * done once it is picked"). Tapping another rocket asks first, in the rocket
+ * page's "Move here" words, then moves the board and calls [onDone]. iOS twin:
+ * RocketProfileView's picker.
+ */
+@Composable
+internal fun RocketPickerScreen(
+    store: RocketProfileStore,
+    unitId: String,
+    board: String,
+    known: List<KnownDevice>,
+    fleetScope: CoroutineScope,
+    onDone: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    val rockets by store.rockets.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val boardMap by store.rocketOfBoardMap.collectAsState()
+    val current = boardMap[unitId]
+    var pending by remember { mutableStateOf<Rocket?>(null) }
+    var naming by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDone) { Text("← Back") }
+            Text("Choose rocket", style = MaterialTheme.typography.titleLarge)
+        }
+        Text("Fly $board in", style = MaterialTheme.typography.titleSmall)
+        rockets.forEach { rocket ->
+            val boards = profiles.filter { it.rocketId == rocket.id && it.lastUsedUnitID != null }
+            PickRow(
+                name = rocket.name,
+                subtitle = if (boards.isEmpty()) "No boards"
+                else boards.joinToString(", ") { boardName(it.lastUsedUnitID!!, known) },
+                isCurrent = rocket.id == current,
+                onClick = { if (rocket.id == current) onDone() else pending = rocket },
+            )
+        }
+        OutlinedButton(onClick = { naming = true }) { Text("New rocket") }
+        SettingsCaption("Calibration and its other settings are in Settings once it is in a rocket.")
+        TextButton(onClick = onEdit) { Text("Edit rockets") }
+    }
+
+    pending?.let { r ->
+        val readBefore = profiles.firstOrNull {
+            it.rocketId == r.id && it.lastUsedUnitID == unitId
+        }?.boardReadAtMs != null
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Fly $board in ${r.name}?") },
+            text = { Text(rocketPickMessage(readBefore)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending = null
+                    fleetScope.launch { store.moveBoard(unitId, r.id, board) }
+                    onDone()
+                }) { Text("Fly here") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } },
+        )
+    }
+    if (naming) {
+        SettingsTextPromptDialog(
+            title = "Name the rocket $board flies in",
+            initial = board,
+            onDismiss = { naming = false },
+            onConfirm = { name ->
+                naming = false
+                if (name.isNotBlank()) {
+                    fleetScope.launch {
+                        val r = store.addRocket(name.trim())
+                        store.moveBoard(unitId, r.id, board)
+                    }
+                    onDone()
+                }
+            },
+        )
+    }
+}
+
+/**
+ * The picker's confirm, the rocket page's "Move here" words for a connected
+ * board: a set read before is sent, pyro channels included; a new one is read.
+ */
+internal fun rocketPickMessage(readBefore: Boolean): String =
+    if (readBefore) "Its settings in this rocket, pyro channels included, are sent to the board now."
+    else "Its settings in this rocket are read from the board now."
+
+@Composable
+private fun PickRow(name: String, subtitle: String, isCurrent: Boolean, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (isCurrent) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "Flies in this rocket now",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
 }
 
 // ── The list ────────────────────────────────────────────────────────────
@@ -164,8 +319,6 @@ private fun RocketsListScreen(
             Text("Rockets", style = MaterialTheme.typography.titleLarge)
         }
 
-        // A rocket connected directly: today's sync section first.
-        RocketSyncSection(container.syncer, session, fleetScope, showBadge = true)
 
         if (rockets.isEmpty()) {
             SettingsCaption(

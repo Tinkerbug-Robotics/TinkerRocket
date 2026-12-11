@@ -20,7 +20,8 @@
 //
 // The ionosphere. Chosen for each epoch built on the pad and kept through
 // the flight: the GPS broadcast parameters a pad calibration brought while
-// they are no older than iono_max_age_days by the receiver's date, else none
+// they are no older than iono_max_age_days by the receiver's date, and not dated
+// after it (#1626 T5), else none
 // (the filter then takes the pad survey's corrections). A built epoch says
 // which, and when the choice changed: the pad survey starts over then.
 //
@@ -70,6 +71,7 @@
 #include "EphemerisStore.h"
 #include "RawMeas.h"
 #include "RawMeasBuilder.h"
+#include "RollThrough.h"
 #include "ShadowLink.h"
 
 namespace gnss_raw
@@ -96,6 +98,10 @@ struct BuiltEpoch
     uint32_t build_us = 0;          // its build (with a clock)
     uint64_t floor_keep = 0;        // with floor_trim, the measurements a build at the floor would have made (bit
                                     //   i: meas[i]): what the filter keeps of it in the boost (RawGnssShadow)
+    // the geometry-free carrier's changes (GfTrack), where the epoch carried
+    // the L5 band's carriers (TimedRawEpoch::l5): the turn counter's
+    int      n_gf = 0;
+    GfStep   gf[TimedRawEpoch::kMaxL5] = {};
 };
 static_assert(RawEpoch::kMaxObs <= 64, "BuiltEpoch::floor_keep has a bit a measurement");
 
@@ -200,6 +206,7 @@ public:
 #endif
 
 private:
+    GfTrack gf_;   // the geometry-free carrier, satellite by satellite (BuiltEpoch::gf)
     void file(const gps_eph_t& e);   // into the store, counted where it was new
     void countSatellites();
     static constexpr int kPrns = 64;    // PRNs a system, 0-63, as the builder keeps them

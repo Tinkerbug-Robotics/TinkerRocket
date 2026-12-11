@@ -710,9 +710,9 @@
     "subpart_id_separator": 0,
     "top_level_sheets": [
       {
-        "filename": "gnss-px100-18mm-hv.kicad_sch",
-        "name": "gnss-px100-18mm-hv",
-        "uuid": "a61d9c6a-d8dd-4945-858b-535894b4ed8b"
+        "filename": "gvlb258-patch-test.kicad_sch",
+        "name": "gvlb258-patch-test",
+        "uuid": "ed61d496-8778-5249-b0bb-22eb12a36306"
       }
     ],
     "used_designators": "C135-136",

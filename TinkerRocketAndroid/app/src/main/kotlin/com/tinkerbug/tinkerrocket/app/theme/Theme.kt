@@ -29,8 +29,15 @@ val LocalTrColors = staticCompositionLocalOf { TrColorsLight }
  * `LocalUnitSystem.current` and hand it to UnitFormatter.
  */
 val LocalUnitSystem = androidx.compose.runtime.compositionLocalOf {
-    com.tinkerbug.tinkerrocket.session.UnitSystem.METRIC
+    com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
 }
+
+/**
+ * The app's network ID (AppNetworkStore, set at onboarding or in My Devices;
+ * 0 = unset), provided from MainActivity. The dashboard's network-ID drop
+ * line reads it to say which device to move (iOS: @AppStorage "networkID").
+ */
+val LocalAppNetworkId = androidx.compose.runtime.compositionLocalOf { 0 }
 
 object TrTheme {
     val colors: TrColors

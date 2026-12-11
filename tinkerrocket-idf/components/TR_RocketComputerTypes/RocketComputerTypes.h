@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "LoraRegion.h"   // band profile by region (generated table + latch, meter, checks)
+
 // Logging state flag structure
 union LogStateFlags 
 {
@@ -198,6 +200,41 @@ static inline bool loraHopChangeAllowed(bool want_disabled,
 // Phase 2 will start emitting real indices.
 static constexpr float   LORA_BAND_LO_MHZ        = 902.0f;  // US ISM band low edge
 static constexpr float   LORA_BAND_HI_MHZ        = 928.0f;  // US ISM band high edge
+
+// ----------------------------------------------------------------------------
+// The region this board runs under (LoraRegion.h), and the hop band it gives.
+// ----------------------------------------------------------------------------
+// Set by the out computer when its region latch decides, and by the base
+// station when it adopts the region a rocket reports. Everything below that
+// builds a hop channel table, and the rendezvous accessors further down, read
+// it. With no region the hop table is the US 902-928 MHz one it has always
+// been (the default the host tests were written against); a board with no
+// region does not transmit, so that table is never used on the air.
+//
+// A C++17 inline variable: one instance across every translation unit.
+inline uint8_t g_lora_active_region = LORA_REGION_NONE;
+
+static inline void loraSetActiveRegion(uint8_t code)
+{
+    g_lora_active_region = loraRegionKnown(code) ? code : LORA_REGION_NONE;
+}
+static inline const LoraRegionProfile* loraActiveRegion()
+{
+    return loraRegionProfile(g_lora_active_region);
+}
+
+// The hop bands in force: the region's, or the US ones with no region. A
+// region that does not hop (a fixed-channel region) has none, so its channel
+// count is 0 and hopping is refused (loraHopDwellForLink).
+struct LoraHopBands { uint8_t n; LoraBandEdge band[2]; uint8_t min_channels; uint8_t min_channels_wide; };
+static inline LoraHopBands loraActiveHopBands()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    if (p == nullptr)
+        return LoraHopBands{1, {{LORA_BAND_LO_MHZ, LORA_BAND_HI_MHZ}, {0.0f, 0.0f}}, 50, 25};
+    return LoraHopBands{p->n_hop_bands, {p->hop_bands[0], p->hop_bands[1]},
+                        p->hop_min_channels, p->hop_min_channels_wide};
+}
 static constexpr float   LORA_CHANNEL_SPACING_X  = 1.5f;    // spacing as multiple of BW
 static constexpr uint8_t LORA_NEXT_CH_NO_HOP     = 0xFF;    // sentinel: not hopping
 
@@ -226,9 +263,10 @@ static constexpr uint8_t LORA_NEXT_CH_HOP_OFFSCHEDULE = 0xFE;
 // (OC was on 926.5 MHz from a prior test, BS on 915), and neither side
 // knew where the other was so the BS uplink couldn't push corrections.
 //
-// Both projects' config.h re-export these as `LORA_RENDEZVOUS_*` so all
-// existing call sites keep working unchanged — the move just removes the
-// possibility of the two config.h files drifting apart in source.
+// Since LoRa regions (LoraRegion.h) the frequency, bandwidth and power come
+// from the region in force: call loraRendezvousMHz() / loraRendezvousBwKHz()
+// / loraRendezvousTxDbm().  The constants below are the no-region values
+// (915.0 MHz, where a rocket with no region listens); SF and CR stay fixed.
 //
 // Frequency, BW, SF, CR, and TX power must ALL match between BS and OC for
 // the radios to decode each other (LLCC68 demodulator parameters), so the
@@ -269,24 +307,140 @@ static inline bool loraFreqInBand(float freq_mhz)
     return freq_mhz >= LORA_BAND_MIN_MHZ && freq_mhz <= LORA_BAND_MAX_MHZ;
 }
 
-static constexpr float   LORA_FACTORY_RENDEZVOUS_MHZ    = 915.0f;
+// Before regions, every board met on 915.0 MHz / BW250 at 12 dBm. Those three
+// figures are now the region's (loraRendezvousMHz() and friends below); the
+// constants stay as what a board with NO region tunes its receiver to, and as
+// the values the host tests compare against with no region set. SF and CR are
+// the same in every region.
+static constexpr float   LORA_FACTORY_RENDEZVOUS_MHZ    = LORA_NO_REGION_RX_MHZ;
 static constexpr uint8_t LORA_FACTORY_RENDEZVOUS_SF     = 8;
-static constexpr float   LORA_FACTORY_RENDEZVOUS_BW_KHZ = 250.0f;
+static constexpr float   LORA_FACTORY_RENDEZVOUS_BW_KHZ = LORA_NO_REGION_RX_BW_KHZ;
 static constexpr uint8_t LORA_FACTORY_RENDEZVOUS_CR     = 5;
 static constexpr int8_t  LORA_FACTORY_RENDEZVOUS_TX_DBM = 12;
 
+// The rendezvous in force: the active region's channel and bandwidth, at the
+// region's default power (its limit, clamped to the module). Both ends start
+// every power-on here (#136); a cmd 10 moves them off it within the region.
+static inline float loraRendezvousMHz()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    return p ? p->rendezvous_mhz : LORA_FACTORY_RENDEZVOUS_MHZ;
+}
+static inline float loraRendezvousBwKHz()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    return p ? p->rendezvous_bw_khz : LORA_FACTORY_RENDEZVOUS_BW_KHZ;
+}
+static inline int8_t loraRendezvousTxDbm()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    return p ? p->fixed_default_dbm : LORA_FACTORY_RENDEZVOUS_TX_DBM;
+}
+
+// Uplink cmd 10: retune to [freq:4f][bw:4f][sf:1][cr:1][txpwr:1].
+static constexpr uint8_t LORA_CMD_RECONFIGURE = 10;
+
+// ----------------------------------------------------------------------------
+// Fixed Channel after a one-sided restart
+// ----------------------------------------------------------------------------
+// Both ends start every power-on on the rendezvous preset above (#136), and
+// only a cmd 10 moves them off it, so a channel picked after a Frequency Scan
+// lasts until one of them restarts. Before these rules, in Fixed Channel:
+//
+//   * Rocket restarted alone: it came up on the rendezvous preset while the
+//     base station stayed on the picked channel, and the base station's
+//     silence recovery was switched off in Fixed Channel, so nothing went
+//     to look for it. The link stayed down until the base station restarted
+//     too.
+//   * Base station restarted alone: it came up on the rendezvous preset; the
+//     rocket, still on the picked channel, visits the rendezvous channel
+//     after 15 s without an uplink, heard the base station there, and the
+//     uplink sent it straight back to the picked channel. The link came and
+//     went every 30 s.
+//
+// The two rules below close both cases with the machinery each end already
+// has. The base station keeps the session (a rocket restart returns to the
+// picked channel); a base-station restart returns both ends to the
+// rendezvous preset, as a power-on of both always did.
+
+// Is this channel and modulation the rendezvous preset? Transmit power is
+// left out: it does not decide whether two radios decode each other. NaN
+// fails the frequency test, so a corrupt config never counts as rendezvous.
+static inline bool loraIsRendezvousPreset(float freq_mhz, uint8_t sf,
+                                          float bw_khz, uint8_t cr)
+{
+    const float df  = freq_mhz - loraRendezvousMHz();
+    const float dbw = bw_khz   - loraRendezvousBwKHz();
+    return df >= -0.001f && df <= 0.001f &&
+           dbw >= -0.5f  && dbw <= 0.5f &&
+           sf == LORA_FACTORY_RENDEZVOUS_SF &&
+           cr == LORA_FACTORY_RENDEZVOUS_CR;
+}
+
+// Base station: may silence recovery run? Its Phase A dwells on the
+// rendezvous preset and relays a cmd 10 back to the session channel when it
+// hears a rocket there. While hopping that has always run. In Fixed Channel
+// it runs only when the session is somewhere else, because only then can a
+// rocket that restarted (or was switched on later) sit where the base
+// station is not listening. On the rendezvous preset itself the visit
+// would be a no-op, which is why #136/#150 switched it off. Phase B (the
+// ±2 MHz grid) stays hopping-only: a fixed-channel rocket is either on the
+// session channel or on rendezvous, never in between.
+static inline bool bsSilenceRecoveryAllowed(bool hop_disabled,
+                                            bool session_is_rendezvous)
+{
+    return !hop_disabled || !session_is_rendezvous;
+}
+
+// Rocket: an uplink from our base station has just arrived. Should the
+// rocket make the rendezvous preset its session channel instead of going
+// back to its saved one?
+//
+// Yes when the uplink was heard during a slow-rendezvous visit (the radio
+// was on the rendezvous preset), the saved channel is somewhere else, and
+// the uplink was not a cmd 10. Hearing the base station there means it is
+// listening there: it restarted onto the rendezvous preset. Going back to
+// the saved channel would lose it again.
+//
+// A cmd 10 names its own channel (that is how the base station's recovery
+// moves a rocket back to the session channel), so it always wins. Never
+// while locked for flight or hopping: the visit does not run then, and the
+// session channel must not move under either.
+static inline bool rocketAdoptRendezvousOnUplink(bool heard_during_rendezvous_visit,
+                                                 bool saved_is_rendezvous,
+                                                 uint8_t uplink_cmd,
+                                                 bool freq_locked_for_flight,
+                                                 bool hop_active)
+{
+    return heard_during_rendezvous_visit && !saved_is_rendezvous &&
+           uplink_cmd != LORA_CMD_RECONFIGURE &&
+           !freq_locked_for_flight && !hop_active;
+}
+
 // Number of channels available for a given LoRa bandwidth.  Returns 0 if
 // the BW would not fit a single channel inside the band.
-static inline uint8_t loraChannelCount(float bw_khz)
+// Channels in one band [lo, hi] (the layout described above).
+static inline int loraChannelsInBand(float lo_mhz, float hi_mhz, float bw_khz)
 {
-    if (bw_khz <= 0.0f) return 0;
     const float bw_mhz   = bw_khz / 1000.0f;
     const float spacing  = bw_mhz * LORA_CHANNEL_SPACING_X;
-    const float min_f    = LORA_BAND_LO_MHZ + bw_mhz * 0.5f;
-    const float max_f    = LORA_BAND_HI_MHZ - bw_mhz * 0.5f;
+    const float min_f    = lo_mhz + bw_mhz * 0.5f;
+    const float max_f    = hi_mhz - bw_mhz * 0.5f;
     if (max_f <= min_f) return 0;
     const float span     = max_f - min_f;
     const int   n        = (int)(span / spacing) + 1;
+    return n < 1 ? 0 : n;
+}
+
+// Region hop bands (#region): a region can hop in two bands (Brazil's 902-907.5
+// and 915-928 MHz); the table numbers the first band's channels first.
+static inline uint8_t loraChannelCount(float bw_khz)
+{
+    if (bw_khz <= 0.0f) return 0;
+    const LoraHopBands hb = loraActiveHopBands();
+    int n = 0;
+    for (uint8_t b = 0; b < hb.n && b < 2; b++)
+        n += loraChannelsInBand(hb.band[b].lo_mhz, hb.band[b].hi_mhz, bw_khz);
     if (n < 1)   return 0;
     if (n > 253) return 253;  // cap below the 0xFE/0xFF header sentinels
     return (uint8_t)n;
@@ -299,10 +453,51 @@ static inline float loraChannelMHz(float bw_khz, uint8_t idx)
 {
     const uint8_t n = loraChannelCount(bw_khz);
     if (idx >= n) return 0.0f;
+    const LoraHopBands hb = loraActiveHopBands();
     const float bw_mhz  = bw_khz / 1000.0f;
     const float spacing = bw_mhz * LORA_CHANNEL_SPACING_X;
-    const float min_f   = LORA_BAND_LO_MHZ + bw_mhz * 0.5f;
-    return min_f + spacing * (float)idx;
+    int i = idx;
+    for (uint8_t b = 0; b < hb.n && b < 2; b++)
+    {
+        const int nb = loraChannelsInBand(hb.band[b].lo_mhz, hb.band[b].hi_mhz, bw_khz);
+        if (i < nb) return hb.band[b].lo_mhz + bw_mhz * 0.5f + spacing * (float)i;
+        i -= nb;
+    }
+    return 0.0f;
+}
+
+// Slack on the ISM edges for Float rounding: a scan grid point is built in
+// float as start + step*i and can land a few tens of Hz off the exact value.
+// 100 Hz absorbs that and is far below any channel width or scan step.
+static constexpr double LORA_ISM_EDGE_SLACK_MHZ = 0.0001;
+
+// Does a channel centred at freq_mhz, bw_khz wide, lie wholly inside the US ISM
+// band (LORA_BAND_LO_MHZ..LORA_BAND_HI_MHZ)? Centres 902 + BW/2 .. 928 - BW/2,
+// so 902.125 .. 927.875 MHz at BW250.
+//
+// The fixed-channel twin of the hop table above: loraChannelMHz() never puts a
+// centre closer than BW/2 to either edge, and a channel picked by hand must not
+// either. The base station checks every cmd-10 transaction against this before
+// it relays or retunes, because a BLE request carries any float. The iOS and
+// Android Frequency Scan screens offer only channels that pass it
+// (ScanChannelPick.fitsBand: same edges, same slack, same double arithmetic),
+// so a channel the app offers is never one the base station refuses.
+//
+// Stricter than loraFreqInBand() (the 850-930 MHz matching network), so any
+// frequency this accepts the out computer accepts too.
+//
+// A refusal predicate, not a clamp, for the reason given at loraFreqInBand().
+// NaN fails every comparison below, so a NaN frequency or bandwidth is out, as
+// are zero, negative and infinite values.
+static inline bool loraChannelInIsmBand(float freq_mhz, float bw_khz)
+{
+    if (!(bw_khz > 0.0f)) return false;   // also NaN
+    const double f    = (double)freq_mhz;
+    const double half = (double)bw_khz / 2000.0;
+    const double lo   = (double)LORA_BAND_LO_MHZ + half;
+    const double hi   = (double)LORA_BAND_HI_MHZ - half;
+    if (lo > hi) return false;            // wider than the band (or infinite)
+    return f >= lo - LORA_ISM_EDGE_SLACK_MHZ && f <= hi + LORA_ISM_EDGE_SLACK_MHZ;
 }
 
 // ============================================================================
@@ -332,6 +527,7 @@ static constexpr uint8_t LORA_CMD_CHANNEL_SET     = 15;   // uplink cmd: rendezv
 static constexpr uint8_t LORA_CMD_HOP_PAUSE       = 16;   // uplink cmd: park on lora_freq_mhz for N ms (#90)
 static constexpr uint16_t LORA_HOP_PAUSE_MAX_MS   = 60000; // server-side cap on cmd 16 duration
 static constexpr uint8_t LORA_CMD_SET_HOP_DISABLED = 17;  // uplink cmd: 1 byte payload, 0=hopping enabled (default), 1=disabled (fixed-frequency mode for diagnostics, #106)
+static constexpr uint8_t LORA_CMD_SET_HOP_TX_POWER = 18;  // BS BLE + uplink cmd: [dbm:i8], the hopping power the user picked (RAM only: the next power-on is back at the region's maximum; loraHopTxDbm)
 // #1155 item 11: ONE bound for an uplink air frame, shared by the base
 // station's queue (bs_uplink_queue::kMaxPacket, static_asserted equal in
 // base_station/main.cpp) and the rocket receive buffers. Wire format
@@ -351,6 +547,24 @@ static constexpr size_t  LORA_UPLINK_MAX_PACKET   = 40;
 // whether the rocket is trackable.  See loraTxMuteChangeAllowed() for the
 // in-flight refusal rule.
 static constexpr uint8_t LORA_CMD_SET_TX_DISABLED  = 68;  // uplink + rocket BLE cmd: 1 byte payload, 1 = "LoRa off" (mute every transmit, keep listening), 0 = transmitting (default)
+// LoRa region (LoraRegion.h). The user's override: payload [code], 0 =
+// Automatic (the rocket's fix, else the phone's region, else the saved one),
+// 1-22 a profile. Like cmd 68, ONE number for two transports: the app sends it
+// straight to a rocket over BLE, and the base station relays the same byte as
+// an uplink. Refused in flight; NVS. Not a toggle.
+static constexpr uint8_t LORA_CMD_SET_REGION        = 85;  // uplink + rocket BLE cmd: [code], 0 = Automatic
+// The region the phone's own location looks up to: payload [code], 0 = none
+// (unknown, not in the table, or a border cell). RAM only; ignored in flight
+// and once the rocket's own fix has decided. Rocket BLE only.
+static constexpr uint8_t BLE_CMD_SET_PHONE_REGION   = 86;
+// Telemetry rate on the pad where the region limits airtime per hour (user
+// decision 2026-12-10): payload [full], 1 = Full rate (every frame, the hourly
+// limit not applied on the pad; the app warns), 0 = Automatic (frames spaced by
+// the limit, a share kept for the flight). In flight the rocket never holds a
+// frame for airtime either way. Like cmd 85, ONE number for two transports (BLE
+// straight to a rocket, or relayed by the base station as an uplink). Refused
+// in flight; NVS. Not a toggle.
+static constexpr uint8_t LORA_CMD_SET_PAD_FULL_RATE = 87;  // uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic
 // Transmit slots (up to three rockets on one base station).  The BASE STATION
 // runs them: it times each rocket's frames on its own clock and tells each
 // rocket where to put its transmit grid, so slot k (0..2) starts k * 500/3 ms
@@ -420,6 +634,12 @@ static constexpr uint8_t BLE_BS_CMD_FREQ_SCAN         = 60;
 // in the config readback.  Not a toggle.  82 because 70-72 are the BLE OTA
 // commands handled inside TR_BLE_To_APP.cpp and 81 is taken on a branch.
 static constexpr uint8_t BLE_BS_CMD_SET_TX_SLOTS      = 82;
+// LoRa region (LoraRegion.h): the base station's own override [code], 0 =
+// Automatic (the region a rocket reports, else the phone's, else the saved
+// one); NVS. And the phone's region [code], RAM only. Same numbers and
+// payloads as the rocket's 85 / 86.
+static constexpr uint8_t BLE_BS_CMD_SET_LORA_REGION   = 85;
+static constexpr uint8_t BLE_BS_CMD_SET_PHONE_REGION  = 86;
 
 // Minimum SNR (dB) for an RX packet to be considered trustworthy at the
 // given spreading factor.  Bench-confirmed in #90 follow-up: a CRC-
@@ -522,7 +742,12 @@ static inline bool rocketLikelyHopping(bool hop_active,
 // carrier does not have.  See docs/plans/150-fhss-reenable.md.
 static inline uint8_t loraFhssMinChannels(float bw_khz)
 {
-    return (bw_khz <= 250.0f) ? 50 : 25;
+    // The region's figures (US/Canada/Mexico/Argentina 50/25, Brazil 35,
+    // Taiwan and Hong Kong 10); the US ones with no region.  Argentina's band
+    // (915-928 MHz) fits 35 channels at BW250, so it hops there only at BW125
+    // until BW250's 20 dB bandwidth is measured at 250 kHz or more.
+    const LoraHopBands hb = loraActiveHopBands();
+    return (bw_khz <= 250.0f) ? hb.min_channels : hb.min_channels_wide;
 }
 
 // Skip-mask bit accessors (LSB-first within each byte).
@@ -555,10 +780,11 @@ static inline int16_t loraGridIndexOfFreq(float bw_khz, float freq_mhz)
 
 // #150: implicit "home channel" skip.  Hop-session transition packets
 // (bootstraps after activation, rendezvous visits, scan pauses) transmit
-// on lora_freq_mhz OUTSIDE the seq-anchored schedule.  If that frequency
-// is also a grid channel the schedule visits, a transition packet plus a
-// scheduled dwell visit can stack inside one FCC window and exceed the
-// 400 ms occupancy line (e.g. SF8/BW250: 336 + 112 = 448 ms).  Fix: both
+// on lora_freq_mhz OUTSIDE the hop schedule.  If that frequency is also a
+// grid channel the schedule visits, the transition packets plus a
+// scheduled visit can stack inside one FCC window and exceed the 400 ms
+// occupancy line (SF8/BW250 at dwell 1: three start-of-hopping frames,
+// 305 ms, plus a scheduled frame, 102 ms, is 407 ms).  Fix: both
 // ends implicitly skip the coincident grid slot so the schedule never
 // dwells on the home frequency.  The skip is withheld when it would take
 // the active count below the FCC floor (that corner requires a
@@ -640,7 +866,7 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 // FCC 15.247 FHSS dwell rule: accumulated transmit airtime on any single
 // frequency must stay under 0.4 s within any 10 s window (channel BW
 // >= 250 kHz; 20 s window below 250 kHz).  For our schedule the bound is
-// the per-VISIT airtime — dwell packets in a row on one channel — since
+// the per-VISIT airtime — the frames on one channel in one visit — since
 // the full-cycle revisit interval (n_active x dwell / TX rate) is far
 // longer than the window (the FullCycleRevisitBound gtest pins that).
 //
@@ -651,15 +877,19 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 // the telemetry frame has a real regulatory cost and should be a
 // conscious decision.
 static constexpr uint32_t LORA_HOP_DWELL_BUDGET_MS = 390;
-static constexpr uint8_t  LORA_HOP_DWELL_MAX       = 4;   // #133 slow-hop robustness cap
 static constexpr uint16_t LORA_TELEM_PREAMBLE_SYMS = 12;  // = LORA_PREAMBLE_LEN in both config.h
 
-// Packets-per-channel dwell for the seq-anchored schedule, derived from
-// actual airtime so the FCC occupancy bound holds at every modulation
-// preset (#150).  Returns 0 when even a single packet exceeds the
-// budget => hopping is not permitted at this config (e.g. SF9+ @ BW125,
-// SF11+ @ BW250) — firmware refuses the cmd-17 enable and the app greys
-// the option (config JSON key "lhdw" == 0).
+// Frames per channel visit.  Several-rocket hopping (decided 2026-12-10,
+// LoraHopSchedule.h): dwell 1 for every hopping rocket, alone or with
+// others.  Each rocket keeps its own schedule and the offsets between
+// rockets are not coordinated, so all three of a base station's rockets
+// can visit one channel inside one occupancy window: at dwell 1 that is
+// three frames (305 ms at SF8/BW250), under the budget whether occupancy
+// counts one transmitter or the whole system; at the old dwell of 3 it was
+// 915 ms.  Returns 0 when even a single frame exceeds the budget =>
+// hopping is not permitted at this config (e.g. SF9+ @ BW125, SF11+ @
+// BW250) — firmware refuses the cmd-17 enable and the app greys the
+// option (config JSON key "lhdw" == 0).
 static inline uint8_t loraHopDwellForConfig(uint8_t sf, float bw_khz,
                                             size_t frame_len,
                                             uint8_t cr = LORA_FACTORY_RENDEZVOUS_CR)
@@ -667,8 +897,7 @@ static inline uint8_t loraHopDwellForConfig(uint8_t sf, float bw_khz,
     const uint32_t toa = loraTimeOnAirMs(frame_len, sf, bw_khz, cr,
                                          LORA_TELEM_PREAMBLE_SYMS);
     if (toa == 0 || toa > LORA_HOP_DWELL_BUDGET_MS) return 0;
-    const uint32_t d = LORA_HOP_DWELL_BUDGET_MS / toa;
-    return (d > LORA_HOP_DWELL_MAX) ? LORA_HOP_DWELL_MAX : (uint8_t)d;
+    return 1;
 }
 
 // Link-level dwell gate — what the firmware actually calls (#150 review).
@@ -686,59 +915,17 @@ static inline uint8_t loraHopDwellForLink(uint8_t sf, float bw_khz,
                                           size_t frame_len, uint8_t cr)
 {
     if (cr != LORA_FACTORY_RENDEZVOUS_CR) return 0;
+    // A region that does not hop, or whose band holds fewer channels than it
+    // requires at this bandwidth (Taiwan and Hong Kong at BW500: 7 < 10), does
+    // not offer hopping: dwell 0 greys the option in the apps ("lhdw").
+    const uint8_t n = loraChannelCount(bw_khz);
+    if (n == 0 || n < loraFhssMinChannels(bw_khz)) return 0;
     return loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
 }
 
-// Seq-anchored hop schedule (#105 follow-up).  Both sides compute the
-// physical channel for a given TX seq deterministically from this
-// function — no chained handoff via next_channel_idx.  If the BS misses
-// a packet within a dwell window, the *next* received packet's seq tells
-// it exactly where the rocket is, allowing single-packet self-correction.
-//
-// Schedule:
-//   active_idx = (seq / dwell) % n_active   -- which active-channel slot
-//   physical_idx = the active_idx-th non-skipped channel in mask
-//
-// dwell == 1 reduces to the original "advance every TX" behaviour;
-// dwell >= 2 keeps the rocket on a channel for `dwell` consecutive
-// packets before advancing.  The production value is derived per
-// modulation preset by loraHopDwellForConfig() above (#150).
-//
-// Pure helper, host-testable.  O(n_channels) lookup — fine for n ≤ 144.
-static inline uint8_t loraHopChannelForSeq(
-    uint16_t seq, uint8_t dwell,
-    const uint8_t* mask, uint8_t n_channels)
-{
-    if (n_channels == 0 || dwell == 0) return 0;
-
-    // Count active (non-skipped) channels.  Empty mask → n_active == n_channels.
-    uint8_t n_active = 0;
-    for (uint8_t i = 0; i < n_channels; i++)
-    {
-        if (!loraSkipMaskTest(mask, i)) n_active++;
-    }
-    // Defensive: every channel masked (FCC floor prevents this).  Fall
-    // back to raw mod-n_channels so we still make forward progress.
-    if (n_active == 0)
-    {
-        return (uint8_t)((seq / dwell) % n_channels);
-    }
-
-    const uint16_t active_idx = (uint16_t)((seq / dwell) % n_active);
-
-    // Walk the channel space, counting non-skipped channels until we
-    // hit the active_idx-th one.
-    uint16_t found = 0;
-    for (uint8_t i = 0; i < n_channels; i++)
-    {
-        if (!loraSkipMaskTest(mask, i))
-        {
-            if (found == active_idx) return i;
-            found++;
-        }
-    }
-    return 0;  // unreachable given the n_active check above
-}
+// The hop schedule itself (the channel order per network and the rocket's
+// position in it) is in LoraHopSchedule.h.  It replaced the seq-anchored
+// linear order, active_idx = (seq / dwell) % n_active, on 2026-12-10.
 
 // Skip-mask + channel count produced by the pre-launch noise scan.  The
 // rendezvous frequency was previously part of this struct (and thus part
@@ -804,7 +991,7 @@ static inline float loraPickQuietestChannelMHz(
     float bw_khz)
 {
     const uint8_t n = loraChannelCount(bw_khz);
-    if (scan_count == 0 || n == 0) return LORA_FACTORY_RENDEZVOUS_MHZ;
+    if (scan_count == 0 || n == 0) return loraRendezvousMHz();
     uint8_t best_idx  = 0;
     int8_t  best_rssi = INT8_MAX;
     for (uint8_t i = 0; i < n; i++)
@@ -1092,6 +1279,21 @@ static constexpr uint8_t OUT_STATUS_TOKEN_POWERED_BIT = 0x02;
 // Never without READY, and DRAWING never without MONITORED.
 static constexpr uint8_t OUT_STATUS_CAM_MONITORED_BIT = 0x04;
 static constexpr uint8_t OUT_STATUS_CAM_DRAWING_BIT   = 0x08;
+// Bit 4 (2026-12-04): the camera rail draws what a GoPro draws while it
+// RECORDS (0.59-1.09 A in the logs, against 0.17-0.35 A booted and idle), for
+// the last half second. The FC holds its GoPro stop's power-off on it: a
+// shutter press is a toggle with no other feedback, so without this a stop
+// press that did not take ran straight into the power cut. A
+// RunCam records at 0.10-0.32 A and never sets it. Never without DRAWING (so
+// never without MONITORED or READY); an older FC never sees it.
+static constexpr uint8_t OUT_STATUS_CAM_REC_DRAW_BIT  = 0x10;
+
+// The longest the OC holds a power-off or an OTA reboot for the FC to close
+// the camera's file. Either one drops the FC rail, which is a hard power cut to
+// the camera. Shared so the two ends cannot drift: the FC static_asserts that
+// its longest GoPro stop (gopro_close_policy.h worstCaseMs, about 38 s) and its
+// RunCam stop fit inside, with room for the command's trip to the FC.
+static constexpr uint32_t CAMERA_CLOSE_WAIT_MS = 42000;
 
 // Payload width of OUT_STATUS_RESPONSE: [status byte][pending cmd][serve epoch].
 //
@@ -1115,13 +1317,16 @@ static constexpr size_t OUT_STATUS_PAYLOAD_BYTES = 3;
 static constexpr size_t OUT_STATUS_FRAME_BYTES = 4 + 1 + 1 + OUT_STATUS_PAYLOAD_BYTES + 2;
 static inline uint8_t outStatusByte(bool ready, bool token_powered,
                                     bool cam_monitored = false,
-                                    bool cam_drawing = false)
+                                    bool cam_drawing = false,
+                                    bool cam_rec_draw = false)
 {
     if (!ready) return 0;
+    const bool drawing = cam_monitored && cam_drawing;
     return (uint8_t)(OUT_STATUS_READY_BIT |
                      (token_powered ? OUT_STATUS_TOKEN_POWERED_BIT : 0) |
                      (cam_monitored ? OUT_STATUS_CAM_MONITORED_BIT : 0) |
-                     ((cam_monitored && cam_drawing) ? OUT_STATUS_CAM_DRAWING_BIT : 0));
+                     (drawing ? OUT_STATUS_CAM_DRAWING_BIT : 0) |
+                     ((drawing && cam_rec_draw) ? OUT_STATUS_CAM_REC_DRAW_BIT : 0));
 }
 
 // ### Data Structures ###
@@ -1629,6 +1834,23 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // frame (5 bytes, an FC image from before #1409) is still a valid frame:
 // the out computer takes the flags and has no V_SCAP from it, and the
 // decoders accept both lengths (FC_STATUS_V1_SIZE).
+//
+// v3 (#1800) appends the flight computer's own log losses, each a count since
+// its boot: the records enqueueI2STx() found the I2S queue full for (or too
+// long for it), the records the I2S sender took off the queue and failed to
+// write, the frames the GNSS receiver's driver lost before they reached the
+// flight loop (its log ring full, a frame too long or cut short), and the
+// raw-GNSS filter task's records the queue refused (some of the first). They
+// were counted only on the console, so a hole across every stream in a log
+// looked like a sensor stall, and a lost one-record GNSS frame left no trace
+// at all. Counts, not events: a dropped status frame loses nothing, the next
+// one carries them. 16 bytes at 5 Hz (test_i2s_link_budget). v1 and v2 frames
+// stay valid: no counts.
+//
+// v4 appends `gnss_imu_why`: why the GNSS IMU dot (flags bits 3-4) is not
+// SH_OK, one FCS_GNSS_IMU_WHY_* code (below), 0 with SH_OK or SH_NA. 1 byte
+// at 5 Hz. v1-v3 frames stay valid: no reason (the apps show the colour's own
+// line).
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -1636,12 +1858,54 @@ typedef struct __attribute__((packed))
     uint8_t  flags;     // FCS_* bits below
     uint16_t scap_mv;   // v2: V_SCAP in mV (after the divider), meaningful only
                         // with FCS_SCAP_SENSE; FCS_SCAP_NO_READING = none
+    uint32_t i2s_drops;        // v3: FC records the I2S queue refused, since boot
+    uint32_t i2s_send_fails;   // v3: FC records the I2S sender failed to write, since boot
+    uint32_t gnss_frame_drops; // v3: GNSS frames the receiver's driver lost, since boot (0: none logged)
+    uint32_t raw_rec_drops;    // v3: raw-GNSS filter records the queue refused, since boot (0: no filter)
+    uint8_t  gnss_imu_why;     // v4: why the GNSS IMU dot is not SH_OK (FCS_GNSS_IMU_WHY_*; 0 none)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 7,
-              "FcStatusData must be 7 bytes");
-static constexpr size_t FC_STATUS_V1_SIZE = 5;   // time_us + flags, before #1409
+static_assert(sizeof(FcStatusData) == 24,
+              "FcStatusData must be 24 bytes");
+static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
+static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
+static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
+static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
+static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
+              "FcStatusData v3 only appends: v2 is its first FC_STATUS_V2_SIZE bytes");
+static_assert(FC_STATUS_V3_SIZE == offsetof(FcStatusData, raw_rec_drops) + sizeof(uint32_t),
+              "FcStatusData v3 ends at its last count: a v4 only appends");
+static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_imu_why) + sizeof(uint8_t),
+              "FcStatusData v4 ends at gnss_imu_why: a v5 only appends");
+
+// A decoder's side (the host tests; the OC passes the frame through to its log
+// and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
+// FC image from before #1800), which has none. Gated on v3's length, not the
+// struct's, so a later version that appends still reads here.
+struct FcStatusDrops
+{
+    uint32_t i2s = 0;
+    uint32_t i2s_send = 0;
+    uint32_t gnss_frames = 0;
+    uint32_t raw_recs = 0;
+};
+static inline bool fcStatusDrops(const uint8_t* payload, size_t len, FcStatusDrops* out)
+{
+    if (payload == nullptr || len < FC_STATUS_V3_SIZE) return false;
+    auto u32 = [payload](size_t o) {   // little-endian, as packed
+        return (uint32_t)payload[o] | ((uint32_t)payload[o + 1] << 8) | ((uint32_t)payload[o + 2] << 16) |
+               ((uint32_t)payload[o + 3] << 24);
+    };
+    if (out != nullptr)
+    {
+        out->i2s = u32(offsetof(FcStatusData, i2s_drops));
+        out->i2s_send = u32(offsetof(FcStatusData, i2s_send_fails));
+        out->gnss_frames = u32(offsetof(FcStatusData, gnss_frame_drops));
+        out->raw_recs = u32(offsetof(FcStatusData, raw_rec_drops));
+    }
+    return true;
+}
 
 // "Engaged", deliberately wider than "recording": the rail is up and the start
 // sequence is running from the moment of the request, but camera_recording only
@@ -1672,13 +1936,15 @@ static constexpr uint16_t FCS_SCAP_NO_READING = 0xFFFFu;
 // from the board's frames (flight_computer main/sdr_imu_status_policy.h): a
 // sensor-health state (SH_NA, SH_OK, SH_DEGRADED, SH_BAD, defined further
 // down). SH_NA: no gnss-sdr-dev board on J1 (or an image without its driver);
-// SH_OK: the board's IMU fully aids its tracking loops (its heading known);
-// SH_DEGRADED: the board is there and its IMU does not fully aid (the
-// vertical only until it knows its heading, which the six-face calibration's
-// mounting gives it, or off); SH_BAD: the board refused
-// or dropped its IMU (its at-rest check failed, its samples stopped). The out
-// computer passes it to the apps' health dots (telemetry key "gi"). An FC
-// image from before this sends 0 there: SH_NA.
+// SH_OK: an epoch's aiding block under 2 s old says the board's IMU fully aids
+// its tracking loops (its heading known) -- never from the mounting report
+// alone: before its first fix nothing can aid; SH_DEGRADED: the board is
+// there and its IMU does not aid yet (no fix, starting, levelling) or aids the
+// vertical only; SH_BAD: it will not aid -- its IMU off or never started, set
+// to watch only, refused by its at-rest check, or dropped (its samples
+// stopped). The out computer passes it to the apps' health dots (telemetry
+// key "gi"), and v4's gnss_imu_why beside it ("gw"). An FC image from before
+// this sends 0 there: SH_NA.
 static constexpr uint8_t FCS_GNSS_IMU_SHIFT = 3;
 static constexpr uint8_t FCS_GNSS_IMU_MASK  = (uint8_t)(0x3u << FCS_GNSS_IMU_SHIFT);
 static inline uint8_t fcStatusWithGnssImu(uint8_t flags, uint8_t state)
@@ -1692,6 +1958,33 @@ static inline uint8_t fcStatusGnssImu(const uint8_t* payload, size_t len)
     if (payload == nullptr || len < FC_STATUS_V1_SIZE) return 0;
     return (uint8_t)((payload[offsetof(FcStatusData, flags)] & FCS_GNSS_IMU_MASK) >> FCS_GNSS_IMU_SHIFT);
 }
+// v4's gnss_imu_why: why the GNSS IMU dot is not SH_OK, as the flight
+// computer reads the board's frames and its own side (sdr_imu_status_policy.h).
+// APPEND-ONLY: an app shows a value it does not know as the colour's own line.
+// 0 with SH_OK and SH_NA. With SH_DEGRADED, the IMU does not aid yet or aids
+// the vertical only:
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NONE       = 0;   // none (SH_OK, SH_NA, or an FC image before v4)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_WORD    = 1;   // no frame from the board for 2 s
+static constexpr uint8_t FCS_GNSS_IMU_WHY_STARTING   = 2;   // its report: IMU off, under 10 s (its start)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_FIX     = 3;   // its report: aid asked; no epochs (no fix yet, or lost)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_SETTLING   = 4;   // epochs: aid asked, nothing given yet (its levelling)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_MOUNT   = 5;   // the vertical only: no whole mounting into this IMU
+static constexpr uint8_t FCS_GNSS_IMU_WHY_NO_ATT     = 6;   // the vertical only: no valid attitude sent within 1 s
+static constexpr uint8_t FCS_GNSS_IMU_WHY_MATCHING   = 7;   // the vertical only: attitude sent, mounting whole, not agreed yet
+static constexpr uint8_t FCS_GNSS_IMU_WHY_DISAGREE   = 8;   // the vertical only: the attitude disagrees through the mounting
+// With SH_BAD, it will not aid (WATCH_ONLY also with SH_DEGRADED, its first 10 s):
+static constexpr uint8_t FCS_GNSS_IMU_WHY_IMU_OFF    = 9;   // its IMU off or never started (its settings, or U10 at boot)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_WATCH_ONLY = 10;  // its report: IMU watched only (its settings, or its at-rest check)
+static constexpr uint8_t FCS_GNSS_IMU_WHY_PAD_CHECK  = 11;  // refused by its at-rest (pad) check
+static constexpr uint8_t FCS_GNSS_IMU_WHY_DROPPED    = 12;  // given, then dropped: samples stopped, a gap, attitude lapsed, NaN, range
+static constexpr uint8_t FCS_GNSS_IMU_WHY_COUNT      = 13;
+// The out computer's side: v4's reason in an FC_STATUS_MSG payload; 0 (none)
+// for a v1-v3 frame (an FC image from before v4).
+static inline uint8_t fcStatusGnssImuWhy(const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr || len < FC_STATUS_V4_SIZE) return 0;
+    return payload[offsetof(FcStatusData, gnss_imu_why)];
+}
 
 // Bits 5-6 (#1755): on AUTO board-to-rocket mounting, whether a still pad
 // window confirmed the frame recently, as the flight computer judges it
@@ -1704,13 +1997,24 @@ static inline uint8_t fcStatusGnssImu(const uint8_t* payload, size_t len)
 // rail swaying too much to finish one, flies the table's frame). The out
 // computer passes it to the apps' health dots (telemetry key "mo"), where
 // SH_DEGRADED holds "Ready to fly" to amber, never red. An FC image from
-// before this sends 0 there: SH_NA. Bit 7 is spare.
+// before this sends 0 there: SH_NA.
 static constexpr uint8_t FCS_MOUNT_SHIFT = 5;
 static constexpr uint8_t FCS_MOUNT_MASK  = (uint8_t)(0x3u << FCS_MOUNT_SHIFT);
 static inline uint8_t fcStatusWithMount(uint8_t flags, uint8_t state)
 {
     return (uint8_t)((flags & (uint8_t)~FCS_MOUNT_MASK) | (uint8_t)((state & 0x3u) << FCS_MOUNT_SHIFT));
 }
+
+// Bit 7: the attitude the flight computer sends the gnss-sdr-dev board is
+// withheld, because the raw-GNSS filter's heading is unset -- no magnetometer
+// heading fused since it started and none handed over by its heading fit
+// (flight_computer main/sdr_aid_policy.h). The board then aids its loops on
+// its own levelling, the vertical only, until its own heading fit finds the
+// heading. On the pad it means the magnetometer has not given a heading yet.
+// Clear with no board on J1, on an image without the raw filter, and on an FC
+// image from before it. The out computer logs it with the frame; the apps do
+// not read it yet.
+static constexpr uint8_t FCS_SDR_ATT_WITHHELD = (1u << 7);
 // The out computer's side: the state in an FC_STATUS_MSG payload (v1 or v2;
 // 0 = SH_NA for a payload too short to carry the flags).
 static inline uint8_t fcStatusMount(const uint8_t* payload, size_t len)
@@ -1741,7 +2045,8 @@ enum FcScapReport : uint8_t
 };
 static inline uint8_t fcStatusScapReport(const uint8_t* payload, size_t len, uint16_t* mv_out)
 {
-    if (payload == nullptr || len < sizeof(FcStatusData)) return FC_SCAP_ABSENT;
+    // v2's length: a v2 frame (an FC from before #1800) carries it as v3 does
+    if (payload == nullptr || len < FC_STATUS_V2_SIZE) return FC_SCAP_ABSENT;
     const uint8_t flags = payload[offsetof(FcStatusData, flags)];
     if ((flags & FCS_SCAP_SENSE) == 0) return FC_SCAP_ABSENT;
     const size_t o = offsetof(FcStatusData, scap_mv);   // little-endian, as packed
@@ -1824,11 +2129,18 @@ static_assert(sizeof(RawGnssAttData) == 46,
 // each time that line moves -- a new GPS second filed, or a restart: about
 // once a second while the receiver has a fix.  Everything that places a raw
 // epoch or a fix on the IMU's clock goes through it, so a replay that places
-// them by the latest line logged before each epoch's last frame arrived
-// places them exactly as the flight did:
+// them by the line in force when each epoch's last frame arrived places them
+// exactly as the flight did. In force by time_us, not by log order: the flight
+// loop takes up to 8 GNSS frames a pass before it drains this queue, so a line
+// can be logged after frames that arrived after it took effect (#1626 T9).
 //   t = gps_s - gps0_s
 //   mcu_us = mcu0_us + llround((t + a_s + drift * (t - t_ref_s) - latency_s) * 1e6)
-// Valid (GCL_VALID) once it holds 10 s of history; mcuAt answers nothing before.
+// Valid (GCL_VALID) once it holds 4 s of history (10 s before #1626 T3);
+// mcuAt answers nothing before.
+// The PX1105R (the V9's and V10's carrier, the Beetle V2's PX100) logs its
+// line from each 0xE5's first byte; on the Beetle V2, latency_s is the delay
+// its 1PPS measured (the line's lag behind GPS time, Px1105rPps.h), and 0
+// elsewhere.
 // A V9 or V10 (the auto images) with TinkerRocket's gnss-sdr-dev board on J1
 // logs the board's line, fitted the same way to its 4001 epochs, each at its
 // latch (the MSMs' tag less the board's sub-ms shift), against when the frame
@@ -1840,7 +2152,9 @@ typedef struct __attribute__((packed))
     uint32_t time_us;      // FC micros the line took effect: the backdated end of the $PQTMPVT that moved it
     uint32_t seq;          // line changes since boot (GnssTimeSync::lineSeq): a gap is a record lost
     uint32_t gps0_s;       // the line's GPS reference: whole seconds, week * 604800 + time of week
-    int64_t  mcu0_us;      // its MCU reference: esp_timer, us
+    int64_t  mcu0_us;      // its MCU reference: esp_timer, us, all 64 bits -- time_us is the low 32, so they part by
+                           // 2^32 us after 71.6 min of uptime; the line keeps the reference it started with (a line
+                           // that never restarted: from boot), so a replay moves it onto time_us's clock (#1626 T9)
     double   a_s;          // the envelope's MCU - GPS at t_ref_s, s from the references
     double   t_ref_s;      // that anchor, s after gps0_s
     double   drift;        // d(MCU - GPS) / d(GPS): the MCU crystal (x 1e6: ppm)
@@ -1854,7 +2168,7 @@ typedef struct __attribute__((packed))
 } GnssClockData;
 static_assert(sizeof(GnssClockData) == 68,
               "GnssClockData must be 68 bytes");
-static constexpr uint8_t GCL_VALID   = 0x01;  // the line answers (mcuAt): 10 s of history
+static constexpr uint8_t GCL_VALID   = 0x01;  // the line answers (mcuAt): 4 s of history
 static constexpr uint8_t GCL_STARTED = 0x02;  // a sample has started the history
 // The line's samples are 1PPS edges on an MCU pin, each paired with its GPS
 // second, not sentence arrivals (the mosaic-G5 on the V9: J1 pin 5). An edge
@@ -1867,16 +2181,18 @@ static constexpr uint8_t GCL_STARTED = 0x02;  // a sample has started the histor
 static constexpr uint8_t GCL_PPS     = 0x04;
 
 // ── PAD_CONTEXT_MSG (0x9E): the pad, written once after launch ──────────────
-// The log's pre-launch ring keeps about 0.5-1 s before ignition, so what was
-// set on the pad never reached a flight log: the calibrations in use, the
+// The log's pre-launch ring keeps 1.5-2 s before INFLIGHT (the flights to
+// 2026-11-21), so what was set on the pad never reached a flight log: the
+// calibrations in use, the
 // raw-GNSS filter's state and covariance as it left, the broadcast ionosphere
 // a pad calibration brought, the pad survey's corrections -- and most of the
 // broadcast ephemerides, which the receiver sends one a second. A replay had
 // to guess them. None of it changes in flight, so it is written once after
 // launch, when the out computer's ring has drained: the flight loop's
-// calibrations beside its settings copy at +5 s, the raw-GNSS task's records
-// from +6 s, paced (config::PAD_CONTEXT_PERIOD_MS), the last of them every
-// ephemeris the filter holds.
+// calibrations (and the clock line in force at launch) beside its settings
+// copy at +5 s, the raw-GNSS task's records from +6 s, paced
+// (config::PAD_CONTEXT_PERIOD_MS), the last of them every ephemeris the
+// filter holds.
 // VARIABLE length: PadContextHeader + its kind's body (sizeof, or the
 // *WireSize helpers for the parts).
 typedef struct __attribute__((packed))
@@ -1895,6 +2211,18 @@ static constexpr uint8_t PCX_EPH    = 5;  // a broadcast ephemeris: a whole RTCM
 static constexpr uint8_t PCX_ACC    = 6;  // PadContextAcc, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_HG     = 7;  // PadContextHg, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_ANT    = 8;  // PadContextAnt, from the flight loop beside PCX_CAL
+static constexpr uint8_t PCX_CLOCK  = 9;  // GnssClockData, from the flight loop beside PCX_CAL
+
+// PCX_CLOCK: the GPS-to-MCU clock line (GNSS_CLOCK_MSG's GnssClockData, its
+// own time_us when the line took effect) in force when the flight loop went
+// INFLIGHT: the last one it logged before. One is logged each time the line
+// moves, about once a second, and the log keeps 1.5-2 s before INFLIGHT (one
+// or two lines on each flight to 2026-11-21), so it misses this one only where
+// the line stopped moving for longer just before launch. Then a replay places
+// the epochs before the next logged line by this one, not by a later one
+// (#1626 T9). None after a reboot in
+// flight (the loop never logged one before INFLIGHT) or on a board with no
+// line (a u-blox).
 
 // PCX_CAL: what the flight flew with that the logged counts do not carry.
 typedef struct __attribute__((packed))
@@ -1954,7 +2282,13 @@ typedef struct __attribute__((packed))
 static_assert(sizeof(PadContextAnt) == 33, "PadContextAnt must be 33 bytes");
 
 // PCX_NAV: the raw-GNSS filter at the IMU tick the flight computer called
-// INFLIGHT, and what it had taken from the pad.
+// INFLIGHT, and what it had taken from the pad. The state is the filter's as
+// that tick found it: at its last step (state_time_us, up to a step before the
+// tick), and, where it was working an epoch a slice a step (epoch_slice_us),
+// part-way through it -- that epoch's clock and some of its measurements in,
+// the rest still to come (PCN_MID_EPOCH, #1626 K6). A replay that starts from
+// it fuses only what the epoch_* fields say is left. Logs written before the
+// two were added (124 bytes) end at flags.
 typedef struct __attribute__((packed))
 {
     uint32_t filter_time_us;     // that tick (RawGnssEkfData's clock)
@@ -1974,14 +2308,33 @@ typedef struct __attribute__((packed))
     uint16_t iono_gps_day;       // its navigation file's date, days since 1980-01-06 (0: none)
     uint8_t  iono_source;        // what took the ionosphere out: 0 neither, 1 the broadcast, 2 the pad survey
     uint8_t  flags;              // PCN_* below
+    uint32_t state_time_us;      // the state's own instant: the filter's last step, at or before filter_time_us
+                                 // (the same clock; 0 with the filter not running)
+    uint32_t epoch_tow_ms;       // with PCN_MID_EPOCH: the epoch's GPS time of week, ms (RawGnssEkfData's
+                                 // epoch_tow); else 0
+    uint8_t  epoch_meas;         //   its measurements as built (one a signal: its pseudorange and range rate)
+    uint8_t  epoch_fused;        //   of them in the state: the first epoch_fused in the filter's own order
+    uint8_t  epoch_stage;        //   PCE_* below: what of it the state holds
 } PadContextNav;
-static_assert(sizeof(PadContextNav) == 124, "PadContextNav must be 124 bytes");
+static_assert(sizeof(PadContextNav) == 135, "PadContextNav must be 135 bytes");
+static constexpr size_t PCX_NAV_V1_SIZE = 124;   // to flags: a log written before state_time_us and epoch_*
 static constexpr uint8_t PCN_RUNNING     = 0x01;  // the filter was running
 static constexpr uint8_t PCN_CLOCK       = 0x02;  // its receiver clock was set
 static constexpr uint8_t PCN_BARO        = 0x04;  // it had a barometer offset (baro_offset_m)
 static constexpr uint8_t PCN_IONO        = 0x08;  // it held a broadcast ionosphere (iono)
 static constexpr uint8_t PCN_DECLINATION = 0x10;  // its seed carried a declination and field size
 static constexpr uint8_t PCN_PRIMARY     = 0x20;  // it was the navigation filter (TR_RAW_GNSS_PRIMARY)
+static constexpr uint8_t PCN_MID_EPOCH   = 0x40;  // its state held part of an epoch (epoch_*)
+static constexpr uint8_t PCN_EARTH_RATE  = 0x80;  // it modelled the Earth's rotation (#1529): its gyro bias is
+                                                  // without the Earth's rate (a log without it: with)
+// epoch_stage: how far the epoch's work had gone. Its clock step goes in
+// first, then its measurements one at a time, then (bench carrier fuse mode
+// only) its carrier rates; the close after that changes no state.
+static constexpr uint8_t PCE_NONE    = 0;  // none of an epoch: no job, or one not yet at its clock
+static constexpr uint8_t PCE_CLOCK   = 1;  // its clock step only: being screened, no measurement yet
+static constexpr uint8_t PCE_FUSING  = 2;  // its clock and epoch_fused of its epoch_meas measurements
+static constexpr uint8_t PCE_CARRIER = 3;  // its clock and every measurement; its carrier rates still to come
+static constexpr uint8_t PCE_CLOSING = 4;  // all the state will take of it (a dropped epoch: its clock only)
 
 // PCX_COV: that filter's covariance at the same tick, the upper triangle of
 // its 19 error states (TR_RawGnssEKF.h: position, velocity, attitude
@@ -2911,6 +3264,33 @@ static_assert(sizeof(i24le_t) == 3, "i24le_t must be 3 bytes");
 //       into hopping; the wipe clears it.
 static constexpr uint8_t LORA_NVS_SCHEMA_VERSION = 4;
 
+// Link-mode default (user decision 2026-12-10): hopping wherever the region
+// hops (US, Canada, Mexico, Brazil, Argentina, Taiwan, Hong Kong).  A region
+// without hop bands stays on a fixed channel, because loraHopDwellForLink
+// returns 0 there.  NVS "hopdis" now defaults to 0 on the rocket and the base
+// station.  A board stored on Fixed Channel (1: the old default, or picked
+// before this build; the two look the same in NVS) moves to hopping once, on
+// the first boot of a build whose LORA_HOP_DEFAULT_VERSION is above its
+// stored "hopdef".  A Fixed Channel choice made after that sticks.  Not a
+// schema bump: a wipe would also clear the channel set and the "LoRa off"
+// mute.
+//   v1: 2026-12-10, hopping becomes the default.
+static constexpr uint8_t LORA_HOP_DEFAULT_VERSION = 1;
+
+// The one-time move to hopping, on the open "lora" namespace and before
+// "hopdis" is read.  Prefs is the Arduino Preferences class (or a test
+// double).  Returns true when it moved a board off a saved Fixed Channel, so
+// the caller can log it.  A second call in the same boot does nothing.
+template <typename Prefs>
+static inline bool loraHopDefaultMigrate(Prefs& p)
+{
+    if (p.getUChar("hopdef", 0) >= LORA_HOP_DEFAULT_VERSION) return false;
+    const bool was_fixed = p.getUChar("hopdis", 0) != 0;
+    p.putUChar("hopdis", 0);
+    p.putUChar("hopdef", LORA_HOP_DEFAULT_VERSION);
+    return was_fixed;
+}
+
 // Identity NVS schema version (#150).  The "identity" namespace (unit
 // name `un`, network id `nid`, and on the OC `rid`) versions SEPARATELY
 // from the "lora" namespace, and on mismatch it MIGRATES rather than
@@ -2950,7 +3330,14 @@ static constexpr uint8_t IDENTITY_NVS_SCHEMA_VERSION = 1;
 //       #1755 took `status` bits 2-3 (LORA_SLOW_MOUNT_MASK) with no version
 //       change: a rocket from before it sends them 0 (N/A in the apps), and a
 //       base station from before it never reads them (the apps show N/A).
-static constexpr uint8_t LORA_PROTO_VERSION = 6;
+//   v7: SLOW frame 24 B, appending `region` (the LoRa region the rocket
+//       transmits under, LoraRegion.h). The FAST frame is unchanged. A v7
+//       base station still reads v6 and v5 frames; a rocket that sends no
+//       region never tells it which region it is in, so the base station
+//       keeps the region the user picked, the phone's, or its saved one
+//       (with none of those it only listens).
+static constexpr uint8_t LORA_PROTO_VERSION = 7;
+static constexpr uint8_t LORA_PROTO_VERSION_V6 = 6;   // still read: no region byte
 static constexpr uint8_t LORA_PROTO_VERSION_V5 = 5;   // still read: see v6 above
 
 // Slow-hop dwell (#133) — how many consecutive packets the rocket
@@ -3115,9 +3502,16 @@ typedef struct __attribute__((packed))
     // SensorHealthState; 0 = a manual code, off the pad, or a rocket without
     // it), the apps' "Mounting" dot; bits 4-7 spare (0).
     uint8_t  status;
+
+    // v7: the LoRa region the rocket transmits under (LoraRegionProfile::code;
+    // never 0, since a rocket with no region does not transmit). A base
+    // station sweeping the rendezvous channels listen-only learns from it
+    // which region's rules to transmit under; 922.5 MHz alone is the
+    // rendezvous of 14 regions.
+    uint8_t  region;
 } LoRaSlowData;
 
-static_assert(sizeof(LoRaSlowData) == 23, "LoRaSlowData must be 23 bytes");
+static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData must be 24 bytes");
 static constexpr uint8_t LORA_SLOW_GNSS_IMU_MASK = 0x03u;   // LoRaSlowData.status bits 0-1
 static constexpr uint8_t LORA_SLOW_MOUNT_SHIFT   = 2;       // LoRaSlowData.status bits 2-3 (#1755)
 static constexpr uint8_t LORA_SLOW_MOUNT_MASK    = (uint8_t)(0x3u << LORA_SLOW_MOUNT_SHIFT);
@@ -3241,6 +3635,8 @@ typedef struct
                                     // IMU aiding, a SensorHealthState (0 = not reported)
     uint8_t mount;                  // SLOW status bits 2-3 (#1755): an AUTO mounting's
                                     // pad confirmation, a SensorHealthState (0 = not reported)
+    uint8_t region;                 // v7 SLOW byte 23: the LoRa region the rocket transmits
+                                    // under (LoraRegion.h; 0 = not reported, a v6/v5 rocket)
 } LoRaDataSI;
 
 
@@ -3422,7 +3818,7 @@ static constexpr uint8_t GUIDANCE_TELEM_MSG       = 0xCA;
 static constexpr uint8_t CAMERA_CONFIG_PENDING    = 0xCB;
 static constexpr uint8_t CAMERA_CONFIG_MSG        = 0xCC;
 static constexpr uint8_t PYRO_CONFIG_PENDING      = 0xCD;
-static constexpr uint8_t PYRO_CONFIG_MSG          = 0xCE;
+static constexpr uint8_t PYRO_CONFIG_MSG          = 0xCE;  // OC→FC: 76-byte PyroConfigFrame (PyroConfigData + ascent limits)
 static constexpr uint8_t PYRO_CONT_TEST           = 0xCF;  // momentary arm → read continuity → disarm
 static constexpr uint8_t PYRO_FIRE_TEST            = 0xD0;  // test-fire a pyro channel from app
 static constexpr uint8_t IIS2MDC_MSG          = 0xD1;  // new-PCB IIS2MDC magnetometer raw frame
@@ -3548,6 +3944,26 @@ static constexpr uint8_t OC_IDENTITY_MSG       = 0x87;  // OC→self: 68-byte Oc
 static constexpr uint8_t SDR_ALIGN_STATUS_MSG  = 0x88;  // FC→OC over I2S: 111-byte SdrAlignStatusData, 1 Hz on the ground with the board on J1
 static constexpr uint8_t SDR_ALIGN_CMD_PENDING = 0x89;  // OC→FC: payload follows as SDR_ALIGN_CMD_MSG
 static constexpr uint8_t SDR_ALIGN_CMD_MSG     = 0x8A;  // OC→FC: 2-byte SdrAlignCmdData payload
+// The broadcast ionosphere on its own (BLE cmd 84): the set the app holds,
+// offered whenever the rocket's pad calibration status (0xD0) shows an older
+// one, so the raw-GNSS filter has it without a gyro calibration. Its payload
+// is the pad calibration's own 10-byte PadCalConfigData, sent as
+// PAD_CAL_CONFIG_MSG. The FC stores it on the ground, and only when it is
+// newer than the stored set (iono_offer_policy.h); no gyro/accel window, no
+// restart of the pad average. 0x8B: the last free code in the 0x80 block.
+static constexpr uint8_t IONO_SET_PENDING      = 0x8B;  // OC→FC: PadCalConfigData follows as PAD_CAL_CONFIG_MSG
+
+// The ascent channels' limits beyond the tilt when it fires, as the FC holds
+// them (PyroAscentReportData), pushed with every config report: the report
+// itself is 10 bytes under MAX_PAYLOAD.  The 0x80-0xFD codes are full, so
+// the ascent records take 0x71-0x73 in the 0x70 block, after the OC's
+// SUPPLY_STATUS_MSG (0x70, #1409); nothing on any link gates on a type byte's
+// range -- see GNSS_SAT_MSG.  An OC from before it drops the frame as an
+// unknown type, and serves its own copy of what it relayed.
+static constexpr uint8_t PYRO_ASCENT_REPORT_MSG = 0x73;  // FC→OC over I2S: 49-byte PyroAscentReportData, with each config report
+// The ascent channels' flight record (PyroAscentSettingsData, PyroAscentTraceData), log-only.
+static constexpr uint8_t PYRO_ASCENT_TRACE_MSG    = 0x71;  // FC→OC over I2S: 46-byte PyroAscentTraceData, 10 Hz launch to apogee + each phase change
+static constexpr uint8_t PYRO_ASCENT_SETTINGS_MSG = 0x72;  // FC→OC over I2S: 93-byte PyroAscentSettingsData, once at launch
 
 // FC→OC over I2S, emitted once at the PRELAUNCH→INFLIGHT transition. A
 // snapshot of the active roll-control / IMU settings so the per-flight .bin
@@ -3567,7 +3983,7 @@ static constexpr uint8_t LOG_BUFFER_STATS_MSG = 0xE2;  // OC→self: 52-byte Log
 // the I2S telemetry stream exists, which is the whole point — see
 // FcBootStatusData above.  Stops once the FC enters loop_fc().
 static constexpr uint8_t FC_BOOT_STATUS_MSG   = 0xFA;  // FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only
-static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 209-byte ConfigReportData, everything the app's config
+static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 214-byte ConfigReportData, everything the app's config
                                                       // readback cannot otherwise see (#915).  PUSHED, not requested —
                                                       // see the struct comment.  0xFC/0xFD have since gone to the base
                                                       // station's own log records: 0xA0-0xFD is FULL.  New codes open
@@ -3731,8 +4147,9 @@ static constexpr uint8_t LORA_UPLINK_MSG     = 0xF9;  // OC→self: 13-byte LoRa
 
 // --- Pyro fault-current trip log record (PYRO_FAULT_TRIP_MSG payload) -------
 // #1553: OC self-emitted, two per trip, straight into the flight log. The OC
-// drops arm consent when the INA230 reads the pack over the trip limit while
-// consent is up — a shorted e-match or harness mid-pulse — and re-arms once
+// drops arm consent when the INA230 reads the pack over the trip limit, or
+// over a sustained-current tier for long enough, while consent is up — a
+// shorted e-match or harness mid-pulse — and re-arms once
 // the shorted channel's pulse is over (out_computer pyro_fault_trip_policy.h).
 // A channel that did nothing in flight leaves no other trace of why.
 //
@@ -3746,7 +4163,8 @@ typedef struct __attribute__((packed))
     uint16_t trip_index;    // 1 for the first trip this boot
     uint16_t held_ms;       // phase 2: how long consent was held low; 0 in phase 1
     uint8_t  reason;        // ArmConsentPolicy::Reason up at the trip: 1 fire test, 2 flight
-    uint8_t  source;        // 1 shunt poll, 2 INA_ALERT edge
+    uint8_t  source;        // 1 shunt poll, 2 INA_ALERT edge, 3 shunt poll on
+                            // sustained current (18 A x 2 or 11 A x 5 polls)
     uint8_t  phase;         // PYRO_FAULT_PHASE_* below
 } PyroFaultTripData;
 static_assert(sizeof(PyroFaultTripData) == 13, "PyroFaultTripData must be 13 bytes");
@@ -3757,6 +4175,77 @@ static constexpr uint8_t PYRO_FAULT_PHASE_RELEASE = 2;
 // 0xA0-0xFD are full; the third OC→self record opens the 0x90 block after
 // ISM6_BATCH_MSG. Trailing marker: see LORA_UPLINK_MSG.
 static constexpr uint8_t PYRO_FAULT_TRIP_MSG = 0x94;  // OC→self: 13-byte PyroFaultTripData, two per fault-current trip, straight to the log
+
+// --- Supply status log record (SUPPLY_STATUS_MSG payload, #1409) ------------
+// OC self-emitted, straight into the flight log, on every board: once a
+// second, and at once when PG_RAIL or VBUCK_OK changes. One record for both
+// boards, so a log reads the same whichever computer wrote it:
+//
+//   V10 board: PG_RAIL (U19 pack eFuse power-good, OC GPIO17, low = VBATT
+//              off) and VBUCK_OK (OC GPIO34, low = the buck is gone and the
+//              board runs on the hold-up cap), and V_SCAP as the flight
+//              computer reads it (FcStatusData.scap_mv).
+//   Beetle:    V_SCAP as the out computer reads it (#1166). Its VBUCK_OK is
+//              on the flight computer, which does not read it, and it has no
+//              PG_RAIL, so `lines` says neither is wired.
+//
+// The falls are counted by an interrupt as well as the 100 Hz poll, so a fall
+// shorter than the poll still counts, and they are latched in RTC memory with
+// the cap voltage and the out computer's uptime. RTC memory survives a panic,
+// watchdog, restart or brownout-detector reset, not a power-on (a sag deep
+// enough to reset the chip is one), so the boot after such a reset knows how
+// the run before it ended, and every record of that boot carries it (the
+// prev_* fields): the pre-launch ring keeps only about a second, so a one-shot
+// frame at boot would be gone after a pad wait. That turns "the computer
+// rebooted" into "VBATT went off 1.8 s before the out computer went down".
+//
+// A fall is counted once per high level seen: bounces on a slow edge count
+// one. Ages and leads are SUPPLY_MS_NONE when there was no fall.
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;          // OC esp_timer at the record (the LORA_UPLINK_MSG clock)
+    uint8_t  version;          // SUPPLY_STATUS_VERSION
+    uint8_t  cause;            // SUPPLY_CAUSE_* bits: which line changed; 0 = the 1 Hz record
+    uint8_t  lines;            // SUP_* bits: which lines this board has, and their levels now
+    uint8_t  holdup_state;     // the hold-up verdict (the BLE "hu" value, HoldupState); 0 = none
+    uint16_t scap_mv;          // V_SCAP at the cap, mV; SUPPLY_SCAP_NONE = no reading
+    uint16_t pg_rail_falls;    // PG_RAIL falls since this boot (saturates)
+    uint16_t vbuck_ok_falls;   // VBUCK_OK falls since this boot (saturates)
+    uint8_t  reset_reason;     // esp_reset_reason() of this boot: how the run before it ended
+    uint8_t  prev_flags;       // SUP_PREV_VALID, and the run before's SUP_* lines at its last poll
+    uint32_t pg_rail_fall_age_ms;   // ms from the last PG_RAIL fall to this record
+    uint32_t vbuck_ok_fall_age_ms;  // ms from the last VBUCK_OK fall to this record
+    uint32_t prev_run_ms;           // the run before: the out computer's uptime at its last poll
+    uint32_t prev_pg_rail_lead_ms;  // the run before: ms from its last PG_RAIL fall to its end
+    uint32_t prev_vbuck_ok_lead_ms; // the run before: ms from its last VBUCK_OK fall to its end
+    uint16_t prev_pg_rail_falls;    // the run before: PG_RAIL falls
+    uint16_t prev_vbuck_ok_falls;   // the run before: VBUCK_OK falls
+    uint16_t prev_scap_mv;          // the run before: its last V_SCAP reading; SUPPLY_SCAP_NONE = none
+} SupplyStatusData;
+static_assert(sizeof(SupplyStatusData) == 42, "SupplyStatusData must be 42 bytes");
+
+static constexpr uint8_t  SUPPLY_STATUS_VERSION = 1;
+static constexpr uint16_t SUPPLY_SCAP_NONE      = 0xFFFF;
+static constexpr uint32_t SUPPLY_MS_NONE        = 0xFFFFFFFFu;
+
+// SupplyStatusData.cause: what wrote the record. Both bits can be set.
+static constexpr uint8_t SUPPLY_CAUSE_PG_RAIL  = (1u << 0);  // PG_RAIL changed or fell
+static constexpr uint8_t SUPPLY_CAUSE_VBUCK_OK = (1u << 1);  // VBUCK_OK changed or fell
+
+// SupplyStatusData.lines, and the low six bits of prev_flags.
+static constexpr uint8_t SUP_PG_RAIL_WIRED  = (1u << 0);  // the out computer reads PG_RAIL
+static constexpr uint8_t SUP_PG_RAIL_HIGH   = (1u << 1);  // VBATT on
+static constexpr uint8_t SUP_VBUCK_OK_WIRED = (1u << 2);  // the out computer reads VBUCK_OK
+static constexpr uint8_t SUP_VBUCK_OK_HIGH  = (1u << 3);  // the buck supplies
+static constexpr uint8_t SUP_SCAP_SENSE     = (1u << 4);  // this board senses V_SCAP
+static constexpr uint8_t SUP_SCAP_FROM_FC   = (1u << 5);  // ... on the flight computer (V10)
+// prev_flags only: the RTC latch survived, so the prev_* fields are the run
+// before's. Clear on a power-on or the first boot of this firmware.
+static constexpr uint8_t SUP_PREV_VALID     = (1u << 7);
+
+// The 0x80, 0x90 and 0xA0-0xFD blocks are full: this opens the 0x70 block.
+// Trailing marker: see LORA_UPLINK_MSG.
+static constexpr uint8_t SUPPLY_STATUS_MSG = 0x70;  // OC→self: 42-byte SupplyStatusData, 1 Hz and on a supply line change, straight to the log
 
 
 // ===========================================================================
@@ -4005,11 +4494,13 @@ constexpr const char* gnssLogName(uint8_t setting)
 // mounting it applies to the IMU (b2r), so the setting holds whatever the
 // mounting -- an auto-detected roll clocking included. Unknown (known 0, the
 // default) is the antenna nobody measured: the navigation filter allows for
-// one up to 0.3 m from the IMU (the mosaic-only image's flight safeguards).
-// Known, the mosaic-only image's raw-GNSS filter predicts every Doppler and
+// one up to 0.3 m from the IMU (the raw-GNSS images' flight safeguards).
+// Known, the raw-GNSS filter (every TR_RAW_NAV_P4 image while it flies: the
+// mosaic-G5, the PX1105R, the GNSS board) predicts every Doppler and
 // pseudorange at the antenna (TR_RawGnssEKF.h lever_on), with a few cm of
 // uncertainty on the value. Kept like the GNSS log: the OC stores it and
-// relays it, the FC stores it (every board but the Beetle's) and applies it,
+// relays it, the FC stores it (every board but the Beetle V2's, whose offset
+// is built in) and applies it,
 // never INFLIGHT (one that arrives then is held until the FC is not); both
 // start a fresh board on unknown. The FC reports its own (ConfigReportData
 // v4); the OC's readback serves it once the FC took what was sent and keeps it.
@@ -4095,11 +4586,24 @@ constexpr uint16_t imuRateSettingClamp(uint16_t setting_hz, uint16_t max_hz)
     return best != 0 ? best : setting_hz;
 }
 
-// Pyro trigger modes
+// Pyro trigger modes.  0 and 1 are recovery events, serviced from apogee on.
+// 2 and 3 are ascent events (staging, air start): a motor igniter or a
+// separation charge, fired a delay after launch or after burnout, only before
+// apogee and only while the ascent lockouts pass (PyroAscentPolicy.h).
+// Firmware older than modes 2 and 3 refuses a config that uses them
+// (PyroConfigGate.h), so it keeps the config it holds.
 enum PyroTriggerMode : uint8_t {
     PYRO_TRIGGER_TIME_AFTER_APOGEE    = 0,
     PYRO_TRIGGER_ALTITUDE_ON_DESCENT  = 1,
+    PYRO_TRIGGER_TIME_AFTER_LAUNCH    = 2,   // value: seconds after the launch is detected
+    PYRO_TRIGGER_TIME_AFTER_BURNOUT   = 3,   // value: seconds after the first burnout
 };
+
+// An ascent event (staging, air start): fired before apogee, never after.
+inline constexpr bool pyroTriggerIsAscent(uint8_t mode)
+{
+    return mode == PYRO_TRIGGER_TIME_AFTER_LAUNCH || mode == PYRO_TRIGGER_TIME_AFTER_BURNOUT;
+}
 
 // Pyro channel configuration — 4 channels × (enabled, mode, value) = 24 bytes
 typedef struct __attribute__((packed))
@@ -4118,6 +4622,175 @@ typedef struct __attribute__((packed))
     float    ch4_trigger_value;
 } PyroConfigData;
 static_assert(sizeof(PyroConfigData) == 24, "PyroConfigData must be 24 bytes");
+
+// The per-channel settings an ascent channel (modes 2 and 3) needs beyond its
+// delay: the tilt WHEN IT FIRES, the largest angle of the nose from vertical
+// the rocket may be at when the delay runs out (and while the channel waits
+// its turn to fire) and still have the channel fire.  Over it then, the
+// channel never fires that flight (PyroAscentPolicy.h).  Whole degrees, 1 to
+// PYRO_ASCENT_MAX_TILT_DEG; 0 is "not set", which an older app's frame
+// carries and the check refuses for an ascent channel.  Ignored for a
+// recovery channel (modes 0 and 1).
+//
+// Before the since-launch tilt (PyroAscentLimitsData) this one number was
+// latched from launch to the fire.  A frame or record without the
+// since-launch tilt still flies that way: see PyroAscentLimitsData.
+//
+// Its own struct rather than fields on PyroConfigData: that struct is
+// embedded mid-ConfigReportData and mid-FlightSettingsData, where growing it
+// would move every block after it.  The report carries this one at its end
+// instead (v6).
+typedef struct __attribute__((packed))
+{
+    uint8_t max_tilt_deg[4];   // channels 1-4: the tilt when it fires
+} PyroAscentConfigData;
+static_assert(sizeof(PyroAscentConfigData) == 4, "PyroAscentConfigData must be 4 bytes");
+
+// The rest of an ascent channel's limits (owner, 2026-12-06), each per
+// channel and each set in the apps:
+//
+//   - max_tilt_ever_deg, the SINCE-LAUNCH tilt: the largest angle of the nose
+//     from vertical the rocket may reach at any moment from launch to the
+//     fire and still have the channel fire.  Latched: once the IMU's tilt
+//     passes it, the channel never fires that flight, even if the rocket
+//     comes back upright.  Whole degrees, from the channel's tilt when it
+//     fires (PyroAscentConfigData) to PYRO_ASCENT_MAX_TILT_EVER_DEG; the apps
+//     default it to 60.
+//   - min_height_m: how high above the pad the rocket must be when the delay
+//     runs out, PYRO_ASCENT_MIN_HEIGHT_LOW_M to _HIGH_M; the apps default it
+//     to PYRO_ASCENT_MIN_HEIGHT_M (15 m), the fixed floor before it was a
+//     setting.
+//   - min_climb_mps: how fast it must be climbing then, PYRO_ASCENT_MIN_
+//     SPEED_UP_LOW_MPS to _HIGH_MPS; default PYRO_ASCENT_MIN_SPEED_UP_MPS
+//     (15 m/s), the fixed floor before.
+//   - until_tilt_deg and until_max_ms, DELAY UNTIL (owner, 2026-12-06): with
+//     until_tilt_deg set, the channel's delay is the earliest it fires, and
+//     from then it waits until the tilt the FC predicts
+//     PYRO_ASCENT_FORECAST_S ahead reaches until_tilt_deg, or until
+//     until_max_ms after launch or burnout (the delay's own clock), whichever
+//     comes first.  The checks that run "when it is due" run then.
+//     until_tilt_deg is whole degrees, 1 to the channel's tilt when it fires;
+//     until_max_ms is milliseconds, from the delay to PYRO_ASCENT_MAX_DELAY_S
+//     (u16: 60000 fits).  until_tilt_deg 0 is OFF, the channel fires at its
+//     delay, and until_max_ms is then not read.
+//
+// 0 in any of the first three is "not given": a frame from an app, or a
+// record from firmware, that predates it.  The channel then flies as every ascent
+// channel did before: it latches its tilt when it fires from launch, and
+// holds the 15 m and 15 m/s floors (pyroAscentLimits(), PyroConfigGate.h),
+// so an older config never flies looser than it was set.
+//
+// A struct of its own, appended after PyroAscentConfigData in the frame, so
+// the 28-byte frame stays a prefix.  The FC reports what it holds in its own
+// message (PYRO_ASCENT_REPORT_MSG): ConfigReportData has no room left under
+// MAX_PAYLOAD for 48 more bytes.  The delay-until pair is sized to fit the
+// whole frame in 76 bytes (see PyroConfigFrame).
+typedef struct __attribute__((packed))
+{
+    uint8_t  max_tilt_ever_deg[4];   // channels 1-4, deg; 0 = the tilt when it fires
+    float    min_height_m[4];        // channels 1-4, m above the pad; 0 = 15 m
+    float    min_climb_mps[4];       // channels 1-4, m/s up; 0 = 15 m/s
+    uint8_t  until_tilt_deg[4];      // channels 1-4, deg predicted; 0 = off (fires at its delay)
+    uint16_t until_max_ms[4];        // channels 1-4, ms after launch / burnout; read only with until_tilt_deg
+} PyroAscentLimitsData;
+static_assert(sizeof(PyroAscentLimitsData) == 48, "PyroAscentLimitsData must be 48 bytes");
+static_assert(offsetof(PyroAscentLimitsData, until_tilt_deg) == 36 &&
+              offsetof(PyroAscentLimitsData, until_max_ms) == 40,
+              "the delay-until pair follows the floors");
+
+// The BLE cmd 34 payload and the OC->FC PYRO_CONFIG_MSG: PyroConfigData, then
+// the ascent settings APPENDED at offset 24 (the tilt when it fires) and 28
+// (the rest of the ascent limits), so each shorter frame stays a byte-exact
+// prefix (the GuidanceConfigFrame pattern).  An app that predates the ascent
+// modes sends 24 bytes, and one that predates the ascent limits 28; the OC
+// zero-fills the missing tail before checking and relaying it.  An FC older
+// than this frame behind a newer OC finds no frame of its length (its length
+// check) and keeps its config: flash both boards.
+//
+// 76 bytes is the most it can be: the OC's combined I2C read
+// (FC_COMBINED_READ_SIZE, 96) holds the status frame and one config frame of
+// up to RollProfileData's 76 bytes.
+typedef struct __attribute__((packed))
+{
+    PyroConfigData       config;
+    PyroAscentConfigData ascent;
+    PyroAscentLimitsData limits;
+} PyroConfigFrame;
+static_assert(sizeof(PyroConfigFrame) == 76, "PyroConfigFrame must be 76 bytes");
+static_assert(offsetof(PyroConfigFrame, ascent) == sizeof(PyroConfigData),
+              "the 24-byte PyroConfigData must stay a prefix of the frame");
+static_assert(offsetof(PyroConfigFrame, limits) == 28,
+              "the 28-byte frame (no ascent limits) must stay a prefix");
+
+// FC→OC, PYRO_ASCENT_REPORT_MSG: the ascent limits the FC holds, live,
+// beside the tilt when it fires that ConfigReportData carries (pyro_ascent).
+// The OC serves them to the app ("config_pyro_lim") as it serves the report's
+// pyro block: what the FC will fly, not what the OC last relayed.
+struct __attribute__((packed)) PyroAscentReportData
+{
+    static constexpr uint8_t VERSION = 1;
+    uint8_t              version;   // = VERSION
+    PyroAscentLimitsData limits;
+};
+static_assert(sizeof(PyroAscentReportData) == 49, "PyroAscentReportData must be 49 bytes");
+
+// How far ahead the FC predicts an ascent channel's tilt for DELAY UNTIL
+// (PyroAscentLimitsData), in seconds.  Owner, 2026-12-06: 3 s.
+inline constexpr float PYRO_ASCENT_FORECAST_S = 3.0f;
+
+// The ascent channels' flight record, so a flight can be reconstructed
+// (owner, 2026-12-06).  FC->OC over I2S, log-only, on a flight with an
+// enabled ascent channel:
+//
+//   - PYRO_ASCENT_SETTINGS_MSG, once at launch: the whole pyro frame the FC
+//     flies (its modes and delays, both tilts, the floors, delay until) and
+//     the forecast's own constants.
+//   - PYRO_ASCENT_TRACE_MSG, every PYRO_ASCENT_TRACE_MS from launch until
+//     apogee, and on every pass a channel's phase changes: the IMU's tilt,
+//     climb and height, the drag the forecast holds, the predicted tilt, and
+//     each channel's phase and why it ended (PyroAscent::Phase, ::Cause,
+//     ::Lockout in PyroAscentPolicy.h).
+//
+// Times are the FC's (time_us, its micros clock) and the flight's
+// (since_launch_ms, since_burnout_ms) as the policy reads them.
+inline constexpr uint32_t PYRO_ASCENT_TRACE_MS = 100;
+
+struct __attribute__((packed)) PyroAscentSettingsData
+{
+    static constexpr uint8_t VERSION = 1;
+    uint8_t         version;          // = VERSION
+    uint32_t        time_us;          // FC clock, at launch
+    PyroConfigFrame frame;            // what flies: PyroConfigData + both ascent blocks
+    float           forecast_s;       // PYRO_ASCENT_FORECAST_S
+    float           forecast_step_s;  // the forecast's integration step
+    float           drag_tau_s;       // the drag estimate's time constant
+};
+static_assert(sizeof(PyroAscentSettingsData) == 93, "PyroAscentSettingsData must be 93 bytes");
+
+struct __attribute__((packed)) PyroAscentTraceData
+{
+    static constexpr uint8_t VERSION = 1;
+    // flags
+    static constexpr uint8_t F_IMU_HEALTHY = 0x01;   // InertialVertical flying and +X is the nose
+    static constexpr uint8_t F_BURNOUT     = 0x02;   // the first burnout is latched
+    static constexpr uint8_t F_APOGEE      = 0x04;   // apogee called
+    static constexpr uint8_t F_RESTORED    = 0x08;   // a flight resumed after an FC reboot
+    static constexpr uint8_t F_EVENT       = 0x10;   // sent for a phase change, not on the period
+    uint8_t  version;            // = VERSION
+    uint32_t time_us;            // FC clock
+    uint32_t since_launch_ms;
+    uint32_t since_burnout_ms;   // 0 before the first burnout (F_BURNOUT clear)
+    uint8_t  flags;
+    float    tilt_deg;           // the nose from vertical, now
+    float    pred_tilt_deg;      // the tilt PYRO_ASCENT_FORECAST_S ahead; NaN when not predicted
+    float    climb_mps;          // + up
+    float    height_m;           // above the pad
+    float    drag_mps2;          // the drag deceleration the forecast holds (>= 0)
+    float    max_tilt_deg;       // the largest tilt read since launch
+    uint8_t  phase[4];           // channels 1-4: PyroAscent::Phase
+    uint8_t  why[4];             // channels 1-4: a PyroAscent::Cause once fired, a ::Lockout once locked out
+};
+static_assert(sizeof(PyroAscentTraceData) == 46, "PyroAscentTraceData must be 46 bytes");
 
 // Packed config data structures for BLE → I2C relay
 typedef struct __attribute__((packed))
@@ -4615,7 +5288,11 @@ static_assert(sizeof(FlightSettingsData) == 223,
 // RunCam mode by an OC copy the FC never agreed to.  Since v4 also the GNSS
 // antenna offset the FC holds (BLE cmd 81), for the same reason: the
 // readback's "antk".."antz" were the OC's cache, so a setting the FC never
-// applied (or an FC whose NVS was erased) still read as the rocket's.
+// applied (or an FC whose NVS was erased) still read as the rocket's.  Since
+// #1708 also whether roll control and the gain schedule are on: the
+// readback's "sen" and "gs" were the OC's cache of the last cmd 14 / cmd 22
+// it relayed, so an FC that never got one, or one that applied a different
+// one, was invisible to the app.
 //
 // Why not extend FlightSettingsData: that struct is 219 bytes against a
 // MAX_PAYLOAD of 224, and the fin layout plus the guidance parameters need
@@ -4636,15 +5313,22 @@ struct __attribute__((packed)) ConfigReportData
 {
     // v1 (#915): 169 bytes, through `roll`.  v2 (#1231): + `pyro`, 193
     // bytes.  v3 (#1472): + `camera_type`, 194 bytes.  v4 (BLE cmd 81): +
-    // `antenna`, 201 bytes.  v5: + `guidance_tilt`, 209 bytes.  Each version
-    // is a byte-exact PREFIX of the next — the OC accepts all five and
-    // simply has nothing FC-sourced to serve for the groups an older sender
-    // lacks.
-    // An OC OLDER than its FC refuses the newer version outright (it will
-    // not reinterpret a layout it does not know), so a v5 FC behind a
-    // pre-v5 OC has no report at all until the OC is updated — the OTA
-    // relay updates the OC first, which is the order that never hits this.
-    static constexpr uint8_t VERSION = 5;
+    // `antenna`, 201 bytes.  v5: + `guidance_tilt`, 209 bytes.  v6: +
+    // `pyro_ascent`, 213 bytes; since #1708 + `roll_ctrl`, 214 bytes, STILL
+    // VERSION 6.  Each version is a byte-exact PREFIX of the next — the OC
+    // accepts all six and simply has nothing FC-sourced to serve for the
+    // groups an older sender lacks.
+    // An OC OLDER than its FC refuses a newer version outright (it will not
+    // reinterpret a layout it does not know), so a v6 FC behind a pre-v6 OC
+    // has no report at all until the OC is updated — the OTA relay updates
+    // the OC first, which is the order that never hits this.  `roll_ctrl` is
+    // told apart by the frame's length instead, so it adds no such step: a
+    // v6 OC from before it takes any version-6 frame of 213 bytes or more
+    // and reads the first 213, so an FC flashed on its own (USB) still
+    // reports to it.  A later field appended here can do the same while the
+    // OC's version-6 test is `>=`.  It is 10 bytes under MAX_PAYLOAD, so the
+    // ascent limits (PyroAscentLimitsData) ride PYRO_ASCENT_REPORT_MSG.
+    static constexpr uint8_t VERSION = 6;
 
     // flags bit positions
     // bit 0: retired (was F_SOUNDS, piezo sounds enabled).  Never set by
@@ -4680,6 +5364,12 @@ struct __attribute__((packed)) ConfigReportData
     // antenna offset.
     static constexpr uint8_t F_ANTENNA_FROM_NVS = 4;
 
+    // #1708: `roll_ctrl` bit positions.  The FC's LIVE settings, the
+    // ones its control loop reads: servo_enabled (forced off on a board with
+    // no servo pins, whatever its NVS says) and gain_sched_enabled.
+    static constexpr uint8_t RC_SERVO_ENABLED = 0;   // roll control (cmd 14)
+    static constexpr uint8_t RC_GAIN_SCHED    = 1;   // the gain schedule (cmd 22)
+
     uint32_t time_us;              // micros() at build — first, so the generic
                                    // frame parser's "timestamp = first 4
                                    // payload bytes" convention still holds
@@ -4708,10 +5398,10 @@ struct __attribute__((packed)) ConfigReportData
     // a prefix; see VERSION.
     uint8_t            camera_type;
     // v4.  The GNSS antenna offset the FC holds (AntennaOffsetConfigData,
-    // BLE cmd 81): the setting in the board's frame that the mosaic-only
-    // image's filter is given on the ground, not the OC's copy of the last
-    // cmd 81 it relayed.  All zero (unknown) with F_ANTENNA_FROM_NVS clear
-    // on the Beetle's FC.  Appended after `camera_type` so a v3 report stays
+    // BLE cmd 81): the setting in the board's frame that the raw-GNSS
+    // filter is given on the ground where it flies, not the OC's copy of the
+    // last cmd 81 it relayed.  All zero (unknown) with F_ANTENNA_FROM_NVS
+    // clear on the Beetle V2's FC.  Appended after `camera_type` so a v3 report stays
     // a prefix; see VERSION.
     AntennaOffsetConfigData antenna;
     // v5.  The guidance tilt limits the FC will latch at (cmd 65's tail) —
@@ -4719,9 +5409,19 @@ struct __attribute__((packed)) ConfigReportData
     // pair it will fly.  Not inside `guidance`: see GuidanceTiltLimitData.
     // Appended after `antenna` so a v4 report stays a prefix; see VERSION.
     GuidanceTiltLimitData   guidance_tilt;
+    // v6.  The ascent channels' tilt when it fires (cmd 34's tail at 24) the
+    // FC holds beside `pyro`, live.  Not inside `pyro`: see PyroAscentConfigData.
+    // Appended after `guidance_tilt` so a v5 report stays a prefix; see
+    // VERSION.
+    PyroAscentConfigData    pyro_ascent;
+    // #1708.  Whether roll control and the gain schedule are on, as the FC
+    // flies them: bits RC_* above.  Appended after `pyro_ascent`, so a
+    // 213-byte version-6 report is a prefix; present when the frame is 214
+    // bytes or more (see VERSION).
+    uint8_t                 roll_ctrl;
 };
-static_assert(sizeof(ConfigReportData) == 209,
-              "ConfigReportData layout check (v5: v4 201 + guidance_tilt 8)");
+static_assert(sizeof(ConfigReportData) == 214,
+              "ConfigReportData layout check (v6 213 + #1708's roll_ctrl 1)");
 // Nested-struct starts are wire ABI: the OC parses this by memcpy of the
 // whole thing, so a member reordered here silently reinterprets every field
 // after it.
@@ -4732,12 +5432,15 @@ static_assert(offsetof(ConfigReportData, servo) == 8 &&
               offsetof(ConfigReportData, pyro) == 169 &&
               offsetof(ConfigReportData, camera_type) == 193 &&
               offsetof(ConfigReportData, antenna) == 194 &&
-              offsetof(ConfigReportData, guidance_tilt) == 201,
+              offsetof(ConfigReportData, guidance_tilt) == 201 &&
+              offsetof(ConfigReportData, pyro_ascent) == 209 &&
+              offsetof(ConfigReportData, roll_ctrl) == 213,
               "ConfigReportData member order is wire ABI");
 // The OC copies an older report by these lengths, so each must equal the
 // whole of that version's layout — v1 is everything before `pyro`, v2
 // everything before `camera_type`, v3 everything before `antenna`, v4
-// everything before `guidance_tilt`.
+// everything before `guidance_tilt`, v5 everything before `pyro_ascent`, a
+// v6 from before #1708 everything before `roll_ctrl`.
 static_assert(offsetof(ConfigReportData, pyro) == 169,
               "v1 ConfigReportData must remain a byte-exact prefix of v2");
 static_assert(offsetof(ConfigReportData, camera_type) == 193,
@@ -4746,6 +5449,10 @@ static_assert(offsetof(ConfigReportData, antenna) == 194,
               "v3 ConfigReportData must remain a byte-exact prefix of v4");
 static_assert(offsetof(ConfigReportData, guidance_tilt) == 201,
               "v4 ConfigReportData must remain a byte-exact prefix of v5");
+static_assert(offsetof(ConfigReportData, pyro_ascent) == 209,
+              "v5 ConfigReportData must remain a byte-exact prefix of v6");
+static_assert(offsetof(ConfigReportData, roll_ctrl) == 213,
+              "a 213-byte v6 ConfigReportData must remain a byte-exact prefix (#1708)");
 
 // --- Log Buffer Stats Data (OC self-emitted, ~1 Hz while logging) -----------
 // Snapshot of the OC's ring-buffer health written into the flight log so the
@@ -4878,12 +5585,20 @@ static_assert(sizeof(GuidanceTelemData) == 19, "GuidanceTelemData must be 19 byt
 struct __attribute__((packed)) FlightSnapshotData
 {
     static constexpr uint32_t MAGIC   = 0xF1A75A7E;  // distinct from old NVS magic (0xF1A7C0DE)
-    static constexpr uint8_t  VERSION = 5;           // v2: 4-channel pyro layout, no per-channel ARM
+    static constexpr uint8_t  VERSION = 6;           // v2: 4-channel pyro layout, no per-channel ARM
                                                      // v3: board→rocket orientation (b2r_*)
                                                      // v4: sim_flight flag (reclaimed from pad)
                                                      // v5: max_alt_m + max_speed_mps
                                                      //     (reclaimed from ekf_euler, same offsets;
                                                      //      size stays 224, meaning changes)
+                                                     // v6: layout unchanged; where the raw-GNSS
+                                                     //     filter is the navigation filter,
+                                                     //     ekf_pos_rrm[2] is its height above the
+                                                     //     ellipsoid (GpsInsEKF's was above the
+                                                     //     geoid). A v5 frame from an older image,
+                                                     //     still held by the OC across a reflash,
+                                                     //     is refused, not restored off by the
+                                                     //     geoid separation (#1626 K11)
 
     // --- Header ---
     uint32_t magic;
@@ -5015,12 +5730,14 @@ struct __attribute__((packed)) FlightSnapshotData
     // onward, because max_alt_m/max_speed_mps restart at 0 on boot.
     float    max_alt_m;           // v5 (was ekf_euler[0])
     float    max_speed_mps;       // v5 (was ekf_euler[1])
-    // v5 (was ekf_euler[2]). The mosaic-only image (TR_RAW_NAV_MOSAIC) writes
-    // the receiver's geoid separation here, m: its raw-GNSS filter keeps heights
+    // v5 (was ekf_euler[2]). Every image whose navigation filter is the
+    // raw-GNSS filter (TR_RAW_NAV_P4: the mosaic, the GNSS board, the PX1105R)
+    // writes the receiver's geoid separation here, m: that filter keeps heights
     // above the ellipsoid (ekf_pos_rrm[2] is one) and turns them to MSL with it,
     // and a reboot in flight may have no receiver to ask (a crash boot leaves
-    // the mosaic out). 0 = not recorded: every other image writes 0, and the
-    // restore then keeps whatever separation it has.
+    // the mosaic out). 0 = not recorded (GpsInsEKF's images, and the receivers
+    // that give heights with no separation): the restore then keeps whatever
+    // separation it has.
     float    reserved_v5;
 
     // Board→rocket quaternion ×10000 (v3) — authoritative rotation,
@@ -5060,7 +5777,7 @@ static constexpr size_t SIZE_OF_NON_SENSOR_DATA = sizeof(NonSensorData);
 // loud compile error on firmware and host builds alike. Values were
 // derived from the declared layouts; the compiler proves each line.
 static_assert(sizeof(LoRaFastData) == 55, "LoRaFastData wire size");
-static_assert(sizeof(LoRaSlowData) == 23, "LoRaSlowData wire size");
+static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData wire size");
 // Shared header — byte-identical in both frames, which is what makes
 // dispatch-before-you-know-the-size safe. If these ever diverge, a receiver
 // reads ver_type out of the middle of a payload field.
@@ -5106,6 +5823,7 @@ static_assert(offsetof(LoRaSlowData, soc_i8) == 17, "slow.soc_i8 moved");
 static_assert(offsetof(LoRaSlowData, cam_ma) == 18, "slow.cam_ma moved");
 static_assert(offsetof(LoRaSlowData, servo_ma) == 20, "slow.servo_ma moved");
 static_assert(offsetof(LoRaSlowData, status) == 22, "slow.status moved");
+static_assert(offsetof(LoRaSlowData, region) == 23, "slow.region moved");
 
 static_assert(sizeof(GNSSData) == 42, "GNSSData wire size");
 static_assert(offsetof(GNSSData, time_us) == 0, "GNSSData.time_us moved");
@@ -5208,21 +5926,33 @@ static_assert(sizeof(LoRaChannelSetSelection) == 1 + LORA_SKIP_MASK_MAX_BYTES,
 
 static constexpr size_t SIZE_OF_LORA_FAST       = sizeof(LoRaFastData);
 static constexpr size_t SIZE_OF_LORA_SLOW       = sizeof(LoRaSlowData);
+// A v6 rocket's SLOW frame: v7's without its last byte (region). Still read.
+static constexpr size_t SIZE_OF_LORA_SLOW_V6    = SIZE_OF_LORA_SLOW - 1;
+static_assert(offsetof(LoRaSlowData, region) == SIZE_OF_LORA_SLOW_V6,
+              "v7 only appends to the v6 SLOW frame");
 // A v5 rocket's SLOW frame: v6's without its last byte (status). Still read.
-static constexpr size_t SIZE_OF_LORA_SLOW_V5    = SIZE_OF_LORA_SLOW - 1;
+static constexpr size_t SIZE_OF_LORA_SLOW_V5    = SIZE_OF_LORA_SLOW_V6 - 1;
 static_assert(offsetof(LoRaSlowData, status) == SIZE_OF_LORA_SLOW_V5,
               "v6 only appends to the v5 SLOW frame");
 
+// The SLOW frame length each version sends (0: not a version this build reads).
+static inline constexpr size_t loraSlowLenForVersion(uint8_t version)
+{
+    return version == LORA_PROTO_VERSION    ? SIZE_OF_LORA_SLOW
+         : version == LORA_PROTO_VERSION_V6 ? SIZE_OF_LORA_SLOW_V6
+         : version == LORA_PROTO_VERSION_V5 ? SIZE_OF_LORA_SLOW_V5
+         : 0;
+}
+
 // Whether a received frame is telemetry this build reads: its header's
-// version and type, and its length, agree. v6 frames, and v5 ones (the same
-// FAST frame, the SLOW one a byte shorter). Anything else is a beacon (if it
+// version and type, and its length, agree. v7, v6 and v5 frames (the same
+// FAST frame; each older SLOW frame a byte shorter). Anything else is a beacon (if it
 // starts with LORA_BEACON_SYNC), corrupt, or another build's.
 static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_type, size_t len)
 {
-    return (version == LORA_PROTO_VERSION || version == LORA_PROTO_VERSION_V5)
+    return loraSlowLenForVersion(version) != 0
         && ((frame_type == LORA_FRAME_FAST && len == SIZE_OF_LORA_FAST)
-            || (frame_type == LORA_FRAME_SLOW
-                && len == (version == LORA_PROTO_VERSION ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_SLOW_V5)));
+            || (frame_type == LORA_FRAME_SLOW && len == loraSlowLenForVersion(version)));
 }
 
 // How many NUL pad bytes a name beacon needs so its length cannot be mistaken
@@ -5253,6 +5983,7 @@ static inline size_t loraBeaconPadBytes(size_t beacon_len)
     size_t pad = 0;
     while ((beacon_len + pad) == SIZE_OF_LORA_FAST ||
            (beacon_len + pad) == SIZE_OF_LORA_SLOW ||
+           (beacon_len + pad) == SIZE_OF_LORA_SLOW_V6 ||
            (beacon_len + pad) == SIZE_OF_LORA_SLOW_V5)
     {
         pad++;

@@ -46,6 +46,18 @@ PadAvg::State padSession(const Receiver& r, double h, bool before_the_fix = fals
     return a;
 }
 
+// The fixes the average holds in all, its bins whatever their age (the
+// window is pad_average.h's to test).
+uint32_t fixesHeld(const PadAvg::State& a)
+{
+    uint32_t n = 0;
+    for (const PadAvg::Bin& b : a.bin) n += b.n;
+    return n;
+}
+
+// The window at the session's last fix (600 s).
+constexpr uint32_t kSessionEndMs = 600000u;
+
 TEST(GnssGeoid, eachReceiversHeight)
 {
     EXPECT_EQ(gnss_geoid::heightOf(GNSS_TYPE_MOSAIC), Height::Geoid);
@@ -100,10 +112,10 @@ TEST(GnssGeoid, thePadAverageFillsOnEveryRawReceiver)
                           Case{{GNSS_TYPE_MOSAIC, true, -31.5f}, h_ell + 31.5}})
     {
         const PadAvg::State a = padSession(c.r, c.h);
-        EXPECT_EQ(a.n, 600u) << int(c.r.type);
+        EXPECT_EQ(fixesHeld(a), 120u) << "the ring's two minutes, " << int(c.r.type);
         double lla[3];
         uint32_t span = 0;
-        ASSERT_TRUE(PadAvg::lla(a, lla, nullptr, &span));
+        ASSERT_TRUE(PadAvg::lla(a, kSessionEndMs, lla, nullptr, &span));
         EXPECT_NEAR(lla[2], h_ell, 1e-6) << "on the ellipsoid, " << int(c.r.type);
         EXPECT_GE(span, 10000u) << "the seed's pad_valid";
     }
@@ -115,9 +127,10 @@ TEST(GnssGeoid, beforeTheFixThePx1105rAndTheGnssBoardFilledNothing)
     for (uint8_t t : {GNSS_TYPE_PX1105R, GNSS_TYPE_SDR})
     {
         const PadAvg::State a = padSession({t, false, 0.0f}, 280.0, /*before_the_fix=*/true);
-        EXPECT_EQ(a.n, 0u) << int(t);
+        EXPECT_EQ(fixesHeld(a), 0u) << int(t);
         double lla[3];
-        EXPECT_FALSE(PadAvg::lla(a, lla, nullptr, nullptr)) << "no pad average: no survey, no pad card";
+        EXPECT_FALSE(PadAvg::lla(a, kSessionEndMs, lla, nullptr, nullptr))
+            << "no pad average: no survey, no pad card";
     }
 }
 
@@ -126,20 +139,20 @@ TEST(GnssGeoid, noSeparationNoFix)
     // the u-blox, no receiver, and a mosaic before its first undulation
     for (const Receiver& r : {Receiver{GNSS_TYPE_UBLOX, false, 0.0f}, Receiver{GNSS_TYPE_NONE, false, 0.0f},
                               Receiver{GNSS_TYPE_MOSAIC, false, 0.0f}})
-        EXPECT_EQ(padSession(r, 280.0).n, 0u) << int(r.type);
+        EXPECT_EQ(fixesHeld(padSession(r, 280.0)), 0u) << int(r.type);
 }
 
 TEST(GnssGeoid, addFixTakesOnlyAKnownSeparationAndOnlyWhileOpen)
 {
     PadAvg::State a;
     EXPECT_FALSE(PadAvg::addFix(a, kLat, kLon, 100.0, false, 0.0f, 1000));
-    EXPECT_EQ(a.n, 0u);
+    EXPECT_EQ(fixesHeld(a), 0u);
     EXPECT_TRUE(PadAvg::addFix(a, kLat, kLon, 100.0, true, -20.0f, 2000));
-    EXPECT_EQ(a.n, 1u);
+    EXPECT_EQ(fixesHeld(a), 1u);
     EXPECT_DOUBLE_EQ(a.h0, 80.0) << "the height plus its separation";
-    PadAvg::freezeAtLaunch(a, PadAvg::Launch::Own);
+    PadAvg::freezeAtLaunch(a, PadAvg::Launch::Own, 2500);
     EXPECT_FALSE(PadAvg::addFix(a, kLat, kLon, 100.0, true, 0.0f, 3000));
-    EXPECT_EQ(a.n, 1u);
+    EXPECT_EQ(fixesHeld(a), 1u);
 }
 
 }  // namespace

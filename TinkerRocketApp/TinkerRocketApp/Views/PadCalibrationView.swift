@@ -2,11 +2,17 @@
 //  PadCalibrationView.swift
 //  TinkerRocketApp
 //
-//  Pad calibration (#1600 phase 5), opened from Settings → General →
-//  Calibration; it replaces "Gyro & Accel Calibration". One button starts it:
-//  command 75 with the broadcast ionosphere the phone holds. The flight
-//  computer runs the gyro/accel window command 21 always ran, stores the
-//  ionosphere for the raw-GNSS filter and restarts its GNSS pad survey.
+//  Gyro calibration: the firmware's pad calibration (#1600 phase 5), opened
+//  from Settings → General → Calibration as "Gyro Calibration" (it was "Pad
+//  Calibration", and "Gyro & Accel Calibration" before that; the six-face
+//  screen is the accelerometer's calibration). One button starts it at once:
+//  command 75. The flight computer runs the gyro/accel window command 21
+//  always ran. The GNSS pad survey shown below is a rolling window of the
+//  last 2 minutes that nothing restarts (pad_average.h). The broadcast
+//  ionosphere is no part of this screen: the phone sends it on its own when a
+//  rocket's status shows an older set (command 84, BLEDevice.offerIonosphere).
+//  75 carries the set only when the rocket still shows an older one, which is
+//  firmware from before command 84.
 //
 //  The rocket reports in 0xD0 frames once a second on the ground, so this is a
 //  live display, not a timer: determinate progress through the ~10 s window,
@@ -26,14 +32,11 @@ import SwiftUI
 struct PadCalibrationView: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject var store: RocketProfileStore
-    @ObservedObject private var ionosphere = IonosphereStore.shared
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     /// The phone's side of a start, until the rocket's frames take over.
     private enum Start: Equatable {
         case idle
-        /// The held ionosphere is not today's: up to 5 s of a refresh first.
-        case fetchingIonosphere
         /// 75 is out; waiting for the frame that shows the window open.
         case sent
         /// Older firmware: 21 went out instead and the old 12 s spinner runs.
@@ -65,19 +68,17 @@ struct PadCalibrationView: View {
                 gyroAccelSection(s)
                 if s.runsRawGnss { gnssSection(s) }
             } else if start != .idle {
-                Section("Gyro & Accel") {
+                Section("Gyro") {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text(start == .legacy ? "Calibrating gyro & accel (about 10 s)…" : "Starting…")
+                        Text(start == .legacy ? "Calibrating the gyro (about 10 s)…" : "Starting…")
                     }
                 }
             }
-            phoneSection
         }
-        .navigationTitle("Pad Calibration")
+        .navigationTitle("Gyro Calibration")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            ionosphere.refreshIfStale()
             // The frames keep coming on the ground, so this screen is a live
             // display: keep it awake. Connecting already did (BLEDevice
             // .onConnect) and the last disconnect re-arms auto-lock; this
@@ -120,7 +121,7 @@ struct PadCalibrationView: View {
                 }
             }
             .disabled(busy || !canRun)
-            Text("Set the rocket on the pad and keep it still for about 10 s. The GNSS survey runs until launch.")
+            Text("Set the rocket down and keep it still for about 10 s.")
                 .font(.caption).foregroundColor(.secondary)
             if !canRun {
                 Label(device.isBaseStation
@@ -134,16 +135,15 @@ struct PadCalibrationView: View {
 
     private var buttonTitle: String {
         switch start {
-        case .fetchingIonosphere: return "Getting the ionosphere…"
         case .sent: return "Starting…"
         case .legacy: return "Calibrating…"
-        case .idle: return status?.state == .running ? "Calibrating…" : "Start Pad Calibration"
+        case .idle: return status?.state == .running ? "Calibrating…" : "Start Gyro Calibration"
         }
     }
 
     private func gyroAccelSection(_ s: PadCalStatus) -> some View {
-        Section("Gyro & Accel") {
-            if start == .fetchingIonosphere || start == .sent {
+        Section {
+            if start == .sent {
                 // Not the last calibration's result while this one starts.
                 HStack(spacing: 10) {
                     ProgressView()
@@ -160,11 +160,15 @@ struct PadCalibrationView: View {
                     Text(warning).font(.caption).foregroundColor(.orange)
                 }
             }
+        } header: {
+            Text("Gyro")
+        } footer: {
+            Text(PadCalStatus.windowFooter)
         }
     }
 
     private func gnssSection(_ s: PadCalStatus) -> some View {
-        Section("GNSS Pad Survey") {
+        Section {
             if s.padMismatch {
                 Label(PadCalStatus.padMismatchText, systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
@@ -172,25 +176,10 @@ struct PadCalibrationView: View {
             ForEach(s.gnssRows) { row in
                 LabeledContent(row.label, value: row.value)
             }
-        }
-    }
-
-    private var phoneSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Ionosphere on this phone")
-                Text(IonosphereStore.phoneText(ionosphere.held, now: Date()))
-                    .font(.caption).foregroundColor(.secondary)
-            }
-            if ionosphere.isRefreshing {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Fetching today's set from NOAA…")
-                        .font(.caption).foregroundColor(.secondary)
-                }
-            }
+        } header: {
+            Text("GNSS Pad Survey")
         } footer: {
-            Text("From NOAA's daily GPS file, kept on the phone for fields with no signal.")
+            Text(PadCalStatus.surveyFooter)
         }
     }
 
@@ -216,18 +205,16 @@ struct PadCalibrationView: View {
         startGeneration += 1
         let gen = startGeneration
         pendingCalSnapshot = true
-        start = ionosphere.isCurrent ? .sent : .fetchingIonosphere
-        Task {
-            let iono = await ionosphere.setForPadCalibration()
-            // Sent whatever this screen does meanwhile: the operator asked.
-            device.startPadCalibration(iono) { runLegacyFlow(gen) }
-            guard gen == startGeneration else { return }
-            if start == .fetchingIonosphere { start = .sent }
-            // The net under "Starting…" if the frame that shows the start
-            // never comes (a lost write; a refusal arrives as `refused`).
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                if gen == startGeneration, start == .sent { start = .idle }
-            }
+        start = .sent
+        // No fetch and no wait: what the phone holds, and only if the rocket
+        // shows an older set (no status: firmware from before 0xD0).
+        let iono = IonosphereOffer.setToSend(phone: device.ionosphere.held?.klobuchar,
+                                             rocketDay: Int(status?.ionoGpsDay ?? 0))
+        device.startPadCalibration(iono) { runLegacyFlow(gen) }
+        // The net under "Starting…" if the frame that shows the start never
+        // comes (a lost write; a refusal arrives as `refused`).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            if gen == startGeneration, start == .sent { start = .idle }
         }
     }
 

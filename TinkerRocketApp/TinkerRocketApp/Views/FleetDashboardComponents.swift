@@ -133,9 +133,9 @@ private struct RocketChip: View {
 
     private var freshnessColor: Color {
         switch subject.freshness() {
-        case .live:  return .green
-        case .stale: return .orange
-        case .lost:  return .gray
+        case .live, .paced: return .green
+        case .stale:        return .orange
+        case .lost:         return .gray
         }
     }
 
@@ -273,7 +273,7 @@ struct RocketSectionHeader: View {
         guard let key = subject.key,
               subject.relays.contains(where: { $0.remote.duplicateIDSuspected(now: now) })
         else { return nil }
-        return "Two rockets may be using rocket ID \(key.rocketID), so pyro commands are blocked. "
+        return "Two rockets may be using rocket ID \(key.rocketID), so pyro testing is blocked. "
             + "Give one a different ID in My Devices."
     }
 
@@ -296,6 +296,9 @@ struct RocketSectionHeader: View {
         switch subject.freshness(now: now) {
         case .live:
             return via
+        case .paced(let age, let every):
+            return "\(via) · every \(LoraPadPacing.gapText(ms: Int((every * 1000).rounded()))), "
+                + "last \(RocketFreshness.ageText(age)) ago"
         case .stale(let age):
             return "\(via) · \(Int(age)) s ago"
         case .lost(let seen):
@@ -308,9 +311,9 @@ struct RocketSectionHeader: View {
 
     private var freshnessColor: Color {
         switch subject.freshness() {
-        case .live:  return .green
-        case .stale: return .orange
-        case .lost:  return .gray
+        case .live, .paced: return .green
+        case .stale:        return .orange
+        case .lost:         return .gray
         }
     }
 
@@ -421,11 +424,13 @@ struct RelayRocketSectionView: View {
                                               rocketID: remote.rocketID)]
     }
 
-    /// Live if the last relayed frame is recent. Recomputed on every frame
-    /// (remote.lastSeen is @Published), so it only flips to stale once a newer
-    /// frame arrives — enough for the signal card's warning styling.
-    private var trackingHealthy: Bool {
-        Date().timeIntervalSince(remote.lastSeen) < 5
+    /// Live if the last relayed frame is recent, or the rocket is between the
+    /// frames it spaces out on the ground (`RocketFreshness.paced`).
+    /// Re-evaluated by the section's 1 Hz timeline — enough for the signal
+    /// card's warning styling.
+    private func trackingHealthy(_ freshness: RocketFreshness) -> Bool {
+        if case .paced = freshness { return true }
+        return Date().timeIntervalSince(remote.lastSeen) < 5
     }
 
     var body: some View {
@@ -478,7 +483,8 @@ struct RelayRocketSectionView: View {
                     bleRSSI: via.connectedRSSI,
                     locationManager: locationManager,
                     rocketFix: rocketFix,
-                    trackingHealthy: trackingHealthy,
+                    trackingHealthy: trackingHealthy(freshness),
+                    baseNetworkID: via.unitID.isEmpty ? 0 : Int(via.networkID),
                     staleOpacity: freshness.cardOpacity,
                     staleAgeSec: freshness.staleAgeSec(now: now),
                     // A relayed rocket names no board: the edition decides.
@@ -662,10 +668,18 @@ struct StaleTelemetryAdvisoryRow: View {
     /// renders.
     var messageForTest: String? { message }
 
+    private var isPaced: Bool {
+        if case .paced = freshness { return true }
+        return false
+    }
+
     private var message: String? {
         switch freshness {
         case .live:
             return nil
+        case .paced(let age, let every):
+            return LoraPadPacing.cardLine(ageMs: Int((age * 1000).rounded()),
+                                          gapMs: Int((every * 1000).rounded()))
         case .stale(let age):
             return "Telemetry \(RocketFreshness.ageText(age)) old"
         case .lost(let seen):
@@ -677,13 +691,16 @@ struct StaleTelemetryAdvisoryRow: View {
     var body: some View {
         if let message {
             HStack(spacing: 6) {
-                Image(systemName: "clock.badge.exclamationmark")
+                Image(systemName: isPaced ? "timer" : "clock.badge.exclamationmark")
                     .font(.caption)
                 Text(message)
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .foregroundColor(.orange)
+            // Paced is not a warning: the rocket sends as often as its
+            // region allows on the ground.
+            .foregroundColor(isPaced ? .secondary : .orange)
             .padding(.horizontal, 4)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(message)

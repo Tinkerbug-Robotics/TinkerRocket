@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.protocol
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -40,10 +41,46 @@ public data class FirmwareImage(
         }
 }
 
+/**
+ * One rocket's two images, to be updated together
+ * (docs/plans/rocket-firmware-bundle.md). [board] is the out computer's
+ * board, the one a pair is looked up by; the flight computer image may be
+ * another board's (a Tinker-Mantis V11 flies the V10 image).
+ */
+public data class FirmwareBundle(
+    val product: String,
+    val board: String,
+    val oc: FirmwareImage,
+    val fc: FirmwareImage,
+) {
+    public companion object {
+        /**
+         * The commit a version stamp names: everything before the first `-`
+         * or `+` (`eb631a18-v10+20261209-1141` → `eb631a18`). Null for an
+         * empty stamp or the out computer's "unknown".
+         *
+         * iOS keeps this rule in `RocketUpdatePlan.commit(of:)`, and so does
+         * Android's `RocketUpdatePlan.commit`, which calls this: the manifest
+         * needs the rule too, and :core:protocol cannot see :core:session.
+         */
+        public fun commit(version: String): String? {
+            val v = version.trim()
+            if (v.isEmpty() || v.lowercase() == "unknown") return null
+            return v.takeWhile { it != '-' && it != '+' }.ifEmpty { null }
+        }
+    }
+}
+
 public data class FirmwareManifest(
     val manifestVersion: Int,
     val tag: String,
     val images: List<FirmwareImage>,
+    /**
+     * The rocket pairs, from the manifest's `bundles` list; empty for a
+     * manifest written before there were any. An extra key, not a new
+     * manifest version: an app that does not know it reads the rest.
+     */
+    val bundles: List<FirmwareBundle> = emptyList(),
 ) {
     public companion object {
         /** The version this app understands. A newer manifest is refused rather
@@ -93,10 +130,42 @@ public data class FirmwareManifest(
                         buildDate = str(o, "build_date") ?: "",
                     )
                 }
-                if (images.isEmpty()) null else FirmwareManifest(version, tag, images)
+                if (images.isEmpty()) {
+                    null
+                } else {
+                    // All or nothing when an entry is not an object, as iOS
+                    // reads the list (`as? [[String: Any]]`).
+                    val raw = root["bundles"] as? JsonArray
+                    val entries = if (raw != null && raw.all { it is JsonObject }) {
+                        raw.map { it as JsonObject }
+                    } else {
+                        emptyList()
+                    }
+                    FirmwareManifest(version, tag, images, entries.mapNotNull { bundle(it, images) })
+                }
             }
         } catch (_: Exception) {
             null
+        }
+
+        /**
+         * A bundle entry resolved against the manifest's images, or null when
+         * it cannot be trusted as a pair: a file the manifest does not list
+         * (so has no size or SHA-256 to check), the wrong project on either
+         * side, or two commits. Dropped rather than shown, as an image with no
+         * SHA is.
+         */
+        private fun bundle(o: JsonObject, images: List<FirmwareImage>): FirmwareBundle? {
+            val product = str(o, "product") ?: return null
+            val board = str(o, "board")?.lowercase() ?: return null
+            val ocFile = str(o, "oc") ?: return null
+            val fcFile = str(o, "fc") ?: return null
+            val oc = images.firstOrNull { it.file == ocFile } ?: return null
+            val fc = images.firstOrNull { it.file == fcFile } ?: return null
+            if (oc.project != EspImage.PROJECT_OC || fc.project != EspImage.PROJECT_FC) return null
+            val ocCommit = FirmwareBundle.commit(oc.version) ?: return null
+            if (ocCommit != FirmwareBundle.commit(fc.version)) return null
+            return FirmwareBundle(product, board, oc, fc)
         }
     }
 }
@@ -187,5 +256,26 @@ public object FirmwareCatalog {
         // first, which is a legitimate recommendation either way.
         if (want == null) return if (head.board == null) head else null
         return if (head.board == want || head.board == null) head else null
+    }
+
+    /**
+     * The rocket pair for an out computer on [ocBoard], or null.
+     *
+     * Null when the board is not known, rather than a guess: a pair is two
+     * images for one board, and offering another board's would be offering a
+     * rocket the wrong flight computer. The store edition offers a pair only
+     * when it offers both of its images ([AppFeatures.offersFirmware]).
+     */
+    public fun bundle(
+        manifest: FirmwareManifest,
+        ocBoard: String?,
+        edition: AppEdition = AppEdition.DEV,
+    ): FirmwareBundle? {
+        val want = ocBoard?.trim()?.lowercase()?.ifEmpty { null } ?: return null
+        return manifest.bundles.firstOrNull {
+            it.board == want &&
+                AppFeatures.offersFirmware(it.oc, edition) &&
+                AppFeatures.offersFirmware(it.fc, edition)
+        }
     }
 }

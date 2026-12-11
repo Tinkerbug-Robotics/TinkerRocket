@@ -8,8 +8,8 @@
 //
 // THE CASE.  When the OC boots from a power loss in flight with no RAM cache
 // and no NAND frame to serve, it serves the flight token's frame, which is
-// copied once, on the PRELAUNCH -> INFLIGHT edge (#1717 is why the NAND frame
-// is missing on the V10 board).  The FC restores from it with launch set and
+// copied once, on the launch edge (every launch since #1714, not only one
+// from PRELAUNCH; #1717 is why the NAND frame is missing on the V10 board).  The FC restores from it with launch set and
 // burnout and apogee unset.  The apogee vote runs only once burnout_detected
 // is set, and while the IMU is healthy the barometer backstop waits for it too
 // (#1706).  The live detector (BurnoutDetector.h) latches on 50 ms of negative

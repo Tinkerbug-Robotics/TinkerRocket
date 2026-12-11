@@ -237,3 +237,164 @@ TEST(FlightTimeoutPassOrder, AMainThatNeverTriggersEndsAtTheCeiling) {
     EXPECT_FALSE(f.ch[1].fired);
     EXPECT_EQ(f.landed_at_ms, kCeilingMs + 1);
 }
+
+// ---- the descent hold (2026-11-30, the Traveller benchmark) -------------------
+//
+// After apogee, a rocket still coming down holds the flight open
+// kDescentHoldMs past the last reading that says so. Traveller (Traveler IV's
+// profile: drogue only, fired at apogee T+153 s, touchdown T+658 s) has
+// nothing owed after its one pulse, so the 600 s base declared it LANDED 2.1
+// km up and the log ended there.
+
+using FlightTimeoutPolicy::Descent;
+using FlightTimeoutPolicy::descending;
+using FlightTimeoutPolicy::kDescentFloorM;
+using FlightTimeoutPolicy::kDescentHoldMs;
+using FlightTimeoutPolicy::kDescentRateMps;
+
+TEST(FlightTimeoutDescent, TheConstants) {
+    EXPECT_EQ(kDescentHoldMs, 10U * kSec);
+    EXPECT_FLOAT_EQ(kDescentFloorM, 30.0f);
+    EXPECT_FLOAT_EQ(kDescentRateMps, 1.0f);
+}
+
+TEST(FlightTimeoutDescent, AFusableBarometerFallingAboveThePadIsADescent) {
+    EXPECT_TRUE(descending({true, 2123.0f, -37.8f, false, 0.0f, 0.0f}));   // Traveller at T+600 s
+    EXPECT_TRUE(descending({true, 300.0f, -5.0f, false, 0.0f, 0.0f}));     // under a main
+}
+
+TEST(FlightTimeoutDescent, NearThePadOrBarelyFallingOrClimbingIsNot) {
+    EXPECT_FALSE(descending({true, 25.0f, -5.0f, false, 0.0f, 0.0f}));    // under the floor
+    EXPECT_FALSE(descending({true, 500.0f, -0.5f, false, 0.0f, 0.0f}));   // not falling enough
+    EXPECT_FALSE(descending({true, 500.0f, 3.0f, false, 0.0f, 0.0f}));    // climbing
+    EXPECT_FALSE(descending({true, 51.0f, 0.0f, false, 0.0f, 0.0f}));     // landed 51 m above the pad
+}
+
+TEST(FlightTimeoutDescent, AnUnfusableBarometerSaysNothing) {
+    // Stale, out of range, judged stuck, or in the transonic lockout. The
+    // altitude filter's prediction between samples would still show a fall.
+    EXPECT_FALSE(descending({false, 2000.0f, -40.0f, false, 0.0f, 0.0f}));
+}
+
+TEST(FlightTimeoutDescent, ACheckedGnssFixAloneIsADescent) {
+    // Above the barometer's range (its 25 kPa floor, ~10 km).
+    EXPECT_TRUE(descending({false, 0.0f, 0.0f, true, 15000.0f, -60.0f}));
+    EXPECT_FALSE(descending({false, 0.0f, 0.0f, false, 15000.0f, -60.0f}));   // stale or unchecked
+    EXPECT_FALSE(descending({false, 0.0f, 0.0f, true, 20.0f, -5.0f}));        // under the floor
+}
+
+TEST(FlightTimeoutDescentLimit, BeforeApogeeADescentChangesNothing) {
+    EXPECT_EQ(limitMs({false, false, false, 0, true, 700U * kSec}), kBaseMs);
+}
+
+TEST(FlightTimeoutDescentLimit, ARecentDescentHoldsTheFlightOpen) {
+    EXPECT_EQ(limitMs({true, false, true, 153U * kSec, true, 640U * kSec}), 650U * kSec);
+    EXPECT_EQ(limitMs({true, false, false, 0, true, 640U * kSec}), 650U * kSec);   // nothing fired
+}
+
+TEST(FlightTimeoutDescentLimit, AnEarlyDescentLeavesTheBase) {
+    EXPECT_EQ(limitMs({true, false, true, 153U * kSec, true, 400U * kSec}), kBaseMs);
+}
+
+TEST(FlightTimeoutDescentLimit, TheLaterHoldWins) {
+    EXPECT_EQ(limitMs({true, false, true, 650U * kSec, true, 700U * kSec}), 950U * kSec);   // after the pulse
+    EXPECT_EQ(limitMs({true, false, true, 650U * kSec, true, 945U * kSec}), 955U * kSec);   // still descending
+}
+
+TEST(FlightTimeoutDescentLimit, AnOwedChannelStillTakesTheCeiling) {
+    EXPECT_EQ(limitMs({true, true, false, 0, true, 640U * kSec}), kCeilingMs);
+}
+
+TEST(FlightTimeoutDescentLimit, TheHoldNeverPassesTheCeiling) {
+    EXPECT_EQ(limitMs({true, false, false, 0, true, 1795U * kSec}), kCeilingMs);
+    EXPECT_EQ(limitMs({true, false, false, 0, true, 0xFFFFFFFFU}), kCeilingMs);   // no wrap
+}
+
+namespace {
+
+// gnss-c8/scenarios/traveler.csv: metres above the ellipsoid during the drogue
+// descent, the pad at 1200 m. Touchdown at T+657.9 s on ground 51 m above the
+// pad. Before T+440 s the rocket is above 10.7 km, out of the barometer's range.
+struct Pt { double t_s; double alt_m; };
+constexpr Pt kTraveller[] = {
+    {440, 10689}, {460, 9572}, {480, 8528}, {500, 7547}, {520, 6619}, {540, 5737}, {560, 4897},
+    {580, 4093},  {600, 3323}, {620, 2582}, {640, 1869}, {650, 1521}, {657.9, 1251},
+};
+constexpr double kPadAltM         = 1200.0;
+constexpr double kBaroCeilingAltM = 10400.0;   // 25 kPa: baroPressureInRange's floor
+constexpr uint32_t kDrogueDoneMs  = 153U * kSec + kArmSettleMs + kFireMs;   // drogue at apogee
+
+// Altitude and its rate at t, linear between the truth points.
+void traveller(double t_s, double* alt_m, double* rate_mps)
+{
+    constexpr size_t n = sizeof(kTraveller) / sizeof(kTraveller[0]);
+    if (t_s >= kTraveller[n - 1].t_s) { *alt_m = kTraveller[n - 1].alt_m; *rate_mps = 0.0; return; }
+    if (t_s < kTraveller[0].t_s) { *alt_m = 20000.0; *rate_mps = -60.0; return; }
+    for (size_t i = 1; i < n; ++i) {
+        if (t_s < kTraveller[i].t_s) {
+            const Pt a = kTraveller[i - 1], b = kTraveller[i];
+            *rate_mps = (b.alt_m - a.alt_m) / (b.t_s - a.t_s);
+            *alt_m = a.alt_m + *rate_mps * (t_s - a.t_s);
+            return;
+        }
+    }
+}
+
+struct Walk {
+    bool   track_descent     = true;    // false: the rule before 2026-11-30
+    double baro_stale_from_s = 1e9;     // the barometer stops reading from here on
+};
+
+// The flight loop from the drogue's pulse on, every 100 ms, with landing
+// detection never firing (the case the timeout exists for): when does the
+// timeout declare LANDED, and how high is the rocket then?
+uint32_t travellerTimeoutMs(const Walk& w, double* agl_m)
+{
+    bool seen = false;
+    uint32_t last = 0;
+    for (uint32_t t = kDrogueDoneMs; t <= kCeilingMs + kSec; t += 100) {
+        double alt = 0.0, rate = 0.0;
+        traveller((double)t * 1e-3, &alt, &rate);
+        const bool baro_ok = alt < kBaroCeilingAltM && (double)t * 1e-3 < w.baro_stale_from_s;
+        if (w.track_descent &&
+            descending({baro_ok, (float)(alt - kPadAltM), (float)rate, false, 0.0f, 0.0f})) {
+            seen = true;
+            last = t;
+        }
+        const In in{true, false, true, kDrogueDoneMs, seen, last};
+        if (expired(t, in)) {
+            *agl_m = alt - kPadAltM;
+            return t;
+        }
+    }
+    *agl_m = 0.0;
+    return 0;
+}
+
+} // namespace
+
+TEST(FlightTimeoutDescentTraveller, WithoutTheHoldItEndedTwoKilometresUp) {
+    double agl = 0.0;
+    const uint32_t t = travellerTimeoutMs({false, 1e9}, &agl);
+    EXPECT_GT(t, kBaseMs);
+    EXPECT_LE(t, kBaseMs + 100U);
+    EXPECT_GT(agl, 2000.0);
+}
+
+TEST(FlightTimeoutDescentTraveller, WithTheHoldItEndsJustAfterTouchdown) {
+    double agl = 0.0;
+    const uint32_t t = travellerTimeoutMs({}, &agl);
+    const uint32_t touchdown_ms = 657900U;
+    EXPECT_GT(t, touchdown_ms);                                // never in the air
+    EXPECT_LE(t, touchdown_ms + kDescentHoldMs + 100U);         // and soon after landing
+    EXPECT_NEAR(agl, 51.0, 1.0);                                // on the ground, 51 m above the pad
+}
+
+TEST(FlightTimeoutDescentTraveller, AStaleBarometerFallsBackAfterTheHold) {
+    // The barometer stops at T+620 s and nothing else reads: the flight ends
+    // kDescentHoldMs after its last reading, not at the ceiling.
+    double agl = 0.0;
+    const uint32_t t = travellerTimeoutMs({true, 620.0}, &agl);
+    EXPECT_GT(t, 620U * kSec - 100U + kDescentHoldMs);
+    EXPECT_LE(t, 620U * kSec + kDescentHoldMs + 100U);
+}

@@ -58,8 +58,8 @@ final class VirtualRocketDriver {
     }
 
     /// The `config` frame a real base station sends, with the same values as
-    /// Android's DEFAULT_CONFIG_JSON (plus "lts", which Android's demo does
-    /// not have yet).
+    /// Android's DEFAULT_CONFIG_JSON, plus "lts", which Android's virtual base
+    /// station adds the same way (FakeFirmware.txSlots).
     private var configJSON: String {
         """
         {"type":"config","sb1":0,"shz":333,"smn":1000,"smx":2000,\

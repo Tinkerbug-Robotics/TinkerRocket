@@ -19,10 +19,12 @@ namespace {
 bool has(const std::string& s, const char* frag) { return s.find(frag) != std::string::npos; }
 
 // The V10's direct-link frame outside with a fix, field for field as the OC
-// builds it (TR_BLE_To_APP::buildTelemetryJSON, Tier 1 to Tier 3): the frame
+// built it (TR_BLE_To_APP::buildTelemetryJSON, Tier 1 to Tier 3): the frame
 // captured over BLE on 2026-11-22 (board 2 on 8b2e11f5, 435 B with no fix yet)
 // with the position, the accuracy and a live attitude that a fix adds, and
 // (#1755) the AUTO mounting's pad confirmation a later image adds beside "h".
+// Its empty "af" is that image's: the OC now leaves "af" out with no log file
+// open (8 B less; V10ReadyFrameWithTheGnssImuReasonFitsWhole).
 void packV10WithFix(TelemetryJsonPacker& pk)
 {
     pk.addString("st", "READY");
@@ -311,4 +313,75 @@ TEST(TelemetryJsonPacker, RelayWithFixKeepsMoreOfTier3)
     EXPECT_TRUE(has(s, ",\"frx\":0,\"fdr\":0,\"hx\":-0.5,\"tr\":1}"));
     EXPECT_FALSE(has(s, "\"hy\""));
     EXPECT_FALSE(has(s, "\"run\""));
+}
+
+// The GNSS IMU dot's reason ("gw", FC_STATUS v4) on the pad: a V10's READY frame
+// with a fix, pyro continuity ("ps") and an amber or red dot. TR_BLE_To_APP
+// sends "gw" right after "gi" and leaves out an empty "af", so this frame stays
+// whole (no "tr":1), if only by 3 B: a few more minus signs or digits (sign
+// noise, soc 100.0) still trim a READY frame, as they did before "gw", now
+// dropping "hz" where they dropped the empty "af". PRELAUNCH and flight frames
+// trim already, and "gw" can cost them a high-g axis or two.
+TEST(TelemetryJsonPacker, V10ReadyFrameWithTheGnssImuReasonFitsWhole)
+{
+    for (uint32_t gw : {1u, 12u})
+    {
+        char buf[640];
+        TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
+        pk.addString("st", "READY");
+        pk.addInt("fs", 16);
+        pk.addInt("ps", 0x0AA);   // all four channels' continuity, not armed: 3 digits, as wide as "ps" gets
+        pk.addInt("h", 1091445);
+        pk.addUint("mo", 1);
+        pk.addDouble("lat", 34.12345, 5);
+        pk.addDouble("lon", -117.12345, 5);
+        pk.addInt("nsat", 15);
+        pk.addInt("hacc", 2);
+        pk.addFloat("palt", 0.3f, 1);
+        pk.addFloat("arate", 0.0f, 1);
+        pk.addFloat("galt", 412.6f, 1);
+        pk.addFloat("ve", -0.0f, 1);
+        pk.addFloat("vn", 0.1f, 1);
+        pk.addFloat("vu", -0.1f, 1);
+        pk.addFloat("malt", 0.0f, 1);
+        pk.addFloat("mspd", 0.0f, 1);
+        pk.addFloat("soc", 79.3f, 1);
+        pk.addFloat("cur", -285.0f, 1);
+        pk.addFloat("vol", 7.90f, 2);
+        pk.endTier1();
+        pk.addFloat("rcmd", 0.0f, 1);
+        pk.addFloat("q0", 0.707f, 3);
+        pk.addFloat("q1", -0.012f, 3);
+        pk.addFloat("q2", 0.004f, 3);
+        pk.addFloat("q3", -0.707f, 3);
+        pk.addFloat("gx", 0.0f, 1);
+        pk.addFloat("gy", 0.0f, 1);
+        pk.addFloat("gz", 0.1f, 1);
+        pk.addFloat("lx", -0.6f, 1);
+        pk.addFloat("ly", -0.4f, 1);
+        pk.addFloat("lz", 9.8f, 1);
+        pk.addFloat("ccur", 0.0f, 2);
+        pk.addFloat("scur", 0.0f, 2);
+        pk.addFloat("scap", 2.50f, 2);
+        pk.addUint("hu", 2);
+        pk.addUint("gi", 3);
+        pk.addUint("gw", gw);
+        pk.addUint("mst", 1);
+        pk.addString("mfw", "8b2e11f5+20261122-1217");
+        pk.addFloat("rxk", 0.0f, 1);
+        pk.addFloat("wrk", 0.0f, 1);
+        pk.addUint("frx", 0);
+        pk.addUint("fdr", 0);
+        pk.addFloat("hx", -0.5f, 1);
+        pk.addFloat("hy", -1.9f, 1);
+        pk.addFloat("hz", 10.3f, 1);
+        // (no "af": the OC has no log file open)
+        pk.finish();
+        const std::string s(buf);
+        EXPECT_FALSE(pk.dropped()) << gw;
+        EXPECT_FALSE(has(s, "\"tr\"")) << gw;
+        EXPECT_LE(s.size(), 509u);
+        EXPECT_TRUE(has(s, ",\"gi\":3,\"gw\":")) << s;
+        EXPECT_TRUE(has(s, ",\"hz\":10.3}")) << s;
+    }
 }

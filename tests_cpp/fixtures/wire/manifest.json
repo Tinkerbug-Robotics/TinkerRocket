@@ -104,12 +104,12 @@
  "notes": "FlightSettingsData version-ladder truncation of the v9 image"},
  {
  "file": "csv/bs_tiny.bin",
- "size": 870,
- "notes": "base-station binary log built with the real packers; the CSV golden generated from it lives in tests_cpp/fixtures/csv_golden/ (app output, not emitter output); slow-frame status 0x09: GNSS IMU 1 (bits 0-1), mounting 2 (bits 2-3, #1755)"},
+ "size": 872,
+ "notes": "base-station binary log built with the real packers; the CSV golden generated from it lives in tests_cpp/fixtures/csv_golden/ (app output, not emitter output); slow-frame status 0x09: GNSS IMU 1 (bits 0-1), mounting 2 (bits 2-3, #1755); v7 slow frames, 24 B, region 1 (United States) in the last byte"},
  {
  "file": "csv/bs_tiny_v5.bin",
  "size": 868,
- "notes": "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames with no status byte); a v6 reader must render the same CSV, bs_tiny.expected.csv"},
+ "notes": "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames with no status byte); a v7 reader must render the same CSV, bs_tiny.expected.csv"},
  {
  "file": "framed/stream_good.bin",
  "size": 455,
@@ -219,9 +219,9 @@
  "size": 2,
  "notes": "CameraConfigData (2 = RunCam)"},
  {
- "file": "commands/cmd34_pyro_24.bin",
- "size": 25,
- "notes": "PyroConfigData: 4 x {en u8, mode u8, value f32}"},
+ "file": "commands/cmd34_pyro_76.bin",
+ "size": 77,
+ "notes": "PyroConfigFrame: PyroConfigData 4 x {en u8, mode u8, value f32} (24 B, a prefix) + 4 x u8 tilt when it fires (deg) at 24 + PyroAscentLimitsData at 28: 4 x u8 since-launch tilt (deg), 4 x f32 min height (m), 4 x f32 min climb (m/s), 0 = not given; then delay until at 64: 4 x u8 predicted tilt (deg, 0 = off), 4 x u16 LE max delay (ms); modes 2/3 = after launch/burnout (staging, air start)"},
  {
  "file": "commands/cmd40_setname.bin",
  "size": 15,

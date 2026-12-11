@@ -42,9 +42,12 @@ struct Board
     }
 };
 
-const OcCheck kOcNoFlight{true, false};
-const OcCheck kOcFlight{true, true};
-const OcCheck kOcSilent{false, false};
+const OcCheck kOcNoFlight{true, false, true};
+const OcCheck kOcFlight{true, true, false};
+const OcCheck kOcSilent{false, false, false};
+// #1726: the status query answered, but every snapshot read failed or came
+// back torn: no answer about a flight either way.
+const OcCheck kOcNoFlightAnswer{true, false, false};
 
 }  // namespace
 
@@ -278,7 +281,26 @@ TEST(FcRescuePolicy, RescueModeNeedsALiveOcWithNoFlightToHandBack)
     // No answer at all: it may be still booting with a flight in its NAND, and
     // a silent OC could not relay an update anyway.
     EXPECT_FALSE(mayEnterRescue(d, kOcSilent));
-    EXPECT_FALSE(mayEnterRescue(d, OcCheck{false, true}));
+    EXPECT_FALSE(mayEnterRescue(d, OcCheck{false, true, false}));
+}
+
+TEST(FcRescuePolicy, AnOcThatNeverAnswersTheFlightAskKeepsTheBootNormal)
+{
+    // #1726: a crash loop in flight. The OC answers the status query, but its
+    // snapshot replies all fail or arrive torn, so the ask ends with neither a
+    // flight nor a "no flight". Rescue mode there would run no state machine
+    // and no pyro for the rest of the flight; the normal boot it is.
+    Board b;
+    b.boot(ResetClass::FreshStart);
+    b.end(Outcome::Stall);
+    const BootDecision d = b.boot(ResetClass::Abnormal);
+    ASSERT_EQ(d.mode, BootMode::RescueCandidate);
+
+    EXPECT_FALSE(mayEnterRescue(d, kOcNoFlightAnswer));
+    // A "no flight" with no status answer is not enough either.
+    EXPECT_FALSE(mayEnterRescue(d, OcCheck{false, false, true}));
+    // Only the definitive "no flight" from a live OC lets rescue mode in.
+    EXPECT_TRUE(mayEnterRescue(d, kOcNoFlight));
 }
 
 TEST(FcRescuePolicy, ANormalBootNeverEntersRescueMode)

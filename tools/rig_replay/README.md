@@ -42,6 +42,10 @@ For how it works, see "The rig replay" in [docs/plans/1600-realtime-raw-gnss.md]
    python3 tools/sim_replay_blob.py $COCOM_SDR/scenarios/sim_rp5_0829_sensors.csv.gz \
        $COCOM_SDR/scenarios/real_sim_rp5_0829_sky3d_pad180.json /abs/path/sim_replay.bin
    ```
+   A `sim_flight_3d.py` CSV flies a flat Earth that does not turn (its header says "no earth rate"), so the file's IMU
+   gets the Earth's rate and the Coriolis force at the pad's latitude, as a real IMU reads them and the raw filter
+   takes them off (#1529; `--earth-rate auto`, the default). A `signalsim_sensors.py` CSV has both already and is
+   written as it is; `--earth-rate add` or `none` decides it instead.
 2. **Build the replay image** (bench only). Then revert `dependencies.lock`.
    ```
    cd tinkerrocket-idf/projects/flight_computer
@@ -287,9 +291,9 @@ like the Beetle's, with these differences:
   format the hotshot's 88 kPa to 1.7 kPa is 2.75 Pa a count, about 5 m of height at 26 km, and each count the
   barometer steps there is a spike the flight computer rejects, so it never votes apogee (rig run sim_r1).
 - **The replay's clock comes from the board's clock line.** The board's driver hands no timed fix. The flight loop
-  drains the GPS-to-MCU line the board's RTCM epochs build (valid about 10 s after the board's first fix), and each
+  drains the GPS-to-MCU line the board's RTCM epochs build (valid about 5 s after the board's first fix), and each
   record puts the drain's instant in GPS time for the clock (`SensorCollectorSim::replayNoteTime`). The board must
-  have its line by T-5 s: the hotshot's first fix comes about 48 s into the scene, its line at about T-62 s.
+  have its line by T-5 s: the hotshot's first fix comes about 48 s into the scene, its line at about T-67 s.
 - **The board takes the V10's frames as test values.** A replay flies as a sim, so its phase frames carry the test
   flag: the board takes them only with `rx fc test on` (the rig kit's `run_start.sh --fc-phase`).
 - **One run per boot,** as on the Beetle: reset the V10 before each run, or its replay stays landed.

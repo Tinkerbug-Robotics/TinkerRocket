@@ -75,7 +75,7 @@ Do this **before** flying the new power stage; it is one config line per image.
 | Signal | Pin | Notes |
 |---|---|---|
 | ~~`ARM_CLK`~~ ~~→ `WDT_PET`~~ → **gone** | **FC GPIO8 is now `ISM6HG256_INT1`** (pad 13) | Both the LEDC arm clock and the windowed-watchdog pet line that replaced it are gone; the watchdog was removed 2026-09-02 for a firmware heartbeat. **Do not drive FC GPIO8** — it is the IMU interrupt input. Arm intent is `FC_ARM` on **FC GPIO44** (pad 50), the out computer's consent is `OC_ARM_EN` on **OC GPIO11** (pad 16), and both must be high to arm. **The flight computer has no hardware console left**: GPIO43 became `IND_1` on 2026-09-04, so console is USB or the GPIO matrix. The out computer keeps both UART0 pads. |
-| ~~`CAP_ACTIVE`~~ → `VBUCK_OK` | **FC GPIO3 only** (pad 8, `ADC1_CH2`) | The out computer was taken off this net on 2026-09-03 — its GPIO34 has no ADC. The TPS61094 has no status pin, so the flight computer watches a `V_BUCK` divider, **`R137` 100 k / `R138` 360 k** (`R138` was drawn as 1 M; #1000 lowered it to land the node in ADC range), with **`C152` 100 nF** across the tap so the 78 kΩ source can drive the SAR sample-and-hold. **Read it as an ADC, not as a logic level**: 2.71 V with the buck up, 2.39 V on cap energy, a 325 mV window. Polarity is **inverted** against the old `CAP_ACTIVE`: high = buck present, low = riding the cap. There is no `R127` and no LM66100 on this board. The divider still gives the strapping pad a defined level at reset, which is why GPIO3 is an acceptable home for it. |
+| ~~`CAP_ACTIVE`~~ → `VBUCK_OK` | **FC GPIO3 only** (pad 8, `ADC1_CH2`) | The out computer was taken off this net on 2026-09-03 — its GPIO34 has no ADC. The TPS61094 has no status pin, so the flight computer watches a `V_BUCK` divider, **`R137` 49.9 k / `R138` 180 k** (100 k / 360 k until 2026-11-30, the same 0.783 ratio; `R138` was drawn as 1 M; #1000 lowered it to land the node in ADC range), with **`C152` 100 nF** across the tap so the 39 kΩ source can drive the SAR sample-and-hold. **Read it as an ADC, not as a logic level**: 2.71 V with the buck up, 2.39 V on cap energy, a 325 mV window. Polarity is **inverted** against the old `CAP_ACTIVE`: high = buck present, low = riding the cap. There is no `R127` and no LM66100 on this board. The divider still gives the strapping pad a defined level at reset, which is why GPIO3 is an acceptable home for it. |
 | `V_SCAP_ADC` | **OC GPIO8** (ADC1) — wired | the FC has no ADC-capable pin left, so the pre-arm supercap check lives on the OC. Arm commands already flow through the OC, so the gate sits in the right place; the OC refuses/forwards accordingly. |
 
 FC free pins after the rework: **none**. GPIO43 and GPIO44 both went to
@@ -223,10 +223,16 @@ GPIO8** (pad 13), with `C144` 100 nF at the pin: full scale ~1.25 V at the pin f
   after a drain; 4 the sense did not answer). Both apps render `hu` 3 and 4 as
   one quiet advisory line under the state banner. `sensor_health` is
   full, which is why these are keys of their own; the LoRa relay does not carry
-  them, so the line is direct-link only. The flight log does not carry V_SCAP
-  yet: adding a logged field means a log format version bump — batch it with
-  the next format change (a `POWERData` v3 with `scap_mv` is the natural home)
-  rather than spending one on this.
+  them, so the line is direct-link only. **The flight log carries it (#1409):**
+  the out computer writes a `SUPPLY_STATUS_MSG` (0x70, `SupplyStatusData`) once
+  a second with `V_SCAP` and the `hu` verdict, the same record the V10 board
+  writes with its `PG_RAIL` and `VBUCK_OK` lines. Its own record rather than a
+  `POWERData` v3, because the V10 board's lines belong in it too. The record also
+  carries, from RTC memory, how the out computer's run before a reset ended: its
+  uptime, the reset reason and its last `V_SCAP` reading. The Beetle's
+  `VBUCK_OK` is on the flight computer's GPIO3, which no code reads, so the
+  record says the line is not wired; inferring the buck state from the cap
+  discharging is the fallback.
 
 ## 6. Behaviour that needs no code — but must be tested
 

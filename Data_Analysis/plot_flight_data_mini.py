@@ -178,9 +178,9 @@ MSG_FC_STATUS         = 0x92  # FcStatusData: the FC's own camera truth, 5 Hz (#
 FCS_SCAP_SENSE        = 0x04
 FCS_SCAP_NO_READING   = 0xFFFF
 # Bits 3-4: the gnss-sdr-dev board's IMU aiding, a SensorHealthState
-# (0 no board on J1 or an image from before it, 1 fully aiding, 2 not fully
-# aiding: the vertical only until it knows its heading, or off, 3 refused or
-# dropped), in v1 and v2 frames alike.
+# (0 no board on J1 or an image from before it, 1 fully aiding, 2 not yet or
+# not fully aiding: the vertical only, 3 will not aid: off, watched only,
+# refused or dropped), in every version's frames alike.
 FCS_GNSS_IMU_SHIFT    = 3
 FCS_GNSS_IMU_MASK     = 0x18
 # Bits 5-6 (#1755): on AUTO mounting, whether a still pad window confirmed the
@@ -188,6 +188,10 @@ FCS_GNSS_IMU_MASK     = 0x18
 # from before it; 1 a window in the last 30 s; 2 none).
 FCS_MOUNT_SHIFT       = 5
 FCS_MOUNT_MASK        = 0x60
+# Bit 7: the attitude sent to the gnss-sdr-dev board is withheld, the raw-GNSS
+# filter's heading unset (no magnetometer heading since it started, none
+# handed over): the board aids the vertical only until its own heading fit.
+FCS_SDR_ATT_WITHHELD  = 0x80
 MSG_NON_SENSOR        = 0xA5
 MSG_POWER             = 0xA6
 MSG_START_LOGGING     = 0xA7
@@ -199,6 +203,9 @@ MSG_LORA              = 0xF1
 MSG_LORA_UPLINK       = 0xF9  # OC-self-emitted uplink RSSI/SNR record
 MSG_PYRO_FAULT_TRIP   = 0x94  # OC-self-emitted pyro fault-current trip, two per trip (#1553)
 MSG_OC_IDENTITY       = 0x87  # OC-self-emitted identity of the computer that wrote the log (#1658)
+MSG_SUPPLY_STATUS     = 0x70  # OC-self-emitted supply lines + hold-up cap, 1 Hz and on a change (#1409)
+MSG_PYRO_ASCENT_TRACE    = 0x71  # PyroAscentTraceData: the ascent channels' record, 10 Hz launch to apogee + each phase change
+MSG_PYRO_ASCENT_SETTINGS = 0x72  # PyroAscentSettingsData: what the ascent channels fly with, at launch
 MSG_GUIDANCE_TELEM    = 0xCA  # GuidanceTelemData, ~10 Hz during guided coast
 MSG_FLIGHT_SETTINGS   = 0xE1  # FlightSettingsData, once at PRELAUNCH->INFLIGHT
 
@@ -232,6 +239,8 @@ MSG_NAMES = {
     MSG_GNSS_CLOCK:       "GnssClock",
     MSG_PAD_CONTEXT:      "PadContext",
     MSG_HEADING_FIT:      "HeadingFit",
+    MSG_PYRO_ASCENT_TRACE:    "PyroAscentTrace",
+    MSG_PYRO_ASCENT_SETTINGS: "PyroAscentSettings",
     MSG_ISM6HG256:        "ISM6HG256",
     MSG_BMP585:           "BMP585",
     MSG_MMC5983MA:        "MMC5983MA",
@@ -248,6 +257,7 @@ MSG_NAMES = {
     MSG_LORA_UPLINK:      "LoRaUplink",
     MSG_PYRO_FAULT_TRIP:  "PyroFaultTrip",
     MSG_OC_IDENTITY:      "OcIdentity",
+    MSG_SUPPLY_STATUS:    "SupplyStatus",
     MSG_GUIDANCE_TELEM:   "Guidance",
 }
 
@@ -266,12 +276,14 @@ MSG_EXPECTED_LEN = {
     MSG_GNSS_CLOCK:        68,    # sizeof(GnssClockData)
     MSG_PAD_CONTEXT:       None,  # 7 + its kind's body; checked in decode_pad_context
     MSG_HEADING_FIT:       32,    # sizeof(HeadingFitData)
+    MSG_PYRO_ASCENT_TRACE:    46,  # sizeof(PyroAscentTraceData)
+    MSG_PYRO_ASCENT_SETTINGS: 93,  # sizeof(PyroAscentSettingsData)
     MSG_ISM6HG256:         22,
     MSG_BMP585:            12,
     MSG_MMC5983MA:         16,
     MSG_IIS2MDC:           10,   # IIS2MDCData (new PCB rev)
     MSG_SNAPSHOT:          224,  # FlightSnapshotData (v2-v5 are all 224 B; version gates meaning, not size)
-    MSG_FC_STATUS:        (5, 7),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409)
+    MSG_FC_STATUS:        (5, 7, 23, 24),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800) / v4: + u8 gnss_imu_why
     MSG_NON_SENSOR:        None,  # 42 (legacy) or 43 (with pyro_status byte)
     MSG_POWER:            (10, 14),  # #850: v2 appends cam_ma + servo_ma
     MSG_START_LOGGING:     None,  # variable / no payload
@@ -280,6 +292,7 @@ MSG_EXPECTED_LEN = {
     MSG_LORA_UPLINK:       13,   # sizeof(LoRaUplinkData)
     MSG_PYRO_FAULT_TRIP:   13,   # sizeof(PyroFaultTripData)
     MSG_OC_IDENTITY:       68,   # sizeof(OcIdentityData)
+    MSG_SUPPLY_STATUS:     42,   # sizeof(SupplyStatusData)
     MSG_LORA:              (22, 55),  # #850: SLOW / FAST frames; sweep on struct-size changes (#227)
     MSG_GUIDANCE_TELEM:    (15, 19),  # legacy (mislabeled) / current (+fin cmds)
 }
@@ -841,9 +854,18 @@ def decode_imu_temp(payload):
 # a line fitted to when each $PQTMPVT arrived), each time the line moves -- a
 # new GPS second filed, or a restart. A record flagged "pps" was fitted to the
 # receiver's 1PPS edges instead (the V9's mosaic-G5). Every raw epoch and fix
-# the flight placed on the IMU's clock went through it, so gnss_clock_mcu_us()
-# on the latest record logged before an epoch's last frame places it exactly
-# as the flight did.
+# the flight placed on the IMU's clock went through it, so the line in force
+# when an epoch's last frame arrived places it exactly as the flight did.
+# Two traps (#1626 T9):
+#   - "In force" is the latest record by time_us, not by log order. The flight
+#     loop takes up to 8 GNSS frames a pass before it drains the clock queue,
+#     and a backlog of frames waits for the link, so a line can be logged
+#     after frames that arrived after it took effect.
+#   - mcu0_us is esp_timer's full 64 bits; every record's time_us is its low
+#     32. They part by 2**32 us once the flight computer has been up 71.6 min
+#     (a long wait on the pad), and the line is never re-referenced while it
+#     runs, so a line started at boot carries the boot's mcu0_us. Compare with
+#     the log's stamps through gnss_clock_logged_us(), not gnss_clock_mcu_us().
 FMT_GNSS_CLOCK = '<I I I q d d d d f f I H B B'
 SIZE_OF_GNSS_CLOCK = struct.calcsize(FMT_GNSS_CLOCK)  # 68
 # GCL_* in RocketComputerTypes.h. "pps" (GCL_PPS): the line was fitted to the
@@ -882,7 +904,9 @@ def decode_gnss_clock(payload):
 def gnss_clock_mcu_us(rec, gps_s):
     """The MCU micros of a GPS instant (week * 604800 + time of week, s) on a
     decoded GnssClockData line, as GnssTimeSync::mcuAt computes it (C's llround:
-    half away from zero). None if the line was not valid yet."""
+    half away from zero): esp_timer's full 64 bits, as the line's mcu0_us. None
+    if the line was not valid yet. Against the log's stamps, which are 32 bits:
+    gnss_clock_logged_us()."""
     if not rec["valid"]:
         return None
     t = gps_s - float(rec["gps0_s"])
@@ -891,13 +915,37 @@ def gnss_clock_mcu_us(rec, gps_s):
     return rec["mcu0_us"] + int(math.copysign(math.floor(abs(x) + 0.5), x))
 
 
+def gnss_clock_wraps(rec):
+    """How many times esp_timer's low 32 bits (every record's time_us) had
+    wrapped against the line's mcu0_us (all 64 bits) when this record was
+    logged: mcu0_us - wraps * 2**32 is on the log's clock. The line's anchor
+    (its newest second, t_ref_s) is within seconds of the record, so the
+    record's own 64-bit time is the time_us + k * 2**32 nearest it. 0 for a
+    line not started (its references are 0)."""
+    if not rec["started"]:
+        return 0
+    anchor_us = rec["mcu0_us"] + (rec["t_ref_s"] + rec["a_s"] - rec["latency_s"]) * 1.0e6
+    return round((anchor_us - rec["time_us"]) / FC_TIME_WRAP_US)
+
+
+def gnss_clock_logged_us(rec, gps_s):
+    """gnss_clock_mcu_us() on the log's clock: the low 32 bits of esp_timer
+    that every record's time_us is, unwrapped about this record's own time_us
+    (so near a wrap it can be just under 0 or past 2**32). What to compare
+    with the log's stamps: an epoch's arrival, a fix's time_us. None if the
+    line was not valid yet."""
+    mcu = gnss_clock_mcu_us(rec, gps_s)
+    return None if mcu is None else mcu - gnss_clock_wraps(rec) * FC_TIME_WRAP_US
+
+
 # PAD_CONTEXT_MSG (0x9E): the pad, written once after launch -- the log's
-# pre-launch ring keeps only about a second before ignition, and none of this
+# pre-launch ring keeps 1.5-2 s before INFLIGHT, and none of this
 # changes in flight. A 7-byte header (time_us when written, kind, part, parts)
 # then one kind's body: "cal", the calibrations the flight flew with that the
 # logged counts do not carry (the flight loop, launch + 5 s); from + 6 s the
 # raw-GNSS filter at the launch tick -- "nav" its state and what it took from
-# the pad, "cov" its covariance (the upper triangle of its 19 error states, in
+# the pad (the state at the filter's last step before that tick, and part-way
+# through an epoch where it was working one: #1626 K6), "cov" its covariance (the upper triangle of its 19 error states, in
 # four parts), "survey" the pad survey's corrections (in parts) -- and "eph",
 # each broadcast ephemeris it held as a whole RTCM3 frame, one a record; "acc",
 # beside "cal", the low-g accelerometer's hand-calibrated offset (#1629), which
@@ -907,11 +955,14 @@ def gnss_clock_mcu_us(rec, gps_s):
 # beside them, the GNSS antenna's offset from the IMU (BLE cmd 81) set on the
 # flight, in the board's frame and in the filter's, whether the navigation
 # filter flew with it, and the offset that filter did fly with (an earlier one
-# while a setting sent just before launch waits for the ground in it).
+# while a setting sent just before launch waits for the ground in it); "clock",
+# beside them, the GPS-to-MCU line (GnssClockData) in force when the flight
+# loop went in flight, which the log's pre-launch ring can miss (#1626 T9).
 # join_pad_context() puts a launch's records back together.
 FMT_PAD_CONTEXT_HDR = '<I B B B'
 PAD_CONTEXT_HDR_LEN = struct.calcsize(FMT_PAD_CONTEXT_HDR)   # 7
-PAD_CONTEXT_KINDS = {1: "cal", 2: "nav", 3: "cov", 4: "survey", 5: "eph", 6: "acc", 7: "hg", 8: "ant"}
+PAD_CONTEXT_KINDS = {1: "cal", 2: "nav", 3: "cov", 4: "survey", 5: "eph", 6: "acc", 7: "hg", 8: "ant",
+                     9: "clock"}
 FMT_PCX_CAL = '<3h 3f 3h B f 3i'
 SIZE_OF_PCX_CAL = struct.calcsize(FMT_PCX_CAL)               # 41
 FMT_PCX_ACC = '<B 3f'
@@ -920,10 +971,15 @@ FMT_PCX_HG = '<B 9f'
 SIZE_OF_PCX_HG = struct.calcsize(FMT_PCX_HG)                 # 37
 FMT_PCX_ANT = '<B 3h 3f B B 3f'
 SIZE_OF_PCX_ANT = struct.calcsize(FMT_PCX_ANT)               # 33
-FMT_PCX_NAV = '<I 3d 3f 4f 3f 3f d 6f 8b H B B'
-SIZE_OF_PCX_NAV = struct.calcsize(FMT_PCX_NAV)               # 124
+FMT_PCX_NAV_V1 = '<I 3d 3f 4f 3f 3f d 6f 8b H B B'
+SIZE_OF_PCX_NAV_V1 = struct.calcsize(FMT_PCX_NAV_V1)         # 124: a log from before #1626 K6
+FMT_PCX_NAV = FMT_PCX_NAV_V1 + ' I I B B B'
+SIZE_OF_PCX_NAV = struct.calcsize(FMT_PCX_NAV)               # 135
 PCX_NAV_FLAGS = {"running": 0x01, "clock_set": 0x02, "has_baro": 0x04, "has_iono": 0x08,
-                 "has_declination": 0x10, "primary": 0x20}
+                 "has_declination": 0x10, "primary": 0x20, "mid_epoch": 0x40,
+                 "earth_rate": 0x80}   # #1529: the filter modelled the Earth's rotation (its gyro bias is without it)
+# epoch_stage (PCE_*): how far the filter's work on the epoch in its state had gone at the launch tick
+PCX_EPOCH_STAGES = {0: "none", 1: "clock", 2: "fusing", 3: "carrier", 4: "closing"}
 PCX_IONO_SOURCES = {0: "none", 1: "broadcast", 2: "pad survey"}
 PCX_COV_N = 19                                               # position, velocity, attitude
 PCX_COV_VALUES = PCX_COV_N * (PCX_COV_N + 1) // 2            # half-angle, biases, clock, ISBs: 190
@@ -983,10 +1039,15 @@ def decode_pad_context(payload):
             "applied_known":  bool(f[8]),   # the navigation filter started and had a known offset on
             "applied_body_m": f[9:12],      # that offset, the one it flew with: body FRD (unknown: 0)
         })
-    elif name == "nav":
-        if len(body) != SIZE_OF_PCX_NAV:
+    elif name == "clock":
+        line = decode_gnss_clock(body)    # its own time_us: when the line took effect
+        if line is None:
             return None
-        f = struct.unpack(FMT_PCX_NAV, body)
+        rec["line"] = line
+    elif name == "nav":
+        if len(body) not in (SIZE_OF_PCX_NAV, SIZE_OF_PCX_NAV_V1):
+            return None
+        f = struct.unpack(FMT_PCX_NAV if len(body) == SIZE_OF_PCX_NAV else FMT_PCX_NAV_V1, body)
         rec.update({
             "filter_time_us":  f[0],          # the launch tick (RawGnssEkf's clock)
             "lat_rad":         f[1],
@@ -1010,6 +1071,19 @@ def decode_pad_context(payload):
         })
         for flag, bit in PCX_NAV_FLAGS.items():
             rec[flag] = bool(f[34] & bit)
+        # #1626 K6: the state's own instant, and the epoch it held part of. A log from before them: None (not
+        # known: its state may have been part-way through one too)
+        if len(f) > 35:
+            rec.update({
+                "state_time_us": f[35],       # the filter's last step, at or before filter_time_us (0: not running)
+                "epoch_tow_ms":  f[36],       # with mid_epoch: that epoch's GPS time of week, ms
+                "epoch_meas":    f[37],       #   its measurements as built
+                "epoch_fused":   f[38],       #   of them in the state (the first, in the filter's own order)
+                "epoch_stage":   PCX_EPOCH_STAGES.get(f[39], str(f[39])),
+            })
+        else:
+            rec.update({"state_time_us": None, "epoch_tow_ms": None, "epoch_meas": None, "epoch_fused": None,
+                        "epoch_stage": None, "mid_epoch": None})
     elif name == "cov":
         hdr = struct.calcsize(FMT_PCX_COV_HDR)
         if len(body) < hdr:
@@ -1044,7 +1118,8 @@ def join_pad_context(recs, launch=0):
     """The decoded PadContext records of a log -> its launch-th launch's pad
     context (from 0), or None if there is no such launch.
 
-    {"cal", "acc", "hg", "ant", "nav", "cov", "survey", "eph_frames", "missing"}: "cov" the 19x19
+    {"cal", "acc", "hg", "ant", "clock", "nav", "cov", "survey", "eph_frames", "missing"}: "clock" the
+    decoded GnssClockData in force at launch (its record's "line"); "cov" the 19x19
     covariance (symmetric, nested lists) and "survey" the summary with every
     correction, each None unless all its parts arrived (a part of one is not
     it); "eph_frames" each ephemeris that arrived, a whole RTCM3 frame, for a
@@ -1057,11 +1132,13 @@ def join_pad_context(recs, launch=0):
     for r in recs:
         k = r["kind"]
         if not launches or k == "cal" or (k == "nav" and launches[-1]["nav"] is not None):
-            launches.append({"cal": None, "acc": None, "hg": None, "ant": None, "nav": None, "cov": {}, "survey": {},
-                             "eph": [], "parts": {}})
+            launches.append({"cal": None, "acc": None, "hg": None, "ant": None, "clock": None, "nav": None, "cov": {},
+                             "survey": {}, "eph": [], "parts": {}})
         cur = launches[-1]
         if k in ("cal", "nav", "acc", "hg", "ant"):
             cur[k] = r
+        elif k == "clock":
+            cur[k] = r["line"]
         elif k == "eph":
             cur["eph"].append(r)
         else:
@@ -1087,8 +1164,8 @@ def join_pad_context(recs, launch=0):
         s0 = cur["survey"][0]
         survey = {k: s0[k] for k in ("tracked", "settling", "corrected", "pad_ok", "rms_m", "pad_offset_m")}
         survey["corrections"] = [c for p in sorted(cur["survey"]) for c in cur["survey"][p]["corrections"]]
-    out = {"cal": cur["cal"], "acc": cur["acc"], "hg": cur["hg"], "ant": cur["ant"], "nav": cur["nav"], "cov": cov,
-           "survey": survey, "eph_frames": [r["frame"] for r in cur["eph"]]}
+    out = {"cal": cur["cal"], "acc": cur["acc"], "hg": cur["hg"], "ant": cur["ant"], "clock": cur["clock"],
+           "nav": cur["nav"], "cov": cov, "survey": survey, "eph_frames": [r["frame"] for r in cur["eph"]]}
     out["missing"] = [k for k in ("cal", "nav", "cov", "survey") if out[k] is None]
     if cur["eph"] and len(cur["eph"]) < cur["eph"][0]["parts"]:
         out["missing"].append("eph")
@@ -1107,6 +1184,108 @@ FMT_HEADING_FIT = '<I h H h h 2h H H H B B B B H H H'
 SIZE_OF_HEADING_FIT = struct.calcsize(FMT_HEADING_FIT)  # 32
 HEADING_FIT_FLAGS = {"act": 0x01, "solved": 0x02, "handed_now": 0x04, "handed": 0x08, "rival": 0x10}
 HEADING_FIT_NO_SIGMA = 0xFFFF
+
+
+# The ascent channels' flight record (staging, air start; owner 2026-12-06),
+# RocketComputerTypes.h PyroAscentTraceData / PyroAscentSettingsData and
+# PyroAscentPolicy.h. Times are the FC's: time_us its micros clock,
+# since_launch_ms / since_burnout_ms the flight's as the policy reads them.
+#
+# PyroAscentTraceData (PYRO_ASCENT_TRACE_MSG 0x71), 46 bytes packed: every
+# 100 ms from launch to apogee, and on every pass a channel's phase changes
+# ("event"): the IMU's tilt, climb and height, the drag the forecast holds,
+# the tilt predicted 3 s ahead (None when not predicted), the largest tilt
+# since launch, and each channel's phase and why it ended.
+FMT_PYRO_ASCENT_TRACE = '<B I I I B 6f 4B 4B'
+SIZE_OF_PYRO_ASCENT_TRACE = struct.calcsize(FMT_PYRO_ASCENT_TRACE)  # 46
+PYRO_ASCENT_TRACE_FLAGS = {"imu_healthy": 0x01, "burnout": 0x02, "apogee": 0x04,
+                           "restored": 0x08, "event": 0x10}
+PYRO_ASCENT_PHASES = {0: "off", 1: "delay", 2: "wait_tilt", 3: "firing", 4: "fired", 5: "locked_out"}
+PYRO_ASCENT_CAUSES = {0: None, 1: "delay", 2: "predicted_tilt", 3: "max_delay"}
+PYRO_ASCENT_LOCKOUTS = {0: None, 1: "restored_flight", 2: "apogee", 3: "no_attitude",
+                        4: "tilt_since_launch", 5: "min_height", 6: "min_climb",
+                        7: "config", 8: "tilt_when_it_fires"}
+
+
+def _finite_or_none(x):
+    return None if x != x or x in (float("inf"), float("-inf")) else x
+
+
+def decode_pyro_ascent_trace(payload):
+    """PyroAscentTraceData payload -> record dict, or None if the size or version is wrong.
+
+    "channels" is four dicts: {"phase", "cause" (what made it due, once fired or
+    firing), "lockout" (once locked out)}.
+    """
+    if len(payload) != SIZE_OF_PYRO_ASCENT_TRACE or payload[0] != 1:
+        return None
+    f = struct.unpack(FMT_PYRO_ASCENT_TRACE, payload)
+    flags = f[4]
+    rec = {
+        "time_us":          f[1],
+        "since_launch_ms":  f[2],
+        "since_burnout_ms": f[3] if flags & PYRO_ASCENT_TRACE_FLAGS["burnout"] else None,
+        "flags":            flags,
+        "tilt_deg":         f[5],
+        "pred_tilt_deg":    _finite_or_none(f[6]),
+        "climb_mps":        f[7],
+        "height_m":         f[8],
+        "drag_mps2":        f[9],
+        "max_tilt_deg":     f[10],
+    }
+    for name, bit in PYRO_ASCENT_TRACE_FLAGS.items():
+        rec[name] = bool(flags & bit)
+    phases, whys = f[11:15], f[15:19]
+    rec["channels"] = []
+    for ph, why in zip(phases, whys):
+        name = PYRO_ASCENT_PHASES.get(ph, "unknown")
+        rec["channels"].append({
+            "phase":   name,
+            "cause":   PYRO_ASCENT_CAUSES.get(why) if name in ("firing", "fired") else None,
+            "lockout": PYRO_ASCENT_LOCKOUTS.get(why, "unknown") if name == "locked_out" else None,
+        })
+    return rec
+
+
+# PyroAscentSettingsData (PYRO_ASCENT_SETTINGS_MSG 0x72), 93 bytes packed, at
+# launch (four copies, as the flight settings): the whole PyroConfigFrame the
+# FC flies and the forecast's constants. Per channel: enabled, mode, delay_s
+# (its trigger value), the tilt when it fires, the since-launch tilt, the
+# floors (0 = not given: the firmware then flies its defaults) and delay until
+# (until_tilt_deg 0 = off).
+FMT_PYRO_ASCENT_SETTINGS = '<B I' + 'BBf' * 4 + '4B' + '4B 4f 4f 4B 4H' + ' 3f'
+SIZE_OF_PYRO_ASCENT_SETTINGS = struct.calcsize(FMT_PYRO_ASCENT_SETTINGS)  # 93
+
+
+def decode_pyro_ascent_settings(payload):
+    """PyroAscentSettingsData payload -> {"time_us", "channels": [4 dicts], "forecast_s",
+    "forecast_step_s", "drag_tau_s"}, or None if the size or version is wrong."""
+    if len(payload) != SIZE_OF_PYRO_ASCENT_SETTINGS or payload[0] != 1:
+        return None
+    f = struct.unpack(FMT_PYRO_ASCENT_SETTINGS, payload)
+    cfg = f[2:14]
+    tilt = f[14:18]
+    ever = f[18:22]
+    minh = f[22:26]
+    minc = f[26:30]
+    until_tilt = f[30:34]
+    until_ms = f[34:38]
+    channels = []
+    for i in range(4):
+        channels.append({
+            "channel":           i + 1,
+            "enabled":           bool(cfg[3 * i]),
+            "mode":              cfg[3 * i + 1],
+            "delay_s":           cfg[3 * i + 2],
+            "max_tilt_deg":      tilt[i],
+            "max_tilt_ever_deg": ever[i],
+            "min_height_m":      minh[i],
+            "min_climb_mps":     minc[i],
+            "until_tilt_deg":    until_tilt[i],
+            "until_max_s":       until_ms[i] / 1000.0 if until_tilt[i] else None,
+        })
+    return {"time_us": f[1], "channels": channels,
+            "forecast_s": f[38], "forecast_step_s": f[39], "drag_tau_s": f[40]}
 
 
 def decode_heading_fit(payload):
@@ -1212,7 +1391,7 @@ PYRO_FAULT_COUNTS_PER_A = 800.0
 PYRO_FAULT_CLIPPED_COUNTS = 32767
 PYRO_FAULT_PHASE_TRIP, PYRO_FAULT_PHASE_RELEASE = 1, 2
 PYRO_FAULT_REASONS = {1: "fire test", 2: "flight"}           # ArmConsentPolicy::Reason
-PYRO_FAULT_SOURCES = {1: "shunt poll", 2: "INA_ALERT edge"}
+PYRO_FAULT_SOURCES = {1: "shunt poll", 2: "INA_ALERT edge", 3: "shunt poll (sustained current)"}
 PYRO_FAULT_PHASES = {PYRO_FAULT_PHASE_TRIP: "trip", PYRO_FAULT_PHASE_RELEASE: "release"}
 
 
@@ -1242,6 +1421,102 @@ def decode_pyro_fault_trip(payload):
         "phase_name":  PYRO_FAULT_PHASES.get(phase, f"?{phase}"),
     }
 
+# SupplyStatusData (SUPPLY_STATUS_MSG 0x70), 42 bytes packed (#1409), written by
+# the out computer once a second and at once when PG_RAIL or VBUCK_OK changes.
+# time_us is the OC clock (the LORA_UPLINK_MSG one), not the flight clock. The
+# prev_* fields are the run before this boot, from the RTC latch, and repeat in
+# every record of the boot; prev_flags bit 7 says they are real.
+FMT_SUPPLY_STATUS = '<I BBBB H HH BB IIIII HHH'
+SIZE_OF_SUPPLY_STATUS = struct.calcsize(FMT_SUPPLY_STATUS)  # 42
+SUPPLY_STATUS_FIELDS = (
+    "time_us", "version", "cause", "lines", "holdup_state", "scap_mv",
+    "pg_rail_falls", "vbuck_ok_falls", "reset_reason", "prev_flags",
+    "pg_rail_fall_age_ms", "vbuck_ok_fall_age_ms", "prev_run_ms",
+    "prev_pg_rail_lead_ms", "prev_vbuck_ok_lead_ms",
+    "prev_pg_rail_falls", "prev_vbuck_ok_falls", "prev_scap_mv",
+)
+SUPPLY_SCAP_NONE = 0xFFFF
+SUPPLY_MS_NONE = 0xFFFFFFFF
+SUPPLY_CAUSE_PG_RAIL, SUPPLY_CAUSE_VBUCK_OK = 1 << 0, 1 << 1
+SUP_PG_RAIL_WIRED, SUP_PG_RAIL_HIGH = 1 << 0, 1 << 1
+SUP_VBUCK_OK_WIRED, SUP_VBUCK_OK_HIGH = 1 << 2, 1 << 3
+SUP_SCAP_SENSE, SUP_SCAP_FROM_FC = 1 << 4, 1 << 5
+SUP_PREV_VALID = 1 << 7
+# The hold-up verdict (holdup_policy::State, the BLE "hu" value).
+HOLDUP_STATES = {0: "none", 1: "charging", 2: "charged", 3: "NOT CHARGING",
+                 4: "no reading", 5: "NOT FITTED"}
+# esp_reset_reason_t (ESP-IDF esp_system.h): how the run before the boot ended.
+ESP_RESET_REASONS = {0: "unknown", 1: "power-on", 2: "external pin", 3: "software restart",
+                     4: "panic", 5: "interrupt watchdog", 6: "task watchdog",
+                     7: "watchdog", 8: "deep sleep", 9: "brownout", 10: "SDIO",
+                     11: "USB", 12: "JTAG", 13: "eFuse error", 14: "power glitch",
+                     15: "CPU lock-up"}
+
+
+def _ms_or_none(v):
+    return None if v == SUPPLY_MS_NONE else v
+
+
+def _scap_v(mv):
+    return None if mv == SUPPLY_SCAP_NONE else mv / 1000.0
+
+
+def decode_supply_status(payload):
+    """SupplyStatusData payload -> record dict, or None if the size is wrong.
+
+    Kept out of `records` like the pyro trips: it is on the OC clock, so it
+    lands in config["supply_status"] and the health section reports it. A
+    line the board does not wire reads None, not low; ages and leads with no
+    fall behind them read None.
+    """
+    if len(payload) != SIZE_OF_SUPPLY_STATUS:
+        return None
+    f = dict(zip(SUPPLY_STATUS_FIELDS, struct.unpack(FMT_SUPPLY_STATUS, payload)))
+    lines, prev = f["lines"], f["prev_flags"]
+    prev_valid = bool(prev & SUP_PREV_VALID)
+
+    def level(bits, wired, high):
+        return bool(bits & high) if bits & wired else None
+
+    rec = {
+        "time_us":         f["time_us"],
+        "version":         f["version"],
+        "cause":           f["cause"],
+        "pg_rail_changed":  bool(f["cause"] & SUPPLY_CAUSE_PG_RAIL),
+        "vbuck_ok_changed": bool(f["cause"] & SUPPLY_CAUSE_VBUCK_OK),
+        "lines":           lines,
+        "pg_rail_high":    level(lines, SUP_PG_RAIL_WIRED, SUP_PG_RAIL_HIGH),
+        "vbuck_ok_high":   level(lines, SUP_VBUCK_OK_WIRED, SUP_VBUCK_OK_HIGH),
+        "scap_sensed":     bool(lines & SUP_SCAP_SENSE),
+        "scap_from_fc":    bool(lines & SUP_SCAP_FROM_FC),
+        "scap_v":          _scap_v(f["scap_mv"]),
+        "holdup_state":    f["holdup_state"],
+        "holdup_name":     HOLDUP_STATES.get(f["holdup_state"], f"?{f['holdup_state']}"),
+        "pg_rail_falls":   f["pg_rail_falls"],
+        "vbuck_ok_falls":  f["vbuck_ok_falls"],
+        "pg_rail_fall_age_ms":  _ms_or_none(f["pg_rail_fall_age_ms"]),
+        "vbuck_ok_fall_age_ms": _ms_or_none(f["vbuck_ok_fall_age_ms"]),
+        "reset_reason":    f["reset_reason"],
+        "reset_name":      ESP_RESET_REASONS.get(f["reset_reason"], f"?{f['reset_reason']}"),
+        "prev_valid":      prev_valid,
+        "prev":            None,
+    }
+    if prev_valid:
+        rec["prev"] = {
+            "run_ms":           f["prev_run_ms"],
+            "pg_rail_high":     level(prev, SUP_PG_RAIL_WIRED, SUP_PG_RAIL_HIGH),
+            "vbuck_ok_high":    level(prev, SUP_VBUCK_OK_WIRED, SUP_VBUCK_OK_HIGH),
+            "pg_rail_wired":    bool(prev & SUP_PG_RAIL_WIRED),
+            "vbuck_ok_wired":   bool(prev & SUP_VBUCK_OK_WIRED),
+            "pg_rail_falls":    f["prev_pg_rail_falls"],
+            "vbuck_ok_falls":   f["prev_vbuck_ok_falls"],
+            "pg_rail_lead_ms":  _ms_or_none(f["prev_pg_rail_lead_ms"]),
+            "vbuck_ok_lead_ms": _ms_or_none(f["prev_vbuck_ok_lead_ms"]),
+            "scap_v":           _scap_v(f["prev_scap_mv"]),
+        }
+    return rec
+
+
 # FlightSnapshotData (SNAPSHOT_MSG 0xD2), 224 bytes packed — the FC's periodic
 # crash-recovery state, sent to the OC at 10 Hz through INFLIGHT and logged.
 # RocketComputerTypes.h:3297.  Every shipped version is 224 bytes: v3 reclaimed
@@ -1266,6 +1541,8 @@ SNAPSHOT_GNSS_ADMISSION = {
     4: "admitted_filter_agreed",
     5: "admitted_baro_stuck",
     6: "admitted_above_baro",    # the barometer lost to altitude (#1707)
+    7: "admitted_imu_agreed",    # agreed with the IMU's own height (#1707)
+    8: "admitted_no_reference",  # barometer dead, IMU failed: taken as is (#1707)
 }
 # The EKF's 15 error states, in P_diag order (TR_GpsInsEKF.cpp:96-108): position,
 # velocity, attitude, accel bias, gyro bias — three each.  Named here so the
@@ -1495,6 +1772,81 @@ def pressure_to_altitude(p_pa, p0=101325.0):
 
 
 # ---------- Binary parser ----------
+# #1800: FcStatus v3's counts, each since the flight computer's boot
+FC_DROP_FIELDS = (
+    ("i2s_drops", "records the I2S queue refused"),
+    ("i2s_send_fails", "records the I2S sender failed to write"),
+    ("gnss_frame_drops", "GNSS frames the receiver's driver lost"),
+    ("raw_rec_drops", "raw-GNSS filter records the queue refused"),
+)
+FC_TIME_WRAP_US = 1 << 32
+
+
+def fc_log_loss_steps(rows, merge_s=1.0):
+    """Where FcStatus v3's drop counts step: (t0_us, t1_us, field, before, after), one per run of steps of
+    a field no more than merge_s apart. before is None for a count already above 0 at the log's first frame
+    (lost before it). The flight computer's reboot starts its counts over: its time going back (other than
+    the uint32 wrap, ~71.6 min after its boot) or a count going down. After one, a count above 0 is a step
+    from 0, and no run continues across it. v1 and v2 rows (no counts) are skipped."""
+    steps = []
+    last = {}
+    open_run = {}   # field -> index in steps of its run still open
+    last_t = None
+    for r in rows:
+        t = r["time_us"]
+        rebooted = False
+        if last_t is not None and t < last_t:
+            # back in time: the uint32 wrap if it was near the top and is now near 0, else a reboot
+            rebooted = not (last_t > FC_TIME_WRAP_US * 3 // 4 and t < FC_TIME_WRAP_US // 4)
+        wrapped = last_t is not None and t < last_t and not rebooted
+        last_t = t
+        if rebooted:
+            open_run.clear()
+        for field, _ in FC_DROP_FIELDS:
+            v = r.get(field)
+            if v is None:
+                continue
+            p = last.get(field)
+            last[field] = v
+            if p is None:
+                if v:
+                    steps.append([t, t, field, None, v])
+                open_run.pop(field, None)
+                continue
+            if rebooted or v < p:   # the FC rebooted: its counts start over
+                p = 0
+                open_run.pop(field, None)
+            if v == p:
+                continue
+            i = open_run.get(field)
+            if (i is not None and steps[i][3] is not None and not wrapped and t >= steps[i][1]
+                    and (t - steps[i][1]) * 1e-6 <= merge_s):
+                steps[i][1] = t
+                steps[i][4] = v
+            else:
+                steps.append([t, t, field, p, v])
+                open_run[field] = len(steps) - 1
+    return [tuple(s) for s in steps]
+
+
+def print_fc_log_losses(rows):
+    have = [r for r in rows if r.get("i2s_drops") is not None]
+    if not have:
+        return
+    names = dict(FC_DROP_FIELDS)
+    steps = fc_log_loss_steps(have)
+    print("  Flight computer log losses (FcStatus v3, #1800):")
+    if not steps:
+        print("    none: no record or GNSS frame lost on the flight computer's side")
+    for t0, t1, field, before, after in steps:
+        if before is None:
+            print(f"    {t0 * 1e-6:10.3f} s  {names[field]}: {after:,} before the log's first status frame")
+        else:
+            span = f"{t0 * 1e-6:10.3f} s" if t1 == t0 else f"{t0 * 1e-6:10.3f}-{t1 * 1e-6:.3f} s"
+            print(f"    {span}  {names[field]}: +{after - before:,} ({after:,} since boot)")
+    print()
+
+
 def parse_binary_file(filepath):
     """
     Parse a binary log file from the TinkerRocket Mini (OutComputer).
@@ -1520,6 +1872,7 @@ def parse_binary_file(filepath):
         "GnssClock":      [],   # 0x9D the GPS-to-MCU clock line each time it moves, ~1 Hz
         "PadContext":     [],   # 0x9E the pad, once after launch; join_pad_context() puts a launch's together
         "HeadingFit":     [],   # 0x9F the heading from thrust, each fit, ~1 Hz in flight
+        "PyroAscentTrace": [],  # 0x71 the ascent channels' record, 10 Hz launch to apogee + each phase change
         "FcStatus":       [],   # 0x92 FcStatusData (#1154 item 4) — appended below; was never initialised
         "ISM6HG256":      [],
         "BMP585":         [],
@@ -1566,9 +1919,14 @@ def parse_binary_file(filepath):
         "flight_settings_frames": [],
         # #1553: decoded PYRO_FAULT_TRIP_MSG records, in log order (OC clock).
         "pyro_fault_trips": [],
+        # Staging / air start: what the ascent channels flew with (the first
+        # PYRO_ASCENT_SETTINGS_MSG record), or None on a flight with none.
+        "pyro_ascent_settings": None,
         # #1658: the out computer that wrote the log (the last OC_IDENTITY_MSG),
         # or None for a log written before the firmware recorded it.
         "oc_identity": None,
+        # #1409: decoded SUPPLY_STATUS_MSG records, in log order (OC clock).
+        "supply_status": [],
     }
 
     stats = {
@@ -1762,6 +2120,17 @@ def parse_binary_file(filepath):
                 rec = decode_heading_fit(payload)
                 if rec is not None:
                     records["HeadingFit"].append(rec)
+
+            elif msg_type == MSG_PYRO_ASCENT_TRACE:
+                rec = decode_pyro_ascent_trace(payload)
+                if rec is not None:
+                    records["PyroAscentTrace"].append(rec)
+
+            elif msg_type == MSG_PYRO_ASCENT_SETTINGS:
+                # Four copies at launch, all alike: the first is kept.
+                rec = decode_pyro_ascent_settings(payload)
+                if rec is not None and config["pyro_ascent_settings"] is None:
+                    config["pyro_ascent_settings"] = rec
 
             elif msg_type == MSG_ISM6HG256:
                 fields = struct.unpack(FMT_ISM6, payload)
@@ -1976,7 +2345,7 @@ def parse_binary_file(filepath):
                         "servo_a":  (fields[5] / 1000.0) if v2 else None,
                     })
 
-            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7):
+            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23, 24):
                 # #1154 item 4: the FC's ACTUAL camera state, as distinct from
                 # the out computer's camera_recording_requested, which is only
                 # what it last asked for. The two disagreeing is the whole
@@ -1984,7 +2353,7 @@ def parse_binary_file(filepath):
                 # its own and, before this, said so to nobody.
                 t_us, fcs_flags = struct.unpack_from('<I B', payload, 0)
                 scap_v = None
-                if msg_len == 7:
+                if msg_len >= 7:
                     # #1409 (v2): the hold-up supercap voltage where the sense
                     # line is the flight computer's (Tinker-Mantis V10/V11),
                     # read once a second and repeated in every frame. Only
@@ -1993,6 +2362,12 @@ def parse_binary_file(filepath):
                     (scap_mv,) = struct.unpack_from('<H', payload, 5)
                     if (fcs_flags & FCS_SCAP_SENSE) and scap_mv != FCS_SCAP_NO_READING:
                         scap_v = scap_mv / 1000.0
+                # #1800 (v3): the FC's own log losses, each a count since its
+                # boot: records the I2S queue refused, records its sender
+                # failed to write, GNSS frames its driver lost, raw-GNSS
+                # filter records the queue refused. None on v1 and v2 frames.
+                drops = (struct.unpack_from('<IIII', payload, 7) if msg_len >= 23
+                         else (None, None, None, None))
                 records["FcStatus"].append({
                     "time_us": t_us,
                     # "Engaged" is wider than "recording": true from the moment
@@ -2007,12 +2382,24 @@ def parse_binary_file(filepath):
                     "fc_raw_votes_withheld": bool(fcs_flags & 0x02),
                     "scap_v": scap_v,
                     # the gnss-sdr-dev board's IMU aiding (FCS_GNSS_IMU_*): 0
-                    # none reported, 1 fully aiding, 2 not fully (the vertical
-                    # only, or off), 3 refused/dropped
+                    # none reported, 1 fully aiding, 2 not yet or not fully
+                    # (the vertical only), 3 will not aid (off, watched only,
+                    # refused/dropped)
                     "gnss_imu": (fcs_flags & FCS_GNSS_IMU_MASK) >> FCS_GNSS_IMU_SHIFT,
                     # an AUTO mounting's pad confirmation (FCS_MOUNT_*): 0 not
                     # reported, 1 a still window in the last 30 s, 2 none
                     "mount": (fcs_flags & FCS_MOUNT_MASK) >> FCS_MOUNT_SHIFT,
+                    # FCS_SDR_ATT_WITHHELD: the attitude sent to the
+                    # gnss-sdr-dev board withheld, the raw filter's heading
+                    # unset. Always False with no board or an older image.
+                    "sdr_att_withheld": bool(fcs_flags & FCS_SDR_ATT_WITHHELD),
+                    "i2s_drops": drops[0],
+                    "i2s_send_fails": drops[1],
+                    "gnss_frame_drops": drops[2],
+                    "raw_rec_drops": drops[3],
+                    # v4: why the GNSS IMU dot is not green (FCS_GNSS_IMU_WHY_*,
+                    # 0 none); None on v1-v3 frames
+                    "gnss_imu_why": payload[23] if msg_len >= 24 else None,
                 })
             elif msg_type == MSG_SNAPSHOT and msg_len == SNAPSHOT_LEN:
                 # #752: the FC's crash-recovery snapshot, 10 Hz through INFLIGHT.
@@ -2211,6 +2598,13 @@ def parse_binary_file(filepath):
                 rec = decode_oc_identity(payload)
                 if rec is not None:
                     config["oc_identity"] = rec
+
+            elif msg_type == MSG_SUPPLY_STATUS:
+                # #1409: the supply lines and the hold-up cap; OC clock, so it
+                # goes to config rather than a time-sorted records stream.
+                rec = decode_supply_status(payload)
+                if rec is not None:
+                    config["supply_status"].append(rec)
 
             elif msg_type == MSG_GUIDANCE_TELEM and msg_len in (15, 19):
                 # PN guidance telemetry, ~10 Hz during guided coast.
@@ -3371,6 +3765,8 @@ def main(filepath=BINARY_FILE, output_dir=OUTPUT_DIR, show_plots=SHOW_PLOTS,
     print_gnss_sbf_summary(records["GNSS_RTCM"])
     # The PX1105R's SkyTraq frames, the same way
     print_gnss_skytraq_summary(records["GNSS_RTCM"])
+    # #1800: where the flight computer lost records or GNSS frames of its own
+    print_fc_log_losses(records["FcStatus"])
 
     # Print sensor configuration
     print("  Sensor configuration:")

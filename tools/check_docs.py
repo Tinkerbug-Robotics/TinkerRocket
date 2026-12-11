@@ -65,6 +65,7 @@ CODE_TO_STRUCT = {
     0xF1: ("LoRaFastData", "LoRaSlowData"),
     0xF9: "LoRaUplinkData",
     0x94: "PyroFaultTripData",
+    0x70: "SupplyStatusData",
     0x96: "RawGnssEkfData",
 }
 

@@ -27,7 +27,8 @@ from plot_flight_data_mini import get_array, gnss_to_enu, pressure_to_altitude  
 
 from markupsafe import Markup
 
-from .events import burnout_gap, ejection_channel, launch_gap, measured, phase_at, span as _span
+from .events import (ascent_events, burnout_gap, ejection_channel, launch_gap, measured, phase_at,
+                     span as _span)
 from .imu import THRUST_HOLD_S, accel_body, sustained_peak
 from .units import q
 
@@ -67,6 +68,49 @@ def _eject_hint(flight) -> str:
     """
     ch = ejection_channel(flight)
     return f"pyro {ch} firing" if ch is not None else "ejection, found in the accelerometer"
+
+
+def _ascent_cells(flight, events) -> list[dict[str, Any]]:
+    """A cell for each staging or air-start channel that fired, in firing order.
+
+    The value is when it fired, counted from first motion like every other
+    time on the card; the hint says which channel, what it was set for, and
+    whether a motor pushed after it. A channel the flight computer held is not
+    a time, so it has no cell: the deployment section and its warning say so.
+    """
+    launch = events.get("launch")
+    if launch is None:
+        return []
+    fired = sorted((a for a in ascent_events(flight) if a["fired"] is not None), key=lambda a: a["fired"])
+    kinds = [a["kind"] for a in fired]
+    cells = []
+    for a in fired:
+        label = a["kind"].capitalize()
+        if kinds.count(a["kind"]) > 1:
+            label += f" (pyro {a['channel']})"
+        after = "launch" if a["mode"] == 2 else "burnout"
+        hint = f"pyro {a['channel']} firing, set for {a['set_s']:.2f} s after {after}"
+        if a["lit"] is not None and a["out"] is not None:
+            hint += f" · thrust after it until {a['out'] - launch:.2f} s"
+        elif a["lit"] is not None:
+            hint += " · thrust after it to the end of the log"
+        else:
+            hint += " · no thrust after it"
+        cells.append(_cell(label, a["fired"] - launch, "s", 2, hint))
+    return cells
+
+
+def _last_burnout(flight, events) -> tuple[Optional[float], str]:
+    """Where the coast starts, and what to call it: the first motor's burnout,
+    or the end of the last motor a staging or air-start fire lit after it."""
+    burnout = events.get("burnout")
+    if burnout is None:
+        return None, "burnout"
+    ends = [a["out"] for a in ascent_events(flight)
+            if a["out"] is not None and a["out"] > burnout + 0.05]
+    if not ends:
+        return burnout, "burnout"
+    return max(ends), "last burnout"
 
 
 def _baro_agl(records) -> Optional[np.ndarray]:
@@ -234,12 +278,19 @@ def compute_summary(flight) -> list[dict[str, Any]]:
     # burnout fell in a hole in the log the ones that count from it are left
     # off, and card_note() says why.
     burn = _span(events, "launch", "burnout")
+    coast_from, coast_from_name = _last_burnout(flight, events)
     if burn is not None:
-        cells.append(_cell("Burn time", burn, "s", 2, "first motion to thrust ending"))
+        cells.append(_cell("Burn time", burn, "s", 2,
+                           "first motion to thrust ending" if coast_from_name == "burnout"
+                           else "first motion to the first motor's burnout"))
 
-    coast = _span(events, "burnout", "ejection")
+    # Staging and air start, each where it fired. A staged flight's coast is
+    # counted from the last motor's burnout, not the first's.
+    cells.extend(_ascent_cells(flight, events))
+
+    coast = _span({"from": coast_from, "ejection": events["ejection"]}, "from", "ejection")
     if coast is not None:
-        cells.append(_cell("Coast time", coast, "s", 2, f"burnout to {_eject_hint(flight)}"))
+        cells.append(_cell("Coast time", coast, "s", 2, f"{coast_from_name} to {_eject_hint(flight)}"))
 
     to_apogee = _span(events, "launch", "apogee")
     if to_apogee is not None:

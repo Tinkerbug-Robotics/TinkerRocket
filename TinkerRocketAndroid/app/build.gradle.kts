@@ -223,6 +223,14 @@ dependencies {
     // (InvalidFragmentVersionForActivityResult).
     implementation("androidx.fragment:fragment:1.8.5")
 
+    // #1673: the pyro test fire's video (CameraX: preview, recording to
+    // MediaStore). Pinned per the dependency policy.
+    val cameraX = "1.5.3"
+    implementation("androidx.camera:camera-camera2:$cameraX")
+    implementation("androidx.camera:camera-lifecycle:$cameraX")
+    implementation("androidx.camera:camera-video:$cameraX")
+    implementation("androidx.camera:camera-view:$cameraX")
+
     // ---- #624: Compose UI tests on the JVM (see `testOptions` above) ----
     //
     // JUnit 4, not 5, and deliberately: the Compose test harness and
@@ -232,6 +240,8 @@ dependencies {
     // annotations against JUnit XML cases and is engine-agnostic, so it
     // covers this module exactly as it covers the others.
     testImplementation("junit:junit:4.13.2")
+    // A Robolectric upgrade changes the android-all jar it runs on: update
+    // `robolectricAndroidAll` below with it.
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test:core-ktx:1.6.1")
     testImplementation("androidx.test.ext:junit-ktx:1.2.1")
@@ -267,4 +277,53 @@ tasks.withType<Test>().configureEach {
         "--add-opens=java.base/java.util=ALL-UNNAMED",
         "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
     )
+
+    // The shared app-behaviour fixtures (the .trfw files the Whole rocket
+    // card reads), found as :core:session's tests find them, and an input so
+    // a fixture edit re-runs the tests.
+    val appBehaviorDir =
+        rootProject.projectDir.parentFile.resolve("tests_cpp/fixtures/app_behavior")
+    systemProperty("tr.appBehaviorFixtures", appBehaviorDir.absolutePath)
+    inputs.dir(appBehaviorDir).withPropertyName("appBehaviorFixtures")
+}
+
+// Robolectric runs the tests on a real Android framework jar,
+// android-all-instrumented, one per emulated SDK level. Left to itself it
+// downloads that jar at test time (213 MB for SDK 36) with a single HTTP
+// request and no retry, into ~/.m2, which CI does not keep: every CI run
+// fetched it again, and a dropped connection failed every Robolectric test
+// class at once (`MavenArtifactFetcher`, `java.io.IOException`), failing
+// ci-gate with no test at fault. So Gradle resolves the jar like any other
+// dependency, with its retries and into the Gradle cache that setup-gradle
+// keeps between runs, and the tests run with Robolectric offline, reading it
+// from build/robolectric-deps (`LocalDependencyResolver`, which looks for
+// `<artifactId>-<version>.jar` there: the name Gradle gives the file).
+//
+// One jar per SDK the tests emulate. robolectric.properties says sdk=36,
+// which Robolectric 4.17 runs on 16-robolectric-13921718-i7. Another SDK
+// level, or a Robolectric upgrade, needs its jar here; without it the tests
+// fail at once, offline, rather than downloading it.
+val robolectricAndroidAll: Configuration by configurations.creating {
+    isTransitive = false
+}
+
+dependencies {
+    robolectricAndroidAll("org.robolectric:android-all-instrumented:16-robolectric-13921718-i7")
+}
+
+val robolectricDepsDir = layout.buildDirectory.dir("robolectric-deps")
+
+val robolectricDeps = tasks.register<Sync>("robolectricDeps") {
+    from(robolectricAndroidAll)
+    into(robolectricDepsDir)
+}
+
+tasks.withType<Test>().configureEach {
+    // An input, not only a dependency: a different jar must re-run the tests
+    // rather than reuse results from the build cache.
+    inputs.files(robolectricDeps)
+        .withPropertyName("robolectricAndroidAll")
+        .withPathSensitivity(PathSensitivity.NAME_ONLY)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricDepsDir.get().asFile.absolutePath)
 }

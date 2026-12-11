@@ -2,6 +2,7 @@
 #include "TR_GNSSReceiverPX1105R_Serial.h"
 
 #include <driver/gpio.h>
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <esp_memory_utils.h>
 #include <esp_log.h>
@@ -104,6 +105,15 @@ static constexpr int kGpsUtcLeapS = 18;
 
 static inline int64_t  nowUs() { return esp_timer_get_time(); }
 static inline uint32_t nowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+
+// The 1PPS (the Beetle V2's GPIO47), as the mosaic driver's: edges closer
+// together than kPpsMinSpacingUs are glitches, not pulses; a burst of them
+// mutes the interrupt for kPpsUnmuteUs, so a floating or noisy pin cannot
+// flood the core with interrupts. Which second each edge was, and the delay
+// it measures: Px1105rPps.h.
+static constexpr int64_t  kPpsMinSpacingUs = 200000;
+static constexpr uint32_t kPpsBurstMute    = 20;
+static constexpr int64_t  kPpsUnmuteUs     = 2000000;
 
 namespace
 {
@@ -392,15 +402,21 @@ bool TR_GNSSReceiverPX1105RSerial::begin(uint8_t update_rate_hz, uint8_t GNSS_RX
     cfg.constellations = 0x0F;
     link_.start(cfg, nowMs());
     setups_logged_ = 0;
+    setupPps();
+    char pps[24];
+    if (pps_set_up_)
+        std::snprintf(pps, sizeof pps, "PPS on GPIO%d", pps_pin_);
+    else
+        std::snprintf(pps, sizeof pps, "no PPS");
 
     if (!begin_wait_)
     {
         runLink();
-        ESP_LOGI(TAG, "Looking for the PX1105R (RX=%u TX=%u, no PPS) from the poll task, without waiting",
-                 rx_pin_, tx_pin_);
+        ESP_LOGI(TAG, "Looking for the PX1105R (RX=%u TX=%u, %s) from the poll task, without waiting",
+                 rx_pin_, tx_pin_, pps);
         return true;
     }
-    ESP_LOGI(TAG, "Looking for the PX1105R (RX=%u TX=%u, no PPS), up to %lu s...", rx_pin_, tx_pin_,
+    ESP_LOGI(TAG, "Looking for the PX1105R (RX=%u TX=%u, %s), up to %lu s...", rx_pin_, tx_pin_, pps,
              static_cast<unsigned long>(begin_timeout_ms_ / 1000));
     const int64_t deadline_us = nowUs() + static_cast<int64_t>(begin_timeout_ms_) * 1000;
     while (nowUs() < deadline_us && !link_.running())
@@ -477,6 +493,7 @@ void TR_GNSSReceiverPX1105RSerial::onFrame(const uint8_t* body, size_t len, size
         {
             // the time sync runs without the raw outputs too (GNSS_CLOCK_MSG):
             // the header alone, at the frame's first byte as rawE5 takes it
+            const uint32_t seq0 = time_sync_.lineSeq();
             if (len >= 14 && body[1] == 1)
             {
                 const uint16_t week = skytraq::be16(body + 3);
@@ -486,6 +503,7 @@ void TR_GNSSReceiverPX1105RSerial::onFrame(const uint8_t* body, size_t len, size
                     time_sync_.addSample(px1105r::epochGpsS(week, tow_ms, dtr),
                                          px1105r::frameStartUs(end_us, len, byte_us_));
             }
+            notePps(time_sync_.lineSeq() != seq0);
         }
         break;
     case skytraq::MSG_RCV_STATE:
@@ -560,6 +578,7 @@ bool TR_GNSSReceiverPX1105RSerial::pollNewPVT(GNSSData& gnss_data)
     }
     drainUartEvents();
     runLink();
+    ppsUnmute();
     logStatus();
     if (!new_pvt_) return false;
     new_pvt_ = false;
@@ -625,6 +644,20 @@ void TR_GNSSReceiverPX1105RSerial::logStatus()
              static_cast<unsigned long>(clk_.restarts), time_sync_.valid() ? "valid" : "not valid yet",
              time_sync_.driftPpm(), time_sync_.envelopeRmsMs(), time_sync_.lateness90Ms(),
              static_cast<unsigned long>(time_sync_.restarts()), static_cast<unsigned long>(clock_dropped_));
+    if (pps_set_up_)
+    {
+        const px1105r::PpsDelay::Stats& st = pps_.delay().stats();
+        ESP_LOGI(TAG, "PX1105R 1PPS (GPIO%d): %lu edges, %lu glitches%s; %lu taken, %lu with no line, %lu with no fix, "
+                      "%lu off their second, %lu unsettled; delay %s %.3f ms (the last edge %.3f ms), line latency "
+                      "%.3f ms, set %lu times",
+                 pps_pin_, static_cast<unsigned long>(st.edges), static_cast<unsigned long>(pps_glitches_),
+                 pps_muted_ ? ", MUTED" : "", static_cast<unsigned long>(st.taken),
+                 static_cast<unsigned long>(st.no_line), static_cast<unsigned long>(st.no_fix),
+                 static_cast<unsigned long>(st.off_second), static_cast<unsigned long>(st.unsettled),
+                 pps_.delay().adopted() ? "taken up," : "not taken up yet,", pps_.delay().delayS() * 1.0e3,
+                 st.last_s * 1.0e3, time_sync_.config().latency_s * 1.0e3,
+                 static_cast<unsigned long>(pps_.applied()));
+    }
     if (raw_ != nullptr)
     {
         const RawStats& st = raw_->st;
@@ -741,6 +774,12 @@ bool TR_GNSSReceiverPX1105RSerial::enableRawOutputs()
     return true;
 }
 
+void TR_GNSSReceiverPX1105RSerial::setL5Carrier(bool on)
+{
+    if (raw_ == nullptr) return;
+    raw_->l5_carrier.store(on, std::memory_order_relaxed);
+}
+
 void TR_GNSSReceiverPX1105RSerial::setRawEpochPeriodMs(uint32_t period_ms)
 {
     if (raw_ == nullptr) return;
@@ -829,7 +868,11 @@ void TR_GNSSReceiverPX1105RSerial::rawE5(const uint8_t* body, size_t len, int64_
     double dtr = 0.0;
     const bool biased = px1105r::biasAt(clk_, rx_ms, dtr);
     const double gps_s = px1105r::epochGpsS(r.e5.week, r.e5.tow_ms, dtr);
+    const uint32_t seq0 = time_sync_.lineSeq();
     if (biased) time_sync_.addSample(gps_s, px1105r::frameStartUs(end_us, len, byte_us_));
+    // the 1PPS's edges since, and the line's latency set to the delay they
+    // measure as the line moves: before this epoch is placed (Px1105rPps.h)
+    notePps(time_sync_.lineSeq() != seq0);
     // the line's numbers for rawStats, from this task (the only one that touches time_sync_)
     r.st.line_valid = time_sync_.valid();
     r.st.line_rms_ms = static_cast<float>(time_sync_.envelopeRmsMs());
@@ -847,6 +890,10 @@ void TR_GNSSReceiverPX1105RSerial::rawE5(const uint8_t* body, size_t len, int64_
             r.nav->noteGloFreq(r.e5.cell[i].svid, static_cast<int>(r.e5.cell[i].glo_freq) - 7);
 #endif
     const int cells = px1105r::rawEpochFromE5(r.e5, r.lock, e.epoch, TR_RAW_GLONASS != 0, TR_RAW_L5 != 0);
+    // the turn counter's L5-band carriers (setL5Carrier; none by default)
+    e.n_l5 = r.l5_carrier.load(std::memory_order_relaxed)
+                 ? px1105r::l5CarriersFromE5(r.e5, e.l5, gnss_raw::TimedRawEpoch::kMaxL5)
+                 : 0;
     if (r.bridge != nullptr) r.bridge->apply(e.epoch);   // every epoch: its differences kept at 20 Hz
     r.st.slips = r.lock.slips;
     if (!on_grid)
@@ -904,6 +951,91 @@ void TR_GNSSReceiverPX1105RSerial::rawE5(const uint8_t* body, size_t len, int64_
     else if (r.taking_epochs.load(std::memory_order_relaxed))
     {
         r.st.dropped++;
+    }
+}
+
+// ── The 1PPS (the Beetle V2) ─────────────────────────────────────────────
+
+void IRAM_ATTR TR_GNSSReceiverPX1105RSerial::ppsIsr(void* arg)
+{
+    auto* self = static_cast<TR_GNSSReceiverPX1105RSerial*>(arg);
+    const int64_t t = esp_timer_get_time();
+    const int64_t gap = t - self->pps_last_isr_us_;
+    self->pps_last_isr_us_ = t;
+    if (gap < kPpsMinSpacingUs)
+    {
+        self->pps_glitches_ = self->pps_glitches_ + 1;
+        self->pps_burst_ = self->pps_burst_ + 1;
+        if (self->pps_burst_ >= kPpsBurstMute)
+        {
+            gpio_intr_disable(static_cast<gpio_num_t>(self->pps_pin_));
+            self->pps_muted_ = true;
+        }
+        return;
+    }
+    self->pps_burst_ = 0;
+    const uint32_t h = self->pps_head_.load(std::memory_order_relaxed);
+    self->pps_edges_[h % kPpsRing] = t;
+    self->pps_head_.store(h + 1, std::memory_order_release);
+}
+
+void TR_GNSSReceiverPX1105RSerial::setupPps()
+{
+    if (pps_pin_ < 0 || pps_set_up_) return;
+    // An input only: the PX100 drives the pulse. The pull-down holds the pad
+    // low while the GNSS rail is off and the receiver drives nothing.
+    gpio_config_t io = {};
+    io.pin_bit_mask = 1ULL << static_cast<uint32_t>(pps_pin_);
+    io.mode = GPIO_MODE_INPUT;
+    io.pull_up_en = GPIO_PULLUP_DISABLE;
+    io.pull_down_en = GPIO_PULLDOWN_ENABLE;
+    io.intr_type = GPIO_INTR_POSEDGE;
+    if (gpio_config(&io) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "PX1105R: GPIO%d would not take the 1PPS; the line keeps the receiver's delay", pps_pin_);
+        return;
+    }
+    (void)gpio_install_isr_service(0);   // ESP_ERR_INVALID_STATE: the collector's, already there
+    if (gpio_isr_handler_add(static_cast<gpio_num_t>(pps_pin_), &ppsIsr, this) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "PX1105R: no interrupt for the 1PPS on GPIO%d; the line keeps the receiver's delay", pps_pin_);
+        return;
+    }
+    gpio_intr_enable(static_cast<gpio_num_t>(pps_pin_));
+    pps_set_up_ = true;
+}
+
+void TR_GNSSReceiverPX1105RSerial::notePps(bool line_moved)
+{
+    if (!pps_set_up_) return;
+    // the edges the interrupt has stamped since the last sample. A slot is
+    // written before the head moves past it; the slot the interrupt writes
+    // next (head % kPpsRing) is never read, so with a full ring waiting (8 s
+    // with no 0xE5) the oldest is dropped rather than read while it may be
+    // written (an int64 is two stores on the S3)
+    const uint32_t head = pps_head_.load(std::memory_order_acquire);
+    if (head - pps_tail_ >= kPpsRing) pps_tail_ = head - kPpsRing + 1;
+    const bool fix = clk_.have_fix && clk_.carry && clk_.fix;
+    while (pps_tail_ != head)
+    {
+        pps_.noteEdge(time_sync_, fix, pps_edges_[pps_tail_ % kPpsRing]);
+        pps_tail_++;
+    }
+    pps_.apply(time_sync_, line_moved);
+}
+
+void TR_GNSSReceiverPX1105RSerial::ppsUnmute()
+{
+    // A muted interrupt gets another chance after a quiet spell.
+    if (!pps_muted_) return;
+    const int64_t now = nowUs();
+    if (pps_muted_at_us_ == 0) pps_muted_at_us_ = now;
+    if (now - pps_muted_at_us_ > kPpsUnmuteUs)
+    {
+        pps_muted_at_us_ = 0;
+        pps_burst_ = 0;
+        pps_muted_ = false;
+        gpio_intr_enable(static_cast<gpio_num_t>(pps_pin_));
     }
 }
 

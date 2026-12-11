@@ -60,6 +60,9 @@ import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.session.LoraTxSlots
+import com.tinkerbug.tinkerrocket.session.LoraRegion
+import com.tinkerbug.tinkerrocket.session.LoraRegionText
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
@@ -112,6 +115,10 @@ fun SettingsScreen(
     // #1629: opens the dashboard's six-face accelerometer calibration, the
     // way onOpenFirmware opens its Firmware tool; null leaves the entry out.
     onOpenAccelCal: (() -> Unit)? = null,
+    // And the dashboard's magnetometer and gyro calibrations, so Settings lists
+    // all three as iOS does; null leaves each entry out.
+    onOpenMagCal: (() -> Unit)? = null,
+    onOpenGyroCal: (() -> Unit)? = null,
     // #1650: opens the dashboard's test-fire screen for a pyro channel; null
     // leaves the Test Pyro Channel button out.
     onOpenPyroTest: ((Int) -> Unit)? = null,
@@ -130,6 +137,12 @@ fun SettingsScreen(
      * "Drift Prediction"): the Guidance section's row.  Null leaves it out.
      */
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)? = null,
+    /**
+     * Whole-rocket updates started on this phone: an unfinished one locks the
+     * flight computer's settings ([SettingsAccess.FIRMWARE_UPDATING],
+     * docs/plans/rocket-firmware-bundle.md).  Null (the default) holds nothing.
+     */
+    rocketUpdates: com.tinkerbug.tinkerrocket.session.RocketUpdateStore? = null,
 ) {
     val boundId by syncer.boundSettingsId.collectAsState()
     val linkUp by (
@@ -144,9 +157,11 @@ fun SettingsScreen(
         // connected board's, and this set is not the one it flies.
         session = if (offline) null else session,
         preflight = preflight, network = network, knownDevices = knownDevices,
-        onOpenFirmware = onOpenFirmware, onOpenAccelCal = onOpenAccelCal, onOpenPyroTest = onOpenPyroTest,
+        onOpenFirmware = onOpenFirmware, onOpenAccelCal = onOpenAccelCal,
+        onOpenMagCal = onOpenMagCal, onOpenGyroCal = onOpenGyroCal, onOpenPyroTest = onOpenPyroTest,
         settingsId = settingsId, offline = offline, onBack = onBack,
         onOpenReverseDriftCast = onOpenReverseDriftCast,
+        rocketUpdates = rocketUpdates,
     )
 }
 
@@ -161,11 +176,14 @@ private fun SettingsBody(
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
     onOpenFirmware: (() -> Unit)?,
     onOpenAccelCal: (() -> Unit)?,
+    onOpenMagCal: (() -> Unit)?,
+    onOpenGyroCal: (() -> Unit)?,
     onOpenPyroTest: ((Int) -> Unit)?,
     settingsId: java.util.UUID?,
     offline: Boolean,
     onBack: (() -> Unit)?,
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)?,
+    rocketUpdates: com.tinkerbug.tinkerrocket.session.RocketUpdateStore?,
 ) {
     val profiles by store.profiles.collectAsState()
     val rockets by store.rockets.collectAsState()
@@ -293,6 +311,27 @@ private fun SettingsBody(
                 ?: kotlinx.coroutines.flow.flowOf(null)
         f
     }.collectAsState(initial = null)
+    // A whole-rocket firmware update running on this rocket, or left
+    // unfinished: the versions it is judged by and this phone's runs.
+    val firmwareIds: Triple<String, String, String> by remember(session) {
+        val f: kotlinx.coroutines.flow.Flow<Triple<String, String, String>> =
+            session?.identity
+                ?.map { Triple(it.unitId, it.firmwareVersion, it.fcFirmwareVersion) }
+                ?.distinctUntilChanged()
+                ?: kotlinx.coroutines.flow.flowOf(Triple("", "", ""))
+        f
+    }.collectAsState(initial = Triple("", "", ""))
+    val noUpdates = remember { com.tinkerbug.tinkerrocket.session.RocketUpdateStore(directory = null) }
+    val updateStore = rocketUpdates ?: noUpdates
+    val updateRecords by updateStore.records.collectAsState()
+    val updatesRunning by updateStore.running.collectAsState()
+    val firmwareUpdateHeld = firmwareIds.first.isNotEmpty() &&
+        com.tinkerbug.tinkerrocket.session.RocketUpdatePlan.holdsSettings(
+            pending = updateRecords[firmwareIds.first]?.target,
+            runActive = firmwareIds.first in updatesRunning,
+            runningOc = firmwareIds.second,
+            runningFc = firmwareIds.third,
+        )
     // The connected rocket's mosaic-G5 or PX100 is logging its detailed data,
     // and that is what holds the IMU at 4k.
     val gnssLogHoldsImuAt4k = connected && haveConfig && (fcGnss == "mosaic-G5" || fcGnss == "PX1105R") &&
@@ -370,10 +409,28 @@ private fun SettingsBody(
             return@Column
         }
 
+        // Which of the sections below the rocket can honour right now
+        // (core/session SettingsAccess.kt has the rule and why).  The flight
+        // computer's settings need it running; the out computer's own radio and
+        // network settings and the firmware update do not.  This used to be two
+        // early returns that hid everything, the out computer's settings with
+        // it, so an FC stuck in its boot locked out the screen around its fix.
+        val access = settingsAccess(
+            isConnected = session != null && connected,
+            isBaseStation = session?.isBaseStation == true,
+            hasReceivedTelemetry = hasTelemetry,
+            pwrPinOn = powerOn,
+            state = rocketState,
+            bootStepReported = bootNotice.stepRaw != null,
+            firmwareUpdateHeld = firmwareUpdateHeld,
+        )
+
+        // Send all writes only the flight computer's settings.
         if (!offline) RocketSyncSection(
             syncer = syncer, session = session, fleetScope = fleetScope,
             syncState = syncState, magAdvisory = magAdvisory, sensorAdvisory = sensorAdvisory,
             sentOffline = sentOffline, unreportedGroups = unreportedGroups,
+            flightComputerUp = access.allowsFlightComputerSettings,
         )
 
         // ── The rocket this set belongs to ───────────────────────────────
@@ -504,7 +561,7 @@ private fun SettingsBody(
                     // The profile's saved copies; what the board holds is
                     // under Calibration (#1629).
                     SummaryRow("Mag cal in profile", if (active.magCal == null) "Not saved" else "Saved")
-                    SummaryRow("Sensor cal in profile", if (active.sensorCal == null) "Not saved" else "Saved")
+                    SummaryRow("Gyro cal in profile", if (active.sensorCal == null) "Not saved" else "Saved")
                 }
             }
 
@@ -516,30 +573,22 @@ private fun SettingsBody(
             // Base-station only on BOTH platforms, and not a style choice:
             // rocket-side firmware rejects cmd 17 outright, and cmd 10 is the
             // base station's transactional relay-and-verify path (#71).
-            LoraSections(session)
-            if (network != null && knownDevices != null) {
-                NetworkSection(session, network, knownDevices)
-            }
+            // The network ID rides inside, right after the region.
+            LoraSections(session, network, knownDevices)
 
             return@Column
         }
 
-        // Which of the sections below the rocket can honour right now
-        // (core/session SettingsAccess.kt has the rule and why).  The flight
-        // computer's settings need it running; the out computer's own radio and
-        // network settings and the firmware update do not.  This used to be two
-        // early returns that hid everything, the out computer's settings with
-        // it, so an FC stuck in its boot locked out the screen around its fix.
-        val access = settingsAccess(
-            isConnected = session != null && connected,
-            isBaseStation = session?.isBaseStation == true,
-            hasReceivedTelemetry = hasTelemetry,
-            pwrPinOn = powerOn,
-            state = rocketState,
-            bootStepReported = bootNotice.stepRaw != null,
-        )
         if (!access.allowsFlightComputerSettings) {
-            if (access == SettingsAccess.ROCKET_OFF) {
+            if (access == SettingsAccess.FIRMWARE_UPDATING) {
+                // A whole-rocket update is running or unfinished: the two
+                // computers may disagree (iOS FirmwareUpdateHeldSection).
+                GateNotice(
+                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.TITLE,
+                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.EXPLANATION,
+                    warn = true,
+                )
+            } else if (access == SettingsAccess.ROCKET_OFF) {
                 GateNotice(
                     "Rocket is off",
                     "Most settings are on the flight computer, which is off. Power on the " +
@@ -558,10 +607,9 @@ private fun SettingsBody(
                     warn = halted,
                 )
             }
-            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
-            if (session != null && network != null && knownDevices != null) {
-                NetworkSection(session, network, knownDevices)
-            }
+            // The out computer's radio, region and network ID: none of them
+            // goes through the flight computer.
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
             if (onOpenFirmware != null) {
                 Section("Firmware") {
                     OutlinedButton(onClick = onOpenFirmware) { Text("Update firmware…") }
@@ -574,42 +622,51 @@ private fun SettingsBody(
             return@Column
         }
 
-        if (session != null) RadioSection(session, connected, haveConfig, loraTxDisabled, inflight)
-
         // #624: iOS carries the Network section on the rocket General tab as
         // well as in the base-station branch, and for the same reason on both:
         // a drifted network ID is noticed while connected and must be fixable
-        // there. Android's rocket branch is one scroll rather than tabs, so it
-        // sits where the General tab's content ends.
-        if (session != null && network != null && knownDevices != null) {
-            NetworkSection(session, network, knownDevices)
+        // there. RadioSection puts it right after the region, as iOS does.
+        if (session != null) {
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
         }
 
         // ── Calibration (#1629) ──────────────────────────────────────────
         // What THIS flight computer holds, read from the board (never the
-        // profile), then the six-face accelerometer calibration, worded and
-        // gated as in iOS SettingsView's Calibration section (the rocket
-        // itself, connected and powered). The screen itself is a dashboard
-        // tool beside the mag and pad calibrations; this opens it. The offset
-        // is the board's own (stored on the flight computer), so it is no
-        // profile field and nothing pushes it on connect.
+        // profile), then the three calibrations in iOS SettingsView's order
+        // and words: magnetometer, accelerometer (six faces), gyro (the
+        // firmware's pad calibration). Each screen is a dashboard tool; these
+        // open them. The magnetometer and accelerometer are gated as on iOS
+        // (the rocket itself, connected and powered); the gyro screen opens
+        // regardless and says why it cannot run.
         if (session != null && !session.isBaseStation) Section("Calibration") {
             BoardCalibrationRows(session)
+            val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
+                connected, session.isBaseStation, powerOn,
+            )
+            if (onOpenMagCal != null) {
+                OutlinedButton(onClick = onOpenMagCal, enabled = canCalibrate) {
+                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY)
+                }
+                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY_CAPTION)
+            }
             if (onOpenAccelCal != null) {
-                val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
-                    connected, session.isBaseStation, powerOn,
-                )
                 OutlinedButton(onClick = onOpenAccelCal, enabled = canCalibrate) {
                     Text(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY)
                 }
                 Caption(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_CAPTION)
-                if (!canCalibrate) {
-                    Text(
-                        com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
-                    )
+            }
+            if (onOpenGyroCal != null) {
+                OutlinedButton(onClick = onOpenGyroCal) {
+                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY)
                 }
+                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY_CAPTION)
+            }
+            if ((onOpenMagCal != null || onOpenAccelCal != null) && !canCalibrate) {
+                Text(
+                    com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+                )
             }
         }
 
@@ -1104,7 +1161,10 @@ private fun SettingsBody(
         //    triple-write: profile → syncer cmd-34 push → rocketConfig
         //    mirror, so the dashboard tiles update without a readback. ─────
         PyroChannelSection(
-            1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue, session,
+            1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue,
+            active.pyro1MaxTiltDeg, active.pyro1MaxTiltEverDeg,
+            active.pyro1MinHeightM, active.pyro1MinClimbMps,
+            active.pyro1UntilTiltOn, active.pyro1UntilTiltDeg, active.pyro1UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1Enabled = v) }
@@ -1115,9 +1175,40 @@ private fun SettingsBody(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro1TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro1UntilTiltOn = v,
+                        pyro1UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro1UntilMaxDelayS, it.pyro1TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro1UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
-            2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue, session,
+            2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue,
+            active.pyro2MaxTiltDeg, active.pyro2MaxTiltEverDeg,
+            active.pyro2MinHeightM, active.pyro2MinClimbMps,
+            active.pyro2UntilTiltOn, active.pyro2UntilTiltDeg, active.pyro2UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2Enabled = v) }
@@ -1128,9 +1219,40 @@ private fun SettingsBody(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro2TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro2UntilTiltOn = v,
+                        pyro2UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro2UntilMaxDelayS, it.pyro2TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro2UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
-            3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue, session,
+            3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue,
+            active.pyro3MaxTiltDeg, active.pyro3MaxTiltEverDeg,
+            active.pyro3MinHeightM, active.pyro3MinClimbMps,
+            active.pyro3UntilTiltOn, active.pyro3UntilTiltDeg, active.pyro3UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3Enabled = v) }
@@ -1141,9 +1263,40 @@ private fun SettingsBody(
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro3TriggerValue = v) }
             },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro3UntilTiltOn = v,
+                        pyro3UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro3UntilMaxDelayS, it.pyro3TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro3UntilMaxDelayS = v) }
+            },
         )
         PyroChannelSection(
-            4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue, session,
+            4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue,
+            active.pyro4MaxTiltDeg, active.pyro4MaxTiltEverDeg,
+            active.pyro4MinHeightM, active.pyro4MinClimbMps,
+            active.pyro4UntilTiltOn, active.pyro4UntilTiltDeg, active.pyro4UntilMaxDelayS, session,
             onTestFire = onOpenPyroTest,
             onEnabled = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4Enabled = v) }
@@ -1153,6 +1306,34 @@ private fun SettingsBody(
             },
             onValue = { v ->
                 edit(ConfigGroup.PYRO) { it.copy(pyro4TriggerValue = v) }
+            },
+            onTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MaxTiltDeg = v) }
+            },
+            onTiltEver = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MaxTiltEverDeg = v) }
+            },
+            onMinHeight = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MinHeightM = v) }
+            },
+            onMinClimb = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4MinClimbMps = v) }
+            },
+            onUntilOn = { v ->
+                edit(ConfigGroup.PYRO) {
+                    it.copy(
+                        pyro4UntilTiltOn = v,
+                        pyro4UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
+                            v, it.pyro4UntilMaxDelayS, it.pyro4TriggerValue,
+                        ),
+                    )
+                }
+            },
+            onUntilTilt = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4UntilTiltDeg = v) }
+            },
+            onUntilMax = { v ->
+                edit(ConfigGroup.PYRO) { it.copy(pyro4UntilMaxDelayS = v) }
             },
         )
         Caption(
@@ -1317,9 +1498,11 @@ internal fun RocketRecoveryFields(
 
 /**
  * Today's sync section, for a rocket connected directly: status, what was
- * sent from offline edits, the calibration advisories, the groups the app
- * cannot verify and Send all.  On the Settings screen and at the top of the
- * Rockets list (docs/plans/rockets-and-devices.md, "Screens").
+ * sent from offline edits, the calibration advisories, and the groups the app
+ * cannot verify with Send all beside them (UnverifiedSettingsBanner: only
+ * then, and only with the flight computer up, [flightComputerUp]).  On the
+ * Settings screen; the Rockets screen is only the rocket picker while a board
+ * is connected (user, 2026-12-05).
  */
 @Composable
 internal fun RocketSyncSection(
@@ -1332,6 +1515,7 @@ internal fun RocketSyncSection(
     sentOffline: List<ConfigGroup> = syncer.sentOfflineGroups.collectAsState().value,
     unreportedGroups: List<String> = syncer.unreportedGroups.collectAsState().value,
     showBadge: Boolean = false,
+    flightComputerUp: Boolean = true,
 ) {
     val connected by (
         session?.isConnected ?: kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -1352,28 +1536,43 @@ internal fun RocketSyncSection(
         fleetScope.launch { syncer.importRocketCalIntoActiveProfile(System.currentTimeMillis()) }
     })
     // #1059: the sensor cal can be imported now, like the mag cal above.
-    // Running one is the dashboard's Pad calibration tool (#1600 phase 5),
+    // Running one is the dashboard's Gyro cal tool (#1600 phase 5),
     // which saves its result to the active profile itself.
-    CalBanner("Sensor cal", sensorAdvisory, onImport = {
+    CalBanner("Gyro cal", sensorAdvisory, onImport = {
         fleetScope.launch { syncer.importRocketSensorCalIntoActiveProfile(System.currentTimeMillis()) }
     })
     // Only once the board's set is bound: before that there is nothing that
     // is this board's to send (and Send all does nothing).
     if (syncState is SyncState.NeedsRocket || syncState is SyncState.AwaitingSync) return
-    // #915: the rocket keeps its own settings unless the user asks
-    // otherwise, so say plainly which ones the app cannot check and put
-    // the deliberate override next to that admission.
     if (unreportedGroups.isNotEmpty()) {
-        Banner(
-            "Can't verify: " + unreportedGroups.joinToString(", ") +
-                ". This rocket doesn't report them, so saved values are shown.",
-            "Send all",
+        UnverifiedSettingsBanner(
+            unreportedGroups,
+            canSend = flightComputerUp && syncState !is SyncState.NoProfile,
         ) {
             fleetScope.launch { syncer.pushProfileToRocket() }
         }
+    }
+}
+
+/**
+ * The settings the connected rocket doesn't report back, and Send all beside
+ * them: it appears only when it has a job (user, 2026-12-05: "can we only have
+ * it appear when needed?").  Everywhere else the app and the board already
+ * agree without it: the board's own settings are read on connect (#915), an
+ * edit goes to the board as it is made (#144), edits made offline go on
+ * connect, and a board moved into a rocket takes that rocket's settings.  What
+ * is left is a setting the app can't check, which only a deliberate push makes
+ * true, and only with the flight computer up to take it ([canSend]).
+ */
+@Composable
+internal fun UnverifiedSettingsBanner(groups: List<String>, canSend: Boolean, onSendAll: () -> Unit) {
+    val message = "Can't verify: " + groups.joinToString(", ") +
+        ". This rocket doesn't report them, so saved values are shown."
+    if (canSend) {
+        Banner(message, "Send all", onSendAll)
     } else {
-        Banner("Settings come from this rocket.", "Send all") {
-            fleetScope.launch { syncer.pushProfileToRocket() }
+        Card {
+            Text(message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
         }
     }
 }
@@ -1414,6 +1613,8 @@ private fun RadioSection(
     haveConfig: Boolean,
     loraTxDisabled: Boolean?,
     inflight: Boolean,
+    network: AppNetworkStore? = null,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
 ) {
     Section("Radio") {
         ToggleRow(
@@ -1435,6 +1636,115 @@ private fun RadioSection(
                     "Sends telemetry to the base station at 2 Hz. Turn it off to stay silent."
             },
         )
+    }
+    // The out computer's own setting, like the switch above, so it works with
+    // the flight computer off.
+    if (session != null) LoraRegionSection(session, inflight)
+    // The out computer's own network ID, beside the region: both decide
+    // whether the base station hears this rocket at all.
+    if (session != null && network != null && knownDevices != null) {
+        NetworkSection(session, network, knownDevices)
+    }
+}
+
+/**
+ * The other boards a region override also goes to: every connected board (the
+ * protocol sends an override to both ends, and a rocket on its own link gets
+ * it over BLE: [LoraRegionOverride]). Provided by the dashboard around
+ * Settings; empty elsewhere.
+ */
+internal val LocalLoraRegionPeers =
+    androidx.compose.runtime.staticCompositionLocalOf<() -> List<DeviceSession>> { { emptyList() } }
+
+/**
+ * LoRa band by region: the region in force on this board, where it came from,
+ * and the user's override (Automatic or one of the regions). iOS twin:
+ * `LoraRegionSection` (LoraRegionSection.swift). Words: [LoraRegionText].
+ *
+ * Hidden until the board reports "lrg": firmware from before regions has
+ * nothing to show or set. A child composable, so the readback recomposes
+ * only this section (#361).
+ */
+@Composable
+internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false) {
+    val config by session.rocketConfig.collectAsState()
+    val connected by session.isConnected.collectAsState()
+    val phoneCell by session.phoneRegionCell.collectAsState()
+    val peers = LocalLoraRegionPeers.current
+    val cfg = config ?: return
+    val inUse = cfg.loraRegion ?: return
+    val bs = session.isBaseStation
+    val warn = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
+
+    Section(LoraRegionText.SECTION_TITLE) {
+        val codes = LoraRegion.pickerCodes
+        DropdownField(
+            label = LoraRegionText.PICKER_LABEL,
+            options = codes.map { LoraRegionText.optionName(it) },
+            selected = codes.indexOf(cfg.loraRegionOverride ?: LoraRegion.NONE).coerceAtLeast(0),
+            onSelect = { i ->
+                com.tinkerbug.tinkerrocket.session.LoraRegionOverride.send(codes[i], session, peers())
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = connected && !(inflight && !bs),
+        )
+        SummaryRow(LoraRegionText.ROW_IN_USE, LoraRegion.name(inUse) ?: LoraRegionText.NONE_IN_USE)
+        LoraRegion.Source.fromWire(cfg.loraRegionSource)?.let {
+            SummaryRow(LoraRegionText.ROW_SET_BY, LoraRegionText.sourceText(it, bs))
+        }
+        if (bs) {
+            SummaryRow(
+                LoraRegionText.ROW_ROCKET_REPORTS,
+                cfg.loraRocketRegion?.let { LoraRegion.name(it) } ?: LoraRegionText.NONE_IN_USE,
+            )
+        } else {
+            SummaryRow(
+                LoraRegionText.ROW_ROCKET_FIX,
+                cfg.loraRegionFix?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_FIX_YET,
+            )
+        }
+        SummaryRow(
+            LoraRegionText.ROW_THIS_PHONE,
+            phoneCell?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_LOCATION,
+        )
+        val duty = cfg.loraDutyPermille
+        if (duty != null && duty > 0) {
+            SummaryRow(LoraRegionText.ROW_AIRTIME, LoraRegionText.airtimeText(cfg.loraAirtimeUsedMs ?: 0, duty))
+        }
+        // The pad rate override (cmd 87): a rocket that reports "lrp", in a
+        // region with an airtime limit, or with Full rate still on so it can be
+        // turned off anywhere. iOS LoraRegionSection.
+        val padFull = cfg.loraPadFullRate
+        if (!bs && padFull != null && (padFull || (duty ?: 0) > 0)) {
+            ToggleRow(
+                LoraRegionText.PAD_RATE_LABEL,
+                padFull,
+                enabled = connected && !inflight,
+            ) { on -> session.sendLoraPadFullRate(on) }
+            val note = LoraRegionText.padRateNote(padFull, inUse, duty ?: 0)
+            if (padFull) {
+                Text(note, style = MaterialTheme.typography.bodySmall, color = warn)
+            } else {
+                Caption(note)
+            }
+        }
+        if (inUse == LoraRegion.NONE) {
+            Text(LoraRegionText.TRANSMITTER_OFF, style = MaterialTheme.typography.bodySmall, color = warn)
+        } else if (!bs) {
+            // The base station shows this under its TX power control; a
+            // rocket's power is set from there, so here it only reads.
+            val limit = cfg.loraPowerLimitDbm
+            val p = LoraRegion.profile(inUse)
+            if (cfg.loraPowerAboveLimit == true && limit != null && p != null) {
+                Text(
+                    LoraRegionText.aboveLimit(
+                        p.name, limit, LoraRegion.hoppingRaisesLimit(p, cfg.loraHopDisabled == false)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = warn,
+                )
+            }
+        }
+        Caption(LoraRegionText.FOOTER)
     }
 }
 
@@ -1509,8 +1819,8 @@ private fun BoardCalibrationRows(session: DeviceSession) {
         }
     }
     row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-    row("Accelerometer (six faces)", cal.accel, BoardCalibration.rowText(cal.accel))
-    row("Gyro (pad calibration)", cal.gyro, BoardCalibration.rowText(cal.gyro))
+    row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
+    row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
     // A refinement, not a need: never orange.
     row(
         "High-g alignment",
@@ -1548,7 +1858,11 @@ private fun SummaryRow(label: String, value: String) {
  * think the app is broken, and here the fix is usually "switch the rocket on".
  */
 @Composable
-internal fun LoraSections(session: DeviceSession) {
+internal fun LoraSections(
+    session: DeviceSession,
+    network: AppNetworkStore? = null,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
+) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
     val rockets by session.remoteRockets.collectAsState()
@@ -1559,6 +1873,18 @@ internal fun LoraSections(session: DeviceSession) {
     // footer does not sit on a stale reason.
     val refusal = remember(config, connected, rockets) { session.loraApplyRefusal() }
     val hoppingAvailable = LoraAutoApply.hoppingAvailable(config)
+
+    // The region decides the band, the power limit and whether the
+    // transmitter runs at all, so it comes first.
+    LoraRegionSection(session)
+
+    // The network ID decides whether two boards hear each other at all, so it
+    // sits with the radio settings, not under them (2026-12-11: a rocket on
+    // 153 and a base station on 240, and the user found the fix only by
+    // scrolling past every LoRa section). iOS: SettingsView.loRaSections.
+    if (network != null && knownDevices != null) {
+        NetworkSection(session, network, knownDevices)
+    }
 
     // Local echo for the picker. The readback is the truth, but it lands a
     // beat after the write, so hydrating from it unconditionally would snap
@@ -1593,11 +1919,42 @@ internal fun LoraSections(session: DeviceSession) {
                     "Hopping isn’t available at these radio settings. Widen the bandwidth " +
                         "or lower the spreading factor first."
                 hopping ->
-                    "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
+                    "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. " +
+                        "This is the default."
                 else ->
-                    "Stays on one channel. This is the default."
+                    "Stays on one channel."
             }
         )
+    }
+
+    // #1676 item 7: three rockets, one base station, each transmitting in its
+    // own third of the 500 ms period (cmd 82). Next to link mode because it
+    // applies in only one of them: hidden while hopping, where the base
+    // station assigns no slots and a rocket refuses one. The setting is kept
+    // and shows again on Fixed Channel. Same local echo and 3 s readback hold
+    // as the picker above. iOS SettingsView "Transmit Slots".
+    var slotsOn by remember { mutableStateOf(config?.loraTxSlots ?: LoraTxSlots.DEFAULT_ON) }
+    var slotsTouchedAtMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(config?.loraTxSlots) {
+        val reported = config?.loraTxSlots ?: return@LaunchedEffect
+        if (System.currentTimeMillis() - slotsTouchedAtMs > TX_SLOTS_HOLD_MS) slotsOn = reported
+    }
+    if (LoraTxSlots.shown(session.isBaseStation, hopping)) {
+        Section("Transmit Slots") {
+            ToggleRow(
+                "Transmit Slots",
+                slotsOn,
+                // Disabled until the base station reports "lts": older
+                // firmware is never sent the command.
+                enabled = connected && LoraTxSlots.supported(config),
+            ) { on ->
+                if (on != slotsOn && session.sendLoraTxSlots(on)) {
+                    slotsTouchedAtMs = System.currentTimeMillis()
+                    slotsOn = on
+                }
+            }
+            Caption(LoraTxSlots.footer(connected, config, slotsOn))
+        }
     }
 
     Section("LoRa Frequency") {
@@ -1618,11 +1975,17 @@ internal fun LoraSections(session: DeviceSession) {
     }
 
     Section("LoRa TX Power") {
-        val reported = config?.loraTxPower
-        var power by remember(reported) { mutableStateOf(reported ?: 17) }
-        // Locked while hopping: cmd 10 carries the modulation, and the
-        // firmware refuses to retune mid-hop.
-        val locked = refusal != null || hopping
+        // The power of the link mode on screen (decided 2026-12-11): hopping,
+        // the hopping power ("lhp", cmd 18); Fixed Channel, "lpw" (cmd 10).
+        // Every readback carries both, so a tap on Link Mode shows that
+        // mode's power at once.
+        val reported = LoraRegion.reportedPowerDbm(config?.loraTxPower, config?.loraHopTxPower, hopping)
+        var power by remember(reported, hopping) { mutableStateOf(reported ?: 17) }
+        // While hopping a change goes as cmd 18, which works mid-hop. Base
+        // station firmware from before it reports no "lhp" and keeps power
+        // locked while hopping (cmd 10 is refused mid-hop and would snap back).
+        val hopPowerSupported = config?.loraHopTxPower != null
+        val locked = refusal != null || (hopping && !hopPowerSupported)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1651,19 +2014,72 @@ internal fun LoraSections(session: DeviceSession) {
         // live link is better served by seeing the value first and committing
         // it deliberately.
         TextButton(
-            onClick = { session.autoApplyTxPower(power) },
+            onClick = {
+                // Hopping: the hopping power (cmd 18). Fixed Channel: cmd 10,
+                // the base station's transaction.
+                if (hopping) session.autoApplyHopTxPower(power) else session.autoApplyTxPower(power)
+            },
             enabled = !locked && power != reported,
         ) { Text(if (power == reported) "Applied" else "Apply $power dBm") }
         Caption(
             when {
                 refusal != null -> refusal.message
-                hopping -> "Locked while hopping. Switch Link Mode to Fixed Channel first."
-                else ->
-                    "Sets transmit power on the base station and rocket. Rolls back if the " +
-                        "rocket can't be reached."
+                hopping && !hopPowerSupported -> LoraRegionText.POWER_HOPPING_NEEDS_UPDATE
+                else -> txPowerFooterText(config, hopping)
             }
         )
+        // LoRa region: a warning, never a block. The user can still go above.
+        txPowerRegionWarning(config, power, hopping)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
+        }
     }
+}
+
+/**
+ * Where the power starts, and for hopping what stays on one channel and where a
+ * change goes (decided 2026-12-11). iOS `SettingsView.txPowerFooterText`: the
+ * same words.
+ */
+private fun txPowerFooterText(
+    config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
+    hopping: Boolean,
+): String {
+    val lines = mutableListOf<String>()
+    if (!hopping) lines += LoraRegionText.POWER_FIXED
+    val p = config?.loraRegion?.let { LoraRegion.profile(it) }
+    val limit = p?.let { LoraRegion.limitDbm(it, hopping) }
+    if (p != null && limit != null) {
+        lines += LoraRegionText.powerStart(p.name, hopping, LoraRegion.startDbm(p, hopping), limit)
+        if (hopping) lines += LoraRegionText.powerHopping(LoraRegion.startDbm(p, hopping = false))
+    }
+    if (hopping) lines += LoraRegionText.POWER_HOP_CHANGE
+    return lines.joinToString(" ")
+}
+
+/**
+ * The pick (or the power in use) against the region's limit for the link mode
+ * in use; null with no region, or under the limit. The device's own figures
+ * count only while it reports the mode on screen (a tap on Link Mode shows the
+ * other mode before the readback). iOS `SettingsView.txPowerRegionWarning`.
+ */
+private fun txPowerRegionWarning(
+    config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
+    pickDbm: Int,
+    hopping: Boolean,
+): String? {
+    val cfg = config ?: return null
+    val p = LoraRegion.profile(cfg.loraRegion ?: return null) ?: return null
+    val sameMode = cfg.loraHopDisabled?.let { it != hopping } ?: true
+    val limit = (if (sameMode) cfg.loraPowerLimitDbm else null)
+        ?: LoraRegion.limitDbm(p, hopping) ?: return null
+    val reported = LoraRegion.reportedPowerDbm(cfg.loraTxPower, cfg.loraHopTxPower, hopping)
+    val reportedAbove = if (sameMode) cfg.loraPowerAboveLimit else null
+    if (!LoraRegion.powerAboveLimit(pickDbm, reported, reportedAbove, limit)) return null
+    return LoraRegionText.aboveLimit(p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping))
 }
 
 /**
@@ -1715,26 +2131,30 @@ internal fun NetworkSection(
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        // iOS shows the button, then the footer: the same order and words.
         if (mismatch) {
-            Text(
-                NetworkCopy.DEVICE_MISMATCH_WARNING,
-                style = MaterialTheme.typography.bodySmall,
-                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
-            )
             TextButton(
                 onClick = {
                     knownDevices.setNetworkId(appId, identity.unitId, session)
                 },
                 enabled = connected && identity.unitId.isNotEmpty(),
             ) { Text("Set device to \"$appName\" (ID $appId)") }
+            Text(
+                NetworkCopy.settingsFooter(mismatch = true),
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
         } else {
-            Caption(NetworkCopy.SAME_NETWORK_EXPLAINER)
+            Caption(NetworkCopy.settingsFooter(mismatch = false))
         }
     }
 }
 
 /** #150: how long a link-mode tap outranks the config readback. iOS: 3.0 s. */
 private const val LINK_MODE_HOLD_MS = 3_000L
+
+/** #1676: the same hold for the Transmit Slots switch. iOS: 3.0 s. */
+private const val TX_SLOTS_HOLD_MS = 3_000L
 
 /** Firmware's accepted TX-power range, matching the iOS stepper bounds. */
 private const val TX_POWER_MIN_DBM = -9
@@ -1872,11 +2292,20 @@ private fun NumField(
     )
 }
 
+/** The trigger menu, in `PyroTriggerMode` order: index = mode. */
+private val PYRO_TRIGGER_LABELS = listOf(
+    "Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout",
+)
+
 /**
  * iOS Pyro-tab channel section: Enabled toggle; when enabled, the trigger
- * picker + unit-aware value field (canonical storage: seconds for mode 0,
- * METERS for mode 1 — entered/shown in the display unit, #160) + the iOS
- * explainer caption; then the continuity test controls.
+ * picker + unit-aware value field (canonical storage: seconds for modes 0, 2
+ * and 3, METERS for mode 1 — entered/shown in the display unit, #160) + the
+ * iOS explainer caption; for an ascent mode (staging, air start) the two
+ * tilt limits too (since launch, then when it fires), the two floors (min
+ * height, min climb rate) and the "Delay until predicted tilt" toggle with,
+ * while it is on, its predicted tilt and max delay; then the continuity test
+ * controls.
  */
 @Composable
 private fun PyroChannelSection(
@@ -1884,23 +2313,44 @@ private fun PyroChannelSection(
     enabled: Boolean,
     mode: Int,
     value: Float,
+    maxTiltDeg: Int,
+    maxTiltEverDeg: Int,
+    minHeightM: Float,
+    minClimbMps: Float,
+    untilTiltOn: Boolean,
+    untilTiltDeg: Int,
+    untilMaxDelayS: Float,
     session: DeviceSession?,
     onTestFire: ((Int) -> Unit)?,
     onEnabled: (Boolean) -> Unit,
     onMode: (Int) -> Unit,
     onValue: (Float) -> Unit,
+    onTilt: (Int) -> Unit,
+    onTiltEver: (Int) -> Unit,
+    onMinHeight: (Float) -> Unit,
+    onMinClimb: (Float) -> Unit,
+    onUntilOn: (Boolean) -> Unit,
+    onUntilTilt: (Int) -> Unit,
+    onUntilMax: (Float) -> Unit,
 ) {
     Section("Pyro Channel $channel") {
         ToggleRow("Enabled", enabled, onChange = onEnabled)
         if (enabled) {
-            val isTime = mode == 0
-            SegmentedPicker(
-                listOf("Time after apogee", "Altitude on descent"),
-                if (isTime) 0 else 1,
-            ) { onMode(it) }
+            // Seconds for every mode but altitude on descent.
+            val isTime = PyroTriggerRule.isTime(mode)
+            val ascent = PyroTriggerRule.isAscent(mode)
+            // Four triggers no longer fit a segmented row (the #1485 rate
+            // menu's reason), so a menu. Re-picking the same one sends
+            // nothing, as the segmented row did.
+            DropdownField(
+                "Trigger", PYRO_TRIGGER_LABELS, mode,
+                { if (it != mode) onMode(it) }, Modifier.fillMaxWidth(),
+            )
             val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
+            val imperial = units == com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
+            // An ascent delay is read back to 0.01 s, so it is shown so.
             val display =
-                if (isTime) String.format(Locale.ROOT, "%.1f", value)
+                if (isTime) String.format(Locale.ROOT, if (ascent) "%.2f" else "%.1f", value)
                 else String.format(
                     Locale.ROOT, "%.0f",
                     UnitFormatter.altitudeValue(value.toDouble(), units),
@@ -1910,7 +2360,7 @@ private fun PyroChannelSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NumField(if (isTime) "Delay" else "Altitude", display, Modifier.weight(1f)) { s ->
+                NumField(PyroTriggerRule.valueLabel(mode, untilTiltOn), display, Modifier.weight(1f)) { s ->
                     // #1775: an entry that is not a finite number ("NaN"
                     // parses) leaves the profile value as it is, as an
                     // unparseable one always did. A finite one the rocket
@@ -1925,26 +2375,158 @@ private fun PyroChannelSection(
                     }
                 }
                 Text(
-                    if (isTime) "s after apogee"
-                    else "${UnitFormatter.altitudeUnit(units)} on descent",
+                    when (mode) {
+                        PyroTriggerRule.MODE_TIME_AFTER_APOGEE -> "s after apogee"
+                        PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "s after launch"
+                        PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "s after burnout"
+                        else -> "${UnitFormatter.altitudeUnit(units)} on descent"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Caption(
-                if (isTime) "Fires this many seconds after apogee."
-                else "Fires when the rocket descends through this altitude (AGL).",
-            )
-            // #1775: red, and the pyro config held back (the syncer's PYRO
-            // push), while this channel's saved trigger is one the rocket
-            // refuses: a channel switched to altitude before its value is set,
-            // or a value typed outside the range.
-            Text(
-                PyroTriggerRule.rangeText(mode, units == com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (PyroTriggerRule.accepts(mode, value)) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.error,
-            )
+            // The help and the range read as one caption (owner, 2026-12-06),
+            // as on iOS.
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Caption(PyroTriggerRule.triggerHelp(mode, untilTiltOn))
+                // #1775: red, and the pyro config held back (the syncer's PYRO
+                // push), while this channel's saved trigger is one the rocket
+                // refuses: a channel switched to altitude before its value is set,
+                // or a value typed outside the range.
+                Text(
+                    PyroTriggerRule.rangeText(mode, imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsValue(mode, value)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+            }
+            if (ascent) {
+                // The two tilt limits, whole degrees. An entry that is not
+                // one stores nothing, and one the rocket refuses is stored
+                // and shown red, as the delay is (#1775): the syncer's PYRO
+                // push sends nothing until both pass.
+                // 1. Since launch, latched: one moment past it after launch
+                //    and the channel never fires that flight. Its range
+                //    starts at the tilt when it fires, as entered.
+                NumField(
+                    "Max tilt since launch (°)", maxTiltEverDeg.toString(), Modifier.fillMaxWidth(),
+                    keyboard = KeyboardType.Number,
+                ) { s ->
+                    PyroTriggerRule.tiltEntry(s)?.let(onTiltEver)
+                }
+                Text(
+                    PyroTriggerRule.tiltEverRangeText(maxTiltDeg),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsTiltEver(maxTiltEverDeg, maxTiltDeg)) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                // 2. When it fires: read when the delay runs out (and while
+                //    the channel waits its turn); over it then, the channel
+                //    never fires that flight.
+                NumField(
+                    "Max tilt when it fires (°)", maxTiltDeg.toString(), Modifier.fillMaxWidth(),
+                    keyboard = KeyboardType.Number,
+                ) { s ->
+                    PyroTriggerRule.tiltEntry(s)?.let(onTilt)
+                }
+                Text(
+                    PyroTriggerRule.tiltRangeText(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsTilt(maxTiltDeg)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                // 3, 4. The floors, read when the delay runs out. Stored in
+                // meters and m/s, shown in whole display units; NumField
+                // commits only changed text, so a value left as loaded keeps
+                // the stored one (15 m shown as 49 ft stays 15 m).
+                NumField(
+                    "Min height above pad (${if (imperial) "ft" else "m"})",
+                    PyroTriggerRule.minHeightText(minHeightM, imperial), Modifier.fillMaxWidth(),
+                ) { s ->
+                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinHeight)
+                }
+                Text(
+                    PyroTriggerRule.minHeightRangeText(imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsMinHeight(minHeightM)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                NumField(
+                    "Min climb rate (${if (imperial) "ft/s" else "m/s"})",
+                    PyroTriggerRule.minClimbText(minClimbMps, imperial), Modifier.fillMaxWidth(),
+                ) { s ->
+                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinClimb)
+                }
+                Text(
+                    PyroTriggerRule.minClimbRangeText(imperial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (PyroTriggerRule.acceptsMinClimb(minClimbMps)) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                )
+                // 5. Delay until predicted tilt, off by default: the delay
+                //    becomes the earliest it fires, and from then it waits
+                //    for the predicted tilt, or the max delay. Its two
+                //    fields show only while it is on, and are kept while it
+                //    is off. Each is stored as entered and shown red when
+                //    the rocket refuses it, as the fields above are.
+                ToggleRow("Delay until predicted tilt", untilTiltOn, onChange = onUntilOn)
+                if (untilTiltOn) {
+                    NumField(
+                        "Predicted tilt (°)", untilTiltDeg.toString(), Modifier.fillMaxWidth(),
+                        keyboard = KeyboardType.Number,
+                    ) { s ->
+                        PyroTriggerRule.tiltEntry(s)?.let(onUntilTilt)
+                    }
+                    // The help and the range read as one caption (owner,
+                    // 2026-12-06), as on iOS.
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Caption(PyroTriggerRule.UNTIL_TILT_CAPTION)
+                        // Up to the tilt when it fires, as entered.
+                        Text(
+                            PyroTriggerRule.untilTiltRangeText(maxTiltDeg),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (PyroTriggerRule.acceptsUntilTilt(untilTiltDeg, maxTiltDeg)) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                    // Shown and entered as the Delay is, on the Delay's clock.
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NumField(
+                            "Max delay", String.format(Locale.ROOT, "%.2f", untilMaxDelayS), Modifier.weight(1f),
+                        ) { s ->
+                            PyroTriggerRule.entry(s)?.let(onUntilMax)
+                        }
+                        Text(
+                            if (mode == PyroTriggerRule.MODE_TIME_AFTER_LAUNCH) "s after launch" else "s after burnout",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Caption(PyroTriggerRule.UNTIL_MAX_DELAY_CAPTION)
+                        Text(
+                            PyroTriggerRule.untilMaxDelayRangeText(value),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (PyroTriggerRule.acceptsUntilMaxDelay(untilMaxDelayS, value)) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                }
+                Caption(PyroTriggerRule.ASCENT_EXPLANATION)
+            }
         }
         session?.let { PyroTestControls(it, channel, onTestFire) }
     }
@@ -2200,7 +2782,8 @@ internal fun gnssLogModesCaption(receiver: String?, setting: Int, reaches8k: Boo
 /**
  * GNSS antenna offset, cmd 81 (iOS General-tab "GNSS Antenna Offset"
  * section): where the GNSS antenna sits relative to the flight computer's
- * IMU, in the board's own axes, for the mosaic-G5's navigation filter.
+ * IMU, in the board's own axes, for the raw-GNSS navigation filter (a
+ * mosaic-G5, a PX1105R / PX100 or the GNSS board).
  * Unknown is sent at once; Measured only opens the three fields, empty on an
  * Unknown profile, and the offset goes out when they are committed (blur /
  * Done) with all three valid — zeros sent on the switch would tell the
@@ -2360,18 +2943,41 @@ internal fun antennaOffsetCaption(
     if (inflight) return "$text Locked while the rocket is flying."
     if (!haveConfig) return text
     if (reported == null) return "$text Update this rocket’s firmware to use this setting."
+    val note = antennaOffsetReceiverNote(receiver)
     text += when {
         measuredShown && !profile.known -> " Not sent yet: enter all three, then tap Done."
-        reported == profile && reportedByFlightComputer -> " In use by the flight computer."
+        reported == profile && reportedByFlightComputer ->
+            if (note == null) " In use by the flight computer." else " Held by the flight computer."
         reported == profile -> " Sent to the rocket; the flight computer has not reported it yet."
         reportedByFlightComputer -> " The flight computer reports ${reported.label}."
         else -> " The out computer holds ${reported.label}; the flight computer has not reported it yet."
     }
-    if (receiver != null && receiver != "mosaic-G5") {
-        text += " Only the mosaic-G5’s navigation filter uses it; the rocket keeps it for when one does."
-    }
+    note?.let { text += it }
     return text
 }
+
+/** The receivers whose flight filter ignores the offset (see [antennaOffsetReceiverNote]). */
+internal val ANTENNA_UNUSED_RECEIVERS = setOf("u-blox", "LC86G")
+
+/**
+ * iOS `AntennaOffsetCopy.receiverNote`: the raw-GNSS navigation filter takes
+ * the offset, and it flies with a mosaic-G5, a PX1105R / PX100 or the GNSS
+ * board; the filter that flies with a u-blox (GpsInsEKF) or the retired
+ * Beetle V1's LC86G ignores it. It said only the mosaic-G5's used it, and the
+ * V10 board's out computer now names a PX1105R carrier (#1797). A name this
+ * app does not know gets no note: never a guess that the offset is unused.
+ * The name cannot tell an image built without the raw filter (the plain auto
+ * image, which flies GpsInsEKF on a mosaic-G5 and nothing on the GNSS board):
+ * there the offset is kept but not used, and no note says so. Null where the
+ * offset is used or the receiver is not known.
+ */
+internal fun antennaOffsetReceiverNote(receiver: String?): String? =
+    if (receiver in ANTENNA_UNUSED_RECEIVERS) {
+        " This receiver’s navigation filter does not use it; the rocket keeps it for a mosaic-G5, PX100 or " +
+            "GNSS board."
+    } else {
+        null
+    }
 
 /**
  * iOS segmented Picker analog: evenly-split single-select chips.  Labels
@@ -2419,10 +3025,11 @@ private fun DropdownField(
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), enabled = enabled) {
             Text("$label: ${options.getOrElse(selected) { "?" }}")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

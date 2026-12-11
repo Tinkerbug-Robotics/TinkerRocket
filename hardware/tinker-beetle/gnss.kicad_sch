@@ -1140,7 +1140,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Custom:BMI-S-202-C"
+		(symbol "Custom:SMS-202-C"
 			(exclude_from_sim no)
 			(in_bom yes)
 			(on_board no)
@@ -1156,7 +1156,7 @@
 					)
 				)
 			)
-			(property "Value" "BMI-S-202-C"
+			(property "Value" "SMS-202-C"
 				(at 0 3.302 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1177,7 +1177,7 @@
 					)
 				)
 			)
-			(property "Datasheet" "http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf"
+			(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1188,7 +1188,7 @@
 					)
 				)
 			)
-			(property "Description" "Snap-on COVER for the BMI-S-202-F shield frame (BOM line only, fitted by hand after assembly)"
+			(property "Description" "Snap-on COVER for the SMS-202-F shield frame, 17.07 x 17.07 x 2.01 mm, vented; 3.81 mm over the board when fitted (BOM line only, fitted by hand after assembly)"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1199,7 +1199,7 @@
 					)
 				)
 			)
-			(property "MPN" "BMI-S-202-C"
+			(property "MPN" "SMS-202-C"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1210,7 +1210,7 @@
 					)
 				)
 			)
-			(property "Mfr" "Laird (DuPont)"
+			(property "Mfr" "Leader Tech"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1232,7 +1232,7 @@
 					)
 				)
 			)
-			(property "Dist_PN" ""
+			(property "Dist_PN" "1798-1178-ND"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1254,7 +1254,7 @@
 					)
 				)
 			)
-			(symbol "BMI-S-202-C_0_1"
+			(symbol "SMS-202-C_0_1"
 				(rectangle
 					(start -5.08 2.54)
 					(end 5.08 -2.54)
@@ -1277,7 +1277,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Custom:BMI-S-202-F"
+		(symbol "Custom:SMS-202-F"
 			(pin_names
 				(hide yes)
 			)
@@ -1296,7 +1296,7 @@
 					)
 				)
 			)
-			(property "Value" "BMI-S-202-F"
+			(property "Value" "SMS-202-F"
 				(at 0 3.302 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1306,7 +1306,7 @@
 					)
 				)
 			)
-			(property "Footprint" "RF_Shielding:Laird_Technologies_BMI-S-202-F_16.50x16.50mm"
+			(property "Footprint" "Footprints:LeaderTech_SMS-202-F_16.51x16.51mm"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1317,7 +1317,7 @@
 					)
 				)
 			)
-			(property "Datasheet" "http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf"
+			(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1328,7 +1328,7 @@
 					)
 				)
 			)
-			(property "Description" "Board-level shield FRAME, two-piece, 16.50 x 16.50 mm, solder-on; takes the snap-on BMI-S-202-C cover"
+			(property "Description" "Board-level shield FRAME, two-piece, 16.51 x 16.51 x 3.60 mm, solder-on; takes the snap-on SMS-202-C cover. Same land as the Laird BMI-S-202-F"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1339,7 +1339,7 @@
 					)
 				)
 			)
-			(property "MPN" "BMI-S-202-F"
+			(property "MPN" "SMS-202-F"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1350,7 +1350,7 @@
 					)
 				)
 			)
-			(property "Mfr" "Laird (DuPont)"
+			(property "Mfr" "Leader Tech"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1372,7 +1372,7 @@
 					)
 				)
 			)
-			(property "Dist_PN" ""
+			(property "Dist_PN" "1798-1179-1-ND"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1394,7 +1394,7 @@
 					)
 				)
 			)
-			(property "ki_fp_filters" "Laird*BMI-S-202*"
+			(property "ki_fp_filters" "LeaderTech*SMS-202*"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -1405,7 +1405,7 @@
 					)
 				)
 			)
-			(symbol "BMI-S-202-F_0_1"
+			(symbol "SMS-202-F_0_1"
 				(rectangle
 					(start -5.08 2.54)
 					(end 5.08 -2.54)
@@ -1426,7 +1426,7 @@
 					)
 				)
 			)
-			(symbol "BMI-S-202-F_1_1"
+			(symbol "SMS-202-F_1_1"
 				(pin passive line
 					(at 0 -5.08 90)
 					(length 2.54)
@@ -5040,7 +5040,7 @@
 		)
 		(uuid "0bf50fc5-894f-4647-8eab-ffde8c695e05")
 	)
-	(text "Y3: Epson TG2016SMN 26 MHz (X1G0054410304), +/-0.5 ppm, the\nstand-in for the unstocked TG2520SMN (same family and data),\n2.0 x 1.6 mm centred on the 2520 lands. Fed by the\nPX100's own TCXO LDO (pin 3). Its long side is the\ng-sensitive X axis (0.4 ppb/g typ): keep it across the\nthrust axis (board x). C56 is a 0 ohm link: the TCXO drives TCXO_I\ndirectly, as in SkyTraq's reference (refit 1 nF if the clock fails).\nY5: 32.768 kHz, no load capacitors."
+	(text "Y3: Epson TG2016SMN 26 MHz (X1G0054410304), +/-0.5 ppm, the\nstand-in for the unstocked TG2520SMN (same family and data),\n2.0 x 1.6 mm centred on the 2520 lands. Fed by the\nPX100's own TCXO LDO (pin 3). Its long side is the\ng-sensitive X axis (0.4 ppb/g typ): keep it across the\nthrust axis (board x). The TCXO drives TCXO_I directly, as in\nSkyTraq's reference and the PX100 carriers (C56, its 0 ohm link, removed 2026-12-01).\nY5: 32.768 kHz, no load capacitors."
 		(exclude_from_sim no)
 		(at 110.49 205.74 0)
 		(effects
@@ -5139,7 +5139,7 @@
 		)
 		(uuid "88315aac-cf9e-50ca-8b2e-b6e6dd0026d3")
 	)
-	(text "U12: C63 470 pF + L12 7.5 nH per the AT2659S data sheet; RFOUT is matched on chip, C67 blocks DC.\nU13: C69 100 pF + L13 9.1 nH per the ATR2652S data sheet's 1150-1300 MHz circuit (22.5 dB, 0.75 dB noise figure);\nRFOUT needs no match, C72 100 pF blocks DC. Pin 5 (EN) is its enable, high = on, tied to V_LNA."
+	(text "U12: C63 100 pF + L12 7.5 nH, the AT2659S data sheet circuit with 100 pF for its 470 pF (both past self-resonance at L1); RFOUT is matched on chip, C67 blocks DC.\nU13: C69 100 pF + L13 9.1 nH per the ATR2652S data sheet's 1150-1300 MHz circuit (22.5 dB, 0.75 dB noise figure);\nRFOUT needs no match, C72 100 pF blocks DC. Pin 5 (EN) is its enable, high = on, tied to V_LNA."
 		(exclude_from_sim no)
 		(at 228.6 71.12 0)
 		(effects
@@ -5150,7 +5150,7 @@
 		)
 		(uuid "8f38059f-ff81-45cb-bf05-b3ff2e9dbef2")
 	)
-	(text "LNA supply: V_MCU_SWTCH -> R25 (10 ohm) -> V_LNA rail -> U12 pin 6 VDD (and pin 5 SHDN) and U13 pin 6 VDD (and pin 5 EN).\nC70 (100 pF) and C71 go at U12 pin 6; C64 (100 pF) and C66 go at U13 pin 6: the 100 pF first, within 2 mm, each with its own ground via.\nC75 sits by R25. U12 is drawn flipped so both LNA supply pins face the rail. LNA current = V(V_MCU_SWTCH - V_LNA) / 10 ohm, about 9 mA."
+	(text "LNA supply: V_MCU_SWTCH -> R25 (27 ohm) -> V_LNA rail -> U12 pin 6 VDD (and pin 5 SHDN) and U13 pin 6 VDD (and pin 5 EN).\nC70 (100 pF) and C71 go at U12 pin 6; C64 (100 pF) and C66 go at U13 pin 6: the 100 pF first, within 2 mm, each with its own ground via.\nC75 sits by R25. U12 is drawn flipped so both LNA supply pins face the rail. LNA current = V(V_MCU_SWTCH - V_LNA) / 27 ohm, about 9 mA (0.24 V)."
 		(exclude_from_sim no)
 		(at 228.6 53.34 0)
 		(effects
@@ -5216,7 +5216,7 @@
 		)
 		(uuid "e9cee976-7f03-42a1-addf-2663945a9693")
 	)
-	(text "SH1: Laird BMI-S-102, a one-piece shield (16.5 x 16.5 x 3.6 mm, vented top) on the\nland pattern of the BMI-S-202-F frame it replaces. It does not open: solder it\nafter inspection and the first sky test; any rework under it means taking it off.\nThe PX100's UART stays reachable on the pogo pads J9."
+	(text "SH1 + SH2: Leader Tech SMS-202-F frame (16.51 x 16.51 x 3.60 mm) with the snap-on\nSMS-202-C cover (17.07 mm; 3.81 mm fitted). The frame is reflowed with the back; the\ncover goes on by hand after AE1's pin is soldered and the front end tuned, and comes\noff for rework. The PX100's UART stays reachable on the pogo pads J9."
 		(exclude_from_sim no)
 		(at 312.42 132.08 0)
 		(effects
@@ -8246,108 +8246,16 @@
 			)
 		)
 	)
-	(symbol
-		(lib_id "Device:R_Small")
-		(at 142.24 157.48 90)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "34388b6d-2c46-4485-acac-64d0e62db1f8")
-		(property "Reference" "C56"
-			(at 142.24 153.035 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
+	(wire
+		(pts
+			(xy 139.7 157.48) (xy 144.78 157.48)
 		)
-		(property "Value" "0"
-			(at 142.24 154.94 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
+		(stroke
+			(width 0)
+			(type default)
 		)
-		(property "Footprint" "Capacitor_SMD:C_0402_1005Metric"
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "RC0402JR-070RL"
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Yageo"
-			(at 142.24 157.48 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "fd781374-34fe-45fa-af67-b9ba0ea90096")
-		)
-		(pin "2"
-			(uuid "47c0f9ce-fe1b-4650-8f13-8bec4962be2b")
-		)
-		(instances
-			(project "tinker-beetle"
-				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
-					(reference "C56")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
+		(uuid "681109f1-23f4-4482-81f7-cba4acede665")
+	)	(symbol
 		(lib_id "Device:C_Small")
 		(at 157.48 129.54 270)
 		(unit 1)
@@ -8774,7 +8682,7 @@
 				)
 			)
 		)
-		(property "Value" "470 pF"
+		(property "Value" "100 pF"
 			(at 101.6 43.18 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8806,7 +8714,7 @@
 				)
 			)
 		)
-		(property "Description" "U12 input DC block (AT2659S data sheet C1)"
+		(property "Description" "U12 input DC block: 100 pF for the AT2659S data sheet's 470 pF (C1); both are past self-resonance at L1, under 1 ohm apart"
 			(at 101.6 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -8817,7 +8725,7 @@
 				)
 			)
 		)
-		(property "MPN" "GRM1555C1H471JA01D"
+		(property "MPN" "GRM1555C1H101JA01D"
 			(at 101.6 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -8850,7 +8758,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" "C76971"
+		(property "Dist_PN" "C77177"
 			(at 101.6 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -10418,7 +10326,7 @@
 				)
 			)
 		)
-		(property "Value" "10"
+		(property "Value" "27"
 			(at 148.59 63.5 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -10461,7 +10369,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-0710RL"
+		(property "MPN" "RC0402FR-0727RL"
 			(at 236.22 43.18 0)
 			(hide yes)
 			(show_name no)
@@ -10494,7 +10402,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" "C138066"
+		(property "Dist_PN" "C138021"
 			(at 236.22 43.18 0)
 			(hide yes)
 			(show_name no)
@@ -12472,7 +12380,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "5.1 pF"
+		(property "Value" "5 pF"
 			(at 99.06 95.25 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12516,7 +12424,7 @@
 				)
 			)
 		)
-		(property "MPN" "GJM1555C1H5R1WB01"
+		(property "MPN" "GRM1555C1H5R0CA01D"
 			(at 96.52 93.98 0)
 			(hide yes)
 			(show_name no)
@@ -12538,7 +12446,7 @@
 				)
 			)
 		)
-		(property "Dist" ""
+		(property "Dist" "LCSC"
 			(at 96.52 93.98 0)
 			(hide yes)
 			(show_name no)
@@ -12549,7 +12457,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "C88934"
 			(at 96.52 93.98 0)
 			(hide yes)
 			(show_name no)
@@ -13381,7 +13289,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Custom:BMI-S-202-F")
+		(lib_id "Custom:SMS-202-F")
 		(at 335.28 152.4 0)
 		(unit 1)
 		(body_style 1)
@@ -13401,7 +13309,7 @@
 				)
 			)
 		)
-		(property "Value" "BMI-S-202-F"
+		(property "Value" "SMS-202-F"
 			(at 335.28 149.098 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -13411,7 +13319,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Footprints:Laird_Technologies_BMI-S-202-F_16.50x16.50mm"
+		(property "Footprint" "Footprints:LeaderTech_SMS-202-F_16.51x16.51mm"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -13422,7 +13330,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf"
+		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -13433,7 +13341,7 @@
 				)
 			)
 		)
-		(property "Description" "Two-piece RF shield frame over the GNSS front end; cover is SH2 (BMI-S-202-C), snapped on after the patch pin is soldered and the front end tuned"
+		(property "Description" "Two-piece RF shield frame over the GNSS front end; cover is SH2 (SMS-202-C), snapped on after the patch pin is soldered and the front end tuned"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -13444,7 +13352,7 @@
 				)
 			)
 		)
-		(property "MPN" "BMI-S-202-F"
+		(property "MPN" "SMS-202-F"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -13455,7 +13363,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Laird (DuPont)"
+		(property "Mfr" "Leader Tech"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -13477,7 +13385,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" ""
+		(property "Dist_PN" "1798-1179-1-ND"
 			(at 335.28 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -13495,123 +13403,6 @@
 			(project "tinker-beetle"
 				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
 					(reference "SH1")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Custom:BMI-S-202-C")
-		(at 355.60 152.4 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board no)
-		(in_pos_files no)
-		(dnp no)
-		(uuid "da2a2b06-757c-440d-8283-076d92529c40")
-		(property "Reference" "SH2"
-			(at 355.60 147.32 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "BMI-S-202-C"
-			(at 355.60 149.098 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" ""
-			(at 355.60 152.4 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" "http://cdn.lairdtech.com/home/brandworld/files/Board%20Level%20Shields%20Catalog%20Download.pdf"
-			(at 355.60 152.4 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Snap-on cover for the SH1 frame (BMI-S-202-F); not on the board, fitted by hand after the patch pin is soldered and the front end tuned"
-			(at 355.60 152.4 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "BMI-S-202-C"
-			(at 355.60 152.4 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Laird (DuPont)"
-			(at 355.60 152.4 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Dist" "DigiKey"
-			(at 355.60 152.4 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Dist_PN" ""
-			(at 355.60 152.4 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(instances
-			(project "tinker-beetle"
-				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
-					(reference "SH2")
 					(unit 1)
 				)
 			)
@@ -16061,7 +15852,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "TPD1E0B04DPYR"
+		(property "Value" "TPD1E0B04DPYR-TP"
 			(at 35.56 74.93 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16083,7 +15874,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.ti.com/lit/ds/symlink/tpd1e0b04.pdf"
+		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/0e949c415936ff0e32763aae8752c02e.pdf?productCode=C5182093"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
@@ -16105,7 +15896,7 @@
 				)
 			)
 		)
-		(property "MPN" "TPD1E0B04DPYR"
+		(property "MPN" "TPD1E0B04DPYR-TP"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
@@ -16116,7 +15907,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Texas Instruments"
+		(property "Mfr" "TECH PUBLIC"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
@@ -16138,7 +15929,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" "C1975594"
+		(property "Dist_PN" "C5182093"
 			(at 33.02 69.85 0)
 			(hide yes)
 			(show_name no)
@@ -16916,6 +16707,123 @@
 			(project "tinker-beetle"
 				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
 					(reference "C61")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Custom:SMS-202-C")
+		(at 355.6 152.4 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board no)
+		(in_pos_files no)
+		(dnp no)
+		(uuid "da2a2b06-757c-440d-8283-076d92529c40")
+		(property "Reference" "SH2"
+			(at 355.6 147.32 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "SMS-202-C"
+			(at 355.6 149.098 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 355.6 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/1409f3b64e1bbd02b7d2e78aa3493bc8.pdf?productCode=C4365528"
+			(at 355.6 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Snap-on cover for the SH1 frame (SMS-202-F); not on the board, fitted by hand after the patch pin is soldered and the front end tuned"
+			(at 355.6 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "SMS-202-C"
+			(at 355.6 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Mfr" "Leader Tech"
+			(at 355.6 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Dist" "DigiKey"
+			(at 355.6 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Dist_PN" "1798-1178-ND"
+			(at 355.6 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "tinker-beetle"
+				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
+					(reference "SH2")
 					(unit 1)
 				)
 			)

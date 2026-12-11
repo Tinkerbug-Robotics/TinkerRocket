@@ -12,12 +12,14 @@ What the flight computer's raw task was handed, rebuilt from the log:
   B  barometer samples (time, pressure) -- the harness applies the ground pressure and BaroGatePolicy
   M  magnetometer samples, body FRD, uT
   R  the receiver's RTCM3 frames as they arrived (0x95), MSM7 and ephemerides
-  K  the GPS -> MCU clock lines (0x9D), each from the time it was set (then the record's seq and restarts)
+  K  the GPS -> MCU clock lines (0x9D), each from the time it was set (then the record's seq and restarts); the
+     pad context's line in force at launch first, where the log lost it (PCX_CLOCK)
   F  the receiver's fixes (GPS week, time of week), for an MSM epoch's week
   V  the same fixes as the flight loop's GPS voter gets them: fix mode, satellites, height, velocity N E U
      (raw_replay's apogee quorum, --quorum; ignored otherwise)
   S  the start: the raw filter's own state at the log's first record (0x96 + 0x9B)
-  P  the pad context (0x9E): its state at the launch tick, covariance, ephemerides, ionosphere
+  P  the pad context (0x9E): its state at the launch tick, covariance, ephemerides, ionosphere; PNAV ends with
+     the state's own instant (its last step) and the epoch it held part of, if any (#1626 K6)
 
 With --sbf (a V8/V9 log with the mosaic-G5, whose raw filter left no records of its own yet): no S, A or P
 lines -- raw_replay starts the filter on the pad itself (--cold-start) -- and R carries the receiver's SBF blocks
@@ -38,10 +40,12 @@ With --sdr (a V9/V10 log with TinkerRocket's gnss-sdr-dev board on J1, whose str
 does not navigate on): as --sbf, no S, A or P lines (raw_replay --receiver sdr starts on the pad), and R carries the
 board's RTCM3 frames as they arrived (0x95): MSM7, its 4001 epoch records and fixes, its ephemerides. Every
 ephemeris frame of the log goes at the start as well, marked "preload", unless --nav-as-logged: the board repeats
-each one every 30 s, but a log's first seconds would otherwise have none. No F, V or K lines: the board gives the
-flight computer no fix and no clock line (raw_replay places its epochs by their arrivals, GnssTimeSync).
+each one every 30 s, but a log's first seconds would otherwise have none. No V lines. The F and K lines ride along,
+but raw_replay places the board's epochs on a line it fits to their arrivals itself, as the flight's driver did
+(GnssTimeSync), not on the logged one.
 
-Times are the FC's microseconds, unwrapped to 64 bits.
+Times are the FC's microseconds, unwrapped to 64 bits about the log's first IMU sample. A K line's own reference
+(mcu0_us) is moved onto that clock as well: the line holds esp_timer's full 64 bits, the records its low 32 (#1626 T9).
 """
 import argparse
 import datetime as dt
@@ -310,10 +314,7 @@ def main():
             tu = int(unwrap([fx[0]["time_us"]], t_ref)[0])
             events.append((tu - 1, 4, f"K {tu - 1} {float(g0)!r} 0 {float(a_s * 1.0)!r} 0.0 {float(drift)!r} 0.0 1"))
             lines.append(f"META clock_fitted drift_ppm {drift * 1e6:.2f} from {len(fx)} fixes")
-    for r in recs.get("GnssClock") or []:
-        tu = int(unwrap([r["time_us"]], t_ref)[0])
-        events.append((tu, 4, f"K {tu} {r['gps0_s']!r} {int(r['mcu0_us'])} {r['a_s']!r} {r['t_ref_s']!r} "
-                              f"{r['drift']!r} {r['latency_s']!r} {1 if r['valid'] else 0} {r['seq']} {r['restarts']}"))
+    events.extend(clock_events(recs, t_ref, pcx))
     # ---- the receiver's RTCM3 frames
     frames, dropped = P.join_gnss_rtcm(recs.get("GNSS_RTCM") or [])
     lines.append(f"META rtcm_frames {len(frames)} dropped {dropped}")
@@ -425,7 +426,7 @@ def start_lines(recs, args, t_ref, pcx, gp):
              *n["quat"], *n["acc_bias_mps2"], *n["gyro_bias_rps"], n["clk_bias_m"], n["clk_drift_mps"],
              n["isb_gal_m"], n["isb_bds_m"], n["baro_offset_m"], n["declination_rad"], n["field_ut"],
              *n["iono"], n["iono_gps_day"], {"none": 0, "broadcast": 1, "pad survey": 2}.get(n["iono_source"], 0),
-             n["flags"]])))
+             n["flags"], *pnav_k6(n, t_ref)])))
         if pcx["cov"] is not None:
             C = pcx["cov"]
             lines.append("PCOV " + " ".join(repr(float(C[i][j])) for i in range(19) for j in range(i, 19)))
@@ -481,6 +482,49 @@ def sbf_signal_counts(blocks):
 DEFAULT_BLOB = os.path.join(HERE, "..", "replay", "sim_replay.bin")
 
 
+def pnav_k6(n, t_ref):
+    """PNAV's values 35-39 (#1626 K6): the state's own instant (on the log's clock, unwrapped as the rest), then
+    the epoch it held part of -- its GPS time of week (ms), its measurements, those in the state, and the stage
+    (PCE_*: 0 none, 1 its clock, 2 fusing, 3 its carrier rates still to come, 4 closing). -1 each from a log
+    written before the record carried them."""
+    if n.get("state_time_us") is None:
+        return [-1] * 5
+    st = int(unwrap([n["state_time_us"]], t_ref)[0]) if n["state_time_us"] else 0
+    stage = {v: k for k, v in P.PCX_EPOCH_STAGES.items()}.get(n["epoch_stage"], -1)
+    return [st, n["epoch_tow_ms"], n["epoch_meas"], n["epoch_fused"], stage]
+
+
+def k_line(r, tu, at=None):
+    """The K line of a decoded clock record r (GnssClockData) whose time_us is tu on the log's clock (unwrapped), in
+    force from at (default tu). The line's mcu0_us is esp_timer's full 64 bits and the log's stamps its low 32, so
+    it goes onto the log's clock too: off by 2**32 us a wrap once the flight computer has been up 71.6 min, the line
+    would put every epoch that far away (P.gnss_clock_wraps; #1626 T9)."""
+    mcu0 = int(r["mcu0_us"]) - P.gnss_clock_wraps(r) * P.FC_TIME_WRAP_US + (tu - int(r["time_us"]))
+    return (f"K {tu if at is None else at} {r['gps0_s']!r} {mcu0} {r['a_s']!r} {r['t_ref_s']!r} {r['drift']!r} "
+            f"{r['latency_s']!r} {1 if r['valid'] else 0} {r['seq']} {r['restarts']}")
+
+
+def clock_events(recs, t_ref, pcx=None):
+    """The K events: each clock line (0x9D) from the time it took effect. They sort with the R frames by that time,
+    not by log order: the flight loop takes up to 8 GNSS frames a pass before it drains the clock queue, so a line
+    can be logged after frames that arrived after it. And the line in force at launch, from the pad context
+    (PCX_CLOCK), where the log lost it: the pre-launch ring can end after the last line logged on the pad. That one
+    goes in from its own time, or from just before the log's first IMU sample where it is older, so raw_replay takes
+    it for every epoch before the log's next line. Only a valid one: an invalid line would read as the log having
+    one."""
+    ck = recs.get("GnssClock") or []
+    events = []
+    for r in ck:
+        tu = int(unwrap([r["time_us"]], t_ref)[0])
+        events.append((tu, 4, k_line(r, tu)))
+    line = pcx.get("clock") if pcx else None
+    if line is not None and line["valid"] and all(r["seq"] != line["seq"] for r in ck):
+        tu = int(unwrap([line["time_us"]], t_ref)[0])
+        at = max(tu, t_ref - 1)
+        events.append((at, 4, k_line(line, tu, at)))
+    return events
+
+
 def common_events(recs, config, ekf_rate, t_ref, inflight_of, imu_phase_us=0.0):
     """The I, B, M, F and K events every log gives the harness. inflight_of(tick_us, k) says whether the loop was in
     flight at an IMU tick (k: its NonSensor record)."""
@@ -512,10 +556,7 @@ def common_events(recs, config, ekf_rate, t_ref, inflight_of, imu_phase_us=0.0):
         week, tow_ms = gps_of_fix(r)
         tu = int(unwrap([r["time_us"]], t_ref)[0])
         events.append((tu, 3, f"F {tu} {week} {tow_ms} {r['fix_mode']} {r['num_sats']}"))
-    for r in recs.get("GnssClock") or []:
-        tu = int(unwrap([r["time_us"]], t_ref)[0])
-        events.append((tu, 4, f"K {tu} {r['gps0_s']!r} {int(r['mcu0_us'])} {r['a_s']!r} {r['t_ref_s']!r} "
-                              f"{r['drift']!r} {r['latency_s']!r} {1 if r['valid'] else 0} {r['seq']} {r['restarts']}"))
+    events.extend(clock_events(recs, t_ref, P.join_pad_context(recs.get("PadContext") or [])))
     return events, len(ticks)
 
 

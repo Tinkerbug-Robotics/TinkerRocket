@@ -17,7 +17,7 @@
 // applied with its age: the receiver is taken back to the epoch by the IMU's
 // own velocity history, however late the epoch arrived. One later than
 // max_epoch_age_s, past that history, is dropped. An epoch with no MCU time
-// yet (the time sync wants 10 s of fixes) only counts for the satellites'
+// yet (the time sync wants 4 s of samples) only counts for the satellites'
 // relock ages.
 //
 // Built elsewhere (Config::external_build, #1626). On the flight computer the
@@ -55,7 +55,8 @@
 // The ionosphere (phase 5). A pad calibration brings the GPS broadcast
 // (Klobuchar) parameters from the app, with the date of the navigation file
 // they came from (setIono; NVS keeps them across boots). They are used while
-// they are no older than iono_max_age_days by the receiver's date. Otherwise,
+// they are no older than iono_max_age_days by the receiver's date, and not
+// dated after it (#1626 T5). Otherwise,
 // and without them, the pad survey's per-satellite corrections are: on the
 // pad, against the launch site (PadSurvey.h), and frozen at liftoff -- when the
 // raw measurements vouch for the launch site (the receiver's fix can be
@@ -80,7 +81,8 @@
 // the vertical. Once the landing detector has called it, zero velocity, 10
 // times a second (#1418).
 //
-// The navigation filter (Config::primary: the Beetle, TR_RAW_GNSS_PRIMARY).
+// The navigation filter (Config::primary, TR_RAW_GNSS_PRIMARY: every image that
+// flies the raw filter).
 // There GpsInsEKF does not run, and the seed is no filter's state, only where
 // to start: the receiver's pad position, an attitude from the accelerometer,
 // the still gyro's mean, the declination and the field's size at the pad. So
@@ -156,7 +158,7 @@
 // headings 40-118 deg off.
 //
 // Act's launch prior: the heading's 1-sigma from the launch edge on. The
-// magnetometer's heading, calibrated, is good to about 4-5 deg on the Beetle
+// magnetometer's heading, calibrated, is good to about 4-5 deg on the Beetle V1
 // in its flight configuration (10 until that is measured again); a wider
 // prior only lets a thin boost epoch throw a right heading about -- in the
 // offline replay a 3-satellite epoch moved one 10-15 deg at a 30 deg prior
@@ -186,13 +188,56 @@
 // backwards) stalls: on the 2026-10-24 Goblin replayed with no magnetometer
 // from pad headings -150..+180 deg, GNSS alone found 9 of 12 within 10 deg by
 // the antenna's cut-out and stalled 15-65 deg off from the rest; with the
-// hand-off (T+1.2-2.2) all 12 ended within 3 deg. A magnetometer heading
-// that went stale before launch (fused, then not within
+// hand-off (T+1.2-2.2) all 12 ended within 3 deg. (The replay flew those with
+// the mosaic-G5 image's change check and its latch, there since 2026-10-18;
+// on this tree the Goblin's check failed no epoch from any of the 12 and held
+// no Doppler: the latch never shut there. Where it does: below.) A
+// magnetometer heading that went stale before launch (fused, then not within
 // heading_mag_recent_s) keeps the fallback and no hand-off: the heading is
 // still the magnetometer's, carried by the gyro. Each launch's own heading
 // 1-sigma (before act's) is kept in the stats, and a launch with no
 // magnetometer heading counted (heading_unset_launches), for the flight
 // computer to say loudly.
+//
+// The hand-off under the Doppler change check's latch (heading_fit_latched;
+// act, a launch with no magnetometer heading). The latch (dv_latch_k, below)
+// holds every Doppler out of the update until the epoch's Dopplers agree with
+// the filter's velocity as its covariance stands, with no heading allowance.
+// A heading 90-180 deg off can predict the boost's horizontal velocity tens
+// of m/s from the Dopplers', and a latch the boost began then never lets go
+// -- and the Dopplers it holds were the fit's only velocity: the fit never
+// solved, the hand-off never came. On the V10's 2026-11-21 flight replayed
+// with the GNSS board's flight safeguards from a 60 s pad (the board's own
+// recording spliced in), no magnetometer, in four IMU phases, against the V9
+// board in the nose as the reference, from pad headings -90, -135 and 180 deg
+// off (and +135 in one phase) the latch shut 0.7 s into the boost and held
+// every Doppler from then on: no hand-off, the heading 73-171 deg off at the
+// apogee call, the tilt (against the GNSS board's own heading-free attitude,
+// here and below) 8-17 deg off by then with the pseudoranges alone fused
+// under the full gate. So until the hand-off the fit takes the Dopplers
+// the latch alone holds (not a failed epoch's, nor one its own satellite's
+// test holds) while the update still does not: let go with the heading left
+// free instead, the same flights' Dopplers took the tilt 8-16 deg off within
+// the boost. A hand-off under the latch lets north's and east's velocity go
+// to the epoch's offset from the Dopplers' (with heading_handoff_vel_mps) and
+// their position to that offset times the time since launch -- the most the
+// offset could have moved it, had it all been there from launch -- and leaves
+// the vertical as the latch judges it: the latch lets go at its next level
+// test unless the vertical disagrees (let go to heading_handoff_vel_mps too,
+// a standing 15 m/s bias passed the latch's 5 sigmas at the next epoch in the
+// host harness; AHandOffUnderTheLatchLeavesTheVerticalToTheLatch holds it
+// out), and the pseudoranges take the position back. There every one of those
+// flights (the fit took 18-19 held Dopplers over 2 epochs) handed over at
+// T+2.14-2.26 s (burnout T+2.37) and fused Dopplers again from the next
+// epoch, its heading within 20 deg from T+2.2-2.3 s and 6-8 deg off at the
+// apogee call (the right pad heading's flights: 7-8), its tilt at most
+// 2.3-4.8 deg to apogee (2.3-4.5 in the boost, as before); with the position
+// kept, the 44 m the held Dopplers had left on it (one phase's 180 deg) took
+// the tilt to 6-9 deg as the pseudoranges pulled it back. Of the other
+// flights, every one with a magnetometer heading and all but one without flew
+// byte for byte as before; that one's fit, given an epoch of 7 Dopplers the
+// latch held, handed over at T+5.64 instead of 5.75, the latch let go by
+// then.
 //
 // The boost screen (boost_screen, boost_screen_g). A receiver losing lock in
 // the boost can hand over an epoch whose Dopplers are tens of m/s off: on the
@@ -357,6 +402,10 @@
 // flight only (dv_ground: on the pad too, where zero velocity holds the
 // velocity anyway); held-out Dopplers count as neither fused nor refused, so
 // the update's refusal persistence (reject_persist_rr) does not see them.
+// The level test has no heading allowance: on a launch with no magnetometer
+// heading, one far off keeps a latch the boost began on to the end, unless
+// the fit takes what it holds (heading_fit_latched: the hand-off under the
+// change check's latch, above).
 // With dv_hdg_unset_deg, a flight whose launch had no magnetometer heading
 // (none fused within heading_mag_recent_s of leaving the ground, as act's
 // launch prior judges it; a shadow that is not the navigation filter, and a
@@ -393,11 +442,11 @@
 //     the next one rather than skipping the second. gnss_aided still means a
 //     pseudorange fused within 2 s;
 //   - a Doppler refused the EKF's reject_persist_rr epochs running is let in
-//     (30 at 10 Hz: the Beetle's 3 s);
+//     (30 at 10 Hz: the Beetle V1's 3 s);
 //   - the Doppler's stress takes the IMU's peak over rr_dyn_window_s (1 s,
 //     the LC86G's epoch), not the 0.1 s since the epoch before: the largest
 //     any epoch within the window carried, so a loop still settling after
-//     burnout is weighted as the Beetle weighs it for the whole second,
+//     burnout is weighted as the Beetle V1 weighed it for the whole second,
 //     however the thrust fell before it;
 //   - the levelling's steady test takes epochs LevelGate's min_dt_s apart, and
 //     the heading fit one epoch a heading_fit_period_s (its 64 would fill in
@@ -518,12 +567,15 @@
 // bound (none by default), not the whole rate.
 //
 // Stopping. A sensor sim, a hole in the IMU longer than max_gap_s, a state
-// that is not finite, or (on the pad) one pad_reset_m from the flight
-// filter's stops it; it starts again from the next pad seed.
+// that is not finite, or (on the pad, the shadow) one pad_reset_m from the
+// flight filter's stops it; it starts again from the next pad seed, on a tick
+// that says ground. The navigation filter's seed is the receiver's first fix,
+// never updated: one pad_reset_m from it is counted (Stats::far_steps), not a
+// stop (#1626 N3).
 //
 // Rate. It steps at most every min_step_s (25 Hz), on the time-weighted mean
 // of the flight filter's ticks since its last step: the flight filter ticks
-// 150-400 times a second on the Beetle, and every step this filter takes on
+// 150-400 times a second on the Beetle V1, and every step this filter takes on
 // core 0 is code fetched through the cache and flash bus the flight loop on
 // core 1 shares (2026-10-13, at IDF's DIO and 16 KB cache: stepping on every
 // tick cost the flight loop 10 % of its rate; see main.cpp for the cost now).
@@ -555,6 +607,7 @@
 #include "SatJumpCheck.h"
 #include "ShadowLink.h"
 #include "RawGnssWindup.h"
+#include "RollThrough.h"
 #include "TR_RawGnssEKF.h"
 
 namespace gnss_raw
@@ -571,14 +624,16 @@ public:
                                           // latency_s, uncalibrated: 0)
         double   max_epoch_age_s = 0.6;   // later than this an epoch is dropped
         double   epoch_slice_us  = 0.0;   // the navigation filter: an epoch's work at most this long a step (0: at once)
-        double   epoch_job_max_s = 0.3;   //   but all of it once the epoch is this old (the IMU history is 0.5 s)
+        double   epoch_job_max_s = 0.3;   //   but all of it once the epoch is this old (the IMU history
+                                          //   reaches past both: withHistoryReach)
         double   log_period_s    = 0.1;   // RAW_GNSS_EKF_MSG at 10 Hz
         double   min_step_s      = 0.04;  // the filter steps at most this often (25 Hz), on
                                           // the mean of the ticks since; 0 = every tick
         double   resync_period_s = 1.0;   // the pad attitude retaken this often
         double   seed_max_age_s  = 2.0;   // a seed older than this is not started from
         double   max_gap_s       = 0.5;   // an IMU hole longer than this stops it
-        double   pad_reset_m     = 500.0; // on the pad, this far from the flight filter stops it
+        double   pad_reset_m     = 500.0; // on the pad, this far from the flight filter stops the shadow
+                                          // (the navigation filter: counted, Stats::far_steps)
         uint16_t default_week    = 2440;  // until an epoch names the GPS week (2026-10)
         int      iono_max_age_days = 30;  // broadcast parameters older than this give way to the pad survey
         PadSurvey::Config survey;
@@ -592,7 +647,7 @@ public:
         double   baro_offset_min_s = 10.0;    // and is used once it has had this long
         bool     baro_pad_fuse   = true;      // on the pad: fused (false: only its offset learned, the height left
                                               //   to the pseudoranges, the pad's zero velocity holding the vertical)
-        double   baro_hold_port_m = 2.0;      // in flight: held out while that error at the vertical speed is above this
+        double   baro_hold_port_m = 2.0;      // in flight, climbing: held out while that error at the vertical speed is above this
         double   baro_hold_max_s  = 30.0;     //   but no longer than this after launch
         // The descent without the IMU (off by default): from the apogee call
         // (kShadowApogee in flight) to the next start, the filter's IMU-free
@@ -602,7 +657,7 @@ public:
         // descent navigates by the attitude, and the IMU-coupled filter lost
         // it there on three of the 2026-10-24 flights: a shock or a fast roll
         // the covariance could not follow, then a tilt the Dopplers could not
-        // pull back (the Beetle, 301 and 663 m off), or a vertical the held-out
+        // pull back (the Beetle V1, 301 and 663 m off), or a vertical the held-out
         // barometer and the vertical check's latch let run (the Goblin, -740 m).
         bool     descent_imu_free = false;
         // and only while something holds its velocity: raw measurements or
@@ -634,7 +689,7 @@ public:
         // accelerometer's down the vertical -- is further than this from the
         // model's is no heading either (#1590; 0: not checked). What a
         // calibrated QMC5883P's direction can be off by, worst case: 1 uT of
-        // hard iron the calibration left, at the ~45 uT the Beetle flies in,
+        // hard iron the calibration left, at the ~45 uT the Beetle V1 flew in,
         // 1.3 deg; about 1 deg of axis non-orthogonality; the soft iron a
         // hard-iron calibration leaves, a few % between axes (3 %: 0.9 deg);
         // the accelerometer as the vertical (mag_tilt_sigma_mps2's 0.05 m/s^2:
@@ -643,16 +698,32 @@ public:
         // axis) 0.4 deg rms, 1.2 at three sigma: 5.2. 6 passes all of it.
         // Simulated at random attitudes in the fields of New Jersey and New
         // Mexico (1 uT, 2 % gains, 1 deg, 0.3 deg, 0.5 uT), no sample was
-        // past 5.5 deg; with the gains the Beetle's bench fit found left
+        // past 5.5 deg; with the gains the Beetle V1's bench fit found left
         // uncorrected (1.07/0.99/0.94), up to 0.03 % were past 6. The hard
         // iron the size test lets through mostly tips the dip far more: of
-        // the attitudes where an uncalibrated Beetle's 40 uT passes it and
+        // the attitudes where an uncalibrated Beetle V1's 40 uT passes it and
         // reads a heading over 10 deg off (16-18 %), this leaves a sixth to
         // a quarter (3-4 %). It cannot see a hard iron that only turns the
         // field about the vertical -- size and dip both kept -- so it does
         // not stand in for the calibration.
         double   mag_dip_tol_deg = 6.0;
         double   max_bridge_s    = 5.0;       // the navigation filter bridges an IMU hole this long
+        // #1190, #1626 N9: a step with a tick whose raw samples had a gyro or
+        // accelerometer axis at its rail (kShadowGyroRailed, kShadowAccelRailed),
+        // and each step ending within this long after the last such tick, holds
+        // the attitude (RawGnssEKF::propagate's shock_hold). GpsInsEKF's settle
+        // window (main.cpp sets both from config::EKF_SHOCK_SETTLE_MS): it
+        // bridges the gaps between rail samples inside one burst (22.5 ms at
+        // most on 2026-08-29) and the ring-down after the last (~11 ms).
+        double   shock_settle_s  = 0.05;
+        // The roll through a railed gyro (RollThrough.h): off, every rail
+        // holds the attitude as above. On (the board's profile, main.cpp), a
+        // step whose railed ticks are the roll's -- in flight, the gyro railed
+        // on body x (ShadowImu::gyro_lost) and not on body z, no accelerometer
+        // rail -- turns the roll at an estimated rate instead
+        // (RawGnssEKF::enterRollThrough), with the magnetometer's angle, the
+        // centripetal rate and (tc_on) the carrier turn counter into it.
+        RollThroughProfile roll;
         double   pad_context_delay_s = 6.0;   // the pad context is written from this long after launch
         bool     external_build = false;      // the epochs come built (onBuilt): a GNSS task builds them
         // the heading from thrust (above)
@@ -682,6 +753,10 @@ public:
         uint8_t  heading_gate = 1;               // act: what of the attitude GNSS reaches in flight, and
                                                  //   when each opens (HeadingGate: all of it from launch)
         double   heading_handoff_vel_mps = 3.0;  // act: the velocity let go to this at the hand-off
+        bool     heading_fit_latched = true;     // act, a launch with no magnetometer heading: the fit takes the
+                                                 //   Dopplers the change check's latch holds, and a hand-off under
+                                                 //   the latch lets the horizontal velocity and position go by what
+                                                 //   they show (above: the hand-off under the change check's latch)
         // Where the EKF's hdg_obs_mode (GNSS's heading gain by how well the
         // moment observes it; off by default) applies (HeadingObsScope):
         // everywhere, the pad too -- where nothing horizontal pushes, so GNSS
@@ -773,7 +848,7 @@ public:
                                                  //   (180: any heading; 0: dv_att_allow_deg alone)
         // A receiver fused faster than 1 Hz (below; the mosaic-G5's profile
         // sets them, ReceiverProfileApply.h). 0 or false: an epoch at a time,
-        // as the Beetle's LC86G flies.
+        // as the retired Beetle V1's LC86G flew.
         double   pr_period_s = 0.0;              // the pseudoranges fused once in each this long of GPS time
         double   rr_dyn_window_s = 0.0;          // the Doppler's stress (meas.rr_dyn_sigma) on the IMU's peak over
                                                  //   this long, not only since the epoch before
@@ -796,7 +871,7 @@ public:
         double   restore_att_sigma_deg = 0.0;
         bool     restore_seed_bias = false;
         // An antenna away from the IMU by an offset nobody measured (above:
-        // the turning body). 0: off, the Beetle's filter exactly.
+        // the turning body). 0: off, the retired Beetle V1's filter exactly.
         double   rot_lever_axial_m = 0.0;     // its offset along the nose at most, m
         double   rot_lever_radial_m = 0.0;    //   and across it, m: each Doppler's sigma takes rotLeverSigma
         double   rot_lever_min_rps = 0.0;     //   on an epoch whose rate across the nose reached this, rad/s
@@ -813,7 +888,7 @@ public:
         double   antenna_min_rps = 0.0;          // on the Dopplers from this rate across the nose, rad/s (0: any)
         uint8_t  antenna_att_mode = 1;           // the EKF's lever_att_mode when known (LeverAttMode: observe)
         // The carrier wind-up (above: the spinning body; RawGnssWindup.h). 0
-        // or false: off, the Beetle's filter and the V9 mosaic image as flown.
+        // or false: off, the retired Beetle V1's filter and the V9 mosaic image as flown.
         double   windup_k = 0.0;              // cycles a turn about the boresight (the nose) each Doppler and
                                               //   carrier rate carries, taken off from the gyro (0: off; the
                                               //   Goblin's helix 0.99, spin rig 10/16)
@@ -906,12 +981,22 @@ public:
         kStopNone = 0, kStopSim, kStopGap, kStopNotFinite, kStopFar
     };
 
+    // The kinds of an epoch's units (Stats::unit_us_max), by name: the build,
+    // a line of sight, the Doppler change check's start, a satellite's change
+    // and the check's fit, the satellite check's start, a satellite's check,
+    // their verdict, a piece of the pad survey, a measurement's correction,
+    // the heading fit's two, the clock, the boost screen's two, a satellite's
+    // update, the carrier's two, the close.
+    static constexpr int kJobUnitKinds = 20;
+    static const char* jobUnitName(int kind);
+
     struct Stats
     {
         uint32_t imu = 0;               // IMU ticks seen
         uint32_t imu_repeats = 0;       //   with the previous one's time (skipped)
         uint32_t starts = 0, stops = 0;
         uint8_t  last_stop = kStopNone;
+        uint32_t far_steps = 0;         // the navigation filter's steps on the pad pad_reset_m from its seed
         uint32_t epochs = 0;            // raw epochs seen
         uint32_t epochs_untimed = 0;    //   with no MCU time yet
         uint32_t epochs_idle = 0;       //   while not running
@@ -927,6 +1012,9 @@ public:
         uint32_t epoch_slices = 0;         // the last epoch's work, in this many slices
         uint32_t epoch_wall_us = 0;        //   from its first to its last (the filter stepping in between)
         uint32_t slice_us_max = 0;         // the longest slice
+        // the longest unit of each kind (#1626 K3): by the job's phase, as
+        // jobUnitName() names them (0: none timed)
+        uint32_t unit_us_max[kJobUnitKinds] = {};
         // the last epoch applied
         RawGnssStats last;
         double   last_age_s = 0.0;
@@ -973,6 +1061,41 @@ public:
         float    mag_dip_err_deg = 0.0f;   // the last sample the dip was taken of: its dip less the model's
         uint32_t restores = 0;             // starts in flight from a restored flight
         uint32_t gaps_bridged = 0;         // IMU holes the navigation filter stepped over
+        uint32_t shock_trips = 0;          // IMU ticks with a gyro or accelerometer axis at its rail (#1626 N9)
+        uint32_t shock_held = 0;           //   steps whose attitude was held for them (shock_settle_s)
+        // the roll through a railed gyro (Config::roll)
+        uint32_t roll_entries = 0;         // rails it rolled through
+        uint32_t roll_no_rate = 0;         //   rails held instead: no gyro rate to start from
+        uint32_t roll_steps = 0;           //   steps in it
+        uint32_t roll_nose_only = 0;       //     on the specific force along the nose only (no_meas_s)
+        uint32_t roll_shock_steps = 0;     //     with a shock besides (both transverse axes lost)
+        uint32_t roll_mag = 0;             // magnetometer angles applied
+        uint32_t roll_mag_rej = 0;         //   refused by the gate
+        uint32_t roll_mag_skip = 0;        //   not taken (uncalibrated, a current, the size, the field across or along)
+        uint32_t roll_cen = 0;             // centripetal rates applied
+        uint32_t roll_cen_rej = 0;         //   refused by the gate
+        uint32_t roll_tc = 0;              // turn counter rolls applied
+        uint32_t roll_tc_learned = 0;      //   of them on a count anchored before the rail (the gyro's roll)
+        uint32_t roll_tc_rej = 0;          //   refused by the gate
+        uint32_t roll_tc_repairs = 0;      //   slips it repaired
+        uint32_t roll_tc_anchors = 0;      // satellites anchored in the mode on the filter's roll (new, a gap)
+        uint32_t roll_tc_slips = 0;        //   on a slip no band's
+        uint32_t roll_tc_reanchors = 0;    //   after reject_persist refusals running
+        uint32_t roll_tc_excluded = 0;     // epochs of satellites the spin-up's check took out
+        uint32_t roll_widen = 0;           // the roll's or rate's variance widened after reject_persist refusals
+        uint32_t roll_mag_no_widen = 0;    //   not, the magnetometer's: the turn counter running
+        float    roll_mag_off_deg = 0.0f;  // the magnetometer's angle less the turn counter's, taken off it
+        float    roll_mag_off_sigma_deg = 0.0f;   //   that difference's own noise (1-sigma)
+        uint32_t roll_exits = 0;           // rails it rolled through to their end (the gyro good again)
+        float    roll_seed_revs = 0.0f;    // the last entry's rate, rev/s
+        // the turn counter at the last entry: its satellites anchored on the
+        // gyro, and the spin-up's check (RollTurnCounter::Check) so far
+        uint8_t  roll_tc_ready = 0;
+        uint32_t roll_tc_agree = 0, roll_tc_against = 0, roll_tc_neither = 0, roll_tc_bad = 0;
+        float    roll_tc_k = 0.0f;         //   the turns-per-turn fit (0: none)
+        float    roll_tc_k_sigma = 0.0f;   //   its 1-sigma
+        float    roll_fit_r_mm = 0.0f;     // the last entry's centripetal fit: r, mm (0: none taken)
+        float    roll_fit_res = 0.0f;      //   its residual, m/s^2 rms
         uint32_t pad_contexts = 0;         // launches the pad context was taken at
         // the heading from thrust
         uint32_t heading_seeds = 0;        // still pad steps it was seeded at
@@ -992,6 +1115,11 @@ public:
         uint32_t heading_rivals = 0;       // fits another heading's valley came within heading_handoff_rival of
         float    heading_turn_deg = 0.0f;  //   the last one's turn
         float    heading_handoff_s = 0.0f; //   and when, after launch
+        uint32_t heading_fit_latched_epochs = 0;  // heading_fit_latched: epochs the fit took Dopplers the latch held
+        uint32_t heading_fit_latched_rr = 0;      //   and those Dopplers
+        uint32_t heading_handoff_latched = 0;     //   hand-offs made while the latch held them
+        float    heading_handoff_vel_ne_mps = 0.0f;  //   the last one's: north and east velocity let go to this 1-sigma
+        float    heading_handoff_pos_ne_m = 0.0f;    //   and the position to this
         HeadingFit::Result heading_last;   // the last fit
         uint32_t heading_vel_us = 0, heading_vel_us_max = 0;      // an epoch's Doppler velocity
         uint32_t heading_solve_us = 0, heading_solve_us_max = 0;  //   and its fit
@@ -1098,6 +1226,20 @@ public:
     explicit RawGnssShadow(const Config& cfg);
     // What a GNSS task's stage builds with, for a shadow with this config.
     static RawGnssMeasStage::Config stageConfig(const Config& c);
+    // #1626 E8: c with the filter's IMU history spaced (hist_spacing_s) to
+    // reach back past the oldest instant an epoch's work asks of it, at any
+    // step rate: the later of max_epoch_age_s and epoch_job_max_s, the
+    // Dopplers' lags on top (rr_lag_s, rr_pair_lag_s, rr_dyn_lag_s,
+    // rr_lag_l5_s), and kHistoryReachSlackS for the step that passes the
+    // limit. The shadow runs on this. A step as long as the spacing is an
+    // entry of its own, so the shadow's 40 ms steps and the navigation
+    // filter's 10 ms are as they were: of the images' sets only the LC86G's
+    // raises it (to 5.6 ms; the mosaic's, the SDR's and the PX1105R's need
+    // under 4). A filter stepping on every tick (min_step_s 0) at 200 Hz
+    // reached 0.64 s, short of the 0.66 s an LC86G epoch's Doppler can be
+    // back-dated.
+    static constexpr double kHistoryReachSlackS = 0.05;
+    static Config withHistoryReach(const Config& c);
     // The most an antenna up to axial_m along the nose and radial_m across it
     // can move against the IMU while the body turns at rate_rps, of which
     // across_rps across the nose (m/s): |omega x r| <= axial |omega across|
@@ -1147,6 +1289,11 @@ public:
     // Its RAW_GNSS_ATT_MSG companion (attitude 1-sigma, IMU biases), filled at
     // the same tick: take it after takeLog.
     bool takeAttLog(RawGnssAttData& out);
+    // The roll through a rail's turn counter, one epoch's intervals (each
+    // satellite's geometry-free carrier change and its line of sight on the
+    // nose), age_s old at t: what each epoch's job hands it (rollTurns);
+    // public for the host tests, which fly it with no orbits
+    void rollTurnsOn(const RollTurnCounter::In* ins, int n, double age, double t);
     // The pad context (PAD_CONTEXT_MSG), for a replay of the flight: taken at
     // the IMU tick the flight computer first calls INFLIGHT (once a flight: a
     // restored flight, already in the air, takes none) -- the filter's state
@@ -1169,6 +1316,17 @@ public:
     void takeCapWindow(int& cap_min, int& cap_max, double& max_age_s) { gov_.takeWindow(cap_min, cap_max, max_age_s); }
 
     bool running() const { return running_; }
+    // The heading unset (ShadowNav::heading's kNavHdgUnset): the navigation
+    // filter running with no magnetometer heading fused since its last start
+    // and none handed over by the heading fit since. Its heading is then the
+    // start's guess (a pad's PAD_HEADING_DEG, a restore's snapshot) plus the
+    // gyro's drift, however small its own 1-sigma has grown: in the 11-21
+    // replays with the magnetometer refused it read 12-17 deg while the real
+    // error was 90-180. From the start, not the launch: what the flight
+    // computer sends from it on the pad (main.cpp sdrAidNoteUpdate) the
+    // gnss-sdr-dev board takes and keeps. A shadow's heading is the flight
+    // filter's, magnetometer and all: never unset.
+    bool headingUnset() const { return running_ && cfg_.primary && mag_fused_run_ == 0 && !handed_; }
     const Stats& stats() const { return st_; }
     const RawGnssEKF<float>& filter() const { return ekf_; }
     // The shadow's own stage (not with external_build).
@@ -1186,6 +1344,18 @@ public:
     // The last epoch's measurements (none while the next one is being built
     // over them).
     const RawMeas* lastMeasurements(int& n) const { n = job_.active ? 0 : st_.last_meas; return built_.meas; }
+    // The epoch the filter's state holds part of now (#1626 K6): worked a
+    // slice a step, an epoch is in the state from its clock step on, its
+    // measurements one at a time. stage PCE_* (RocketComputerTypes.h);
+    // PCE_NONE, and the rest 0, when the state holds none of one.
+    struct EpochInState
+    {
+        uint8_t  stage = 0;
+        uint32_t tow_ms = 0;   // its GPS time of week
+        uint8_t  meas = 0;     // its measurements as built
+        uint8_t  fused = 0;    // of them in the state, in the filter's own order
+    };
+    EpochInState epochInState() const;
     // What takes the ionosphere out now.
     uint8_t ionoSource() const;
     bool haveIono() const { return have_iono_; }
@@ -1210,8 +1380,13 @@ private:
     void startJob(double te, uint8_t imu_flags);
     void workJob(double t);
     void jobUnit(double t);
-    void jobChecks(double age, double t);
-    void jobDvCheck(double age);
+    void jobChecks(double age);
+    void jobSatCheck(int i, double age);
+    void jobSatJudge(double t);
+    void jobCorrect();
+    void jobDvStart(double age);
+    void jobDvFinish(double age);
+    enum : uint8_t { kDvJobNone, kDvJobMonitor, kDvJobFull };
     void jobScreen(double age);
     void jobScreenDry();
     bool imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs);
@@ -1239,8 +1414,12 @@ private:
     BuiltEpoch    pend_built_[2];       // built epochs waiting for it (external_build)
     int           pb_head_ = 0, npend_built_ = 0;
     // the epoch being worked (startJob .. closeJob), a slice a step
-    enum : int { kJobBuild, kJobDvCheck, kJobChecks, kJobHeading, kJobHeadingFit, kJobClock, kJobScreen,
-                 kJobScreenDry, kJobFuse, kJobCarrier, kJobCarrierFuse, kJobClose };
+    // (the phases' order is the job's; JobUnitNames in RawGnssShadow.cpp
+    // names them, for Stats::unit_us_max)
+    enum : int { kJobBuild, kJobLos, kJobDvCheck, kJobDvSat, kJobDvFit, kJobChecks, kJobSatCheck, kJobSatJudge,
+                 kJobSurvey, kJobCorrect, kJobHeading, kJobHeadingFit, kJobClock, kJobScreen, kJobScreenDry,
+                 kJobFuse, kJobCarrier, kJobCarrierFuse, kJobClose, kJobPhases };
+    static_assert(kJobPhases <= kJobUnitKinds, "Stats::unit_us_max has a slot for each phase");
     struct Job
     {
         bool          active = false;
@@ -1260,6 +1439,16 @@ private:
         double        dry_age = 0.0;      //   the epoch's age when it was copied
         RawGnssStats  dry_rs;             //   its counts
         int           fused = 0;          // measurements fused
+        // the checks a satellite a unit (#1626 K3: kJobLos to kJobCorrect)
+        int           k = 0;              //   the unit's measurement (kJobCorrect: -1 before its start)
+        uint8_t       dv_mode = 0;        //   the Doppler change check: kDvJob* (jobDvStart)
+        DopplerChangeImu dv_imu;          //   and the IMU over its interval,
+        double        dv_age = 0.0;       //   the epoch's age when its rows were taken
+        double        r_prior[3] = {};    //   the receiver at the epoch as the prior has it, ECEF
+        double        s_dyn = 0.0;        //   the loop's stress on every Doppler, m/s
+        bool          correct = false;    //   the pad survey's corrections taken out
+        double        rn = 0.0;           //   |r_approx|, for them
+        int           corrected = 0;
         bool          cr_screened = false;  // its carrier rates screened (fuse mode's own unit)
         RawGnssStats  rs;
         int64_t       t0_us = 0;
@@ -1269,6 +1458,9 @@ private:
         double        hdg_var = 0.0;
         double        hdg_t = 0.0;
         int           hdg_sats = 0;
+        double        hdg_fv[2] = {};     //   the filter's north and east velocity there (the pad's NED)
+        uint64_t      fit_rr = 0;         //   heading_fit_latched: the Dopplers the latch holds that the fit
+                                          //   takes, a bit a measurement
         // the carrier wind-up: the gyro's roll rate at the Doppler's instant (rad/s), and whether it had one
         double        wu_p = 0.0;
         bool          wu_ok = false;
@@ -1288,6 +1480,65 @@ private:
     double        t_prev_ = 0.0;        // the last step
     double        t_tick_ = 0.0;        // the last IMU tick
     double        acc_sum_[3] = {};     // the ticks since the last step, time-weighted
+    bool          shock_step_ = false;  // a railed tick since the last step (shock_settle_s)
+    double        shock_t_ = -1.0e9;    // the last railed tick
+    // The roll through a railed gyro (Config::roll, RollThrough.h)
+    struct RollRun
+    {
+        bool    step_roll = false;      // a roll's railed tick since the last step
+        uint8_t step_lost = 0;          //   the body axes they lost (ShadowImu::gyro_lost, OR-ed)
+        double  t_roll = -1.0e9;        // the last such tick
+        bool    have_rate = false;      // the gyro's roll rate at an in-flight step it was good
+        float   rate = 0.0f;            //   it, rad/s
+        double  t_meas = 0.0;           // a roll measurement last applied (the entry's seed counts)
+        float   seed = 0.0f;            // the rate the mode started from, rad/s
+        int     rej_mag = 0, rej_cen = 0;   // refused running
+        double  next_mag_t = -1.0e9;    // the next magnetometer sample taken (mag_period_s)
+        double  cen_sum = 0.0, cen_t = 0.0;   // the centripetal's window: a_across dt, dt
+        bool    cen_ok = false;         // the fit taken at the entry
+        double  tc_roll_prev = 0.0;     // the turn counter: the filter's turns (rollTurned) at the last epoch
+        double  tc_t_prev = -1.0e9;     //   that epoch's time
+        double  t_tc_ok = -1.0e9;       //   a roll of it last applied
+        // the magnetometer's angle against the turn counter's: at each
+        // epoch, the sample nearest it less the counter's roll, averaged
+        // over tc_mag_tau_s, and how long that has run; the offset taken off
+        double  mag_d = 0.0, mag_d_s = 0.0;
+        double  mag_d_w = 0.0;          //   the epochs' noise left in the average (rad^2)
+        double  mag_d_f = 0.0;          //   the anchors' and drifts' (rad^2), which no average takes out
+        double  mag_off = 0.0;          // rad, the magnetometer's implied roll less the counter's, as taken off
+    };
+    RollRun        rr_;
+    CentripetalFit rr_fit_;
+    static constexpr int kRollMags = 8;
+    ShadowMag      rr_mag_[kRollMags] = {};   // in-flight magnetometer samples not yet taken
+    int            rr_nmag_ = 0;
+    RollTurnCounter rr_tc_;
+    // the filter's turns (rollTurned) at its last steps, for the roll at an
+    // epoch's time (rollAt): kRollHist of them, 1.9 s at the 25 Hz step
+    static constexpr int kRollHist = 48;
+    double        rr_hist_t_[kRollHist] = {};
+    double        rr_hist_turn_[kRollHist] = {};
+    int           rr_hist_n_ = 0, rr_hist_i_ = 0;
+    // the magnetometer's rolls in the mode, each its sample's implied roll
+    // less the filter's turns then (rollTurned, no correction's), with its
+    // time: kRollMagHist of them, 0.8 s at mag_period_s, for the epoch's
+    static constexpr int kRollMagHist = 16;
+    double        rm_hist_t_[kRollMagHist] = {};
+    float         rm_hist_x_[kRollMagHist] = {};
+    int           rm_hist_n_ = 0, rm_hist_i_ = 0;
+    double        rollAt(double te) const;
+    bool          rollTick(const ShadowImu& s) const;
+    bool          rollStep(double t, bool shock_hold);
+    void          rollAfter(double t, double span, const float acc[3], bool held, uint8_t flags, int64_t time64_us);
+    void          rollMag(const ShadowMag& m, double age, double t);
+    void          rollTurns(double age, double t);   // the turn counter, an epoch's (closeJob)
+    // the magnetometer's angle against the counter's at an epoch te (x_c the
+    // counter's roll less the filter's turns then, w and f its variance's
+    // parts): into the average, and the offset set from it
+    void          rollMagOffset(double te, double x_c, double w, double f, double dt);
+    // a roll measurement's result (RawGnssEKF's 1, 0 or -1), counted; with
+    // reject_persist refusals running, retried once on a widened variance
+    int           rollApplied(int r, int& rej, double t);
     double        gyro_sum_[3] = {};
     double        last_resync_t_ = 0.0;
     double        next_log_t_ = 0.0;
@@ -1304,6 +1555,12 @@ private:
     bool          baro_frozen_ = false; //   frozen at launch
     double        baro_launch_t_ = 0.0; //   then, the filter time
     bool          baro_seen_ = false;   //   a sample has gone into it
+    // A reboot's restore (#1626 N1), from its seed: the barometer's offset is
+    // set from the pad's height, and the hold-out timed from launch
+    bool          restore_pad_ = false; // the seed's pad height is in hand
+    double        restore_pad_h_ = 0.0; //   it, m above the ellipsoid
+    bool          restore_launch_ = false;   // the seed's time since launch is in hand
+    double        restore_launch_t_ = 0.0;   //   the launch, filter time
     double        last_baro_t_ = -1.0;  // the filter time the last sample was applied
     double        next_zupt_t_ = 0.0;   // landed: the next zero-velocity update is due
     ShadowMag     mag_ = {};            // the latest magnetometer sample, not yet applied
@@ -1448,6 +1705,12 @@ private:
     bool          wu_ref_ok_ = false;
     bool          windupRingOn() const { return cfg_.windup_k > 0.0 || cfg_.windup_monitor; }
     bool          dvJobOn() const { return cfg_.dv_check != kDvOff || cfg_.windup_monitor; }
+    // the unit after the build: the lines of sight a satellite a unit
+    // (share_los), else the Doppler change check, else the checks
+    int           afterBuild() const
+    {
+        return ekf_.params().share_los ? kJobLos : (dvJobOn() ? kJobDvCheck : kJobChecks);
+    }
     // the epoch just built (built_), age s old: its Dopplers less the
     // wind-up (windup_k), and the gyro's rate at its Doppler instant (job_.wu_p)
     void          applyWindup(double age);
@@ -1466,6 +1729,8 @@ private:
     void          setFlightGate(bool full);
     void          setGroundGate();
     float         pad_ab_[3] = {}, pad_wb_[3] = {};   // the IMU biases at the seed
+    float         pad_q_[4] = {1, 0, 0, 0};           // and the attitude (earth_rate: the hand-off turns pad_wb_'s
+                                                      // Earth's rate with the heading, handOverHeading)
     double        pad_ll_[2] = {};      // its latitude and longitude: the fit's NED is the pad's
     float         pad_Pb_[6][6] = {};
     static constexpr int kHdgQ = 4;     // fit records waiting to be taken

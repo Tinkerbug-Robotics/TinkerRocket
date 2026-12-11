@@ -463,6 +463,15 @@ bool TR_GNSSAuto::pollRawFrame(uint8_t* out, size_t cap, size_t& len, uint32_t& 
     return type_ == GNSS_TYPE_MOSAIC && mosaic().pollRawFrame(out, cap, len, time_us);
 }
 
+uint32_t TR_GNSSAuto::rawFramesDropped() const
+{
+    if (type_ == GNSS_TYPE_SDR) return sdr().rawFramesDropped();
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+    if (type_ == GNSS_TYPE_PX1105R) return px().rawFramesDropped();
+#endif
+    return type_ == GNSS_TYPE_MOSAIC ? mosaic().rawFramesDropped() : 0u;
+}
+
 bool TR_GNSSAuto::takeClockLine(GnssClockData& out)
 {
     if (type_ == GNSS_TYPE_SDR) return sdr().takeClockLine(out);
@@ -638,6 +647,11 @@ void TR_GNSSAuto::setRawEpochPeriodMs(uint32_t period_ms)
     // the mosaic's or the PX1105R's, whichever was built
     if (mosaic_ != nullptr) mosaic().setRawEpochPeriodMs(period_ms);
     if (px_ != nullptr) px().setRawEpochPeriodMs(period_ms);
+}
+
+void TR_GNSSAuto::setL5Carrier(bool on)
+{
+    if (px_ != nullptr) px().setL5Carrier(on);
 }
 
 void TR_GNSSAuto::setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)

@@ -224,6 +224,15 @@ def test_the_ascent_gate_takes_the_receivers_own_height_too():
                      r"ga\.ekf_valid\s*= false;\s*#else\s*ga\.ekf_valid\s*= ekf_healthy;\s*#endif", src)
 
 
+def test_the_ascent_gate_takes_the_imus_own_height_after_the_filters():
+    # #1707: InertialVertical's height above the pad, the same zero as the
+    # barometer's, on every image (the gate takes it after the filter's)
+    src = code(read())
+    assert re.search(r"ga\.ekf_agl_m\s*= imu_pos\[2\];\s*ga\.imu_valid\s*= inertial_vert\.healthy\(\);\s*"
+                     r"ga\.imu_agl_m\s*= inertial_vert\.heightM\(\);", src)
+    assert len(re.findall(r"ga\.imu_valid\s*=", src)) == 1, "one wiring, under no build switch"
+
+
 def test_the_offline_replay_mirrors_it():
     votes = code(read(os.path.join(ROOT, "tools", "raw_replay", "flight_votes.h")))
     assert re.search(r"ref_sum_ = 0\.0;\s*ref_rx_sum_ = 0\.0;\s*ref_n_ = 0;", votes)

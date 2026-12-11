@@ -1,0 +1,208 @@
+(footprint "Masach_MS209-10F_20.9x15.3mm"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "Masach MS209-10F two-piece drawn-seamless shield FRAME (tin-plated steel), 20.9 x 15.3 x 1.7 mm outside, wall 0.2 mm; takes the MS209-10C snap-on cover (assembled about 1.9 mm high, about 1.5 mm clear under the frame web). Footprint per Masach drawing MS209-10 p2: continuous 1.5 mm ring on the 20.7 x 15.1 mm wall line (22.2 x 16.6 mm outside, 19.2 x 13.6 mm inside). The frame's 6 mm pick-up web crosses the middle.")
+	(tags "shield can frame EMI RF Masach MS209")
+	(property "Reference" "REF**"
+		(at 0 -9.4 0)
+		(layer "F.SilkS")
+		(uuid "eb7bed1a-64a0-4145-af8d-128139dcd171")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "Masach_MS209-10F_20.9x15.3mm"
+		(at 0 9.4 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "54235574-1ded-49f9-aabd-caec51322d10")
+		(effects
+			(font
+				(size 0.5 0.5)
+				(thickness 0.075)
+			)
+		)
+	)
+	(property "Datasheet" "https://www.masach.com"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "d4594bf9-747d-48e3-8f4b-4f340543479d")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "dcf8714c-32a5-4e50-ad01-c5e57bb992b1")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(pad "1" smd rect
+		(at 0 -7.55)
+		(size 22.2 1.5)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "d2a4ad58-2fb0-4629-9d87-81fdca43f033")
+	)
+	(pad "1" smd rect
+		(at 0 7.55)
+		(size 22.2 1.5)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "1c56510a-a07b-4627-a2bb-abc9f3b81470")
+	)
+	(pad "1" smd rect
+		(at -10.35 0)
+		(size 1.5 13.6)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "2b4ac2ed-50c8-4715-9c40-054d20774fc6")
+	)
+	(pad "1" smd rect
+		(at 10.35 0)
+		(size 1.5 13.6)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "a9abd447-624b-41e2-99ae-b68ffc95a7e3")
+	)
+	(fp_line
+		(start -11.3 -8.5)
+		(end 11.3 -8.5)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "4d92cfdf-ce17-497e-9fc4-1777baf4afb1")
+	)
+	(fp_line
+		(start 11.3 -8.5)
+		(end 11.3 8.5)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "93e8d6b3-a796-4324-ad33-f7f9c3aa78c6")
+	)
+	(fp_line
+		(start 11.3 8.5)
+		(end -11.3 8.5)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "ebd596cc-42a3-44c0-997e-f0bf952cfdc7")
+	)
+	(fp_line
+		(start -11.3 8.5)
+		(end -11.3 -8.5)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "9a7b11d7-6e7d-462a-834b-8c79c4a40a2d")
+	)
+	(fp_line
+		(start -10.45 -7.65)
+		(end 10.45 -7.65)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "742f871b-3ae9-4cad-82e9-6e2e578943d2")
+	)
+	(fp_line
+		(start 10.45 -7.65)
+		(end 10.45 7.65)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "680507d3-77a6-4acd-b526-2fcc30138bff")
+	)
+	(fp_line
+		(start 10.45 7.65)
+		(end -10.45 7.65)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "ef3cf423-f49a-4c40-b173-d47178cde420")
+	)
+	(fp_line
+		(start -10.45 7.65)
+		(end -10.45 -7.65)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "03d5baa5-a853-4693-907d-1d8709888905")
+	)
+	(fp_circle
+		(center 0 0)
+		(end 3 0)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "1ab6a8ee-76d3-470c-addf-2923d3dd1c4b")
+	)
+	(fp_text user "MS209-10F + MS209-10C, 20.9 x 15.3 x 1.9, <= 1.5 mm parts inside"
+		(at 0 -5.5 0)
+		(layer "F.Fab")
+		(uuid "969aa5c2-e259-42fd-9614-3a60ee466f6f")
+		(effects
+			(font
+				(size 0.6 0.6)
+				(thickness 0.09)
+			)
+		)
+	)
+	(fp_rect
+		(start -11.35 -8.55)
+		(end 11.35 8.55)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "4adb54ba-b6a7-4015-8922-8db6d5d1c471")
+	)
+	(fp_rect
+		(start -9.35 -6.55)
+		(end 9.35 6.55)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "aac69ede-390c-4d9a-a01f-49274bc00d63")
+	)
+	(embedded_fonts no)
+)

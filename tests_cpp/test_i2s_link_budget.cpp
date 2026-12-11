@@ -22,6 +22,7 @@
 
 #include "RocketComputerTypes.h"
 #include "config.h"          // flight_computer/main/config.h
+#include "gnss_log_drain_policy.h"   // #1801: the GNSS log frames a pass takes
 
 namespace {
 
@@ -138,6 +139,19 @@ std::vector<Flight> sdrFlights()
     return v;
 }
 
+// The PX1105R / PX100 under each GNSS log setting, at the IMU limit it gives:
+// 3840 Hz detailed, the board's own (7680 on the Beetle V2 and the V10) reduced
+// (user 2026-11-30).
+std::vector<Flight> px1105rFlights()
+{
+    std::vector<Flight> v;
+    for (uint8_t log : {GNSS_LOG_DETAILED, GNSS_LOG_REDUCED})
+        v.push_back({log == GNSS_LOG_DETAILED ? "PX1105R / PX100, detailed GNSS log" : "PX1105R / PX100, reduced GNSS log",
+                     GNSS_TYPE_PX1105R, (double)imuRateMaxForGnss(config::IMU_RATE_MAX_HZ, GNSS_TYPE_PX1105R, log),
+                     (double)config::GNSS_UPDATE_RATE, log});
+    return v;
+}
+
 std::vector<Flight> flights()
 {
     const double board = (double)config::IMU_RATE_MAX_HZ;
@@ -150,19 +164,16 @@ std::vector<Flight> flights()
     for (Flight& f : v) f.gnss_hz = 10.0;
     return v;
 #elif defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
-    // The PX1105R image (the Tinker-Beetle V2's PX100) under each GNSS log
-    // setting, at the IMU limit it gives: 3840 Hz detailed, the board's own
-    // (7680 on the Beetle) reduced (user 2026-11-30).
-    std::vector<Flight> v;
-    for (uint8_t log : {GNSS_LOG_DETAILED, GNSS_LOG_REDUCED})
-        v.push_back({log == GNSS_LOG_DETAILED ? "PX1105R / PX100, detailed GNSS log" : "PX1105R / PX100, reduced GNSS log",
-                     GNSS_TYPE_PX1105R, (double)imuRateMaxForGnss(config::IMU_RATE_MAX_HZ, GNSS_TYPE_PX1105R, log),
-                     (double)config::GNSS_UPDATE_RATE, log});
-    return v;
+    // The PX1105R image (the Tinker-Beetle V2's PX100)
+    return px1105rFlights();
 #elif defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
     std::vector<Flight> v = {{"u-blox", GNSS_TYPE_UBLOX, board, (double)config::GNSS_UPDATE_RATE, GNSS_LOG_DETAILED}};
     for (const Flight& f : mosaicFlights((double)config::GNSS_MOSAIC_UPDATE_RATE)) v.push_back(f);
     for (const Flight& f : sdrFlights()) v.push_back(f);
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+    // the one image also finds a PX1105R carrier on J1 (gnss_detect.h)
+    for (const Flight& f : px1105rFlights()) v.push_back(f);
+#endif
     return v;
 #else
     return {{"u-blox", GNSS_TYPE_UBLOX, board, (double)config::GNSS_UPDATE_RATE, GNSS_LOG_DETAILED}};
@@ -271,6 +282,10 @@ double guidedCoastInflow(const Flight& f)
          + gnssRtcmInflow(f)
          + (f.gnss == GNSS_TYPE_SDR ? gnssSdrAidInflow() : 0.0)
          + rawGnssShadowInflow()
+         // Staging / air start: the tilt forecast's flight record, 10 a
+         // second from launch to apogee on every flight (its phase-change
+         // records are a handful a flight).
+         + framed(sizeof(PyroAscentTraceData), 1000.0 / (double)PYRO_ASCENT_TRACE_MS)
          + 220.0;   // POWERData, ~15 Hz
 }
 
@@ -292,6 +307,146 @@ double imuLogged(double rate_hz)
 double logInflow(const Flight& f)
 {
     return guidedCoastInflow(f) - imuBatched(f.imu_hz) + imuLogged(f.imu_hz);
+}
+
+// ---------------------------------------------------------------- the queue (#1801)
+// Every record takes one entry of the FC's I2S queue (config::I2S_TX_QUEUE_LEN)
+// whatever its size, and enqueueI2STx drops one that finds it full (#1800
+// counts them). The rows above compare byte rates only, so a burst could fill
+// the queue with every average well inside. The burst the flight loop makes is
+// a GNSS driver's log ring drained at once: before #1801 it took 8 frames a
+// pass, each frame its records, at a few thousand passes a second, so a full
+// ring (at the boot, or behind a stall) was on the queue in a few ms. Now it
+// takes a frame only while fewer than GnssLogDrain::kMaxQueued records wait
+// (gnss_log_drain_policy.h), and the backlog waits in the ring.
+//
+// The model, FIFO: whatever is on the queue goes out at the link's rate, and
+// the steady streams' records queue behind it meanwhile. A burst of B records,
+// B_bytes on the link, peaks at max(B, m B_bytes / L), m the steady records a
+// second and L the link's rate. The steady IMU goes as a partial batch every
+// loop pass (a V9 bench drain held about one sample a pass, at ~3760 passes a
+// second: main.cpp), so its batches a second are the fewer of its rate and the
+// passes; the byte rows above keep the half-full batches, which add ~7 % of
+// the link at 3840 Hz when they are not.
+constexpr double kLoopPassesPerSec = 3760.0;   // the V9's flight loop (main.cpp); the S3's is slower
+constexpr double kSdrRingBytes = 32768.0;      // TR_GNSSReceiverSdr_Serial.h kRingBytes
+constexpr double kPx1105rRingBytes = 24576.0;  // TR_GNSSReceiverPX1105R_Serial.h kRingBytes
+constexpr double kMosaicRingBytes = 24576.0;   // TR_GNSSReceiverMosaic_Serial.h kRingBytes
+// (tests/unit/test_gnss_log_drain_wiring.py holds these to the drivers')
+
+struct FrameKind
+{
+    double hz;      // frames a second
+    double bytes;   // each
+};
+
+// The receiver's frames the log keeps, as the inflow above budgets them; the
+// sizes of the mosaic-G5's status blocks (100 B) and the PX1105R's subframes
+// and channel status (40 B) are this model's, the budget giving their bytes a
+// second only. With the REDUCED log the driver's ring still holds every frame
+// (the cut comes after the take), so a full ring's records here are too many
+// for it: the "without the throttle" figure only, which is not asserted.
+std::vector<FrameKind> gnssFrameMix(const Flight& f)
+{
+    if (f.gnss == GNSS_TYPE_MOSAIC)
+    {
+        const double sats = 45.0, signals = 130.0;
+        const double meas_hz = (f.gnss_log == GNSS_LOG_REDUCED) ? 1.0 : f.gnss_hz;
+        // the status blocks' 2.2 kB/s as 100 B blocks
+        return {{meas_hz, 20.0 + 20.0 * sats + 12.0 * (signals - sats)}, {meas_hz, 20.0 + 16.0 * signals},
+                {f.gnss_hz, 96.0}, {22.0, 100.0}};
+    }
+    if (f.gnss == GNSS_TYPE_SDR)
+    {
+        // each epoch's three MSM7 (the observables shared) and its 4001; the
+        // fix; the ephemerides
+        const double obs = 32.0;
+        return {{300.0, 22.0 + 6.0 + 15.0 * obs / 3.0}, {100.0, 78.0}, {10.0, 53.0}, {obs / 30.0, 70.0}};
+    }
+    if (f.gnss == GNSS_TYPE_PX1105R)
+    {
+        const double e5_hz = (f.gnss_log == GNSS_LOG_REDUCED) ? 1.0 : 20.0;
+        // the subframes' and channel status's 1.5 kB/s as 40 B frames
+        return {{e5_hz, 14.0 + 31.0 * 60.0 + 7.0}, {20.0, 81.0 + 7.0}, {1500.0 / 40.0, 40.0}};
+    }
+    return {};
+}
+
+double ringBytes(const Flight& f)
+{
+    return f.gnss == GNSS_TYPE_MOSAIC  ? kMosaicRingBytes
+         : f.gnss == GNSS_TYPE_SDR     ? kSdrRingBytes
+         : f.gnss == GNSS_TYPE_PX1105R ? kPx1105rRingBytes
+                                       : 0.0;
+}
+
+// An ESP-IDF no-split ring item: 8 B of header, then the 4 B time and the
+// frame, rounded up to 4 B
+double ringItemBytes(double frame) { return 8.0 + 4.0 * std::ceil((4.0 + frame) / 4.0); }
+double recordsOf(double frame) { return std::ceil(frame / (double)GNSS_RTCM_MAX_CHUNK); }
+
+struct Burst
+{
+    double records = 0.0;      // queue entries
+    double link_bytes = 0.0;   // what they take on the link, framed
+};
+
+// A full ring of the receiver's frames, handed to the queue at once (the
+// flight loop before #1801)
+Burst fullRing(const Flight& f)
+{
+    double ring_rate = 0.0, recs_rate = 0.0, link_rate = 0.0;
+    for (const FrameKind& k : gnssFrameMix(f))
+    {
+        ring_rate += k.hz * ringItemBytes(k.bytes);
+        recs_rate += k.hz * recordsOf(k.bytes);
+        link_rate += k.hz * gnssSbfBlock(k.bytes);
+    }
+    Burst b;
+    if (ring_rate <= 0.0)
+        return b;
+    const double held_s = ringBytes(f) / ring_rate;   // the seconds of frames a full ring holds
+    b.records = held_s * recs_rate;
+    b.link_bytes = held_s * link_rate;
+    return b;
+}
+
+// What the throttle lets on the queue at most: a frame taken with one record
+// short of kMaxQueued waiting, and its records, every one a full record
+Burst throttledBurst(const Flight& f)
+{
+    Burst b;
+    if (ringBytes(f) <= 0.0)
+        return b;
+    b.records = (double)(GnssLogDrain::kMaxQueued - 1) + recordsOf((double)GNSS_SBF_MAX_FRAME);
+    b.link_bytes = b.records * (double)(MAX_PAYLOAD + kFrameOverhead);
+    return b;
+}
+
+// The steady records a second of guidedCoastInflow's streams. KEEP IN STEP
+// with it: each framed() there is one record a time here.
+double guidedCoastRecords(const Flight& f)
+{
+    double recs = std::min(f.imu_hz, kLoopPassesPerSec)   // a partial IMU batch every pass
+                + (double)config::NON_SENSOR_UPDATE_RATE + (double)config::BMP585_UPDATE_RATE
+                + (double)config::GUIDANCE_TELEM_RATE_HZ + 10.0 + 100.0 + f.gnss_hz
+                + (double)config::FC_STATUS_RATE_HZ + 1.0
+                + 1000.0 / (double)PYRO_ASCENT_TRACE_MS   // the tilt forecast's record
+                + 15.0;   // POWERData
+    for (const FrameKind& k : gnssFrameMix(f))
+        recs += k.hz * recordsOf(k.bytes);
+    if (f.gnss == GNSS_TYPE_SDR)
+        recs += 10.0 + 5.0 + 4.0 + 0.1 + 1.0;   // the 4002 frames sent to the board, its clock line
+#if TR_RAW_GNSS_SHADOW
+    recs += 10.0 + 10.0 + 1.0 + 1.0;   // the raw filter's state, attitude, clock line and heading fit
+#endif
+    return recs;
+}
+
+// The most entries the queue holds after a burst (FIFO, above)
+double queuePeak(const Flight& f, const Burst& b)
+{
+    return std::max(b.records, guidedCoastRecords(f) * b.link_bytes / kLinkBytesPerSec);
 }
 
 }  // namespace
@@ -581,4 +736,67 @@ TEST(I2SLinkBudget, TheFcRunsTheSharedLinkRate) {
     // FC spells the number out (its config.h is included without the shared
     // header). main.cpp static_asserts the pair; pinned here too, per board.
     EXPECT_EQ(config::I2S_SAMPLE_RATE, I2S_LINK_SAMPLE_RATE_HZ);
+}
+
+// #1801: the queue's depth, not only the link's rate. With the drain taking a
+// GNSS frame only while the queue is shallow, a burst from a full driver ring
+// stays inside the queue with a tenth to spare, the steady streams queued
+// behind it. Without it (the 8 frames a pass alone) the GNSS board's ring came
+// to about 520 entries on the V10 board, past the queue's 512.
+TEST(I2SQueueDepth, AFullDriverRingFitsTheQueue) {
+    const double cap = 0.9 * (double)config::I2S_TX_QUEUE_LEN;
+    for (const Flight& f : flights())
+    {
+        const double before = queuePeak(f, fullRing(f));
+        const double now = queuePeak(f, throttledBurst(f));
+        std::printf("[queue] %-40s ring %5.0f B: peak %4.0f of %u with the drain throttled (%3.0f %%), %4.0f without "
+                    "(%3.0f %%); %.0f records/s steady\n",
+                    f.receiver, ringBytes(f), now, (unsigned)config::I2S_TX_QUEUE_LEN,
+                    100.0 * now / config::I2S_TX_QUEUE_LEN, before, 100.0 * before / config::I2S_TX_QUEUE_LEN,
+                    guidedCoastRecords(f));
+        EXPECT_LT(now, cap) << f.receiver;
+    }
+}
+
+// The throttle's bound is the queue's, whatever the receiver: a frame is taken
+// only with room for its records and the steady ones behind them
+TEST(I2SQueueDepth, TheThrottleLeavesTheQueueRoom) {
+    EXPECT_GT(GnssLogDrain::kMaxQueued, recordsOf((double)GNSS_SBF_MAX_FRAME));   // a whole frame can go
+    EXPECT_LT((double)GnssLogDrain::kMaxQueued + recordsOf((double)GNSS_SBF_MAX_FRAME),
+              0.25 * (double)config::I2S_TX_QUEUE_LEN);
+    EXPECT_TRUE(GnssLogDrain::mayTake(0));
+    EXPECT_TRUE(GnssLogDrain::mayTake(GnssLogDrain::kMaxQueued - 1));
+    EXPECT_FALSE(GnssLogDrain::mayTake(GnssLogDrain::kMaxQueued));
+    EXPECT_EQ(GnssLogDrain::kFramesPerPass, 8);
+}
+
+// The model's own arithmetic, on a ring that holds exactly two frames
+TEST(I2SQueueDepth, ARingItemIsItsHeaderTimeAndFrameRoundedUp) {
+    EXPECT_EQ(ringItemBytes(88.0), 8.0 + 92.0);
+    EXPECT_EQ(ringItemBytes(89.0), 8.0 + 96.0);
+    EXPECT_EQ(recordsOf((double)GNSS_RTCM_MAX_CHUNK), 1.0);
+    EXPECT_EQ(recordsOf((double)GNSS_RTCM_MAX_CHUNK + 1.0), 2.0);
+}
+
+// #1801: where this image flies the PX1105R, the IMU limit its log sets:
+// 3840 Hz with the detailed log on a board that flies faster, the board's own
+// with the reduced log (imuRateMaxForGnss)
+TEST(I2SLinkBudget, ThePx1105rFliesUnderTheImuLimitItsLogSets) {
+    int seen = 0;
+    for (const Flight& f : flights())
+    {
+        if (f.gnss != GNSS_TYPE_PX1105R)
+            continue;
+        seen++;
+        const double board = (double)config::IMU_RATE_MAX_HZ;
+        if (f.gnss_log == GNSS_LOG_DETAILED)
+            EXPECT_EQ(f.imu_hz, std::min(board, 3840.0)) << f.receiver;
+        else
+            EXPECT_EQ(f.imu_hz, board) << f.receiver;
+    }
+#if (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R) || (defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW)
+    EXPECT_EQ(seen, 2);   // both log settings budgeted where the image flies it
+#else
+    EXPECT_EQ(seen, 0);
+#endif
 }

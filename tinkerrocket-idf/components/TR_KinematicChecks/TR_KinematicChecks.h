@@ -13,6 +13,15 @@ public:
     // Reset all state (for sim restart without reboot)
     void reset();
 
+    // #1730: a launch detector is part way through its run (the accel count
+    // above 2 g, or the baro-only climb count) and launch has not latched.
+    // The FC holds its Out Computer poll while this is true, so no app
+    // command stalls the pass that would confirm launch.
+    bool launchCounting() const
+    {
+        return !launch_flag && (launch_count > 0 || launch_count_baro > 0);
+    }
+
     // The apogee vote by sensor (owner's design, 2026-11-19).  The vote
     // counts sensors, not filters: the navigation filter's velocity carries
     // GNSS and the barometer, so beside the GPS and barometer voters it is the

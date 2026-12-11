@@ -39,9 +39,10 @@
 // and without one it starts cold. So before entering rescue mode the FC asks
 // the OC, the same way the normal boot does, and boots normally whenever the
 // OC hands back a flight or does not answer at all (a silent OC cannot relay an
-// update anyway). Rescue mode is entered only when the OC is demonstrably alive
-// and has no flight to hand back, which is the one case in which the normal
-// boot would also have started cold.
+// update anyway), and whenever it answers a status query but never gives the
+// flight ask a definitive answer (#1726). Rescue mode is entered only when the
+// OC is demonstrably alive and says it has no flight to hand back, which is the
+// one case in which the normal boot would also have started cold.
 //
 // The record lives in RTC memory, which survives every reset except a power-on.
 // A power-on, brownout, reset pin or USB reset is a person or the supply
@@ -159,11 +160,19 @@ struct OcCheck
 {
     bool answered;          // the OC answered a status query this boot
     bool flight_to_resume;  // it served a valid, non-sim, in-flight snapshot
+    bool said_no_flight;    // it answered the snapshot ask with a definitive
+                            // "no flight": a sim frame, a LANDED clear, or none held
 };
 
+// #1726: an answered status query is not an answer to the flight ask. When
+// every snapshot read fails or comes back torn, the OC has said nothing about a
+// flight, and it may be holding one: rescue mode then would run no state
+// machine and no pyro for the rest of it. Only a definitive "no flight" -- the
+// one case in which the normal boot also starts cold -- lets rescue mode in.
 inline bool mayEnterRescue(const BootDecision& d, const OcCheck& oc)
 {
-    return d.mode == BootMode::RescueCandidate && oc.answered && !oc.flight_to_resume;
+    return d.mode == BootMode::RescueCandidate && oc.answered && oc.said_no_flight &&
+           !oc.flight_to_resume;
 }
 
 // A candidate the OC turned down boots normally, and is counted like any

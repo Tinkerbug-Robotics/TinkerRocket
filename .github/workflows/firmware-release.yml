@@ -161,6 +161,12 @@ jobs:
       # file — and image_info.py refuses anything that is not an ESP-IDF image
       # at all, so an empty or truncated artifact fails the release here rather
       # than reaching a phone.
+      #
+      # --bundles adds the rocket pairs (tinkerrocket-idf/tools/bundles.json):
+      # each rocket board's out computer and flight computer images, which
+      # the apps update together (docs/plans/rocket-firmware-bundle.md).
+      # image_info.py refuses a release holding an out computer image without
+      # its flight computer image, or a pair built from two commits.
       - name: Build the manifest
         shell: bash
         run: |
@@ -170,7 +176,8 @@ jobs:
             [ -n "$TAG" ] || TAG="fw-v0.0.0-dryrun"
           fi
           ls -l artifacts
-          python3 tinkerrocket-idf/tools/image_info.py --manifest "$TAG" artifacts/*.bin \
+          python3 tinkerrocket-idf/tools/image_info.py --manifest "$TAG" \
+            --bundles tinkerrocket-idf/tools/bundles.json artifacts/*.bin \
             > artifacts/manifest.json
           cat artifacts/manifest.json
           # Every configuration in the matrix must be present. A partial
@@ -179,6 +186,12 @@ jobs:
           COUNT=$(python3 -c "import json,sys; print(len(json.load(open('artifacts/manifest.json'))['images']))")
           if [ "$COUNT" -ne 4 ]; then
             echo "manifest has $COUNT images, expected 4 — refusing to publish" >&2
+            exit 1
+          fi
+          # One rocket pair per rocket board in the matrix: the Tinker-Mantis V9.
+          BUNDLES=$(python3 -c "import json,sys; print(len(json.load(open('artifacts/manifest.json')).get('bundles', [])))")
+          if [ "$BUNDLES" -ne 1 ]; then
+            echo "manifest has $BUNDLES rocket pairs, expected 1 — refusing to publish" >&2
             exit 1
           fi
 
@@ -208,6 +221,7 @@ jobs:
               '|---|---|' \
               '| Tinker-Mantis V9 | `tinker-mantis-flight_computer-V9.bin`, `tinker-mantis-out_computer-V9.bin` |' \
               '| Tinker-Mantis V10 | not released yet: build from source with `-DTR_BOARD_V10=1` (a V9 image cannot arm a V10) |' \
+              '| Tinker-Mantis V11 | not released yet: out computer from source with `-DTR_BOARD_V10=1 -DTR_MANTIS_V11=1`, flight computer the V10 build (a V10 out computer image does not boot on a V11) |' \
               '| Tinker-Beetle V2 | not released yet: build from source with `-DTR_BOARD_M2=1` |' \
               '| Tinker-Base | `tinker-base-base_station-V3.bin` |' \
               '| LoRa daughterboard | `lora-daughterboard-radio_board.bin` |' \

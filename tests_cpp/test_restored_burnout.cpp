@@ -1,8 +1,8 @@
 // #1776: burnout on a flight restored from a snapshot that has none
 // (RestoredBurnout.h).
 //
-// The OC serves the flight token's frame, copied at the PRELAUNCH -> INFLIGHT
-// edge, when it boots from a power loss with no RAM cache and no NAND frame
+// The OC serves the flight token's frame, copied at the launch edge (#1714:
+// every launch, not only one from PRELAUNCH), when it boots from a power loss with no RAM cache and no NAND frame
 // (#1717). The FC restores from it with launch set and burnout and apogee
 // unset. The apogee vote, and with a healthy IMU the barometer backstop, wait
 // for burnout; the live detector latches on 50 ms of negative axial specific

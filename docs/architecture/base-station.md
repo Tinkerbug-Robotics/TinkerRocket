@@ -1,7 +1,7 @@
 # Base Station
 
 The Base Station is the ground half of the link. It sits on the field with an antenna,
-listens for LoRa telemetry from up to four rockets at once, logs every packet to a CSV
+listens for LoRa telemetry from up to three rockets at once, logs every packet to a CSV
 on flash, relays what it hears to your phone over Bluetooth, and sends commands back up
 to the rocket. It is the only board in the system that is not on the vehicle, and the
 only one you can walk over to and pick up mid-flight.
@@ -36,7 +36,7 @@ entirely** so it can be tested without hardware.
 | **Source** | [`projects/base_station/main/main.cpp`](../../tinkerrocket-idf/projects/base_station/main/main.cpp) (~5,200 lines) + seven policy headers |
 | **Navigation** | [section map](generated/base-station-map.md) — 22 sections, 6 inside `loop_bs` |
 | **Execution** | one task, `bs_loop`, priority 5, 8 KB stack, core 1 |
-| **Listens** | LoRa 915 MHz, up to 4 rockets tracked simultaneously |
+| **Listens** | LoRa 915 MHz, up to 3 rockets tracked simultaneously, one per transmit slot |
 | **Stores** | CSV per flight — on SPIFFS (9.94 MB of the 16 MB boot NOR) on the current board; the earlier boards mount an external NAND as FAT |
 | **Talks to your phone** | BLE GATT, 20 commands |
 | **Board** | **Tinker-Base** — built as `TR_BS_BOARD=4`, not yet run on hardware. The full base station it forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
@@ -110,8 +110,13 @@ decodes before they are counted as proof of life.
 
 ## The tracker
 
-Up to **four rockets** are tracked at once, each slot holding last-known telemetry,
-RSSI/SNR, position, and unit name. One rocket is *focused*: the app's dashboard shows it,
+Up to **three rockets** are tracked at once, one per transmit slot, each slot holding
+last-known telemetry, RSSI/SNR, position, and unit name. A fourth live rocket is turned away
+whole (no CSV row, no BLE forward, no focus) and counted in `lora_tracker_full_drops`; it
+takes a slot only once a followed rocket has been silent for `TRACKER_REPLACE_QUIET_MS`
+(1 min) and is not in flight (`bs_log_policy::replaceableIndex`). A full tracker used to
+evict its oldest entry, so one rocket too many made the followed rockets evict each other
+at packet rate. One rocket is *focused*: the app's dashboard shows it,
 and the focus is sticky rather than following whichever packet arrived last.
 
 Logging is decoupled from focus. You can watch one rocket while recording another, which
@@ -127,7 +132,12 @@ mechanisms, each catching a different failure:
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.
-  Both are suppressed while the **flight frequency lock** holds — see below.
+  Both are suppressed while the **flight frequency lock** holds — see below. In Fixed
+  Channel only Phase A runs, and only while the session channel is not the rendezvous
+  preset (a channel picked after a scan): that is where a rocket that restarted, or was
+  switched on later, comes up (`bsSilenceRecoveryAllowed` in the shared header). On the
+  rendezvous preset itself recovery stays off, as it always has. A noise scan pauses
+  recovery until it ends.
 - **Transactional reconfigure** — changing frequency is a two-sided commit. The Base
   Station does not simply retune and hope; it confirms the rocket followed, and rolls
   back to the old frequency if not.
@@ -191,8 +201,10 @@ between the cell's + terminal and VCC, so it reads the cell's net current: charg
 the BQ21040 one way, the base station's draw the other. `bs_cell_current.h` turns its
 registers into the cell's own voltage (bus + shunt drop) and a current in the base
 station's convention, **positive when charging**, the same as the gauges'. The SoC is
-still the voltage curve's. If the INA230 does not answer, or has not finished its first
-2.25 s averaging window, the divider supplies the voltage and the current is NaN.
+still the voltage curve's. Its cell divider (R44, R46, C30) came off on 2026-12-02, so the
+INA230 is the only source: if it does not answer, or has not finished its first 2.25 s
+averaging window, the voltage, SoC and current are NaN. A board with a divider still
+falls back to it (`BATT_VSENSE_GPIO >= 0`).
 
 The superseded boards (flags 1, 2) carry a gauge — MAX17205G, BQ27Z746 or MAX17303, probed
 at runtime — and `maintainBatteryFets()` keeps the BQ27Z746's protection FETs enabled: it
@@ -214,7 +226,17 @@ matter what either side has stored (#136). Commits still write through to NVS du
 session for BLE readback — but those values **do not drive boot configuration**. If you
 are wondering why your saved frequency did not survive a reboot: it was not supposed to.
 The one exception since #150 is `hopdis` (fixed vs. hopping), which is user-selected and
-does honour NVS.
+does honour NVS. Its default is hopping since 2026-12-10 (Fixed Channel before); a board
+stored on Fixed Channel moves to hopping once, keyed by `hopdef`
+(`LORA_HOP_DEFAULT_VERSION`), and a Fixed choice made after that sticks. That move is not
+a schema bump, so the channel set and the "LoRa off" mute survive it. A region without hop
+bands stays on a fixed channel whatever `hopdis` says, and the readbacks (`lhd` and the
+region-limit keys) report the link mode in force, so such a board reads as Fixed Channel.
+So a channel picked after a scan lasts until either end restarts: a rocket that restarts
+alone is found on rendezvous by silence recovery and moved back to
+the session channel; a Base Station that restarts alone stays on rendezvous, and the
+rocket, hearing it there on a rendezvous visit, stays too (see the out computer's
+rendezvous section).
 
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and on
 purpose. Wiping identity is what caused the #133-era regression: the Base Station came

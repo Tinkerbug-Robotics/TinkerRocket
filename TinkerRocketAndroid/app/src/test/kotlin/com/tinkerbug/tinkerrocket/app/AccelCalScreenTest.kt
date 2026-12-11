@@ -500,7 +500,7 @@ class AccelCalScreenTest {
         // The stored rows: no alignment yet, and the pad calibration's bias.
         compose.onNodeWithText("No high-g alignment stored").assertExists()
         compose.onNodeWithText("High-g bias: X +91.8 mg, Y -142.8 mg, Z +61.2 mg").assertExists()
-        compose.onNodeWithText("Measured by the pad calibration").assertExists()
+        compose.onNodeWithText("Measured by the gyro calibration").assertExists()
         compose.onNodeWithText("Clear the Stored Offset…").assertIsEnabled()
 
         repeat(6) { tap("Measure This Face") }
@@ -516,7 +516,7 @@ class AccelCalScreenTest {
         compose.onNodeWithText("Passed: saved with the offset").assertExists()
         compose.onNodeWithText(
             "Aligns the high-g to the low-g so readings match at the switch to high-g near 16 g; ± is " +
-                "one standard deviation. Pad calibration keeps the alignment and remeasures the high-g offset.",
+                "one standard deviation. Gyro calibration keeps the alignment and re-measures the high-g offset.",
         ).assertExists()
 
         // The sixth face saved both, with no tap on Save.
@@ -559,7 +559,7 @@ class AccelCalScreenTest {
         compose.onNodeWithText("Clear the stored calibration?").assertExists()
         compose.onNodeWithText(
             "The flight computer goes back to the raw low-g reading and drops the high-g alignment. " +
-                "The high-g bias stays until the next pad calibration.",
+                "The high-g bias stays until the next gyro calibration.",
         ).assertExists()
         assertEquals("nothing is sent before the confirmation", listOf(77), fc.accelCommands)
         compose.onNodeWithText("Clear Calibration").performClick()

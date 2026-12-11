@@ -183,7 +183,16 @@ commands snapshot their config payload at enqueue time (so a later push cannot c
 an in-flight one), a repeated command id replaces the queued payload in place rather
 than flooding the queue (self-applying settings sliders stay bounded), and pyro test
 commands jump to the front so a manual test keeps its immediacy instead of waiting
-behind a profile sync. One idle poll is served between commands so the FC's dedup
+behind a profile sync. The two halves of an on/off setting (roll control, the gain
+schedule, guidance and the camera) count as one command there (#1708): a tap takes the
+queued tap of that setting out, whichever half it was, and goes to the tail, so the FC
+gets the last choice after everything queued before it (a guidance config carries an
+enable byte too). Keyed on the id alone, the 11-18 review's host model of this queue
+showed taps off, on, off with the rail off leaving the FC on, saved to its NVS, while
+the readback said off (not run on a board). The start and stop of a sequence (the sim,
+the ground test, a servo test) stay apart, and a camera start is refused while a
+power-off or OTA reboot waits for the camera to close its file, or it would replace
+their stop. One idle poll is served between commands so the FC's dedup
 filter sees a reset edge between back-to-back identical ids. A fourth quirk is from
 #1116: the two commands that end an FC OTA image session (finish, abort) have two slots
 held in reserve, because they are the FC's only way out of its flipped, slave-RX image
@@ -195,7 +204,11 @@ works by design — the whole sync drains in order once the FC boots.
 
 Two configs are checked here before they are queued, so a bad one never reaches the
 FC's NVS: the roll profile (#1115, `RollProfileGate.h`) and the pyro channel config
-(#1775, `PyroConfigGate.h`, command 34). A pyro config with an enabled channel that
+(#1775, `PyroConfigGate.h`, command 34). So is the roll PID config (#1727,
+`PidConfigGate.h`, command 13): one the FC would refuse is neither relayed nor cached,
+the app is sent the readback again, and a stored cache the FC would refuse is not
+loaded at boot. The cache starts from the FC's compiled gains, which the FC flies with
+none stored. A pyro config with an enabled channel that
 cannot fire when needed is refused whole. Neither the OC's cache nor its NVS takes it,
 and the pyro readback is re-sent, so the app's tiles show what the rocket holds. The FC
 checks it again on its own apply path (see the flight computer doc's Pyro section).
@@ -210,6 +223,23 @@ report a new session; a config keeps its place. The FC refuses such a command
 independently: a one-shot is executed only on a 0 → cmd edge observed since its own
 boot, and the idle poll between commands guarantees every command issued to a live
 session has one.
+
+The config readback's roll control and gain schedule ("sen", "gs") are the FC's own once
+nothing the OC sent for them is still on its way (#1708), and "sensrc" / "gssrc" say
+which copy it is ("fc" or "oc"). They used to be the OC's copy of the last command 14 /
+22 it relayed, so an FC that never got one, or applied a different one, read as the
+operator's choice, and both apps took it into the rocket's profile on connect. The FC's
+config report now ends with a byte carrying both as it flies them; it is still version
+6, told apart by its length (214 bytes), so an OC from before it, which reads the first
+213, still takes the rest of the report from an FC flashed on its own. A command the OC
+sends for either is settled once none for that setting is queued, being served, or
+still on its way to the FC (it reads each response one poll late), and a report
+arrives: confirmed if the report holds its value, given up if not (the FC refused it,
+as a board with no servo pins does, never got it, or a later command undid it). Until
+then, and with the rail off or no report carrying the byte, the OC's copy answers
+(`roll_readback_policy.h`, after the antenna offset's rule). The apps take only "fc" into
+the profile. Nothing is sent back to an FC that has lost its setting: its default is
+what it will fly, and the readback shows it, with a log line naming the difference.
 
 ## The flight log
 
@@ -245,7 +275,9 @@ that was itself a sim flight (since #1766 a flown-out sim's held `LANDED` carrie
 until its Stop). The
 FC leaving `LANDED` on its own is not enough: its `post_flight_lockout` is plain RAM, so
 an FC-only reset walks it back to `PRELAUNCH` with the OC still up, and the OC holds the
-lockout through that (#1235).
+lockout through that (#1235). `LANDED` itself counts only once ten frames in a row say it
+(#1729): one pad frame that a link error the CRC missed turned into `LANDED` would otherwise
+latch the lockout, and the launch that followed would go unlogged.
 
 **A request to end the log ends only a flight that logged (#1782).** The `PRELAUNCH`
 pre-create opens the next flight's session and erases its pre-allocation, but nothing is
@@ -337,6 +369,25 @@ neither staged nor running (`sim_token_retire_policy.h`). An FC reset during a s
 for that `READY`; a bench build that restores the sim flies on with its token. A real
 flight's token is left as it was.
 
+**Every launch writes the flight token, not only one from `PRELAUNCH` (#1714).** W2, the
+write that sets the #1176 token `INFLIGHT`, used to run on the FC's `PRELAUNCH` ->
+`INFLIGHT` edge alone. The FC also launches from `READY` (#382: fewer than 4 satellites, or
+the OC not ready), from `INITIALIZATION` (a barometer dead at power-up) and from
+`MAG_CALIBRATION`. After those the token still read `ARMED` or none, so an OC reset that
+read as a power-on (the S3 reports a chip brownout as one) found nothing to restore, and
+the OC booted idle for the rest of the flight: no log, no telemetry, and on a board with an
+arm-consent pin no consent for an FC flying on under its own hold. The write sets the
+restore count to zero, so a restored flight, which also reaches `INFLIGHT` without
+`PRELAUNCH`, must not get it. Now `PRELAUNCH`, `READY` and `MAG_CALIBRATION` -> `INFLIGHT`
+always write, since a restored FC never reports those first. `INITIALIZATION` ->
+`INFLIGHT`, which is also how a restore looks (and the first `INFLIGHT` frame after the
+OC's own reset), writes only over a token that is not `INFLIGHT` already: the flush task
+reads it first (`token_launch_edge_policy.h`). On a boot the token itself powered it writes
+nothing, because the split-brain guard may have retired that token before a slow FC came
+back `INFLIGHT`, and a fresh one would refill the budget. A launch that skipped `PRELAUNCH` had no
+#1659 page turn, so its write can still pay a sector erase. An OC reset between the launch
+and the write, tens of milliseconds, still finds no `INFLIGHT` token.
+
 **A NAND that fails to mount at power-on is retried, on the ground only (#1228).**
 `initPeripherals()` brings the radio and the FC link up around a dead logger (#1132),
 so the storage row goes red instead of the whole downlink going dark — and the loop
@@ -364,7 +415,10 @@ case where the two ends disagree about what channel they are on:
 - **Rendezvous** (#71): after 15 s of silence the rocket starts hopping briefly to a
   factory rendezvous channel on a duty cycle (10 s on, 20 s back), giving the base
   station's scan a guaranteed meeting point even when the saved frequencies differ by
-  more than the scan range. Suppressed in flight.
+  more than the scan range. Suppressed in flight. An uplink heard during a visit, other
+  than a cmd 10, means the base station itself is on rendezvous (it restarted, and every
+  power-on starts there), so the rocket makes rendezvous its session channel instead of
+  going back (`rocketAdoptRendezvousOnUplink`); a cmd 10 still names its own channel.
 - **Hop fallback** (#40/#41): the equivalent for the frequency-hopping mode.
 
 **"LoRa off" mutes the transmitter, not the radio.** A per-rocket setting (BLE
@@ -385,6 +439,14 @@ flight is usually an SNR dip, and leaving the operating frequency mid-flight to 
 would be much worse. The transition rule itself is a pure function
 (`computeFreqLockForFlight`) shared with the base station so both ends follow identical,
 unit-tested rules.
+
+**A restore boot comes back on the session channel (#1147, #1718).** Every boot starts
+on the factory rendezvous preset, except a boot that resumes a flight: the #825 rail
+restore (an OC panic, watchdog or software reset with the FC rail on) or the #1176
+flight token. That boot resumes the channel the base station last set with cmd 10, kept
+in RTC memory (`lora_session_rtc`), because the lock re-latches on the first `INFLIGHT`
+frame and then refuses the cmd 10 that would move the rocket back. A normal boot wipes
+the record, so a restore only ever resumes a channel set since the last normal boot.
 
 ### BLE
 
@@ -448,6 +510,20 @@ command handler: NAND, the log ring, LoRa, I2C, I2S, plus log recovery. There is
 and no BLE responsiveness while it runs. That latency is the reason the app shows a
 spinner rather than appearing to hang.
 
+**A restore boot hears the FC before it starts the radio (#1715).** After an OC reset in
+flight, arm consent (`OC_ARM_EN`, in series with the FC's arm) stays low until `loop_oc` has
+parsed an `INFLIGHT` frame, and a charge the FC fires before then is spent into an open arm
+stage. The LoRa modem's probe alone held `loop_oc` for up to 2.5 s of that. So on a restore
+boot `initPeripherals()` starts the I2S parser without the radio, and `loop_oc` brings the
+radio up once the FC has been heard (or after 3 s), servicing consent first
+(`restore_radio_defer_policy.h`). A restore boot also skips setup's 500 ms boot delay and the
+32 kHz crystal retry, which can hold setup for up to 2 s on the warm reset where #541 saw the
+crystal fail. Only a cold boot enters light sleep, the one thing the crystal is for. Consent
+still waits for the FC's own word. The boot log's "#1715: restore boot -- FC heard at N ms"
+line is where a bench restore reads the window that is left: the chip's boot, the BLE start,
+and the NAND logger's bring-up ahead of the I2S parser. Until that first frame, a restore boot also refuses the BLE power-off and the
+self-OTA (#1723): the OC knows a flight may be in progress before it knows the phase.
+
 **A download with the rail off used to leave the link fast.** The slow-parameter
 request only fires on the connect edge, so an idle-time download would switch to the
 fast link and stay there — 7 mA instead of 1 mA until the app disconnected. The fix
@@ -468,6 +544,16 @@ and offered the apps 8k IMU rates the FC flies at 3840 Hz. Every image now has e
 receiver's name and limit, and `test_imu_rate_board_parity` builds that header once as the
 FC does and once as the OC does, for each board, and compares the two. If you add a
 receiver, give it a name and a limit there for every build, not behind a driver define.
+
+**`fc_identity` says whether each image has confirmed itself.** `"oc_ok"` is this
+image's own state: 0 from a PENDING_VERIFY boot until `maybeMarkOtaValid` succeeds.
+`"fc_ok"` relays the fourth field of the FC's identity push (`decodeOtaState`), and is
+absent when the FC does not send one. When the FC reports ready_to_boot for a relayed
+image, the OC sets `"fc_ok"` back to 0 before the new image has said anything. A
+same-build flash is verified before the FC restarts (#1337), and without that reset the
+old image's 1 would be the app's latest word. The apps wait for each new image's 1
+after an update (docs/plans/rocket-firmware-bundle.md, Phase 3). The message is re-sent
+whenever either changes.
 
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and
 deliberately behave differently. Wiping identity is what caused the #133-era regression

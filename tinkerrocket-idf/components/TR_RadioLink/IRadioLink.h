@@ -49,7 +49,19 @@ public:
     virtual bool hopToFrequencyMHz(float freq_mhz) = 0;
 
     virtual float currentFrequencyMHz() const = 0;
+    // Listen before talk for the LoRa region (0 = off).  A backend that cannot
+    // listen first returns false, and the caller keeps that region's
+    // transmitter off rather than transmit without it.
+    virtual bool setListenBeforeTalk(int8_t threshold_dbm, uint8_t sense_ms)
+    {
+        return threshold_dbm == 0;
+    }
     virtual uint8_t currentSpreadingFactor() const = 0;
+    // The transmit power the last successful begin() or reconfigure() ASKED
+    // for. A backend may run the radio lower (the UART modem caps a request at
+    // its board's maximum); callers compare their own target with this, so a
+    // capped request does not look like a change still owed. Answers locally.
+    virtual int8_t requestedTxPowerDbm() const = 0;
     virtual bool isInRxMode() const = 0;
 
     // Direct-backend housekeeping (missed-IRQ poll, stuck-TX watchdog).

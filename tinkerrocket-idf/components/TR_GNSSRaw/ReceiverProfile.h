@@ -592,12 +592,15 @@ inline GnssReceiverProfile px1105rProfile()
     p.rr_lag_s = 0.025;             // rig flights: its Doppler is its carrier's change over the 50 ms before
                                     //   the tag, whole hertz (residual 0.047 m/s median = the step's at 25 ms,
                                     //   0.08 at 0 and 50 ms)
-    p.epoch_latency_s = 0.0;        // UNCALIBRATED: no 1PPS reaches the FC on this carrier (J3 pin 5 is the
-                                    //   receiver's RXD2), so the epochs are placed by when their 0xE5's
-                                    //   first byte arrived (#1771: not its last, whose wire time moves with
-                                    //   the signal count), late by the receiver's own delay from the epoch
-                                    //   to the start of that frame (a scope on the PPS LED, D1, against the
-                                    //   UART measures it)
+    p.epoch_latency_s = 0.0;        // Kept 0. The epochs are placed by when their 0xE5's first byte arrived
+                                    //   (#1771: not its last, whose wire time moves with the signal count).
+                                    //   On the Beetle V2 the PX100's 1PPS (GPIO47) measures the receiver's
+                                    //   own delay to that frame and the driver's line takes it off
+                                    //   (Px1105rPps.h): a delay here would be taken off twice. On the V9's
+                                    //   and V10's carrier no 1PPS reaches the FC (J3 pin 5 is the
+                                    //   receiver's RXD2), and the epochs stay late by that delay,
+                                    //   unmeasured (a scope on the PPS LED, D1, against the UART measures
+                                    //   it, or a Beetle V2's log: its GNSS_CLOCK_MSG latency_s)
     p.raw_epoch_period_s = 0.05;    // 09-26 static: every 0xE5 50 ms after the last (period field 50 ms)
 
     // the code: this receiver's own C/N0 fit (09-26 static; the LC86G's

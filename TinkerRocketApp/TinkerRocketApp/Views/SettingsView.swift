@@ -52,6 +52,9 @@ private struct SettingsContent: View {
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var fleet: BLEFleet
     @Environment(\.dismiss) var dismiss
+    /// Whole-rocket updates started on this phone: an unfinished one locks
+    /// the flight computer's settings (SettingsAccess.firmwareUpdating).
+    @ObservedObject private var rocketUpdates = RocketUpdateStore.shared
 
     /// Editing a board's settings in a rocket without that board connected
     /// there: device-state sections hide, and edits queue.
@@ -77,7 +80,7 @@ private struct SettingsContent: View {
     // dashboard (front screen); this is read here only to show/edit the pyro
     // "altitude on descent" field in the chosen unit.  Display-layer only —
     // logs, exports, and the wire protocol stay SI.
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .metric
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     // Editable string fields — parsed on focus loss, not per keystroke.
     @State private var sBias1 = ""
@@ -119,6 +122,20 @@ private struct SettingsContent: View {
 
     // Pyro trigger values edited as strings (seconds or meters by mode).
     @State private var sPyroValue: [String] = ["", "", "", ""]
+    // Each channel's max tilt when it fires, whole degrees (shown for an
+    // ascent mode).
+    @State private var sPyroTilt: [String] = ["", "", "", ""]
+    // Each channel's max tilt since launch, whole degrees (shown for an
+    // ascent mode).
+    @State private var sPyroTiltEver: [String] = ["", "", "", ""]
+    // Each channel's min height above the pad and min climb rate, whole
+    // units of the display unit (shown for an ascent mode).
+    @State private var sPyroMinHeight: [String] = ["", "", "", ""]
+    @State private var sPyroMinClimb: [String] = ["", "", "", ""]
+    // Each channel's delay until: the predicted tilt, whole degrees, and the
+    // max delay, seconds (shown for an ascent mode with it on).
+    @State private var sPyroUntilTilt: [String] = ["", "", "", ""]
+    @State private var sPyroUntilMax: [String] = ["", "", "", ""]
 
     // Recovery descent profile edited as strings (#191).  App-only fields:
     // consumed by the live landing predictor and Drift Cast, never sent to
@@ -250,7 +267,11 @@ private struct SettingsContent: View {
                                 hasReceivedTelemetry: device.hasReceivedTelemetry,
                                 pwrPinOn: device.telemetry.pwr_pin_on,
                                 state: device.telemetry.state,
-                                bootStepReported: device.telemetry.fc_boot_step != nil)
+                                bootStepReported: device.telemetry.fc_boot_step != nil,
+                                firmwareUpdateHeld: rocketUpdates.holdsSettings(
+                                    unitID: device.unitID,
+                                    runningOC: device.firmwareVersion,
+                                    runningFC: device.fcFirmwareVersion))
     }
 
     /// Calibrations run on the rocket, so they need it connected AND powered
@@ -293,6 +314,12 @@ private struct SettingsContent: View {
         case guidTiltBoost, guidTiltCoast
         case wpTime(Int), wpAngle(Int)
         case pyroValue(Int)   // ch index 0..3
+        case pyroTilt(Int)    // ch index 0..3: max tilt when it fires
+        case pyroTiltEver(Int) // ch index 0..3: max tilt since launch
+        case pyroMinHeight(Int) // ch index 0..3: min height above the pad
+        case pyroMinClimb(Int)  // ch index 0..3: min climb rate
+        case pyroUntilTilt(Int) // ch index 0..3: delay until's predicted tilt
+        case pyroUntilMax(Int)  // ch index 0..3: delay until's max delay
         case drogueRate, mainRate, mainDeployAlt, apogee
         case antennaX, antennaY, antennaZ
     }
@@ -332,7 +359,8 @@ private struct SettingsContent: View {
         case .guidTargetAlt, .guidNavGain, .guidMaxAccel, .guidAccelToFin, .guidMaxFin, .guidMinSpeed,
              .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast: return .guidance
         case .wpTime, .wpAngle: return .rollWaypoints
-        case .pyroValue: return .pyro
+        case .pyroValue, .pyroTilt, .pyroTiltEver, .pyroMinHeight, .pyroMinClimb,
+             .pyroUntilTilt, .pyroUntilMax: return .pyro
         case .drogueRate, .mainRate, .mainDeployAlt, .apogee: return .recovery
         case .antennaX, .antennaY, .antennaZ: return .antennaOffset
         case nil: return nil
@@ -401,16 +429,20 @@ private struct SettingsContent: View {
                     // "Initializing…" overlay this replaces took Firmware Update
                     // down with it, so an FC stuck in its boot locked out its
                     // own fix. What the out computer answers by itself stays.
-                    if access == .rocketOff {
+                    // Send All writes only the flight computer's settings.
+                    RocketSyncSection(flightComputerUp: false)
+                    if access == .firmwareUpdating {
+                        FirmwareUpdateHeldSection()
+                    } else if access == .rocketOff {
                         rocketOffSection
                     } else {
                         FlightComputerNotRunningSection(device: device)
                     }
                     // Nothing below goes through the flight computer: the out
-                    // computer's own radio and network ID, the firmware update,
-                    // and the descent profile, which never leaves the app.
+                    // computer's own radio and network ID (radioSection carries
+                    // both), the firmware update, and the descent profile,
+                    // which never leaves the app.
                     radioSection
-                    networkSection
                     firmwareSection
                     recoverySection
                 }
@@ -457,7 +489,6 @@ private struct SettingsContent: View {
                 // Only device-owned LoRa state is hydrated from readback —
                 // every other setting is owned by the profile (app is source
                 // of truth) so we no longer pull config back into local state.
-                if let pwr = cfg.loraTxPower { txPowerDbm = Int(pwr) }
                 // #150: skip lhd hydration inside the post-tap hold window
                 // (see linkModeTouchedAt) so mid-drain readbacks can't flip
                 // the picker against the user's tap.
@@ -465,6 +496,8 @@ private struct SettingsContent: View {
                    linkModeTouchedAt.map({ Date().timeIntervalSince($0) > Self.linkModeHydrationHoldS }) ?? true {
                     linkModeHopping = !hd
                 }
+                // The power of the link mode on screen (hopping: "lhp").
+                if let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
                 // Same hold rule for the "LoRa off" switch.  nil (firmware
                 // without the setting) leaves the switch showing ON rather
                 // than inventing an OFF the rocket never reported.
@@ -509,12 +542,12 @@ private struct SettingsContent: View {
                 // The profile's saved copies; what the board holds is under
                 // Calibration (#1629).
                 summaryRow("Mag cal in profile", p.magCal == nil ? "Not saved" : "Saved")
-                summaryRow("Sensor cal in profile", p.sensorCal == nil ? "Not saved" : "Saved")
+                summaryRow("Gyro cal in profile", p.sensorCal == nil ? "Not saved" : "Saved")
             }
         }
 
+        // The network ID rides inside, right after the region.
         loRaSections
-        networkSection
     }
 
     // #150: Network (restored from #136, with the drift bug fixed).  The
@@ -534,7 +567,7 @@ private struct SettingsContent: View {
                     .font(.system(.body, design: .monospaced))
             }
             HStack {
-                Text("Device reports")
+                Text("This device")
                 Spacer()
                 if deviceNidMismatch {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -603,6 +636,16 @@ private struct SettingsContent: View {
 
     @ViewBuilder
     private var loRaSections: some View {
+        // The region decides the band, the power limit and whether the
+        // transmitter runs at all, so it comes first.
+        LoraRegionSection(device: device)
+
+        // The network ID decides whether two boards hear each other at all,
+        // so it sits with the radio settings, not under them (2026-12-11: a
+        // rocket on 153 and a base station on 240, and the user found the
+        // fix only by scrolling past every LoRa section).
+        networkSection
+
         // #150: Fixed vs Hopping link-mode picker.  Applies on change (no
         // Apply button, #144); non-focusable control keeps this section
         // safe next to live readback (#361).
@@ -649,11 +692,17 @@ private struct SettingsContent: View {
                         .font(.system(.body, design: .monospaced))
                 }
             }
-            // #150: also locked while hopping — TX power rides cmd 10,
-            // which the firmware refuses mid-hop (a change would silently
-            // snap back).  Switch to Fixed first.
-            .disabled(device.autoApplyRefusalReason() != nil || linkModeHopping)
+            // While hopping a change goes as cmd 18 (decided 2026-12-11),
+            // which works mid-hop; base station firmware from before it
+            // reports no "lhp" and keeps power locked while hopping (cmd 10 is
+            // refused mid-hop and would snap back).
+            .disabled(device.autoApplyRefusalReason() != nil || (linkModeHopping && !hopPowerSupported))
             .onChange(of: txPowerDbm) { scheduleTxPowerSend($0) }
+            // A tap on Link Mode shows that mode's power at once: every
+            // readback carries both ("lpw" and "lhp").
+            .onChange(of: linkModeHopping) { _ in
+                if let cfg = device.rocketConfig, let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
+            }
         }
     }
 
@@ -699,12 +748,17 @@ private struct SettingsContent: View {
         case .camera:   cameraSections
         case .pyro:     pyroSections
         case .general:
-            generalSections
+            // The connect-time sync section (status, calibration prompts,
+            // Send All): here since the Rockets screen became only the
+            // picker (2026-12-05). General is where the landing tab and the
+            // calibrations are.
+            if !offline { RocketSyncSection() }
             // #150: the network surface must exist on ROCKETS too — the
             // cmd-41 sync only reaches the device the app is connected
             // to, so a drifted rocket nid would otherwise be visible only
-            // as the BS's rising drop counter, with no in-app fix.
-            if !offline { networkSection }
+            // as the BS's rising drop counter, with no in-app fix. It is in
+            // radioSection, beside the region (generalSections, connected).
+            generalSections
         }
     }
 
@@ -830,37 +884,177 @@ private struct SettingsContent: View {
     private func pyroChannelSection(_ ch: Int) -> some View {
         let enabled = pyroChannelEnabled(ch)
         let mode = Int(pyroChannelTriggerMode(ch))
+        let wireMode = UInt8(clamping: mode)
+        let ascent = PyroTriggerRule.isAscent(wireMode)
+        let altitude = PyroTriggerRule.isAltitude(wireMode)
         let idx = ch - 1
         return Section(header: configHeader("Pyro Channel \(ch)", applied: pyroApplied)) {
             Toggle("Enabled", isOn: pyroEnabledBinding(ch))
             if enabled {
+                // Four triggers since staging / air start: a menu, as four
+                // segments of this length do not fit a phone's width.
                 Picker("Trigger", selection: pyroModeBinding(ch)) {
                     Text("Time after apogee").tag(0)
                     Text("Altitude on descent").tag(1)
+                    Text("Time after launch").tag(2)
+                    Text("Time after burnout").tag(3)
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 HStack {
-                    Text(mode == 0 ? "Delay" : "Altitude")
+                    Text(PyroTriggerRule.valueLabel(mode: wireMode, untilOn: pyroChannelUntilOn(ch)))
                     Spacer()
-                    TextField(mode == 0 ? "0.0" : "0", text: $sPyroValue[idx])
+                    TextField(altitude ? "0" : "0.0", text: $sPyroValue[idx])
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 80)
                         .focused($focusedField, equals: .pyroValue(idx))
-                    Text(mode == 0 ? "s after apogee" : "\(UnitFormatter.altitudeUnit(unitSystem)) on descent")
+                    Text(pyroValueUnit(wireMode))
                         .foregroundColor(.secondary)
                 }
-                Text(mode == 0
-                    ? "Fires this many seconds after apogee."
-                    : "Fires when the rocket descends through this altitude (AGL).")
-                    .font(.caption).foregroundColor(.secondary)
-                // #1775: red, and the pyro config held back (applyPyroConfig),
-                // while this channel's saved trigger is one the rocket refuses.
-                Text(PyroTriggerRule.rangeText(mode: UInt8(clamping: mode), unitSystem: unitSystem))
-                    .font(.caption)
-                    .foregroundColor(PyroTriggerRule.accepts(mode: UInt8(clamping: mode),
-                                                             value: pyroChannelTriggerValue(ch))
-                                     ? .secondary : .red)
+                // One row for the help and the range (owner, 2026-12-06: no
+                // divider between them).
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PyroTriggerRule.triggerHelp(mode: wireMode, untilOn: pyroChannelUntilOn(ch)))
+                        .foregroundColor(.secondary)
+                    // #1775: red, and the pyro config held back (applyPyroConfig),
+                    // while this channel's saved trigger is one the rocket refuses.
+                    Text(PyroTriggerRule.rangeText(mode: wireMode, unitSystem: unitSystem))
+                        .foregroundColor(PyroTriggerRule.acceptsValue(mode: wireMode,
+                                                                      value: pyroChannelTriggerValue(ch))
+                                         ? .secondary : .red)
+                }
+                .font(.caption)
+                // Staging / air start: the channel's ascent limits (owner's
+                // decision 2026-12-06): the max tilt since launch, latched,
+                // the max tilt when it fires, the min height above the pad
+                // and min climb rate when the delay runs out, and delay
+                // until (its predicted tilt and max delay). Each
+                // caption is red, and the pyro config held back
+                // (applyPyroConfig), while the stored value is one the rocket
+                // refuses.
+                if ascent {
+                    HStack {
+                        Text("Max tilt since launch")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $sPyroTiltEver[idx])
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroTiltEver(idx))
+                        Text("\u{00B0}").foregroundColor(.secondary)
+                    }
+                    // From the tilt when it fires as typed, so the floor
+                    // follows that field before it is applied.
+                    Text(PyroTriggerRule.tiltEverRangeText(
+                        whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsTiltEver(pyroChannelMaxTiltEver(ch),
+                                                                         whenItFires: pyroChannelMaxTilt(ch))
+                                         ? .secondary : .red)
+                    HStack {
+                        Text("Max tilt when it fires")
+                        Spacer()
+                        TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $sPyroTilt[idx])
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroTilt(idx))
+                        Text("\u{00B0}").foregroundColor(.secondary)
+                    }
+                    Text(PyroTriggerRule.tiltRangeText)
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsTilt(pyroChannelMaxTilt(ch))
+                                         ? .secondary : .red)
+                    HStack {
+                        Text("Min height above pad")
+                        Spacer()
+                        TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
+                                                                unitSystem: unitSystem),
+                                  text: $sPyroMinHeight[idx])
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroMinHeight(idx))
+                        Text(UnitFormatter.altitudeUnit(unitSystem)).foregroundColor(.secondary)
+                    }
+                    Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsMinHeight(pyroChannelMinHeight(ch))
+                                         ? .secondary : .red)
+                    HStack {
+                        Text("Min climb rate")
+                        Spacer()
+                        TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
+                                                               unitSystem: unitSystem),
+                                  text: $sPyroMinClimb[idx])
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .focused($focusedField, equals: .pyroMinClimb(idx))
+                        Text(UnitFormatter.speedUnit(unitSystem)).foregroundColor(.secondary)
+                    }
+                    Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
+                        .font(.caption)
+                        .foregroundColor(PyroTriggerRule.acceptsMinClimb(pyroChannelMinClimb(ch))
+                                         ? .secondary : .red)
+                    // Delay until (owner, 2026-12-06): applies on the switch,
+                    // like Enabled; its two fields commit on focus loss.
+                    Toggle("Delay until predicted tilt", isOn: pyroUntilOnBinding(ch))
+                    if pyroChannelUntilOn(ch) {
+                        HStack {
+                            Text("Predicted tilt")
+                            Spacer()
+                            TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $sPyroUntilTilt[idx])
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 80)
+                                .focused($focusedField, equals: .pyroUntilTilt(idx))
+                            Text("\u{00B0}").foregroundColor(.secondary)
+                        }
+                        // One row for the help and the range (owner,
+                        // 2026-12-06: no divider between them).
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilTiltHelpText)
+                                .foregroundColor(.secondary)
+                            // Up to the tilt when it fires as typed, as the
+                            // since-launch floor follows it.
+                            Text(PyroTriggerRule.untilTiltRangeText(
+                                whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
+                                .foregroundColor(PyroTriggerRule.acceptsUntilTilt(pyroChannelUntilTilt(ch),
+                                                                                  whenItFires: pyroChannelMaxTilt(ch))
+                                                 ? .secondary : .red)
+                        }
+                        .font(.caption)
+                        HStack {
+                            Text("Max delay")
+                            Spacer()
+                            TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
+                                      text: $sPyroUntilMax[idx])
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 80)
+                                .focused($focusedField, equals: .pyroUntilMax(idx))
+                            Text(pyroValueUnit(wireMode))
+                                .foregroundColor(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PyroTriggerRule.untilMaxDelayHelpText)
+                                .foregroundColor(.secondary)
+                            // From the delay as typed.
+                            Text(PyroTriggerRule.untilMaxDelayRangeText(
+                                delay: PyroTriggerRule.valueToSend(
+                                    text: sPyroValue[idx], mode: wireMode, unitSystem: unitSystem,
+                                    loadedText: formatPyro(pyroChannelTriggerValue(ch), mode: wireMode),
+                                    loadedMode: wireMode, loadedValue: pyroChannelTriggerValue(ch))))
+                                .foregroundColor(PyroTriggerRule.acceptsUntilMaxDelay(pyroChannelUntilMax(ch),
+                                                                                      delay: pyroChannelTriggerValue(ch))
+                                                 ? .secondary : .red)
+                        }
+                        .font(.caption)
+                    }
+                    Text(PyroTriggerRule.ascentHelpText)
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
             // Telemetry-driven controls live in a child view so this Section's
             // child list stays structurally stable and telemetry-independent.
@@ -871,6 +1065,16 @@ private struct SettingsContent: View {
             PyroChannelTestControls(device: device, channel: ch) {
                 pyroTest = PyroTestRun(channel: $0, device: device)
             }
+        }
+    }
+
+    /// The unit beside a channel's value field.
+    private func pyroValueUnit(_ mode: UInt8) -> String {
+        switch mode {
+        case PyroTriggerRule.modeAltitudeOnDescent: return "\(UnitFormatter.altitudeUnit(unitSystem)) on descent"
+        case PyroTriggerRule.modeTimeAfterLaunch: return "s after launch"
+        case PyroTriggerRule.modeTimeAfterBurnout: return "s after burnout"
+        default: return "s after apogee"
         }
     }
 
@@ -936,6 +1140,146 @@ private struct SettingsContent: View {
         }
     }
 
+    private func pyroChannelMaxTilt(_ ch: Int) -> UInt8 {
+        switch ch {
+        case 1: return profile.pyro1MaxTiltDeg
+        case 2: return profile.pyro2MaxTiltDeg
+        case 3: return profile.pyro3MaxTiltDeg
+        case 4: return profile.pyro4MaxTiltDeg
+        default: return PyroTriggerRule.defaultMaxTiltDeg
+        }
+    }
+
+    private func setPyroMaxTilt(_ ch: Int, in p: inout RocketProfile, _ value: UInt8) {
+        switch ch {
+        case 1: p.pyro1MaxTiltDeg = value
+        case 2: p.pyro2MaxTiltDeg = value
+        case 3: p.pyro3MaxTiltDeg = value
+        case 4: p.pyro4MaxTiltDeg = value
+        default: break
+        }
+    }
+
+    private func pyroChannelMaxTiltEver(_ ch: Int) -> UInt8 {
+        switch ch {
+        case 1: return profile.pyro1MaxTiltEverDeg
+        case 2: return profile.pyro2MaxTiltEverDeg
+        case 3: return profile.pyro3MaxTiltEverDeg
+        case 4: return profile.pyro4MaxTiltEverDeg
+        default: return PyroTriggerRule.defaultMaxTiltEverDeg
+        }
+    }
+
+    private func setPyroMaxTiltEver(_ ch: Int, in p: inout RocketProfile, _ value: UInt8) {
+        switch ch {
+        case 1: p.pyro1MaxTiltEverDeg = value
+        case 2: p.pyro2MaxTiltEverDeg = value
+        case 3: p.pyro3MaxTiltEverDeg = value
+        case 4: p.pyro4MaxTiltEverDeg = value
+        default: break
+        }
+    }
+
+    private func pyroChannelMinHeight(_ ch: Int) -> Float {
+        switch ch {
+        case 1: return profile.pyro1AscentMinHeightM
+        case 2: return profile.pyro2AscentMinHeightM
+        case 3: return profile.pyro3AscentMinHeightM
+        case 4: return profile.pyro4AscentMinHeightM
+        default: return PyroTriggerRule.defaultAscentMinHeightM
+        }
+    }
+
+    private func setPyroMinHeight(_ ch: Int, in p: inout RocketProfile, _ value: Float) {
+        switch ch {
+        case 1: p.pyro1AscentMinHeightM = value
+        case 2: p.pyro2AscentMinHeightM = value
+        case 3: p.pyro3AscentMinHeightM = value
+        case 4: p.pyro4AscentMinHeightM = value
+        default: break
+        }
+    }
+
+    private func pyroChannelMinClimb(_ ch: Int) -> Float {
+        switch ch {
+        case 1: return profile.pyro1AscentMinClimbMps
+        case 2: return profile.pyro2AscentMinClimbMps
+        case 3: return profile.pyro3AscentMinClimbMps
+        case 4: return profile.pyro4AscentMinClimbMps
+        default: return PyroTriggerRule.defaultAscentMinClimbMps
+        }
+    }
+
+    private func setPyroMinClimb(_ ch: Int, in p: inout RocketProfile, _ value: Float) {
+        switch ch {
+        case 1: p.pyro1AscentMinClimbMps = value
+        case 2: p.pyro2AscentMinClimbMps = value
+        case 3: p.pyro3AscentMinClimbMps = value
+        case 4: p.pyro4AscentMinClimbMps = value
+        default: break
+        }
+    }
+
+    private func pyroChannelUntilOn(_ ch: Int) -> Bool {
+        switch ch {
+        case 1: return profile.pyro1UntilOn
+        case 2: return profile.pyro2UntilOn
+        case 3: return profile.pyro3UntilOn
+        case 4: return profile.pyro4UntilOn
+        default: return false
+        }
+    }
+
+    private func setPyroUntilOn(_ ch: Int, in p: inout RocketProfile, _ value: Bool) {
+        switch ch {
+        case 1: p.pyro1UntilOn = value
+        case 2: p.pyro2UntilOn = value
+        case 3: p.pyro3UntilOn = value
+        case 4: p.pyro4UntilOn = value
+        default: break
+        }
+    }
+
+    private func pyroChannelUntilTilt(_ ch: Int) -> UInt8 {
+        switch ch {
+        case 1: return profile.pyro1UntilTiltDeg
+        case 2: return profile.pyro2UntilTiltDeg
+        case 3: return profile.pyro3UntilTiltDeg
+        case 4: return profile.pyro4UntilTiltDeg
+        default: return PyroTriggerRule.defaultUntilTiltDeg
+        }
+    }
+
+    private func setPyroUntilTilt(_ ch: Int, in p: inout RocketProfile, _ value: UInt8) {
+        switch ch {
+        case 1: p.pyro1UntilTiltDeg = value
+        case 2: p.pyro2UntilTiltDeg = value
+        case 3: p.pyro3UntilTiltDeg = value
+        case 4: p.pyro4UntilTiltDeg = value
+        default: break
+        }
+    }
+
+    private func pyroChannelUntilMax(_ ch: Int) -> Float {
+        switch ch {
+        case 1: return profile.pyro1UntilMaxDelayS
+        case 2: return profile.pyro2UntilMaxDelayS
+        case 3: return profile.pyro3UntilMaxDelayS
+        case 4: return profile.pyro4UntilMaxDelayS
+        default: return PyroTriggerRule.defaultUntilMaxDelaySeconds
+        }
+    }
+
+    private func setPyroUntilMax(_ ch: Int, in p: inout RocketProfile, _ value: Float) {
+        switch ch {
+        case 1: p.pyro1UntilMaxDelayS = value
+        case 2: p.pyro2UntilMaxDelayS = value
+        case 3: p.pyro3UntilMaxDelayS = value
+        case 4: p.pyro4UntilMaxDelayS = value
+        default: break
+        }
+    }
+
     @ViewBuilder
     private var generalSections: some View {
         Section("Rocket") {
@@ -977,25 +1321,6 @@ private struct SettingsContent: View {
                 Text("Tumble the rocket to measure its magnetic offset. Saved with these settings and sent on connect.")
                     .font(.caption).foregroundColor(.secondary)
 
-                // Pad calibration (#1600 phase 5): the gyro/accel window plus the
-                // GNSS pad survey and the broadcast ionosphere. A screen of its
-                // own because the rocket reports progress once a second; it opens
-                // without a rocket too, to show the ionosphere the phone holds.
-                NavigationLink {
-                    PadCalibrationView(device: device)
-                        .onDisappear { device.requestCalibrationStatus() }
-                } label: {
-                    HStack {
-                        Label("Pad Calibration", systemImage: "gyroscope")
-                        Spacer()
-                        if let s = device.padCalStatus, s.state == .running {
-                            Text("\(s.calProgress)%").foregroundColor(.secondary)
-                        }
-                    }
-                }
-                Text("Keep the rocket still on the pad. Gyro and accel calibration takes about 10 s; the GNSS survey runs until launch.")
-                    .font(.caption).foregroundColor(.secondary)
-
                 // Six-face accelerometer calibration (#1629): an offset stored on
                 // the flight computer itself, which only this screen writes -- it
                 // is in no rocket profile and no connect-time sync. Gated like
@@ -1004,10 +1329,31 @@ private struct SettingsContent: View {
                     AccelCalibrationView(device: device)
                         .onDisappear { device.requestCalibrationStatus() }
                 } label: {
-                    Label("Accelerometer Calibration (Six Faces)", systemImage: "cube")
+                    Label("Accelerometer Calibration", systemImage: "cube")
                 }
                 .disabled(!canCalibrate)
-                Text("Measures the accelerometer's offset with the board on each of its six faces. Once per flight computer; stored on the board.")
+                Text("Set the board on each of its six faces to measure the accelerometer's offset. Once per flight computer; stored on the board.")
+                    .font(.caption).foregroundColor(.secondary)
+
+                // Gyro calibration: the firmware's pad calibration (#1600 phase
+                // 5, command 75). Its window measures the gyro's offset and, in
+                // the same samples, the high-g's offset against the low-g.
+                // Named for the gyro, the part only it calibrates. A screen of
+                // its own because the rocket reports progress once a second,
+                // and the GNSS pad survey's state with it.
+                NavigationLink {
+                    PadCalibrationView(device: device)
+                        .onDisappear { device.requestCalibrationStatus() }
+                } label: {
+                    HStack {
+                        Label("Gyro Calibration", systemImage: "gyroscope")
+                        Spacer()
+                        if let s = device.padCalStatus, s.state == .running {
+                            Text("\(s.calProgress)%").foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Text("Keep the rocket still for about 10 s to measure the gyro's offset. Run it before each flight.")
                     .font(.caption).foregroundColor(.secondary)
 
                 if !canCalibrate {
@@ -1098,6 +1444,12 @@ private struct SettingsContent: View {
                 .disabled(!device.isConnected || !radioSettingSupported ||
                           device.telemetry.state == "INFLIGHT")
         }
+        // The out computer's own setting, like the switch above, so it works
+        // with the flight computer off.
+        LoraRegionSection(device: device)
+        // The out computer's own network ID, beside the region: both decide
+        // whether the base station hears this rocket at all.
+        networkSection
     }
 
     /// True once a config readback has arrived AND it carried `ltxd`.  The two
@@ -1289,8 +1641,9 @@ private struct SettingsContent: View {
     // MARK: GNSS antenna offset (cmd 81)
 
     /// Where the GNSS antenna sits relative to the flight computer's IMU, in
-    /// the board's own axes, for the mosaic-G5's navigation filter. Unknown
-    /// (the default) lets the filter allow for an antenna up to 30 cm away.
+    /// the board's own axes, for the raw-GNSS navigation filter (a mosaic-G5,
+    /// a PX1105R / PX100 or the GNSS board). Unknown (the default) lets the
+    /// filter allow for an antenna up to 30 cm away.
     /// Locked while flying, and until the rocket says it has the setting —
     /// the GNSS log rule.
     @ViewBuilder
@@ -1366,10 +1719,11 @@ private struct SettingsContent: View {
         // "antsrc": the flight computer's own report, or the out computer's
         // copy of what it last relayed (and the app's mirror of a send).
         let fromFc = cfg.antennaOffsetFromFlightComputer
+        let note = AntennaOffsetCopy.receiverNote(receiver: device.fcGnss)
         if antennaDraft && !profile.antennaOffsetKnown {
             text += " Not sent yet: enter all three, then tap Done."
         } else if reported == profile.antennaOffset && fromFc {
-            text += " In use by the flight computer."
+            text += note == nil ? " In use by the flight computer." : " Held by the flight computer."
         } else if reported == profile.antennaOffset {
             text += " Sent to the rocket; the flight computer has not reported it yet."
         } else if fromFc {
@@ -1377,8 +1731,8 @@ private struct SettingsContent: View {
         } else {
             text += " The out computer holds \(reported.label); the flight computer has not reported it yet."
         }
-        if let receiver = device.fcGnss, receiver != "mosaic-G5" {
-            text += " Only the mosaic-G5\u{2019}s navigation filter uses it; the rocket keeps it for when one does."
+        if let note = note {
+            text += note
         }
         return text
     }
@@ -1896,7 +2250,32 @@ private struct SettingsContent: View {
             get: { Int(pyroChannelTriggerMode(ch)) },
             set: { newValue in
                 updateProfile { setPyroMode(ch, in: &$0, UInt8(newValue)) }
-                reloadPyroValueStrings()   // reformat for the new unit (s vs m)
+                reloadPyroValueStrings()   // reformat for the new unit (s vs m, 0.1 vs 0.01 s)
+                applyPyroConfig()
+            })
+    }
+
+    /// Delay until applies on the switch, like Enabled. Switched on, the max
+    /// delay starts at the one held (10 s unless changed), or at the delay on
+    /// screen when that is later; the field shows it before applyPyroConfig
+    /// reads the fields back.
+    private func pyroUntilOnBinding(_ ch: Int) -> Binding<Bool> {
+        Binding(
+            get: { pyroChannelUntilOn(ch) },
+            set: { newValue in
+                let idx = ch - 1
+                var start: Float?
+                if newValue {
+                    let delay = parsePyroValue(sPyroValue[idx], mode: pyroChannelTriggerMode(ch),
+                                               fallback: pyroChannelTriggerValue(ch))
+                    let held = parsePyroUntilMax(sPyroUntilMax[idx], fallback: pyroChannelUntilMax(ch))
+                    start = PyroTriggerRule.untilMaxDelayStart(held, delay: delay)
+                }
+                updateProfile {
+                    setPyroUntilOn(ch, in: &$0, newValue)
+                    if let start { setPyroUntilMax(ch, in: &$0, start) }
+                }
+                if let start { sPyroUntilMax[idx] = PyroTriggerRule.untilMaxDelayText(start) }
                 applyPyroConfig()
             })
     }
@@ -1951,13 +2330,22 @@ private struct SettingsContent: View {
         for ch in 1...4 {
             sPyroValue[ch - 1] = formatPyro(pyroChannelTriggerValue(ch),
                                              mode: pyroChannelTriggerMode(ch))
+            sPyroTilt[ch - 1] = String(pyroChannelMaxTilt(ch))
+            sPyroTiltEver[ch - 1] = String(pyroChannelMaxTiltEver(ch))
+            sPyroMinHeight[ch - 1] = PyroTriggerRule.minHeightText(pyroChannelMinHeight(ch), unitSystem: unitSystem)
+            sPyroMinClimb[ch - 1] = PyroTriggerRule.minClimbText(pyroChannelMinClimb(ch), unitSystem: unitSystem)
+            sPyroUntilTilt[ch - 1] = String(pyroChannelUntilTilt(ch))
+            sPyroUntilMax[ch - 1] = PyroTriggerRule.untilMaxDelayText(pyroChannelUntilMax(ch))
         }
     }
 
-    /// Time-after-apogee shows one decimal (seconds); altitude is stored in
-    /// metres but shown in the display unit, whole numbers (#160).
+    /// Time-after-apogee shows one decimal (seconds); an ascent delay two, as
+    /// the rocket reads it back (a staging delay of 0.75 s is not 0.8);
+    /// altitude is stored in metres but shown in the display unit, whole
+    /// numbers (#160).
     private func formatPyro(_ v: Float, mode: UInt8) -> String {
-        if mode == 0 { return String(format: "%.1f", v) }
+        if PyroTriggerRule.isAscent(mode) { return String(format: "%.2f", v) }
+        if !PyroTriggerRule.isAltitude(mode) { return String(format: "%.1f", v) }
         return String(format: "%.0f", UnitFormatter.metersToDisplay(Double(v), system: unitSystem))
     }
 
@@ -1976,6 +2364,42 @@ private struct SettingsContent: View {
         PyroTriggerRule.valueToSend(text: s, mode: mode, unitSystem: unitSystem,
                                     loadedText: formatPyro(fallback, mode: mode),
                                     loadedMode: mode, loadedValue: fallback) ?? fallback
+    }
+
+    /// A tilt field (when it fires, or since launch) back to whole degrees
+    /// (PyroTriggerRule.tiltToSend). Not a number keeps the stored one; one
+    /// outside the range the rocket accepts is stored, so the field and the
+    /// profile agree: that tilt's caption turns red and applyPyroConfig sends
+    /// nothing until it passes (#1775's rule).
+    private func parsePyroTilt(_ s: String, fallback: UInt8) -> UInt8 {
+        PyroTriggerRule.tiltToSend(text: s) ?? fallback
+    }
+
+    /// The min height field back to meters (PyroTriggerRule.minHeightToSend):
+    /// text left as reloadPyroValueStrings showed it keeps the stored value
+    /// (shown in whole units, so re-parsing it would move it); not a number
+    /// keeps it too; one outside the range is stored, and its caption turns
+    /// red, as for the tilts.
+    private func parsePyroMinHeight(_ s: String, fallback: Float) -> Float {
+        PyroTriggerRule.minHeightToSend(text: s, unitSystem: unitSystem,
+                                        loadedText: PyroTriggerRule.minHeightText(fallback, unitSystem: unitSystem),
+                                        loadedValue: fallback) ?? fallback
+    }
+
+    /// The min climb rate field back to m/s, by the height's rule.
+    private func parsePyroMinClimb(_ s: String, fallback: Float) -> Float {
+        PyroTriggerRule.minClimbToSend(text: s, unitSystem: unitSystem,
+                                       loadedText: PyroTriggerRule.minClimbText(fallback, unitSystem: unitSystem),
+                                       loadedValue: fallback) ?? fallback
+    }
+
+    /// Delay until's max delay field back to seconds
+    /// (PyroTriggerRule.untilMaxDelayToSend), by the height's rule: text left
+    /// as shown keeps the stored value, not a number keeps it too, and one
+    /// outside the range is stored with its caption red.
+    private func parsePyroUntilMax(_ s: String, fallback: Float) -> Float {
+        PyroTriggerRule.untilMaxDelayToSend(text: s, loadedText: PyroTriggerRule.untilMaxDelayText(fallback),
+                                            loadedValue: fallback) ?? fallback
     }
 
     private func formatInt(_ v: Double) -> String {
@@ -2088,28 +2512,43 @@ private struct SettingsContent: View {
     private func applyPyroConfig() {
         // Parse all four text fields back to canonical units, then push.
         var parsed: [Float] = [0, 0, 0, 0]
+        var tilts: [UInt8] = [0, 0, 0, 0]
+        var tiltsEver: [UInt8] = [0, 0, 0, 0]
+        var heights: [Float] = [0, 0, 0, 0]
+        var climbs: [Float] = [0, 0, 0, 0]
+        var untilTilts: [UInt8] = [0, 0, 0, 0]
+        var untilMaxes: [Float] = [0, 0, 0, 0]
         for ch in 1...4 {
             parsed[ch - 1] = parsePyroValue(
                 sPyroValue[ch - 1],
                 mode: pyroChannelTriggerMode(ch),
                 fallback: pyroChannelTriggerValue(ch))
+            tilts[ch - 1] = parsePyroTilt(sPyroTilt[ch - 1], fallback: pyroChannelMaxTilt(ch))
+            tiltsEver[ch - 1] = parsePyroTilt(sPyroTiltEver[ch - 1], fallback: pyroChannelMaxTiltEver(ch))
+            heights[ch - 1] = parsePyroMinHeight(sPyroMinHeight[ch - 1], fallback: pyroChannelMinHeight(ch))
+            climbs[ch - 1] = parsePyroMinClimb(sPyroMinClimb[ch - 1], fallback: pyroChannelMinClimb(ch))
+            untilTilts[ch - 1] = parsePyroTilt(sPyroUntilTilt[ch - 1], fallback: pyroChannelUntilTilt(ch))
+            untilMaxes[ch - 1] = parsePyroUntilMax(sPyroUntilMax[ch - 1], fallback: pyroChannelUntilMax(ch))
         }
         updateProfile {
-            for ch in 1...4 { setPyroValue(ch, in: &$0, parsed[ch - 1]) }
+            for ch in 1...4 {
+                setPyroValue(ch, in: &$0, parsed[ch - 1])
+                setPyroMaxTilt(ch, in: &$0, tilts[ch - 1])
+                setPyroMaxTiltEver(ch, in: &$0, tiltsEver[ch - 1])
+                setPyroMinHeight(ch, in: &$0, heights[ch - 1])
+                setPyroMinClimb(ch, in: &$0, climbs[ch - 1])
+                setPyroUntilTilt(ch, in: &$0, untilTilts[ch - 1])
+                setPyroUntilMax(ch, in: &$0, untilMaxes[ch - 1])
+            }
         }
         // #1775: every field shows what is now stored, so an entry that did
         // not parse snaps back instead of staying on screen as if it were set.
         reloadPyroValueStrings()
-        let p = profile
-        let channels: [(enabled: Bool, mode: UInt8, value: Float)] = [
-            (p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue),
-            (p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue),
-            (p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
-            (p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
-        ]
+        let channels = ActiveRocketSyncer.pyroChannels(profile)
         // #1775: this view sends on every toggle, so an edit part-way (a
-        // channel switched to altitude before its value is typed), or a value
-        // typed outside the range, holds a trigger the rocket refuses.
+        // channel switched to altitude, or to an ascent mode, before its value
+        // is typed), or a value or tilt typed outside the range, holds a
+        // trigger the rocket refuses.
         // sendPyroConfig holds such a config back; here it also gets no "Sent"
         // badge, and the channel's range caption is red until it passes.
         guard !PyroTriggerRule.anyRefused(channels) else { return }
@@ -2263,12 +2702,7 @@ private struct SettingsContent: View {
     }
 
     private var networkFooter: String {
-        if deviceNidMismatch {
-            return NetworkCopy.deviceMismatchWarning
-                + " Tap to sync it."
-        }
-        return NetworkCopy.sameNetworkExplainer
-            + " Set during onboarding."
+        NetworkCopy.settingsFooter(mismatch: deviceNidMismatch)
     }
 
     // #150: hopping is unavailable when the firmware reports dwell 0 for
@@ -2288,8 +2722,8 @@ private struct SettingsContent: View {
             return "Hopping isn\u{2019}t available at these radio settings. Widen the bandwidth or lower the spreading factor first."
         }
         return linkModeHopping
-            ? "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
-            : "Stays on one channel. This is the default."
+            ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
+            : "Stays on one channel."
     }
 
     /// The base station reported "lts", so its firmware takes the command.
@@ -2340,23 +2774,80 @@ private struct SettingsContent: View {
     private func scheduleTxPowerSend(_ newValue: Int) {
         txPowerSendWork?.cancel()
         let work = DispatchWorkItem {
-            let current = device.rocketConfig?.loraTxPower.map(Int.init) ?? Int.min
-            if newValue != current { device.autoApplyTxPower(Int8(newValue)) }
+            let current = device.rocketConfig.flatMap(reportedTxPowerDbm) ?? Int.min
+            guard newValue != current else { return }
+            // Hopping: the hopping power (cmd 18). Fixed Channel: cmd 10, the
+            // base station's transaction.
+            if linkModeHopping {
+                device.autoApplyHopTxPower(Int8(newValue))
+            } else {
+                device.autoApplyTxPower(Int8(newValue))
+            }
         }
         txPowerSendWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
+    /// The power the board reports for the link mode on screen.
+    private func reportedTxPowerDbm(_ cfg: RocketConfig) -> Int? {
+        LoraRegion.reportedPowerDbm(txPowerDbm: cfg.loraTxPower.map(Int.init),
+                                    hopTxPowerDbm: cfg.loraHopTxPower, hopping: linkModeHopping)
+    }
+
+    /// The base station takes the hopping power (it reports "lhp").
+    private var hopPowerSupported: Bool { device.rocketConfig?.loraHopTxPower != nil }
+
     @ViewBuilder
     private var txPowerFooter: some View {
-        if let refusal = device.autoApplyRefusalReason() {
-            Text(refusal.rawValue).foregroundColor(.orange)
-        } else if linkModeHopping {
-            Text("Locked while hopping. Switch Link Mode to Fixed Channel first.")
-                .foregroundColor(.orange)
-        } else {
-            Text("Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.")
+        VStack(alignment: .leading, spacing: 4) {
+            if let refusal = device.autoApplyRefusalReason() {
+                Text(refusal.rawValue).foregroundColor(.orange)
+            } else if linkModeHopping && !hopPowerSupported {
+                Text(LoraRegionText.powerHoppingNeedsUpdate).foregroundColor(.orange)
+            } else {
+                Text(txPowerFooterText)
+            }
+            // LoRa region: a warning, never a block. The user can still go above.
+            if let warn = txPowerRegionWarning {
+                Text(warn).foregroundColor(.orange)
+            }
         }
+    }
+
+    /// Where the power starts, and for hopping what stays on one channel and
+    /// where a change goes (decided 2026-12-11). Android: the same words.
+    private var txPowerFooterText: String {
+        var lines: [String] = []
+        if !linkModeHopping { lines.append(LoraRegionText.powerFixed) }
+        if let code = device.rocketConfig?.loraRegion, let p = LoraRegion.profile(code),
+           let limit = LoraRegion.limitDbm(p, hopping: linkModeHopping) {
+            lines.append(LoraRegionText.powerStart(regionName: p.name, hopping: linkModeHopping,
+                                                   startDbm: LoraRegion.startDbm(p, hopping: linkModeHopping),
+                                                   limitDbm: limit))
+            if linkModeHopping {
+                lines.append(LoraRegionText.powerHopping(oneChannelDbm: LoraRegion.startDbm(p, hopping: false)))
+            }
+        }
+        if linkModeHopping { lines.append(LoraRegionText.powerHopChange) }
+        return lines.joined(separator: " ")
+    }
+
+    /// The pick (or the power in use) against the region's limit for the link
+    /// mode in use. nil with no region, or under the limit. The device's own
+    /// figures count only while it reports the mode on screen (a tap on Link
+    /// Mode shows the other mode before the readback).
+    private var txPowerRegionWarning: String? {
+        guard let cfg = device.rocketConfig, let code = cfg.loraRegion,
+              let p = LoraRegion.profile(code) else { return nil }
+        let sameMode = cfg.loraHopDisabled.map { $0 != linkModeHopping } ?? true
+        guard let limit = (sameMode ? cfg.loraPowerLimitDbm : nil)
+                ?? LoraRegion.limitDbm(p, hopping: linkModeHopping) else { return nil }
+        guard LoraRegion.powerAboveLimit(pickDbm: txPowerDbm,
+                                         reportedDbm: reportedTxPowerDbm(cfg),
+                                         reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
+                                         limitDbm: limit) else { return nil }
+        return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping))
     }
 
     private func showApplied(_ flag: Binding<Bool>) {
@@ -2395,8 +2886,8 @@ private struct BoardCalibrationRows: View {
     var body: some View {
         let cal = device.calibration
         row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-        row("Accelerometer (six faces)", cal.accel, BoardCalibration.rowText(cal.accel))
-        row("Gyro (pad calibration)", cal.gyro, BoardCalibration.rowText(cal.gyro))
+        row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
+        row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
         // A refinement, not a need: never orange.
         row("High-g alignment", cal.highGAligned == true ? true : nil,
             BoardCalibration.highGRowText(cal.highGAligned))
@@ -2488,6 +2979,29 @@ private struct PyroChannelTestControls: View {
 }
 
 // MARK: - Flight computer not running
+
+/// The flight computer's settings while a whole-rocket firmware update is
+/// running or unfinished (SettingsAccess.firmwareUpdating).
+struct FirmwareUpdateHeldSection: View {
+    var body: some View {
+        Section {
+            VStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 40))
+                    .foregroundColor(.orange)
+                Text("Firmware update not finished").font(.title3.bold())
+                    .multilineTextAlignment(.center)
+                Text("The out computer and the flight computer may be on different firmware. "
+                     + "Their settings unlock once both are updated: open Firmware below "
+                     + "and finish the update. Don't fly the rocket like this.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+        }
+    }
+}
 
 /// Stands in for the flight computer's settings while its rail is on but it is
 /// not running its flight software: still starting, stuck partway through, not
@@ -2585,6 +3099,28 @@ enum GnssLogCopy {
         default:
             return modes + " With a mosaic-G5 or PX100, Detailed limits IMU logging rate to 4k."
         }
+    }
+}
+
+/// GNSS Antenna Offset's note on the receiver: the raw-GNSS navigation filter
+/// takes the offset, and it flies with a mosaic-G5, a PX1105R / PX100 or the
+/// GNSS board; the filter that flies with a u-blox (GpsInsEKF) or the retired
+/// Beetle V1's LC86G ignores it. It said only the mosaic-G5's used it, and the
+/// V10 board's out computer now names a PX1105R carrier (#1797). A name this
+/// app does not know gets no note: never a guess that the offset is unused.
+/// The name cannot tell an image built without the raw filter (the plain auto
+/// image, which flies GpsInsEKF on a mosaic-G5 and nothing on the GNSS board):
+/// there the offset is kept but not used, and no note says so. Android twin:
+/// SettingsScreen.antennaOffsetReceiverNote.
+enum AntennaOffsetCopy {
+    static let unusedReceivers: Set<String> = ["u-blox", "LC86G"]
+
+    /// - receiver: the flight computer's receiver ("mosaic-G5", "PX1105R",
+    ///   ...), nil when unknown. Nil back where the offset is used or the
+    ///   receiver is not known.
+    static func receiverNote(receiver: String?) -> String? {
+        guard let receiver = receiver, unusedReceivers.contains(receiver) else { return nil }
+        return " This receiver\u{2019}s navigation filter does not use it; the rocket keeps it for a mosaic-G5, PX100 or GNSS board."
     }
 }
 

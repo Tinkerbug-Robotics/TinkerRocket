@@ -112,7 +112,8 @@ public class DeviceSession(
      * synchronously for EVERY relayed rocket packet and for direct-rocket
      * packets, so the fleet can latch the last VALID GPS fix per (nid, rid).
      * Returns the latched fix (null when the packet carried no valid fix and
-     * nothing was latched before).  Wire to [FleetManager.recordRocketFix].
+     * nothing was latched before).  Wire to [FleetManager.noteRocketFrame],
+     * which also latches the flown set (#1676) off the same frames.
      */
     private val onRocketFix: ((TelemetryData, RocketKey) -> LastValidRocketFix?)? = null,
     /**
@@ -147,6 +148,19 @@ public class DeviceSession(
      * ([VoiceRocketPolicy]). Wire to [FleetManager.hiddenRocketKeys].
      */
     private val hiddenRockets: (() -> Set<RocketKey>)? = null,
+    /**
+     * #1676: has this rocket been seen flying this app session (iOS
+     * `fleet?.flownRockets`)? The focus heal leaves a pinned rocket that has
+     * flown alone. Wire to [FleetManager.isFlown]; null = none has.
+     */
+    private val isFlown: ((RocketKey) -> Boolean)? = null,
+    /**
+     * The phone's broadcast ionosphere (iOS `IonosphereStore.shared`): sent
+     * to the rocket on this link as command 84 when its 0xD0 status shows an
+     * older stored set ([IonosphereOffer]). Wire to [AppContainer]'s one
+     * source; null sends nothing.
+     */
+    private val ionosphere: IonosphereSource? = null,
 ) : DeviceIdentityPusher {
 
     // ── Connection / link state ──────────────────────────────────────────
@@ -521,6 +535,19 @@ public class DeviceSession(
     private val _effectiveDataAgeMs = MutableStateFlow(0L)
     public val effectiveDataAgeMs: StateFlow<Long> = _effectiveDataAgeMs.asStateFlow()
 
+    /** The focused relayed rocket between frames it spaces out on the ground. */
+    public data class PadPacing(val ageMs: Long, val gapMs: Long, val regionName: String?)
+
+    /**
+     * Non-null while the focused relayed rocket is paced on the ground
+     * ([LoraPadPacing]) and its next frame is not yet 3 s late.  The dashboard
+     * shows it in place of the stale banner.  Display only: [effectiveDataStatus]
+     * and the pyro gates keep the 3 s rule, so a pyro command still needs a
+     * frame heard in the last 3 s.  iOS `BLEDevice.focusedPadPacing`.
+     */
+    private val _focusedPadPacing = MutableStateFlow<PadPacing?>(null)
+    public val focusedPadPacing: StateFlow<PadPacing?> = _focusedPadPacing.asStateFlow()
+
     // ── Internal jobs / download state ───────────────────────────────────
 
     private var started = false
@@ -634,6 +661,9 @@ public class DeviceSession(
             if (isBaseStation && focus != null) {
                 writeCommand(Commands.setFocusRocket(focus))
             }
+            // The phone's region, if a location update already noted one
+            // while the link was coming up (cmd 86 is not saved).
+            _phoneRegionCell.value?.let { reportPhoneRegion(it) }
         }
     }
 
@@ -671,6 +701,7 @@ public class DeviceSession(
      */
     private fun onDisconnect() {
         _isConnected.value = false
+        phoneRegionSent = null
         rssiJob?.cancel()
         rssiJob = null
         _connectedRssi.value = null
@@ -694,6 +725,9 @@ public class DeviceSession(
         // over 21, and the rocket on the next connection may have been
         // reflashed.  iOS gets the same from a BLEDevice per connection.
         _padCalStatus.value = null
+        // A new connection is asked again: the rocket may have been
+        // reflashed, or be another one.
+        ionoOfferedDay = 0
         // #1629: the stored offset belongs to the board on THIS link; the
         // next connection may be another board, or this one reflashed.  So
         // does the mounting code the live face hint turns lx/ly/lz with.
@@ -760,6 +794,10 @@ public class DeviceSession(
             }
             is TelemetryCharMessage.ConfigPyro ->
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+            is TelemetryCharMessage.ConfigPyroLim ->
+                _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+            is TelemetryCharMessage.ConfigRegion ->
+                _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
             // #915: a malformed frame leaves the group as it was — "not
             // reported" — rather than applying half of it as verified.
             is TelemetryCharMessage.ConfigServo -> msg.extras?.let { e ->
@@ -792,7 +830,13 @@ public class DeviceSession(
                     fcBoardRev = msg.msg.fcBoardRev ?: cur.fcBoardRev,
                     ocBoardRev = msg.msg.ocBoardRev ?: cur.ocBoardRev,
                     fcGnss = if (gnss != null) gnss.ifEmpty { null } else cur.fcGnss,
+                    // Absent is "does not say", and replaces what an earlier
+                    // message said: the flight computer behind the relay may
+                    // have changed.
+                    ocImageConfirmed = msg.msg.ocImageConfirmed,
+                    fcImageConfirmed = msg.msg.fcImageConfirmed,
                 )
+                recordFlightComputerIdentity()
             }
             is TelemetryCharMessage.ImuOrient -> onImuOrient(msg.msg)
             is TelemetryCharMessage.GuidTarget -> {
@@ -853,6 +897,8 @@ public class DeviceSession(
                     unitName = data.sourceUnitName?.takeIf { it.isNotEmpty() }
                         ?: existing.unitName,
                     lastSeenMs = if (heardNow) now else existing.lastSeenMs,
+                    recentFrames = if (heardNow) existing.recentFrames.plus(now, data.state)
+                    else existing.recentFrames,
                 )
             } else {
                 RelayedRocket(
@@ -988,8 +1034,34 @@ public class DeviceSession(
                 networkID = next.networkId,
                 rocketID = next.rocketId,
                 pusher = this,
+                firmware = msg.firmwareVersion,
             )
         }
+        // An fc_identity that beat this readback had no record to land in.
+        if (fcIdentityAwaitingRegistry) recordFlightComputerIdentity()
+    }
+
+    /** Set while an fc_identity has arrived before the config_identity that names this board's record. */
+    private var fcIdentityAwaitingRegistry = false
+
+    /**
+     * #1676: keep the registry's firmware/board copy current, so a section for
+     * this rocket heard later through a base station can still name them (iOS
+     * `recordFlightComputerIdentity`).
+     */
+    private fun recordFlightComputerIdentity() {
+        val id = _identity.value
+        if (id.unitId.isEmpty()) {
+            fcIdentityAwaitingRegistry = true
+            return
+        }
+        fcIdentityAwaitingRegistry = false
+        knownDevices?.deviceDidReportFlightComputer(
+            unitID = id.unitId,
+            fcFirmware = id.fcFirmwareVersion,
+            fcBoard = id.fcBoardRev,
+            ocBoard = id.ocBoardRev,
+        )
     }
 
     private fun onImuOrient(msg: ImuOrientMsg) {
@@ -1027,7 +1099,11 @@ public class DeviceSession(
                 _sensorCalFrames.tryEmit(msg.status)
                 foldCalibration(BoardCalibration(gyro = msg.status.valid))
             }
-            is FileOpsMessage.PadCal -> _padCalStatus.value = msg.status
+            is FileOpsMessage.PadCal -> {
+                val firstOfConnection = _padCalStatus.value == null
+                _padCalStatus.value = msg.status
+                offerIonosphere(msg.status.ionoGpsDay, firstOfConnection)
+            }
             is FileOpsMessage.AccelCal -> {
                 _accelCalStatus.value = msg.status
                 _accelCalFrames.tryEmit(msg.status)
@@ -1361,7 +1437,28 @@ public class DeviceSession(
             }
         _effectiveDataAgeMs.value =
             if (isBaseStation && age != null && age > t.dataAgeMs) age else t.dataAgeMs
+        _focusedPadPacing.value = focusedPadPacingNow(t, age)
     }
+
+    private fun focusedPadPacingNow(t: TelemetryData, age: Long?): PadPacing? {
+        if (!isBaseStation || t.dataStatus == TelemetryData.DataStatus.SYNCING || age == null) return null
+        val focus = _focusRocketId.value ?: return null
+        val remote = remoteMap[focus] ?: return null
+        val config = _rocketConfig.value
+        val gap = remote.padGapMs(config)
+        if (!LoraPadPacing.isPaced(gap) || age > LoraPadPacing.staleAfterMs(gap)) return null
+        val region = LoraPadPacing.relayRegion(remote.telemetry.loraRegion, config)
+        return PadPacing(age, gap, region?.let { LoraRegion.name(it) })
+    }
+
+    /**
+     * The focus pin's staleness bound for one relayed rocket:
+     * [FOCUS_PIN_STALE_AFTER_MS], or longer while it spaces its frames out on
+     * the ground (its next frame 3 s late), so two paced rockets do not take
+     * the focus from each other with every frame.  iOS `pinStaleAfter(for:)`.
+     */
+    private fun pinStaleAfterMs(remote: RelayedRocket): Long =
+        maxOf(FOCUS_PIN_STALE_AFTER_MS, LoraPadPacing.staleAfterMs(remote.padGapMs(_rocketConfig.value)))
 
     // ─────────────────────────────────────────────────────────────────────
     // Focus (#390)
@@ -1443,13 +1540,19 @@ public class DeviceSession(
      * not transmitted yet from losing focus to whoever speaks first; (b) stops
      * a stale roster entry from propping up a pin for a rocket that has been
      * off the air for minutes. iOS BLEDevice's relayed-frame branch verbatim.
+     *
+     * #1676: and never off a rocket that has flown. A flown rocket going quiet
+     * is a rocket on the ground out of range: the one the operator is walking
+     * to. Its section keeps the screen (lost, last fix) rather than handing it
+     * to a rocket still on the pad; Follow moves it on purpose.
      */
     private fun shouldHealFocusPin(heardRid: Int, now: Long): Boolean {
         val pinned = _focusRocketId.value ?: return false
         if (pinned == heardRid) return false
         if (now < (focusPinGraceUntilMs ?: Long.MIN_VALUE)) return false
-        val lastSeen = remoteMap[pinned]?.lastSeenMs ?: return true
-        return now - lastSeen >= FOCUS_PIN_STALE_AFTER_MS
+        val pinnedRemote = remoteMap[pinned]
+        if (pinnedRemote != null && now - pinnedRemote.lastSeenMs < pinStaleAfterMs(pinnedRemote)) return false
+        return isFlown?.invoke(RocketKey(_identity.value.networkId ?: 0, pinned)) != true
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -1478,6 +1581,27 @@ public class DeviceSession(
     /** Tighter connection interval for the OTA pump only; always released. */
     public fun requestConnectionPriorityHigh(): Unit = transport.requestConnectionPriorityHigh()
     public fun releaseConnectionPriority(): Unit = transport.releaseConnectionPriority()
+
+    // ── The broadcast ionosphere, on its own (command 84) ────────────────
+
+    /** The GPS day of the set offered on this connection (0: none yet). */
+    private var ionoOfferedDay = 0
+
+    /**
+     * From each 0xD0 frame (iOS `BLEDevice.offerIonosphere`). The first of a
+     * connection also refreshes the phone's set if it is from before today;
+     * a set that lands later goes out with the next frame. No screen and no
+     * calibration: the flight computer stores it on the ground and does
+     * nothing else (iono_offer_policy.h).
+     */
+    private fun offerIonosphere(rocketDay: Int, firstOfConnection: Boolean) {
+        val source = ionosphere ?: return
+        if (firstOfConnection) source.refreshIfStale()
+        val k = IonosphereOffer.setToSend(source.held.value?.klobuchar, rocketDay, ionoOfferedDay)
+            ?: return
+        ionoOfferedDay = k.gpsDay
+        sendCommandFrame(Commands.ionosphere(k))
+    }
 
     /** Fire-and-forget prebuilt `[cmd][payload]` frame (iOS sendRawCommand). */
     public fun sendCommandFrame(frame: ByteArray) {
@@ -1549,6 +1673,97 @@ public class DeviceSession(
     }
 
     /**
+     * #1676 item 7: transmit slots on or off (cmd 82, iOS `sendLoRaTxSlots`).
+     *
+     * Base-station only, and only to a base station whose readback reports
+     * `lts` ([LoraTxSlots.supported]): firmware that predates the setting is
+     * never sent the command. Returns false without sending otherwise, so a
+     * caller that skips the UI gate still cannot send it. The base station
+     * saves the setting and answers with a config readback; the local echo
+     * (an EXISTING readback only, like [sendLoraHopDisabled]) keeps the switch
+     * honest until then.
+     */
+    public fun sendLoraTxSlots(on: Boolean): Boolean {
+        if (!isBaseStation || !isConnected.value || !LoraTxSlots.supported(_rocketConfig.value)) return false
+        sendCommandFrame(Commands.loraTxSlots(on))
+        sessionScope.launch {
+            val cfg = _rocketConfig.value ?: return@launch
+            _rocketConfig.value = cfg.copy(loraTxSlots = on)
+        }
+        return true
+    }
+
+    // ── LoRa region (cmds 85 and 86) ────────────────────────────────────
+
+    private val _phoneRegionCell = MutableStateFlow<Int?>(null)
+
+    /**
+     * What the phone's own location looks up to in the region grid (0 = not
+     * in the table, 255 = border cell); null with no location yet. Shown in
+     * Settings. Never sent as is: cmd 86 carries a border cell as 0. iOS
+     * `BLEDevice.phoneRegionCell`.
+     */
+    public val phoneRegionCell: StateFlow<Int?> = _phoneRegionCell.asStateFlow()
+
+    /** The last code sent with cmd 86 on this connection; null = none yet. */
+    private var phoneRegionSent: Int? = null
+
+    /**
+     * The user's LoRa region override (cmd 85, `[code]`, 0 = Automatic). To a
+     * base station it goes to the base station itself FIRST and then, relayed
+     * with cmd 50, to every rocket on its network (rid 0xFF): a base station
+     * with no region transmits nothing, so it would drop a relay that came
+     * first. The region belongs to the site, so every rocket the base station
+     * hears shares it. To a rocket it goes straight. [LoraRegionOverride]
+     * also sends it to every other connected board. The rocket refuses it in flight; the next readback then
+     * corrects the local echo, which (like [sendLoraTxDisabled]) only edits an
+     * EXISTING readback. iOS `sendLoRaRegionOverride`.
+     */
+    public fun sendLoraRegionOverride(code: Int) {
+        val c = LoraRegion.commandCode(code)
+        val frame = Commands.setLoraRegion(c)
+        val relay = if (isBaseStation) Commands.relayToRocket(0xFF, frame) else null
+        sessionScope.launch {
+            writeCommand(frame)
+            if (relay != null) writeCommand(relay)
+            val cfg = _rocketConfig.value ?: return@launch
+            _rocketConfig.value = cfg.copy(loraRegionOverride = c)
+        }
+    }
+
+    /**
+     * The rocket's pad telemetry rate (cmd 87, `[bool]`): true = Full rate
+     * (every frame on the pad, the hourly airtime limit not applied there;
+     * Settings warns), false = Automatic. Rocket only, straight over its own
+     * link. The rocket refuses it in flight; the next readback ("lrp") then
+     * corrects the local echo, which only edits an EXISTING readback. iOS
+     * `sendLoRaPadFullRate`.
+     */
+    public fun sendLoraPadFullRate(full: Boolean) {
+        sendCommandFrame(Commands.setLoraPadFullRate(full))
+        sessionScope.launch {
+            val cfg = _rocketConfig.value ?: return@launch
+            _rocketConfig.value = cfg.copy(loraPadFullRate = full)
+        }
+    }
+
+    /**
+     * The phone's region, looked up on the phone ([LoraRegion.lookup]): noted
+     * for Settings, and sent as cmd 86 when it differs from the last code sent
+     * on this connection. A border cell goes as 0 (unknown), so the board
+     * keeps what it has. Only the code leaves the phone. Safe to call on every
+     * location update. iOS `LocationManager.reportRegion(to:)`.
+     */
+    public fun reportPhoneRegion(cell: Int) {
+        if (_phoneRegionCell.value != cell) _phoneRegionCell.value = cell
+        if (!_isConnected.value) return
+        val code = LoraRegion.commandCode(if (cell == LoraRegion.BORDER) LoraRegion.NONE else cell)
+        if (phoneRegionSent == code) return
+        phoneRegionSent = code
+        sendCommandFrame(Commands.setPhoneRegion(code))
+    }
+
+    /**
      * #624: change LoRa TX power (cmd 10), keeping frequency, bandwidth, SF
      * and CR exactly as the base station reports them.
      *
@@ -1570,6 +1785,56 @@ public class DeviceSession(
         val sf = cfg.loraSF ?: return false
         val cr = cfg.loraCR ?: return false
         sendCommandFrame(Commands.loraConfig(freq, bw, sf, cr, txPowerDbm))
+        return true
+    }
+
+    /**
+     * The hopping power (cmd 18, decided 2026-12-11), to a base station only:
+     * it takes the pick and relays it to every rocket it hears. No
+     * transaction (power does not move the channel), so it works while
+     * hopping, unlike cmd 10. Both ends keep it in RAM: the next power-on is
+     * back at the region's maximum. iOS twin: `BLEDevice.autoApplyHopTxPower`.
+     *
+     * Refused, without sending, when [loraApplyRefusal] has a reason, and when
+     * the base station reports no "lhp" (firmware from before the command).
+     * The firmware also refuses it while a rocket flies; its readback then
+     * puts the old value back. Like [autoApplyTxPower]: no local echo, the
+     * base station's readback is the confirmation.
+     */
+    public fun autoApplyHopTxPower(txPowerDbm: Int): Boolean {
+        if (loraApplyRefusal() != null) return false
+        if (_rocketConfig.value?.loraHopTxPower == null) return false
+        sendCommandFrame(Commands.loraHopTxPower(txPowerDbm))
+        return true
+    }
+
+    /**
+     * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
+     * power exactly as the base station reports them. iOS twin:
+     * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only
+     * caller; the user picks the channel there.
+     *
+     * One cmd 10 to the base station is the whole job: the firmware relays it
+     * to every tracked rocket on the OLD channel, switches, listens 5 s for
+     * every rocket it was hearing, and commits or rolls back (#71). So this
+     * returns "sent", not "applied", and there is no local echo; the readback
+     * the base station sends after the commit or the rollback is the truth.
+     *
+     * Refused, without sending, when [loraApplyRefusal] has a reason, and when
+     * the channel's bandwidth would spill outside 902–928 MHz
+     * ([ScanChannelPick.fitsBand]): the screen only offers channels that fit,
+     * but the base station does not range-check cmd 10 itself.
+     */
+    public fun autoApplyFrequency(freqMHz: Float): Boolean {
+        if (loraApplyRefusal() != null) return false
+        val cfg = _rocketConfig.value ?: return false
+        val bw = cfg.loraBwKHz ?: return false
+        val sf = cfg.loraSF ?: return false
+        val cr = cfg.loraCR ?: return false
+        val pwr = cfg.loraTxPower ?: return false
+        // With a region in force, its own bands (LoRa band by region); else 902–928 MHz.
+        if (!ScanChannelPick.fitsBand(freqMHz, bw, cfg.loraRegion ?: 0)) return false
+        sendCommandFrame(Commands.loraConfig(freqMHz, bw, sf, cr, pwr))
         return true
     }
 
@@ -1865,6 +2130,33 @@ public class DeviceSession(
                 pyro4Enabled = channels[3].enabled,
                 pyro4TriggerMode = channels[3].mode,
                 pyro4TriggerValue = channels[3].value,
+                // The ascent settings went in the same frame (its tail).
+                pyro1MaxTiltDeg = channels[0].maxTiltDeg,
+                pyro2MaxTiltDeg = channels[1].maxTiltDeg,
+                pyro3MaxTiltDeg = channels[2].maxTiltDeg,
+                pyro4MaxTiltDeg = channels[3].maxTiltDeg,
+                pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg,
+                pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg,
+                pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg,
+                pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg,
+                pyro1MinHeightM = channels[0].minHeightM,
+                pyro2MinHeightM = channels[1].minHeightM,
+                pyro3MinHeightM = channels[2].minHeightM,
+                pyro4MinHeightM = channels[3].minHeightM,
+                pyro1MinClimbMps = channels[0].minClimbMps,
+                pyro2MinClimbMps = channels[1].minClimbMps,
+                pyro3MinClimbMps = channels[2].minClimbMps,
+                pyro4MinClimbMps = channels[3].minClimbMps,
+                // Delay until predicted tilt as it went on the wire: 0 and 0
+                // for a channel with it off or in a recovery mode.
+                pyro1UntilTiltDeg = channels[0].wireUntilTiltDeg,
+                pyro2UntilTiltDeg = channels[1].wireUntilTiltDeg,
+                pyro3UntilTiltDeg = channels[2].wireUntilTiltDeg,
+                pyro4UntilTiltDeg = channels[3].wireUntilTiltDeg,
+                pyro1UntilMaxDelayS = channels[0].wireUntilMaxMs / 1000f,
+                pyro2UntilMaxDelayS = channels[1].wireUntilMaxMs / 1000f,
+                pyro3UntilMaxDelayS = channels[2].wireUntilMaxMs / 1000f,
+                pyro4UntilMaxDelayS = channels[3].wireUntilMaxMs / 1000f,
             )
         }
     }
@@ -2260,6 +2552,16 @@ public data class DeviceIdentity(
     val ocBoardRev: String? = null,
     /** The GNSS receiver the FC found ("u-blox", "mosaic-G5"); null for none, or not said. */
     val fcGnss: String? = null,
+    /**
+     * Whether each computer's running image has confirmed itself
+     * ("fc_identity" "oc_ok" / "fc_ok"): false while it would still go back to
+     * its previous image at a restart; null when its firmware does not say.
+     * The out computer sets the flight computer's back to false when it boots
+     * a relayed image. A rocket update waits for these
+     * (docs/plans/rocket-firmware-bundle.md, Phase 3).
+     */
+    val ocImageConfirmed: Boolean? = null,
+    val fcImageConfirmed: Boolean? = null,
 )
 
 /**
@@ -2287,7 +2589,18 @@ public data class RelayedRocket(
     val nameChangeTimesMs: List<Long> = emptyList(),
     /** When two name changes inside the window were last seen; null = never. */
     val nameAlternationSeenAtMs: Long? = null,
+    /** The last few frames actually heard (live), for [padGapMs]. */
+    val recentFrames: LoraPadPacing.RecentFrames = LoraPadPacing.RecentFrames(),
 ) {
+    /**
+     * The spacing this rocket keeps between frames right now, ms; 0 = the
+     * usual rate ([LoraPadPacing.relayGapMs]).  [baseStation] is the relaying
+     * base station's readback: its region and modulation are the rocket's.
+     * iOS `RemoteRocket.padGapMs(baseStation:)`.
+     */
+    public fun padGapMs(baseStation: RocketConfig?): Long =
+        LoraPadPacing.relayGapMs(telemetry, baseStation, recentFrames.sendingFast)
+
     /**
      * #1650: true while this rocket ID looks like two rockets (iOS
      * `RemoteRocket.duplicateIDSuspected`). Two rockets set to the same ID

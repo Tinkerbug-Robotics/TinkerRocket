@@ -261,6 +261,10 @@ public:
     // call it until it returns false.  `cap` must be GNSS_SBF_MAX_FRAME
     // (mosaic-G5; the V9 and V10 images) where the mosaic may be found.
     bool getGNSSRtcmFrame(uint8_t* out, size_t cap, size_t& len, uint32_t& time_us);
+    // #1800: the frames getGNSSRtcmFrame's driver lost before the flight loop
+    // took them (its ring full, a frame too long or cut short), since boot; 0
+    // where no receiver logs frames (a u-blox, none). FC_STATUS_MSG carries it.
+    uint32_t getGNSSFramesDropped() const;
     // mosaic-G5 only (no-ops elsewhere): the pin its 1PPS reaches and its
     // navigation rate, set before begin() (on the V9 image the pin is touched
     // only once the mosaic is found); and a request to send every navigation
@@ -349,6 +353,7 @@ public:
     // receiver in use (TR_GNSSAuto), false or a no-op with another.
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
+    void setGNSSL5Carrier(bool on);   // the PX1105R's (the turn counter's L5-band carriers); a no-op with another
     bool getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
@@ -396,6 +401,7 @@ public:
     // for RawGnssMeasStage::addEphemeris. getGNSSEphemeris gives nothing here.
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
+    void setGNSSL5Carrier(bool on);   // the turn counter's L5-band carriers (TR_GNSSReceiverPX1105RSerial::setL5Carrier)
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
     bool getGNSSRawPairStats(TR_GNSSReceiverPX1105RSerial::RawPairStats& out) const;
@@ -491,6 +497,13 @@ public:
     // magnetometer gets one try, with no retry -- the flight resumes at once,
     // and no filter fuses the magnetometer in flight. Call before begin().
     void magOneTryThisBoot() { mag_one_try_ = true; }
+    // #1713: the ISM6HG256 (every board's IMU) did not read its ID, read a
+    // wrong one, or would not configure within its bounded bring-up: the boot
+    // went on with no IMU.
+    bool ism6hg256Missing() const { return ism6_missing_; }
+    // #1713: a flight in progress: the IMU's bring-up is tried for 100 ms,
+    // not about 2 s -- the flight resumes at once. Call before begin().
+    void imuQuickTryThisBoot() { imu_quick_try_ = true; }
 
     // Program IIS2MDC OFFSET_X/Y/Z hard-iron registers — or, behind the
     // QMC5883P seam, the driver's software offset: same raw-LSB units, same
@@ -608,6 +621,9 @@ private:
     bool mmc_missing_ = false;      // #1773: wanted, not brought up (mmc5983maMissing)
     bool mag_one_try_ = false;      // #1773: magOneTryThisBoot
     bool configureI2cMag();         // #1773: the I2C slot's part, false (and logged) if it will not configure
+    bool ism6_missing_ = false;     // #1713: wanted, not brought up (ism6hg256Missing)
+    bool imu_quick_try_ = false;    // #1713: imuQuickTryThisBoot
+    bool bringUpIsm6(uint8_t& whoami);   // #1713: one try at the IMU's ID and configuration, false (and logged)
     i2c_master_bus_handle_t iis2mdc_bus = nullptr;
     // True when iis2mdc_bus was supplied by the app (shared with other
     // devices) — the collector then must not create or delete it.
@@ -650,14 +666,20 @@ private:
     // thousands of meaningless pre-consumer drops otherwise).
     QueueHandle_t ism6Queue = nullptr;
     // 512 samples = ~67 ms of buffer at 7680 Hz (~133 ms at 3840) — sized to
-    // ABSORB the worst-case ground-state consumer stall, not merely tolerate a
-    // fraction of it.  loop_fc() services the I2C command poll inline, and its
-    // masterRead carries a 50 ms timeout (#399: aborting mid-read desyncs the OC
-    // slave TX ring, so it can't be shortened) plus up to ~15 ms of config-read
-    // retries — a ~65 ms stall.  The earlier depth-64 (33 ms @1920) let that
-    // stall silently drop IMU samples at the logging handoff (#474: a 34.6 ms
-    // all-stream hole at activateLogging with zero recorded counters); the
-    // 47.7 ms I2C-recovery stall overflowed even 64.  The depth covers the full
+    // absorb the usual ground-state consumer stall.  loop_fc() services the I2C
+    // command poll inline, and its masterRead carries a 50 ms timeout (#399:
+    // aborting mid-read desyncs the OC slave TX ring, so it can't be shortened)
+    // plus ~15 ms of config-read retry waits — a ~65 ms stall.  It does NOT
+    // cover the worst case (#1730): those retries are two direct reads with
+    // 100 ms timeouts each, and the handler then commits NVS, so a config
+    // command whose reads time out holds the loop ~0.3 s and overflows this
+    // queue at either rate.  loop_fc() starts no poll while a launch detector
+    // is counting (oc_poll_hold.h), so such a pass cannot begin in the run-up
+    // to the launch latch; one already running at ignition still can.  The
+    // earlier depth-64 (33 ms @1920) let the usual stall silently drop IMU
+    // samples at the logging handoff (#474: a 34.6 ms all-stream hole at
+    // activateLogging with zero recorded counters); the 47.7 ms I2C-recovery
+    // stall overflowed even 64.  The depth covers the usual
     // stall at every user-selectable rate, so the SPI-fed queue buffers
     // straight through it and loop_fc drains the burst on the next pass (the
     // 512-deep I2S TX queue absorbs it, ten samples a batch frame).  512 since

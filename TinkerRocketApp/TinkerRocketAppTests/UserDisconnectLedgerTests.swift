@@ -45,9 +45,10 @@ final class UserDisconnectLedgerTests: XCTestCase {
         XCTAssertTrue(ledger.consume(baseStation))
     }
 
-    /// The other half of the contract: a link that dropped on its own MUST
-    /// reconnect. Suppressing that would strand a rocket mid-flight.
-    func testUnmarkedDropoutStillReconnects() {
+    /// The other half of the contract: a link that dropped on its own reads
+    /// as a drop, not as the user's disconnect. (Since 2026-12-04 a drop no
+    /// longer reconnects either; see BLEFleetLinkDropTests.)
+    func testUnmarkedDropoutReadsAsADrop() {
         var ledger = UserDisconnectLedger()
         XCTAssertFalse(ledger.consume(rocket))
     }
@@ -58,7 +59,7 @@ final class UserDisconnectLedgerTests: XCTestCase {
 
         XCTAssertTrue(ledger.consume(rocket))
         XCTAssertFalse(ledger.consume(baseStation),
-                       "the base station dropped on its own and must come back")
+                       "the base station dropped on its own; that is not the user's disconnect")
     }
 
     /// A marker is consumed once. A later genuine dropout of the same
@@ -96,7 +97,7 @@ final class UserDisconnectLedgerTests: XCTestCase {
 
     /// Reconnected, or the connect attempt failed: the marker is stale either
     /// way, and the next disconnect is a real dropout.
-    func testForgetClearsAStaleMarkerSoTheNextDropoutReconnects() {
+    func testForgetClearsAStaleMarkerSoTheNextDropoutReadsAsADrop() {
         var ledger = UserDisconnectLedger()
         ledger.mark(rocket)
         ledger.forget(rocket)

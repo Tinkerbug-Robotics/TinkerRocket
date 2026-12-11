@@ -17,9 +17,10 @@ LAUNCH_ACCEL_FALLBACK_MS2 (the #258 fallback, ungated from baro health in
     would do, the option-C variant that was evaluated and not adopted;
   * with --baro-only (#1108), the REAL detector compiled from the firmware tree
     (via _launch_detect_shim.cpp) replayed three ways per flight: as flown
-    (IMU fresh), with the IMU forced stale and the pad datum frozen as in
-    PRELAUNCH, and with the IMU forced stale and the datum re-seeding as in
-    READY / INITIALIZATION through GroundRefFreeze.  Logs with no boost in
+    (IMU fresh, the pad datum frozen as the logged flights flew), with the
+    IMU forced stale and the datum following slowly as in PRELAUNCH since
+    #1732, and with the IMU forced stale and the datum re-seeding as in
+    READY / INITIALIZATION, both through GroundRefFreeze.  Logs with no boost in
     them (the range tests) are the negative controls and must never latch.
 
 --export-fixture writes one flight's |a| trace as a C header for the host
@@ -190,7 +191,7 @@ def analyse_baro_only(path, replay):
     tb0 = t[b0] if b0 is not None else None
     rel = lambda i: None if i is None or tb0 is None else (t[i] - tb0) * 1e3
     flown = replay.run(d, imu_fresh=True, datum_mode=0)
-    pre = replay.run(d, imu_fresh=False, datum_mode=0)
+    pre = replay.run(d, imu_fresh=False, datum_mode=2)
     rdy = replay.run(d, imu_fresh=False, datum_mode=1)
     t_end = d["t_burnout"] if d["t_burnout"] else (tb0 + 3.0 if tb0 is not None else None)
     return dict(boost=b0 is not None, hz=d["hz"], span_s=float(t[-1] - t[0]), max_gap_ms=d["max_gap_ms"],

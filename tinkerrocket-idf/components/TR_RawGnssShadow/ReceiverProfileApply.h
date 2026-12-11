@@ -334,8 +334,19 @@ inline void applySdrDopplerMeans(const GnssReceiverProfile& p, RawGnssShadow::Co
 //     (below about 10.4 km). #1706 meant it for every receiver; it shared the
 //     IMU-free release's switch, which this set leaves off, so the mosaic had
 //     none. The gnss-sdr-dev's and the PX1105R's sets take it from here.
+//   - The Earth's rotation (TR_RawGnssEKF.h earth_rate, #1529): Coriolis and
+//     the transport rate in the velocity, the Earth's and the transport rate
+//     off the gyro, the pad's still mean seeding the bias without the
+//     Earth's rate. Without it a vertical climb at 1 km/s integrates the
+//     0.146 m/s^2 that holds its ground track straight: 10 m/s east after a
+//     minute with no GNSS (8.75 of it Coriolis); on the COCOM bench's 82 km
+//     spaceshot (the sim's Python mirror, 61 s of GNSS lost at ignition) the
+//     horizontal RMS over the gap went 67.7 -> 17.6 m. Not a receiver's or
+//     an airframe's: every image takes it.
 inline void applyMosaicFlightSafeguards(RawGnssShadow::Config& c)
 {
+    // the Earth's rotation (#1529)
+    c.ekf.earth_rate = true;
     // the vertical check's coast release (#1767)
     c.vert_coast_release_s = 1.0;
     // the Doppler change check

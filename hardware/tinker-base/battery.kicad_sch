@@ -3669,19 +3669,6 @@
 		)
 		(uuid "6c52ed27-a41a-4bad-93b6-8f4a18eb2a96")
 	)
-	(text "1S Battery Voltage"
-		(exclude_from_sim no)
-		(at 208.28 21.59 0)
-		(effects
-			(font
-				(size 2.5 2.5)
-				(thickness 0.5)
-				(bold yes)
-			)
-			(justify left bottom)
-		)
-		(uuid "6fc90819-67bb-4a78-8c6e-c38b7f8ba8a6")
-	)
 	(text "Battery Protection"
 		(exclude_from_sim no)
 		(at 53.975 93.98 0)
@@ -3762,12 +3749,6 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "32e89412-cafc-46e4-8dd0-186403f63bef")
-	)
-	(junction
-		(at 226.06 45.72)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "335b8529-d1b8-4d6d-a8e2-0ddcb5c11119")
 	)
 	(junction
 		(at 22.225 95.885)
@@ -3907,16 +3888,6 @@
 	)
 	(wire
 		(pts
-			(xy 226.06 36.195) (xy 226.06 37.465)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "069eac15-a0ee-416d-9135-dda21bfdc2b7")
-	)
-	(wire
-		(pts
 			(xy 21.59 152.4) (xy 21.59 169.545)
 		)
 		(stroke
@@ -3934,16 +3905,6 @@
 			(type default)
 		)
 		(uuid "073b2e70-6c97-4b74-9408-fc7662e73e39")
-	)
-	(wire
-		(pts
-			(xy 217.805 55.245) (xy 217.805 57.785)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "08a609f0-928f-462c-9441-83be7642c92b")
 	)
 	(wire
 		(pts
@@ -4144,16 +4105,6 @@
 			(type default)
 		)
 		(uuid "513ebcf2-0e7f-4c7e-8030-5d068de88c44")
-	)
-	(wire
-		(pts
-			(xy 226.06 54.61) (xy 226.06 53.975)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "59db7692-4aca-4bdf-8ee3-c127178f5ab7")
 	)
 	(wire
 		(pts
@@ -4477,16 +4428,6 @@
 	)
 	(wire
 		(pts
-			(xy 226.06 45.085) (xy 226.06 46.355)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "b143c0a1-3344-4c51-b026-feff20cffcfa")
-	)
-	(wire
-		(pts
 			(xy 62.23 46.99) (xy 75.565 46.99)
 		)
 		(stroke
@@ -4577,16 +4518,6 @@
 	)
 	(wire
 		(pts
-			(xy 217.805 45.72) (xy 217.805 47.625)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "c2c1b60e-ec31-4082-a7b1-c74e6424b3e4")
-	)
-	(wire
-		(pts
 			(xy 62.23 67.31) (xy 62.23 69.85)
 		)
 		(stroke
@@ -4674,16 +4605,6 @@
 			(type default)
 		)
 		(uuid "e45a7966-49e4-4cb1-82ab-05d76ceee445")
-	)
-	(wire
-		(pts
-			(xy 226.06 45.72) (xy 217.805 45.72)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "e5028472-f091-41fa-8130-c4d2717d78e2")
 	)
 	(wire
 		(pts
@@ -4833,30 +4754,6 @@
 			)
 		)
 	)
-	(global_label "V_SWITCH"
-		(shape input)
-		(at 226.06 36.195 90)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left)
-		)
-		(uuid "15a8377a-38ad-44aa-9a87-efbaf8858b97")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 226.06 24.3198 90)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-	)
 	(global_label "D-"
 		(shape input)
 		(at 31.75 18.415 180)
@@ -4918,30 +4815,6 @@
 		(uuid "8c599611-c7d4-47f2-be5e-0a43b086b472")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 68.0576 59.69 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-	)
-	(global_label "Volt_Read"
-		(shape input)
-		(at 226.06 45.72 0)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left)
-		)
-		(uuid "a4e4e973-839c-469c-81f6-e42e2b6b9617")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 238.2979 45.72 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5050,107 +4923,6 @@
 			(project "tinker-base"
 				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
 					(reference "#PWR061")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Device:R_US")
-		(at 226.06 41.275 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "045b9496-68ac-47fc-9a5d-fd63f2c94feb")
-		(property "Reference" "R44"
-			(at 227.965 41.275 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "1 M"
-			(at 223.52 41.275 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
-			(at 227.076 41.529 90)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 226.06 41.275 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 226.06 41.275 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "RC0402FR-071ML"
-			(at 226.06 41.275 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Yageo"
-			(at 226.06 41.275 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "f392b6fe-8479-45bd-aa3e-9c1f1990feb4")
-		)
-		(pin "2"
-			(uuid "45adf24a-10e5-4966-922e-839a883924f6")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
-					(reference "R44")
 					(unit 1)
 				)
 			)
@@ -5411,7 +5183,7 @@
 				)
 			)
 		)
-		(property "Value" "2 k"
+		(property "Value" "1 k"
 			(at 97.155 117.475 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5454,7 +5226,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-072KL"
+		(property "MPN" "RC0402FR-071KL"
 			(at 97.155 114.935 0)
 			(hide yes)
 			(show_name no)
@@ -5807,107 +5579,6 @@
 		)
 	)
 	(symbol
-		(lib_id "Device:R_US")
-		(at 226.06 50.165 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "382ca935-fb6f-4d1d-af22-2b09fa87c28f")
-		(property "Reference" "R46"
-			(at 227.965 50.165 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "1 M"
-			(at 223.52 50.165 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
-			(at 227.076 50.419 90)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 226.06 50.165 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 226.06 50.165 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "RC0402FR-071ML"
-			(at 226.06 50.165 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Yageo"
-			(at 226.06 50.165 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "984a799b-e2ce-4a21-9409-f0489cd4b251")
-		)
-		(pin "2"
-			(uuid "047ab682-8c2c-4e89-afb1-00a72d161bb5")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
-					(reference "R46")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "Device:Thermistor")
 		(at 90.17 74.93 0)
 		(unit 1)
@@ -6134,7 +5805,7 @@
 				)
 			)
 		)
-		(property "Value" "210 k"
+		(property "Value" "180 k"
 			(at 80.645 81.915 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6177,7 +5848,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-07210KL"
+		(property "MPN" "RC0402FR-07180KL"
 			(at 83.185 81.915 0)
 			(hide yes)
 			(show_name no)
@@ -6411,83 +6082,6 @@
 			(project "tinker-base"
 				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
 					(reference "R52")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "power:GND")
-		(at 217.805 57.785 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "491ff538-cf4a-4e77-9312-86896927b9d3")
-		(property "Reference" "#PWR205"
-			(at 217.805 51.435 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "GND"
-			(at 217.805 64.135 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" ""
-			(at 217.805 57.785 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 217.805 57.785 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 217.805 57.785 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "037610a5-cef6-4adc-a883-b001080d879b")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
-					(reference "#PWR205")
 					(unit 1)
 				)
 			)
@@ -6860,107 +6454,6 @@
 			(project "tinker-base"
 				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
 					(reference "J2")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Device:C")
-		(at 217.805 51.435 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "54f18210-5bcc-4375-b022-cb682875458f")
-		(property "Reference" "C30"
-			(at 217.805 45.085 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "100 nF"
-			(at 217.805 57.785 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" "Capacitor_SMD:C_0402_1005Metric"
-			(at 217.805 51.435 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 217.805 51.435 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 217.805 51.435 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "CL05B104KO5NNNC"
-			(at 217.805 51.435 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Samsung"
-			(at 217.805 51.435 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "6a732b66-164c-4925-841f-8ca7bd5bb8e2")
-		)
-		(pin "2"
-			(uuid "609bf05f-d338-40ff-9435-8b5eae2552d3")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
-					(reference "C30")
 					(unit 1)
 				)
 			)
@@ -7982,7 +7475,7 @@
 				)
 			)
 		)
-		(property "Value" "330"
+		(property "Value" "1 k"
 			(at 151.13 79.375 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8025,7 +7518,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-07330RL"
+		(property "MPN" "RC0402FR-071KL"
 			(at 153.67 79.375 0)
 			(hide yes)
 			(show_name no)
@@ -8727,84 +8220,6 @@
 		)
 	)
 	(symbol
-		(lib_id "power:GND")
-		(at 226.06 54.61 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "c63918af-c5ab-4326-9d25-f82d3a7436db")
-		(property "Reference" "#PWR066"
-			(at 226.06 60.96 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "GND"
-			(at 227.965 58.42 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-		(property "Footprint" ""
-			(at 226.06 54.61 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 226.06 54.61 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 226.06 54.61 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "f7239b05-578b-4c4c-9f8c-8ee2a8ff5448")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/2379f198-28b9-4984-b470-63cb7f5b1a0e"
-					(reference "#PWR066")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "Device:R_US")
 		(at 64.135 100.965 0)
 		(unit 1)
@@ -8825,7 +8240,7 @@
 				)
 			)
 		)
-		(property "Value" "100"
+		(property "Value" "1 k"
 			(at 66.675 100.33 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8868,7 +8283,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-07100RL"
+		(property "MPN" "RC0402FR-071KL"
 			(at 64.135 100.965 0)
 			(hide yes)
 			(show_name no)

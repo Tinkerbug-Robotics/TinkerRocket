@@ -78,9 +78,11 @@ final class SettingsNavigationTests: XCTestCase {
 
         let root = await host(SettingsView(device: opened)
             .environmentObject(fleet)
-            .environmentObject(store))
-        // Active Rocket, Link Mode, Transmit Slots, LoRa Frequency, LoRa TX
-        // Power, Network, then Firmware: Version, "Update firmware…", App build.
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
+        // Active Rocket, Network (after the region, hidden here with no "lrg"
+        // readback), Link Mode, Transmit Slots, LoRa Frequency, LoRa TX Power,
+        // then Firmware: Version, "Update firmware…", App build.
         try await open(row: IndexPath(item: 1, section: 6), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
@@ -115,11 +117,13 @@ final class SettingsNavigationTests: XCTestCase {
 
         let root = await host(SettingsView(device: opened)
             .environmentObject(fleet)
-            .environmentObject(store))
-        // The General tab: the tab picker, Rocket, Recovery, Calibration, IMU
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
+        // The General tab: the tab picker, the sync section, Rocket, Recovery, Calibration, IMU
         // Mounting, IMU Logging Rate, GNSS Logging, GNSS Antenna Offset, Radio,
+        // Network (after the region, hidden here with no "lrg" readback),
         // then Firmware: Version, "Update firmware…".
-        try await open(row: IndexPath(item: 1, section: 9), expecting: "Firmware update", in: root)
+        try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
         let rebuilt = LinkedDevice(link)
@@ -149,8 +153,10 @@ final class SettingsNavigationTests: XCTestCase {
 
         let root = await host(SettingsView(device: oc)
             .environmentObject(fleet)
-            .environmentObject(store))
-        try await open(row: IndexPath(item: 1, section: 9), expecting: "Firmware update", in: root)
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
+        // The General tab, as above: Firmware follows Radio and Network.
+        try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
 
         feed(oc, railOn: true, state: "INITIALIZATION")
         await settle()
@@ -175,7 +181,8 @@ final class SettingsNavigationTests: XCTestCase {
 
         let root = await host(SettingsView(device: bs)
             .environmentObject(fleet)
-            .environmentObject(store))
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
         try await open(row: IndexPath(item: 1, section: 6), expecting: "Firmware update", in: root)
 
         let nav = try XCTUnwrap(navigation(root))
@@ -196,14 +203,17 @@ final class SettingsNavigationTests: XCTestCase {
 
         let root = await host(SettingsView(device: rocket)
             .environmentObject(fleet)
-            .environmentObject(store))
-        // Calibration (after Rocket and Recovery): the board's four status rows
-        // and their note (#1629), Magnetometer Calibration, its note, Pad Calibration.
-        try await open(row: IndexPath(item: 7, section: 3), expecting: "Pad Calibration", in: root)
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
+        // Calibration (after the sync section, Rocket and Recovery): the board's four status rows
+        // and their note (#1629), Magnetometer Calibration, its note, Accelerometer Calibration,
+        // its note, Gyro Calibration.
+        try await open(row: IndexPath(item: 9, section: 4), expecting: "Gyro Calibration", in: root)
     }
 
-    /// The six-face accelerometer calibration (#1629) sits under the pad
-    /// calibration, and opens for a rocket that is connected and powered.
+    /// The six-face accelerometer calibration (#1629) sits between the
+    /// magnetometer and gyro calibrations, and opens for a rocket that is
+    /// connected and powered.
     func testTheAccelerometerCalibrationOpens() async throws {
         let fleet = BLEFleet()
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
@@ -214,11 +224,11 @@ final class SettingsNavigationTests: XCTestCase {
 
         let root = await host(SettingsView(device: rocket)
             .environmentObject(fleet)
-            .environmentObject(store))
+            .environmentObject(store)
+            .environmentObject(ActiveRocketSyncer()))
         // Calibration: the board's four status rows and their note (#1629),
-        // Magnetometer Calibration, its note, Pad Calibration, its note, then
-        // Accelerometer Calibration (Six Faces).
-        try await open(row: IndexPath(item: 9, section: 3), expecting: "Accelerometer Calibration", in: root)
+        // Magnetometer Calibration, its note, then Accelerometer Calibration.
+        try await open(row: IndexPath(item: 7, section: 4), expecting: "Accelerometer Calibration", in: root)
     }
 
     // MARK: - Hosting

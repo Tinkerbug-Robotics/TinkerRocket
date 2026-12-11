@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -135,8 +136,9 @@ public data class RocketProfile(
     // component side). The flight computer rotates it into the rocket frame
     // with its own mounting setting. Unknown (the default) is today's
     // behavior: the filter allows for an antenna up to 30 cm away. Unknown
-    // always stores zeros, as it goes on the wire. Only the mosaic-G5's
-    // navigation filter uses it.
+    // always stores zeros, as it goes on the wire. Only the raw-GNSS
+    // navigation filter uses it (a mosaic-G5, a PX1105R / PX100 or the GNSS
+    // board).
     val antennaOffsetKnown: Boolean = false,
     val antennaXMm: Int = 0,
     val antennaYMm: Int = 0,
@@ -183,6 +185,54 @@ public data class RocketProfile(
     val pyro4Enabled: Boolean = false,
     val pyro4TriggerMode: Int = 0,
     val pyro4TriggerValue: Float = 0.0f,
+    // Each channel's ascent settings (cmd 34's tail), for an ascent channel
+    // (time after launch / burnout: staging, air start): two tilt limits,
+    // whole degrees from vertical, and two floors.  Sent for every channel,
+    // read by the rocket only for an ascent mode.
+    // The max tilt when it fires: over it when the delay runs out, the
+    // channel never fires that flight.  1-45 accepted.
+    val pyro1MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val pyro2MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val pyro3MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    val pyro4MaxTiltDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_DEG,
+    // The max tilt since launch, latched: once the nose passes it after
+    // launch, the channel never fires that flight.  From the channel's max
+    // tilt when it fires up to 90 accepted.
+    val pyro1MaxTiltEverDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_EVER_DEG,
+    val pyro2MaxTiltEverDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_EVER_DEG,
+    val pyro3MaxTiltEverDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_EVER_DEG,
+    val pyro4MaxTiltEverDeg: Int = PyroTriggerRule.DEFAULT_MAX_TILT_EVER_DEG,
+    // The floors, read when the delay runs out: under either, the channel
+    // never fires that flight.  Min height above the pad, meters, 3-10000
+    // accepted; min climb rate, m/s, 3-1000 accepted.  Canonical units,
+    // shown in the display unit.
+    val pyro1MinHeightM: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
+    val pyro2MinHeightM: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
+    val pyro3MinHeightM: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
+    val pyro4MinHeightM: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
+    val pyro1MinClimbMps: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+    val pyro2MinClimbMps: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+    val pyro3MinClimbMps: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+    val pyro4MinClimbMps: Float = PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+    // "Delay until predicted tilt", off by default: when on, the channel's
+    // delay is the earliest it fires, and from then it waits until the tilt
+    // predicted 3 s ahead reaches the predicted tilt (whole degrees, 1 to the
+    // channel's max tilt when it fires), or until the max delay (seconds, on
+    // the delay's clock, from the delay to 60), whichever comes first.  The
+    // two values are kept while it is off (switched back on, they return);
+    // the rocket gets them only while it is on.
+    val pyro1UntilTiltOn: Boolean = false,
+    val pyro2UntilTiltOn: Boolean = false,
+    val pyro3UntilTiltOn: Boolean = false,
+    val pyro4UntilTiltOn: Boolean = false,
+    val pyro1UntilTiltDeg: Int = PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+    val pyro2UntilTiltDeg: Int = PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+    val pyro3UntilTiltDeg: Int = PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+    val pyro4UntilTiltDeg: Int = PyroTriggerRule.DEFAULT_UNTIL_TILT_DEG,
+    val pyro1UntilMaxDelayS: Float = PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
+    val pyro2UntilMaxDelayS: Float = PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
+    val pyro3UntilMaxDelayS: Float = PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
+    val pyro4UntilMaxDelayS: Float = PyroTriggerRule.DEFAULT_UNTIL_MAX_DELAY_S,
 
     // Recovery (#156)
     val drogueRateFps: Double = 60.0,
@@ -400,6 +450,34 @@ public object RocketProfileCodec {
         put("pyro4Enabled", JsonPrimitive(p.pyro4Enabled))
         put("pyro4TriggerMode", JsonPrimitive(p.pyro4TriggerMode))
         put("pyro4TriggerValue", JsonPrimitive(p.pyro4TriggerValue))
+        put("pyro1MaxTiltDeg", JsonPrimitive(p.pyro1MaxTiltDeg))
+        put("pyro2MaxTiltDeg", JsonPrimitive(p.pyro2MaxTiltDeg))
+        put("pyro3MaxTiltDeg", JsonPrimitive(p.pyro3MaxTiltDeg))
+        put("pyro4MaxTiltDeg", JsonPrimitive(p.pyro4MaxTiltDeg))
+        put("pyro1MaxTiltEverDeg", JsonPrimitive(p.pyro1MaxTiltEverDeg))
+        put("pyro2MaxTiltEverDeg", JsonPrimitive(p.pyro2MaxTiltEverDeg))
+        put("pyro3MaxTiltEverDeg", JsonPrimitive(p.pyro3MaxTiltEverDeg))
+        put("pyro4MaxTiltEverDeg", JsonPrimitive(p.pyro4MaxTiltEverDeg))
+        put("pyro1MinHeightM", JsonPrimitive(p.pyro1MinHeightM))
+        put("pyro2MinHeightM", JsonPrimitive(p.pyro2MinHeightM))
+        put("pyro3MinHeightM", JsonPrimitive(p.pyro3MinHeightM))
+        put("pyro4MinHeightM", JsonPrimitive(p.pyro4MinHeightM))
+        put("pyro1MinClimbMps", JsonPrimitive(p.pyro1MinClimbMps))
+        put("pyro2MinClimbMps", JsonPrimitive(p.pyro2MinClimbMps))
+        put("pyro3MinClimbMps", JsonPrimitive(p.pyro3MinClimbMps))
+        put("pyro4MinClimbMps", JsonPrimitive(p.pyro4MinClimbMps))
+        put("pyro1UntilTiltOn", JsonPrimitive(p.pyro1UntilTiltOn))
+        put("pyro2UntilTiltOn", JsonPrimitive(p.pyro2UntilTiltOn))
+        put("pyro3UntilTiltOn", JsonPrimitive(p.pyro3UntilTiltOn))
+        put("pyro4UntilTiltOn", JsonPrimitive(p.pyro4UntilTiltOn))
+        put("pyro1UntilTiltDeg", JsonPrimitive(p.pyro1UntilTiltDeg))
+        put("pyro2UntilTiltDeg", JsonPrimitive(p.pyro2UntilTiltDeg))
+        put("pyro3UntilTiltDeg", JsonPrimitive(p.pyro3UntilTiltDeg))
+        put("pyro4UntilTiltDeg", JsonPrimitive(p.pyro4UntilTiltDeg))
+        put("pyro1UntilMaxDelayS", JsonPrimitive(p.pyro1UntilMaxDelayS))
+        put("pyro2UntilMaxDelayS", JsonPrimitive(p.pyro2UntilMaxDelayS))
+        put("pyro3UntilMaxDelayS", JsonPrimitive(p.pyro3UntilMaxDelayS))
+        put("pyro4UntilMaxDelayS", JsonPrimitive(p.pyro4UntilMaxDelayS))
         put("drogueRateFps", JsonPrimitive(p.drogueRateFps))
         put("mainRateFps", JsonPrimitive(p.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(p.mainDeployAltAglFt))
@@ -566,17 +644,55 @@ public object RocketProfileCodec {
             pyro1Enabled = o.bool("pyro1Enabled") ?: d.pyro1Enabled,
             // Same normalization: the FC matches trigger mode with ==, so an
             // out-of-range mode is a channel that silently never fires.
-            pyro1TriggerMode = (o.int("pyro1TriggerMode") ?: d.pyro1TriggerMode).coerceIn(0, 1),
+            pyro1TriggerMode = pyroMode(o.int("pyro1TriggerMode") ?: d.pyro1TriggerMode),
             pyro1TriggerValue = o.float("pyro1TriggerValue") ?: d.pyro1TriggerValue,
             pyro2Enabled = o.bool("pyro2Enabled") ?: d.pyro2Enabled,
-            pyro2TriggerMode = (o.int("pyro2TriggerMode") ?: d.pyro2TriggerMode).coerceIn(0, 1),
+            pyro2TriggerMode = pyroMode(o.int("pyro2TriggerMode") ?: d.pyro2TriggerMode),
             pyro2TriggerValue = o.float("pyro2TriggerValue") ?: d.pyro2TriggerValue,
             pyro3Enabled = o.bool("pyro3Enabled") ?: d.pyro3Enabled,
-            pyro3TriggerMode = (o.int("pyro3TriggerMode") ?: d.pyro3TriggerMode).coerceIn(0, 1),
+            pyro3TriggerMode = pyroMode(o.int("pyro3TriggerMode") ?: d.pyro3TriggerMode),
             pyro3TriggerValue = o.float("pyro3TriggerValue") ?: d.pyro3TriggerValue,
             pyro4Enabled = o.bool("pyro4Enabled") ?: d.pyro4Enabled,
-            pyro4TriggerMode = (o.int("pyro4TriggerMode") ?: d.pyro4TriggerMode).coerceIn(0, 1),
+            pyro4TriggerMode = pyroMode(o.int("pyro4TriggerMode") ?: d.pyro4TriggerMode),
             pyro4TriggerValue = o.float("pyro4TriggerValue") ?: d.pyro4TriggerValue,
+            // A profile saved before the ascent modes has no tilt keys: the
+            // default.  Clamped to the u8 the frame carries (#1054); one the
+            // rocket refuses stays, and Settings shows it in red.
+            pyro1MaxTiltDeg = (o.int("pyro1MaxTiltDeg") ?: d.pyro1MaxTiltDeg).coerceIn(0, 0xFF),
+            pyro2MaxTiltDeg = (o.int("pyro2MaxTiltDeg") ?: d.pyro2MaxTiltDeg).coerceIn(0, 0xFF),
+            pyro3MaxTiltDeg = (o.int("pyro3MaxTiltDeg") ?: d.pyro3MaxTiltDeg).coerceIn(0, 0xFF),
+            pyro4MaxTiltDeg = (o.int("pyro4MaxTiltDeg") ?: d.pyro4MaxTiltDeg).coerceIn(0, 0xFF),
+            // A profile saved before the since-launch tilt has no keys for
+            // it: the default, 60.  Clamped to the u8 as above.
+            pyro1MaxTiltEverDeg = (o.int("pyro1MaxTiltEverDeg") ?: d.pyro1MaxTiltEverDeg).coerceIn(0, 0xFF),
+            pyro2MaxTiltEverDeg = (o.int("pyro2MaxTiltEverDeg") ?: d.pyro2MaxTiltEverDeg).coerceIn(0, 0xFF),
+            pyro3MaxTiltEverDeg = (o.int("pyro3MaxTiltEverDeg") ?: d.pyro3MaxTiltEverDeg).coerceIn(0, 0xFF),
+            pyro4MaxTiltEverDeg = (o.int("pyro4MaxTiltEverDeg") ?: d.pyro4MaxTiltEverDeg).coerceIn(0, 0xFF),
+            // A profile saved before the floors were settings: 15 m and
+            // 15 m/s, the fixed floors it flew with.
+            pyro1MinHeightM = o.float("pyro1MinHeightM") ?: d.pyro1MinHeightM,
+            pyro2MinHeightM = o.float("pyro2MinHeightM") ?: d.pyro2MinHeightM,
+            pyro3MinHeightM = o.float("pyro3MinHeightM") ?: d.pyro3MinHeightM,
+            pyro4MinHeightM = o.float("pyro4MinHeightM") ?: d.pyro4MinHeightM,
+            pyro1MinClimbMps = o.float("pyro1MinClimbMps") ?: d.pyro1MinClimbMps,
+            pyro2MinClimbMps = o.float("pyro2MinClimbMps") ?: d.pyro2MinClimbMps,
+            pyro3MinClimbMps = o.float("pyro3MinClimbMps") ?: d.pyro3MinClimbMps,
+            pyro4MinClimbMps = o.float("pyro4MinClimbMps") ?: d.pyro4MinClimbMps,
+            // A profile saved before "Delay until predicted tilt" has no keys
+            // for it: off, 10 deg and 10 s.  The tilt is clamped to the u8 as
+            // above; a max delay that is not a finite number loads the default.
+            pyro1UntilTiltOn = o.bool("pyro1UntilTiltOn") ?: d.pyro1UntilTiltOn,
+            pyro2UntilTiltOn = o.bool("pyro2UntilTiltOn") ?: d.pyro2UntilTiltOn,
+            pyro3UntilTiltOn = o.bool("pyro3UntilTiltOn") ?: d.pyro3UntilTiltOn,
+            pyro4UntilTiltOn = o.bool("pyro4UntilTiltOn") ?: d.pyro4UntilTiltOn,
+            pyro1UntilTiltDeg = (o.int("pyro1UntilTiltDeg") ?: d.pyro1UntilTiltDeg).coerceIn(0, 0xFF),
+            pyro2UntilTiltDeg = (o.int("pyro2UntilTiltDeg") ?: d.pyro2UntilTiltDeg).coerceIn(0, 0xFF),
+            pyro3UntilTiltDeg = (o.int("pyro3UntilTiltDeg") ?: d.pyro3UntilTiltDeg).coerceIn(0, 0xFF),
+            pyro4UntilTiltDeg = (o.int("pyro4UntilTiltDeg") ?: d.pyro4UntilTiltDeg).coerceIn(0, 0xFF),
+            pyro1UntilMaxDelayS = o.float("pyro1UntilMaxDelayS")?.takeIf { it.isFinite() } ?: d.pyro1UntilMaxDelayS,
+            pyro2UntilMaxDelayS = o.float("pyro2UntilMaxDelayS")?.takeIf { it.isFinite() } ?: d.pyro2UntilMaxDelayS,
+            pyro3UntilMaxDelayS = o.float("pyro3UntilMaxDelayS")?.takeIf { it.isFinite() } ?: d.pyro3UntilMaxDelayS,
+            pyro4UntilMaxDelayS = o.float("pyro4UntilMaxDelayS")?.takeIf { it.isFinite() } ?: d.pyro4UntilMaxDelayS,
             drogueRateFps = o.dbl("drogueRateFps") ?: d.drogueRateFps,
             mainRateFps = o.dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
@@ -616,6 +732,13 @@ public object RocketProfileCodec {
 
     private fun JsonObject.int(k: String) =
         (this[k] as? JsonPrimitive)?.let { runCatching { it.int }.getOrNull() }
+
+    /**
+     * A stored trigger mode, 0-3.  One outside that is clamped into the
+     * RECOVERY modes, as it was before the ascent modes (0 or 1): a corrupt
+     * mode must never become a motor igniter or a separation charge.
+     */
+    private fun pyroMode(m: Int): Int = if (m in 0..3) m else m.coerceIn(0, 1)
 
     private fun JsonObject.float(k: String) =
         (this[k] as? JsonPrimitive)?.let { runCatching { it.float }.getOrNull() }

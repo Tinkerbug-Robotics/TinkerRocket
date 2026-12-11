@@ -1,4 +1,4 @@
-"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1 and v2.
+"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1 to v4.
 
 v2 (#1409) appends scap_mv: the hold-up supercap voltage the Tinker-Mantis
 V10/V11 flight computer reads on its GPIO17, valid with FCS_SCAP_SENSE (0x04),
@@ -40,9 +40,13 @@ def v2(time_us: int, flags: int, scap_mv: int) -> bytes:
     return struct.pack("<IBH", time_us, flags, scap_mv)
 
 
-def test_registered_with_both_firmware_sizes():
+def v3(time_us: int, flags: int, scap_mv: int, i2s: int, gnss: int, raw: int, send: int = 0) -> bytes:
+    return struct.pack("<IBHIIII", time_us, flags, scap_mv, i2s, send, gnss, raw)
+
+
+def test_registered_with_every_firmware_size():
     assert pfd.MSG_FC_STATUS == 0x92
-    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7)
+    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24)
     assert pfd.FCS_SCAP_SENSE == SENSE
     assert pfd.FCS_SCAP_NO_READING == 0xFFFF
 
@@ -113,3 +117,122 @@ def test_mount_bits(tmp_path):
     assert rows[0]["scap_v"] == 2.487
     assert rows[1]["fc_camera_engaged"] is True
     assert rows[2]["fc_raw_votes_withheld"] is True
+    # bit 7: the attitude sent to the gnss-sdr-dev board withheld (its heading unset)
+    assert pfd.FCS_SDR_ATT_WITHHELD == 0x80
+    assert [r["sdr_att_withheld"] for r in rows] == [False, False, False, True]
+
+
+def test_v3_carries_the_flight_computers_log_losses(tmp_path):
+    # #1800: four counts since the FC's boot, after v2's scap_mv; v1 and v2
+    # frames have none
+    p = tmp_path / "flight_fcs_v3.bin"
+    p.write_bytes(
+        frame(v2(1_000_000, SENSE, 2487))                       # an FC from before #1800
+        + frame(v3(1_200_000, SENSE, 2487, 0, 0, 0))
+        + frame(v3(1_400_000, CAMERA, 0xFFFF, 70_000, 3, 0x01020304, send=9))
+        + b"\x00" * 16)
+    records, _stats, _config = pfd.parse_binary_file(str(p))
+    rows = records["FcStatus"]
+    assert [r["time_us"] for r in rows] == [1_000_000, 1_200_000, 1_400_000]
+    assert all(rows[0][f] is None for f in ("i2s_drops", "i2s_send_fails", "gnss_frame_drops", "raw_rec_drops"))
+    assert rows[0]["scap_v"] == 2.487
+    assert rows[1]["scap_v"] == 2.487                          # v3 keeps v2's reading
+    assert (rows[1]["i2s_drops"], rows[1]["i2s_send_fails"], rows[1]["gnss_frame_drops"], rows[1]["raw_rec_drops"]) == (0, 0, 0, 0)
+    assert (rows[2]["i2s_drops"], rows[2]["i2s_send_fails"], rows[2]["gnss_frame_drops"],
+            rows[2]["raw_rec_drops"]) == (70_000, 9, 3, 0x01020304)
+    assert rows[2]["fc_camera_engaged"] is True
+
+
+def v4(time_us: int, flags: int, why: int) -> bytes:
+    return v3(time_us, flags, 0xFFFF, 0, 0, 0) + bytes([why])
+
+
+def test_v4_says_why_the_gnss_imu_is_not_green(tmp_path):
+    # v4 appends one byte: FCS_GNSS_IMU_WHY_*, 0 none; v1-v3 frames have none
+    p = tmp_path / "flight_fcs_v4.bin"
+    p.write_bytes(
+        frame(v3(1_000_000, 2 << 3, 0xFFFF, 0, 0, 0))     # an FC from before v4: amber, no reason
+        + frame(v4(1_200_000, 2 << 3, 6))                 # amber: the vertical only, no attitude sent
+        + frame(v4(1_400_000, 3 << 3, 9))                 # red: its IMU off
+        + frame(v4(1_600_000, 1 << 3, 0))                 # green: none
+        + b"\x00" * 16)
+    records, _stats, _config = pfd.parse_binary_file(str(p))
+    rows = records["FcStatus"]
+    assert [r["time_us"] for r in rows] == [1_000_000, 1_200_000, 1_400_000, 1_600_000]
+    assert [r["gnss_imu"] for r in rows] == [2, 2, 3, 1]
+    assert [r["gnss_imu_why"] for r in rows] == [None, 6, 9, 0]
+    assert rows[1]["i2s_drops"] == 0                       # v4 keeps v3's counts
+
+
+def row(t_s, i2s, gnss=0, raw=0, send=0):
+    return {"time_us": int(t_s * 1e6), "i2s_drops": i2s, "i2s_send_fails": send, "gnss_frame_drops": gnss,
+            "raw_rec_drops": raw}
+
+
+def test_the_steps_are_where_the_counts_move():
+    rows = [row(10.0, 0), row(10.2, 0), row(10.4, 5), row(10.6, 9), row(10.8, 9),   # one run: +9
+            row(15.0, 12, gnss=2),                                                    # later: +3, and 2 frames
+            row(15.2, 12, gnss=2)]
+    assert pfd.fc_log_loss_steps(rows) == [
+        (10_400_000, 10_600_000, "i2s_drops", 0, 9),
+        (15_000_000, 15_000_000, "i2s_drops", 9, 12),
+        (15_000_000, 15_000_000, "gnss_frame_drops", 0, 2),
+    ]
+
+
+def test_counts_from_before_the_log_and_a_reboot():
+    # the log begins after the FC lost 4 records; the FC then reboots (its
+    # counts start over) and loses 2 more
+    rows = [row(1.0, 4), row(1.2, 4), row(30.0, 0), row(30.2, 2)]
+    assert pfd.fc_log_loss_steps(rows) == [
+        (1_000_000, 1_000_000, "i2s_drops", None, 4),
+        (30_200_000, 30_200_000, "i2s_drops", 0, 2),
+    ]
+    assert pfd.fc_log_loss_steps([row(1.0, 0), row(2.0, 0)]) == []
+    # a reboot whose first frame already counts losses: a step from 0 to them
+    assert pfd.fc_log_loss_steps([row(1.0, 4), row(30.0, 3)]) == [
+        (1_000_000, 1_000_000, "i2s_drops", None, 4),
+        (30_000_000, 30_000_000, "i2s_drops", 0, 3),
+    ]
+
+
+def test_a_reboot_is_the_time_going_back():
+    # #1800's review: the new boot can count as many losses as the old, or
+    # more (a backlog at its boot): its time going back is the reboot, and no
+    # run is merged across it
+    rows = [row(1.0, 0), row(1.2, 2), row(0.5, 5)]
+    assert pfd.fc_log_loss_steps(rows) == [
+        (1_200_000, 1_200_000, "i2s_drops", 0, 2),
+        (500_000, 500_000, "i2s_drops", 0, 5),     # 7 in all, not +3
+    ]
+    # the same count after a reboot is a step too
+    assert pfd.fc_log_loss_steps([row(10.0, 2), row(1.0, 2)]) == [
+        (10_000_000, 10_000_000, "i2s_drops", None, 2),
+        (1_000_000, 1_000_000, "i2s_drops", 0, 2),
+    ]
+
+
+def test_the_clock_wrap_is_no_reboot():
+    # time_us is the FC's micros() in a uint32: it wraps ~71.6 min after its
+    # boot, and the counts go on
+    top = (1 << 32) - 200_000
+    rows = [{"time_us": top, "i2s_drops": 3, "i2s_send_fails": 0, "gnss_frame_drops": 0, "raw_rec_drops": 0},
+            {"time_us": 100_000, "i2s_drops": 5, "i2s_send_fails": 0, "gnss_frame_drops": 0, "raw_rec_drops": 0}]
+    assert pfd.fc_log_loss_steps(rows) == [
+        (top, top, "i2s_drops", None, 3),
+        (100_000, 100_000, "i2s_drops", 3, 5),     # a step of 2, not a reboot's 5
+    ]
+    # a run open before the wrap does not take a step after it, even with a
+    # quiet frame on the wrap between them: a run never ends before it starts
+    def at(t, v):
+        return {"time_us": t, "i2s_drops": v, "i2s_send_fails": 0, "gnss_frame_drops": 0, "raw_rec_drops": 0}
+    rows = [at(top - 100_000, 0), at(top, 3), at(50_000, 3), at(250_000, 6)]
+    assert pfd.fc_log_loss_steps(rows) == [
+        (top, top, "i2s_drops", 0, 3),
+        (250_000, 250_000, "i2s_drops", 3, 6),
+    ]
+
+
+def test_the_sender_s_failures_are_their_own_count():
+    rows = [row(1.0, 0), row(1.2, 0, send=4)]
+    assert pfd.fc_log_loss_steps(rows) == [(1_200_000, 1_200_000, "i2s_send_fails", 0, 4)]

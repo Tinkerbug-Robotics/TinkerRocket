@@ -227,6 +227,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// so the pad shows which one it took. nil when the FC found none (it
     /// flies GNSS-absent) or its firmware does not say.
     @Published var fcGnss: String?
+    /// Whether each computer's running image has confirmed itself
+    /// ("fc_identity" / "oc_ok", "fc_ok"): false while it would still go back
+    /// to its previous image at a restart. nil when its firmware does not say.
+    /// The out computer sets the flight computer's back to false when it
+    /// boots a relayed image. A rocket update waits for these
+    /// (docs/plans/rocket-firmware-bundle.md, Phase 3).
+    @Published var ocImageConfirmed: Bool?
+    @Published var fcImageConfirmed: Bool?
 
     /// Latest OTA status frame from the device (#8 phase 2). Driven by
     /// ota_status JSON notifications on the file-ops characteristic.
@@ -285,6 +293,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// A pinned rocket unheard for longer than this is treated as gone.
     /// Rockets relay at ~2 Hz, so this is ~30 missed frames.
     static let focusPinStaleAfter: TimeInterval = 15
+
+    /// The pin's staleness bound for one relayed rocket: `focusPinStaleAfter`,
+    /// or longer while it spaces its frames out on the ground (its next frame
+    /// 3 s late), so two paced rockets do not take the focus from each other
+    /// with every frame.
+    func pinStaleAfter(for remote: RemoteRocket) -> TimeInterval {
+        let gap = remote.padGapMs(baseStation: rocketConfig)
+        return max(Self.focusPinStaleAfter, Double(LoraPadPacing.staleAfterMs(gapMs: gap)) / 1000)
+    }
 
     /// When the last telemetry frame (any kind) was decoded on this link.
     /// Roster freshness for direct rocket links reads this.
@@ -347,6 +364,35 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return .stale
     }
 
+    /// The focused relayed rocket between frames it spaces out on the ground
+    /// (`LoraPadPacing`): how old its last frame is, the spacing, and the
+    /// region whose airtime limit sets it.
+    struct PadPacing: Equatable {
+        let ageMs: Int
+        let gapMs: Int
+        let regionName: String?
+    }
+
+    /// Non-nil while the focused relayed rocket is paced on the ground and its
+    /// next frame is not yet 3 s late.  The dashboard shows it in place of
+    /// "Telemetry stale".  Display only: `effectiveDataStatus` and the pyro
+    /// gates keep the 3 s rule, so a pyro command still needs a frame heard in
+    /// the last 3 s.
+    var focusedPadPacing: PadPacing? {
+        guard isBaseStation, telemetry.data_status != .syncing,
+              let focus = focusRocketID,
+              let remote = remoteRockets.first(where: { $0.rocketID == focus }),
+              let age = focusedRelayAgeMs
+        else { return nil }
+        let gap = remote.padGapMs(baseStation: rocketConfig)
+        guard LoraPadPacing.isPaced(gapMs: gap),
+              Int(age) <= LoraPadPacing.staleAfterMs(gapMs: gap)
+        else { return nil }
+        let region = LoraPadPacing.relayRegion(rocketReported: remote.telemetry.lora_region,
+                                               baseStation: rocketConfig)
+        return PadPacing(ageMs: Int(age), gapMs: gap, regionName: region.flatMap(LoraRegion.name))
+    }
+
     var effectiveDataAgeMs: UInt32 {
         guard isBaseStation, let age = focusedRelayAgeMs,
               age > telemetry.data_age_ms else { return telemetry.data_age_ms }
@@ -377,6 +423,16 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// device's lifetime via its `devices` array (didDisconnectPeripheral
     /// removes us), and a strong link would form a retain cycle.
     weak var fleet: BLEFleet?
+
+    /// The OTA session of a device with no peripheral, made and kept by
+    /// `BLEFleet.otaSession(for:)`. A linked device's session lives on the
+    /// fleet instead, keyed by peripheral, so it survives the reconnect that
+    /// replaces this instance. Not @Published: it is set while a view body is
+    /// being built.
+    var peripheralLessOTASession: OTASession?
+    /// The same for the whole-rocket update driver
+    /// (`BLEFleet.rocketUpdateSession(for:)`).
+    var peripheralLessRocketUpdateSession: RocketUpdateSession?
 
     // Flight voice announcer, set by `BLEFleet.routeAnnouncer` on the
     // foreground base station only.  Typed as a protocol so dispatch tests
@@ -507,6 +563,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // the generation bump disarms a fallback armed before the drop.
         padCalStatus = nil
         padCalGeneration += 1
+        ionoOfferedDay = 0
         accelCalStatus = nil
         sdrAlignStatus = nil
         calibration = BoardCalibration()
@@ -908,6 +965,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// station's transactional Cmd 10 handler (issue #71) will commit the
     /// new frequency only after verifying the rocket joined the new
     /// channel, so a missed relay rolls back instead of stranding.
+    ///
+    /// Also refuses a channel whose bandwidth would spill outside 902–928 MHz
+    /// at the current BW (`ScanChannelPick.fitsBand`).  The Frequency Scan
+    /// screen only offers channels that fit, but the base station does not
+    /// range-check cmd 10 itself, so a caller that skips the screen must
+    /// not be able to push one either.
     @discardableResult
     func autoApplyFrequency(_ freqMHz: Float) -> Bool {
         if let refusal = autoApplyRefusalReason() {
@@ -919,6 +982,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               let sf = cfg.loraSF,
               let cr = cfg.loraCR,
               let pwr = cfg.loraTxPower else { return false }
+        // With a region in force, its own bands (lora-region-band); else 902-928 MHz.
+        guard ScanChannelPick.fitsBand(freqMHz: freqMHz, bwKHz: bw, region: cfg.loraRegion ?? 0) else {
+            print("[FREQ] Auto-apply refused: \(freqMHz) MHz at BW\(bw) is not a channel the region allows")
+            return false
+        }
 
         // Send a single Cmd 10 to the base station carrying the new config.
         // The base station (firmware) now owns the relay + verify handshake:
@@ -948,6 +1016,34 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               let sf = cfg.loraSF,
               let cr = cfg.loraCR else { return false }
         sendLoRaConfig(freqMHz: freq, bwKHz: bw, sf: sf, cr: cr, txPower: txPower)
+        return true
+    }
+
+    /// The hopping power (cmd 18, decided 2026-12-11), to a base station only:
+    /// it takes the pick and relays it to every rocket it hears. No
+    /// transaction (power does not move the channel), so it works while
+    /// hopping, unlike cmd 10. Both ends keep it in RAM: the next power-on is
+    /// back at the region's maximum. Refused like `autoApplyTxPower`, and when
+    /// the base station reports no "lhp" (firmware from before the command).
+    /// The firmware also refuses it while a rocket flies; its readback then
+    /// puts the old value back.
+    @discardableResult
+    func autoApplyHopTxPower(_ txPower: Int8) -> Bool {
+        if let refusal = autoApplyRefusalReason() {
+            print("[TXPWR] Hopping power refused: \(refusal.rawValue)")
+            return false
+        }
+        guard rocketConfig?.loraHopTxPower != nil else {
+            print("[TXPWR] Hopping power refused: base station firmware has no hopping power")
+            return false
+        }
+        sendRawCommand(18, payload: Data([UInt8(bitPattern: txPower)]))
+        if var cfg = rocketConfig {
+            cfg.loraHopTxPower = Int(txPower)
+            cfg.loraHopTxAuto = false
+            cfg.loraPowerAboveLimit = nil   // about the old power; the readback says
+            rocketConfig = cfg
+        }
         return true
     }
 
@@ -1008,6 +1104,113 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// slot while hopping, so slots only apply in fixed-frequency mode (at
     /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
     /// Settings sends it only to a base station that reports "lts".
+    static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp",
+                                 "lhp", "lhpa"]
+
+    /// Whether a readback carries any LoRa region key at all.
+    static func carriesLoraRegion(_ dict: [String: Any]) -> Bool {
+        loraRegionKeys.contains { dict[$0] != nil }
+    }
+
+    /// `cfg` with `existing`'s region fields: a "config" frame from a rocket
+    /// carries none, and must not wipe what its "config_region" said.
+    static func copyLoraRegion(from existing: RocketConfig, into cfg: inout RocketConfig) {
+        cfg.loraRegion = existing.loraRegion
+        cfg.loraRegionSource = existing.loraRegionSource
+        cfg.loraRegionOverride = existing.loraRegionOverride
+        cfg.loraRegionFix = existing.loraRegionFix
+        cfg.loraPowerLimitDbm = existing.loraPowerLimitDbm
+        cfg.loraPowerAboveLimit = existing.loraPowerAboveLimit
+        cfg.loraHopTxPower = existing.loraHopTxPower
+        cfg.loraHopTxAuto = existing.loraHopTxAuto
+        cfg.loraDutyPermille = existing.loraDutyPermille
+        cfg.loraAirtimeUsedMs = existing.loraAirtimeUsedMs
+        cfg.loraRocketRegion = existing.loraRocketRegion
+        cfg.loraPadFullRate = existing.loraPadFullRate
+    }
+
+    /// The LoRa region keys of a readback (lora-region-ble-protocol.md): a
+    /// rocket's "config_region" frame, or a base station's "config". Replaces
+    /// every region field with what the frame says; an absent key reads as
+    /// not reported ("lrf" is absent until a good fix, "lrl" with no region).
+    /// A value out of range reads as not reported rather than as some region.
+    static func decodeLoraRegion(_ dict: [String: Any], into cfg: inout RocketConfig) {
+        func code(_ k: String) -> UInt8? { (dict[k] as? Int).flatMap { UInt8(exactly: $0) } }
+        cfg.loraRegion = code("lrg")
+        cfg.loraRegionSource = (dict["lrs"] as? Int).flatMap(LoraRegion.Source.init(rawValue:))
+        cfg.loraRegionOverride = code("lro")
+        cfg.loraRegionFix = code("lrf")
+        cfg.loraPowerLimitDbm = dict["lrl"] as? Int
+        cfg.loraPowerAboveLimit = dict["lra"] as? Bool
+        // The hopping power rides with the region keys: in a base station's
+        // "config", and in a rocket's "config_region" (its "config" frame is
+        // near the notify limit). Outside the int8 range reads as not reported.
+        cfg.loraHopTxPower = (dict["lhp"] as? Int).flatMap { Int8(exactly: $0) }.map(Int.init)
+        cfg.loraHopTxAuto = dict["lhpa"] as? Bool
+        cfg.loraDutyPermille = (dict["lrd"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        cfg.loraAirtimeUsedMs = (dict["lru"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        cfg.loraRocketRegion = code("lrr")
+        cfg.loraPadFullRate = dict["lrp"] as? Bool
+    }
+
+    /// An override picked on `first`'s settings, sent to `first` and then to
+    /// every other connected board in `others` (lora-region-ble-protocol.md,
+    /// "Order and reach"). The relay a base station makes cannot reach a
+    /// rocket when neither end had a region (the rocket listens on 915.0 MHz,
+    /// the base station moves to the new region's rendezvous), so a rocket on
+    /// its own BLE link always gets its 85 over that link too.
+    static func sendLoRaRegionOverride(_ code: UInt8, first: BLEDevice, others: [BLEDevice]) {
+        first.sendLoRaRegionOverride(code)
+        for d in others where d !== first && d.isConnected {
+            d.sendLoRaRegionOverride(code)
+        }
+    }
+
+    /// What the phone's own location looks up to in the region grid (0 = not
+    /// in the table, 255 = border cell); nil with no location. Set by
+    /// `LocationManager.reportRegion(to:)`, shown in Settings. Never sent as
+    /// is: cmd 86 carries a border cell as 0.
+    @Published var phoneRegionCell: UInt8? = nil
+
+    /// The user's LoRa region override (0 = Automatic), cmd 85, one byte.
+    /// To a base station it goes to the base station itself FIRST and then,
+    /// relayed with cmd 50, to every rocket on its network (rid 0xFF): a base
+    /// station with no region transmits nothing, so it would drop a relay that
+    /// came first. The region is a property of the site, so every rocket the
+    /// base station hears shares it. To a rocket it goes straight. Refused by
+    /// the firmware in flight; the next readback corrects the local echo then.
+    func sendLoRaRegionOverride(_ code: UInt8) {
+        let payload = LoraRegion.commandPayload(code)
+        sendRawCommand(85, payload: payload)
+        if isBaseStation {
+            sendRelayCommand(targetRocketID: 0xFF, innerCommand: 85, innerPayload: payload)
+        }
+        if var cfg = rocketConfig {
+            cfg.loraRegionOverride = payload[0]
+            rocketConfig = cfg
+        }
+    }
+
+    /// The rocket's pad telemetry rate, cmd 87, one byte: 1 = Full rate (every
+    /// frame on the pad, the hourly airtime limit not applied there; Settings
+    /// warns), 0 = Automatic. Desired state, never a toggle. Refused by the
+    /// firmware in flight; the next readback ("lrp") corrects the local echo.
+    /// In flight the rocket sends every frame either way.
+    func sendLoRaPadFullRate(_ full: Bool) {
+        sendRawCommand(87, payload: Data([full ? 1 : 0]))
+        if var cfg = rocketConfig {
+            cfg.loraPadFullRate = full
+            rocketConfig = cfg
+        }
+    }
+
+    /// The region the phone's own location looks up to, cmd 86, one byte
+    /// (0 = unknown; a border cell is sent as 0). Only the code leaves the
+    /// phone. Firmware from before regions ignores the unknown command.
+    func sendPhoneRegion(_ code: UInt8) {
+        sendRawCommand(86, payload: LoraRegion.commandPayload(code))
+    }
+
     func sendLoRaTxSlots(_ on: Bool) {
         sendRawCommand(82, payload: Data([on ? 0x01 : 0x00]))
         if var cfg = rocketConfig {
@@ -1074,6 +1277,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(14, payload: Data([enabled ? 0x01 : 0x00]))
         if var cfg = rocketConfig {
             cfg.servoEnabled = enabled
+            cfg.servoEnabledFromFlightComputer = false   // #1708: what was sent, not yet the FC's
             rocketConfig = cfg
         }
     }
@@ -1082,6 +1286,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(22, payload: Data([enabled ? 0x01 : 0x00]))
         if var cfg = rocketConfig {
             cfg.gainScheduleEnabled = enabled
+            cfg.gainScheduleFromFlightComputer = false   // #1708: what was sent, not yet the FC's
             rocketConfig = cfg
         }
     }
@@ -1304,11 +1509,27 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
-    /// 4-channel pyro config. Each tuple is (enabled, trigger_mode, trigger_value).
-    /// Wire layout (24 bytes): 4 × {u8 enabled, u8 mode, f32 value}.
+    /// 4-channel pyro config. Each tuple is (enabled, trigger_mode,
+    /// trigger_value, max_tilt_deg, max_tilt_ever_deg, min_height_m,
+    /// min_climb_mps, until_on, until_tilt_deg, until_max_delay_s).
+    /// Wire layout (PyroConfigFrame, 76 bytes): 4 × {u8 enabled, u8 mode,
+    /// f32 value} (the 24-byte PyroConfigData, unchanged), then, APPENDED for
+    /// staging / air start, the four channels' max tilt when it fires, u8
+    /// each, at offset 24; their max tilt since launch, u8 each, at 28; their
+    /// min height above the pad, f32 LE meters each, at 32; their min climb
+    /// rate, f32 LE m/s each, at 48; their delay until's predicted tilt, u8
+    /// each (0 = off), at 64; and its max delay, u16 LE milliseconds each, at
+    /// 68. Every channel's ascent limits but delay until are sent whatever
+    /// its mode; the rocket reads them only for an ascent mode. Delay until
+    /// goes only for an ascent channel with it on: every other channel sends
+    /// 0 and 0.
+    /// An out computer that predates a tail reads the bytes it knows (one
+    /// from before the ascent modes refuses an ascent mode; one from before a
+    /// later tail flies that limit's old fixed value); a newer one zero-fills
+    /// a shorter frame, so no tail is optional here.
     /// Returns false, sending nothing, for a config the rocket would refuse.
     @discardableResult
-    func sendPyroConfig(channels: [(enabled: Bool, mode: UInt8, value: Float)]) -> Bool {
+    func sendPyroConfig(channels: [PyroChannelConfig]) -> Bool {
         precondition(channels.count == 4, "pyro config requires exactly 4 channels")
         // #1775: every caller comes through here (the dashboard sheet, Settings,
         // the whole-profile push), so this is the one place a config the rocket
@@ -1323,7 +1544,29 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             var v = ch.value
             payload.append(Data(bytes: &v, count: 4))
         }
-        sendRawCommand(34, payload: payload)
+        // --- appended max tilt when it fires (offset 24, PyroAscentConfigData) ---
+        for ch in channels { payload.append(ch.maxTiltDeg) }
+        // --- appended max tilt since launch (offset 28) ---
+        for ch in channels { payload.append(ch.maxTiltEverDeg) }
+        // --- appended min height above the pad, f32 LE meters (offset 32) ---
+        for ch in channels {
+            withUnsafeBytes(of: ch.minHeightM.bitPattern.littleEndian) { payload.append(contentsOf: $0) }
+        }
+        // --- appended min climb rate, f32 LE m/s (offset 48) ---
+        for ch in channels {
+            withUnsafeBytes(of: ch.minClimbMps.bitPattern.littleEndian) { payload.append(contentsOf: $0) }
+        }
+        // --- appended delay until's predicted tilt, u8, 0 = off (offset 64) ---
+        for ch in channels { payload.append(PyroTriggerRule.sendsUntil(ch) ? ch.untilTiltDeg : 0) }
+        // --- appended delay until's max delay, u16 LE ms (offset 68) ---
+        for ch in channels {
+            let ms = PyroTriggerRule.sendsUntil(ch) ? PyroTriggerRule.untilMaxDelayMs(ch.untilMaxDelayS) : 0
+            withUnsafeBytes(of: ms.littleEndian) { payload.append(contentsOf: $0) }
+        }
+        #if DEBUG
+        assert(payload.count == 76, "PyroConfigFrame must be 76 bytes, built \(payload.count)")
+        #endif
+        sendRawCommand(34, payload: payload)   // PyroConfigFrame = 76 bytes
         // #1078: mirror the write into the cache, like every other config
         // sender that owns a cached field (sendImuRateConfig,
         // sendImuOrientationConfig). This was the one exception, and the
@@ -1362,6 +1605,32 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pyro4Enabled = channels[3].enabled
             cfg.pyro4TriggerMode = channels[3].mode
             cfg.pyro4TriggerValue = channels[3].value
+            cfg.pyro1MaxTiltDeg = channels[0].maxTiltDeg
+            cfg.pyro2MaxTiltDeg = channels[1].maxTiltDeg
+            cfg.pyro3MaxTiltDeg = channels[2].maxTiltDeg
+            cfg.pyro4MaxTiltDeg = channels[3].maxTiltDeg
+            cfg.pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg
+            cfg.pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg
+            cfg.pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg
+            cfg.pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg
+            cfg.pyro1AscentMinHeightM = channels[0].minHeightM
+            cfg.pyro2AscentMinHeightM = channels[1].minHeightM
+            cfg.pyro3AscentMinHeightM = channels[2].minHeightM
+            cfg.pyro4AscentMinHeightM = channels[3].minHeightM
+            cfg.pyro1AscentMinClimbMps = channels[0].minClimbMps
+            cfg.pyro2AscentMinClimbMps = channels[1].minClimbMps
+            cfg.pyro3AscentMinClimbMps = channels[2].minClimbMps
+            cfg.pyro4AscentMinClimbMps = channels[3].minClimbMps
+            // Delay until as the readback carries it (0 = off), each
+            // channel's whatever its mode, as for the limits above.
+            cfg.pyro1UntilTiltDeg = channels[0].untilOn ? channels[0].untilTiltDeg : 0
+            cfg.pyro2UntilTiltDeg = channels[1].untilOn ? channels[1].untilTiltDeg : 0
+            cfg.pyro3UntilTiltDeg = channels[2].untilOn ? channels[2].untilTiltDeg : 0
+            cfg.pyro4UntilTiltDeg = channels[3].untilOn ? channels[3].untilTiltDeg : 0
+            cfg.pyro1UntilMaxDelayS = channels[0].untilMaxDelayS
+            cfg.pyro2UntilMaxDelayS = channels[1].untilMaxDelayS
+            cfg.pyro3UntilMaxDelayS = channels[2].untilMaxDelayS
+            cfg.pyro4UntilMaxDelayS = channels[3].untilMaxDelayS
             rocketConfig = cfg
         }
         return true
@@ -1661,10 +1930,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// a disconnect, so a stale timer cannot send command 21.
     private var padCalGeneration = 0
 
-    /// Start a pad calibration: command 75 with the broadcast ionosphere, or
-    /// with ten zero bytes when the phone has none (the rocket then keeps any
-    /// set it stored before). The FC runs the gyro/accel window command 21
-    /// runs, stores the ionosphere and restarts its GNSS pad survey.
+    /// Start a pad calibration (the app's Gyro Calibration): command 75 with
+    /// the broadcast ionosphere, or with ten zero bytes (the rocket then keeps
+    /// any set it stored before). The FC runs the gyro/accel window command 21
+    /// runs and stores any ionosphere sent; its GNSS pad survey is a rolling
+    /// window and is not restarted (pad_average.h). The screen sends a set only when the rocket's status shows an older one,
+    /// which on current firmware command 84 has already taken care of; it is
+    /// for firmware from before command 84.
     ///
     /// Firmware from before phase 5 drops 75 and never sends 0xD0. So unless
     /// this rocket has sent a 0xD0 frame since it connected, it gets
@@ -1686,6 +1958,38 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             self.sendCommand(21)
             onLegacy()
         }
+    }
+
+    // MARK: - The broadcast ionosphere, on its own (command 84)
+    //
+    // The rocket's 0xD0 status says which day's set it stores. When the phone
+    // holds a newer one, it goes out once on this connection, with no screen
+    // and no calibration: the FC stores it on the ground and does nothing
+    // else (iono_offer_policy.h). A rocket on firmware from before command 84
+    // drops it, and Gyro Calibration's command 75 still carries the set.
+
+    /// Where the phone's set comes from; tests put in their own.
+    var ionosphere: IonosphereStore = .shared
+
+    /// The GPS day of the set offered on this connection (0: none yet).
+    private var ionoOfferedDay = 0
+
+    /// Command 84: `[iono i8 x8][gps_day u16 LE]`, laid out as command 75's.
+    func sendIonosphere(_ k: Klobuchar) {
+        sendRawCommand(84, payload: k.payload())
+    }
+
+    /// From each 0xD0 frame. The first of a connection also refreshes the
+    /// phone's set if it is from before today; a set that lands later goes
+    /// out with the next frame.
+    private func offerIonosphere(rocketDay: Int, firstOfConnection: Bool) {
+        if firstOfConnection { ionosphere.refreshIfStale() }
+        guard let k = IonosphereOffer.setToSend(phone: ionosphere.held?.klobuchar,
+                                                rocketDay: rocketDay,
+                                                offeredDay: ionoOfferedDay) else { return }
+        ionoOfferedDay = k.gpsDay
+        print("[IONO] rocket stores GPS day \(rocketDay), sending day \(k.gpsDay) (command 84)")
+        sendIonosphere(k)
     }
 
     // MARK: - Accelerometer six-face calibration (#1629)
@@ -2648,6 +2952,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pidMaxCmd = parseFloat(dict["pmx"]) ?? cfg.pidMaxCmd
             cfg.servoEnabled = dict["sen"] as? Bool ?? cfg.servoEnabled
             cfg.gainScheduleEnabled = dict["gs"] as? Bool ?? cfg.gainScheduleEnabled
+            // #1708: whose copy each is; absent (an older out computer) = its own.
+            cfg.servoEnabledFromFlightComputer = dict["sensrc"] as? String == "fc"
+            cfg.gainScheduleFromFlightComputer = dict["gssrc"] as? String == "fc"
             cfg.useAngleControl = dict["ac"] as? Bool ?? cfg.useAngleControl
             cfg.rollDelayMs = UInt16(dict["rdly"] as? Int ?? Int(cfg.rollDelayMs))
             // "rmspd" is absent on firmware built before the speed gate; keep
@@ -2696,6 +3003,16 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.loraHopDwell = dict["lhdw"] as? Int      // #150 (0 = hopping unavailable)
             cfg.loraTxDisabled = dict["ltxd"] as? Bool   // nil if firmware predates "LoRa off"
             cfg.loraTxSlots = dict["lts"] as? Bool       // nil if firmware predates transmit slots
+            // LoRa region. A base station sends its keys in this frame; a
+            // rocket sends them in its own "config_region" frame right after
+            // it (with them, a Mantis board's config frame would pass the BLE
+            // notify limit). So a config frame without them keeps the region
+            // the last config_region gave, as the pyro fields are kept.
+            if Self.carriesLoraRegion(dict) {
+                Self.decodeLoraRegion(dict, into: &cfg)
+            } else if let existing = self.rocketConfig {
+                Self.copyLoraRegion(from: existing, into: &cfg)
+            }
             if let existing = self.rocketConfig {
                 cfg.pyro1Enabled = existing.pyro1Enabled
                 cfg.pyro1TriggerMode = existing.pyro1TriggerMode
@@ -2709,6 +3026,30 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.pyro4Enabled = existing.pyro4Enabled
                 cfg.pyro4TriggerMode = existing.pyro4TriggerMode
                 cfg.pyro4TriggerValue = existing.pyro4TriggerValue
+                cfg.pyro1MaxTiltDeg = existing.pyro1MaxTiltDeg
+                cfg.pyro2MaxTiltDeg = existing.pyro2MaxTiltDeg
+                cfg.pyro3MaxTiltDeg = existing.pyro3MaxTiltDeg
+                cfg.pyro4MaxTiltDeg = existing.pyro4MaxTiltDeg
+                cfg.pyro1MaxTiltEverDeg = existing.pyro1MaxTiltEverDeg
+                cfg.pyro2MaxTiltEverDeg = existing.pyro2MaxTiltEverDeg
+                cfg.pyro3MaxTiltEverDeg = existing.pyro3MaxTiltEverDeg
+                cfg.pyro4MaxTiltEverDeg = existing.pyro4MaxTiltEverDeg
+                cfg.pyro1AscentMinHeightM = existing.pyro1AscentMinHeightM
+                cfg.pyro2AscentMinHeightM = existing.pyro2AscentMinHeightM
+                cfg.pyro3AscentMinHeightM = existing.pyro3AscentMinHeightM
+                cfg.pyro4AscentMinHeightM = existing.pyro4AscentMinHeightM
+                cfg.pyro1AscentMinClimbMps = existing.pyro1AscentMinClimbMps
+                cfg.pyro2AscentMinClimbMps = existing.pyro2AscentMinClimbMps
+                cfg.pyro3AscentMinClimbMps = existing.pyro3AscentMinClimbMps
+                cfg.pyro4AscentMinClimbMps = existing.pyro4AscentMinClimbMps
+                cfg.pyro1UntilTiltDeg = existing.pyro1UntilTiltDeg
+                cfg.pyro2UntilTiltDeg = existing.pyro2UntilTiltDeg
+                cfg.pyro3UntilTiltDeg = existing.pyro3UntilTiltDeg
+                cfg.pyro4UntilTiltDeg = existing.pyro4UntilTiltDeg
+                cfg.pyro1UntilMaxDelayS = existing.pyro1UntilMaxDelayS
+                cfg.pyro2UntilMaxDelayS = existing.pyro2UntilMaxDelayS
+                cfg.pyro3UntilMaxDelayS = existing.pyro3UntilMaxDelayS
+                cfg.pyro4UntilMaxDelayS = existing.pyro4UntilMaxDelayS
                 cfg.pyroSource = existing.pyroSource                                  // #1231
                 cfg.pyroStoredOnFlightComputer = existing.pyroStoredOnFlightComputer
                 // #1472: once config_pyro has said where the camera type came
@@ -2735,6 +3076,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             return
         }
 
+        // LoRa region readback: "type":"config_region", a rocket's region
+        // keys in their own frame right after "config". Edits only the region
+        // fields (lora-region-ble-protocol.md).
+        if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           dict["type"] as? String == "config_region" {
+            var cfg = self.rocketConfig ?? RocketConfig()
+            Self.decodeLoraRegion(dict, into: &cfg)
+            self.rocketConfig = cfg
+            return
+        }
+
         // Pyro config readback: "type":"config_pyro" (4 channels)
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_pyro" {
@@ -2751,6 +3103,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.pyro4Enabled = dict["p4e"] as? Bool ?? cfg.pyro4Enabled
             cfg.pyro4TriggerMode = UInt8(dict["p4m"] as? Int ?? Int(cfg.pyro4TriggerMode))
             cfg.pyro4TriggerValue = parseFloat(dict["p4v"]) ?? cfg.pyro4TriggerValue
+            // Staging / air start: a channel in an ascent mode (p<n>m 2 or 3)
+            // also carries its max tilt when it fires, "p<n>t" (whole
+            // degrees), and its delay to 0.01 s.  A recovery channel has no
+            // key, and neither does firmware from before the ascent modes:
+            // the value already held stays (never reset to 0 or to a
+            // default).  The other ascent limits ride config_pyro_lim, next;
+            // this frame leaves them as they are.
+            cfg.pyro1MaxTiltDeg = (dict["p1t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltDeg
+            cfg.pyro2MaxTiltDeg = (dict["p2t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltDeg
+            cfg.pyro3MaxTiltDeg = (dict["p3t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltDeg
+            cfg.pyro4MaxTiltDeg = (dict["p4t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltDeg
             // #1231: where these came from.  No key = an OC that predates it,
             // which is NOT the same as the OC's cache: only "oc" positively
             // says the flight computer was not consulted.
@@ -2766,6 +3129,48 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.cameraType = UInt8(clamping: camt)
                 cfg.cameraSource = camSource
             }
+            self.rocketConfig = cfg
+            return
+        }
+
+        // Staging / air start: the ascent limits past the tilt when it fires,
+        // "type":"config_pyro_lim", sent by the out computer right after
+        // config_pyro (config_pyro would outgrow some BLE links with them).
+        // Per channel in an ascent mode only: the max tilt since launch,
+        // "p<n>te" (whole degrees: the limit the rocket flies), the min height
+        // above the pad, "p<n>h" (meters), and the min climb rate, "p<n>c"
+        // (m/s), both one decimal; and delay until's predicted tilt,
+        // "p<n>ut" (whole degrees, 0 = off), and max delay, "p<n>um"
+        // (seconds, two decimals, meaning nothing while "p<n>ut" is 0).  Sent
+        // only when a channel is in an ascent mode and the source ("src", as
+        // config_pyro's) knows the limits; firmware from before them never
+        // sends it (nor, from before delay until, the last two), and the
+        // values stay not reported (nil).  A key absent keeps the value
+        // already held, as config_pyro does.  Not telemetry: handled here and
+        // returned.
+        if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           dict["type"] as? String == "config_pyro_lim" {
+            var cfg = self.rocketConfig ?? RocketConfig()
+            cfg.pyro1MaxTiltEverDeg = (dict["p1te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltEverDeg
+            cfg.pyro2MaxTiltEverDeg = (dict["p2te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltEverDeg
+            cfg.pyro3MaxTiltEverDeg = (dict["p3te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltEverDeg
+            cfg.pyro4MaxTiltEverDeg = (dict["p4te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltEverDeg
+            cfg.pyro1AscentMinHeightM = parseFloat(dict["p1h"]) ?? cfg.pyro1AscentMinHeightM
+            cfg.pyro2AscentMinHeightM = parseFloat(dict["p2h"]) ?? cfg.pyro2AscentMinHeightM
+            cfg.pyro3AscentMinHeightM = parseFloat(dict["p3h"]) ?? cfg.pyro3AscentMinHeightM
+            cfg.pyro4AscentMinHeightM = parseFloat(dict["p4h"]) ?? cfg.pyro4AscentMinHeightM
+            cfg.pyro1AscentMinClimbMps = parseFloat(dict["p1c"]) ?? cfg.pyro1AscentMinClimbMps
+            cfg.pyro2AscentMinClimbMps = parseFloat(dict["p2c"]) ?? cfg.pyro2AscentMinClimbMps
+            cfg.pyro3AscentMinClimbMps = parseFloat(dict["p3c"]) ?? cfg.pyro3AscentMinClimbMps
+            cfg.pyro4AscentMinClimbMps = parseFloat(dict["p4c"]) ?? cfg.pyro4AscentMinClimbMps
+            cfg.pyro1UntilTiltDeg = (dict["p1ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1UntilTiltDeg
+            cfg.pyro2UntilTiltDeg = (dict["p2ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2UntilTiltDeg
+            cfg.pyro3UntilTiltDeg = (dict["p3ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3UntilTiltDeg
+            cfg.pyro4UntilTiltDeg = (dict["p4ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4UntilTiltDeg
+            cfg.pyro1UntilMaxDelayS = parseFloat(dict["p1um"]) ?? cfg.pyro1UntilMaxDelayS
+            cfg.pyro2UntilMaxDelayS = parseFloat(dict["p2um"]) ?? cfg.pyro2UntilMaxDelayS
+            cfg.pyro3UntilMaxDelayS = parseFloat(dict["p3um"]) ?? cfg.pyro3UntilMaxDelayS
+            cfg.pyro4UntilMaxDelayS = parseFloat(dict["p4um"]) ?? cfg.pyro4UntilMaxDelayS
             self.rocketConfig = cfg
             return
         }
@@ -2902,6 +3307,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // The receiver the FC found: "" is none (GNSS-absent), so it
             // clears; an OC that predates the key leaves the value alone.
             if let gnss = dict["fc_gnss"] as? String { fcGnss = gnss.isEmpty ? nil : gnss }
+            // Absent is "does not say", and replaces what an earlier message
+            // said: the flight computer behind the relay may have changed.
+            ocImageConfirmed = (dict["oc_ok"] as? Int).map { $0 != 0 }
+            fcImageConfirmed = (dict["fc_ok"] as? Int).map { $0 != 0 }
             print("[CFG] FC identity: fc_fw=\(fcFirmwareVersion) "
                   + "fc_board=\(fcBoardRev ?? "unprovisioned") "
                   + "oc_board=\(ocBoardRev ?? "unprovisioned") "
@@ -3003,7 +3412,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                           Date() >= (focusPinGraceUntil ?? .distantPast),
                           !remoteRockets.contains(where: {
                               $0.rocketID == pinned &&
-                              Date().timeIntervalSince($0.lastSeen) < Self.focusPinStaleAfter
+                              Date().timeIntervalSince($0.lastSeen) < pinStaleAfter(for: $0)
                           }),
                           // A rocket that has flown going quiet is a rocket on
                           // the ground out of range — the one the operator is
@@ -3052,7 +3461,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // networkID is the right scope for its relayed rockets.
                 let relayKey = RocketKey(networkID: networkID, rocketID: rocketID)
                 let fix = fleet?.recordRocketFix(from: newTelemetry, key: relayKey)
-                fleet?.noteFlightProgress(newTelemetry, key: relayKey)
+                fleet?.noteRocketFrame(newTelemetry, key: relayKey, from: self)
 
                 if rocketID == focusRocketID {
                     self.updateSimBannerLatch(newTelemetry)
@@ -3106,7 +3515,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 if let fix = fleet?.recordRocketFix(from: newTelemetry, key: key) {
                     self.lastValidRocketFix = fix
                 }
-                fleet?.noteFlightProgress(newTelemetry, key: key)
+                fleet?.noteRocketFrame(newTelemetry, key: key, from: self)
             }
             // Voice is base-station only: a direct rocket link leaves range at
             // launch.  The fleet never routes the announcer to a rocket link;
@@ -3198,7 +3607,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             print("[PADCAL] malformed status (\(bytes.count) bytes)")
             return
         }
+        let firstOfConnection = padCalStatus == nil
         padCalStatus = status
+        offerIonosphere(rocketDay: Int(status.ionoGpsDay), firstOfConnection: firstOfConnection)
     }
 
     /// 0xD1 — accelerometer calibration status (#1629): [0xD1][40-byte
@@ -3301,7 +3712,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // pendingAutoApply false, so the chart just sits there for review.
         if pendingAutoApply {
             pendingAutoApply = false
-            if let quiet = samples.min(by: { $0.rssiDbm < $1.rssiDbm }) {
+            // Same pick the Frequency Scan screen recommends: the quietest
+            // channel whose bandwidth fits inside 902-928 MHz.
+            if let bw = rocketConfig?.loraBwKHz,
+               let quiet = ScanChannelPick.recommended(samples, bwKHz: bw,
+                                                       region: rocketConfig?.loraRegion ?? 0) {
                 print("[FREQ] Auto-applying quietest channel: \(quiet.freqMHz) MHz (\(quiet.rssiDbm) dBm)")
                 // #1096: latch the flag only when the apply actually lands, so
                 // FrequencyScanView's "a quiet channel was auto-selected" banner

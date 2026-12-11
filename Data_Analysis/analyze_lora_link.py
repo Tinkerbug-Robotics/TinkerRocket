@@ -45,9 +45,10 @@ MSG_ISM6HG256 = 0xA2          # carries FC time_us; dates neighbouring records
 # #850: the downlink is two interleaved frames. Both open with the same
 # 7-byte header, so seq — the whole point of this tool — is readable from
 # either without knowing which one arrived.
-# LoRa v6 (SLOW 23 B) and v5 (SLOW 22 B): bs_log.telemetry_len_ok.
+# LoRa v7 (SLOW 24 B), v6 (23 B) and v5 (22 B): bs_log.telemetry_len_ok.
 SIZE_OF_LORA_FAST = bs_log.SIZE_OF_LORA_FAST
 SIZE_OF_LORA_SLOW = bs_log.SIZE_OF_LORA_SLOW
+SIZE_OF_LORA_SLOW_V6 = bs_log.SIZE_OF_LORA_SLOW_V6
 SIZE_OF_LORA_SLOW_V5 = bs_log.SIZE_OF_LORA_SLOW_V5
 LORA_PROTO_VERSION = bs_log.LORA_PROTO_VERSION
 LORA_FRAME_FAST = 0x0
@@ -110,10 +111,11 @@ def read_rocket_bin(path):
                                 sf=sf, cmd=cmd, flags=fl,
                                 disp=next((n for b, n in UL_FLAGS if fl & b), 'unknown')))
         elif mtype == MSG_LORA:
-            if len(payload) not in (SIZE_OF_LORA_FAST, SIZE_OF_LORA_SLOW, SIZE_OF_LORA_SLOW_V5):
+            if len(payload) not in (SIZE_OF_LORA_FAST, SIZE_OF_LORA_SLOW, SIZE_OF_LORA_SLOW_V6,
+                                    SIZE_OF_LORA_SLOW_V5):
                 print(f"  ! 0xF1 record with {len(payload)} B payload, expected "
                       f"{SIZE_OF_LORA_FAST} (fast) or {SIZE_OF_LORA_SLOW} "
-                      f"({SIZE_OF_LORA_SLOW_V5} at v5) (slow) "
+                      f"({SIZE_OF_LORA_SLOW_V6} at v6, {SIZE_OF_LORA_SLOW_V5} at v5) (slow) "
                       f"— the LoRa frames changed size and this parser was not "
                       f"swept (#227)", file=sys.stderr)
                 continue
@@ -122,7 +124,7 @@ def read_rocket_bin(path):
             ver, ftype = ver_type >> 4, ver_type & 0x0F
             if not bs_log.telemetry_len_ok(ver, ftype, len(payload)):
                 print(f"  ! 0xF1 record at proto v{ver} with {len(payload)} B, this "
-                      f"parser speaks v{LORA_PROTO_VERSION} and v5", file=sys.stderr)
+                      f"parser speaks v{LORA_PROTO_VERSION}, v6 and v5", file=sys.stderr)
                 continue
             # num_sats / pdop ride the FAST frame only. Slow frames still count
             # for loss measurement — seq is in the shared header — so they are

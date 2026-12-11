@@ -337,6 +337,52 @@ class RocketStoreTest {
         assertNull(store.profileBoundTo(""))
     }
 
+    /** My Devices as a phone has it after a direct link to each board. */
+    private fun registry(vararg boards: Triple<String, String, Int>, nid: Int = 7): KnownDeviceStore =
+        KnownDeviceStore(InMemoryKnownStorage(), nowEpochMillis = { 0L }).apply {
+            boards.forEach { (unit, name, rid) ->
+                deviceDidReportIdentity(unit, name, BleDeviceType.ROCKET, nid, rid, pusher = null)
+            }
+        }
+
+    @Test
+    fun profileFor_aRelayedBoard_readsItsOwnSettings_neverTheActiveSet() {
+        // #1676 (iOS profile(networkID:rocketID:name:knownDevices:)).
+        val store = store()
+        val known = registry(Triple("boardB", "Booster", 1), Triple("boardD", "Dart", 3))
+        val bSet = assertNotNull(store.addBoard("boardB", store.addRocket("Booster").id))
+        val dSet = assertNotNull(store.addBoard("boardD", store.addRocket("Dart").id))
+        store.update(bSet.id) { it.copy(pyro1Enabled = true, pyro1TriggerValue = 150f) }
+        // Dart was the last board on Bluetooth: its set is the active one.
+        store.setActive(dSet.id)
+
+        val booster = assertNotNull(store.profileFor(7, 1, "Booster", known))
+        assertEquals(bSet.id, booster.id)
+        assertTrue(booster.pyro1Enabled)
+        assertEquals(150f, booster.pyro1TriggerValue)
+        assertEquals(dSet.id, store.profileFor(7, 3, null, known)?.id)
+        // Never on a direct link: no record, so no settings, not the active set.
+        assertNull(store.profileFor(7, 2, "Pad Rocket", known))
+        assertNull(store.profileFor(8, 1, "Booster", known), "rocket IDs are per network")
+    }
+
+    @Test
+    fun profileFor_aSharedRadioId_takesTheRelayedNameToPick() {
+        val store = store()
+        val known = registry(Triple("boardB", "Booster", 1), Triple("boardS", "Sustainer", 1))
+        assertNotNull(store.addBoard("boardB", store.addRocket("Booster").id))
+        val sSet = assertNotNull(store.addBoard("boardS", store.addRocket("Sustainer").id))
+        assertEquals(sSet.id, store.profileFor(7, 1, "Sustainer", known)?.id)
+        assertNull(store.profileFor(7, 1, null, known), "no name to go on: no guess")
+        assertNull(store.profileFor(7, 1, "", known))
+    }
+
+    @Test
+    fun profileFor_aRecordWithNoSettings_isUnbound() {
+        val store = store()
+        assertNull(store.profileFor(7, 1, "Booster", registry(Triple("boardB", "Booster", 1))))
+    }
+
     @Test
     fun rockets_sortByName_dedupe_rename_andUpdate() {
         val store = store()
@@ -511,6 +557,36 @@ class ConfigGroupsTest {
         "pyro4Enabled" to (ConfigGroup.PYRO to { p -> p.copy(pyro4Enabled = true) }),
         "pyro4TriggerMode" to (ConfigGroup.PYRO to { p -> p.copy(pyro4TriggerMode = 1) }),
         "pyro4TriggerValue" to (ConfigGroup.PYRO to { p -> p.copy(pyro4TriggerValue = 3f) }),
+        // cmd 34's tail: the ascent channels' tilt limits and floors.
+        "pyro1MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro1MaxTiltDeg = 30) }),
+        "pyro2MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro2MaxTiltDeg = 30) }),
+        "pyro3MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro3MaxTiltDeg = 30) }),
+        "pyro4MaxTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro4MaxTiltDeg = 30) }),
+        "pyro1MaxTiltEverDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro1MaxTiltEverDeg = 70) }),
+        "pyro2MaxTiltEverDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro2MaxTiltEverDeg = 70) }),
+        "pyro3MaxTiltEverDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro3MaxTiltEverDeg = 70) }),
+        "pyro4MaxTiltEverDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro4MaxTiltEverDeg = 70) }),
+        "pyro1MinHeightM" to (ConfigGroup.PYRO to { p -> p.copy(pyro1MinHeightM = 30f) }),
+        "pyro2MinHeightM" to (ConfigGroup.PYRO to { p -> p.copy(pyro2MinHeightM = 30f) }),
+        "pyro3MinHeightM" to (ConfigGroup.PYRO to { p -> p.copy(pyro3MinHeightM = 30f) }),
+        "pyro4MinHeightM" to (ConfigGroup.PYRO to { p -> p.copy(pyro4MinHeightM = 30f) }),
+        "pyro1MinClimbMps" to (ConfigGroup.PYRO to { p -> p.copy(pyro1MinClimbMps = 30f) }),
+        "pyro2MinClimbMps" to (ConfigGroup.PYRO to { p -> p.copy(pyro2MinClimbMps = 30f) }),
+        "pyro3MinClimbMps" to (ConfigGroup.PYRO to { p -> p.copy(pyro3MinClimbMps = 30f) }),
+        "pyro4MinClimbMps" to (ConfigGroup.PYRO to { p -> p.copy(pyro4MinClimbMps = 30f) }),
+        // ... and delay until predicted tilt, its toggle and both values.
+        "pyro1UntilTiltOn" to (ConfigGroup.PYRO to { p -> p.copy(pyro1UntilTiltOn = true) }),
+        "pyro2UntilTiltOn" to (ConfigGroup.PYRO to { p -> p.copy(pyro2UntilTiltOn = true) }),
+        "pyro3UntilTiltOn" to (ConfigGroup.PYRO to { p -> p.copy(pyro3UntilTiltOn = true) }),
+        "pyro4UntilTiltOn" to (ConfigGroup.PYRO to { p -> p.copy(pyro4UntilTiltOn = true) }),
+        "pyro1UntilTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro1UntilTiltDeg = 12) }),
+        "pyro2UntilTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro2UntilTiltDeg = 12) }),
+        "pyro3UntilTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro3UntilTiltDeg = 12) }),
+        "pyro4UntilTiltDeg" to (ConfigGroup.PYRO to { p -> p.copy(pyro4UntilTiltDeg = 12) }),
+        "pyro1UntilMaxDelayS" to (ConfigGroup.PYRO to { p -> p.copy(pyro1UntilMaxDelayS = 20f) }),
+        "pyro2UntilMaxDelayS" to (ConfigGroup.PYRO to { p -> p.copy(pyro2UntilMaxDelayS = 20f) }),
+        "pyro3UntilMaxDelayS" to (ConfigGroup.PYRO to { p -> p.copy(pyro3UntilMaxDelayS = 20f) }),
+        "pyro4UntilMaxDelayS" to (ConfigGroup.PYRO to { p -> p.copy(pyro4UntilMaxDelayS = 20f) }),
     )
 
     private val base = RocketProfile.makeDefault("base", 0)
@@ -721,6 +797,57 @@ class RocketSyncTest {
             ActiveRocketSyncer.SyncState.Failed(com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule.notSentText(2)),
             r.syncer.syncState.value,
         )
+    }
+
+    /**
+     * A whole-rocket firmware update holds every send while the two computers
+     * may disagree (docs/plans/rocket-firmware-bundle.md): the offline edits
+     * stay owed, Send All sends nothing, the state says why, and once the
+     * update has finished the held edits go out. (iOS twin:
+     * testAFirmwareUpdateHoldsOfflineEditsUntilItFinishes.)
+     */
+    @Test
+    fun aFirmwareUpdateHoldsOfflineEditsUntilItFinishes() = runTest {
+        val r = rig()
+        r.store.updateOffline(r.setId) { it.copy(pidKp = 0.55f) }
+        var held = true
+        r.syncer.settingsHold = { held }
+        fun config() = r.sent().filter { it in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34) }
+
+        r.connect(this)
+
+        assertTrue(config().isEmpty(), "nothing is sent while held: ${config()}")
+        val during = assertNotNull(r.store.profile(r.setId))
+        assertEquals(0.55f, during.pidKp, "the edit is kept, not replaced by the board's")
+        assertEquals(listOf("PID"), during.pendingGroups, "still owed")
+        assertEquals(ActiveRocketSyncer.SyncState.Failed(ActiveRocketSyncer.HELD_TEXT), r.syncer.syncState.value)
+
+        r.syncer.pushProfileToRocket()
+        runCurrent()
+        assertTrue(config().isEmpty(), "Send All sends nothing while held: ${config()}")
+        assertEquals(ActiveRocketSyncer.SyncState.Failed(ActiveRocketSyncer.HELD_TEXT), r.syncer.syncState.value)
+
+        held = false
+        r.syncer.resumeAfterHold("boardA")
+        runCurrent()
+        assertEquals(listOf(13), config(), "the held PID edit goes out")
+        assertTrue(assertNotNull(r.store.profile(r.setId)).pendingGroups.isEmpty())
+        assertTrue(r.syncer.syncState.value != ActiveRocketSyncer.SyncState.Failed(ActiveRocketSyncer.HELD_TEXT))
+    }
+
+    /** Another board's update finishing is not this one's to resume. */
+    @Test
+    fun resumeAfterHold_isForTheAttachedBoardOnly() = runTest {
+        val r = rig()
+        r.store.updateOffline(r.setId) { it.copy(pidKp = 0.55f) }
+        var held = true
+        r.syncer.settingsHold = { held }
+        r.connect(this)
+        held = false
+        r.syncer.resumeAfterHold("otherBoard")
+        runCurrent()
+        assertEquals(listOf("PID"), assertNotNull(r.store.profile(r.setId)).pendingGroups)
+        assertTrue(r.sent().none { it == 13 }, "${r.sent()}")
     }
 
     /**

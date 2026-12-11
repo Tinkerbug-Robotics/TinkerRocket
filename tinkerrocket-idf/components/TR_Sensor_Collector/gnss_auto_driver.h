@@ -88,6 +88,9 @@ public:
     // with the u-blox. pollRawFrame gives the gnss-sdr-dev board's RTCM3
     // frames too.
     bool pollRawFrame(uint8_t* out, size_t cap, size_t& len, uint32_t& time_us);
+    // #1800: the frames the driver pollRawFrame takes from lost, since boot
+    // (0 with a u-blox or none)
+    uint32_t rawFramesDropped() const;
     // The receiver's clock line: the mosaic's from its 1PPS, the
     // gnss-sdr-dev board's from its epochs (every auto image: the flight
     // image stamps its phase frames by it, a bench image its script's).
@@ -120,6 +123,7 @@ public:
     bool takeFix(gnss_raw::TimedFix& out);                       // the PX1105R's 0xDF
     bool broadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setRawEpochPeriodMs(uint32_t period_ms);                // the mosaic's and the PX1105R's grid
+    void setL5Carrier(bool on);                                  // the PX1105R's (the turn counter's L5 carriers)
     void setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean);   // the board's
     bool setRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
     void rawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const;

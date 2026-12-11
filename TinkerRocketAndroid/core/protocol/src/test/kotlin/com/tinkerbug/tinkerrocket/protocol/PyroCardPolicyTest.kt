@@ -108,15 +108,38 @@ class PyroCardPolicyTest {
     }
 
     /**
-     * A relay never receives the cmd-20 readback, so the active profile stands
-     * in — what the app believes it pushed, not what the rocket echoed.
+     * A relay never receives the cmd-20 readback, so the followed board's own
+     * bound settings stand in (#1676), never the active profile: what the app
+     * believes it pushed, not what the rocket echoed.
      */
     @Test
-    fun configComesFromTheProfileOnARelayAndTheRocketOnADirectLink() {
-        assertEquals(PyroCardPolicy.ConfigSource.ACTIVE_PROFILE,
+    fun configComesFromTheBoundSettingsOnARelayAndTheRocketOnADirectLink() {
+        assertEquals(PyroCardPolicy.ConfigSource.BOUND_PROFILE,
                      PyroCardPolicy.configSource(isBaseStation = true))
         assertEquals(PyroCardPolicy.ConfigSource.ROCKET_READBACK,
                      PyroCardPolicy.configSource(isBaseStation = false))
+    }
+
+    /**
+     * #1676: a relayed board never on a direct link has no bound settings.
+     * Its tiles say "Trigger unknown" (not "Disabled", which would claim a
+     * reading) and one line says how to load them (iOS unboundRelayPyroNote).
+     */
+    @Test
+    fun anUnboundRelay_saysItsTriggersAreUnknown() {
+        assertEquals(
+            "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them.",
+            PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = false),
+        )
+        assertNull(PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = true))
+        assertNull(PyroCardPolicy.unboundNote(isBaseStation = false, settingsKnown = false))
+
+        val trigger = { "150m on descent" }
+        assertEquals("Trigger unknown", PyroCardPolicy.tileText(true, settingsKnown = false, enabled = false, trigger))
+        assertEquals("Trigger unknown", PyroCardPolicy.tileText(true, settingsKnown = false, enabled = true, trigger))
+        assertEquals("150m on descent", PyroCardPolicy.tileText(true, settingsKnown = true, enabled = true, trigger))
+        assertEquals("Disabled", PyroCardPolicy.tileText(true, settingsKnown = true, enabled = false, trigger))
+        assertEquals("Disabled", PyroCardPolicy.tileText(false, settingsKnown = true, enabled = false, trigger))
     }
 
     /** The relay title says where the numbers came from. */

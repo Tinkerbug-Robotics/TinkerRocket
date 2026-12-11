@@ -38,7 +38,13 @@ public:
     }
 
     float currentFrequencyMHz() const override { return lora_.currentFrequencyMHz(); }
+    bool setListenBeforeTalk(int8_t threshold_dbm, uint8_t sense_ms) override
+    {
+        lora_.setListenBeforeTalk(threshold_dbm, sense_ms);
+        return true;
+    }
     uint8_t currentSpreadingFactor() const override { return lora_.currentSpreadingFactor(); }
+    int8_t requestedTxPowerDbm() const override { return lora_.currentTxPowerDbm(); }
     bool isInRxMode() const override { return lora_.isInRxMode(); }
 
     void pollDio1() override { lora_.pollDio1(); }

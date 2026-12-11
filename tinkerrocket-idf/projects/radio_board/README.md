@@ -192,6 +192,16 @@ these constants and nothing else.
 - If the radio fails to init, the modem stays alive UART-side
   (`STATUS.radio_enabled = 0`, all TX_FRAMEs fail-fast) and the next
   `SET_CONFIG` retries a full `begin()`.
+- `BOOT` goes out once and is never acknowledged, so the host does not rely on
+  it alone (#1709). `UartModemBackend` judges every 2 s `STATUS` reply
+  (`modem_status_watch.h`):
+  - an `uptime_ms` that went backwards, or grew far less than the host's clock,
+    is handled as a lost `BOOT`;
+  - a frequency or SF other than the host's on two replies running gets
+    `SET_CONFIG` again;
+  - five polls with no reply power-cycle the module through the host's power pin.
+
+  `config_ok` cannot stand in for any of this: it reads "applied" from boot.
 
 ## Bench validation
 

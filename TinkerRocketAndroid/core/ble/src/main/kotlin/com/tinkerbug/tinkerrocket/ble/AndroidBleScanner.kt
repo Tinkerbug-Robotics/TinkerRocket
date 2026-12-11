@@ -40,12 +40,12 @@ import kotlinx.coroutines.flow.callbackFlow
  *
  * Android silently throttles an app that starts more than **5 scans per 30 s**,
  * reporting it as `SCAN_FAILED_SCANNING_TOO_FREQUENTLY` — so the violation
- * manufactured the very error it then had to survive. Two places hold
- * concurrent collectors today, exactly as the contract anticipates: the
- * `resumeLastSession` path (a `scan()` plus its own sighting-wait) and the
- * reconnect ladder's endgame (the same pair, then a fresh collection per loop
- * iteration). #830 paced the endgame at 8 s and made a throttle survivable
- * rather than fatal; it did not remove the doubling.
+ * manufactured the very error it then had to survive. Two places held
+ * concurrent collectors when this was written: the cold-start resume (a
+ * `scan()` plus its own sighting-wait) and the reconnect ladder's endgame (the
+ * same pair, then a fresh collection per loop iteration). Both are gone since
+ * the 2026-12-04 no-auto-reconnect rule; the ref-count stays, because the
+ * contract still allows concurrent collectors.
  *
  * ## The part that needed care: terminal errors
  *
@@ -166,7 +166,7 @@ public class AndroidBleScanner(private val context: Context) : BleScanner {
                                 .build(),
                         ),
                         ScanSettings.Builder()
-                            // Foreground add-device / reconnect search: latency wins.
+                            // Foreground add-device search: latency wins.
                             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                             .build(),
                         cb,
