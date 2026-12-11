@@ -64,6 +64,8 @@ jobs:
       matrix:
         include:
           # Tinker-Mantis: both halves of the V9. Not V10 yet — see the header.
+          # The flight computer is the one image, the V9's default build since
+          # 2026-12-11: it finds the receiver on J1 at boot.
           - line: Tinker-Mantis
             asset: tinker-mantis-flight_computer-V9
             project: flight_computer

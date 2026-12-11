@@ -151,7 +151,12 @@ idf.py -B build_v10 -DTR_BOARD_V10=1 build
 `TR_BOARD_V10=1` is the Tinker-Mantis V10 as ordered (tag `tinker-mantis-v10.0.0`), and
 `TR_BOARD_V9=1` is the V9 as fabbed (tag `rocket-computer-v9.0.0`). They are not interchangeable:
 V10 moved the arm to P4 GPIO33 and made it a two-processor vote with the out computer, so
-a V9 image cannot arm a V10, and a V10 image cannot arm a V9 (#1593). `TR_BOARD_M2=1` is the Tinker-Beetle V2, `hardware/tinker-beetle/`, whose flight
+a V9 image cannot arm a V10, and a V10 image cannot arm a V9 (#1593). The V9's and V10's
+flight computer build is the one image by default (since 2026-12-11): it finds the u-blox
+SAM-M10Q, the Septentrio mosaic-G5, the SkyTraq PX1105R or PX100, or the gnss-sdr-dev board
+on J1 at boot, and flies the raw-GNSS filter on each but the u-blox
+(`projects/flight_computer/CMakeLists.txt`; `-DTR_GNSS_AUTO_RAW=0` builds the older auto
+image, which flies GpsInsEKF on every receiver and never looks for the PX1105R). `TR_BOARD_M2=1` is the Tinker-Beetle V2, `hardware/tinker-beetle/`, whose flight
 computer is an ESP32-S3 rather than a P4 — its overlay changes the chip target, so it needs
 a build dir of its own (`-B build_m2`) and rewrites `dependencies.lock` to
 `target: esp32s3`; revert that file after a local M2 build. The Tinker-Beetle V1 (rev1) is
