@@ -1,8 +1,8 @@
 # One update for the whole rocket: the flight and out computers together
 
-**Status:** Phase 1 (the app, for hand-picked pairs) built on
-`docs/rocket-firmware-bundle`, not yet run on a rocket. Phases 2 and 3 not
-started. No issue yet.
+**Status:** Phase 1 (the app, for hand-picked pairs) in PR #1985. Phase 2
+(release pairs and the `.trfw` file) built on `app/rocket-bundle-releases`,
+stacked on it. Neither run on a rocket yet. Phase 3 not started. No issue yet.
 **Written:** 2026-12-11, against main ba33b04a.
 **Products:** Tinker-Mantis and Tinker-Beetle. Both run `flight_computer` +
 `out_computer` and update the flight computer through the out computer in the
@@ -120,11 +120,17 @@ dictionary, and Android's parser sets `ignoreUnknownKeys = true`.
 ```
 
 Each entry names files already in `images`, so the size and SHA-256 checks stay
-where they are. `image_info.py --manifest` takes the pairs from a small
-`bundles.json` in the repo (the table above) and refuses to write a bundle whose
-two files do not come from the same commit (`FirmwareStamp.gitSha` rule:
-the version up to the first `-` or `+`). `firmware-release.yml` checks the
-bundle count the way it checks the image count today.
+where they are. `image_info.py --manifest --bundles` takes the pairs from
+`tinkerrocket-idf/tools/bundles.json` (the table above). A pair is listed when
+its out computer image is in the release; its flight computer image must then
+be there too, from the same commit (`FirmwareStamp.gitSha` rule: the version up
+to the first `-` or `+`), or the manifest is not written at all.
+`firmware-release.yml` checks the bundle count (1, the Mantis V9) the way it
+checks the image count. The legacy release writes no bundles.
+
+The apps drop a bundle entry they cannot trust (a file not in `images`, the
+wrong project on either side, two commits) rather than show it, as they drop
+an image with no SHA-256.
 
 ### Hand-built (sideloaded)
 
@@ -139,9 +145,16 @@ accepts either:
    email. A script, `tinkerrocket-idf/tools/make_trfw.py`, builds it from two
    images, for example a `firmware-ota/<set>/phone/` folder.
 
-Neither app has a zip library. With no compression, reading the archive takes
-a small reader (local file headers only, about 100 lines in each app), and the
-SHA-256 in the manifest catches any reading error. See open question 1.
+Neither app uses a zip library. With no compression, reading the archive takes
+a small reader (`StoredZip`, through the central directory, in each app), and
+the SHA-256 in the manifest catches any reading error. Android has
+`java.util.zip` but uses the same reader, so both apps accept and refuse the
+same files. A file re-zipped with compression (a Mac's "Compress") is refused
+with a message saying to send the original.
+
+A `.trfw` opened from another app (AirDrop, Mail, Files) is read at once and
+waits in the app; a notice says to connect to the rocket and open the firmware
+screen, where the Whole rocket card takes it and checks it like a picked file.
 
 Either way, the images then go through the same `EspImage.check` as a single
 file today: right project, chip and board, or no flash.
@@ -283,12 +296,22 @@ Not yet: the bench check below.
 
 ### Phase 2: releases
 
-- `bundles.json`, `image_info.py` writing `bundles`, the count check in
-  `firmware-release.yml`.
-- The catalog offers the pair for the connected rocket, and "Download for
-  offline use" fetches both images.
-- The `.trfw` file: `make_trfw.py`, the reader in both apps, the file type
-  registered (iOS exported type identifier, Android intent filter).
+Built:
+
+- `bundles.json`, `image_info.py --bundles` writing `bundles`, the count check
+  in `firmware-release.yml`.
+- `RocketReleaseSession`: the Whole rocket card's "Check for a published
+  release…" finds the pair for the rocket's board (provisioned, or from its
+  running version; never guessed), "Use this release" downloads both images
+  (the phone's copies first, re-hashed), and "Download for offline use" keeps
+  both. The images then go through the same checks as picked files.
+- The `.trfw` file: `make_trfw.py`, `RocketPackage` in both apps, the file type
+  registered (iOS exported type identifier and document type, Android intent
+  filter).
+- Tests: `tests/unit/test_image_info.py` and `test_make_trfw.py`; the shared
+  case table `tests_cpp/fixtures/app_behavior/rocket_package.json` over ten
+  `.trfw` files written by `rocket_package/make_fixtures.py`, run by both
+  apps; the release session against a fake network and a temporary cache.
 
 ### Phase 3: firmware (optional, small)
 
@@ -318,10 +341,8 @@ On a Mantis V10 and a Beetle V2, with no charges connected:
 
 ## Open questions
 
-1. **The `.trfw` container.** A zip with no compression and a small reader in
-   each app (proposed), a zip library (ZIPFoundation on iOS; Android has
-   `java.util.zip`), or a simpler custom format. The zip has the advantage that
-   anyone can open it on a Mac.
+1. ~~**The `.trfw` container.**~~ Decided in Phase 2: a zip with no
+   compression and a small reader in each app.
 2. **Should the OC refuse to arm with a mismatched FC?** Stronger than a red
    preflight step, but bench builds sometimes pair different commits on
    purpose, and the commit comparison cannot see `-dirty` builds from the same

@@ -155,6 +155,9 @@ jobs:
             [ -n "$TAG" ] || TAG="fw-legacy-v0.0.0-dryrun"
           fi
           ls -l artifacts
+          # No --bundles, unlike firmware-release.yml: no retired board is in
+          # the rocket pair table (tinkerrocket-idf/tools/bundles.json), so the
+          # apps' whole-rocket update offers nothing from a legacy release.
           python3 tinkerrocket-idf/tools/image_info.py --manifest "$TAG" artifacts/*.bin \
             > artifacts/manifest.json
           cat artifacts/manifest.json

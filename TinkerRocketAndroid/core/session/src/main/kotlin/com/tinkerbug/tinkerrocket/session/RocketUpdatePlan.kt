@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.EspImage
+import com.tinkerbug.tinkerrocket.protocol.FirmwareBundle
 import kotlin.math.roundToInt
 
 /*
@@ -130,12 +131,12 @@ public object RocketUpdatePlan {
      * `+` (`eb631a18-v10+20261209-1141` → `eb631a18`). The same rule as
      * [FirmwareStamp.gitSha]. Null for an empty stamp or the out computer's
      * "unknown" (flight computer unreachable).
+     *
+     * The rule lives in [FirmwareBundle.commit], in :core:protocol, because
+     * the release manifest pairs images by it too; this is the name iOS gives
+     * it (`RocketUpdatePlan.commit(of:)`).
      */
-    public fun commit(version: String): String? {
-        val v = version.trim()
-        if (!isKnown(v)) return null
-        return v.takeWhile { it != '-' && it != '+' }.ifEmpty { null }
-    }
+    public fun commit(version: String): String? = FirmwareBundle.commit(version)
 
     /**
      * The build time a stamp carries, `+yyyymmdd-hhmm` → `yyyymmddhhmm`,

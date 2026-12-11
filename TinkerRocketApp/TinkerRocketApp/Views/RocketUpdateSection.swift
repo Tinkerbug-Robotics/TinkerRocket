@@ -26,6 +26,9 @@ final class RocketUpdatePick: ObservableObject {
         let fcImage: EspAppImage
         let ocVerdict: EspImageVerdict
         let fcVerdict: EspImageVerdict
+        /// Where the pair came from, for the card: the files picked, a
+        /// .trfw's name and tag, or a release.
+        let source: String
 
         var target: RocketUpdateTarget {
             RocketUpdateTarget(ocVersion: ocImage.version, fcVersion: fcImage.version)
@@ -41,7 +44,8 @@ final class RocketUpdatePick: ObservableObject {
         error = nil
     }
 
-    /// Read the picked files and check them against the connected rocket.
+    /// Read the picked files and check them against the connected rocket:
+    /// a .trfw, or the two .bin files.
     func load(_ result: Result<[URL], Error>, device: BLEDevice) {
         pair = nil
         error = nil
@@ -59,6 +63,35 @@ final class RocketUpdatePick: ObservableObject {
             try? handle.close()
             datas.append(data)
         }
+        if datas.count == 1, let url = urls.first,
+           RocketPackage.looksLikePackage(datas[0])
+            || url.pathExtension.lowercased() == RocketPackage.fileExtension {
+            loadPackage(datas[0], name: url.lastPathComponent, device: device)
+            return
+        }
+        evaluate(datas, source: urls.map(\.lastPathComponent).joined(separator: " + "),
+                 device: device)
+    }
+
+    /// A .trfw's two images, checked like two picked files.
+    func loadPackage(_ data: Data, name: String, device: BLEDevice) {
+        pair = nil
+        error = nil
+        switch RocketPackage.read(data) {
+        case .failure(let why): error = why.message
+        case .success(let c): evaluate([c.oc, c.fc], source: "\(name) (\(c.tag))", device: device)
+        }
+    }
+
+    /// A release's pair, downloaded and matched against its manifest, checked
+    /// like two picked files: the images' own headers are the last word.
+    func adopt(releaseTag: String, oc: Data, fc: Data, device: BLEDevice) {
+        pair = nil
+        error = nil
+        evaluate([oc, fc], source: "Release \(releaseTag)", device: device)
+    }
+
+    private func evaluate(_ datas: [Data], source: String, device: BLEDevice) {
         let images = datas.map(EspImage.parse)
         switch RocketUpdatePlan.pair(projects: images.map { $0?.projectName },
                                      versions: images.map { $0?.version }) {
@@ -80,7 +113,8 @@ final class RocketUpdatePick: ObservableObject {
                 fcVerdict: EspImage.check(datas[f], expectedProject: EspImage.projectFC,
                                           expectedChipId: nil,
                                           runningVersion: device.fcFirmwareVersion,
-                                          provisionedBoard: device.fcBoardRev))
+                                          provisionedBoard: device.fcBoardRev),
+                source: source)
         }
     }
 }
@@ -93,6 +127,8 @@ struct RocketUpdateSection: View {
     /// Opens the firmware screen's file importer for two files.
     let choosePair: () -> Void
     @ObservedObject private var store = RocketUpdateStore.shared
+    @ObservedObject private var inbox = RocketPackageInbox.shared
+    @StateObject private var release = RocketReleaseSession()
 
     @State private var confirmingStart = false
     @State private var confirmingDiscard = false
@@ -114,6 +150,9 @@ struct RocketUpdateSection: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // A .trfw opened from another app waits in the inbox for this screen.
+        .onAppear { takeFromInbox() }
+        .onChange(of: inbox.pending) { _ in takeFromInbox() }
         .alert("Update the whole rocket?", isPresented: $confirmingStart) {
             Button("Update") { startFull() }
             Button("Cancel", role: .cancel) {}
@@ -255,8 +294,11 @@ struct RocketUpdateSection: View {
     @ViewBuilder
     private var pickBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
+            releaseBlock
+
             Button(action: choosePair) {
-                Label(pick.pair == nil ? "Choose both .bin files…" : "Choose different files…",
+                Label(pick.pair == nil ? "Choose a .trfw or both .bin files…"
+                                       : "Choose different files…",
                       systemImage: "doc.on.doc")
             }
             .buttonStyle(.bordered)
@@ -268,6 +310,8 @@ struct RocketUpdateSection: View {
             }
 
             if let pair = pick.pair {
+                Text(pair.source).font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 imageRows("Out computer", pair.ocImage, pair.ocVerdict)
                 imageRows("Flight computer", pair.fcImage, pair.fcVerdict)
                 if let r = refusal {
@@ -315,6 +359,95 @@ struct RocketUpdateSection: View {
             Spacer()
             Text(value).font(.body.monospaced()).lineLimit(2).multilineTextAlignment(.trailing)
         }
+    }
+
+    /// The published release's pair for this rocket (Phase 2).
+    @ViewBuilder
+    private var releaseBlock: some View {
+        switch release.state {
+        case .idle:
+            Button(action: checkRelease) {
+                Label("Check for a published release…", systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(.bordered)
+
+        case .checking:
+            HStack(spacing: 8) { ProgressView(); Text("Looking for a release…").font(.subheadline) }
+
+        case .ready(let rel, let bundle, let boardKnown, let offline, let held, let alreadyRunning):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Release \(rel.tag)").font(.subheadline)
+                if offline {
+                    Text("Offline: showing what this phone saved earlier. A newer release may exist.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                if let b = bundle {
+                    row("Out computer", b.oc.version)
+                    row("Flight computer", b.fc.version)
+                    if held.contains(b.oc.sha256) && held.contains(b.fc.sha256) {
+                        Text("Both images are on this phone.").font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    if alreadyRunning {
+                        Text("This rocket already runs this pair, so this is a re-flash, not an update.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Button("Use this release") { release.download(b) }
+                            .buttonStyle(.bordered)
+                        Button("Download for offline use") { release.download(b, keepOnly: true) }
+                            .font(.caption)
+                    }
+                } else {
+                    Text(boardKnown
+                         ? "This release has no firmware for this rocket's board. Use files instead."
+                         : "This rocket hasn't reported its board revision, so the release's pair "
+                            + "can't be chosen. Use files instead.")
+                        .font(.caption).foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Cancel") { release.reset() }.font(.caption)
+            }
+
+        case .downloading(let image, let index, _):
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Downloading \(index) of 2: \(image.file)…").font(.subheadline)
+            }
+
+        // Terminal only for an instant: the pick takes the bytes.
+        case .downloaded(let rel, _, let oc, let fc):
+            Text("Downloaded \(rel.tag)").font(.caption)
+                .onAppear {
+                    pick.adopt(releaseTag: rel.tag, oc: oc, fc: fc, device: device)
+                    release.reset()
+                }
+
+        case .kept(let rel, _, let bytesHeld):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Both images of \(rel.tag) are on this phone for offline use · "
+                     + "\(byteCount(Int(bytesHeld))) of firmware held")
+                    .font(.caption)
+                Button("Back to the release", action: checkRelease).font(.caption)
+            }
+
+        case .failed(let reason):
+            VStack(alignment: .leading, spacing: 4) {
+                Text(reason).font(.caption).foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Try again", action: checkRelease).font(.caption)
+            }
+        }
+    }
+
+    private func checkRelease() {
+        release.check(ocBoard: device.ocBoardRev, runningOC: device.firmwareVersion,
+                      runningFC: device.fcFirmwareVersion)
+    }
+
+    private func takeFromInbox() {
+        guard !session.isRunning, let r = inbox.take() else { return }
+        pick.loadPackage(r.data, name: r.name, device: device)
     }
 
     private var cancelButton: some View {

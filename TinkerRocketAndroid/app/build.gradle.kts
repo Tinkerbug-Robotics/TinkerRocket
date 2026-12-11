@@ -275,4 +275,12 @@ tasks.withType<Test>().configureEach {
         "--add-opens=java.base/java.util=ALL-UNNAMED",
         "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
     )
+
+    // The shared app-behaviour fixtures (the .trfw files the Whole rocket
+    // card reads), found as :core:session's tests find them, and an input so
+    // a fixture edit re-runs the tests.
+    val appBehaviorDir =
+        rootProject.projectDir.parentFile.resolve("tests_cpp/fixtures/app_behavior")
+    systemProperty("tr.appBehaviorFixtures", appBehaviorDir.absolutePath)
+    inputs.dir(appBehaviorDir).withPropertyName("appBehaviorFixtures")
 }
