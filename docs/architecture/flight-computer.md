@@ -356,7 +356,9 @@ build and, on the one image, on the receiver this boot finds:
   - the V10 board's GNSS-board image;
   - the PX1105R image (V9, V10);
   - the Beetle with its PX100;
-  - the one image (`-DTR_GNSS_AUTO_RAW=1`), when this boot's receiver gives measurements
+  - the one image (`-DTR_GNSS_AUTO_RAW=1`; the V9's and V10's default build since
+    2026-12-11, so `-DTR_BOARD_V9=1` or `-DTR_BOARD_V10=1` alone builds it), when this
+    boot's receiver gives measurements
     (`raw_nav_auto.h`, `rawNavChoice`: the one found, or with none found the one
     remembered).
   It runs in its own task ("Raw GNSS") on core 0 and steps at 100 Hz. Its epoch builder

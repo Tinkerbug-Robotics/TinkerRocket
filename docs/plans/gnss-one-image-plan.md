@@ -10,6 +10,10 @@ which gives none. Today each raw receiver flies the raw filter only in an image 
 
 Not for the ~11-21 flight: that flies the 5463028c gnss-sdr-dev build. Branch `fc/gnss-one-image`.
 
+**Status (2026-12-11):** merged 11-16 (#1705) and flown 11-21 with the gnss-sdr-dev board. The
+owner made it the V9's and V10's default build on 2026-12-11: `-DTR_BOARD_V9=1` or
+`-DTR_BOARD_V10=1` alone builds it, and `-DTR_GNSS_AUTO_RAW=0` builds the older auto image.
+
 ## The build
 
 `-DTR_GNSS_AUTO_RAW=1` (V9 or V10): `TR_GNSS_DRIVER_AUTO=1` and `TR_GNSS_AUTO_RAW=1`, the mosaic
