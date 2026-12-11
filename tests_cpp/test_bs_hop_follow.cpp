@@ -13,6 +13,7 @@
 #include "RocketComputerTypes.h"
 #include "LoraHopSchedule.h"
 #include "bs_hop_follow.h"
+#include "bs_uplink_txwin.h"
 
 using namespace bs_hop_follow;
 
@@ -68,6 +69,10 @@ struct Sim
     uint32_t warmup_end = 0;
     uint32_t drift_reports = 0;
     uint8_t  base_ch = kHome;
+    uint32_t base_ch_since = 0;   // when the base station's radio last moved
+    // A frame is heard only if the radio was on its channel kRetuneMs before it
+    // began (a retune, then the preamble), as well as for all of it.
+    bool     settle_before = true;
     // main.cpp's rule: an on-time frame goes on the channel the radio waited on.
     bool     keep_waited = true;
     // A frame of rocket i is lost on the air (noise) when lose(i, frame_no) is
@@ -75,6 +80,44 @@ struct Sim
     std::vector<uint32_t> frame_no;
     bool (*lose)(size_t, uint32_t) = nullptr;
     bool (*lose_on)(size_t, uint8_t, uint32_t) = nullptr;
+    // Uplinks to rocket 0, as main.cpp times them (serviceUplink, hopUplinkPlan):
+    // one per period, none during its start frames (inStartFrames), each in the
+    // gap after its last frame heard and, with a second phase, after both
+    // (listenBusy, hopAltPhase). While one is on the air the base station hears
+    // nothing.
+    uint8_t  ul_left  = 0;
+    uint32_t ul_ready = 0;
+    uint32_t ul_air   = 0;
+    uint32_t ul_sent  = 0;
+    uint32_t deaf_until = 0;
+    uint32_t r0_heard_ms = 0;   // when rocket 0's last frame was heard
+
+    void queueUplinks(uint32_t t, uint8_t attempts)
+    {
+        ul_left  = attempts;
+        ul_ready = t;
+        ul_air   = bs_uplink_txwin::timeOnAirMs(16, 8, 250.0f, 5, 8) + 2u * kRetuneMs;
+    }
+
+    bool uplinkClear(uint32_t t) const
+    {
+        if (r.empty() || r0_heard_ms == 0) return true;
+        bs_uplink_txwin::RocketPhase ph;
+        ph.valid    = true;
+        ph.start_ms = r[0].last_heard_start;
+        ph.heard_ms = r0_heard_ms;
+        if (inStartFrames(f[0], t, F)) return false;
+        if ((uint32_t)(t - ph.heard_ms) < bs_uplink_txwin::kGapMarginMs) return false;
+        if (!bs_uplink_txwin::clearOfRocket(t, ul_air, F, ph)) return false;
+        if (listenBusy(f[0], t, F)) return false;
+        if (f[0].alt_valid && f[0].timed)
+        {
+            bs_uplink_txwin::RocketPhase alt = ph;
+            alt.start_ms = f[0].anchor_ms + (uint32_t)(int32_t)f[0].alt_off_ms;
+            if (!bs_uplink_txwin::clearOfRocket(t, ul_air, F, alt)) return false;
+        }
+        return true;
+    }
 
     void addRocket(uint32_t first_tx, uint32_t seed, bool start_hopping = true)
     {
@@ -136,16 +179,28 @@ struct Sim
                 if (r[i].on_air && r[j].on_air && r[i].f_ch == r[j].f_ch)
                     r[i].f_ok = r[j].f_ok = false;
 
-        // The base station picks its channel.
+        // The base station picks its channel, unless an uplink is on the air.
+        if (ul_left > 0 && (int32_t)(t - ul_ready) >= 0 && (int32_t)(t - deaf_until) >= 0 &&
+            uplinkClear(t))
+        {
+            deaf_until = t + ul_air;
+            ul_ready   = t + P - 100u;   // the next attempt goes in the next period's gap
+            ul_left--;
+            ul_sent++;
+        }
         const RxChoice c = chooseRx(f, use, r.size(), o_base, t, F, 0,
                                     park && (int32_t)(t - park_until) < 0);
-        base_ch = c.ch;
+        const uint8_t ch_now = ((int32_t)(t - deaf_until) < 0) ? (uint8_t)0xFE : c.ch;
+        if (ch_now != base_ch) base_ch_since = t;
+        base_ch = ch_now;
 
         for (size_t i = 0; i < r.size(); i++)
         {
             SimRocket& s = r[i];
             if (!s.on_air) continue;
             if (base_ch != s.f_ch) s.f_ok = false;
+            if (settle_before && t == s.f_start && (uint32_t)(t - base_ch_since) < kRetuneMs)
+                s.f_ok = false;
             if (t + 1 == s.f_start + F)
             {
                 s.on_air = false;
@@ -156,6 +211,7 @@ struct Sim
                 }
                 if (!s.f_ok) continue;
                 s.last_heard_start = s.f_start;
+                if (i == 0) r0_heard_ms = t + 1;
                 if (s.f_start >= warmup_end) s.heard++;
                 FrameIn in;
                 in.next_ch_byte = s.f_byte;
@@ -263,13 +319,18 @@ TEST(BsHopFollow, OffScheduleFramesKeepThePosition)
     const Window w3 = nextWindow(f, o, in.start_ms + 3 * P, F);
     EXPECT_EQ(w3.k, 3u);
     EXPECT_EQ(w3.ch, o.order[29]);
-    // A start-of-hopping frame after it: back on the schedule.
+    // A start-of-hopping frame after it: back on the schedule, after a window
+    // on the session channel for the next start frame (nextWindow).
     in.next_ch_byte = o.order[28];
     in.start_ms += P;
     in.now_ms = in.start_ms + F;
     onFrame(f, o, in);
     EXPECT_FALSE(f.off_schedule);
-    EXPECT_EQ(nextWindow(f, o, in.now_ms, F).ch, o.order[28]);
+    EXPECT_TRUE(startAnchor(f));
+    EXPECT_EQ(nextWindow(f, o, in.now_ms, F).ch, kHome);
+    const Window ws = nextWindow(f, o, in.start_ms + P + F + kTailMs, F);
+    EXPECT_EQ(ws.k, 2u);
+    EXPECT_EQ(ws.ch, o.order[29]);
 
     // A rocket not followed yet, heard off its schedule: on the session channel.
     Follow g;
@@ -1083,4 +1144,130 @@ TEST(BsHopFollowLoop, ASlotAdjustLosesNoFrame)
     EXPECT_EQ(missed1, 0u);
     runSlotAdjust(/*expect=*/false, missed0, missed1);
     EXPECT_GT(missed1, 0u);   // the control
+}
+
+// ---- a hop start after a loop stall ------------------------------------------
+
+// One rocket at READY on the session channel (frames that do not hop; the base
+// station follows it there on its grid) starts hopping as it goes to
+// PRELAUNCH, and its first start frame goes out `late` ms after its grid point.
+// On the hop bench of 2026-12-11 (06:31) the flight log's pre-create held the
+// V9's LoRa service 405 ms, which the base station's wrapped view reads as a
+// frame 95 ms early; it anchored on that frame and lost the rocket for 47 s.
+// The rocket's grid brings every frame after the late one back (the next one
+// waits for the late one to end). The slot controller sends an adjust only
+// when the late frame reads as early (late > P/2: the earliest of its last
+// four frames), to the rocket's own grid. `fresh_before`: the base station was
+// following the rocket at READY. `grid_phase`: where the rocket's grid sits on
+// the base station's clock (the bench had it near 448 ms, where the old search
+// turns, one period of the base station's own clock each, cut every frame).
+// `lose_after`: frames right after the late one lost on the air. Returns the
+// longest run of missed frames from the late one on, and the misses in all.
+//
+// The code before this fix (main b6a1c131), in this model with READY
+// followed: every frame of the 30 s missed at 15 of 72 grid phases (7 ms
+// apart, 399 among them) after a stall of 405 or 450 ms, and at 4 and 15 of
+// them after 40 and 120 ms; 4 frames at the luckiest phase.
+namespace {
+uint32_t g_lose_from = 0;
+uint32_t g_lose_n    = 0;
+bool loseAfterLate(size_t, uint32_t n) { return n >= g_lose_from && n < g_lose_from + g_lose_n; }
+
+uint32_t hopStartMissRun(uint32_t late, bool fresh_before, uint32_t& missed,
+                         uint32_t grid_phase = 1, uint32_t lose_after = 0)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000 + grid_phase, 27588, /*start_hopping=*/false);
+    const uint32_t g0 = 10000 + grid_phase;   // the grid point the first start frame was due on
+    s.warmup_end = g0;
+    s.run(0, g0);
+    if (!fresh_before) s.f[0] = Follow{};   // nothing heard at READY
+    SimRocket& r = s.r[0];
+    r.hopping = true;
+    loraHopStepperStart(&r.st);
+    r.next_tx = g0 + late;
+    g_lose_from = s.frame_no[0] + 1;
+    g_lose_n    = lose_after;
+    s.lose      = lose_after ? loseAfterLate : nullptr;
+    s.run(g0, g0 + late + 1);                 // the late frame goes
+    const uint32_t ends   = g0 + late + F;
+    const uint32_t second = (ends < g0 + P) ? g0 + P : ends + 1;
+    r.next_tx = second;
+    s.run(g0 + late + 1, ends + 1);           // the base station hears it
+    // The slot adjust (4 attempts) when the late frame reads as early, else the
+    // heartbeat the base station sends a rocket it starts following (2).
+    if (late > P / 2 && fresh_before)
+    {
+        expectPhase(s.f[0], g0 + P, ends + 1 + 2000);
+        s.queueUplinks(ends + 1, 4);
+    }
+    else
+    {
+        s.queueUplinks(ends + 1, 2);
+    }
+    s.run(ends + 1, second + 1);              // the next one goes
+    r.next_tx = g0 + 2 * P;                   // ...and the grid holds after it
+    s.run(second + 1, g0 + 30000);            // 30 s: the old code lost 47 s on the bench
+    missed = r.sent - r.heard;
+    return r.max_miss_run;
+}
+
+const uint32_t kStalls[] = {0u, 10u, 40u, 120u, 200u, 249u, 250u, 251u, 300u, 405u, 450u, 499u};
+
+std::vector<uint32_t> gridPhases()
+{
+    std::vector<uint32_t> v;
+    for (uint32_t g = 0; g < P; g += 50) v.push_back(g);
+    v.push_back(399);   // the probe's worst for the old code
+    v.push_back(448);   // the bench's (base 398901 ms <-> V9 49954 ms, grid at 1 mod 500)
+    return v;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, AHopStartAfterALoopStallIsFollowed)
+{
+    for (uint32_t gp : gridPhases())
+        for (uint32_t late : kStalls)
+        {
+            uint32_t missed = 0;
+            const uint32_t run = hopStartMissRun(late, /*fresh_before=*/true, missed, gp);
+            // The next start frame is heard on the session channel and puts
+            // the follow on the rocket's grid; the first hop frame is the one
+            // a window on the session channel can cost (nextWindow).
+            EXPECT_LE(run, 1u) << "late " << late << " grid phase " << gp;
+            EXPECT_LE(missed, 1u) << "late " << late << " grid phase " << gp;
+        }
+}
+
+// The same with nothing heard before it (a base station that came up during the
+// start frames): the late frame anchors alone, and the next start frame, heard
+// on the session channel with no uplink in its way (inStartFrames), re-times it.
+TEST(BsHopFollowLoop, AHopStartAfterALoopStallIsFoundWithoutReady)
+{
+    for (uint32_t gp : gridPhases())
+        for (uint32_t late : kStalls)
+        {
+            uint32_t missed = 0;
+            const uint32_t run = hopStartMissRun(late, /*fresh_before=*/false, missed, gp);
+            EXPECT_LE(run, 1u) << "late " << late << " grid phase " << gp;
+            EXPECT_LE(missed, 1u) << "late " << late << " grid phase " << gp;
+        }
+}
+
+// With the start frames after the late one lost on the air, the phase it was
+// followed on at READY (settlePhase's second phase) holds the windows.
+TEST(BsHopFollowLoop, AHopStartAfterALoopStallSurvivesLostStartFrames)
+{
+    for (uint32_t lose : {1u, 2u})
+        for (uint32_t gp : gridPhases())
+            for (uint32_t late : kStalls)
+            {
+                uint32_t missed = 0;
+                const uint32_t run = hopStartMissRun(late, /*fresh_before=*/true, missed, gp, lose);
+                EXPECT_LE(run, 2u) << "lost " << lose << " late " << late << " grid phase " << gp;
+                EXPECT_LE(missed, lose + 1u) << "lost " << lose << " late " << late
+                                             << " grid phase " << gp;
+            }
 }

@@ -421,6 +421,14 @@ case where the two ends disagree about what channel they are on:
   going back (`rocketAdoptRendezvousOnUplink`); a cmd 10 still names its own channel.
 - **Hop fallback** (#40/#41): the equivalent for the frequency-hopping mode.
 
+While hopping on a base station's transmit grid, a transmit pass that comes more than
+100 ms after its grid point (a loop stall) skips that point instead of sending
+(`lora_slot_follow::lateSkip`). The base station listens on a hopping rocket's channel
+only in a window around each grid point, so a frame that late is cut off anyway. On the
+hop bench of 2026-12-11 the flight log's pre-create at `PRELAUNCH` held the LoRa service
+405 ms, and the first start-of-hopping frame, sent that late, gave the base station a
+phase off the rocket's grid. On one channel a late frame still goes out.
+
 **"LoRa off" mutes the transmitter, not the radio.** A per-rocket setting (BLE
 cmd 68, uplink cmd 68, NVS `lora/txdis`, readback key `ltxd`) stops every
 transmit the OC makes — telemetry, name beacon, and the hop schedule, which is

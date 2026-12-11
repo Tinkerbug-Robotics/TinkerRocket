@@ -128,7 +128,12 @@ This is the part worth understanding, because it is most of the file. Six indepe
 mechanisms, each catching a different failure:
 
 - **Heartbeat** — every 10 s, a quiet uplink telling the rocket "we hear you". Without it
-  the rocket cannot distinguish a healthy idle link from a dead one.
+  the rocket cannot distinguish a healthy idle link from a dead one. In hop mode no uplink
+  goes to a rocket while it may still be sending its start-of-hopping frames
+  (`bs_hop_follow::inStartFrames`): it listens on the session channel then, not on the hop
+  channel an uplink would go to, and the Base Station needs those frames to learn the
+  rocket's grid. On the hop bench of 2026-12-11 a first start frame came 405 ms late, and
+  the uplinks that followed it took the radio off the frames that would have corrected it.
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.

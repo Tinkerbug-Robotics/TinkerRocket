@@ -3475,6 +3475,11 @@ static HopTxPlan hopUplinkPlan(const bs_uplink_queue::Entry& e, uint32_t now_ms,
     if (i < 0) return plan;
     plan.idx = i;
     const bs_hop_follow::Follow& f = tracked_rockets[i].hop;
+    if (bs_hop_follow::inStartFrames(f, now_ms, fast_air_ms))
+    {
+        plan.hold = true;   // its start frames: it listens on lora_freq_mhz, and they time it
+        return plan;
+    }
     const LoraHopOrder& order = hopOrderBs();
     uint8_t  ch = bs_hop_follow::kHome;
     uint32_t next_start = 0;

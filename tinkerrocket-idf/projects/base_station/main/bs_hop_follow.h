@@ -131,6 +131,13 @@ inline int32_t phaseHi(const Follow& f)
     return (f.alt_valid && f.alt_off_ms > 0) ? (int32_t)f.alt_off_ms : 0;
 }
 
+// The anchor is a start-of-hopping frame: heard on the session channel, naming
+// a hop channel. Up to LORA_HOP_BOOTSTRAP_FRAMES - 1 more may follow there.
+inline bool startAnchor(const Follow& f)
+{
+    return f.mode == Mode::Hopping && f.try_after > 0 && !f.off_schedule;
+}
+
 // Channel of the rocket's frame k periods after the anchor frame (k = 1 is the
 // one the anchor named; k = 0 the anchor's own). kHome for a rocket on the
 // session channel. False when the base station cannot say: the named channel is
@@ -221,8 +228,12 @@ inline void settlePhase(Follow& f, const FrameIn& in, bool was_fresh)
     }
     if (was_fresh)
     {
+        // -d, not wrapped again: a frame exactly half a period late (d = +P/2)
+        // was counted as the later period by the rocket's hop position (its
+        // periods round half up, loraHopPeriodsBetween), so the frames after
+        // it come half a period before the anchor's grid, at -P/2.
         f.alt_valid    = true;
-        f.alt_off_ms   = (int16_t)wrapHalfMs(-d);
+        f.alt_off_ms   = (int16_t)(-d);
         f.alt_until_ms = in.now_ms;
     }
     else
@@ -356,24 +367,33 @@ inline bool searching(const Follow& f, uint32_t now_ms, uint32_t frame_ms)
 
 // The channel to search a lost rocket on now: its channel for the period now,
 // counted from the anchor, off positions along the order (channelAtOffset). A
-// frame d ms off the old phase (|d| < P/2) is on the channel of the nearest
-// period, so the channel changes at d = P/2; switching late_ms after that
-// point hears whole every frame with d in [-P/2 + late_ms, P/2 + late_ms - F].
-// Between windows late_ms is first F/2 (+-199 ms at SF8/BW250, enough for a
-// one-slot move of 167 ms), then 0 and F, which together cover every phase;
-// the search turns alternate 0 and F.
+// frame d ms off the old phase (-P/2 <= d < P/2) is on the channel of the
+// nearest period, so the channel changes at d = -P/2; switching late_ms after
+// that point hears whole every frame with d in
+// [-P/2 + late_ms + kRetuneMs, P/2 + late_ms - F] (the radio has to be on the
+// channel a retune before the frame starts). Between windows late_ms is first
+// F/2 (-194..+199 ms at SF8/BW250, enough for a one-slot move of 167 ms), then
+// kEarlyLateMs and F, which together cover every phase; the search turns
+// alternate kEarlyLateMs and F. With 0 in place of kEarlyLateMs a frame within
+// a retune after -P/2 was never heard: the switch onto its channel came just as
+// it began (a frame 249 ms off its anchor, as a hop start 249 ms late leaves it).
+inline constexpr int32_t kEarlyLateMs = -(int32_t)kRetuneMs;
+
 inline bool searchChannel(const Follow& f, const LoraHopOrder& o, uint32_t now_ms,
-                          uint32_t frame_ms, uint8_t& ch, uint32_t late_ms, int32_t off = 0)
+                          uint32_t frame_ms, uint8_t& ch, int32_t late_ms, int32_t off = 0)
 {
-    if (late_ms > kPeriodMs / 2u) late_ms = kPeriodMs / 2u;
-    const uint32_t k = (now_ms - f.anchor_ms + kPeriodMs / 2u - late_ms) / kPeriodMs;
+    (void)frame_ms;
+    const int32_t half = (int32_t)(kPeriodMs / 2u);
+    if (late_ms > half) late_ms = half;
+    if (late_ms < -half) late_ms = -half;
+    const uint32_t k = (now_ms - f.anchor_ms + (uint32_t)(half - late_ms)) / kPeriodMs;
     return channelAtOffset(f, o, k, off, ch);
 }
 
 inline bool searchChannel(const Follow& f, const LoraHopOrder& o, uint32_t now_ms,
                           uint32_t frame_ms, uint8_t& ch)
 {
-    return searchChannel(f, o, now_ms, frame_ms, ch, frame_ms / 2u);
+    return searchChannel(f, o, now_ms, frame_ms, ch, (int32_t)(frame_ms / 2u));
 }
 
 // A followed rocket that missed two expected frames in a row: since_ms says
@@ -410,9 +430,9 @@ inline constexpr uint32_t kSearchDwellMs = 2u * kPeriodMs;
 // The first of searchChannel's switch points for (anchor_ms, late_ms) at or
 // after block_ms: from there one period hears whole every frame searchChannel
 // places on that period's channel.
-inline uint32_t turnStart(uint32_t block_ms, uint32_t anchor_ms, uint32_t late_ms)
+inline uint32_t turnStart(uint32_t block_ms, uint32_t anchor_ms, int32_t late_ms)
 {
-    const uint32_t ref = anchor_ms - kPeriodMs / 2u + late_ms;
+    const uint32_t ref = anchor_ms - kPeriodMs / 2u + (uint32_t)late_ms;
     int32_t m = (int32_t)(block_ms - ref) % (int32_t)kPeriodMs;
     if (m < 0) m += (int32_t)kPeriodMs;
     return (m == 0) ? block_ms : block_ms + (kPeriodMs - (uint32_t)m);
@@ -467,6 +487,16 @@ inline constexpr uint32_t kTryWindowMs = 16u * kPeriodMs;   // 8 s, the list onc
 // The first predicted frame whose window has not closed by now. With a second
 // phase the window runs from the earlier phase's lead to the later one's tail:
 // one period k is the same hop step on both, so the same channel.
+//
+// After a start-of-hopping frame the next window is on the session channel.
+// Nothing tells the base station which of the rocket's three start frames it
+// heard: after the first or second the next one comes there, after the third
+// the first hop frame comes on the schedule. The session channel hears the
+// next start frame, which re-times the follow on the rocket's grid, so a
+// first start frame that came late (a loop stall held the rocket's LoRa
+// service: 405 ms on the hop bench of 2026-12-11) does not leave the windows
+// off its grid; the cost is the first hop frame when the third was heard, one
+// frame where windows on the schedule from the first start frame on lost two.
 inline Window nextWindow(const Follow& f, const LoraHopOrder& o, uint32_t now_ms, uint32_t frame_ms)
 {
     Window w;
@@ -480,6 +510,7 @@ inline Window nextWindow(const Follow& f, const LoraHopOrder& o, uint32_t now_ms
     const uint32_t k = (e >= span) ? (e - span) / kPeriodMs + 1u : 1u;
     const int32_t  t = (f.mode == Mode::Hopping && k > f.try_after) ? windowTry(k - f.try_after) : 0;
     if (f.off_schedule && k <= kOffScheduleHomePeriods) w.ch = kHome;
+    else if (k == 1 && startAnchor(f)) w.ch = kHome;
     else if (t == kTryHome) w.ch = kHome;
     else if (!channelAtOffset(f, o, k, t, w.ch)) return w;
     w.k        = k;
@@ -569,7 +600,8 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
             const size_t   e    = t % len;
             const int8_t   r    = who[e];
             const uint32_t m    = who_since[e] / (block * (uint32_t)len);   // its turns so far
-            const uint32_t late = (r >= 0) ? ((m & 1u) ? frame_ms : 0u) : frame_ms / 2u;
+            const int32_t  late = (r >= 0) ? ((m & 1u) ? (int32_t)frame_ms : kEarlyLateMs)
+                                           : (int32_t)(frame_ms / 2u);
             const Follow&  a    = fs[(size_t)(r >= 0 ? r : home_ref)];
             const uint32_t s    = turnStart(t * block, a.anchor_ms, late);
             if ((int32_t)(now_ms - s) >= 0 && (now_ms - s) < kPeriodMs)
@@ -647,12 +679,12 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
     {
         // Its dwells so far, counted from when it went missing (0 until then),
         // go through the switch points (searchChannel: half a frame late hears
-        // a one-slot move either way, 0 and a frame late the phases beyond
-        // it) and then the next position offset.
+        // a one-slot move either way, a retune early and a frame late the
+        // phases beyond it) and then the next position offset.
         uint32_t since = 0;
         const uint32_t m = lost(fs[(size_t)r], now_ms, frame_ms, since)
                                ? since / (kSearchDwellMs * (uint32_t)len) : 0u;
-        const uint32_t lates[3] = {frame_ms / 2u, 0u, frame_ms};
+        const int32_t lates[3] = {(int32_t)(frame_ms / 2u), kEarlyLateMs, (int32_t)frame_ms};
         uint8_t ch = kHome;
         if (searchChannel(fs[(size_t)r], o, now_ms, frame_ms, ch, lates[m % 3u],
                           searchOffset(m / 3u)))
@@ -699,6 +731,23 @@ inline bool listenBusy(const Follow& f, uint32_t now_ms, uint32_t frame_ms)
     const uint32_t e  = now_ms - (f.anchor_ms + (uint32_t)lo);
     if ((int32_t)e < 0) return true;
     return (e % kPeriodMs) < (uint32_t)(phaseHi(f) - lo) + frame_ms + kTailMs;
+}
+
+// The rocket may still be sending start-of-hopping frames: up to try_after
+// periods after a start-frame anchor (with a second phase, from the earlier
+// one's start to the later one's end, plus kTailMs). It sends and listens on
+// the session channel then, so an uplink on the hop channel listenChannel
+// names is lost on it; and the next start frame can come right after a late
+// first one, ahead of the anchor's grid (hop bench 2026-12-11), where an
+// uplink would deafen the base station to the frame that gives the rocket's
+// phase. Uplinks to it wait (hopUplinkPlan).
+inline bool inStartFrames(const Follow& f, uint32_t now_ms, uint32_t frame_ms)
+{
+    if (!startAnchor(f) || !f.timed) return false;
+    const int32_t  lo = phaseLo(f);
+    const uint32_t e  = now_ms - (f.anchor_ms + (uint32_t)lo);
+    if ((int32_t)e < 0) return true;
+    return e < (uint32_t)f.try_after * kPeriodMs + (uint32_t)(phaseHi(f) - lo) + frame_ms + kTailMs;
 }
 
 // At most one uplink per channel visit (the doc's airtime table: three frames
