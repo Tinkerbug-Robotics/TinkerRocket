@@ -509,6 +509,16 @@ public class FlightAnnouncer(
     }
 
     public companion object {
+        /** Stored voice setting's key, the same name as the iOS UserDefaults key. */
+        public const val ENABLED_KEY: String = "voiceAnnouncementsEnabled"
+
+        /**
+         * Voice is on until the user turns it off (iOS `enabledByDefault`).
+         * A stored choice, on or off, always wins; only a phone that never
+         * set it gets this.
+         */
+        public const val ENABLED_BY_DEFAULT: Boolean = true
+
         private const val ALTITUDE_INTERVAL_MS: Long = 5_000
         private const val DESCENT_INTERVAL_MS: Long = 10_000
         private const val BURNOUT_MIN_SPEED_MPS: Float = 10f
