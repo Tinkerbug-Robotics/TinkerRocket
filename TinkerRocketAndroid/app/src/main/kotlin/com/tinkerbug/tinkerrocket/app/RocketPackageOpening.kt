@@ -15,7 +15,7 @@ import java.io.InputStream
 /*
  * A .trfw another app opens in this one (docs/plans/rocket-firmware-bundle.md).
  * MainActivity reads the file into [RocketPackageInbox]; this says where it
- * waits; the Whole rocket card on the firmware screen of a connected rocket
+ * waits; the rocket update card on the firmware screen of a connected rocket
  * takes it. iOS twin: RocketPackageOpening in TinkerRocketAppApp.swift.
  */
 

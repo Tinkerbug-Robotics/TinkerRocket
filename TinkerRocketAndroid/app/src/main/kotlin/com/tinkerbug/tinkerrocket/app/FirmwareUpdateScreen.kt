@@ -870,7 +870,7 @@ internal fun displayName(context: android.content.Context, uri: Uri): String =
         }
     }.getOrNull() ?: uri.lastPathSegment.orEmpty()
 
-// ── Whole rocket (docs/plans/rocket-firmware-bundle.md) ──────────────────
+// ── Update the rocket (docs/plans/rocket-firmware-bundle.md) ─────────────
 // iOS twin: RocketUpdateSection.swift, worded the same.
 
 /**
@@ -975,7 +975,7 @@ internal fun pickRocketPair(datas: List<ByteArray>, identity: DeviceIdentity, so
 private data class RocketStartGate(val state: String, val pyroArmed: Boolean, val soc: Float?)
 
 /**
- * "Whole rocket": pick the out computer's and the flight computer's images
+ * "Update the rocket": pick the out computer's and the flight computer's images
  * together and update both in one run. Every control goes through the fleet
  * dispatcher, where the run lives.
  */
@@ -1049,7 +1049,7 @@ private fun RocketUpdateCard(
 
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Whole rocket", style = MaterialTheme.typography.titleMedium)
+            Text("Update the rocket", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Updates the out computer and the flight computer together, in the right " +
                     "order, and checks both at the end. About 3 to 5 minutes; keep the phone " +
@@ -1173,12 +1173,11 @@ private fun RocketUpdateCard(
     if (confirmingStart) {
         AlertDialog(
             onDismissRequest = { confirmingStart = false },
-            title = { Text("Update the whole rocket?") },
+            title = { Text("Update the rocket?") },
             text = {
                 Text(
-                    "Both computers are updated, one after the other. The rocket is powered on " +
-                        "during the update and put back the way it was afterwards. Keep the phone " +
-                        "next to the rocket, and have no charges connected.",
+                    "Keep the rocket on, keep the phone next to the rocket, and don't connect " +
+                        "any charges.",
                 )
             },
             confirmButton = {
@@ -1239,8 +1238,8 @@ private fun RocketPickBlock(
         // .bin and .trfw have no MIME type a picker knows; */* is what reaches the files.
         OutlinedButton(onClick = onChoosePair) {
             Text(
-                if (pick.pair == null) "Choose a .trfw or both .bin files…"
-                else "Choose different files…",
+                if (pick.pair == null) "Choose a .trfw file…"
+                else "Choose a different file…",
             )
         }
         pick.error?.let {

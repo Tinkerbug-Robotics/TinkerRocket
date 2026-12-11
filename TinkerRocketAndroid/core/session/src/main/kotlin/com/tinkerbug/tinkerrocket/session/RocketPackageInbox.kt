@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.getAndUpdate
  * A .trfw opened from another app (a share, Gmail, Files) waits here until
  * the firmware screen of a connected rocket picks it up
  * (docs/plans/rocket-firmware-bundle.md). Nothing is flashed from here: the
- * Whole rocket card reads the file again and checks both images against the
+ * rocket update card reads the file again and checks both images against the
  * rocket in front of it, as for a file picked there. iOS twin:
  * `Models/RocketPackageInbox.swift`; the app holds one, in AppContainer, as
  * iOS holds `RocketPackageInbox.shared`.

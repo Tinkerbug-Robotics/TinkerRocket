@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
  * [FirmwareCatalogSession] does the same for one image, and this follows its
  * rules: a cached catalog when GitHub cannot be reached, bytes proven against
  * the manifest before they are handed back, and no guessing at a board that
- * is not known. It ends at [State.Downloaded]; the Whole rocket card puts the
+ * is not known. It ends at [State.Downloaded]; the rocket update card puts the
  * bytes through the same checks as two files picked by hand.
  *
  * Built like [FirmwareCatalogSession] rather than like the iOS class: the
