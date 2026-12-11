@@ -33,6 +33,12 @@ enum SettingsAccess: Equatable {
     /// software: still starting, stuck partway, silent, in rescue mode, or
     /// with no flight loop.
     case flightComputerNotRunning
+    /// A whole-rocket firmware update is running or was left unfinished, so
+    /// the two computers may disagree: the flight computer's settings stay
+    /// locked until it is finished (RocketUpdatePlan.holdsSettings). A pyro
+    /// config saved by a new out computer is one an old flight computer
+    /// refuses.
+    case firmwareUpdating
 
     /// - Parameters:
     ///   - hasReceivedTelemetry: #377. Before the first frame, telemetry is all
@@ -40,17 +46,22 @@ enum SettingsAccess: Equatable {
     ///     is off.
     ///   - bootStepReported: "bs" is present, which the OC forwards only while
     ///     the FC is in setup_fc() (or rescue mode, or has no flight loop).
+    ///   - firmwareUpdateHeld: RocketUpdateStore.holdsSettings for this rocket.
     static func evaluate(isConnected: Bool,
                          isBaseStation: Bool,
                          hasReceivedTelemetry: Bool,
                          pwrPinOn: Bool,
                          state: String,
-                         bootStepReported: Bool) -> SettingsAccess {
+                         bootStepReported: Bool,
+                         firmwareUpdateHeld: Bool = false) -> SettingsAccess {
         // Offline, profile edits are saved and pushed on a later connect. A base
         // station has its own read-only layout, and its relayed telemetry never
         // carries pwr_pin_on (the LoRa packet has no room), so a gate scoped
         // to it would lock its Settings for good.
         guard isConnected, !isBaseStation else { return .full }
+        // Ahead of the rail: an unfinished update is the reason to give, and
+        // the firmware screen it points to powers the rocket on by itself.
+        if firmwareUpdateHeld { return .firmwareUpdating }
         if hasReceivedTelemetry && !pwrPinOn { return .rocketOff }
         // INITIALIZATION is what the OC's zeroed rocket_state reads until the FC
         // sends its first NonSensorData, i.e. until loop_fc() runs.

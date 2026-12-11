@@ -101,6 +101,9 @@ fun RocketsNavigator(
             settingsId = id,
             onBack = { settingsId = null },
             onOpenReverseDriftCast = { reverseCastFor = it },
+            // A live board with an unfinished whole-rocket update stays
+            // locked here too (iOS SettingsView reads the store everywhere).
+            rocketUpdates = container.rocketUpdates,
         )
         return
     }

@@ -1,0 +1,345 @@
+//
+//  RocketUpdateSection.swift
+//  TinkerRocketApp
+//
+//  "Whole rocket" on the firmware screen: pick the out computer's and the
+//  flight computer's images together and update both in one run
+//  (docs/plans/rocket-firmware-bundle.md). Android twin: the rocket update
+//  card in FirmwareUpdateScreen.kt.
+//
+
+import Combine
+import SwiftUI
+
+/// Two picked files, read once and sorted into a pair. Owned by the firmware
+/// screen, which has the one file importer (SwiftUI shows only one per
+/// hierarchy).
+@MainActor
+final class RocketUpdatePick: ObservableObject {
+
+    nonisolated deinit {}
+
+    struct Pair {
+        let oc: Data
+        let fc: Data
+        let ocImage: EspAppImage
+        let fcImage: EspAppImage
+        let ocVerdict: EspImageVerdict
+        let fcVerdict: EspImageVerdict
+
+        var target: RocketUpdateTarget {
+            RocketUpdateTarget(ocVersion: ocImage.version, fcVersion: fcImage.version)
+        }
+        var refused: Bool { ocVerdict.isRefusal || fcVerdict.isRefusal }
+    }
+
+    @Published private(set) var pair: Pair?
+    @Published private(set) var error: String?
+
+    func clear() {
+        pair = nil
+        error = nil
+    }
+
+    /// Read the picked files and check them against the connected rocket.
+    func load(_ result: Result<[URL], Error>, device: BLEDevice) {
+        pair = nil
+        error = nil
+        guard case .success(let urls) = result else { return }
+        // Read each once, into memory, and flash those same bytes (#812).
+        var datas: [Data] = []
+        for url in urls {
+            let open = url.startAccessingSecurityScopedResource()
+            defer { if open { url.stopAccessingSecurityScopedResource() } }
+            guard let handle = try? FileHandle(forReadingFrom: url),
+                  let data = try? handle.readToEnd() else {
+                error = "Could not read \(url.lastPathComponent)."
+                return
+            }
+            try? handle.close()
+            datas.append(data)
+        }
+        let images = datas.map(EspImage.parse)
+        switch RocketUpdatePlan.pair(projects: images.map { $0?.projectName },
+                                     versions: images.map { $0?.version }) {
+        case .refuse(let why):
+            error = why.message
+        case .pair(let o, let f):
+            guard let ocImage = images[o], let fcImage = images[f] else {
+                error = RocketUpdatePairRefusal.notFirmware.message
+                return
+            }
+            pair = Pair(
+                oc: datas[o], fc: datas[f], ocImage: ocImage, fcImage: fcImage,
+                ocVerdict: EspImage.check(datas[o], expectedProject: EspImage.projectOC,
+                                          expectedChipId: 0x0009,
+                                          runningVersion: device.firmwareVersion,
+                                          provisionedBoard: device.ocBoardRev),
+                // The flight computer's chip differs by board, so it is not
+                // checked, as on the single-computer path.
+                fcVerdict: EspImage.check(datas[f], expectedProject: EspImage.projectFC,
+                                          expectedChipId: nil,
+                                          runningVersion: device.fcFirmwareVersion,
+                                          provisionedBoard: device.fcBoardRev))
+        }
+    }
+}
+
+struct RocketUpdateSection: View {
+    @ObservedObject var device: BLEDevice
+    @ObservedObject var session: RocketUpdateSession
+    @ObservedObject var ota: OTASession
+    @ObservedObject var pick: RocketUpdatePick
+    /// Opens the firmware screen's file importer for two files.
+    let choosePair: () -> Void
+    @ObservedObject private var store = RocketUpdateStore.shared
+
+    @State private var confirmingStart = false
+    @State private var confirmingDiscard = false
+
+    var body: some View {
+        GroupBox("Whole rocket") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Updates the out computer and the flight computer together, in the right "
+                     + "order, and checks both at the end. About 3 to 5 minutes; keep the phone "
+                     + "next to the rocket.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !session.isRunning, !unfinished.isEmpty, let rec = record {
+                    unfinishedBlock(rec)
+                }
+
+                phaseBlock
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .alert("Update the whole rocket?", isPresented: $confirmingStart) {
+            Button("Update") { startFull() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Both computers are updated, one after the other. The rocket is powered on "
+                 + "during the update and put back the way it was afterwards. Keep the phone "
+                 + "next to the rocket, and have no charges connected.")
+        }
+        .confirmationDialog("Discard the unfinished update?", isPresented: $confirmingDiscard,
+                            titleVisibility: .visible) {
+            Button("Discard", role: .destructive) {
+                session.discard(unitID: device.unitID)
+            }
+        } message: {
+            Text("Settings are sent to the rocket again. Its two computers may still be on "
+                 + "different firmware: don't fly it until they match.")
+        }
+    }
+
+    // MARK: - State read off the rocket
+
+    private var record: RocketUpdateStore.Record? { store.record(for: device.unitID) }
+
+    private var unfinished: [RocketComputer] {
+        RocketUpdatePlan.unfinished(pending: record?.target,
+                                    runningOC: device.firmwareVersion,
+                                    runningFC: device.fcFirmwareVersion)
+    }
+
+    private var refusal: RocketUpdateRefusal? {
+        RocketUpdatePlan.startRefusal(isConnected: device.isConnected,
+                                      isBaseStation: device.isBaseStation,
+                                      hasTelemetry: device.hasReceivedTelemetry,
+                                      state: device.telemetry.state,
+                                      pyroArmed: device.telemetry.pyro_armed,
+                                      soc: device.telemetry.soc)
+    }
+
+    // MARK: - Blocks
+
+    @ViewBuilder
+    private func unfinishedBlock(_ rec: RocketUpdateStore.Record) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Update not finished", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline).foregroundColor(.orange)
+            Text("The update to \(RocketUpdatePlan.commit(of: rec.target.ocVersion) ?? rec.target.ocVersion) "
+                 + "still has to reach the "
+                 + unfinished.map(\.name).joined(separator: " and ")
+                 + ". Don't fly the rocket until it has.")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            if let r = refusal {
+                Text(r.message(soc: device.telemetry.soc)).font(.footnote).foregroundColor(.red)
+            }
+            HStack {
+                Button {
+                    session.finish()
+                } label: {
+                    Label("Finish update", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(refusal != nil)
+                Button("Discard", role: .destructive) { confirmingDiscard = true }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private var phaseBlock: some View {
+        switch session.phase {
+        case .idle:
+            pickBlock
+
+        case .flashing(let computer, let step, let of):
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Step \(step) of \(of): updating the \(computer.name)").font(.subheadline)
+                if case .uploading(let sent, let total) = ota.state {
+                    ProgressView(value: Double(sent), total: Double(max(total, 1)))
+                    Text("\(byteCount(sent)) / \(byteCount(total))")
+                        .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(otaLine(computer)).font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                cancelButton
+            }
+
+        case .startingFlightComputer:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Starting the flight computer…").font(.subheadline)
+                }
+                cancelButton
+            }
+
+        case .confirming(let computer):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Waiting for the \(computer.name) to confirm its new firmware…")
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                cancelButton
+            }
+
+        case .done(let target):
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Rocket updated", systemImage: "checkmark.seal.fill")
+                    .font(.headline).foregroundColor(.green)
+                row("Out computer", target.ocVersion)
+                row("Flight computer", target.fcVersion)
+                Button("Done") { pick.clear(); session.reset() }
+                    .buttonStyle(.bordered)
+            }
+
+        case .failed(let reason):
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Update stopped", systemImage: "xmark.octagon.fill")
+                    .font(.headline).foregroundColor(.red)
+                Text(reason).font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let hint = OTAReconnectHint.forFailedUpdate(isConnected: device.isConnected) {
+                    Label(hint, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("OK") { session.reset() }.buttonStyle(.bordered)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pickBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: choosePair) {
+                Label(pick.pair == nil ? "Choose both .bin files…" : "Choose different files…",
+                      systemImage: "doc.on.doc")
+            }
+            .buttonStyle(.bordered)
+
+            if let error = pick.error {
+                Label(error, systemImage: "xmark.octagon")
+                    .font(.footnote).foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let pair = pick.pair {
+                imageRows("Out computer", pair.ocImage, pair.ocVerdict)
+                imageRows("Flight computer", pair.fcImage, pair.fcVerdict)
+                if let r = refusal {
+                    Text(r.message(soc: device.telemetry.soc))
+                        .font(.footnote).foregroundColor(.red)
+                } else if device.telemetry.soc == nil {
+                    Text("The battery's charge is not reported. Make sure it is charged.")
+                        .font(.footnote).foregroundColor(.orange)
+                }
+                Button {
+                    confirmingStart = true
+                } label: {
+                    Label("Update rocket", systemImage: "arrow.up.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(pair.refused || refusal != nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func imageRows(_ title: String, _ img: EspAppImage, _ verdict: EspImageVerdict) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            row(title, img.version)
+            switch verdict {
+            case .ok:
+                Label("Matches this rocket", systemImage: "checkmark.seal")
+                    .font(.footnote).foregroundColor(.green)
+            case .warn(_, let why):
+                Label(why, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .refuse(_, let why):
+                Label(why, systemImage: "xmark.octagon")
+                    .font(.footnote).foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).foregroundColor(.secondary)
+            Spacer()
+            Text(value).font(.body.monospaced()).lineLimit(2).multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", role: .destructive) { session.cancel() }
+            .buttonStyle(.bordered)
+    }
+
+    private func otaLine(_ computer: RocketComputer) -> String {
+        switch ota.state {
+        case .loading:   return "Preparing the image…"
+        case .verifying: return "Checking the image on the \(computer.name)…"
+        case .rebooting:
+            return computer == .flightComputer
+                ? "Flight computer restarting…"
+                : "Out computer restarting, waiting for it to reconnect…"
+        default:         return "Waiting for the \(computer.name)…"
+        }
+    }
+
+    private func startFull() {
+        guard let pair = pick.pair, !pair.refused else { return }
+        session.start(oc: pair.oc, fc: pair.fc, target: pair.target, mode: .full)
+    }
+
+    private func byteCount(_ n: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .binary)
+    }
+}

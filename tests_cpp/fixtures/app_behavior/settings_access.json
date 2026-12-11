@@ -18,7 +18,12 @@
     "",
     "Reported 2026-10-16: an FC parked on 'Starting sensors' put a full-sheet",
     "'Initializing...' overlay over Settings on iOS, Firmware included, so the only",
-    "practical fix for a bad FC image on an assembled rocket could not be reached."
+    "practical fix for a bad FC image on an assembled rocket could not be reached.",
+    "",
+    "  firmwareUpdating          a whole-rocket firmware update is running or was left",
+    "                            unfinished (held: true; a case without it is false), so",
+    "                            the FC's settings stay locked until it is finished",
+    "                            (docs/plans/rocket-firmware-bundle.md)"
   ],
   "cases": [
     {"name": "stuck on Starting sensors (the reported case)",
@@ -62,6 +67,18 @@
      "state": "INITIALIZATION", "bootStep": true, "expect": "full"},
     {"name": "offline: profile edits are saved for a later connect",
      "connected": false, "baseStation": false, "telemetry": true, "railOn": false,
-     "state": "INITIALIZATION", "bootStep": false, "expect": "full"}
+     "state": "INITIALIZATION", "bootStep": false, "expect": "full"},
+    {"name": "an unfinished rocket update locks the FC settings with the FC running",
+     "connected": true, "baseStation": false, "telemetry": true, "railOn": true,
+     "state": "READY", "bootStep": false, "held": true, "expect": "firmwareUpdating"},
+    {"name": "an unfinished rocket update outranks the rail being off",
+     "connected": true, "baseStation": false, "telemetry": true, "railOn": false,
+     "state": "INITIALIZATION", "bootStep": false, "held": true, "expect": "firmwareUpdating"},
+    {"name": "an unfinished rocket update outranks a booting FC",
+     "connected": true, "baseStation": false, "telemetry": true, "railOn": true,
+     "state": "INITIALIZATION", "bootStep": true, "held": true, "expect": "firmwareUpdating"},
+    {"name": "offline with an unfinished update: edits are still saved for later",
+     "connected": false, "baseStation": false, "telemetry": true, "railOn": false,
+     "state": "INITIALIZATION", "bootStep": false, "held": true, "expect": "full"}
   ]
 }
