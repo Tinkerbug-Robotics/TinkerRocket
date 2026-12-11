@@ -779,10 +779,11 @@ static inline int16_t loraGridIndexOfFreq(float bw_khz, float freq_mhz)
 
 // #150: implicit "home channel" skip.  Hop-session transition packets
 // (bootstraps after activation, rendezvous visits, scan pauses) transmit
-// on lora_freq_mhz OUTSIDE the seq-anchored schedule.  If that frequency
-// is also a grid channel the schedule visits, a transition packet plus a
-// scheduled dwell visit can stack inside one FCC window and exceed the
-// 400 ms occupancy line (e.g. SF8/BW250: 336 + 112 = 448 ms).  Fix: both
+// on lora_freq_mhz OUTSIDE the hop schedule.  If that frequency is also a
+// grid channel the schedule visits, the transition packets plus a
+// scheduled visit can stack inside one FCC window and exceed the 400 ms
+// occupancy line (SF8/BW250 at dwell 1: three start-of-hopping frames,
+// 305 ms, plus a scheduled frame, 102 ms, is 407 ms).  Fix: both
 // ends implicitly skip the coincident grid slot so the schedule never
 // dwells on the home frequency.  The skip is withheld when it would take
 // the active count below the FCC floor (that corner requires a
@@ -864,7 +865,7 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 // FCC 15.247 FHSS dwell rule: accumulated transmit airtime on any single
 // frequency must stay under 0.4 s within any 10 s window (channel BW
 // >= 250 kHz; 20 s window below 250 kHz).  For our schedule the bound is
-// the per-VISIT airtime — dwell packets in a row on one channel — since
+// the per-VISIT airtime — the frames on one channel in one visit — since
 // the full-cycle revisit interval (n_active x dwell / TX rate) is far
 // longer than the window (the FullCycleRevisitBound gtest pins that).
 //
@@ -875,15 +876,19 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 // the telemetry frame has a real regulatory cost and should be a
 // conscious decision.
 static constexpr uint32_t LORA_HOP_DWELL_BUDGET_MS = 390;
-static constexpr uint8_t  LORA_HOP_DWELL_MAX       = 4;   // #133 slow-hop robustness cap
 static constexpr uint16_t LORA_TELEM_PREAMBLE_SYMS = 12;  // = LORA_PREAMBLE_LEN in both config.h
 
-// Packets-per-channel dwell for the seq-anchored schedule, derived from
-// actual airtime so the FCC occupancy bound holds at every modulation
-// preset (#150).  Returns 0 when even a single packet exceeds the
-// budget => hopping is not permitted at this config (e.g. SF9+ @ BW125,
-// SF11+ @ BW250) — firmware refuses the cmd-17 enable and the app greys
-// the option (config JSON key "lhdw" == 0).
+// Frames per channel visit.  Several-rocket hopping (decided 2026-12-10,
+// LoraHopSchedule.h): dwell 1 for every hopping rocket, alone or with
+// others.  Each rocket keeps its own schedule and the offsets between
+// rockets are not coordinated, so all three of a base station's rockets
+// can visit one channel inside one occupancy window: at dwell 1 that is
+// three frames (305 ms at SF8/BW250), under the budget whether occupancy
+// counts one transmitter or the whole system; at the old dwell of 3 it was
+// 915 ms.  Returns 0 when even a single frame exceeds the budget =>
+// hopping is not permitted at this config (e.g. SF9+ @ BW125, SF11+ @
+// BW250) — firmware refuses the cmd-17 enable and the app greys the
+// option (config JSON key "lhdw" == 0).
 static inline uint8_t loraHopDwellForConfig(uint8_t sf, float bw_khz,
                                             size_t frame_len,
                                             uint8_t cr = LORA_FACTORY_RENDEZVOUS_CR)
@@ -891,8 +896,7 @@ static inline uint8_t loraHopDwellForConfig(uint8_t sf, float bw_khz,
     const uint32_t toa = loraTimeOnAirMs(frame_len, sf, bw_khz, cr,
                                          LORA_TELEM_PREAMBLE_SYMS);
     if (toa == 0 || toa > LORA_HOP_DWELL_BUDGET_MS) return 0;
-    const uint32_t d = LORA_HOP_DWELL_BUDGET_MS / toa;
-    return (d > LORA_HOP_DWELL_MAX) ? LORA_HOP_DWELL_MAX : (uint8_t)d;
+    return 1;
 }
 
 // Link-level dwell gate — what the firmware actually calls (#150 review).
@@ -918,56 +922,9 @@ static inline uint8_t loraHopDwellForLink(uint8_t sf, float bw_khz,
     return loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
 }
 
-// Seq-anchored hop schedule (#105 follow-up).  Both sides compute the
-// physical channel for a given TX seq deterministically from this
-// function — no chained handoff via next_channel_idx.  If the BS misses
-// a packet within a dwell window, the *next* received packet's seq tells
-// it exactly where the rocket is, allowing single-packet self-correction.
-//
-// Schedule:
-//   active_idx = (seq / dwell) % n_active   -- which active-channel slot
-//   physical_idx = the active_idx-th non-skipped channel in mask
-//
-// dwell == 1 reduces to the original "advance every TX" behaviour;
-// dwell >= 2 keeps the rocket on a channel for `dwell` consecutive
-// packets before advancing.  The production value is derived per
-// modulation preset by loraHopDwellForConfig() above (#150).
-//
-// Pure helper, host-testable.  O(n_channels) lookup — fine for n ≤ 144.
-static inline uint8_t loraHopChannelForSeq(
-    uint16_t seq, uint8_t dwell,
-    const uint8_t* mask, uint8_t n_channels)
-{
-    if (n_channels == 0 || dwell == 0) return 0;
-
-    // Count active (non-skipped) channels.  Empty mask → n_active == n_channels.
-    uint8_t n_active = 0;
-    for (uint8_t i = 0; i < n_channels; i++)
-    {
-        if (!loraSkipMaskTest(mask, i)) n_active++;
-    }
-    // Defensive: every channel masked (FCC floor prevents this).  Fall
-    // back to raw mod-n_channels so we still make forward progress.
-    if (n_active == 0)
-    {
-        return (uint8_t)((seq / dwell) % n_channels);
-    }
-
-    const uint16_t active_idx = (uint16_t)((seq / dwell) % n_active);
-
-    // Walk the channel space, counting non-skipped channels until we
-    // hit the active_idx-th one.
-    uint16_t found = 0;
-    for (uint8_t i = 0; i < n_channels; i++)
-    {
-        if (!loraSkipMaskTest(mask, i))
-        {
-            if (found == active_idx) return i;
-            found++;
-        }
-    }
-    return 0;  // unreachable given the n_active check above
-}
+// The hop schedule itself (the channel order per network and the rocket's
+// position in it) is in LoraHopSchedule.h.  It replaced the seq-anchored
+// linear order, active_idx = (seq / dwell) % n_active, on 2026-12-10.
 
 // Skip-mask + channel count produced by the pre-launch noise scan.  The
 // rendezvous frequency was previously part of this struct (and thus part

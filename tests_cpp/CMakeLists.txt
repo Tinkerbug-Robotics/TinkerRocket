@@ -1067,6 +1067,20 @@ target_include_directories(test_bs_tx_slots PRIVATE
 target_link_libraries(test_bs_tx_slots GTest::gtest_main)
 gtest_discover_tests(test_bs_tx_slots)
 
+# ---------- test_bs_hop_follow ----------
+# Several-rocket hopping, the base station's half (decided 2026-12-10): one
+# hop-follow state per rocket and the receive scheduler that retunes to each
+# rocket's channel in its slot. The closed-loop cases model the rockets from
+# LoraHopSchedule.h.
+add_executable(test_bs_hop_follow test_bs_hop_follow.cpp)
+target_include_directories(test_bs_hop_follow PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_bs_hop_follow GTest::gtest_main)
+gtest_discover_tests(test_bs_hop_follow)
+
 # ---------- test_bs_battery_soc ----------
 # Host-side test for the base-station voltage-based SoC fallback (#501): the
 # BQ27Z746 reported 0% on a 4.17 V pack because its coulomb counter was never
@@ -3679,3 +3693,14 @@ target_include_directories(test_lora_region PRIVATE
 )
 target_link_libraries(test_lora_region GTest::gtest_main)
 gtest_discover_tests(test_lora_region)
+
+# ---------- test_lora_hop_schedule ----------
+# Several-rocket hopping (decided 2026-12-10): the per-network channel order,
+# dwell 1, and the rocket's hop position (LoraHopSchedule.h).
+add_executable(test_lora_hop_schedule test_lora_hop_schedule.cpp)
+target_include_directories(test_lora_hop_schedule PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_hop_schedule GTest::gtest_main)
+gtest_discover_tests(test_lora_hop_schedule)

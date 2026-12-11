@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 #include "RocketComputerTypes.h"
+#include "LoraHopSchedule.h"
 #include "GuidancePointGate.h"
 #include "RollProfileGate.h"
 
@@ -1278,122 +1279,9 @@ TEST(LoraComputeObservedLoss, CustomThresholdHonoured) {
     EXPECT_EQ(loraComputeObservedLoss(0, 10, /*plausibility_max=*/10),  9);
 }
 
-// ============================================================================
-// Issue #105 follow-up: seq-anchored slow-hop channel schedule
-// ============================================================================
-
-TEST(LoraHopChannelForSeq, DwellOneMatchesNaiveModulo) {
-    // dwell=1 is the "advance every TX" baseline.  With an empty mask,
-    // channel = seq % n_channels.  Both rocket and BS compute identically.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    for (uint16_t s = 0; s < 200; s++) {
-        EXPECT_EQ(loraHopChannelForSeq(s, /*dwell=*/1, mask, /*n=*/35),
-                  (uint8_t)(s % 35)) << "seq=" << s;
-    }
-}
-
-TEST(LoraHopChannelForSeq, DwellHoldsForNPackets) {
-    // dwell=4 holds the same channel for 4 consecutive seq values then
-    // advances exactly once.  This is the slow-hop property the BS
-    // depends on for tolerating single missed packets.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 35;
-    constexpr uint8_t dwell = 4;
-    for (uint16_t s = 0; s < 4 * n; s++) {
-        EXPECT_EQ(loraHopChannelForSeq(s, dwell, mask, n),
-                  (uint8_t)((s / dwell) % n)) << "seq=" << s;
-    }
-}
-
-TEST(LoraHopChannelForSeq, U8WouldStarveChannels_U16CoversAll) {
-    // The motivation for proto v4 widening seq to 16 bits: with 8-bit
-    // seq + dwell=4, only 256/4 = 64 distinct positions exist, so any
-    // channel count > 64 starves the high-numbered channels.  Verify
-    // that with u16 we actually cover all 69 channels at BW=250.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 69;
-    constexpr uint8_t dwell = 4;
-    bool seen[256] = {false};
-    // (seq / dwell) needs to reach n-1 for full coverage; with dwell=4
-    // and n=69 that requires seq >= 4*68 = 272 — well past u8 wrap.
-    for (uint16_t s = 0; s < dwell * n; s++) {
-        seen[loraHopChannelForSeq(s, dwell, mask, n)] = true;
-    }
-    for (uint8_t i = 0; i < n; i++) {
-        EXPECT_TRUE(seen[i]) << "channel " << (int)i << " never visited";
-    }
-}
-
-TEST(LoraHopChannelForSeq, SkipMaskExcludesMaskedChannels) {
-    // Channels marked in the skip mask are never returned.  Active
-    // channels are visited in their natural order.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    loraSkipMaskSet(mask, 3);
-    loraSkipMaskSet(mask, 7);
-    loraSkipMaskSet(mask, 8);
-    constexpr uint8_t n     = 10;
-    constexpr uint8_t dwell = 1;
-    for (uint16_t s = 0; s < 50; s++) {
-        const uint8_t ch = loraHopChannelForSeq(s, dwell, mask, n);
-        EXPECT_FALSE(loraSkipMaskTest(mask, ch))
-            << "seq=" << s << " landed on masked channel " << (int)ch;
-    }
-}
-
-TEST(LoraHopChannelForSeq, SkipMaskWalksActiveChannelsInOrder) {
-    // Active channels: 0, 1, 2, 4, 5, 6, 9 (mask 3,7,8 + 7 active).
-    // dwell=1: schedule cycles 0→1→2→4→5→6→9→0→...
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    loraSkipMaskSet(mask, 3);
-    loraSkipMaskSet(mask, 7);
-    loraSkipMaskSet(mask, 8);
-    const uint8_t expected[] = { 0, 1, 2, 4, 5, 6, 9, 0, 1, 2, 4, 5, 6, 9 };
-    for (size_t i = 0; i < sizeof(expected); i++) {
-        EXPECT_EQ(loraHopChannelForSeq((uint16_t)i, 1, mask, 10), expected[i])
-            << "seq=" << i;
-    }
-}
-
-TEST(LoraHopChannelForSeq, BothSidesAgreeAcrossWrapBoundary) {
-    // The seq-anchored property means BS and rocket compute identically
-    // from the same seq.  Hammer the wrap point to verify behaviour is
-    // continuous across u16 rollover.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 69;
-    constexpr uint8_t dwell = 4;
-    // Both sides (rocket-perspective vs BS-perspective) compute the
-    // same value for any seq — just confirm the call is pure and
-    // deterministic at the wrap.
-    for (uint32_t s = 65530; s < 65540; s++) {
-        const uint16_t s16 = (uint16_t)s;
-        const uint8_t ch_a = loraHopChannelForSeq(s16, dwell, mask, n);
-        const uint8_t ch_b = loraHopChannelForSeq(s16, dwell, mask, n);
-        EXPECT_EQ(ch_a, ch_b);
-    }
-    // After u16 wrap, schedule continues from seq=0,1,2,3 → channel 0.
-    EXPECT_EQ(loraHopChannelForSeq(0, dwell, mask, n), 0);
-    EXPECT_EQ(loraHopChannelForSeq(3, dwell, mask, n), 0);
-    EXPECT_EQ(loraHopChannelForSeq(4, dwell, mask, n), 1);
-}
-
-TEST(LoraHopChannelForSeq, ZeroOrInvalidArgsAreSafe) {
-    // Defensive: callers shouldn't hit these but we don't want UB.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    EXPECT_EQ(loraHopChannelForSeq(0, 4, mask, 0),  0);  // n_channels=0
-    EXPECT_EQ(loraHopChannelForSeq(7, 0, mask, 35), 0);  // dwell=0
-}
-
-TEST(LoraHopChannelForSeq, AllMaskedFallsBackToRawMod) {
-    // FCC floor prevents this in production, but the helper must not
-    // crash.  Falls back to raw modulo so it still makes progress.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES];
-    for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) mask[i] = 0xFF;
-    constexpr uint8_t n     = 16;
-    constexpr uint8_t dwell = 4;
-    EXPECT_EQ(loraHopChannelForSeq(0,  dwell, mask, n), 0);
-    EXPECT_EQ(loraHopChannelForSeq(4,  dwell, mask, n), 1);
-    EXPECT_EQ(loraHopChannelForSeq(60, dwell, mask, n), 15);
-}
+// The seq-anchored linear schedule these tests covered was replaced on
+// 2026-12-10 by the per-network order in LoraHopSchedule.h; its tests are in
+// test_lora_hop_schedule.cpp.
 
 TEST(RocketLikelyHopping, StaleRxFalseEvenInHopState) {
     // Same recency window: ON the boundary should still pass; one ms
@@ -2528,23 +2416,21 @@ TEST(LoraTimeOnAir, PinsTheNumbersTheDwellTableRestsOn) {
 TEST(LoraHopDwell, AdaptiveTable) {
     using namespace fhss150;
     // The ladder the iOS picker exposes (0 = hopping unavailable, GUI
-    // greys the option).  Derived, not designed — if any row changes,
-    // either the frame grew or someone touched the budget: both are
-    // regulatory decisions that must be made consciously.
+    // greys the option).  Since 2026-12-10 every hopping rocket dwells one
+    // frame per channel (several-rocket hopping, LoraHopSchedule.h), so the
+    // only question left per row is whether one frame fits the budget.
+    // Derived, not designed — if a row flips, the frame grew or someone
+    // touched the budget: both are regulatory decisions.
     struct Row { uint8_t sf; float bw; uint8_t dwell; };
     const Row rows[] = {
-        // #850 moved four of these rows, all in the permissive direction,
-        // because the FAST frame is 55 B where the single frame was 65:
-        //   SF9/BW250  1 -> 2      SF9/BW500  3 -> 4
-        //   SF9/BW125  0 -> 1      (hopping newly PERMITTED at that rung)
-        // SF10/BW250 keeps dwell 1 but its per-visit occupancy falls 386 ->
-        // 345 ms, which is the margin the split was really for.
-        {7,  250.0f, 4}, {8,  250.0f, 3}, {9,  250.0f, 2},
+        // Before 2026-12-10 these were 4, 3, 2, 1 at BW250; 3, 1, 1 at
+        // BW125; 4, 4, 4, 2, 1 at BW500.  The 0 rows are unchanged.
+        {7,  250.0f, 1}, {8,  250.0f, 1}, {9,  250.0f, 1},
         {10, 250.0f, 1},                       // the +5 dB long-range rung
         {11, 250.0f, 0}, {12, 250.0f, 0},
-        {7,  125.0f, 3}, {8,  125.0f, 1}, {9,  125.0f, 1}, {10, 125.0f, 0},
-        {7,  500.0f, 4}, {8,  500.0f, 4}, {9,  500.0f, 4},
-        {10, 500.0f, 2}, {11, 500.0f, 1}, {12, 500.0f, 0},
+        {7,  125.0f, 1}, {8,  125.0f, 1}, {9,  125.0f, 1}, {10, 125.0f, 0},
+        {7,  500.0f, 1}, {8,  500.0f, 1}, {9,  500.0f, 1},
+        {10, 500.0f, 1}, {11, 500.0f, 1}, {12, 500.0f, 0},
     };
     for (const auto& r : rows) {
         EXPECT_EQ(loraHopDwellForConfig(r.sf, r.bw, kTelemFrameLen, kCr),
@@ -2601,64 +2487,11 @@ TEST(LoraHopDwell, BeaconSuppressionDuringHopIsLoadBearing) {
         loraTimeOnAirMs(kBeaconLen, 10, 250.0f, kCr, LORA_TELEM_PREAMBLE_SYMS);
     EXPECT_GT(d10 * telemToaMs(10, 250.0f) + beacon_toa, 400u)
         << "if this passes, beacon suppression stopped being load-bearing";
-    // Even at SF8 (dwell 3) a beacon would leave ~zero margin: 336+61=397.
+    // At SF8 a beacon on top of three rockets' frames on one channel (dwell
+    // 1, LoraHopSchedule.h) would leave little margin: 3 x 102 + 61 = 367.
     const uint32_t beacon8 =
         loraTimeOnAirMs(kBeaconLen, 8, 250.0f, kCr, LORA_TELEM_PREAMBLE_SYMS);
     EXPECT_LE(3 * telemToaMs(8, 250.0f) + beacon8, 400u);
-}
-
-TEST(LoraHopChannelForSeq, ExactUniformityOverFullCycles) {
-    // FCC: "each frequency used equally on the average".  The
-    // deterministic round-robin is EXACTLY uniform over whole cycles —
-    // every active channel gets k*dwell packets, masked channels get 0 —
-    // from ANY starting seq.  start=0 doubles as the rocket-reboot
-    // (seq reset) case: a reboot restarts the schedule but cannot bias
-    // long-run channel use.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n = 69;             // BW250 table
-    for (uint8_t i = 0; i < 19; i++) {    // mask 19 → n_active = 50 (floor)
-        loraSkipMaskSet(mask, (uint8_t)(i * 3 + 1));
-    }
-    constexpr uint8_t  dwell    = 3;      // = loraHopDwellForConfig @ SF8/BW250
-    constexpr uint16_t n_active = 50;
-    constexpr uint16_t cycle    = dwell * n_active;
-    constexpr uint16_t k        = 3;
-    const uint16_t starts[] = {0, 12345};
-    for (uint16_t start : starts) {
-        uint32_t counts[256] = {0};
-        for (uint32_t s = start; s < (uint32_t)start + k * cycle; s++) {
-            counts[loraHopChannelForSeq((uint16_t)s, dwell, mask, n)]++;
-        }
-        for (uint8_t c = 0; c < n; c++) {
-            if (loraSkipMaskTest(mask, c)) {
-                EXPECT_EQ(counts[c], 0u) << "masked ch " << (int)c
-                                         << " start=" << start;
-            } else {
-                EXPECT_EQ(counts[c], (uint32_t)(k * dwell))
-                    << "active ch " << (int)c << " start=" << start;
-            }
-        }
-    }
-}
-
-TEST(LoraHopChannelForSeq, U16WrapKeepsLongRunUseNearUniform) {
-    // 65536 is not a whole number of cycles, so each u16 epoch hands at
-    // most one extra dwell-window to some channels.  Bound the spread —
-    // this is the long-run "equal use on average" property across seq
-    // wraps.
-    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
-    constexpr uint8_t n     = 69;
-    constexpr uint8_t dwell = 3;
-    uint32_t counts[256] = {0};
-    for (uint32_t s = 0; s < 65536; s++) {
-        counts[loraHopChannelForSeq((uint16_t)s, dwell, mask, n)]++;
-    }
-    uint32_t mn = UINT32_MAX, mx = 0;
-    for (uint8_t c = 0; c < n; c++) {
-        if (counts[c] < mn) mn = counts[c];
-        if (counts[c] > mx) mx = counts[c];
-    }
-    EXPECT_LE(mx - mn, (uint32_t)dwell);
 }
 
 TEST(LoraHopSchedule, ManualScanHandoffKeepsFloorAndCoverage) {
@@ -2685,18 +2518,19 @@ TEST(LoraHopSchedule, ManualScanHandoffKeepsFloorAndCoverage) {
     ASSERT_GE(n_active, loraFhssMinChannels(250.0f));
 
     const uint8_t dwell = loraHopDwellForConfig(8, 250.0f, kTelemFrameLen, kCr);
-    ASSERT_GT(dwell, 0);
+    ASSERT_EQ(dwell, 1);
+    LoraHopOrder order;
+    loraHopOrderBuild(&order, /*network_id=*/7, out.n_channels, out.skip_mask);
+    ASSERT_EQ(order.n_active, n_active);
     uint32_t counts[256] = {0};
-    const uint32_t cycle = (uint32_t)dwell * n_active;
-    for (uint32_t s = 0; s < cycle; s++) {
-        counts[loraHopChannelForSeq((uint16_t)s, dwell, out.skip_mask,
-                                    out.n_channels)]++;
+    for (uint32_t s = 0; s < n_active; s++) {
+        counts[loraHopOrderChannel(&order, s)]++;
     }
     for (uint8_t c = 0; c < out.n_channels; c++) {
         if (loraSkipMaskTest(out.skip_mask, c)) {
             EXPECT_EQ(counts[c], 0u) << "masked ch " << (int)c;
         } else {
-            EXPECT_EQ(counts[c], (uint32_t)dwell) << "active ch " << (int)c;
+            EXPECT_EQ(counts[c], 1u) << "active ch " << (int)c;
         }
     }
 }
@@ -2747,8 +2581,10 @@ TEST(LoraHomeChannelSkip, OnGridHomeIsExcludedFromTheSchedule) {
     ASSERT_TRUE(loraApplyHomeChannelSkip(mask, 250.0f, home));
     EXPECT_TRUE(loraSkipMaskTest(mask, 34));
     const uint8_t n = loraChannelCount(250.0f);
-    for (uint16_t s = 0; s < (uint16_t)(4 * n); s++) {
-        EXPECT_NE(loraHopChannelForSeq(s, 3, mask, n), 34) << "seq=" << s;
+    LoraHopOrder order;
+    loraHopOrderBuild(&order, /*network_id=*/1, n, mask);
+    for (uint32_t s = 0; s < (uint32_t)(4 * n); s++) {
+        EXPECT_NE(loraHopOrderChannel(&order, s), 34) << "step=" << s;
     }
 }
 

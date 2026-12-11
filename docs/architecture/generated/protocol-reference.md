@@ -446,7 +446,6 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_CMD_TX_SLOT_ADJUST` | `0x52` (82) | uplink: [ref_seq u16][delta_ms i16]; delta INT16_MIN = release |
 | `LORA_FRAME_FAST` | `0x00` (0) |  |
 | `LORA_FRAME_SLOW` | `0x01` (1) |  |
-| `LORA_HOP_DWELL_MAX` | `0x04` (4) | #133 slow-hop robustness cap |
 | `LORA_LAUNCH` | `0x01` (1) | bit 0 |
 | `LORA_LOGGING_BIT` | `0x80` (128) |  |
 | `LORA_MSG` | `0xF1` (241) |  |
