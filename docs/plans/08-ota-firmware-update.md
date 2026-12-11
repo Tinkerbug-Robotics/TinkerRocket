@@ -194,11 +194,11 @@ Each JSON message must stay under `MTU - 3` bytes — already enforced for the e
 ```
 phone                                            device
   │  OTA_BEGIN(target, size, sha256)               │
-  │ ────────────────────────────────────────────►  │  esp_ota_begin(ota_1)
+  │ ────────────────────────────────────────────►  │  esp_ota_begin(ota_1), no erase (§2.7)
   │  ◄──────────────  {state:"ready"}              │
   │                                                │
   │  chunk[0..N]   (FileTransfer write)            │
-  │ ────────────►                                  │  esp_ota_write
+  │ ────────────►                                  │  esp_ota_write, erasing each 4 KB sector it reaches
   │  ◄────────────  {state:"writing", bytes:…}     │  (throttled to 2 Hz)
   │                          …                     │
   │  chunk[N], EOF flag set                        │
@@ -233,6 +233,29 @@ At 502 B chunks and ~15 ms between write-with-response acks (BLE 4.2 typical):
 - 3 MB hypothetical → ~90 s
 
 Acceptable for a manual-trigger workflow. Phase 4's FC relay uses a faster path (high-speed I2S between OC and FC — see §7), so the OC↔FC leg is not the bottleneck even with the BLE leg in front of it.
+
+### 2.7 When the slot is erased (2026-12-11)
+
+The out computer and base station flash themselves through `TR_BLE_To_APP`, which runs `OTA_BEGIN` and every chunk on the NimBLE host task. Until 2026-12-11, `OTA_BEGIN` erased the whole image range there (`esp_ota_begin(partition, image_size)`) before it answered `ready`.
+
+**Measured** (V9 out computer console, 2026-12-11, 985,216 B image): `OTA_BEGIN` at 876.6 s, `LOOP_STALL` lines through the erase, `OTA begin: partition 'ota_1'` at 880.149 s, and in the same millisecond the link dropped with reason 520 (HCI 0x08, supervision timeout). The app reported "Device did not accept OTA_BEGIN within 5s" twice. The 2026-09-10 bench above shows a 3.2 s erase of an 815,696 B image that the link survived.
+
+**From the source** (ESP-IDF v6.0.1, the built V9 sdkconfig): the erase runs as 64 KB block erases, each with the flash cache off on both cores; `SPI_FLASH_YIELD_DURING_ERASE` gives the scheduler 1 tick (1 ms) between blocks, so the tasks get about 1 ms in every ~233 ms (3.5 s / 15 blocks). The controller's interrupt is IRAM-safe and its code is in ROM/IRAM (`BT_CTRL_RUN_IN_FLASH_ONLY` off), but its task and the NimBLE host task (both on core 0) barely run.
+
+**Assumed, not shown:** that this starvation is what stopped the link. The library source cannot settle whether the controller keeps connection events going from its interrupt alone. Also assumed: the 2 s supervision timeout of the fast link set (`requestFastBLEParams`, used with the rail on and for 8 s after connect) was in force on 12-11, and the 4 s idle set was in force on 09-10. That would explain why 3.2 s survived and 3.5 s did not. No log here records which set was in force on either day.
+
+**The change:** `TR_BLE_To_APP` now builds its backend with `TR_OTA_Backend_esp::Erase::SectorAsWritten`, which calls `esp_ota_begin(..., OTA_WITH_SEQUENTIAL_WRITES, ...)`. `OTA_BEGIN` erases nothing and answers `ready` at once; `esp_ota_write` erases each 4 KB sector as the image reaches it, so the host task never stalls for more than one sector erase. The backend still refuses an image larger than the slot at `OTA_BEGIN`, before anything is erased. The flight computer's relay receiver keeps `Erase::WholeImageAtBegin`: it erases before it flips its I2S link to receive, and its forward-only ingest ring must not stall mid-image. Host tests: `tests_cpp/test_tr_ota_backend_esp.cpp`.
+
+The cost is time: on common SPI NOR parts a sector erase is slower per byte than a block erase, and the erases now fall inside the transfer. The sector erase time on these boards has not been measured; common SPI NOR datasheets give tens of milliseconds typical and a few hundred maximum. The app's waits are far longer (5 s per chunk on iOS, a 45 s no-progress budget for the finish), so neither app changes.
+
+Boards still on older firmware keep the up-front erase until they run this fix, so their first update to it may drop the link the same way and need USB.
+
+**Bench check** (one board on this firmware, USB console attached without a reset):
+
+1. Out computer, rail on (the fast link set, 2 s supervision timeout, the 12-11 failure case): update to a ~1 MB out-computer image from the app. Pass: `ready` within a second of `OTA_BEGIN`; no `DISCONNECTED` line until the reboot; the app reports the new version. Record from the console the `Connection parameters now:` line in force, the `OTA_BEGIN` and `OTA_FINISH` times (09-10 rate for comparison: 815,696 B in 34.6 s), and the longest `LOOP_STALL` during the transfer.
+2. Base station: the same update with a base-station image, once.
+
+If run 1 drops the link anyway, the erase was not the cause and the console from that run is the next thing to read.
 
 ---
 
