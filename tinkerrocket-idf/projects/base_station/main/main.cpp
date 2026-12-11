@@ -7275,9 +7275,9 @@ static void loop_bs()
     if (millis() - last_battery_ms >= config::PWR_UPDATE_PERIOD_MS)
     {
         last_battery_ms = millis();
-        // Skip the I2C gauge poll while an OTA is in flight (#17): the
-        // esp_ota_begin() partition erase blocks the SPI flash for ~1-2 s
-        // and the gauge transaction collides with it, logging spurious
+        // Skip the I2C gauge poll while an OTA is in flight (#17): the slot's
+        // flash erases (a 4 KB sector at a time as chunks arrive) collide
+        // with the gauge transaction, logging spurious
         // i2c_master_transmit_receive failures. The telemetry push below
         // still runs so the app sees liveness + OTA status during the flash.
         if (!ble_app.isOtaActive())
