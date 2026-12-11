@@ -184,6 +184,9 @@ static uint32_t lora_tracker_full_drops = 0;
 // resurrect a stale warning.  The log/stats lines keep the lifetime count.
 static constexpr uint32_t NETID_DROP_REPORT_WINDOW_MS = 30000;
 static uint32_t lora_netid_last_drop_ms = 0;
+// The network ID of the last dropped frame ("nidh" beside "nidd"), so the
+// app can name the network it hears instead of only saying "mismatch".
+static uint8_t  lora_netid_last_heard = 0;
 
 // #570: CRC-valid packets dropped because their length is neither a beacon
 // nor either telemetry frame size — the classic mixed-flash trap
@@ -2990,6 +2993,7 @@ static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
     out.netid_drops     = (lora_netid_mismatch_drops > 0 &&
                            (millis() - lora_netid_last_drop_ms) < NETID_DROP_REPORT_WINDOW_MS)
                           ? lora_netid_mismatch_drops : 0;
+    out.netid_heard     = lora_netid_last_heard;
     // #570: same recency treatment for size-mismatch drops ("szd") — the
     // mixed-flash trap the netid surface doesn't catch.
     out.size_drops      = (lora_size_mismatch_drops > 0 &&
@@ -6778,6 +6782,7 @@ static void loop_bs()
                 // clue why.  Count it + a throttled warning so it's attributable.
                 lora_netid_mismatch_drops++;
                 lora_netid_last_drop_ms = millis();   // #150: recency for BLE reporting
+                lora_netid_last_heard = decoded.network_id;
                 if (lora_netid_mismatch_drops == 1 ||
                     lora_netid_mismatch_drops % 100 == 0)
                 {

@@ -2271,6 +2271,10 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     }
     if (data.netid_drops > 0) {
         addUint("nidd", data.netid_drops);
+        // The ID those frames carry, so the apps can say which network the
+        // base station hears (2026-12-11 bench: 153 vs 240, and the app could
+        // only say "mismatch"). Always sent with "nidd": 0 is a real ID.
+        addUint("nidh", data.netid_heard);
     }
     // #570: size-mismatch drops (mixed-flash SIZE_OF_LORA_DATA trap) — the
     // sibling of "nidd". Zero bytes on a healthy link.

@@ -430,10 +430,10 @@ private struct SettingsContent: View {
                         FlightComputerNotRunningSection(device: device)
                     }
                     // Nothing below goes through the flight computer: the out
-                    // computer's own radio and network ID, the firmware update,
-                    // and the descent profile, which never leaves the app.
+                    // computer's own radio and network ID (radioSection carries
+                    // both), the firmware update, and the descent profile,
+                    // which never leaves the app.
                     radioSection
-                    networkSection
                     firmwareSection
                     recoverySection
                 }
@@ -537,8 +537,8 @@ private struct SettingsContent: View {
             }
         }
 
+        // The network ID rides inside, right after the region.
         loRaSections
-        networkSection
     }
 
     // #150: Network (restored from #136, with the drift bug fixed).  The
@@ -558,7 +558,7 @@ private struct SettingsContent: View {
                     .font(.system(.body, design: .monospaced))
             }
             HStack {
-                Text("Device reports")
+                Text("This device")
                 Spacer()
                 if deviceNidMismatch {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -630,6 +630,12 @@ private struct SettingsContent: View {
         // The region decides the band, the power limit and whether the
         // transmitter runs at all, so it comes first.
         LoraRegionSection(device: device)
+
+        // The network ID decides whether two boards hear each other at all,
+        // so it sits with the radio settings, not under them (2026-12-11: a
+        // rocket on 153 and a base station on 240, and the user found the
+        // fix only by scrolling past every LoRa section).
+        networkSection
 
         // #150: Fixed vs Hopping link-mode picker.  Applies on change (no
         // Apply button, #144); non-focusable control keeps this section
@@ -738,12 +744,12 @@ private struct SettingsContent: View {
             // picker (2026-12-05). General is where the landing tab and the
             // calibrations are.
             if !offline { RocketSyncSection() }
-            generalSections
             // #150: the network surface must exist on ROCKETS too — the
             // cmd-41 sync only reaches the device the app is connected
             // to, so a drifted rocket nid would otherwise be visible only
-            // as the BS's rising drop counter, with no in-app fix.
-            if !offline { networkSection }
+            // as the BS's rising drop counter, with no in-app fix. It is in
+            // radioSection, beside the region (generalSections, connected).
+            generalSections
         }
     }
 
@@ -1432,6 +1438,9 @@ private struct SettingsContent: View {
         // The out computer's own setting, like the switch above, so it works
         // with the flight computer off.
         LoraRegionSection(device: device)
+        // The out computer's own network ID, beside the region: both decide
+        // whether the base station hears this rocket at all.
+        networkSection
     }
 
     /// True once a config readback has arrived AND it carried `ltxd`.  The two
@@ -2684,12 +2693,7 @@ private struct SettingsContent: View {
     }
 
     private var networkFooter: String {
-        if deviceNidMismatch {
-            return NetworkCopy.deviceMismatchWarning
-                + " Tap to sync it."
-        }
-        return NetworkCopy.sameNetworkExplainer
-            + " Set during onboarding."
+        NetworkCopy.settingsFooter(mismatch: deviceNidMismatch)
     }
 
     // #150: hopping is unavailable when the firmware reports dwell 0 for

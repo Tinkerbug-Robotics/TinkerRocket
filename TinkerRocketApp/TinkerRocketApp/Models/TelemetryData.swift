@@ -138,6 +138,11 @@ struct TelemetryData: Codable {
     // the wrong network id — the failure that used to be silent).
     var hop_channel: Int?
     var netid_drops: Int?
+    /// "nidh": the network ID of the last frame the base station dropped, so
+    /// the dashboard can name it (2026-12-11 bench: a rocket on 153, the base
+    /// station on 240, and the app could only say "mismatch").  Sent beside
+    /// "nidd" only; absent from older firmware.  0 is a real ID here.
+    var netid_heard: Int?
     /// "szd" — LoRa frames dropped because the rocket and this base station
     /// disagree about the protocol (#570, #838 item 4).  Sibling of
     /// `netid_drops` with the same recency window but a different fault: nidd
@@ -776,6 +781,7 @@ struct TelemetryData: Codable {
         case rssi, snr
         case hop_channel = "hch"
         case netid_drops = "nidd"
+        case netid_heard = "nidh"
         case size_drops = "szd"
         case bs_soc = "bsoc"
         case bs_voltage = "bvol"
@@ -888,6 +894,7 @@ struct TelemetryData: Codable {
         snr = try c.decodeIfPresent(Float.self, forKey: .snr)
         hop_channel = flexInt(.hop_channel)                          // #571
         netid_drops = flexInt(.netid_drops)                          // #571
+        netid_heard = flexInt(.netid_heard)
         size_drops = flexInt(.size_drops)                            // #838 item 4
         bs_soc = try c.decodeIfPresent(Float.self, forKey: .bs_soc)
         bs_voltage = try c.decodeIfPresent(Float.self, forKey: .bs_voltage)
