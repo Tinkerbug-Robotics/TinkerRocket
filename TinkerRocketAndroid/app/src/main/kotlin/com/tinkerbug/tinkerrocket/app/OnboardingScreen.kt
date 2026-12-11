@@ -121,6 +121,10 @@ fun OnboardingScreen(onContinue: (String) -> Unit) {
  * choose from nothing is pre-chosen and Save waits for the user's pick.
  * Skip puts it in a new rocket named after it.  A board already in a rocket
  * starts on it and keeps it unless another is chosen.
+ *
+ * #1676: [initialRocketId] is the board's own ID only while nobody else holds
+ * it (`KnownDeviceStore.provisioningRocketID`), and an ID typed over one in
+ * [takenRocketIds] gets a warning, as on iOS.
  */
 @Composable
 fun DeviceProvisioningDialog(
@@ -134,6 +138,8 @@ fun DeviceProvisioningDialog(
     onDone: () -> Unit,
     rockets: RocketProfileStore? = null,
     fleetScope: CoroutineScope? = null,
+    /** IDs other boards on the target network hold (registry + rockets heard). */
+    takenRocketIds: Set<Int> = emptySet(),
 ) {
     var nameInput by remember(unitId) { mutableStateOf(initialName) }
     var rocketIdInput by remember(unitId) {
@@ -193,7 +199,21 @@ fun DeviceProvisioningDialog(
                         // #1650: cmd 42 refuses 0 and 255 without a word,
                         // so 255 here was stored and never taken.
                         isError = rocketId == null || rocketId !in VALID_ROCKET_IDS,
-                        supportingText = { Text("1–254, unique within your network.") },
+                        supportingText = {
+                            Text(
+                                if (rocketId != null && rocketId in takenRocketIds) {
+                                    "Another rocket on this network uses ID $rocketId."
+                                } else {
+                                    "1–254, unique within your network. With transmit slots on, " +
+                                        "each rocket gets its own slot."
+                                },
+                                color = if (rocketId != null && rocketId in takenRocketIds) {
+                                    com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
+                                } else {
+                                    androidx.compose.ui.graphics.Color.Unspecified
+                                },
+                            )
+                        },
                     )
                 }
                 if (choosesRocket) {

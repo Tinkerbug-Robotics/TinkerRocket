@@ -17,8 +17,10 @@
 // the rockets never need to hear each other.
 //
 // A rocket that never gets an adjust keeps today's free-running timing
-// exactly.  The lock lives in RAM: a reboot, a release, a retune, hop mode or
-// a mute returns the rocket to free-running (main.cpp owns those events).
+// exactly.  The lock lives in RAM: a reboot, a release, a session config
+// change or a mute returns the rocket to free-running (main.cpp owns those
+// events).  Hop mode keeps it: the base station follows each hopping rocket
+// in its slot (several-rocket hopping, decided 2026-12-10).
 //
 // Pure so the timing is host-testable (rail_restore_policy.h pattern).  All
 // times are millis() and every comparison is a wrapped difference, so the

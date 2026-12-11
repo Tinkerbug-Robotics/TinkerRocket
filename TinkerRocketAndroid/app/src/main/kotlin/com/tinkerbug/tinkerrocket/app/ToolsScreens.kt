@@ -388,9 +388,10 @@ private fun estimateSim(massG: Float?, thrustN: Float?, burnS: Float?, descentR:
  * Pre-launch RF collision avoidance (cmd 60, BS only): sweep the ISM band and
  * plot RSSI-per-channel as noise margin. iOS twin: `FrequencyScanView`.
  *
- * On a Fixed Channel link (the default, `hopdis` = 1 on the base station and
- * the Beetle) the user then picks a channel: the quietest is preselected and
- * marked Recommended, and a tap on a bar or the Channel list picks another.
+ * On a Fixed Channel link (`hopdis` = 1 on the base station and the Beetle;
+ * hopping is the default since 2026-12-10) the user then picks a channel: the
+ * quietest is preselected and marked Recommended, and a tap on a bar or the
+ * Channel list picks another.
  * Apply sends one transactional cmd 10 to the base station through
  * [DeviceSession.autoApplyFrequency], gated by the same refusals as iOS. What
  * may be picked lives in [ScanChannelPick].
@@ -467,9 +468,12 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     // #150: hopping is readback truth; null (no readback) is not hopping.
     val hopping = config?.loraHopDisabled == false
     val bw = config?.loraBwKHz
-    val offer = if (!hopping && bw != null) ScanChannelPick.choices(samples, bw) else emptyList()
-    val recommended = if (!hopping && bw != null) ScanChannelPick.recommended(samples, bw) else null
-    val picked = if (!hopping && bw != null) ScanChannelPick.resolve(pickMHz, samples, bw) else null
+    // The base station's LoRa region ("lrg"); 0 = none or firmware from before
+    // regions, which keeps the 902–928 MHz rule.
+    val region = config?.loraRegion ?: 0
+    val offer = if (!hopping && bw != null) ScanChannelPick.choices(samples, bw, region) else emptyList()
+    val recommended = if (!hopping && bw != null) ScanChannelPick.recommended(samples, bw, region) else null
+    val picked = if (!hopping && bw != null) ScanChannelPick.resolve(pickMHz, samples, bw, region) else null
     fun isCurrent(s: FrequencyScanSample) = ScanChannelPick.sameChannel(s.freqMhz, config?.loraFreqMHz)
 
     Column(
@@ -569,8 +573,8 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                             (refusal ?: LoraApplyRefusal.CONFIG_MISSING).message, warn = true,
                         )
                         picked == null -> {
-                            ScanCaption(ScanChannelPick.NO_CHOICE, warn = true)
-                            ScanCaption(ScanChannelPick.bandNote(bw))
+                            ScanCaption(ScanChannelPick.noChoice(region), warn = true)
+                            ScanCaption(ScanChannelPick.bandNote(bw, region))
                         }
                         else -> {
                             ChannelPicker(
@@ -592,7 +596,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                                 isCurrent(picked) -> ScanCaption(ScanChannelPick.ALREADY_ON_CHANNEL)
                                 else -> ScanCaption(ScanChannelPick.APPLY_HELP)
                             }
-                            ScanCaption(ScanChannelPick.bandNote(bw))
+                            ScanCaption(ScanChannelPick.bandNote(bw, region))
                         }
                     }
                 }

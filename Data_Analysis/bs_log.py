@@ -15,9 +15,10 @@ cannot be converted back to binary (it is derived and lossy).  Callers get the
 same row dicts either way; ``fmt`` says which file they came from.
 
 THE FORWARD-FILL.  A binary log holds two interleaved frame types: a 55-byte
-FAST frame five times out of six and a 23-byte SLOW frame on the sixth (LoRa
-v6; a v5 rocket's SLOW frame is 22 bytes, the same without its status byte,
-and is still read, as the base station does).  Each
+FAST frame five times out of six and a 24-byte SLOW frame on the sixth (LoRa
+v7; a v6 rocket's SLOW frame is 23 bytes, the same without its region byte,
+and a v5 rocket's 22, without its status byte too; both are still read, as the
+base station does).  Each
 carries a subset, so a row is built by merging the frame into a running
 accumulator per rocket, exactly as the base station does in RAM.  That is what
 makes the rows rectangular, and it is why a slow frame does not blank the
@@ -39,10 +40,15 @@ BS_EVENT_MSG = 0xFD
 
 # --- LoRa frames (#850) ---------------------------------------------------
 SIZE_OF_LORA_FAST = 55
-SIZE_OF_LORA_SLOW = 23           # v6: + status (the gnss-sdr-dev board's IMU aiding)
-SIZE_OF_LORA_SLOW_V5 = 22        # a v5 rocket's: no status byte
-LORA_PROTO_VERSION = 6
+SIZE_OF_LORA_SLOW = 24           # v7: + region (the LoRa region the rocket transmits under)
+SIZE_OF_LORA_SLOW_V6 = 23        # a v6 rocket's: no region byte
+SIZE_OF_LORA_SLOW_V5 = 22        # a v5 rocket's: no status byte either
+LORA_PROTO_VERSION = 7
+LORA_PROTO_VERSION_V6 = 6        # still read: the same FAST frame, SLOW without region
 LORA_PROTO_VERSION_V5 = 5        # still read: the same FAST frame, SLOW without status
+_SLOW_LEN_FOR_VERSION = {LORA_PROTO_VERSION: SIZE_OF_LORA_SLOW,
+                         LORA_PROTO_VERSION_V6: SIZE_OF_LORA_SLOW_V6,
+                         LORA_PROTO_VERSION_V5: SIZE_OF_LORA_SLOW_V5}
 LORA_FRAME_FAST = 0x0
 LORA_FRAME_SLOW = 0x1
 LORA_SLOW_GNSS_IMU_MASK = 0x03   # LoRaSlowData.status bits 0-1, a SensorHealthState
@@ -89,12 +95,13 @@ def _decode_voltage_2_10_01(u8):
 
 
 def telemetry_len_ok(version, frame_type, length):
-    """RocketComputerTypes.h loraTelemetryLenOk: v6 frames and v5 ones."""
+    """RocketComputerTypes.h loraTelemetryLenOk: v7, v6 and v5 frames."""
+    if version not in _SLOW_LEN_FOR_VERSION:
+        return False
     if frame_type == LORA_FRAME_FAST:
-        return version in (LORA_PROTO_VERSION, LORA_PROTO_VERSION_V5) and length == SIZE_OF_LORA_FAST
+        return length == SIZE_OF_LORA_FAST
     if frame_type == LORA_FRAME_SLOW:
-        return ((version == LORA_PROTO_VERSION and length == SIZE_OF_LORA_SLOW)
-                or (version == LORA_PROTO_VERSION_V5 and length == SIZE_OF_LORA_SLOW_V5))
+        return length == _SLOW_LEN_FOR_VERSION[version]
     return False
 
 
@@ -177,12 +184,15 @@ def _unpack_slow(frame, row):
     # fully: the vertical only or off, 3 refused or dropped); a v5 frame has no
     # status byte: 0.
     row['gnss_imu'] = (frame[o + 15] & LORA_SLOW_GNSS_IMU_MASK
-                       if len(frame) == SIZE_OF_LORA_SLOW else 0)
+                       if len(frame) >= SIZE_OF_LORA_SLOW_V6 else 0)
     # #1755: an AUTO mounting's pad confirmation (0 a manual code, off the pad
     # or a rocket from before it, 1 a still pad window in the last 30 s, 2 none);
     # 0 from a v5 frame too.
     row['mount'] = ((frame[o + 15] & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT
-                    if len(frame) == SIZE_OF_LORA_SLOW else 0)
+                    if len(frame) >= SIZE_OF_LORA_SLOW_V6 else 0)
+    # v7: the LoRa region the rocket transmits under (LoraRegion.h codes;
+    # 0 from a v6 or v5 frame: not reported).
+    row['region'] = frame[o + 16] if len(frame) == SIZE_OF_LORA_SLOW else 0
 
 
 def read_bs_bin(path):
@@ -221,7 +231,8 @@ def read_bs_bin(path):
 
         t_ms, rssi_x10, snr_x10, freq_hz = struct.unpack_from(FMT_BS_RX_HDR, payload, 0)
         frame = payload[BS_RX_HDR_LEN:]
-        if len(frame) not in (SIZE_OF_LORA_FAST, SIZE_OF_LORA_SLOW, SIZE_OF_LORA_SLOW_V5):
+        if len(frame) not in (SIZE_OF_LORA_FAST, SIZE_OF_LORA_SLOW, SIZE_OF_LORA_SLOW_V6,
+                              SIZE_OF_LORA_SLOW_V5):
             continue
 
         probe = {}
@@ -245,7 +256,7 @@ def read_bs_bin(path):
         row['snr'] = float('nan') if snr_x10 == BS_RSSI_UNKNOWN else snr_x10 / 10.0
         row['rx_freq_mhz'] = freq_hz / 1e6
         row['frame'] = 'slow' if ftype == LORA_FRAME_SLOW else 'fast'
-        row['frame_len'] = len(frame)          # 22 (v5) or 23 for a slow frame
+        row['frame_len'] = len(frame)          # 22 (v5), 23 (v6) or 24 for a slow frame
         row['lora_proto'] = ver_type >> 4
 
         prev = last_seq.get(rid)

@@ -1067,6 +1067,20 @@ target_include_directories(test_bs_tx_slots PRIVATE
 target_link_libraries(test_bs_tx_slots GTest::gtest_main)
 gtest_discover_tests(test_bs_tx_slots)
 
+# ---------- test_bs_hop_follow ----------
+# Several-rocket hopping, the base station's half (decided 2026-12-10): one
+# hop-follow state per rocket and the receive scheduler that retunes to each
+# rocket's channel in its slot. The closed-loop cases model the rockets from
+# LoraHopSchedule.h.
+add_executable(test_bs_hop_follow test_bs_hop_follow.cpp)
+target_include_directories(test_bs_hop_follow PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_bs_hop_follow GTest::gtest_main)
+gtest_discover_tests(test_bs_hop_follow)
+
 # ---------- test_bs_battery_soc ----------
 # Host-side test for the base-station voltage-based SoC fallback (#501): the
 # BQ27Z746 reported 0% on a 4.17 V pack because its coulomb counter was never
@@ -1777,6 +1791,21 @@ target_include_directories(test_flight_token_policy PRIVATE
 target_link_libraries(test_flight_token_policy GTest::gtest_main)
 gtest_discover_tests(test_flight_token_policy)
 
+# ---------- test_token_launch_edge_policy (#1714) ----------
+# Which of the FC's edges into INFLIGHT write the flight token INFLIGHT: every
+# launch (from PRELAUNCH, READY, MAG_CALIBRATION, or INITIALIZATION with a dead
+# barometer), and an INITIALIZATION edge only when the token is not INFLIGHT
+# already, so a restored flight never refills its own restore budget. Pure
+# header in the OC project, run against the token's tier-2 verdict.
+add_executable(test_token_launch_edge_policy test_token_launch_edge_policy.cpp)
+target_include_directories(test_token_launch_edge_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_token_launch_edge_policy GTest::gtest_main)
+gtest_discover_tests(test_token_launch_edge_policy)
+
 # ---------- test_sim_token_retire_policy (#1781) ----------
 # A sim that the operator stops, or that the landing hold gives up, drops the
 # FC to READY with the flight token still INFLIGHT; a pack pulled then made the
@@ -1925,6 +1954,37 @@ target_include_directories(test_pyro_sequence_policy PRIVATE
 )
 target_link_libraries(test_pyro_sequence_policy pyro_timing_fc GTest::gtest_main)
 gtest_discover_tests(test_pyro_sequence_policy)
+
+# ---------- test_pad_cont_policy (#1716) ----------
+# Pad continuity: the FC reads the four pins once a second in READY and
+# PRELAUNCH, never on V5 (its read raises the arm), after the post-flight
+# lockout, or with the arm up or a channel out of Idle. A change stands after
+# two reads in a row agree, so one spike never flips a channel, and the
+# one-shot reads (the PRELAUNCH edge, Test Continuity) still land at once.
+add_executable(test_pad_cont_policy test_pad_cont_policy.cpp)
+target_include_directories(test_pad_cont_policy PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_cont_policy.h only
+)
+target_link_libraries(test_pad_cont_policy GTest::gtest_main)
+gtest_discover_tests(test_pad_cont_policy)
+
+# ---------- test_oc_poll_hold (#1730) ----------
+# The FC starts no Out Computer poll while a launch detector is counting, so no
+# app command can stall the pass that confirms launch; a hold that runs past
+# 1 s with no launch polls again. The last test runs the real
+# TR_KinematicChecks over the as-flown 2026-05-17 boost.
+add_executable(test_oc_poll_hold test_oc_poll_hold.cpp
+    ${LIB_DIR}/TR_KinematicChecks/TR_KinematicChecks.cpp
+)
+target_include_directories(test_oc_poll_hold PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_KinematicChecks
+    ${LIB_DIR}/../projects/flight_computer/main   # oc_poll_hold.h only
+)
+target_link_libraries(test_oc_poll_hold GTest::gtest_main)
+gtest_discover_tests(test_oc_poll_hold)
 
 # ---------- test_pyro_restore_policy (#1760) ----------
 # A channel that had started to fire when the FC reset is spent: the snapshot
@@ -3304,6 +3364,14 @@ target_include_directories(test_modem_config_ack PRIVATE
 target_link_libraries(test_modem_config_ack GTest::gtest_main)
 gtest_discover_tests(test_modem_config_ack)
 
+# ---------- test_modem_status_watch (#1709) ----------
+add_executable(test_modem_status_watch test_modem_status_watch.cpp)
+target_include_directories(test_modem_status_watch PRIVATE
+    ${CMAKE_SOURCE_DIR}/../tinkerrocket-idf/components/TR_RadioLink
+    ${CMAKE_SOURCE_DIR}/../tinkerrocket-idf/components/TR_UART_Link)
+target_link_libraries(test_modem_status_watch GTest::gtest_main)
+gtest_discover_tests(test_modem_status_watch)
+
 # ---------- test_tx_frame_policy (#1152) ----------
 # Which TX_FRAMEs the modem accepts, and which rejections still owe the host a
 # credit return. Pure header in TR_UART_Link so the "every accepted seq is
@@ -3613,3 +3681,26 @@ target_include_directories(test_skytraq_nav PRIVATE
 )
 target_link_libraries(test_skytraq_nav GTest::gtest_main)
 gtest_discover_tests(test_skytraq_nav)
+
+# ---------- test_lora_region ----------
+# LoRa band by region: the generated profile table and country grid, the
+# once-per-power-on latch, the hourly airtime meter, per-region channel checks
+# and hop tables, and the v7 SLOW frame's region byte. Header-only.
+add_executable(test_lora_region test_lora_region.cpp)
+target_include_directories(test_lora_region PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_region GTest::gtest_main)
+gtest_discover_tests(test_lora_region)
+
+# ---------- test_lora_hop_schedule ----------
+# Several-rocket hopping (decided 2026-12-10): the per-network channel order,
+# dwell 1, and the rocket's hop position (LoraHopSchedule.h).
+add_executable(test_lora_hop_schedule test_lora_hop_schedule.cpp)
+target_include_directories(test_lora_hop_schedule PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_hop_schedule GTest::gtest_main)
+gtest_discover_tests(test_lora_hop_schedule)

@@ -1,26 +1,26 @@
 /* The flight log's views: the entry form after a report, My flights, the
-   public-log set-up, and browsing other flyers' logs.
+   account panel, and browsing other flyers' public flights.
 
    Everything is built with createElement and textContent. A public log is
    another person's JSON, and nothing in it may become markup here. */
 
 import * as store from "./store.js";
-import * as gh from "./github.js";
 import * as cloud from "./cloud.js";
 import {
-  OUTCOMES, REPO_NAME, accountChanges, accountFiles, accountIsNewer, accountRow, applyDetails, applyFacts,
-  canRegenerate, cleanHandle, cleanId, cleanLogin, computerText, emptyIndex,
-  flightDir, flightPaths, fmtValue, localStamp, locationSuggestions, mergeWithAccount, motorSuggestions, newEntry,
-  parseMotor, placeName, publicEntry, readme, removeFromIndex, sortEntries, toCSV, upsertIndex,
+  OUTCOMES, accountChanges, accountFiles, accountIsNewer, accountRow, applyDetails, applyFacts,
+  canRegenerate, cleanHandle, cleanId, cleanVideoUrl, computerText,
+  fmtValue, localStamp, locationSuggestions, mergeWithAccount, motorSuggestions, newEntry,
+  parseMotor, placeName, sortEntries, toCSV, videoSite,
 } from "./flightlog.js";
-import { accountReportUrl, publicReportUrl, showLocalReport } from "./reports.js";
+import { accountReportUrl, showLocalReport } from "./reports.js";
 
-// Where shared links and a published README send people. Fixed rather than
-// taken from location, so a link made while testing on localhost still points
-// at the real tool. GitHub Pages serves the tool here (the repository's custom
-// domain) and forwards the old tinkerbug-robotics.github.io/TinkerRocket/
-// address to it, so links made before the move keep working.
+// Where shared links send people. Fixed rather than taken from location, so a
+// link made while testing on localhost still points at the real tool.
 const PUBLIC_SITE = "https://flights.tinkerbugrobotics.com/";
+
+// A write token the retired public log kept in this browser. Nothing reads it
+// now, so it is not left lying in storage.
+try { localStorage.removeItem("tr.github"); } catch (err) { /* private window */ }
 
 const el = (id) => document.getElementById(id);
 
@@ -42,6 +42,17 @@ function h(tag, attrs, ...kids) {
 
 function external(href, text) {
   return h("a", { href, target: "_blank", rel: "noopener" }, text);
+}
+
+/* A flight's video link, or null. The href goes through cleanVideoUrl here
+   as well as in sane(), so nothing but http(s) ever reaches it; noreferrer
+   because it leaves for a site the flyer chose, not one this page vouches
+   for, and the flight's own address need not go with it. */
+function videoLink(url, text, attrs = {}) {
+  const href = cleanVideoUrl(url);
+  if (!href) return null;
+  return h("a", { ...attrs, href, target: "_blank", rel: "noopener noreferrer" },
+    text || `Watch on ${videoSite(href)} ↗`);
 }
 
 // ---------- units ----------
@@ -110,7 +121,8 @@ function logTable(entries, { href, pilot = null, publicCol = false, whereCol = f
       h("td", { class: "nowrap" }, h("a", { href: link }, dateText(e) || "—")),
       pilot ? h("td", null, pilot(e)) : null,
       h("td", null,
-        h("div", { class: "rocket" }, e.rocket || ""),
+        h("div", { class: "rocket" }, e.rocket || "",
+          videoLink(e.video, "▶ Video", { class: "video", title: `Video on ${videoSite(e.video)}` })),
         e.notes ? h("div", { class: "note", title: e.notes }, e.notes) : null),
       h("td", { class: "nowrap" }, e.motor || ""),
       h("td", { class: "place" }, (e.location && e.location.name) || ""),
@@ -119,7 +131,7 @@ function logTable(entries, { href, pilot = null, publicCol = false, whereCol = f
       h("td", { class: "num" }, fmtValue(e.results && e.results.max_speed_mps, "m/s", imp)),
       h("td", null, outcomeChip(e.outcome)),
       whereCol ? h("td", { class: "nowrap" }, whereChip(e.where)) : null,
-      publicCol ? h("td", null, e.published || (e.cloud && e.cloud.public)
+      publicCol ? h("td", null, e.cloud && e.cloud.public
         ? h("span", { class: "pub on" }, "✓ public")
         : h("span", { class: "pub" }, "—")) : null,
     );
@@ -249,6 +261,26 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
   });
   notes.value = v.notes || "";
 
+  // A link, not an upload: the video stays wherever the flyer posted it.
+  // type=text rather than url, so a pasted "youtu.be/abc" with no https://
+  // is taken (cleanVideoUrl adds it) instead of refused by the browser.
+  const video = h("input", {
+    type: "text", name: "video", value: v.video || "", inputmode: "url",
+    autocapitalize: "off", spellcheck: "false",
+    placeholder: "https://youtu.be/… (YouTube or any video site)",
+  });
+  const videoHint = h("div", { class: "hint" });
+  const videoBad = () => !!video.value.trim() && !cleanVideoUrl(video.value);
+  const describeVideo = () => {
+    const url = cleanVideoUrl(video.value);
+    videoHint.className = videoBad() ? "hint err" : "hint";
+    videoHint.textContent = !video.value.trim() ? ""
+      : url ? `Links to ${videoSite(url)}`
+        : "Not a web link. Copy the link from the video's Share button and paste it here.";
+  };
+  video.addEventListener("input", describeVideo);
+  describeVideo();
+
   const imp = imperial();
   const r = f.results || f;
   const comp = f.computer || f;
@@ -275,6 +307,14 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
 
   const status = h("span", { class: "status" });
   const submit = h("button", { type: "submit" }, submitLabel);
+  // The refusal on submit below goes as soon as the link is fixed or cleared.
+  video.addEventListener("input", () => {
+    if (status.dataset.video && !videoBad()) {
+      delete status.dataset.video;
+      status.className = "status";
+      status.textContent = "";
+    }
+  });
 
   form.replaceChildren(
     h("div", { class: "form-grid" },
@@ -285,6 +325,7 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
           `Pad ${pad.lat.toFixed(5)}, ${pad.lon.toFixed(5)} · `, external(osmLink(pad), "map")) : null),
       h("label", null, "Outcome"), h("div", null, outcome),
       h("label", null, "Notes"), notes,
+      h("label", null, "Video"), h("div", null, video, videoHint),
       factSpans.length ? h("label", null, "From the log") : null,
       factSpans.length ? h("div", { class: "facts" }, factSpans) : null,
       f.error ? h("label", null, "From the log") : null,
@@ -297,6 +338,14 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
 
   form.onsubmit = async (ev) => {
     ev.preventDefault();
+    // Saving would drop a link that is not one, so it is not saved at all.
+    if (videoBad()) {
+      status.dataset.video = "1";
+      status.className = "status err";
+      status.textContent = "The video link is not a web link: fix it or clear it.";
+      video.focus();
+      return;
+    }
     const checked = form.querySelector('input[name="outcome"]:checked');
     const details = {
       rocket: rocket.value,
@@ -305,7 +354,9 @@ function entryForm(form, { values, facts, entries, submitLabel, extras, onSubmit
       locationSource: loc.value.trim() ? state.locationSource || "manual" : null,
       outcome: checked ? checked.value : null,
       notes: notes.value,
+      video: video.value,
     };
+    delete status.dataset.video;
     submit.disabled = true;
     status.className = "status";
     status.textContent = "Saving…";
@@ -353,11 +404,10 @@ export async function offerEntry({ html, facts, files, rocketName }) {
   const panel = el("log-panel");
   panel.hidden = false;
   const entries = await store.listFlights().catch(() => []);
-  const conn = gh.savedConnection();
   const acct = cloud.me();
   el("log-where").textContent = acct
     ? "Optional. Saved in this browser and your account; make it public if you want others to see it."
-    : "Optional. Saved in this browser; publish it if you want others to see it.";
+    : "Optional. Saved in this browser; sign in to keep it in your account or make it public.";
   const profile = acct ? await cloud.myProfile().catch(() => null) : null;
   const keep = keptFiles(files);
   const keepBytes = keep.reduce((n, f) => n + f.blob.size, 0);
@@ -370,7 +420,6 @@ export async function offerEntry({ html, facts, files, rocketName }) {
     && (e.date && e.date.utc) === draft.date.utc);
 
   const keepBox = h("input", { type: "checkbox", checked: true });
-  const pubBox = h("input", { type: "checkbox", checked: !!conn });
   const acctBox = h("input", { type: "checkbox", checked: true });
   const acctPubBox = h("input", {
     type: "checkbox",
@@ -382,15 +431,15 @@ export async function offerEntry({ html, facts, files, rocketName }) {
   const syncData = () => {
     acctPubBox.disabled = !acctBox.checked || !(profile && profile.handle);
     if (acctPubBox.disabled) acctPubBox.checked = false;
-    dataBox.disabled = !keepBox.checked || !((conn && pubBox.checked) || acctPubBox.checked);
+    dataBox.disabled = !keepBox.checked || !acctPubBox.checked;
     dataRow.style.opacity = dataBox.disabled ? ".5" : "";
   };
-  for (const b of [keepBox, pubBox, acctBox, acctPubBox]) b.addEventListener("change", syncData);
+  for (const b of [keepBox, acctBox, acctPubBox]) b.addEventListener("change", syncData);
   syncData();
 
   const extras = {
     node: h("div", { class: "checks" },
-      h("label", null, keepBox, `Keep the flight's files with it (${mb(keepBytes)}) — needed to publish them later`),
+      h("label", null, keepBox, `Keep the flight's files with it (${mb(keepBytes)}) — needed to share them or make the report again later`),
       acct ? [
         h("label", null, acctBox, prior && prior.cloud ? "Update the copy in my account (" : "Save to my account (",
           h("b", null, acct.email), ")"),
@@ -401,15 +450,10 @@ export async function offerEntry({ html, facts, files, rocketName }) {
         ? h("span", { class: "hint" }, "Saved in this browser only. ",
           h("a", { href: "#/flights" }, "Sign in"), " to keep your flights in an account, on every device.")
         : null,
-      conn
-        ? h("label", null, pubBox, "Publish to my GitHub log (", h("b", null, conn.owner), ")")
-        : cloud.enabled() ? null : h("span", { class: "hint" }, "Want others to see it? ",
-          h("a", { href: "#/flights" }, "Set up a public log"), " in My flights."),
-      (conn || acct) ? dataRow : null,
+      acct ? dataRow : null,
     ),
     read: () => ({
       keepData: keepBox.checked,
-      publish: !!conn && pubBox.checked,
       account: !!acct && acctBox.checked,
       accountPublic: !!acct && acctBox.checked && acctPubBox.checked,
       includeData: keepBox.checked && dataBox.checked,
@@ -420,6 +464,7 @@ export async function offerEntry({ html, facts, files, rocketName }) {
     values: prior ? {
       rocket: prior.rocket, motor: prior.motor, locationName: prior.location.name,
       locationSource: prior.location.source, outcome: prior.outcome, notes: prior.notes,
+      video: prior.video,
     } : { rocket: rocketName },
     facts,
     entries,
@@ -433,7 +478,6 @@ export async function offerEntry({ html, facts, files, rocketName }) {
       if (before) {
         entry.id = before.id;
         entry.created = before.created;
-        entry.published = before.published || null;
         entry.cloud = before.cloud || null;
         await store.deleteFlight(before.id);
       }
@@ -456,11 +500,6 @@ export async function offerEntry({ html, facts, files, rocketName }) {
         }, say);
         said.push(entry.cloud.public ? " to your account, public" : " to your account");
       }
-      if (opts.publish || entry.published) {
-        say("Publishing to GitHub…");
-        entry = await publishFlight(entry, { includeData: opts.includeData, replaceReport: true }, say);
-        said.push(", and published to GitHub");
-      }
       return [said.join(""), " — ", open, "."];
     },
   });
@@ -468,101 +507,6 @@ export async function offerEntry({ html, facts, files, rocketName }) {
 
 export function hideEntry() {
   el("log-panel").hidden = true;
-}
-
-// ---------- publishing ----------
-
-function publisher() {
-  const conn = gh.savedConnection();
-  if (!conn) throw new Error("Connect a public log first (My flights → Public flight log).");
-  return new gh.Publisher(conn.owner, conn.token);
-}
-
-function explain(err) {
-  if (err instanceof gh.GitHubError) {
-    if (err.status === 401) return new Error("GitHub no longer accepts the saved token — it may have expired. Reconnect in My flights.");
-    if (err.status === 403) return new Error(`GitHub refused the write (${err.message}). The token needs Contents: Read and write on ${REPO_NAME}.`);
-    if (err.status === 404) return new Error(`GitHub cannot find ${REPO_NAME} for this token. Check the token has access to it.`);
-  }
-  return err;
-}
-
-/* Put one saved flight in the public log, or bring its public copy up to
-   date. The report and files go up only when the public copy lacks them — an
-   edit to the notes should not re-send 9 MB. */
-async function publishFlight(entry, { includeData, replaceReport = false }, say = () => {}) {
-  const pub = publisher();
-  const dir = flightDir(entry.id);
-  const shareData = includeData && (entry.files.data || []).length > 0;
-  const out = publicEntry(entry);
-  if (!shareData) out.files.data = [];
-  try {
-    await pub.check();
-    await gh.updateLog(pub, async (index) => {
-      const base = index || emptyIndex(pub.owner);
-      const prev = base.flights.find((e) => e.id === entry.id);
-      const changes = {};
-      if (replaceReport || !prev || !(prev.files && prev.files.report)) {
-        say("Uploading the report…");
-        changes[`${dir}/report.html`] = await store.getBlob(entry.id, "report.html");
-      }
-      const had = new Set((prev && prev.files && prev.files.data) || []);
-      if (shareData) {
-        for (const name of out.files.data) {
-          if (had.has(name)) continue;
-          say(`Uploading ${name}…`);
-          const blob = await store.getBlob(entry.id, `data/${name}`);
-          if (!blob) throw new Error(`${name} is no longer saved in this browser.`);
-          changes[`${dir}/data/${name}`] = blob;
-        }
-      }
-      // Files the public copy has and this one no longer shares.
-      const keep = new Set(flightPaths(out));
-      if (prev) for (const p of flightPaths(prev)) if (!keep.has(p)) changes[p] = null;
-      const next = upsertIndex(base, out);
-      next.pilot = { ...(next.pilot || {}), login: pub.owner };
-      changes["README.md"] = readme(next, PUBLIC_SITE);
-      say("Committing…");
-      return {
-        index: next,
-        changes,
-        message: `${prev ? "Update" : "Add"} ${entry.rocket}${entry.date.local ? ` (${entry.date.local})` : ""}`,
-      };
-    });
-  } catch (err) {
-    throw explain(err);
-  } finally {
-    indexCache.delete(pub.owner);
-  }
-  const done = { ...entry, published: { owner: pub.owner, at: new Date().toISOString(), data: shareData } };
-  await store.putFlight(done);
-  return done;
-}
-
-async function unpublishFlight(entry) {
-  const pub = publisher();
-  try {
-    await gh.updateLog(pub, async (index) => {
-      const base = index || emptyIndex(pub.owner);
-      const prev = base.flights.find((e) => e.id === entry.id);
-      const changes = {};
-      for (const p of flightPaths(prev || entry)) changes[p] = null;
-      const next = removeFromIndex(base, entry.id);
-      changes["README.md"] = readme(next, PUBLIC_SITE);
-      return { index: next, changes, message: `Remove ${entry.rocket}${entry.date.local ? ` (${entry.date.local})` : ""}` };
-    });
-  } catch (err) {
-    throw explain(err);
-  } finally {
-    indexCache.delete(pub.owner);
-  }
-  const done = { ...entry, published: null };
-  await store.putFlight(done);
-  return done;
-}
-
-function publicLink(owner, id) {
-  return `${PUBLIC_SITE}#/pilots/${encodeURIComponent(owner)}/${id}`;
 }
 
 // ---------- the account ----------
@@ -637,7 +581,6 @@ async function pullFlight(row, local) {
     ...row.entry,
     id: row.id,
     keepData: local ? local.keepData : true,
-    published: local ? local.published || null : null,
     cloud: cloudState(row),
   };
   const files = [];
@@ -725,8 +668,8 @@ export function setAnalyzer(fn) {
 
 /* One saved flight's report made again from its own saved files, with the
    analysis this page now carries. The report and the log's columns are
-   replaced (applyFacts); the flyer's answers stay; a public copy is brought up
-   to date when this browser can still write to it. Returns the saved entry. */
+   replaced (applyFacts); the flyer's answers stay; the account's copy is
+   brought up to date when signed in. Returns the saved entry. */
 async function regenerateFlight(e, say = () => {}) {
   if (!analyzer) throw new Error("The analysis engine is not available on this page.");
   if (!canRegenerate(e)) {
@@ -746,10 +689,6 @@ async function regenerateFlight(e, say = () => {}) {
   if (next.cloud && cloud.signedIn()) {
     say("Report made again. Updating your account's copy…");
     next = await saveToAccount(next, { replaceReport: true }, say);
-  }
-  if (next.published && gh.savedConnection()) {
-    say("Report made again. Updating the public copy…");
-    next = await publishFlight(next, { includeData: !!next.published.data, replaceReport: true }, say);
   }
   return next;
 }
@@ -783,7 +722,7 @@ async function renderFlights() {
   fillUnitToggles(view, renderFlights);
   const where = el("flights-where");
   where.textContent = !cloud.enabled()
-    ? "Kept in this browser. Clearing the site's data deletes them, so publish or export the ones you want to keep."
+    ? "Kept in this browser. Clearing the site's data deletes them, so export the ones you want to keep."
     : signedIn && !expired
       ? `In your account (${cloud.me().email}), so they are on every device you sign in on. Opening one keeps a copy in this browser too.`
       : "Kept in this browser only. Sign in below to keep them in your account instead, on every device.";
@@ -796,7 +735,7 @@ async function renderFlights() {
     entries.length
       ? logTable(entries, {
         href: (e) => `#/flights/${e.id}`,
-        publicCol: !!gh.savedConnection() || signedIn,
+        publicCol: signedIn,
         whereCol: !!rows,
       })
       : h("p", { class: "empty" }, "No saved flights yet. Analyze a flight, then save it from the form under the progress list."),
@@ -815,7 +754,6 @@ async function renderFlights() {
     : "No saved flight kept its files, so none can be made again";
   regenAll.onclick = () => regenerateAll(able, entries.length - able.length);
   renderAccountPanel(el("account-panel"), entries, !!rows);
-  renderPublicPanel(entries);
 }
 
 let regenAllRunning = false;
@@ -824,11 +762,9 @@ let regenAllRunning = false;
    that fails is reported and the rest carry on. */
 async function regenerateAll(list, skipped) {
   if (regenAllRunning || !list.length) return;
-  const conn = gh.savedConnection();
-  const pub = conn ? list.filter((e) => e.published).length : 0;
   const n = list.length;
   if (!confirm(`Make the report again for ${n} saved flight${n === 1 ? "" : "s"} with this version of the analysis?`
-    + ` They run one at a time, about a minute each${pub ? `, and the ${pub} in your public log ${pub === 1 ? "is" : "are"} updated there too` : ""}.`
+    + " They run one at a time, about a minute each."
     + " Your motor, location, outcome and notes are kept.")) return;
   regenAllRunning = true;
   const btn = el("regen-all");
@@ -1075,192 +1011,6 @@ function renderSignIn(panel) {
   );
 }
 
-async function renderPublicPanel(entries) {
-  const panel = el("public-panel");
-  const conn = gh.savedConnection();
-  if (!conn) {
-    if (cloud.enabled()) {
-      // Accounts replace the GitHub log for new flyers; it stays for anyone
-      // who wants their log in a repository of their own.
-      const inner = h("div");
-      renderSetup(inner);
-      panel.replaceChildren(h("details", null,
-        h("summary", null, "Or publish to a GitHub repository of your own"), inner));
-      return;
-    }
-    renderSetup(panel);
-    return;
-  }
-
-  const unpublished = (entries || []).filter((e) => !e.published);
-  const status = h("span", { class: "status" });
-  const pages = h("span", { class: "hint" }, "Checking GitHub Pages…");
-  const publishAll = h("button", {
-    type: "button", class: "secondary", disabled: !unpublished.length,
-    onclick: async () => {
-      publishAll.disabled = true;
-      try {
-        for (const [i, e] of unpublished.entries()) {
-          status.className = "status";
-          status.textContent = `Publishing ${i + 1} of ${unpublished.length}: ${e.rocket}…`;
-          await publishFlight(e, { includeData: (e.files.data || []).length > 0 });
-        }
-        renderFlights();
-      } catch (err) {
-        status.className = "status err";
-        status.textContent = String(err.message || err);
-        publishAll.disabled = false;
-      }
-    },
-  }, unpublished.length
-    ? `Publish ${unpublished.length} unpublished flight${unpublished.length === 1 ? "" : "s"}`
-    : "Every flight is published");
-  panel.replaceChildren(
-    h("div", { class: "panel-head" },
-      h("h2", null, "Public flight log"),
-      h("a", { href: `#/pilots/${encodeURIComponent(conn.owner)}` }, "View it as others see it")),
-    h("p", null, "Publishing as ", h("b", null, conn.owner), " to ",
-      external(gh.repoUrl(conn.owner), `${conn.owner}/${REPO_NAME}`), ". ", pages),
-    h("div", { class: "actions" },
-      publishAll,
-      h("button", {
-        type: "button", class: "secondary",
-        onclick: () => {
-          if (!confirm("Forget the GitHub token in this browser? Your public log stays as it is.")) return;
-          gh.forgetConnection();
-          renderFlights();
-        },
-      }, "Disconnect"),
-      status),
-  );
-  gh.pagesLive(conn.owner).then((live) => {
-    pages.replaceChildren(live
-      ? "GitHub Pages is on, so your reports also have their own address on github.io."
-      : h("span", null, "Your reports show here for everyone, 3D flight path included. Optional: turn on GitHub Pages to give each one its own address on github.io as well — ",
-        external(gh.pagesSettingsUrl(conn.owner), "open the Pages settings"), " and set ",
-        h("i", null, "Source: Deploy from a branch"), ", ", h("i", null, "Branch: main"), ", ",
-        h("i", null, "/ (root)"), ", then Save. ",
-        h("a", { href: "#/help/publish" }, "Help")));
-  });
-}
-
-/* A link that does nothing until it has somewhere real to go. The Pages
-   settings and the token form both need the flyer's login in them; a link
-   built before it is typed goes to a GitHub 404. */
-function stepLink(text) {
-  const a = h("a", { target: "_blank", rel: "noopener", class: "step-link", "aria-disabled": "true" }, text);
-  return {
-    node: a,
-    set(href) {
-      if (href) { a.href = href; a.removeAttribute("aria-disabled"); }
-      else { a.removeAttribute("href"); a.setAttribute("aria-disabled", "true"); }
-    },
-  };
-}
-
-function stepState(node, state, text) {
-  node.className = `step-state ${state}`;
-  node.textContent = text;
-}
-
-/* Setting up a public log: the login first, because every link after it is
-   the flyer's own; then what each step is for, so a flyer who has never made
-   a token knows what they are handing over and why. */
-function renderSetup(panel) {
-  const user = h("input", {
-    type: "text", placeholder: "GitHub username", "aria-label": "GitHub username",
-    autocomplete: "username", spellcheck: "false",
-  });
-  const token = h("input", { type: "password", placeholder: "github_pat_…", "aria-label": "GitHub token", autocomplete: "off" });
-  const status = h("span", { class: "status" });
-  const repoLink = stepLink("Open GitHub's form");
-  const pagesLink = stepLink("Open its Pages settings");
-  const tokenLink = stepLink("Open the token form");
-  const userState = h("span", { class: "step-state" });
-  const repoState = h("span", { class: "step-state" });
-  const pagesState = h("span", { class: "step-state" });
-  repoLink.set(gh.newRepoUrl());
-
-  let check = 0;
-  const refresh = async () => {
-    const login = cleanLogin(user.value);
-    repoLink.set(gh.newRepoUrl(login));
-    pagesLink.set(login && gh.pagesSettingsUrl(login));
-    tokenLink.set(login && gh.newTokenUrl(login));
-    for (const n of [userState, repoState, pagesState]) stepState(n, "", "");
-    if (!user.value.trim()) return;
-    if (!login) { stepState(userState, "bad", "That is not a GitHub username."); return; }
-    const mine = ++check;
-    stepState(repoState, "wait", "Checking…");
-    const [repo, live] = await Promise.all([gh.repoState(login), gh.pagesLive(login)]);
-    if (mine !== check) return;
-    stepState(repoState, repo === "ok" ? "ok" : repo === "missing" ? "todo" : "",
-      repo === "ok" ? `✓ ${login}/${REPO_NAME} is there` : repo === "missing" ? "Not created yet (or not public)" : "");
-    stepState(pagesState, live ? "ok" : "", live ? "✓ Pages is on" : "Not on");
-  };
-  let timer = null;
-  user.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(refresh, 500); });
-
-  const connect = h("button", {
-    type: "button",
-    onclick: async () => {
-      const login = cleanLogin(user.value);
-      if (!login) { status.className = "status err"; status.textContent = "Enter your GitHub username in step 1."; return; }
-      if (!token.value.trim()) { status.className = "status err"; status.textContent = "Paste the token from step 4."; return; }
-      connect.disabled = true;
-      status.className = "status";
-      status.textContent = "Checking with GitHub…";
-      try {
-        const who = await new gh.Publisher(login, token.value.trim()).check();
-        gh.saveConnection(who.login, token.value.trim());
-        renderFlights();
-      } catch (err) {
-        status.className = "status err";
-        status.textContent = String(err.message || err);
-      } finally {
-        connect.disabled = false;
-      }
-    },
-  }, "Connect");
-
-  panel.replaceChildren(
-    h("div", { class: "panel-head" },
-      h("h2", null, "Public flight log"),
-      h("a", { href: "#/help/publish" }, "Step-by-step help")),
-    h("p", null, "Publishing puts your flights where anyone can browse them, under Public logs and at a link you can share. ",
-      "There is no TinkerRocket server or account: your log is kept on GitHub, in a repository that belongs to you. ",
-      "Setting it up takes two things on GitHub, once, and a third if you want it:"),
-    h("ul", { class: "explain" },
-      h("li", null, h("b", null, "A repository"), " named ", h("code", null, REPO_NAME),
-        ". It is where your log, reports and flight files are stored. It is yours; delete it and everything is gone."),
-      h("li", null, h("b", null, "GitHub Pages"), " (optional), GitHub's free web hosting for that repository. ",
-        "Your reports show without it, 3D flight path included; with it, each also gets its own address (",
-        h("i", null, "you"), ".github.io)."),
-      h("li", null, h("b", null, "A token"), ", a key that lets this page write to that one repository and nothing else on your account. ",
-        "It stays in this browser and is only ever sent to GitHub.")),
-    h("p", { class: "hint" }, "Nothing is public until you press Publish on a flight. A published flight shows its report ",
-      "(including the GPS track and launch site), the details you entered, and the flight's files if you choose to include them."),
-    h("ol", { class: "setup" },
-      h("li", null, h("b", null, "Your GitHub username. "), "No account? ", external("https://github.com/signup", "Sign up"),
-        " — it is free.",
-        h("div", { class: "setup-token" }, user), userState),
-      h("li", null, h("b", null, "Create the repository. "), repoLink.node,
-        ": keep it ", h("i", null, "Public"), ", turn on ", h("i", null, "Add README"),
-        " (Pages needs something to serve), and press ", h("i", null, "Create repository"), ". ", repoState),
-      h("li", null, h("b", null, "Turn on GitHub Pages (optional). "), pagesLink.node, ": under ",
-        h("i", null, "Build and deployment"), " set Source to ", h("i", null, "Deploy from a branch"), ", Branch to ",
-        h("i", null, "main"), " and ", h("i", null, "/ (root)"), ", and Save. ", pagesState),
-      h("li", null, h("b", null, "Make a token. "), tokenLink.node, ": the form is filled in for you — under ",
-        h("i", null, "Repository access"), " choose ", h("i", null, "Only select repositories"), " and pick ",
-        h("code", null, REPO_NAME), ", then ", h("i", null, "Generate token"),
-        " and copy it (GitHub shows it only once). It lasts a year."),
-      h("li", null, h("b", null, "Connect. "), "Paste the token here.",
-        h("div", { class: "setup-token" }, token, connect),
-        status),
-    ),
-  );
-}
-
 // ---------- one saved flight ----------
 
 function metaList(e, { pilot, made } = {}) {
@@ -1287,6 +1037,7 @@ function metaList(e, { pilot, made } = {}) {
     ["Landed", fmtValue(r.landing_distance_m, "m", imp) ? `${fmtValue(r.landing_distance_m, "m", imp)} from the pad` : null],
     ["Outcome", outcomeChip(e.outcome) || null],
     ["Notes", e.notes],
+    ["Video", videoLink(e.video)],
     made && e.report_made ? ["Report made", (localStamp(e.report_made) || {}).local] : null,
   ].filter((row) => row && row[1] != null && row[1] !== "");
   return h("dl", { class: "meta" }, rows.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
@@ -1319,7 +1070,6 @@ async function renderLocalFlight(id, notice) {
       : "That flight is not saved in this browser.")));
     return;
   }
-  const conn = gh.savedConnection();
   const signedIn = cloud.signedIn();
   const inAccount = signedIn && !!e.cloud;
   const status = h("span", { class: notice ? (/^Could not/.test(notice) ? "status err" : "status ok") : "status" }, notice || "");
@@ -1402,40 +1152,6 @@ async function renderLocalFlight(id, notice) {
     }, "Save to my account"));
   }
 
-  const pubButtons = [];
-  if (conn) {
-    if (e.published) {
-      const link = publicLink(e.published.owner, e.id);
-      pubButtons.push(
-        h("button", {
-          type: "button", class: "secondary",
-          onclick: run(async () => {
-            await navigator.clipboard.writeText(link);
-            return "GitHub link copied.";
-          }),
-        }, "Copy GitHub link"),
-        h("button", {
-          type: "button", class: "secondary",
-          onclick: run(async () => {
-            if (!confirm("Remove this flight from your GitHub log? It stays saved here.")) return "Kept.";
-            await unpublishFlight(e);
-            renderLocalFlight(id);
-            return "Removed from the GitHub log.";
-          }),
-        }, "Unpublish from GitHub"),
-      );
-    } else {
-      pubButtons.push(h("button", {
-        type: "button", class: signedIn ? "secondary" : null,
-        onclick: run(async (say) => {
-          await publishFlight(e, { includeData: (e.files.data || []).length > 0 }, say);
-          renderLocalFlight(id);
-          return "Published.";
-        }),
-      }, signedIn ? "Publish to GitHub" : "Publish"));
-    }
-  }
-
   const regenBtn = canRegenerate(e) ? h("button", {
     type: "button", class: "secondary",
     title: "Run this page's analysis again on the flight's saved files and replace the report. "
@@ -1444,12 +1160,8 @@ async function renderLocalFlight(id, notice) {
       regenBtn.disabled = true;
       try {
         const next = await regenerateFlight(e, say);
-        const stale = next.published && !gh.savedConnection();
-        const said = stale
-          ? "Report made again. The GitHub copy still has the old one: connect your GitHub log to update it."
-          : next.published ? "Report made again, and the GitHub copy updated."
-            : next.cloud && cloud.signedIn() ? "Report made again, and your account's copy updated."
-              : "Report made again.";
+        const said = next.cloud && cloud.signedIn() ? "Report made again, and your account's copy updated."
+          : "Report made again.";
         // Redrawn only if the reader is still on this flight: a run takes about
         // a minute, and they may have moved on to another.
         if (location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent).join("/") === `flights/${id}`) {
@@ -1464,7 +1176,6 @@ async function renderLocalFlight(id, notice) {
 
   const chips = [
     inAccount ? h("span", { class: "pub on" }, e.cloud.public ? "✓ public" : "✓ in your account") : null,
-    e.published ? h("span", { class: "pub on" }, `✓ on GitHub (${e.published.owner})`) : null,
   ];
 
   view.replaceChildren(
@@ -1483,7 +1194,6 @@ async function renderLocalFlight(id, notice) {
         }, "Edit details"),
         regenBtn,
         ...acctButtons,
-        ...pubButtons,
         openLink, download,
         (e.files.data || []).length ? h("button", {
           type: "button", class: "secondary",
@@ -1500,11 +1210,8 @@ async function renderLocalFlight(id, notice) {
         h("button", {
           type: "button", class: "secondary",
           onclick: run(async () => {
-            const alsoPublic = e.published && conn
-              && confirm("Also remove it from your GitHub log? (Cancel keeps the GitHub copy.)");
             const where = inAccount ? "your account and this browser" : "this browser";
             if (!confirm(`Delete ${e.rocket} (${dateText(e)}) from ${where}?${inAccount ? " It cannot be undone." : ""}`)) return "Kept.";
-            if (alsoPublic) await unpublishFlight(e);
             if (inAccount) await removeFromAccount(e);
             await store.deleteFlight(e.id);
             refreshCount();
@@ -1523,11 +1230,12 @@ async function renderLocalFlight(id, notice) {
   entryForm(editPanel.querySelector("form"), {
     values: {
       rocket: e.rocket, motor: e.motor, locationName: e.location.name,
-      locationSource: e.location.source, outcome: e.outcome, notes: e.notes, pad: e.location,
+      locationSource: e.location.source, outcome: e.outcome, notes: e.notes, video: e.video,
+      pad: e.location,
     },
     facts: { ...e, date_source: e.date && e.date.source },
     entries: entries.filter((x) => x.id !== e.id),
-    submitLabel: e.published ? "Save and update GitHub copy" : inAccount ? "Save to your account" : "Save",
+    submitLabel: inAccount ? "Save to your account" : "Save",
     onSubmit: async (details, _opts, say) => {
       let next = applyDetails(e, details);
       await store.putFlight(next);
@@ -1535,12 +1243,8 @@ async function renderLocalFlight(id, notice) {
         say("Saved. Updating your account…");
         next = await saveToAccount(next, {}, say);
       }
-      if (next.published && gh.savedConnection()) {
-        say("Saved. Updating the GitHub copy…");
-        next = await publishFlight(next, { includeData: !!next.published.data }, say);
-      }
       setTimeout(() => renderLocalFlight(id), 600);
-      return next.published ? "Saved and published." : "Saved.";
+      return "Saved.";
     },
   });
 
@@ -1557,30 +1261,9 @@ async function renderLocalFlight(id, notice) {
 
 // ---------- public logs ----------
 
-let pilotsCache = null;
-const indexCache = new Map();
-
-/* A flyer's index. One's own comes through the API with the saved token:
-   raw.githubusercontent.com caches for five minutes, and a flyer checking a
-   flight they just published should see it. */
-async function publicIndex(login) {
-  if (!indexCache.has(login)) {
-    const conn = gh.savedConnection();
-    const own = conn && conn.owner.toLowerCase() === login.toLowerCase();
-    const p = own
-      ? new gh.Publisher(conn.owner, conn.token).readIndex().then((idx) => {
-        if (!idx) throw new gh.NotFound(`${login} has not published a flight yet`);
-        return idx;
-      })
-      : gh.readPublicIndex(login);
-    indexCache.set(login, p);
-    p.catch(() => indexCache.delete(login));
-  }
-  return indexCache.get(login);
-}
-
 /* Only what a well-formed entry would hold reaches the page: an id that is
-   safe in a path, and file names that are plain names. */
+   safe in a path, file names that are plain names, and a video link that is
+   an http(s) URL. */
 function sane(e) {
   if (!e || typeof e !== "object" || !cleanId(e.id)) return null;
   const obj = (o) => (o && typeof o === "object" ? o : {});
@@ -1595,6 +1278,7 @@ function sane(e) {
     motor: str(e.motor),
     notes: str(e.notes),
     outcome: str(e.outcome),
+    video: cleanVideoUrl(e.video) || "",
     files: {
       report: name(files.report) ? files.report : null,
       data: Array.isArray(files.data) ? files.data.filter(name) : [],
@@ -1608,76 +1292,41 @@ function sane(e) {
   };
 }
 
-function saneFlights(index) {
-  return ((index && Array.isArray(index.flights)) ? index.flights : []).map(sane).filter(Boolean);
-}
-
 async function renderPilots() {
   const box = el("pilots-list");
   el("pilot-lookup").onsubmit = (ev) => {
     ev.preventDefault();
-    const text = el("pilot-name").value.trim();
-    // "@name" is an account; a bare name is a GitHub login, as it always was.
-    const handle = text.startsWith("@") ? cleanHandle(text) : null;
-    if (handle) { location.hash = `#/pilots/@${encodeURIComponent(handle)}`; return; }
-    const login = cleanLogin(text);
-    if (login) location.hash = `#/pilots/${encodeURIComponent(login)}`;
+    const handle = cleanHandle(el("pilot-name").value);
+    if (handle) location.hash = `#/pilots/@${encodeURIComponent(handle)}`;
   };
   fillUnitToggles(el("view-pilots"), renderPilots);
+  if (!cloud.enabled()) {
+    box.replaceChildren(h("p", { class: "empty" }, "Public logs are not available on this page."));
+    el("recent-panel").hidden = true;
+    return;
+  }
   box.replaceChildren(h("p", { class: "hint" }, "Looking for public logs…"));
-  if (!pilotsCache) {
-    pilotsCache = gh.searchPilots().catch((err) => { pilotsCache = null; throw err; });
-  }
-  const [acct, ghr] = await Promise.allSettled([
-    cloud.enabled() ? cloud.listFlyers() : Promise.resolve([]),
-    pilotsCache,
-  ]);
-  const flyers = acct.status === "fulfilled" ? acct.value.filter((f) => cleanHandle(f.handle) === f.handle) : [];
-  const pilots = ghr.status === "fulfilled" ? ghr.value : [];
-  const errors = [];
+  const [acct, recentRows] = await Promise.allSettled([cloud.listFlyers(), cloud.recentPublic(25)]);
   if (acct.status === "rejected") {
-    errors.push(h("p", { class: "status err" }, `Could not list TinkerRocket accounts (${acct.reason.message || acct.reason}).`));
+    box.replaceChildren(h("p", { class: "status err" },
+      `Could not list public logs (${acct.reason.message || acct.reason}). Check the connection and reload.`));
+    el("recent-panel").hidden = true;
+    return;
   }
-  if (ghr.status === "rejected") {
-    errors.push(h("p", { class: "status err" },
-      `${ghr.reason.message || ghr.reason}. GitHub limits searches without sign-in to ten a minute; try again shortly, or open a log by username above.`));
-  }
-  if (!flyers.length && !pilots.length) {
-    box.replaceChildren(...errors, errors.length ? "" : h("p", { class: "empty" },
-      "No public logs found yet. GitHub can take a few minutes to list a new repository; a log can always be opened by username above."));
+  const flyers = acct.value.filter((f) => cleanHandle(f.handle) === f.handle);
+  if (!flyers.length) {
+    box.replaceChildren(h("p", { class: "empty" }, "No public flights yet."));
     el("recent-panel").hidden = true;
     return;
   }
   const plural = (n) => `${n} flight${n === 1 ? "" : "s"}`;
-  const acctCards = flyers.map((f) => h("a", { class: "pilot", href: `#/pilots/@${encodeURIComponent(f.handle)}` },
+  box.replaceChildren(h("div", { class: "pilots" }, flyers.map((f) => h("a", { class: "pilot", href: `#/pilots/@${encodeURIComponent(f.handle)}` },
     h("span", { class: "initial", "aria-hidden": "true" }, f.handle[0].toUpperCase()),
     h("div", null,
       h("div", { class: "who" }, `@${f.handle}`),
-      h("div", { class: "what" }, `${plural(Number(f.flights) || 0)}${f.last_flown ? ` · last ${String(f.last_flown).slice(0, 10)}` : ""}`))));
-  const ghCards = pilots.map((p) => {
-    const what = h("div", { class: "what" }, "…");
-    publicIndex(p.login).then((idx) => {
-      const flights = saneFlights(idx);
-      const last = sortEntries(flights)[0];
-      what.textContent = `${plural(flights.length)}${last ? ` · last ${dateText(last)}` : ""} · GitHub`;
-    }, () => { what.textContent = "no log yet"; });
-    return h("a", { class: "pilot", href: `#/pilots/${encodeURIComponent(p.login)}` },
-      h("img", { src: p.avatar, alt: "", loading: "lazy", onerror: (ev) => { ev.target.style.visibility = "hidden"; } }),
-      h("div", null, h("div", { class: "who" }, p.login), what));
-  });
-  box.replaceChildren(...errors, h("div", { class: "pilots" }, acctCards, ghCards));
+      h("div", { class: "what" }, `${plural(Number(f.flights) || 0)}${f.last_flown ? ` · last ${String(f.last_flown).slice(0, 10)}` : ""}`))))));
 
-  // Every GitHub log is already being fetched for its card, so the latest
-  // flights across them come for free; the accounts' come in one query.
-  const [fromAcct, ...fromGh] = await Promise.allSettled([
-    cloud.enabled() ? cloud.recentPublic(25) : Promise.resolve([]),
-    ...pilots.slice(0, 30).map((p) => publicIndex(p.login).then((idx) => saneFlights(idx).map((e) => ({
-      ...e,
-      _href: `#/pilots/${encodeURIComponent(p.login)}/${e.id}`,
-      _pilot: [`#/pilots/${encodeURIComponent(p.login)}`, p.login],
-    })))),
-  ]);
-  const acctRecent = (fromAcct.status === "fulfilled" ? fromAcct.value : [])
+  const recent = sortEntries((recentRows.status === "fulfilled" ? recentRows.value : [])
     .filter((r) => cleanHandle(r.handle) === r.handle)
     .map((r) => {
       const e = saneRow(r);
@@ -1686,152 +1335,12 @@ async function renderPilots() {
         _href: `#/pilots/@${encodeURIComponent(r.handle)}/${e.id}`,
         _pilot: [`#/pilots/@${encodeURIComponent(r.handle)}`, `@${r.handle}`],
       };
-    }).filter(Boolean);
-  const recent = sortEntries([...acctRecent, ...fromGh.flatMap((r) => (r.status === "fulfilled" ? r.value : []))]).slice(0, 25);
+    }).filter(Boolean)).slice(0, 25);
   el("recent-panel").hidden = !recent.length;
   el("recent-list").replaceChildren(logTable(recent, {
     href: (e) => e._href,
     pilot: (e) => h("a", { href: e._pilot[0] }, e._pilot[1]),
   }));
-}
-
-async function renderPilot(login) {
-  const view = el("view-pilot");
-  const back = h("a", { class: "back", href: "#/pilots" }, "← Public logs");
-  view.replaceChildren(back, h("section", { class: "panel" }, h("p", { class: "hint" }, `Reading ${login}'s log…`)));
-  let idx;
-  try {
-    idx = await publicIndex(login);
-  } catch (err) {
-    view.replaceChildren(back, h("section", { class: "panel" },
-      h("p", null, err instanceof gh.NotFound
-        ? `${login} has no public TinkerRocket flight log (no ${REPO_NAME} repository with a flightlog.json).`
-        : String(err.message || err))));
-    return;
-  }
-  const flights = saneFlights(idx);
-  const exportBtn = h("button", {
-    type: "button", class: "secondary",
-    onclick: () => h("a", {
-      href: URL.createObjectURL(new Blob([toCSV(flights)], { type: "text/csv" })),
-      download: `${login}-flight-log.csv`,
-    }).click(),
-  }, "Export CSV");
-  view.replaceChildren(
-    back,
-    h("section", { class: "panel" },
-      h("div", { class: "pilot-head" },
-        h("img", {
-          class: "avatar", src: `${gh.endpoints().web}/${encodeURIComponent(login)}.png?size=112`, alt: "",
-          onerror: (ev) => { ev.target.style.visibility = "hidden"; },
-        }),
-        h("div", { class: "spacer" },
-          h("h2", { class: "flight-title" }, `${login}'s flight log`),
-          h("div", { class: "hint" }, `${flights.length} flight${flights.length === 1 ? "" : "s"} · `,
-            external(gh.repoUrl(login), `github.com/${login}/${REPO_NAME}`))),
-        h("span", { class: "units", "data-units": true }),
-        exportBtn),
-      logTable(flights, { href: (e) => `#/pilots/${encodeURIComponent(login)}/${e.id}` })),
-  );
-  fillUnitToggles(view, () => renderPilot(login));
-}
-
-async function renderPublicFlight(login, id) {
-  const view = el("view-flight");
-  const back = h("a", { class: "back", href: `#/pilots/${encodeURIComponent(login)}` }, `← ${login}'s log`);
-  let e;
-  try {
-    e = saneFlights(await publicIndex(login)).find((x) => x.id === id);
-  } catch (err) {
-    view.replaceChildren(back, h("section", { class: "panel" }, h("p", null, String(err.message || err))));
-    return;
-  }
-  if (!e) {
-    view.replaceChildren(back, h("section", { class: "panel" }, h("p", null, `That flight is not in ${login}'s public log.`)));
-    return;
-  }
-  const status = h("span", { class: "status" });
-  const reportPath = e.files.report ? `${flightDir(e.id)}/${e.files.report}` : null;
-  const page = reportPath ? gh.pagesUrl(login, reportPath) : null;
-  const downloadRaw = (path, name) => async () => {
-    status.className = "status";
-    status.textContent = `Downloading ${name}…`;
-    try {
-      const blob = await gh.readPublicBlob(login, path);
-      h("a", { href: URL.createObjectURL(blob), download: name }).click();
-      status.textContent = "";
-    } catch (err) {
-      status.className = "status err";
-      status.textContent = String(err.message || err);
-    }
-  };
-  const reportBox = h("section", { class: "panel" });
-  const openSlot = h("span", { class: "open-slot" });
-  view.replaceChildren(
-    back,
-    h("section", { class: "panel" },
-      h("div", { class: "panel-head" },
-        h("h2", { class: "flight-title" }, e.rocket || "Flight"),
-        h("span", { class: "units", "data-units": true })),
-      h("p", { class: "flight-sub" }, subtitle(e)),
-      metaList(e, { pilot: h("a", { href: `#/pilots/${encodeURIComponent(login)}` }, login) }),
-      h("div", { class: "actions" },
-        openSlot,
-        reportPath ? h("button", { type: "button", class: "secondary", onclick: downloadRaw(reportPath, `${e.id}_report.html`) }, "Download report") : null,
-        e.files.data.map((name) => h("button", {
-          type: "button", class: "secondary", onclick: downloadRaw(`${flightDir(e.id)}/data/${name}`, name),
-        }, name)),
-        h("button", {
-          type: "button", class: "secondary",
-          onclick: async () => {
-            await navigator.clipboard.writeText(publicLink(login, e.id));
-            status.className = "status ok";
-            status.textContent = "Link copied.";
-          },
-        }, "Copy link"),
-        status),
-    ),
-    reportBox,
-  );
-  for (const a of view.querySelectorAll(".actions > a")) a.classList.add("button", "secondary");
-  fillUnitToggles(view, () => renderPublicFlight(login, id));
-
-  if (!page) {
-    reportBox.replaceChildren(h("p", { class: "empty" }, "This flight was published without a report."));
-    return;
-  }
-  reportBox.replaceChildren(h("p", { class: "hint" }, "Loading the report…"));
-  let live = false;
-  try {
-    live = (await fetch(page, { method: "HEAD", cache: "no-store" })).ok;
-  } catch (err) { /* offline, or Pages off */ }
-
-  if (live) {
-    // From the flyer's own Pages origin (see pagesUrl): walled off from this
-    // page, with a real address, so everything in it works, the globe too.
-    openSlot.replaceChildren(external(page, "Open report in tab"));
-    openSlot.firstChild.classList.add("button", "secondary");
-    reportBox.replaceChildren(h("iframe", {
-      class: "report-frame", src: page,
-      sandbox: "allow-scripts allow-same-origin allow-popups allow-downloads",
-    }));
-    return;
-  }
-
-  // No Pages: this tool's service worker serves it at a real address with no
-  // origin of its own, which keeps it walled off and lets the globe run, in
-  // the frame or in a tab (see the end of sw.js). Failing that, a srcdoc.
-  const dev = gh.endpoints().raw;
-  const served = await publicReportUrl(login, reportPath,
-    dev !== "https://raw.githubusercontent.com" ? dev : null);
-  const conn = gh.savedConnection();
-  const own = conn && conn.owner.toLowerCase() === login.toLowerCase();
-  await showWalledReport(reportBox, openSlot, {
-    served,
-    fetchHtml: () => gh.readPublicBlob(login, reportPath).then((b) => b.text()),
-    hint: own ? h("span", null, " Turning on GitHub Pages for your log brings them back everywhere: ",
-      external(gh.pagesSettingsUrl(login), "Pages settings"), ".") : null,
-  });
 }
 
 // ---------- account logs ----------
@@ -2010,11 +1519,11 @@ async function showWalledReport(reportBox, openSlot, { served, fetchHtml, hint }
     frame);
 }
 
-/* A public report, shown without the flyer's Pages site.
+/* A public report, shown without the service worker.
 
    Someone else's HTML, with scripts. Put in as srcdoc, in a frame sandboxed
    with scripts allowed and no same-origin, so it runs at an opaque origin: it
-   cannot read this page's storage (saved flights, the viewer's token), reach
+   cannot read this page's storage (saved flights, the viewer's sign-in), reach
    its DOM, or navigate it. Not a blob: URL, which Chrome will not navigate a
    sandboxed frame to, and which in a tab of its own would be same-origin with
    this page. That is also why "open in tab" is not offered here, and full
@@ -2031,8 +1540,8 @@ async function showWalledReport(reportBox, openSlot, { served, fetchHtml, hint }
 const LOCKED_SANDBOX = "allow-scripts allow-popups allow-downloads";
 const LOCKED_SHIM =
   "<style>.globe,.globe-legend{display:none!important}.globe-status{font-size:0!important}" +
-  ".globe-status::after{font-size:13px;color:#667;content:\"The 3D view shows when this log's owner turns on " +
-  "GitHub Pages, or in a normal (not private) window. The track is also on the map under Deployment & Recovery.\"}</style>" +
+  ".globe-status::after{font-size:13px;color:#667;content:\"The 3D view shows in a normal (not private) window. " +
+  "The track is also on the map under Deployment & Recovery.\"}</style>" +
   "<script>document.addEventListener(\"click\",function(e){var a=e.target.closest&&e.target.closest('a[href^=\"#\"]');" +
   "if(!a)return;var t=document.getElementById(decodeURIComponent(a.hash.slice(1)));if(t){e.preventDefault();t.scrollIntoView();}});</script>";
 
@@ -2052,19 +1561,17 @@ export function render(view, parts) {
     return id ? renderLocalFlight(id) : renderFlights();
   }
   if (view === "pilots") return renderPilots();
-  if (parts[1] && parts[1].startsWith("@")) {
-    // #/pilots/@<handle>[/<id>]: a TinkerRocket account's public log.
-    const handle = cleanHandle(parts[1]);
-    if (!handle || !cloud.enabled()) return renderPilots();
-    if (view === "pilot") return renderAccountPilot(handle);
-    const fid = cleanId(parts[2]);
-    return fid ? renderAccountFlight(handle, fid) : renderAccountPilot(handle);
+  // #/pilots/@<handle>[/<id>]: an account's public log. A name without the
+  // "@" is a link from before accounts (#/pilots/<name>/<id>); it goes to the
+  // account of that name, which holds the same flights under the same ids.
+  const handle = cleanHandle(parts[1]);
+  if (!handle || !cloud.enabled()) return renderPilots();
+  const fid = cleanId(parts[2]);
+  if (!parts[1].startsWith("@")) {
+    location.replace(`#/pilots/@${encodeURIComponent(handle)}${fid ? `/${fid}` : ""}`);
+    return undefined;
   }
-  const login = cleanLogin(parts[1]);
-  if (!login) return renderPilots();
-  if (view === "pilot") return renderPilot(login);
-  const id = cleanId(parts[2]);
-  return id ? renderPublicFlight(login, id) : renderPilot(login);
+  return fid ? renderAccountFlight(handle, fid) : renderAccountPilot(handle);
 }
 
 refreshCount();

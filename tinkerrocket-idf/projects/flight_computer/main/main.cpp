@@ -81,6 +81,8 @@
 #include "thrust_axis_policy.h"     // #1755: the boost thrust axis against an AUTO frame
 #include "pyro_restore_policy.h"    // #1760: a fire that had started is not repeated after a reset
 #include "pyro_sequence_policy.h"   // one pyro channel at a time (Beetle V3 U9 latch, 2026-12-02)
+#include "pad_cont_policy.h"        // #1716: pad continuity read once a second (host-tested)
+#include "oc_poll_hold.h"           // #1730: no OC poll while launch is counting (host-tested)
 #include "restore_control_policy.h" // #1769: roll control after a restore waits for a trusted velocity
 #include "restore_clock_policy.h"   // #1777: the restored flight clock counts this boot from its start
 #include "landed_sends_policy.h"    // #1779: the LANDED clear, retried and repeated, and END_FLIGHT
@@ -836,8 +838,9 @@ static uint32_t camera_stop_due_ms = 0;
 // park+power-cycle retry (RUNCAM_POWER_RETRIES / RUNCAM_RETRY_OFF_MS)
 // before the final blind fallback.
 //   Idle → WaitingForBoot → Probing → ResendRecord → Idle,
-//   with Probing → RetryOff → WaitingForBoot on a silent window whose camera
-//   rail is dark or unmonitored (a running one records blind instead).
+//   with Probing → RetryOff → WaitingForBoot on a silent window on the pad
+//   whose camera rail is dark or unmonitored (a running one records blind
+//   instead, and so does any silent window in flight, #1720).
 //
 // The GoPro start is a much simpler machine on the same timer — there is no
 // protocol to probe, so it is just: gate on → let the camera's ground bond to
@@ -2026,6 +2029,23 @@ static void pyroSafeAll()
     ESP_LOGI(TAG, "[PYRO] All channels safed");
 }
 
+// Give a CONT pad back to plain GPIO input. Defensive: peripheral defaults can
+// re-grab the ESP32-P4 IO MUX between boot and a read. gpio_reset_pin() is
+// safe on an input pad (initPyroPins says why); never call this on a FIRE or ARM
+// pad. The app's Test Continuity runs it before each read, the pad reader
+// (#1716) each time it starts.
+static void pyroContPinReclaim(gpio_num_t cont_pin)
+{
+    esp_gpio_revoke(1ULL << cont_pin);
+    gpio_reset_pin(cont_pin);
+    gpio_config_t cont_cfg = {};
+    cont_cfg.pin_bit_mask = 1ULL << cont_pin;
+    cont_cfg.mode         = GPIO_MODE_INPUT;
+    cont_cfg.pull_up_en   = GPIO_PULLUP_DISABLE;
+    cont_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    gpio_config(&cont_cfg);
+}
+
 // Sample the CONT pins of the channels in `mask` (bit i = channel i+1) into
 // raw[]. On every board but V5 that is a bare read: VPP feeds the sense
 // divider, so the arm is not part of the sense path.
@@ -2108,6 +2128,68 @@ static void pyroPrelaunchContTest(uint32_t /*now_ms*/)
     portEXIT_CRITICAL(&pyro_spinlock);
     ESP_LOGI(TAG, "[PYRO] Prelaunch CONT: ch1 raw=%d cont=%d  ch2 raw=%d cont=%d  ch3 raw=%d cont=%d  ch4 raw=%d cont=%d",
              raw[0], cont[0], raw[1], cont[1], raw[2], cont[2], raw[3], cont[3]);
+}
+
+// #1716: the pad continuity reader (pad_cont_policy.h). Every pass; reads the
+// four CONT pins once a second in READY and PRELAUNCH, and a reading replaces
+// the reported one after PadCont::kAgree reads in a row agree on it. Before
+// this, outside a fire the pins were read only at the READY -> PRELAUNCH edge
+// and on the app's Test Continuity, and that one reading stood for the whole
+// pad wait. Runs at loop level, so it reads during ground and servo tests
+// too. Off on a board whose read needs the arm up (V5), after the lockout,
+// and while the arm is up or a channel has left Idle.
+static PadCont::Channel pad_cont_ch[4];
+static bool     pad_cont_running = false;   // read on an earlier pass, not paused since
+static uint32_t pad_cont_last_ms = 0;
+
+static void servicePadContinuity(uint32_t now_ms)
+{
+    bool arm_up;
+    bool all_idle = true;
+    portENTER_CRITICAL(&pyro_spinlock);
+    arm_up = pyro_arm_pin_state;
+    for (int i = 0; i < 4; ++i) {
+        if (pyro_ch[i].state != PyroChState::Idle) all_idle = false;
+    }
+    portEXIT_CRITICAL(&pyro_spinlock);
+
+    if (!PadCont::active(rocket_state, config::PYRO_CONT_NEEDS_ARM, post_flight_lockout,
+                         arm_up, all_idle)) {
+        if (pad_cont_running) {
+            for (int i = 0; i < 4; ++i) PadCont::reset(pad_cont_ch[i]);
+            pad_cont_running = false;
+        }
+        return;
+    }
+    if (!PadCont::due(pad_cont_running, now_ms, pad_cont_last_ms)) return;
+    if (!pad_cont_running) {
+        for (uint8_t pin : PYRO_CONT_PINS) pyroContPinReclaim((gpio_num_t)pin);
+    }
+    pad_cont_running = true;
+    pad_cont_last_ms = now_ms;
+
+    // A bare read: PadCont::active() is false on a board that needs the arm.
+    int raw[4];
+    for (int i = 0; i < 4; ++i) raw[i] = gpio_get_level((gpio_num_t)PYRO_CONT_PINS[i]);
+
+    bool changed[4] = {};
+    bool was_known[4], was_cont[4], now_cont[4];
+    portENTER_CRITICAL(&pyro_spinlock);
+    for (int i = 0; i < 4; ++i) {
+        was_known[i] = pyro_ch[i].cont_known;
+        was_cont[i]  = pyro_ch[i].cont;
+        changed[i]   = PadCont::feed(pad_cont_ch[i], pyroContFromRaw(raw[i]),
+                                     pyro_ch[i].cont_known, pyro_ch[i].cont);
+        now_cont[i]  = pyro_ch[i].cont;
+    }
+    portEXIT_CRITICAL(&pyro_spinlock);
+
+    for (int i = 0; i < 4; ++i) {
+        if (!changed[i]) continue;
+        ESP_LOGI(TAG, "[PYRO] Pad CONT ch%d: %s -> %s (raw=%d)", i + 1,
+                 !was_known[i] ? "not tested" : (was_cont[i] ? "continuity" : "open"),
+                 now_cont[i] ? "continuity" : "open", raw[i]);
+    }
 }
 
 // Called each main-loop tick during INFLIGHT (and benign elsewhere — no
@@ -2429,10 +2511,10 @@ static void servicePyroChannels(uint32_t now_ms)
     }
 
     // While ARM is HIGH (only during a channel's fire window in flight),
-    // refresh its CONT bit. Outside a fire window the cached value from the
-    // last pad test stands. (#382 comment fix: on the current PCB the CONT
-    // divider is VPP-fed and always readable (#264) — ARM=LOW does NOT float
-    // CONT; we just don't bother re-sampling outside fire windows.)
+    // refresh its CONT bit. On the pad servicePadContinuity() reads the pins
+    // once a second (#1716; on the current PCB the CONT divider is VPP-fed and
+    // always readable, #264). In flight outside a fire window the last
+    // reading stands.
     if (pyro_arm_pin_state) {
         for (int i = 0; i < 4; ++i) {
             // #1154 item 5: ArmSettle ONLY.  A read taken during Firing is
@@ -4770,6 +4852,8 @@ static void rawShadowTask(void*)
     uint32_t unset_launches = 0;   // #1590: launches with no magnetometer heading, said so
     uint32_t gate_apogee = 0;      // act's full gates opened at the apogee call, said so
     uint32_t boost_dropped = 0;    // boost epochs the boost screen dropped, said so
+    uint32_t roll_entries = 0;     // rails the roll ran through, said so at each start
+    uint32_t roll_exits = 0;       //   and at each end
     uint32_t vert_dropped = 0;     // epochs the vertical check dropped, said so
     uint32_t vert_latched = 0;     //   and after a drop, not yet back within vert_release_mps, said so
     uint32_t act_launches = 0;     // act's launch priors, said so
@@ -4967,6 +5051,36 @@ static void rawShadowTask(void*)
                          (double)ls.screen_dv_down_mps, sh.config().vert_release_mps);
             else
                 ESP_LOGW(TAG, "[RAWGNSS] vertical check: epoch held out after a drop -- too few Dopplers to fit");
+        }
+        // the roll through a railed gyro (RollThrough.h): each start, with
+        // the turn counter's satellites anchored on the gyro and the spin-up's
+        // check of the wind-up, and each end, with what carried the roll
+        if (sh.stats().roll_entries != roll_entries)
+        {
+            roll_entries = sh.stats().roll_entries;
+            const gnss_raw::RawGnssShadow::Stats& rs = sh.stats();
+            ESP_LOGW(TAG, "[RAWGNSS] roll through the rail from %.1f rev/s: turn counter %u satellites anchored on the "
+                          "gyro; spin-up check %lu with the gyro's turns, %lu against, %lu neither, %lu satellites out; "
+                          "turns per turn %.3f +- %.3f",
+                     (double)rs.roll_seed_revs, (unsigned)rs.roll_tc_ready, (unsigned long)rs.roll_tc_agree,
+                     (unsigned long)rs.roll_tc_against, (unsigned long)rs.roll_tc_neither,
+                     (unsigned long)rs.roll_tc_bad, (double)rs.roll_tc_k, (double)rs.roll_tc_k_sigma);
+        }
+        if (sh.stats().roll_exits != roll_exits)
+        {
+            roll_exits = sh.stats().roll_exits;
+            const gnss_raw::RawGnssShadow::Stats& rs = sh.stats();
+            ESP_LOGI(TAG, "[RAWGNSS] roll through the rail ended (all rails so far): magnetometer %lu in, %lu refused, "
+                          "%lu refused against the turn counter, offset %.0f deg (its noise %.0f); centripetal %lu in; turn counter %lu "
+                          "in (%lu on the gyro's anchor), %lu refused, %lu repaired, %lu anchored on the filter (%lu "
+                          "slips, %lu refused running); %lu nose-only steps, %lu widened",
+                     (unsigned long)rs.roll_mag, (unsigned long)rs.roll_mag_rej, (unsigned long)rs.roll_mag_no_widen,
+                     (double)rs.roll_mag_off_deg, (double)rs.roll_mag_off_sigma_deg, (unsigned long)rs.roll_cen,
+                     (unsigned long)rs.roll_tc,
+                     (unsigned long)rs.roll_tc_learned, (unsigned long)rs.roll_tc_rej,
+                     (unsigned long)rs.roll_tc_repairs, (unsigned long)rs.roll_tc_anchors,
+                     (unsigned long)rs.roll_tc_slips, (unsigned long)rs.roll_tc_reanchors,
+                     (unsigned long)rs.roll_nose_only, (unsigned long)rs.roll_widen);
         }
         // back to the GNSS task: the satellites its checks found jumped
         gnss_raw::ShadowRelock rl;
@@ -5793,8 +5907,8 @@ static void startRawShadow()
 #endif
 #if TR_RAW_GNSS_PRIMARY
     // The roll through a railed gyro (RollThrough.h): the board's profile
-    // (the Beetle V2's: the magnetometer and the centripetal on, the carrier
-    // turn counter coded and off). The adapter carries the roll's ticks
+    // (the Beetle V2's: the magnetometer, the centripetal and the carrier
+    // turn counter, the wind-up, all on). The adapter carries the roll's ticks
     // forward as the filter turns them; main marks the magnetometer's samples
     // through a pyro pulse and its quiet time.
     if (config::ROLL_THROUGH_RAIL)
@@ -6104,7 +6218,7 @@ static void startRawShadow()
 #endif
 #if TR_RAW_NAV_PX1105R && TR_RAW_GNSS_PRIMARY
     // the roll through the rail's turn counter: the L5 band's carriers with
-    // each epoch only where the profile turns it on (no profile does yet)
+    // each epoch only where the profile turns it on (the Beetle V2's)
     RAW_NAV_WHEN(RAW_IS_PX)
     sensor_collector.setGNSSL5Carrier(cfg.roll.tc_on);
 #endif
@@ -7523,25 +7637,22 @@ static inline void serviceCameraStart(uint32_t now_ms)
 
     if (camera_start_phase == CameraStartPhase::RetryOff)
     {
-        // Off-time elapsed: reattach the UART and reapply power.  If launch
-        // happened during the off-time, same rule as the probe path — no
-        // blocking UART reads in boost, start blind immediately.
+        // Off-time elapsed: reattach the UART and reapply power, then wait out
+        // the boot as on the first power-on, in flight too (#1720). A launch
+        // during the off-time used to send START_RECORDING on this same pass,
+        // and twice more within 0.3 s, to a camera that had had no time to
+        // boot, and then end the sequence: no flight video. The probe never
+        // waits on the camera, so boost needs no shortcut; in flight the
+        // window ends in the blind START at its deadline, never another cut
+        // (RunCamProbePolicy::silentAction).
         runcamUartAttach();
         cameraGateSet(true);
         camera_start_power_ms = now_ms;
-        if (rocket_state == INFLIGHT)
-        {
-            ESP_LOGW(TAG, "RunCam: launch during power-cycle retry — starting blind NOW");
-            sendRunCamStartRecording();
-            camera_record_resends_left = config::RUNCAM_RECORD_RESENDS;
-            camera_start_phase = CameraStartPhase::ResendRecord;
-            camera_start_due_ms = now_ms + config::RUNCAM_RECORD_RESEND_MS;
-            return;
-        }
         camera_start_phase = CameraStartPhase::WaitingForBoot;
         camera_start_due_ms = now_ms + config::RUNCAM_BOOT_MIN_MS;
         camera_probe_deadline_ms = now_ms + config::RUNCAM_BOOT_MAX_MS;
-        ESP_LOGI(TAG, "RunCam: power reapplied — polling for boot again");
+        ESP_LOGI(TAG, "RunCam: power reapplied%s — polling for boot again",
+                 rocket_state == INFLIGHT ? " in flight" : "");
         return;
     }
 
@@ -7555,24 +7666,23 @@ static inline void serviceCameraStart(uint32_t now_ms)
 
     if (camera_start_phase == CameraStartPhase::Probing)
     {
-        // #568: on launch detect, stop probing and start recording blind
-        // immediately (fire-and-forget START_RECORDING — blind beats a camera
-        // that never records).  A probe still out is dropped; its reply would
-        // change nothing but the log line.
+        // The probe used to block up to RUNCAM_PROBE_READ_MS (60 ms) per
+        // try: a silent camera stopped the loop 60 ms in every 250 on the pad
+        // (CENJARS 11-01, GTV Blue), and a probe already waiting when the
+        // motor lit held launch detection with it.  Now the request goes out
+        // on one pass and each later pass reads what has arrived
+        // (runcam_probe_policy.h).
+        //
+        // #1720: so it runs in flight too.  #568 dropped the probe at launch
+        // and sent START_RECORDING blind at once, when a probe could still
+        // block the loop; that START reached a camera as little as 2 s into
+        // a boot that can take 8 s, and nothing sent it again.  Now a camera
+        // that answers starts at once, and a silent one gets the blind START
+        // at the boot deadline, as on the pad.  In flight a silent window is
+        // never power-cycled (silentAction).
         const bool in_flight = (rocket_state == INFLIGHT);
         bool alive = false;
-        if (in_flight)
         {
-            runcam_probe_out = false;
-        }
-        else
-        {
-            // The probe used to block up to RUNCAM_PROBE_READ_MS (60 ms) per
-            // try: a silent camera stopped the loop 60 ms in every 250 on the
-            // pad (CENJARS 11-01, GTV Blue), and a probe already waiting when
-            // the motor lit held launch detection with it.  Now the request
-            // goes out on one pass and each later pass reads what has arrived
-            // (runcam_probe_policy.h).
             using RunCamProbePolicy::Step;
             const auto reply = runcam_probe_out
                 ? runCamProbePoll()
@@ -7606,11 +7716,12 @@ static inline void serviceCameraStart(uint32_t now_ms)
         // off-time.  A camera whose rail the OC sees drawing running current
         // booted and is only not answering: it keeps its power and records
         // blind, since a cut would end the recording it may already be making
-        // (CENJARS 11-01, runcam_probe_policy.h silentAction).
+        // (CENJARS 11-01, runcam_probe_policy.h silentAction).  In flight a
+        // silent window always records blind (#1720).
         const bool cam_fresh = RunCamProbePolicy::camVerdictFresh(oc_cam_seen, oc_cam_ms, now_ms);
         const bool cam_running = cam_fresh && oc_cam_monitored && oc_cam_drawing;
-        if (!alive && !in_flight &&
-            RunCamProbePolicy::silentAction(camera_power_retries_left, cam_fresh,
+        if (!alive &&
+            RunCamProbePolicy::silentAction(in_flight, camera_power_retries_left, cam_fresh,
                                             oc_cam_monitored, oc_cam_drawing)
                 == RunCamProbePolicy::SilentAction::PowerCycle)
         {
@@ -7634,8 +7745,10 @@ static inline void serviceCameraStart(uint32_t now_ms)
                      (runcam_features & RUNCAM_FEAT_START_RECORDING)
                          ? "" : " — START_RECORDING not advertised!");
         else if (in_flight)
-            ESP_LOGW(TAG, "RunCam: launch during boot probe — starting blind NOW "
-                          "(no blocking UART reads in boost)");
+            ESP_LOGW(TAG, "RunCam: no GET_DEVICE_INFO reply in %lu ms, in flight — "
+                          "recording blind, camera stays powered (no power cycle "
+                          "in flight)",
+                     (unsigned long)(now_ms - camera_start_power_ms));
         else if (cam_running)
             ESP_LOGW(TAG, "RunCam: no GET_DEVICE_INFO reply in %lu ms, but its rail "
                           "draws running current (OC monitor) — recording blind, "
@@ -8923,6 +9036,10 @@ static void setup_fc()
         // #1773: and the magnetometer one try, not ~2 s of retries: the
         // flight resumes at once, and no filter fuses it in flight
         sensor_collector_hw.magOneTryThisBoot();
+        // #1713: and the IMU 100 ms of tries, not about 2 s: the flight
+        // resumes at once, and a part that does not answer in 100 ms is
+        // not coming back
+        sensor_collector_hw.imuQuickTryThisBoot();
 #if TR_RAW_NAV_AUTO
         if (gnssTypeGivesRaw(raw_boot_hint))
             ESP_LOGW(TAG, "[RECOVERY] a flight is in progress: the boot does not wait on the %s -- its GNSS poll "
@@ -9711,6 +9828,20 @@ static void setup_fc()
     {
         ESP_LOGE(TAG, "[MAG] The MMC5983MA did NOT come up -- flying with no magnetometer "
                       "(no magnetic heading on the pad).");
+        fcBootStatus(FCB_SENSORS, FCB_DEG_SENSORS);
+    }
+    // #1713: the IMU's bring-up is bounded too (a part that would not read
+    // its ID or configure used to stop setup for good, until the setup
+    // watchdog restarted into rescue mode). Every board's only IMU: the flight
+    // loop goes on without it. Launch falls to the barometer-only detector
+    // (#1108), apogee and the deployments to the barometer's and GNSS's
+    // paths; staging and air starts lock out (attitude lost), the fins stay
+    // off, and no navigation filter runs, since each steps on IMU samples.
+    if (config::USE_ISM6HG256 && sensor_collector_hw.ism6hg256Missing())
+    {
+        ESP_LOGE(TAG, "[IMU] The ISM6HG256 did NOT come up -- flying with NO IMU: no attitude or navigation "
+                      "filter, fins off, staging and air starts locked out; launch, apogee and the deployments "
+                      "fall to the barometer (and GNSS).");
         fcBootStatus(FCB_SENSORS, FCB_DEG_SENSORS);
     }
 
@@ -11607,6 +11738,7 @@ static sdr_aid_fc::Sender     sdr_aid_sender;
 static sdr_aid_fc::RestDetector sdr_rest;
 static sdr_align::Relay       sdr_align_relay;                  // the board IMU's mounting (sdrAlignStep)
 static sdr_imu_status::Tracker sdr_imu_tracker;                 // the board IMU's aiding, for FC_STATUS_MSG
+static int64_t                sdr_att_sent_us = INT64_MIN / 2;  // the last 4002 attitude sent valid (the dot's reason)
 static int64_t                sdr_tx_last_us = INT64_MIN / 2;   // the last 4002 frame of any sender
 
 static void sdrPhaseStep()
@@ -11685,7 +11817,31 @@ static void sdrAidNoteUpdate(const EkfIMUData& imu)
     s.lon = lla[1];
     for (int k = 0; k < 9; k++)
         s.b2r[k] = b2r[k];
-    sdr_aid_sender.noteFilter(s);
+#if TR_RAW_NAV_SDR
+    // The raw filter's heading a guess (no magnetometer heading fused since
+    // it started, none handed over since): the attitude withheld from its
+    // start, its rate and the rests still sent (sdr_aid_policy.h has why).
+    // The board flies its own levelling, the vertical only, until its own
+    // heading fit finds the heading or this filter hands one over.
+    s.heading_unset = ekf.headingUnset();
+#endif
+    switch (sdr_aid_sender.noteFilter(s))
+    {
+    case sdr_aid_fc::Sender::kWithholdBegan:
+        ESP_LOGE(TAG, "[SDR] *** THE ATTITUDE TO THE GNSS-SDR-DEV BOARD IS WITHHELD: the raw filter's heading is "
+                      "unset (no magnetometer heading fused since it started, none handed over). The board aids "
+                      "on its own levelling, the vertical only, until its heading fit finds the heading or this "
+                      "filter hands one over (withholding #%lu) ***",
+                 (unsigned long)sdr_aid_sender.withholdStarts());
+        break;
+    case sdr_aid_fc::Sender::kWithholdEnded:
+        ESP_LOGW(TAG, "[SDR] the attitude to the gnss-sdr-dev board goes again: the raw filter's heading is set "
+                      "(a magnetometer heading fused, or its heading fit handed one over); the board checks it "
+                      "against its own before it takes it");
+        break;
+    default:
+        break;
+    }
 }
 
 // A frame of the board's as the flight loop drains its stream: a valid fix
@@ -11745,6 +11901,12 @@ static void sdrAidStep()
     sdr_tx_last_us = now_us;
     if (sdr_aid::fcSubType(frame, len) == sdr_aid::kRest)
         sdr_align_relay.noteRestSent(now_us);
+    if (sdr_aid::fcSubType(frame, len) == sdr_aid::kAttitude)
+    {
+        sdr_aid::Attitude att;
+        if (sdr_aid::decode(frame, len, att) && att.att_valid)
+            sdr_att_sent_us = now_us;   // the GNSS IMU dot's reason (sdr_imu_status_policy.h)
+    }
     sdrAidLogSent(frame, len, now_us);
 }
 
@@ -13590,13 +13752,32 @@ static void loop_fc()
         // #1120 item 1: set when this pass sent an I2C_TX_RESYNC, so the rest
         // of the pass puts nothing else on a bus the OC is tearing down.
         bool resync_just_sent = false;
+        // #1730: no poll starts while a launch detector is counting, so no app
+        // command can stall the pass that confirms launch (oc_poll_hold.h). It
+        // reads the counters as the last kinematicChecks() left them, and polls
+        // again after OcPollHold::kMaxHoldMs with no launch.
+        static OcPollHold::State oc_poll_hold;
+        const OcPollHold::Action oc_poll_action =
+            OcPollHold::step(oc_poll_hold, kinematics.launchCounting(), now_ms);
+        if (oc_poll_action == OcPollHold::Action::PollPastCap && OcPollHold::reportCap(oc_poll_hold))
+        {
+            ESP_LOGW(TAG, "[I2C] a launch detector has counted for %lu ms with no launch: polling the OC "
+                          "again (#1730)",
+                     (unsigned long)OcPollHold::kMaxHoldMs);
+        }
+        // #1730: when this pass's poll started, to log a pass whose command
+        // holds the loop past OcPollHold::kSlowPassLogUs.
+        uint32_t oc_poll_t0_us = 0;
+        bool oc_cmd_dispatched = false;
         if ((rocket_state != INFLIGHT || sensor_collector.isSimActive() ||
              recovery_poll_window)
+            && oc_poll_action != OcPollHold::Action::Hold
             && (now_ms - out_ready_request_time_ms) > 250U
             && (int32_t)(now_ms - i2c_resync_grace_until_ms) >= 0)
         {
             out_ready_request_time_ms = now_ms;
             oc_polled = true;
+            oc_poll_t0_us = time_us();
 
             xSemaphoreTake(i2c_bus_mutex, portMAX_DELAY);
 
@@ -13814,6 +13995,7 @@ static void loop_fc()
                               out_pending_epoch) != 0U)
         {
             ESP_LOGI(TAG, "[I2C RX] pending_command=0x%02X", (unsigned)out_pending_command);
+            oc_cmd_dispatched = true;   // #1730: for the slow-pass log
             if (!oc_cmd_gate.admits(out_pending_command))
             {
                 // #1105: this one-shot was already being served when this boot
@@ -15409,19 +15591,7 @@ static void loop_fc()
                         ESP_LOGW(TAG, "[PYRO CONT TEST] Invalid channel %u", ch);
                     } else {
                         const int idx = ch - 1;
-                        const gpio_num_t cont_pin = (gpio_num_t)PYRO_CONT_PINS[idx];
-
-                        // Defensive CONT-pad reclaim — peripheral defaults
-                        // can re-grab the ESP32-P4 IO MUX between boot and
-                        // the test.
-                        esp_gpio_revoke(1ULL << cont_pin);
-                        gpio_reset_pin(cont_pin);
-                        gpio_config_t cont_cfg = {};
-                        cont_cfg.pin_bit_mask = 1ULL << cont_pin;
-                        cont_cfg.mode         = GPIO_MODE_INPUT;
-                        cont_cfg.pull_up_en   = GPIO_PULLUP_DISABLE;
-                        cont_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
-                        gpio_config(&cont_cfg);
+                        pyroContPinReclaim((gpio_num_t)PYRO_CONT_PINS[idx]);
 
                         int raw4[4] = {};
                         if (!pyroReadContRaw((uint8_t)(1u << idx), raw4)) {
@@ -16155,6 +16325,15 @@ static void loop_fc()
         if (oc_polled)
         {
             xSemaphoreGive(i2c_bus_mutex);
+            // #1730: what a command pass really costs (status read, config
+            // reads, NVS commit). Console only; nothing is logged for a pass
+            // with no command, whose slow status read has its own log.
+            const uint32_t oc_pass_us = time_us() - oc_poll_t0_us;
+            if (oc_cmd_dispatched && oc_pass_us > OcPollHold::kSlowPassLogUs)
+            {
+                ESP_LOGW(TAG, "[I2C] OC poll + command 0x%02X held the flight loop %lu ms (#1730)",
+                         (unsigned)out_pending_command, (unsigned long)(oc_pass_us / 1000U));
+            }
         }
         TR_LP_LAP(CMD);
 
@@ -16335,12 +16514,22 @@ static void loop_fc()
 #elif TR_RAW_NAV_P4
                 // The navigation filter fuses this same receiver's
                 // measurements, so agreeing with it is no check on the
-                // receiver: the GPS vote is admitted against the barometer only
+                // receiver: the GPS vote is admitted against the barometer, or
+                // the IMU's own height below
                 ga.ekf_valid      = false;
 #else
                 ga.ekf_valid      = ekf_healthy;
 #endif
                 ga.ekf_agl_m      = imu_pos[2];
+                // #1707: when the barometer cannot vouch and there is no filter
+                // altitude, the IMU's own height above the pad (InertialVertical:
+                // no GNSS, barometer or filter in it) is the reference.  Its
+                // height needs no +X (it levels on gravity), so a disproved
+                // AUTO frame does not take it out, as it does not the
+                // accelerometer voter.  Failed too, with the barometer dead,
+                // the gate takes GNSS as is.
+                ga.imu_valid      = inertial_vert.healthy();
+                ga.imu_agl_m      = inertial_vert.heightM();
 
                 const GnssAscentGate::Phase was_phase = gnss_admit_state.phase;
                 const bool was_stuck = gnss_admit_state.baro_stuck;
@@ -16374,6 +16563,20 @@ static void loop_fc()
                             ESP_LOGW(TAG, "[GNSS] Vertical admitted at T+%.2f s with no cross-check: "
                                           "the barometer is lost to altitude (under 25 kPa, #1707)",
                                      (double)t_flight_s);
+                            break;
+                        case GnssAscentGate::Reason::NoReference:
+                            ESP_LOGW(TAG, "[GNSS] Vertical admitted at T+%.2f s with no cross-check: "
+                                          "the barometer is dead and the IMU height failed, "
+                                          "nothing left to judge it by (#1707)",
+                                     (double)t_flight_s);
+                            break;
+                        case GnssAscentGate::Reason::ImuAgreed:
+                            ESP_LOGI(TAG, "[GNSS] Vertical admitted to the EKF at T+%.2f s: "
+                                          "agreed with the IMU's own height for 1 s "
+                                          "(%+.1f m, band %.1f m; barometer could not vouch, #1707)",
+                                     (double)t_flight_s,
+                                     (double)gnss_admit_state.admitted_diff_m,
+                                     (double)gnss_admit_state.admitted_band_m);
                             break;
                         case GnssAscentGate::Reason::FilterAgreed:
                             ESP_LOGI(TAG, "[GNSS] Vertical admitted to the EKF at T+%.2f s: "
@@ -16887,6 +17090,11 @@ static void loop_fc()
             }
         }
 
+        // #1716: pad continuity, once a second in READY and PRELAUNCH. At
+        // loop level, not in the state machine, so it reads during ground and
+        // servo tests too.
+        servicePadContinuity(now_ms);
+
         TR_LP_LAP(GATES);
 
         // ==========================================================================
@@ -17250,6 +17458,10 @@ static void loop_fc()
                     // this is a synchronous single read of the VPP-fed CONT
                     // dividers (#264) — no arm pulse, no multi-tick sequence.
                     // V5 alone pulses the arm for 10 ms: pyroReadContRaw.)
+                    // #1716: on every other board the pad reader
+                    // (servicePadContinuity) has been reading since READY and
+                    // carries on from this read; on V5 this read and Test
+                    // Continuity are the only pad reads.
                     pyroPrelaunchContTest(now_ms);
                     ESP_LOGI(TAG, "[STATE] READY -> PRELAUNCH");
                 }
@@ -17746,6 +17958,11 @@ static void loop_fc()
                             }
                             float roll_fin_cmd = roll_rate_pid_standalone.computePID(
                                 config::ROLL_RATE_SET_POINT, -roll_rate_dps, guid_dt);
+                            // For NonSensorData.roll_cmd: this path bypasses
+                            // servo_control, whose cached command logged 0
+                            // for all 3.6 s of guided steering on the
+                            // 2026-12-06 F67 flight.
+                            last_external_roll_cmd_deg = roll_fin_cmd;
 
                             // 4-fin mix via the configured fin layout (servo→azimuth + reverse)
                             float max_fin = pn_max_fin_deg;
@@ -18288,15 +18505,16 @@ static void loop_fc()
             non_sensor_data.n_vel = (int32_t)lroundf(imu_vel[1] * 100.0f);
             non_sensor_data.u_vel = (int32_t)lroundf(imu_vel[2] * 100.0f);
         }
-        // During ground test the servo_control internal PID is bypassed —
-        // fins are driven via setServoAngles() — so publish the standalone
-        // roll PID output instead. Otherwise fall back to servo_control's
-        // cached command.
+        // During ground test and guided flight the servo_control internal
+        // PID is bypassed — fins are driven via setServoAngles() — so publish
+        // the standalone roll PID output instead. Otherwise fall back to
+        // servo_control's cached command. guidance_active is this pass's:
+        // the control block above runs first in loop_fc().
         {
             float rc_deg = 0.0f;
             if (servo_enabled)
             {
-                rc_deg = ground_test_active
+                rc_deg = (ground_test_active || guidance_active)
                        ? last_external_roll_cmd_deg
                        : servo_control.getRollCmdDeg();
             }
@@ -18353,9 +18571,10 @@ static void loop_fc()
             non_sensor_data.flags |= NSF_SIM_ACTIVE;
         non_sensor_data.rocket_state = (uint8_t)rocket_state;
         // 4-channel pyro status byte: bit pairs (cont, fired) per channel.
-        // CONT bits reflect the last known reading (set during a CONT test
-        // or while ARM is asserted mid-fire). Channels never measured stay
-        // 0 — iOS UI surfaces "unknown" until the prelaunch test runs.
+        // CONT bits reflect the last known reading: the pad reader's (once a
+        // second in READY and PRELAUNCH, #1716), a CONT test's, the PRELAUNCH
+        // edge's, or a channel's ArmSettle read mid-fire. Channels never
+        // measured stay 0 — the apps show "not tested" until the first read.
         {
             uint8_t ps = 0;
             static constexpr uint8_t CONT_BITS[4]  = {
@@ -18625,9 +18844,19 @@ static void loop_fc()
 #endif
 #if ((defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)) && !(defined(TR_BENCH_SDR_AID) && TR_BENCH_SDR_AID)
                 // the gnss-sdr-dev board's own IMU: aiding its loops or not (the apps' dot)
-                fc_status.flags = fcStatusWithGnssImu(
-                    fc_status.flags,
-                    sdr_imu_tracker.state(sensor_collector_hw.gnssType() == GNSS_TYPE_SDR, esp_timer_get_time()));
+                {
+                    // and why not (v4's gnss_imu_why, the apps' line under the dots), from one
+                    // verdict; this side's attitude only picks among the vertical-only reasons
+                    const int64_t t_us = esp_timer_get_time();
+                    const sdr_imu_status::Verdict v = sdr_imu_tracker.verdict(
+                        sensor_collector_hw.gnssType() == GNSS_TYPE_SDR,
+                        t_us - sdr_att_sent_us < sdr_imu_status::Tracker::kAttLiveUs, t_us);
+                    fc_status.flags = fcStatusWithGnssImu(fc_status.flags, v.state);
+                    fc_status.gnss_imu_why = v.why;
+                }
+                // the attitude sent to it withheld: the raw filter's heading unset (sdrAidNoteUpdate)
+                if (sensor_collector_hw.gnssType() == GNSS_TYPE_SDR && sdr_aid_sender.withholding(esp_timer_get_time()))
+                    fc_status.flags |= FCS_SDR_ATT_WITHHELD;
 #endif
                 // #1755: on AUTO mounting, whether a still pad window confirmed
                 // the frame lately (the apps' "Mounting" dot; NA on a manual

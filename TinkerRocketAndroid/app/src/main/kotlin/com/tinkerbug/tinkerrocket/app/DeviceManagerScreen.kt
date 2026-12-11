@@ -184,6 +184,11 @@ fun DeviceManagerScreen(
                         rec = rec,
                         connected = pusher(rec.unitID) != null,
                         mismatch = networkId > 0 && rec.effectiveNetworkID != networkId,
+                        // #1676: every other board on its network under its
+                        // radio ID (iOS checks every record, as here).
+                        sameIdBadge = KnownDeviceStore.sameIDBadge(
+                            KnownDeviceStore.sameRocketIDIn(allDevices, rec.unitID),
+                        ),
                         onClick = { detailUnit = rec.unitID },
                     )
                 }
@@ -206,7 +211,13 @@ fun DeviceManagerScreen(
 // ── Rows / dialogs ──────────────────────────────────────────────────────
 
 @Composable
-private fun DeviceRow(rec: KnownDevice, connected: Boolean, mismatch: Boolean, onClick: () -> Unit) {
+private fun DeviceRow(
+    rec: KnownDevice,
+    connected: Boolean,
+    mismatch: Boolean,
+    sameIdBadge: String?,
+    onClick: () -> Unit,
+) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
@@ -240,6 +251,16 @@ private fun DeviceRow(rec: KnownDevice, connected: Boolean, mismatch: Boolean, o
                         cal.fullyCalibrated -> tr.statusOk
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                )
+            }
+            // #1676: the base station cannot tell two boards under one radio
+            // ID apart, and the LoRa pyro test refuses that ID.
+            sameIdBadge?.let {
+                Text(
+                    "⚠ $it",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    color = tr.statusBad,
                 )
             }
         }

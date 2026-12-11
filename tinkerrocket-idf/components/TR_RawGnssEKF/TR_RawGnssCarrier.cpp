@@ -1781,7 +1781,7 @@ int RawGnssEKF<T>::rollUpdate(const int* hidx, const T* hval, int hn, T y, T R, 
 // state is -p, so its column is -age.
 template <typename T>
 int RawGnssEKF<T>::updateRollMag(const T b_ned[3], const T mb[3], T age_s, T R, T gate, T min_cross, T along_tol,
-                                 T* nis)
+                                 T* nis, T* y_out)
 {
     if (!rt_on_)
         return -1;
@@ -1803,6 +1803,8 @@ int RawGnssEKF<T>::updateRollMag(const T b_ned[3], const T mb[3], T age_s, T R, 
         y -= T(2) * pi;
     while (y < -pi)
         y += T(2) * pi;
+    if (y_out != nullptr)
+        *y_out = y;
     const int hidx[4] = {kAtt, kAtt + 1, kAtt + 2, kGyroBias};
     const T hval[4] = {T(-2), T(2) * m[0] * m[1] / rho2, T(2) * m[0] * m[2] / rho2, -age_s};
     return rollUpdate(hidx, hval, 4, y, R, gate, nis);
@@ -1928,7 +1930,7 @@ void RawGnssEKF<T>::earthRatesLat(double lat) const
     template void RawGnssEKF<T>::exitRollThrough();                                                              \
     template void RawGnssEKF<T>::rollStep(T);                                                                    \
     template int RawGnssEKF<T>::rollUpdate(const int*, const T*, int, T, T, T, T*);                              \
-    template int RawGnssEKF<T>::updateRollMag(const T[3], const T[3], T, T, T, T, T, T*);                        \
+    template int RawGnssEKF<T>::updateRollMag(const T[3], const T[3], T, T, T, T, T, T*, T*);                    \
     template int RawGnssEKF<T>::updateRollRate(T, T, T, T*);                                                     \
     template int RawGnssEKF<T>::updateRollAngle(double, T, T, T, T*);                                            \
     template void RawGnssEKF<T>::widenRoll(T, T);

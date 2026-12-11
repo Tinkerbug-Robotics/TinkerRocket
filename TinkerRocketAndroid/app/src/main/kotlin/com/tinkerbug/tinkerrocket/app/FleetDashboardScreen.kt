@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -58,6 +59,8 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FirmwareStamp
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.RocketSubject
@@ -94,7 +97,26 @@ internal fun FleetDashboardContent(
         .collectAsState(initial = RocketRoster.build(devices.values))
     val foregroundId by fleet.foregroundBSID.collectAsState()
     val hidden by fleet.hiddenRocketKeys.collectAsState()
+    val flown by fleet.flownRockets.collectAsState()
     val stations = FleetDashboard.baseStations(devices.values)
+    // #1676 item 9: the units bar's Add opens the device picker over the
+    // dashboard. Only that tap opens it, so a background scan never pops it
+    // (#394).
+    var adding by remember { mutableStateOf(false) }
+    val bluetooth = rememberBluetoothAvailability()
+    if (adding) {
+        val discovered by fleet.discoveredDevices.collectAsState()
+        val scanning by fleet.isScanning.collectAsState()
+        AddDeviceDialog(
+            discovered = discovered,
+            connectedIds = devices.keys,
+            scanning = scanning,
+            bluetooth = bluetooth,
+            onScan = { fleet.scan(userInitiated = true) },
+            onConnect = { id -> fleet.connect(id); adding = false },
+            onDone = { fleet.stopScanning(); adding = false },
+        )
+    }
     val foreground = FleetDashboard.foregroundBaseStation(devices.values, foregroundId)
     val focus = foreground?.session?.focusRocketId?.collectAsState()?.value
     val layout = FleetDashboard.layout(roster, foreground, focus, hidden)
@@ -120,6 +142,20 @@ internal fun FleetDashboardContent(
         }
     }
 
+    // LoRa region (cmd 86): the region the phone's location looks up to, to
+    // every board on a link of its own (base stations and direct rockets).
+    // Looked up on the phone against the grid in the app; only the one-byte
+    // code is sent, and only when it changes (DeviceSession.reportPhoneRegion).
+    // A new session (reconnect) changes `devices`, which sends it again.
+    if (phoneLocation != null) {
+        val regionFix by phoneLocation.location.collectAsState()
+        LaunchedEffect(devices, regionFix) {
+            val fix = regionFix ?: return@LaunchedEffect
+            val cell = com.tinkerbug.tinkerrocket.session.LoraRegion.lookup(fix.lat, fix.lon)
+            devices.values.forEach { it.session.reportPhoneRegion(cell) }
+        }
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -127,10 +163,20 @@ internal fun FleetDashboardContent(
         if (stations.size > 1) {
             PairSwitcher(stations, foreground) { fleet.setForegroundBS(it) }
         }
-        if (layout.scoped.isNotEmpty()) {
-            UnitsBar(layout.scoped, foreground, focus, hidden, fleet, voiceKey)
-        }
+        // Always shown, as on iOS: it ends with Add (#1676 item 9), which is
+        // the only way to reach a second board while one is connected.
+        UnitsBar(
+            layout.scoped, foreground, focus, hidden, fleet, voiceKey,
+            canAdd = bluetooth.canScan,
+            onAdd = { fleet.scan(userInitiated = true); adding = true },
+        )
         foreground?.let { BaseStationStrip(it, focus) }
+        // #1676 item 5: the units on the dashboard run different commits.
+        // Relayed rockets' versions are from their last Bluetooth link.
+        val records by fleet.knownDevices.devices.collectAsState()
+        FirmwareStamp.mismatchLine(
+            FirmwareStamp.units(foreground, FleetDashboard.displayed(layout.scoped, hidden), records),
+        )?.let { FirmwareMismatchRow(it) }
 
         for (section in layout.sections) {
             key(section.subject.id) {
@@ -150,9 +196,14 @@ internal fun FleetDashboardContent(
                         device = section.baseStation,
                         collapsible = layout.collapsible,
                         // Solo, the strip says which rocket the radio follows —
-                        // unless the header has something the strip cannot say.
+                        // unless the header has something the strip cannot say
+                        // (a shared rocket ID, or a flown rocket gone quiet).
                         showHeaderWhenSolo = { now ->
-                            FleetDashboard.needsHeaderWhenSolo(section.subject, now)
+                            FleetDashboard.needsHeaderWhenSolo(
+                                section.subject,
+                                flown = section.subject.key?.let { it in flown } == true,
+                                nowMs = now,
+                            )
                         },
                         deviceContent = deviceContent,
                         knownDevices = fleet.knownDevices,
@@ -196,7 +247,7 @@ private fun rememberNowMs(periodMs: Long = 1_000): Long {
 private fun freshnessColor(freshness: RocketFreshness): Color {
     val tr = TrTheme.colors
     return when (freshness) {
-        RocketFreshness.Live -> tr.statusOk
+        RocketFreshness.Live, is RocketFreshness.Paced -> tr.statusOk
         is RocketFreshness.Stale -> tr.statusWarn
         is RocketFreshness.Lost -> tr.statusIdle
     }
@@ -251,6 +302,7 @@ private fun PairSwitcher(
  * is filled while its rocket is on the dashboard; a tap shows or hides it (a
  * pure view filter).  The long-press menu carries the radio action (point the
  * base station at this rocket) and link management (disconnect a direct link).
+ * The bar ends with Add ([AddChip]).
  */
 @Composable
 private fun UnitsBar(
@@ -260,6 +312,8 @@ private fun UnitsBar(
     hidden: Set<com.tinkerbug.tinkerrocket.session.RocketKey>,
     fleet: FleetManager<DeviceSession>,
     voiceKey: com.tinkerbug.tinkerrocket.session.RocketKey?,
+    canAdd: Boolean,
+    onAdd: () -> Unit,
 ) {
     val now = rememberNowMs()
     Row(
@@ -287,6 +341,30 @@ private fun UnitsBar(
                 )
             }
         }
+        AddChip(enabled = canAdd, onClick = onAdd)
+    }
+}
+
+/**
+ * The bar's last chip (iOS `UnitsBarView`'s Add): scan, and connect another
+ * board while this one stays connected. Greyed out while Bluetooth cannot
+ * scan; the reason is on the scanner screen (#1413).
+ */
+@Composable
+internal fun AddChip(enabled: Boolean, onClick: () -> Unit) {
+    val tr = TrTheme.colors
+    val fg = if (enabled) tr.scan else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(tr.cardSecondary)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+        Text("Add", color = fg, style = MaterialTheme.typography.labelLarge)
     }
 }
 
@@ -444,6 +522,12 @@ private fun DeviceSection(
             collapsible = collapsible,
             collapsed = isCollapsed,
             onToggle = { collapsed = !collapsed },
+            // A direct link's board and firmware are on its own cards.
+            identityLine = if (section is DashboardSection.FocusedRelay) {
+                registryIdentityLine(section.subject, knownDevices, now)
+            } else {
+                null
+            },
             speaks = speaks,
         )
     }
@@ -471,6 +555,8 @@ private fun RocketSectionHeader(
     collapsed: Boolean,
     onToggle: () -> Unit,
     onFollow: (() -> Unit)? = null,
+    /** Board + firmware from the registry (relayed rockets, #1676 item 5). */
+    identityLine: String? = null,
     /** The voice callouts follow this rocket. */
     speaks: Boolean = false,
 ) {
@@ -505,6 +591,13 @@ private fun RocketSectionHeader(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            identityLine?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             FleetDashboard.duplicateIdWarning(subject, nowMs)?.let { warning ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -570,6 +663,37 @@ private fun RegistryCalibrationLine(
     }
 }
 
+/**
+ * #1676 item 5: a relayed rocket's board and firmware, from what it said over
+ * Bluetooth last time (the LoRa link carries neither), marked as such.
+ */
+@Composable
+private fun registryIdentityLine(
+    subject: RocketSubject,
+    knownDevices: KnownDeviceStore,
+    nowMs: Long,
+): String? {
+    val records by knownDevices.devices.collectAsState()
+    return FirmwareStamp.record(subject, records)?.let { FirmwareStamp.identityLine(it, nowMs) }
+}
+
+/**
+ * The dashboard's units are on different commits (iOS `FirmwareMismatchRow`):
+ * one orange line under the base-station strip.
+ */
+@Composable
+private fun FirmwareMismatchRow(text: String) {
+    val warn = TrTheme.colors.statusWarn
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(Icons.Filled.Warning, null, tint = warn, modifier = Modifier.size(14.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = warn)
+    }
+}
+
 /** One line while a section is collapsed: state · altitude · rate · battery. */
 @Composable
 private fun CollapsedRocketSummary(telemetry: TelemetryData, modifier: Modifier = Modifier) {
@@ -627,6 +751,7 @@ private fun RelayRocketSection(
         collapsed = isCollapsed,
         onToggle = { collapsed = !collapsed },
         onFollow = followTarget?.let { bs -> { bs.session.setFocusRocket(section.remote.rocketId) } },
+        identityLine = registryIdentityLine(subject, fleet.knownDevices, now),
         speaks = speaks,
     )
     if (isCollapsed) {
@@ -640,17 +765,25 @@ private fun RelayRocketSection(
         Text(
             line,
             style = MaterialTheme.typography.labelMedium,
-            color = TrTheme.colors.statusWarn,
+            // Paced is not a warning: the rocket sends as often as its region
+            // allows on the ground.
+            color = if (freshness is RocketFreshness.Paced) MaterialTheme.colorScheme.onSurfaceVariant
+            else TrTheme.colors.statusWarn,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 
     // The relayed frame's own status, worsened by the app's clock: a rocket
-    // gone quiet keeps its last frame, which still says LIVE.
-    val dataStatus = if (freshness == RocketFreshness.Live) telemetry.dataStatus
-    else TelemetryData.DataStatus.STALE
+    // gone quiet keeps its last frame, which still says LIVE.  A paced rocket
+    // between its frames on the ground draws as live (its last frame may be
+    // the base station's STALE re-push of it).
+    val dataStatus = when (freshness) {
+        RocketFreshness.Live -> telemetry.dataStatus
+        is RocketFreshness.Paced -> TelemetryData.DataStatus.LIVE
+        else -> TelemetryData.DataStatus.STALE
+    }
     val ageMs = when (freshness) {
-        RocketFreshness.Live -> 0L
+        RocketFreshness.Live, is RocketFreshness.Paced -> 0L
         is RocketFreshness.Stale -> freshness.ageMs
         // A relayed rocket always has a last-heard time: its first frame sets it.
         is RocketFreshness.Lost -> freshness.lastSeenMs?.let { now - it } ?: 0L

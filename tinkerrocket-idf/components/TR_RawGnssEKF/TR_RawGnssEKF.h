@@ -615,6 +615,10 @@ public:
     // Let the velocity go: each axis's variance at least sigma^2 (m/s), its
     // cross-covariances dropped, its value kept.
     void releaseVelocity(T sigma);
+    // Let the horizontal go: north's and east's velocity variance at least
+    // sigma_v^2 (m/s) and their position's at least sigma_p^2 (m), their
+    // cross-covariances dropped, their values kept; the vertical's as it was.
+    void releaseHorizontal(T sigma_v, T sigma_p);
     // Forget which satellites were refused (reject_persist's count): ones
     // refused under a wrong heading come back on their own merits.
     void clearRejects();
@@ -779,12 +783,20 @@ public:
     // step otherwise
     T rollRate() const { return rt_on_ ? -wb_[0] : rt_rate_; }
     T rollRateSigma() const { return std::sqrt(P_[kGyroBias][kGyroBias]); }
+    // The roll's variance about the nose, rad^2 (the attitude's error state
+    // is in half-angle units)
+    T rollVar() const { return T(4) * P_[kAtt][kAtt]; }
     // The body's rate the last step turned the attitude by (rad/s): the
     // gyro's less its bias, the roll's estimate, 0 on a held or lost axis
     const T* bodyRate() const { return w_last_; }
     // The body's turns about the nose since the filter started, unwrapped
     // (rad): each step's roll, and each correction's
     double rollAngle() const { return rt_roll_; }
+    // Its steps' turns alone, unwrapped (rad): no correction's. The roll at
+    // an earlier time t0 as the filter now has it is rollAngle() less the
+    // turns since (rollTurned() now less at t0): a correction moves the
+    // whole roll, the turns since are the rate's
+    double rollTurned() const { return rt_turned_; }
     // The gyro bias as the IMU has it: the one kept aside while the mode runs
     void gyroBiasImu(T out[3]) const
     {
@@ -804,10 +816,14 @@ public:
     //   the nose -- which the roll does not turn -- is more than along_tol
     //   (uT) off the model's (-3: a hard iron, a current, a nose not where
     //   the filter has it).
-    int updateRollMag(const T b_ned[3], const T m[3], T age_s, T R, T gate, T min_cross, T along_tol, T* nis);
+    int updateRollMag(const T b_ned[3], const T m[3], T age_s, T R, T gate, T min_cross, T along_tol, T* nis,
+                      T* y_out = nullptr);
     //   updateRollRate: the roll rate (rad/s) now, R its variance
     int updateRollRate(T rate, T R, T gate, T* nis);
     //   updateRollAngle: the roll (rollAngle's, rad) age_s ago, R its variance
+    // updateRollMag's y_out, when given: its innovation before the update,
+    // rad, the field's angle measured less predicted (a roll error turns it
+    // the other way)
     int updateRollAngle(double roll_then, T age_s, T R, T gate, T* nis);
     // A measurement the gate keeps refusing (a spin-up the walk could not
     // follow, the roll lost): the roll's variance (half-angle, rad^2) and the
@@ -1176,6 +1192,7 @@ private:
     T      rt_rate_ = 0;         // rollRate outside the mode
     T      w_last_[3] = {};      // bodyRate
     double rt_roll_ = 0.0;       // rollAngle
+    double rt_turned_ = 0.0;     // rollTurned
     void   rollStep(T dt);       // propagate's part while the mode runs
     int    rollUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T* nis);
     T      q_cv_ = 0;            // imu_free_acc_psd

@@ -230,6 +230,27 @@ public data class RocketConfig(
      * `false` positively means the radio is on the air.
      */
     val loraTxDisabled: Boolean? = null,        // "ltxd"
+    /**
+     * Transmit slots, base station only: true = the base station places each
+     * rocket's frames in its own slot. null = the firmware predates the
+     * setting, and must not be sent the command (#1676).
+     */
+    val loraTxSlots: Boolean? = null,           // "lts"
+    /**
+     * LoRa band by region (lora-region-ble-protocol.md). Every field is null
+     * on firmware from before regions, which is not the same as "no region".
+     * iOS twin: the `loraRegion*` fields of `RocketConfig` in BLETypes.swift.
+     */
+    val loraRegion: Int? = null,                // "lrg": region in force; 0 = none (transmitter off)
+    val loraRegionSource: Int? = null,          // "lrs": 0 none, 1 saved, 2 phone, 3 fix/rocket, 4 override
+    val loraRegionOverride: Int? = null,        // "lro": 0 = Automatic
+    val loraRegionFix: Int? = null,             // "lrf", rocket: latest good fix (0 not in table, 255 border)
+    val loraPowerLimitDbm: Int? = null,         // "lrl": conducted dBm for the link mode in use
+    val loraPowerAboveLimit: Boolean? = null,   // "lra": set power above "lrl"
+    val loraDutyPermille: Int? = null,          // "lrd": airtime limit, permille of each hour
+    val loraAirtimeUsedMs: Int? = null,         // "lru": airtime used in the last hour, ms
+    val loraRocketRegion: Int? = null,          // "lrr", base station: what the latest rocket heard reports
+    val loraPadFullRate: Boolean? = null,       // "lrp", rocket: pad rate override (cmd 87); true = Full rate
     val pyro1Enabled: Boolean = false,          // "p1e" (config_pyro only)
     val pyro1TriggerMode: Int = 0,              // u8, "p1m"
     val pyro1TriggerValue: Float = 1.0f,        // "p1v"
@@ -475,6 +496,17 @@ public data class ConfigMessage(
     val lhd: Boolean? = null,
     val lhdw: Long? = null,
     val ltxd: Boolean? = null,
+    val lts: Boolean? = null,
+    val lrg: Long? = null,
+    val lrs: Long? = null,
+    val lro: Long? = null,
+    val lrf: Long? = null,
+    val lrl: Long? = null,
+    val lra: Boolean? = null,
+    val lrd: Long? = null,
+    val lru: Long? = null,
+    val lrr: Long? = null,
+    val lrp: Boolean? = null,
 ) {
     /**
      * Port of the iOS `"type":"config"` handler (BLEDevice.parseTelemetryData):
@@ -547,6 +579,7 @@ public data class ConfigMessage(
             loraHopDisabled = lhd,                   // #106 (null if device doesn't report it)
             loraHopDwell = lhdw?.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt(),
             loraTxDisabled = ltxd,                   // null if firmware predates "LoRa off"
+            loraTxSlots = lts,                       // null if firmware predates transmit slots
             // A config message does NOT carry pyro fields — preserve them.
             pyro1Enabled = previous?.pyro1Enabled ?: d.pyro1Enabled,
             pyro1TriggerMode = previous?.pyro1TriggerMode ?: d.pyro1TriggerMode,
@@ -594,7 +627,15 @@ public data class ConfigMessage(
             guidanceExtras = previous?.guidanceExtras,
             guidanceTilt = previous?.guidanceTilt,
             rollWaypoints = previous?.rollWaypoints,
-        )
+        ).let { cfg ->
+            // LoRa region. A base station sends its keys in this frame; a
+            // rocket sends them in its own "config_region" frame right after
+            // it (with them, a Mantis board's config frame would pass the BLE
+            // notify limit). So a config frame without them keeps the region
+            // the last config_region gave, as the pyro fields are kept.
+            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp)
+            if (region.carriesAny) region.applyTo(cfg) else ConfigRegionMessage.carry(previous, cfg)
+        }
     }
 
     private fun RocketConfig?.cameraIsSourced(): Boolean =
@@ -641,6 +682,17 @@ public data class ConfigMessage(
             lhd = JsonBridging.nsBool(json, "lhd"),
             lhdw = JsonBridging.nsInt(json, "lhdw"),
             ltxd = JsonBridging.nsBool(json, "ltxd"),
+            lts = JsonBridging.nsBool(json, "lts"),
+            lrg = JsonBridging.nsInt(json, "lrg"),
+            lrs = JsonBridging.nsInt(json, "lrs"),
+            lro = JsonBridging.nsInt(json, "lro"),
+            lrf = JsonBridging.nsInt(json, "lrf"),
+            lrl = JsonBridging.nsInt(json, "lrl"),
+            lra = JsonBridging.nsBool(json, "lra"),
+            lrd = JsonBridging.nsInt(json, "lrd"),
+            lru = JsonBridging.nsInt(json, "lru"),
+            lrr = JsonBridging.nsInt(json, "lrr"),
+            lrp = JsonBridging.nsBool(json, "lrp"),
         )
     }
 }
@@ -747,6 +799,77 @@ public data class ConfigPyroMessage(
             fnv = JsonBridging.nsBool(json, "fnv"),
             camt = JsonBridging.nsInt(json, "camt"),
             camsrc = JsonBridging.nsString(json, "camsrc"),
+        )
+    }
+}
+
+/**
+ * The LoRa region keys (lora-region-ble-protocol.md): a rocket's own
+ * `"type":"config_region"` readback, sent right after `"config"`, and the same
+ * keys inside a base station's `"config"`. [applyTo] replaces every region
+ * field with what this frame says (an absent key reads as not reported: "lrf"
+ * is absent until a good fix, "lrl" with no region) and edits nothing else. A
+ * value out of range reads as not reported rather than as some region. iOS
+ * `BLEDevice.decodeLoraRegion`.
+ */
+public data class ConfigRegionMessage(
+    val lrg: Long? = null,
+    val lrs: Long? = null,
+    val lro: Long? = null,
+    val lrf: Long? = null,
+    val lrl: Long? = null,
+    val lra: Boolean? = null,
+    val lrd: Long? = null,
+    val lru: Long? = null,
+    val lrr: Long? = null,
+    val lrp: Boolean? = null,
+) {
+    /** Whether the frame carries any region key at all. */
+    public val carriesAny: Boolean
+        get() = lrg != null || lrs != null || lro != null || lrf != null || lrl != null ||
+            lra != null || lrd != null || lru != null || lrr != null || lrp != null
+
+    public fun applyTo(previous: RocketConfig?): RocketConfig = (previous ?: RocketConfig()).copy(
+        loraRegion = lrg.regionCode(),
+        loraRegionSource = lrs?.takeIf { it in 0L..4L }?.toInt(),
+        loraRegionOverride = lro.regionCode(),
+        loraRegionFix = lrf.regionCode(),
+        loraPowerLimitDbm = lrl?.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt(),
+        loraPowerAboveLimit = lra,
+        loraDutyPermille = lrd?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
+        loraAirtimeUsedMs = lru?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
+        loraRocketRegion = lrr.regionCode(),
+        loraPadFullRate = lrp,
+    )
+
+    private fun Long?.regionCode(): Int? = this?.takeIf { it in 0L..255L }?.toInt()
+
+    public companion object {
+        public fun parse(json: JsonObject): ConfigRegionMessage = ConfigRegionMessage(
+            lrg = JsonBridging.nsInt(json, "lrg"),
+            lrs = JsonBridging.nsInt(json, "lrs"),
+            lro = JsonBridging.nsInt(json, "lro"),
+            lrf = JsonBridging.nsInt(json, "lrf"),
+            lrl = JsonBridging.nsInt(json, "lrl"),
+            lra = JsonBridging.nsBool(json, "lra"),
+            lrd = JsonBridging.nsInt(json, "lrd"),
+            lru = JsonBridging.nsInt(json, "lru"),
+            lrr = JsonBridging.nsInt(json, "lrr"),
+            lrp = JsonBridging.nsBool(json, "lrp"),
+        )
+
+        /** [into] with [from]'s region fields (none when [from] is null). */
+        public fun carry(from: RocketConfig?, into: RocketConfig): RocketConfig = into.copy(
+            loraRegion = from?.loraRegion,
+            loraRegionSource = from?.loraRegionSource,
+            loraRegionOverride = from?.loraRegionOverride,
+            loraRegionFix = from?.loraRegionFix,
+            loraPowerLimitDbm = from?.loraPowerLimitDbm,
+            loraPowerAboveLimit = from?.loraPowerAboveLimit,
+            loraDutyPermille = from?.loraDutyPermille,
+            loraAirtimeUsedMs = from?.loraAirtimeUsedMs,
+            loraRocketRegion = from?.loraRocketRegion,
+            loraPadFullRate = from?.loraPadFullRate,
         )
     }
 }

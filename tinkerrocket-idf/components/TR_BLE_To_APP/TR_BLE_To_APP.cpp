@@ -2123,6 +2123,7 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // Absent on a manual code and off the pad, so in flight, the
     // peak-payload case, it costs nothing.
     if (data.mount != 0) { addUint("mo", data.mount); }
+    if (data.lora_region != 0) { addUint("lrg", data.lora_region); }
 
     // GPS — 5 decimals = ~1.1 m precision, plenty for tracking and saves
     // ~4 B/frame vs 7 decimals.  iOS decodes as Double regardless.
@@ -2224,6 +2225,10 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // The gnss-sdr-dev board's IMU aiding (a SensorHealthState): absent with
     // no board, so every other build pays nothing. The apps' "GNSS IMU" dot.
     if (data.gnss_imu != 0) { addUint("gi", data.gnss_imu); }
+    // And why it is amber or red (FC_STATUS v4's FCS_GNSS_IMU_WHY_*): the
+    // apps' line under the dots. Absent while green, and from older firmware,
+    // where the apps show the colour's own line.
+    if (data.gnss_imu >= 2 && data.gnss_imu_why != 0) { addUint("gw", data.gnss_imu_why); }
 
     // #1553: the pyro fault-current trip, same shape — absent until there is
     // something to say. A channel that did nothing in a flight has no other
@@ -2313,7 +2318,9 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     if (data.source_rocket_id > 0 && data.source_unit_name && data.source_unit_name[0]) {
         addString("run", data.source_unit_name);
     }
-    addString("af", data.active_file);
+    // No log file open: no "af" at all (both apps read it absent as ""). Its 8 B
+    // keep a V10's READY frame with "gw" whole, if only just (test_telemetry_json_packer).
+    if (data.active_file && data.active_file[0]) { addString("af", data.active_file); }
 
     // #282: if any field was dropped to stay under the MTU window, "tr":1 tells
     // the app, so the partial frame isn't a silent blackout. Its bytes are held

@@ -49,6 +49,7 @@ class DeviceSessionTest {
         fixLookup: ((RocketKey) -> LastValidRocketFix?)? = null,
         knownDevices: KnownDeviceStore? = null,
         ionosphere: IonosphereSource? = null,
+        isFlown: ((RocketKey) -> Boolean)? = null,
         configure: FakeFirmware.() -> Unit = {},
     ): Harness {
         val fw = FakeFirmware(backgroundScope).apply(configure)
@@ -64,6 +65,7 @@ class DeviceSessionTest {
             onRocketFix = onRocketFix,
             fixLookup = fixLookup,
             ionosphere = ionosphere,
+            isFlown = isFlown,
         )
         focusSeed?.let { session.seedFocusRocket(it) }
         session.start()
@@ -816,6 +818,126 @@ class DeviceSessionTest {
         assertEquals(3, h.session.focusRocketId.value)
     }
 
+    /** The fleet's flown latch as the app wires it: every frame through [FleetManager.countsAsFlown]. */
+    private class FlownLatch {
+        val flown = mutableSetOf<RocketKey>()
+        fun note(t: TelemetryData, key: RocketKey): LastValidRocketFix? {
+            if (FleetManager.countsAsFlown(t)) flown += key
+            return null
+        }
+    }
+
+    @Test
+    fun focusPin_staysOnARocketThatHasFlown_whenItGoesQuiet() = runTest {
+        // #1676 (iOS testHeal_leavesAPinnedRocketThatHasFlownAlone).
+        val latch = FlownLatch()
+        val h = startedSession(
+            type = BleDeviceType.BASE_STATION,
+            onRocketFix = latch::note,
+            isFlown = { it in latch.flown },
+        ) { configIdentityJson = null }
+        runCurrent()
+        h.fw.emitTelemetryJson("""{"st":"INFLIGHT","fs":1,"rid":1,"run":"Booster"}""")   // auto-latch 1
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 2)
+        runCurrent()
+        assertEquals(1, h.session.focusRocketId.value)
+        assertEquals(setOf(RocketKey(0, 1)), latch.flown, "the pad rocket has not flown")
+
+        // Rocket 1 lands out of range; rocket 2 is relayed from the pad every
+        // 5 s for a minute: well past the grace window and the 15 s staleness
+        // that heal a rocket that never flew.
+        repeat(12) {
+            advanceTimeBy(5_000)
+            h.fw.emitTelemetry(state = "READY", sourceRocketId = 2)
+            runCurrent()
+        }
+        assertEquals(1, h.session.focusRocketId.value, "the rocket being recovered keeps the screen")
+        assertEquals("INFLIGHT", h.session.telemetry.value.state, "the pad rocket's frames do not take over the mirror")
+        assertEquals(listOf(1), h.fw.focusPins, "no heal → no second cmd 45")
+
+        // Follow still moves it on purpose.
+        h.session.setFocusRocket(2)
+        runCurrent()
+        assertEquals(2, h.session.focusRocketId.value)
+    }
+
+    // ── Transmit slots (#1676 item 7, base station cmd 82) ──────────────
+
+    private val bsIdentity =
+        """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
+
+    @Test
+    fun txSlots_goToABaseStationThatReportsLts_andItsReadbackConfirms() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+            txSlots = true
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots, "hydrated from lts")
+
+        assertTrue(h.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertContentEquals(byteArrayOf(82, 0), h.fw.commandFrames.last { it[0].toInt() == 82 })
+        assertEquals(false, h.fw.txSlots, "the base station saved it")
+        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots, "and its readback says so")
+
+        assertTrue(h.session.sendLoraTxSlots(true))
+        runCurrent()
+        assertContentEquals(byteArrayOf(82, 1), h.fw.commandFrames.last { it[0].toInt() == 82 })
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots)
+    }
+
+    @Test
+    fun txSlots_readbackKeepsTheFixedChannelTheBaseStationSaved() = runTest {
+        // Slots show only on a fixed channel. The base station saves the link
+        // mode, so cmd 82's readback must not put the picker back to hopping
+        // (and hide the switch the operator just tapped).
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+            txSlots = true
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        // A link-mode change needs a rocket in range (LoraAutoApply).
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertEquals(false, h.session.rocketConfig.value?.loraHopDisabled, "the fake starts hopping")
+
+        assertTrue(h.session.sendLoraHopDisabled(true))
+        runCurrent()
+        assertTrue(h.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots)
+        assertEquals(true, h.session.rocketConfig.value?.loraHopDisabled, "still a fixed channel")
+    }
+
+    @Test
+    fun txSlots_neverSentToFirmwareThatPredatesThem_norToARocket() = runTest {
+        // A base station whose readback has no "lts".
+        val old = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = bsIdentity
+            configPyroJson = null
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertNotNull(old.session.rocketConfig.value)
+        assertNull(old.session.rocketConfig.value?.loraTxSlots)
+        assertFalse(old.session.sendLoraTxSlots(false))
+        runCurrent()
+        assertTrue(old.fw.commandFrames.none { it[0].toInt() == 82 })
+
+        // A rocket link: slots are the base station's to run.
+        val rocket = startedSession { txSlots = true }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertFalse(rocket.session.sendLoraTxSlots(true))
+        runCurrent()
+        assertTrue(rocket.fw.commandFrames.none { it[0].toInt() == 82 })
+    }
+
     // ── Identity readback hand-off (#1041) ───────────────────────────────
 
     @Test
@@ -846,6 +968,31 @@ class DeviceSessionTest {
         advanceTimeBy(1000)
         runCurrent()
         assertEquals("Nova", assertNotNull(store.device("u-2")).name)
+    }
+
+    @Test
+    fun fcIdentity_thatBeatsTheConfigIdentity_landsOnceTheBoardIsNamed() = runTest {
+        // #1676 item 5: the OC's fc_identity can arrive before the readback
+        // that says which registry record it belongs to.
+        val store = KnownDeviceStore(InMemoryKnownStorage(), nowEpochMillis = { 0L })
+        val h = startedSession(knownDevices = store) {
+            configIdentityJson = null
+            fcIdentityJson = """{"type":"fc_identity","fc_fw":"ab12cd34-v9+20261001-0900","fc_board":"V9","oc_board":"V10"}"""
+        }
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals("ab12cd34-v9+20261001-0900", h.session.identity.value.fcFirmwareVersion)
+        assertTrue(store.devices.value.isEmpty(), "no unit ID yet, so no record to write")
+
+        h.fw.emitTelemetryJson(
+            """{"type":"config_identity","uid":"u-3","un":"Dart","nid":7,"rid":3,"dt":"R","fw":"ee4fe786-v10+20261019-1830"}""",
+        )
+        runCurrent()
+        val rec = assertNotNull(store.device("u-3"))
+        assertEquals("ee4fe786-v10+20261019-1830", rec.ocFirmware)
+        assertEquals("ab12cd34-v9+20261001-0900", rec.fcFirmware)
+        assertEquals("V9", rec.fcBoard)
+        assertEquals("V10", rec.ocBoard)
     }
 
     // ── Connection lifecycle (#1053 #1066) ───────────────────────────────

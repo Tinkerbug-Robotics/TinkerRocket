@@ -107,6 +107,18 @@ class AppContainer(app: Application) {
      */
     val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope)
 
+    /**
+     * Saved landings: the last three flights' landing information, on disk,
+     * for a flyer whose app closed before they reached the rocket (iOS:
+     * BLEFleet.landingLog).  Fed every rocket frame of the REAL fleet (the
+     * session factory's fix hook below; the demo fleet never reaches it) and
+     * the predictor's output (init).  Internal storage, like the profiles.
+     */
+    val landingLog = com.tinkerbug.tinkerrocket.session.LandingLog(
+        File(app.filesDir, "saved_landings.json"),
+        fleetScope,
+    )
+
     /** GitHub-releases update check (plan §1); throttled + failure-silent. */
     val updateChecker = UpdateChecker(app)
 
@@ -289,9 +301,13 @@ class AppContainer(app: Application) {
                     onAutoFocus = { rid -> fleetRef.noteAutoFocus(deviceId, rid) },
                     onUserFocus = { rid -> fleetRef.recordFocus(deviceId, rid) },   // #1040
                     onIdentity = { msg, pusher -> fleetRef.onIdentityReadback(deviceId, msg, pusher) },   // #1041
-                    onRocketFix = fleetRef::recordRocketFix,
+                    onRocketFix = { t, key ->
+                        landingLog.noteFrame(t, key)
+                        fleetRef.noteRocketFrame(t, key)   // #1676 flown latch + #140 fix
+                    },
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },
+                    isFlown = fleetRef::isFlown,   // #1676: the heal spares a flown rocket
                     ionosphere = ionosphere,   // command 84 on each rocket link
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }
@@ -346,6 +362,22 @@ class AppContainer(app: Application) {
             if (d !== voice) d.session.telemetryAnnouncer = null
         }
         voice?.session?.telemetryAnnouncer = announcer
+    }
+
+    init {
+        // Saved landings: the predictor's casts, keyed by the rocket the frame
+        // names, and display names from the roster (both on the fleet thread).
+        landingPredictor.onPrediction = { p, frame, session ->
+            if (session != null) {
+                com.tinkerbug.tinkerrocket.session.LandingLog.keyFor(session, frame)
+                    ?.let { landingLog.notePrediction(p, frame, it) }
+            }
+        }
+        landingLog.nameFor = { key ->
+            com.tinkerbug.tinkerrocket.session.RocketRoster.build(fleet.devices.value.values)
+                .firstOrNull { s -> s.key?.let { com.tinkerbug.tinkerrocket.session.LandingLog.sameRocket(it, key) } == true }
+                ?.name
+        }
     }
 
     init {

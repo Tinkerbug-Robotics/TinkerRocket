@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.FireBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Phase
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Verdict
+import com.tinkerbug.tinkerrocket.session.PyroTestFire.Video
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -288,6 +289,187 @@ class PyroTestFireTest {
         assertNull(PyroTestFire.fireBlockOf(true, true, false, false), "a relay has no rail bit")
         assertEquals(FireBlock.ID_SHARED, PyroTestFire.fireBlockOf(true, true, false, true))
         assertNull(PyroTestFire.fireBlockOf(true, false, true, false))
+    }
+
+    // ── The clip (#1673) ─────────────────────────────────────────────────
+
+    /** A camera that records when told to and ends a clip when the test says so. */
+    private class FakeRecorder(private val available: Boolean = true) : PyroTestRecorder {
+        var starts = 0
+        var stops = 0
+        val ends = mutableListOf<(RecordingEnd) -> Unit>()
+
+        override fun start(onEnd: (RecordingEnd) -> Unit): Boolean {
+            if (!available) return false
+            starts++
+            ends += onEnd
+            return true
+        }
+
+        override fun stop() {
+            stops++
+        }
+
+        /** End the clip started last. */
+        fun end(e: RecordingEnd) = ends.last()(e)
+    }
+
+    @Test
+    fun video_recordsFromTMinus5_toTheEndOfTheWindow_andReportsTheSave() = runTest {
+        val (session, fw) = directRocket()
+        val cam = FakeRecorder()
+        val test = PyroTestFire(session, 2, backgroundScope, cam)
+        test.open()
+        test.fire()
+        advanceTimeBy(4_500); runCurrent()
+        assertEquals(0, cam.starts, "no clip before T-5")
+        assertEquals(Video.NONE, test.state.value.video)
+        advanceTimeBy(600); runCurrent()
+        assertEquals(1, cam.starts, "the clip starts at T-5, with the logging")
+        assertEquals(Video.RECORDING, test.state.value.video)
+
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(listOf(listOf(36, 2)), fw.framesStartingWith(36))
+        assertEquals(0, cam.stops, "still recording through the post-fire window")
+
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(1, cam.stops, "stopped at T+5")
+        assertEquals(Phase.DONE, test.state.value.phase)
+        assertEquals(Video.SAVING, test.state.value.video)
+
+        cam.end(RecordingEnd.Saved("TinkerRocket_pyro_CH2.mp4"))
+        runCurrent()
+        assertEquals(Video.SAVED, test.state.value.video)
+        assertEquals("TinkerRocket_pyro_CH2.mp4", test.state.value.videoName)
+    }
+
+    @Test
+    fun noCamera_theTestRunsAndFiresWithoutVideo() = runTest {
+        for (cam in listOf(null, FakeRecorder(available = false))) {
+            val (session, fw) = directRocket()
+            val test = PyroTestFire(session, 1, backgroundScope, cam)
+            test.open()
+            test.fire()
+            advanceTimeBy(5_100); runCurrent()
+            assertEquals(Video.NOT_RECORDED, test.state.value.video)
+            advanceTimeBy(10_000); runCurrent()
+            assertEquals(listOf(listOf(36, 1)), fw.framesStartingWith(36), "fired with no camera")
+            assertEquals(Phase.DONE, test.state.value.phase)
+            assertEquals(Video.NOT_RECORDED, test.state.value.video)
+            assertEquals(0, cam?.stops ?: 0)
+        }
+    }
+
+    @Test
+    fun aClipLostBeforeTZero_endsTheRunWithNoFire_andStopsTheLogItStarted() = runTest {
+        val (session, fw) = directRocket()
+        val cam = FakeRecorder()
+        val test = PyroTestFire(session, 3, backgroundScope, cam)
+        test.open()
+        test.fire()
+        advanceTimeBy(6_100); runCurrent()
+        cam.end(RecordingEnd.Failed("Camera closed"))
+        runCurrent()
+
+        val s = test.state.value
+        assertEquals(Phase.DONE, s.phase)
+        assertEquals(false, s.fired)
+        assertEquals("Video recording failed — no fire command sent", s.error)
+        assertEquals(Video.FAILED, s.video)
+        assertEquals("Camera closed", s.videoError)
+        assertEquals(listOf(listOf(23, 1), listOf(23, 0)), fw.framesStartingWith(23))
+        advanceTimeBy(10_000); runCurrent()
+        assertTrue(fw.framesStartingWith(36).isEmpty(), "the countdown did not go on to T-0")
+    }
+
+    @Test
+    fun aClipLostAfterTheFire_letsTheWindowFinish_logStopAndReTestIncluded() = runTest {
+        val (bs, fw) = baseStation()
+        fw.relay(1)
+        runCurrent()
+        val cam = FakeRecorder()
+        val test = PyroTestFire(bs, 3, backgroundScope, cam)
+        test.open()
+        test.fire()
+        relaying(fw, 12_100, 1)
+        assertEquals(Phase.AFTER_FIRE, test.state.value.phase)
+        cam.end(RecordingEnd.Failed("Storage full"))
+        runCurrent()
+        assertEquals(Phase.AFTER_FIRE, test.state.value.phase, "the window keeps running")
+        assertEquals(Video.FAILED, test.state.value.video)
+
+        relaying(fw, 3_000, 1)
+        assertEquals(Phase.DONE, test.state.value.phase)
+        assertEquals(0, cam.stops, "nothing left to stop")
+        assertEquals(Video.FAILED, test.state.value.video, "the window's end does not hide the loss")
+        assertEquals(
+            listOf(listOf(50, 1, 23, 0), listOf(50, 1, 35, 3)),
+            fw.framesStartingWith(50).takeLast(2),
+            "the log stop and the stand-back re-test still go out",
+        )
+    }
+
+    @Test
+    fun safe_stopsTheClip_andItsSaveIsStillReported() = runTest {
+        val (session, fw) = directRocket()
+        val cam = FakeRecorder()
+        val test = PyroTestFire(session, 1, backgroundScope, cam)
+        test.open()
+        test.fire()
+        advanceTimeBy(7_100); runCurrent()
+        test.safe()
+        assertEquals(1, cam.stops)
+        assertEquals(Phase.IDLE, test.state.value.phase)
+        assertEquals(Video.SAVING, test.state.value.video)
+        cam.end(RecordingEnd.Saved("partial.mp4"))
+        runCurrent()
+        assertEquals(Video.SAVED, test.state.value.video, "SAFE keeps the part recorded, as on iOS")
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+    }
+
+    @Test
+    fun aClipFromAnEarlierRun_doesNotReportIntoTheNext() = runTest {
+        val (session, _) = directRocket()
+        val cam = FakeRecorder()
+        val test = PyroTestFire(session, 1, backgroundScope, cam)
+        test.open()
+        test.fire()
+        advanceTimeBy(6_100); runCurrent()
+        test.safe()
+        val firstEnd = cam.ends.last()
+        test.fire()
+        advanceTimeBy(5_100); runCurrent()
+        assertEquals(2, cam.starts)
+        assertEquals(Video.RECORDING, test.state.value.video)
+
+        firstEnd(RecordingEnd.Failed("late"))
+        runCurrent()
+        assertEquals(Phase.COUNTDOWN, test.state.value.phase, "the first run's loss does not end this one")
+        assertEquals(Video.RECORDING, test.state.value.video)
+    }
+
+    @Test
+    fun aT0Abort_andLeavingTheScreen_stopTheClip() = runTest {
+        val (bs, fw) = baseStation()
+        fw.relay(1)
+        runCurrent()
+        val cam = FakeRecorder()
+        val test = PyroTestFire(bs, 1, backgroundScope, cam)
+        test.open()
+        test.fire()
+        advanceTimeBy(10_100); runCurrent()   // the rocket stopped transmitting
+        assertEquals("Rocket LoRa link not ready — no fire command sent", test.state.value.error)
+        assertEquals(1, cam.stops, "the T-0 abort stops the clip")
+        assertEquals(Video.SAVING, test.state.value.video)
+
+        val (session, _) = directRocket()
+        val cam2 = FakeRecorder()
+        val test2 = PyroTestFire(session, 2, backgroundScope, cam2)
+        test2.open()
+        test2.fire()
+        advanceTimeBy(6_100); runCurrent()
+        test2.close()
+        assertEquals(1, cam2.stops, "closing the screen stops the clip")
     }
 
     private companion object {

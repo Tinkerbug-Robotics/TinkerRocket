@@ -116,7 +116,7 @@ try {
 }
 </script>"""
 
-    def entry(fid, rocket, when, notes):
+    def entry(fid, rocket, when, notes, video):
         return {
             "schema": 1, "id": fid, "rocket": rocket, "motor": "G74-6",
             "location": {"name": "Snow Ranch, CA", "source": "manual", "lat": 38.2501, "lon": -121.0102, "alt_m": 20},
@@ -124,19 +124,24 @@ try {
             "computer": {"board": "B2", "board_asserted": False, "firmware": "41b2ab92", "firmware_dirty": False},
             "results": {"apogee_m": 301.2, "max_speed_mps": 77.5, "max_accel_g": 14.2, "flight_time_s": 61.0,
                         "landing_distance_m": 140},
-            "outcome": "partial", "notes": notes,
+            "outcome": "partial", "notes": notes, "video": video,
             "files": {"report": "report.html", "data": ["flight_20261018_151200.bin"]},
             "source_file": "flight_20261018_151200.bin",
             "created": "2026-10-20T12:00:00Z", "updated": "2026-10-20T12:00:00Z",
         }
 
     uid = alice["id"]
-    for fid, rocket, when, public, notes in [
+    # Zebra's video link is real and must show as "Watch on youtube.com";
+    # Secret's is hostile and must show no link at all, even to its owner
+    # (cleanVideoUrl, in sane() and again in the page's videoLink()).
+    for fid, rocket, when, public, notes, video in [
         ("20261018-151200-zebra", "Zebra", "2026-10-18T15:12:00Z", True,
-         "Chute fouled <b>slightly</b>; <img src=x onerror=alert(1)> should show as text."),
-        ("20261019-101500-secret", "Secret", "2026-10-19T10:15:00Z", False, "private: must never show"),
+         "Chute fouled <b>slightly</b>; <img src=x onerror=alert(1)> should show as text.",
+         "https://www.youtube.com/watch?v=tinkerrocket"),
+        ("20261019-101500-secret", "Secret", "2026-10-19T10:15:00Z", False, "private: must never show",
+         "javascript:alert(document.domain)"),
     ]:
-        flights[(uid, fid)] = {"owner": uid, "id": fid, "entry": entry(fid, rocket, when, notes),
+        flights[(uid, fid)] = {"owner": uid, "id": fid, "entry": entry(fid, rocket, when, notes, video),
                                "is_public": public, "share_data": public, "flown_at": when,
                                "created_at": now(), "updated_at": now()}
         objects[f"{uid}/{fid}/report.html"] = {"data": report, "type": "text/html"}

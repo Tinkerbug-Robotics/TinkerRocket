@@ -223,6 +223,14 @@ dependencies {
     // (InvalidFragmentVersionForActivityResult).
     implementation("androidx.fragment:fragment:1.8.5")
 
+    // #1673: the pyro test fire's video (CameraX: preview, recording to
+    // MediaStore). Pinned per the dependency policy.
+    val cameraX = "1.5.3"
+    implementation("androidx.camera:camera-camera2:$cameraX")
+    implementation("androidx.camera:camera-lifecycle:$cameraX")
+    implementation("androidx.camera:camera-video:$cameraX")
+    implementation("androidx.camera:camera-view:$cameraX")
+
     // ---- #624: Compose UI tests on the JVM (see `testOptions` above) ----
     //
     // JUnit 4, not 5, and deliberately: the Compose test harness and

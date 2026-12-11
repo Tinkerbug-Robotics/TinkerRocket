@@ -2,14 +2,14 @@
 
    IndexedDB rather than localStorage because a saved flight is megabytes: the
    report alone is ~9 MB (most of it the vendored 3D globe), and the flight's
-   own files ride along so it can be published, or analysed again, later.
+   own files ride along so they can be shared, or analysed again, later.
 
    Two object stores. `flights` holds the entries — small, read whole to draw
    the log. `blobs` holds the files under "<id>/<name>" keys, read only when a
    flight is opened, so listing a hundred flights never touches a gigabyte.
 
-   Nothing here leaves the machine. Saving to an account (cloud.js) and
-   publishing to GitHub (github.js) read from this store and send from it.
+   Nothing here leaves the machine. Saving to an account (cloud.js) reads
+   from this store and sends from it.
    Signed in, it also holds flights fetched back from the account: the entry
    and report when opened, a log file only when something needs it. */
 

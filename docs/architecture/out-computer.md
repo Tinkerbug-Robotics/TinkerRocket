@@ -369,6 +369,25 @@ neither staged nor running (`sim_token_retire_policy.h`). An FC reset during a s
 for that `READY`; a bench build that restores the sim flies on with its token. A real
 flight's token is left as it was.
 
+**Every launch writes the flight token, not only one from `PRELAUNCH` (#1714).** W2, the
+write that sets the #1176 token `INFLIGHT`, used to run on the FC's `PRELAUNCH` ->
+`INFLIGHT` edge alone. The FC also launches from `READY` (#382: fewer than 4 satellites, or
+the OC not ready), from `INITIALIZATION` (a barometer dead at power-up) and from
+`MAG_CALIBRATION`. After those the token still read `ARMED` or none, so an OC reset that
+read as a power-on (the S3 reports a chip brownout as one) found nothing to restore, and
+the OC booted idle for the rest of the flight: no log, no telemetry, and on a board with an
+arm-consent pin no consent for an FC flying on under its own hold. The write sets the
+restore count to zero, so a restored flight, which also reaches `INFLIGHT` without
+`PRELAUNCH`, must not get it. Now `PRELAUNCH`, `READY` and `MAG_CALIBRATION` -> `INFLIGHT`
+always write, since a restored FC never reports those first. `INITIALIZATION` ->
+`INFLIGHT`, which is also how a restore looks (and the first `INFLIGHT` frame after the
+OC's own reset), writes only over a token that is not `INFLIGHT` already: the flush task
+reads it first (`token_launch_edge_policy.h`). On a boot the token itself powered it writes
+nothing, because the split-brain guard may have retired that token before a slow FC came
+back `INFLIGHT`, and a fresh one would refill the budget. A launch that skipped `PRELAUNCH` had no
+#1659 page turn, so its write can still pay a sector erase. An OC reset between the launch
+and the write, tens of milliseconds, still finds no `INFLIGHT` token.
+
 **A NAND that fails to mount at power-on is retried, on the ground only (#1228).**
 `initPeripherals()` brings the radio and the FC link up around a dead logger (#1132),
 so the storage row goes red instead of the whole downlink going dark — and the loop
@@ -420,6 +439,14 @@ flight is usually an SNR dip, and leaving the operating frequency mid-flight to 
 would be much worse. The transition rule itself is a pure function
 (`computeFreqLockForFlight`) shared with the base station so both ends follow identical,
 unit-tested rules.
+
+**A restore boot comes back on the session channel (#1147, #1718).** Every boot starts
+on the factory rendezvous preset, except a boot that resumes a flight: the #825 rail
+restore (an OC panic, watchdog or software reset with the FC rail on) or the #1176
+flight token. That boot resumes the channel the base station last set with cmd 10, kept
+in RTC memory (`lora_session_rtc`), because the lock re-latches on the first `INFLIGHT`
+frame and then refuses the cmd 10 that would move the rocket back. A normal boot wipes
+the record, so a restore only ever resumes a channel set since the last normal boot.
 
 ### BLE
 
@@ -489,9 +516,12 @@ parsed an `INFLIGHT` frame, and a charge the FC fires before then is spent into 
 stage. The LoRa modem's probe alone held `loop_oc` for up to 2.5 s of that. So on a restore
 boot `initPeripherals()` starts the I2S parser without the radio, and `loop_oc` brings the
 radio up once the FC has been heard (or after 3 s), servicing consent first
-(`restore_radio_defer_policy.h`). Consent still waits for the FC's own word. The boot log's
-"#1715: restore boot -- FC heard at N ms" line is where a bench restore reads the window
-that is left. Until that first frame, a restore boot also refuses the BLE power-off and the
+(`restore_radio_defer_policy.h`). A restore boot also skips setup's 500 ms boot delay and the
+32 kHz crystal retry, which can hold setup for up to 2 s on the warm reset where #541 saw the
+crystal fail. Only a cold boot enters light sleep, the one thing the crystal is for. Consent
+still waits for the FC's own word. The boot log's "#1715: restore boot -- FC heard at N ms"
+line is where a bench restore reads the window that is left: the chip's boot, the BLE start,
+and the NAND logger's bring-up ahead of the I2S parser. Until that first frame, a restore boot also refuses the BLE power-off and the
 self-OTA (#1723): the OC knows a flight may be in progress before it knows the phase.
 
 **A download with the rail off used to leave the link fast.** The slow-parameter

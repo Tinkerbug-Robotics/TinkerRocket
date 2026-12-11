@@ -11,6 +11,11 @@
     <!-- Direction/distance to rocket (dashboard arrow, map phone dot). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- #1673: the pyro test fire's video (CameraX, saved to Movies/TinkerRocket
+         through MediaStore, which needs no storage permission from API 29).
+         Not required: without a camera the test runs with no video. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:name=".app.TinkerRocketApp"

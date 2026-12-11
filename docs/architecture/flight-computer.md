@@ -111,7 +111,11 @@ measured: no Beetle V2 has been built.
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold
 interrupt, and times each sample from the burst's sample count (`imu_sample_clock.h`);
-elsewhere it reads one sample per data-ready edge. The magnetometer has its own task
+elsewhere it reads one sample per data-ready edge. A rate change (the step to 960 Hz at
+deployment under a dynamic setting, a new flight, a settings change) first publishes
+what the FIFO holds, at the old rate's timing, and only then reprograms the chip: the
+reprogramming empties the FIFO, which cost up to about 2 ms of samples at the deployment
+step (#1728). A sample produced during the rate writes is still lost. The magnetometer has its own task
 since #1485: its I2C read inside the IMU task was holding the IMU off for milliseconds
 at a time.
 
@@ -184,7 +188,8 @@ stateDiagram-v2
 `READY → PRELAUNCH` is the gate that says the vehicle is genuinely ready to fly: the
 Out Computer is answering, and GNSS has held a fix with at least four satellites for
 three seconds. Entering `PRELAUNCH` slows the barometric ground reference to a follower
-of the pad's pressure (see below) and runs a pyro continuity check.
+of the pad's pressure (see below) and reads pyro continuity once, on every board but V5 on
+top of the pad reader's once-a-second reads (see Pyro).
 
 The `READY → INFLIGHT` edge is the honest one. If launch is detected without those gates
 met — no GNSS lock, Out Computer not answering — the FC does not refuse to fly. It
@@ -391,7 +396,13 @@ These gates are worth knowing:
   corruption measured is vertical, and with the IMU alone the horizontal velocity drifted
   a median 14 m/s by admission. When the barometer cannot vouch — stale, outside
   25–125 kPa, or in the transonic lockout — the filter does not fuse it either, and GNSS
-  is judged against the filter's own IMU-carried altitude instead. A barometer that stays
+  is judged against the filter's own IMU-carried altitude instead. Where the raw-GNSS
+  filter navigates, its altitude is no check on the receiver it fuses, so GNSS is judged
+  against the IMU's own height (`InertialVertical`: the accelerometer rotated by the gyro
+  from the pad, with no GNSS, barometer or filter in it; #1707). With the barometer dead
+  and that height failed too, nothing is left to judge GNSS by, and it is admitted at
+  once, as above the barometer's 25 kPa floor: held out, it would leave the apogee vote
+  no voter. A barometer that stays
   flat after burnout while GNSS climbs is judged stuck (a sealed port): it stops being
   fused and GNSS is admitted at once. Once judged stuck it also has **no apogee vote** for
   the rest of the flight (#1764): its flat reading never passes, and with the IMU's voters
@@ -621,6 +632,28 @@ sensing, and an arm/fire pair. They are serviced only from the `INFLIGHT` state,
 The initialization sequence is deliberately hand-rolled — see Gotchas. This is the one
 part of the FC that can do something irreversible to a person standing nearby.
 
+### Pad continuity, once a second (#1716)
+
+`servicePadContinuity()` reads the four continuity pins once a second in `READY` and
+`PRELAUNCH` (`pad_cont_policy.h`). A reading replaces the reported one only after two reads
+in a row agree on it, so a change shows within 1 to 2 s and one spike on a pin cannot flip a
+channel. Before this, outside a fire the FC read the pins only at the `READY → PRELAUNCH`
+edge and on the app's Test Continuity, and reported that one reading for the whole pad wait:
+a lead pulled out on the rail kept showing continuity, and an e-match connected after the
+GNSS fix showed open until someone tapped Test Continuity. Both one-shot reads still land at
+once, and the reader carries on from what they found.
+
+- It runs at loop level, so it reads during ground and servo tests too.
+- It is a bare pin read with the arm down: on every board but V5 the divider runs from the
+  FC's own supply (#264). V5 reads continuity only with the arm up, so it keeps the
+  `PRELAUNCH` read and Test Continuity and has no reader.
+- It does not read after the post-flight lockout, or while the arm is up or a channel has
+  left Idle (a channel mid-pulse reads open either way). In flight the `ArmSettle` read
+  refreshes a channel as it fires.
+- Each time it starts it gives the four pads back to plain GPIO input, as Test Continuity
+  does before its read, and it logs each change (`[PYRO] Pad CONT chN: continuity -> open`).
+- On USB power alone every channel still reads as continuity: that comes from the hardware.
+
 ### Triggers that cannot fire (#1775)
 
 An enabled channel's trigger must pass one check (`PyroConfigGate.h`, shared with the
@@ -711,6 +744,26 @@ pack in flight). The accepted position is that this is documented and worked
 around procedurally. If the pull-up reference is ever revisited for another
 reason, moving it to V_CAP closes this for free.
 
+## Camera start
+
+A RunCam start runs from the main loop (`serviceCameraStart()`), never inline: power on,
+wait at least `RUNCAM_BOOT_MIN_MS` (2 s), then poll GET_DEVICE_INFO until the camera
+answers or `RUNCAM_BOOT_MAX_MS` (8 s) after power-on, and send START_RECORDING (twice more
+150 ms apart). The probe never waits on the camera: a request goes out on one pass and later
+passes read what has arrived with a zero timeout (`runcam_probe_policy.h`). On the pad a
+silent window power-cycles a dark or unmonitored camera (up to two retries, 3 s off each)
+before the blind START; a camera whose rail the Out Computer sees drawing running current
+records blind and keeps its power.
+
+**In flight (#1720)** the same probe runs: a camera that answers starts at once, and a silent
+one gets the blind START at its boot deadline. A silent window in flight never power-cycles,
+and a retry whose off-time ends in flight powers the camera back on and waits for its boot.
+Until #1720 a launch dropped the probe (#568, from when a probe could block the loop 60 ms)
+and sent START_RECORDING at once, 0 to 2 s into a boot that can take 8 s, and then ended the
+sequence. A camera started less than about 8 s before liftoff, or mid-retry, recorded nothing
+unless it was set to record on power-up. Worst case now: a launch at the start of a retry's
+off-time starts recording about 11 s after liftoff.
+
 ## Talking to the Out Computer
 
 Two links, opposite directions, different roles.
@@ -753,6 +806,22 @@ That poll is **skipped entirely during `INFLIGHT`**, with one exception: a simul
 flight keeps polling so a stop command can land mid-run. In a real flight, no app or
 ground command reaches the FC at all.
 
+**No poll starts while launch is being confirmed (#1730).** The poll and the command it
+carries run on the flight loop, ahead of launch detection in the same pass. A pass
+usually costs a few ms, but a config command whose cached bytes miss falls back to two
+I2C reads with 100 ms timeouts, and its handler then writes NVS: about 0.3 s at worst
+(from the code's timeouts; not measured). A pass like that at ignition delays the pass
+that confirms launch by as much, and past 133 ms at 3,840 Hz it overflows the IMU queue,
+which drops the oldest samples. So while a launch detector is part way through its run
+(`TR_KinematicChecks::launchCounting()`: the accel count above 2 g, or the baro-only
+climb count) the loop starts no poll (`oc_poll_hold.h`). On the 2026-05-17 boost that
+hold runs from ignition to the latch, under 250 ms. A hold that reaches 1 s with no
+launch polls again, so a counter that sticks never cuts the app off on the pad, and a
+held command costs nothing because the Out Computer repeats a command for a number of
+polls. A slow pass that started just before ignition is not helped. Any command pass
+that holds the loop more than 10 ms is logged on the console with its command, which is
+how the bench measures what a command pass really costs.
+
 ---
 
 ## Gotchas
@@ -781,6 +850,19 @@ second. In every pre-flight state `GroundRefFreeze` also holds it while the pres
 moves faster than handling can move it, so the boost never drags the reference up with
 it (#1108). Before `PRELAUNCH` the hold rolls the reference back to the pre-motion
 pressure; in `PRELAUNCH` the follower's value already is the pad's, and it keeps it.
+
+**A sensor that does not come up at boot is left out, not waited on.** Setup runs
+before the flight loop and before an in-flight reboot's restore, so a bring-up that waits
+forever costs the whole flight. `SensorCollector::begin()` bounds every one: the barometer
+for 5 s, the GNSS receiver at its deadline (#557), the magnetometer for about 2 s (#1773),
+and the IMU for about 2 s (#1713). On a flight in progress the magnetometer gets one try and
+the IMU 100 ms. A part that does not answer, or will not configure, is turned off, and the
+boot sets `FCB_DEG_SENSORS` with a log line that names it. With no IMU the flight loop still
+runs. Launch falls to the barometer-only detector, and apogee and the deployments to the
+barometer's and GNSS's paths. Staging and air starts lock out (attitude lost), the fins stay
+off, and no navigation filter runs, since each steps on IMU samples. The IMU's driver
+clears its enable flags in `begin()`, which turns the outputs off, so a retried bring-up
+turns them on again.
 
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC

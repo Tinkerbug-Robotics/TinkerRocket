@@ -209,11 +209,11 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadContextAnt` | 33 |
 | `HeadingFitData` | 32 |
 | `BaseStationStorageStatsData` | 26 |
+| `FcStatusData` | 24 |
 | `GnssCheckData` | 24 |
+| `LoRaSlowData` | 24 |
+| `LoRaSlowData` | 24 |
 | `PyroConfigData` | 24 |
-| `FcStatusData` | 23 |
-| `LoRaSlowData` | 23 |
-| `LoRaSlowData` | 23 |
 | `ISM6HG256Data` | 22 |
 | `ServoConfigData` | 22 |
 | `ServoConfigData` | 22 |
@@ -271,7 +271,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-65 commands.
+68 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -339,6 +339,9 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 81 |  | GNSS antenna offset: [known:1][x_mm:2][y_mm:2][z_mm:2], LE — the antenna's phase centre from the FC's IMU in… |
 | 83 |  | The gnss-sdr-dev board's IMU on its flight board: save, clear or restart its mounting, or ask for its report… |
 | 84 |  | The broadcast ionosphere on its own: [iono i8 x8][gps_day u16 LE], laid out as command 75 carries it. The app… |
+| 85 | `LORA_CMD_SET_REGION` | LoRa region override: [code], 0 = Automatic. Works with the FC rail off: it is NVS, and the radio takes it… |
+| 86 | `BLE_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
+| 87 | `LORA_CMD_SET_PAD_FULL_RATE` | Pad telemetry rate: [full], 1 = Full rate, 0 = Automatic |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no
@@ -347,7 +350,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Base Station
 
-22 commands.
+24 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -373,6 +376,8 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 50 | `BLE_BS_CMD_RELAY_TO_ROCKET` | Relay command to a specific rocket via LoRa uplink Payload: [target_rid:1][inner_cmd:1][inner_payload:0..33… |
 | 60 | `BLE_BS_CMD_FREQ_SCAN` | Frequency scan (base-station radio, pre-launch collision avoidance). Payload: [start_mhz f32][stop_mhz… |
 | 82 | `BLE_BS_CMD_SET_TX_SLOTS` | Three-rocket support: transmit slots on/off. Payload [on]: 1 = the base station runs slots (default), 0 = it… |
+| 85 | `BLE_BS_CMD_SET_LORA_REGION` | LoRa region override for this base station: [code], 0 = Automatic. The app sends the rocket the same byte… |
+| 86 | `BLE_BS_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
 
 ## Telemetry flags
 
@@ -435,11 +440,13 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_CMD_HOP_PAUSE` | `0x10` (16) | uplink cmd: park on lora_freq_mhz for N ms (#90) |
 | `LORA_CMD_RECONFIGURE` | `0x0A` (10) |  |
 | `LORA_CMD_SET_HOP_DISABLED` | `0x11` (17) | uplink cmd: 1 byte payload, 0=hopping enabled (default), 1=disabled (fixed-frequency mode for diagnostics,… |
+| `LORA_CMD_SET_PAD_FULL_RATE` | `0x57` (87) | uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic |
+| `LORA_CMD_SET_REGION` | `0x55` (85) | uplink + rocket BLE cmd: [code], 0 = Automatic |
 | `LORA_CMD_SET_TX_DISABLED` | `0x44` (68) | uplink + rocket BLE cmd: 1 byte payload, 1 = "LoRa off" (mute every transmit, keep listening), 0 =… |
 | `LORA_CMD_TX_SLOT_ADJUST` | `0x52` (82) | uplink: [ref_seq u16][delta_ms i16]; delta INT16_MIN = release |
 | `LORA_FRAME_FAST` | `0x00` (0) |  |
 | `LORA_FRAME_SLOW` | `0x01` (1) |  |
-| `LORA_HOP_DWELL_MAX` | `0x04` (4) | #133 slow-hop robustness cap |
+| `LORA_HOP_DEFAULT_VERSION` | `0x01` (1) |  |
 | `LORA_LAUNCH` | `0x01` (1) | bit 0 |
 | `LORA_LOGGING_BIT` | `0x80` (128) |  |
 | `LORA_MSG` | `0xF1` (241) |  |
@@ -448,8 +455,9 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_NOISE_THRESHOLD_DB` | `0x0F` (15) | skip if peak > median + this |
 | `LORA_NUM_SATS_MASK` | `0x3F` (63) |  |
 | `LORA_NVS_SCHEMA_VERSION` | `0x04` (4) |  |
-| `LORA_PROTO_VERSION` | `0x06` (6) |  |
+| `LORA_PROTO_VERSION` | `0x07` (7) |  |
 | `LORA_PROTO_VERSION_V5` | `0x05` (5) | still read: see v6 above |
+| `LORA_PROTO_VERSION_V6` | `0x06` (6) | still read: no region byte |
 | `LORA_SIM_BIT` | `0x40` (64) |  |
 | `LORA_SLOT_CYCLE` | `0x06` (6) |  |
 | `LORA_SLOW_MOUNT_SHIFT` | `0x02` (2) | LoRaSlowData.status bits 2-3 (#1755) |

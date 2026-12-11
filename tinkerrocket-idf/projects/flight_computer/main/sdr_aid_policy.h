@@ -58,6 +58,23 @@
 // start) sends not valid, stamped at the pass, so the board drops what it
 // holds at once rather than after its own 350 ms hold.
 //
+// The heading unset (FilterState::heading_unset, the raw filter's
+// RawGnssShadow::headingUnset: no magnetometer heading fused since it last
+// started, none handed over by its heading fit since): the attitude goes as
+// not valid, its rate still. The board checks a candidate's tilt and its
+// rates, neither of which sees a heading (receiver/core imu_att.h), and once
+// it takes one marks its heading known and aids all three axes on it -- and
+// keeps it, carried by its gyro, when the candidate's frames stop. A start's
+// heading is PAD_HEADING_DEG (0) plus drift, so with the magnetometer refused
+// on the pad the board would aid the boost on a heading 90-180 deg off: in
+// replays of the 11-21 boost, 4.3-6.1 g peak along the lines of sight against
+// 3.16 g with its vertical-only aiding. So it is withheld from the filter's
+// start, not from the launch, and the board flies its own levelling (the
+// vertical only) until its own heading fit finds the heading in the boost,
+// or this filter hands one over (then it goes again, and the board checks it
+// as any candidate). Not on the filter's own 1-sigma: in those replays it
+// read 12-17 deg while the heading was 90-180 deg off.
+//
 // When: the attitude every 100 ms (sdr_aid::AidSchedule with the attitude
 // alone: each due time steps by the period, one more than a period late
 // restarts from now); a rest as soon as its window closes, after any
@@ -345,6 +362,8 @@ struct FilterState
                                             // start's pad-relative origin)
     double  lat = 0.0;                      // rad (getPosEst)
     double  lon = 0.0;
+    bool    heading_unset = false;          // its heading a guess (RawNavAdapter::headingUnset): the attitude
+                                            // withheld, its rate still sent (see the top)
 };
 
 // An update's state from its IMU input (gyro deg/s) and the filter's gyro
@@ -382,12 +401,34 @@ public:
         return have_board_;
     }
 
-    // Each update's state, right after it.
-    void noteFilter(const FilterState& s)
+    // Whether an update began or ended the attitude's withholding (the
+    // caller logs each, loudly).
+    enum Withhold : uint8_t
     {
+        kWithholdSame = 0,   // as before
+        kWithholdBegan,      // the heading unset: no attitude from this update (the first one's included)
+        kWithholdEnded,      // the heading set again: the attitude goes from this update
+    };
+
+    // Each update's state, right after it.
+    Withhold noteFilter(const FilterState& s)
+    {
+        const bool was = have_filt_ && filt_.heading_unset;
         filt_ = s;
         have_filt_ = true;
+        if (s.heading_unset == was)
+            return kWithholdSame;
+        if (s.heading_unset)
+            withhold_starts_++;
+        return s.heading_unset ? kWithholdBegan : kWithholdEnded;
     }
+    // The attitude a pass at now_us would send is withheld for the heading
+    // (a fresh state with it unset: a stopped filter's is not valid anyway).
+    bool withholding(int64_t now_us) const
+    {
+        return have_filt_ && filt_.heading_unset && now_us - filt_.t_us <= kAttFreshUs;
+    }
+    uint32_t withholdStarts() const { return withhold_starts_; }
 
     // A window the detector says to send (a newer one replaces one not sent).
     void noteRest(const RestWindow& w)
@@ -413,6 +454,8 @@ public:
         stamp_us = filt_.t_us;
         a.rate_valid = std::isfinite(filt_.w[0]) && std::isfinite(filt_.w[1]) && std::isfinite(filt_.w[2]);
         imuOf(filt_.b2r, filt_.w, a.w);
+        if (filt_.heading_unset)
+            return a;   // the heading a guess: no attitude, its rate still (see the top)
         double lat = 0.0, lon = 0.0;
         if (have_board_)
         {
@@ -532,6 +575,7 @@ private:
     uint8_t     rest_seq_ = 0;
     uint8_t     last_sub_ = 0;        // the sub-type of the frame frame() last gave
     uint32_t    rests_dropped_ = 0;
+    uint32_t    withhold_starts_ = 0; // the attitude's withholdings begun (noteFilter)
 };
 
 }  // namespace sdr_aid_fc

@@ -41,6 +41,9 @@ public object TelemetryDispatch {
             // The ascent channels' other limits, in their own frame right
             // after config_pyro (which has no room for them).
             "config_pyro_lim" -> TelemetryCharMessage.ConfigPyroLim(ConfigPyroLimMessage.parse(json))
+            // A rocket's LoRa region keys, in their own frame right after
+            // config (with them, a Mantis config frame passes the notify limit).
+            "config_region" -> TelemetryCharMessage.ConfigRegion(ConfigRegionMessage.parse(json))
             // #915 config report — three frames the OC emits from the FC's own
             // state.  A frame that fails to parse yields a null payload, which
             // the session layer leaves as "not reported" rather than applying
@@ -102,6 +105,13 @@ public sealed interface TelemetryCharMessage {
      * fields).
      */
     public data class ConfigPyroLim(val msg: ConfigPyroLimMessage) : TelemetryCharMessage
+
+    /**
+     * `"type":"config_region"` readback — a rocket's LoRa region keys; fold
+     * with [ConfigRegionMessage.applyTo]`(currentConfig)` (edits only the
+     * region fields).
+     */
+    public data class ConfigRegion(val msg: ConfigRegionMessage) : TelemetryCharMessage
 
     /** `"type":"config_servo"` (#915); null payload = the frame was malformed. */
     public data class ConfigServo(val extras: RocketServoExtras?) : TelemetryCharMessage

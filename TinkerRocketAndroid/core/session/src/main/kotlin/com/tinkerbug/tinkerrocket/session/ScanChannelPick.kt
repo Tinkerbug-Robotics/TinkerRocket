@@ -66,8 +66,21 @@ public object ScanChannelPick {
         return lo..hi
     }
 
-    /** Whether a channel centred here keeps its whole bandwidth in the band. */
-    public fun fitsBand(freqMHz: Float, bwKHz: Float): Boolean {
+    /**
+     * Whether a channel centred here may be offered.
+     *
+     * With a LoRa region in force ([region], the base station's "lrg"), the
+     * region's own bands, bandwidth and channel grid decide
+     * ([LoraRegion.channelAllowed], the same rule the firmware runs). With no
+     * region (0: firmware from before regions, or a base station that has none
+     * yet) this keeps the 902–928 MHz rule it always had; a base station with
+     * no region does not transmit, so a move it cannot make anyway is the only
+     * thing that rule can offer.
+     */
+    public fun fitsBand(freqMHz: Float, bwKHz: Float, region: Int = 0): Boolean {
+        LoraRegion.profile(region)?.let {
+            return LoraRegion.channelAllowed(it, freqMHz.toDouble(), bwKHz.toDouble())
+        }
         val f = freqMHz.toDouble()
         val r = centerRange(bwKHz) ?: return false
         if (!f.isFinite()) return false
@@ -75,12 +88,20 @@ public object ScanChannelPick {
     }
 
     /** The scanned channels that may be picked, low to high. */
-    public fun choices(samples: List<FrequencyScanSample>, bwKHz: Float): List<FrequencyScanSample> =
-        samples.filter { fitsBand(it.freqMhz, bwKHz) }.sortedBy { it.freqMhz }
+    public fun choices(
+        samples: List<FrequencyScanSample>,
+        bwKHz: Float,
+        region: Int = 0,
+    ): List<FrequencyScanSample> =
+        samples.filter { fitsBand(it.freqMhz, bwKHz, region) }.sortedBy { it.freqMhz }
 
     /** The quietest channel on offer; on a tie, the lowest frequency. */
-    public fun recommended(samples: List<FrequencyScanSample>, bwKHz: Float): FrequencyScanSample? =
-        quietest(choices(samples, bwKHz))
+    public fun recommended(
+        samples: List<FrequencyScanSample>,
+        bwKHz: Float,
+        region: Int = 0,
+    ): FrequencyScanSample? =
+        quietest(choices(samples, bwKHz, region))
 
     /**
      * What the screen acts on: the user's pick while it is still on offer,
@@ -91,8 +112,9 @@ public object ScanChannelPick {
         pickMHz: Float?,
         samples: List<FrequencyScanSample>,
         bwKHz: Float,
+        region: Int = 0,
     ): FrequencyScanSample? {
-        val offer = choices(samples, bwKHz)
+        val offer = choices(samples, bwKHz, region)
         if (pickMHz != null) {
             offer.firstOrNull { sameChannel(it.freqMhz, pickMHz) }?.let { return it }
         }
@@ -149,11 +171,20 @@ public object ScanChannelPick {
         "Moves every tracked rocket and the base station to this channel. " +
             "Rolls back if a rocket doesn't follow."
 
-    public fun bandNote(bwKHz: Float): String =
-        "Only channels whose full ${bwText(bwKHz)} kHz bandwidth stays inside 902–928 MHz are listed."
+    public fun bandNote(bwKHz: Float, region: Int = 0): String {
+        LoraRegion.profile(region)?.let { return LoraRegionText.scanBandNote(bwText(bwKHz), it.name) }
+        return "Only channels whose full ${bwText(bwKHz)} kHz bandwidth stays inside 902–928 MHz are listed."
+    }
 
     public const val NO_CHOICE: String =
         "No channel in this scan fits inside 902–928 MHz at the current bandwidth. Scan 902–928 MHz."
+
+    /** [NO_CHOICE], or its region twin naming the region's bands. */
+    public fun noChoice(region: Int): String {
+        val p = LoraRegion.profile(region) ?: return NO_CHOICE
+        val span = LoraRegion.fixedSpan(p) ?: return NO_CHOICE
+        return LoraRegionText.scanNoChoice(p.name, span.first, span.second)
+    }
 
     /** "250", or "62.5" for a fractional bandwidth. */
     private fun bwText(bwKHz: Float): String {

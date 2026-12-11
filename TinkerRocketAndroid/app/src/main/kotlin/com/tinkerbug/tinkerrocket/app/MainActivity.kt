@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.rocketIdsInUse
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -151,11 +152,23 @@ class MainActivity : ComponentActivity() {
                         provisioningIdentity.unitId != provisioningDismissedFor &&
                         !container.knownDevices.isProvisioned(provisioningIdentity.unitId)
                     if (needsProvisioning && activeDevice != null) {
+                        // #1676: the network the board will be on once saved
+                        // (the app's, which Save pushes, else its own), and the
+                        // IDs other boards hold there: the registry's and every
+                        // rocket the fleet hears. Keep the board's own ID only
+                        // while nobody else holds it; two rockets under one ID
+                        // interleave on the base station and block each
+                        // other's pyro commands.
+                        val targetNetworkId =
+                            if (appNetworkId > 0) appNetworkId else provisioningIdentity.networkId
+                        val takenRocketIds = fleet.rocketIdsInUse(targetNetworkId, provisioningIdentity.unitId)
                         DeviceProvisioningDialog(
                             unitId = provisioningIdentity.unitId,
                             initialName = provisioningIdentity.unitName
                                 .ifEmpty { activeDevice.advertisedName },
-                            initialRocketId = provisioningIdentity.rocketId ?: 1,
+                            initialRocketId = com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+                                .provisioningRocketID(provisioningIdentity.rocketId, takenRocketIds),
+                            takenRocketIds = takenRocketIds,
                             isBaseStation = activeDevice.session.isBaseStation,
                             appNetworkId = appNetworkId,
                             store = container.knownDevices,
@@ -339,10 +352,19 @@ class MainActivity : ComponentActivity() {
                                     2 -> MapTab(
                                         container = container,
                                         session = activeDevice.session,
+                                        fleet = fleet,
                                     )
                                     // The Settings tab opens the Reverse Drift Cast in
                                     // place, from the Guidance section's row.
                                     else -> DashboardSettingsTab(container) { openReverseDriftCast ->
+                                      // A LoRa region override also goes to every
+                                      // other connected board.
+                                      androidx.compose.runtime.CompositionLocalProvider(
+                                        LocalLoraRegionPeers provides {
+                                            fleet.devices.value.values.map { it.session }
+                                                .filter { it.isConnected.value }
+                                        },
+                                      ) {
                                         SettingsScreen(
                                             store = container.profileStore,
                                             syncer = container.syncer,
@@ -371,6 +393,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
                                         )
+                                      }
                                     }
                                 }
                             }
@@ -386,6 +409,7 @@ class MainActivity : ComponentActivity() {
                             var rocketToOpen by remember { mutableStateOf<java.util.UUID?>(null) }
                             var showMyDevices by remember { mutableStateOf(false) }
                             var showSavedFlights by remember { mutableStateOf(false) }
+                            var showSavedLandings by remember { mutableStateOf(false) }
                             var showDriftPrediction by remember { mutableStateOf(false) }
                             var showPreflight by remember { mutableStateOf(false) }
                             if (showRockets) {
@@ -419,6 +443,13 @@ class MainActivity : ComponentActivity() {
                                     container = container,
                                     onBack = { showDriftPrediction = false },
                                 )
+                            } else if (showSavedLandings) {
+                                // The saved landings on a map — no session
+                                // needed (iOS front-page entry).
+                                SavedLandingsScreen(
+                                    container = container,
+                                    onBack = { showSavedLandings = false },
+                                )
                             } else if (showSavedFlights) {
                                 // #635: local cache only — no session needed.
                                 SavedFlightsScreen(onBack = { showSavedFlights = false })
@@ -447,6 +478,7 @@ class MainActivity : ComponentActivity() {
                                     onRockets = { showRockets = true },
                                     onMyDevices = { showMyDevices = true },
                                     onSavedFlights = { showSavedFlights = true },
+                                    onSavedLandings = { showSavedLandings = true },
                                     onDriftPrediction = { showDriftPrediction = true },
                                     onPreflight = { showPreflight = true },
                                     unitStore = container.units,

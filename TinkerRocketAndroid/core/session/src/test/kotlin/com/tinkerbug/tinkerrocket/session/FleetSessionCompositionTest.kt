@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -26,9 +27,12 @@ class FleetSessionCompositionTest {
         val created = mutableListOf<FakeFirmware>()
         /** Identity readback the NEXT minted firmware answers cmd 20 with (null = FakeFirmware's default). */
         var pendingIdentityJson: String? = null
+        /** fc_identity the NEXT minted firmware sends after its identity (null = none). */
+        var pendingFcIdentityJson: String? = null
         override fun create(deviceId: String, autoConnect: Boolean): BleTransport =
             FakeFirmware(scope).also { fw ->
                 pendingIdentityJson?.let { fw.configIdentityJson = it }
+                fw.fcIdentityJson = pendingFcIdentityJson
                 created += fw
             }
     }
@@ -68,8 +72,9 @@ class FleetSessionCompositionTest {
                     onAutoFocus = { rid -> fleet.noteAutoFocus(deviceId, rid) },
                     onUserFocus = { rid -> fleet.recordFocus(deviceId, rid) },
                     onIdentity = { msg, pusher -> fleet.onIdentityReadback(deviceId, msg, pusher) },
-                    onRocketFix = fleet::recordRocketFix,
+                    onRocketFix = fleet::noteRocketFrame,
                     fixLookup = fleet::lastValidRocketFix,
+                    isFlown = fleet::isFlown,
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }
                 session.start()
@@ -157,6 +162,66 @@ class FleetSessionCompositionTest {
         assertEquals(33.7, assertNotNull(session.lastValidRocketFix.value).latitude, 1e-9)
     }
 
+    // ── #1676: the flown latch across a reconnect (the recovery walk) ──────
+
+    /**
+     * Rocket 1 (followed, first heard) sends [rocket1] while rocket 2 sits on
+     * the pad; then the link drops on the walk and the user connects again.
+     * For a minute the base station re-pushes rocket 1's last frame, marked
+     * stale (it has not heard it since), and relays the pad rocket live.
+     * Returns the new session.
+     */
+    private fun TestScope.recoveryWalk(c: Composed, rocket1: String): DeviceSession {
+        val bsIdentity = """{"type":"config_identity","uid":"b1","un":"Ground","nid":1,"dt":"B"}"""
+        c.transports.pendingIdentityJson = bsIdentity
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        val fw1 = c.transports.created.last()
+        fw1.emitTelemetryJson(rocket1)
+        fw1.emitTelemetryJson("""{"st":"READY","rid":2,"run":"Pad Rocket"}""")
+        runCurrent()
+        fw1.fireDisconnect()
+        runCurrent()
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        val fw2 = c.transports.created.last()
+        val rePush = rocket1.replaceFirst("{", "{\"ds\":1,")
+        repeat(12) {
+            advanceTimeBy(5_000)
+            fw2.emitTelemetryJson(rePush)
+            fw2.emitTelemetryJson("""{"st":"READY","rid":2,"run":"Pad Rocket"}""")
+            runCurrent()
+        }
+        val dev = assertNotNull(c.fleet.devices.value["bs:01"])
+        assertEquals(2, dev.generation, "a new session after the reconnect")
+        return dev.session
+    }
+
+    @Test
+    fun aRocketThatFlew_keepsTheScreenThroughAReconnect() = runTest {
+        // iOS testFlownLatch_survivesTheBaseStationBeingRebuilt + the heal skip.
+        val c = composed()
+        val session = recoveryWalk(
+            c,
+            """{"st":"INFLIGHT","rid":1,"run":"Booster","fs":1,"lat":33.7,"lon":-118.4,"nsat":8}""",
+        )
+        assertEquals(setOf(RocketKey(1, 1)), c.fleet.flownRockets.value)
+        assertEquals(1, session.focusRocketId.value, "the rocket being recovered keeps the screen")
+        assertEquals(1, c.fleet.focusFor("bs:01"))
+        assertEquals(33.7, assertNotNull(session.lastValidRocketFix.value).latitude, 1e-9, "with its last fix")
+    }
+
+    @Test
+    fun aRocketThatNeverFlew_stillHealsToTheOneOnTheAir() = runTest {
+        // The #1052 heal is unchanged for a rocket that has not flown.
+        val c = composed()
+        val session = recoveryWalk(c, """{"st":"READY","rid":1,"run":"Booster"}""")
+        assertTrue(c.fleet.flownRockets.value.isEmpty())
+        assertEquals(2, session.focusRocketId.value)
+    }
+
     // ── #1040 / #1041: what the session decides reaches the fleet ─────────
 
     @Test
@@ -221,5 +286,111 @@ class FleetSessionCompositionTest {
         assertEquals(BleDeviceType.BASE_STATION, after.session.identity.value.deviceType)
         // And the registry got it exactly once (through the fleet).
         assertEquals("REALLY-A-BS", c.fleet.knownDevices.device("u-9")?.name)
+    }
+
+    // ── #1676 item 2: the free radio ID counts rockets the fleet hears ─────
+
+    @Test
+    fun rocketIdsInUse_includesRocketsHeardOnlyThroughTheBaseStation() = runTest {
+        val c = composed()
+        c.fleet.knownDevices.deviceDidReportIdentity("aaa", "Booster", BleDeviceType.ROCKET, 7, 1, null)
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"bs01","un":"Ground","nid":7,"dt":"B"}"""
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        // A rocket with no registry record, heard only over LoRa.
+        c.transports.created.last().emitTelemetryJson("""{"rid":3,"run":"Stranger","st":"READY"}""")
+        runCurrent()
+
+        val taken = c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "new")
+        assertEquals(setOf(1, 3), taken, "a rocket with no record still holds the ID it transmits under")
+        assertEquals(2, KnownDeviceStore.provisioningRocketID(reported = 1, taken = taken))
+        assertTrue(
+            c.fleet.rocketIdsInUse(networkId = 8, excludingUnitId = "new").isEmpty(),
+            "another network's IDs are free",
+        )
+    }
+
+    @Test
+    fun rocketIdsInUse_theBoardBeingSetUp_isNotSomeoneElse() = runTest {
+        val c = composed()
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"bs01","un":"Ground","nid":7,"dt":"B"}"""
+        connectBs(c, id = "bs:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        val bsFw = c.transports.created.last()
+        // The new board, on the air as rocket 3 and connected directly too.
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"new","un":"Fresh","nid":7,"rid":3,"dt":"R"}"""
+        connectBs(c, id = "r:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        bsFw.emitTelemetryJson("""{"rid":3,"run":"Fresh","st":"READY"}""")
+        runCurrent()
+
+        assertTrue(c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "new").isEmpty())
+        assertEquals(setOf(3), c.fleet.rocketIdsInUse(networkId = 7, excludingUnitId = "other"))
+        assertEquals(3, KnownDeviceStore.provisioningRocketID(reported = 3, taken = emptySet()))
+    }
+
+    // ── #1676 items 4 and 5: pins, and what a relayed rocket runs ─────────
+
+    @Test
+    fun aRocketSeenOverBluetooth_saysWhatItRuns_whenHeardOnlyThroughTheBaseStation() = runTest {
+        val c = composed()
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"bs01","un":"Ground","nid":7,"dt":"B","fw":"ee4fe786-bs+20261019-1830"}"""
+        connectBs(c, id = "bs:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        val bsFw = c.transports.created.last()
+
+        // Booster on the bench over Bluetooth: config_identity, then fc_identity.
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"boo","un":"Booster","nid":7,"rid":1,"dt":"R","fw":"ab12cd34-v9+20261001-0900"}"""
+        c.transports.pendingFcIdentityJson =
+            """{"type":"fc_identity","fc_fw":"ab12cd34-v9+20261001-0900","fc_board":"V9","oc_board":"V9"}"""
+        connectBs(c, id = "r:01")
+        advanceTimeBy(1000)
+        runCurrent()
+        val rec = assertNotNull(c.fleet.knownDevices.device("boo"))
+        assertEquals("ab12cd34-v9+20261001-0900", rec.ocFirmware, "the fleet's readback path keeps fw")
+        assertEquals("ab12cd34-v9+20261001-0900", rec.fcFirmware)
+        assertEquals("V9", rec.ocBoard)
+
+        // Off Bluetooth and onto the pad: heard only through the base station,
+        // next to Dart, which was never connected directly.
+        c.fleet.disconnect("r:01")
+        runCurrent()
+        bsFw.emitTelemetryJson("""{"rid":1,"run":"Booster","st":"READY"}""")
+        bsFw.emitTelemetryJson("""{"rid":2,"run":"Dart","st":"READY"}""")
+        runCurrent()
+
+        val devices = c.fleet.devices.value.values
+        val bs = assertNotNull(devices.singleOrNull { it.deviceId == "bs:01" })
+        val subjects = FleetDashboard.displayed(
+            FleetDashboard.scoped(RocketRoster.build(devices), bs), hidden = emptySet(),
+        )
+        assertEquals(listOf("Booster", "Dart"), subjects.map { it.name })
+        assertTrue(subjects.all { it.isRelayOnly })
+
+        val records = c.fleet.knownDevices.devices.value
+        val units = FirmwareStamp.units(bs, subjects, records)
+        assertEquals(
+            listOf(bs.session.displayName, "Booster"), units.map { it.label },
+            "Dart has no record, so nothing to compare",
+        )
+        assertEquals(
+            "Firmware differs — ee4fe786: ${bs.session.displayName} · ab12cd34: Booster",
+            FirmwareStamp.mismatchLine(units),
+        )
+        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records))
+        assertTrue(
+            FirmwareStamp.identityLine(booster, System.currentTimeMillis())!!
+                .startsWith("Board V9 · fw ab12cd34 · last seen over Bluetooth "),
+        )
+        assertNull(FirmwareStamp.record(subjects[1], records))
     }
 }

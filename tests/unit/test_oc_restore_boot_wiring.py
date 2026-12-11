@@ -5,7 +5,9 @@ OC's main.cpp is not host-built, so this reads the call sites:
 - inflightHold() computes restore_wait from the restore flags and the FC's first frame; cmd 8's power-off, the
   self-OTA and the deferred power-off refuse on it; arm consent does not read it;
 - the restore boot's initPeripherals() defers the LoRa radio, and loop_oc brings it up after serviceArmConsent(),
-  servicing consent again first.
+  servicing consent again first;
+- a restore boot skips setup's 500 ms boot delay and the 32 kHz crystal retry (up to 2 s), both decided after the
+  restore flags; a cold boot keeps them, and only a cold boot enters light sleep, which is what the crystal is for.
 """
 import os
 import re
@@ -57,3 +59,31 @@ def test_a_restore_boot_brings_the_radio_up_after_the_fc():
     block = loop[:loop.index("initLoRaRadio();")]
     assert "RestoreRadioDefer::due(latest_non_sensor_valid, millis() - lora_radio_deferred_since_ms)" in block
     assert block.count("serviceArmConsent();") == 2   # the pass's own, then again before the probe
+
+
+SETUP = OC[OC.index("static void setup_oc() {"):OC.index("static void loop_oc() {")]
+
+
+def test_a_restore_boot_skips_the_boot_delay():
+    skip = "const bool restore_boot = boot_rail_restored || boot_token_restore; if (!restore_boot) delay(500);"
+    assert skip in SETUP
+    at = SETUP.index(skip)
+    # both restore decisions are made before it
+    assert SETUP.index("boot_rail_restored = RailRestorePolicy::shouldRestore(") < at
+    assert SETUP.index("boot_token_restore = true;") < at
+    assert SETUP.count("delay(500);") == 1, "no unconditional boot delay left in setup"
+
+
+def test_a_restore_boot_skips_the_crystal_retry():
+    assert "if (!restore_boot) { retry32kCrystal(); }" in SETUP
+    assert OC.count("retry32kCrystal();") == 1
+    assert SETUP.index("retry32kCrystal();") < SETUP.index("if (!ble_app.begin())")
+
+
+def test_only_a_cold_boot_enters_light_sleep():
+    # the premise for skipping the crystal: a restore boot never runs the low-power mode it is for
+    assert OC.count("enterLowPowerMode();") == 1
+    branch = SETUP.index("if (boot_rail_restored || boot_token_restore) {")
+    rest = SETUP[branch:]
+    assert rest.index("} else {") < rest.index("enterLowPowerMode();")
+    assert "enterLowPowerMode();" not in rest[:rest.index("} else {")]

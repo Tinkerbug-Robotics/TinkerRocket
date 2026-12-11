@@ -203,6 +203,20 @@ public object BleCommandId {
     public const val ANTENNA_OFFSET: Int = 81
 
     /**
+     * Base station only (BLE_BS_CMD_SET_TX_SLOTS): transmit slots on or off,
+     * `[on u8]`. 1 = the base station runs slots, placing each rocket's
+     * frames in its own third of the 500 ms period (slot (rid - 1) % 3 unless
+     * taken) and telling each rocket where to put them; 0 = it stops and
+     * releases every rocket to free-running. Desired-state, never a toggle.
+     * It saves the setting and answers with a config readback whose `lts`
+     * confirms it. Rockets refuse a slot while hopping, so slots apply only on
+     * a fixed channel at SF8. Firmware that predates it reports no `lts` and
+     * is never sent it ([DeviceSession.sendLoraTxSlots]). Not 70: that is
+     * OTA_BEGIN. #1676 item 7; iOS `sendLoRaTxSlots`.
+     */
+    public const val SET_TX_SLOTS_BS: Int = 82
+
+    /**
      * The gnss-sdr-dev board's IMU mounting: SdrAlignCmdData 2 B, `[op u8]
      * [id u8]` ([SdrAlignCommand]: 1 save, 2 clear, 3 restart, 4 report; the
      * app's id). The flight computer sends it to the board until the board
@@ -222,4 +236,32 @@ public object BleCommandId {
      * predates it ignores it, which is why [PAD_CAL_RUN] still carries a set.
      */
     public const val IONO_SET: Int = 84
+
+    /**
+     * The user's LoRa region override, `[code u8]` (0 = Automatic, 1-22 a
+     * region code). The same number on both devices: rocket
+     * `LORA_CMD_SET_REGION` (also a LoRa uplink command, so the base station
+     * relays it with [RELAY_TO_ROCKET_BS]) and base station
+     * `BLE_BS_CMD_SET_LORA_REGION`. Saved in NVS; the rocket refuses it in
+     * flight. iOS `sendLoRaRegionOverride`.
+     */
+    public const val SET_LORA_REGION: Int = 85
+
+    /**
+     * The region the phone's own location looks up to, `[code u8]` (0 =
+     * unknown; a border cell is sent as 0). Rocket `BLE_CMD_SET_PHONE_REGION`,
+     * base station `BLE_BS_CMD_SET_PHONE_REGION`. Not saved; ignored in flight
+     * and once the rocket's own fix has decided. Only the code leaves the
+     * phone, never the location. iOS `sendPhoneRegion`.
+     */
+    public const val SET_PHONE_REGION: Int = 86
+
+    /**
+     * The rocket's pad telemetry rate, `[full u8]`: 1 = Full rate (every frame
+     * on the pad, the hourly airtime limit not applied there; Settings warns),
+     * 0 = Automatic. Rocket `LORA_CMD_SET_PAD_FULL_RATE`, also a LoRa uplink
+     * command. Saved in NVS; refused in flight. In flight the rocket sends
+     * every frame either way. iOS `sendLoRaPadFullRate`.
+     */
+    public const val SET_LORA_PAD_FULL_RATE: Int = 87
 }

@@ -97,6 +97,13 @@ TR_ISM6HG256Status TR_ISM6HG256::begin()
     acc_hg_odr = ISM6HG256X_HG_XL_ODR_AT_480Hz;
     gyro_odr = ISM6HG256X_ODR_AT_120Hz;
 
+    // #1713: the outputs go off here, so the enable flags must say so: a
+    // retried bring-up's Enable_X()/Enable_HG_X()/Enable_G() would otherwise
+    // return at once on a flag left set by the earlier try, and leave the
+    // output off.
+    acc_is_enabled    = 0;
+    acc_hg_is_enabled = 0;
+    gyro_is_enabled   = 0;
     if (ism6hg256x_xl_data_rate_set(&reg_ctx, ISM6HG256X_ODR_OFF) != 0) return TR_ISM6HG256_ERROR;
     if (ism6hg256x_hg_xl_data_rate_set(&reg_ctx, ISM6HG256X_HG_XL_ODR_OFF, PROPERTY_ENABLE) != 0) return TR_ISM6HG256_ERROR;
     if (ism6hg256x_gy_data_rate_set(&reg_ctx, ISM6HG256X_ODR_OFF) != 0) return TR_ISM6HG256_ERROR;

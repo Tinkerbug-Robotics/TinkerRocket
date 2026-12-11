@@ -14,13 +14,15 @@
 //  Without it a slow frame would blank the position and a fast frame would
 //  blank the battery, and the CSV would alternate between half-empty rows.
 //
-//  TWO LORA PROTOCOL VERSIONS are read, as the v6 base station reads them
-//  (loraTelemetryLenOk): v6, whose SLOW frame is 23 bytes (v5's 22 plus a
-//  `status` byte at offset 22: bits 0-1 the gnss-sdr-dev board's IMU aiding,
-//  bits 2-3 an AUTO mounting's pad confirmation, #1755), and v5, whose SLOW
-//  frame is 22 bytes with no status (read as 0). The FAST frame is 55 bytes in
-//  both. The status byte reaches `Row.gnssImu` and `Row.mount` only; the CSV
-//  layout is the same for both versions.
+//  THREE LORA PROTOCOL VERSIONS are read, as the v7 base station reads them
+//  (loraTelemetryLenOk): v7, whose SLOW frame is 24 bytes (v6's 23 plus a
+//  `region` byte at offset 23: the LoRa region the rocket transmits under);
+//  v6, whose SLOW frame is 23 bytes (v5's 22 plus a `status` byte at offset
+//  22: bits 0-1 the gnss-sdr-dev board's IMU aiding, bits 2-3 an AUTO
+//  mounting's pad confirmation, #1755); and v5, whose SLOW frame is 22 bytes
+//  with no status (read as 0). The FAST frame is 55 bytes in all three. The
+//  status and region bytes reach `Row.gnssImu`, `Row.mount` and `Row.region`
+//  only; the CSV layout is the same for every version.
 //
 //  `ecefToGeodetic` and `eulerFromQuat` are deliberately literal transcriptions
 //  of TR_Coordinates::ecefToGeodetic and SensorConverter::eulerFromQuat rather
@@ -58,9 +60,11 @@ nonisolated final class BSLogCSVGenerator {
     private static let bsEventMsg: UInt8 = 0xFD
 
     private static let sizeOfLoRaFast = 55
-    private static let sizeOfLoRaSlow = 23       // v6: v5's 22 + status
-    private static let sizeOfLoRaSlowV5 = 22     // a v5 rocket: no status byte
-    private static let loRaProtoVersion = 6
+    private static let sizeOfLoRaSlow = 24       // v7: v6's 23 + region
+    private static let sizeOfLoRaSlowV6 = 23     // a v6 rocket: no region byte
+    private static let sizeOfLoRaSlowV5 = 22     // a v5 rocket: no status byte either
+    private static let loRaProtoVersion = 7
+    private static let loRaProtoVersionV6 = 6    // still read
     private static let loRaProtoVersionV5 = 5    // still read
     private static let loRaFrameFast = 0x0
     private static let loRaFrameSlow = 0x1
@@ -105,15 +109,24 @@ nonisolated final class BSLogCSVGenerator {
         return Array(bytes[0..<magic.count]) == magic
     }
 
+    /// The SLOW frame length each version sends (nil: not a version this build reads).
+    private static func slowLen(version: Int) -> Int? {
+        switch version {
+        case loRaProtoVersion: return sizeOfLoRaSlow
+        case loRaProtoVersionV6: return sizeOfLoRaSlowV6
+        case loRaProtoVersionV5: return sizeOfLoRaSlowV5
+        default: return nil
+        }
+    }
+
     /// The firmware's `loraTelemetryLenOk`: a frame is telemetry this build
-    /// reads only as one of (v6, FAST, 55), (v6, SLOW, 23), (v5, FAST, 55) or
-    /// (v5, SLOW, 22). Type and length must agree, so a corrupt type nibble can
-    /// never send a short frame into the fast decoder.
+    /// reads only as (v7, v6 or v5, FAST, 55), (v7, SLOW, 24), (v6, SLOW, 23)
+    /// or (v5, SLOW, 22). Type and length must agree, so a corrupt type nibble
+    /// can never send a short frame into the fast decoder.
     static func loraTelemetryLenOk(version: Int, frameType: Int, len: Int) -> Bool {
-        (version == loRaProtoVersion || version == loRaProtoVersionV5)
-            && ((frameType == loRaFrameFast && len == sizeOfLoRaFast)
-                || (frameType == loRaFrameSlow
-                    && len == (version == loRaProtoVersion ? sizeOfLoRaSlow : sizeOfLoRaSlowV5)))
+        guard let slow = slowLen(version: version) else { return false }
+        return (frameType == loRaFrameFast && len == sizeOfLoRaFast)
+            || (frameType == loRaFrameSlow && len == slow)
     }
 
     // MARK: - decoded record
@@ -145,6 +158,9 @@ nonisolated final class BSLogCSVGenerator {
         /// #1755: status bits 2-3, an AUTO mounting's pad confirmation, a SensorHealth
         /// value (0 from a v5 rocket or one from before it). No CSV column.
         var mount = 0
+        /// v7: the LoRa region the rocket transmits under, a LoraRegion code (0 from a
+        /// v6 or v5 rocket: not reported). No CSV column.
+        var region = 0
 
         var gap = -1
     }
@@ -221,9 +237,10 @@ nonisolated final class BSLogCSVGenerator {
         r.speed = (ve * ve + vn * vn + vu * vu).squareRoot()
     }
 
-    /// Writes ONLY what the slow frame carries. `f` is a v6 frame (23 bytes) or
-    /// a v5 one (22, no status byte): the status then reads as 0, no board
-    /// and no mounting state reported, as the firmware's unpackLoRaSlowV5Bytes does.
+    /// Writes ONLY what the slow frame carries. `f` is a v7 frame (24 bytes), a
+    /// v6 one (23, no region byte: region 0) or a v5 one (22, no status byte:
+    /// no board and no mounting state reported either), as the firmware's
+    /// unpackLoRaSlowV6Bytes and unpackLoRaSlowV5Bytes do.
     private static func unpackSlow(_ f: [UInt8], _ r: inout Row) {
         let o = loRaHdrLen
         r.maxAlt = Double(i24(f, o))
@@ -233,8 +250,9 @@ nonisolated final class BSLogCSVGenerator {
         r.soc = Double(i8(f, o + 10))
         r.camA = Double(u16(f, o + 11)) / 1000.0
         r.servoA = Double(u16(f, o + 13)) / 1000.0
-        r.gnssImu = f.count == sizeOfLoRaSlow ? u8(f, o + 15) & loRaSlowGnssImuMask : 0
-        r.mount = f.count == sizeOfLoRaSlow ? (u8(f, o + 15) & loRaSlowMountMask) >> loRaSlowMountShift : 0
+        r.gnssImu = f.count >= sizeOfLoRaSlowV6 ? u8(f, o + 15) & loRaSlowGnssImuMask : 0
+        r.mount = f.count >= sizeOfLoRaSlowV6 ? (u8(f, o + 15) & loRaSlowMountMask) >> loRaSlowMountShift : 0
+        r.region = f.count == sizeOfLoRaSlow ? u8(f, o + 16) : 0
     }
 
     // MARK: - geodesy / attitude
@@ -330,7 +348,7 @@ nonisolated final class BSLogCSVGenerator {
             let frame = Array(payload[bsRxHdrLen...])
             if frame.count < loRaHdrLen { continue }
 
-            // v6 or v5, FAST or SLOW, at the length that version gives that
+            // v7, v6 or v5, FAST or SLOW, at the length that version gives that
             // type; anything else is skipped, as the base station drops it.
             var probe = Row()
             let verType = unpackHeader(frame, &probe)

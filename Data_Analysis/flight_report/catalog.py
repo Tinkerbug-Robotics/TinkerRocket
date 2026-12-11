@@ -1385,6 +1385,49 @@ _P(
         "before FcStatusData v3.",
 )
 _P(
+    "FcStatus.gnss_imu", "GNSS board IMU aiding",
+    kind=KIND_ENUM,
+    note=
+        "Whether the gnss-sdr-dev board's own IMU aids its tracking loops, as the flight computer "
+        "reads the board's frames (FCS_GNSS_IMU_*, 5 Hz on FC_STATUS_MSG; the apps' GNSS IMU dot): "
+        "0 no board on J1, 1 fully aiding, 2 not yet or the vertical only, 3 will not aid (its IMU "
+        "off or never started, watched only, refused by its at-rest check, or dropped).",
+    caution=
+        "Advisory, never part of go/no-go. 0 is 'no board', not healthy. From FcStatusData v4 on, 1 "
+        "comes only from the board's per-epoch aiding block, so never before its first fix; older "
+        "images could read 1 from the mounting report alone.",
+)
+_P(
+    "FcStatus.gnss_imu_why", "GNSS board IMU: why not aiding",
+    kind=KIND_ENUM,
+    note=
+        "FcStatusData v4: why gnss_imu is not 1 (FCS_GNSS_IMU_WHY_*, the apps' line under the "
+        "dots): 0 none, 1 no word from the board, 2 its IMU starting, 3 no fix (no epochs), 4 "
+        "settling (asked to aid, nothing given yet), 5 no whole mounting, 6 no valid attitude "
+        "sent to the board within 1 s, 7 checking the flight computer's attitude, 8 the mounting "
+        "disagrees with it, 9 its IMU off or never started, 10 watched only, 11 refused by its "
+        "at-rest check, 12 dropped when its data stopped.",
+    caution=
+        "None on logs from before v4; 0 with gnss_imu 0 or 1. A 3 after the dot was green means "
+        "the board's epochs stopped (a lost fix, or none in the boost), not that it never had a "
+        "fix. Codes are append-only: a later image's unknown code is 'not aiding, no reason known "
+        "here'.",
+)
+_P(
+    "FcStatus.mount", "AUTO mounting confirmed on the pad",
+    kind=KIND_ENUM,
+    note=
+        "On AUTO board-to-rocket mounting, whether a still pad window confirmed the frame lately, "
+        "as the flight computer judges it (FCS_MOUNT_*, #1755, mount_health_policy.h), on the "
+        "shared health scale: 0 n/a (a manual mounting code, or off the pad: anything but READY "
+        "and PRELAUNCH), 1 a still window in the last 30 s, 2 none this boot or none in the last "
+        "30 s. The apps' \"mo\".",
+    caution=
+        "0 is 'not judged', not a pass; FC images from before #1755 send 0, and 3 is never sent. "
+        "2 holds the apps' 'Ready to fly' amber, never red: a board set on a prep table, then "
+        "racked on a rail swaying too much for a still window, flies the table's frame.",
+)
+_P(
     "NonSensor.shock_gate_trips", "EKF shock-gate trips",
     kind=KIND_COUNTER,
     note=
@@ -1630,9 +1673,12 @@ _P(
         "the apogee vote, at this frame (GnssAscentGate); horizontal GNSS is always fused. From "
         "launch it is held_out; after burnout it is admitted once its altitude has agreed with "
         "the barometer for a second (admitted_baro_agreed), with the filter's own IMU-carried "
-        "altitude when the barometer could not vouch (admitted_filter_agreed), or at once when "
-        "the barometer was judged stuck (admitted_baro_stuck). The receiver's own filter lags or "
-        "collapses in the vertical under boost while still flagging its fixes valid.",
+        "altitude when the barometer could not vouch (admitted_filter_agreed), or, where the "
+        "raw-GNSS filter navigates, with the IMU's own height (admitted_imu_agreed). It is "
+        "admitted at once when the barometer was judged stuck (admitted_baro_stuck), lost to "
+        "altitude above about 10.4 km (admitted_above_baro), or dead with the IMU height failed "
+        "too (admitted_no_reference). The receiver's own filter lags or collapses in the "
+        "vertical under boost while still flagging its fixes valid.",
     caution=
         "None on every log from firmware before the gate — that byte was padding, and those "
         "flights fused GNSS from launch. Snapshots start at launch, so there is never a pad row.",

@@ -75,6 +75,15 @@ public:
     void service();
     bool send(const uint8_t* payload, size_t len);
     bool canSend() const;
+
+    // Listen before talk, where the LoRa region requires it (Japan, Korea,
+    // Chile; LoraRegionProfile.lbt_*).  threshold_dbm 0 turns it off.  While
+    // on, canSend() and send() also need the receiver to have been on the
+    // channel for at least sense_ms and its instantaneous RSSI to be below the
+    // threshold; a busy channel is "not yet", the same as a TX in progress,
+    // and the caller tries again on a later pass.
+    void setListenBeforeTalk(int8_t threshold_dbm, uint8_t sense_ms);
+    uint32_t lbtBusyCount() const { return lbt_busy_; }
     bool isEnabled() const { return enabled_; }
     bool isInRxMode() const { return rx_mode_; }
     void getStats(Stats& out) const;
@@ -195,6 +204,11 @@ private:
     uint32_t last_rx_done_ms_ = 0;       // rx_done_ms_ of the last packet read
     bool tx_ongoing_ = false;
     bool rx_mode_ = false;
+    uint32_t rx_since_ms_ = 0;           // millis() when the receiver last (re)started
+    int8_t   lbt_threshold_dbm_ = 0;     // 0 = no listen before talk
+    uint8_t  lbt_sense_ms_ = 0;
+    mutable uint32_t lbt_busy_ = 0;      // sends held for a busy channel
+    bool lbtClear() const;
     volatile uint32_t isr_count_ = 0;
     int dio1_pin_ = -1;
 

@@ -461,6 +461,36 @@ class TelemetryDataTest {
     private fun decodeHealth(health: Int, gi: String?): TelemetryData =
         decodeOk(if (gi == null) """{"h":$health}""" else """{"h":$health,"gi":$gi}""")
 
+    /**
+     * "h" plus optional "gi" and "gw"; null leaves a key out, as older
+     * firmware does, and a base station always leaves out "gw".
+     */
+    private fun decodeWhy(gi: String?, gw: String?, health: Int = 1): TelemetryData {
+        val giPart = if (gi == null) "" else ""","gi":$gi"""
+        val gwPart = if (gw == null) "" else ""","gw":$gw"""
+        return decodeOk("""{"h":$health$giPart$gwPart}""")
+    }
+
+    // The GNSS IMU dot's lines, word for word; iOS pins the same strings.
+    private val gnssImuGreenLine = "The GNSS board's IMU is fully aiding its tracking loops."
+    private val gnssImuAmberLine = "The GNSS board's IMU isn't fully aiding yet."
+    private val gnssImuRedLine = "The GNSS board's IMU isn't aiding."
+    /** By FCS_GNSS_IMU_WHY_* code (RocketComputerTypes.h). */
+    private val gnssImuWhyLines = mapOf(
+        1 to "Waiting for the GNSS board to report on its IMU.",
+        2 to "The GNSS board's IMU is starting.",
+        3 to "The GNSS board's IMU starts aiding once the board has a fix.",
+        4 to "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
+        5 to "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
+        6 to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+        7 to "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
+        8 to "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
+        9 to "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
+        10 to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
+        11 to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
+        12 to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+    )
+
     @Test
     fun `gnss imu key decodes and absent or unknown is NA`() {
         // A plain integer with the SensorHealth values, not a bitfield.
@@ -496,19 +526,12 @@ class TelemetryDataTest {
             assertFalse(t.sensorHealthRows.any { it.name == "GNSS IMU" }, "gi ${gi ?: "absent"}")
             assertEquals(7, t.sensorHealthRows.size)              // 6 core + Storage
         }
+        // Without "gw" (older firmware, a base-station link), amber and red
+        // say only the colour's own line.
         val expected = listOf(
-            Triple("1", SH.OK, "The GNSS board's IMU is fully aiding its tracking loops."),
-            Triple(
-                "2", SH.DEGRADED,
-                "The GNSS board's IMU is not fully aiding: it aids the vertical only" +
-                    " until it knows its heading (the six-face calibration with the GNSS board" +
-                    " on J1 gives it one; run it again if the board was moved), or its IMU is off in the board's settings.",
-            ),
-            Triple(
-                "3", SH.BAD,
-                "The GNSS board stopped using its IMU: its at-rest check failed" +
-                    " or its samples stopped.",
-            ),
+            Triple("1", SH.OK, gnssImuGreenLine),
+            Triple("2", SH.DEGRADED, gnssImuAmberLine),
+            Triple("3", SH.BAD, gnssImuRedLine),
         )
         for ((gi, state, detail) in expected) {
             val t = decodeHealth(h, gi)
@@ -527,8 +550,93 @@ class TelemetryDataTest {
     }
 
     @Test
+    fun `gnss imu reason key decodes and absent or unknown gives the colour line`() {
+        // Absent: older firmware, or a base-station link (LoRa carries the
+        // colour only). The colour's own line shows.
+        val absent = decodeWhy(gi = "2", gw = null)
+        assertNull(absent.gnssImuWhy)
+        assertEquals(gnssImuAmberLine, absent.gnssImuReasonLine)
+        assertEquals(gnssImuRedLine, decodeWhy(gi = "3", gw = null).gnssImuReasonLine)
+        val relayed = decodeOk("""{"h":1,"gi":3,"rid":2,"run":"Dart","rssi":-90.0}""")
+        assertNull(relayed.gnssImuWhy)
+        assertEquals(gnssImuRedLine, relayed.gnssImuReasonLine)
+        // Codes 1-12 each have their line, under amber and red alike: the line
+        // follows the code (WATCH_ONLY is amber for 10 s, then red).
+        assertEquals((1..12).toSet(), gnssImuWhyLines.keys)
+        for ((code, line) in gnssImuWhyLines) {
+            for (gi in listOf("2", "3")) {
+                val t = decodeWhy(gi = gi, gw = "$code")
+                assertEquals(code, t.gnssImuWhy)
+                assertEquals(line, t.gnssImuReasonLine, "gi $gi, gw $code")
+            }
+        }
+        // 0 (none) and a code this build does not know (13+, from a newer
+        // flight computer) show the colour's own line.
+        for (gw in listOf("0", "13", "255", "-1")) {
+            assertEquals(gnssImuAmberLine, decodeWhy(gi = "2", gw = gw).gnssImuReasonLine, "gw $gw")
+            assertEquals(gnssImuRedLine, decodeWhy(gi = "3", gw = gw).gnssImuReasonLine, "gw $gw")
+        }
+        // #571 tolerance: a float or string on the wire still decodes, and
+        // garbage costs that one field, never the frame.
+        assertEquals(9, decodeWhy(gi = "3", gw = "9.0").gnssImuWhy)
+        assertEquals(9, decodeWhy(gi = "3", gw = "\"9\"").gnssImuWhy)
+        val garbage = decodeWhy(gi = "3", gw = "true")
+        assertNull(garbage.gnssImuWhy)
+        assertEquals(SH.BAD, garbage.gnssImuHealth)
+        assertEquals(gnssImuRedLine, garbage.gnssImuReasonLine)
+        // "gw" lives outside "h" and apart from "gi": it colours nothing.
+        val gwOnly = decodeWhy(gi = null, gw = "9", health = 0)
+        assertEquals(9, gwOnly.gnssImuWhy)
+        assertEquals(0, gwOnly.sensorHealth)
+        assertEquals(SH.NA, gwOnly.gnssImuHealth)
+        assertFalse(gwOnly.hasSensorHealth)
+        assertEquals(SH.DEGRADED, decodeWhy(gi = "2", gw = "11").gnssImuHealth)
+        assertEquals(SH.NA, decodeWhy(gi = "2", gw = "11").mountHealth)
+    }
+
+    @Test
+    fun `gnss imu reason line only while amber or red`() {
+        val h = pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK)
+        fun dotLine(t: TelemetryData) = t.sensorHealthRows.single { it.name == "GNSS IMU" }.detail
+        // Green: no line under the dots, and the dot keeps its one sentence
+        // whatever "gw" says (the out computer sends none with green).
+        val green = decodeWhy(gi = "1", gw = "9", health = h)
+        assertNull(green.gnssImuReasonLine)
+        assertEquals(gnssImuGreenLine, dotLine(green))
+        // No dot (no "gi", 0, or a value it does not know): no line either.
+        for (gi in listOf(null, "0", "4")) {
+            val t = decodeWhy(gi = gi, gw = "9", health = h)
+            assertNull(t.gnssImuReasonLine, "gi ${gi ?: "absent"}")
+            assertFalse(t.sensorHealthRows.any { it.name == "GNSS IMU" }, "gi ${gi ?: "absent"}")
+        }
+        // Red, IMU_OFF: the line, and the dot's TalkBack state is the same
+        // sentence.
+        val red = decodeWhy(gi = "3", gw = "9", health = h)
+        assertEquals(gnssImuWhyLines.getValue(9), red.gnssImuReasonLine)
+        assertEquals(red.gnssImuReasonLine, dotLine(red))
+        // Amber, NO_ATT: the heading gate holding the flight computer's attitude.
+        val amber = decodeWhy(gi = "2", gw = "6", health = h)
+        assertEquals(gnssImuWhyLines.getValue(6), amber.gnssImuReasonLine)
+        assertEquals(amber.gnssImuReasonLine, dotLine(amber))
+        // Still the only row with a line of its own, in the same place.
+        assertTrue(red.sensorHealthRows.filter { it.name != "GNSS IMU" }.all { it.detail == null })
+        assertEquals(
+            listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+            red.sensorHealthRows.map { it.name },
+        )
+        // The function itself, by colour, with and without a reason.
+        assertEquals(gnssImuGreenLine, gnssImuHealthDetail(SH.OK, 9))
+        assertEquals(gnssImuAmberLine, gnssImuHealthDetail(SH.DEGRADED))
+        assertEquals(gnssImuWhyLines.getValue(10), gnssImuHealthDetail(SH.DEGRADED, 10))
+        assertEquals(gnssImuWhyLines.getValue(10), gnssImuHealthDetail(SH.BAD, 10))
+        assertEquals(gnssImuRedLine, gnssImuHealthDetail(SH.BAD, null))
+        assertNull(gnssImuHealthDetail(SH.NA, 9))
+    }
+
+    @Test
     fun `gnss imu never changes the go no-go verdict`() {
-        // Advisory only, like Mag: no "gi" value moves any of the four outcomes.
+        // Advisory only, like Mag: no "gi" value, with or without a "gw"
+        // reason, moves any of the four outcomes.
         val cases = listOf(
             pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK) to
                 TelemetryData.FlightReadiness.READY,
@@ -541,6 +649,12 @@ class TelemetryDataTest {
         for ((h, verdict) in cases) {
             for (gi in listOf(null, "0", "1", "2", "3", "4")) {
                 assertEquals(verdict, decodeHealth(h, gi).flightReadiness, "h $h, gi ${gi ?: "absent"}")
+                for (gw in listOf("0", "6", "9", "11", "12", "13")) {
+                    assertEquals(
+                        verdict, decodeWhy(gi, gw, health = h).flightReadiness,
+                        "h $h, gi ${gi ?: "absent"}, gw $gw",
+                    )
+                }
             }
         }
     }

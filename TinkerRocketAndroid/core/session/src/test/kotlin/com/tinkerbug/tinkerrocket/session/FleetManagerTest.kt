@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -313,6 +314,33 @@ class FleetManagerTest {
         assertTrue(h.fleet.devices.value.isEmpty())
         advanceTimeBy(120_000)
         assertEquals(2, h.transports.calls.size, "No reconnects after disconnectAll")
+    }
+
+    /**
+     * #1676 item 9: the units bar's Add, with a base station on the
+     * dashboard. Its scan lists the base station too (still advertising, as
+     * the demo board does), and a pick connects the second board beside it.
+     * The dashboard stays on the base station, and the pick ends the scan.
+     */
+    @Test
+    fun add_whileConnected_connectsASecondBoard_andKeepsTheDashboardOnTheFirst() = runTest {
+        val h = fleetHarness()
+        discoverAndConnect(h, "bs:01", "TR-B-Ground")
+
+        h.fleet.scan(userInitiated = true)
+        runCurrent()
+        h.scanner.emissions.emit(BleAdvertisement("bs:01", "TR-B-Ground", rssi = -40))
+        h.scanner.emissions.emit(BleAdvertisement("aa:02", "TR-R-Atlas", rssi = -55))
+        runCurrent()
+        assertEquals(listOf("bs:01", "aa:02"), h.fleet.discoveredDevices.value.map { it.deviceId })
+        assertTrue(h.fleet.userInitiatedScan.value)
+
+        h.fleet.connect("aa:02")
+        runCurrent()
+        assertEquals(setOf("bs:01", "aa:02"), h.fleet.devices.value.keys)
+        assertEquals("bs:01", h.fleet.activeDeviceId.value, "the dashboard stays on the board it showed")
+        assertFalse(h.fleet.isScanning.value)
+        assertFalse(h.fleet.userInitiatedScan.value)
     }
 
     @Test
@@ -658,6 +686,55 @@ class FleetManagerTest {
             h.fleet.statusMessage.value,
             "status should surface the reason in the words the pill will show",
         )
+    }
+
+    // ------------------------------------------------- flown latch (#1676)
+
+    private fun frame(
+        state: String,
+        fs: Int = 0,
+        ds: TelemetryData.DataStatus = TelemetryData.DataStatus.LIVE,
+    ) = TelemetryData(state = state, flightStatusBits = fs, dataStatus = ds)
+
+    @Test
+    fun flownLatch_setByALiveInflightLandedOrLaunchFrame() = runTest {
+        // iOS testFlownLatch_setOnLiveInflightLandedOrLaunchFlag.
+        val h = fleetHarness()
+        val k = { rid: Int -> RocketKey(7, rid) }
+        h.fleet.noteFlightProgress(frame("READY"), k(1))
+        h.fleet.noteFlightProgress(frame("PRELAUNCH"), k(1))
+        assertTrue(h.fleet.flownRockets.value.isEmpty())
+        h.fleet.noteFlightProgress(frame("INFLIGHT"), k(1))
+        h.fleet.noteFlightProgress(frame("LANDED"), k(2))
+        h.fleet.noteFlightProgress(frame("PRELAUNCH", fs = 0x01), k(3))   // launch flag
+        assertEquals(setOf(k(1), k(2), k(3)), h.fleet.flownRockets.value)
+        // A latch: the rocket reset to READY after recovery still flew.
+        h.fleet.noteFlightProgress(frame("READY"), k(1))
+        assertTrue(h.fleet.isFlown(k(1)))
+        assertFalse(h.fleet.isFlown(RocketKey(8, 1)), "rocket IDs are per network")
+    }
+
+    @Test
+    fun flownLatch_ignoresStaleRepushesAndSimulatedFlights() = runTest {
+        // iOS testFlownLatch_ignoresStaleFramesAndSimulatedFlights.
+        val h = fleetHarness()
+        val key = RocketKey(7, 1)
+        h.fleet.noteFlightProgress(frame("INFLIGHT", ds = TelemetryData.DataStatus.STALE), key)
+        h.fleet.noteFlightProgress(frame("INFLIGHT", fs = 0x101), key)   // sim bit + launch
+        h.fleet.noteFlightProgress(frame("LANDED", fs = 0x108), key)
+        assertTrue(h.fleet.flownRockets.value.isEmpty())
+    }
+
+    @Test
+    fun noteRocketFrame_latchesTheFlightAndCachesTheFix() = runTest {
+        val h = fleetHarness()
+        val key = RocketKey(7, 1)
+        val fix = h.fleet.noteRocketFrame(
+            TelemetryData(state = "INFLIGHT", latitude = 33.7, longitude = -118.4, numSats = 8),
+            key,
+        )
+        assertEquals(33.7, assertNotNull(fix).latitude, 1e-9)
+        assertTrue(h.fleet.isFlown(key))
     }
 
     @Test

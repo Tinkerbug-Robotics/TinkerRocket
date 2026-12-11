@@ -103,7 +103,9 @@ public interface KnownDeviceStorage {
  * of the Swift struct): keys are the Swift property names — `unitID`, `name`,
  * `deviceType` (raw string "R"/"B"/"?"), `networkID`, `rocketID`,
  * `provisioned`, `lastSeen`, `pendingName`, `pendingNetworkID`,
- * `pendingRocketID`; null optionals are OMITTED.  `lastSeen` uses the Swift
+ * `pendingRocketID`, `calibration`, and since #1676 `ocFirmware`,
+ * `fcFirmware`, `ocBoard`, `fcBoard`, `firmwareSeen`; null optionals are
+ * OMITTED.  `lastSeen` (and `firmwareSeen`) use the Swift
  * default Date encoding: a Double of seconds since the reference date
  * 2001-01-01T00:00:00Z (epochSeconds − 978307200).
  */
@@ -129,6 +131,21 @@ public data class KnownDevice(
      * `readAt` (reference-date seconds), like iOS `BoardCalibration`.
      */
     val calibration: BoardCalibration? = null,
+
+    /**
+     * #1676: firmware and boards as last reported over Bluetooth, so a rocket
+     * heard only through a base station can still say what it runs (iOS
+     * `KnownDevice`). [ocFirmware] is the MCU that answers BLE (config_identity
+     * "fw"): the out computer on a rocket, the base station itself on a base
+     * station. The other three come from the out computer's fc_identity
+     * relay. null = never reported.
+     */
+    val ocFirmware: String? = null,
+    val fcFirmware: String? = null,
+    val ocBoard: String? = null,
+    val fcBoard: String? = null,
+    /** When those four were last written (a Bluetooth link); Swift-Date seconds, like [lastSeenRefSeconds]. */
+    val firmwareSeenRefSeconds: Double? = null,
 ) {
     public val id: String get() = unitID
 
@@ -139,6 +156,12 @@ public data class KnownDevice(
     public val effectiveName: String get() = pendingName ?: name
     public val effectiveNetworkID: Int get() = pendingNetworkID ?: networkID
     public val effectiveRocketID: Int get() = pendingRocketID ?: rocketID
+
+    /** [firmwareSeenRefSeconds] as Unix epoch milliseconds. */
+    public val firmwareSeenEpochMillis: Long?
+        get() = firmwareSeenRefSeconds?.let {
+            ((it + REFERENCE_DATE_EPOCH_SECONDS) * 1000.0).toLong()
+        }
 
     /** [lastSeenRefSeconds] converted to Unix epoch milliseconds, for display. */
     public val lastSeenEpochMillis: Long?
@@ -196,6 +219,29 @@ public class KnownDeviceStore(
         return device(unitID)?.provisioned ?: false
     }
 
+    // MARK: - Rocket IDs (three rockets, one base station; #1676)
+
+    /**
+     * Rocket IDs the OTHER known rockets on [networkID] hold (iOS
+     * `rocketIDsInUse(networkID:excluding:)`): target values, so an ID queued
+     * for a rocket that is offline counts as taken. Base stations carry no
+     * rocket ID; a record of unknown type (pre-"dt" firmware) counts when it
+     * has one.
+     */
+    public fun rocketIDsInUse(networkID: Int, excluding: String): Set<Int> =
+        rocketIDsInUseIn(_devices.value, networkID, excluding)
+
+    /**
+     * Other known rockets on the same network with the same rocket ID as
+     * [unitID] (iOS `rocketIDConflicts(for:)`): the base station cannot tell
+     * them apart, and its transmit slots and the LoRa pyro test refuse that
+     * ID. Target values, like the list. Two different IDs that ask for the
+     * same transmit slot are not a conflict: the base station gives the
+     * second one a free slot.
+     */
+    public fun sameRocketID(unitID: String): List<KnownDevice> =
+        sameRocketIDIn(_devices.value, unitID)
+
     /**
      * Best-effort device type for a scan result, matched by advertised
      * name.  The firmware advertises the raw unit name, and renames happen
@@ -240,9 +286,12 @@ public class KnownDeviceStore(
         networkID: Int,
         rocketID: Int,
         pusher: DeviceIdentityPusher?,
+        /** The readback's "fw" (#1676); null or empty (pre-#8 firmware) keeps what an earlier link said. */
+        firmware: String? = null,
     ) {
         if (unitID.isEmpty()) return
         withRecord(unitID) { rec0 ->
+            val now = nowEpochMillis() / 1000.0 - KnownDevice.REFERENCE_DATE_EPOCH_SECONDS
             var rec = rec0.copy(
                 name = name,
                 // Keep a previously learned type if this readback doesn't know
@@ -250,9 +299,11 @@ public class KnownDeviceStore(
                 deviceType = if (deviceType != BleDeviceType.UNKNOWN) deviceType else rec0.deviceType,
                 networkID = networkID,
                 rocketID = rocketID,
-                lastSeenRefSeconds =
-                    nowEpochMillis() / 1000.0 - KnownDevice.REFERENCE_DATE_EPOCH_SECONDS,
+                lastSeenRefSeconds = now,
             )
+            if (!firmware.isNullOrEmpty()) {
+                rec = rec.copy(ocFirmware = firmware, firmwareSeenRefSeconds = now)
+            }
             rec = applyPending(
                 rec, readback = name,
                 getPending = { it.pendingName },
@@ -298,6 +349,31 @@ public class KnownDeviceStore(
         out = setCurrent(out, queued)
         push?.invoke(queued)
         return out
+    }
+
+    /**
+     * #1676: fold an fc_identity readback (the out computer's relay of the
+     * flight computer's version, plus both boards' provisioned revisions)
+     * into the record (iOS `deviceDidReportFlightComputer`). Boards are
+     * written as reported, null included ("unprovisioned" is a real answer);
+     * a firmware version the OC could not read ("unknown", or empty) keeps
+     * the last good one.
+     */
+    public fun deviceDidReportFlightComputer(
+        unitID: String,
+        fcFirmware: String,
+        fcBoard: String?,
+        ocBoard: String?,
+    ) {
+        if (unitID.isEmpty()) return
+        withRecord(unitID) { rec ->
+            rec.copy(
+                fcFirmware = if (fcFirmware.isNotEmpty() && fcFirmware != "unknown") fcFirmware else rec.fcFirmware,
+                fcBoard = fcBoard,
+                ocBoard = ocBoard,
+                firmwareSeenRefSeconds = nowEpochMillis() / 1000.0 - KnownDevice.REFERENCE_DATE_EPOCH_SECONDS,
+            )
+        }
     }
 
     /**
@@ -451,6 +527,11 @@ public class KnownDeviceStore(
         pendingNetworkID = optU8(obj, "pendingNetworkID"),
         pendingRocketID = optU8(obj, "pendingRocketID"),
         calibration = decodeCalibration(obj["calibration"]),
+        ocFirmware = optString(obj, "ocFirmware"),
+        fcFirmware = optString(obj, "fcFirmware"),
+        ocBoard = optString(obj, "ocBoard"),
+        fcBoard = optString(obj, "fcBoard"),
+        firmwareSeenRefSeconds = optDouble(obj, "firmwareSeen"),
     )
 
     /** Tolerant: a calibration this app cannot read is dropped, never the record. */
@@ -545,6 +626,11 @@ public class KnownDeviceStore(
                                 },
                             )
                         }
+                        d.ocFirmware?.let { put("ocFirmware", it) }
+                        d.fcFirmware?.let { put("fcFirmware", it) }
+                        d.ocBoard?.let { put("ocBoard", it) }
+                        d.fcBoard?.let { put("fcBoard", it) }
+                        d.firmwareSeenRefSeconds?.let { put("firmwareSeen", it) }
                     },
                 )
             }
@@ -553,6 +639,47 @@ public class KnownDeviceStore(
     }
 
     public companion object {
+        /** [rocketIDsInUse] over a list a screen has already collected. */
+        public fun rocketIDsInUseIn(devices: List<KnownDevice>, networkID: Int, excluding: String): Set<Int> =
+            devices.asSequence()
+                .filter { it.unitID != excluding && it.deviceType != BleDeviceType.BASE_STATION }
+                .filter { it.effectiveNetworkID == networkID && it.effectiveRocketID > 0 }
+                .map { it.effectiveRocketID }
+                .toSet()
+
+        /** [sameRocketID] over a list a screen has already collected. */
+        public fun sameRocketIDIn(devices: List<KnownDevice>, unitID: String): List<KnownDevice> {
+            val rec = devices.firstOrNull { it.unitID == unitID } ?: return emptyList()
+            if (rec.deviceType == BleDeviceType.BASE_STATION || rec.effectiveRocketID <= 0) return emptyList()
+            return devices.filter {
+                it.unitID != unitID && it.deviceType != BleDeviceType.BASE_STATION &&
+                    it.effectiveNetworkID == rec.effectiveNetworkID &&
+                    it.effectiveRocketID == rec.effectiveRocketID
+            }
+        }
+
+        /** Lowest rocket ID from 1 that nothing in [taken] holds (1 if all are). */
+        public fun lowestFreeRocketID(taken: Set<Int>): Int =
+            VALID_ROCKET_IDS.firstOrNull { it !in taken } ?: 1
+
+        /**
+         * What the setup dialog pre-fills (iOS `provisioningRocketID`): the
+         * board's own ID when it is valid and nobody else holds it, else the
+         * lowest free one. Keeping a taken ID is how two rockets end up
+         * interleaving under one ID on the base station (the `dup` warning).
+         */
+        public fun provisioningRocketID(reported: Int, taken: Set<Int>): Int =
+            if (reported in VALID_ROCKET_IDS && reported !in taken) reported else lowestFreeRocketID(taken)
+
+        /**
+         * The My Devices badge (iOS `DeviceManagerView.conflictBadges`):
+         * "Same ID as <name>", naming every board involved; null when none.
+         */
+        public fun sameIDBadge(others: List<KnownDevice>): String? {
+            if (others.isEmpty()) return null
+            return "Same ID as " + others.joinToString(", ") { it.effectiveName.ifEmpty { it.unitID } }
+        }
+
         /** [rocket] over a list a screen has already collected. */
         public fun rocketIn(
             devices: List<KnownDevice>,

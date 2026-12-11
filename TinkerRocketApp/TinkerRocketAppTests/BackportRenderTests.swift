@@ -131,4 +131,42 @@ final class BackportRenderTests: XCTestCase {
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_13_mounting")
         _ = try render(HealthCardView(telemetry: t), name: "health_card_mounting")
     }
+
+    /// How tall `text` sets on its own in the reason line's caption style, at
+    /// the card's inner width in `render`: 390 pt less the card's 16 pt
+    /// padding each side.
+    private func captionHeight(_ text: String) throws -> CGFloat {
+        let renderer = ImageRenderer(content: Text(text).font(.caption)
+            .fixedSize(horizontal: false, vertical: true).frame(width: 390 - 2 * 16))
+        renderer.scale = 3
+        return try XCTUnwrap(renderer.uiImage, "\"\(text)\" rendered no image").size.height
+    }
+
+    /// The GNSS board's IMU off ("gi" 3, "gw" 9): the card draws why, in one
+    /// line under the dots. The same card with the dot green has no line, so
+    /// the line is what makes the card taller, by the whole sentence.
+    func testHealthCard_gnssImuReasonLine_rendersUnderTheDots() throws {
+        let h = 1 | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 20)
+        let off = try JSONDecoder().decode(
+            TelemetryData.self, from: "{\"h\":\(h),\"gi\":3,\"gw\":9}".data(using: .utf8)!)
+        let line = try XCTUnwrap(off.gnssImuReasonLine)
+        XCTAssertTrue(line.hasPrefix("The GNSS board's IMU is off or didn't start"), line)
+        XCTAssertEqual(off.sensorHealthRows.first { $0.name == "GNSS IMU" }?.detail, line)
+        let withLine = try render(HealthCardView(telemetry: off), name: "health_card_gnss_imu_reason")
+
+        let green = try JSONDecoder().decode(
+            TelemetryData.self, from: "{\"h\":\(h),\"gi\":1,\"gw\":9}".data(using: .utf8)!)
+        XCTAssertNil(green.gnssImuReasonLine)
+        XCTAssertEqual(green.sensorHealthRows.map(\.name), off.sensorHealthRows.map(\.name))
+        let withoutLine = try render(HealthCardView(telemetry: green), name: "health_card_gnss_imu_green")
+        XCTAssertGreaterThan(withLine.height, withoutLine.height)
+
+        // Nothing of the line is cut: the card grows by the sentence's own
+        // height plus the card's 12 pt spacing.  The sentence wraps at this
+        // width, so a line limit on it would fail here.
+        let lineHeight = try captionHeight(line)
+        let oneLine = try captionHeight("GNSS")
+        XCTAssertGreaterThan(lineHeight, 1.5 * oneLine, "the line wraps at this width")
+        XCTAssertEqual(withLine.height - withoutLine.height, lineHeight + 12, accuracy: 1.0)
+    }
 }

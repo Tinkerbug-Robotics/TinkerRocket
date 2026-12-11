@@ -20,6 +20,9 @@ build_*/
 !tests_cpp/fixtures/**/*.bin
 # Exception: golden flight log for the flight_report suite (#184).
 !tests/test_data/flight_*.bin
+# Exception: the LoRa region grid, built once from Natural Earth; the CI
+# freshness check (gen_lora_regions.py --check) reads it.
+!tools/lora_regions/lora_region_grid.bin
 # Example flight logs, committed deliberately -- see examples/flights/README.md.
 # Only the .bin source and its .json summary; the .csv and _report.html are
 # regenerated from the .bin and are several times larger than it.

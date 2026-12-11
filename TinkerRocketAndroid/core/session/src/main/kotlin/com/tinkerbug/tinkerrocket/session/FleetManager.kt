@@ -166,6 +166,21 @@ public class FleetManager<S : Any>(
         _lastValidRocketFixes.asStateFlow()
 
     /**
+     * #1676: rockets seen flying this app session (iOS `BLEFleet.flownRockets`):
+     * a live frame said INFLIGHT or LANDED, or carried the launch flag; a
+     * simulated flight does not count. On the fleet, not the session or its
+     * relayed roster, because both are rebuilt on every reconnect, and a
+     * reconnect is what happens during a recovery walk. The base station's
+     * focus heal leaves a pinned rocket in this set alone
+     * ([DeviceSession]'s `isFlown`), so the rocket that flew keeps the screen,
+     * lost with its last fix, when it goes quiet on the ground; and its
+     * section shows the "lost" header even alone on screen
+     * ([FleetDashboard.needsHeaderWhenSolo]). In memory only.
+     */
+    private val _flownRockets = MutableStateFlow<Set<RocketKey>>(emptySet())
+    public val flownRockets: StateFlow<Set<RocketKey>> = _flownRockets.asStateFlow()
+
+    /**
      * #390: roster rockets the user chose to hide from the dashboard.
      * Hiding is a pure view filter — it never changes radios or command
      * routing.
@@ -227,6 +242,17 @@ public class FleetManager<S : Any>(
          */
         public fun reconnectBackoffMs(attempt: Int): Long =
             min(8L, 1L shl (attempt - 1)) * 1000L
+
+        /**
+         * #1676: does this frame show the rocket flying? A live frame (a
+         * base station's re-push of a cached frame proves nothing new) in
+         * INFLIGHT or LANDED, or with the launch flag, and not a simulated
+         * flight. iOS `noteFlightProgress`'s rule.
+         */
+        public fun countsAsFlown(t: TelemetryData): Boolean {
+            if (t.dataStatus != TelemetryData.DataStatus.LIVE || t.simActive) return false
+            return t.state == "INFLIGHT" || t.state == "LANDED" || t.launchFlag
+        }
     }
 
     // -------------------------------------------------------------- scanning
@@ -722,6 +748,9 @@ public class FleetManager<S : Any>(
             networkID = updated.networkId,
             rocketID = updated.rocketId,
             pusher = pusher,
+            // #1676: the board's own firmware, kept for when it is heard only
+            // through a base station.
+            firmware = msg.firmwareVersion,
         )
     }
 
@@ -746,6 +775,24 @@ public class FleetManager<S : Any>(
 
     public fun lastValidRocketFix(key: RocketKey): LastValidRocketFix? =
         _lastValidRocketFixes.value[key]
+
+    /**
+     * Every rocket frame a session decodes, relayed or direct, under the
+     * rocket's own key (iOS `BLEFleet.noteRocketFrame`): the flown latch,
+     * then the fix cache. Wire [DeviceSession]'s `onRocketFix` here.
+     */
+    public fun noteRocketFrame(telemetry: TelemetryData, key: RocketKey): LastValidRocketFix? {
+        noteFlightProgress(telemetry, key)
+        return recordRocketFix(telemetry, key)
+    }
+
+    /** #1676: latch [key] into [flownRockets] off one frame (iOS `BLEFleet.noteFlightProgress`). */
+    public fun noteFlightProgress(telemetry: TelemetryData, key: RocketKey) {
+        if (!countsAsFlown(telemetry) || key in _flownRockets.value) return
+        _flownRockets.value = _flownRockets.value + key
+    }
+
+    public fun isFlown(key: RocketKey): Boolean = key in _flownRockets.value
 
     // -------------------------------------------------------- rockets (#390)
 

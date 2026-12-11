@@ -59,14 +59,14 @@ self.addEventListener("fetch", (ev) => {
   );
 });
 
-/* Someone else's published report, at a real address, with no origin.
+/* Someone else's public report, at a real address, with no origin.
 
    The tool shows another flyer's report, which is their HTML with their
    scripts. Rendered same-origin with the tool, it could read this browser's
-   saved flights and the viewer's GitHub token. Rendered from a blob or a
-   srcdoc with no origin, it is safe, but the 3D globe cannot run (CesiumJS
-   needs a real address; see the top of this file) and a tab of its own would
-   be same-origin again.
+   saved flights and the viewer's sign-in. Rendered from a blob or a srcdoc
+   with no origin, it is safe, but the 3D globe cannot run (CesiumJS needs a
+   real address; see the top of this file) and a tab of its own would be
+   same-origin again.
 
    So this worker serves it at a real URL under the tool, and every response
    carries a Content-Security-Policy sandbox without allow-same-origin. That
@@ -75,17 +75,12 @@ self.addEventListener("fetch", (ev) => {
    real address and an opaque origin, as it would opened from disk, which is
    where the globe was made to work (cesium_bundle.py).
 
-   The worker is the only way in. Without it the same URL is GitHub's 404, so
-   a report can never arrive here unsandboxed. It fetches only from
-   raw.githubusercontent.com/<login>/tinkerrocket-flight-log, with the login
-   and path checked against the same patterns the page uses.
+   The worker is the only way in. Without it the same URL is the site's 404,
+   so a report can never arrive here unsandboxed.
 
      public-report/ping                               which of these this worker does
-     public-report/<login>/flights/<id>/<file>.html   a GitHub log's report
      account-report/<user id>/<flight id>/report.html an account's public report
 */
-const PUBLIC_RE = /\/public-report\/([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})\/(flights\/[a-z0-9][a-z0-9-]{0,80}\/[\w.\- ]{1,120}\.html)$/;
-const PUBLIC_REPO = "tinkerrocket-flight-log";
 // No allow-same-origin and no allow-top-navigation. Popups may leave the
 // sandbox so the report's links to Google Earth and Maps work as pages.
 const PUBLIC_CSP =
@@ -110,45 +105,13 @@ function publicMessage(status, text) {
       "<p style=\"font:16px system-ui;padding:2rem\">" + text + "</p>");
 }
 
-// A local stand-in for raw.githubusercontent.com, for development only: taken
-// from ?raw= when both the tool and the stand-in are on this machine.
-function rawBase(url) {
-  const local = (host) => host === "localhost" || host === "127.0.0.1";
-  const dev = url.searchParams.get("raw");
-  if (dev && local(self.location.hostname)) {
-    try {
-      const d = new URL(dev);
-      if (local(d.hostname)) return d.href.replace(/\/$/, "");
-    } catch (err) { /* ignored */ }
-  }
-  return "https://raw.githubusercontent.com";
-}
-
 async function publicReport(url) {
   if (url.pathname.endsWith("/public-report/ping")) {
-    // 1: GitHub logs' reports. 2: accounts' reports as well.
+    // Which public-report routes this worker serves: 2 = accounts' reports.
+    // (1, an older route, is retired.)
     return new Response(null, { status: 204, headers: { "X-TinkerRocket-Public-Report": "2" } });
   }
-  let path;
-  try {
-    path = decodeURIComponent(url.pathname);
-  } catch (err) {
-    return publicMessage(400, "That report address is not valid.");
-  }
-  const m = PUBLIC_RE.exec(path);
-  if (!m) return publicMessage(404, "That is not a report in a TinkerRocket flight log.");
-  const [, login, file] = m;
-  const src = `${rawBase(url)}/${encodeURIComponent(login)}/${PUBLIC_REPO}/HEAD/` +
-    file.split("/").map(encodeURIComponent).join("/");
-  let resp;
-  try {
-    resp = await fetch(src, { mode: "cors", credentials: "omit" });
-  } catch (err) {
-    return publicMessage(502, "The report could not be fetched from GitHub. Check the connection and reload.");
-  }
-  if (resp.status === 404) return publicMessage(404, "That report is not in the flyer's log any more.");
-  if (!resp.ok) return publicMessage(502, `GitHub answered ${resp.status} for that report. Try again shortly.`);
-  return publicResponse(200, resp.body);
+  return publicMessage(404, "That is not a report in a TinkerRocket account.");
 }
 
 /* A public report from a TinkerRocket account, the same way: fetched from the
@@ -201,5 +164,24 @@ async function accountReport(url) {
     return publicMessage(404, "That report is not public, or not there any more.");
   }
   if (!resp.ok) return publicMessage(502, `The server answered ${resp.status} for that report. Try again shortly.`);
-  return publicResponse(200, resp.body);
+  let html;
+  try {
+    html = await resp.text();
+  } catch (err) {
+    return publicMessage(502, "The report could not be fetched. Check the connection and reload.");
+  }
+  return publicResponse(200, upgradeReport(html));
+}
+
+/* Reports made before the template counted a sandboxed page as one that sends
+   no Referer (flight_report's report.html.j2) gate OSM's header fetch on the
+   address alone. This route's sandbox sends no Referer, so in those reports
+   every OSM tile came back as OSM's "Access blocked" notice. The gate is one
+   line of our own template; widening it here fixes the reports already in
+   accounts without making them again. A report without that exact line
+   passes through unchanged. */
+const OLD_TILE_GATE = "var REFERRERLESS = !/^https?:$/.test(location.protocol);";
+const NEW_TILE_GATE = 'var REFERRERLESS = self.origin === "null" || !/^https?:$/.test(location.protocol);';
+function upgradeReport(html) {
+  return html.includes(OLD_TILE_GATE) ? html.replace(OLD_TILE_GATE, () => NEW_TILE_GATE) : html;
 }

@@ -303,23 +303,74 @@ struct TelemetryData: Codable {
     var gnssImuHealth: SensorHealth {
         gnss_imu_state.flatMap(SensorHealth.init(rawValue:)) ?? .na
     }
+    // Why that dot is amber or red ("gw"): the flight computer's reason code
+    // (FC_STATUS v4 gnss_imu_why, FCS_GNSS_IMU_WHY_* in RocketComputerTypes.h).
+    // The out computer sends it only while "gi" is 2 or 3 and the code is not
+    // 0.  LoRa does not carry it, so it is absent on a base-station link, and
+    // it is absent from older firmware on either board: the colour's own line
+    // shows then.
+    var gnss_imu_why: Int?
     /// One plain sentence on what the GNSS IMU dot means, or nil when the row
-    /// is hidden.  Read out by VoiceOver as the dot's hint.  Android twin:
-    /// `gnssImuHealthDetail(SensorHealth)`.
-    static func gnssImuHealthDetail(_ state: SensorHealth) -> String? {
+    /// is hidden.  Amber or red, it says why: the line for `why` ("gw"), or
+    /// the colour's own line without one (a base-station link, older
+    /// firmware, or a code newer than this build).  Read out by VoiceOver as
+    /// the dot's hint, and shown under the dots (`gnssImuReasonLine`).
+    /// Android twin: `gnssImuHealthDetail(SensorHealth, Int?)`.
+    static func gnssImuHealthDetail(_ state: SensorHealth, why: Int? = nil) -> String? {
         switch state {
         case .ok:
             return "The GNSS board's IMU is fully aiding its tracking loops."
         case .degraded:
-            return "The GNSS board's IMU is not fully aiding: it aids the vertical only"
-                + " until it knows its heading (the six-face calibration with the GNSS board"
-                + " on J1 gives it one; run it again if the board was moved), or its IMU is off in the board's settings."
+            return why.flatMap { gnssImuWhyLines[$0] } ?? "The GNSS board's IMU isn't fully aiding yet."
         case .bad:
-            return "The GNSS board stopped using its IMU: its at-rest check failed"
-                + " or its samples stopped."
+            return why.flatMap { gnssImuWhyLines[$0] } ?? "The GNSS board's IMU isn't aiding."
         case .na:
             return nil
         }
+    }
+    /// FCS_GNSS_IMU_WHY_* -> its line.  The codes are append-only: one this
+    /// build does not know (from a newer out computer) gets the colour's own
+    /// line.  Android twin: `GNSS_IMU_WHY_LINES`, word for word.
+    private static let gnssImuWhyLines: [Int: String] = [
+        // NO_WORD: no frame from the board for 2 s.
+        1: "Waiting for the GNSS board to report on its IMU.",
+        // STARTING: its report says IMU off, under 10 s (its start).
+        2: "The GNSS board's IMU is starting.",
+        // NO_FIX: its report says aid asked; no epochs (no fix yet, or lost).
+        3: "The GNSS board's IMU starts aiding once the board has a fix.",
+        // SETTLING: epochs, aid asked, nothing given yet (its levelling).
+        4: "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
+        // NO_MOUNT: no whole mounting into the flight computer's IMU.
+        5: "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid."
+            + " Run Accelerometer Calibration in Settings.",
+        // NO_ATT: the vertical only; no valid attitude sent to the board within 1 s.
+        6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude"
+            + " and heading are ready. Check the EKF and Mag dots.",
+        // MATCHING: the vertical only; attitude sent, mounting whole, not agreed yet.
+        7: "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
+        // DISAGREE: the vertical only; the attitude disagrees through the mounting.
+        8: "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU"
+            + " aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
+        // IMU_OFF (red): its IMU off or never started.
+        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket;"
+            + " if the dot stays red, check the GNSS board's settings.",
+        // WATCH_ONLY (amber its first 10 s, then red): its IMU watched only.
+        10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its"
+            + " at-rest check. Keep the rocket still and power-cycle it; if the dot stays red,"
+            + " check the GNSS board's settings.",
+        // PAD_CHECK (red): refused by its at-rest (pad) check.
+        11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still"
+            + " and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
+        // DROPPED (red): given, then dropped (samples stopped, a gap, attitude lapsed).
+        12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red"
+            + " on the pad, power-cycle the rocket.",
+    ]
+    /// The line under the health dots while the GNSS IMU dot is amber or red,
+    /// else nil: the dot's hint, word for word.  Android twin:
+    /// `gnssImuReasonLine`.
+    var gnssImuReasonLine: String? {
+        gnssImuHealth == .degraded || gnssImuHealth == .bad
+            ? Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why) : nil
     }
 
     // #1755: on AUTO board-to-rocket mounting, whether a still moment on the
@@ -334,6 +385,11 @@ struct TelemetryData: Codable {
     // "fine".  On a base-station link it updates every 3 s.  Degraded holds
     // "Ready to fly" to amber, never red (flightReadiness).
     var mount_state: Int?
+    /// The rocket's LoRa region ("lrg"), a LoraRegion code: on the rocket's
+    /// own telemetry, and on a base station's relay from the rocket's v7 slow
+    /// frames (every 3 s). Absent (nil) when 0: no region, or a rocket from
+    /// before regions.
+    var lora_region: Int?
     var mountHealth: SensorHealth {
         mount_state.flatMap(SensorHealth.init(rawValue:)) ?? .na
     }
@@ -466,7 +522,7 @@ struct TelemetryData: Codable {
         ]
         if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
             rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
-                                        detail: Self.gnssImuHealthDetail(gnssImuHealth)))
+                                        detail: Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why)))
         }
         if mountHealth != .na {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
             rows.append(SensorHealthRow(name: "Mounting", state: mountHealth,
@@ -735,7 +791,9 @@ struct TelemetryData: Codable {
         case pyro_status_bits = "ps"  // packed bitfield: b0=armed (global), then (cont,fired) per channel 1..4
         case sensor_health = "h"      // #303 scorecard: 2 bits/sensor, see RocketComputerTypes.h
         case gnss_imu_state = "gi"    // GNSS board IMU: SensorHealth value; BS link: every 3 s
+        case gnss_imu_why = "gw"      // why "gi" is 2 or 3: FCS_GNSS_IMU_WHY_*; direct link only
         case mount_state = "mo"       // #1755: AUTO mounting confirmed on the pad lately; BS link: every 3 s
+        case lora_region = "lrg"      // the rocket's LoRa region code; BS link: every 3 s
         case source_rocket_id = "rid"
         case source_unit_name = "run"
         case duplicate_id = "dup"      // three rockets, one base station
@@ -843,7 +901,9 @@ struct TelemetryData: Codable {
         pyro_status_bits = flexInt(.pyro_status_bits) ?? 0       // #293: tolerant
         sensor_health = flexInt(.sensor_health) ?? 0                 // #571
         gnss_imu_state = flexInt(.gnss_imu_state)                    // absent stays nil = N/A
+        gnss_imu_why = flexInt(.gnss_imu_why)                        // absent stays nil: the colour's own line
         mount_state = flexInt(.mount_state)                          // #1755: absent stays nil = N/A
+        lora_region = flexInt(.lora_region)                          // absent stays nil: none reported
         source_rocket_id = flexInt(.source_rocket_id)                // #571: rid is the demux key
         source_unit_name = try c.decodeIfPresent(String.self, forKey: .source_unit_name)
         duplicate_id = flexInt(.duplicate_id)

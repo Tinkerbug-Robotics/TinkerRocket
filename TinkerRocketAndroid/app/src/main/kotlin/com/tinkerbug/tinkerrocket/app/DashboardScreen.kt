@@ -192,6 +192,7 @@ fun DashboardScreen(
                 syncer = syncer,
                 phoneLocation = phoneLocation,
                 profileStore = profileStore,
+                knownDevices = fleet.knownDevices,
                 container = container,
                 onTool = { t -> if (t == null) onTool(null) else onToolFor(t, d.deviceId) },
                 onOpenSettings = onOpenSettings,
@@ -216,6 +217,8 @@ private fun DeviceDashboardContent(
     syncer: com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer?,
     phoneLocation: PhoneLocationManager?,
     profileStore: com.tinkerbug.tinkerrocket.session.RocketProfileStore?,
+    /** My Devices: on a relay, names the followed board whose settings the pyro tiles show (#1676). */
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
     container: AppContainer?,
     onTool: (String?) -> Unit,
     onOpenSettings: () -> Unit,
@@ -230,6 +233,13 @@ private fun DeviceDashboardContent(
     // #1039: the freshness AGE, not just the status. It already reaches the
     // pyro tiles; the go/no-go banner is the one consumer that never got it.
     val dataAgeMs by session.effectiveDataAgeMs.collectAsState()
+    // A focused rocket that spaces its frames out on the ground (an hourly
+    // airtime limit, LoraPadPacing) is NOT stale between them: the display
+    // draws it as live with a calm banner saying when the next frame is due.
+    // The pyro rows keep the strict [dataStatus] (3 s rule).  iOS DashboardView.
+    val padPacing by session.focusedPadPacing.collectAsState()
+    val shownStatus =
+        if (padPacing != null) TelemetryData.DataStatus.LIVE else dataStatus
     // #1060: time since a frame reached this phone — distinct from
     // effectiveDataAgeMs, which is the relayed rocket's own age stamp.
     val telemetryAgeMs by session.telemetryAgeMs.collectAsState()
@@ -308,8 +318,12 @@ private fun DeviceDashboardContent(
             // which also retires the #645 clipped-Disconnect hazard for good.
         }
 
-        // Staleness banner (#390 worsen-only overlay)
-        if (dataStatus != TelemetryData.DataStatus.LIVE) {
+        // Staleness banner (#390 worsen-only overlay), or the calm pad-pacing
+        // banner while the rocket is between the frames it spaces out.
+        val pacing = padPacing
+        if (pacing != null) {
+            PadPacingBanner(pacing)
+        } else if (dataStatus != TelemetryData.DataStatus.LIVE) {
             val syncing = dataStatus == TelemetryData.DataStatus.SYNCING
             Banner(
                 text = when (dataStatus) {
@@ -332,7 +346,7 @@ private fun DeviceDashboardContent(
         // Hidden ONLY for a syncing base station that has caught no rocket —
         // see showStateBanner for both meanings of SYNCING and why collapsing
         // them broke the iOS twin.
-        if (showStateBanner(dataStatus, session.isBaseStation)) {
+        if (showStateBanner(shownStatus, session.isBaseStation)) {
             RocketStateBanner(telemetry)
         }
 
@@ -617,7 +631,7 @@ private fun DeviceDashboardContent(
         RocketTelemetryCards(
             telemetry = telemetry,
             isBaseStation = session.isBaseStation,
-            dataStatus = dataStatus,
+            dataStatus = shownStatus,
             bleRssi = rssi,
             directOrientationName = imuOrientName,
             directOrientationMode = imuOrientMode,
@@ -710,7 +724,7 @@ private fun DeviceDashboardContent(
             }
         }
 
-        RocketStatusCards(telemetry, session.isBaseStation, dataStatus, dataAgeMs, features.camera)
+        RocketStatusCards(telemetry, session.isBaseStation, shownStatus, dataAgeMs, features.camera)
 
         // Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Badge ladder per
         // tile:
@@ -771,12 +785,35 @@ private fun DeviceDashboardContent(
             // which renders "Disabled" until the cmd-20 burst lands (~1 s).
             //
             // On a relay there is no cmd-20 readback to wait for — the config
-            // never arrives over LoRa — so the ACTIVE PROFILE stands in, which
-            // is what iOS's configProvider does on this branch. It describes
-            // what the app believes it pushed, not what the rocket echoed, and
-            // that distinction is why the card is labelled "(via LoRa)".
-            val profile = if (PyroCardPolicy.configSource(relay) ==
-                PyroCardPolicy.ConfigSource.ACTIVE_PROFILE) profileStore?.activeProfile else null
+            // never arrives over LoRa — so the FOLLOWED board's own settings
+            // stand in (#1676, iOS configProvider): (network, rocket ID) → its
+            // My Devices record → the settings bound to that board. Never the
+            // active profile: that is whichever board was last on Bluetooth,
+            // with three rockets on one base station usually another one.
+            // Unbound (never on a direct link): the tiles say so. The settings
+            // describe what the app believes it pushed, not what the rocket
+            // echoed, which is why the card is labelled "(via LoRa)".
+            val profile = if (relay && profileStore != null && knownDevices != null) {
+                // Collected so the tiles follow a focus switch, a My Devices
+                // change and a settings edit.
+                val remotes by session.remoteRockets.collectAsState()
+                val registry by knownDevices.devices.collectAsState()
+                val sets by profileStore.profiles.collectAsState()
+                val boardMap by profileStore.rocketOfBoardMap.collectAsState()
+                remember(focusRocketId, identity.networkId, remotes, registry, sets, boardMap) {
+                    focusRocketId?.let { rid ->
+                        profileStore.profileFor(
+                            networkId = identity.networkId ?: 0,
+                            rocketId = rid,
+                            name = remotes.firstOrNull { it.rocketId == rid }?.unitName,
+                            knownDevices = knownDevices,
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+            val settingsKnown = !relay || profile != null
             fun channelConfig(ch: Int): Triple<Boolean, Int, Float> {
                 profile?.let { p ->
                     return when (ch) {
@@ -827,7 +864,7 @@ private fun DeviceDashboardContent(
                 val (enabled, mode, value) = channelConfig(ch)
                 PyroTile(
                     ch = ch,
-                    text = if (enabled) triggerText(mode, value) else "Disabled",
+                    text = PyroCardPolicy.tileText(relay, settingsKnown, enabled) { triggerText(mode, value) },
                     fired = fired,
                     continuity = continuity,
                     // Always revealed on a relay: `armed` is unavailable there,
@@ -880,7 +917,8 @@ private fun DeviceDashboardContent(
                     // #1231: one quiet line, only when the tiles are NOT
                     // showing what the flight computer will fire on — or it
                     // holds nothing at all.  iOS PyroChannelsView twin.
-                    PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn)?.let { note ->
+                    (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn)
+                        ?: PyroCardPolicy.unboundNote(relay, settingsKnown))?.let { note ->
                         Text(
                             note,
                             style = MaterialTheme.typography.labelSmall,
@@ -1150,6 +1188,17 @@ internal fun RocketStatusCards(
                             }
                         }
                     }
+                    // The GNSS board's IMU, while its dot is amber or red: why,
+                    // in one line under the dots ("gw"; without it, the
+                    // colour's own line). iOS HealthCardView twin.
+                    telemetry.gnssImuReasonLine?.let { line ->
+                        val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+                        Text(
+                            line,
+                            color = if (telemetry.gnssImuHealth == TelemetryData.SensorHealth.BAD) tr.statusBad else tr.statusWarn,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
         }
@@ -1356,6 +1405,37 @@ internal fun HealthDot(name: String, state: TelemetryData.SensorHealth, detail: 
             style = MaterialTheme.typography.titleMedium,
         )
         Text(name, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/**
+ * The focused relayed rocket between the frames it spaces out on the ground
+ * (DeviceSession.focusedPadPacing): calm, not a warning, because the rocket is
+ * sending exactly as often as its region's airtime limit allows.  iOS
+ * `PadPacingBanner`.
+ */
+@Composable
+private fun PadPacingBanner(pacing: com.tinkerbug.tinkerrocket.session.DeviceSession.PadPacing) {
+    val color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusPending
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            com.tinkerbug.tinkerrocket.session.LoraPadPacing.bannerTitle(pacing.gapMs),
+            color = color,
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            com.tinkerbug.tinkerrocket.session.LoraPadPacing.bannerDetail(
+                pacing.ageMs, pacing.gapMs, pacing.regionName,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

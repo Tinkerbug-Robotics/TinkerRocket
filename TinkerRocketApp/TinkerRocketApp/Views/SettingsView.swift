@@ -626,6 +626,10 @@ private struct SettingsContent: View {
 
     @ViewBuilder
     private var loRaSections: some View {
+        // The region decides the band, the power limit and whether the
+        // transmitter runs at all, so it comes first.
+        LoraRegionSection(device: device)
+
         // #150: Fixed vs Hopping link-mode picker.  Applies on change (no
         // Apply button, #144); non-focusable control keeps this section
         // safe next to live readback (#361).
@@ -1442,6 +1446,9 @@ private struct SettingsContent: View {
                 .disabled(!device.isConnected || !radioSettingSupported ||
                           device.telemetry.state == "INFLIGHT")
         }
+        // The out computer's own setting, like the switch above, so it works
+        // with the flight computer off.
+        LoraRegionSection(device: device)
     }
 
     /// True once a config readback has arrived AND it carried `ltxd`.  The two
@@ -2719,8 +2726,8 @@ private struct SettingsContent: View {
             return "Hopping isn\u{2019}t available at these radio settings. Widen the bandwidth or lower the spreading factor first."
         }
         return linkModeHopping
-            ? "FCC-compliant hopping across the channel set. Rocket follows the switching automatically."
-            : "Stays on one channel. This is the default."
+            ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
+            : "Stays on one channel."
     }
 
     /// The base station reported "lts", so its firmware takes the command.
@@ -2780,14 +2787,35 @@ private struct SettingsContent: View {
 
     @ViewBuilder
     private var txPowerFooter: some View {
-        if let refusal = device.autoApplyRefusalReason() {
-            Text(refusal.rawValue).foregroundColor(.orange)
-        } else if linkModeHopping {
-            Text("Locked while hopping. Switch Link Mode to Fixed Channel first.")
-                .foregroundColor(.orange)
-        } else {
-            Text("Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.")
+        VStack(alignment: .leading, spacing: 4) {
+            if let refusal = device.autoApplyRefusalReason() {
+                Text(refusal.rawValue).foregroundColor(.orange)
+            } else if linkModeHopping {
+                Text("Locked while hopping. Switch Link Mode to Fixed Channel first.")
+                    .foregroundColor(.orange)
+            } else {
+                Text("Sets transmit power on the base station and rocket. Rolls back if the rocket can't be reached.")
+            }
+            // LoRa region: a warning, never a block. The user can still go above.
+            if let warn = txPowerRegionWarning {
+                Text(warn).foregroundColor(.orange)
+            }
         }
+    }
+
+    /// The pick (or the power in use) against the region's limit for the link
+    /// mode in use. nil with no region, or under the limit.
+    private var txPowerRegionWarning: String? {
+        guard let cfg = device.rocketConfig, let code = cfg.loraRegion,
+              let p = LoraRegion.profile(code),
+              let limit = cfg.loraPowerLimitDbm ?? LoraRegion.limitDbm(p, hopping: linkModeHopping)
+        else { return nil }
+        guard LoraRegion.powerAboveLimit(pickDbm: txPowerDbm,
+                                         reportedDbm: cfg.loraTxPower.map(Int.init),
+                                         reportedAbove: cfg.loraPowerAboveLimit,
+                                         limitDbm: limit) else { return nil }
+        return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping))
     }
 
     private func showApplied(_ flag: Binding<Bool>) {

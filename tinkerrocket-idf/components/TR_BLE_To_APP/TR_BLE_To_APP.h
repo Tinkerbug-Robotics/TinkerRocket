@@ -69,15 +69,24 @@ public:
         // Whether the gnss-sdr-dev board's own IMU aids its tracking loops, as
         // the flight computer reports it (FC_STATUS_MSG, FCS_GNSS_IMU_*): a
         // SensorHealthState, 0 = no board on J1 or no recent report (not
-        // emitted), 1 fully aiding, 2 not fully aiding (the vertical only
-        // until it knows its heading, or off), 3 refused or dropped. Advisory.
+        // emitted), 1 fully aiding, 2 not yet or not fully aiding (the
+        // vertical only), 3 will not aid (off, watched only, refused or
+        // dropped). Advisory.
         uint8_t gnss_imu = 0;
+        // And why it is 2 or 3 (FC_STATUS_MSG v4's gnss_imu_why, an
+        // FCS_GNSS_IMU_WHY_* code): the apps' line under the dots ("gw"). 0 =
+        // none or not known (not emitted: the apps show the colour's own line).
+        uint8_t gnss_imu_why = 0;
         // #1755: on AUTO mounting, whether a still pad window confirmed the
         // frame lately, as the flight computer reports it (FC_STATUS_MSG,
         // FCS_MOUNT_*): a SensorHealthState, 0 = a manual code, off the pad
         // or no recent report (not emitted), 1 confirmed in the last 30 s,
         // 2 not (the apps hold "Ready to fly" to amber).
         uint8_t mount = 0;
+        // LoRa region (LoraRegion.h code) the rocket transmits under: the
+        // rocket's own on a direct link, the v7 SLOW frame's on a relayed one.
+        // 0 = none, or a rocket from before v7 (not emitted).
+        uint8_t lora_region = 0;
         // #1553: the pyro fault-current trip. Trips this boot ("pft"; 0 = none,
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the

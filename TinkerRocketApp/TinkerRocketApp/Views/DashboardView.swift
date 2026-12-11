@@ -209,6 +209,22 @@ struct DashboardView: View {
                             .cornerRadius(TRShape.radiusButton)
                         }
 
+                        // The last three flights' landings on a map, with no
+                        // board and no signal needed: for a flyer whose app
+                        // closed before they reached the rocket.
+                        NavigationLink(destination: SavedLandingsMapView(landingLog: fleet.landingLog,
+                                                                         locationManager: locationManager)) {
+                            HStack {
+                                Image(systemName: "mappin.and.ellipse")
+                                Text("Saved Landings")
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(TRColor.savedLanding)
+                            .foregroundColor(.white)
+                            .cornerRadius(TRShape.radiusButton)
+                        }
+
                         // Master pre-flight checklist: the template every
                         // rocket's checklist starts from, editable with no
                         // device connected (build it at home, run it at the
@@ -319,7 +335,8 @@ struct DashboardView: View {
 
                             NavigationLink(destination: MapView(device: device, locationManager: locationManager,
                                                                 landingPredictor: fleet.landingPredictor,
-                                                                fleet: fleet)) {
+                                                                fleet: fleet,
+                                                                landingLog: fleet.landingLog)) {
                                 Image(systemName: "map.fill")
                             }
 
@@ -589,6 +606,8 @@ struct ConnectedFleetView: View {
                 .onReceive(locationManager.$userLocation) { _ in
                     locationManager.reportFix(to: bs)
                 }
+                // The phone's LoRa region (cmd 86), looked up on the phone.
+                .phoneRegionReport(bs, locationManager)
         }
 
         if let mismatch = FirmwareStamp.mismatchLine(
@@ -605,6 +624,9 @@ struct ConnectedFleetView: View {
                                     locationManager: locationManager,
                                     activeSheet: $activeSheet,
                                     collapsible: multi)
+                    // The phone's LoRa region (cmd 86) to a rocket on its own
+                    // link; only with location already allowed.
+                    .phoneRegionReport(direct, locationManager)
             } else if let bs = foregroundBS,
                       subject.key?.rocketID == bs.focusRocketID,
                       subject.relays.contains(where: { $0.baseStation === bs }) {
@@ -810,11 +832,21 @@ struct ConnectedDashboardView: View {
             // the FOCUSED rocket — with the relay mirror pinned, the BS's
             // re-push may describe a different rocket and get dropped, so
             // the frame-carried status alone could freeze at .live.
-            let dataStatus = device.effectiveDataStatus
+            //
+            // A focused rocket that spaces its frames out on the ground (an
+            // hourly airtime limit, `LoraPadPacing`) is NOT stale between
+            // them: the dashboard draws it as live with a calm banner saying
+            // when the next frame is due.  Display only: the pyro gates read
+            // effectiveDataStatus themselves and keep the 3 s rule.
+            let padPacing = device.focusedPadPacing
+            let dataStatus: TelemetryData.DataStatus =
+                padPacing != nil ? .live : device.effectiveDataStatus
             let showRocketViews = DashboardVisibility.showValueViews(dataStatus)
             let staleOpacity: Double = dataStatus == .stale ? 0.5 : 1.0
 
-            if device.isBaseStation && dataStatus != .live {
+            if device.isBaseStation, let padPacing {
+                PadPacingBanner(pacing: padPacing)
+            } else if device.isBaseStation && dataStatus != .live {
                 TelemetryStatusBanner(status: dataStatus,
                                       ageMs: device.effectiveDataAgeMs)
             }
@@ -1713,11 +1745,49 @@ struct HealthCardView: View {
             // used to be separate BECAUSE of the ScrollView, which is exactly
             // why the render test could not see the clipping.
             HealthDotRow(rows: telemetry.sensorHealthRows)
+
+            // The GNSS board's IMU, while its dot is amber or red: why, in one
+            // line under the dots ("gw"; without it, the colour's own line).
+            // The same sentence is the dot's VoiceOver hint.
+            if let line = telemetry.gnssImuReasonLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundColor(telemetry.gnssImuHealth == .bad ? .red : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.systemGray6))
         .cornerRadius(10)
+    }
+}
+
+/// Banner shown while the focused relayed rocket spaces its frames out on the
+/// ground (`BLEDevice.focusedPadPacing`): calm, not a warning, because the
+/// rocket is sending exactly as often as its region's airtime limit allows.
+struct PadPacingBanner: View {
+    let pacing: BLEDevice.PadPacing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "timer")
+                .font(.title2)
+                .foregroundColor(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(LoraPadPacing.bannerTitle(gapMs: pacing.gapMs)).font(.headline)
+                Text(LoraPadPacing.bannerDetail(ageMs: pacing.ageMs, gapMs: pacing.gapMs,
+                                                regionName: pacing.regionName))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.1))
+        .cornerRadius(10)
+        .accessibilityElement(children: .combine)
     }
 }
 

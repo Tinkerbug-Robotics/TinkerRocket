@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -277,11 +278,34 @@ class FleetDashboardTest {
 
         val warning = assertNotNull(FleetDashboard.duplicateIdWarning(subject, currentTime))
         assertTrue("rocket ID 2" in warning)
-        assertTrue(FleetDashboard.needsHeaderWhenSolo(subject, currentTime))
+        assertTrue(FleetDashboard.needsHeaderWhenSolo(subject, flown = false, nowMs = currentTime))
 
         bs.relay(2, "Dart")   // the base station omits dup once it clears
         runCurrent()
         val cleared = RocketRoster.build(listOf(bs.device)).single()
         assertNull(FleetDashboard.duplicateIdWarning(cleared, currentTime))
+    }
+
+    @Test
+    fun aFlownRocketGoneQuiet_showsItsHeaderEvenSolo() = runTest {
+        // #1676: the strip says which rocket the radio follows, not that the
+        // rocket being recovered is lost. iOS needsHeaderWhenSolo(_:flown:).
+        val bs = baseStation()
+        bs.relay(1, "Booster")
+        runCurrent()
+        val subject = RocketRoster.build(listOf(bs.device)).single()
+        val heard = assertNotNull(subject.lastSeenMs)
+        val lostAt = heard + 125_000
+        assertIs<RocketFreshness.Lost>(subject.freshness(lostAt))
+
+        assertTrue(FleetDashboard.needsHeaderWhenSolo(subject, flown = true, nowMs = lostAt))
+        assertFalse(
+            FleetDashboard.needsHeaderWhenSolo(subject, flown = false, nowMs = lostAt),
+            "a rocket that never flew: the strip is enough",
+        )
+        assertFalse(
+            FleetDashboard.needsHeaderWhenSolo(subject, flown = true, nowMs = heard + 10_000),
+            "stale, not lost: the banner's age line covers it",
+        )
     }
 }

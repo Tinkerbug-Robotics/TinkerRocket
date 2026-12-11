@@ -178,9 +178,9 @@ MSG_FC_STATUS         = 0x92  # FcStatusData: the FC's own camera truth, 5 Hz (#
 FCS_SCAP_SENSE        = 0x04
 FCS_SCAP_NO_READING   = 0xFFFF
 # Bits 3-4: the gnss-sdr-dev board's IMU aiding, a SensorHealthState
-# (0 no board on J1 or an image from before it, 1 fully aiding, 2 not fully
-# aiding: the vertical only until it knows its heading, or off, 3 refused or
-# dropped), in v1 and v2 frames alike.
+# (0 no board on J1 or an image from before it, 1 fully aiding, 2 not yet or
+# not fully aiding: the vertical only, 3 will not aid: off, watched only,
+# refused or dropped), in every version's frames alike.
 FCS_GNSS_IMU_SHIFT    = 3
 FCS_GNSS_IMU_MASK     = 0x18
 # Bits 5-6 (#1755): on AUTO mounting, whether a still pad window confirmed the
@@ -188,6 +188,10 @@ FCS_GNSS_IMU_MASK     = 0x18
 # from before it; 1 a window in the last 30 s; 2 none).
 FCS_MOUNT_SHIFT       = 5
 FCS_MOUNT_MASK        = 0x60
+# Bit 7: the attitude sent to the gnss-sdr-dev board is withheld, the raw-GNSS
+# filter's heading unset (no magnetometer heading since it started, none
+# handed over): the board aids the vertical only until its own heading fit.
+FCS_SDR_ATT_WITHHELD  = 0x80
 MSG_NON_SENSOR        = 0xA5
 MSG_POWER             = 0xA6
 MSG_START_LOGGING     = 0xA7
@@ -279,7 +283,7 @@ MSG_EXPECTED_LEN = {
     MSG_MMC5983MA:         16,
     MSG_IIS2MDC:           10,   # IIS2MDCData (new PCB rev)
     MSG_SNAPSHOT:          224,  # FlightSnapshotData (v2-v5 are all 224 B; version gates meaning, not size)
-    MSG_FC_STATUS:        (5, 7, 23),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800)
+    MSG_FC_STATUS:        (5, 7, 23, 24),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800) / v4: + u8 gnss_imu_why
     MSG_NON_SENSOR:        None,  # 42 (legacy) or 43 (with pyro_status byte)
     MSG_POWER:            (10, 14),  # #850: v2 appends cam_ma + servo_ma
     MSG_START_LOGGING:     None,  # variable / no payload
@@ -1537,6 +1541,8 @@ SNAPSHOT_GNSS_ADMISSION = {
     4: "admitted_filter_agreed",
     5: "admitted_baro_stuck",
     6: "admitted_above_baro",    # the barometer lost to altitude (#1707)
+    7: "admitted_imu_agreed",    # agreed with the IMU's own height (#1707)
+    8: "admitted_no_reference",  # barometer dead, IMU failed: taken as is (#1707)
 }
 # The EKF's 15 error states, in P_diag order (TR_GpsInsEKF.cpp:96-108): position,
 # velocity, attitude, accel bias, gyro bias — three each.  Named here so the
@@ -2339,7 +2345,7 @@ def parse_binary_file(filepath):
                         "servo_a":  (fields[5] / 1000.0) if v2 else None,
                     })
 
-            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23):
+            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23, 24):
                 # #1154 item 4: the FC's ACTUAL camera state, as distinct from
                 # the out computer's camera_recording_requested, which is only
                 # what it last asked for. The two disagreeing is the whole
@@ -2376,16 +2382,24 @@ def parse_binary_file(filepath):
                     "fc_raw_votes_withheld": bool(fcs_flags & 0x02),
                     "scap_v": scap_v,
                     # the gnss-sdr-dev board's IMU aiding (FCS_GNSS_IMU_*): 0
-                    # none reported, 1 fully aiding, 2 not fully (the vertical
-                    # only, or off), 3 refused/dropped
+                    # none reported, 1 fully aiding, 2 not yet or not fully
+                    # (the vertical only), 3 will not aid (off, watched only,
+                    # refused/dropped)
                     "gnss_imu": (fcs_flags & FCS_GNSS_IMU_MASK) >> FCS_GNSS_IMU_SHIFT,
                     # an AUTO mounting's pad confirmation (FCS_MOUNT_*): 0 not
                     # reported, 1 a still window in the last 30 s, 2 none
                     "mount": (fcs_flags & FCS_MOUNT_MASK) >> FCS_MOUNT_SHIFT,
+                    # FCS_SDR_ATT_WITHHELD: the attitude sent to the
+                    # gnss-sdr-dev board withheld, the raw filter's heading
+                    # unset. Always False with no board or an older image.
+                    "sdr_att_withheld": bool(fcs_flags & FCS_SDR_ATT_WITHHELD),
                     "i2s_drops": drops[0],
                     "i2s_send_fails": drops[1],
                     "gnss_frame_drops": drops[2],
                     "raw_rec_drops": drops[3],
+                    # v4: why the GNSS IMU dot is not green (FCS_GNSS_IMU_WHY_*,
+                    # 0 none); None on v1-v3 frames
+                    "gnss_imu_why": payload[23] if msg_len >= 24 else None,
                 })
             elif msg_type == MSG_SNAPSHOT and msg_len == SNAPSHOT_LEN:
                 # #752: the FC's crash-recovery snapshot, 10 Hz through INFLIGHT.

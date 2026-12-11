@@ -660,7 +660,7 @@ TEST_F(LoRaRoundtripTest, GnssImuRidesTheSlowFrameStatus) {
         in.gnss_imu = st;
         uint8_t bytes[SIZE_OF_LORA_SLOW] = {};
         conv.packLoRaSlowBytes(in, bytes);
-        EXPECT_EQ(bytes[SIZE_OF_LORA_SLOW - 1], st);
+        EXPECT_EQ(bytes[offsetof(LoRaSlowData, status)], st);
         LoRaDataSI out{};
         conv.unpackLoRaSlowBytes(bytes, out);
         EXPECT_EQ(out.gnss_imu, st);
@@ -688,7 +688,7 @@ TEST_F(LoRaRoundtripTest, MountRidesTheSlowFrameStatusBesideTheGnssImu) {
             in.mount = mo;
             uint8_t bytes[SIZE_OF_LORA_SLOW] = {};
             conv.packLoRaSlowBytes(in, bytes);
-            EXPECT_EQ(bytes[SIZE_OF_LORA_SLOW - 1], (uint8_t)(gi | (mo << 2)));
+            EXPECT_EQ(bytes[offsetof(LoRaSlowData, status)], (uint8_t)(gi | (mo << 2)));
             LoRaDataSI out{};
             conv.unpackLoRaSlowBytes(bytes, out);
             EXPECT_EQ(out.gnss_imu, gi);
@@ -719,7 +719,7 @@ TEST_F(LoRaRoundtripTest, ARocketFromBeforeTheMountBitsReadsNotApplicable) {
     in.gnss_imu = 1;
     uint8_t bytes[SIZE_OF_LORA_SLOW] = {};
     conv.packLoRaSlowBytes(in, bytes);
-    bytes[SIZE_OF_LORA_SLOW - 1] = 0x01;   // its status byte: the gnss_imu alone
+    bytes[offsetof(LoRaSlowData, status)] = 0x01;   // its status byte: the gnss_imu alone
     LoRaDataSI out{};
     out.mount = 2;
     conv.unpackLoRaSlowBytes(bytes, out);
@@ -753,6 +753,31 @@ TEST_F(LoRaRoundtripTest, AV5SlowFrameReadsAsV6WithoutTheBoard) {
     EXPECT_EQ(a.gnss_imu, 1u);
     EXPECT_EQ(b.gnss_imu, 0u);
     EXPECT_EQ(b.mount, 0u);
+}
+
+/// v7: the LoRa region rides the SLOW frame's last byte; a v6 rocket's frame
+/// (no such byte) reads as no region, whatever the accumulator held.
+TEST_F(LoRaRoundtripTest, RegionRidesTheV7SlowFrame) {
+    LoRaDataSI in = makeNominal();
+    in.region = 9;
+    in.gnss_imu = 1;
+    uint8_t v7[SIZE_OF_LORA_SLOW] = {};
+    conv.packLoRaSlowBytes(in, v7);
+    EXPECT_EQ(v7[offsetof(LoRaSlowData, region)], 9u);
+    LoRaDataSI a{};
+    conv.unpackLoRaSlowBytes(v7, a);
+    EXPECT_EQ(a.region, 9u);
+    EXPECT_EQ(a.gnss_imu, 1u);
+
+    uint8_t v6[SIZE_OF_LORA_SLOW_V6] = {};
+    memcpy(v6, v7, sizeof v6);
+    v6[offsetof(LoRaFrameHeader, ver_type)] = loraVerType(LORA_PROTO_VERSION_V6, LORA_FRAME_SLOW);
+    LoRaDataSI b{};
+    b.region = 4;
+    conv.unpackLoRaSlowV6Bytes(v6, b);
+    EXPECT_EQ(b.region, 0u);
+    EXPECT_EQ(b.gnss_imu, 1u);
+    EXPECT_FLOAT_EQ(b.max_alt, a.max_alt);
 }
 
 /// Five FAST then one SLOW. At LORA_TX_RATE_HZ = 2 that puts the slow set on

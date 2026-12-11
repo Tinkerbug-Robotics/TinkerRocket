@@ -42,6 +42,7 @@ build_raw_replay/raw_replay --in run.events --out run.csv --t-base-s <the events
 | `--handoff-deg X` | `TR_BENCH_HEADING_HANDOFF_DEG` | the fit's hand-off threshold; -1 = never (default 10). None after the apogee call |
 | `--pad-sigma-unset-deg X` | `TR_BENCH_HEADING_PAD_SIGMA_UNSET_DEG` | act's heading 1-sigma from a launch with no magnetometer heading at all (default 180) |
 | `--handoff-unset-deg X` | `TR_BENCH_HEADING_HANDOFF_UNSET_DEG` | the hand-off threshold on such a launch; -1 = never (default 10) |
+| `--fit-latched 0/1` | | on such a launch the fit takes the Dopplers the change check's latch holds, and a hand-off under the latch lets north and east go (default 1; a `RAW_REPLAY_FITLATCH` build; [below](#an-unset-launch-heading-under-the-change-checks-latch-unset_handoff_sweepsh-unset_handoff_tablepy)) |
 | `--gate-full 0/1` | `TR_BENCH_HEADING_GATE_FULL` | act's GNSS reaches all three axes from launch |
 | `--tilt-sigma-deg X` | `TR_BENCH_LAUNCH_TILT_SIGMA_DEG` | act's launch tilt-sigma floor (0 = off) |
 | `--carrier 0/1/2` | `TR_BENCH_CARRIER_MODE` | carrier range rates off, observe, fuse (default: the LC86G profile's, observe) |
@@ -103,7 +104,12 @@ accelerometer's integral (`RawGnssEKF::setImuFree`); `--imu-free-acc-psd X` (m^2
 `--imu-free-pos-sigma X` (m/s, m: the floors as it starts) are its settings (`RawGnssEKFParams::imu_free_*`). The
 images fly it wherever the raw filter navigates (config.h's `TR_RAW_DESCENT_IMU_FREE`, on since 2026-10-25), so
 `--fw-defaults` (and the mosaic, which takes it) turns it on too; `--descent-imu-free 0` replays the IMU-coupled
-descent the 2026-10-24 flights flew. The CSV's last column, `imu_free`, says when it was on.
+descent the 2026-10-24 flights flew. The CSV's column `imu_free` says when it was on.
+
+The CSV's last column, `hdg_unset` (2026-12), is `RawGnssShadow::headingUnset()`: the filter runs as the primary with
+no magnetometer heading fused since its start and none handed over. The flight computer withholds its attitude from
+the gnss-sdr-dev board while it holds (`sdr_aid_policy.h`), so a replay shows from it when the board could take that
+attitude again.
 
 A real flight's log (no replay file behind it) takes `extract.py --blob none`: T+0 is the logged accelerometer's own
 ignition edge. The flight loop's IMU windows are a grid the log does not keep, and the filter took every second one
@@ -601,7 +607,8 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   rule flown on 11-21), `--dv-deweight`, `--dv-ground`, `--dv-noise-tau-s`, `--dv-hold-all-frac`,
   `--dv-hdg-unset-deg` (a `RAW_REPLAY_DVHDG` build: after a launch with no magnetometer heading -- the sims'
   `--mag-flags 0` -- the epoch test also allows the IMU's change turned this far about the vertical; 180 any
-  heading). `--dv-trace FILE` (offline only, a mosaic build): a CSV row per satellite of each check -- its time, the
+  heading), `--fit-latched 0|1` (a `RAW_REPLAY_FITLATCH` build: `heading_fit_latched`, 1 by default; its counts in
+  the sidecar's `fit_latched`). `--dv-trace FILE` (offline only, a mosaic build): a CSV row per satellite of each check -- its time, the
   epoch's time of week, the satellite, its residual off the epoch's fit in its own sigmas and in m/s, that sigma,
   whether the fit took it, whether it failed the satellite test, and its window's leaky sum; no positions (the
   multi-band composition study joins it with `--rr-mb-trace`). The events JSON gets `"dv"`: the counts (checks, satellite and epoch fails, Dopplers and epochs held,
@@ -701,9 +708,10 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   `TR_GNSSReceiverMosaic_Serial/MosaicMultiband.h`). The harness and the image take their settings from the same
   `mosaicMbFlight` (the measured model, the profile's Doppler floors on the anchors) and the gyro's wind-up from the
   same `mbWindupFromGyro`, and the `--rr-mb-*` options below change them for an experiment. Each band's lag stays 0:
-  on the 10/24 Goblin boost (7.5 g) the bands lagged their anchors by 0.3-1.7 ms (GPS L2C/L5, Galileo E5b/E6, BeiDou
-  B2a) and 4.8-14 ms (Galileo E5a, BeiDou B1C/B3I); the screen's allowance takes those, and gating the lagging bands
-  out (`--rr-mb-model` with their lags) gave back half of what the combination gained on that boost. The filter
+  through the 10/24 Goblin boost (7.5 g) and the 11/21 Rolly Polly V boost (13 g peak) every band read within about
+  1 ms of its anchor, which the screen's and the common-offset monitor's allowance (3 ms times |a|) takes; replayed
+  here, neither boost tripped the monitor (#1793; the 4.8-14 ms an earlier fit gave Galileo E5a and BeiDou B1C/B3I
+  did not hold, and the header's `mosaicMbFlight` comment says what likely made it). The filter
   fuses one Doppler row a satellite from its L1-band signal (GPS L1 C/A, Galileo E1, BeiDou B1I); the mosaic also
   tracks GPS L2C and L5, Galileo E6, E5a and E5b, BeiDou B1C, B2a and B3I, and a Detailed log's MeasEpoch (the R
   lines, byte for byte) carries them all. With `--rr-multiband 1` the feed builds each epoch with
@@ -896,6 +904,70 @@ Checked 2026-11-09 on the V10 bench log above, re-timed onto a still IMU at the 
 (a config of one Const segment there, `--start-gpst`, `--pad`, `--field-ned-ut` from TR_GeoMag): the same 418 epochs
 applied as through `extract.py --sdr`, none refused, 2.2 m horizontal from the survey (median; 2.1 m from the log's
 own arrivals), velocity within 0.07 m/s.
+
+### An unset launch heading under the change check's latch (`unset_handoff_sweep.sh`, `unset_handoff_table.py`)
+
+A launch with no magnetometer heading hands its heading to the heading fit when the fit is sure. On 2026-11-21 the
+GNSS board's Dopplers jumped together 0.7 s into the boost and the change check's latch shut on them. From pad
+headings -90, -135 and 180 deg off (and +135 in one IMU phase of four) it never let go -- it judges the Dopplers
+against the filter's velocity with no heading allowance -- and the Dopplers it held were the fit's only velocity, so
+the hand-off never came either.
+`--fit-latched 1` (the default; `RawGnssShadow::Config::heading_fit_latched`) lets the fit take them and a hand-off
+under the latch let north and east go; 0 is the rule before it (RawGnssShadow.h: the hand-off under the change
+check's latch).
+
+```
+JOBS=8 tools/raw_replay/unset_handoff_sweep.sh build/raw_replay_mosaic EVENTS_DIR OUT_DIR
+python3 tools/raw_replay/unset_handoff_table.py OUT_DIR        # the table and checks again, from runs made
+```
+
+`EVENTS_DIR` holds `pA_s60.events` .. `pD_s60.events`: the 11-21 log (`extract.py --sdr`) in the 2026-12-08 study's
+four IMU phases, each with its pad lengthened to 60 s by the GNSS board's own recording of the same stream spliced in
+before the log's first frame (the log starts at T-1.93 s). The splice is that study's `splice.py`, not in this tree.
+Each phase is replayed with the magnetometer refused from pad headings X = 0, +-45, +-90, +-135 and 180 deg off the
+flown one, and as logged (the MAG-fused arm), with `--fit-latched 0` (`before/`) and 1 (`after/`): 72 replays, under a
+minute of CPU in all. The table is the replay's own, no truth: the hand-off and when (`L`: under the latch), what the
+fit took from the latch, the latch's count and the Dopplers it held, the boost's Dopplers fused and held (to the
+burnout, `--burnout-s`, 2.37 s by the bay's log), and the heading's difference from the same phase's X = 0 run at the
+log's apogee flag (T+11.70 s); where the replay writes the heading gate's `hdg_unset`, also when the flight computer
+stops withholding the V10 board's attitude from the GNSS board (`att`). It fails (exit 1) unless every unset run hands
+over and ends within `--within-deg` (10) of its X = 0, and the MAG-fused arm and X = 0, +-45 and +90 fly the same
+bytes in both arms.
+
+Measured on 2026-12-08 (the four phases' spread; the `before` arm byte for byte main's at d862d49f in every column
+main writes):
+
+| X (deg) | arm | handed over | at (s) | fit took (Dopplers) | boost Dopplers fused / held | vs X = 0 at the apogee flag (deg) |
+|---|---|---|---|---|---|---|
+| 0, +-45 | both | 4 of 4 | 5.35-5.46 | 0 | 210 / 35 | 0.0-0.1 |
+| +90 | both | 4 of 4 | 5.16-5.35 | 0 | 183-210 / 35-62 | 0.1-1.4 |
+| -90 | before | 0 of 4 | | 0 | 71 / 175 | 80.5-118.9 |
+| -90 | after | 4 of 4 | 2.14-2.15 (L) | 19 | 91 / 155 | 0.0-0.2 |
+| +135 | before | 3 of 4 | 5.35-5.75 | 0 | 91-168 / 78-155 | 0.0-79.6 |
+| +135 | after | 4 of 4 | 2.26 (L), 5.35-5.64 | 0-18 | 102-168 / 78-144 | 0.0-0.1 |
+| -135 | before | 0 of 4 | | 0 | 71 / 175 | 148.5-166.3 |
+| -135 | after | 4 of 4 | 2.14-2.15 (L) | 19 | 91 / 155 | 0.0-0.2 |
+| 180 | before | 0 of 4 | | 0 | 71-91 / 155-175 | 120.5-178.1 |
+| 180 | after | 4 of 4 | 2.14-2.15 (L) | 19 | 91-111 / 135-155 | 0.0-0.3 |
+| MAG-fused | both | none armed | | 0 | 170 / 75 | 2.9-4.1 |
+
+Before and after differ in 14 runs: -90, -135 and 180 in every phase, +135 in phases A and B (B's fit took an epoch
+of 7 held Dopplers and handed over at 5.64 s instead of 5.75, the latch let go by then). Against the study's
+reference (the V9 nose's attitude through a coast-fitted mounting; not in this tree) the -90, -135 and 180 flights'
+heading at the apogee call went from 73-171 deg off to 6-8 (X = 0: 7-8), their tilt to then from 12.1-18.6 deg to
+8.2-11.3 (X = 0: 7.1-7.6; against the GNSS board's own heading-free attitude, from 12.1-17.0 to 2.3-4.7, X = 0:
+0.9-1.5), and their boost's line-of-sight cost stayed 4.3-6.0 g at its peak, 1.6-2.2 g its mean: the hand-off comes
+0.1-0.2 s before the burnout.
+
+With the heading gate (the flight computer withholds the V10 board's attitude from the GNSS board while `hdg_unset`
+holds; merged with this on 2026-12-08), `att` in the same runs: before, the attitude comes back at the hand-off
+(5.17-5.76 s) in 19 unset runs and never in 13 (-90, -135 and 180 in every phase, +135 in phase A); after, in all
+32: at 2.15-2.26 s in those 13 (the heading then 9-11 deg off the study's reference, the tilt 3-6) and at 5.17-5.65 s
+in the rest. The MAG-fused arm is never withheld. The GNSS board takes an attitude only after a second of agreement
+(`IMU_ATT_TAKE_S`, gnss/imu_att.h), so no unset run gives it the V10 attitude before the burnout in either arm: its
+boost flies on the vertical part alone (3.16 g peak, 1.17 mean, against the study's reference). In the 13, after, it
+takes it at T+3.2-3.3 s, and the coast's line-of-sight cost to the apogee call goes from the vertical part's 0.03 g
+mean to 0.012-0.017 (the 0.23 g peak, at T+2.57 s, comes before).
 
 ## The V9 with the SkyTraq PX1105R (`--receiver px1105r`)
 

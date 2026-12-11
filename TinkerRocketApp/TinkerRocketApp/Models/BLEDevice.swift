@@ -286,6 +286,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Rockets relay at ~2 Hz, so this is ~30 missed frames.
     static let focusPinStaleAfter: TimeInterval = 15
 
+    /// The pin's staleness bound for one relayed rocket: `focusPinStaleAfter`,
+    /// or longer while it spaces its frames out on the ground (its next frame
+    /// 3 s late), so two paced rockets do not take the focus from each other
+    /// with every frame.
+    func pinStaleAfter(for remote: RemoteRocket) -> TimeInterval {
+        let gap = remote.padGapMs(baseStation: rocketConfig)
+        return max(Self.focusPinStaleAfter, Double(LoraPadPacing.staleAfterMs(gapMs: gap)) / 1000)
+    }
+
     /// When the last telemetry frame (any kind) was decoded on this link.
     /// Roster freshness for direct rocket links reads this.
     private(set) var lastTelemetryAt: Date?
@@ -345,6 +354,35 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               let age = focusedRelayAgeMs, age > Self.relayStaleThresholdMs
         else { return telemetry.data_status }
         return .stale
+    }
+
+    /// The focused relayed rocket between frames it spaces out on the ground
+    /// (`LoraPadPacing`): how old its last frame is, the spacing, and the
+    /// region whose airtime limit sets it.
+    struct PadPacing: Equatable {
+        let ageMs: Int
+        let gapMs: Int
+        let regionName: String?
+    }
+
+    /// Non-nil while the focused relayed rocket is paced on the ground and its
+    /// next frame is not yet 3 s late.  The dashboard shows it in place of
+    /// "Telemetry stale".  Display only: `effectiveDataStatus` and the pyro
+    /// gates keep the 3 s rule, so a pyro command still needs a frame heard in
+    /// the last 3 s.
+    var focusedPadPacing: PadPacing? {
+        guard isBaseStation, telemetry.data_status != .syncing,
+              let focus = focusRocketID,
+              let remote = remoteRockets.first(where: { $0.rocketID == focus }),
+              let age = focusedRelayAgeMs
+        else { return nil }
+        let gap = remote.padGapMs(baseStation: rocketConfig)
+        guard LoraPadPacing.isPaced(gapMs: gap),
+              Int(age) <= LoraPadPacing.staleAfterMs(gapMs: gap)
+        else { return nil }
+        let region = LoraPadPacing.relayRegion(rocketReported: remote.telemetry.lora_region,
+                                               baseStation: rocketConfig)
+        return PadPacing(ageMs: Int(age), gapMs: gap, regionName: region.flatMap(LoraRegion.name))
     }
 
     var effectiveDataAgeMs: UInt32 {
@@ -933,8 +971,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               let sf = cfg.loraSF,
               let cr = cfg.loraCR,
               let pwr = cfg.loraTxPower else { return false }
-        guard ScanChannelPick.fitsBand(freqMHz: freqMHz, bwKHz: bw) else {
-            print("[FREQ] Auto-apply refused: \(freqMHz) MHz at BW\(bw) leaves 902-928 MHz")
+        // With a region in force, its own bands (lora-region-band); else 902-928 MHz.
+        guard ScanChannelPick.fitsBand(freqMHz: freqMHz, bwKHz: bw, region: cfg.loraRegion ?? 0) else {
+            print("[FREQ] Auto-apply refused: \(freqMHz) MHz at BW\(bw) is not a channel the region allows")
             return false
         }
 
@@ -1026,6 +1065,105 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// slot while hopping, so slots only apply in fixed-frequency mode (at
     /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
     /// Settings sends it only to a base station that reports "lts".
+    static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp"]
+
+    /// Whether a readback carries any LoRa region key at all.
+    static func carriesLoraRegion(_ dict: [String: Any]) -> Bool {
+        loraRegionKeys.contains { dict[$0] != nil }
+    }
+
+    /// `cfg` with `existing`'s region fields: a "config" frame from a rocket
+    /// carries none, and must not wipe what its "config_region" said.
+    static func copyLoraRegion(from existing: RocketConfig, into cfg: inout RocketConfig) {
+        cfg.loraRegion = existing.loraRegion
+        cfg.loraRegionSource = existing.loraRegionSource
+        cfg.loraRegionOverride = existing.loraRegionOverride
+        cfg.loraRegionFix = existing.loraRegionFix
+        cfg.loraPowerLimitDbm = existing.loraPowerLimitDbm
+        cfg.loraPowerAboveLimit = existing.loraPowerAboveLimit
+        cfg.loraDutyPermille = existing.loraDutyPermille
+        cfg.loraAirtimeUsedMs = existing.loraAirtimeUsedMs
+        cfg.loraRocketRegion = existing.loraRocketRegion
+        cfg.loraPadFullRate = existing.loraPadFullRate
+    }
+
+    /// The LoRa region keys of a readback (lora-region-ble-protocol.md): a
+    /// rocket's "config_region" frame, or a base station's "config". Replaces
+    /// every region field with what the frame says; an absent key reads as
+    /// not reported ("lrf" is absent until a good fix, "lrl" with no region).
+    /// A value out of range reads as not reported rather than as some region.
+    static func decodeLoraRegion(_ dict: [String: Any], into cfg: inout RocketConfig) {
+        func code(_ k: String) -> UInt8? { (dict[k] as? Int).flatMap { UInt8(exactly: $0) } }
+        cfg.loraRegion = code("lrg")
+        cfg.loraRegionSource = (dict["lrs"] as? Int).flatMap(LoraRegion.Source.init(rawValue:))
+        cfg.loraRegionOverride = code("lro")
+        cfg.loraRegionFix = code("lrf")
+        cfg.loraPowerLimitDbm = dict["lrl"] as? Int
+        cfg.loraPowerAboveLimit = dict["lra"] as? Bool
+        cfg.loraDutyPermille = (dict["lrd"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        cfg.loraAirtimeUsedMs = (dict["lru"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        cfg.loraRocketRegion = code("lrr")
+        cfg.loraPadFullRate = dict["lrp"] as? Bool
+    }
+
+    /// An override picked on `first`'s settings, sent to `first` and then to
+    /// every other connected board in `others` (lora-region-ble-protocol.md,
+    /// "Order and reach"). The relay a base station makes cannot reach a
+    /// rocket when neither end had a region (the rocket listens on 915.0 MHz,
+    /// the base station moves to the new region's rendezvous), so a rocket on
+    /// its own BLE link always gets its 85 over that link too.
+    static func sendLoRaRegionOverride(_ code: UInt8, first: BLEDevice, others: [BLEDevice]) {
+        first.sendLoRaRegionOverride(code)
+        for d in others where d !== first && d.isConnected {
+            d.sendLoRaRegionOverride(code)
+        }
+    }
+
+    /// What the phone's own location looks up to in the region grid (0 = not
+    /// in the table, 255 = border cell); nil with no location. Set by
+    /// `LocationManager.reportRegion(to:)`, shown in Settings. Never sent as
+    /// is: cmd 86 carries a border cell as 0.
+    @Published var phoneRegionCell: UInt8? = nil
+
+    /// The user's LoRa region override (0 = Automatic), cmd 85, one byte.
+    /// To a base station it goes to the base station itself FIRST and then,
+    /// relayed with cmd 50, to every rocket on its network (rid 0xFF): a base
+    /// station with no region transmits nothing, so it would drop a relay that
+    /// came first. The region is a property of the site, so every rocket the
+    /// base station hears shares it. To a rocket it goes straight. Refused by
+    /// the firmware in flight; the next readback corrects the local echo then.
+    func sendLoRaRegionOverride(_ code: UInt8) {
+        let payload = LoraRegion.commandPayload(code)
+        sendRawCommand(85, payload: payload)
+        if isBaseStation {
+            sendRelayCommand(targetRocketID: 0xFF, innerCommand: 85, innerPayload: payload)
+        }
+        if var cfg = rocketConfig {
+            cfg.loraRegionOverride = payload[0]
+            rocketConfig = cfg
+        }
+    }
+
+    /// The rocket's pad telemetry rate, cmd 87, one byte: 1 = Full rate (every
+    /// frame on the pad, the hourly airtime limit not applied there; Settings
+    /// warns), 0 = Automatic. Desired state, never a toggle. Refused by the
+    /// firmware in flight; the next readback ("lrp") corrects the local echo.
+    /// In flight the rocket sends every frame either way.
+    func sendLoRaPadFullRate(_ full: Bool) {
+        sendRawCommand(87, payload: Data([full ? 1 : 0]))
+        if var cfg = rocketConfig {
+            cfg.loraPadFullRate = full
+            rocketConfig = cfg
+        }
+    }
+
+    /// The region the phone's own location looks up to, cmd 86, one byte
+    /// (0 = unknown; a border cell is sent as 0). Only the code leaves the
+    /// phone. Firmware from before regions ignores the unknown command.
+    func sendPhoneRegion(_ code: UInt8) {
+        sendRawCommand(86, payload: LoraRegion.commandPayload(code))
+    }
+
     func sendLoRaTxSlots(_ on: Bool) {
         sendRawCommand(82, payload: Data([on ? 0x01 : 0x00]))
         if var cfg = rocketConfig {
@@ -2818,6 +2956,16 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.loraHopDwell = dict["lhdw"] as? Int      // #150 (0 = hopping unavailable)
             cfg.loraTxDisabled = dict["ltxd"] as? Bool   // nil if firmware predates "LoRa off"
             cfg.loraTxSlots = dict["lts"] as? Bool       // nil if firmware predates transmit slots
+            // LoRa region. A base station sends its keys in this frame; a
+            // rocket sends them in its own "config_region" frame right after
+            // it (with them, a Mantis board's config frame would pass the BLE
+            // notify limit). So a config frame without them keeps the region
+            // the last config_region gave, as the pyro fields are kept.
+            if Self.carriesLoraRegion(dict) {
+                Self.decodeLoraRegion(dict, into: &cfg)
+            } else if let existing = self.rocketConfig {
+                Self.copyLoraRegion(from: existing, into: &cfg)
+            }
             if let existing = self.rocketConfig {
                 cfg.pyro1Enabled = existing.pyro1Enabled
                 cfg.pyro1TriggerMode = existing.pyro1TriggerMode
@@ -2878,6 +3026,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             self.rocketConfig = cfg
             triggerAutoChannelSelectIfNeeded()
+            return
+        }
+
+        // LoRa region readback: "type":"config_region", a rocket's region
+        // keys in their own frame right after "config". Edits only the region
+        // fields (lora-region-ble-protocol.md).
+        if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           dict["type"] as? String == "config_region" {
+            var cfg = self.rocketConfig ?? RocketConfig()
+            Self.decodeLoraRegion(dict, into: &cfg)
+            self.rocketConfig = cfg
             return
         }
 
@@ -3202,7 +3361,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                           Date() >= (focusPinGraceUntil ?? .distantPast),
                           !remoteRockets.contains(where: {
                               $0.rocketID == pinned &&
-                              Date().timeIntervalSince($0.lastSeen) < Self.focusPinStaleAfter
+                              Date().timeIntervalSince($0.lastSeen) < pinStaleAfter(for: $0)
                           }),
                           // A rocket that has flown going quiet is a rocket on
                           // the ground out of range — the one the operator is
@@ -3251,7 +3410,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // networkID is the right scope for its relayed rockets.
                 let relayKey = RocketKey(networkID: networkID, rocketID: rocketID)
                 let fix = fleet?.recordRocketFix(from: newTelemetry, key: relayKey)
-                fleet?.noteFlightProgress(newTelemetry, key: relayKey)
+                fleet?.noteRocketFrame(newTelemetry, key: relayKey, from: self)
 
                 if rocketID == focusRocketID {
                     self.updateSimBannerLatch(newTelemetry)
@@ -3305,7 +3464,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 if let fix = fleet?.recordRocketFix(from: newTelemetry, key: key) {
                     self.lastValidRocketFix = fix
                 }
-                fleet?.noteFlightProgress(newTelemetry, key: key)
+                fleet?.noteRocketFrame(newTelemetry, key: key, from: self)
             }
             // Voice is base-station only: a direct rocket link leaves range at
             // launch.  The fleet never routes the announcer to a rocket link;
@@ -3505,7 +3664,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // Same pick the Frequency Scan screen recommends: the quietest
             // channel whose bandwidth fits inside 902-928 MHz.
             if let bw = rocketConfig?.loraBwKHz,
-               let quiet = ScanChannelPick.recommended(samples, bwKHz: bw) {
+               let quiet = ScanChannelPick.recommended(samples, bwKHz: bw,
+                                                       region: rocketConfig?.loraRegion ?? 0) {
                 print("[FREQ] Auto-applying quietest channel: \(quiet.freqMHz) MHz (\(quiet.rssiDbm) dBm)")
                 // #1096: latch the flag only when the apply actually lands, so
                 // FrequencyScanView's "a quiet channel was auto-selected" banner

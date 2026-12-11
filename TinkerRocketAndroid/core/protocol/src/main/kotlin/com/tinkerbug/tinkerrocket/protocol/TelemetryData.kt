@@ -322,6 +322,13 @@ public data class TelemetryData(
     // or base station, so null means "not applicable", never "fine".  Advisory
     // only, like Mag.  iOS `gnss_imu_state`.
     val gnssImuState: Int? = null,            // "gi"
+    // Why that dot is amber or red ("gw"): one FCS_GNSS_IMU_WHY_* code from the
+    // flight computer's FC_STATUS v4 (RocketComputerTypes.h), which the out
+    // computer sends only while "gi" is 2 or 3.  Absent from older firmware
+    // and on a base-station link (LoRa carries the colour only), so null shows
+    // the colour's own line, as does a code this build does not know (13+).
+    // iOS `gnss_imu_why`.
+    val gnssImuWhy: Int? = null,              // "gw"
     // #1755: on AUTO board-to-rocket mounting, whether a still moment on the
     // pad confirmed the frame lately ("mo"): a plain integer with the
     // SensorHealth values (0 not applicable, 1 OK: a window in the last 30 s,
@@ -331,6 +338,11 @@ public data class TelemetryData(
     // applicable", never "fine".  On a base-station link it updates every 3 s.
     // Degraded holds "Ready to fly" to amber, never red.  iOS `mount_state`.
     val mountState: Int? = null,              // "mo"
+    // The rocket's LoRa region code: on the rocket's own telemetry, and on a
+    // base station's relay from the rocket's v7 slow frames (every 3 s).
+    // Absent (null) when 0: no region, or a rocket from before regions.
+    // iOS `lora_region`.
+    val loraRegion: Int? = null,              // "lrg"
 
     // Source rocket identity (base station relay only, null for direct BLE)
     val sourceRocketId: Int? = null,          // "rid"
@@ -563,6 +575,18 @@ public data class TelemetryData(
     public val gnssImuHealth: SensorHealth
         get() = SensorHealth.entries.firstOrNull { it.raw == gnssImuState } ?: SensorHealth.NA
 
+    /**
+     * The line under the health dots while the GNSS IMU dot is amber or red:
+     * why, from [gnssImuWhy], or the colour's own line without it.  Null while
+     * the dot is green or hidden.  The same sentence is the dot's TalkBack
+     * state.  iOS twin: `gnssImuReasonLine`.
+     */
+    public val gnssImuReasonLine: String?
+        get() = when (gnssImuHealth) {
+            SensorHealth.DEGRADED, SensorHealth.BAD -> gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)
+            SensorHealth.OK, SensorHealth.NA -> null
+        }
+
     /** #1755: the AUTO mounting's pad confirmation ([mountState]); absent or unknown values read NA. */
     public val mountHealth: SensorHealth
         get() = SensorHealth.entries.firstOrNull { it.raw == mountState } ?: SensorHealth.NA
@@ -631,7 +655,7 @@ public data class TelemetryData(
                 SensorHealthRow("Mag", magHealth),
             )
             if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
-                rows.add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth)))
+                rows.add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)))
             }
             if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
                 rows.add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
@@ -995,7 +1019,9 @@ public data class TelemetryData(
             pyroStatusBits = flexInt(json, "ps") ?: 0,       // #293: tolerant
             sensorHealth = flexInt(json, "h") ?: 0,                     // #571
             gnssImuState = flexInt(json, "gi"),                         // absent stays null = NA
+            gnssImuWhy = flexInt(json, "gw"),                           // absent stays null: the colour's own line
             mountState = flexInt(json, "mo"),                           // #1755: absent stays null = NA
+            loraRegion = flexInt(json, "lrg"),                          // absent stays null: none reported
             sourceRocketId = flexInt(json, "rid"),           // #571: rid is the demux key
             sourceUnitName = strictString(json, "run"),
             duplicateId = flexInt(json, "dup"),                         // #1650
@@ -1057,21 +1083,46 @@ public fun modemAdvisoryText(state: Int?): String? = when (state) {
 
 /**
  * One plain sentence on what the GNSS IMU dot ("gi") means, or null when the
- * row is hidden (NA). Read out by TalkBack as the dot's state.
+ * row is hidden (NA). Read out by TalkBack as the dot's state, and shown under
+ * the dots while the dot is amber or red ([TelemetryData.gnssImuReasonLine]).
  *
- * iOS twin: `TelemetryData.gnssImuHealthDetail(_:)`.
+ * Amber and red say why, from the flight computer's reason [why] ("gw"). With
+ * no reason (older firmware, a base-station link) or one this build does not
+ * know, they fall back to the colour's own line. The line follows the code,
+ * not the colour: WATCH_ONLY is amber for its first 10 s, then red. Green has
+ * one sentence whatever [why] says.
+ *
+ * iOS twin: `TelemetryData.gnssImuHealthDetail(_:why:)`; both apps show the
+ * same strings.
  */
-public fun gnssImuHealthDetail(state: TelemetryData.SensorHealth): String? = when (state) {
+public fun gnssImuHealthDetail(state: TelemetryData.SensorHealth, why: Int? = null): String? = when (state) {
     TelemetryData.SensorHealth.OK -> "The GNSS board's IMU is fully aiding its tracking loops."
     TelemetryData.SensorHealth.DEGRADED ->
-        "The GNSS board's IMU is not fully aiding: it aids the vertical only" +
-            " until it knows its heading (the six-face calibration with the GNSS board" +
-            " on J1 gives it one; run it again if the board was moved), or its IMU is off in the board's settings."
+        why?.let { GNSS_IMU_WHY_LINES[it] } ?: "The GNSS board's IMU isn't fully aiding yet."
     TelemetryData.SensorHealth.BAD ->
-        "The GNSS board stopped using its IMU: its at-rest check failed" +
-            " or its samples stopped."
+        why?.let { GNSS_IMU_WHY_LINES[it] } ?: "The GNSS board's IMU isn't aiding."
     TelemetryData.SensorHealth.NA -> null
 }
+
+/**
+ * One line per FCS_GNSS_IMU_WHY_* code (RocketComputerTypes.h). The codes are
+ * append-only; 0 (none) and any code missing here get the colour's own line
+ * in [gnssImuHealthDetail]. iOS twin: `gnssImuWhyLines`.
+ */
+private val GNSS_IMU_WHY_LINES: Map<Int, String> = mapOf(
+    1 /* NO_WORD */ to "Waiting for the GNSS board to report on its IMU.",
+    2 /* STARTING */ to "The GNSS board's IMU is starting.",
+    3 /* NO_FIX */ to "The GNSS board's IMU starts aiding once the board has a fix.",
+    4 /* SETTLING */ to "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
+    5 /* NO_MOUNT */ to "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
+    6 /* NO_ATT */ to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+    7 /* MATCHING */ to "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
+    8 /* DISAGREE */ to "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
+    9 /* IMU_OFF */ to "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
+    10 /* WATCH_ONLY */ to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
+    11 /* PAD_CHECK */ to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
+    12 /* DROPPED */ to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+)
 
 /**
  * #1755: one plain sentence on what the Mounting dot ("mo") means, or null
