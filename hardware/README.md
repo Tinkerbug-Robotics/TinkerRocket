@@ -135,7 +135,9 @@ commit so the revision stays recoverable:
 
 Use `tools/plot_gerbers.sh` rather than a bare `kicad-cli` invocation — it refuses to
 plot a dirty tree, stamps the commit and tag into the package's `README.txt`, and warns
-when the title-block rev disagrees with the tag:
+when the title-block rev disagrees with the tag. It plots only the fab layers (every copper
+layer, both pastes, silkscreens and masks, and Edge.Cuts) and splits the drill files into
+PTH and NPTH, in mm, with Gerber X2 drill maps:
 
 ```bash
 tools/plot_gerbers.sh tinker-mantis

@@ -174,11 +174,12 @@ class AppContainer(app: Application) {
      */
     val ttsSpeaker = TtsSpeaker(app)
     val announcer: com.tinkerbug.tinkerrocket.session.FlightAnnouncer = run {
-        val prefs = app.getSharedPreferences("announcer", Context.MODE_PRIVATE)
+        val prefs = app.getSharedPreferences(VoicePrefs.FILE, Context.MODE_PRIVATE)
         com.tinkerbug.tinkerrocket.session.FlightAnnouncer(
             speech = ttsSpeaker,
-            initialEnabled = prefs.getBoolean("voiceAnnouncementsEnabled", false),
-            onEnabledChanged = { prefs.edit().putBoolean("voiceAnnouncementsEnabled", it).apply() },
+            // Unset = on; a stored on or off wins.
+            initialEnabled = VoicePrefs.stored(prefs),
+            onEnabledChanged = { VoicePrefs.save(prefs, it) },
             unitSystem = { units.system.value },
             // #813: the flyer's own descent figures, so a deployment can be
             // graded against what THIS rocket is supposed to do.

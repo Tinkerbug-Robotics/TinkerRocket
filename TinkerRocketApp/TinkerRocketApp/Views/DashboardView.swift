@@ -3936,7 +3936,7 @@ struct TestingControlsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The rocket flies on synthetic sensors. With current firmware, pyro channels dry-fire and no charges are energized.")
+            Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
         }
     }
 
