@@ -116,6 +116,19 @@ final class ActiveRocketSyncer: ObservableObject {
     /// While the board moves between rockets: the settings set it leaves.
     private var leavingSettings: RocketProfile?
 
+    /// Whether the app must send this rocket no settings now: a whole-rocket
+    /// firmware update is running on it or was left unfinished, so its two
+    /// computers may disagree, and a pyro config the new out computer saves is
+    /// one the old flight computer refuses (RocketUpdatePlan.holdsSettings,
+    /// docs/plans/rocket-firmware-bundle.md). Reading the rocket's settings
+    /// goes on; offline edits stay owed, a profile switch and Send All send
+    /// nothing, and the state says why. Set by the dashboard; nothing is held
+    /// by default.
+    var settingsHold: (BLEDevice) -> Bool = { _ in false }
+
+    static let heldText = "Settings not sent: the firmware update has not finished. "
+        + "Finish it in Settings > Firmware."
+
     private weak var device: BLEDevice?
     private weak var store: RocketProfileStore?
     private var cancellables = Set<AnyCancellable>()
@@ -443,7 +456,8 @@ final class ActiveRocketSyncer: ObservableObject {
         // against the board's later reports like the rest of the queue, and
         // says so below rather than reading as sent.
         var heldPyroChannel: Int? = nil
-        if !fromExtras {
+        let firmwareHold = settingsHold(device)
+        if !fromExtras && !firmwareHold {
             if !pending.isEmpty {
                 let held = pending.filter { !Self.send($0, profile: probe, to: device) }
                 let sent = pending.filter { !held.contains($0) }
@@ -475,6 +489,9 @@ final class ActiveRocketSyncer: ObservableObject {
         if let ch = heldPyroChannel {
             syncState = .failed(PyroTriggerRule.notSentText(channel: ch))
         }
+        // Not synced while held: offline edits are still owed, and the board
+        // is not marked synced, so they go out with resumeAfterHold.
+        if firmwareHold { syncState = .failed(Self.heldText) }
 
         armOrientationAdoptIfNeeded(device: device, cfg: cfg)
         armExtrasAdoptIfNeeded(device: device, cfg: cfg)
@@ -676,6 +693,17 @@ final class ActiveRocketSyncer: ObservableObject {
         syncState = .adopted(groups)
     }
 
+    /// A rocket update on `unitID` finished and lifted the settings hold:
+    /// read the rocket again and send what was held back (offline edits).
+    /// A profile switch made during the hold is not replayed; the user makes
+    /// it again.
+    func resumeAfterHold(unitID: String) {
+        guard let device, device.unitID == unitID, device.isConnected,
+              !device.isBaseStation, device.rocketConfig != nil,
+              !settingsHold(device) else { return }
+        adoptRocketConfig()
+    }
+
     // MARK: - Explicit push (user-initiated only)
 
     /// Write the whole active profile to the connected rocket.  This is the
@@ -690,6 +718,10 @@ final class ActiveRocketSyncer: ObservableObject {
         }
         guard let profile = store.activeProfile else {
             syncState = .noProfile
+            return
+        }
+        if settingsHold(device) {
+            syncState = .failed(Self.heldText)
             return
         }
 

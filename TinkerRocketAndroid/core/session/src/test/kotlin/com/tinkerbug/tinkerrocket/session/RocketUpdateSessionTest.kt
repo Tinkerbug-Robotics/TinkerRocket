@@ -1,0 +1,535 @@
+package com.tinkerbug.tinkerrocket.session
+
+import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.EspImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * A whole-rocket update against a simulated rocket: two computers, the flight
+ * computer's rail, the out computer's restart dropping the link and the rail,
+ * and the flight computer's restart behind the relay. The production windows
+ * run in virtual time, as OtaSessionTest's do. iOS twin:
+ * RocketUpdateSessionFlowTests.swift, case for case.
+ */
+class RocketUpdateSessionTest {
+
+    // ── The simulated rocket ─────────────────────────────────────────────
+
+    /** Hands every command frame to the rocket once FakeFirmware has recorded it. */
+    private class RocketLink(
+        val fw: FakeFirmware,
+        val onCommand: (ByteArray) -> Unit,
+    ) : BleTransport by fw {
+        override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
+            fw.write(char, bytes, withResponse)
+            if (char == TrCharacteristic.COMMAND && bytes.isNotEmpty()) onCommand(bytes)
+        }
+    }
+
+    /**
+     * What the rocket is, across links. A link is one BLE connection to its
+     * out computer ([session]); the out computer's restart ends it, and a new
+     * one comes.
+     */
+    private class FakeRocket(
+        private val scope: CoroutineScope,
+        private val clock: () -> Long,
+        oc: String,
+        fc: String,
+        rail: Boolean = true,
+    ) {
+        var ocInstalled = oc
+        var fcInstalled = fc
+        var rail = rail
+        /** The flight computer is through setup_fc() and serving the relay. */
+        var fcRunning = rail
+        /**
+         * The out computer has the flight computer's version. False after its
+         * own restart until the flight computer reports in ("unknown").
+         */
+        var fcKnown = true
+        /** A flight computer image that will not keep (rolls back on restart). */
+        var fcRejectsImages = false
+        /** The flight computer never comes up, whatever the rail does. */
+        var fcDead = false
+        /** This many cmd 8 frames are lost on the way (#159). */
+        var dropPowerCommands = 0
+
+        /** Every cmd 8 the app sent, lost ones included. */
+        val powerCommands = mutableListOf<Boolean>()
+        /** Which computer each transfer went to, in order. */
+        val flashed = mutableListOf<RocketComputer>()
+
+        var session: DeviceSession? = null
+            private set
+        private var fw: FakeFirmware? = null
+        private var ticker: Job? = null
+        private var toFc = false
+        private var chunksAtBegin = 0
+
+        init {
+            connect()
+        }
+
+        private fun fcReported() = if (fcKnown) fcInstalled else "unknown"
+        private fun fcIdentity() = """{"type":"fc_identity","fc_fw":"${fcReported()}"}"""
+
+        private fun connect() {
+            val f = FakeFirmware(scope).apply {
+                configIdentityJson =
+                    """{"type":"config_identity","uid":"u1","un":"Atlas","nid":5,"rid":1,"dt":"R","fw":"$ocInstalled"}"""
+                fcIdentityJson = fcIdentity()
+            }
+            val s = DeviceSession(
+                scope = scope,
+                transport = RocketLink(f) { onCommand(it) },
+                connectedDeviceName = "TR-R-Atlas",
+                clock = clock,
+            )
+            fw = f
+            session = s
+            s.start()
+            // The out computer's telemetry, as it streams to a connected phone.
+            ticker = scope.launch {
+                while (true) {
+                    delay(500)
+                    emitTelemetry()
+                }
+            }
+        }
+
+        private fun dropLink() {
+            val s = session
+            session = null
+            ticker?.cancel()
+            fw = null
+            s?.close()
+        }
+
+        private fun emitTelemetry() {
+            val json = when {
+                !rail -> """{"st":"INITIALIZATION","fs":0}"""
+                !fcRunning -> """{"st":"INITIALIZATION","fs":16,"bs":1}"""
+                else -> """{"st":"READY","fs":16}"""
+            }
+            fw?.emitTelemetryJson(json)
+        }
+
+        /** The out computer relays the flight computer's identity. */
+        private fun publishFc() {
+            fw?.let {
+                it.fcIdentityJson = fcIdentity()
+                it.emitTelemetryJson(fcIdentity())
+            }
+        }
+
+        private fun onCommand(frame: ByteArray) {
+            val f = fw ?: return
+            val payload = frame.copyOfRange(1, frame.size)
+            when (frame[0].toInt() and 0xFF) {
+                BleCommandId.OTA_BEGIN -> {
+                    toFc = payload[0].toInt() != 0
+                    chunksAtBegin = f.otaChunks.size
+                    // The out computer refuses to relay to a flight computer
+                    // that is off or still starting (#1161).
+                    if (toFc && !(rail && fcRunning)) f.emitOtaStatus("verify_failed", err = "fc_not_ready")
+                    else f.emitOtaStatus("ready")
+                }
+                BleCommandId.OTA_FINISH -> {
+                    val bytes = f.otaChunks.drop(chunksAtBegin).fold(ByteArray(0)) { acc, c ->
+                        acc + c.copyOfRange(Commands.OTA_CHUNK_HEADER_BYTES, c.size)
+                    }
+                    val version = EspImage.parse(bytes)?.version.orEmpty()
+                    f.emitOtaStatus("ready_to_boot", bytes = bytes.size.toLong(), fw = version)
+                    flashed += if (toFc) RocketComputer.FLIGHT_COMPUTER else RocketComputer.OUT_COMPUTER
+                    if (toFc) rebootFlightComputer(version) else rebootOutComputer(version)
+                }
+                BleCommandId.POWER_TOGGLE -> {
+                    val on = payload.firstOrNull()?.toInt() != 0
+                    powerCommands += on
+                    if (dropPowerCommands > 0) {
+                        dropPowerCommands -= 1
+                    } else if (on) {
+                        powerOn()
+                    } else {
+                        powerOff()
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        private fun powerOn() {
+            rail = true
+            emitTelemetry()
+            if (fcDead) return
+            scope.launch {
+                delay(5_000)   // a boot, shortened
+                if (!rail) return@launch
+                fcRunning = true
+                fcKnown = true
+                publishFc()
+                emitTelemetry()
+            }
+        }
+
+        private fun powerOff() {
+            rail = false
+            fcRunning = false
+            emitTelemetry()
+        }
+
+        /**
+         * The out computer restarts into [version] once the app has read
+         * ready_to_boot: the link drops, the rail with it, and a new link
+         * comes once it is back.
+         */
+        private fun rebootOutComputer(version: String) {
+            scope.launch {
+                delay(500)
+                dropLink()
+                delay(3_000)
+                ocInstalled = version
+                rail = false
+                fcRunning = false
+                fcKnown = false
+                connect()
+            }
+        }
+
+        /** The flight computer restarts behind the relay into [version]. */
+        private fun rebootFlightComputer(version: String) {
+            fcRunning = false
+            scope.launch {
+                delay(3_000)
+                if (!fcRejectsImages) fcInstalled = version
+                fcRunning = true
+                publishFc()
+                emitTelemetry()
+            }
+        }
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────
+
+    private val oldOc = "aaaa1111-v10+20261201-0900"
+    private val oldFc = "aaaa1111-v10+20261201-0901"
+    private val newOc = "bbbb2222-v10+20261211-1000"
+    private val newFc = "bbbb2222-v10+20261211-1001"
+    private val newTarget = RocketUpdateTarget(ocVersion = newOc, fcVersion = newFc)
+    private val oldTarget = RocketUpdateTarget(ocVersion = oldOc, fcVersion = oldFc)
+
+    /** An image EspImage.parse reads [version] from (see OtaSessionTest). */
+    private fun espImage(version: String, n: Int = 1200): ByteArray {
+        val b = ByteArray(n) { (it % 251).toByte() }
+        b[0] = 0xE9.toByte()
+        b[32] = 0x32; b[33] = 0x54; b[34] = 0xCD.toByte(); b[35] = 0xAB.toByte()
+        val v = version.toByteArray(Charsets.US_ASCII)
+        for (i in v.indices) b[48 + i] = v[i]
+        b[48 + v.size] = 0
+        return b
+    }
+
+    /** A rocket on the link, its readback and first telemetry in. */
+    private fun TestScope.rocket(oc: String, fc: String, rail: Boolean = true): FakeRocket {
+        val r = FakeRocket(backgroundScope, { currentTime }, oc, fc, rail)
+        runCurrent()
+        advanceTimeBy(1_500)
+        runCurrent()
+        return r
+    }
+
+    private fun TestScope.make(rocket: FakeRocket, store: RocketUpdateStore): RocketUpdateSession {
+        val ota = OtaSession(
+            scope = backgroundScope,
+            sessionLookup = { rocket.session },
+            nanoTime = { currentTime * 1_000_000L },
+        )
+        return RocketUpdateSession(backgroundScope, ota, store) { rocket.session }
+    }
+
+    private fun TestScope.runUntil(what: String, maxMs: Long = 600_000, predicate: () -> Boolean) {
+        var waited = 0L
+        while (!predicate()) {
+            if (waited >= maxMs) fail("timed out waiting for $what")
+            advanceTimeBy(100)
+            runCurrent()
+            waited += 100
+        }
+    }
+
+    private fun TestScope.runToTheEnd(session: RocketUpdateSession) =
+        runUntil("the run ends") {
+            val p = session.phase.value
+            p is RocketUpdateSession.Phase.Done || p is RocketUpdateSession.Phase.Failed
+        }
+
+    // ── Runs ─────────────────────────────────────────────────────────────
+
+    @Test
+    fun upgrade_outComputerFirst_thenPowersTheFlightComputerOn_andFinishes() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+        val finished = mutableListOf<String>()
+        session.onFinished = { finished += it }
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runCurrent()
+        assertTrue(store.holdsSettings("u1", oldOc, oldFc), "held from the start")
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
+        assertEquals(newOc, rocket.ocInstalled)
+        assertEquals(newFc, rocket.fcInstalled)
+        // The out computer's restart turned the rail off; the run turned it on.
+        assertEquals(true, rocket.powerCommands.firstOrNull())
+        // It was on before, so it stays on.
+        assertFalse(false in rocket.powerCommands)
+        assertNull(store.record("u1"), "a finished run leaves no record")
+        assertFalse(store.holdsSettings("u1", newOc, newFc))
+        assertEquals(listOf("u1"), finished)
+    }
+
+    @Test
+    fun downgrade_flightComputerFirst_andReadsItBackAfterTheOutComputer() = runTest {
+        val rocket = rocket(newOc, newFc)
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(oldOc), espImage(oldFc), oldTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(oldTarget), session.phase.value)
+        assertEquals(listOf(RocketComputer.FLIGHT_COMPUTER, RocketComputer.OUT_COMPUTER), rocket.flashed)
+        // The out computer went last and its restart turned the flight
+        // computer off: the run powered it on to read its version.
+        assertEquals(listOf(true), rocket.powerCommands)
+        assertTrue(rocket.fcKnown)
+    }
+
+    @Test
+    fun railOffAtTheStart_isPutBackOffAtTheEnd() = runTest {
+        val rocket = rocket(oldOc, oldFc, rail = false)
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+        runCurrent()
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(false, rocket.powerCommands.lastOrNull())
+        assertFalse(rocket.rail)
+    }
+
+    @Test
+    fun sameBuildAgain_flashesBothAndFinishes() = runTest {
+        val rocket = rocket(newOc, newFc)
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
+    }
+
+    /** A cmd 8 lost on the way costs one retry window, not the run (#159). */
+    @Test
+    fun aLostPowerOnIsSentAgain() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        rocket.dropPowerCommands = 1
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf(true, true), rocket.powerCommands)
+    }
+
+    // ── Failures ─────────────────────────────────────────────────────────
+
+    @Test
+    fun flightComputerRollsBack_failsAndKeepsHolding() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        rocket.fcRejectsImages = true
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
+        assertTrue(failed.reason.contains("went back to $oldFc"), failed.reason)
+        assertEquals(newTarget, store.record("u1")?.target, "the run stays on record")
+        assertFalse("u1" in store.running.value)
+        assertTrue(
+            store.holdsSettings("u1", newOc, oldFc),
+            "new out computer, old flight computer: still held",
+        )
+    }
+
+    @Test
+    fun flightComputerNeverStarts_failsAfterItsStartWindow() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        rocket.fcDead = true
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
+        assertTrue(failed.reason.contains("did not start"), failed.reason)
+        assertEquals(listOf(RocketComputer.OUT_COMPUTER), rocket.flashed)
+        assertNotNull(store.record("u1"))
+    }
+
+    @Test
+    fun cancel_stopsAndKeepsTheRunOnRecord() = runTest {
+        val rocket = rocket(oldOc, oldFc)
+        rocket.fcDead = true   // parks the run on "starting the flight computer"
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runUntil("waiting for the flight computer") {
+            session.phase.value == RocketUpdateSession.Phase.StartingFlightComputer
+        }
+        session.cancel()
+
+        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
+        assertTrue(failed.reason.startsWith("Cancelled"), failed.reason)
+        assertFalse("u1" in store.running.value)
+        assertNotNull(store.record("u1"))
+        // It stays cancelled: nothing later overwrites it.
+        advanceTimeBy(100_000)
+        runCurrent()
+        assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
+        assertTrue((session.phase.value as RocketUpdateSession.Phase.Failed).reason.startsWith("Cancelled"))
+    }
+
+    @Test
+    fun notConnected_saysSoAndRecordsNothing() = runTest {
+        val store = RocketUpdateStore(directory = null)
+        val ota = OtaSession(scope = backgroundScope, sessionLookup = { null })
+        val session = RocketUpdateSession(backgroundScope, ota, store) { null }
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runCurrent()
+
+        assertEquals(RocketUpdateSession.Phase.Failed("The rocket is not connected."), session.phase.value)
+        assertTrue(store.records.value.isEmpty())
+    }
+
+    // ── Finishing ────────────────────────────────────────────────────────
+
+    @Test
+    fun finish_afterTheOutComputerLanded_flashesOnlyTheFlightComputer() = runTest {
+        // A run that stopped after its first step: new out computer, old
+        // flight computer, rail off after the out computer's restart.
+        val rocket = rocket(newOc, oldFc, rail = false)
+        val store = RocketUpdateStore(directory = null)
+        store.begin("u1", newTarget, espImage(newOc), espImage(newFc))
+        val session = make(rocket, store)
+
+        session.finish()
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf(RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
+        assertNull(store.record("u1"))
+    }
+
+    @Test
+    fun finish_withNoRecord_saysSo() = runTest {
+        val rocket = rocket(newOc, oldFc)
+        val session = make(rocket, RocketUpdateStore(directory = null))
+        session.finish()
+        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
+        assertTrue(failed.reason.contains("no unfinished update"), failed.reason)
+    }
+
+    @Test
+    fun discard_dropsTheRecord_liftsTheHold_andLetsTheSyncerSend() = runTest {
+        val rocket = rocket(newOc, oldFc)
+        val store = RocketUpdateStore(directory = null)
+        store.begin("u1", newTarget, espImage(newOc), espImage(newFc))
+        val session = make(rocket, store)
+        val finished = mutableListOf<String>()
+        session.onFinished = { finished.add(it) }
+        assertTrue(store.holdsSettings("u1", newOc, oldFc))
+
+        session.discard("u1")
+
+        assertNull(store.record("u1"))
+        assertFalse(store.holdsSettings("u1", newOc, oldFc))
+        assertEquals(RocketUpdateSession.Phase.Idle, session.phase.value)
+        assertEquals(listOf("u1"), finished)
+        assertTrue(rocket.flashed.isEmpty(), "nothing is flashed")
+    }
+
+    // ── The store on disk ────────────────────────────────────────────────
+
+    @Test
+    fun store_keepsARunAcrossARestartOfTheApp_andRefusesDamagedImages() {
+        val dir = File.createTempFile("RocketUpdateStoreTest", "").let { f ->
+            f.delete()
+            File(f.path).apply { mkdirs() }
+        }
+        try {
+            val a = RocketUpdateStore(dir)
+            assertTrue(a.begin("u1", newTarget, espImage(newOc), espImage(newFc)))
+
+            val b = RocketUpdateStore(dir)
+            assertEquals(newTarget, b.record("u1")?.target)
+            assertContentEquals(espImage(newOc), b.images("u1")?.oc)
+            assertTrue(b.holdsSettings("u1", newOc, oldFc))
+
+            File(dir, "u1/fc.bin").writeBytes(byteArrayOf(0))
+            assertNull(b.images("u1"), "a damaged image is never handed back")
+
+            b.clear("u1")
+            assertNull(RocketUpdateStore(dir).record("u1"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun store_recordIsTheIosShape() {
+        val rec = RocketUpdateStore.Record(
+            unitId = "u1", target = newTarget, ocSha256 = "aa", fcSha256 = "bb",
+            startedAtMs = 978_307_200_000L + 1_500L,
+        )
+        val json = RocketUpdateStore.RecordCodec.encode(rec)
+        assertTrue(json.contains("\"unitID\":\"u1\""), json)
+        assertTrue(json.contains("\"target\":{\"ocVersion\":\"$newOc\",\"fcVersion\":\"$newFc\"}"), json)
+        assertTrue(json.contains("\"startedAt\":1.5"), json)
+        assertEquals(rec, RocketUpdateStore.RecordCodec.decode(json))
+    }
+}

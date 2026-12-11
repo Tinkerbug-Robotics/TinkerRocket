@@ -29,7 +29,16 @@ public enum class SettingsAccess {
      * software: still starting, stuck partway, silent, in rescue mode, or with
      * no flight loop.
      */
-    FLIGHT_COMPUTER_NOT_RUNNING;
+    FLIGHT_COMPUTER_NOT_RUNNING,
+
+    /**
+     * A whole-rocket firmware update is running or was left unfinished, so
+     * the two computers may disagree: the flight computer's settings stay
+     * locked until it is finished ([RocketUpdatePlan.holdsSettings]).  A pyro
+     * config saved by a new out computer is one an old flight computer
+     * refuses.
+     */
+    FIRMWARE_UPDATING;
 
     /**
      * Settings the flight computer stores and answers: calibrations, IMU
@@ -50,6 +59,7 @@ public enum class SettingsAccess {
  *   defaults, and a defaulted pwrPinOn reads exactly like a rocket that is off.
  * @param bootStepReported "bs" is present, which the OC forwards only while the
  *   FC is in setup_fc() (or rescue mode, or has no flight loop).
+ * @param firmwareUpdateHeld [RocketUpdateStore.holdsSettings] for this rocket.
  */
 public fun settingsAccess(
     isConnected: Boolean,
@@ -58,12 +68,16 @@ public fun settingsAccess(
     pwrPinOn: Boolean,
     state: String,
     bootStepReported: Boolean,
+    firmwareUpdateHeld: Boolean = false,
 ): SettingsAccess {
     // Offline, profile edits are saved and pushed on a later connect.  A base
     // station has its own read-only layout, and its relayed telemetry never
     // carries pwrPinOn (the LoRa packet has no room), so a gate scoped to it
     // would lock its Settings for good.
     if (!isConnected || isBaseStation) return SettingsAccess.FULL
+    // Ahead of the rail: an unfinished update is the reason to give, and the
+    // firmware screen it points to powers the rocket on by itself.
+    if (firmwareUpdateHeld) return SettingsAccess.FIRMWARE_UPDATING
     if (hasReceivedTelemetry && !pwrPinOn) return SettingsAccess.ROCKET_OFF
     // INITIALIZATION is what the OC's zeroed rocket_state reads until the FC
     // sends its first NonSensorData, i.e. until loop_fc() runs.
@@ -110,4 +124,18 @@ public object FlightComputerNotice {
                 "firmware below still work. If it's stuck, try a flight computer update; it " +
                 "shows whether the flight computer answered."
     }
+}
+
+/**
+ * The words that stand in for the flight computer's settings while a
+ * whole-rocket firmware update is running or unfinished
+ * ([SettingsAccess.FIRMWARE_UPDATING]).  iOS twin: FirmwareUpdateHeldSection
+ * in SettingsView.swift, worded the same.
+ */
+public object FirmwareUpdateHeldNotice {
+    public const val TITLE: String = "Firmware update not finished"
+    public const val EXPLANATION: String =
+        "The out computer and the flight computer may be on different firmware. " +
+            "Their settings unlock once both are updated: open Firmware below " +
+            "and finish the update. Don't fly the rocket like this."
 }

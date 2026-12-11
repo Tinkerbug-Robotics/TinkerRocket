@@ -356,6 +356,49 @@ final class RocketsAndDevicesTests: XCTestCase {
         XCTAssertEqual(syncer.syncState, .failed(PyroTriggerRule.notSentText(channel: ch)))
     }
 
+    /// A whole-rocket firmware update holds every send while the two
+    /// computers may disagree (docs/plans/rocket-firmware-bundle.md): the
+    /// offline edits stay owed, Send All sends nothing, the state says why,
+    /// and once the update has finished the held edits go out.
+    func testAFirmwareUpdateHoldsOfflineEditsUntilItFinishes() throws {
+        let store = makeStore()
+        let r = store.addRocket(name: "Atlas")
+        store.moveBoard("BOARD1", to: r.id)
+        let s = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
+        store.markSyncedWithBoard(s.id)
+        store.updateOffline(s.id) { $0.pidKp = 0.55 }
+
+        var sent: [UInt8] = []
+        let device = makeRocketDevice { sent.append($0) }
+        let syncer = ActiveRocketSyncer()
+        var held = true
+        syncer.settingsHold = { _ in held }
+        syncer.attach(device: device, store: store)
+        var cfg = RocketConfig()
+        cfg.pidKp = 0.11
+        device.rocketConfig = cfg
+        device.unitID = "BOARD1"
+        settleMainQueue()
+
+        XCTAssertTrue(sent.isEmpty, "nothing is sent while held")
+        let during = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
+        XCTAssertEqual(during.pidKp, 0.55, "the edit is kept, not replaced by the board's")
+        XCTAssertEqual(during.pendingGroups, [ConfigGroup.pid.rawValue], "still owed")
+        XCTAssertEqual(syncer.syncState, .failed(ActiveRocketSyncer.heldText))
+
+        syncer.pushProfileToRocket()
+        XCTAssertTrue(sent.isEmpty, "Send All sends nothing while held")
+        XCTAssertEqual(syncer.syncState, .failed(ActiveRocketSyncer.heldText))
+
+        held = false
+        syncer.resumeAfterHold(unitID: "BOARD1")
+        settleMainQueue()
+        XCTAssertEqual(sent, [13], "the held PID edit goes out")
+        XCTAssertTrue(try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
+                        .pendingGroups.isEmpty)
+        XCTAssertNotEqual(syncer.syncState, .failed(ActiveRocketSyncer.heldText))
+    }
+
     func testMovingAConnectedBoardSendsTheNewRocketsSettings() throws {
         let store = makeStore()
         let a = store.addRocket(name: "A")

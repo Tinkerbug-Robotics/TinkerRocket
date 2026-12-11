@@ -137,6 +137,12 @@ fun SettingsScreen(
      * "Drift Prediction"): the Guidance section's row.  Null leaves it out.
      */
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)? = null,
+    /**
+     * Whole-rocket updates started on this phone: an unfinished one locks the
+     * flight computer's settings ([SettingsAccess.FIRMWARE_UPDATING],
+     * docs/plans/rocket-firmware-bundle.md).  Null (the default) holds nothing.
+     */
+    rocketUpdates: com.tinkerbug.tinkerrocket.session.RocketUpdateStore? = null,
 ) {
     val boundId by syncer.boundSettingsId.collectAsState()
     val linkUp by (
@@ -155,6 +161,7 @@ fun SettingsScreen(
         onOpenMagCal = onOpenMagCal, onOpenGyroCal = onOpenGyroCal, onOpenPyroTest = onOpenPyroTest,
         settingsId = settingsId, offline = offline, onBack = onBack,
         onOpenReverseDriftCast = onOpenReverseDriftCast,
+        rocketUpdates = rocketUpdates,
     )
 }
 
@@ -176,6 +183,7 @@ private fun SettingsBody(
     offline: Boolean,
     onBack: (() -> Unit)?,
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)?,
+    rocketUpdates: com.tinkerbug.tinkerrocket.session.RocketUpdateStore?,
 ) {
     val profiles by store.profiles.collectAsState()
     val rockets by store.rockets.collectAsState()
@@ -303,6 +311,27 @@ private fun SettingsBody(
                 ?: kotlinx.coroutines.flow.flowOf(null)
         f
     }.collectAsState(initial = null)
+    // A whole-rocket firmware update running on this rocket, or left
+    // unfinished: the versions it is judged by and this phone's runs.
+    val firmwareIds: Triple<String, String, String> by remember(session) {
+        val f: kotlinx.coroutines.flow.Flow<Triple<String, String, String>> =
+            session?.identity
+                ?.map { Triple(it.unitId, it.firmwareVersion, it.fcFirmwareVersion) }
+                ?.distinctUntilChanged()
+                ?: kotlinx.coroutines.flow.flowOf(Triple("", "", ""))
+        f
+    }.collectAsState(initial = Triple("", "", ""))
+    val noUpdates = remember { com.tinkerbug.tinkerrocket.session.RocketUpdateStore(directory = null) }
+    val updateStore = rocketUpdates ?: noUpdates
+    val updateRecords by updateStore.records.collectAsState()
+    val updatesRunning by updateStore.running.collectAsState()
+    val firmwareUpdateHeld = firmwareIds.first.isNotEmpty() &&
+        com.tinkerbug.tinkerrocket.session.RocketUpdatePlan.holdsSettings(
+            pending = updateRecords[firmwareIds.first]?.target,
+            runActive = firmwareIds.first in updatesRunning,
+            runningOc = firmwareIds.second,
+            runningFc = firmwareIds.third,
+        )
     // The connected rocket's mosaic-G5 or PX100 is logging its detailed data,
     // and that is what holds the IMU at 4k.
     val gnssLogHoldsImuAt4k = connected && haveConfig && (fcGnss == "mosaic-G5" || fcGnss == "PX1105R") &&
@@ -393,6 +422,7 @@ private fun SettingsBody(
             pwrPinOn = powerOn,
             state = rocketState,
             bootStepReported = bootNotice.stepRaw != null,
+            firmwareUpdateHeld = firmwareUpdateHeld,
         )
 
         // Send all writes only the flight computer's settings.
@@ -550,7 +580,15 @@ private fun SettingsBody(
         }
 
         if (!access.allowsFlightComputerSettings) {
-            if (access == SettingsAccess.ROCKET_OFF) {
+            if (access == SettingsAccess.FIRMWARE_UPDATING) {
+                // A whole-rocket update is running or unfinished: the two
+                // computers may disagree (iOS FirmwareUpdateHeldSection).
+                GateNotice(
+                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.TITLE,
+                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.EXPLANATION,
+                    warn = true,
+                )
+            } else if (access == SettingsAccess.ROCKET_OFF) {
                 GateNotice(
                     "Rocket is off",
                     "Most settings are on the flight computer, which is off. Power on the " +
