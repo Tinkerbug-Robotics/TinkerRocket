@@ -296,6 +296,15 @@ class MainActivity : ComponentActivity() {
                             // would leave the screen driving a different rocket.
                             LaunchedEffect(activeDevice.deviceId) {
                                 if (activeDevice.deviceId != toolDeviceId) tool = null
+                                // A whole-rocket firmware update outlives the out
+                                // computer's restart, which unmounts this branch
+                                // (OtaProgressScreen stands in meanwhile); its
+                                // screen comes back with the device, the run
+                                // still going (docs/plans/rocket-firmware-bundle.md).
+                                if (container.rocketUpdateRunning(activeDevice.deviceId)) {
+                                    toolDeviceId = activeDevice.deviceId
+                                    tool = "ota"
+                                }
                             }
                             fun openTool(name: String?, deviceId: String = activeDevice.deviceId) {
                                 if (name != null && deviceId != activeDevice.deviceId) {
@@ -394,6 +403,9 @@ class MainActivity : ComponentActivity() {
                                             // #1650: a direct link's Test Pyro Channel.
                                             onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
+                                            // An unfinished whole-rocket update locks
+                                            // the flight computer's settings.
+                                            rocketUpdates = container.rocketUpdates,
                                         )
                                       }
                                     }

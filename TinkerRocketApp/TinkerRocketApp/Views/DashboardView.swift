@@ -552,6 +552,18 @@ struct DashboardView: View {
                 syncer.detach()
             }
         }
+
+        // A whole-rocket firmware update holds every settings send while the
+        // two computers may disagree, and hands back once it has finished
+        // (docs/plans/rocket-firmware-bundle.md).
+        syncer.settingsHold = { rocket in
+            RocketUpdateStore.shared.holdsSettings(unitID: rocket.unitID,
+                                                   runningOC: rocket.firmwareVersion,
+                                                   runningFC: rocket.fcFirmwareVersion)
+        }
+        fleet.onRocketUpdateFinished = { [syncer] unit in
+            syncer.resumeAfterHold(unitID: unit)
+        }
     }
 }
 

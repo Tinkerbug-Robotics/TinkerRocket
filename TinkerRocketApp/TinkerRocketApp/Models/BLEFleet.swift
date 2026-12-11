@@ -149,6 +149,39 @@ class BLEFleet: NSObject, ObservableObject {
         return session
     }
 
+    /// Whole-rocket update drivers (docs/plans/rocket-firmware-bundle.md),
+    /// one per peripheral like `otaSessions`, and built on the same
+    /// peripheral's OTASession so its reboot reconnect works unchanged. Not
+    /// @Published, for the reason `otaSessions` is not.
+    private(set) var rocketUpdateSessions: [UUID: RocketUpdateSession] = [:]
+
+    /// Called with a board's hardware id when a rocket update on it has
+    /// finished and the settings hold is lifted. The dashboard points it at
+    /// the profile syncer, which then sends what it held back.
+    var onRocketUpdateFinished: ((String) -> Void)?
+
+    /// Get-or-create the rocket update driver for `device`.
+    @MainActor
+    func rocketUpdateSession(for device: BLEDevice) -> RocketUpdateSession {
+        guard let id = device.peripheralID else {
+            if let own = device.peripheralLessRocketUpdateSession { return own }
+            let session = RocketUpdateSession(ota: otaSession(for: device),
+                                              store: RocketUpdateStore.shared,
+                                              linkLookup: { nil })
+            device.peripheralLessRocketUpdateSession = session
+            return session
+        }
+        if let existing = rocketUpdateSessions[id] { return existing }
+        let session = RocketUpdateSession(
+            ota: otaSession(for: device), store: RocketUpdateStore.shared,
+            linkLookup: { [weak self] in
+                self?.devices.first { $0.peripheralID == id }
+            })
+        session.onFinished = { [weak self] unit in self?.onRocketUpdateFinished?(unit) }
+        rocketUpdateSessions[id] = session
+        return session
+    }
+
     /// The instance the fleet holds NOW for `device`'s peripheral.
     ///
     /// A screen keeps the BLEDevice it was opened with, and the fleet replaces

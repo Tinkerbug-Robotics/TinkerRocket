@@ -94,6 +94,27 @@ class AppContainer(app: Application) {
 
     val syncer = ActiveRocketSyncer(fleetScope)
 
+    /**
+     * Whole-rocket firmware updates started on this phone and not yet seen
+     * finish, with both images (docs/plans/rocket-firmware-bundle.md; iOS
+     * `RocketUpdateStore.shared`).  No-backup storage, as iOS excludes its
+     * folder from backup: a restored phone has no run of its own to finish.
+     */
+    val rocketUpdates = com.tinkerbug.tinkerrocket.session.RocketUpdateStore(
+        File(app.noBackupFilesDir, "RocketUpdates"),
+    )
+
+    init {
+        // A whole-rocket firmware update holds every settings send while the
+        // two computers may disagree, and hands back once it has finished
+        // (rocketUpdateSessionFor's onFinished). iOS wires the same pair in
+        // DashboardView.
+        syncer.settingsHold = { s ->
+            val id = s.identity.value
+            rocketUpdates.holdsSettings(id.unitId, id.firmwareVersion, id.fcFirmwareVersion)
+        }
+    }
+
     /** Phone GPS + heading (ref-counted; consumers start/stop). */
     val phoneLocation = PhoneLocationManager(app)
     /**
@@ -218,6 +239,37 @@ class AppContainer(app: Application) {
                 sessionLookup = { fleet.devices.value[deviceId]?.session },
             )
         }
+
+    /**
+     * Whole-rocket update drivers (docs/plans/rocket-firmware-bundle.md), one
+     * per device like [otaSessions], and built on the same device's
+     * [com.tinkerbug.tinkerrocket.session.OtaSession] so its reboot reconnect
+     * works unchanged. iOS: `BLEFleet.rocketUpdateSession(for:)`.
+     */
+    private val rocketUpdateSessions =
+        mutableMapOf<String, com.tinkerbug.tinkerrocket.session.RocketUpdateSession>()
+
+    fun rocketUpdateSessionFor(deviceId: String): com.tinkerbug.tinkerrocket.session.RocketUpdateSession =
+        rocketUpdateSessions.getOrPut(deviceId) {
+            com.tinkerbug.tinkerrocket.session.RocketUpdateSession(
+                scope = fleetScope,
+                ota = otaSessionFor(deviceId),
+                store = rocketUpdates,
+                sessionLookup = { fleet.devices.value[deviceId]?.session },
+            ).also {
+                // On the fleet scope, where the run ends: the profile syncer
+                // sends what the hold kept back (iOS onRocketUpdateFinished).
+                it.onFinished = { unit -> syncer.resumeAfterHold(unit) }
+            }
+        }
+
+    /**
+     * A whole-rocket update is running on [deviceId]. The out computer's
+     * restart unmounts the device's screens; this brings the firmware screen
+     * back when the device does.
+     */
+    fun rocketUpdateRunning(deviceId: String): Boolean =
+        rocketUpdateSessions[deviceId]?.isRunning == true
 
     // MapLibre keeps its own on-disk HTTP/tile cache (mbgl-offline.db) and
     // its native Cache-Control parser ignores no-store — left enabled it
