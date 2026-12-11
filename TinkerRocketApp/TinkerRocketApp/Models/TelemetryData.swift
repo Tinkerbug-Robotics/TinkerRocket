@@ -143,6 +143,11 @@ struct TelemetryData: Codable {
     /// station on 240, and the app could only say "mismatch").  Sent beside
     /// "nidd" only; absent from older firmware.  0 is a real ID here.
     var netid_heard: Int?
+    /// "bscn": seconds left in the base station's noise scan (its boot scan,
+    /// or one asked for in Frequency Scan), rounded up.  The base station
+    /// hears no rocket while it scans; the dashboard says so and that it
+    /// carries on after the scan.  Absent when no scan runs.
+    var bs_scan_s: Int?
     /// "szd" — LoRa frames dropped because the rocket and this base station
     /// disagree about the protocol (#570, #838 item 4).  Sibling of
     /// `netid_drops` with the same recency window but a different fault: nidd
@@ -782,6 +787,7 @@ struct TelemetryData: Codable {
         case hop_channel = "hch"
         case netid_drops = "nidd"
         case netid_heard = "nidh"
+        case bs_scan_s = "bscn"
         case size_drops = "szd"
         case bs_soc = "bsoc"
         case bs_voltage = "bvol"
@@ -895,6 +901,7 @@ struct TelemetryData: Codable {
         hop_channel = flexInt(.hop_channel)                          // #571
         netid_drops = flexInt(.netid_drops)                          // #571
         netid_heard = flexInt(.netid_heard)
+        bs_scan_s = flexInt(.bs_scan_s)
         size_drops = flexInt(.size_drops)                            // #838 item 4
         bs_soc = try c.decodeIfPresent(Float.self, forKey: .bs_soc)
         bs_voltage = try c.decodeIfPresent(Float.self, forKey: .bs_voltage)

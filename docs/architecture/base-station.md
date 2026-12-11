@@ -185,6 +185,21 @@ mechanisms, each catching a different failure:
   plausible descent. Both windows clear themselves; neither needs a power cycle.
 - **Coordinated noise scan** — a multi-pass RSSI scan that produces a channel skip mask,
   which is then pushed to the rocket so both ends hop over the same bad channels.
+- **Boot scan** — the same five-pass scan, once per power-on, over the region's hop band
+  (`bs_boot_scan.h`, `serviceBootScan`): about 8.5 s for 902-928 MHz. It runs only
+  after a power-on (an update or a software, USB or reset-pin restart keeps the saved
+  list), never after an unexpected restart (a panic, a watchdog, a brownout: the base
+  station may be mid-flight), only before any rocket is heard, and only in the hopping
+  link mode in a region that hops; it waits for the region and for the radio. A base
+  station restarted under hopping rockets hears them 40-60 s later (hop bench of
+  2026-12-11), so "a rocket is heard" cannot stop the scan then, and the scan would take
+  most of the first 10 s, when parking on the hop order's first channel finds about one
+  rocket in four. The console and both apps
+  say the base station is scanning and carries on after the scan, with the seconds left
+  (telemetry key `bscn`). The base station keeps the list in NVS, and the first frame it
+  hears from each rocket on the ground (INITIALIZATION, READY, MAG_CALIBRATION, not
+  hopping) after its list changed sends that rocket the list, so both hop over the same
+  channels from the hop start.
 - **Auto-acquire** — one shot per power cycle: wait to hear a rocket, then converge on it.
 - **Resync services** — `serviceMaskDriftRepush`, `serviceHopModeResync`, and
   `serviceHopDisableDrain` each re-push a setting when received frames show the rocket

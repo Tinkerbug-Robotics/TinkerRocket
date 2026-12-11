@@ -193,6 +193,18 @@ class TelemetryDataTest {
         assertNull(decodeOk("""{"st":"PRELAUNCH","nidd":2,"nidh":"bogus"}""").netidHeard)
     }
 
+    @Test
+    fun `bscn carries the seconds left in the base station's noise scan`() {
+        // 2026-12-11: the boot scan (or a requested one) sends the seconds
+        // left; absent when no scan runs. iOS: testJSONDecode_BaseScanSecondsLeft.
+        assertEquals(8, decodeOk("""{"st":"READY","bscn":8}""").bsScanS)
+        assertNull(decodeOk("""{"st":"READY"}""").bsScanS)
+        assertEquals(3, decodeOk("""{"st":"READY","bscn":"3"}""").bsScanS)
+        val bogus = decodeOk("""{"st":"READY","bscn":"bogus"}""")
+        assertNull(bogus.bsScanS)
+        assertEquals("READY", bogus.state)
+    }
+
     // ── Missing keys → defaults ───────────────────────────────────────────
 
     @Test
