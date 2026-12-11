@@ -247,7 +247,7 @@ private fun rememberNowMs(periodMs: Long = 1_000): Long {
 private fun freshnessColor(freshness: RocketFreshness): Color {
     val tr = TrTheme.colors
     return when (freshness) {
-        RocketFreshness.Live -> tr.statusOk
+        RocketFreshness.Live, is RocketFreshness.Paced -> tr.statusOk
         is RocketFreshness.Stale -> tr.statusWarn
         is RocketFreshness.Lost -> tr.statusIdle
     }
@@ -765,17 +765,25 @@ private fun RelayRocketSection(
         Text(
             line,
             style = MaterialTheme.typography.labelMedium,
-            color = TrTheme.colors.statusWarn,
+            // Paced is not a warning: the rocket sends as often as its region
+            // allows on the ground.
+            color = if (freshness is RocketFreshness.Paced) MaterialTheme.colorScheme.onSurfaceVariant
+            else TrTheme.colors.statusWarn,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 
     // The relayed frame's own status, worsened by the app's clock: a rocket
-    // gone quiet keeps its last frame, which still says LIVE.
-    val dataStatus = if (freshness == RocketFreshness.Live) telemetry.dataStatus
-    else TelemetryData.DataStatus.STALE
+    // gone quiet keeps its last frame, which still says LIVE.  A paced rocket
+    // between its frames on the ground draws as live (its last frame may be
+    // the base station's STALE re-push of it).
+    val dataStatus = when (freshness) {
+        RocketFreshness.Live -> telemetry.dataStatus
+        is RocketFreshness.Paced -> TelemetryData.DataStatus.LIVE
+        else -> TelemetryData.DataStatus.STALE
+    }
     val ageMs = when (freshness) {
-        RocketFreshness.Live -> 0L
+        RocketFreshness.Live, is RocketFreshness.Paced -> 0L
         is RocketFreshness.Stale -> freshness.ageMs
         // A relayed rocket always has a last-heard time: its first frame sets it.
         is RocketFreshness.Lost -> freshness.lastSeenMs?.let { now - it } ?: 0L

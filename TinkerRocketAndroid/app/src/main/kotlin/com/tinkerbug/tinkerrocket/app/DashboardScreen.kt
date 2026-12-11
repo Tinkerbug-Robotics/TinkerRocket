@@ -233,6 +233,13 @@ private fun DeviceDashboardContent(
     // #1039: the freshness AGE, not just the status. It already reaches the
     // pyro tiles; the go/no-go banner is the one consumer that never got it.
     val dataAgeMs by session.effectiveDataAgeMs.collectAsState()
+    // A focused rocket that spaces its frames out on the ground (an hourly
+    // airtime limit, LoraPadPacing) is NOT stale between them: the display
+    // draws it as live with a calm banner saying when the next frame is due.
+    // The pyro rows keep the strict [dataStatus] (3 s rule).  iOS DashboardView.
+    val padPacing by session.focusedPadPacing.collectAsState()
+    val shownStatus =
+        if (padPacing != null) TelemetryData.DataStatus.LIVE else dataStatus
     // #1060: time since a frame reached this phone — distinct from
     // effectiveDataAgeMs, which is the relayed rocket's own age stamp.
     val telemetryAgeMs by session.telemetryAgeMs.collectAsState()
@@ -311,8 +318,12 @@ private fun DeviceDashboardContent(
             // which also retires the #645 clipped-Disconnect hazard for good.
         }
 
-        // Staleness banner (#390 worsen-only overlay)
-        if (dataStatus != TelemetryData.DataStatus.LIVE) {
+        // Staleness banner (#390 worsen-only overlay), or the calm pad-pacing
+        // banner while the rocket is between the frames it spaces out.
+        val pacing = padPacing
+        if (pacing != null) {
+            PadPacingBanner(pacing)
+        } else if (dataStatus != TelemetryData.DataStatus.LIVE) {
             val syncing = dataStatus == TelemetryData.DataStatus.SYNCING
             Banner(
                 text = when (dataStatus) {
@@ -335,7 +346,7 @@ private fun DeviceDashboardContent(
         // Hidden ONLY for a syncing base station that has caught no rocket —
         // see showStateBanner for both meanings of SYNCING and why collapsing
         // them broke the iOS twin.
-        if (showStateBanner(dataStatus, session.isBaseStation)) {
+        if (showStateBanner(shownStatus, session.isBaseStation)) {
             RocketStateBanner(telemetry)
         }
 
@@ -620,7 +631,7 @@ private fun DeviceDashboardContent(
         RocketTelemetryCards(
             telemetry = telemetry,
             isBaseStation = session.isBaseStation,
-            dataStatus = dataStatus,
+            dataStatus = shownStatus,
             bleRssi = rssi,
             directOrientationName = imuOrientName,
             directOrientationMode = imuOrientMode,
@@ -713,7 +724,7 @@ private fun DeviceDashboardContent(
             }
         }
 
-        RocketStatusCards(telemetry, session.isBaseStation, dataStatus, dataAgeMs, features.camera)
+        RocketStatusCards(telemetry, session.isBaseStation, shownStatus, dataAgeMs, features.camera)
 
         // Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Badge ladder per
         // tile:
@@ -1394,6 +1405,37 @@ internal fun HealthDot(name: String, state: TelemetryData.SensorHealth, detail: 
             style = MaterialTheme.typography.titleMedium,
         )
         Text(name, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/**
+ * The focused relayed rocket between the frames it spaces out on the ground
+ * (DeviceSession.focusedPadPacing): calm, not a warning, because the rocket is
+ * sending exactly as often as its region's airtime limit allows.  iOS
+ * `PadPacingBanner`.
+ */
+@Composable
+private fun PadPacingBanner(pacing: com.tinkerbug.tinkerrocket.session.DeviceSession.PadPacing) {
+    val color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusPending
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            com.tinkerbug.tinkerrocket.session.LoraPadPacing.bannerTitle(pacing.gapMs),
+            color = color,
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            com.tinkerbug.tinkerrocket.session.LoraPadPacing.bannerDetail(
+                pacing.ageMs, pacing.gapMs, pacing.regionName,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
