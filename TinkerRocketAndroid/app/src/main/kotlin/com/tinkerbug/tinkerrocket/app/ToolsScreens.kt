@@ -268,10 +268,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
                 onDismissRequest = { confirmLaunch = false },
                 title = { Text("Simulated flight") },
                 text = {
-                    Text(
-                        "The rocket flies on synthetic sensors. With current firmware, " +
-                            "pyro channels dry-fire and no charges are energized.",
-                    )
+                    Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
                 },
                 confirmButton = {
                     TextButton(onClick = {
