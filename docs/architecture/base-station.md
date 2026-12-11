@@ -226,8 +226,14 @@ matter what either side has stored (#136). Commits still write through to NVS du
 session for BLE readback — but those values **do not drive boot configuration**. If you
 are wondering why your saved frequency did not survive a reboot: it was not supposed to.
 The one exception since #150 is `hopdis` (fixed vs. hopping), which is user-selected and
-does honour NVS. So a channel picked after a scan lasts until either end restarts: a
-rocket that restarts alone is found on rendezvous by silence recovery and moved back to
+does honour NVS. Its default is hopping since 2026-12-10 (Fixed Channel before); a board
+stored on Fixed Channel moves to hopping once, keyed by `hopdef`
+(`LORA_HOP_DEFAULT_VERSION`), and a Fixed choice made after that sticks. That move is not
+a schema bump, so the channel set and the "LoRa off" mute survive it. A region without hop
+bands stays on a fixed channel whatever `hopdis` says, and the readbacks (`lhd` and the
+region-limit keys) report the link mode in force, so such a board reads as Fixed Channel.
+So a channel picked after a scan lasts until either end restarts: a rocket that restarts
+alone is found on rendezvous by silence recovery and moved back to
 the session channel; a Base Station that restarts alone stays on rendezvous, and the
 rocket, hearing it there on a rendezvous visit, stays too (see the out computer's
 rendezvous section).

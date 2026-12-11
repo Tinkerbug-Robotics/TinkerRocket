@@ -2474,6 +2474,78 @@ TEST(LoraHopDwell, FullCycleRevisitOutlastsTheFccWindow) {
     }
 }
 
+// ---- Link-mode default: hopping (2026-12-10), loraHopDefaultMigrate ----
+// A stand-in for the "lora" Preferences namespace: absent keys read the
+// caller's default, as Arduino Preferences does.
+namespace {
+struct FakeLoraPrefs {
+    std::map<std::string, uint8_t> keys;
+    int writes = 0;
+    uint8_t getUChar(const char* k, uint8_t def) const {
+        const auto it = keys.find(k);
+        return it == keys.end() ? def : it->second;
+    }
+    size_t putUChar(const char* k, uint8_t v) { keys[k] = v; writes++; return 1; }
+    // What the firmware does right after the move: read "hopdis", default 0.
+    bool hopDisabled() const { return getUChar("hopdis", 0) != 0; }
+};
+}  // namespace
+
+TEST(LoraHopDefault, NewBoardHops) {
+    FakeLoraPrefs p;   // erased NVS, or a schema wipe
+    EXPECT_FALSE(loraHopDefaultMigrate(p));   // nothing moved off Fixed
+    EXPECT_FALSE(p.hopDisabled());
+    EXPECT_EQ(p.getUChar("hopdef", 0), LORA_HOP_DEFAULT_VERSION);
+}
+
+TEST(LoraHopDefault, BoardOnTheOldFixedDefaultMovesToHoppingOnce) {
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;   // seeded by the #150 first boot, no "hopdef"
+    EXPECT_TRUE(loraHopDefaultMigrate(p));
+    EXPECT_FALSE(p.hopDisabled());
+    EXPECT_EQ(p.getUChar("hopdef", 0), LORA_HOP_DEFAULT_VERSION);
+}
+
+TEST(LoraHopDefault, BoardAlreadyHoppingStaysHopping) {
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 0;   // picked Hopping in the app before the change
+    EXPECT_FALSE(loraHopDefaultMigrate(p));
+    EXPECT_FALSE(p.hopDisabled());
+}
+
+TEST(LoraHopDefault, FixedPickedAfterTheMoveSticksAcrossBoots) {
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;
+    ASSERT_TRUE(loraHopDefaultMigrate(p));   // first boot on the new build
+    p.keys["hopdis"] = 1;                    // the user picks Fixed Channel (cmd 17)
+    const int writes = p.writes;
+    for (int boot = 0; boot < 3; boot++) {
+        EXPECT_FALSE(loraHopDefaultMigrate(p));
+        EXPECT_TRUE(p.hopDisabled());
+    }
+    EXPECT_EQ(p.writes, writes);   // no NVS writes once moved
+}
+
+TEST(LoraHopDefault, SecondCallInOneBootDoesNothing) {
+    // The rocket runs it at the early NVS load and again in initPeripherals.
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;
+    EXPECT_TRUE(loraHopDefaultMigrate(p));
+    const int writes = p.writes;
+    EXPECT_FALSE(loraHopDefaultMigrate(p));
+    EXPECT_EQ(p.writes, writes);
+}
+
+TEST(LoraHopDefault, ALaterVersionMovesBoardsAgain) {
+    // A future default change bumps LORA_HOP_DEFAULT_VERSION; a board stored
+    // at an older version takes the move again.
+    FakeLoraPrefs p;
+    p.keys["hopdis"] = 1;
+    p.keys["hopdef"] = (uint8_t)(LORA_HOP_DEFAULT_VERSION - 1);
+    EXPECT_TRUE(loraHopDefaultMigrate(p));
+    EXPECT_FALSE(p.hopDisabled());
+}
+
 TEST(LoraHopDwell, BeaconSuppressionDuringHopIsLoadBearing) {
     using namespace fhss150;
     // Name beacons transmit every 2 s in non-INFLIGHT states.  If one

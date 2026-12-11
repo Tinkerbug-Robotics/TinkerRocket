@@ -24,7 +24,8 @@ cluster, and the transmit phase in the 500 ms cycle; per pair, the phase separat
 ## 0. Setup (both runs)
 - Every rocket on the base station's network (ID 240), rocket IDs **1, 2, 3**, distinct
   names. Slot = (ID − 1) % 3, so IDs 1/2/3 get three different slots.
-- Fixed frequency (the default). Base station logging on.
+- Fixed frequency (set it in the app: hopping is the default since 2026-12-10). Base
+  station logging on.
 
 ## 1. Baseline — today's images
 - All three powered, READY, 10 minutes. Analyze.

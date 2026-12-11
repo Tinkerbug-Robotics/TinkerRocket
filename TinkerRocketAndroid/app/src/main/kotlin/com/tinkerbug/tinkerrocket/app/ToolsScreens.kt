@@ -388,9 +388,10 @@ private fun estimateSim(massG: Float?, thrustN: Float?, burnS: Float?, descentR:
  * Pre-launch RF collision avoidance (cmd 60, BS only): sweep the ISM band and
  * plot RSSI-per-channel as noise margin. iOS twin: `FrequencyScanView`.
  *
- * On a Fixed Channel link (the default, `hopdis` = 1 on the base station and
- * the Beetle) the user then picks a channel: the quietest is preselected and
- * marked Recommended, and a tap on a bar or the Channel list picks another.
+ * On a Fixed Channel link (`hopdis` = 1 on the base station and the Beetle;
+ * hopping is the default since 2026-12-10) the user then picks a channel: the
+ * quietest is preselected and marked Recommended, and a tap on a bar or the
+ * Channel list picks another.
  * Apply sends one transactional cmd 10 to the base station through
  * [DeviceSession.autoApplyFrequency], gated by the same refusals as iOS. What
  * may be picked lives in [ScanChannelPick].
