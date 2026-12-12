@@ -167,12 +167,25 @@ static inline bool loraTxMuteChangeAllowed(bool want_disabled, uint8_t s)
 //
 // The base station sends cmd 17 as a broadcast (target_rid 0xFF), so without
 // this an operator configuring one rocket on the pad retunes every airborne
-// rocket on the network.  Shared by the OC uplink handler, the BS BLE handler
-// and the host tests so the three cannot drift.
+// rocket on the network.  The OC uplink handler applies this; the BS BLE
+// handler applies the stricter loraHopModeSendAllowed below (#2016).
 static inline bool loraHopChangeAllowed(bool want_disabled,
                                         bool freq_locked_for_flight)
 {
     return want_disabled || !freq_locked_for_flight;
+}
+
+// What the base station may SEND (#2016). The rocket's rule above still takes
+// a disable in flight, so cmd 17, a broadcast, turning hopping off for a
+// rocket on the pad also took every airborne rocket on the network off its
+// schedule, onto lora_freq_mhz at its Fixed Channel power. So the base
+// station refuses a change either way while any rocket it hears is locked for
+// flight, and the command never goes out. The rocket keeps taking a disable:
+// a base station that sent one has stopped following the schedule, and a
+// rocket that refused it would hop where nobody listens.
+static inline bool loraHopModeSendAllowed(bool any_rocket_locked_for_flight)
+{
+    return !any_rocket_locked_for_flight;
 }
 
 // ============================================================================
@@ -806,6 +819,36 @@ static inline bool loraSkipMaskTest(const uint8_t* mask, uint8_t idx)
 static inline void loraSkipMaskSet(uint8_t* mask, uint8_t idx)
 {
     mask[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+}
+
+// #2014: what the rocket does with a cmd-15 channel list. The base station
+// sends each list several times (its uplink retries, and again for each
+// rocket it reaches), and the rocket used to rewrite three NVS keys for every
+// copy on the loop that sends its frames.
+//   Unchanged       the list it already holds: nothing to do, no NVS write.
+//   TooFewChannels  fewer channels left on than the region's minimum for
+//                   hopping (loraFhssMinChannels): keep the list it has.
+//   Apply           take it.
+// Pure: the caller passes the minimum, so the host tests need no region.
+enum class LoraChannelSetVerdict : uint8_t { Apply, Unchanged, TooFewChannels };
+
+static inline LoraChannelSetVerdict loraChannelSetVerdict(
+    const uint8_t* cur_mask, uint8_t cur_n, float cur_bw_khz,
+    const uint8_t* new_mask, uint8_t new_n, float new_bw_khz,
+    uint8_t min_active)
+{
+    uint8_t active = 0;
+    for (uint8_t i = 0; i < new_n; i++)
+        if (!loraSkipMaskTest(new_mask, i)) active++;
+    if (active < min_active) return LoraChannelSetVerdict::TooFewChannels;
+    if (cur_n == new_n && cur_bw_khz == new_bw_khz)
+    {
+        bool same = true;
+        for (uint8_t i = 0; i < new_n && same; i++)
+            same = (loraSkipMaskTest(cur_mask, i) == loraSkipMaskTest(new_mask, i));
+        if (same) return LoraChannelSetVerdict::Unchanged;
+    }
+    return LoraChannelSetVerdict::Apply;
 }
 
 // #150: index of the hop-grid channel whose center coincides with

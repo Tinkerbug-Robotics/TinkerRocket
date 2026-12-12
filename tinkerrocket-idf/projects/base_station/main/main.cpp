@@ -7793,7 +7793,6 @@ static void loop_bs()
                         lp.rocket_sent_gen = tr.chset_sent_gen;
                         lp.rocket_state    = decoded.rocket_state;
                         lp.frame_hopping   = tr.hopping;
-                        lp.following_hop   = hop_active_;
                         lp.flight_locked   = freqLockedForFlight();
                         lp.radio_busy      = (uplinkBusy() ||
                                               lora_txn_state != LoRaTxnState::IDLE ||
@@ -8310,15 +8309,17 @@ static void loop_bs()
         {
             const bool new_disabled = (payload[0] != 0);
             if (new_disabled != lora_hop_disabled &&
-                !loraHopChangeAllowed(new_disabled, freqLockedForFlight()))
+                !loraHopModeSendAllowed(freqLockedForFlight()))
             {
-                // #1147 item 5: same gate the rocket now applies, applied here
-                // too so the command never goes out.  This one matters more
-                // than the rocket-side half: buildUplinkPacket defaults to
-                // target_rid 0xFF, so an operator enabling hopping for a rocket
-                // on the pad was broadcasting it to every airborne rocket on
-                // the network.  sendCurrentConfig() snaps the app's picker back.
-                ESP_LOGW(TAG, "[BLE] Hop enable REFUSED: frequency locked for flight (#1147)");
+                // #1147 item 5, #2016: buildUplinkPacket defaults to target_rid
+                // 0xFF, so a change for a rocket on the pad was broadcast to
+                // every airborne rocket on the network: an enable put it on a
+                // schedule, a disable took it off one. Either way it is refused
+                // here, so the command never goes out (the rocket refuses only
+                // the enable; see loraHopModeSendAllowed). sendCurrentConfig()
+                // snaps the app's picker back.
+                ESP_LOGW(TAG, "[BLE] Hop %s REFUSED: a rocket is locked for flight (#1147, #2016)",
+                         new_disabled ? "disable" : "enable");
                 sendCurrentConfig();
             }
             else if (!new_disabled && currentHopDwell() == 0)

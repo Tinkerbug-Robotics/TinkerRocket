@@ -1878,6 +1878,9 @@ static uint32_t         hop_pause_until_ms          = 0;  // wall-clock deadline
 static uint8_t skip_mask_[LORA_SKIP_MASK_MAX_BYTES] = {0};
 static uint8_t skip_mask_n_        = 0;        // 0 = no mask (all active)
 static float   channel_set_bw_khz_ = 0.0f;     // BW the mask was built for
+// #2014: a list taken in flight is saved to NVS after the flight
+// (serviceChannelSetSave), not on the loop that is sending its frames.
+static bool    chset_save_owed_    = false;
 
 // Tracks whether the radio is currently in RX mode.  Forward-declared
 // here so updateHopFromState() (just below) can reset it cleanly when
@@ -9367,6 +9370,7 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
         skip_mask_n_        = 0;
         channel_set_bw_khz_ = 0.0f;
         for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
+        chset_save_owed_    = false;
         prefs.remove("chset_n");
         prefs.remove("chset_bw");
         prefs.remove("chset_mask");
@@ -9388,6 +9392,25 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
     // A new modulation changes every frame's airtime: the slots the
     // base station laid out no longer hold until it re-measures.
     loraSlotUnlock("LoRa session config changed");
+}
+
+// #2014: save the cmd-15 list to NVS, once nothing is in flight. Runs on
+// loop_oc: from the cmd-15 handler on the ground, and every pass otherwise,
+// so a list taken in flight is saved after it.
+static void serviceChannelSetSave()
+{
+    if (!chset_save_owed_ || freq_locked_for_flight) return;
+    chset_save_owed_ = false;
+    const size_t mask_bytes = (size_t)(skip_mask_n_ + 7) / 8;
+    // Persist (rdv_mhz no longer stored — see #105 / NVS schema v3)
+    Preferences p;
+    if (p.begin("lora", false))
+    {
+        p.putUChar("chset_n", skip_mask_n_);
+        p.putFloat("chset_bw", channel_set_bw_khz_);
+        p.putBytes("chset_mask", skip_mask_, mask_bytes);
+        p.end();
+    }
 }
 
 static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t payload_len,
@@ -9936,27 +9959,42 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
                      (double)new_bw, (double)lora_bw_khz);
             return;
         }
+        uint8_t new_mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+        for (size_t i = 0; i < mask_bytes; i++) new_mask[i] = payload[5 + i];
+        const uint8_t min_active = loraFhssMinChannels(new_bw);
+        switch (loraChannelSetVerdict(skip_mask_, skip_mask_n_, channel_set_bw_khz_,
+                                      new_mask, new_n, new_bw, min_active))
+        {
+            case LoraChannelSetVerdict::Unchanged:
+                // A retry, or the same list sent again: no NVS write (#2014).
+                return;
+            case LoraChannelSetVerdict::TooFewChannels:
+                ESP_LOGW("LORA", "UPLINK Cmd 15 refused: leaves fewer than the "
+                                  "region's %u channels for hopping (#2014)",
+                         (unsigned)min_active);
+                return;
+            case LoraChannelSetVerdict::Apply:
+                break;
+        }
+        // Taken in flight too (#2014). Every list the base station sends is
+        // the one it predicts this rocket's channels from (its own, or every
+        // channel on), so taking it costs at most the next frame and then
+        // puts the rocket where the base station looks; refusing it would
+        // leave the two apart for the rest of the flight. What flight does
+        // hold back is the NVS write, which stalls this loop.
         skip_mask_n_        = new_n;
         channel_set_bw_khz_ = new_bw;
-        for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
-        for (size_t i = 0; i < mask_bytes;          i++) skip_mask_[i] = payload[5 + i];
-
-        // Persist (rdv_mhz no longer stored — see #105 / NVS schema v3)
-        Preferences p;
-        if (p.begin("lora", false))
-        {
-            p.putUChar("chset_n", skip_mask_n_);
-            p.putFloat("chset_bw", channel_set_bw_khz_);
-            p.putBytes("chset_mask", skip_mask_, mask_bytes);
-            p.end();
-        }
+        memcpy(skip_mask_, new_mask, LORA_SKIP_MASK_MAX_BYTES);
+        chset_save_owed_    = true;
+        if (!freq_locked_for_flight) serviceChannelSetSave();
 
         uint8_t active = 0;
         for (uint8_t i = 0; i < skip_mask_n_; i++)
             if (!loraSkipMaskTest(skip_mask_, i)) active++;
-        ESP_LOGI("LORA", "UPLINK Cmd 15: %u/%u active at BW=%.0f kHz",
+        ESP_LOGI("LORA", "UPLINK Cmd 15: %u/%u active at BW=%.0f kHz%s",
                  (unsigned)active,
-                 (unsigned)skip_mask_n_, (double)channel_set_bw_khz_);
+                 (unsigned)skip_mask_n_, (double)channel_set_bw_khz_,
+                 chset_save_owed_ ? " (saved after the flight)" : "");
     }
     else if (cmd == LORA_CMD_HOP_PAUSE && payload_len >= 2)
     {
@@ -14643,6 +14681,8 @@ static void loop_oc()
         // case (#40 / #41 phase 2b).  Active only while hop_active_ and
         // suppressed when slow_rendezvous owns the radio.
         LOOP_STALL_INSTR("serviceHopFallback", serviceHopFallback());
+        // A channel list taken in flight goes to NVS once it is over (#2014).
+        serviceChannelSetSave();
 
         // Send name beacon so base station can identify us
         LOOP_STALL_INSTR("sendLoRaBeacon", sendLoRaBeacon());
