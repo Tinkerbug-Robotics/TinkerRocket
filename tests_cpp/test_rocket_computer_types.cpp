@@ -1209,6 +1209,50 @@ TEST(RocketLikelyHopping, RecentNonHopStateFalse) {
 // Issue #105: observed-loss attribution from the per-TX seq counter
 // ============================================================================
 
+// #2008: the gap read against the time between the two frames (500 ms period).
+TEST(LoraClassifySeqGap, FirstContactAndDuplicatesAreNotGaps) {
+    EXPECT_FALSE(loraClassifySeqGap(-1, 0, 500, 500).valid);
+    EXPECT_FALSE(loraClassifySeqGap(7, 7, 500, 500).valid);
+    EXPECT_FALSE(loraClassifySeqGap(7, 8, 500, 0).valid);   // no period: nothing to read against
+}
+
+TEST(LoraClassifySeqGap, ShortGapsAreLoss) {
+    LoraSeqGap g = loraClassifySeqGap(10, 11, 500, 500);
+    EXPECT_TRUE(g.valid); EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 0u); EXPECT_EQ(g.outage, 0u);
+    g = loraClassifySeqGap(10, 13, 1500, 500);
+    EXPECT_EQ(g.lost, 2u); EXPECT_EQ(g.outage, 0u); EXPECT_FALSE(g.restart);
+    // Early frames (an adjust's half period, a random phase) still fit the slack.
+    g = loraClassifySeqGap(10, 11, 110, 500);
+    EXPECT_FALSE(g.restart);
+    g = loraClassifySeqGap(10, 13, 1250, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 2u);
+    // Across the 16-bit wrap.
+    g = loraClassifySeqGap(65534, 1, 1500, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 2u);
+}
+
+TEST(LoraClassifySeqGap, LongGapsAreAnOutageAtAnyLength) {
+    // 10 s and up: an outage, kept apart from the loss.
+    LoraSeqGap g = loraClassifySeqGap(100, 120, 10000, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 0u); EXPECT_EQ(g.outage, 19u);
+    // 12 minutes: 1,440 frames, past the old 1,000-frame cap, still counted.
+    g = loraClassifySeqGap(100, 100 + 1440, 720000, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.outage, 1439u);
+}
+
+TEST(LoraClassifySeqGap, ARestartCountsNothing) {
+    // The seq restarts at 0: backwards...
+    LoraSeqGap g = loraClassifySeqGap(5000, 0, 8000, 500);
+    EXPECT_TRUE(g.valid); EXPECT_TRUE(g.restart); EXPECT_EQ(g.lost + g.outage, 0u);
+    // ...or forward across the wrap, further than 8 s of frames: the old rule
+    // counted this one as 335 lost frames.
+    g = loraClassifySeqGap(65200, 0, 8000, 500);
+    EXPECT_TRUE(g.restart); EXPECT_EQ(g.lost + g.outage, 0u);
+    // A silence past what 16 bits can tell (9.1 h at 2 Hz) counts nothing.
+    g = loraClassifySeqGap(100, 200, 65536u * 500u, 500);
+    EXPECT_TRUE(g.restart);
+}
+
 TEST(LoraComputeObservedLoss, FirstContactReturnsUnknown) {
     // No prior packet → BS can't compute loss; -1 means "unknown".
     EXPECT_EQ(loraComputeObservedLoss(/*prev_seq=*/-1, /*curr=*/0),    -1);

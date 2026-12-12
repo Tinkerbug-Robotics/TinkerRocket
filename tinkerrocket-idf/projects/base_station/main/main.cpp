@@ -1233,7 +1233,11 @@ static uint32_t hop_silence_events_count   = 0;   // lifetime, since boot
 static uint32_t hop_session_started_ms     = 0;   // 0 = no active session
 static uint32_t hop_session_total_pkts     = 0;   // accepted while hop_active_
 static uint32_t hop_session_observed_loss  = 0;   // sum of observed gaps (#105)
-static uint32_t lora_total_observed_loss   = 0;   // lifetime, since boot
+static uint32_t lora_total_observed_loss   = 0;   // lifetime, since boot: frames missed in gaps under 10 s
+// #2008: the rest of a lifetime loss figure.
+static uint32_t lora_total_telem_pkts      = 0;   // telemetry frames from tracked rockets
+static uint32_t lora_total_outage_frames   = 0;   // frames missed in gaps of 10 s or more
+static uint32_t lora_seq_restarts          = 0;   // seq jumps that mean a rocket restarted
 
 // ----------------------------------------------------------------------------
 // Hop-mode resync (#150)
@@ -3576,13 +3580,21 @@ static void printStats()
     // means we just lost lock.  lifetime totals let the operator spot a
     // run with abnormally many silence events at a glance.  drift_repush
     // counts auto re-pushes of cmd 15 in response to BS/OC mask divergence.
-    ESP_LOGI(TAG, "[STATS] HOP: active=%c idx=%u session(pkts=%lu loss=%lu) lifetime(silence=%lu loss=%lu drift_repush=%lu) retunes=%lu ledger_held=%lu rx_holds=%lu (ran out %lu)",
+    // lifetime: loss = frames missed in gaps under 10 s, of pkts + loss heard
+    // and missed; outage = frames missed in longer gaps; restarts = seq jumps
+    // a rocket cannot count in the time; low_snr = frames the SNR floor
+    // dropped, which show in the loss too (#2008).
+    ESP_LOGI(TAG, "[STATS] HOP: active=%c idx=%u session(pkts=%lu loss=%lu) lifetime(silence=%lu loss=%lu pkts=%lu outage=%lu restarts=%lu low_snr=%lu drift_repush=%lu) retunes=%lu ledger_held=%lu rx_holds=%lu (ran out %lu)",
              hop_active_ ? 'Y' : 'N',
              (unsigned)hop_idx_,
              (unsigned long)hop_session_total_pkts,
              (unsigned long)hop_session_observed_loss,
              (unsigned long)hop_silence_events_count,
              (unsigned long)lora_total_observed_loss,
+             (unsigned long)lora_total_telem_pkts,
+             (unsigned long)lora_total_outage_frames,
+             (unsigned long)lora_seq_restarts,
+             (unsigned long)lora_low_snr_drops,
              (unsigned long)chset_drift_repush_count,
              (unsigned long)hop_retunes_,
              (unsigned long)hop_ledger_refusals_,
@@ -7561,30 +7573,30 @@ static void loop_bs()
                 TR_LoRa_Comms::Stats ls = {};
                 lora_comms.getStats(ls);
 
-                // Observed-loss attribution (#105).  Use the rocket's free-
-                // running seq to compute how many telemetry packets we missed
-                // since the last RX from this rocket.  loraComputeObservedLoss
-                // returns -1 on first contact, duplicates, or implausible
-                // forward deltas (most likely a rocket reboot — lora_tx_seq
-                // resets to 0).  We update last_seq unconditionally so the
-                // next RX gets a clean baseline either way.
-                int32_t observed_gap = -1;
-                int32_t prev_seq     = -1;
+                // Observed-loss attribution (#105, #2008).  The rocket's free-
+                // running seq, read against the time since its last frame
+                // (loraClassifySeqGap), gives the frames missed: lost in a
+                // short gap, an outage in one of 10 s or more, nothing after a
+                // restart (lora_tx_seq resets to 0).  last_seq is updated
+                // unconditionally so the next RX gets a clean baseline either
+                // way.
+                int32_t prev_seq = -1;
                 if (slot >= 0) {
-                    prev_seq     = tracked_rockets[slot].last_seq;
-                    observed_gap = loraComputeObservedLoss(prev_seq, decoded.seq);
+                    prev_seq = tracked_rockets[slot].last_seq;
+                    const LoraSeqGap gap = loraClassifySeqGap(
+                        prev_seq, decoded.seq, millis() - tracked_rockets[slot].last_telem_ms,
+                        bs_tx_slots::kPeriodMs);
                     tracked_rockets[slot].last_seq = (int32_t)decoded.seq;
                     // Three-rocket support: two seq counters interleaved on one
                     // rid are a duplicate rocket ID.
                     noteDupEdge(slot, bs_dup_detect::onTelemetry(tracked_rockets[slot].dup,
                                                                  prev_seq, decoded.seq,
                                                                  decoded.rocket_state));
-                    if (observed_gap > 0) {
-                        lora_total_observed_loss += (uint32_t)observed_gap;
-                        if (hop_active_) {
-                            hop_session_observed_loss += (uint32_t)observed_gap;
-                        }
-                    }
+                    lora_total_telem_pkts++;
+                    lora_total_observed_loss += gap.lost;
+                    lora_total_outage_frames += gap.outage;
+                    if (gap.restart) lora_seq_restarts++;
+                    if (hop_active_) hop_session_observed_loss += gap.lost;
                     if (hop_active_) hop_session_total_pkts++;
                 }
 

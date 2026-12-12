@@ -702,6 +702,53 @@ static inline int32_t loraComputeObservedLoss(int32_t  prev_seq_signed,
     return (int32_t)(delta - 1);
 }
 
+// #2008: a gap in a rocket's seq, read against the time between the two
+// frames that bound it. loraComputeObservedLoss counted a gap of more than
+// 1,000 frames as nothing, so an outage never showed, and a restart close to
+// the 16-bit wrap as up to 1,000 lost frames.
+//
+//   restart: the seq moved further than the rocket can count in the time (it
+//            sends a frame every min_period_ms at most, and restarts its seq at
+//            0 on a reboot), or the time is past what 16 bits can tell. Counts
+//            nothing.
+//   outage : the frames missed in a gap of outage_ms or longer, kept apart
+//            from the loss, so a long silence shows without swamping the
+//            loss rate while in contact.
+//   lost   : the frames missed in a shorter gap.
+// valid is false on first contact and for a duplicate seq.
+static constexpr uint32_t LORA_SEQ_GAP_SLACK_FRAMES = 2;   // a random phase, an adjust's half period
+static constexpr uint32_t LORA_SEQ_GAP_OUTAGE_MS    = 10000;
+
+struct LoraSeqGap
+{
+    bool     valid   = false;
+    bool     restart = false;
+    uint32_t lost    = 0;
+    uint32_t outage  = 0;
+};
+
+static inline LoraSeqGap loraClassifySeqGap(int32_t  prev_seq_signed,
+                                            uint16_t curr_seq,
+                                            uint32_t elapsed_ms,
+                                            uint32_t min_period_ms,
+                                            uint32_t outage_ms = LORA_SEQ_GAP_OUTAGE_MS)
+{
+    LoraSeqGap g;
+    if (prev_seq_signed < 0 || min_period_ms == 0) return g;            // first contact
+    const uint32_t delta = (uint32_t)(uint16_t)(curr_seq - (uint16_t)prev_seq_signed);
+    if (delta == 0) return g;                                           // duplicate / replay
+    g.valid = true;
+    const uint64_t most = (uint64_t)elapsed_ms / min_period_ms + LORA_SEQ_GAP_SLACK_FRAMES;
+    if (most > 0xFFFFu || delta > most)
+    {
+        g.restart = true;
+        return g;
+    }
+    if (elapsed_ms >= outage_ms) g.outage = delta - 1;
+    else                         g.lost   = delta - 1;
+    return g;
+}
+
 // "Is the rocket presumed to be hopping right now, from the BS's
 // perspective?" — used to decide whether a BLE cmd 60 should take the
 // direct-scan or coordinated-pause path (#90).
