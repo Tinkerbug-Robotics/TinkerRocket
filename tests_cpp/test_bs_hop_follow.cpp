@@ -54,6 +54,8 @@ struct SimRocket
     uint32_t air_lost = 0;       // lost on the air (lose / lose_on)
     uint32_t miss_run = 0;       // frames in a row not heard, now
     uint32_t max_miss_run = 0;   // ...the longest such run
+    uint32_t heard_run = 0;      // frames in a row heard, now
+    uint32_t max_heard_run = 0;  // ...the longest such run
     uint32_t last_heard_start = 0;
 };
 
@@ -78,6 +80,9 @@ struct Sim
     bool     settle_before = true;
     // main.cpp's rule: an on-time frame goes on the channel the radio waited on.
     bool     keep_waited = true;
+    // main.cpp's receive hold (#2001): once a frame's header has arrived on
+    // the channel the radio is on, neither a retune nor an uplink cuts it.
+    bool     rx_hold = true;
     // A frame of rocket i is lost on the air (noise) when lose(i, frame_no) is
     // true, or lose_on(i, ch, frame_no), ch the channel it goes on.
     std::vector<uint32_t> frame_no;
@@ -133,6 +138,19 @@ struct Sim
         frame_no.push_back(0);
     }
 
+    // The radio caught this frame's header: on its channel from before it
+    // began, and kHeaderMs into it (preamble and header at SF8/BW250).
+    static constexpr uint32_t kHeaderMs = 25;
+    bool rxHeld(uint32_t t) const
+    {
+        if (!rx_hold) return false;
+        for (const SimRocket& s : r)
+            if (s.on_air && s.f_ch == base_ch && (int32_t)(s.f_start - base_ch_since) >= 0 &&
+                (uint32_t)(t - s.f_start) >= kHeaderMs)
+                return true;
+        return false;
+    }
+
     void step(uint32_t t)
     {
         // Rockets transmit (LoraHopSchedule.h as main.cpp drives it).
@@ -183,8 +201,9 @@ struct Sim
                     r[i].f_ok = r[j].f_ok = false;
 
         // The base station picks its channel, unless an uplink is on the air.
+        const bool held = rxHeld(t);
         if (ul_left > 0 && (int32_t)(t - ul_ready) >= 0 && (int32_t)(t - deaf_until) >= 0 &&
-            uplinkClear(t))
+            !held && uplinkClear(t))
         {
             deaf_until = t + ul_air;
             ul_ready   = t + P - 100u;   // the next attempt goes in the next period's gap
@@ -194,7 +213,9 @@ struct Sim
         const RxChoice c = chooseRx(f, use, r.size(), o_base, t, F, 0,
                                     park && (int32_t)(t - park_until) < 0,
                                     in_flight, flight_end, flight_ms);
-        const uint8_t ch_now = ((int32_t)(t - deaf_until) < 0) ? (uint8_t)0xFE : c.ch;
+        const uint8_t ch_now = ((int32_t)(t - deaf_until) < 0) ? (uint8_t)0xFE
+                             : held                           ? base_ch
+                                                              : c.ch;
         if (ch_now != base_ch) base_ch_since = t;
         base_ch = ch_now;
 
@@ -212,6 +233,8 @@ struct Sim
                 {
                     s.miss_run = s.f_ok ? 0u : s.miss_run + 1u;
                     if (s.miss_run > s.max_miss_run) s.max_miss_run = s.miss_run;
+                    s.heard_run = s.f_ok ? s.heard_run + 1u : 0u;
+                    if (s.heard_run > s.max_heard_run) s.max_heard_run = s.heard_run;
                 }
                 if (!s.f_ok) continue;
                 s.last_heard_start = s.f_start;
@@ -663,8 +686,17 @@ TEST(BsHopFollowLoop, ARocketOnTheSessionChannelBesideHoppingOnes)
 
 // A rocket whose phase jumps onto another rocket's slot (a reboot or a
 // release; here 260 ms earlier, onto rocket 0's phase plus 40 ms): the search
-// turns find it, and then the two take turns, so both stay fresh (and get
-// timed for the slot controller to move apart) instead of one going dark.
+// turns find it, and then the two take turns, so both get timed for the slot
+// controller to move apart instead of one going dark.
+//
+// Their frames overlap, so the base station hears at most one a period. Since
+// the receive hold (#2001) it keeps a frame it caught: the rocket in step keeps
+// the radio until its rival's windows run out (kTryWindowMs) and a search turn
+// finds the rival, which then keeps it in turn. So they take turns in blocks
+// (15 and 8 frames), each longer than the slot controller's window of
+// bs_tx_slots::kWindow frames, and nine periods in ten are heard. Without the
+// hold the radio left one frame for the other partway through, both were
+// lost, and 52 periods of 60 were heard.
 TEST(BsHopFollowLoop, ARocketOnAnotherRocketsPhaseIsFoundAndTakesTurns)
 {
     Sim s;
@@ -682,9 +714,15 @@ TEST(BsHopFollowLoop, ARocketOnAnotherRocketsPhaseIsFoundAndTakesTurns)
     s.run(10000, 30000);
     const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
     const uint32_t sent1 = s.r[1].sent, heard1 = s.r[1].heard;
+    s.r[0].max_heard_run = s.r[1].max_heard_run = 0;
     s.run(30000, 60000);
-    EXPECT_GE((s.r[0].heard - heard0) * 10, (s.r[0].sent - sent0) * 4);   // 40 % or more each
-    EXPECT_GE((s.r[1].heard - heard1) * 10, (s.r[1].sent - sent1) * 4);
+    const uint32_t periods = s.r[0].sent - sent0;
+    const uint32_t h0 = s.r[0].heard - heard0, h1 = s.r[1].heard - heard1;
+    EXPECT_GE(h0 * 4, (s.r[0].sent - sent0));   // a quarter or more each
+    EXPECT_GE(h1 * 4, (s.r[1].sent - sent1));
+    EXPECT_GE((h0 + h1) * 10, periods * 9);     // nine periods in ten heard
+    EXPECT_GE(s.r[0].max_heard_run, 4u);        // each timed: bs_tx_slots::kWindow frames in a row
+    EXPECT_GE(s.r[1].max_heard_run, 4u);
 }
 
 // The search turns stop once a rocket has been missing for kLostTurnMs, so a
