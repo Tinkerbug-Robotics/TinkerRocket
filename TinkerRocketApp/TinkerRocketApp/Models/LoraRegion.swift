@@ -164,6 +164,14 @@ enum LoraRegion {
         return hopsAt(p, bwKHz: bwKHz) || hopBandwidthKHz(p) != nil
     }
 
+    /// Hopping in a region whose one-channel limit is under this radio's
+    /// lowest setting (Mexico, Argentina): what still goes on one channel
+    /// (READY frames, start-of-hopping frames, scan pauses) goes above it
+    /// (#2025). The boards report "lra" for the hopping figure only.
+    static func oneChannelAboveLimit(_ p: LoraRegionProfile, hopping: Bool) -> Bool {
+        hopping && !p.hopBands.isEmpty && p.fixedLimitDbm < LoraRegionTable.moduleMinDbm
+    }
+
     // MARK: - Hopping availability (#2021, #2024)
 
     /// Channels the region's hop bands hold at a bandwidth: firmware
@@ -390,6 +398,13 @@ enum LoraRegionText {
     /// loraFrameTxDbm and the rendezvous visits).
     static func powerHopping(oneChannelDbm: Int) -> String {
         "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under \(oneChannelDbm) dBm."
+    }
+
+    /// Hopping where the one-channel limit is under this radio's lowest
+    /// setting (`LoraRegion.oneChannelAboveLimit`, #2025): a warning, in
+    /// place of `powerHopping`.
+    static func oneChannelAboveLimit(regionName: String, oneChannelDbm: Int, limitDbm: Int) -> String {
+        "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel goes out at \(oneChannelDbm) dBm, this radio\u{2019}s lowest setting. That is above the \(regionName) one-channel limit of \(limitDbm) dBm."
     }
 
     /// Hopping: where a change goes (BS cmd 18: the base station and every
