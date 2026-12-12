@@ -26,13 +26,16 @@
 //
 // Units are the other receivers' (RawMeas.h):
 //   - pr_m: the pseudorange, m, with the receiver's clock bias in it;
-//   - rate_mps = -lambda * Doppler, the Doppler moved to the middle of its
-//     whole-hertz step first (SkyTraqBinary.h dopplerHz). Like the mosaic's it
+//   - rate_mps = -lambda * Doppler. In a frame the stock image truncated to
+//     whole hertz, the Doppler moves to the middle of its step first. The
+//     e5weak images send it unrounded, and it goes as sent
+//     (SkyTraqBinary.h dopplersTruncated, dopplerHz). Like the mosaic's, it
 //     keeps the receiver's clock drift (-185 m/s on the 09-26 capture); the
 //     filter's drift state takes it. It is the carrier's own change over the
-//     epoch before, rounded: against the carrier phase it sits 25 ms (half
-//     the 50 ms epoch) behind its tag on both rig flights tried (2026-10-21,
-//     residual 0.047 m/s median = the 1 Hz step's), the profile's rr_lag_s;
+//     epoch before (rounded, from the stock image). Against the carrier phase
+//     it sits 25 ms (half the 50 ms epoch) behind its tag on both rig flights
+//     tried (2026-10-21, residual 0.047 m/s median = the 1 Hz step's): the
+//     profile's rr_lag_s;
 //   - phase_m = lambda * the accumulated carrier, which follows the code
 //     (code minus carrier drifts 0.03 m/s on the 20-minute static run, the
 //     ionosphere), with has_phase only when the code, the carrier and a lock
@@ -287,6 +290,7 @@ inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_r
     out.n = 0;
     out.tow_s = in.tow_ms * 1.0e-3;
     const int64_t now = rxMs(in.week, in.tow_ms);
+    const bool truncated = skytraq::dopplersTruncated(in);   // the whole frame votes, every band and system
     // the L1 band's cells, then (l5) the L5 band's
     for (int pass = 0; pass < (l5 ? 2 : 1); ++pass)
     for (int i = 0; i < in.n && out.n < gnss_raw::RawEpoch::kMaxObs; ++i)
@@ -327,7 +331,7 @@ inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_r
         o.has_pr = has_pr;
         o.pr_m = has_pr ? c.pr_m : 0.0;
         o.has_rate = has_rate;
-        o.rate_mps = has_rate ? -lambda * skytraq::dopplerHz(c.doppler_hz) : 0.0;
+        o.rate_mps = has_rate ? -lambda * skytraq::dopplerHz(c.doppler_hz, truncated) : 0.0;
         o.lock_ms = lock;
         o.has_phase = band == gnss_raw::kBandL1 && has_pr && has_carrier && !(c.ind & skytraq::kIndSlip) && lock > 0;
         o.halfcyc = (c.ind & skytraq::kIndHalfCyc) != 0;
