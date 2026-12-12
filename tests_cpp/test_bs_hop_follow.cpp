@@ -427,14 +427,20 @@ TEST(BsHopFollow, NoWindowAfterSilenceOrWithoutTiming)
     EXPECT_EQ(w.k, 2u);
     EXPECT_EQ(w.ch, o.order[4]);
     EXPECT_TRUE(searching(f, 1500 + F + kTailMs + 1, F));
-    // Two frames missed: from the third window on, every other one tries the
-    // session channel, then one and two positions either way in the order.
-    EXPECT_EQ(nextWindow(f, o, 1000 + 3 * P - 50, F).ch, kHome);           // k = 3
-    EXPECT_EQ(nextWindow(f, o, 1000 + 4 * P - 50, F).ch, o.order[6]);      // k = 4: its order
-    EXPECT_EQ(nextWindow(f, o, 1000 + 5 * P - 50, F).ch, o.order[2 + 5 + 1]);
-    EXPECT_EQ(nextWindow(f, o, 1000 + 9 * P - 50, F).ch, o.order[2 + 9 + 2]);
-    EXPECT_EQ(nextWindow(f, o, 1000 + 11 * P - 50, F).ch, o.order[2 + 11 - 2]);
-    EXPECT_EQ(nextWindow(f, o, 1000 + 12 * P - 50, F).ch, o.order[2 + 12]);
+    // Three frames missed (#2002: not two): from the fourth window on, every
+    // other one tries the session channel, then one and two positions either
+    // way in the order.
+    EXPECT_EQ(nextWindow(f, o, 1000 + 3 * P - 50, F).ch, o.order[5]);      // k = 3: its order
+    EXPECT_EQ(nextWindow(f, o, 1000 + 4 * P - 50, F).ch, kHome);           // k = 4
+    EXPECT_EQ(nextWindow(f, o, 1000 + 5 * P - 50, F).ch, o.order[7]);      // k = 5: its order
+    EXPECT_EQ(nextWindow(f, o, 1000 + 6 * P - 50, F).ch, o.order[2 + 6 + 1]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 8 * P - 50, F).ch, o.order[2 + 8 - 1]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 10 * P - 50, F).ch, o.order[2 + 10 + 2]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 12 * P - 50, F).ch, o.order[2 + 12 - 2]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 13 * P - 50, F).ch, o.order[2 + 13]);
+    // The list ends inside kTryWindowMs even after a start-of-hopping frame
+    // (try_after = LORA_HOP_BOOTSTRAP_FRAMES - 1).
+    EXPECT_LT((LORA_HOP_BOOTSTRAP_FRAMES - 1u + kFirstTryWindow + 8u + 1u) * P, kTryWindowMs);
     // A hopping rocket keeps its windows past kStaleMs, for the whole list,
     // and silent for kTryWindowMs it has none.
     EXPECT_TRUE(nextWindow(f, o, 1102 + kStaleMs, F).valid);
@@ -1177,10 +1183,41 @@ TEST(BsHopFollowLoop, ARocketWhoseOrderDiffersIsFoundAgain)
     s.warmup_end = 4000;
     s.run(0, 4000 + 3 * 67 * P + 200);   // three cycles of its order, no frame on the air at the end
     ASSERT_GE(s.r[0].air_lost, 6u);
-    // Each frame lost before a skip costs three more: the base station's
-    // order, the session channel's try, its order once more; then one step on.
-    EXPECT_LE(s.r[0].max_miss_run, 4u);
-    EXPECT_EQ(s.r[0].sent - s.r[0].heard, 4u * s.r[0].air_lost);
+    // Each frame lost before a skip costs four more: the base station's
+    // order twice, the session channel's try, its order once more; then one
+    // step on (#2002: the tries wait for a third miss).
+    EXPECT_LE(s.r[0].max_miss_run, 5u);
+    EXPECT_EQ(s.r[0].sent - s.r[0].heard, 5u * s.r[0].air_lost);
+}
+
+// #2002: a rocket still on its schedule that loses frames on the air, alone
+// or two in a row (a burst, a base station stall), loses no more: the windows
+// stay on its order until a third miss. With the tries from the third window,
+// every two-frame loss cost a third frame.
+TEST(BsHopFollowLoop, LossesOnTheAirCostNoMoreFrames)
+{
+    struct Case { uint32_t burst_every; uint32_t p_per_1000; };
+    for (const Case c : {Case{40, 0}, Case{0, 20}})
+    {
+        static Case cur;
+        static uint32_t seed;
+        cur = c;
+        seed = 7;
+        Sim s;
+        buildOrder(s.o_rocket);
+        buildOrder(s.o_base);
+        s.addRocket(1000, 71);
+        s.lose = [](size_t, uint32_t n) {
+            if (cur.burst_every != 0 && (n % cur.burst_every) < 2u) return true;
+            seed = seed * 1103515245u + 12345u;
+            return ((seed >> 8) % 1000u) < cur.p_per_1000;
+        };
+        s.warmup_end = 4000;
+        s.run(0, 4000 + 2000 * P);
+        ASSERT_GT(s.r[0].air_lost, 0u);
+        EXPECT_EQ(s.r[0].sent - s.r[0].heard, s.r[0].air_lost)
+            << "burst every " << c.burst_every << ", random " << c.p_per_1000 << "/1000";
+    }
 }
 
 // That bench's sequence, as far as the receive scheduler goes (the slot
@@ -1219,9 +1256,9 @@ TEST(BsHopFollowLoop, TheHopBench1211Sequence)
     // Its start costs one frame: all three start frames are heard (the window
     // after each is on the session channel), then the early first hop frame
     // is missed while the window after the third waits there. Its longest run
-    // before the V10 goes silent is a frame lost on 37 or 30 and the three its
+    // before the V10 goes silent is a frame lost on 37 or 30 and the four its
     // order (it differs there) costs after it.
-    EXPECT_LE(v9_run_before, 4u);
+    EXPECT_LE(v9_run_before, 5u);
     // While the V10 is lost the turns take a frame in four from it, never two
     // in a row, nor one after a miss.
     EXPECT_LE(s.r[1].max_miss_run, 8u);
