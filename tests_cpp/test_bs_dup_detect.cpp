@@ -407,3 +407,120 @@ TEST(BsDupDetectSettled, HoppingStillSettlesOnBeacons) {
     beacon(s, name, "RC V9");
     EXPECT_TRUE(identitySettled(s, true));
 }
+
+// ---- a rid settled before stays settled through a restart ----------------------
+//
+// Hop bench 2026-12-12: both rockets were hopping when the base station
+// restarted, so their rids settled on their seq streams, with no beacon votes.
+// The V10 was then power-cycled and came back on the session channel, 22 ms
+// after the V9's phase. The base station heard no beacon from it for 37 s
+// (they fell in the dwells on the V9's search channel), so the rid stayed
+// unsettled, the slot controller sent no adjust, and the V10 stayed on the
+// V9's phase until it hopped.
+namespace {
+// main.cpp's order: onTelemetry, then noteSettled with the frame's hop flag.
+struct SettleFeed
+{
+    SeqFeed f;
+    void frame(State& s, uint16_t seq, uint8_t state, bool hopping)
+    {
+        f.frame(s, seq, state);
+        noteSettled(s, hopping);
+    }
+};
+
+void settleHopping(State& s, SettleFeed& f, uint16_t& q)
+{
+    f.frame(s, q, PRELAUNCH, true);
+    for (int i = 0; i < kSeqWindow; i++) f.frame(s, ++q, PRELAUNCH, true);
+}
+}  // namespace
+
+TEST(BsDupDetectSettled, ARestartKeepsASettledRidSettled) {
+    State s;
+    SettleFeed f;
+    uint16_t q = 700;
+    settleHopping(s, f, q);
+    ASSERT_TRUE(identitySettled(s, true));
+    // The restart: seq from 0, READY on the session channel, no beacon heard.
+    f.frame(s, 0, READY, false);
+    EXPECT_FALSE(s.flagged);
+    EXPECT_TRUE(identitySettled(s, false));
+    for (uint16_t i = 1; i <= 2 * kSeqWindow; i++)
+    {
+        f.frame(s, i, READY, false);
+        EXPECT_TRUE(identitySettled(s, false)) << i;
+    }
+}
+
+TEST(BsDupDetectSettled, ARidNeverSettledWaitsForItsBeaconsAfterARestart) {
+    State s;
+    SettleFeed f;
+    for (uint16_t i = 0; i < kSeqWindow / 2; i++) f.frame(s, (uint16_t)(700 + i), PRELAUNCH, true);
+    ASSERT_FALSE(identitySettled(s, true));        // half a window: not settled yet
+    f.frame(s, 0, READY, false);
+    for (uint16_t i = 1; i <= 2 * kSeqWindow; i++)
+    {
+        f.frame(s, i, READY, false);
+        EXPECT_FALSE(identitySettled(s, false)) << i;
+    }
+    char name[24] = "";
+    beacon(s, name, "Mantis V10.2");
+    beacon(s, name, "Mantis V10.2");
+    EXPECT_TRUE(identitySettled(s, false));
+}
+
+TEST(BsDupDetectSettled, ASecondRocketOnASettledRidEndsIt) {
+    State s;
+    SettleFeed f;
+    uint16_t a = 700;
+    settleHopping(s, f, a);
+    // Another rocket on the rid, on the session channel. Every switch back to
+    // the rocket with the lower seq is an anomaly (seqs within 1,000 of each
+    // other: the step forward is read as lost frames). One could be a restart;
+    // the second cannot.
+    f.frame(s, 5, READY, false);
+    EXPECT_TRUE(identitySettled(s, false));
+    f.frame(s, ++a, PRELAUNCH, true);
+    f.frame(s, 6, READY, false);
+    EXPECT_FALSE(identitySettled(s, true));
+    EXPECT_FALSE(identitySettled(s, false));
+    f.frame(s, ++a, PRELAUNCH, true);
+    // ...and it stays ended when the first rocket is heard alone again, until
+    // a clean window (or beacons) settles the rid as before.
+    for (int i = 1; i < kSeqWindow; i++)
+    {
+        f.frame(s, ++a, READY, false);
+        EXPECT_FALSE(identitySettled(s, false)) << i;
+    }
+    for (int i = 0; i < 4; i++) f.frame(s, ++a, READY, false);   // the anomalies have left the window
+    EXPECT_FALSE(identitySettled(s, false));
+}
+
+TEST(BsDupDetectSettled, ANewNameEndsItUntilBeaconsAgree) {
+    State s;
+    SettleFeed f;
+    char name[24] = "";
+    uint16_t q = 10;
+    f.frame(s, q, READY, false);
+    beacon(s, name, "RC V9");
+    f.frame(s, ++q, READY, false);
+    beacon(s, name, "RC V9");
+    f.frame(s, ++q, READY, false);                 // two votes: settled, and noted
+    ASSERT_TRUE(identitySettled(s, false));
+    beacon(s, name, "Mantis V10.2");               // another name: maybe another rocket
+    f.frame(s, ++q, READY, false);
+    EXPECT_FALSE(identitySettled(s, false));
+    beacon(s, name, "Mantis V10.2");
+    f.frame(s, ++q, READY, false);
+    EXPECT_TRUE(identitySettled(s, false));
+}
+
+TEST(BsDupDetectSettled, InFlightFramesAloneDoNotMakeARidSettledBefore) {
+    State s;
+    SettleFeed f;
+    for (uint16_t i = 0; i < 2 * kSeqWindow; i++) f.frame(s, (uint16_t)(300 + i), INFLIGHT, false);
+    ASSERT_TRUE(identitySettled(s, false));        // in flight: the clean seq stream is enough
+    f.frame(s, 0, READY, false);                   // a restart on the ground
+    EXPECT_FALSE(identitySettled(s, false));       // no beacons, no clean hopping window before
+}

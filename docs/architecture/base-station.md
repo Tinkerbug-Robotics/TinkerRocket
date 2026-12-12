@@ -131,7 +131,18 @@ The transmit-slot controller moves a rocket only once its rocket ID looks like o
 (`bs_dup_detect::identitySettled`). On the ground that takes two agreeing beacons. In
 flight a clean sequence stream is enough. A hopping rocket needs a full window of 16 frames
 (8 s) with no backward step. Without that last rule, a Base Station restarted under
-hopping rockets never set its slot grid again and corrected no drift.
+hopping rockets never set its slot grid again and corrected no drift. A rocket ID that was
+settled stays settled through one backward step, which is what a restart is, so the
+controller moves a restarted rocket without waiting for its beacons.
+
+A rocket that restarts comes back free-running, and about four times in ten its frames
+overlap another rocket's in time. One radio hears one of the two a period, so the two take
+the periods in turn (`bs_hop_follow::chooseRx`: the one heard longer ago gets the period)
+until the controller has timed and moved the newcomer. A rocket that goes quiet in such a
+pair yields after two periods. A rocket in flight takes no turns with one on the ground: it
+keeps every period, and the rocket on the ground waits for the flight to end. On the 2026-12-12 bench, before this rule, the Base Station
+heard no V9 frame for 33 s after the V10 restarted 22 ms behind it, and then no V10 frame
+for 33 s once the V10 hopped.
 
 A rocket that is on its slot is moved only when two windows of four fresh frames in a
 row read off target (`bs_tx_slots`, logged as `slot check`). One frame that goes out more

@@ -184,6 +184,39 @@ TEST(BsTxSlots, OldWindowFramesAreDropped) {
     EXPECT_EQ(r.n, 1);
 }
 
+// Only the frames past kWindowAgeMs go; the newer ones stay. A rocket heard
+// every other period (two rockets on one phase taking turns, hop bench
+// 2026-12-12) then has an estimate after every frame, not after one in four.
+TEST(BsTxSlots, OnlyTheOldWindowFramesAreDropped) {
+    RocketSlot r;
+    uint16_t ref;
+    uint32_t start;
+    for (uint16_t i = 0; i < 4; i++) r.onFast((uint16_t)(2 * i), 1000u + 1000u * i, 1102u + 1000u * i);
+    ASSERT_TRUE(r.estimate(ref, start));
+    for (uint16_t i = 4; i < 12; i++)
+    {
+        r.onFast((uint16_t)(2 * i), 1000u + 1000u * i, 1102u + 1000u * i);
+        EXPECT_EQ(r.n, kWindow) << i;
+        ASSERT_TRUE(r.estimate(ref, start)) << i;
+        // Earliest of the four newest, all on one phase: the newest itself.
+        EXPECT_EQ(ref, 2 * i) << i;
+    }
+    // One frame lost (the one at 13 s): four frames then span more than
+    // kWindowAgeMs until four in a row have come again.
+    for (uint16_t i = 13; i < 16; i++)
+    {
+        r.onFast((uint16_t)(2 * i), 1000u + 1000u * i, 1102u + 1000u * i);
+        EXPECT_EQ(r.n, 3) << i;
+        EXPECT_FALSE(r.estimate(ref, start)) << i;
+    }
+    // The frames kept are the newest, and the earliest of them is the reference.
+    r.onFast(32, 16990, 17092);
+    EXPECT_EQ(r.n, kWindow);
+    ASSERT_TRUE(r.estimate(ref, start));
+    EXPECT_EQ(ref, 32);
+    EXPECT_EQ(start, 16990u);
+}
+
 // ---- Controller ----
 
 TEST(BsTxSlots, FirstRocketFixesTheBaseAndStillGetsAnAdjust) {

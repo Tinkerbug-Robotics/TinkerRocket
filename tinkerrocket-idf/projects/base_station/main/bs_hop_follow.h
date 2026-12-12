@@ -21,6 +21,9 @@
 //     not come, searched by period. After a base station restart it parks on
 //     one hop channel, which every hopping rocket visits once per cycle of the
 //     order (parkMs: two cycles, and the session channel one period in four).
+//   * Two rockets whose frames overlap in time (one restarted onto the other's
+//     phase) take the periods in turn until the slot controller has moved one
+//     (chooseRx: the one heard longer ago gets the period).
 //   * A hopping rocket that misses three frames in a row is looked for in its
 //     own windows on the session channel (it stopped hopping, or a rendezvous
 //     visit) and a position or two either way in the order (an order that
@@ -412,8 +415,8 @@ inline bool lost(const Follow& f, uint32_t now_ms, uint32_t frame_ms, uint32_t& 
 // Search turns: while a rocket is lost, one period in four the radio leaves
 // every window and searches, in turn, the session channel and each lost
 // rocket's channel for the period. A rocket that moved onto another rocket's
-// slot (a reboot, a release) is otherwise never heard: the rocket in step
-// keeps that time. Each turn costs the rockets in step a frame, so the turns
+// slot (a reboot, a release) is otherwise not heard: the radio is on the other
+// rocket's channel at that time. Each turn costs the rockets in step a frame, so the turns
 // stop kLostTurnMs after the rocket went missing; it is then searched between
 // windows only, and its own rendezvous visit after 30 s without an uplink
 // brings it to the session channel. A turn is one period of the searched
@@ -550,27 +553,191 @@ struct RxChoice
     int8_t  rocket = -1;      // whose window it is; -1 between windows
 };
 
+// Two rockets whose frames one radio cannot both hear in a period: the radio
+// has to be on a frame's channel a retune before it starts and stay to its end,
+// and those two spans overlap. Slotted rockets never do (a slot is 167 ms, a
+// frame 102). A rocket that restarts comes back free-running at any phase, and
+// about four phases in ten put its frames on another rocket's (hop bench
+// 2026-12-12: the V10, power-cycled, came back 22 ms after the V9's phase).
+//
+// Then the two take the periods in turn: the one heard longer ago gets this
+// one, for the whole of its window, so each is heard every other period and
+// the slot controller can time both and move one. The choice holds from before
+// the earlier window opens (a frame has landed by the time it changes), so the
+// radio never leaves one frame partway for the other.
+//
+// A rocket whose window comes more than a period after its turn was due
+// (kYieldExtraMs past one period per rocket in the conflict, plus one) has
+// gone quiet: it yields to the others. So a rocket that stops costs the other
+// two frames in a row, and one lost on the air gets the next period as well.
+// A quiet rocket still gets its window kQuietRetry periods after its last frame
+// (one on its own order, windowTry, and before the search turns start to look
+// for it at kStaleMs), so one that is still there (two of its turns lost on the
+// air) is heard again two periods on. One that is gone costs the other that
+// third frame, and then the search turns' one in four.
+//
+// Before, a rocket that had missed a frame gave way to one that had not ("in
+// step first"), and losing one period to the other rocket counted as a miss.
+// A hopping rocket lost every period from then on to a rocket on the session
+// channel, which never counted as missing (the bench: no V9 frame in 33 s,
+// until its own rendezvous visit), and of two hopping rockets the one heard
+// last kept the radio (then no V10 frame in 33 s).
+inline constexpr uint32_t kYieldExtraMs = kPeriodMs / 4u;
+inline constexpr uint32_t kQuietRetry   = 5;   // periods; odd, so the window is on its own order
+inline constexpr size_t   kMaxFollows   = 8;   // chooseRx looks at this many rockets
+
 // The receive scheduler. use[i] false leaves rocket i out (not tracked, or
 // only the focused rocket is followed because three slots do not fit). park:
 // the base station restarted, so rockets may be hopping that it does not know;
 // between windows it parks on the order's first channel (see parkMs).
 //
-// Two windows at once (rockets not slotted yet, or on top of each other): a
-// rocket in step before a lost one, then the one heard longer ago, so two
-// rockets on one phase are each heard every other period and stay fresh for
-// the slot controller to move apart; then the earlier start, then the focus.
+// Windows that are open at once without a conflict (one's tail on the other's
+// lead) are served in order: the earlier frame, then the later one.
 //
 // in_flight[i]: rocket i is in flight (or was, when it went missing); nullptr
 // = none is. flight_end_ms / flight_ms: when the last flight ended (0 = none
 // yet) and how long it took. See kLostTurnMs for what they change.
 inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const LoraHopOrder& o,
-                         uint32_t now_ms, uint32_t frame_ms, int focus, bool park,
+                         uint32_t now_ms, uint32_t frame_ms, bool park,
                          const bool* in_flight = nullptr, uint32_t flight_end_ms = 0,
                          uint32_t flight_ms = 0)
 {
     RxChoice best;
+    if (n > kMaxFollows) n = kMaxFollows;
     bool any_flight = false;
     for (size_t i = 0; in_flight != nullptr && i < n; i++) any_flight = any_flight || in_flight[i];
+
+    // Each rocket's next window, and the span its frame needs the radio for.
+    Window   w[kMaxFollows];
+    bool     ok[kMaxFollows] = {};
+    uint32_t need_from[kMaxFollows] = {};
+    uint32_t need_to[kMaxFollows] = {};
+    for (size_t i = 0; i < n; i++)
+    {
+        if (!use[i]) continue;
+        w[i]  = nextWindow(fs[i], o, now_ms, frame_ms);
+        ok[i] = w[i].valid;
+        need_from[i] = w[i].open_ms + kLeadMs;    // a retune before its earliest start
+        need_to[i]   = w[i].close_ms - kTailMs;   // its latest end
+    }
+    auto conflict = [&](size_t a, size_t b)
+    {
+        return (int32_t)(need_from[a] - need_to[b]) < 0 && (int32_t)(need_from[b] - need_to[a]) < 0;
+    };
+    // Whether rocket i has this period among the rockets in conflict with it
+    // (and with those; count: how many they are). The one heard longer ago has
+    // it, then, of the rest that are clear of that one's frame, the next heard
+    // longer ago, and so on. A rocket in flight comes before any on the
+    // ground, heard or not: it keeps every period, and the one on the ground
+    // waits for the flight to end (the slot controller starts no move in
+    // flight, so the two would share the periods for the whole flight).
+    // Returns -1 when i has it, else the rocket whose frame keeps i's out.
+    auto keptOutBy = [&](size_t i, size_t& count)
+    {
+        bool left[kMaxFollows] = {};
+        count = 1;
+        left[i] = true;
+        for (bool grew = true; grew;)
+        {
+            grew = false;
+            for (size_t a = 0; a < n; a++)
+            {
+                if (!ok[a] || left[a]) continue;
+                for (size_t b = 0; b < n; b++)
+                {
+                    if (!left[b] || !conflict(a, b)) continue;
+                    left[a] = true;
+                    count++;
+                    grew = true;
+                    break;
+                }
+            }
+        }
+        const int32_t yield_ms = (int32_t)((count + 1u) * kPeriodMs + kYieldExtraMs);
+        for (;;)
+        {
+            size_t win = i;
+            bool   have = false, win_yields = false, win_flies = false;
+            for (size_t a = 0; a < n; a++)
+            {
+                if (!left[a]) continue;
+                const int32_t quiet_ms = (int32_t)(w[a].start_ms - fs[a].heard_ms);
+                const bool flies  = in_flight != nullptr && in_flight[a];
+                const bool yields = quiet_ms >= yield_ms &&
+                                    !(w[a].k == kQuietRetry && quiet_ms < (int32_t)kStaleMs);
+                bool take = !have;
+                if (have)
+                {
+                    if (flies != win_flies) take = flies;
+                    else if (yields != win_yields) take = !yields;
+                    else take = (int32_t)(fs[a].heard_ms - fs[win].heard_ms) < 0;   // heard longer ago
+                }
+                if (take)
+                {
+                    have       = true;
+                    win        = a;
+                    win_yields = yields;
+                    win_flies  = flies;
+                }
+            }
+            if (win == i) return -1;
+            if (conflict(i, win)) return (int)win;
+            left[win] = false;
+            for (size_t a = 0; a < n; a++)
+                if (left[a] && conflict(a, win)) left[a] = false;
+        }
+    };
+
+    // The window to sit on now: an open one that has this period, the one
+    // whose frame is still to come before one whose frame should have ended.
+    // With every open window given up to a rocket whose own is not open yet,
+    // the radio waits on that rocket's channel.
+    bool     have = false;
+    bool     best_due = false;
+    uint32_t best_start = 0;
+    bool     miss_open = false;   // an open window, not given up, of a rocket that missed its last frame
+    int      early = -1;
+    for (size_t i = 0; i < n; i++)
+    {
+        if (!ok[i] || (int32_t)(now_ms - w[i].open_ms) < 0) continue;
+        size_t count = 1;
+        const int by = keptOutBy(i, count);
+        if (by >= 0)
+        {
+            if ((int32_t)(now_ms - w[(size_t)by].open_ms) < 0 &&
+                (early < 0 || (int32_t)(w[(size_t)by].open_ms - w[(size_t)early].open_ms) < 0))
+            {
+                early = by;
+            }
+            continue;
+        }
+        // Its last frame: one period back, or with rockets in conflict one
+        // turn back (their turns in between are no misses).
+        if (fs[i].mode == Mode::Hopping && w[i].k >= (uint32_t)fs[i].try_after + 1u + count)
+            miss_open = true;
+        const bool due = (int32_t)(now_ms - need_to[i]) < 0;
+        bool take = !have;
+        if (have)
+        {
+            if (due != best_due) take = due;
+            else take = (int32_t)(w[i].start_ms - best_start) < 0;
+        }
+        if (take)
+        {
+            have        = true;
+            best.ch     = w[i].ch;
+            best.rocket = (int8_t)i;
+            best_due    = due;
+            best_start  = w[i].start_ms;
+        }
+    }
+    if (!have && early >= 0)
+    {
+        have        = true;
+        best.ch     = w[(size_t)early].ch;
+        best.rocket = (int8_t)early;
+    }
+
     if (!park)
     {
         // Turn t (one in each block of kTurnEvery periods) goes to entry t % len
@@ -581,8 +748,8 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
         // there, else of a lost hopping one (its start-of-hopping frames come
         // there).
         const uint32_t block = kTurnEvery * kPeriodMs;
-        int8_t   who[1 + 8];
-        uint32_t who_since[1 + 8] = {};
+        int8_t   who[1 + kMaxFollows];
+        uint32_t who_since[1 + kMaxFollows] = {};
         size_t   len = 0;
         who[len++] = -1;
         int      home_ref = -1;
@@ -604,11 +771,8 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
             if (since >= kLostTurnMs) continue;
             if (fs[i].mode == Mode::Hopping)
             {
-                if (len < sizeof(who))
-                {
-                    who_since[len] = since;
-                    who[len++]     = (int8_t)i;
-                }
+                who_since[len] = since;
+                who[len++]     = (int8_t)i;
                 if (home_ref < 0) home_ref = (int)i;
             }
             else if (home_ref < 0 || fs[(size_t)home_ref].mode == Mode::Hopping)
@@ -620,14 +784,9 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
         // frame: a second miss in a row would leave a rocket whose order
         // differs a step off (hop bench 2026-12-11), and from the fourth the
         // window is a search too (windowTry), the likeliest place to find it.
-        bool miss_open = false;
-        for (size_t i = 0; i < n && !miss_open && home_ref >= 0; i++)
-        {
-            if (!use[i] || fs[i].mode != Mode::Hopping) continue;
-            const Window w = nextWindow(fs[i], o, now_ms, frame_ms);
-            miss_open = w.valid && w.k >= (uint32_t)fs[i].try_after + 2u &&
-                        (int32_t)(now_ms - w.open_ms) >= 0 && (int32_t)(now_ms - w.close_ms) < 0;
-        }
+        // A window given up to another rocket this period is no such place,
+        // so it does not hold a turn off (miss_open): the turns are what finds
+        // a rocket that yields.
         if (home_ref >= 0 && !miss_open)
         {
             const uint32_t t    = now_ms / block;
@@ -640,41 +799,12 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
             const uint32_t s    = turnStart(t * block, a.anchor_ms, late);
             if ((int32_t)(now_ms - s) >= 0 && (now_ms - s) < kPeriodMs)
             {
-                uint8_t ch = kHome;
+                RxChoice turn;
+                uint8_t  ch = kHome;
                 if (r >= 0 && searchChannel(a, o, now_ms, frame_ms, ch, late, searchOffset(m / 2u)))
-                    best.ch = ch;
-                return best;
+                    turn.ch = ch;
+                return turn;
             }
-        }
-    }
-    const uint32_t dwell = now_ms / kSearchDwellMs;
-
-    bool     have = false;
-    bool     best_searching = false;
-    uint32_t best_start = 0;
-    for (size_t i = 0; i < n; i++)
-    {
-        if (!use[i]) continue;
-        const Window w = nextWindow(fs[i], o, now_ms, frame_ms);
-        if (!w.valid) continue;
-        if ((int32_t)(now_ms - w.open_ms) < 0 || (int32_t)(now_ms - w.close_ms) >= 0) continue;
-        const bool srch = searching(fs[i], now_ms, frame_ms);
-        bool take = !have;
-        if (have)
-        {
-            const Follow& b = fs[(size_t)best.rocket];
-            if (srch != best_searching)              take = !srch;   // a rocket in step first
-            else if (fs[i].heard_ms != b.heard_ms)   take = (int32_t)(fs[i].heard_ms - b.heard_ms) < 0;
-            else if (w.start_ms != best_start)       take = (int32_t)(w.start_ms - best_start) < 0;
-            else                                     take = ((int)i == focus);
-        }
-        if (take)
-        {
-            have           = true;
-            best.ch        = w.ch;
-            best.rocket    = (int8_t)i;
-            best_searching = srch;
-            best_start     = w.start_ms;
         }
     }
     if (have) return best;
@@ -696,10 +826,19 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
     // Between windows: a search dwell each, in turn, the session channel and
     // each searched rocket's channel, a rocket's dwells stepping through the
     // position offsets.
-    int8_t who[1 + 8];
+    //
+    // The round has an odd number of dwells (with an even one the session
+    // channel gets a second dwell). A rocket on the session channel sends its
+    // name beacon every 2 s, two dwells: in a round of two the beacons all fell
+    // in the same dwell, and when that was a searched rocket's the base station
+    // heard none (hop bench 2026-12-12: no V10 beacon in 37 s while the V9 was
+    // searched for, so the slot controller, which waits for beacons, left the
+    // V10 on the V9's phase).
+    const uint32_t dwell = now_ms / kSearchDwellMs;
+    int8_t who[2 + kMaxFollows];
     size_t len = 0;
     who[len++] = -1;
-    for (size_t i = 0; i < n && len < sizeof(who); i++)
+    for (size_t i = 0; i < n; i++)
     {
         uint8_t ch = kHome;
         if (use[i] && searching(fs[i], now_ms, frame_ms) &&
@@ -708,6 +847,7 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
             who[len++] = (int8_t)i;
         }
     }
+    if ((len & 1u) == 0) who[len++] = -1;
     const int8_t r = who[dwell % len];
     if (r >= 0)
     {

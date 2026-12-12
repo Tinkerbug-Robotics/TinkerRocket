@@ -7318,7 +7318,6 @@ static void serviceHopRx()
 
     bs_hop_follow::Follow fs[MAX_TRACKED_ROCKETS];
     bool     use[MAX_TRACKED_ROCKETS];
-    int      focus = -1;
     bool     any_hopping = false;
     bool     heard_any = false;
     uint32_t last_heard = 0;
@@ -7327,7 +7326,6 @@ static void serviceHopRx()
         fs[i]  = tracked_rockets[i].hop;
         use[i] = enabled && hopFollowUse(i);
         if (!use[i]) continue;
-        if (isFocusedRocket(tracked_rockets[i].rocket_id)) focus = i;
         if (fs[i].mode != bs_hop_follow::Mode::Hopping) continue;
         any_hopping = true;
         if (!heard_any || (int32_t)(fs[i].heard_ms - last_heard) > 0)
@@ -7390,7 +7388,7 @@ static void serviceHopRx()
         if (!was_flight && any_flight) flight_start_ms = now;
         if (was_flight && !any_flight) flight_end_ms = (now != 0) ? now : 1;
         was_flight = any_flight;
-        choice = bs_hop_follow::chooseRx(fs, use, MAX_TRACKED_ROCKETS, order, now, fast_air, focus,
+        choice = bs_hop_follow::chooseRx(fs, use, MAX_TRACKED_ROCKETS, order, now, fast_air,
                                          hop_park_armed_, in_flight, flight_end_ms,
                                          flight_end_ms - flight_start_ms);
         want = choice.ch;
@@ -7971,6 +7969,9 @@ static void loop_bs()
                                 ? (uint16_t)toa : 0;
                     }
                     tr.hopping = (decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP);
+                    // A rid settled once stays settled through a restart, so
+                    // the slot controller moves a restarted rocket at once.
+                    bs_dup_detect::noteSettled(tr.dup, tr.hopping);
 
                     // The channel list reaches each rocket on the ground (rules:
                     // bs_boot_scan::listPushDue): the first session-channel
