@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "LoraHopSchedule.h"
 #include "bs_tx_slots.h"
 
 using namespace bs_tx_slots;
@@ -249,7 +250,69 @@ TEST(BsTxSlots, DeltaTakesTheShortWayRound) {
     feed(b, 50, 1, kNoDelay);        // 283 early = 217 late
     const Decision d = c.evaluate(b, true, true, false);
     EXPECT_EQ(d.err_ms, 217);
-    EXPECT_EQ(d.delta_ms, -217);
+    EXPECT_EQ(d.delta_ms, -kMaxMoveMs);   // the short way, cut to the largest move (#2013)
+    EXPECT_TRUE(d.partial);
+}
+
+// #2013: a move near +/-250 ms put 749 or 251 ms between the frames either
+// side of it, on the rounding edge both ends count hop steps by. It goes in
+// two moves, and still being off target after the first is not a miss.
+TEST(BsTxSlots, ALargeMoveGoesInTwo) {
+    Controller c;
+    RocketSlot a, b;
+    a.slot = 0;
+    b.slot = 1;                      // target +167
+    feed(a, 0, 1, kNoDelay);
+    c.evaluate(a, true, true, false);
+    feed(b, 167 + 240, 100, kNoDelay);   // 240 late
+    Decision d = c.evaluate(b, true, true, false);
+    ASSERT_TRUE(d.adjust);
+    EXPECT_EQ(d.err_ms, 240);
+    EXPECT_EQ(d.delta_ms, -200);
+    EXPECT_TRUE(d.partial);
+    Controller::onAdjustQueued(b, 0);
+    Controller::onAdjustDone(b);
+    EXPECT_EQ(b.holdoff, 0);
+    // The rocket took it: 40 ms late now. The rest goes at once, uncut.
+    feed(b, 167 + 40, 200, kNoDelay, 200000);
+    d = c.evaluate(b, true, true, false);
+    ASSERT_TRUE(d.adjust);
+    EXPECT_EQ(d.delta_ms, -40);
+    EXPECT_FALSE(d.partial);
+    EXPECT_EQ(b.miss_streak, 0);
+    Controller::onAdjustQueued(b, 0);
+    Controller::onAdjustDone(b);
+    EXPECT_EQ(b.holdoff, 0);
+    // On target: locked.
+    feed(b, 167, 300, kNoDelay, 300000);
+    d = c.evaluate(b, true, true, false);
+    EXPECT_FALSE(d.adjust);
+    EXPECT_TRUE(d.lock);
+}
+
+// Every move the controller sends stays inside kMaxMoveMs, so the time across
+// it rounds to the same step count with up to 50 ms of jitter either way.
+TEST(BsTxSlots, NoMoveReachesTheRoundingEdge) {
+    for (int err = -250; err <= 250; err += 1)
+    {
+        Controller c;
+        RocketSlot a, b;
+        a.slot = 0;
+        b.slot = 1;
+        feed(a, 0, 1, kNoDelay);
+        c.evaluate(a, true, true, false);
+        feed(b, (uint32_t)(167 + 500 + err), 100, kNoDelay);
+        const Decision d = c.evaluate(b, true, true, false);
+        if (!d.adjust) continue;
+        EXPECT_LE(d.delta_ms, kMaxMoveMs) << err;
+        EXPECT_GE(d.delta_ms, -kMaxMoveMs) << err;
+        for (int jitter : {-49, 0, 49})
+        {
+            const uint32_t gap = (uint32_t)(500 + d.delta_ms + jitter);
+            EXPECT_EQ(loraHopPeriodsBetween(gap, 500), 1u) << err << " " << jitter;
+            EXPECT_EQ(loraHopPeriodsBetween(gap + 500, 500), 2u) << err << " " << jitter;
+        }
+    }
 }
 
 TEST(BsTxSlots, TenMillisecondToleranceOnTheGround) {

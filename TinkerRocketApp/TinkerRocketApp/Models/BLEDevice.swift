@@ -1105,7 +1105,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
     /// Settings sends it only to a base station that reports "lts".
     static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp",
-                                 "lhp", "lhpa"]
+                                 "lhp", "lhpa", "lrh"]
 
     /// Whether a readback carries any LoRa region key at all.
     static func carriesLoraRegion(_ dict: [String: Any]) -> Bool {
@@ -1127,6 +1127,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraAirtimeUsedMs = existing.loraAirtimeUsedMs
         cfg.loraRocketRegion = existing.loraRocketRegion
         cfg.loraPadFullRate = existing.loraPadFullRate
+        cfg.loraRegionHeld = existing.loraRegionHeld
     }
 
     /// The LoRa region keys of a readback (lora-region-ble-protocol.md): a
@@ -1151,6 +1152,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraAirtimeUsedMs = (dict["lru"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         cfg.loraRocketRegion = code("lrr")
         cfg.loraPadFullRate = dict["lrp"] as? Bool
+        cfg.loraRegionHeld = (dict["lrh"] as? Int).flatMap { $0 > 0 ? $0 : nil }
     }
 
     /// An override picked on `first`'s settings, sent to `first` and then to

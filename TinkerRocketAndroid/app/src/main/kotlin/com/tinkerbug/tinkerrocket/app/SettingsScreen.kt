@@ -1688,7 +1688,11 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
             modifier = Modifier.fillMaxWidth(),
             enabled = connected && !(inflight && !bs),
         )
-        SummaryRow(LoraRegionText.ROW_IN_USE, LoraRegion.name(inUse) ?: LoraRegionText.NONE_IN_USE)
+        SummaryRow(
+            LoraRegionText.ROW_IN_USE,
+            LoraRegion.name(inUse)
+                ?: if (inUse == LoraRegion.NONE) LoraRegionText.NONE_IN_USE else LoraRegionText.NEWER_REGION,
+        )
         LoraRegion.Source.fromWire(cfg.loraRegionSource)?.let {
             SummaryRow(LoraRegionText.ROW_SET_BY, LoraRegionText.sourceText(it, bs))
         }
@@ -1728,8 +1732,22 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
                 Caption(note)
             }
         }
+        val held = cfg.loraRegionHeld?.let { LoraRegionText.transmitHeld(it, LoraRegion.name(inUse) ?: "") }
+        val rocketRegion = cfg.loraRocketRegion
         if (inUse == LoraRegion.NONE) {
-            Text(LoraRegionText.TRANSMITTER_OFF, style = MaterialTheme.typography.bodySmall, color = warn)
+            // #2035: once the rocket's own fix is outside the table, only a pick helps.
+            Text(
+                if (!bs && cfg.loraRegionFix == 0) LoraRegionText.TRANSMITTER_OFF_PICK
+                else LoraRegionText.TRANSMITTER_OFF,
+                style = MaterialTheme.typography.bodySmall, color = warn,
+            )
+        } else if (held != null) {
+            Text(held, style = MaterialTheme.typography.bodySmall, color = warn)    // #2030
+        } else if (bs && rocketRegion != null && rocketRegion != inUse && LoraRegion.name(rocketRegion) != null) {
+            Text(                                                                     // #2034
+                LoraRegionText.rocketRegionDiffers(LoraRegion.name(rocketRegion)!!),
+                style = MaterialTheme.typography.bodySmall, color = warn,
+            )
         } else if (!bs) {
             // The base station shows this under its TX power control; a
             // rocket's power is set from there, so here it only reads.
@@ -1738,7 +1756,9 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
             if (cfg.loraPowerAboveLimit == true && limit != null && p != null) {
                 Text(
                     LoraRegionText.aboveLimit(
-                        p.name, limit, LoraRegion.hoppingRaisesLimit(p, cfg.loraHopDisabled == false)),
+                        p.name, limit,
+                        LoraRegion.hoppingRaisesLimit(p, cfg.loraHopDisabled == false, cfg.loraBwKHz?.toDouble()),
+                        cfg.loraBwKHz?.let { LoraRegion.hopBandwidthNeeded(p, it.toDouble()) }),
                     style = MaterialTheme.typography.bodySmall,
                     color = warn,
                 )
@@ -1893,15 +1913,22 @@ internal fun LoraSections(
     // readback until it agrees with what we asked for, or the hold expires".
     var hopping by remember { mutableStateOf(config?.loraHopDisabled == false) }
     var touchedAtMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(config?.loraHopDisabled) {
+    // #2022: a readback inside the hold (a refusal answers at once) used to be
+    // ignored for good, since the key never changed again; now it waits out
+    // the hold and then applies.
+    LaunchedEffect(config?.loraHopDisabled, touchedAtMs) {
         val reported = config?.loraHopDisabled ?: return@LaunchedEffect
-        if (System.currentTimeMillis() - touchedAtMs > LINK_MODE_HOLD_MS) hopping = !reported
+        val left = LINK_MODE_HOLD_MS - (System.currentTimeMillis() - touchedAtMs)
+        if (left > 0) kotlinx.coroutines.delay(left)
+        hopping = !reported
     }
 
     Section("Link Mode") {
         SegmentedPicker(
             options = listOf("Fixed Channel", "Frequency Hopping"),
             selected = if (hopping) 1 else 0,
+            // #2022: as iOS, only while hopping is available or already on.
+            enabled = refusal == null && (hoppingAvailable || hopping),
         ) { idx ->
             val wantHopping = idx == 1
             // Refuse before echoing: an optimistic flip that the session then
@@ -1915,9 +1942,12 @@ internal fun LoraSections(
         Caption(
             when {
                 refusal != null -> refusal.message
-                !hoppingAvailable && !hopping ->
-                    "Hopping isn’t available at these radio settings. Widen the bandwidth " +
-                        "or lower the spreading factor first."
+                !hoppingAvailable && !hopping -> {
+                    // #2024: say which setting to change, or that the region never hops.
+                    val p = config?.loraRegion?.let { LoraRegion.profile(it) }
+                    LoraRegionText.hopUnavailable(
+                        LoraRegion.hopUnavailable(p, config?.loraBwKHz?.toDouble()), p?.name)
+                }
                 hopping ->
                     "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. " +
                         "This is the default."
@@ -2036,6 +2066,13 @@ internal fun LoraSections(
                 color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
             )
         }
+        oneChannelWarning(config, hopping)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
+        }
     }
 }
 
@@ -2054,10 +2091,27 @@ private fun txPowerFooterText(
     val limit = p?.let { LoraRegion.limitDbm(it, hopping) }
     if (p != null && limit != null) {
         lines += LoraRegionText.powerStart(p.name, hopping, LoraRegion.startDbm(p, hopping), limit)
-        if (hopping) lines += LoraRegionText.powerHopping(LoraRegion.startDbm(p, hopping = false))
+        if (hopping && !LoraRegion.oneChannelAboveLimit(p, hopping = true)) {
+            lines += LoraRegionText.powerHopping(LoraRegion.startDbm(p, hopping = false))
+        }
     }
     if (hopping) lines += LoraRegionText.POWER_HOP_CHANGE
     return lines.joinToString(" ")
+}
+
+/**
+ * #2025: hopping in a region whose one-channel limit is under this radio's
+ * lowest setting (Mexico, Argentina). In place of `powerHopping`. iOS
+ * `SettingsView.oneChannelWarning`.
+ */
+private fun oneChannelWarning(
+    config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
+    hopping: Boolean,
+): String? {
+    if (!hopping) return null
+    val p = config?.loraRegion?.let { LoraRegion.profile(it) } ?: return null
+    if (!LoraRegion.oneChannelAboveLimit(p, hopping = true)) return null
+    return LoraRegionText.oneChannelAboveLimit(p.name, LoraRegion.startDbm(p, hopping = false), p.fixedLimitDbm)
 }
 
 /**
@@ -2079,7 +2133,11 @@ private fun txPowerRegionWarning(
     val reported = LoraRegion.reportedPowerDbm(cfg.loraTxPower, cfg.loraHopTxPower, hopping)
     val reportedAbove = if (sameMode) cfg.loraPowerAboveLimit else null
     if (!LoraRegion.powerAboveLimit(pickDbm, reported, reportedAbove, limit)) return null
-    return LoraRegionText.aboveLimit(p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping))
+    // #2021: where hopping needs another bandwidth first (Argentina at 250 kHz).
+    val bw = cfg.loraBwKHz?.toDouble()
+    return LoraRegionText.aboveLimit(
+        p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping, bw),
+        bw?.let { LoraRegion.hopBandwidthNeeded(p, it) })
 }
 
 /**
@@ -2709,7 +2767,7 @@ private fun GnssLogSection(
 ) {
     Section("GNSS Logging") {
         GatedControls(enabled = !connected || (reported != null && !inflight)) {
-            SegmentedPicker(listOf("Detailed", "Reduced"), setting.coerceIn(0, 1), onSelect)
+            SegmentedPicker(listOf("Detailed", "Reduced"), setting.coerceIn(0, 1), onSelect = onSelect)
         }
         Caption(gnssLogCaption(setting, connected, haveConfig, reported, receiver, reaches8k, inflight))
     }
@@ -2986,12 +3044,18 @@ internal fun antennaOffsetReceiverNote(receiver: String?): String? =
  * "Dynami / c" is worse than a smaller one that reads.
  */
 @Composable
-private fun SegmentedPicker(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+private fun SegmentedPicker(
+    options: List<String>,
+    selected: Int,
+    enabled: Boolean = true,
+    onSelect: (Int) -> Unit,
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEachIndexed { i, label ->
             FilterChip(
                 selected = i == selected,
                 onClick = { if (i != selected) onSelect(i) },
+                enabled = enabled,
                 label = {
                     Text(
                         label,

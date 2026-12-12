@@ -175,6 +175,27 @@ final class PreflightChecklistTests: XCTestCase {
             .pending("No fix (9 sats)"))
     }
 
+    // #2019: a rocket with no LoRa region sends nothing, in flight too.
+    func testLoraRegionWaitsWhileTheRocketHasNone() {
+        var direct = connectedCtx()
+        XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
+                       .pending("Rocket settings not read yet"))
+        direct.rocketConfigRead = true
+        direct.loraRegion = LoraRegion.none
+        XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
+                       .pending(LoraRegionText.transmitterOff))
+        direct.loraRegion = 1
+        XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct), .satisfied)
+        // Firmware from before regions reports none: the step does not apply.
+        direct.loraRegion = nil
+        XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
+                       .notApplicable("Rocket firmware reports no region"))
+        // Heard through a base station: it transmits, so it has a region.
+        XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: connectedCtx(isRelay: true)),
+                       .satisfied)
+        XCTAssertEqual(PreflightItemKind.loraRegion.rawValue, "loraRegion")
+    }
+
     func testCameraRecordingReadsFsBitAndProfile() {
         var withCam = RocketProfile.makeDefault(name: "cam")   // cameraType 2 = RunCam
         XCTAssertEqual(PreflightChecklist.autoStatus(
