@@ -178,6 +178,16 @@ public object LoraRegion {
     }
 
     /**
+     * Hopping in a region whose one-channel limit is under this radio's lowest
+     * setting (Mexico, Argentina): what still goes on one channel (READY
+     * frames, start-of-hopping frames, scan pauses) goes above it (#2025). The
+     * boards report "lra" for the hopping figure only. iOS
+     * `LoraRegion.oneChannelAboveLimit`.
+     */
+    public fun oneChannelAboveLimit(p: LoraRegionProfile, hopping: Boolean): Boolean =
+        hopping && p.hopBands.isNotEmpty() && p.fixedLimitDbm < LoraRegionTable.MODULE_MIN_DBM
+
+    /**
      * #2031: a phone fix good enough to name the country: within 10 km (an
      * approximate location still is) and under 10 minutes old, so a cached fix
      * from a trip abroad never sets the region. iOS
@@ -434,6 +444,14 @@ public object LoraRegionText {
      */
     public fun powerHopping(oneChannelDbm: Int): String =
         "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under $oneChannelDbm dBm."
+
+    /**
+     * Hopping where the one-channel limit is under this radio's lowest setting
+     * ([LoraRegion.oneChannelAboveLimit], #2025): a warning, in place of
+     * [powerHopping].
+     */
+    public fun oneChannelAboveLimit(regionName: String, oneChannelDbm: Int, limitDbm: Int): String =
+        "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel goes out at $oneChannelDbm dBm, this radio\u2019s lowest setting. That is above the $regionName one-channel limit of $limitDbm dBm."
 
     /**
      * Hopping: where a change goes (BS cmd 18: the base station and every

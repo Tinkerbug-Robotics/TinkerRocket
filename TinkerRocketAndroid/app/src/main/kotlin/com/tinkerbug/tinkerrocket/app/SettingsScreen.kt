@@ -2066,6 +2066,13 @@ internal fun LoraSections(
                 color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
             )
         }
+        oneChannelWarning(config, hopping)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
+        }
     }
 }
 
@@ -2084,10 +2091,27 @@ private fun txPowerFooterText(
     val limit = p?.let { LoraRegion.limitDbm(it, hopping) }
     if (p != null && limit != null) {
         lines += LoraRegionText.powerStart(p.name, hopping, LoraRegion.startDbm(p, hopping), limit)
-        if (hopping) lines += LoraRegionText.powerHopping(LoraRegion.startDbm(p, hopping = false))
+        if (hopping && !LoraRegion.oneChannelAboveLimit(p, hopping = true)) {
+            lines += LoraRegionText.powerHopping(LoraRegion.startDbm(p, hopping = false))
+        }
     }
     if (hopping) lines += LoraRegionText.POWER_HOP_CHANGE
     return lines.joinToString(" ")
+}
+
+/**
+ * #2025: hopping in a region whose one-channel limit is under this radio's
+ * lowest setting (Mexico, Argentina). In place of `powerHopping`. iOS
+ * `SettingsView.oneChannelWarning`.
+ */
+private fun oneChannelWarning(
+    config: com.tinkerbug.tinkerrocket.protocol.RocketConfig?,
+    hopping: Boolean,
+): String? {
+    if (!hopping) return null
+    val p = config?.loraRegion?.let { LoraRegion.profile(it) } ?: return null
+    if (!LoraRegion.oneChannelAboveLimit(p, hopping = true)) return null
+    return LoraRegionText.oneChannelAboveLimit(p.name, LoraRegion.startDbm(p, hopping = false), p.fixedLimitDbm)
 }
 
 /**

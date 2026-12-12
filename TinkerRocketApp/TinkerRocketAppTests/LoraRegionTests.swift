@@ -355,6 +355,31 @@ final class LoraRegionTests: XCTestCase {
                        "Update this base station\u{2019}s firmware to change power while hopping.")
     }
 
+    /// #2025: Mexico and Argentina's one-channel limits sit under this
+    /// radio's lowest setting, so hopping there warns about what still goes
+    /// on one channel. Only while hopping, and only there.
+    func testOneChannelAboveLimitWhileHopping() {
+        for id in ["MX", "AR"] {
+            let p = LoraRegion.profile(code(id))!
+            XCTAssertTrue(LoraRegion.oneChannelAboveLimit(p, hopping: true), id)
+            XCTAssertFalse(LoraRegion.oneChannelAboveLimit(p, hopping: false), id)
+        }
+        for id in ["US", "CA", "BR", "TW", "HK", "AU", "EU", "JP"] {
+            guard let p = LoraRegion.profile(code(id)) else { XCTFail(id); continue }
+            XCTAssertFalse(LoraRegion.oneChannelAboveLimit(p, hopping: true), id)
+        }
+        let mx = LoraRegion.profile(code("MX"))!
+        XCTAssertEqual(LoraRegionText.oneChannelAboveLimit(regionName: mx.name,
+                                                           oneChannelDbm: LoraRegion.startDbm(mx, hopping: false),
+                                                           limitDbm: mx.fixedLimitDbm),
+                       "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel goes out at -9 dBm, this radio\u{2019}s lowest setting. That is above the Mexico one-channel limit of -52 dBm.")
+        let ar = LoraRegion.profile(code("AR"))!
+        XCTAssertEqual(LoraRegionText.oneChannelAboveLimit(regionName: ar.name,
+                                                           oneChannelDbm: LoraRegion.startDbm(ar, hopping: false),
+                                                           limitDbm: ar.fixedLimitDbm),
+                       "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel goes out at -9 dBm, this radio\u{2019}s lowest setting. That is above the Argentina one-channel limit of -10 dBm.")
+    }
+
     func testTextRowsAndNotices() {
         XCTAssertEqual(LoraRegionText.cellText(255), "Border area")
         XCTAssertEqual(LoraRegionText.cellText(0), "Not in the list")
@@ -384,7 +409,8 @@ final class LoraRegionTests: XCTestCase {
                    LoraRegionText.powerStart(regionName: "X", hopping: false, startDbm: 22, limitDbm: 27),
                    LoraRegionText.powerStart(regionName: "X", hopping: false, startDbm: -9, limitDbm: -52),
                    LoraRegionText.powerHopping(oneChannelDbm: -4), LoraRegionText.powerHopChange,
-                   LoraRegionText.powerFixed, LoraRegionText.powerHoppingNeedsUpdate]
+                   LoraRegionText.powerFixed, LoraRegionText.powerHoppingNeedsUpdate,
+                   LoraRegionText.oneChannelAboveLimit(regionName: "X", oneChannelDbm: -9, limitDbm: -52)]
         for s in [LoraRegion.Source.none, .saved, .phone, .fix, .override] {
             all += [LoraRegionText.sourceText(s, baseStation: true), LoraRegionText.sourceText(s, baseStation: false)]
         }

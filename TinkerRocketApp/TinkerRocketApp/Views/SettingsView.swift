@@ -2838,7 +2838,20 @@ private struct SettingsContent: View {
             if let warn = txPowerRegionWarning {
                 Text(warn).foregroundColor(.orange)
             }
+            if let warn = oneChannelWarning {
+                Text(warn).foregroundColor(.orange)
+            }
         }
+    }
+
+    /// #2025: hopping in a region whose one-channel limit is under this
+    /// radio's lowest setting (Mexico, Argentina). In place of `powerHopping`.
+    private var oneChannelWarning: String? {
+        guard linkModeHopping, let code = device.rocketConfig?.loraRegion,
+              let p = LoraRegion.profile(code), LoraRegion.oneChannelAboveLimit(p, hopping: true) else { return nil }
+        return LoraRegionText.oneChannelAboveLimit(regionName: p.name,
+                                                   oneChannelDbm: LoraRegion.startDbm(p, hopping: false),
+                                                   limitDbm: p.fixedLimitDbm)
     }
 
     /// Where the power starts, and for hopping what stays on one channel and
@@ -2851,7 +2864,7 @@ private struct SettingsContent: View {
             lines.append(LoraRegionText.powerStart(regionName: p.name, hopping: linkModeHopping,
                                                    startDbm: LoraRegion.startDbm(p, hopping: linkModeHopping),
                                                    limitDbm: limit))
-            if linkModeHopping {
+            if linkModeHopping && !LoraRegion.oneChannelAboveLimit(p, hopping: true) {
                 lines.append(LoraRegionText.powerHopping(oneChannelDbm: LoraRegion.startDbm(p, hopping: false)))
             }
         }
