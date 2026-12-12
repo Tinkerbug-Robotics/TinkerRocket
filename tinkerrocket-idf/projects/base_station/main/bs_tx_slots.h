@@ -65,6 +65,18 @@ inline constexpr uint32_t kGuardMs      = 30;    // FAST frame + this must fit a
 inline constexpr uint8_t  kWindow       = 4;     // FAST frames per estimate
 inline constexpr uint32_t kWindowAgeMs  = 4000;  // older window frames are dropped
 inline constexpr uint32_t kAwaitMaxMs   = 10000; // an adjust "in the queue" longer than this is lost
+// The largest move one adjust makes (#2013); a larger one goes in two. Both
+// ends count hop steps by rounding the time between frames to whole periods
+// (loraHopPeriodsBetween), the rocket from its loop's pass times and this base
+// station from its receive times. A move of d puts 500 + d ms between the
+// frames either side of it, and near +/-250 that is on a rounding edge (749 ms
+// is one step, 750 two), so 1 ms of loop jitter could put the two ends a step
+// apart: every frame after it on a channel the base station did not predict
+// until its search found it. At 200 ms the gap stays 50 ms or more from an
+// edge, also when the rocket takes the move a period late. Slot-to-slot moves
+// (167 ms) still go in one.
+inline constexpr int32_t  kMaxMoveMs    = 200;
+static_assert(kMaxMoveMs < (int32_t)(kPeriodMs / 2), "a move must stay off the rounding edge");
 
 // Start of slot k relative to slot 0: 0, 167, 333 ms.
 inline uint32_t slotOffsetMs(uint8_t slot)
@@ -206,6 +218,9 @@ struct RocketSlot
     // A locked rocket read off target in one window: the next window, from
     // fresh frames only, decides whether it moved.
     bool      checking        = false;
+    // The last adjust was cut to kMaxMoveMs: still off target after it is the
+    // rest of the move, not a miss.
+    bool      partial         = false;
 
     void resetWindow() { n = 0; head = 0; }
 
@@ -220,6 +235,7 @@ struct RocketSlot
         miss_streak = 0;
         holdoff = 0;
         checking = false;
+        partial = false;
     }
 
     void reset() { *this = RocketSlot{}; }
@@ -285,6 +301,7 @@ struct Decision
     bool     lock      = false;  // rocket newly on target
     bool     unlock    = false;  // a locked rocket found off target
     bool     check     = false;  // a locked rocket off target in one window: a fresh one decides
+    bool     partial   = false;  // delta cut to kMaxMoveMs: another adjust finishes the move
     uint16_t ref_seq   = 0;
     int16_t  delta_ms  = 0;
     int16_t  err_ms    = 0;
@@ -341,7 +358,9 @@ struct Controller
 
         const uint32_t tol = any_inflight ? kFlightTolMs : kTolMs;
         const bool was_checking = r.checking;
+        const bool was_partial  = r.partial;
         r.checking = false;
+        r.partial  = false;
         bool send = false;
         if (!r.adjusted)
         {
@@ -367,7 +386,7 @@ struct Controller
                 r.locked = false;
                 r.miss_streak = 0;
             }
-            else if (r.miss_streak < 255)
+            else if (!was_partial && r.miss_streak < 255)
             {
                 r.miss_streak++;   // the last adjust did not land
             }
@@ -381,9 +400,13 @@ struct Controller
 
         if (send)
         {
+            int32_t delta = wrapHalf(-err);
+            if (delta >  kMaxMoveMs) { delta =  kMaxMoveMs; r.partial = true; }
+            if (delta < -kMaxMoveMs) { delta = -kMaxMoveMs; r.partial = true; }
             d.adjust       = true;
+            d.partial      = r.partial;
             d.ref_seq      = ref_seq;
-            d.delta_ms     = (int16_t)wrapHalf(-err);
+            d.delta_ms     = (int16_t)delta;
             d.ref_start_ms = ref_start;
         }
         return d;

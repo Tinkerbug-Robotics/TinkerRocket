@@ -1209,6 +1209,50 @@ TEST(RocketLikelyHopping, RecentNonHopStateFalse) {
 // Issue #105: observed-loss attribution from the per-TX seq counter
 // ============================================================================
 
+// #2008: the gap read against the time between the two frames (500 ms period).
+TEST(LoraClassifySeqGap, FirstContactAndDuplicatesAreNotGaps) {
+    EXPECT_FALSE(loraClassifySeqGap(-1, 0, 500, 500).valid);
+    EXPECT_FALSE(loraClassifySeqGap(7, 7, 500, 500).valid);
+    EXPECT_FALSE(loraClassifySeqGap(7, 8, 500, 0).valid);   // no period: nothing to read against
+}
+
+TEST(LoraClassifySeqGap, ShortGapsAreLoss) {
+    LoraSeqGap g = loraClassifySeqGap(10, 11, 500, 500);
+    EXPECT_TRUE(g.valid); EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 0u); EXPECT_EQ(g.outage, 0u);
+    g = loraClassifySeqGap(10, 13, 1500, 500);
+    EXPECT_EQ(g.lost, 2u); EXPECT_EQ(g.outage, 0u); EXPECT_FALSE(g.restart);
+    // Early frames (an adjust's half period, a random phase) still fit the slack.
+    g = loraClassifySeqGap(10, 11, 110, 500);
+    EXPECT_FALSE(g.restart);
+    g = loraClassifySeqGap(10, 13, 1250, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 2u);
+    // Across the 16-bit wrap.
+    g = loraClassifySeqGap(65534, 1, 1500, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 2u);
+}
+
+TEST(LoraClassifySeqGap, LongGapsAreAnOutageAtAnyLength) {
+    // 10 s and up: an outage, kept apart from the loss.
+    LoraSeqGap g = loraClassifySeqGap(100, 120, 10000, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 0u); EXPECT_EQ(g.outage, 19u);
+    // 12 minutes: 1,440 frames, past the old 1,000-frame cap, still counted.
+    g = loraClassifySeqGap(100, 100 + 1440, 720000, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.outage, 1439u);
+}
+
+TEST(LoraClassifySeqGap, ARestartCountsNothing) {
+    // The seq restarts at 0: backwards...
+    LoraSeqGap g = loraClassifySeqGap(5000, 0, 8000, 500);
+    EXPECT_TRUE(g.valid); EXPECT_TRUE(g.restart); EXPECT_EQ(g.lost + g.outage, 0u);
+    // ...or forward across the wrap, further than 8 s of frames: the old rule
+    // counted this one as 335 lost frames.
+    g = loraClassifySeqGap(65200, 0, 8000, 500);
+    EXPECT_TRUE(g.restart); EXPECT_EQ(g.lost + g.outage, 0u);
+    // A silence past what 16 bits can tell (9.1 h at 2 Hz) counts nothing.
+    g = loraClassifySeqGap(100, 200, 65536u * 500u, 500);
+    EXPECT_TRUE(g.restart);
+}
+
 TEST(LoraComputeObservedLoss, FirstContactReturnsUnknown) {
     // No prior packet → BS can't compute loss; -1 means "unknown".
     EXPECT_EQ(loraComputeObservedLoss(/*prev_seq=*/-1, /*curr=*/0),    -1);
@@ -3038,6 +3082,82 @@ TEST(LoraHopChangeAllowed, PrelaunchStillAllowsAnEnable) {
     locked = computeFreqLockForFlight(locked, PRELAUNCH);
     ASSERT_FALSE(locked);
     EXPECT_TRUE(loraHopChangeAllowed(false, locked));
+}
+
+// ── #2014: a channel list the rocket already holds costs no NVS write ──
+
+namespace {
+void maskOff(uint8_t* m, std::initializer_list<uint8_t> idx)
+{
+    for (uint8_t i : idx) loraSkipMaskSet(m, i);
+}
+}  // namespace
+
+TEST(LoraChannelSetVerdict, TheSameListAgainIsUnchanged) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    maskOff(cur, {3, 17, 40});
+    maskOff(now, {3, 17, 40});
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Unchanged);
+}
+
+TEST(LoraChannelSetVerdict, ADifferentListIsTaken) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    maskOff(cur, {3, 17});
+    maskOff(now, {3, 18});
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+    // No list held yet (n 0): every list is new, even "all on".
+    uint8_t none[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t all[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    EXPECT_EQ(loraChannelSetVerdict(none, 0, 0.0f, all, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+    // Same bits, other bandwidth: another table, so taken.
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 125.0f, cur, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+}
+
+TEST(LoraChannelSetVerdict, BitsPastTheTableDoNotCount) {
+    // A byte's spare high bits after channel n-1 are not channels.
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    now[(69 >> 3)] |= (uint8_t)(1u << 7);   // bit 71: past channel 68
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Unchanged);
+}
+
+TEST(LoraChannelSetVerdict, TooFewChannelsLeftIsRefused) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    for (uint8_t i = 0; i < 20; i++) loraSkipMaskSet(now, i);   // 49 of 69 on
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::TooFewChannels);
+    // One back on: exactly the minimum, taken.
+    uint8_t ok[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    for (uint8_t i = 0; i < 19; i++) loraSkipMaskSet(ok, i);    // 50 of 69 on
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, ok, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+}
+
+// ── #2016: the base station sends no link-mode change while one is in flight ──
+
+TEST(LoraHopModeSendAllowed, NeitherChangeGoesOutWhileARocketIsInFlight) {
+    // cmd 17 is a broadcast: a disable for a rocket on the pad reached an
+    // airborne one too, which takes a disable in any state.
+    EXPECT_FALSE(loraHopModeSendAllowed(/*any_rocket_locked_for_flight=*/true));
+    EXPECT_TRUE(loraHopModeSendAllowed(/*any_rocket_locked_for_flight=*/false));
+}
+
+TEST(LoraHopModeSendAllowed, TheBaseIsNeverLooserThanTheRocket) {
+    // Whatever the base station sends, the rocket takes: nothing goes out that
+    // an airborne rocket would refuse, so the two ends cannot disagree.
+    for (int wd = 0; wd < 2; ++wd)
+        for (int lk = 0; lk < 2; ++lk)
+            if (loraHopModeSendAllowed(lk != 0))
+                EXPECT_TRUE(loraHopChangeAllowed(wd != 0, lk != 0))
+                    << "want_disabled=" << wd << " locked=" << lk;
 }
 
 // ── #1147 item 4: a name beacon must never look like a telemetry frame ──

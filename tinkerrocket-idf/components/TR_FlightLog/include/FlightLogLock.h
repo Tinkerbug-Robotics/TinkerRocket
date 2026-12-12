@@ -41,10 +41,18 @@ public:
     FlightLogMutex() : handle_(xSemaphoreCreateMutex()) {}
     ~FlightLogMutex() { if (handle_) vSemaphoreDelete(handle_); }
     void lock()   { if (handle_) xSemaphoreTake(handle_, portMAX_DELAY); }
+    // Without waiting: false when another task holds it (#2010).
+    bool tryLock() { return handle_ == nullptr || xSemaphoreTake(handle_, 0) == pdTRUE; }
     void unlock() { if (handle_) xSemaphoreGive(handle_); }
 #else
     FlightLogMutex() = default;
     void lock()   { m_.lock(); owner_.store(std::this_thread::get_id()); }
+    bool tryLock()
+    {
+        if (!m_.try_lock()) return false;
+        owner_.store(std::this_thread::get_id());
+        return true;
+    }
     void unlock() { owner_.store(std::thread::id()); m_.unlock(); }
     // Host tests only (TR_FlightLog::lockHeldByThisThreadForTest).
     bool heldByThisThread() const { return owner_.load() == std::this_thread::get_id(); }

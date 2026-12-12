@@ -21,10 +21,11 @@
 //     not come, searched by period. After a base station restart it parks on
 //     one hop channel, which every hopping rocket visits once per cycle of the
 //     order (parkMs: two cycles, and the session channel one period in four).
-//   * A hopping rocket that misses two frames in a row is looked for in its
-//     own windows on the session channel (a rendezvous visit) and a position
-//     or two either way in the order (an order that differs from the base
-//     station's), every other window (windowTry), for kTryWindowMs.
+//   * A hopping rocket that misses three frames in a row is looked for in its
+//     own windows on the session channel (it stopped hopping, or a rendezvous
+//     visit) and a position or two either way in the order (an order that
+//     differs from the base station's), every other window (windowTry), for
+//     kTryWindowMs.
 //   * A rocket silent for kStaleMs is searched between windows, and for a
 //     while in search turns that take one period in four from everyone
 //     (lost); one silent for kTryWindowMs (kStaleMs on the session channel)
@@ -465,25 +466,32 @@ struct Window
     uint8_t  ch       = kHome;
 };
 
-// A hopping rocket that missed two frames in a row at its known time may have
-// left the base station's idea of its schedule while keeping its timing: a
-// rendezvous visit puts its frames on the session channel, and an order that
-// differs from the base station's (a stale channel mask, hop bench 2026-12-11)
-// puts them a position or two away after a missed frame, since only a heard
-// frame names the next channel. Its windows from the third on try these in
-// turn (windowTry: the session channel, then one and two positions either
-// way, then its own order again), all in its own time, which costs no other
-// rocket a frame. Misses the anchor makes likely do not count (try_after):
-// after a start-of-hopping frame the next ones may be on the session channel
-// too, and after an off-schedule frame the next two are looked for there.
+// A hopping rocket that missed three frames in a row at its known time may
+// have left the base station's idea of its schedule while keeping its timing:
+// one that stops hopping (it landed) or comes back from a rendezvous visit
+// sends on the session channel, and an order that differs from the base
+// station's (a stale channel mask, hop bench 2026-12-11) puts its frames a
+// position or two away after a missed frame, since only a heard frame names
+// the next channel. Its windows from the fourth on try these in turn
+// (windowTry: the session channel, then one and two positions either way,
+// then its own order again), all in its own time, which costs no other rocket
+// a frame. Misses the anchor makes likely do not count (try_after): after a
+// start-of-hopping frame the next ones may be on the session channel too, and
+// after an off-schedule frame the next two are looked for there.
+//
+// A try costs the frame when the rocket is still on its schedule, so the
+// tries wait for a third miss (#2002): from the third window they turned every
+// two-frame loss (a burst on the air, a base station stall) into a
+// three-frame loss.
 inline constexpr int32_t kTryHome = INT32_MIN;
+inline constexpr uint32_t kFirstTryWindow = 4;
 inline int32_t windowTry(uint32_t k)
 {
     // Every other window stays on its own order: frames lost on the air are
     // still the likeliest reason for a miss.
     static constexpr int8_t kTry[] = {0, 1, -1, 2, -2};   // [0]: the session channel
-    if (k < 3 || ((k - 3u) & 1u)) return 0;
-    const uint32_t i = ((k - 3u) / 2u) % (uint32_t)(sizeof(kTry) / sizeof(kTry[0]));
+    if (k < kFirstTryWindow || ((k - kFirstTryWindow) & 1u)) return 0;
+    const uint32_t i = ((k - kFirstTryWindow) / 2u) % (uint32_t)(sizeof(kTry) / sizeof(kTry[0]));
     return (i == 0) ? kTryHome : kTry[i];
 }
 
@@ -610,7 +618,7 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
         }
         // A turn does not take the window of a rocket that missed its last
         // frame: a second miss in a row would leave a rocket whose order
-        // differs a step off (hop bench 2026-12-11), and from the third the
+        // differs a step off (hop bench 2026-12-11), and from the fourth the
         // window is a search too (windowTry), the likeliest place to find it.
         bool miss_open = false;
         for (size_t i = 0; i < n && !miss_open && home_ref >= 0; i++)

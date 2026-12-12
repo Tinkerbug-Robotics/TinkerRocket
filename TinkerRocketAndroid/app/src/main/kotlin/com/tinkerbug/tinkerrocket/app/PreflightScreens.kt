@@ -575,6 +575,8 @@ private fun preflightContext(
     val syncState = syncer?.syncState?.collectAsState()?.value
         ?: ActiveRocketSyncer.SyncState.Idle
     val features = rememberFeatures(session)
+    val rocketConfig by session.rocketConfig.collectAsState()
+    val direct = !session.isBaseStation
     return PreflightAutoContext(
         isConnected = connected,
         hasTelemetry = hasTelemetry,
@@ -589,6 +591,8 @@ private fun preflightContext(
             com.tinkerbug.tinkerrocket.session.GuidanceStateCheck.NotApplicable
         },
         cameraAvailable = features.camera,
+        rocketConfigRead = direct && rocketConfig != null,
+        loraRegion = if (direct) rocketConfig?.loraRegion else null,
     )
 }
 

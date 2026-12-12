@@ -229,6 +229,26 @@ static inline bool loraRegionChannelAllowed(const LoraRegionProfile* p, float fr
     return true;
 }
 
+// Is a channel centred at freq_mhz, bw_khz wide, inside one of the region's
+// hop bands?  The hop table builds its channels there (loraChannelMHz), so a
+// base station following hopping rockets checks the channel it is about to
+// send on against this as well as loraRegionChannelAllowed: after a region
+// change it may still sit on the old region's table (#2027).
+static inline bool loraRegionHopChannelInside(const LoraRegionProfile* p, float freq_mhz, float bw_khz)
+{
+    if (p == nullptr) return false;
+    if (!(bw_khz > 0.0f) || !(freq_mhz > 0.0f)) return false;
+    const double f    = (double)freq_mhz;
+    const double half = (double)bw_khz / 2000.0;
+    for (uint8_t i = 0; i < p->n_hop_bands && i < 2; i++)
+    {
+        const double lo = (double)p->hop_bands[i].lo_mhz + half;
+        const double hi = (double)p->hop_bands[i].hi_mhz - half;
+        if (f >= lo - LORA_REGION_EDGE_SLACK_MHZ && f <= hi + LORA_REGION_EDGE_SLACK_MHZ) return true;
+    }
+    return false;
+}
+
 // The longest single send a region allows (Japan 200 ms; Korea 4 s), against
 // a send's time on air. No region: nothing is allowed.
 static inline bool loraRegionSendTimeOk(const LoraRegionProfile* p, uint32_t toa_ms)
@@ -293,6 +313,15 @@ struct LoraRegionLatch
     uint8_t  cand        = LORA_REGION_NONE;
     uint8_t  cand_count  = 0;
     uint32_t cand_first_ms = 0;
+    // #2020: the rocket has been in flight this power-on. The fix and the
+    // phone no longer change the region: one that latched after landing (a
+    // run that started before launch, or the first one) could set "no region"
+    // at sea or in a country outside the table and turn the transmitter off
+    // just when the rocket has to be found.
+    bool     flown       = false;
+    // #2019: a fix that would have moved an armed rocket to another region
+    // was held (for the caller's log; cleared when the hold ends).
+    bool     armed_hold  = false;
 };
 
 // Boot: start from the saved region and any override. An unknown code (a
@@ -345,11 +374,20 @@ static inline bool loraRegionFixIsGood(uint8_t fix_mode, uint8_t num_sats, float
 // booted with (or stays silent with none). A confirmed fix outside the table
 // (sea, or a country not in it) latches "no region": the transmitter stays off
 // until the user picks a profile.
-static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint32_t now_ms, bool in_flight)
+//
+// #2019: armed (PRELAUNCH), the fix may give a rocket with no region its first
+// one, but never move it from one region to another (or to none): that move
+// restarts the link on a new rendezvous channel, possibly on a new table, and
+// the base station can take 30 s to find the rocket again. The run is kept,
+// so the fix latches once the rocket is back on the ground (READY).
+// #2020: nothing latches once the rocket has flown this power-on
+// (loraRegionLatchMarkFlown).
+static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint32_t now_ms, bool in_flight,
+                                        bool armed = false)
 {
     l.last_lookup = region;
     l.have_lookup = true;
-    if (l.fix_latched || in_flight) return false;
+    if (l.fix_latched || in_flight || l.flown) return false;
     if (region == LORA_REGION_BORDER)
     {
         l.cand_count = 0;
@@ -367,6 +405,13 @@ static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint
     if (l.cand_count >= LORA_REGION_FIXES_NEEDED &&
         (uint32_t)(now_ms - l.cand_first_ms) >= LORA_REGION_FIX_SPAN_MS)
     {
+        const uint8_t before = loraRegionEffective(l);
+        if (armed && before != LORA_REGION_NONE && region != before)
+        {
+            l.armed_hold = true;
+            return false;
+        }
+        l.armed_hold  = false;
         l.fix_latched = true;
         l.fix_region  = region;
         return true;
@@ -374,12 +419,24 @@ static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint
     return false;
 }
 
-// The app sent the phone's region (0 clears it). Ignored once the rocket's own
-// fix has decided, and in flight.
-static inline void loraRegionLatchSetPhone(LoraRegionLatch& l, uint8_t region, bool in_flight)
+// #2020: the rocket is in flight. From now until power-off neither the fix
+// nor the phone changes the region; the user's pick still does on the ground.
+static inline void loraRegionLatchMarkFlown(LoraRegionLatch& l)
 {
-    if (in_flight) return;
+    l.flown = true;
+}
+
+// The app sent the phone's region (0 clears it). Ignored once the rocket's own
+// fix has decided, in flight and once flown (#2020). Armed, it may give a
+// rocket with no region its first one but not move it to another (#2019).
+static inline void loraRegionLatchSetPhone(LoraRegionLatch& l, uint8_t region, bool in_flight,
+                                           bool armed = false)
+{
+    if (in_flight || l.flown) return;
+    const uint8_t before = loraRegionEffective(l);
+    const uint8_t keep   = l.phone;
     l.phone = loraRegionKnown(region) ? region : LORA_REGION_NONE;
+    if (armed && before != LORA_REGION_NONE && loraRegionEffective(l) != before) l.phone = keep;
 }
 
 // The user's override (0 = Automatic). Refused in flight. Returns whether it
@@ -512,6 +569,35 @@ static inline bool loraTelemetryAirtimeAllow(LoraAirtimeMeter& m, uint32_t now_m
     }
     if (min_gap_ms) *min_gap_ms = gap;
     return ok;
+}
+
+// The base station's heartbeat (#2033).  With no hourly limit: two attempts
+// every 10 s.  Under a limit the heartbeats may use half of the hour's budget
+// and the rest stays for the user's commands: one attempt, spaced to fit that
+// half (Israel at BW125: a 70 ms heartbeat every 14 s), and a heartbeat goes
+// only while half the budget is still free (loraHeartbeatReserveMs), so one
+// never waits on the meter in front of a command.  Never further apart than
+// LORA_HEARTBEAT_MAX_INTERVAL_MS: past the rocket's 15 s quiet trigger it
+// would leave its session for the rendezvous (RENDEZVOUS_TRIGGER_QUIET_MS).
+static constexpr uint32_t LORA_HEARTBEAT_INTERVAL_MS     = 10000;
+static constexpr uint32_t LORA_HEARTBEAT_MAX_INTERVAL_MS = 14000;
+static inline uint8_t loraHeartbeatAttempts(uint32_t budget_ms)
+{
+    return budget_ms == 0 ? 2u : 1u;
+}
+static inline uint32_t loraHeartbeatReserveMs(uint32_t budget_ms)
+{
+    return budget_ms / 2u;
+}
+static inline uint32_t loraHeartbeatIntervalMs(uint32_t budget_ms, uint32_t toa_ms)
+{
+    if (budget_ms == 0) return LORA_HEARTBEAT_INTERVAL_MS;
+    const uint32_t share = budget_ms - loraHeartbeatReserveMs(budget_ms);
+    if (share == 0) return LORA_HEARTBEAT_MAX_INTERVAL_MS;
+    const uint64_t want = (uint64_t)loraHeartbeatAttempts(budget_ms) * toa_ms * 3600000ull / share;
+    if (want <= LORA_HEARTBEAT_INTERVAL_MS) return LORA_HEARTBEAT_INTERVAL_MS;
+    if (want >= LORA_HEARTBEAT_MAX_INTERVAL_MS) return LORA_HEARTBEAT_MAX_INTERVAL_MS;
+    return (uint32_t)want;
 }
 
 // A rocket's telemetry on the pad, in a region with an hourly airtime limit:

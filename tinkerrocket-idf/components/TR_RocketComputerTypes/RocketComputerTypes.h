@@ -167,12 +167,25 @@ static inline bool loraTxMuteChangeAllowed(bool want_disabled, uint8_t s)
 //
 // The base station sends cmd 17 as a broadcast (target_rid 0xFF), so without
 // this an operator configuring one rocket on the pad retunes every airborne
-// rocket on the network.  Shared by the OC uplink handler, the BS BLE handler
-// and the host tests so the three cannot drift.
+// rocket on the network.  The OC uplink handler applies this; the BS BLE
+// handler applies the stricter loraHopModeSendAllowed below (#2016).
 static inline bool loraHopChangeAllowed(bool want_disabled,
                                         bool freq_locked_for_flight)
 {
     return want_disabled || !freq_locked_for_flight;
+}
+
+// What the base station may SEND (#2016). The rocket's rule above still takes
+// a disable in flight, so cmd 17, a broadcast, turning hopping off for a
+// rocket on the pad also took every airborne rocket on the network off its
+// schedule, onto lora_freq_mhz at its Fixed Channel power. So the base
+// station refuses a change either way while any rocket it hears is locked for
+// flight, and the command never goes out. The rocket keeps taking a disable:
+// a base station that sent one has stopped following the schedule, and a
+// rocket that refused it would hop where nobody listens.
+static inline bool loraHopModeSendAllowed(bool any_rocket_locked_for_flight)
+{
+    return !any_rocket_locked_for_flight;
 }
 
 // ============================================================================
@@ -702,6 +715,53 @@ static inline int32_t loraComputeObservedLoss(int32_t  prev_seq_signed,
     return (int32_t)(delta - 1);
 }
 
+// #2008: a gap in a rocket's seq, read against the time between the two
+// frames that bound it. loraComputeObservedLoss counted a gap of more than
+// 1,000 frames as nothing, so an outage never showed, and a restart close to
+// the 16-bit wrap as up to 1,000 lost frames.
+//
+//   restart: the seq moved further than the rocket can count in the time (it
+//            sends a frame every min_period_ms at most, and restarts its seq at
+//            0 on a reboot), or the time is past what 16 bits can tell. Counts
+//            nothing.
+//   outage : the frames missed in a gap of outage_ms or longer, kept apart
+//            from the loss, so a long silence shows without swamping the
+//            loss rate while in contact.
+//   lost   : the frames missed in a shorter gap.
+// valid is false on first contact and for a duplicate seq.
+static constexpr uint32_t LORA_SEQ_GAP_SLACK_FRAMES = 2;   // a random phase, an adjust's half period
+static constexpr uint32_t LORA_SEQ_GAP_OUTAGE_MS    = 10000;
+
+struct LoraSeqGap
+{
+    bool     valid   = false;
+    bool     restart = false;
+    uint32_t lost    = 0;
+    uint32_t outage  = 0;
+};
+
+static inline LoraSeqGap loraClassifySeqGap(int32_t  prev_seq_signed,
+                                            uint16_t curr_seq,
+                                            uint32_t elapsed_ms,
+                                            uint32_t min_period_ms,
+                                            uint32_t outage_ms = LORA_SEQ_GAP_OUTAGE_MS)
+{
+    LoraSeqGap g;
+    if (prev_seq_signed < 0 || min_period_ms == 0) return g;            // first contact
+    const uint32_t delta = (uint32_t)(uint16_t)(curr_seq - (uint16_t)prev_seq_signed);
+    if (delta == 0) return g;                                           // duplicate / replay
+    g.valid = true;
+    const uint64_t most = (uint64_t)elapsed_ms / min_period_ms + LORA_SEQ_GAP_SLACK_FRAMES;
+    if (most > 0xFFFFu || delta > most)
+    {
+        g.restart = true;
+        return g;
+    }
+    if (elapsed_ms >= outage_ms) g.outage = delta - 1;
+    else                         g.lost   = delta - 1;
+    return g;
+}
+
 // "Is the rocket presumed to be hopping right now, from the BS's
 // perspective?" — used to decide whether a BLE cmd 60 should take the
 // direct-scan or coordinated-pause path (#90).
@@ -759,6 +819,36 @@ static inline bool loraSkipMaskTest(const uint8_t* mask, uint8_t idx)
 static inline void loraSkipMaskSet(uint8_t* mask, uint8_t idx)
 {
     mask[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+}
+
+// #2014: what the rocket does with a cmd-15 channel list. The base station
+// sends each list several times (its uplink retries, and again for each
+// rocket it reaches), and the rocket used to rewrite three NVS keys for every
+// copy on the loop that sends its frames.
+//   Unchanged       the list it already holds: nothing to do, no NVS write.
+//   TooFewChannels  fewer channels left on than the region's minimum for
+//                   hopping (loraFhssMinChannels): keep the list it has.
+//   Apply           take it.
+// Pure: the caller passes the minimum, so the host tests need no region.
+enum class LoraChannelSetVerdict : uint8_t { Apply, Unchanged, TooFewChannels };
+
+static inline LoraChannelSetVerdict loraChannelSetVerdict(
+    const uint8_t* cur_mask, uint8_t cur_n, float cur_bw_khz,
+    const uint8_t* new_mask, uint8_t new_n, float new_bw_khz,
+    uint8_t min_active)
+{
+    uint8_t active = 0;
+    for (uint8_t i = 0; i < new_n; i++)
+        if (!loraSkipMaskTest(new_mask, i)) active++;
+    if (active < min_active) return LoraChannelSetVerdict::TooFewChannels;
+    if (cur_n == new_n && cur_bw_khz == new_bw_khz)
+    {
+        bool same = true;
+        for (uint8_t i = 0; i < new_n && same; i++)
+            same = (loraSkipMaskTest(cur_mask, i) == loraSkipMaskTest(new_mask, i));
+        if (same) return LoraChannelSetVerdict::Unchanged;
+    }
+    return LoraChannelSetVerdict::Apply;
 }
 
 // #150: index of the hop-grid channel whose center coincides with
@@ -865,10 +955,14 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 
 // FCC 15.247 FHSS dwell rule: accumulated transmit airtime on any single
 // frequency must stay under 0.4 s within any 10 s window (channel BW
-// >= 250 kHz; 20 s window below 250 kHz).  For our schedule the bound is
-// the per-VISIT airtime — the frames on one channel in one visit — since
-// the full-cycle revisit interval (n_active x dwell / TX rate) is far
-// longer than the window (the FullCycleRevisitBound gtest pins that).
+// >= 250 kHz; 20 s window below 250 kHz).  Argentina's rule is the same
+// (ENACOM-Q2-63.03 5.4.5); the table gives no window for Brazil, Taiwan or
+// Hong Kong, so the same one is assumed there.  The airtime that counts is
+// the frames of one visit times the visits one window can hold: a single
+// visit in the US table, where the full cycle (n_active x dwell / TX rate)
+// outlasts the window, but two in Taiwan and Hong Kong at BW250 (13
+// channels, 10 at the floor: a 5 s cycle).  loraHopDwellForLink counts
+// them (#2023).
 //
 // The budget is 390 ms, not 400: headroom for formula-vs-measured drift,
 // while still admitting the long-range SF10/BW250 rung whose single
@@ -878,6 +972,26 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 // conscious decision.
 static constexpr uint32_t LORA_HOP_DWELL_BUDGET_MS = 390;
 static constexpr uint16_t LORA_TELEM_PREAMBLE_SYMS = 12;  // = LORA_PREAMBLE_LEN in both config.h
+
+// The rocket's transmit period while hopping: one hop position per frame at
+// out_computer config.h LORA_TX_RATE_HZ (2 Hz; a static_assert there).
+static constexpr uint32_t LORA_HOP_TX_PERIOD_MS = 500;
+
+// The window the per-channel airtime is counted over (see above).
+static inline uint32_t loraFhssWindowMs(float bw_khz)
+{
+    return (bw_khz >= 250.0f) ? 10000u : 20000u;
+}
+
+// #2023: the most visits one channel gets inside one window. The rocket walks
+// its order once per n_active x dwell frames, so a channel comes round every
+// cycle; a window of W holds ceil(W / cycle) of them.
+static inline uint32_t loraHopVisitsPerWindow(uint8_t n_active, uint8_t dwell, float bw_khz)
+{
+    const uint32_t cycle_ms = (uint32_t)n_active * dwell * LORA_HOP_TX_PERIOD_MS;
+    if (cycle_ms == 0) return UINT32_MAX;
+    return 1u + (loraFhssWindowMs(bw_khz) - 1u) / cycle_ms;
+}
 
 // Frames per channel visit.  Several-rocket hopping (decided 2026-12-10,
 // LoraHopSchedule.h): dwell 1 for every hopping rocket, alone or with
@@ -919,8 +1033,19 @@ static inline uint8_t loraHopDwellForLink(uint8_t sf, float bw_khz,
     // requires at this bandwidth (Taiwan and Hong Kong at BW500: 7 < 10), does
     // not offer hopping: dwell 0 greys the option in the apps ("lhdw").
     const uint8_t n = loraChannelCount(bw_khz);
-    if (n == 0 || n < loraFhssMinChannels(bw_khz)) return 0;
-    return loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
+    const uint8_t floor_n = loraFhssMinChannels(bw_khz);
+    if (n == 0 || n < floor_n) return 0;
+    const uint8_t d = loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
+    if (d == 0) return 0;
+    // #2023: every visit one window can hold, at the fewest channels the skip
+    // mask may leave (the floor), stays inside the budget. Taiwan and Hong
+    // Kong at BW250 hold two (5 s cycle at 10 channels): SF8 and SF9 hop,
+    // SF10 does not. Brazil at BW125 (35 at the floor, 17.5 s against 20 s)
+    // holds two: SF6 and SF7 hop there.
+    const uint32_t toa = loraTimeOnAirMs(frame_len, sf, bw_khz, cr, LORA_TELEM_PREAMBLE_SYMS);
+    const uint32_t visits = loraHopVisitsPerWindow(floor_n, d, bw_khz);
+    if (visits > LORA_HOP_DWELL_BUDGET_MS || visits * d * toa > LORA_HOP_DWELL_BUDGET_MS) return 0;
+    return d;
 }
 
 // The hop schedule itself (the channel order per network and the rocket's
@@ -978,9 +1103,9 @@ static inline int8_t loraI8MedianInPlace(int8_t* arr, size_t n)
 // Pick the single quietest channel from a (freq, rssi) scan grid, snapped
 // to the channel-table grid for the operating BW.  Used by the BS
 // auto-acquire flow (#136) when we want one fixed frequency for the whole
-// flight rather than a hop table.  Hopping logic is still present in the
-// codebase but the default user build keeps `lora_hop_disabled = true`, so
-// the BS picks one channel at boot and both ends stay on it.
+// flight rather than a hop table: in Fixed Channel mode, or in a region (or
+// at a bandwidth) where hopping is unavailable.  Hopping is the default since
+// 2026-12-10 wherever the region hops (LORA_HOP_DEFAULT_VERSION).
 //
 // Returns the chosen frequency in MHz.  Falls back to
 // LORA_FACTORY_RENDEZVOUS_MHZ if the scan is empty or the BW yields zero
@@ -3265,9 +3390,12 @@ static_assert(sizeof(i24le_t) == 3, "i24le_t must be 3 bytes");
 static constexpr uint8_t LORA_NVS_SCHEMA_VERSION = 4;
 
 // Link-mode default (user decision 2026-12-10): hopping wherever the region
-// hops (US, Canada, Mexico, Brazil, Argentina, Taiwan, Hong Kong).  A region
-// without hop bands stays on a fixed channel, because loraHopDwellForLink
-// returns 0 there.  NVS "hopdis" now defaults to 0 on the rocket and the base
+// hops at the bandwidth in use (US, Canada, Mexico, Brazil, Taiwan and Hong
+// Kong at the default BW250; Argentina only at BW125, since its band holds 35
+// channels at BW250 against its floor of 50).  A region without hop bands, or
+// a bandwidth with too few channels, stays on a fixed channel, because
+// loraHopDwellForLink returns 0 there; the apps then say which bandwidth hops
+// (#2021).  NVS "hopdis" now defaults to 0 on the rocket and the base
 // station.  A board stored on Fixed Channel (1: the old default, or picked
 // before this build; the two look the same in NVS) moves to hopping once, on
 // the first boot of a build whose LORA_HOP_DEFAULT_VERSION is above its

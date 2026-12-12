@@ -262,7 +262,25 @@ static SensorHealthState ocStorageHealth()
     // flights it will evict (planned, nothing deleted), or what the active
     // flight has. The raw count read BAD on a full card in READY although the
     // arm would make room, and said nothing of the room a flight gets unbroken.
-    const tr_flightlog::TR_FlightLog::FlightRoom room = flightlog.flightRoom();
+    //
+    // #2010: never wait for the flight-log lock here. This runs on the loop
+    // that sends the LoRa frames, inside the frame's build, and the flush task
+    // holds the lock through the arm's pre-create (an 80-block erase: 405 ms on
+    // the V9, which sent the first start-of-hopping frame that late) and each
+    // in-flight extension. A busy lock keeps the last reading; only the first,
+    // at boot, waits.
+    static tr_flightlog::TR_FlightLog::FlightRoom room = {};
+    static bool have_room = false;
+    if (!have_room)
+    {
+        room = flightlog.flightRoom();
+        have_room = true;
+    }
+    else
+    {
+        tr_flightlog::TR_FlightLog::FlightRoom now_room;
+        if (flightlog.tryFlightRoom(now_room)) room = now_room;
+    }
     in.region_free_blocks    = room.region_free_blocks;
     in.flight_room_blocks    = room.room_blocks;
     in.room_target_blocks    = flightlog.config().auto_evict_target_room_blocks;
@@ -1744,8 +1762,8 @@ static bool    lora_tx_disabled   = false;
 // flight. Until that fix the rocket uses the user's override (cmd 85), else
 // the phone's region (BLE cmd 86), else the region it used last (NVS
 // "lregion"). With none of those it makes NO transmission; the receiver stays
-// up, on LORA_NO_REGION_RX_MHZ, so the base station and the app can still
-// reach it. The region picks the rendezvous preset, the hop table, the
+// up, on LORA_NO_REGION_RX_MHZ, but only the app over BLE reaches it (cmd 85
+// or 86 gives it a region): a base station never transmits there. The region picks the rendezvous preset, the hop table, the
 // default power (the region's limit) and the hourly airtime meter.
 static LoraRegionLatch  lora_region_latch;
 static bool             lora_region_booted      = false;   // NVS read once per power-on
@@ -1754,7 +1772,7 @@ static LoraAirtimeMeter lora_airtime;                      // airtime per hour, 
 static uint32_t         lora_airtime_last_tx_ms = 0;
 static bool             lora_airtime_any_tx     = false;
 static uint32_t         lora_region_held_log_ms = 0;       // rate-limits the "transmit held" log
-static bool             lora_pad_full_rate      = false;   // the user's pad rate override (cmd 87), NVS "padfull"
+static bool             lora_pad_full_rate      = false;   // the user's pad rate override (cmd 87); RAM only (#2032)
 
 // May a transmission of toa_ms go now? No region: never. A region with an
 // hourly airtime limit: the meter decides (loraTelemetryAirtimeAllow). In
@@ -1764,7 +1782,7 @@ static bool             lora_pad_full_rate      = false;   // the user's pad rat
 // 10 s (LORA_LANDED_MAX_GAP_MS), even with the hour spent.
 static bool lora_region_lbt_missing = false;   // the region needs listen before talk; this radio path has none
 
-static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
+static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms, bool beacon = false)
 {
     const LoraRegionProfile* rp = loraActiveRegion();
     if (rp == nullptr) return false;
@@ -1772,7 +1790,11 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
     if (!loraRegionSendTimeOk(rp, toa_ms)) return false;
     if (lora_airtime.budget_ms == 0) return true;
     const bool in_flight = (latest_rocket_state == INFLIGHT);
-    const bool landed    = (latest_rocket_state == LANDED);
+    // #2029: the landed floor (a frame every 10 s, even with the hour spent)
+    // is for telemetry, which says where the rocket is. A name beacon that
+    // took it pushed the next position 20 s or more out; it goes only under
+    // the pad rule.
+    const bool landed    = (latest_rocket_state == LANDED) && !beacon;
     // Average airtime per second of the telemetry pattern at this modulation:
     // five FAST frames to one SLOW, LORA_TX_RATE_HZ of them a second.
     const uint32_t fast = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz,
@@ -1860,6 +1882,9 @@ static uint32_t         hop_pause_until_ms          = 0;  // wall-clock deadline
 static uint8_t skip_mask_[LORA_SKIP_MASK_MAX_BYTES] = {0};
 static uint8_t skip_mask_n_        = 0;        // 0 = no mask (all active)
 static float   channel_set_bw_khz_ = 0.0f;     // BW the mask was built for
+// #2014: a list taken in flight is saved to NVS after the flight
+// (serviceChannelSetSave), not on the loop that is sending its frames.
+static bool    chset_save_owed_    = false;
 
 // Tracks whether the radio is currently in RX mode.  Forward-declared
 // here so updateHopFromState() (just below) can reset it cleanly when
@@ -8195,18 +8220,6 @@ static void serviceLoRa()
     {
         return;
     }
-    // Hopping on a grid: a pass far behind its grid point (a loop stall)
-    // skips the point rather than send a frame off the grid the base station
-    // listens on (lora_slot_follow::lateSkip).  The frame keeps its seq, and
-    // the hop position counts periods, so the next one lands where the base
-    // station expects it.
-    if (hop_active_ && lora_slot_follow::lateSkip(lora_slot, now_ms, period_ms))
-    {
-        ESP_LOGW("LORA", "[SLOT] pass %ld ms after its grid point: skipped it (hopping)",
-                 (long)(int32_t)(now_ms - lora_slot.next_due_ms));
-        lora_slot_follow::advanceGrid(lora_slot, now_ms, period_ms);
-        return;
-    }
 
     // #850: five FAST frames then one SLOW, so the slow set rides every 6th
     // transmission (3.0 s at LORA_TX_RATE_HZ = 2). Keyed off the SAME seq that
@@ -8215,14 +8228,28 @@ static void serviceLoRa()
     uint8_t payload[SIZE_OF_LORA_BUDGET] = {0};
     size_t  payload_len = 0;
     const uint8_t frame_type = loraFrameTypeForSlot(lora_tx_seq);
+    const uint32_t frame_toa_ms = loraTimeOnAirMs(
+        frame_type == LORA_FRAME_SLOW ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_FAST,
+        lora_sf, lora_bw_khz, lora_cr, config::LORA_PREAMBLE_LEN);
+
+    // Hopping on a grid: a pass too far behind its grid point (a loop stall)
+    // skips the point rather than send a frame the base station cannot take
+    // without losing the next rocket's (lora_slot_follow::lateSkip, sized from
+    // this frame's airtime, #2012).  The frame keeps its seq, and the hop
+    // position counts periods, so the next one lands where the base station
+    // expects it.
+    if (hop_active_ && lora_slot_follow::lateSkip(lora_slot, now_ms, period_ms, frame_toa_ms))
+    {
+        ESP_LOGW("LORA", "[SLOT] pass %ld ms after its grid point: skipped it (hopping)",
+                 (long)(int32_t)(now_ms - lora_slot.next_due_ms));
+        lora_slot_follow::advanceGrid(lora_slot, now_ms, period_ms);
+        return;
+    }
 
     // LoRa region: no region, no transmission; a region with an hourly airtime
     // limit spaces the pad's frames and keeps a flight's worth in reserve.  A
     // held frame keeps its seq, so the frame types stay on their 5:1 pattern
     // and the base station sees no gap that was not on the air.
-    const uint32_t frame_toa_ms = loraTimeOnAirMs(
-        frame_type == LORA_FRAME_SLOW ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_FAST,
-        lora_sf, lora_bw_khz, lora_cr, config::LORA_PREAMBLE_LEN);
     if (!loraRegionTxGate(now_ms, frame_toa_ms))
     {
         loraRegionLogHeld(now_ms);
@@ -8255,20 +8282,29 @@ static void serviceLoRa()
     {
         return;
     }
-    last_lora_tx_ms = now_ms;
+    // #2010/#2017: the time the frame goes, not the pass's start. Building it
+    // once waited on the flight-log lock (ocStorageHealth); a frame stamped
+    // with the earlier time put the next grid point too soon and told the
+    // slot controller the frame went earlier than it did.
+    const uint32_t send_ms = millis();
+    if ((uint32_t)(send_ms - now_ms) > 20u)
+    {
+        ESP_LOGW("LORA", "[SLOT] frame build took %lu ms", (unsigned long)(send_ms - now_ms));
+    }
+    last_lora_tx_ms = send_ms;
     // A failed attempt uses up its grid point, as it uses up the period today.
-    lora_slot_follow::advanceGrid(lora_slot, now_ms, period_ms);
+    lora_slot_follow::advanceGrid(lora_slot, send_ms, period_ms);
     lora_in_rx_mode = false;  // Exiting RX for TX
     if (lora_comms.send(payload, payload_len))
     {
         lora_tx_ok++;
-        loraRegionTxRecord(now_ms, frame_toa_ms);
+        loraRegionTxRecord(send_ms, frame_toa_ms);
 
         // Transmit slots: remember when this seq went, so an uplink 82 that
         // names it can place the grid.  The seq that went on the wire (before
         // the ++ below), and only a frame the radio took: a failed send keeps
         // its seq for the retry.
-        lora_slot_follow::onFrameSent(lora_slot, lora_tx_seq, now_ms,
+        lora_slot_follow::onFrameSent(lora_slot, lora_tx_seq, send_ms,
                                       frame_type == LORA_FRAME_SLOW);
 
         // Persist the exact bytes that just went on the air as a LORA_MSG
@@ -8405,7 +8441,7 @@ static void sendLoRaBeacon()
     }
     // LoRa region: the beacon is a transmission too (no region: none; an
     // airtime limit: it shares the meter with the telemetry).
-    if (!loraRegionTxGate(now_ms, beacon_toa_ms))
+    if (!loraRegionTxGate(now_ms, beacon_toa_ms, /*beacon=*/true))
     {
         return;
     }
@@ -8876,6 +8912,18 @@ static void sendLoraRegionReadback()
             j += ",\"lhp\":"; j += itos(hopTxDbmNow());
             j += ",\"lhpa\":"; j += lora_hop_tx_picked_ ? "false" : "true";
             j += ",\"lrd\":"; j += itos(rp->duty_permille);
+            // #2030: why the region in force still sends nothing (absent: it
+            // sends). 1: the region needs listen before talk, which this
+            // radio path cannot do; 2: a telemetry frame at this modulation
+            // is longer than the region's longest send (Japan, 200 ms).
+            const uint32_t frame_ms = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz,
+                                                      lora_cr, config::LORA_PREAMBLE_LEN);
+            const int held = lora_region_lbt_missing ? 1
+                           : !loraRegionSendTimeOk(rp, frame_ms) ? 2 : 0;
+            if (held != 0)
+            {
+                j += ",\"lrh\":"; j += itos(held);
+            }
             if (rp->duty_permille > 0)
             {
                 j += ",\"lru\":"; j += itos((int)loraAirtimeUsedMs(lora_airtime, millis()));
@@ -9338,6 +9386,7 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
         skip_mask_n_        = 0;
         channel_set_bw_khz_ = 0.0f;
         for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
+        chset_save_owed_    = false;
         prefs.remove("chset_n");
         prefs.remove("chset_bw");
         prefs.remove("chset_mask");
@@ -9359,6 +9408,25 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
     // A new modulation changes every frame's airtime: the slots the
     // base station laid out no longer hold until it re-measures.
     loraSlotUnlock("LoRa session config changed");
+}
+
+// #2014: save the cmd-15 list to NVS, once nothing is in flight. Runs on
+// loop_oc: from the cmd-15 handler on the ground, and every pass otherwise,
+// so a list taken in flight is saved after it.
+static void serviceChannelSetSave()
+{
+    if (!chset_save_owed_ || freq_locked_for_flight) return;
+    chset_save_owed_ = false;
+    const size_t mask_bytes = (size_t)(skip_mask_n_ + 7) / 8;
+    // Persist (rdv_mhz no longer stored — see #105 / NVS schema v3)
+    Preferences p;
+    if (p.begin("lora", false))
+    {
+        p.putUChar("chset_n", skip_mask_n_);
+        p.putFloat("chset_bw", channel_set_bw_khz_);
+        p.putBytes("chset_mask", skip_mask_, mask_bytes);
+        p.end();
+    }
 }
 
 static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t payload_len,
@@ -9907,27 +9975,42 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
                      (double)new_bw, (double)lora_bw_khz);
             return;
         }
+        uint8_t new_mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+        for (size_t i = 0; i < mask_bytes; i++) new_mask[i] = payload[5 + i];
+        const uint8_t min_active = loraFhssMinChannels(new_bw);
+        switch (loraChannelSetVerdict(skip_mask_, skip_mask_n_, channel_set_bw_khz_,
+                                      new_mask, new_n, new_bw, min_active))
+        {
+            case LoraChannelSetVerdict::Unchanged:
+                // A retry, or the same list sent again: no NVS write (#2014).
+                return;
+            case LoraChannelSetVerdict::TooFewChannels:
+                ESP_LOGW("LORA", "UPLINK Cmd 15 refused: leaves fewer than the "
+                                  "region's %u channels for hopping (#2014)",
+                         (unsigned)min_active);
+                return;
+            case LoraChannelSetVerdict::Apply:
+                break;
+        }
+        // Taken in flight too (#2014). Every list the base station sends is
+        // the one it predicts this rocket's channels from (its own, or every
+        // channel on), so taking it costs at most the next frame and then
+        // puts the rocket where the base station looks; refusing it would
+        // leave the two apart for the rest of the flight. What flight does
+        // hold back is the NVS write, which stalls this loop.
         skip_mask_n_        = new_n;
         channel_set_bw_khz_ = new_bw;
-        for (size_t i = 0; i < LORA_SKIP_MASK_MAX_BYTES; i++) skip_mask_[i] = 0;
-        for (size_t i = 0; i < mask_bytes;          i++) skip_mask_[i] = payload[5 + i];
-
-        // Persist (rdv_mhz no longer stored — see #105 / NVS schema v3)
-        Preferences p;
-        if (p.begin("lora", false))
-        {
-            p.putUChar("chset_n", skip_mask_n_);
-            p.putFloat("chset_bw", channel_set_bw_khz_);
-            p.putBytes("chset_mask", skip_mask_, mask_bytes);
-            p.end();
-        }
+        memcpy(skip_mask_, new_mask, LORA_SKIP_MASK_MAX_BYTES);
+        chset_save_owed_    = true;
+        if (!freq_locked_for_flight) serviceChannelSetSave();
 
         uint8_t active = 0;
         for (uint8_t i = 0; i < skip_mask_n_; i++)
             if (!loraSkipMaskTest(skip_mask_, i)) active++;
-        ESP_LOGI("LORA", "UPLINK Cmd 15: %u/%u active at BW=%.0f kHz",
+        ESP_LOGI("LORA", "UPLINK Cmd 15: %u/%u active at BW=%.0f kHz%s",
                  (unsigned)active,
-                 (unsigned)skip_mask_n_, (double)channel_set_bw_khz_);
+                 (unsigned)skip_mask_n_, (double)channel_set_bw_khz_,
+                 chset_save_owed_ ? " (saved after the flight)" : "");
     }
     else if (cmd == LORA_CMD_HOP_PAUSE && payload_len >= 2)
     {
@@ -10428,8 +10511,16 @@ static void loraRegionBootLoad()
     {
         saved = lora_region_prefs.getUChar("saved", LORA_REGION_NONE);
         ovr   = lora_region_prefs.getUChar("ovr",   LORA_REGION_NONE);
-        lora_pad_full_rate = lora_region_prefs.getUChar("padfull", 0) != 0;
+        const bool stale_padfull = lora_region_prefs.isKey("padfull");
         lora_region_prefs.end();
+        // #2032: Full rate lasts one power-on. Builds before it kept it in NVS,
+        // where it stayed on at every later power-on and across region
+        // changes; drop that key once.
+        if (stale_padfull && lora_region_prefs.begin("lregion", false))
+        {
+            lora_region_prefs.remove("padfull");
+            lora_region_prefs.end();
+        }
     }
     loraRegionLatchBoot(lora_region_latch, saved, ovr);
     LoraRegionSource src = LoraRegionSource::None;
@@ -10455,14 +10546,34 @@ static void serviceLoraRegionFix(uint32_t now_ms)
 {
     if ((uint32_t)(now_ms - lora_region_fix_check_ms) < 1000) return;
     lora_region_fix_check_ms = now_ms;
+    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
+    // #2020: from the first second in flight until power-off, the region stays
+    // the one the rocket flew with (the fix and the phone no longer move it).
+    if (in_flight && !lora_region_latch.flown)
+    {
+        loraRegionLatchMarkFlown(lora_region_latch);
+        ESP_LOGI("OC", "[REGION] in flight: %s until power-off",
+                 g_lora_active_region ? loraRegionId(g_lora_active_region) : "no region");
+    }
     if (!latest_gnss_valid || msg_count_gnss == lora_region_fix_seen) return;
     lora_region_fix_seen = msg_count_gnss;
 
     const GNSSDataSI g = snapshotGnssSi();
     if (!loraRegionFixIsGood(g.fix_mode, g.num_sats, g.horizontal_accuracy, g.lat, g.lon)) return;
     const uint8_t r = loraRegionGridLookup(kLoraRegionGrid, kLoraRegionGridLen, g.lat, g.lon);
-    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
-    if (loraRegionLatchOnFix(lora_region_latch, r, now_ms, in_flight))
+    // #2019: armed, the fix gives a rocket with no region its first one but
+    // never moves it to another; it latches once the rocket is back in READY.
+    const bool armed = latest_rocket_state == PRELAUNCH;
+    const bool was_held = lora_region_latch.armed_hold;
+    const bool latched = loraRegionLatchOnFix(lora_region_latch, r, now_ms, in_flight, armed);
+    if (lora_region_latch.armed_hold && !was_held)
+    {
+        ESP_LOGW("OC", "[REGION] GNSS fix says %s, but the rocket is armed: staying on %s "
+                       "until it is back in READY",
+                 r ? loraRegionId(r) : "no region",
+                 g_lora_active_region ? loraRegionId(g_lora_active_region) : "no region");
+    }
+    if (latched)
     {
         ESP_LOGW("OC", "[REGION] GNSS fix decided: %s for this power-on",
                  lora_region_latch.fix_region ? loraRegionId(lora_region_latch.fix_region)
@@ -10519,6 +10630,9 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
     {
         ESP_LOGW("LORA", "%s region override %u REFUSED: %s", src, (unsigned)code,
                  in_flight ? "in flight" : "not a region this build knows");
+        // #2028: the apps keep the pick they sent until a readback; send one,
+        // so Settings shows the region the rocket kept.
+        sendCurrentConfig();
         return false;
     }
     if (lora_region_prefs.begin("lregion", false))
@@ -10535,19 +10649,16 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
 // The user's pad rate override (BLE or relayed uplink cmd 87): true = Full
 // rate (every frame on the pad, the hourly airtime limit not applied there),
 // false = Automatic.  Refused in flight like the region override; in flight
-// nothing is held for airtime either way.
+// nothing is held for airtime either way.  RAM only (#2032): every power-on
+// starts on Automatic.
 static bool applyLoraPadFullRate(bool full, const char* src)
 {
     const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
     if (in_flight)
     {
         ESP_LOGW("LORA", "%s pad rate %s REFUSED: in flight", src, full ? "Full" : "Automatic");
+        sendCurrentConfig();   // #2028: the app shows what the rocket kept
         return false;
-    }
-    if (full != lora_pad_full_rate && lora_region_prefs.begin("lregion", false))
-    {
-        lora_region_prefs.putUChar("padfull", full ? 1 : 0);
-        lora_region_prefs.end();
     }
     lora_pad_full_rate = full;
     ESP_LOGI("LORA", "%s pad rate: %s", src, full ? "Full (hourly airtime limit not applied on the pad)" : "Automatic");
@@ -10560,7 +10671,9 @@ static void applyLoraPhoneRegion(uint8_t code)
 {
     const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
     const uint8_t before = lora_region_latch.phone;
-    loraRegionLatchSetPhone(lora_region_latch, code, in_flight);
+    // #2019, #2020: armed, no move to another region; flown, no change.
+    loraRegionLatchSetPhone(lora_region_latch, code, in_flight,
+                            /*armed=*/latest_rocket_state == PRELAUNCH);
     if (lora_region_latch.phone == before) return;
     ESP_LOGI("LORA", "BLE phone region: %s",
              lora_region_latch.phone ? loraRegionId(lora_region_latch.phone) : "none");
@@ -10711,14 +10824,20 @@ static void serviceHopFallback()
                 trigger = HOP_FALLBACK_TRIGGER_QUIET_MS;
             }
             if ((now - ref) < trigger) return;
+            // #2011: never in flight. The base station follows the schedule
+            // in flight anyway, and a visit sends 3 s of telemetry on the
+            // rendezvous channel at its low power, where it is not listening
+            // (telemetry never slows in flight). The slow rendezvous is held
+            // in flight for the same reason (freq_locked_for_flight, #71).
+            if (freq_locked_for_flight) return;
 
             // Trigger: visit the shared hardcoded rendezvous (#105).
             // reconfigure() switches BW/SF/CR/freq atomically (with
             // rollback on failure) — same machinery as slow_rendezvous
             // so the radio handling is identical and well-tested.
-            // #1155 item 10: these visits run INFLIGHT; a blocking reconfigure
-            // sat in waitTxIdle() for the in-flight packet's airtime. Mid-TX,
-            // come back next pass — the trigger condition persists.
+            // #1155 item 10: a blocking reconfigure sat in waitTxIdle() for the
+            // packet's airtime. Mid-TX, come back next pass — the trigger
+            // condition persists.
             if (!lora_comms.canSend()) return;
             if (!lora_comms.reconfigure(loraRendezvousMHz(),
                                          LORA_FACTORY_RENDEZVOUS_SF,
@@ -10742,7 +10861,9 @@ static void serviceHopFallback()
         }
         case HopFallbackState::VISITING_RENDEZVOUS:
         {
-            if ((now - hop_fallback_phase_start_ms) < HOP_FALLBACK_VISIT_MS) return;
+            // A launch cuts a visit short (#2011): back to the schedule now.
+            if ((now - hop_fallback_phase_start_ms) < HOP_FALLBACK_VISIT_MS &&
+                !freq_locked_for_flight) return;
 
             // Visit done.  Reconfigure back to the saved channel and
             // restart hopping with fresh start-of-hopping frames so the BS
@@ -14606,6 +14727,8 @@ static void loop_oc()
         // case (#40 / #41 phase 2b).  Active only while hop_active_ and
         // suppressed when slow_rendezvous owns the radio.
         LOOP_STALL_INSTR("serviceHopFallback", serviceHopFallback());
+        // A channel list taken in flight goes to NVS once it is over (#2014).
+        serviceChannelSetSave();
 
         // Send name beacon so base station can identify us
         LOOP_STALL_INSTR("sendLoRaBeacon", sendLoRaBeacon());

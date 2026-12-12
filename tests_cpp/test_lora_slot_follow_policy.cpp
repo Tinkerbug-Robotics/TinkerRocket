@@ -204,18 +204,41 @@ TEST(LoRaSlotFollowTiming, FailedAttemptUsesUpItsGridPoint)
 
 // ---- hopping: a far-late pass skips its grid point --------------------------
 
+// SF8/BW250 at the 500 ms period: a FAST frame is 102 ms on air, a SLOW one 61.
+static constexpr uint32_t kFastAir = 102;
+static constexpr uint32_t kSlowAir = 61;
+
 TEST(LoRaSlotFollowTiming, LateSkipOnlyWhenLockedAndFarBehind)
 {
     State free_running;
-    EXPECT_FALSE(lateSkip(free_running, 99999, P));   // no grid point to be late for
+    EXPECT_FALSE(lateSkip(free_running, 99999, P, kFastAir));   // no grid point to be late for
     State s = lockedAt10000();
-    EXPECT_FALSE(lateSkip(s, 10500, P));
-    EXPECT_FALSE(lateSkip(s, 10500 + kHopLateSkipMs, P));   // late, but it sends
-    EXPECT_TRUE(lateSkip(s, 10500 + kHopLateSkipMs + 1, P));
-    EXPECT_FALSE(lateSkip(s, 10400, P));                    // before the point
-    // At most a quarter period: a shorter period skips sooner.
-    EXPECT_TRUE(lateSkip(s, 10500 + 51, 200));
-    EXPECT_FALSE(lateSkip(s, 10500 + 50, 200));
+    EXPECT_FALSE(lateSkip(s, 10500, P, kFastAir));
+    EXPECT_FALSE(lateSkip(s, 10400, P, kFastAir));              // before the point
+    const uint32_t lim = lateSkipLimitMs(P, kFastAir);
+    EXPECT_FALSE(lateSkip(s, 10500 + lim, P, kFastAir));        // late, but it sends
+    EXPECT_TRUE(lateSkip(s, 10500 + lim + 1, P, kFastAir));
+}
+
+// #2012: a late frame must end before the base station opens the next slot's
+// window (166 ms after this one's grid point, 20 ms early).
+TEST(LoRaSlotFollowTiming, LateSkipLimitLeavesTheNextSlotItsWindow)
+{
+    EXPECT_EQ(lateSkipLimitMs(P, kFastAir), 166u - kFastAir - kBaseNextWindowLeadMs);   // 44
+    EXPECT_EQ(lateSkipLimitMs(P, kSlowAir), 166u - kSlowAir - kBaseNextWindowLeadMs);   // 85
+    for (uint32_t air : {kFastAir, kSlowAir})
+    {
+        const uint32_t lim = lateSkipLimitMs(P, air);
+        EXPECT_LE(lim + air, P / LORA_TX_SLOT_COUNT - kBaseNextWindowLeadMs);
+    }
+    // Never past kHopLateSkipMs or a quarter period: a short frame at 500 ms...
+    EXPECT_EQ(lateSkipLimitMs(P, 10), kHopLateSkipMs);
+    // ...and a shorter period.
+    EXPECT_EQ(lateSkipLimitMs(400, 5), 400u / 4);
+    // A frame with no room in a slot still gets the base station's tail: the
+    // window covers that much lateness whatever the slots.
+    EXPECT_EQ(lateSkipLimitMs(P, 180), kBaseTailMs);
+    EXPECT_EQ(lateSkipLimitMs(200, kFastAir), kBaseTailMs);
 }
 
 // The hop bench of 2026-12-11: the flight log's pre-create held the LoRa
@@ -226,15 +249,15 @@ TEST(LoRaSlotFollowTiming, ASkippedPassKeepsTheGrid)
     State s = lockedAt10000();
     const uint32_t stalled = 10500 + 405;
     ASSERT_TRUE(txDue(s, stalled, 9900, P));
-    ASSERT_TRUE(lateSkip(s, stalled, P));
+    ASSERT_TRUE(lateSkip(s, stalled, P, kFastAir));
     advanceGrid(s, stalled, P);
     EXPECT_EQ(s.next_due_ms, 11000u);
     EXPECT_FALSE(txDue(s, 10999, 9900, P));
     ASSERT_TRUE(txDue(s, 11000, 9900, P));
-    EXPECT_FALSE(lateSkip(s, 11000, P));
+    EXPECT_FALSE(lateSkip(s, 11000, P, kFastAir));
     // A stall of several periods skips to the first grid point after it.
     const uint32_t long_stall = 11000 + 3 * P + 260;
-    ASSERT_TRUE(lateSkip(s, long_stall, P));
+    ASSERT_TRUE(lateSkip(s, long_stall, P, kFastAir));
     advanceGrid(s, long_stall, P);
     EXPECT_EQ(s.next_due_ms, 11000u + 4 * P);
     EXPECT_EQ(phaseShiftMs(10000, s.next_due_ms, P), 0);
@@ -244,7 +267,7 @@ TEST(LoRaSlotFollowTiming, ASkippedPassKeepsTheGrid)
     recordTx(w, 100, sent);
     ASSERT_EQ(applyAdjust(w, 100, 0, sent + 20, sent, P).result, AdjustResult::Locked);
     const uint32_t due = w.next_due_ms;   // 0xFFFFFFF4
-    ASSERT_TRUE(lateSkip(w, due + 300, P));
+    ASSERT_TRUE(lateSkip(w, due + 300, P, kFastAir));
     advanceGrid(w, due + 300, P);
     EXPECT_EQ(w.next_due_ms, due + P);
 }
