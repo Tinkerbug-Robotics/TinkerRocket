@@ -6220,9 +6220,9 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     // anchored on that frame, missed every frame after it for minutes).
     bs_hop_follow::expectPhase(tr.hop, d.ref_start_ms + (uint32_t)(int32_t)d.delta_ms,
                                now_ms + bs_tx_slots::kAwaitMaxMs);
-    char tail[40];
-    snprintf(tail, sizeof(tail), " ref=%u d=%+d%s", (unsigned)d.ref_seq, (int)d.delta_ms,
-             d.base_set ? " base" : "");
+    char tail[48];
+    snprintf(tail, sizeof(tail), " ref=%u d=%+d%s%s", (unsigned)d.ref_seq, (int)d.delta_ms,
+             d.base_set ? " base" : "", d.partial ? " part" : "");
     logSlotEvent("adjust", tr, d.err_ms, tail);
 }
 

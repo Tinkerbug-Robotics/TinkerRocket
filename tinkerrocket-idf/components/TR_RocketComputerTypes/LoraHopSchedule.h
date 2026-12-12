@@ -146,9 +146,11 @@ static inline bool loraHopOrderAfter(const LoraHopOrder* o, uint8_t ch, uint32_t
 // station takes it over the time since the last frame it heard; the two agree
 // as long as the rocket's frames keep their phase, or move it by less than
 // half a period between frames the base station hears. A slot move is less
-// than that (the base station sends delta in (-250, 250] ms), and when the
-// rocket takes a move too late for the new grid point and sends on the one
-// after, both ends count the period it skipped.
+// than that, and when the rocket takes a move too late for the new grid point
+// and sends on the one after, both ends count the period it skipped. The base
+// station moves a rocket at most 200 ms at a time (bs_tx_slots::kMaxMoveMs,
+// #2013) so the time across a move stays 50 ms or more from a rounding edge,
+// where loop jitter could make the two ends count different steps.
 static inline uint32_t loraHopPeriodsBetween(uint32_t dt_ms, uint32_t period_ms)
 {
     if (period_ms == 0) return 1;
