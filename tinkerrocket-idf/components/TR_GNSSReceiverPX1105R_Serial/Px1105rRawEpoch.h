@@ -24,6 +24,14 @@
 // band's (the receiver's own inter-band delay, tens of metres, and the
 // satellite's are in it).
 //
+// The standard receiver image also lists the signals its own fix leaves out
+// (SkyTraqBinary.h kIndReleased). Nothing here reads that flag: each becomes
+// a cell like any other, in the receiver's order, so an epoch holds more
+// satellites than the stock image's, the rougher ones among them (the rig,
+// 2026-12-04: released range rates ~4 m/s off, median, in one scene's boost
+// and 1.7 in another's, against 0.4-0.6 for the fix's own). The filter's
+// C/N0 floor, elevation mask, satellite cap and checks take it from there.
+//
 // Units are the other receivers' (RawMeas.h):
 //   - pr_m: the pseudorange, m, with the receiver's clock bias in it;
 //   - rate_mps = -lambda * Doppler. In a frame the stock image truncated to
