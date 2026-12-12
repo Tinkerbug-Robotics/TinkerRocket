@@ -1750,3 +1750,75 @@ TEST(BsHopFollow, NameBeaconsAreHeardWhileARocketIsSearchedFor)
         }
     }
 }
+
+// The whole sequence with the slot controller in the loop (bs_tx_slots, fed as
+// main.cpp feeds it: every frame heard, a check after each): the restarted
+// rocket is timed while the two take turns, gets its adjust, and from two
+// seconds after the adjust reaches it (1.3 s after it was queued) every frame
+// of both is heard. Rocket 0 holds slot 0; the restarted rocket's slot is 1.
+// In the second round its fix comes 4 s after the restart, so it starts
+// hopping with the adjust still on its way.
+TEST(BsHopFollowLoop, ARestartedRocketIsMovedOffTheOthersPhase)
+{
+    for (int hop = 0; hop < 2; hop++)
+        for (uint32_t off : {0u, 22u, 60u, 90u, 400u, 460u})
+        {
+            Restart b(off);
+            bs_tx_slots::Controller c;
+            c.have_base = true;
+            c.base_ms   = 1000;          // slot 0 is rocket 0's grid
+            b.s.slot[1].reset();
+            b.s.slot[1].slot = 1;
+            uint32_t heard1 = b.s.r[1].heard;
+            uint32_t first_heard = 0, first_adjust = 0, lands_at = 0, last_landed = 0;
+            int32_t  delta = 0;
+            uint32_t adjusts = 0;
+            for (uint32_t t = 30000; t < 60000; t++)
+            {
+                if (hop && t == 34000) b.startHopping();
+                b.s.step(t);
+                if (b.s.r[1].heard != heard1)
+                {
+                    heard1 = b.s.r[1].heard;
+                    if (first_heard == 0) first_heard = t;
+                    const bs_tx_slots::Decision d = c.evaluate(b.s.slot[1], true, true, false);
+                    if (d.adjust)
+                    {
+                        bs_tx_slots::Controller::onAdjustQueued(b.s.slot[1], t);
+                        expectPhase(b.s.f[1], d.ref_start_ms + (uint32_t)(int32_t)d.delta_ms,
+                                    t + bs_tx_slots::kAwaitMaxMs);
+                        if (first_adjust == 0) first_adjust = t;
+                        delta    = d.delta_ms;
+                        lands_at = t + 1300;
+                        adjusts++;
+                    }
+                }
+                if (lands_at != 0 && t == lands_at)
+                {
+                    // The rocket's grid moves by delta: its next frame on the new grid.
+                    uint32_t g = b.s.r[1].next_tx + (uint32_t)delta;
+                    while ((int32_t)(g - t) <= 0) g += P;
+                    while ((int32_t)(g - P - t) > 0) g -= P;
+                    b.s.r[1].next_tx = g;
+                    bs_tx_slots::Controller::onAdjustDone(b.s.slot[1]);
+                    expectPhaseUntil(b.s.f[1], t + 2 * P);
+                    last_landed = t;
+                    lands_at    = 0;
+                }
+            }
+            ASSERT_NE(first_heard, 0u) << "off " << off << " hop " << hop;
+            ASSERT_NE(first_adjust, 0u) << "off " << off << " hop " << hop;
+            // Found by a search turn, timed over four frames a second apart,
+            // moved: the last adjust (a second one where the first landed a
+            // frame time short of the slot) reaches it within 12 s of the restart.
+            EXPECT_LE(first_heard - 30000, 4000u) << "off " << off << " hop " << hop;
+            EXPECT_LE(first_adjust - first_heard, 4000u) << "off " << off << " hop " << hop;
+            EXPECT_LE(adjusts, 2u) << "off " << off << " hop " << hop;
+            EXPECT_LE(last_landed - 30000, 12000u) << "off " << off << " hop " << hop;
+            EXPECT_TRUE(b.s.slot[1].locked) << "off " << off << " hop " << hop;
+            b.mark();
+            b.s.run(60000, 80000);
+            EXPECT_EQ(b.h0(), b.n0()) << "off " << off << " hop " << hop;
+            EXPECT_EQ(b.h1(), b.n1()) << "off " << off << " hop " << hop;
+        }
+}
