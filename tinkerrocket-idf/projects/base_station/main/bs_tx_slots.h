@@ -258,17 +258,21 @@ struct RocketSlot
         addFast(seq, start_ms);
     }
 
-    // Drop window frames older than kWindowAgeMs (a long dropout: the phase
-    // they carry may be stale by the rocket's drift).
+    // Drop window frames older than kWindowAgeMs, oldest first (a dropout: the
+    // phase they carry may be stale by the rocket's drift, and the rocket keeps
+    // the send times of its last 16 frames only). The newer ones stay. They
+    // were all dropped with the old one, so a rocket heard every other period
+    // (two rockets on one phase taking turns, bs_hop_follow.h) had a full
+    // window for one frame in four, and the adjust that moves it apart had to
+    // find the uplink queue idle on that frame (hop bench 2026-12-12).
     void pruneOld(uint32_t now_ms)
     {
-        bool any_old = false;
-        for (uint8_t i = 0; i < n; i++)
+        while (n > 0)
         {
-            const uint8_t idx = (uint8_t)((head + kWindow - 1 - i) % kWindow);
-            if ((int32_t)(now_ms - win[idx].start_ms) > (int32_t)kWindowAgeMs) { any_old = true; break; }
+            const uint8_t oldest = (uint8_t)((head + kWindow - n) % kWindow);
+            if ((int32_t)(now_ms - win[oldest].start_ms) <= (int32_t)kWindowAgeMs) break;
+            n--;
         }
-        if (any_old) resetWindow();
     }
 
     // Min-delay estimate: the window frame that started EARLIEST, comparing all
