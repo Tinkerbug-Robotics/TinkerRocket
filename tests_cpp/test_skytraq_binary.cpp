@@ -176,10 +176,96 @@ TEST(SkyTraqDecode, LockTimeAndDopplerStep)
     EXPECT_EQ(lockTimeMinMs(1), 100u);
     EXPECT_EQ(lockTimeMinMs(11), 102400u);
     EXPECT_EQ(lockTimeMinMs(13), 409600u);   // the 09-26 capture's indicator-13 locks reached 819.2 s
-    EXPECT_DOUBLE_EQ(dopplerHz(2048.0f), 2048.5);
-    EXPECT_DOUBLE_EQ(dopplerHz(-1596.0f), -1596.5);
-    EXPECT_DOUBLE_EQ(dopplerHz(0.0f), 0.0);
-    EXPECT_DOUBLE_EQ(dopplerHz(12.25f), 12.25);   // a fractional value is left alone
+    // a truncated frame (the stock image): a whole value moves to the middle of its step
+    EXPECT_DOUBLE_EQ(dopplerHz(2048.0f, true), 2048.5);
+    EXPECT_DOUBLE_EQ(dopplerHz(-1596.0f, true), -1596.5);
+    EXPECT_DOUBLE_EQ(dopplerHz(0.0f, true), 0.0);
+    EXPECT_DOUBLE_EQ(dopplerHz(12.25f, true), 12.25);   // a fractional value is left alone
+    // a frame that is not truncated (the e5weak images): a whole value is chance, left alone too
+    EXPECT_DOUBLE_EQ(dopplerHz(2048.0f, false), 2048.0);
+    EXPECT_DOUBLE_EQ(dopplerHz(-1596.0f, false), -1596.0);
+    EXPECT_DOUBLE_EQ(dopplerHz(12.25f, false), 12.25);
+}
+
+static int cellIndex(const RawE5& e, uint8_t gnss, uint8_t svid)
+{
+    for (int i = 0; i < e.n; ++i)
+        if (e.cell[i].gnss == gnss && e.cell[i].svid == svid && e.cell[i].sig == kSigL1)
+            return i;
+    return -1;
+}
+
+TEST(SkyTraqDecode, TheFrameSaysWhetherItsDopplersCameTruncated)
+{
+    RawE5 e;
+    ASSERT_TRUE(decodeRawE5(kE5, sizeof kE5, e));
+    EXPECT_TRUE(dopplersTruncated(e));   // the stock image's epoch: every Doppler whole
+    // the e5weak images send the receiver's own float: fractional, now and then whole by chance
+    RawE5 v2 = e;
+    for (int i = 0; i < v2.n; ++i)
+        v2.cell[i].doppler_hz += 0.375f;
+    EXPECT_FALSE(dopplersTruncated(v2));
+    v2.cell[0].doppler_hz = 2308.0f;
+    EXPECT_FALSE(dopplersTruncated(v2));
+    // either image sends a track's first epoch unrounded (its NCO Doppler): one in a stock frame does not tip it
+    RawE5 first = e;
+    first.cell[0].doppler_hz = 2308.625f;
+    EXPECT_TRUE(dopplersTruncated(first));
+    // only the nonzero, finite Dopplers of cells that flag one vote; a tie, or no vote, is not truncated
+    RawE5 few;
+    few.n = 5;
+    const float dop[5] = {100.0f, -99.5f, 0.0f, 300.0f, std::nanf("")};
+    for (int i = 0; i < few.n; ++i)
+    {
+        few.cell[i].ind = kIndPr | kIndDoppler;
+        few.cell[i].doppler_hz = dop[i];
+    }
+    few.cell[3].ind = kIndPr;
+    EXPECT_FALSE(dopplersTruncated(few));   // 100 against -99.5: a tie
+    few.cell[3].ind = kIndPr | kIndDoppler;
+    EXPECT_TRUE(dopplersTruncated(few));    // 100 and 300 against -99.5
+    RawE5 none;
+    EXPECT_FALSE(dopplersTruncated(none));
+}
+
+TEST(Px1105rRawEpoch, AnE5weakFramesDopplersGoAsSent)
+{
+    RawE5 e;
+    ASSERT_TRUE(decodeRawE5(kE5, sizeof kE5, e));
+    const int g23 = cellIndex(e, kGnssGps, 23), c11 = cellIndex(e, kGnssBds, 11);
+    ASSERT_GE(g23, 0);
+    ASSERT_GE(c11, 0);
+    const double lam_l1 = 299792458.0 / 1575.42e6, lam_b1i = 299792458.0 / 1561.098e6;
+    // Each of G23's and C11's rates, from an epoch built of the frame.
+    auto rates = [&](const RawE5& in, double& g, double& c) {
+        px1105r::Px1105rLockState lk;
+        gnss_raw::RawEpoch out;
+        EXPECT_EQ(px1105r::rawEpochFromE5(in, lk, out), 18);
+        int seen = 0;
+        for (int i = 0; i < out.n; ++i)
+        {
+            if (out.obs[i].sys == GNSS_SYS_GPS && out.obs[i].prn == 23)
+                g = out.obs[i].rate_mps, ++seen;
+            if (out.obs[i].sys == GNSS_SYS_BDS && out.obs[i].prn == 11)
+                c = out.obs[i].rate_mps, ++seen;
+        }
+        EXPECT_EQ(seen, 2);
+    };
+    double g = 0.0, c = 0.0;
+    // the e5weak images' form: every Doppler unrounded, and G23's whole by chance. It goes as sent: no half hertz
+    RawE5 v2 = e;
+    for (int i = 0; i < v2.n; ++i)
+        if (i != g23)
+            v2.cell[i].doppler_hz += 0.375f;
+    rates(v2, g, c);
+    EXPECT_NEAR(g, -lam_l1 * 2308.0, 1e-9);
+    EXPECT_NEAR(c, -lam_b1i * 1424.375, 1e-9);
+    // a stock frame with one track's first epoch (C11's NCO Doppler, unrounded): G23 still takes the half hertz
+    RawE5 first = e;
+    first.cell[c11].doppler_hz = 1424.625f;
+    rates(first, g, c);
+    EXPECT_NEAR(g, -lam_l1 * 2308.5, 1e-9);
+    EXPECT_NEAR(c, -lam_b1i * 1424.625, 1e-9);
 }
 
 TEST(Px1105rRawEpoch, OneEpochAsTheFiltersCells)
