@@ -131,6 +131,16 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         bool pollRawFrame(uint8_t* out, size_t cap, size_t& len, uint32_t& time_us);
         uint32_t rawFramesDropped() const { return ring_dropped_ + too_long_ + short_buffer_; }
 
+        /// What the receiver tracks, from its last 0xE7 (once a second, fix or
+        /// no fix): gnssTrackWord of its satellites with a signal above 0
+        /// dB-Hz and the strongest of those signals. GNSS_TRACK_UNKNOWN before
+        /// the first 0xE7 and once none has come for kTrackStaleMs (a silent
+        /// link). For FC_STATUS_MSG (v5), read from the flight loop while the
+        /// poll task writes: two atomics, and a word and a time from two
+        /// reports are a second apart and harmless.
+        uint16_t tracking() const;
+        static constexpr uint32_t kTrackStaleMs = 3000;   // three reports missed
+
         // The MCU clock against GPS time from the 0xE5 arrivals, each at its
         // frame's first byte (GnssTimeSync). Its latency is 0 with no 1PPS
         // (the raw filter takes the receiver profile's epoch_latency_s, also
@@ -305,6 +315,9 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         bool        new_pvt_ = false;
         skytraq::ChannelSummary channels_ = {};
         bool        have_channels_ = false;
+        // the same summary as one word and when it came, for tracking()
+        std::atomic<uint32_t> track_word_{GNSS_TRACK_UNKNOWN};
+        std::atomic<uint32_t> track_ms_{0};
         // the last 0xE7 as it came, for the status log's C/N0 line (poll task only)
         uint8_t     last_e7_[4 + 7 * 80] = {};
         size_t      last_e7_len_ = 0;

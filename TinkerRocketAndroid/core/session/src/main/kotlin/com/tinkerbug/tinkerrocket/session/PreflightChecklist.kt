@@ -316,7 +316,9 @@ public object PreflightChecklist {
                 ) {
                     PreflightAutoStatus.Satisfied
                 } else {
-                    PreflightAutoStatus.Pending("No fix (${t.numSats} sats)")
+                    // With "gt" the line also says what the receiver tracks, so
+                    // "0 sats" before the first fix no longer reads as a dead antenna.
+                    PreflightAutoStatus.Pending("No fix (${t.satsNoFixText})")
                 }
             }
 

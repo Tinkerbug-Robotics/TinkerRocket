@@ -265,6 +265,10 @@ public:
     // took them (its ring full, a frame too long or cut short), since boot; 0
     // where no receiver logs frames (a u-blox, none). FC_STATUS_MSG carries it.
     uint32_t getGNSSFramesDropped() const;
+    // What the receiver tracks, fix or no fix, where its driver counts it
+    // (gnssTrackWord; the PX1105R and PX100, from their channel list once a
+    // second); GNSS_TRACK_UNKNOWN from the others. FC_STATUS_MSG v5 carries it.
+    uint16_t getGNSSTracking() const;
     // mosaic-G5 only (no-ops elsewhere): the pin its 1PPS reaches and its
     // navigation rate, set before begin() (on the V9 image the pin is touched
     // only once the mosaic is found); and a request to send every navigation

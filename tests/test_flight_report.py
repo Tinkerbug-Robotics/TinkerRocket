@@ -1586,6 +1586,8 @@ CATALOG_EMPTY_ON_EVERY_FIXTURE = {
     "FcStatus.gnss_imu", "FcStatus.gnss_imu_why",
     # #1755: an AUTO mounting's pad confirmation — the same frame's flags.
     "FcStatus.mount",
+    # v5: what the receiver tracks, fix or no fix — the same frame.
+    "FcStatus.gnss_tracked", "FcStatus.gnss_cn0_max",
 }
 
 

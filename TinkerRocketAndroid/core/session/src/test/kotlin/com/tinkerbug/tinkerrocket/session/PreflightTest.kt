@@ -366,6 +366,40 @@ class PreflightTest {
         )
     }
 
+    /**
+     * Before the first fix the count of satellites in the fix is 0 whatever
+     * the receiver hears. Where the rocket says what it tracks ("gt"), the row
+     * says so; the bar for the check itself does not move. iOS twin:
+     * testGnssFixRowSaysWhatTheReceiverTracks.
+     */
+    @Test
+    fun gnssFix_rowSaysWhatTheReceiverTracks() {
+        fun tracking(sats: Int, strongest: Int, ctx: PreflightAutoContext = connectedCtx(lat = 0.0, lon = 0.0)) =
+            ctx.copy(telemetry = ctx.telemetry.copy(gnssTrack = sats or (strongest shl 8)))
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (0 in the fix, 7 tracked, strongest 42 dB-Hz)"),
+            PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, tracking(7, 42)),
+        )
+        // a receiver that hears nothing
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (0 in the fix, 0 tracked)"),
+            PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, tracking(0, 0)),
+        )
+        // tracked satellites are not a fix: the row stays pending however many
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (0 in the fix, 20 tracked, strongest 45 dB-Hz)"),
+            PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, tracking(20, 45)),
+        )
+        // and a fix is satisfied with or without the word
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.GNSS_FIX,
+                tracking(9, 40, connectedCtx(sats = 7, lat = 40.0, lon = -105.0)),
+            ),
+        )
+    }
+
     // #2019: a rocket with no LoRa region sends nothing, in flight too.
     @Test
     fun loraRegion_waitsWhileTheRocketHasNone() {

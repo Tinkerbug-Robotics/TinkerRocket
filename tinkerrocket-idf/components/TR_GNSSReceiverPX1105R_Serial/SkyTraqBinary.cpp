@@ -307,6 +307,7 @@ bool decodeSvChStatus(const uint8_t* b, size_t len, ChannelSummary& out)
     out.channels = static_cast<uint8_t>(n);
     out.used = 0;
     out.tracked = 0;
+    out.cn0_max = 0;
     // one count a satellite: a satellite's L1 and L5 channels are two records
     uint8_t seen_used[8][8] = {};      // [gnss][svid / 8] bit svid % 8 (svid < 64)
     uint8_t seen_tracked[8][8] = {};
@@ -323,7 +324,10 @@ bool decodeSvChStatus(const uint8_t* b, size_t len, ChannelSummary& out)
             seen_used[g][sv >> 3] |= bit;
             out.used++;
         }
-        if (static_cast<int8_t>(r[5]) > 0 && !(seen_tracked[g][sv >> 3] & bit))
+        const int8_t cn0 = static_cast<int8_t>(r[5]);
+        if (cn0 > 0 && static_cast<uint8_t>(cn0) > out.cn0_max)
+            out.cn0_max = static_cast<uint8_t>(cn0);   // whichever of the satellite's signals
+        if (cn0 > 0 && !(seen_tracked[g][sv >> 3] & bit))
         {
             seen_tracked[g][sv >> 3] |= bit;
             out.tracked++;

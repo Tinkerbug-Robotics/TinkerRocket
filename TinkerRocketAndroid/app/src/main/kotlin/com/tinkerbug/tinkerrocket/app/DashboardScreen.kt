@@ -2666,39 +2666,54 @@ private fun ImuCard(
 /**
  * iOS GPSView (compact) twin: lat, lon + sat count on one row, and under the
  * title the receiver the FC found, when it says (a V9 finds its receiver at
- * boot: this is how the pad sees which).
+ * boot: this is how the pad sees which). Under the row, while the rocket says
+ * what its receiver tracks before a fix ("gt"), that line. Internal for
+ * GpsRowTest.
  */
 @Composable
-private fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
+internal fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
     val mono = androidx.compose.ui.text.font.FontFamily.Monospace
     Card(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text("GPS", style = MaterialTheme.typography.titleMedium)
-                if (receiver != null) {
-                    Text(
-                        receiver,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("GPS", style = MaterialTheme.typography.titleMedium)
+                    if (receiver != null) {
+                        Text(
+                            receiver,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
+                Text(
+                    // #1071: was `latitude ?: 0.0`, which printed the null island
+                    // as a six-decimal fix. The formatter is in :core:protocol
+                    // beside the iOS twin so both platforms answer identically.
+                    telemetry.coordinatesDisplay,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Text(
+                    "${telemetry.numSats} sats",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
+                )
             }
-            Text(
-                // #1071: was `latitude ?: 0.0`, which printed the null island
-                // as a six-decimal fix. The formatter is in :core:protocol
-                // beside the iOS twin so both platforms answer identically.
-                telemetry.coordinatesDisplay,
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
-                modifier = Modifier.weight(1f),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-            Text(
-                "${telemetry.numSats} sats",
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
-            )
+            // Before the first fix "0 sats" is the satellites in the fix, not
+            // what the receiver hears: where the rocket says what it tracks
+            // ("gt"), one line under the row says so. iOS GPSView twin.
+            telemetry.gnssTrackingLine?.let { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
     }
 }

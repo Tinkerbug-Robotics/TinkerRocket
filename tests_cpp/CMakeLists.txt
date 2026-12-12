@@ -3708,6 +3708,26 @@ target_include_directories(test_skytraq_binary PRIVATE
 target_link_libraries(test_skytraq_binary GTest::gtest_main)
 gtest_discover_tests(test_skytraq_binary)
 
+# ---------- test_gnss_tracking ----------
+# What the receiver tracks, fix or no fix (FC_STATUS_MSG v5, the apps' "gt"):
+# the PX1105R's channel list summed (SkyTraqBinary.cpp, on two frames from
+# flight logs), the word and its rules (RocketComputerTypes.h), and the flight
+# computer's choice of source (flight_computer/main/gnss_track_policy.h).
+add_executable(test_gnss_tracking test_gnss_tracking.cpp
+    ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqBinary.cpp
+)
+target_include_directories(test_gnss_tracking PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # gnss_track_policy.h only
+)
+target_link_libraries(test_gnss_tracking GTest::gtest_main)
+gtest_discover_tests(test_gnss_tracking)
+
 add_executable(test_skytraq_link test_skytraq_link.cpp
     ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqBinary.cpp
     ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqLink.cpp

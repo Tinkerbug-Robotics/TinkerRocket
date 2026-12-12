@@ -175,6 +175,28 @@ final class PreflightChecklistTests: XCTestCase {
             .pending("No fix (9 sats)"))
     }
 
+    /// Before the first fix the count of satellites in the fix is 0 whatever
+    /// the receiver hears. Where the rocket says what it tracks ("gt"), the
+    /// row says so; the bar for the check itself does not move.
+    func testGnssFixRowSaysWhatTheReceiverTracks() {
+        var ctx = connectedCtx(sats: 0, lat: 0, lon: 0)
+        ctx.telemetry.gnss_track = 7 | (42 << 8)
+        XCTAssertEqual(PreflightChecklist.autoStatus(.gnssFix, in: ctx),
+                       .pending("No fix (0 in the fix, 7 tracked, strongest 42 dB-Hz)"))
+        // a receiver that hears nothing
+        ctx.telemetry.gnss_track = 0
+        XCTAssertEqual(PreflightChecklist.autoStatus(.gnssFix, in: ctx),
+                       .pending("No fix (0 in the fix, 0 tracked)"))
+        // tracked satellites are not a fix: the row stays pending however many
+        ctx.telemetry.gnss_track = 20 | (45 << 8)
+        XCTAssertEqual(PreflightChecklist.autoStatus(.gnssFix, in: ctx),
+                       .pending("No fix (0 in the fix, 20 tracked, strongest 45 dB-Hz)"))
+        // and a fix is satisfied with or without the word
+        var fix = connectedCtx(sats: 7, lat: 40.0, lon: -105.0)
+        fix.telemetry.gnss_track = 9 | (40 << 8)
+        XCTAssertEqual(PreflightChecklist.autoStatus(.gnssFix, in: fix), .satisfied)
+    }
+
     // #2019: a rocket with no LoRa region sends nothing, in flight too.
     func testLoraRegionWaitsWhileTheRocketHasNone() {
         var direct = connectedCtx()
