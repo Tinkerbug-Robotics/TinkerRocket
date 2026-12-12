@@ -627,8 +627,11 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
     // Whether rocket i has this period among the rockets in conflict with it
     // (and with those; count: how many they are). The one heard longer ago has
     // it, then, of the rest that are clear of that one's frame, the next heard
-    // longer ago, and so on. Returns -1 when i has it, else the rocket whose
-    // frame keeps i's out.
+    // longer ago, and so on. A rocket in flight comes before any on the
+    // ground, heard or not: it keeps every period, and the one on the ground
+    // waits for the flight to end (the slot controller starts no move in
+    // flight, so the two would share the periods for the whole flight).
+    // Returns -1 when i has it, else the rocket whose frame keeps i's out.
     auto keptOutBy = [&](size_t i, size_t& count)
     {
         bool left[kMaxFollows] = {};
@@ -654,17 +657,19 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
         for (;;)
         {
             size_t win = i;
-            bool   have = false, win_yields = false;
+            bool   have = false, win_yields = false, win_flies = false;
             for (size_t a = 0; a < n; a++)
             {
                 if (!left[a]) continue;
                 const int32_t quiet_ms = (int32_t)(w[a].start_ms - fs[a].heard_ms);
+                const bool flies  = in_flight != nullptr && in_flight[a];
                 const bool yields = quiet_ms >= yield_ms &&
                                     !(w[a].k == kQuietRetry && quiet_ms < (int32_t)kStaleMs);
                 bool take = !have;
                 if (have)
                 {
-                    if (yields != win_yields) take = !yields;
+                    if (flies != win_flies) take = flies;
+                    else if (yields != win_yields) take = !yields;
                     else take = (int32_t)(fs[a].heard_ms - fs[win].heard_ms) < 0;   // heard longer ago
                 }
                 if (take)
@@ -672,6 +677,7 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
                     have       = true;
                     win        = a;
                     win_yields = yields;
+                    win_flies  = flies;
                 }
             }
             if (win == i) return -1;

@@ -139,7 +139,8 @@ A rocket that restarts comes back free-running, and about four times in ten its 
 overlap another rocket's in time. One radio hears one of the two a period, so the two take
 the periods in turn (`bs_hop_follow::chooseRx`: the one heard longer ago gets the period)
 until the controller has timed and moved the newcomer. A rocket that goes quiet in such a
-pair yields after two periods. On the 2026-12-12 bench, before this rule, the Base Station
+pair yields after two periods. A rocket in flight takes no turns with one on the ground: it
+keeps every period, and the rocket on the ground waits for the flight to end. On the 2026-12-12 bench, before this rule, the Base Station
 heard no V9 frame for 33 s after the V10 restarted 22 ms behind it, and then no V10 frame
 for 33 s once the V10 hopped.
 

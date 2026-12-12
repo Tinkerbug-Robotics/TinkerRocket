@@ -1822,3 +1822,37 @@ TEST(BsHopFollowLoop, ARestartedRocketIsMovedOffTheOthersPhase)
             EXPECT_EQ(b.h1(), b.n1()) << "off " << off << " hop " << hop;
         }
 }
+
+// A rocket in flight shares no period with one on the ground. Rocket 1
+// restarted on the pad onto rocket 0's phase and the two are taking turns when
+// rocket 0 lifts off (the slot controller starts no move in flight): rocket 0
+// keeps every frame of its flight, and rocket 1 is followed again after it.
+TEST(BsHopFollowLoop, ARocketInFlightKeepsEveryPeriodFromOneOnTheGround)
+{
+    for (int hop = 0; hop < 2; hop++)
+        for (uint32_t off : {0u, 22u, 60u, 460u})
+        {
+            Restart b(off);
+            b.s.run(30000, 35000);
+            if (hop) b.startHopping();
+            b.s.run(35000, 40000);
+            b.mark();
+            ASSERT_GT(b.s.r[1].heard, 0u);
+            b.s.in_flight[0] = true;
+            b.s.run(40000, 100000);
+            // The frame under way at liftoff aside, every one is heard.
+            EXPECT_GE(b.h0() + 1, b.n0()) << "off " << off << " hop " << hop;
+            EXPECT_EQ(b.s.r[0].max_miss_run <= 1u, true) << "off " << off << " hop " << hop;
+            b.s.in_flight[0] = false;
+            b.s.flight_end   = 100000;
+            b.s.flight_ms    = 60000;
+            b.s.run(100000, 110000);
+            b.mark();
+            b.s.run(110000, 130000);
+            // Taking turns again: each is heard every other period.
+            EXPECT_GE(b.h1() * 5, b.n1() * 2) << "off " << off << " hop " << hop;
+            EXPECT_GE(b.h0() * 5, b.n0() * 2) << "off " << off << " hop " << hop;
+            EXPECT_LE(b.s.r[0].max_miss_run, 2u) << "off " << off << " hop " << hop;
+        }
+}
+
