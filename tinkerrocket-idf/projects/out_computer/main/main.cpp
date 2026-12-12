@@ -1772,7 +1772,7 @@ static LoraAirtimeMeter lora_airtime;                      // airtime per hour, 
 static uint32_t         lora_airtime_last_tx_ms = 0;
 static bool             lora_airtime_any_tx     = false;
 static uint32_t         lora_region_held_log_ms = 0;       // rate-limits the "transmit held" log
-static bool             lora_pad_full_rate      = false;   // the user's pad rate override (cmd 87), NVS "padfull"
+static bool             lora_pad_full_rate      = false;   // the user's pad rate override (cmd 87); RAM only (#2032)
 
 // May a transmission of toa_ms go now? No region: never. A region with an
 // hourly airtime limit: the meter decides (loraTelemetryAirtimeAllow). In
@@ -1782,7 +1782,7 @@ static bool             lora_pad_full_rate      = false;   // the user's pad rat
 // 10 s (LORA_LANDED_MAX_GAP_MS), even with the hour spent.
 static bool lora_region_lbt_missing = false;   // the region needs listen before talk; this radio path has none
 
-static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
+static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms, bool beacon = false)
 {
     const LoraRegionProfile* rp = loraActiveRegion();
     if (rp == nullptr) return false;
@@ -1790,7 +1790,11 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms)
     if (!loraRegionSendTimeOk(rp, toa_ms)) return false;
     if (lora_airtime.budget_ms == 0) return true;
     const bool in_flight = (latest_rocket_state == INFLIGHT);
-    const bool landed    = (latest_rocket_state == LANDED);
+    // #2029: the landed floor (a frame every 10 s, even with the hour spent)
+    // is for telemetry, which says where the rocket is. A name beacon that
+    // took it pushed the next position 20 s or more out; it goes only under
+    // the pad rule.
+    const bool landed    = (latest_rocket_state == LANDED) && !beacon;
     // Average airtime per second of the telemetry pattern at this modulation:
     // five FAST frames to one SLOW, LORA_TX_RATE_HZ of them a second.
     const uint32_t fast = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz,
@@ -8437,7 +8441,7 @@ static void sendLoRaBeacon()
     }
     // LoRa region: the beacon is a transmission too (no region: none; an
     // airtime limit: it shares the meter with the telemetry).
-    if (!loraRegionTxGate(now_ms, beacon_toa_ms))
+    if (!loraRegionTxGate(now_ms, beacon_toa_ms, /*beacon=*/true))
     {
         return;
     }
@@ -10495,8 +10499,16 @@ static void loraRegionBootLoad()
     {
         saved = lora_region_prefs.getUChar("saved", LORA_REGION_NONE);
         ovr   = lora_region_prefs.getUChar("ovr",   LORA_REGION_NONE);
-        lora_pad_full_rate = lora_region_prefs.getUChar("padfull", 0) != 0;
+        const bool stale_padfull = lora_region_prefs.isKey("padfull");
         lora_region_prefs.end();
+        // #2032: Full rate lasts one power-on. Builds before it kept it in NVS,
+        // where it stayed on at every later power-on and across region
+        // changes; drop that key once.
+        if (stale_padfull && lora_region_prefs.begin("lregion", false))
+        {
+            lora_region_prefs.remove("padfull");
+            lora_region_prefs.end();
+        }
     }
     loraRegionLatchBoot(lora_region_latch, saved, ovr);
     LoraRegionSource src = LoraRegionSource::None;
@@ -10522,14 +10534,34 @@ static void serviceLoraRegionFix(uint32_t now_ms)
 {
     if ((uint32_t)(now_ms - lora_region_fix_check_ms) < 1000) return;
     lora_region_fix_check_ms = now_ms;
+    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
+    // #2020: from the first second in flight until power-off, the region stays
+    // the one the rocket flew with (the fix and the phone no longer move it).
+    if (in_flight && !lora_region_latch.flown)
+    {
+        loraRegionLatchMarkFlown(lora_region_latch);
+        ESP_LOGI("OC", "[REGION] in flight: %s until power-off",
+                 g_lora_active_region ? loraRegionId(g_lora_active_region) : "no region");
+    }
     if (!latest_gnss_valid || msg_count_gnss == lora_region_fix_seen) return;
     lora_region_fix_seen = msg_count_gnss;
 
     const GNSSDataSI g = snapshotGnssSi();
     if (!loraRegionFixIsGood(g.fix_mode, g.num_sats, g.horizontal_accuracy, g.lat, g.lon)) return;
     const uint8_t r = loraRegionGridLookup(kLoraRegionGrid, kLoraRegionGridLen, g.lat, g.lon);
-    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
-    if (loraRegionLatchOnFix(lora_region_latch, r, now_ms, in_flight))
+    // #2019: armed, the fix gives a rocket with no region its first one but
+    // never moves it to another; it latches once the rocket is back in READY.
+    const bool armed = latest_rocket_state == PRELAUNCH;
+    const bool was_held = lora_region_latch.armed_hold;
+    const bool latched = loraRegionLatchOnFix(lora_region_latch, r, now_ms, in_flight, armed);
+    if (lora_region_latch.armed_hold && !was_held)
+    {
+        ESP_LOGW("OC", "[REGION] GNSS fix says %s, but the rocket is armed: staying on %s "
+                       "until it is back in READY",
+                 r ? loraRegionId(r) : "no region",
+                 g_lora_active_region ? loraRegionId(g_lora_active_region) : "no region");
+    }
+    if (latched)
     {
         ESP_LOGW("OC", "[REGION] GNSS fix decided: %s for this power-on",
                  lora_region_latch.fix_region ? loraRegionId(lora_region_latch.fix_region)
@@ -10586,6 +10618,9 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
     {
         ESP_LOGW("LORA", "%s region override %u REFUSED: %s", src, (unsigned)code,
                  in_flight ? "in flight" : "not a region this build knows");
+        // #2028: the apps keep the pick they sent until a readback; send one,
+        // so Settings shows the region the rocket kept.
+        sendCurrentConfig();
         return false;
     }
     if (lora_region_prefs.begin("lregion", false))
@@ -10602,19 +10637,16 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
 // The user's pad rate override (BLE or relayed uplink cmd 87): true = Full
 // rate (every frame on the pad, the hourly airtime limit not applied there),
 // false = Automatic.  Refused in flight like the region override; in flight
-// nothing is held for airtime either way.
+// nothing is held for airtime either way.  RAM only (#2032): every power-on
+// starts on Automatic.
 static bool applyLoraPadFullRate(bool full, const char* src)
 {
     const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
     if (in_flight)
     {
         ESP_LOGW("LORA", "%s pad rate %s REFUSED: in flight", src, full ? "Full" : "Automatic");
+        sendCurrentConfig();   // #2028: the app shows what the rocket kept
         return false;
-    }
-    if (full != lora_pad_full_rate && lora_region_prefs.begin("lregion", false))
-    {
-        lora_region_prefs.putUChar("padfull", full ? 1 : 0);
-        lora_region_prefs.end();
     }
     lora_pad_full_rate = full;
     ESP_LOGI("LORA", "%s pad rate: %s", src, full ? "Full (hourly airtime limit not applied on the pad)" : "Automatic");
@@ -10627,7 +10659,9 @@ static void applyLoraPhoneRegion(uint8_t code)
 {
     const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
     const uint8_t before = lora_region_latch.phone;
-    loraRegionLatchSetPhone(lora_region_latch, code, in_flight);
+    // #2019, #2020: armed, no move to another region; flown, no change.
+    loraRegionLatchSetPhone(lora_region_latch, code, in_flight,
+                            /*armed=*/latest_rocket_state == PRELAUNCH);
     if (lora_region_latch.phone == before) return;
     ESP_LOGI("LORA", "BLE phone region: %s",
              lora_region_latch.phone ? loraRegionId(lora_region_latch.phone) : "none");

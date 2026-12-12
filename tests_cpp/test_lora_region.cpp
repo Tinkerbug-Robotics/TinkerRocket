@@ -438,6 +438,86 @@ TEST(LoraRegionLatch, PhoneOnlyUntilTheRocketHasAFix)
     EXPECT_EQ(loraRegionEffective(l), codeOf("KR"));
 }
 
+// #2019: armed (PRELAUNCH), the fix never moves a rocket from one region to
+// another; the run is kept and latches once the rocket is back in READY.
+TEST(LoraRegionLatch, ArmedTheFixNeverMovesTheRocketToAnotherRegion)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, codeOf("EU"), LORA_REGION_NONE);
+    const uint8_t uk = codeOf("UK");
+    EXPECT_FALSE(loraRegionLatchOnFix(l, uk, 0, false, /*armed=*/true));
+    EXPECT_FALSE(loraRegionLatchOnFix(l, uk, 30000, false, true));
+    EXPECT_FALSE(loraRegionLatchOnFix(l, uk, 60000, false, true));
+    EXPECT_TRUE(l.armed_hold);
+    EXPECT_EQ(loraRegionEffective(l), codeOf("EU"));
+    // Nor to none (a fix outside the table).
+    LoraRegionLatch n;
+    loraRegionLatchBoot(n, codeOf("EU"), LORA_REGION_NONE);
+    for (uint32_t t = 0; t <= 60000; t += 30000)
+        EXPECT_FALSE(loraRegionLatchOnFix(n, LORA_REGION_NONE, t, false, true));
+    EXPECT_EQ(loraRegionEffective(n), codeOf("EU"));
+    // Back in READY: the next fix of the run latches.
+    EXPECT_TRUE(loraRegionLatchOnFix(l, uk, 61000, false, /*armed=*/false));
+    EXPECT_EQ(loraRegionEffective(l), uk);
+    EXPECT_FALSE(l.armed_hold);
+}
+
+TEST(LoraRegionLatch, ArmedTheFixStillGivesARocketWithNoRegionItsFirst)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, LORA_REGION_NONE, LORA_REGION_NONE);
+    const uint8_t us = codeOf("US");
+    loraRegionLatchOnFix(l, us, 0, false, true);
+    loraRegionLatchOnFix(l, us, 30000, false, true);
+    EXPECT_TRUE(loraRegionLatchOnFix(l, us, 60000, false, true));
+    EXPECT_EQ(loraRegionEffective(l), us);
+    // And the region it already has is no move.
+    LoraRegionLatch s;
+    loraRegionLatchBoot(s, us, LORA_REGION_NONE);
+    loraRegionLatchOnFix(s, us, 0, false, true);
+    loraRegionLatchOnFix(s, us, 30000, false, true);
+    EXPECT_TRUE(loraRegionLatchOnFix(s, us, 60000, false, true));
+    LoraRegionSource src;
+    EXPECT_EQ(loraRegionEffective(s, &src), us);
+    EXPECT_EQ(src, LoraRegionSource::Fix);
+}
+
+TEST(LoraRegionLatch, ArmedThePhoneNeverMovesTheRocketToAnotherRegion)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, codeOf("AU"), LORA_REGION_NONE);
+    loraRegionLatchSetPhone(l, codeOf("NZ"), false, /*armed=*/true);
+    EXPECT_EQ(loraRegionEffective(l), codeOf("AU"));
+    // A rocket with no region takes the phone's as its first.
+    LoraRegionLatch n;
+    loraRegionLatchBoot(n, LORA_REGION_NONE, LORA_REGION_NONE);
+    loraRegionLatchSetPhone(n, codeOf("NZ"), false, true);
+    EXPECT_EQ(loraRegionEffective(n), codeOf("NZ"));
+    // On the ground it moves as before.
+    loraRegionLatchSetPhone(l, codeOf("NZ"), false, false);
+    EXPECT_EQ(loraRegionEffective(l), codeOf("NZ"));
+}
+
+// #2020: a run of fixes that began before launch must not latch after landing:
+// at sea or in a country outside the table it set "no region" and turned the
+// transmitter off just when the rocket had to be found.
+TEST(LoraRegionLatch, AfterTheFlightTheRegionStaysTheOneItFlewWith)
+{
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, codeOf("US"), LORA_REGION_NONE);
+    loraRegionLatchOnFix(l, LORA_REGION_NONE, 0, false);        // on the pad, by the sea
+    loraRegionLatchOnFix(l, LORA_REGION_NONE, 20000, false);
+    loraRegionLatchMarkFlown(l);                                 // launched at 30 s
+    for (uint32_t t = 40000; t <= 400000; t += 10000)            // landed in the water
+        EXPECT_FALSE(loraRegionLatchOnFix(l, LORA_REGION_NONE, t, false));
+    EXPECT_EQ(loraRegionEffective(l), codeOf("US"));
+    loraRegionLatchSetPhone(l, codeOf("CA"), false);
+    EXPECT_EQ(loraRegionEffective(l), codeOf("US"));
+    // The user's own pick still applies on the ground.
+    EXPECT_TRUE(loraRegionLatchSetOverride(l, codeOf("CA"), false));
+    EXPECT_EQ(loraRegionEffective(l), codeOf("CA"));
+}
+
 TEST(LoraRegionLatch, OverrideBeatsEverythingUntilAutomatic)
 {
     LoraRegionLatch l;

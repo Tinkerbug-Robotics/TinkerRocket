@@ -293,6 +293,15 @@ struct LoraRegionLatch
     uint8_t  cand        = LORA_REGION_NONE;
     uint8_t  cand_count  = 0;
     uint32_t cand_first_ms = 0;
+    // #2020: the rocket has been in flight this power-on. The fix and the
+    // phone no longer change the region: one that latched after landing (a
+    // run that started before launch, or the first one) could set "no region"
+    // at sea or in a country outside the table and turn the transmitter off
+    // just when the rocket has to be found.
+    bool     flown       = false;
+    // #2019: a fix that would have moved an armed rocket to another region
+    // was held (for the caller's log; cleared when the hold ends).
+    bool     armed_hold  = false;
 };
 
 // Boot: start from the saved region and any override. An unknown code (a
@@ -345,11 +354,20 @@ static inline bool loraRegionFixIsGood(uint8_t fix_mode, uint8_t num_sats, float
 // booted with (or stays silent with none). A confirmed fix outside the table
 // (sea, or a country not in it) latches "no region": the transmitter stays off
 // until the user picks a profile.
-static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint32_t now_ms, bool in_flight)
+//
+// #2019: armed (PRELAUNCH), the fix may give a rocket with no region its first
+// one, but never move it from one region to another (or to none): that move
+// restarts the link on a new rendezvous channel, possibly on a new table, and
+// the base station can take 30 s to find the rocket again. The run is kept,
+// so the fix latches once the rocket is back on the ground (READY).
+// #2020: nothing latches once the rocket has flown this power-on
+// (loraRegionLatchMarkFlown).
+static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint32_t now_ms, bool in_flight,
+                                        bool armed = false)
 {
     l.last_lookup = region;
     l.have_lookup = true;
-    if (l.fix_latched || in_flight) return false;
+    if (l.fix_latched || in_flight || l.flown) return false;
     if (region == LORA_REGION_BORDER)
     {
         l.cand_count = 0;
@@ -367,6 +385,13 @@ static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint
     if (l.cand_count >= LORA_REGION_FIXES_NEEDED &&
         (uint32_t)(now_ms - l.cand_first_ms) >= LORA_REGION_FIX_SPAN_MS)
     {
+        const uint8_t before = loraRegionEffective(l);
+        if (armed && before != LORA_REGION_NONE && region != before)
+        {
+            l.armed_hold = true;
+            return false;
+        }
+        l.armed_hold  = false;
         l.fix_latched = true;
         l.fix_region  = region;
         return true;
@@ -374,12 +399,24 @@ static inline bool loraRegionLatchOnFix(LoraRegionLatch& l, uint8_t region, uint
     return false;
 }
 
-// The app sent the phone's region (0 clears it). Ignored once the rocket's own
-// fix has decided, and in flight.
-static inline void loraRegionLatchSetPhone(LoraRegionLatch& l, uint8_t region, bool in_flight)
+// #2020: the rocket is in flight. From now until power-off neither the fix
+// nor the phone changes the region; the user's pick still does on the ground.
+static inline void loraRegionLatchMarkFlown(LoraRegionLatch& l)
 {
-    if (in_flight) return;
+    l.flown = true;
+}
+
+// The app sent the phone's region (0 clears it). Ignored once the rocket's own
+// fix has decided, in flight and once flown (#2020). Armed, it may give a
+// rocket with no region its first one but not move it to another (#2019).
+static inline void loraRegionLatchSetPhone(LoraRegionLatch& l, uint8_t region, bool in_flight,
+                                           bool armed = false)
+{
+    if (in_flight || l.flown) return;
+    const uint8_t before = loraRegionEffective(l);
+    const uint8_t keep   = l.phone;
     l.phone = loraRegionKnown(region) ? region : LORA_REGION_NONE;
+    if (armed && before != LORA_REGION_NONE && loraRegionEffective(l) != before) l.phone = keep;
 }
 
 // The user's override (0 = Automatic). Refused in flight. Returns whether it
