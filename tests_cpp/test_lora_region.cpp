@@ -891,3 +891,117 @@ TEST(LoraRegionPadGap, TenPercentAndOnePercent) {
     EXPECT_EQ(g1, gap);
     EXPECT_EQ(loraRegionPadGapMs(nullptr, fast, slow, 2), 0u);
 }
+
+// ---------------------------------------------------------------------------
+// #2027: the channel a base station sends on while following hopping rockets
+// is checked against the region's hop bands.  Every channel of every hop
+// region's table must pass, at every bandwidth the region allows, or the
+// check would drop the base station's own uplinks.
+// ---------------------------------------------------------------------------
+
+TEST_F(ActiveRegion, EveryHopChannelIsInsideItsRegionsHopBands)
+{
+    int checked = 0;
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        const LoraRegionProfile& p = kLoraRegionProfiles[i];
+        if (p.n_hop_bands == 0) continue;
+        loraSetActiveRegion(p.code);
+        for (float bw : {125.0f, 250.0f, 500.0f})
+        {
+            if (bw > (float)p.max_bw_khz + 0.5f) continue;
+            const uint8_t n = loraChannelCount(bw);
+            for (uint8_t ch = 0; ch < n; ch++)
+            {
+                const float f = loraChannelMHz(bw, ch);
+                EXPECT_TRUE(loraRegionHopChannelInside(&p, f, bw))
+                    << p.id << " BW" << bw << " ch " << (int)ch << " " << f;
+                checked++;
+            }
+        }
+    }
+    EXPECT_GT(checked, 100);
+}
+
+// While hopping, the base station also sends on its region's rendezvous (a
+// rocket parked there); at the hop bandwidth that must pass the check too.
+TEST(LoraRegionHop, TheRendezvousPassesAtEveryHopBandwidth)
+{
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        const LoraRegionProfile& p = kLoraRegionProfiles[i];
+        if (p.n_hop_bands == 0) continue;
+        for (float bw : {125.0f, 250.0f, 500.0f})
+        {
+            if (bw > (float)p.max_bw_khz + 0.5f) continue;
+            EXPECT_TRUE(loraRegionChannelAllowed(&p, p.rendezvous_mhz, bw) ||
+                        loraRegionHopChannelInside(&p, p.rendezvous_mhz, bw))
+                << p.id << " BW" << bw;
+        }
+    }
+}
+
+TEST(LoraRegionHop, AChannelOutsideTheHopBandsFails)
+{
+    const LoraRegionProfile* us = prof("US");
+    ASSERT_NE(us, nullptr);
+    EXPECT_FALSE(loraRegionHopChannelInside(us, 868.1f, 125.0f));
+    EXPECT_FALSE(loraRegionHopChannelInside(us, 902.0f, 250.0f));    // half of it below 902
+    EXPECT_FALSE(loraRegionHopChannelInside(nullptr, 915.0f, 250.0f));
+    EXPECT_FALSE(loraRegionHopChannelInside(prof("EU"), 868.1f, 125.0f));   // no hop bands
+}
+
+// ---------------------------------------------------------------------------
+// #2033: the base station's heartbeats under an hourly airtime limit.
+// ---------------------------------------------------------------------------
+
+TEST(LoraHeartbeat, NoLimitKeepsTwoAttemptsEveryTenSeconds)
+{
+    EXPECT_EQ(loraHeartbeatIntervalMs(0, 70), LORA_HEARTBEAT_INTERVAL_MS);
+    EXPECT_EQ(loraHeartbeatAttempts(0), 2u);
+    EXPECT_EQ(loraHeartbeatReserveMs(0), 0u);
+}
+
+TEST(LoraHeartbeat, UnderALimitHeartbeatsFitHalfTheHour)
+{
+    const uint32_t one_pct = 10u * 3600u;   // 36 000 ms an hour
+    EXPECT_EQ(loraHeartbeatAttempts(one_pct), 1u);
+    EXPECT_EQ(loraHeartbeatReserveMs(one_pct), one_pct / 2u);
+    EXPECT_EQ(loraHeartbeatIntervalMs(one_pct, 50), 10000u);   // 50 ms: 18 s/h at 10 s
+    EXPECT_EQ(loraHeartbeatIntervalMs(one_pct, 60), 12000u);
+    EXPECT_EQ(loraHeartbeatIntervalMs(one_pct, 70), 14000u);
+    // Never past the rocket's 15 s quiet trigger: the meter's reserve then
+    // keeps them inside half the hour.
+    EXPECT_EQ(loraHeartbeatIntervalMs(one_pct, 250), LORA_HEARTBEAT_MAX_INTERVAL_MS);
+    EXPECT_LT(LORA_HEARTBEAT_MAX_INTERVAL_MS, 15000u);
+}
+
+TEST(LoraHeartbeat, EveryLimitedRegionAtItsRendezvousFitsUnlessCapped)
+{
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        const LoraRegionProfile& p = kLoraRegionProfiles[i];
+        if (p.duty_permille == 0) continue;
+        const uint32_t budget = (uint32_t)p.duty_permille * 3600u;
+        for (uint8_t sf : {7, 8, 9})
+        {
+            const uint32_t toa = loraTimeOnAirMs(6, sf, p.rendezvous_bw_khz, 5, LORA_TELEM_PREAMBLE_SYMS);
+            const uint32_t iv  = loraHeartbeatIntervalMs(budget, toa);
+            EXPECT_GE(iv, LORA_HEARTBEAT_INTERVAL_MS) << p.id;
+            EXPECT_LE(iv, LORA_HEARTBEAT_MAX_INTERVAL_MS) << p.id;
+            const uint64_t per_hour = 3600000ull / iv * loraHeartbeatAttempts(budget) * toa;
+            if (iv < LORA_HEARTBEAT_MAX_INTERVAL_MS)
+                EXPECT_LE(per_hour, budget / 2u) << p.id << " SF" << (int)sf;
+        }
+    }
+}
+
+TEST(LoraHeartbeat, AHeartbeatNeverTakesTheCommandsHalf)
+{
+    LoraAirtimeMeter m;
+    loraAirtimeConfigure(m, 10);   // 1 %: 36 000 ms
+    const uint32_t reserve = loraHeartbeatReserveMs(m.budget_ms);
+    loraAirtimeRecord(m, 1000, m.budget_ms / 2u - 30u);
+    EXPECT_FALSE(loraAirtimeAllow(m, 1000, 70, false, reserve));   // a heartbeat: dropped
+    EXPECT_TRUE(loraAirtimeAllow(m, 1000, 70, true, 0));           // a command: goes
+}
