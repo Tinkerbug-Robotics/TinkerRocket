@@ -10740,14 +10740,20 @@ static void serviceHopFallback()
                 trigger = HOP_FALLBACK_TRIGGER_QUIET_MS;
             }
             if ((now - ref) < trigger) return;
+            // #2011: never in flight. The base station follows the schedule
+            // in flight anyway, and a visit sends 3 s of telemetry on the
+            // rendezvous channel at its low power, where it is not listening
+            // (telemetry never slows in flight). The slow rendezvous is held
+            // in flight for the same reason (freq_locked_for_flight, #71).
+            if (freq_locked_for_flight) return;
 
             // Trigger: visit the shared hardcoded rendezvous (#105).
             // reconfigure() switches BW/SF/CR/freq atomically (with
             // rollback on failure) — same machinery as slow_rendezvous
             // so the radio handling is identical and well-tested.
-            // #1155 item 10: these visits run INFLIGHT; a blocking reconfigure
-            // sat in waitTxIdle() for the in-flight packet's airtime. Mid-TX,
-            // come back next pass — the trigger condition persists.
+            // #1155 item 10: a blocking reconfigure sat in waitTxIdle() for the
+            // packet's airtime. Mid-TX, come back next pass — the trigger
+            // condition persists.
             if (!lora_comms.canSend()) return;
             if (!lora_comms.reconfigure(loraRendezvousMHz(),
                                          LORA_FACTORY_RENDEZVOUS_SF,
@@ -10771,7 +10777,9 @@ static void serviceHopFallback()
         }
         case HopFallbackState::VISITING_RENDEZVOUS:
         {
-            if ((now - hop_fallback_phase_start_ms) < HOP_FALLBACK_VISIT_MS) return;
+            // A launch cuts a visit short (#2011): back to the schedule now.
+            if ((now - hop_fallback_phase_start_ms) < HOP_FALLBACK_VISIT_MS &&
+                !freq_locked_for_flight) return;
 
             // Visit done.  Reconfigure back to the saved channel and
             // restart hopping with fresh start-of-hopping frames so the BS
