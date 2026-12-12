@@ -158,4 +158,16 @@ class LoraRegionWireTest {
         val none = assertNotNull(TelemetryData.decode("""{"st":"READY"}"""))
         assertNull(none.loraRegion, "omitted when 0")
     }
+
+    /** "lrh" (#2030): why a board with a region sends nothing; absent = it sends. */
+    @Test
+    fun heldReasonDecodesAndAConfigFrameKeepsIt() {
+        val held = ConfigRegionMessage.parse(Json.parseToJsonElement("""{"lrg":17,"lrh":1}""").jsonObject)
+        assertEquals(true, held.carriesAny)
+        val cfg = held.applyTo(null)
+        assertEquals(1, cfg.loraRegionHeld)
+        assertEquals(1, ConfigRegionMessage.carry(cfg, RocketConfig()).loraRegionHeld)
+        val sends = ConfigRegionMessage.parse(Json.parseToJsonElement("""{"lrg":17}""").jsonObject).applyTo(cfg)
+        assertEquals(null, sends.loraRegionHeld)
+    }
 }

@@ -784,6 +784,62 @@ TEST_F(ActiveRegion, HopTablesByRegion)
     EXPECT_EQ(g_lora_active_region, LORA_REGION_NONE);
 }
 
+// #2023: a channel's airtime in any window stays inside the budget in every
+// hop region, counting every visit the window can hold at the fewest channels
+// the skip mask may leave. (The old bound held only the US table, where a full
+// cycle outlasts the window.)
+TEST_F(ActiveRegion, HopAirtimePerWindowFitsEveryRegion)
+{
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        const LoraRegionProfile& p = kLoraRegionProfiles[i];
+        if (p.n_hop_bands == 0) continue;
+        loraSetActiveRegion(p.code);
+        for (float bw : {125.0f, 250.0f, 500.0f})
+        {
+            for (uint8_t sf = 6; sf <= 12; sf++)
+            {
+                const uint8_t d = loraHopDwellForLink(sf, bw, SIZE_OF_LORA_BUDGET, 5);
+                if (d == 0) continue;
+                const uint32_t toa = loraTimeOnAirMs(SIZE_OF_LORA_BUDGET, sf, bw, 5,
+                                                     LORA_TELEM_PREAMBLE_SYMS);
+                const uint32_t visits = loraHopVisitsPerWindow(loraFhssMinChannels(bw), d, bw);
+                EXPECT_LE(visits * d * toa, LORA_HOP_DWELL_BUDGET_MS)
+                    << p.id << " SF" << (int)sf << "/BW" << bw;
+            }
+        }
+    }
+}
+
+TEST_F(ActiveRegion, HopRefusedWhereTheWindowHoldsTooManyVisits)
+{
+    // A window of W over a cycle of n x 500 ms holds ceil(W / cycle) visits.
+    EXPECT_EQ(loraHopVisitsPerWindow(50, 1, 250.0f), 1u);    // 25 s cycle, 10 s window
+    EXPECT_EQ(loraHopVisitsPerWindow(20, 1, 250.0f), 1u);    // 10 s: exactly one
+    EXPECT_EQ(loraHopVisitsPerWindow(10, 1, 250.0f), 2u);    // 5 s
+    EXPECT_EQ(loraHopVisitsPerWindow(35, 1, 125.0f), 2u);    // 17.5 s, 20 s window
+    EXPECT_EQ(loraHopVisitsPerWindow(10, 1, 125.0f), 4u);
+
+    loraSetActiveRegion(codeOf("TW"));                       // 13 channels, 10 at the floor
+    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 2 x 102 ms
+    EXPECT_GT(loraHopDwellForLink(9, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 2 x 183 ms
+    EXPECT_EQ(loraHopDwellForLink(10, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);   // 2 x 345 ms
+    EXPECT_EQ(loraHopDwellForLink(8, 125.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 4 x 203 ms
+    loraSetActiveRegion(codeOf("HK"));
+    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+    EXPECT_EQ(loraHopDwellForLink(10, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+
+    loraSetActiveRegion(codeOf("BR"));                       // BW125: 35 at the floor
+    EXPECT_GT(loraHopDwellForLink(7, 125.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 2 x 112 ms
+    EXPECT_EQ(loraHopDwellForLink(8, 125.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 2 x 203 ms
+    EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // its default
+
+    // Where a cycle outlasts the window nothing changes: the long-range rung.
+    loraSetActiveRegion(codeOf("US"));
+    EXPECT_GT(loraHopDwellForLink(10, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+    EXPECT_GT(loraHopDwellForLink(9, 125.0f, SIZE_OF_LORA_BUDGET, 5), 0);
+}
+
 // ---------------------------------------------------------------------------
 // v7 SLOW frame
 // ---------------------------------------------------------------------------

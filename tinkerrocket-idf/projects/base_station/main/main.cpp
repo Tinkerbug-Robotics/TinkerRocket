@@ -3735,6 +3735,14 @@ static void sendCurrentConfig()
                              (unsigned long)loraAirtimeUsedMs(bs_airtime, millis()));
                 if (m > 0) n += m;
             }
+            // #2030: the region needs listen before talk, which this radio
+            // path cannot do, so the base station sends nothing (absent: it
+            // sends).
+            if (bs_region_lbt_missing && n > 0 && (size_t)n < sizeof(buf))
+            {
+                m = snprintf(buf + n, sizeof(buf) - (size_t)n, ",\"lrh\":1");
+                if (m > 0) n += m;
+            }
         }
         if (n > 0 && (size_t)n < sizeof(buf))
         {
@@ -4159,8 +4167,10 @@ static void serviceUplink()
             const bool alt_clear = !hopAltPhase(plan.idx, ph, alt) ||
                                    bs_uplink_txwin::clearOfRocket(now, air, fast_air, alt);
             gap_ok     = gap_ok && settled;
-            focused_ok = settled && alt_clear &&
-                         bs_uplink_txwin::clearOfRocket(now, air, fast_air, ph);
+            // #2005: never over another rocket's frame before the backstop.
+            focused_ok = bs_uplink_txwin::hopFallbackAllows(
+                settled && alt_clear && bs_uplink_txwin::clearOfRocket(now, air, fast_air, ph),
+                gap_ok, deferred_for, win.max_defer_ms);
         }
     }
     const bool was_exhausted = uplink_gap_budget.exhausted;
@@ -7954,6 +7964,11 @@ static void loop_bs()
                         tr.phase.heard_ms      = rx_done_ms;
                         tr.phase.chan_key      = rx_chan_key;
                         tr.phase.lead_extra_ms = rx_lead_slack;
+                        // #2005: a hopping rocket sends no beacon behind
+                        // its frame, so the frame's own length ends it.
+                        tr.phase.heard_air_ms =
+                            (decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP && toa <= UINT16_MAX)
+                                ? (uint16_t)toa : 0;
                     }
                     tr.hopping = (decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP);
 
