@@ -37,6 +37,7 @@ public enum class PreflightItemKind(public val wire: String) {
     CONNECTED("connected"),
     SETTINGS_SYNCED("settingsSynced"),
     GNSS_FIX("gnssFix"),
+    LORA_REGION("loraRegion"),
     CAMERA_RECORDING("cameraRecording"),
     LOGGING_ACTIVE("loggingActive"),
     PYRO_ARMED("pyroArmed"),
@@ -52,6 +53,7 @@ public enum class PreflightItemKind(public val wire: String) {
             CONNECTED -> "Rocket powered on & connected"
             SETTINGS_SYNCED -> "Rocket settings confirmed"
             GNSS_FIX -> "GNSS fix acquired"
+            LORA_REGION -> "LoRa region set"
             CAMERA_RECORDING -> "Camera recording"
             LOGGING_ACTIVE -> "Flight logging active"
             PYRO_ARMED -> "Pyro channels armed"
@@ -64,6 +66,7 @@ public enum class PreflightItemKind(public val wire: String) {
             CONNECTED -> "Verified from live telemetry."
             SETTINGS_SYNCED -> "The rocket reported its settings and they match the app."
             GNSS_FIX -> "Position fix with enough satellites for a 3D solution."
+            LORA_REGION -> "The rocket has a LoRa region, so its radio transmits."
             CAMERA_RECORDING -> "The flight computer reports the camera is recording."
             LOGGING_ACTIVE -> "The flight computer is writing the flight log."
             PYRO_ARMED -> "The shared pyro arming switch is on."
@@ -183,6 +186,13 @@ public data class PreflightAutoContext(
      * camera, would wait on "Not recording" forever.
      */
     val cameraAvailable: Boolean = true,
+    /** The rocket's own settings have been read over the direct link. */
+    val rocketConfigRead: Boolean = false,
+    /**
+     * "lrg" in those settings: the LoRa region in force, 0 = none (its
+     * transmitter is off). Null once read: firmware from before regions.
+     */
+    val loraRegion: Int? = null,
 )
 
 public data class PreflightProgress(val done: Int = 0, val total: Int = 0) {
@@ -308,6 +318,17 @@ public object PreflightChecklist {
                 } else {
                     PreflightAutoStatus.Pending("No fix (${t.numSats} sats)")
                 }
+            }
+
+            PreflightItemKind.LORA_REGION -> when {
+                // Heard through a base station: it is transmitting, so it has one.
+                ctx.isRelay ->
+                    if (ctx.hasTelemetry) PreflightAutoStatus.Satisfied
+                    else PreflightAutoStatus.Pending("Waiting for telemetry")
+                !ctx.rocketConfigRead -> PreflightAutoStatus.Pending("Rocket settings not read yet")
+                ctx.loraRegion == null -> PreflightAutoStatus.NotApplicable("Rocket firmware reports no region")
+                ctx.loraRegion != LoraRegion.NONE -> PreflightAutoStatus.Satisfied
+                else -> PreflightAutoStatus.Pending(LoraRegionText.TRANSMITTER_OFF)
             }
 
             PreflightItemKind.CAMERA_RECORDING -> {
