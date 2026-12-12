@@ -152,6 +152,12 @@ public:
     // caller.
     bool hopToFrequencyMHz(float freq_mhz);
 
+    // Whether a frame is on its way in: the radio has received a valid header
+    // and has no RxDone yet (#2001). A caller about to retune or transmit
+    // holds off until the frame ends, rather than cut it. Reads the radio's
+    // IRQ status over SPI; false whenever the radio is not receiving.
+    bool rxFrameInProgress();
+
     // Reports the radio's currently-tuned frequency in MHz (the last value
     // accepted by reconfigure() or hopToFrequencyMHz()).  Useful for the
     // hop state machine to detect whether a retune is actually required.

@@ -913,6 +913,17 @@ bool TR_LoRa_Comms::hopToFrequencyMHz(float freq_mhz)
     return true;
 }
 
+bool TR_LoRa_Comms::rxFrameInProgress()
+{
+    if (!enabled_ || radio_ == nullptr || !rx_mode_ || tx_ongoing_) return false;
+    if (scan_state_ != ScanState::Idle && scan_state_ != ScanState::Done) return false;
+    // HEADER_VALID is in RadioLib's receive IRQ flags (only RX_DONE drives
+    // DIO1), and every startReceive clears it, so it means a header since the
+    // radio last entered RX.
+    const uint32_t f = radio_->getIrqFlags();
+    return (f & RADIOLIB_SX126X_IRQ_HEADER_VALID) && !(f & RADIOLIB_SX126X_IRQ_RX_DONE);
+}
+
 // ============================================================================
 // Spectrum scan
 // ============================================================================

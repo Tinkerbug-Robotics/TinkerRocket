@@ -289,6 +289,7 @@ static uint32_t uplink_defer_start_ms = 0;   // when the head command was first 
 static uint32_t uplink_tx_count       = 0;   // TXs actually emitted (stats)
 static uint32_t uplink_tx_airtime_ms  = 0;   // cumulative uplink time-on-air (stats)
 static uint32_t uplink_defer_count    = 0;   // passes deferred to protect the downlink
+static uint32_t uplink_rx_holds       = 0;   // passes held for a frame on its way in (#2001)
 static uint32_t uplink_defer_override = 0;   // liveness backstop fired (should be ~0)
 // Three-rocket support: the multi-rocket gap gate (bs_uplink_txwin.h). The
 // budget belongs to the head command and is reset whenever a new one gets there.
@@ -928,6 +929,10 @@ static uint32_t hop_park_until_ms_ = 0;
 static bs_hop_follow::TxLedger hop_tx_ledger_;
 static uint32_t hop_ledger_refusals_ = 0;
 static uint32_t hop_retunes_         = 0;   // scheduler retunes, for [STATS]
+// #2001: retunes held for a frame on its way in, and holds that ran out.
+static uint32_t hop_rx_holds_        = 0;
+static uint32_t hop_rx_hold_expired_ = 0;
+static uint32_t hop_rx_hold_since_ms_ = 0;   // 0 = not holding
 
 // Link mode (#106 origin, user-facing since #150): suppress hopping and
 // stay on lora_freq_mhz.  BS is the authority; the BLE handler for cmd 17
@@ -3431,11 +3436,12 @@ static void printStats()
     // counters above, making a self-inflicted hole look like an RF problem. txwin
     // = retries held back to land in the gap between telemetry packets; forced =
     // the liveness backstop transmitting over the downlink anyway (want ~0).
-    ESP_LOGI(TAG, "[UPLINK] TX: %lu sent, %lu ms airtime | txwin: %lu deferred, %lu forced | gap: %lu sent, %lu fell back | rocket cadence: %u ms%s",
+    ESP_LOGI(TAG, "[UPLINK] TX: %lu sent, %lu ms airtime | txwin: %lu deferred, %lu forced, %lu held for RX | gap: %lu sent, %lu fell back | rocket cadence: %u ms%s",
              (unsigned long)uplink_tx_count,
              (unsigned long)uplink_tx_airtime_ms,
              (unsigned long)uplink_defer_count,
              (unsigned long)uplink_defer_override,
+             (unsigned long)uplink_rx_holds,
              (unsigned long)uplink_gap_tx_count,
              (unsigned long)uplink_gap_fallbacks,
              (unsigned)rx_cadence.periodMs(),
@@ -3492,7 +3498,7 @@ static void printStats()
     // means we just lost lock.  lifetime totals let the operator spot a
     // run with abnormally many silence events at a glance.  drift_repush
     // counts auto re-pushes of cmd 15 in response to BS/OC mask divergence.
-    ESP_LOGI(TAG, "[STATS] HOP: active=%c idx=%u session(pkts=%lu loss=%lu) lifetime(silence=%lu loss=%lu drift_repush=%lu) retunes=%lu ledger_held=%lu",
+    ESP_LOGI(TAG, "[STATS] HOP: active=%c idx=%u session(pkts=%lu loss=%lu) lifetime(silence=%lu loss=%lu drift_repush=%lu) retunes=%lu ledger_held=%lu rx_holds=%lu (ran out %lu)",
              hop_active_ ? 'Y' : 'N',
              (unsigned)hop_idx_,
              (unsigned long)hop_session_total_pkts,
@@ -3501,7 +3507,9 @@ static void printStats()
              (unsigned long)lora_total_observed_loss,
              (unsigned long)chset_drift_repush_count,
              (unsigned long)hop_retunes_,
-             (unsigned long)hop_ledger_refusals_);
+             (unsigned long)hop_ledger_refusals_,
+             (unsigned long)hop_rx_holds_,
+             (unsigned long)hop_rx_hold_expired_);
 }
 
 // ==========================================================================
@@ -4009,6 +4017,15 @@ static void serviceUplink()
         uplink_defer_override++;
         ESP_LOGW(TAG, "[UPLINK] cmd=%u: TX window never opened for %ums — transmitting anyway",
                  (unsigned)tx->cmd(), (unsigned)deferred_for);
+    }
+
+    // Never transmit over a frame on its way in (a valid header, no RxDone
+    // yet): wait for it to end (#2001).
+    if (lora_comms.rxFrameInProgress())
+    {
+        uplink_rx_holds++;
+        uplink_gap_budget.pause();
+        return;
     }
 
     // Put the radio where the command's rocket listens; the receive scheduler
@@ -7124,9 +7141,31 @@ static void serviceHopRx()
     // its link, even to the channel it is on.
     if (want == bs_rx_ch_ && !moved && !hop_needs_retune_)
     {
+        hop_rx_hold_since_ms_ = 0;
         setLogGate(true);
         return;
     }
+
+    // A frame on its way in (a valid header, no RxDone yet) keeps the radio
+    // where it is until it ends (#2001): a frame that started late, past its
+    // window's close, was cut by this retune and counted as lost with no CRC
+    // failure. The hold ends after one FAST frame's airtime, so a header with
+    // no RxDone cannot keep the radio here for good.
+    if (lora_comms.rxFrameInProgress())
+    {
+        if (hop_rx_hold_since_ms_ == 0)
+        {
+            hop_rx_hold_since_ms_ = (now != 0) ? now : 1;
+            hop_rx_holds_++;
+        }
+        if ((uint32_t)(now - hop_rx_hold_since_ms_) < fast_air)
+        {
+            setLogGate(false);
+            return;
+        }
+        hop_rx_hold_expired_++;
+    }
+    hop_rx_hold_since_ms_ = 0;
     const float f = (want == bs_hop_follow::kHome) ? lora_freq_mhz
                                                    : loraChannelMHz(lora_bw_khz, want);
     if (f <= 0.0f || !lora_comms.hopToFrequencyMHz(f))   // mid-TX: next pass
