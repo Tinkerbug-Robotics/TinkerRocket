@@ -33,6 +33,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     case connected                    // rocket powered on & telemetry flowing
     case settingsSynced               // profile reconciled with the rocket (#915)
     case gnssFix                      // usable GNSS solution
+    case loraRegion                   // a LoRa region in force, so the radio transmits (#2019)
     case cameraRecording              // camera reports recording
     case loggingActive                // flight logging running
     case pyroArmed                    // pyro ARM FET on
@@ -49,6 +50,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .connected:       return "Rocket powered on & connected"
         case .settingsSynced:  return "Rocket settings confirmed"
         case .gnssFix:         return "GNSS fix acquired"
+        case .loraRegion:      return "LoRa region set"
         case .cameraRecording: return "Camera recording"
         case .loggingActive:   return "Flight logging active"
         case .pyroArmed:       return "Pyro channels armed"
@@ -62,6 +64,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .connected:       return "Verified from live telemetry."
         case .settingsSynced:  return "The rocket reported its settings and they match the app."
         case .gnssFix:         return "Position fix with enough satellites for a 3D solution."
+        case .loraRegion:      return "The rocket has a LoRa region, so its radio transmits."
         case .cameraRecording: return "The flight computer reports the camera is recording."
         case .loggingActive:   return "The flight computer is writing the flight log."
         case .pyroArmed:       return "The shared pyro arming switch is on."
@@ -327,6 +330,11 @@ struct PreflightAutoContext {
     /// profile defaults to RunCam, so without this a Beetle, which has no
     /// camera, would wait on "Not recording" forever.
     var cameraAvailable: Bool = true
+    /// The rocket's own settings have been read over the direct link.
+    var rocketConfigRead: Bool = false
+    /// "lrg" in those settings: the LoRa region in force, 0 = none (its
+    /// transmitter is off). nil once read: firmware from before regions.
+    var loraRegion: UInt8? = nil
 }
 
 struct PreflightProgress: Equatable {
@@ -429,6 +437,15 @@ enum PreflightChecklist {
                 return .satisfied
             }
             return .pending("No fix (\(t.num_sats) sats)")
+
+        case .loraRegion:
+            // Heard through a base station: it is transmitting, so it has one.
+            if ctx.isRelay {
+                return ctx.hasTelemetry ? .satisfied : .pending("Waiting for telemetry")
+            }
+            guard ctx.rocketConfigRead else { return .pending("Rocket settings not read yet") }
+            guard let r = ctx.loraRegion else { return .notApplicable("Rocket firmware reports no region") }
+            return r != LoraRegion.none ? .satisfied : .pending(LoraRegionText.transmitterOff)
 
         case .cameraRecording:
             if !ctx.cameraAvailable {

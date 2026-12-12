@@ -1115,6 +1115,16 @@ target_include_directories(test_bs_boot_scan PRIVATE
 target_link_libraries(test_bs_boot_scan GTest::gtest_main)
 gtest_discover_tests(test_bs_boot_scan)
 
+# ---------- test_bs_region_follow ----------
+# Host-side test for the region a base station takes from its rockets' reports
+# (bs_region_follow.h, pure, #2004): rockets that disagree never flip it.
+add_executable(test_bs_region_follow test_bs_region_follow.cpp)
+target_include_directories(test_bs_region_follow PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_region_follow GTest::gtest_main)
+gtest_discover_tests(test_bs_region_follow)
+
 # ---------- test_bs_hop_follow ----------
 # Several-rocket hopping, the base station's half (decided 2026-12-10): one
 # hop-follow state per rocket and the receive scheduler that retunes to each
