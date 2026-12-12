@@ -229,6 +229,26 @@ static inline bool loraRegionChannelAllowed(const LoraRegionProfile* p, float fr
     return true;
 }
 
+// Is a channel centred at freq_mhz, bw_khz wide, inside one of the region's
+// hop bands?  The hop table builds its channels there (loraChannelMHz), so a
+// base station following hopping rockets checks the channel it is about to
+// send on against this as well as loraRegionChannelAllowed: after a region
+// change it may still sit on the old region's table (#2027).
+static inline bool loraRegionHopChannelInside(const LoraRegionProfile* p, float freq_mhz, float bw_khz)
+{
+    if (p == nullptr) return false;
+    if (!(bw_khz > 0.0f) || !(freq_mhz > 0.0f)) return false;
+    const double f    = (double)freq_mhz;
+    const double half = (double)bw_khz / 2000.0;
+    for (uint8_t i = 0; i < p->n_hop_bands && i < 2; i++)
+    {
+        const double lo = (double)p->hop_bands[i].lo_mhz + half;
+        const double hi = (double)p->hop_bands[i].hi_mhz - half;
+        if (f >= lo - LORA_REGION_EDGE_SLACK_MHZ && f <= hi + LORA_REGION_EDGE_SLACK_MHZ) return true;
+    }
+    return false;
+}
+
 // The longest single send a region allows (Japan 200 ms; Korea 4 s), against
 // a send's time on air. No region: nothing is allowed.
 static inline bool loraRegionSendTimeOk(const LoraRegionProfile* p, uint32_t toa_ms)
@@ -549,6 +569,35 @@ static inline bool loraTelemetryAirtimeAllow(LoraAirtimeMeter& m, uint32_t now_m
     }
     if (min_gap_ms) *min_gap_ms = gap;
     return ok;
+}
+
+// The base station's heartbeat (#2033).  With no hourly limit: two attempts
+// every 10 s.  Under a limit the heartbeats may use half of the hour's budget
+// and the rest stays for the user's commands: one attempt, spaced to fit that
+// half (Israel at BW125: a 70 ms heartbeat every 14 s), and a heartbeat goes
+// only while half the budget is still free (loraHeartbeatReserveMs), so one
+// never waits on the meter in front of a command.  Never further apart than
+// LORA_HEARTBEAT_MAX_INTERVAL_MS: past the rocket's 15 s quiet trigger it
+// would leave its session for the rendezvous (RENDEZVOUS_TRIGGER_QUIET_MS).
+static constexpr uint32_t LORA_HEARTBEAT_INTERVAL_MS     = 10000;
+static constexpr uint32_t LORA_HEARTBEAT_MAX_INTERVAL_MS = 14000;
+static inline uint8_t loraHeartbeatAttempts(uint32_t budget_ms)
+{
+    return budget_ms == 0 ? 2u : 1u;
+}
+static inline uint32_t loraHeartbeatReserveMs(uint32_t budget_ms)
+{
+    return budget_ms / 2u;
+}
+static inline uint32_t loraHeartbeatIntervalMs(uint32_t budget_ms, uint32_t toa_ms)
+{
+    if (budget_ms == 0) return LORA_HEARTBEAT_INTERVAL_MS;
+    const uint32_t share = budget_ms - loraHeartbeatReserveMs(budget_ms);
+    if (share == 0) return LORA_HEARTBEAT_MAX_INTERVAL_MS;
+    const uint64_t want = (uint64_t)loraHeartbeatAttempts(budget_ms) * toa_ms * 3600000ull / share;
+    if (want <= LORA_HEARTBEAT_INTERVAL_MS) return LORA_HEARTBEAT_INTERVAL_MS;
+    if (want >= LORA_HEARTBEAT_MAX_INTERVAL_MS) return LORA_HEARTBEAT_MAX_INTERVAL_MS;
+    return (uint32_t)want;
 }
 
 // A rocket's telemetry on the pad, in a region with an hourly airtime limit:

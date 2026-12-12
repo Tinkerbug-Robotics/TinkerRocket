@@ -1762,8 +1762,8 @@ static bool    lora_tx_disabled   = false;
 // flight. Until that fix the rocket uses the user's override (cmd 85), else
 // the phone's region (BLE cmd 86), else the region it used last (NVS
 // "lregion"). With none of those it makes NO transmission; the receiver stays
-// up, on LORA_NO_REGION_RX_MHZ, so the base station and the app can still
-// reach it. The region picks the rendezvous preset, the hop table, the
+// up, on LORA_NO_REGION_RX_MHZ, but only the app over BLE reaches it (cmd 85
+// or 86 gives it a region): a base station never transmits there. The region picks the rendezvous preset, the hop table, the
 // default power (the region's limit) and the hourly airtime meter.
 static LoraRegionLatch  lora_region_latch;
 static bool             lora_region_booted      = false;   // NVS read once per power-on
@@ -8912,6 +8912,18 @@ static void sendLoraRegionReadback()
             j += ",\"lhp\":"; j += itos(hopTxDbmNow());
             j += ",\"lhpa\":"; j += lora_hop_tx_picked_ ? "false" : "true";
             j += ",\"lrd\":"; j += itos(rp->duty_permille);
+            // #2030: why the region in force still sends nothing (absent: it
+            // sends). 1: the region needs listen before talk, which this
+            // radio path cannot do; 2: a telemetry frame at this modulation
+            // is longer than the region's longest send (Japan, 200 ms).
+            const uint32_t frame_ms = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz,
+                                                      lora_cr, config::LORA_PREAMBLE_LEN);
+            const int held = lora_region_lbt_missing ? 1
+                           : !loraRegionSendTimeOk(rp, frame_ms) ? 2 : 0;
+            if (held != 0)
+            {
+                j += ",\"lrh\":"; j += itos(held);
+            }
             if (rp->duty_permille > 0)
             {
                 j += ",\"lru\":"; j += itos((int)loraAirtimeUsedMs(lora_airtime, millis()));
