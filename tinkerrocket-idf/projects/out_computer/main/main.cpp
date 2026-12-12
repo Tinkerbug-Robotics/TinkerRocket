@@ -262,7 +262,25 @@ static SensorHealthState ocStorageHealth()
     // flights it will evict (planned, nothing deleted), or what the active
     // flight has. The raw count read BAD on a full card in READY although the
     // arm would make room, and said nothing of the room a flight gets unbroken.
-    const tr_flightlog::TR_FlightLog::FlightRoom room = flightlog.flightRoom();
+    //
+    // #2010: never wait for the flight-log lock here. This runs on the loop
+    // that sends the LoRa frames, inside the frame's build, and the flush task
+    // holds the lock through the arm's pre-create (an 80-block erase: 405 ms on
+    // the V9, which sent the first start-of-hopping frame that late) and each
+    // in-flight extension. A busy lock keeps the last reading; only the first,
+    // at boot, waits.
+    static tr_flightlog::TR_FlightLog::FlightRoom room = {};
+    static bool have_room = false;
+    if (!have_room)
+    {
+        room = flightlog.flightRoom();
+        have_room = true;
+    }
+    else
+    {
+        tr_flightlog::TR_FlightLog::FlightRoom now_room;
+        if (flightlog.tryFlightRoom(now_room)) room = now_room;
+    }
     in.region_free_blocks    = room.region_free_blocks;
     in.flight_room_blocks    = room.room_blocks;
     in.room_target_blocks    = flightlog.config().auto_evict_target_room_blocks;
@@ -8257,20 +8275,29 @@ static void serviceLoRa()
     {
         return;
     }
-    last_lora_tx_ms = now_ms;
+    // #2010/#2017: the time the frame goes, not the pass's start. Building it
+    // once waited on the flight-log lock (ocStorageHealth); a frame stamped
+    // with the earlier time put the next grid point too soon and told the
+    // slot controller the frame went earlier than it did.
+    const uint32_t send_ms = millis();
+    if ((uint32_t)(send_ms - now_ms) > 20u)
+    {
+        ESP_LOGW("LORA", "[SLOT] frame build took %lu ms", (unsigned long)(send_ms - now_ms));
+    }
+    last_lora_tx_ms = send_ms;
     // A failed attempt uses up its grid point, as it uses up the period today.
-    lora_slot_follow::advanceGrid(lora_slot, now_ms, period_ms);
+    lora_slot_follow::advanceGrid(lora_slot, send_ms, period_ms);
     lora_in_rx_mode = false;  // Exiting RX for TX
     if (lora_comms.send(payload, payload_len))
     {
         lora_tx_ok++;
-        loraRegionTxRecord(now_ms, frame_toa_ms);
+        loraRegionTxRecord(send_ms, frame_toa_ms);
 
         // Transmit slots: remember when this seq went, so an uplink 82 that
         // names it can place the grid.  The seq that went on the wire (before
         // the ++ below), and only a frame the radio took: a failed send keeps
         // its seq for the retry.
-        lora_slot_follow::onFrameSent(lora_slot, lora_tx_seq, now_ms,
+        lora_slot_follow::onFrameSent(lora_slot, lora_tx_seq, send_ms,
                                       frame_type == LORA_FRAME_SLOW);
 
         // Persist the exact bytes that just went on the air as a LORA_MSG

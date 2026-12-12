@@ -130,6 +130,11 @@ public:
         uint32_t evictions          = 0;
     };
     FlightRoom flightRoom();
+    // flightRoom() without waiting for the lock (#2010): false, `out`
+    // untouched, while another task holds it. The flush task holds it through
+    // an arm's pre-create erase (~400 ms) and each in-flight extension; the
+    // OC's loop, which sends the LoRa frames, must not wait that long.
+    bool tryFlightRoom(FlightRoom& out);
 
     // Active-flight accessors (stable after prepareFlight, before finalizeFlight).
     bool      isFlightActive()     const { return flight_active_; }
@@ -422,6 +427,7 @@ private:
     // so the 512-byte copy is never on the stack under the deletes it plans.
     // Assumes mutex_ is held.
     [[gnu::noinline]] FlightRoom planEvictionsLocked() const;
+    FlightRoom flightRoomLocked();
     // flightRoom()'s cache key: a hash of what the plan reads.
     uint32_t planKeyLocked() const;
     FlightRoom room_cache_;
