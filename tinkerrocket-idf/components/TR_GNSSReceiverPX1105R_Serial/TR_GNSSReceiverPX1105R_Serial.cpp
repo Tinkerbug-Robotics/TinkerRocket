@@ -40,7 +40,9 @@ static_assert(skytraq::kMaxBody + 7 <= GNSS_SBF_MAX_FRAME,
 
 // 921600 carries the 20 Hz set (~30 kB/s on the open sky, 2026-09-26: an
 // 0xE5 of ~1.4 kB and an 0xDF each epoch) at a third of the line, and it is
-// the PX1105R's fastest (0x05's codes stop there).
+// the PX1105R's fastest (0x05's codes stop there). The standard image's
+// fullest 0xE5 (all 55 signals, SkyTraqBinary.h kMaxBody) makes it
+// ~36 kB/s, two fifths of the line.
 static constexpr uint32_t kTargetBaud = 921600U;
 
 // As the mosaic's: the receiver powers up with the FC (the GNSS rail).

@@ -176,10 +176,247 @@ TEST(SkyTraqDecode, LockTimeAndDopplerStep)
     EXPECT_EQ(lockTimeMinMs(1), 100u);
     EXPECT_EQ(lockTimeMinMs(11), 102400u);
     EXPECT_EQ(lockTimeMinMs(13), 409600u);   // the 09-26 capture's indicator-13 locks reached 819.2 s
-    EXPECT_DOUBLE_EQ(dopplerHz(2048.0f), 2048.5);
-    EXPECT_DOUBLE_EQ(dopplerHz(-1596.0f), -1596.5);
-    EXPECT_DOUBLE_EQ(dopplerHz(0.0f), 0.0);
-    EXPECT_DOUBLE_EQ(dopplerHz(12.25f), 12.25);   // a fractional value is left alone
+    // a truncated frame (the stock image): a whole value moves to the middle of its step
+    EXPECT_DOUBLE_EQ(dopplerHz(2048.0f, true), 2048.5);
+    EXPECT_DOUBLE_EQ(dopplerHz(-1596.0f, true), -1596.5);
+    EXPECT_DOUBLE_EQ(dopplerHz(0.0f, true), 0.0);
+    EXPECT_DOUBLE_EQ(dopplerHz(12.25f, true), 12.25);   // a fractional value is left alone
+    // a frame that is not truncated (the e5weak images): a whole value is chance, left alone too
+    EXPECT_DOUBLE_EQ(dopplerHz(2048.0f, false), 2048.0);
+    EXPECT_DOUBLE_EQ(dopplerHz(-1596.0f, false), -1596.0);
+    EXPECT_DOUBLE_EQ(dopplerHz(12.25f, false), 12.25);
+}
+
+static int cellIndex(const RawE5& e, uint8_t gnss, uint8_t svid)
+{
+    for (int i = 0; i < e.n; ++i)
+        if (e.cell[i].gnss == gnss && e.cell[i].svid == svid && e.cell[i].sig == kSigL1)
+            return i;
+    return -1;
+}
+
+TEST(SkyTraqDecode, TheFrameSaysWhetherItsDopplersCameTruncated)
+{
+    RawE5 e;
+    ASSERT_TRUE(decodeRawE5(kE5, sizeof kE5, e));
+    EXPECT_TRUE(dopplersTruncated(e));   // the stock image's epoch: every Doppler whole
+    // the e5weak images send the receiver's own float: fractional, now and then whole by chance
+    RawE5 v2 = e;
+    for (int i = 0; i < v2.n; ++i)
+        v2.cell[i].doppler_hz += 0.375f;
+    EXPECT_FALSE(dopplersTruncated(v2));
+    v2.cell[0].doppler_hz = 2308.0f;
+    EXPECT_FALSE(dopplersTruncated(v2));
+    // either image sends a track's first epoch unrounded (its NCO Doppler): one in a stock frame does not tip it
+    RawE5 first = e;
+    first.cell[0].doppler_hz = 2308.625f;
+    EXPECT_TRUE(dopplersTruncated(first));
+    // only the nonzero, finite Dopplers of cells that flag one vote; a tie, or no vote, is not truncated
+    RawE5 few;
+    few.n = 5;
+    const float dop[5] = {100.0f, -99.5f, 0.0f, 300.0f, std::nanf("")};
+    for (int i = 0; i < few.n; ++i)
+    {
+        few.cell[i].ind = kIndPr | kIndDoppler;
+        few.cell[i].doppler_hz = dop[i];
+    }
+    few.cell[3].ind = kIndPr;
+    EXPECT_FALSE(dopplersTruncated(few));   // 100 against -99.5: a tie
+    few.cell[3].ind = kIndPr | kIndDoppler;
+    EXPECT_TRUE(dopplersTruncated(few));    // 100 and 300 against -99.5
+    RawE5 none;
+    EXPECT_FALSE(dopplersTruncated(none));
+}
+
+TEST(Px1105rRawEpoch, AnE5weakFramesDopplersGoAsSent)
+{
+    RawE5 e;
+    ASSERT_TRUE(decodeRawE5(kE5, sizeof kE5, e));
+    const int g23 = cellIndex(e, kGnssGps, 23), c11 = cellIndex(e, kGnssBds, 11);
+    ASSERT_GE(g23, 0);
+    ASSERT_GE(c11, 0);
+    const double lam_l1 = 299792458.0 / 1575.42e6, lam_b1i = 299792458.0 / 1561.098e6;
+    // Each of G23's and C11's rates, from an epoch built of the frame.
+    auto rates = [&](const RawE5& in, double& g, double& c) {
+        px1105r::Px1105rLockState lk;
+        gnss_raw::RawEpoch out;
+        EXPECT_EQ(px1105r::rawEpochFromE5(in, lk, out), 18);
+        int seen = 0;
+        for (int i = 0; i < out.n; ++i)
+        {
+            if (out.obs[i].sys == GNSS_SYS_GPS && out.obs[i].prn == 23)
+                g = out.obs[i].rate_mps, ++seen;
+            if (out.obs[i].sys == GNSS_SYS_BDS && out.obs[i].prn == 11)
+                c = out.obs[i].rate_mps, ++seen;
+        }
+        EXPECT_EQ(seen, 2);
+    };
+    double g = 0.0, c = 0.0;
+    // the e5weak images' form: every Doppler unrounded, and G23's whole by chance. It goes as sent: no half hertz
+    RawE5 v2 = e;
+    for (int i = 0; i < v2.n; ++i)
+        if (i != g23)
+            v2.cell[i].doppler_hz += 0.375f;
+    rates(v2, g, c);
+    EXPECT_NEAR(g, -lam_l1 * 2308.0, 1e-9);
+    EXPECT_NEAR(c, -lam_b1i * 1424.375, 1e-9);
+    // a stock frame with one track's first epoch (C11's NCO Doppler, unrounded): G23 still takes the half hertz
+    RawE5 first = e;
+    first.cell[c11].doppler_hz = 1424.625f;
+    rates(first, g, c);
+    EXPECT_NEAR(g, -lam_l1 * 2308.5, 1e-9);
+    EXPECT_NEAR(c, -lam_b1i * 1424.625, 1e-9);
+}
+
+// The standard receiver image (e5weak_v2) keeps the 0xE5's layout, lists the signals its own fix leaves out as
+// well (kIndReleased) and flags a track's first epoch (kIndFirstEpoch). Its own tests pin what it sends, on an
+// emulated receiver (TinkerRocket-GNSS cocom-rig/px1105r_flash/tests); the three below pin what the flight
+// computer makes of it.
+
+// A cell's channel indicator in an 0xE5 body: bytes 27..28 of its 31, big-endian.
+static void orIndicator(std::vector<uint8_t>& body, int cell, uint16_t bits)
+{
+    uint8_t* r = body.data() + 14 + 31 * cell;
+    r[27] |= static_cast<uint8_t>(bits >> 8);
+    r[28] |= static_cast<uint8_t>(bits & 0xFF);
+}
+
+TEST(SkyTraqDecode, TheStandardImagesFlagsAreKeptAndNothingElseMoves)
+{
+    RawE5 stock;
+    ASSERT_TRUE(decodeRawE5(kE5, sizeof kE5, stock));
+    for (int i = 0; i < stock.n; ++i)
+        ASSERT_EQ(stock.cell[i].ind & (kIndReleased | kIndFirstEpoch), 0) << i;   // the stock image sets neither
+    const uint16_t both = static_cast<uint16_t>(kIndReleased | kIndFirstEpoch);
+    std::vector<uint8_t> body(kE5, kE5 + sizeof kE5);
+    orIndicator(body, 3, kIndReleased);      // a signal the fix leaves out,
+    orIndicator(body, 9, both);              //   one of them on its track's first epoch,
+    orIndicator(body, 20, kIndFirstEpoch);   //   and the first epoch of one the fix uses
+    RawE5 v2;
+    ASSERT_TRUE(decodeRawE5(body.data(), body.size(), v2));
+    ASSERT_EQ(v2.n, stock.n);
+    for (int i = 0; i < v2.n; ++i)
+    {
+        SCOPED_TRACE(i);
+        const RawCell& a = stock.cell[i];
+        const RawCell& b = v2.cell[i];
+        const uint16_t flags = i == 3 ? kIndReleased : (i == 9 ? both : (i == 20 ? kIndFirstEpoch : uint16_t{0}));
+        EXPECT_EQ(b.ind, a.ind | flags);
+        EXPECT_EQ(b.gnss, a.gnss);
+        EXPECT_EQ(b.sig, a.sig);
+        EXPECT_EQ(b.svid, a.svid);
+        EXPECT_EQ(b.lock_ind, a.lock_ind);
+        EXPECT_EQ(b.glo_freq, a.glo_freq);
+        EXPECT_EQ(b.cn0, a.cn0);
+        EXPECT_EQ(b.pr_m, a.pr_m);
+        EXPECT_EQ(b.carrier_cyc, a.carrier_cyc);
+        EXPECT_EQ(b.doppler_hz, a.doppler_hz);
+        EXPECT_EQ(b.pr_std, a.pr_std);
+        EXPECT_EQ(b.carrier_std, a.carrier_std);
+        EXPECT_EQ(b.doppler_std, a.doppler_std);
+    }
+}
+
+TEST(Px1105rRawEpoch, AReleasedSignalIsACellLikeAnyOther)
+{
+    // The standard image's own form: every Doppler unrounded, every other signal one its fix leaves out, and one
+    // of those on its track's first epoch. Each cell of the epoch is the cell the same signal makes unflagged.
+    RawE5 used;
+    ASSERT_TRUE(decodeRawE5(kE5, sizeof kE5, used));
+    for (int i = 0; i < used.n; ++i)
+        used.cell[i].doppler_hz += 0.375f;
+    RawE5 released = used;
+    for (int i = 0; i < released.n; i += 2)
+        released.cell[i].ind |= kIndReleased;
+    released.cell[4].ind |= kIndFirstEpoch;
+    // as the L1-band epoch the flight images build, then with GLONASS and the L5 band (TR_RAW_GLONASS, TR_RAW_L5)
+    for (const bool wide : {false, true})
+    {
+        SCOPED_TRACE(wide);
+        px1105r::Px1105rLockState lk_a, lk_b;
+        gnss_raw::RawEpoch a, b;
+        const int n = px1105r::rawEpochFromE5(used, lk_a, a, wide, wide);
+        EXPECT_EQ(n, wide ? 35 : 18);
+        ASSERT_EQ(px1105r::rawEpochFromE5(released, lk_b, b, wide, wide), n);
+        EXPECT_EQ(a.tow_s, b.tow_s);
+        EXPECT_EQ(lk_a.slips, lk_b.slips);
+        for (int i = 0; i < n; ++i)
+        {
+            SCOPED_TRACE(i);
+            const gnss_raw::RawObs& p = a.obs[i];
+            const gnss_raw::RawObs& q = b.obs[i];
+            EXPECT_EQ(q.sys, p.sys);
+            EXPECT_EQ(q.prn, p.prn);
+            EXPECT_EQ(q.band, p.band);
+            EXPECT_EQ(q.pr_l1, p.pr_l1);
+            EXPECT_EQ(q.cn0_dbhz, p.cn0_dbhz);
+            EXPECT_EQ(q.has_pr, p.has_pr);
+            EXPECT_EQ(q.pr_m, p.pr_m);
+            EXPECT_EQ(q.has_rate, p.has_rate);
+            EXPECT_EQ(q.rate_mps, p.rate_mps);
+            EXPECT_EQ(q.lock_ms, p.lock_ms);
+            EXPECT_EQ(q.has_phase, p.has_phase);
+            EXPECT_EQ(q.halfcyc, p.halfcyc);
+            EXPECT_EQ(q.phase_m, p.phase_m);
+        }
+    }
+}
+
+TEST(SkyTraqDecode, TheStandardImagesFullestFrameIsKeptWhole)
+{
+    // The receiver has 55 places for the signals it tracks, and the standard image can list every one (its
+    // test_all_55_slots): 14 + 55 x 31 = 1,719 B. Here the fixture's 35 and 20 more that the fix leaves out:
+    // weak GPS L1 and Galileo E1 signals of satellites the fixture lacks (G01-G09, E13-E23).
+    static constexpr int kPlaces = 55;
+    static_assert(RawE5::kMaxCells >= kPlaces, "an 0xE5 of every signal the receiver tracks must decode whole");
+    static_assert(kMaxBody >= 14 + 31 * kPlaces, "and its body must pass the frame parser");
+    std::vector<uint8_t> body(kE5, kE5 + sizeof kE5);
+    const int n0 = body[13];
+    ASSERT_EQ(n0, 35);
+    for (int k = n0; k < kPlaces; ++k)
+    {
+        const bool gps = k - n0 < 9;
+        const int from = gps ? 0 : 29;   // G23's cell, E04's
+        body.insert(body.end(), kE5 + 14 + 31 * from, kE5 + 14 + 31 * (from + 1));
+        uint8_t* r = body.data() + 14 + 31 * k;
+        r[1] = static_cast<uint8_t>(gps ? 1 + (k - n0) : 13 + (k - n0 - 9));
+        r[3] = 31;                       // C/N0, dB-Hz
+        orIndicator(body, k, kIndReleased);
+    }
+    body[13] = kPlaces;
+    ASSERT_EQ(body.size(), 14u + 31u * kPlaces);
+    // one frame through the parser,
+    const std::vector<uint8_t> f = framed(body.data(), body.size());
+    FrameParser p;
+    Collect c;
+    p.feed(f.data(), f.size(), c);
+    ASSERT_EQ(c.bodies.size(), 1u);
+    EXPECT_EQ(p.badLengths(), 0u);
+    EXPECT_EQ(p.badChecksums(), 0u);
+    // every signal of it decoded,
+    RawE5 e;
+    ASSERT_TRUE(decodeRawE5(c.bodies[0].data(), c.bodies[0].size(), e));
+    EXPECT_EQ(e.n_listed, kPlaces);
+    ASSERT_EQ(e.n, kPlaces);
+    int released = 0;
+    for (int i = 0; i < e.n; ++i)
+        released += (e.cell[i].ind & kIndReleased) ? 1 : 0;
+    EXPECT_EQ(released, kPlaces - n0);
+    // and every L1-band GPS, Galileo and BeiDou one a cell of the epoch, in the receiver's order: the
+    // fixture's 18, then the 20 (RawEpoch::kMaxObs holds them)
+    px1105r::Px1105rLockState lk;
+    gnss_raw::RawEpoch out;
+    ASSERT_EQ(px1105r::rawEpochFromE5(e, lk, out), 38);
+    for (int i = 18; i < out.n; ++i)
+    {
+        SCOPED_TRACE(i);
+        const gnss_raw::RawObs& o = out.obs[i];
+        EXPECT_EQ(o.sys, i < 27 ? GNSS_SYS_GPS : GNSS_SYS_GAL);
+        EXPECT_EQ(o.prn, i < 27 ? 1 + (i - 18) : 13 + (i - 27));
+        EXPECT_EQ(o.cn0_dbhz, 31.0f);
+        EXPECT_TRUE(o.has_pr);
+        EXPECT_TRUE(o.has_rate);
+    }
 }
 
 TEST(Px1105rRawEpoch, OneEpochAsTheFiltersCells)
