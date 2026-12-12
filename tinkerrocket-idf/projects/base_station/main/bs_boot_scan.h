@@ -158,18 +158,25 @@ struct ListPushInputs {
     uint32_t rocket_sent_gen  = 0;       // the list_gen this rocket was last sent (0 = none)
     uint8_t  rocket_state     = 0;
     bool     frame_hopping    = false;   // the frame named a next hop channel (not NO_HOP)
-    bool     following_hop    = false;   // hop_active_: uplinks go out on another rocket's channels
     bool     flight_locked    = false;
     bool     radio_busy       = false;   // queued uplinks, a reconfigure, a scan, recovery
 };
 
 // Send this rocket the base station's list now?
+//
+// Not held while the base station follows another, hopping rocket (#2003).
+// The push names this rocket, and a command for a rocket on the session
+// channel goes out there (hopUplinkPlan), in a gap between the hopping
+// rockets' frames (the uplink gap gate), as its heartbeats already do. Held,
+// a rocket that powered on with an older list started hopping on it, and
+// after any lost frame the base station looked for it on channels from its
+// own list until the drift re-push landed, 10 s or more later.
 inline bool listPushDue(const ListPushInputs& in)
 {
     if (!in.base_hops || !in.base_has_list) return false;
     if (in.list_gen == 0 || in.rocket_sent_gen == in.list_gen) return false;
     if (!groundListState(in.rocket_state) || in.frame_hopping) return false;
-    if (in.following_hop || in.flight_locked || in.radio_busy) return false;
+    if (in.flight_locked || in.radio_busy) return false;
     return true;
 }
 

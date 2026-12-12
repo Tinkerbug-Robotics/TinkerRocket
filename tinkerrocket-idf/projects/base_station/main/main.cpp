@@ -76,6 +76,7 @@
 #include <TR_INA230.h>            // Tinker-Base V2 cell-current monitor (U24, board_v5.h)
 #include <RocketComputerTypes.h>
 #include <LoraRegionGrid.h>   // shared with the rocket; the base station takes its region from the rocket
+#include "bs_region_follow.h"      // #2004: rockets that disagree never flip the region
 #include <UplinkAddressPolicy.h>   // #1724: never relay a pyro test to every rocket
 #include <JsonEscape.h>           // #1155 item 4: unit name in the identity readback
 // #1155 item 11: the queue's packet bound and the rocket's receive buffer are
@@ -271,6 +272,11 @@ static uint8_t network_id     = config::DEFAULT_NETWORK_ID;
 // overwriting a pending command threw those away.
 static bs_uplink_queue::Queue uplink_q;
 static uint32_t uplink_last_tx_ms = 0;
+// #2009: the Base V3's radio is a UART modem (921,600 baud): a power change
+// before an uplink sends a config frame and waits for the modem's STATUS ack.
+// Both frames take well under 1 ms on the wire; the allowance covers the modem
+// reconfiguring its radio and its own loop.  An estimate, not measured.
+static constexpr uint32_t BS_MODEM_POWER_SET_MS = 10;
 
 // ==========================================================================
 // SECTION: Uplink queue state
@@ -1044,6 +1050,10 @@ static void pushDriftChannelSet();
 static void serviceMaskDriftRepush();
 static void serviceHopModeResync();
 static void serviceHopDisableDrain();
+static void hopFollowResetAll();
+static bool hopAnyHopping();
+static void hopSessionUpdate(bool active, bool any_hopping, uint32_t silence_ms, uint32_t now);
+static uint32_t bsSweepSilenceMs();
 
 // ==========================================================================
 // SECTION: Auto-acquire state
@@ -1122,7 +1132,7 @@ enum class BsRegionTx : uint8_t { Go, Wait, Drop };
 // An hourly airtime limit: wait for the meter.
 static bool bs_region_lbt_missing = false;   // the region needs listen before talk; this radio path has none
 
-static BsRegionTx bsRegionTxVerdict(uint32_t now_ms, uint32_t toa_ms)
+static BsRegionTx bsRegionTxVerdict(uint32_t now_ms, uint32_t toa_ms, uint32_t reserve_ms = 0)
 {
     const LoraRegionProfile* p = loraActiveRegion();
     if (p == nullptr || bs_region_lbt_missing) return BsRegionTx::Drop;
@@ -1130,10 +1140,25 @@ static BsRegionTx bsRegionTxVerdict(uint32_t now_ms, uint32_t toa_ms)
     if (bs_region_sweeping) return BsRegionTx::Wait;
     if (!hop_active_ && !loraRegionChannelAllowed(p, lora_comms.currentFrequencyMHz(), lora_bw_khz))
         return BsRegionTx::Drop;
+    // reserve_ms: a heartbeat leaves that much of the hour for commands (#2033).
     if (bs_airtime.budget_ms != 0 &&
-        !loraAirtimeAllow(bs_airtime, now_ms, toa_ms, /*in_flight=*/true, /*reserve_ms=*/0))
+        !(reserve_ms == 0
+              ? loraAirtimeAllow(bs_airtime, now_ms, toa_ms, /*in_flight=*/true, /*reserve_ms=*/0)
+              : loraAirtimeAllow(bs_airtime, now_ms, toa_ms, /*in_flight=*/false, reserve_ms)))
         return BsRegionTx::Wait;
     return BsRegionTx::Go;
+}
+
+// #2027: the channel an uplink actually goes out on, once the radio is there
+// (after hopTxRetune): one of the region's fixed channels, or, while following
+// hopping rockets, a channel inside the region's hop bands.  After a region
+// change the follow may still sit on the old region's table.
+static bool bsRegionTxChannelOk()
+{
+    const LoraRegionProfile* p = loraActiveRegion();
+    const float f = lora_comms.currentFrequencyMHz();
+    return loraRegionChannelAllowed(p, f, lora_bw_khz) ||
+           (hop_active_ && loraRegionHopChannelInside(p, f, lora_bw_khz));
 }
 
 static void bsRegionTxRecord(uint32_t now_ms, uint32_t toa_ms)
@@ -1175,6 +1200,15 @@ static void bsRegionApplyEffective(const char* why)
              bsRegionName(g_lora_active_region), why);
     bs_hop_tx_picked = false;   // a new region starts at its own maximum
     bs_region_move_owed = true;
+    // #2027: a hopping rocket follows a region change with a full move (the
+    // new region's rendezvous, then a hop restart), and so does the base
+    // station: its follow on the old table ends here, and serviceBsRegionMove
+    // takes it to the rendezvous once nothing else holds the radio.
+    if (hop_active_ || hopAnyHopping())
+    {
+        hopFollowResetAll();
+        hopSessionUpdate(false, false, 0, millis());
+    }
     sendCurrentConfig();
 }
 
@@ -1192,24 +1226,6 @@ static void bsRegionSaveUsed()
         bs_region_prefs.end();
     }
     bs_region.saved = r;
-}
-
-// A rocket's v7 SLOW frame said which region it transmits under.  The rocket
-// leads: follow it on the ground, including the one change a rocket makes
-// when its own fix overrules the region it booted with.  Never in flight.
-static void bsRegionHeard(uint8_t code)
-{
-    if (code == LORA_REGION_NONE) return;
-    bs_region_heard    = code;
-    bs_region_heard_ms = millis();
-    if (!loraRegionKnown(code)) return;           // a newer build's region: shown, not followed
-    if (freqLockedForFlight()) return;
-    if (bs_region.fix_latched && bs_region.fix_region == code) return;
-    ESP_LOGI(TAG, "[REGION] a rocket reports %s", bsRegionName(code));
-    bs_region.fix_latched = true;                 // "Fix" here = the rocket's report
-    bs_region.fix_region  = code;
-    bsRegionSaveUsed();
-    bsRegionApplyEffective("rocket");
 }
 
 // If we're following a hopping rocket and packets dry up for this long,
@@ -1319,8 +1335,59 @@ struct TrackedRocket {
     uint32_t                      last_hb_ms = 0;
     uint8_t                       hop_mismatch = 0;   // #150 direction A, this rocket's run
     uint32_t                      chset_sent_gen = 0; // the channel list sent to it on the ground
+    uint8_t                       region = LORA_REGION_NONE;  // its v7 SLOW frames' region (#2004)
 };
 static TrackedRocket tracked_rockets[MAX_TRACKED_ROCKETS];
+
+// A rocket's v7 SLOW frame said which region it transmits under.  The rocket
+// leads: follow it on the ground, including the one change a rocket makes
+// when its own fix overrules the region it booted with.  Never in flight.
+// Rockets that disagree never flip the base station (#2004, owner decision
+// 2026-12-11; bs_region_follow.h): it stays on the region it picked while a
+// rocket it still hears reports that one.  "Still hears": within the silence
+// that starts a region sweep (bsSweepSilenceMs), so a rocket on a 1 % pad,
+// one frame every ~40 s, still holds it.
+static uint32_t bs_region_stay_log_ms = 0;
+static void bsRegionHeard(int slot, uint8_t code)
+{
+    if (code == LORA_REGION_NONE) return;
+    const uint32_t now = millis();
+    bs_region_heard    = code;
+    bs_region_heard_ms = now;
+    if (slot >= 0 && slot < MAX_TRACKED_ROCKETS) tracked_rockets[slot].region = code;
+    if (!loraRegionKnown(code)) return;           // a newer build's region: shown, not followed
+    if (freqLockedForFlight()) return;
+    bs_region_follow::Heard heard[MAX_TRACKED_ROCKETS];
+    for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+    {
+        heard[i].active       = tracked_rockets[i].active;
+        heard[i].region       = tracked_rockets[i].region;
+        heard[i].last_seen_ms = tracked_rockets[i].last_seen_ms;
+    }
+    const uint8_t picked = bs_region.fix_latched ? bs_region.fix_region : LORA_REGION_NONE;
+    int holder = -1;
+    const bs_region_follow::Verdict v =
+        bs_region_follow::decide(picked, code, heard, MAX_TRACKED_ROCKETS, now, bsSweepSilenceMs(), &holder);
+    if (v == bs_region_follow::Verdict::Same) return;
+    if (v == bs_region_follow::Verdict::Stay)
+    {
+        if (bs_region_stay_log_ms == 0 || (uint32_t)(now - bs_region_stay_log_ms) >= 30000)
+        {
+            bs_region_stay_log_ms = now ? now : 1;
+            ESP_LOGW(TAG, "[REGION] rocket %u reports %s; staying on %s, which rocket %u still reports",
+                     slot >= 0 ? (unsigned)tracked_rockets[slot].rocket_id : 0u, bsRegionName(code),
+                     bsRegionName(picked),
+                     holder >= 0 ? (unsigned)tracked_rockets[holder].rocket_id : 0u);
+        }
+        return;
+    }
+    ESP_LOGI(TAG, "[REGION] a rocket reports %s", bsRegionName(code));
+    bs_region.fix_latched = true;                 // "Fix" here = the rocket's report
+    bs_region.fix_region  = code;
+    bsRegionSaveUsed();
+    bsRegionApplyEffective("rocket");
+}
+static_assert(bs_region_follow::kNone == LORA_REGION_NONE, "bs_region_follow uses the same none");
 
 // The last name each rocket beaconed, per network ID, kept in NVS across
 // restarts (bs_name_cache.h: a hopping rocket sends no beacon, #150).
@@ -3668,6 +3735,14 @@ static void sendCurrentConfig()
                              (unsigned long)loraAirtimeUsedMs(bs_airtime, millis()));
                 if (m > 0) n += m;
             }
+            // #2030: the region needs listen before talk, which this radio
+            // path cannot do, so the base station sends nothing (absent: it
+            // sends).
+            if (bs_region_lbt_missing && n > 0 && (size_t)n < sizeof(buf))
+            {
+                m = snprintf(buf + n, sizeof(buf) - (size_t)n, ",\"lrh\":1");
+                if (m > 0) n += m;
+            }
         }
         if (n > 0 && (size_t)n < sizeof(buf))
         {
@@ -3983,10 +4058,20 @@ static void serviceUplink()
     {
         const uint32_t toa = bs_uplink_txwin::timeOnAirMs(tx->len, lora_sf, lora_bw_khz, lora_cr,
                                                           LORA_TELEM_PREAMBLE_SYMS);
-        const BsRegionTx v = bsRegionTxVerdict(now, toa);
+        // #2033: a heartbeat keeps half the hour for commands and never
+        // waits on the meter in front of one: it is dropped instead, and the
+        // next one goes when the meter allows (serviceHeartbeat).
+        const bool hb = tx->cmd() == LORA_CMD_HEARTBEAT;
+        const BsRegionTx v = bsRegionTxVerdict(now, toa,
+                                               hb ? loraHeartbeatReserveMs(bs_airtime.budget_ms) : 0u);
         if (v != BsRegionTx::Go)
         {
-            bsRegionLogHeld(tx->cmd() == LORA_CMD_HEARTBEAT ? "heartbeat" : "uplink", v);
+            if (hb && v == BsRegionTx::Wait)
+            {
+                popUplinkHead();
+                return;
+            }
+            bsRegionLogHeld(hb ? "heartbeat" : "uplink", v);
             if (v == BsRegionTx::Drop) popUplinkHead();
             else uplink_gap_budget.pause();
             return;
@@ -4048,7 +4133,12 @@ static void serviceUplink()
     {
         const bool hop_mode = hopFollowEnabled();
         const uint32_t key = hop_mode ? operatingChanKey() : radioChanKey();
-        const uint32_t air = win.tx_airtime_ms + (hop_mode ? 2u * bs_hop_follow::kRetuneMs : 0u);
+        // #2009: on the Base V3 the power change ahead of this TX (below) waits
+        // for the UART modem's ack; on the SPI boards it is under 1 ms.
+        const bool power_set = config::USE_UART_RADIO_MODEM && bsRadioOnSessionLink() &&
+                               bsUplinkTxDbm(plan.hop) != lora_comms.requestedTxPowerDbm();
+        const uint32_t air = win.tx_airtime_ms + (hop_mode ? 2u * bs_hop_follow::kRetuneMs : 0u) +
+                             (power_set ? BS_MODEM_POWER_SET_MS : 0u);
         // Each rocket's phase, and the second one its hop follow keeps while
         // a frame came off its phase or a slot adjust is on its way (the
         // rocket may send on either).
@@ -4077,8 +4167,10 @@ static void serviceUplink()
             const bool alt_clear = !hopAltPhase(plan.idx, ph, alt) ||
                                    bs_uplink_txwin::clearOfRocket(now, air, fast_air, alt);
             gap_ok     = gap_ok && settled;
-            focused_ok = settled && alt_clear &&
-                         bs_uplink_txwin::clearOfRocket(now, air, fast_air, ph);
+            // #2005: never over another rocket's frame before the backstop.
+            focused_ok = bs_uplink_txwin::hopFallbackAllows(
+                settled && alt_clear && bs_uplink_txwin::clearOfRocket(now, air, fast_air, ph),
+                gap_ok, deferred_for, win.max_defer_ms);
         }
     }
     const bool was_exhausted = uplink_gap_budget.exhausted;
@@ -4145,6 +4237,15 @@ static void serviceUplink()
             }
             (void)lora_comms.startReceive();   // as every other reconfigure: RX until the send
         }
+    }
+
+    // The early verdict checked the session channel; following hopping
+    // rockets, the radio is only now on the channel this uplink goes out on.
+    if (hop_active_ && !bsRegionTxChannelOk())
+    {
+        bsRegionLogHeld(tx->cmd() == LORA_CMD_HEARTBEAT ? "heartbeat" : "uplink", BsRegionTx::Drop);
+        popUplinkHead();
+        return;
     }
 
     if (lora_comms.send(tx->buf, tx->len))
@@ -5026,7 +5127,7 @@ static void serviceRegionSweep()
 
 // The user's override (BLE cmd 85; 0 = Automatic) and the phone's region
 // (BLE cmd 86).  Neither changes anything in flight.
-static void applyBsRegionOverride(uint8_t code)
+static void bsRegionOverrideCommit(uint8_t code)
 {
     if (!loraRegionLatchSetOverride(bs_region, code, freqLockedForFlight()))
     {
@@ -5044,6 +5145,72 @@ static void applyBsRegionOverride(uint8_t code)
     if (code != LORA_REGION_NONE && bs_region_sweeping) bsSweepEnd("override set", true);
     bsRegionApplyEffective("override");
     sendCurrentConfig();
+}
+
+// #2018: a region picked on the base station while it hears rockets on the
+// current link.  The app sends cmd 85 to the base station first and relays
+// it to the rockets after; applied at once, the base station's region (and
+// soon its channel) had already changed, the relay was judged against the new
+// region on the old channel and dropped, and a rocket with only a LoRa link
+// stayed behind.  Now the base station sends the 85 to every rocket itself,
+// on the current channel under the current region, and switches once its
+// uplinks have gone (or after BS_REGION_OVR_RELAY_MS, as a cmd-10 relay).
+// The app's own relay, right behind, goes out on the old link too.
+static constexpr uint32_t BS_REGION_OVR_RELAY_MS = 3000;
+static bool     bs_region_ovr_pending = false;
+static uint8_t  bs_region_ovr_code    = LORA_REGION_NONE;
+static uint32_t bs_region_ovr_ms      = 0;
+
+static void applyBsRegionOverride(uint8_t code)
+{
+    LoraRegionLatch next = bs_region;
+    if (!loraRegionLatchSetOverride(next, code, freqLockedForFlight()))
+    {
+        bsRegionOverrideCommit(code);   // logs the refusal and sends the settings back
+        return;
+    }
+    const uint32_t now = millis();
+    const bool rockets_here = last_packet_ms != 0 && (uint32_t)(now - last_packet_ms) < TXN_VERIFY_FRESH_MS;
+    const bool changes      = loraRegionEffective(next) != g_lora_active_region;
+    if (loraActiveRegion() != nullptr && rockets_here && !bs_region_sweeping &&
+        (changes || bs_region_ovr_pending))
+    {
+        // A hopping rocket hears uplinks only on its own channel: one each,
+        // as the heartbeats go (serviceHeartbeat); otherwise one broadcast.
+        const uint8_t pl = code;
+        if (hop_active_ || hopAnyHopping())
+        {
+            for (int i = 0; i < MAX_TRACKED_ROCKETS; i++)
+            {
+                const TrackedRocket& tr = tracked_rockets[i];
+                if (!tr.active || tr.last_seen_ms == 0) continue;
+                if ((uint32_t)(now - tr.last_seen_ms) >= TXN_VERIFY_FRESH_MS) continue;
+                buildUplinkPacket(85, &pl, 1, tr.rocket_id);
+            }
+        }
+        else
+        {
+            buildUplinkPacket(85, &pl, 1, /* target_rid = broadcast */ 0xFF);
+        }
+        bs_region_ovr_pending = true;
+        bs_region_ovr_code    = code;
+        bs_region_ovr_ms      = now;
+        ESP_LOGI(TAG, "[REGION] override %s: sending it to the rockets on this channel first",
+                 code ? loraRegionId(code) : "Automatic");
+        return;
+    }
+    bs_region_ovr_pending = false;
+    bsRegionOverrideCommit(code);
+}
+
+static void serviceBsRegionOverride()
+{
+    if (!bs_region_ovr_pending) return;
+    const uint32_t waited = millis() - bs_region_ovr_ms;
+    if (uplinkBusy() && waited < BS_REGION_OVR_RELAY_MS) return;
+    bs_region_ovr_pending = false;
+    ESP_LOGI(TAG, "[REGION] override sent%s: switching", uplinkBusy() ? " (timed out)" : "");
+    bsRegionOverrideCommit(bs_region_ovr_code);
 }
 
 static void applyBsPhoneRegion(uint8_t code)
@@ -5079,7 +5246,26 @@ static void applyBsPhoneRegion(uint8_t code)
 // (Defined here, after the LoRa transaction & recovery sections, so the
 // state-machine enums it depends on are in scope.)
 
-static constexpr uint32_t HEARTBEAT_INTERVAL_MS = 10000;  // every 10 s (#105)
+// Every 10 s (#105) with no hourly airtime limit.  Under one (#2033) a single
+// attempt, spaced so heartbeats take at most half the hour, never past 14 s
+// (loraHeartbeatIntervalMs); and a heartbeat goes only while that half is
+// free, so it never waits on the meter in front of a command.
+static uint32_t bsHeartbeatToaMs()
+{
+    return loraTimeOnAirMs(bs_uplink_queue::kHeaderBytes, lora_sf, lora_bw_khz, lora_cr,
+                           LORA_TELEM_PREAMBLE_SYMS);
+}
+static uint32_t bsHeartbeatIntervalMs()
+{
+    return loraHeartbeatIntervalMs(bs_airtime.budget_ms, bsHeartbeatToaMs());
+}
+static bool bsHeartbeatAirtimeOk(uint32_t now_ms)
+{
+    if (bs_airtime.budget_ms == 0) return true;
+    return loraAirtimeAllow(bs_airtime, now_ms,
+                            loraHeartbeatAttempts(bs_airtime.budget_ms) * bsHeartbeatToaMs(),
+                            /*in_flight=*/false, loraHeartbeatReserveMs(bs_airtime.budget_ms));
+}
 
 // #150 bench finding: a heartbeat TX can land exactly in the rocket's
 // post-enable bootstrap window and eat the handoff (the BS is deaf while
@@ -5088,7 +5274,6 @@ static constexpr uint32_t HEARTBEAT_INTERVAL_MS = 10000;  // every 10 s (#105)
 static constexpr uint32_t HEARTBEAT_HOLD_AFTER_ENABLE_MS = 4000;
 static uint32_t heartbeat_hold_until_ms = 0;
 static constexpr uint32_t HEARTBEAT_RX_FRESH_MS = 5000;   // rocket "alive"
-static constexpr uint8_t  HEARTBEAT_RETRIES     = 2;
 static uint32_t last_heartbeat_tx_ms = 0;
 
 static void serviceHeartbeat()
@@ -5130,7 +5315,7 @@ static void serviceHeartbeat()
             const TrackedRocket& tr = tracked_rockets[i];
             if (!tr.active || tr.last_seen_ms == 0) continue;
             if ((uint32_t)(now - tr.last_seen_ms) > HEARTBEAT_RX_FRESH_MS) continue;
-            if (tr.last_hb_ms != 0 && (uint32_t)(now - tr.last_hb_ms) < HEARTBEAT_INTERVAL_MS) continue;
+            if (tr.last_hb_ms != 0 && (uint32_t)(now - tr.last_hb_ms) < bsHeartbeatIntervalMs()) continue;
             if (pick < 0 || tr.last_hb_ms == 0 ||
                 (tracked_rockets[pick].last_hb_ms != 0 &&
                  (int32_t)(tr.last_hb_ms - tracked_rockets[pick].last_hb_ms) < 0))
@@ -5139,8 +5324,9 @@ static void serviceHeartbeat()
             }
         }
         if (pick < 0) return;
+        if (!bsHeartbeatAirtimeOk(now)) return;
         buildUplinkPacket(LORA_CMD_HEARTBEAT, nullptr, 0, tracked_rockets[pick].rocket_id,
-                          HEARTBEAT_RETRIES);
+                          loraHeartbeatAttempts(bs_airtime.budget_ms));
         tracked_rockets[pick].last_hb_ms = now;
         last_heartbeat_tx_ms = now;
         return;
@@ -5151,11 +5337,12 @@ static void serviceHeartbeat()
     // beating into the void during that is just wasted airtime.
     if (last_packet_ms == 0)                                  return;
     if ((now - last_packet_ms) > HEARTBEAT_RX_FRESH_MS)       return;
-    if ((now - last_heartbeat_tx_ms) < HEARTBEAT_INTERVAL_MS) return;
+    if ((now - last_heartbeat_tx_ms) < bsHeartbeatIntervalMs()) return;
+    if (!bsHeartbeatAirtimeOk(now)) return;
 
     buildUplinkPacket(LORA_CMD_HEARTBEAT, nullptr, 0,
                       /* target_rid = broadcast */ 0xFF,
-                      /* retries */ HEARTBEAT_RETRIES);
+                      /* retries */ loraHeartbeatAttempts(bs_airtime.budget_ms));
     last_heartbeat_tx_ms = now;
 }
 
@@ -6220,9 +6407,9 @@ static void serviceTxSlotsOnFrame(int idx, uint16_t seq, bool fast, bool timed,
     // anchored on that frame, missed every frame after it for minutes).
     bs_hop_follow::expectPhase(tr.hop, d.ref_start_ms + (uint32_t)(int32_t)d.delta_ms,
                                now_ms + bs_tx_slots::kAwaitMaxMs);
-    char tail[40];
-    snprintf(tail, sizeof(tail), " ref=%u d=%+d%s", (unsigned)d.ref_seq, (int)d.delta_ms,
-             d.base_set ? " base" : "");
+    char tail[48];
+    snprintf(tail, sizeof(tail), " ref=%u d=%+d%s%s", (unsigned)d.ref_seq, (int)d.delta_ms,
+             d.base_set ? " base" : "", d.partial ? " part" : "");
     logSlotEvent("adjust", tr, d.err_ms, tail);
 }
 
@@ -7563,7 +7750,7 @@ static void loop_bs()
                 else if (frame_type == LORA_FRAME_SLOW)
                 {
                     sensor_converter.unpackLoRaSlowBytes(rx_buf, decoded);
-                    bsRegionHeard(decoded.region);   // v7: the rocket leads, we follow
+                    bsRegionHeard(slot, decoded.region);   // v7: the rocket leads, we follow
                 }
                 else
                 {
@@ -7777,6 +7964,11 @@ static void loop_bs()
                         tr.phase.heard_ms      = rx_done_ms;
                         tr.phase.chan_key      = rx_chan_key;
                         tr.phase.lead_extra_ms = rx_lead_slack;
+                        // #2005: a hopping rocket sends no beacon behind
+                        // its frame, so the frame's own length ends it.
+                        tr.phase.heard_air_ms =
+                            (decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP && toa <= UINT16_MAX)
+                                ? (uint16_t)toa : 0;
                     }
                     tr.hopping = (decoded.next_channel_idx != LORA_NEXT_CH_NO_HOP);
 
@@ -7793,7 +7985,6 @@ static void loop_bs()
                         lp.rocket_sent_gen = tr.chset_sent_gen;
                         lp.rocket_state    = decoded.rocket_state;
                         lp.frame_hopping   = tr.hopping;
-                        lp.following_hop   = hop_active_;
                         lp.flight_locked   = freqLockedForFlight();
                         lp.radio_busy      = (uplinkBusy() ||
                                               lora_txn_state != LoRaTxnState::IDLE ||
@@ -8310,15 +8501,17 @@ static void loop_bs()
         {
             const bool new_disabled = (payload[0] != 0);
             if (new_disabled != lora_hop_disabled &&
-                !loraHopChangeAllowed(new_disabled, freqLockedForFlight()))
+                !loraHopModeSendAllowed(freqLockedForFlight()))
             {
-                // #1147 item 5: same gate the rocket now applies, applied here
-                // too so the command never goes out.  This one matters more
-                // than the rocket-side half: buildUplinkPacket defaults to
-                // target_rid 0xFF, so an operator enabling hopping for a rocket
-                // on the pad was broadcasting it to every airborne rocket on
-                // the network.  sendCurrentConfig() snaps the app's picker back.
-                ESP_LOGW(TAG, "[BLE] Hop enable REFUSED: frequency locked for flight (#1147)");
+                // #1147 item 5, #2016: buildUplinkPacket defaults to target_rid
+                // 0xFF, so a change for a rocket on the pad was broadcast to
+                // every airborne rocket on the network: an enable put it on a
+                // schedule, a disable took it off one. Either way it is refused
+                // here, so the command never goes out (the rocket refuses only
+                // the enable; see loraHopModeSendAllowed). sendCurrentConfig()
+                // snaps the app's picker back.
+                ESP_LOGW(TAG, "[BLE] Hop %s REFUSED: a rocket is locked for flight (#1147, #2016)",
+                         new_disabled ? "disable" : "enable");
                 sendCurrentConfig();
             }
             else if (!new_disabled && currentHopDwell() == 0)
@@ -8706,6 +8899,7 @@ static void loop_bs()
 
     // LoRa region: follow a rocket's region to its rendezvous, and sweep the
     // other regions' rendezvous channels (listening only) while none is heard.
+    serviceBsRegionOverride();
     serviceBsRegionMove();
     serviceRegionSweep();
 

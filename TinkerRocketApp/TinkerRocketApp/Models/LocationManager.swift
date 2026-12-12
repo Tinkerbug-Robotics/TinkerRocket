@@ -117,7 +117,12 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// leaves it. A border cell goes as 0 (unknown), so the device keeps what
     /// it has. Safe to call on every location update.
     func reportRegion(to device: BLEDevice) {
-        guard let coord = userLocation, CLLocationCoordinate2DIsValid(coord) else { return }
+        // A board that is not connected forgets the region (cmd 86 is not
+        // saved): its next connection gets it again.
+        if !device.isConnected { regionSent[ObjectIdentifier(device)] = nil }
+        guard let coord = userLocation, CLLocationCoordinate2DIsValid(coord),
+              Self.regionFixUsable(accuracyM: userAccuracy,
+                                   ageS: userFixTime.map { Date().timeIntervalSince($0) }) else { return }
         let cell = LoraRegion.lookup(lat: coord.latitude, lon: coord.longitude)
         if device.phoneRegionCell != cell { device.phoneRegionCell = cell }
         guard device.isConnected else { return }
@@ -127,6 +132,20 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         regionSent[key] = code
         device.sendPhoneRegion(code)
     }
+
+    /// #2031: a fix good enough to name the country: within 10 km (an
+    /// approximate location still is) and under 10 minutes old, so a cached
+    /// fix from a trip abroad never sets the region.
+    static let regionMaxAccuracyM: Double = 10_000
+    static let regionMaxAgeS: TimeInterval = 600
+    static func regionFixUsable(accuracyM: Double?, ageS: TimeInterval?) -> Bool {
+        guard let accuracyM, accuracyM >= 0, accuracyM <= regionMaxAccuracyM,
+              let ageS, ageS <= regionMaxAgeS else { return false }
+        return true
+    }
+
+    /// When the published fix was taken (CLLocation.timestamp).
+    var userFixTime: Date?
 
     /// Send the region again on the next report: called on (re)connect, when
     /// the device has forgotten it (cmd 86 is not saved).
@@ -166,6 +185,18 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             // Negative means the fix is invalid, per CLLocation — publish nil
             // rather than a negative "accuracy" that would log as garbage.
             userAccuracy = loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil
+            userFixTime = loc.timestamp
+        }
+    }
+
+    /// #2026: location allowed after the screen opened: take one fix now, so
+    /// the phone's region goes out without reopening the screen.
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            if !isRunning { manager.requestLocation() }
+        default:
+            break
         }
     }
 

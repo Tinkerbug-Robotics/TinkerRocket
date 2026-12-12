@@ -151,6 +151,11 @@ internal fun FleetDashboardContent(
         val regionFix by phoneLocation.location.collectAsState()
         LaunchedEffect(devices, regionFix) {
             val fix = regionFix ?: return@LaunchedEffect
+            // #2031: never from a coarse or cached fix (a trip abroad).
+            val ageS = fix.timeMs?.let { (System.currentTimeMillis() - it) / 1000.0 }
+            if (!com.tinkerbug.tinkerrocket.session.LoraRegion.phoneFixUsable(fix.hAccM, ageS)) {
+                return@LaunchedEffect
+            }
             val cell = com.tinkerbug.tinkerrocket.session.LoraRegion.lookup(fix.lat, fix.lon)
             devices.values.forEach { it.session.reportPhoneRegion(cell) }
         }

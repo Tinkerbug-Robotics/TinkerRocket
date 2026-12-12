@@ -52,6 +52,8 @@ class PhoneLocationManager(private val app: Application) {
         val lon: Double,
         val altMslM: Double?,
         val hAccM: Double? = null,
+        /** When the fix was taken, wall clock ms (Location.time); #2031. */
+        val timeMs: Long? = null,
     )
 
     private val _location = MutableStateFlow<PhoneFix?>(null)
@@ -98,6 +100,7 @@ class PhoneLocationManager(private val app: Application) {
             _location.value = PhoneFix(
                 loc.latitude, loc.longitude, msl,
                 hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
+                timeMs = loc.time.takeIf { it > 0 },
             )
             declinationDeg = GeomagneticField(
                 loc.latitude.toFloat(), loc.longitude.toFloat(),

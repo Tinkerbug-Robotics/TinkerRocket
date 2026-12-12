@@ -1332,6 +1332,7 @@ class DeviceSessionTest {
         assertEquals(true, h.session.rocketConfig.value?.loraHopTxAuto)
 
         assertTrue(h.session.autoApplyHopTxPower(-9))
+        assertEquals(-9, h.session.rocketConfig.value?.loraHopTxPower, "shown at once, as iOS (#2035)")
         runCurrent()
         assertEquals(listOf(listOf(18, 0xF7)), hopFrames().map { f -> f.map { it.toInt() and 0xFF } })
         assertContentEquals(Commands.loraHopTxPower(-9), hopFrames().single())

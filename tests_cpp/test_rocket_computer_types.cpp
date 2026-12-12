@@ -3084,6 +3084,82 @@ TEST(LoraHopChangeAllowed, PrelaunchStillAllowsAnEnable) {
     EXPECT_TRUE(loraHopChangeAllowed(false, locked));
 }
 
+// ── #2014: a channel list the rocket already holds costs no NVS write ──
+
+namespace {
+void maskOff(uint8_t* m, std::initializer_list<uint8_t> idx)
+{
+    for (uint8_t i : idx) loraSkipMaskSet(m, i);
+}
+}  // namespace
+
+TEST(LoraChannelSetVerdict, TheSameListAgainIsUnchanged) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    maskOff(cur, {3, 17, 40});
+    maskOff(now, {3, 17, 40});
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Unchanged);
+}
+
+TEST(LoraChannelSetVerdict, ADifferentListIsTaken) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    maskOff(cur, {3, 17});
+    maskOff(now, {3, 18});
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+    // No list held yet (n 0): every list is new, even "all on".
+    uint8_t none[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t all[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    EXPECT_EQ(loraChannelSetVerdict(none, 0, 0.0f, all, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+    // Same bits, other bandwidth: another table, so taken.
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 125.0f, cur, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+}
+
+TEST(LoraChannelSetVerdict, BitsPastTheTableDoNotCount) {
+    // A byte's spare high bits after channel n-1 are not channels.
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    now[(69 >> 3)] |= (uint8_t)(1u << 7);   // bit 71: past channel 68
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Unchanged);
+}
+
+TEST(LoraChannelSetVerdict, TooFewChannelsLeftIsRefused) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    for (uint8_t i = 0; i < 20; i++) loraSkipMaskSet(now, i);   // 49 of 69 on
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::TooFewChannels);
+    // One back on: exactly the minimum, taken.
+    uint8_t ok[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    for (uint8_t i = 0; i < 19; i++) loraSkipMaskSet(ok, i);    // 50 of 69 on
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, ok, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+}
+
+// ── #2016: the base station sends no link-mode change while one is in flight ──
+
+TEST(LoraHopModeSendAllowed, NeitherChangeGoesOutWhileARocketIsInFlight) {
+    // cmd 17 is a broadcast: a disable for a rocket on the pad reached an
+    // airborne one too, which takes a disable in any state.
+    EXPECT_FALSE(loraHopModeSendAllowed(/*any_rocket_locked_for_flight=*/true));
+    EXPECT_TRUE(loraHopModeSendAllowed(/*any_rocket_locked_for_flight=*/false));
+}
+
+TEST(LoraHopModeSendAllowed, TheBaseIsNeverLooserThanTheRocket) {
+    // Whatever the base station sends, the rocket takes: nothing goes out that
+    // an airborne rocket would refuse, so the two ends cannot disagree.
+    for (int wd = 0; wd < 2; ++wd)
+        for (int lk = 0; lk < 2; ++lk)
+            if (loraHopModeSendAllowed(lk != 0))
+                EXPECT_TRUE(loraHopChangeAllowed(wd != 0, lk != 0))
+                    << "want_disabled=" << wd << " locked=" << lk;
+}
+
 // ── #1147 item 4: a name beacon must never look like a telemetry frame ──
 //
 // The beacon carries no length field, and the base station disambiguates

@@ -2743,7 +2743,10 @@ private struct SettingsContent: View {
             return refusal.rawValue
         }
         if hopUnavailable {
-            return "Hopping isn\u{2019}t available at these radio settings. Widen the bandwidth or lower the spreading factor first."
+            // #2024: say which setting to change, or that the region never hops.
+            let p = device.rocketConfig?.loraRegion.flatMap(LoraRegion.profile)
+            let bw = device.rocketConfig?.loraBwKHz.map(Double.init)
+            return LoraRegionText.hopUnavailable(LoraRegion.hopUnavailable(p, bwKHz: bw), regionName: p?.name)
         }
         return linkModeHopping
             ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
@@ -2835,7 +2838,20 @@ private struct SettingsContent: View {
             if let warn = txPowerRegionWarning {
                 Text(warn).foregroundColor(.orange)
             }
+            if let warn = oneChannelWarning {
+                Text(warn).foregroundColor(.orange)
+            }
         }
+    }
+
+    /// #2025: hopping in a region whose one-channel limit is under this
+    /// radio's lowest setting (Mexico, Argentina). In place of `powerHopping`.
+    private var oneChannelWarning: String? {
+        guard linkModeHopping, let code = device.rocketConfig?.loraRegion,
+              let p = LoraRegion.profile(code), LoraRegion.oneChannelAboveLimit(p, hopping: true) else { return nil }
+        return LoraRegionText.oneChannelAboveLimit(regionName: p.name,
+                                                   oneChannelDbm: LoraRegion.startDbm(p, hopping: false),
+                                                   limitDbm: p.fixedLimitDbm)
     }
 
     /// Where the power starts, and for hopping what stays on one channel and
@@ -2848,7 +2864,7 @@ private struct SettingsContent: View {
             lines.append(LoraRegionText.powerStart(regionName: p.name, hopping: linkModeHopping,
                                                    startDbm: LoraRegion.startDbm(p, hopping: linkModeHopping),
                                                    limitDbm: limit))
-            if linkModeHopping {
+            if linkModeHopping && !LoraRegion.oneChannelAboveLimit(p, hopping: true) {
                 lines.append(LoraRegionText.powerHopping(oneChannelDbm: LoraRegion.startDbm(p, hopping: false)))
             }
         }
@@ -2870,8 +2886,12 @@ private struct SettingsContent: View {
                                          reportedDbm: reportedTxPowerDbm(cfg),
                                          reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
                                          limitDbm: limit) else { return nil }
+        // #2021: where hopping needs another bandwidth first (Argentina at
+        // 250 kHz), the advice says so.
+        let bw = cfg.loraBwKHz.map(Double.init)
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
-                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping))
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping, bwKHz: bw),
+                                         hopBandwidthKHz: bw.flatMap { LoraRegion.hopBandwidthNeeded(p, bwKHz: $0) })
     }
 
     private func showApplied(_ flag: Binding<Bool>) {

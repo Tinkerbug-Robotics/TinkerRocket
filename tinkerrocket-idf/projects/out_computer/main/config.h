@@ -376,6 +376,9 @@ struct config : board_pins
     static constexpr bool LORA_RX_BOOSTED_GAIN = true;
     static constexpr bool LORA_SYNCWORD_PRIVATE = true;
     static constexpr uint16_t LORA_TX_RATE_HZ = 2;
+    // #2023: the hop dwell gate counts visits per window at this period.
+    static_assert(1000u / LORA_TX_RATE_HZ == LORA_HOP_TX_PERIOD_MS,
+                  "LORA_HOP_TX_PERIOD_MS must follow LORA_TX_RATE_HZ");
 
     // The rendezvous mode (issue #71) is the LoRa region's now, so it is no
     // longer a compile-time constant here: loraRendezvousMHz() and friends in

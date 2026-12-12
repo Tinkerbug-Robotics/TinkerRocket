@@ -266,12 +266,14 @@ TEST(ListPush, NeverOffTheGroundOrWhileHopping)
     EXPECT_FALSE(listPushDue(in));
 }
 
-// While the base station follows another, hopping rocket its uplinks go out
-// on that rocket's channels, where this rocket is not listening.
-TEST(ListPush, NotWhileFollowingAHoppingRocket)
+// #2003: a rocket on the ground gets the list while another rocket hops. The
+// push names it and goes out on the session channel, where it listens, in a
+// gap between the hopping rockets' frames (hopUplinkPlan, the gap gate).
+TEST(ListPush, GoesOutWhileAnotherRocketHops)
 {
-    ListPushInputs in = groundRocket();
-    in.following_hop = true;
+    ListPushInputs in = groundRocket();   // the base station follows nobody here,
+    EXPECT_TRUE(listPushDue(in));         // and nothing about the others is an input
+    in.flight_locked = true;              // a rocket in flight still holds it
     EXPECT_FALSE(listPushDue(in));
 }
 

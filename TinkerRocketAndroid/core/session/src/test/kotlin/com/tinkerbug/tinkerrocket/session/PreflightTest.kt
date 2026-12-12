@@ -366,6 +366,43 @@ class PreflightTest {
         )
     }
 
+    // #2019: a rocket with no LoRa region sends nothing, in flight too.
+    @Test
+    fun loraRegion_waitsWhileTheRocketHasNone() {
+        val direct = connectedCtx()
+        assertEquals(
+            PreflightAutoStatus.Pending("Rocket settings not read yet"),
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, direct),
+        )
+        assertEquals(
+            PreflightAutoStatus.Pending(LoraRegionText.TRANSMITTER_OFF),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LORA_REGION,
+                direct.copy(rocketConfigRead = true, loraRegion = LoraRegion.NONE),
+            ),
+        )
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LORA_REGION, direct.copy(rocketConfigRead = true, loraRegion = 1),
+            ),
+        )
+        // Firmware from before regions reports none: the step does not apply.
+        assertEquals(
+            PreflightAutoStatus.NotApplicable("Rocket firmware reports no region"),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LORA_REGION, direct.copy(rocketConfigRead = true, loraRegion = null),
+            ),
+        )
+        // Heard through a base station: it transmits, so it has a region.
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, connectedCtx(isRelay = true)),
+        )
+        assertEquals("loraRegion", PreflightItemKind.LORA_REGION.wire)
+        assertEquals(PreflightItemKind.LORA_REGION, PreflightItemKind.fromWire("loraRegion"))
+    }
+
     @Test
     fun cameraRecording_readsFsBitAndProfile() {
         val withCam = RocketProfile.makeDefault("cam", nowMs = 0)   // cameraType 2 = RunCam
