@@ -8195,18 +8195,6 @@ static void serviceLoRa()
     {
         return;
     }
-    // Hopping on a grid: a pass far behind its grid point (a loop stall)
-    // skips the point rather than send a frame off the grid the base station
-    // listens on (lora_slot_follow::lateSkip).  The frame keeps its seq, and
-    // the hop position counts periods, so the next one lands where the base
-    // station expects it.
-    if (hop_active_ && lora_slot_follow::lateSkip(lora_slot, now_ms, period_ms))
-    {
-        ESP_LOGW("LORA", "[SLOT] pass %ld ms after its grid point: skipped it (hopping)",
-                 (long)(int32_t)(now_ms - lora_slot.next_due_ms));
-        lora_slot_follow::advanceGrid(lora_slot, now_ms, period_ms);
-        return;
-    }
 
     // #850: five FAST frames then one SLOW, so the slow set rides every 6th
     // transmission (3.0 s at LORA_TX_RATE_HZ = 2). Keyed off the SAME seq that
@@ -8215,14 +8203,28 @@ static void serviceLoRa()
     uint8_t payload[SIZE_OF_LORA_BUDGET] = {0};
     size_t  payload_len = 0;
     const uint8_t frame_type = loraFrameTypeForSlot(lora_tx_seq);
+    const uint32_t frame_toa_ms = loraTimeOnAirMs(
+        frame_type == LORA_FRAME_SLOW ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_FAST,
+        lora_sf, lora_bw_khz, lora_cr, config::LORA_PREAMBLE_LEN);
+
+    // Hopping on a grid: a pass too far behind its grid point (a loop stall)
+    // skips the point rather than send a frame the base station cannot take
+    // without losing the next rocket's (lora_slot_follow::lateSkip, sized from
+    // this frame's airtime, #2012).  The frame keeps its seq, and the hop
+    // position counts periods, so the next one lands where the base station
+    // expects it.
+    if (hop_active_ && lora_slot_follow::lateSkip(lora_slot, now_ms, period_ms, frame_toa_ms))
+    {
+        ESP_LOGW("LORA", "[SLOT] pass %ld ms after its grid point: skipped it (hopping)",
+                 (long)(int32_t)(now_ms - lora_slot.next_due_ms));
+        lora_slot_follow::advanceGrid(lora_slot, now_ms, period_ms);
+        return;
+    }
 
     // LoRa region: no region, no transmission; a region with an hourly airtime
     // limit spaces the pad's frames and keeps a flight's worth in reserve.  A
     // held frame keeps its seq, so the frame types stay on their 5:1 pattern
     // and the base station sees no gap that was not on the air.
-    const uint32_t frame_toa_ms = loraTimeOnAirMs(
-        frame_type == LORA_FRAME_SLOW ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_FAST,
-        lora_sf, lora_bw_khz, lora_cr, config::LORA_PREAMBLE_LEN);
     if (!loraRegionTxGate(now_ms, frame_toa_ms))
     {
         loraRegionLogHeld(now_ms);

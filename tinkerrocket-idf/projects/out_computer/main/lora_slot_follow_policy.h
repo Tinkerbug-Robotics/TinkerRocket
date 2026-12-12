@@ -118,23 +118,44 @@ inline bool txDue(const State& s, uint32_t now_ms, uint32_t last_tx_ms, uint32_t
 }
 
 // Hopping (hop bench 2026-12-11): a locked pass this late after its grid point
-// skips the point (advanceGrid, no frame) instead of sending.  A base station
-// follows a hopping rocket in a window around each grid point, so a frame this
-// late is cut off there anyway; and a first start-of-hopping frame that went
-// out late (the flight log's pre-create held the V9's LoRa service 405 ms) gave
-// the base station a phase off the rocket's grid, and its slot controller read
-// the frame as one 95 ms early.  Above loop jitter, and at most a quarter
-// period, so a frame that does go out late still reads as late.
+// skips the point (advanceGrid, no frame) instead of sending.  A first
+// start-of-hopping frame that went out late (the flight log's pre-create held
+// the V9's LoRa service 405 ms) gave the base station a phase off the rocket's
+// grid, and its slot controller read the frame as one 95 ms early.  At most a
+// quarter period, so a frame that does go out late still reads as late.
 inline constexpr uint32_t kHopLateSkipMs = 100;
+
+// The base station follows a hopping rocket in a window around each grid point,
+// and keeps the radio on a frame already arriving past that window's end
+// (#2001).  It opens the next slot's window kLeadMs + kRetuneMs = 20 ms before
+// that slot's predicted start (bs_hop_follow.h), so a frame that ends later
+// than that costs the next rocket its frame (#2012).
+inline constexpr uint32_t kBaseNextWindowLeadMs = 20;
+// The base station's window stays open this long past a frame's predicted end
+// (its kTailMs), so a frame no later than this is heard whatever the slots.
+inline constexpr uint32_t kBaseTailMs = 15;
+
+// How late a pass may send: late enough that the frame still ends before the
+// next slot's window opens, never less than the base station's tail, never more
+// than kHopLateSkipMs or a quarter period.  At SF8/BW250 and 500 ms: 44 ms for
+// a FAST frame (102 ms on air), 85 ms for a SLOW one (61 ms).
+inline uint32_t lateSkipLimitMs(uint32_t period_ms, uint32_t frame_air_ms)
+{
+    const uint32_t cap     = (period_ms / 4u < kHopLateSkipMs) ? period_ms / 4u : kHopLateSkipMs;
+    const uint32_t spacing = period_ms / LORA_TX_SLOT_COUNT;
+    const uint32_t need    = frame_air_ms + kBaseNextWindowLeadMs;
+    uint32_t limit = (spacing > need) ? spacing - need : 0u;
+    if (limit < kBaseTailMs) limit = kBaseTailMs;
+    return (limit < cap) ? limit : cap;
+}
 
 // True when the caller should skip the grid point instead of sending (only
 // while hopping: on one channel a late frame is still heard).  Free-running
 // there is no grid point to be late for: the frame goes, and the phase moves.
-inline bool lateSkip(const State& s, uint32_t now_ms, uint32_t period_ms)
+inline bool lateSkip(const State& s, uint32_t now_ms, uint32_t period_ms, uint32_t frame_air_ms)
 {
     if (!s.locked) return false;
-    const uint32_t limit = (period_ms / 4u < kHopLateSkipMs) ? period_ms / 4u : kHopLateSkipMs;
-    return (int32_t)(now_ms - s.next_due_ms) > (int32_t)limit;
+    return (int32_t)(now_ms - s.next_due_ms) > (int32_t)lateSkipLimitMs(period_ms, frame_air_ms);
 }
 
 // Called where the frame is committed (with last_lora_tx_ms = now), success or
