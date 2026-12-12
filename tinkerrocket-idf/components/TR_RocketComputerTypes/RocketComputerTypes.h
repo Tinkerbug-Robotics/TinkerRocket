@@ -1068,9 +1068,9 @@ static inline int8_t loraI8MedianInPlace(int8_t* arr, size_t n)
 // Pick the single quietest channel from a (freq, rssi) scan grid, snapped
 // to the channel-table grid for the operating BW.  Used by the BS
 // auto-acquire flow (#136) when we want one fixed frequency for the whole
-// flight rather than a hop table.  Hopping logic is still present in the
-// codebase but the default user build keeps `lora_hop_disabled = true`, so
-// the BS picks one channel at boot and both ends stay on it.
+// flight rather than a hop table: in Fixed Channel mode, or in a region (or
+// at a bandwidth) where hopping is unavailable.  Hopping is the default since
+// 2026-12-10 wherever the region hops (LORA_HOP_DEFAULT_VERSION).
 //
 // Returns the chosen frequency in MHz.  Falls back to
 // LORA_FACTORY_RENDEZVOUS_MHZ if the scan is empty or the BW yields zero
@@ -3355,9 +3355,12 @@ static_assert(sizeof(i24le_t) == 3, "i24le_t must be 3 bytes");
 static constexpr uint8_t LORA_NVS_SCHEMA_VERSION = 4;
 
 // Link-mode default (user decision 2026-12-10): hopping wherever the region
-// hops (US, Canada, Mexico, Brazil, Argentina, Taiwan, Hong Kong).  A region
-// without hop bands stays on a fixed channel, because loraHopDwellForLink
-// returns 0 there.  NVS "hopdis" now defaults to 0 on the rocket and the base
+// hops at the bandwidth in use (US, Canada, Mexico, Brazil, Taiwan and Hong
+// Kong at the default BW250; Argentina only at BW125, since its band holds 35
+// channels at BW250 against its floor of 50).  A region without hop bands, or
+// a bandwidth with too few channels, stays on a fixed channel, because
+// loraHopDwellForLink returns 0 there; the apps then say which bandwidth hops
+// (#2021).  NVS "hopdis" now defaults to 0 on the rocket and the base
 // station.  A board stored on Fixed Channel (1: the old default, or picked
 // before this build; the two look the same in NVS) moves to hopping once, on
 // the first boot of a build whose LORA_HOP_DEFAULT_VERSION is above its

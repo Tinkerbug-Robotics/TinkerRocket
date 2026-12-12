@@ -2743,7 +2743,10 @@ private struct SettingsContent: View {
             return refusal.rawValue
         }
         if hopUnavailable {
-            return "Hopping isn\u{2019}t available at these radio settings. Widen the bandwidth or lower the spreading factor first."
+            // #2024: say which setting to change, or that the region never hops.
+            let p = device.rocketConfig?.loraRegion.flatMap(LoraRegion.profile)
+            let bw = device.rocketConfig?.loraBwKHz.map(Double.init)
+            return LoraRegionText.hopUnavailable(LoraRegion.hopUnavailable(p, bwKHz: bw), regionName: p?.name)
         }
         return linkModeHopping
             ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
@@ -2870,8 +2873,12 @@ private struct SettingsContent: View {
                                          reportedDbm: reportedTxPowerDbm(cfg),
                                          reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
                                          limitDbm: limit) else { return nil }
+        // #2021: where hopping needs another bandwidth first (Argentina at
+        // 250 kHz), the advice says so.
+        let bw = cfg.loraBwKHz.map(Double.init)
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
-                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping))
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping, bwKHz: bw),
+                                         hopBandwidthKHz: bw.flatMap { LoraRegion.hopBandwidthNeeded(p, bwKHz: $0) })
     }
 
     private func showApplied(_ flag: Binding<Bool>) {

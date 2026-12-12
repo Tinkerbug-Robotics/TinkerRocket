@@ -252,6 +252,88 @@ final class LoraRegionTests: XCTestCase {
                        "The Mexico limit is -52 dBm, below this radio\u{2019}s lowest setting of -9 dBm.")
     }
 
+    // MARK: - Hopping availability (#2021, #2024)
+
+    func testHopChannelCountMatchesTheFirmware() {
+        // tinkerrocket-idf loraChannelCount, printed per region (2026-12-11).
+        let want: [String: [Int]] = ["US": [139, 69, 35], "CA": [139, 69, 35], "MX": [139, 69, 35],
+                                     "BR": [98, 50, 24], "AR": [69, 35, 17],
+                                     "TW": [27, 13, 7], "HK": [27, 13, 7]]
+        for (id, counts) in want {
+            for (bw, n) in zip([125.0, 250.0, 500.0], counts) {
+                XCTAssertEqual(LoraRegion.hopChannelCount(profile(id), bwKHz: bw), n, "\(id) BW\(bw)")
+            }
+        }
+        XCTAssertEqual(LoraRegion.hopChannelCount(profile("EU"), bwKHz: 250), 0)
+    }
+
+    func testWhichBandwidthHops() {
+        XCTAssertEqual(LoraRegion.hopBandwidthKHz(profile("US")), 500)
+        XCTAssertEqual(LoraRegion.hopBandwidthKHz(profile("BR")), 250)
+        XCTAssertEqual(LoraRegion.hopBandwidthKHz(profile("AR")), 125)
+        XCTAssertEqual(LoraRegion.hopBandwidthKHz(profile("TW")), 250)
+        XCTAssertEqual(LoraRegion.hopBandwidthKHz(profile("HK")), 250)
+        XCTAssertNil(LoraRegion.hopBandwidthKHz(profile("EU")))
+        XCTAssertEqual(LoraRegion.hopBandwidthNeeded(profile("AR"), bwKHz: 250), 125)
+        XCTAssertNil(LoraRegion.hopBandwidthNeeded(profile("AR"), bwKHz: 125))
+        XCTAssertNil(LoraRegion.hopBandwidthNeeded(profile("US"), bwKHz: 250))
+        XCTAssertEqual(LoraRegion.hopBandwidthNeeded(profile("TW"), bwKHz: 500), 250)
+    }
+
+    func testWhyHoppingIsUnavailable() {
+        XCTAssertEqual(LoraRegion.hopUnavailable(profile("EU"), bwKHz: 250), .region)
+        XCTAssertEqual(LoraRegion.hopUnavailable(profile("AR"), bwKHz: 250), .bandwidth(125))
+        XCTAssertEqual(LoraRegion.hopUnavailable(profile("TW"), bwKHz: 500), .bandwidth(250))
+        XCTAssertEqual(LoraRegion.hopUnavailable(profile("US"), bwKHz: 250), .modulation)
+        XCTAssertEqual(LoraRegionText.hopUnavailable(.region, regionName: "European Union"),
+                       "Frequency hopping isn\u{2019}t available in European Union.")
+        XCTAssertEqual(LoraRegionText.hopUnavailable(.bandwidth(125), regionName: "Argentina"),
+                       "Set the bandwidth to 125 kHz to use frequency hopping.")
+        XCTAssertEqual(LoraRegionText.hopUnavailable(.modulation, regionName: "United States"),
+                       "Lower the spreading factor to use frequency hopping.")
+    }
+
+    func testArgentinaAtTwoFiftyIsToldTheBandwidth() {
+        let ar = profile("AR")
+        XCTAssertTrue(LoraRegion.hoppingRaisesLimit(ar, hopping: false, bwKHz: 250))
+        XCTAssertFalse(LoraRegion.hoppingRaisesLimit(profile("EU"), hopping: false, bwKHz: 250))
+        XCTAssertEqual(LoraRegionText.aboveLimit(regionName: "Argentina", limitDbm: -10, hopHelps: true,
+                                                 hopBandwidthKHz: 125),
+                       "The Argentina limit is -10 dBm, below this radio\u{2019}s lowest setting of -9 dBm. Set the bandwidth to 125 kHz and switch Link Mode to Frequency Hopping to get under it.")
+        XCTAssertEqual(LoraRegionText.aboveLimit(regionName: "Argentina", limitDbm: 10, hopHelps: true,
+                                                 hopBandwidthKHz: 125),
+                       "This is above the Argentina limit of 10 dBm. Lower the power to 10 dBm or less, or set the bandwidth to 125 kHz and switch Link Mode to Frequency Hopping.")
+    }
+
+    func testHeldAndDifferingRegionText() {
+        XCTAssertEqual(LoraRegionText.transmitHeld(1, regionName: "Japan"),
+                       "LoRa transmit is off: Japan requires listen before talk, which this board can\u{2019}t do.")
+        XCTAssertEqual(LoraRegionText.transmitHeld(2, regionName: "Japan"),
+                       "LoRa transmit is off: frames are too long for Japan. Lower the spreading factor or widen the bandwidth.")
+        XCTAssertNil(LoraRegionText.transmitHeld(0, regionName: "Japan"))
+        XCTAssertEqual(LoraRegionText.rocketRegionDiffers(rocketRegionName: "Canada"),
+                       "A rocket uses Canada. Use one region for the base station and every rocket.")
+    }
+
+    func testHeldKeyDecodes() {
+        var cfg = RocketConfig()
+        BLEDevice.decodeLoraRegion(["lrg": 17, "lrh": 1], into: &cfg)
+        XCTAssertEqual(cfg.loraRegionHeld, 1)
+        BLEDevice.decodeLoraRegion(["lrg": 17], into: &cfg)
+        XCTAssertNil(cfg.loraRegionHeld)
+        XCTAssertTrue(BLEDevice.carriesLoraRegion(["lrh": 2]))
+    }
+
+    // #2031: a fix good enough to name the country.
+    func testPhoneRegionNeedsARecentFix() {
+        XCTAssertTrue(LocationManager.regionFixUsable(accuracyM: 30, ageS: 5))
+        XCTAssertTrue(LocationManager.regionFixUsable(accuracyM: 5_000, ageS: 300))   // approximate location
+        XCTAssertFalse(LocationManager.regionFixUsable(accuracyM: 20_000, ageS: 5))
+        XCTAssertFalse(LocationManager.regionFixUsable(accuracyM: 30, ageS: 3_600))   // cached from a trip
+        XCTAssertFalse(LocationManager.regionFixUsable(accuracyM: -1, ageS: 5))
+        XCTAssertFalse(LocationManager.regionFixUsable(accuracyM: nil, ageS: 5))
+    }
+
     func testTextPower() {
         XCTAssertEqual(LoraRegionText.powerStart(regionName: "United States", hopping: true, startDbm: 22, limitDbm: 30),
                        "Rockets and the base station hop at 22 dBm, this radio\u{2019}s maximum, from every power-on (the United States hopping limit is 30 dBm).")
@@ -576,6 +658,8 @@ final class LoraRegionTests: XCTestCase {
         var sent: [Data] = []
         d.commandTap = { cmd, payload in sent.append(Data([cmd]) + payload) }
         let lm = LocationManager()
+        lm.userAccuracy = 20
+        lm.userFixTime = Date()
         lm.userLocation = CLLocationCoordinate2D(latitude: 40.85, longitude: -119.1)   // Black Rock
         lm.reportRegion(to: d)
         lm.reportRegion(to: d)
@@ -602,6 +686,8 @@ final class LoraRegionTests: XCTestCase {
         var sent: [Data] = []
         d.commandTap = { cmd, payload in sent.append(Data([cmd]) + payload) }
         let lm = LocationManager()
+        lm.userAccuracy = 20
+        lm.userFixTime = Date()
         lm.userLocation = CLLocationCoordinate2D(latitude: 52.52, longitude: 13.4)     // Berlin
         lm.reportRegion(to: d)
         XCTAssertTrue(sent.isEmpty, "nothing sent without a link")
@@ -609,5 +695,40 @@ final class LoraRegionTests: XCTestCase {
         d.isConnected = true
         lm.reportRegion(to: d)
         XCTAssertEqual(sent, [Data([86, code("EU")])])
+    }
+
+    // #2031: a cached fix from a trip abroad never sets the region.
+    func testPhoneRegionIgnoresAnOldFix() {
+        let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        d.isConnected = true
+        var sent: [Data] = []
+        d.commandTap = { cmd, payload in sent.append(Data([cmd]) + payload) }
+        let lm = LocationManager()
+        lm.userAccuracy = 20
+        lm.userFixTime = Date().addingTimeInterval(-3_600)
+        lm.userLocation = CLLocationCoordinate2D(latitude: 52.52, longitude: 13.4)     // Berlin, an hour ago
+        lm.reportRegion(to: d)
+        XCTAssertTrue(sent.isEmpty)
+        lm.userFixTime = Date()
+        lm.reportRegion(to: d)
+        XCTAssertEqual(sent, [Data([86, code("EU")])])
+    }
+
+    // #2026: a board that dropped gets the region again when it comes back.
+    func testPhoneRegionGoesAgainAfterADisconnect() {
+        let d = BLEDevice(peripheral: nil, name: "TR-B-Test")
+        d.isConnected = true
+        var sent: [Data] = []
+        d.commandTap = { cmd, payload in sent.append(Data([cmd]) + payload) }
+        let lm = LocationManager()
+        lm.userAccuracy = 20
+        lm.userFixTime = Date()
+        lm.userLocation = CLLocationCoordinate2D(latitude: 40.85, longitude: -119.1)
+        lm.reportRegion(to: d)
+        d.isConnected = false
+        lm.reportRegion(to: d)
+        d.isConnected = true
+        lm.reportRegion(to: d)
+        XCTAssertEqual(sent, [Data([86, 1]), Data([86, 1])])
     }
 }

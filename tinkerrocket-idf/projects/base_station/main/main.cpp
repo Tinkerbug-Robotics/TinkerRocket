@@ -3735,6 +3735,14 @@ static void sendCurrentConfig()
                              (unsigned long)loraAirtimeUsedMs(bs_airtime, millis()));
                 if (m > 0) n += m;
             }
+            // #2030: the region needs listen before talk, which this radio
+            // path cannot do, so the base station sends nothing (absent: it
+            // sends).
+            if (bs_region_lbt_missing && n > 0 && (size_t)n < sizeof(buf))
+            {
+                m = snprintf(buf + n, sizeof(buf) - (size_t)n, ",\"lrh\":1");
+                if (m > 0) n += m;
+            }
         }
         if (n > 0 && (size_t)n < sizeof(buf))
         {

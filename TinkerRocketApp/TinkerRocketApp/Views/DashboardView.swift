@@ -161,6 +161,8 @@ struct DashboardView: View {
                         // Marks the rocket the callouts follow (chip and
                         // section header) while voice is on.
                         .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
+                        // The phone's LoRa region (cmd 86) to every board.
+                        .phoneRegionReportAll(fleet, locationManager)
                     } else {
                         // --- Not connected ---
                         // Rockets: every rocket and each board's settings in

@@ -435,4 +435,83 @@ class LoraRegionTest {
     }
 
     private fun abs(f: Float) = kotlin.math.abs(f)
+
+    // Hopping availability (#2021, #2024): the same counts as the firmware.
+    @Test
+    fun hopChannelCount_matchesTheFirmware() {
+        val want = mapOf(
+            "US" to listOf(139, 69, 35), "CA" to listOf(139, 69, 35), "MX" to listOf(139, 69, 35),
+            "BR" to listOf(98, 50, 24), "AR" to listOf(69, 35, 17),
+            "TW" to listOf(27, 13, 7), "HK" to listOf(27, 13, 7),
+        )
+        for ((id, counts) in want) {
+            listOf(125.0, 250.0, 500.0).zip(counts).forEach { (bw, n) ->
+                assertEquals(n, LoraRegion.hopChannelCount(profile(id), bw), "$id BW$bw")
+            }
+        }
+        assertEquals(0, LoraRegion.hopChannelCount(profile("EU"), 250.0))
+    }
+
+    @Test
+    fun whichBandwidthHops() {
+        assertEquals(500, LoraRegion.hopBandwidthKHz(profile("US")))
+        assertEquals(250, LoraRegion.hopBandwidthKHz(profile("BR")))
+        assertEquals(125, LoraRegion.hopBandwidthKHz(profile("AR")))
+        assertEquals(250, LoraRegion.hopBandwidthKHz(profile("TW")))
+        assertEquals(250, LoraRegion.hopBandwidthKHz(profile("HK")))
+        assertEquals(null, LoraRegion.hopBandwidthKHz(profile("EU")))
+        assertEquals(125, LoraRegion.hopBandwidthNeeded(profile("AR"), 250.0))
+        assertEquals(null, LoraRegion.hopBandwidthNeeded(profile("AR"), 125.0))
+        assertEquals(250, LoraRegion.hopBandwidthNeeded(profile("TW"), 500.0))
+    }
+
+    @Test
+    fun whyHoppingIsUnavailable() {
+        assertEquals(LoraRegion.HopUnavailable.Region, LoraRegion.hopUnavailable(profile("EU"), 250.0))
+        assertEquals(LoraRegion.HopUnavailable.Bandwidth(125), LoraRegion.hopUnavailable(profile("AR"), 250.0))
+        assertEquals(LoraRegion.HopUnavailable.Modulation, LoraRegion.hopUnavailable(profile("US"), 250.0))
+        assertEquals("Frequency hopping isn’t available in European Union.",
+            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.Region, "European Union"))
+        assertEquals("Set the bandwidth to 125 kHz to use frequency hopping.",
+            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.Bandwidth(125), "Argentina"))
+        assertEquals("Lower the spreading factor to use frequency hopping.",
+            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.Modulation, "United States"))
+    }
+
+    @Test
+    fun argentinaAtTwoFiftyIsToldTheBandwidth() {
+        assertTrue(LoraRegion.hoppingRaisesLimit(profile("AR"), false, 250.0))
+        assertFalse(LoraRegion.hoppingRaisesLimit(profile("EU"), false, 250.0))
+        assertEquals(
+            "The Argentina limit is -10 dBm, below this radio’s lowest setting of -9 dBm. Set the bandwidth " +
+                "to 125 kHz and switch Link Mode to Frequency Hopping to get under it.",
+            LoraRegionText.aboveLimit("Argentina", -10, hopHelps = true, hopBandwidthKHz = 125),
+        )
+        assertEquals(
+            "This is above the Argentina limit of 10 dBm. Lower the power to 10 dBm or less, or set the " +
+                "bandwidth to 125 kHz and switch Link Mode to Frequency Hopping.",
+            LoraRegionText.aboveLimit("Argentina", 10, hopHelps = true, hopBandwidthKHz = 125),
+        )
+    }
+
+    @Test
+    fun heldAndDifferingRegionText() {
+        assertEquals("LoRa transmit is off: Japan requires listen before talk, which this board can’t do.",
+            LoraRegionText.transmitHeld(1, "Japan"))
+        assertEquals("LoRa transmit is off: frames are too long for Japan. Lower the spreading factor or " +
+            "widen the bandwidth.", LoraRegionText.transmitHeld(2, "Japan"))
+        assertEquals(null, LoraRegionText.transmitHeld(0, "Japan"))
+        assertEquals("A rocket uses Canada. Use one region for the base station and every rocket.",
+            LoraRegionText.rocketRegionDiffers("Canada"))
+    }
+
+    @Test
+    fun phoneRegionNeedsARecentFix() {
+        assertTrue(LoraRegion.phoneFixUsable(30.0, 5.0))
+        assertTrue(LoraRegion.phoneFixUsable(5_000.0, 300.0))
+        assertFalse(LoraRegion.phoneFixUsable(20_000.0, 5.0))
+        assertFalse(LoraRegion.phoneFixUsable(30.0, 3_600.0))
+        assertFalse(LoraRegion.phoneFixUsable(null, 5.0))
+        assertFalse(LoraRegion.phoneFixUsable(30.0, null))
+    }
 }
