@@ -2235,6 +2235,8 @@ enum : uint8_t
     LOGW_START  = 2,   // payload: the timestamped basename, or "" for the next sequential number
     LOGW_STOP   = 3,
     LOGW_RENAME = 4,   // payload: time_t, when the open log opened (wall clock)
+    LOGW_LIST   = 5,   // payload: [page u8][per_page u8] (#2007)
+    LOGW_DELETE = 6,   // payload: [per_page u8][basename]; then page 0 of the list (#2007)
 };
 static MessageBufferHandle_t log_mb = nullptr;
 static std::atomic<bool>     log_gate_following{false};
@@ -2247,6 +2249,14 @@ static std::atomic<uint32_t> log_max_call_ms{0};       // longest file call sinc
 static portMUX_TYPE log_name_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static bool bsQueryStorage(uint64_t& total, uint64_t& used);
+static std::string buildFileListJson(uint8_t page, size_t per_page, const char* skip_basename);
+static void deleteLogFile(const char* basename, const char* active_basename);
+
+// The file list the writer built for the loop to send (#2007): the writer
+// fills it while list_reply_state is 0 and sets 1; the loop takes it (2),
+// sends it over BLE and sets 0. BLE stays on the loop.
+static char                 list_reply[1024];
+static std::atomic<uint8_t> list_reply_state{0};
 
 static void setLogFilename(const char* path)
 {
@@ -2457,6 +2467,39 @@ static void writerFlushIfDue(uint32_t now)
     w_last_flush_ms = now;
 }
 
+// The open log's basename ("" when none is open): the list leaves it out, and
+// a delete refuses it.
+static const char* writerActiveBasename()
+{
+    if (w_file == nullptr) return "";
+    const char* slash = strrchr(w_path, '/');
+    return slash ? slash + 1 : w_path;
+}
+
+static void writerList(uint8_t page, size_t per_page)
+{
+    const std::string json = buildFileListJson(page, per_page, writerActiveBasename());
+    // The loop takes a reply within a pass or two; a reply it has not taken
+    // in a second is dropped (the app asks again).
+    for (int i = 0; i < 1000 && list_reply_state.load() != 0; i++) vTaskDelay(1);
+    if (list_reply_state.load() != 0)
+    {
+        ESP_LOGE(TAG, "[BLE] File list page %u not sent: the last one is still waiting", (unsigned)page);
+        return;
+    }
+    if (json.size() >= sizeof(list_reply))
+    {
+        ESP_LOGE(TAG, "[BLE] File list page %u is %u B, over the reply buffer", (unsigned)page,
+                 (unsigned)json.size());
+        snprintf(list_reply, sizeof(list_reply), "[]");
+    }
+    else
+    {
+        memcpy(list_reply, json.c_str(), json.size() + 1);
+    }
+    list_reply_state = 1;
+}
+
 static void writerHandle(const uint8_t* m, size_t n)
 {
     if (n == 0) return;
@@ -2485,6 +2528,20 @@ static void writerHandle(const uint8_t* m, size_t n)
                 memcpy(&epoch_open, m + 1, sizeof(epoch_open));
                 writerRename(epoch_open);
             }
+            break;
+        }
+        case LOGW_LIST:
+            if (n >= 3) writerList(m[1], m[2]);
+            break;
+        case LOGW_DELETE:
+        {
+            if (n < 3) break;
+            char basename[64];
+            const size_t len = std::min(n - 2, sizeof(basename) - 1);
+            memcpy(basename, m + 2, len);
+            basename[len] = '\0';
+            deleteLogFile(basename, writerActiveBasename());
+            writerList(0, m[1]);
             break;
         }
         default:
@@ -2593,6 +2650,12 @@ static bool logPost(uint8_t type, const void* payload, size_t len, bool control)
 static void serviceLogWriterFeedback()
 {
     if (log_open_failed.exchange(false)) logging_active = false;
+    uint8_t ready = 1;
+    if (list_reply_state.compare_exchange_strong(ready, 2))
+    {
+        ble_app.sendFileList(String(list_reply));
+        list_reply_state = 0;
+    }
 }
 
 static void startLogging()
@@ -2824,22 +2887,17 @@ static void logPhoneFixEvent(int32_t lat_e7, int32_t lon_e7,
 // SECTION: BLE file operations (list, delete, download)
 // ==========================================================================
 
-// NOTE: File list, delete and download run on the main loop task; the log
-// itself is written by the log writer task (#2000). Both reach the files
-// through the VFS, whose SPIFFS and FAT drivers lock per call, so they need no
-// mutex of their own. A list or delete can still wait on the writer's call in
-// progress, and a SPIFFS directory scan stalls the radio loop (#2007).
-static void handleFileListCommand()
-{
-    uint8_t page = ble_app.getFileListPage();
-    // #1144: the page size is what the app asked for, clamped to what one
-    // notification can carry. 0 means the app sent no per_page byte, which
-    // keeps the historical 5 that every shipped app assumes. The base station
-    // lists SD filenames rather than index entries, but the budget arithmetic
-    // is the same and shares the wire-format constants.
-    const size_t files_per_page = tr_flightlog::wire_format::clampFileListPerPage(
-        ble_app.getFileListPerPage(), ble_app.maxNotifyBytes());
+// The list and delete run on the log writer task (#2007): a SPIFFS directory
+// scan reads every block's lookup page, and a delete writes, so on the radio
+// loop opening LoRa Logs or deleting logs stalled every hopping rocket for
+// hundreds of ms or more. The loop posts the request; the writer does the file
+// work in its gate and hands the page back for the loop to send over BLE.
+// Without a writer (no RAM for it at boot) the loop does it, as before.
+// The download still opens, seeks and reads on the loop (#380).
 
+// One page of the file list as JSON, leaving out skip_basename (the open log).
+static std::string buildFileListJson(uint8_t page, size_t files_per_page, const char* skip_basename)
+{
     // Stream the WHOLE directory past a window that keeps only the N greatest
     // names (#835 item 5).  This used to read into `FileEntry entries[64]` and
     // stop at 64 BEFORE sorting; readdir returns on-disk slot order, so the
@@ -2855,8 +2913,7 @@ static void handleFileListCommand()
         // the "list ended" signal both apps already stop on.
         ESP_LOGW(TAG, "[BLE] File list page %u beyond max window (%u entries)",
                  (unsigned)page, (unsigned)config::FILE_LIST_MAX_WINDOW);
-        ble_app.sendFileList(String("[]"));
-        return;
+        return "[]";
     }
 
     std::unique_ptr<bs_file_list::Entry[]> storage(
@@ -2865,8 +2922,7 @@ static void handleFileListCommand()
     {
         ESP_LOGE(TAG, "[BLE] File list page %u: out of memory for %u entries",
                  (unsigned)page, (unsigned)want);
-        ble_app.sendFileList(String("[]"));
-        return;
+        return "[]";
     }
     bs_file_list::TopNames window(storage.get(), want);
 
@@ -2876,24 +2932,9 @@ static void handleFileListCommand()
         struct dirent* entry;
         while ((entry = readdir(dir)) != nullptr)
         {
-            // Skip directories
             if (entry->d_type == DT_DIR) continue;
-
-            const char* fname = entry->d_name;
-
-            // Derive the active basename from log_filename for comparison
-            char active_copy[64];
-            activeLogFilename(active_copy, sizeof(active_copy));
-            const char* active_basename = active_copy;
-            // log_filename is e.g. "/sdcard/lora_001.bin", strip mount prefix
-            if (strncmp(active_basename, SD_MOUNT_POINT, strlen(SD_MOUNT_POINT)) == 0)
-                active_basename += strlen(SD_MOUNT_POINT) + 1; // skip "/sdcard/"
-
-            // Skip the currently active log file
-            if (logging_active && strcmp(fname, active_basename) == 0)
-                continue;
-
-            window.offer(fname);
+            if (skip_basename[0] != '\0' && strcmp(entry->d_name, skip_basename) == 0) continue;
+            window.offer(entry->d_name);
         }
         closedir(dir);
     }
@@ -2901,7 +2942,7 @@ static void handleFileListCommand()
     // Build JSON.  stat() only the rows we actually emit -- the old code
     // stat()ed every file it collected, which on FAT is a directory walk each.
     const size_t start = (size_t)page * files_per_page;
-    String json = "[";
+    std::string json = "[";
     size_t emitted = 0;
     for (size_t i = start; i < window.count() && emitted < files_per_page; ++i)
     {
@@ -2922,41 +2963,78 @@ static void handleFileListCommand()
     }
     json += "]";
 
-    ble_app.sendFileList(json);
-    ESP_LOGI(TAG, "[BLE] Sent file list page %u: %u files (total %u)",
+    ESP_LOGI(TAG, "[BLE] File list page %u: %u files (total %u)",
              (unsigned)page, (unsigned)emitted, (unsigned)window.total());
+    return json;
+}
+
+// Delete one log, never the open one.
+static void deleteLogFile(const char* basename, const char* active_basename)
+{
+    if (basename[0] == '\0') return;
+    if (active_basename[0] != '\0' && strcmp(basename, active_basename) == 0)
+    {
+        ESP_LOGW(TAG, "[BLE] Cannot delete active log: %s", basename);
+        return;
+    }
+    char path[64];
+    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, basename);
+    if (remove(path) == 0) ESP_LOGI(TAG, "[BLE] Deleted: %s", basename);
+    else                   ESP_LOGE(TAG, "[BLE] Delete failed: %s", basename);
+}
+
+// The open log's basename as the loop knows it (for the no-writer fallback).
+static void loopActiveBasename(char* out, size_t n)
+{
+    out[0] = '\0';
+    if (!logging_active) return;
+    char path[64];
+    activeLogFilename(path, sizeof(path));
+    const char* slash = strrchr(path, '/');
+    snprintf(out, n, "%s", slash ? slash + 1 : path);
+}
+
+// #1144: the page size is what the app asked for, clamped to what one
+// notification can carry. 0 means the app sent no per_page byte, which keeps
+// the historical 5 that every shipped app assumes. The base station lists
+// filenames rather than index entries, but the budget arithmetic is the same
+// and shares the wire-format constants.
+static uint8_t fileListPerPage()
+{
+    return (uint8_t)tr_flightlog::wire_format::clampFileListPerPage(
+        ble_app.getFileListPerPage(), ble_app.maxNotifyBytes());
+}
+
+static void handleFileListCommand()
+{
+    const uint8_t page     = ble_app.getFileListPage();
+    const uint8_t per_page = fileListPerPage();
+    const uint8_t req[2]   = {page, per_page};
+    if (logPost(LOGW_LIST, req, sizeof(req), true)) return;
+
+    char active[64];
+    loopActiveBasename(active, sizeof(active));
+    ble_app.sendFileList(buildFileListJson(page, per_page, active));
 }
 
 static void handleDeleteCommand()
 {
     String filename = ble_app.getDeleteFilename();
     if (filename.length() == 0) return;
+    // The list that follows: page 0, at the page size the next list request
+    // would get (as before, when the delete called handleFileListCommand).
+    const uint8_t per_page = fileListPerPage();
 
-    // Don't delete the active log file — derive basename from log_filename
-    char active_copy[64];
-    activeLogFilename(active_copy, sizeof(active_copy));
-    const char* active = active_copy;
-    if (strncmp(active, SD_MOUNT_POINT, strlen(SD_MOUNT_POINT)) == 0)
-        active += strlen(SD_MOUNT_POINT) + 1;
-    if (logging_active && filename == active)
-    {
-        ESP_LOGW(TAG, "[BLE] Cannot delete active log: %s", filename.c_str());
-        return;
-    }
+    uint8_t req[1 + 63];
+    const size_t len = std::min((size_t)filename.length(), sizeof(req) - 1);
+    req[0] = per_page;
+    memcpy(req + 1, filename.c_str(), len);
+    if (logPost(LOGW_DELETE, req, 1 + len, true)) return;
 
-    char path[64];
-    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, filename.c_str());
-    if (remove(path) == 0)
-    {
-        ESP_LOGI(TAG, "[BLE] Deleted: %s", filename.c_str());
-    }
-    else
-    {
-        ESP_LOGE(TAG, "[BLE] Delete failed: %s", filename.c_str());
-    }
-
-    // Send updated file list (page 0)
-    handleFileListCommand();
+    char active[64];
+    loopActiveBasename(active, sizeof(active));
+    deleteLogFile(filename.c_str(), active);
+    ble_app.sendFileList(buildFileListJson(0, per_page, active));
 }
 
 // ---------------------------------------------------------------------------
