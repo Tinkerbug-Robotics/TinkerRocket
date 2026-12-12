@@ -955,10 +955,14 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 
 // FCC 15.247 FHSS dwell rule: accumulated transmit airtime on any single
 // frequency must stay under 0.4 s within any 10 s window (channel BW
-// >= 250 kHz; 20 s window below 250 kHz).  For our schedule the bound is
-// the per-VISIT airtime — the frames on one channel in one visit — since
-// the full-cycle revisit interval (n_active x dwell / TX rate) is far
-// longer than the window (the FullCycleRevisitBound gtest pins that).
+// >= 250 kHz; 20 s window below 250 kHz).  Argentina's rule is the same
+// (ENACOM-Q2-63.03 5.4.5); the table gives no window for Brazil, Taiwan or
+// Hong Kong, so the same one is assumed there.  The airtime that counts is
+// the frames of one visit times the visits one window can hold: a single
+// visit in the US table, where the full cycle (n_active x dwell / TX rate)
+// outlasts the window, but two in Taiwan and Hong Kong at BW250 (13
+// channels, 10 at the floor: a 5 s cycle).  loraHopDwellForLink counts
+// them (#2023).
 //
 // The budget is 390 ms, not 400: headroom for formula-vs-measured drift,
 // while still admitting the long-range SF10/BW250 rung whose single
@@ -968,6 +972,26 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 // conscious decision.
 static constexpr uint32_t LORA_HOP_DWELL_BUDGET_MS = 390;
 static constexpr uint16_t LORA_TELEM_PREAMBLE_SYMS = 12;  // = LORA_PREAMBLE_LEN in both config.h
+
+// The rocket's transmit period while hopping: one hop position per frame at
+// out_computer config.h LORA_TX_RATE_HZ (2 Hz; a static_assert there).
+static constexpr uint32_t LORA_HOP_TX_PERIOD_MS = 500;
+
+// The window the per-channel airtime is counted over (see above).
+static inline uint32_t loraFhssWindowMs(float bw_khz)
+{
+    return (bw_khz >= 250.0f) ? 10000u : 20000u;
+}
+
+// #2023: the most visits one channel gets inside one window. The rocket walks
+// its order once per n_active x dwell frames, so a channel comes round every
+// cycle; a window of W holds ceil(W / cycle) of them.
+static inline uint32_t loraHopVisitsPerWindow(uint8_t n_active, uint8_t dwell, float bw_khz)
+{
+    const uint32_t cycle_ms = (uint32_t)n_active * dwell * LORA_HOP_TX_PERIOD_MS;
+    if (cycle_ms == 0) return UINT32_MAX;
+    return 1u + (loraFhssWindowMs(bw_khz) - 1u) / cycle_ms;
+}
 
 // Frames per channel visit.  Several-rocket hopping (decided 2026-12-10,
 // LoraHopSchedule.h): dwell 1 for every hopping rocket, alone or with
@@ -1009,8 +1033,19 @@ static inline uint8_t loraHopDwellForLink(uint8_t sf, float bw_khz,
     // requires at this bandwidth (Taiwan and Hong Kong at BW500: 7 < 10), does
     // not offer hopping: dwell 0 greys the option in the apps ("lhdw").
     const uint8_t n = loraChannelCount(bw_khz);
-    if (n == 0 || n < loraFhssMinChannels(bw_khz)) return 0;
-    return loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
+    const uint8_t floor_n = loraFhssMinChannels(bw_khz);
+    if (n == 0 || n < floor_n) return 0;
+    const uint8_t d = loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
+    if (d == 0) return 0;
+    // #2023: every visit one window can hold, at the fewest channels the skip
+    // mask may leave (the floor), stays inside the budget. Taiwan and Hong
+    // Kong at BW250 hold two (5 s cycle at 10 channels): SF8 and SF9 hop,
+    // SF10 does not. Brazil at BW125 (35 at the floor, 17.5 s against 20 s)
+    // holds two: SF6 and SF7 hop there.
+    const uint32_t toa = loraTimeOnAirMs(frame_len, sf, bw_khz, cr, LORA_TELEM_PREAMBLE_SYMS);
+    const uint32_t visits = loraHopVisitsPerWindow(floor_n, d, bw_khz);
+    if (visits > LORA_HOP_DWELL_BUDGET_MS || visits * d * toa > LORA_HOP_DWELL_BUDGET_MS) return 0;
+    return d;
 }
 
 // The hop schedule itself (the channel order per network and the rocket's
