@@ -624,23 +624,26 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
     {
         return (int32_t)(need_from[a] - need_to[b]) < 0 && (int32_t)(need_from[b] - need_to[a]) < 0;
     };
-    // Who gets this period among rocket i and the rockets in conflict with it
-    // (and with those); count: how many they are.
-    auto periodGoesTo = [&](size_t i, size_t& count)
+    // Whether rocket i has this period among the rockets in conflict with it
+    // (and with those; count: how many they are). The one heard longer ago has
+    // it, then, of the rest that are clear of that one's frame, the next heard
+    // longer ago, and so on. Returns -1 when i has it, else the rocket whose
+    // frame keeps i's out.
+    auto keptOutBy = [&](size_t i, size_t& count)
     {
-        bool in[kMaxFollows] = {};
+        bool left[kMaxFollows] = {};
         count = 1;
-        in[i] = true;
+        left[i] = true;
         for (bool grew = true; grew;)
         {
             grew = false;
             for (size_t a = 0; a < n; a++)
             {
-                if (!ok[a] || in[a]) continue;
+                if (!ok[a] || left[a]) continue;
                 for (size_t b = 0; b < n; b++)
                 {
-                    if (!in[b] || !conflict(a, b)) continue;
-                    in[a] = true;
+                    if (!left[b] || !conflict(a, b)) continue;
+                    left[a] = true;
                     count++;
                     grew = true;
                     break;
@@ -648,28 +651,35 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
             }
         }
         const int32_t yield_ms = (int32_t)((count + 1u) * kPeriodMs + kYieldExtraMs);
-        size_t win = i;
-        bool   have = false, win_yields = false;
-        for (size_t a = 0; a < n; a++)
+        for (;;)
         {
-            if (!in[a]) continue;
-            const int32_t quiet_ms = (int32_t)(w[a].start_ms - fs[a].heard_ms);
-            const bool yields = quiet_ms >= yield_ms &&
-                                !(w[a].k == kQuietRetry && quiet_ms < (int32_t)kStaleMs);
-            bool take = !have;
-            if (have)
+            size_t win = i;
+            bool   have = false, win_yields = false;
+            for (size_t a = 0; a < n; a++)
             {
-                if (yields != win_yields) take = !yields;
-                else take = (int32_t)(fs[a].heard_ms - fs[win].heard_ms) < 0;   // heard longer ago
+                if (!left[a]) continue;
+                const int32_t quiet_ms = (int32_t)(w[a].start_ms - fs[a].heard_ms);
+                const bool yields = quiet_ms >= yield_ms &&
+                                    !(w[a].k == kQuietRetry && quiet_ms < (int32_t)kStaleMs);
+                bool take = !have;
+                if (have)
+                {
+                    if (yields != win_yields) take = !yields;
+                    else take = (int32_t)(fs[a].heard_ms - fs[win].heard_ms) < 0;   // heard longer ago
+                }
+                if (take)
+                {
+                    have       = true;
+                    win        = a;
+                    win_yields = yields;
+                }
             }
-            if (take)
-            {
-                have       = true;
-                win        = a;
-                win_yields = yields;
-            }
+            if (win == i) return -1;
+            if (conflict(i, win)) return (int)win;
+            left[win] = false;
+            for (size_t a = 0; a < n; a++)
+                if (left[a] && conflict(a, win)) left[a] = false;
         }
-        return win;
     };
 
     // The window to sit on now: an open one that has this period, the one
@@ -685,13 +695,13 @@ inline RxChoice chooseRx(const Follow* fs, const bool* use, size_t n, const Lora
     {
         if (!ok[i] || (int32_t)(now_ms - w[i].open_ms) < 0) continue;
         size_t count = 1;
-        const size_t win = periodGoesTo(i, count);
-        if (win != i && conflict(i, win))
+        const int by = keptOutBy(i, count);
+        if (by >= 0)
         {
-            if ((int32_t)(now_ms - w[win].open_ms) < 0 &&
-                (early < 0 || (int32_t)(w[win].open_ms - w[(size_t)early].open_ms) < 0))
+            if ((int32_t)(now_ms - w[(size_t)by].open_ms) < 0 &&
+                (early < 0 || (int32_t)(w[(size_t)by].open_ms - w[(size_t)early].open_ms) < 0))
             {
-                early = (int)win;
+                early = by;
             }
             continue;
         }
