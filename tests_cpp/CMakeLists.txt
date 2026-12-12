@@ -1129,6 +1129,16 @@ target_include_directories(test_bs_hop_follow PRIVATE
 target_link_libraries(test_bs_hop_follow GTest::gtest_main)
 gtest_discover_tests(test_bs_hop_follow)
 
+# ---------- test_bs_log_writer ----------
+# When the base station's log writer task may write (#2000): never in the gap
+# before a hopping rocket's frame, unless a record has waited too long.
+add_executable(test_bs_log_writer test_bs_log_writer.cpp)
+target_include_directories(test_bs_log_writer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_log_writer GTest::gtest_main)
+gtest_discover_tests(test_bs_log_writer)
+
 # ---------- test_bs_battery_soc ----------
 # Host-side test for the base-station voltage-based SoC fallback (#501): the
 # BQ27Z746 reported 0% on a 4.17 V pack because its coulomb counter was never

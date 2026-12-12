@@ -4,6 +4,7 @@
 #include <compat.h>
 #include <TR_NVS.h>
 #include <algorithm>
+#include <atomic>                // log writer task flags (#2000)
 
 #include <esp_app_desc.h>         // esp_app_get_description for firmware version readback (#8)
 #include <esp_log.h>
@@ -56,6 +57,9 @@
 #include "bs_download_policy.h"   // nextChunk()/mayEmitChunk() pacing (#380)
 #include "bs_storage_policy.h"    // NAND bring-up retry / demotion policy (#761)
 #include "bs_file_list.h"       // top-N file-list window (#835)
+#include "bs_log_writer.h"        // log writes off the radio loop (#2000)
+#include <freertos/message_buffer.h>
+#include <esp_timer.h>
 #include <WireFormat.h>        // #1144: shared file-list page-size arithmetic
 
 #include <TR_LoRa_Comms.h>
@@ -826,11 +830,9 @@ static const char* storageBackendName()
 static const char* SPIFFS_PARTITION_LABEL = "spiffs";
 
 // CSV logging state
-static FILE* log_file = nullptr;
 static bool logging_active = false;
 static uint32_t log_start_ms = 0;
 static uint32_t log_last_write_ms = 0;
-static uint32_t log_last_flush_ms = 0;
 // Throttle for repeated fopen() attempts when startLogging() fails (#107).
 // Auto-start fires on every packet until logging_active is true; without
 // a throttle a stuck SD card would spam ESP_LOGE on every downlink.
@@ -842,7 +844,7 @@ static uint32_t log_last_open_attempt_ms = 0;
 // (ENOSPC) — counting both makes otherwise-silent row loss visible instead of
 // vanishing with no warning. (Declared here so startLogging/stopLogging can
 // count header-write and close failures too — the #384 gaps.)
-static uint32_t log_write_fail_count = 0;
+static std::atomic<uint32_t> log_write_fail_count{0};   // the writer task counts too (#2000)
 // State-transition tracking (INFLIGHT safety arm time, last state, boot-edge
 // guard, per-rocket freq lock) lives per tracked rocket in
 // TrackedRocket::log_state (#381) — one global here made two interleaved
@@ -2207,54 +2209,92 @@ static uint16_t findNextFileNumber()
     return (uint16_t)(max_num + 1);
 }
 
-static void startLogging()
+// ----------------------------------------------------------------------------
+// Log writer task (#2000)
+// ----------------------------------------------------------------------------
+// Every file operation of the LoRa log runs on this task, never on the radio
+// loop: the open (with its directory scan and collision checks), each record,
+// the periodic flush, the rename on time sync and the close. The loop packs a
+// record and copies it into log_mb; a write on SPIFFS can stall for hundreds of
+// ms in garbage collection, which on the loop cost the next rocket's frame
+// (bs_log_writer.h has the bench numbers). The task runs on the loop's core at
+// a lower priority, so the loop preempts it between flash operations, and it
+// starts a write only when bs_log_writer::mayWrite allows (the radio already
+// on the next frame's channel while it follows hopping rockets).
+//
+// Messages are one type byte and a payload. The loop is the only sender and
+// this task the only receiver, as a FreeRTOS message buffer requires.
+enum : uint8_t
 {
-    if (logging_active)
-    {
-        fclose(log_file);
-        log_file = nullptr;
-        ESP_LOGI(TAG, "[LOG] Closed previous log: %s", log_filename);
-    }
+    LOGW_REC    = 1,   // a packed record (BS_LORA_RX_MSG or BS_EVENT_MSG)
+    LOGW_START  = 2,   // payload: the timestamped basename, or "" for the next sequential number
+    LOGW_STOP   = 3,
+    LOGW_RENAME = 4,   // payload: time_t, when the open log opened (wall clock)
+};
+static MessageBufferHandle_t log_mb = nullptr;
+static std::atomic<bool>     log_gate_following{false};
+static std::atomic<uint32_t> log_gate_safe_until_ms{0};
+static std::atomic<bool>     log_open_failed{false};   // the writer could not open a log
+static std::atomic<uint32_t> log_ring_drops{0};        // records the buffer had no room for
+static std::atomic<uint32_t> log_forced_writes{0};     // writes started outside the gate
+static std::atomic<uint32_t> log_max_call_ms{0};       // longest file call since the last STATS
+// log_filename is the writer's; the loop reads a copy (activeLogFilename).
+static portMUX_TYPE log_name_mux = portMUX_INITIALIZER_UNLOCKED;
 
-    // Build a filename relative to the mount point (log_filename stores VFS path)
-    char basename[40];
-    if (time_synced)
-    {
-        // Use timestamped filename (matches rocket's flight_YYYYMMDD_HHMMSS naming)
-        uint16_t y; uint8_t mo, d, h, mi, s;
-        getCurrentTime(y, mo, d, h, mi, s);
-        snprintf(basename, sizeof(basename),
-                 "lora_%04u%02u%02u_%02u%02u%02u.bin",
-                 y, mo, d, h, mi, s);
-    }
-    else
-    {
-        // Fallback to sequential numbering if no time sync.
-        //
-        // #897: this was "%03u", a MINIMUM width, and num is not capped at
-        // 999.  lora_1000.bin is four digits and strcmp-sorts BELOW
-        // lora_999.bin, so the app's file list — and every "latest log" that
-        // reads the last entry — silently mis-orders once the counter rolls
-        // past 999.  Fixed width at 5 digits instead, which is what
-        // parseSequentialFilename already accepts (1-5 digits, <= 65535), so
-        // every name sorts lexicographically in numeric order.  Older
-        // 3-digit names still parse, so the counter picks up where it left
-        // off rather than restarting.
-        uint16_t num = findNextFileNumber();
-        snprintf(basename, sizeof(basename), "lora_%05u.bin", num);
-    }
-    snprintf(log_filename, sizeof(log_filename), "%s/%s", SD_MOUNT_POINT, basename);
+static bool bsQueryStorage(uint64_t& total, uint64_t& used);
 
-    // The LANDED-transition close (#107) closes and lets the next packet
-    // auto-restart, which can land within the same wall-clock second as
-    // the previous open — `fopen("w")` on the same path would truncate
-    // the just-finished flight.  If the timestamped name already exists,
-    // append _2/_3/.. so each flight stays on its own file.  Sequential
-    // names are already unique because findNextFileNumber returns max+1.
-    if (time_synced)
+static void setLogFilename(const char* path)
+{
+    portENTER_CRITICAL(&log_name_mux);
+    snprintf(log_filename, sizeof(log_filename), "%s", path);
+    portEXIT_CRITICAL(&log_name_mux);
+}
+
+// The open log's path as the writer last set it ("" before the first open).
+static void activeLogFilename(char* out, size_t n)
+{
+    portENTER_CRITICAL(&log_name_mux);
+    snprintf(out, n, "%s", log_filename);
+    portEXIT_CRITICAL(&log_name_mux);
+}
+
+// Writer-task state: only logWriterTask and the functions it calls touch these.
+static FILE*    w_file           = nullptr;
+static char     w_path[64]       = "";
+static uint32_t w_last_flush_ms  = 0;
+static uint32_t w_write_count    = 0;
+
+static void writerClose()
+{
+    if (!w_file) return;
+    // #384 (#329 residual): fclose flushes the final buffered rows -- the
+    // LANDED-close tail of a flight. A card-full here was fully silent.
+    if (fclose(w_file) != 0)
     {
+        log_write_fail_count++;
+        ESP_LOGW(TAG, "[LOG] fclose() failed — final buffered rows may be lost (errno=%d %s)",
+                 errno, strerror(errno));
+    }
+    w_file = nullptr;
+    ESP_LOGI(TAG, "[LOG] Closed log: %s", w_path);
+}
+
+static void writerOpen(const char* basename)
+{
+    writerClose();   // a start while a log is open closes it first
+
+    char path[64];
+    if (basename[0] != '\0')
+    {
+        snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, basename);
+        // The LANDED-transition close (#107) closes and lets the next packet
+        // auto-restart, which can land within the same wall-clock second as
+        // the previous open -- `fopen("w")` on the same path would truncate
+        // the just-finished flight. If the timestamped name already exists,
+        // append _2/_3/.. so each flight stays on its own file. Sequential
+        // names are already unique because findNextFileNumber returns max+1.
         struct stat st;
-        if (stat(log_filename, &st) == 0)
+        if (stat(path, &st) == 0)
         {
             char base_no_ext[40];
             const size_t blen = strlen(basename);
@@ -2263,42 +2303,41 @@ static void startLogging()
             base_no_ext[copy] = '\0';
             for (int suffix = 2; suffix < 100; suffix++)
             {
-                snprintf(log_filename, sizeof(log_filename), "%s/%s_%d.bin",
-                         SD_MOUNT_POINT, base_no_ext, suffix);
-                if (stat(log_filename, &st) != 0) break;
+                snprintf(path, sizeof(path), "%s/%s_%d.bin", SD_MOUNT_POINT, base_no_ext, suffix);
+                if (stat(path, &st) != 0) break;
             }
         }
     }
+    else
+    {
+        // No time sync yet: the next sequential number. #897: fixed width at
+        // 5 digits so every name sorts lexicographically in numeric order.
+        const uint16_t num = findNextFileNumber();
+        snprintf(path, sizeof(path), "%s/lora_%05u.bin", SD_MOUNT_POINT, num);
+    }
 
-    log_file = fopen(log_filename, "wb");
-    if (!log_file)
+    w_file = fopen(path, "wb");
+    if (!w_file)
     {
         ESP_LOGE(TAG, "[LOG] Failed to open %s for writing! errno=%d (%s)",
-                 log_filename, errno, strerror(errno));
-        logging_active = false;
+                 path, errno, strerror(errno));
+        log_open_failed = true;
         return;
     }
 
-    // Write CSV header.  The trailing block (next_ch..event) was added
-    // for #105 lock-loss diagnostics: per-packet hop target, the freq the
-    // BS was actually tuned to, the rocket's free-running seq and the
-    // BS-derived gap to the last RX, plus an `event` column populated
-    // for non-telemetry rows (hop_active / hop_inactive / hop_silence).
-    // rocket_id (#381) attributes each telemetry row to its source rocket
-    // #850 follow-up: this file is BINARY now, not CSV. Instead of a column
+    // #850 follow-up: this file is BINARY, not CSV. Instead of a column
     // header it opens with a magic + version so a reader can identify it
     // without trusting the extension, and refuse a file it does not understand
     // rather than walking arbitrary bytes as records.
     //
     // The records that follow use the SAME framing as the rocket computer's log
     // (TR_I2C_Interface::packMessage — SOF/type/len/CRC16), so the same walker
-    // reads both. That parity is the point: one binary format, one set of
-    // tools, and the CSV is generated wherever it is actually needed.
+    // reads both.
     const uint8_t magic[8] = {
         'T', 'R', 'B', 'S', 'L', 'O', 'G',        // "TRBSLOG"
         BS_LOG_FORMAT_VERSION,
     };
-    size_t hdr_written = fwrite(magic, 1, sizeof(magic), log_file);
+    const size_t hdr_written = fwrite(magic, 1, sizeof(magic), w_file);
     if (hdr_written != sizeof(magic))
     {
         // #384 (#329 residual): a full/wedged card at open used to fail the
@@ -2308,31 +2347,278 @@ static void startLogging()
                  (unsigned)hdr_written, (unsigned)sizeof(magic),
                  errno, strerror(errno));
     }
+    strncpy(w_path, path, sizeof(w_path) - 1);
+    w_path[sizeof(w_path) - 1] = '\0';
+    setLogFilename(w_path);
+    w_last_flush_ms = millis();
+    ESP_LOGI(TAG, "[LOG] Started logging: %s", w_path);
+}
 
-    logging_active = true;
-    log_start_ms = millis();
+// Time sync arrived after a log opened under a sequential `lora_NNNNN.bin`
+// name: rename it on disk to `lora_YYYYMMDD_HHMMSS.bin` for the wall-clock time
+// at which it opened (#168). No-op when no log is open or it is already
+// timestamped.
+static void writerRename(time_t epoch_open)
+{
+    if (!w_file) return;
+    const char* slash = strrchr(w_path, '/');
+    const char* basename = slash ? (slash + 1) : w_path;
+    uint16_t parsed_num = 0;
+    if (!bs_log_policy::parseSequentialFilename(basename, parsed_num)) return;
+
+    char new_path[64];
+    buildTimestampedLogPathForEpoch(epoch_open, new_path, sizeof(new_path));
+
+    // Flush + close, rename on disk, then reopen append. fflush alone
+    // wouldn't be enough -- FATFS needs the file closed before rename().
+    fflush(w_file);
+    if (!using_internal_flash) fsync(fileno(w_file));
+    fclose(w_file);
+    w_file = nullptr;
+
+    if (rename(w_path, new_path) != 0)
+    {
+        ESP_LOGW(TAG, "[LOG] rename %s -> %s failed (errno=%d %s); reopening original",
+                 w_path, new_path, errno, strerror(errno));
+        w_file = fopen(w_path, "ab");
+        if (!w_file)
+        {
+            ESP_LOGE(TAG, "[LOG] Could not reopen %s after failed rename — logging stopped", w_path);
+            log_open_failed = true;
+        }
+        return;
+    }
+
+    w_file = fopen(new_path, "ab");
+    if (!w_file)
+    {
+        ESP_LOGE(TAG, "[LOG] Could not open %s after rename — logging stopped", new_path);
+        log_open_failed = true;
+        return;
+    }
+    strncpy(w_path, new_path, sizeof(w_path) - 1);
+    w_path[sizeof(w_path) - 1] = '\0';
+    setLogFilename(w_path);
+    w_last_flush_ms = millis();
+    ESP_LOGI(TAG, "[LOG] Time-sync arrived; renamed sequential log -> %s", w_path);
+}
+
+static void writerRecord(const uint8_t* rec, size_t rec_len)
+{
+    if (!w_file) return;   // the open failed, or a stop came first: the loop restarts it
+
+    // Periodic storage usage check (every 100 writes)
+    if (++w_write_count % 100 == 0)
+    {
+        uint64_t total = 0, used = 0;
+        bsQueryStorage(total, used);
+        if (total > 0 && used > (total * 9 / 10))
+        {
+            ESP_LOGW(TAG, "[LOG] %s nearly full! %llu/%llu bytes (%.0f%%)",
+                     storageBackendName(),
+                     (unsigned long long)used, (unsigned long long)total,
+                     (double)used * 100.0 / (double)total);
+        }
+    }
+
+    const size_t wrote = fwrite(rec, 1, rec_len, w_file);
+    if (wrote != rec_len)
+    {
+        log_write_fail_count++;
+        ESP_LOGW(TAG, "[LOG] fwrite() short (%u/%u, errno=%d %s)",
+                 (unsigned)wrote, (unsigned)rec_len, errno, strerror(errno));
+    }
+}
+
+// Periodic flush to flash. fflush() only pushes stdio buffers down to the OS --
+// fsync() forces FATFS to commit dirty sectors to the card, so a power loss
+// within the flush window doesn't lose buffered telemetry. Skip fsync on the
+// SPIFFS fallback: SPIFFS persists writes synchronously and fsync is a no-op
+// there. (#107)
+static void writerFlushIfDue(uint32_t now)
+{
+    if (!w_file || (uint32_t)(now - w_last_flush_ms) < config::LOG_FLUSH_INTERVAL_MS) return;
+    // #329: check the return values. A full card typically doesn't fail at
+    // fwrite() (it buffers) -- it fails HERE, when fflush/fsync push the
+    // buffered rows to FATFS (ENOSPC).
+    bool ok = (fflush(w_file) == 0);
+    if (ok && !using_internal_flash && fsync(fileno(w_file)) != 0) ok = false;
+    if (!ok)
+    {
+        log_write_fail_count++;
+        ESP_LOGE(TAG, "[LOG] flush/fsync failed (errno=%d %s) — buffered "
+                      "rows may be lost (card full?)", errno, strerror(errno));
+    }
+    w_last_flush_ms = now;
+}
+
+static void writerHandle(const uint8_t* m, size_t n)
+{
+    if (n == 0) return;
+    switch (m[0])
+    {
+        case LOGW_REC:
+            writerRecord(m + 1, n - 1);
+            break;
+        case LOGW_START:
+        {
+            char basename[40];
+            const size_t len = std::min(n - 1, sizeof(basename) - 1);
+            memcpy(basename, m + 1, len);
+            basename[len] = '\0';
+            writerOpen(basename);
+            break;
+        }
+        case LOGW_STOP:
+            writerClose();
+            break;
+        case LOGW_RENAME:
+        {
+            time_t epoch_open = 0;
+            if (n - 1 == sizeof(epoch_open))
+            {
+                memcpy(&epoch_open, m + 1, sizeof(epoch_open));
+                writerRename(epoch_open);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+static bs_log_writer::Gate logGate()
+{
+    bs_log_writer::Gate g;
+    g.following_hop = log_gate_following.load();
+    g.safe_until_ms = log_gate_safe_until_ms.load();
+    return g;
+}
+
+static void logWriterTask(void*)
+{
+    static uint8_t m[1 + MAX_FRAME + 16];
+    bool     pending       = false;
+    uint32_t pending_since = 0;
+    while (true)
+    {
+        const uint32_t now = millis();
+        if (xMessageBufferIsEmpty(log_mb) == pdTRUE)
+        {
+            pending = false;
+            if (bs_log_writer::mayWrite(logGate(), now, now, 0)) writerFlushIfDue(now);
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+        if (!pending)
+        {
+            pending       = true;
+            pending_since = now;
+        }
+        size_t pend = bs_log_writer::kRingBytes - xMessageBufferSpacesAvailable(log_mb);
+        bs_log_writer::Gate g = logGate();
+        if (!bs_log_writer::mayWrite(g, now, pending_since, pend))
+        {
+            vTaskDelay(1);
+            continue;
+        }
+        if (g.following_hop && (int32_t)(g.safe_until_ms - now) <= 0) log_forced_writes++;
+
+        // Drain while the gate stays open (a forced write drains it all).
+        while (true)
+        {
+            const size_t n = xMessageBufferReceive(log_mb, m, sizeof(m), 0);
+            if (n == 0) break;
+            const int64_t t0 = esp_timer_get_time();
+            writerHandle(m, n);
+            const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+            if (ms > log_max_call_ms.load()) log_max_call_ms = ms;
+            pend = bs_log_writer::kRingBytes - xMessageBufferSpacesAvailable(log_mb);
+            if (!bs_log_writer::mayWrite(logGate(), millis(), pending_since, pend)) break;
+        }
+        writerFlushIfDue(millis());
+    }
+}
+
+// Start the writer once storage is up (setup_bs). Without it nothing is
+// logged, and STATS says so.
+static void startLogWriter()
+{
+    log_mb = xMessageBufferCreate(bs_log_writer::kRingBytes);
+    if (log_mb == nullptr)
+    {
+        ESP_LOGE(TAG, "[LOG] No RAM for the log buffer: the base station will not log");
+        return;
+    }
+    // Core 1 with the loop (priority 5), below it, so the loop preempts it.
+    if (xTaskCreatePinnedToCore(logWriterTask, "bs_logw", 6 * 1024, nullptr, 2, nullptr, 1) != pdPASS)
+    {
+        ESP_LOGE(TAG, "[LOG] Could not start the log writer: the base station will not log");
+        vMessageBufferDelete(log_mb);
+        log_mb = nullptr;
+    }
+}
+
+// Loop side: queue one message for the writer. A record that would eat into the
+// room kept for control messages is dropped and counted; a control message
+// always fits that room.
+static bool logPost(uint8_t type, const void* payload, size_t len, bool control)
+{
+    if (log_mb == nullptr) return false;
+    uint8_t m[1 + MAX_FRAME + 16];
+    if (len + 1 > sizeof(m)) return false;
+    m[0] = type;
+    if (len) memcpy(m + 1, payload, len);
+    if (!control && !bs_log_writer::recordFits(xMessageBufferSpacesAvailable(log_mb), len + 1))
+    {
+        log_ring_drops++;
+        return false;
+    }
+    if (xMessageBufferSend(log_mb, m, len + 1, 0) != len + 1)
+    {
+        if (control) ESP_LOGE(TAG, "[LOG] Log buffer full: control message %u lost", (unsigned)type);
+        else         log_ring_drops++;
+        return false;
+    }
+    return true;
+}
+
+// The writer could not open (or reopen) the log: the loop sees logging stop,
+// and the auto-start retries after LOG_OPEN_RETRY_MS.
+static void serviceLogWriterFeedback()
+{
+    if (log_open_failed.exchange(false)) logging_active = false;
+}
+
+static void startLogging()
+{
+    // The name is decided here for a synced clock (the writer adds _2/_3/.. on
+    // a collision), or by the writer from the directory without one.
+    char basename[40] = "";
+    if (time_synced)
+    {
+        // Use timestamped filename (matches rocket's flight_YYYYMMDD_HHMMSS naming)
+        uint16_t y; uint8_t mo, d, h, mi, s;
+        getCurrentTime(y, mo, d, h, mi, s);
+        snprintf(basename, sizeof(basename),
+                 "lora_%04u%02u%02u_%02u%02u%02u.bin",
+                 y, mo, d, h, mi, s);
+    }
+    log_open_failed = false;
+    if (!logPost(LOGW_START, basename, strlen(basename), true))
+    {
+        logging_active = false;
+        return;
+    }
+    logging_active    = true;
+    log_start_ms      = millis();
     log_last_write_ms = millis();
-    log_last_flush_ms = millis();
-
-    ESP_LOGI(TAG, "[LOG] Started logging: %s", log_filename);
 }
 
 static void stopLogging()
 {
     if (!logging_active) return;
-
-    if (log_file)
-    {
-        // #384 (#329 residual): fclose flushes the final buffered rows — the
-        // LANDED-close tail of a flight. A card-full here was fully silent.
-        if (fclose(log_file) != 0)
-        {
-            log_write_fail_count++;
-            ESP_LOGW(TAG, "[LOG] fclose() failed — final buffered rows may be lost (errno=%d %s)",
-                     errno, strerror(errno));
-        }
-        log_file = nullptr;
-    }
+    logPost(LOGW_STOP, nullptr, 0, true);
     logging_active = false;
     log_last_open_attempt_ms = 0;  // allow the next packet to retry immediately (#107)
 
@@ -2342,88 +2628,33 @@ static void stopLogging()
     for (int i = 0; i < MAX_TRACKED_ROCKETS; i++) {
         tracked_rockets[i].log_state.inflight_entry_ms = 0;
     }
-
-    ESP_LOGI(TAG, "[LOG] Closed log: %s", log_filename);
 }
 
 // Called from the BLE time-sync command (#9) right after the sync clock is
-// established.  If the currently-open log was opened pre-sync and therefore
-// carries a sequential `lora_NNN.bin` name, rename it on disk to its proper
-// `lora_YYYYMMDD_HHMMSS.bin` form using the wall-clock at which the file
-// actually opened (computed as sync_time minus elapsed millis since open).
-// Safe no-op when there's no open log, time isn't synced, or the file is
-// already timestamped.  This is the root-cause fix for #168 — the 5/17/26
-// test day produced `lora_002.bin` / `lora_003.bin` / `lora_004.bin` halves
-// of three flights alongside their timestamped post-landing remnants
-// because iOS BLE time-sync landed within a few seconds of each launch.
+// established. If the open log was opened pre-sync under a sequential
+// `lora_NNNNN.bin` name, the writer renames it on disk to its proper
+// `lora_YYYYMMDD_HHMMSS.bin` form, using the wall-clock at which the file
+// actually opened (sync time minus the millis elapsed since the open). This is
+// the root-cause fix for #168 -- the 5/17/26 test day produced `lora_002.bin` /
+// `lora_003.bin` / `lora_004.bin` halves of three flights alongside their
+// timestamped post-landing remnants because iOS BLE time-sync landed within a
+// few seconds of each launch.
 static void renameOpenLogIfSequential()
 {
-    if (!logging_active || !time_synced || log_file == nullptr) return;
-
-    const char* slash = strrchr(log_filename, '/');
-    const char* basename = slash ? (slash + 1) : log_filename;
-    uint16_t parsed_num = 0;
-    if (!bs_log_policy::parseSequentialFilename(basename, parsed_num)) {
-        // Already timestamped (or shape we don't manage) — nothing to do.
-        return;
-    }
+    if (!logging_active || !time_synced) return;
 
     const time_t epoch_sync = syncedEpoch();
     if (epoch_sync <= 0) return;
-    // #902: `time_sync_millis > log_start_ms` is a raw comparison on absolute
-    // millis().  The subtraction below is already wrap-safe on its own; the
-    // guard is what is not, and across a wrap it picks the wrong branch and
-    // throws away a correct elapsed time.  Ask the wrap-safe question instead:
-    // has the sync happened at or after the log opened?
+    // #902: ask the wrap-safe question: has the sync happened at or after the
+    // log opened?
     const bool sync_after_open = (int32_t)(time_sync_millis - log_start_ms) >= 0;
     const uint32_t back_s = sync_after_open
                               ? (time_sync_millis - log_start_ms) / 1000U
                               : 0U;
     const time_t epoch_open = epoch_sync - (time_t)back_s;
-
-    char new_path[64];
-    buildTimestampedLogPathForEpoch(epoch_open, new_path, sizeof(new_path));
-
-    char old_path[64];
-    strncpy(old_path, log_filename, sizeof(old_path) - 1);
-    old_path[sizeof(old_path) - 1] = '\0';
-
-    // Flush + close, rename on disk, then reopen append.  fflush alone
-    // wouldn't be enough — FATFS needs the file closed before rename().
-    fflush(log_file);
-    if (!using_internal_flash) fsync(fileno(log_file));
-    fclose(log_file);
-    log_file = nullptr;
-
-    if (rename(old_path, new_path) != 0)
-    {
-        ESP_LOGW(TAG, "[LOG] rename %s -> %s failed (errno=%d %s); reopening original",
-                 old_path, new_path, errno, strerror(errno));
-        log_file = fopen(old_path, "ab");
-        if (!log_file)
-        {
-            ESP_LOGE(TAG, "[LOG] Could not reopen %s after failed rename — logging stopped",
-                     old_path);
-            logging_active = false;
-        }
-        return;
-    }
-
-    log_file = fopen(new_path, "ab");
-    if (!log_file)
-    {
-        ESP_LOGE(TAG, "[LOG] Could not open %s after rename — logging stopped",
-                 new_path);
-        logging_active = false;
-        return;
-    }
-    strncpy(log_filename, new_path, sizeof(log_filename) - 1);
-    log_filename[sizeof(log_filename) - 1] = '\0';
-    log_last_flush_ms = millis();
-    ESP_LOGI(TAG, "[LOG] Time-sync arrived; renamed sequential log -> %s", log_filename);
+    logPost(LOGW_RENAME, &epoch_open, sizeof(epoch_open), true);
 }
 
-static uint32_t log_write_count = 0;  // Tracks calls for periodic flash check
 
 
 // Query the active log filesystem (SPIFFS or FAT) for total/used bytes.
@@ -2469,22 +2700,8 @@ static bool bsQueryStorage(uint64_t& total, uint64_t& used)
 static void logLoRaPacket(const uint8_t* frame, size_t frame_len,
                           float rssi, float snr, float rx_freq_mhz)
 {
-    if (!logging_active || log_file == nullptr) return;
+    if (!logging_active) return;
     if (frame == nullptr || frame_len == 0) return;
-
-    // Periodic storage usage check (every 100 writes)
-    if (++log_write_count % 100 == 0)
-    {
-        uint64_t total = 0, used = 0;
-        bsQueryStorage(total, used);
-        if (total > 0 && used > (total * 9 / 10))
-        {
-            ESP_LOGW(TAG, "[LOG] %s nearly full! %llu/%llu bytes (%.0f%%)",
-                     storageBackendName(),
-                     (unsigned long long)used, (unsigned long long)total,
-                     (double)used * 100.0 / (double)total);
-        }
-    }
 
     BsLoRaRxHeader hdr{};
     hdr.time_ms = millis() - log_start_ms;
@@ -2510,14 +2727,8 @@ static void logLoRaPacket(const uint8_t* frame, size_t frame_len,
         return;
     }
 
-    const size_t wrote = fwrite(rec, 1, rec_len, log_file);
-    if (wrote != rec_len)
-    {
-        log_write_fail_count++;
-        ESP_LOGW(TAG, "[LOG] fwrite() short (%u/%u, errno=%d %s)",
-                 (unsigned)wrote, (unsigned)rec_len, errno, strerror(errno));
-    }
-
+    // The writer task writes it (#2000); a full buffer drops it and counts it.
+    logPost(LOGW_REC, rec, rec_len, false);
     log_last_write_ms = millis();
 }
 
@@ -2536,7 +2747,7 @@ static void logLoRaPacket(const uint8_t* frame, size_t frame_len,
 // ESP_LOG via the existing logging at the call site, so nothing is lost.
 static void logHopEvent(const char* event_str, float rx_freq_mhz)
 {
-    if (!logging_active || log_file == nullptr || event_str == nullptr) return;
+    if (!logging_active || event_str == nullptr) return;
 
     size_t text_len = strnlen(event_str, BS_EVENT_TEXT_MAX);
 
@@ -2560,13 +2771,7 @@ static void logHopEvent(const char* event_str, float rx_freq_mhz)
         return;
     }
 
-    const size_t wrote = fwrite(rec, 1, rec_len, log_file);
-    if (wrote != rec_len)
-    {
-        log_write_fail_count++;   // #384: event records count toward #329 stats
-        ESP_LOGW(TAG, "[LOG] fwrite(event) short (%u/%u)",
-                 (unsigned)wrote, (unsigned)rec_len);
-    }
+    logPost(LOGW_REC, rec, rec_len, false);   // the writer task writes it (#2000)
     log_last_write_ms = millis();
 }
 
@@ -2601,7 +2806,7 @@ static inline float currentRxFreqMHz()
 static void logPhoneFixEvent(int32_t lat_e7, int32_t lon_e7,
                              int16_t alt_m, uint8_t h_acc_m)
 {
-    if (!logging_active || log_file == nullptr) return;
+    if (!logging_active) return;
     char ev[96];
     snprintf(ev, sizeof(ev),
              "phone_fix lat=%.7f lon=%.7f alt=%d hacc=%u",
@@ -2614,9 +2819,11 @@ static void logPhoneFixEvent(int32_t lat_e7, int32_t lon_e7,
 // SECTION: BLE file operations (list, delete, download)
 // ==========================================================================
 
-// NOTE: All SD card operations (log, list, delete) run on the main loop task.
-// No mutex needed as long as this guarantee holds. If BLE callbacks move to
-// a separate task, add a mutex around all SD card access.
+// NOTE: File list, delete and download run on the main loop task; the log
+// itself is written by the log writer task (#2000). Both reach the files
+// through the VFS, whose SPIFFS and FAT drivers lock per call, so they need no
+// mutex of their own. A list or delete can still wait on the writer's call in
+// progress, and a SPIFFS directory scan stalls the radio loop (#2007).
 static void handleFileListCommand()
 {
     uint8_t page = ble_app.getFileListPage();
@@ -2670,7 +2877,9 @@ static void handleFileListCommand()
             const char* fname = entry->d_name;
 
             // Derive the active basename from log_filename for comparison
-            const char* active_basename = log_filename;
+            char active_copy[64];
+            activeLogFilename(active_copy, sizeof(active_copy));
+            const char* active_basename = active_copy;
             // log_filename is e.g. "/sdcard/lora_001.bin", strip mount prefix
             if (strncmp(active_basename, SD_MOUNT_POINT, strlen(SD_MOUNT_POINT)) == 0)
                 active_basename += strlen(SD_MOUNT_POINT) + 1; // skip "/sdcard/"
@@ -2719,7 +2928,9 @@ static void handleDeleteCommand()
     if (filename.length() == 0) return;
 
     // Don't delete the active log file — derive basename from log_filename
-    const char* active = log_filename;
+    char active_copy[64];
+    activeLogFilename(active_copy, sizeof(active_copy));
+    const char* active = active_copy;
     if (strncmp(active, SD_MOUNT_POINT, strlen(SD_MOUNT_POINT)) == 0)
         active += strlen(SD_MOUNT_POINT) + 1;
     if (logging_active && filename == active)
@@ -2974,8 +3185,12 @@ static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
     // when the iOS app is connected via the base station.
     if (logging_active)
     {
-        const char* slash = strrchr(log_filename, '/');
-        out.active_file = slash ? slash + 1 : log_filename;
+        // A copy: the writer task sets log_filename (#2000). out keeps the
+        // pointer past this call, so the copy is static.
+        static char active_copy[64];
+        activeLogFilename(active_copy, sizeof(active_copy));
+        const char* slash = strrchr(active_copy, '/');
+        out.active_file = slash ? slash + 1 : active_copy;
     }
     else
     {
@@ -3182,13 +3397,26 @@ static void printStats()
              (unsigned long)ls.rx_spurious,
              (unsigned long)lora_low_snr_drops,
              (unsigned long)lora_netid_mismatch_drops,
-             (unsigned long)log_write_fail_count,
+             (unsigned long)log_write_fail_count.load(),
              (unsigned long)ls.isr_count,
              (int)ls.rx_mode,
              (unsigned long)ls.tx_watchdog_fires,
              (double)ls.last_rssi,
              (double)ls.last_snr,
              last_pkt_str);
+
+    // The log writer task (#2000): bytes waiting, records the buffer had no
+    // room for, writes started outside the radio's safe window, and the longest
+    // single file call since the last line (a SPIFFS garbage collection shows
+    // here as hundreds of ms).
+    if (log_mb != nullptr)
+    {
+        ESP_LOGI(TAG, "[STATS] LOG: waiting %u B | dropped %lu | forced %lu | longest call %lu ms",
+                 (unsigned)(bs_log_writer::kRingBytes - xMessageBufferSpacesAvailable(log_mb)),
+                 (unsigned long)log_ring_drops.load(),
+                 (unsigned long)log_forced_writes.load(),
+                 (unsigned long)log_max_call_ms.exchange(0));
+    }
 
     // A board that came up without a working radio — a failed on-board init,
     // or no daughterboard answering on V3 — otherwise prints the same zeros as
@@ -6210,6 +6438,7 @@ static void setup_bs()
             }
         }
     }
+    startLogWriter();   // every log write runs on it, off the radio loop (#2000)
 
     // Configure I2C and auto-detect the fuel gauge (one firmware, both PCBs):
     // probe the new-PCB BQ27Z746 (0x55) first, then the original MAX17205 (0x36).
@@ -6832,7 +7061,11 @@ static void serviceHopRx()
     if (hop_park_armed_ && (!enabled || (int32_t)(now - hop_park_until_ms_) >= 0))
         hop_park_armed_ = false;
 
-    if (!hopRadioOurs()) return;
+    if (!hopRadioOurs())
+    {
+        log_gate_following = false;   // another mode owns the radio: the log writer may write
+        return;
+    }
     // Another mode moved the radio since this scheduler last placed it (a
     // recovery hunt, a scan, a region move): place it again.
     const float placed = (bs_rx_ch_ == bs_hop_follow::kHome) ? lora_freq_mhz
@@ -6841,11 +7074,12 @@ static void serviceHopRx()
                        fabsf(lora_comms.currentFrequencyMHz() - placed) >= 0.0005f;
 
     uint8_t want = bs_hop_follow::kHome;
+    bs_hop_follow::RxChoice choice;
+    const uint32_t fast_air = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz, lora_cr,
+                                              LORA_TELEM_PREAMBLE_SYMS);
     if (enabled)
     {
         const LoraHopOrder& order = hopOrderBs();
-        const uint32_t fast_air = loraTimeOnAirMs(SIZE_OF_LORA_FAST, lora_sf, lora_bw_khz, lora_cr,
-                                                  LORA_TELEM_PREAMBLE_SYMS);
         // A rocket in flight keeps its frames from the search for a rocket
         // that went missing on the ground; that search resumes when the last
         // flight ends (bs_hop_follow::kLostTurnMs).
@@ -6862,22 +7096,49 @@ static void serviceHopRx()
         if (!was_flight && any_flight) flight_start_ms = now;
         if (was_flight && !any_flight) flight_end_ms = (now != 0) ? now : 1;
         was_flight = any_flight;
-        want = bs_hop_follow::chooseRx(fs, use, MAX_TRACKED_ROCKETS, order, now, fast_air, focus,
-                                       hop_park_armed_, in_flight, flight_end_ms,
-                                       flight_end_ms - flight_start_ms).ch;
+        choice = bs_hop_follow::chooseRx(fs, use, MAX_TRACKED_ROCKETS, order, now, fast_air, focus,
+                                         hop_park_armed_, in_flight, flight_end_ms,
+                                         flight_end_ms - flight_start_ms);
+        want = choice.ch;
     }
+
+    // The log writer's gate (#2000): while the radio follows hopping rockets,
+    // the writer starts only while the radio sits on a rocket's window, until
+    // that frame's predicted end. A flash stall then delays reading the frame,
+    // which the radio receives on its own, instead of a retune.
+    const bool following = enabled && any_hopping;
+    auto setLogGate = [&](bool on_channel)
+    {
+        log_gate_following = following;
+        uint32_t until = now;
+        if (following && on_channel && choice.rocket >= 0)
+        {
+            const bs_hop_follow::Window w =
+                bs_hop_follow::nextWindow(fs[(size_t)choice.rocket], hopOrderBs(), now, fast_air);
+            if (w.valid) until = bs_log_writer::safeUntil(w.start_ms, fast_air);
+        }
+        log_gate_safe_until_ms = until;
+    };
 
     // Retune only on a change: the UART radio board takes every retune over
     // its link, even to the channel it is on.
-    if (want == bs_rx_ch_ && !moved && !hop_needs_retune_) return;
+    if (want == bs_rx_ch_ && !moved && !hop_needs_retune_)
+    {
+        setLogGate(true);
+        return;
+    }
     const float f = (want == bs_hop_follow::kHome) ? lora_freq_mhz
                                                    : loraChannelMHz(lora_bw_khz, want);
-    if (f <= 0.0f) return;
-    if (!lora_comms.hopToFrequencyMHz(f)) return;   // mid-TX: next pass
+    if (f <= 0.0f || !lora_comms.hopToFrequencyMHz(f))   // mid-TX: next pass
+    {
+        setLogGate(false);
+        return;
+    }
     bs_rx_ch_ = want;
     if (want != bs_hop_follow::kHome) hop_idx_ = want;
     hop_needs_retune_ = false;
     hop_retunes_++;
+    setLogGate(true);
 }
 
 // ==========================================================================
@@ -7593,30 +7854,9 @@ static void loop_bs()
         stopLogging();
     }
 
-    // Periodic flush to flash.  fflush() only pushes stdio buffers down to
-    // the OS — fsync() forces FATFS to commit dirty sectors to the SD card,
-    // so a power loss within the flush window doesn't lose buffered
-    // telemetry.  Skip fsync on SPIFFS fallback: SPIFFS persists writes
-    // synchronously and fsync is a no-op there.  (#107)
-    if (logging_active && (millis() - log_last_flush_ms) >= config::LOG_FLUSH_INTERVAL_MS)
-    {
-        if (log_file)
-        {
-            // #329: check the return values.  A full card typically doesn't
-            // fail at fprintf() (it buffers) — it fails HERE, when fflush/fsync
-            // push the buffered rows to FATFS (ENOSPC).  Ignoring these returns
-            // is exactly how a flight's telemetry can vanish with no warning.
-            bool ok = (fflush(log_file) == 0);
-            if (ok && !using_internal_flash && fsync(fileno(log_file)) != 0) ok = false;
-            if (!ok)
-            {
-                log_write_fail_count++;
-                ESP_LOGE(TAG, "[LOG] flush/fsync failed (errno=%d %s) — buffered "
-                              "rows may be lost (card full?)", errno, strerror(errno));
-            }
-        }
-        log_last_flush_ms = millis();
-    }
+    // The writer task flushes the log (#2000). A failed open there stops
+    // logging here, and the auto-start retries.
+    serviceLogWriterFeedback();
 
     // ==========================================================================
     // SECTION: Battery read and standalone BLE update
