@@ -202,6 +202,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `OutStatusQueryData` | 42 |
 | `SupplyStatusData` | 42 |
 | `PadContextCal` | 41 |
+| `PadContextGnss` | 41 |
 | `AccelCalStatusData` | 40 |
 | `PadCalStatusData` | 40 |
 | `PadContextHg` | 37 |
