@@ -48,7 +48,8 @@ class TR_GNSSReceiverUBloxSerial
         /// console, in the form cocom_fcdiag.py converts into the rig's UBX
         /// capture format.  Reads the NAV-PVT and NAV-SAT caches; the flight
         /// path (pollNewSat) owns the freshness flag.  Call about 1 Hz.
-        void logSatDiag();
+        void logPvtDiag();   // the [COCOM] P line: every new NAV-PVT (TR_GNSS_COCOM_DIAG)
+        void logSatDiag();   // the [COCOM] S line: ~1 Hz
 #endif
 
     private:
