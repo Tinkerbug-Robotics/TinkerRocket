@@ -537,6 +537,9 @@ struct DashboardView: View {
     /// syncer and store are all app-scoped objects that never change identity,
     /// so re-running this is a no-op.
     private func attachActiveDevice() {
+        // Before the announcer: setting it re-routes, and that routing pass
+        // writes the links' first line in the audio record (#2052).
+        fleet.audioEvents = .shared
         fleet.flightAnnouncer = flightAnnouncer
         // #813: lets a deployment be graded against this rocket's own
         // expected descent rates.  Weak on the announcer's side.

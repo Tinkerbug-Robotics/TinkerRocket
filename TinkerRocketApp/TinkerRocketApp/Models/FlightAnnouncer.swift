@@ -17,6 +17,7 @@
 
 import Foundation
 import AVFoundation
+import UIKit
 import Combine
 
 /// Subset of `FlightAnnouncer` that `BLEDevice` calls during dispatch.
@@ -600,6 +601,10 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
     private let synthesizer = AVSpeechSynthesizer()
     private static let speechRate: Float = 0.52   // AVSpeechUtterance default is 0.5
 
+    /// What happened to the session, kept on disk (#2052: the speaker icon
+    /// is often orange and nothing said why).
+    private let events = AudioEventLog.shared
+
     private(set) var sessionActive: Bool = false {
         didSet { onStatusChange?() }
     }
@@ -641,6 +646,22 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
                        selector: #selector(handleMediaServicesReset(_:)),
                        name: AVAudioSession.mediaServicesWereResetNotification,
                        object: nil)
+
+        // For the record only (#2052): nothing below changes the session.
+        nc.addObserver(self,
+                       selector: #selector(handleMediaServicesLost(_:)),
+                       name: AVAudioSession.mediaServicesWereLostNotification,
+                       object: nil)
+        for name in [UIApplication.willResignActiveNotification,
+                     UIApplication.didEnterBackgroundNotification,
+                     UIApplication.willEnterForegroundNotification,
+                     UIApplication.didBecomeActiveNotification] {
+            nc.addObserver(self,
+                           selector: #selector(handleAppLifecycle(_:)),
+                           name: name,
+                           object: nil)
+        }
+        events.record("announcer created; \(sessionSummary())")
     }
 
     deinit {
@@ -657,7 +678,7 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
         // Other views (e.g. the keyboard in SimulationView) may have changed
         // the category, and silent route changes can downgrade the session.
         configureSession()
-        activate()
+        activate(because: "callout")
 
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
@@ -680,15 +701,26 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
     }
 
     func activate() {
+        activate(because: "app asked")
+    }
+
+    /// `cause` is for the record: it is written only when the session flag
+    /// goes from off to on, or when turning it on fails, so the callouts'
+    /// own activation (every utterance) does not fill the record.
+    private func activate(because cause: String) {
         configureSession()
+        let wasActive = sessionActive
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             sessionActive = true
             lastError = nil
+            if !wasActive { events.record("session on (\(cause))") }
         } catch {
             sessionActive = false
             lastError = "activate: \(error.localizedDescription)"
             announcerLog("Audio session activate failed: \(error)")
+            events.record("session on FAILED (\(cause)): \(error.localizedDescription) "
+                          + "[code \((error as NSError).code)]")
         }
     }
 
@@ -697,9 +729,11 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
             try AVAudioSession.sharedInstance().setActive(
                 false, options: [.notifyOthersOnDeactivation])
             sessionActive = false
+            events.record("session off (voice off)")
         } catch {
             // Deactivation can fail if speech is mid-utterance — that's fine.
             announcerLog("Audio session deactivate failed: \(error)")
+            events.record("session off FAILED: \(error.localizedDescription)")
         }
     }
 
@@ -716,23 +750,55 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
         } catch {
             lastError = "config: \(error.localizedDescription)"
             announcerLog("Audio session config failed: \(error)")
+            events.record("category set FAILED: \(error.localizedDescription)")
         }
+    }
+
+    /// The session as iOS reports it right now, for the record: category,
+    /// mode, mixing, where the sound goes, and whether another app plays.
+    /// A category other than Playback/VoicePrompt means something else in
+    /// the app changed it.
+    private func sessionSummary() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let category = session.category.rawValue
+            .replacingOccurrences(of: "AVAudioSessionCategory", with: "")
+        let mode = session.mode.rawValue
+            .replacingOccurrences(of: "AVAudioSessionMode", with: "")
+        var mixing: [String] = []
+        if session.categoryOptions.contains(.mixWithOthers) { mixing.append("mix") }
+        if session.categoryOptions.contains(.duckOthers) { mixing.append("duck") }
+        let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }
+        return "\(category)/\(mode) \(mixing.isEmpty ? "no mixing" : mixing.joined(separator: "+"))"
+            + " out=\(outputs.isEmpty ? "none" : outputs.joined(separator: "+"))"
+            + " other audio=\(session.isOtherAudioPlaying ? "yes" : "no")"
     }
 
     @objc private func handleInterruption(_ note: Notification) {
         guard let info = note.userInfo,
               let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        // For the record (#2052): why, and whether iOS says to resume.
+        let reason = info[AVAudioSessionInterruptionReasonKey] as? UInt
+        let options = info[AVAudioSessionInterruptionOptionKey] as? UInt
+        let otherSession = note.object != nil
+            && (note.object as AnyObject?) !== AVAudioSession.sharedInstance()
 
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             switch type {
             case .began:
+                let wasActive = self.sessionActive
                 self.sessionActive = false
                 announcerLog("Audio interrupted")
+                self.events.record(
+                    "interruption began: \(AudioEventText.interruptionReason(reason))"
+                    + (otherSession ? " (not the app's shared session)" : "")
+                    + "; flag was \(wasActive ? "on" : "off"); \(self.sessionSummary())")
             case .ended:
                 announcerLog("Audio interruption ended — reactivating")
-                self.activate()
+                let resume = options.map { $0 & 1 == 1 ? "yes" : "no" } ?? "not given"
+                self.events.record("interruption ended: should resume=\(resume)")
+                self.activate(because: "interruption ended")
             @unknown default:
                 break
             }
@@ -745,17 +811,46 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
               AVAudioSession.RouteChangeReason(rawValue: raw) != nil else { return }
 
         DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.events.record("route change: \(AudioEventText.routeChangeReason(raw)); "
+                               + self.sessionSummary())
             // Re-assert the category. Some route changes (BT disconnect,
             // headphone unplug) can implicitly downgrade the session back to
             // ambient, which respects the silent switch and would mute us.
-            self?.activate()
+            self.activate(because: "route change")
         }
     }
 
     @objc private func handleMediaServicesReset(_ note: Notification) {
         DispatchQueue.main.async { [weak self] in
             announcerLog("Media services reset — reconfiguring")
-            self?.activate()
+            self?.events.record("media services reset")
+            self?.activate(because: "media services reset")
+        }
+    }
+
+    @objc private func handleMediaServicesLost(_ note: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.events.record("media services lost")
+        }
+    }
+
+    /// The app leaving the front and coming back, for the record only: an
+    /// interruption means little without knowing where the app was.
+    @objc private func handleAppLifecycle(_ note: Notification) {
+        let what: String
+        switch note.name {
+        case UIApplication.willResignActiveNotification: what = "app inactive"
+        case UIApplication.didEnterBackgroundNotification: what = "app to background"
+        case UIApplication.willEnterForegroundNotification: what = "app coming to front"
+        default: what = "app active"
+        }
+        let withSession = note.name == UIApplication.didBecomeActiveNotification
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.events.record(
+                "\(what); flag \(self.sessionActive ? "on" : "off")"
+                + (withSession ? "; \(self.sessionSummary())" : ""))
         }
     }
 
