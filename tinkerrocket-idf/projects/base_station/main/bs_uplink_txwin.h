@@ -212,6 +212,11 @@ struct RocketPhase
     // loop time stands in, late by the link and the loop) and so is every
     // prediction made from it.
     uint8_t  lead_extra_ms  = 0;
+    // #2005: the heard frame's own time on air, when nothing can follow it
+    // (a hopping rocket sends no name beacon): a SLOW frame (61 ms at SF8/
+    // BW250, against 102 for FAST) leaves a ~106 ms hole before the next
+    // slot, the one a 33 B channel-set push fits. 0 = assume a FAST frame.
+    uint16_t heard_air_ms   = 0;
 };
 
 // True when a TX of tx_airtime_ms starting at now overlaps no predicted frame of
@@ -226,8 +231,10 @@ inline bool clearOfRocket(uint32_t now_ms, uint32_t tx_airtime_ms,
     const uint32_t e = now_ms - r.start_ms;
     if ((int32_t)e < 0) return false;
     // k = 0 is the frame we heard: on air for a FAST frame's time from its
-    // start (a SLOW frame may have a beacon behind it).
-    if (e < frame_airtime_ms) return false;
+    // start (a SLOW frame may have a beacon behind it), or for its own time
+    // when nothing follows it (heard_air_ms, #2005).
+    const uint32_t heard_air = r.heard_air_ms ? r.heard_air_ms : frame_airtime_ms;
+    if (e < heard_air) return false;
     // k >= 1 have not been heard yet, and a frame only ever runs LATE against
     // the prediction (a free-running rocket's period is 500 ms plus its loop
     // time; a slotted one adds send jitter). So the margin guards both ends of
@@ -287,6 +294,9 @@ inline bool gateDecide(GapBudget& b, uint32_t now_ms, bool gap_applicable,
                        bool gap_clear, bool focused_allows, GateMode& mode,
                        uint32_t budget_ms = kGapBudgetMs)
 {
+    // #2005: a caller that must not step on a neighbour (a command to a
+    // hopping rocket) passes focused_allows = false until its liveness
+    // backstop, so the fallback below can no longer clear the target alone.
     if (!gap_applicable || b.exhausted)
     {
         mode = GateMode::Focused;
@@ -311,6 +321,21 @@ inline bool gateDecide(GapBudget& b, uint32_t now_ms, bool gap_applicable,
         return focused_allows;
     }
     return false;
+}
+
+// #2005: what the focused fallback may do for a command to a hopping rocket.
+// With three rockets slotted, the hole between two FAST frames (~45 ms of air
+// after margins and retunes) never fits a channel-set push, and the fallback
+// used to clear only the target and transmit over a neighbour's frame. It now
+// also needs every other rocket clear (gap_clear) until the command has
+// waited past its liveness backstop (UPLINK_MAX_DEFER_MS): a SLOW frame's
+// hole comes round about every second with three rockets. Past the backstop
+// a command still goes: a blind command that never goes is worse than one
+// lost frame.
+inline bool hopFallbackAllows(bool target_clear, bool gap_clear,
+                              uint32_t deferred_for_ms, uint32_t max_defer_ms)
+{
+    return target_clear && (gap_clear || deferred_for_ms >= max_defer_ms);
 }
 
 }  // namespace bs_uplink_txwin

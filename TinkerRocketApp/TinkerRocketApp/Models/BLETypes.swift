@@ -352,6 +352,10 @@ struct RocketConfig {
     /// "lrr", base station only: the region the latest rocket heard reports in
     /// its v7 slow frames (0 = none yet, or only rockets from before v7).
     var loraRocketRegion: UInt8? = nil
+    /// "lrh": a region is in force but the board sends nothing (#2030): 1 the
+    /// region needs listen before talk, which this radio can't do; 2 a frame
+    /// is longer than the region's longest send. nil: it sends.
+    var loraRegionHeld: Int? = nil
     var pyro1Enabled: Bool = false
     var pyro1TriggerMode: UInt8 = 0
     var pyro1TriggerValue: Float = 1.0

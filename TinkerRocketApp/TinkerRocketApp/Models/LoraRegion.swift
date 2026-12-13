@@ -155,9 +155,77 @@ enum LoraRegion {
     }
 
     /// Would switching to Frequency Hopping raise the limit? Only for a region
-    /// with a hopping profile, from Fixed Channel, where the hop figure is higher.
-    static func hoppingRaisesLimit(_ p: LoraRegionProfile, hopping: Bool) -> Bool {
-        !hopping && !p.hopBands.isEmpty && p.hopLimitDbm > p.fixedLimitDbm
+    /// with a hopping profile, from Fixed Channel, where the hop figure is
+    /// higher. With `bwKHz`, only if some bandwidth hops there (#2021): see
+    /// `hopBandwidthNeeded` for the one to set first.
+    static func hoppingRaisesLimit(_ p: LoraRegionProfile, hopping: Bool, bwKHz: Double? = nil) -> Bool {
+        guard !hopping && !p.hopBands.isEmpty && p.hopLimitDbm > p.fixedLimitDbm else { return false }
+        guard let bwKHz else { return true }
+        return hopsAt(p, bwKHz: bwKHz) || hopBandwidthKHz(p) != nil
+    }
+
+    /// Hopping in a region whose one-channel limit is under this radio's
+    /// lowest setting (Mexico, Argentina): what still goes on one channel
+    /// (READY frames, start-of-hopping frames, scan pauses) goes above it
+    /// (#2025). The boards report "lra" for the hopping figure only.
+    static func oneChannelAboveLimit(_ p: LoraRegionProfile, hopping: Bool) -> Bool {
+        hopping && !p.hopBands.isEmpty && p.fixedLimitDbm < LoraRegionTable.moduleMinDbm
+    }
+
+    // MARK: - Hopping availability (#2021, #2024)
+
+    /// Channels the region's hop bands hold at a bandwidth: firmware
+    /// loraChannelsInBand + loraChannelCount, in Float as the firmware does,
+    /// so a band edge rounds the same way.
+    static func hopChannelCount(_ p: LoraRegionProfile, bwKHz: Double) -> Int {
+        guard bwKHz > 0 else { return 0 }
+        let bwMHz = Float(bwKHz) / 1000
+        let spacing = bwMHz * 1.5
+        var n = 0
+        for b in p.hopBands.prefix(2) {
+            let minF = Float(b.loMHz) + bwMHz * 0.5
+            let maxF = Float(b.hiMHz) - bwMHz * 0.5
+            if maxF <= minF { continue }
+            n += Int((maxF - minF) / spacing) + 1
+        }
+        return min(n, 253)
+    }
+
+    /// Does the region hop at this bandwidth: enough channels for its floor
+    /// (firmware loraHopDwellForLink before the airtime check)?
+    static func hopsAt(_ p: LoraRegionProfile, bwKHz: Double) -> Bool {
+        guard !p.hopBands.isEmpty, bwKHz <= Double(p.maxBwKHz) + 0.5 else { return false }
+        let n = hopChannelCount(p, bwKHz: bwKHz)
+        return n > 0 && n >= (bwKHz <= 250 ? p.hopMinChannels : p.hopMinChannelsWide)
+    }
+
+    /// The widest of 500, 250 and 125 kHz at which the region hops; nil where
+    /// it never does.
+    static func hopBandwidthKHz(_ p: LoraRegionProfile) -> Int? {
+        [500, 250, 125].first { hopsAt(p, bwKHz: Double($0)) }
+    }
+
+    /// The bandwidth to set before hopping can start (Argentina at 250 kHz:
+    /// 125), or nil when hopping works at `bwKHz` or nowhere in the region.
+    static func hopBandwidthNeeded(_ p: LoraRegionProfile, bwKHz: Double) -> Int? {
+        hopsAt(p, bwKHz: bwKHz) ? nil : hopBandwidthKHz(p)
+    }
+
+    /// Why a board reports hopping unavailable ("lhdw" 0).
+    enum HopUnavailable: Equatable {
+        case region            // the region never hops
+        case bandwidth(Int)    // set this bandwidth first
+        case modulation        // the frames are too long at this spreading factor
+    }
+
+    static func hopUnavailable(_ p: LoraRegionProfile?, bwKHz: Double?) -> HopUnavailable {
+        guard let p else { return .modulation }
+        if p.hopBands.isEmpty { return .region }
+        guard let bwKHz else { return .modulation }
+        if !hopsAt(p, bwKHz: bwKHz) {
+            return hopBandwidthKHz(p).map { .bandwidth($0) } ?? .region
+        }
+        return .modulation
     }
 
     /// Is a power pick above the limit? While the pick is the power the
@@ -254,14 +322,51 @@ enum LoraRegionText {
 
     /// Power above the region's limit for the link mode in use. `hopHelps`:
     /// Frequency Hopping has a higher limit there (`hoppingRaisesLimit`).
-    static func aboveLimit(regionName: String, limitDbm: Int, hopHelps: Bool) -> String {
+    /// `hopBandwidthKHz`: the bandwidth to set first (`hopBandwidthNeeded`).
+    static func aboveLimit(regionName: String, limitDbm: Int, hopHelps: Bool,
+                           hopBandwidthKHz: Int? = nil) -> String {
+        let hop = hopBandwidthKHz.map { "set the bandwidth to \($0) kHz and switch Link Mode to Frequency Hopping" }
+            ?? "switch Link Mode to Frequency Hopping"
         if limitDbm < LoraRegionTable.moduleMinDbm {
             let lead = "The \(regionName) limit is \(limitDbm) dBm, below this radio\u{2019}s lowest setting of \(LoraRegionTable.moduleMinDbm) dBm."
-            return hopHelps ? lead + " Switch Link Mode to Frequency Hopping to get under it." : lead
+            return hopHelps ? lead + " " + hop.prefix(1).uppercased() + hop.dropFirst() + " to get under it." : lead
         }
         let lead = "This is above the \(regionName) limit of \(limitDbm) dBm. Lower the power to \(limitDbm) dBm or less"
-        return hopHelps ? lead + ", or switch Link Mode to Frequency Hopping." : lead + "."
+        return hopHelps ? lead + ", or " + hop + "." : lead + "."
     }
+
+    /// The Link Mode footer when a board reports hopping unavailable.
+    static func hopUnavailable(_ why: LoraRegion.HopUnavailable, regionName: String?) -> String {
+        switch why {
+        case .region:
+            return "Frequency hopping isn\u{2019}t available in \(regionName ?? "this region")."
+        case .bandwidth(let w):
+            return "Set the bandwidth to \(w) kHz to use frequency hopping."
+        case .modulation:
+            return "Lower the spreading factor to use frequency hopping."
+        }
+    }
+
+    /// "lrh": the region in force, but the board sends nothing (#2030).
+    static func transmitHeld(_ why: Int, regionName: String) -> String? {
+        switch why {
+        case 1: return "LoRa transmit is off: \(regionName) requires listen before talk, which this board can\u{2019}t do."
+        case 2: return "LoRa transmit is off: frames are too long for \(regionName). Lower the spreading factor or widen the bandwidth."
+        default: return nil
+        }
+    }
+
+    /// No region, and the rocket's own fix is outside the table: waiting
+    /// helps no more (#2035).
+    static let transmitterOffPick = "LoRa transmit is off. Pick a region."
+
+    /// A base station whose rocket reports another region (#2034).
+    static func rocketRegionDiffers(rocketRegionName: String) -> String {
+        "A rocket uses \(rocketRegionName). Use one region for the base station and every rocket."
+    }
+
+    /// "In use" for a region code from newer firmware (#2035).
+    static let newerRegion = "Unknown (update the app)"
 
     // Transmit power (decided 2026-12-11: the boards run at the most the
     // region allows for the link mode; the user may set more, and the app
@@ -293,6 +398,13 @@ enum LoraRegionText {
     /// loraFrameTxDbm and the rendezvous visits).
     static func powerHopping(oneChannelDbm: Int) -> String {
         "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel stays at or under \(oneChannelDbm) dBm."
+    }
+
+    /// Hopping where the one-channel limit is under this radio's lowest
+    /// setting (`LoraRegion.oneChannelAboveLimit`, #2025): a warning, in
+    /// place of `powerHopping`.
+    static func oneChannelAboveLimit(regionName: String, oneChannelDbm: Int, limitDbm: Int) -> String {
+        "Before a rocket starts hopping (on the pad, once its GNSS fix holds), anything sent on one channel goes out at \(oneChannelDbm) dBm, this radio\u{2019}s lowest setting. That is above the \(regionName) one-channel limit of \(limitDbm) dBm."
     }
 
     /// Hopping: where a change goes (BS cmd 18: the base station and every

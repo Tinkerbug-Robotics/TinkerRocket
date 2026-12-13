@@ -1066,6 +1066,17 @@ target_include_directories(test_bs_dup_detect PRIVATE
 target_link_libraries(test_bs_dup_detect GTest::gtest_main)
 gtest_discover_tests(test_bs_dup_detect)
 
+# ---------- test_bs_name_cache ----------
+# Host-side test for the names the base station keeps across restarts: a
+# hopping rocket sends no beacon (#150), so after a restart its last name comes
+# from NVS (hop bench 2026-12-11). bs_name_cache.h is pure.
+add_executable(test_bs_name_cache test_bs_name_cache.cpp)
+target_include_directories(test_bs_name_cache PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_name_cache GTest::gtest_main)
+gtest_discover_tests(test_bs_name_cache)
+
 # ---------- test_bs_collision_watch ----------
 # Host-side test for the base station's collision watchdog (three-rocket
 # support): a steady stream of CRC failures (two rockets on one grid point)
@@ -1092,6 +1103,28 @@ target_include_directories(test_bs_tx_slots PRIVATE
 target_link_libraries(test_bs_tx_slots GTest::gtest_main)
 gtest_discover_tests(test_bs_tx_slots)
 
+# ---------- test_bs_boot_scan ----------
+# Host-side test for the base station's boot noise scan and the channel list a
+# rocket on the ground is sent (bs_boot_scan.h, pure). The span tests read the
+# real region table.
+add_executable(test_bs_boot_scan test_bs_boot_scan.cpp)
+target_include_directories(test_bs_boot_scan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${LIB_DIR}/TR_RocketComputerTypes   # LoraRegionTable.h
+)
+target_link_libraries(test_bs_boot_scan GTest::gtest_main)
+gtest_discover_tests(test_bs_boot_scan)
+
+# ---------- test_bs_region_follow ----------
+# Host-side test for the region a base station takes from its rockets' reports
+# (bs_region_follow.h, pure, #2004): rockets that disagree never flip it.
+add_executable(test_bs_region_follow test_bs_region_follow.cpp)
+target_include_directories(test_bs_region_follow PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_region_follow GTest::gtest_main)
+gtest_discover_tests(test_bs_region_follow)
+
 # ---------- test_bs_hop_follow ----------
 # Several-rocket hopping, the base station's half (decided 2026-12-10): one
 # hop-follow state per rocket and the receive scheduler that retunes to each
@@ -1105,6 +1138,16 @@ target_include_directories(test_bs_hop_follow PRIVATE
 )
 target_link_libraries(test_bs_hop_follow GTest::gtest_main)
 gtest_discover_tests(test_bs_hop_follow)
+
+# ---------- test_bs_log_writer ----------
+# When the base station's log writer task may write (#2000): never in the gap
+# before a hopping rocket's frame, unless a record has waited too long.
+add_executable(test_bs_log_writer test_bs_log_writer.cpp)
+target_include_directories(test_bs_log_writer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_log_writer GTest::gtest_main)
+gtest_discover_tests(test_bs_log_writer)
 
 # ---------- test_bs_battery_soc ----------
 # Host-side test for the base-station voltage-based SoC fallback (#501): the
@@ -3664,6 +3707,26 @@ target_include_directories(test_skytraq_binary PRIVATE
 )
 target_link_libraries(test_skytraq_binary GTest::gtest_main)
 gtest_discover_tests(test_skytraq_binary)
+
+# ---------- test_gnss_tracking ----------
+# What the receiver tracks, fix or no fix (FC_STATUS_MSG v5, the apps' "gt"):
+# the PX1105R's channel list summed (SkyTraqBinary.cpp, on two frames from
+# flight logs), the word and its rules (RocketComputerTypes.h), and the flight
+# computer's choice of source (flight_computer/main/gnss_track_policy.h).
+add_executable(test_gnss_tracking test_gnss_tracking.cpp
+    ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqBinary.cpp
+)
+target_include_directories(test_gnss_tracking PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # gnss_track_policy.h only
+)
+target_link_libraries(test_gnss_tracking GTest::gtest_main)
+gtest_discover_tests(test_gnss_tracking)
 
 add_executable(test_skytraq_link test_skytraq_link.cpp
     ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqBinary.cpp

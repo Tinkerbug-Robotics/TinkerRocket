@@ -134,6 +134,7 @@
 #endif
 #include "nav_start_policy.h"     // #1762: the start without GNSS on every receiver, and a late fix's take-over (host-tested)
 #include "gnss_fix_policy.h"      // #1763: only a record with a usable fix is new GPS for the apogee and landing votes (host-tested)
+#include "gnss_track_policy.h"    // what the receiver tracks, fix or no fix: FC_STATUS_MSG v5, the apps' "gt" (host-tested)
 #include "fin_eject_policy.h"     // #1768: once the eject occurs the fins' pulses and rail are cut for the flight (host-tested)
 #include "servo_pad_policy.h"     // #1770: when the servos relax, with servo control on or off (host-tested)
 #include "pad_average.h"          // the pad survey's pad average; #1783: a sim's reset opens it again (host-tested)
@@ -405,6 +406,7 @@ static bool have_iis2mdc_si = false;
 static GNSSData gnss_data;
 static uint8_t gnss_data_buffer[SIZE_OF_GNSS_DATA];
 static GNSSSatData gnss_sat_data;   // per-satellite report, logged beside gnss_data (GNSS_SAT_MSG)
+static gnss_track::SatTable gnss_sat_track;   // its satellites with a signal and the strongest, for FC_STATUS_MSG v5 (the flight loop only)
 static NonSensorData non_sensor_data;
 static uint8_t non_sensor_data_buffer[SIZE_OF_NON_SENSOR_DATA];
 
@@ -12243,6 +12245,9 @@ static void loop_fc()
     // sensors already put on the I2S link.
     if (sensor_collector.getGNSSSatData(gnss_sat_data))
     {
+        // what the receiver tracks, fix or no fix (FC_STATUS_MSG v5): a u-blox's
+        // count comes from this table
+        gnss_sat_track.note(gnss_sat_data, esp_timer_get_time());
         (void)enqueueI2STx(GNSS_SAT_MSG,
                            reinterpret_cast<const uint8_t*>(&gnss_sat_data),
                            gnssSatWireSize(gnss_sat_data.num_blocks));
@@ -18891,6 +18896,15 @@ static void loop_fc()
                 fc_status.i2s_send_fails = i2s_tx_fail.load(std::memory_order_relaxed);
                 fc_status.gnss_frame_drops = sensor_collector_hw.getGNSSFramesDropped();
                 fc_status.raw_rec_drops = raw_rec_drops.load(std::memory_order_relaxed);
+                {
+                    // v5: what the receiver tracks, fix or no fix (the apps' "gt" while there
+                    // is no fix): the PX1105R driver's own count, else the per-satellite
+                    // table's; both 255 with neither (gnss_track_policy.h)
+                    const uint16_t track = gnss_track::pick(sensor_collector_hw.getGNSSTracking(),
+                                                            gnss_sat_track.now(esp_timer_get_time()));
+                    fc_status.gnss_tracked = gnssTrackSats(track);
+                    fc_status.gnss_cn0_max = gnssTrackCn0(track);
+                }
                 uint8_t fc_status_buf[sizeof(FcStatusData)];
                 memcpy(fc_status_buf, &fc_status, sizeof(fc_status_buf));
                 (void)enqueueI2STx(FC_STATUS_MSG,

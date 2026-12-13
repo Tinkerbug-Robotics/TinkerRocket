@@ -161,6 +161,8 @@ struct DashboardView: View {
                         // Marks the rocket the callouts follow (chip and
                         // section header) while voice is on.
                         .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
+                        // The phone's LoRa region (cmd 86) to every board.
+                        .phoneRegionReportAll(fleet, locationManager)
                     } else {
                         // --- Not connected ---
                         // Rockets: every rocket and each board's settings in
@@ -856,7 +858,12 @@ struct ConnectedDashboardView: View {
             let showRocketViews = DashboardVisibility.showValueViews(dataStatus)
             let staleOpacity: Double = dataStatus == .stale ? 0.5 : 1.0
 
-            if device.isBaseStation, let padPacing {
+            // A base station scanning for noise hears no rocket until the
+            // scan ends: say so before any searching or stale banner.
+            if device.isBaseStation,
+               let scanDetail = BaseScanCopy.detail(secondsLeft: device.telemetry.bs_scan_s) {
+                BaseScanBanner(detail: scanDetail)
+            } else if device.isBaseStation, let padPacing {
                 PadPacingBanner(pacing: padPacing)
             } else if device.isBaseStation && dataStatus != .live {
                 TelemetryStatusBanner(status: dataStatus,
@@ -1453,7 +1460,12 @@ struct ConnectionStatusView: View {
 //   engaging = mode on, rocket in a hop state, schedule not followed yet —
 //              the handoff is in flight (normally 1-3 s; a missed bootstrap
 //              self-heals within ~60 s)
-//   active   = the BS is following the schedule
+//   active   = the BS is following the schedule and this rocket is in a
+//              hop state.  "hch" is the BS's own state: with two rockets it
+//              rides every relayed frame while the BS hops for either one,
+//              so a rocket still at READY on the session channel reads
+//              "armed", not "Frequency Hopping" (2026-12-11 bench: the V9 at
+//              READY carried hch while the BS followed the V10).
 enum HopBadge {
     case armed, engaging, active
 }
@@ -1461,9 +1473,8 @@ enum HopBadge {
 func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
               hopChannel: Int?, state: String) -> HopBadge? {
     guard isBaseStation, hopModeOn else { return nil }
-    if hopChannel != nil { return .active }
     switch state {
-    case "PRELAUNCH", "INFLIGHT", "LANDED": return .engaging
+    case "PRELAUNCH", "INFLIGHT", "LANDED": return hopChannel != nil ? .active : .engaging
     default: return .armed
     }
 }
@@ -1795,6 +1806,33 @@ struct PadPacingBanner: View {
                 Text(LoraPadPacing.bannerTitle(gapMs: pacing.gapMs)).font(.headline)
                 Text(LoraPadPacing.bannerDetail(ageMs: pacing.ageMs, gapMs: pacing.gapMs,
                                                 regionName: pacing.regionName))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.1))
+        .cornerRadius(10)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Banner shown while the base station runs a noise scan ("bscn"): it hears
+/// no rocket until the scan ends, then carries on.  Calm, not a warning.
+/// Words: `BaseScanCopy`.
+struct BaseScanBanner: View {
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "waveform.path.ecg")
+                .font(.title2)
+                .foregroundColor(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(BaseScanCopy.title).font(.headline)
+                Text(detail)
                     .font(.caption).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2347,22 +2385,33 @@ struct GPSView: View {
 
     var body: some View {
         if compact {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("GPS")
-                        .font(.headline)
-                    if let receiver {
-                        Text(receiver)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("GPS")
+                            .font(.headline)
+                        if let receiver {
+                            Text(receiver)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
                     }
+                    Text(telemetry.coordinatesDisplay)
+                        .font(.system(.caption, design: .monospaced))
+                    Spacer()
+                    Text("\(telemetry.num_sats) sats")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
                 }
-                Text(telemetry.coordinatesDisplay)
-                    .font(.system(.caption, design: .monospaced))
-                Spacer()
-                Text("\(telemetry.num_sats) sats")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.secondary)
+                // Before the first fix "0 sats" is the satellites in the fix,
+                // not what the receiver hears: where the rocket says what it
+                // tracks ("gt"), one line under the row says so.
+                if let line = telemetry.gnssTrackingLine {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding()
             .frame(maxWidth: .infinity)
@@ -2381,6 +2430,12 @@ struct GPSView: View {
                     if let receiver {
                         DataItem(label: "Receiver", value: receiver)
                     }
+                }
+                if let line = telemetry.gnssTrackingLine {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding()
@@ -3872,7 +3927,7 @@ struct TestingControlsView: View {
                     HStack(spacing: 6) {
                         ProgressView()
                             .scaleEffect(0.8)
-                        Text("Waiting for a GPS fix (\(device.telemetry.num_sats) sats). Ground test needs it for attitude.")
+                        Text("Waiting for a GPS fix (\(device.telemetry.satsNoFixText)). Ground test needs it for attitude.")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }

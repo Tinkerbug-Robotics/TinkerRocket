@@ -321,7 +321,12 @@ private fun DeviceDashboardContent(
         // Staleness banner (#390 worsen-only overlay), or the calm pad-pacing
         // banner while the rocket is between the frames it spaces out.
         val pacing = padPacing
-        if (pacing != null) {
+        // A base station scanning for noise hears no rocket until the scan
+        // ends: say so before any syncing or stale banner (iOS BaseScanBanner).
+        val scanDetail = if (session.isBaseStation) BaseScanCopy.detail(telemetry.bsScanS) else null
+        if (scanDetail != null) {
+            BaseScanBanner(scanDetail)
+        } else if (pacing != null) {
             PadPacingBanner(pacing)
         } else if (dataStatus != TelemetryData.DataStatus.LIVE) {
             val syncing = dataStatus == TelemetryData.DataStatus.SYNCING
@@ -1440,6 +1445,30 @@ private fun PadPacingBanner(pacing: com.tinkerbug.tinkerrocket.session.DeviceSes
             com.tinkerbug.tinkerrocket.session.LoraPadPacing.bannerDetail(
                 pacing.ageMs, pacing.gapMs, pacing.regionName,
             ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** While the base station runs a noise scan ("bscn"): calm, not a warning. Words: [BaseScanCopy]. */
+@Composable
+private fun BaseScanBanner(detail: String) {
+    val color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusPending
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            BaseScanCopy.TITLE,
+            color = color,
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            detail,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -2637,39 +2666,54 @@ private fun ImuCard(
 /**
  * iOS GPSView (compact) twin: lat, lon + sat count on one row, and under the
  * title the receiver the FC found, when it says (a V9 finds its receiver at
- * boot: this is how the pad sees which).
+ * boot: this is how the pad sees which). Under the row, while the rocket says
+ * what its receiver tracks before a fix ("gt"), that line. Internal for
+ * GpsRowTest.
  */
 @Composable
-private fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
+internal fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
     val mono = androidx.compose.ui.text.font.FontFamily.Monospace
     Card(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text("GPS", style = MaterialTheme.typography.titleMedium)
-                if (receiver != null) {
-                    Text(
-                        receiver,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("GPS", style = MaterialTheme.typography.titleMedium)
+                    if (receiver != null) {
+                        Text(
+                            receiver,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
+                Text(
+                    // #1071: was `latitude ?: 0.0`, which printed the null island
+                    // as a six-decimal fix. The formatter is in :core:protocol
+                    // beside the iOS twin so both platforms answer identically.
+                    telemetry.coordinatesDisplay,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Text(
+                    "${telemetry.numSats} sats",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
+                )
             }
-            Text(
-                // #1071: was `latitude ?: 0.0`, which printed the null island
-                // as a six-decimal fix. The formatter is in :core:protocol
-                // beside the iOS twin so both platforms answer identically.
-                telemetry.coordinatesDisplay,
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
-                modifier = Modifier.weight(1f),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-            Text(
-                "${telemetry.numSats} sats",
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
-            )
+            // Before the first fix "0 sats" is the satellites in the fix, not
+            // what the receiver hears: where the rocket says what it tracks
+            // ("gt"), one line under the row says so. iOS GPSView twin.
+            telemetry.gnssTrackingLine?.let { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
     }
 }

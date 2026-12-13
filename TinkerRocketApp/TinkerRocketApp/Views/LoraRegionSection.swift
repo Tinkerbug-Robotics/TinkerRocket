@@ -31,7 +31,8 @@ struct LoraRegionSection: View {
                 .disabled(!device.isConnected || inFlight)
 
                 row(LoraRegionText.rowInUse,
-                    LoraRegion.name(inUse) ?? LoraRegionText.noneInUse)
+                    LoraRegion.name(inUse)
+                        ?? (inUse == LoraRegion.none ? LoraRegionText.noneInUse : LoraRegionText.newerRegion))
                 if let source = cfg.loraRegionSource {
                     row(LoraRegionText.rowSetBy,
                         LoraRegionText.sourceText(source, baseStation: device.isBaseStation))
@@ -62,7 +63,17 @@ struct LoraRegionSection: View {
                 }
 
                 if inUse == LoraRegion.none {
-                    Text(LoraRegionText.transmitterOff)
+                    // #2035: once the rocket's own fix is outside the table,
+                    // only a pick helps.
+                    Text(!device.isBaseStation && cfg.loraRegionFix == 0
+                         ? LoraRegionText.transmitterOffPick : LoraRegionText.transmitterOff)
+                        .font(.caption).foregroundColor(.orange)
+                } else if let held = cfg.loraRegionHeld,
+                          let text = LoraRegionText.transmitHeld(held, regionName: LoraRegion.name(inUse) ?? "")  {
+                    Text(text).font(.caption).foregroundColor(.orange)
+                } else if device.isBaseStation, let rr = cfg.loraRocketRegion, rr != inUse,
+                          let rrName = LoraRegion.name(rr) {
+                    Text(LoraRegionText.rocketRegionDiffers(rocketRegionName: rrName))
                         .font(.caption).foregroundColor(.orange)
                 } else if !device.isBaseStation, let warn = aboveLimitWarning(cfg, region: inUse) {
                     // The base station shows this under its TX power control;
@@ -88,8 +99,11 @@ struct LoraRegionSection: View {
     private func aboveLimitWarning(_ cfg: RocketConfig, region: UInt8) -> String? {
         guard cfg.loraPowerAboveLimit == true, let limit = cfg.loraPowerLimitDbm,
               let p = LoraRegion.profile(region) else { return nil }
+        let bw = cfg.loraBwKHz.map(Double.init)
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
-                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: cfg.loraHopDisabled == false))
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: cfg.loraHopDisabled == false,
+                                                                                 bwKHz: bw),
+                                         hopBandwidthKHz: bw.flatMap { LoraRegion.hopBandwidthNeeded(p, bwKHz: $0) })
     }
 
     /// The pad rate override goes to the rocket only (cmd 87).
@@ -139,8 +153,37 @@ struct PhoneRegionReport: ViewModifier {
     }
 }
 
+/// #2026: the phone's region to every connected board, as Android does, not
+/// only to the foreground base station and the rockets on their own link (a
+/// second base station never got it). Every location update, change in the
+/// list of boards, and every 5 s (a board that reconnected gets it again).
+struct PhoneRegionReportAll: ViewModifier {
+    @ObservedObject var fleet: BLEFleet
+    let locationManager: LocationManager
+    private let tick = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                locationManager.requestOneFix()
+                report()
+            }
+            .onReceive(locationManager.$userLocation) { _ in report() }
+            .onReceive(fleet.$devices) { _ in report() }
+            .onReceive(tick) { _ in report() }
+    }
+
+    private func report() {
+        for d in fleet.devices { locationManager.reportRegion(to: d) }
+    }
+}
+
 extension View {
     func phoneRegionReport(_ device: BLEDevice, _ locationManager: LocationManager) -> some View {
         modifier(PhoneRegionReport(device: device, locationManager: locationManager))
+    }
+
+    func phoneRegionReportAll(_ fleet: BLEFleet, _ locationManager: LocationManager) -> some View {
+        modifier(PhoneRegionReportAll(fleet: fleet, locationManager: locationManager))
     }
 }

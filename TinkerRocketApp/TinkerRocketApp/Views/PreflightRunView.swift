@@ -214,7 +214,9 @@ struct PreflightRunView: View {
                                      isConnected: device.isConnected,
                                      isBaseStation: device.isBaseStation)
                                  : .notApplicable,
-                             cameraAvailable: device.features.camera)
+                             cameraAvailable: device.features.camera,
+                             rocketConfigRead: !device.isBaseStation && device.rocketConfig != nil,
+                             loraRegion: device.isBaseStation ? nil : device.rocketConfig?.loraRegion)
     }
 }
 
@@ -248,7 +250,11 @@ struct PreflightAdvisoryRow: View {
                                                        isConnected: device.isConnected,
                                                        isBaseStation: device.isBaseStation)
                                                    : .notApplicable,
-                                               cameraAvailable: device.features.camera)
+                                               cameraAvailable: device.features.camera,
+                                               rocketConfigRead: !device.isBaseStation
+                                                   && device.rocketConfig != nil,
+                                               loraRegion: device.isBaseStation
+                                                   ? nil : device.rocketConfig?.loraRegion)
                 let progress = PreflightChecklist.progress(items: items,
                                                            config: preflight.config(for: profile.checklistKey),
                                                            ctx: ctx)

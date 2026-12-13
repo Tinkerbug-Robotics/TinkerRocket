@@ -216,6 +216,24 @@ public data class TelemetryData(
      * good one (Eagle Claw flew at 0 m on 14+ satellites).
      */
     val gnssHAccM: Int? = null,               // "hacc"
+    /**
+     * What the rocket's GNSS receiver tracks while it has no fix ("gt"): the
+     * satellites it tracks with a signal in the low byte, the strongest of
+     * those signals in dB-Hz in the high byte (the flight computer's FC_STATUS
+     * v5 word, gnssTrackWord in RocketComputerTypes.h).
+     *
+     * [numSats] is the satellites IN THE FIX, 0 until the first one, so on its
+     * own a receiver that hears and one that hears nothing read the same: on
+     * 2026-12-12 a PX100 on a new antenna tracked seven satellites, the
+     * strongest at 42 dB-Hz, and the dashboard showed "0 sats".
+     *
+     * The out computer sends it on a direct link, only while the receiver has
+     * no fix, and only where the frame has room. Null with a fix, from older
+     * firmware, from a receiver whose driver gives no count (the mosaic-G5,
+     * the GNSS board) and on a base-station link (LoRa has no room): the
+     * satellite count then shows alone, as before. iOS `gnss_track`.
+     */
+    val gnssTrack: Int? = null,               // "gt"
     val state: String = "UNKNOWN",            // "st"
     /**
      * #1766: "st" was in the frame. Absent, [state] "UNKNOWN" means no state
@@ -280,6 +298,13 @@ public data class TelemetryData(
      * "nidd" only; absent from older firmware.  0 is a real ID here.
      */
     val netidHeard: Int? = null,              // "nidh"
+    /**
+     * "bscn": seconds left in the base station's noise scan (its boot scan,
+     * or one asked for in Frequency Scan), rounded up.  The base station hears
+     * no rocket while it scans; the dashboard says so and that it carries on
+     * after the scan.  Absent when no scan runs.  iOS: `bs_scan_s`.
+     */
+    val bsScanS: Int? = null,                 // "bscn"
     /**
      * "szd" — LoRa frames dropped because the rocket and this base station
      * disagree about the protocol (#570, #838 item 4).  Sibling of [netidDrops]
@@ -405,6 +430,44 @@ public data class TelemetryData(
                 "N/A"
             }
         }
+
+    /** The satellites a receiver tracks and its strongest signal, from "gt". */
+    public data class GnssTracking(val sats: Int, val strongestDbHz: Int)
+
+    /**
+     * The satellites the receiver tracks and its strongest signal (dB-Hz),
+     * from "gt"; null without it. A low byte of 255 is the firmware's "no
+     * count" (it sends no key then), and anything outside 16 bits is not the
+     * word: both read as absent. iOS twin: `gnssTracking`.
+     */
+    public val gnssTracking: GnssTracking?
+        get() {
+            val word = gnssTrack ?: return null
+            if (word !in 0..0xFFFF || (word and 0xFF) == 0xFF) return null
+            return GnssTracking(sats = word and 0xFF, strongestDbHz = word shr 8)
+        }
+
+    /**
+     * The satellite count with what the receiver tracks beside it: "0 in the
+     * fix, 7 tracked, strongest 42 dB-Hz"; with nothing tracked there is no
+     * strongest signal, "0 in the fix, 0 tracked". Null without "gt": the
+     * count shows alone. Shown under the GPS row and read by [satsNoFixText].
+     * iOS twin: `gnssTrackingLine`, word for word.
+     */
+    public val gnssTrackingLine: String?
+        get() {
+            val tracking = gnssTracking ?: return null
+            val counts = "$numSats in the fix, ${tracking.sats} tracked"
+            return if (tracking.sats > 0) "$counts, strongest ${tracking.strongestDbHz} dB-Hz" else counts
+        }
+
+    /**
+     * The satellites for a "no fix yet" line (the preflight checklist):
+     * [gnssTrackingLine] where the rocket sends "gt", the count alone
+     * ("0 sats") where it does not. iOS twin: `satsNoFixText`.
+     */
+    public val satsNoFixText: String
+        get() = gnssTrackingLine ?: "$numSats sats"
 
     /**
      * #714: the flight pack on the base station's charger jack, as one line
@@ -977,6 +1040,7 @@ public data class TelemetryData(
             // gdop: intentionally NOT decoded — absent from iOS CodingKeys.
             numSats = flexInt(json, "nsat") ?: 0,                       // #571
             gnssHAccM = flexInt(json, "hacc"),                          // #552
+            gnssTrack = flexInt(json, "gt"),                            // absent stays null: the count alone
             state = strictString(json, "st") ?: "UNKNOWN",
             stateReceived = strictString(json, "st") != null,
             fcBootStepRaw = flexInt(json, "bs"),
@@ -1014,6 +1078,7 @@ public data class TelemetryData(
             hopChannel = flexInt(json, "hch"),                          // #571
             netidDrops = flexInt(json, "nidd"),                         // #571
             netidHeard = flexInt(json, "nidh"),
+            bsScanS = flexInt(json, "bscn"),
             sizeDrops = flexInt(json, "szd"),                           // #838 item 4
             bsSoc = strictFloat(json, "bsoc"),
             bsVoltage = strictFloat(json, "bvol"),

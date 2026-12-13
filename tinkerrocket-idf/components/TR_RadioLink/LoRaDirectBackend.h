@@ -36,6 +36,7 @@ public:
     {
         return lora_.hopToFrequencyMHz(freq_mhz);
     }
+    bool rxFrameInProgress() override { return lora_.rxFrameInProgress(); }
 
     float currentFrequencyMHz() const override { return lora_.currentFrequencyMHz(); }
     bool setListenBeforeTalk(int8_t threshold_dbm, uint8_t sense_ms) override

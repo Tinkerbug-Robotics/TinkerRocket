@@ -930,6 +930,17 @@ uint32_t TR_FlightLog::planKeyLocked() const {
 
 TR_FlightLog::FlightRoom TR_FlightLog::flightRoom() {
     FlightLogLockGuard guard(mutex_);
+    return flightRoomLocked();
+}
+
+bool TR_FlightLog::tryFlightRoom(FlightRoom& out) {
+    if (!mutex_.tryLock()) return false;
+    out = flightRoomLocked();
+    mutex_.unlock();
+    return true;
+}
+
+TR_FlightLog::FlightRoom TR_FlightLog::flightRoomLocked() {
     FlightRoom r;
     if (!initialized_ || recovery_failed_) return r;
     if (flight_active_) {

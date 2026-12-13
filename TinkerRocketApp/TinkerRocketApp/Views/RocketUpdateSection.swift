@@ -2,7 +2,7 @@
 //  RocketUpdateSection.swift
 //  TinkerRocketApp
 //
-//  "Whole rocket" on the firmware screen: pick the out computer's and the
+//  "Update the rocket" on the firmware screen: pick the out computer's and the
 //  flight computer's images together and update both in one run
 //  (docs/plans/rocket-firmware-bundle.md). Android twin: the rocket update
 //  card in FirmwareUpdateScreen.kt.
@@ -134,7 +134,7 @@ struct RocketUpdateSection: View {
     @State private var confirmingDiscard = false
 
     var body: some View {
-        GroupBox("Whole rocket") {
+        GroupBox("Update the rocket") {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Updates the out computer and the flight computer together, in the right "
                      + "order, and checks both at the end. About 3 to 5 minutes; keep the phone "
@@ -153,13 +153,12 @@ struct RocketUpdateSection: View {
         // A .trfw opened from another app waits in the inbox for this screen.
         .onAppear { takeFromInbox() }
         .onChange(of: inbox.pending) { _ in takeFromInbox() }
-        .alert("Update the whole rocket?", isPresented: $confirmingStart) {
+        .alert("Update the rocket?", isPresented: $confirmingStart) {
             Button("Update") { startFull() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Both computers are updated, one after the other. The rocket is powered on "
-                 + "during the update and put back the way it was afterwards. Keep the phone "
-                 + "next to the rocket, and have no charges connected.")
+            Text("Keep the rocket on, keep the phone next to the rocket, and don't connect "
+                 + "any charges.")
         }
         .confirmationDialog("Discard the unfinished update?", isPresented: $confirmingDiscard,
                             titleVisibility: .visible) {
@@ -297,8 +296,8 @@ struct RocketUpdateSection: View {
             releaseBlock
 
             Button(action: choosePair) {
-                Label(pick.pair == nil ? "Choose a .trfw or both .bin files…"
-                                       : "Choose different files…",
+                Label(pick.pair == nil ? "Choose a .trfw file…"
+                                       : "Choose a different file…",
                       systemImage: "doc.on.doc")
             }
             .buttonStyle(.bordered)

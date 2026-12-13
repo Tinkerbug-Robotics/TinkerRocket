@@ -460,7 +460,15 @@ struct RelayRocketSectionView: View {
                 CollapsedRocketSummary(telemetry: remote.telemetry)
                     .opacity(freshness.cardOpacity)
             } else {
-                RocketStateView(state: remote.telemetry.state)
+                // Every relayed rocket gets the hop line, not just the one the
+                // base station follows: the mode is the base station's, the
+                // channel and state are this rocket's own frame.
+                RocketStateView(state: remote.telemetry.state,
+                                hopBadge: hopBadge(
+                                    isBaseStation: via.isBaseStation,
+                                    hopModeOn: via.rocketConfig?.loraHopDisabled == false,
+                                    hopChannel: remote.telemetry.hop_channel,
+                                    state: remote.telemetry.state))
                     .opacity(freshness.cardOpacity)
                 if let fleet {
                     RegistryCalibrationLine(subject: subject, knownDevices: fleet.knownDevices)

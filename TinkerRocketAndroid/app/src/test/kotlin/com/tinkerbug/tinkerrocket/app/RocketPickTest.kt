@@ -14,7 +14,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 
 /**
- * What the Whole rocket card makes of a .trfw, a release's pair and picked
+ * What the rocket update card makes of a .trfw, a release's pair and picked
  * files (docs/plans/rocket-firmware-bundle.md, Phase 2). iOS twin:
  * RocketPackageTests.testAPackageOnTheCardIsCheckedLikeTwoFiles. Plain JUnit:
  * the pick is pure, so no Android runtime is needed.

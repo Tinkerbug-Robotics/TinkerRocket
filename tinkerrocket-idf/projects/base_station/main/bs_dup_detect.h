@@ -59,6 +59,7 @@ struct State
     bool     in_flight  = false;  // the latest frame said INFLIGHT
     uint16_t seq_hist   = 0;      // 1 bit per frame, newest in bit 0: 1 = -1 gap
     uint8_t  seq_frames = 0;      // frames in seq_hist (saturates at kSeqWindow)
+    bool     settled_before = false;   // identitySettled held once (noteSettled) and nothing since took it back
 
     void reset() { *this = State{}; }
 };
@@ -80,13 +81,56 @@ inline bool seqDirty(const State& s) { return seqAnomalyCount(s) >= kSeqAnomalie
 // duplicate flag needs a few beacons to rise, so wait for kSettleVotes clean,
 // agreeing beacons first (~4-6 s on the pad). A rocket in flight sends no
 // beacons; it may be adjusted on the strength of its clean seq stream.
+//
+// A hopping rocket sends none either (#150: not while its hop schedule runs),
+// so after a base station restart it never got the votes, and the slot grid
+// was never set again (hop bench 2026-12-11: "on base=N", err=? for both
+// rockets until they went back to READY). hopping: the rocket's latest frame
+// announced a hop channel. Then a full window of kSeqWindow frames (8 s at
+// 2 Hz) without one seq anomaly settles it too. Two rockets on one rid that
+// the base station hears both of interleave their seqs, and one backward step
+// keeps it unsettled for the next kSeqWindow frames.
+//
+// A rocket that restarts comes back on the session channel with no votes when
+// its earlier ones came from the seq stream (it was hopping when this base
+// station restarted), and the beacons may be a while: hop bench 2026-12-12,
+// the V10 was power-cycled 100 s after the base station, the base station
+// heard no beacon from it for 37 s, and the slot controller left it on the
+// V9's phase all that time. A rid that was settled before stays settled
+// through one seq anomaly, which is what a restart is. A second rocket on the
+// rid makes an anomaly on every switch back to the one with the lower seq (on
+// every switch, with their seqs more than 1,000 apart), so two within
+// kSeqWindow frames end it until beacons or a clean window settle the rid
+// again; so does a changed name or the duplicate flag. Each of those anomalies
+// also restarts the slot controller's timing window (main.cpp reads it as a
+// restart), so no adjust goes out in between.
 inline constexpr uint8_t kSettleVotes = 2;
 
-inline bool identitySettled(const State& s)
+inline bool identitySettled(const State& s, bool hopping = false)
 {
     if (s.flagged) return false;
     if (s.in_flight) return !seqDirty(s);
-    return s.votes >= kSettleVotes;
+    if (s.votes >= kSettleVotes) return true;
+    if (hopping && s.seq_frames >= kSeqWindow && seqAnomalyCount(s) == 0) return true;
+    return s.settled_before && seqAnomalyCount(s) <= 1;
+}
+
+// Call for every telemetry frame, after onTelemetry: remembers that the rid
+// was settled (identitySettled's last rule).
+inline void noteSettled(State& s, bool hopping)
+{
+    if (s.flagged || seqAnomalyCount(s) > 1)
+    {
+        s.settled_before = false;
+        return;
+    }
+    // Only on the beacons' or a clean window's word: in flight the rid counts
+    // as settled from its first frame.
+    if (s.votes >= kSettleVotes ||
+        (hopping && s.seq_frames >= kSeqWindow && seqAnomalyCount(s) == 0))
+    {
+        s.settled_before = true;
+    }
 }
 
 namespace detail {
@@ -94,6 +138,7 @@ namespace detail {
 inline Edge set(State& s, uint8_t reason)
 {
     s.reasons |= reason;
+    s.settled_before = false;
     if (s.flagged) return Edge::None;
     s.flagged = true;
     return Edge::Set;
@@ -146,6 +191,7 @@ inline Edge onBeacon(State& s, const char* cur_name, const char* new_name)
     s.changed = true;
     s.agree   = 1;
     s.votes   = clean ? 1 : 0;
+    s.settled_before = false;   // another name: maybe another rocket
     if (!first && !settled) return detail::set(s, kReasonNames);
     return Edge::None;
 }

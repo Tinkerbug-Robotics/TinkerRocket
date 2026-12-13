@@ -283,7 +283,7 @@ MSG_EXPECTED_LEN = {
     MSG_MMC5983MA:         16,
     MSG_IIS2MDC:           10,   # IIS2MDCData (new PCB rev)
     MSG_SNAPSHOT:          224,  # FlightSnapshotData (v2-v5 are all 224 B; version gates meaning, not size)
-    MSG_FC_STATUS:        (5, 7, 23, 24),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800) / v4: + u8 gnss_imu_why
+    MSG_FC_STATUS:        (5, 7, 23, 24, 26),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800) / v4: + u8 gnss_imu_why / v5: + u8 gnss_tracked, u8 gnss_cn0_max
     MSG_NON_SENSOR:        None,  # 42 (legacy) or 43 (with pyro_status byte)
     MSG_POWER:            (10, 14),  # #850: v2 appends cam_ma + servo_ma
     MSG_START_LOGGING:     None,  # variable / no payload
@@ -2345,7 +2345,7 @@ def parse_binary_file(filepath):
                         "servo_a":  (fields[5] / 1000.0) if v2 else None,
                     })
 
-            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23, 24):
+            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23, 24, 26):
                 # #1154 item 4: the FC's ACTUAL camera state, as distinct from
                 # the out computer's camera_recording_requested, which is only
                 # what it last asked for. The two disagreeing is the whole
@@ -2368,6 +2368,14 @@ def parse_binary_file(filepath):
                 # filter records the queue refused. None on v1 and v2 frames.
                 drops = (struct.unpack_from('<IIII', payload, 7) if msg_len >= 23
                          else (None, None, None, None))
+                # v5: what the receiver tracks, fix or no fix: its satellites
+                # with a signal and the strongest signal's C/N0 (dB-Hz). The
+                # fix record's num_sats is the satellites in the fix, 0 until
+                # the first one. A count of 255: no count (a receiver whose
+                # driver gives none), so both None, as on v1-v4 frames.
+                gnss_tracked = gnss_cn0_max = None
+                if msg_len >= 26 and payload[24] != 0xFF:
+                    gnss_tracked, gnss_cn0_max = payload[24], payload[25]
                 records["FcStatus"].append({
                     "time_us": t_us,
                     # "Engaged" is wider than "recording": true from the moment
@@ -2400,6 +2408,10 @@ def parse_binary_file(filepath):
                     # v4: why the GNSS IMU dot is not green (FCS_GNSS_IMU_WHY_*,
                     # 0 none); None on v1-v3 frames
                     "gnss_imu_why": payload[23] if msg_len >= 24 else None,
+                    # v5: satellites the receiver tracks and its strongest
+                    # signal, dB-Hz; None on v1-v4 frames and with no count
+                    "gnss_tracked": gnss_tracked,
+                    "gnss_cn0_max": gnss_cn0_max,
                 })
             elif msg_type == MSG_SNAPSHOT and msg_len == SNAPSHOT_LEN:
                 # #752: the FC's crash-recovery snapshot, 10 Hz through INFLIGHT.

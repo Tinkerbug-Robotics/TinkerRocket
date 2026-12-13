@@ -472,6 +472,14 @@ uint32_t TR_GNSSAuto::rawFramesDropped() const
     return type_ == GNSS_TYPE_MOSAIC ? mosaic().rawFramesDropped() : 0u;
 }
 
+uint16_t TR_GNSSAuto::tracking() const
+{
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+    if (type_ == GNSS_TYPE_PX1105R) return px().tracking();
+#endif
+    return GNSS_TRACK_UNKNOWN;
+}
+
 bool TR_GNSSAuto::takeClockLine(GnssClockData& out)
 {
     if (type_ == GNSS_TYPE_SDR) return sdr().takeClockLine(out);

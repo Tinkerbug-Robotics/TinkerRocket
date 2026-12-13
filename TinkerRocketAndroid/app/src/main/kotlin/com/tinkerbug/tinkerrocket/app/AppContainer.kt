@@ -108,7 +108,7 @@ class AppContainer(app: Application) {
      * A .trfw opened from another app, waiting for the firmware screen of a
      * connected rocket (docs/plans/rocket-firmware-bundle.md; iOS
      * `RocketPackageInbox.shared`). MainActivity fills it from the VIEW
-     * intent; the Whole rocket card takes from it.
+     * intent; the rocket update card takes from it.
      */
     val rocketPackages = com.tinkerbug.tinkerrocket.session.RocketPackageInbox()
 

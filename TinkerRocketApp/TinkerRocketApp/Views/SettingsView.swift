@@ -743,23 +743,33 @@ private struct SettingsContent: View {
             .pickerStyle(.segmented)
         }
 
+        // Each tab's content behind its own AnyView. Without that, this
+        // property's type holds every tab's whole view tree, and on an iPhone
+        // the Swift runtime overflowed the main thread's stack working out
+        // that type: the app crashed on opening Settings once #1938 added the
+        // pyro channels' ascent rows. The simulator's main thread has a
+        // bigger stack, so it didn't show there.
         switch shownTab {
-        case .control:  controlSections
-        case .camera:   cameraSections
-        case .pyro:     pyroSections
-        case .general:
-            // The connect-time sync section (status, calibration prompts,
-            // Send All): here since the Rockets screen became only the
-            // picker (2026-12-05). General is where the landing tab and the
-            // calibrations are.
-            if !offline { RocketSyncSection() }
-            // #150: the network surface must exist on ROCKETS too — the
-            // cmd-41 sync only reaches the device the app is connected
-            // to, so a drifted rocket nid would otherwise be visible only
-            // as the BS's rising drop counter, with no in-app fix. It is in
-            // radioSection, beside the region (generalSections, connected).
-            generalSections
+        case .control:  AnyView(controlSections)
+        case .camera:   AnyView(cameraSections)
+        case .pyro:     AnyView(pyroSections)
+        case .general:  AnyView(generalTab)
         }
+    }
+
+    @ViewBuilder
+    private var generalTab: some View {
+        // The connect-time sync section (status, calibration prompts,
+        // Send All): here since the Rockets screen became only the
+        // picker (2026-12-05). General is where the landing tab and the
+        // calibrations are.
+        if !offline { RocketSyncSection() }
+        // #150: the network surface must exist on ROCKETS too — the
+        // cmd-41 sync only reaches the device the app is connected
+        // to, so a drifted rocket nid would otherwise be visible only
+        // as the BS's rising drop counter, with no in-app fix. It is in
+        // radioSection, beside the region (generalSections, connected).
+        generalSections
     }
 
     @ViewBuilder
@@ -856,10 +866,11 @@ private struct SettingsContent: View {
 
     @ViewBuilder
     private var pyroSections: some View {
-        pyroChannelSection(1)
-        pyroChannelSection(2)
-        pyroChannelSection(3)
-        pyroChannelSection(4)
+        // One AnyView per channel, for the reason in rocketSettingsSections.
+        AnyView(pyroChannelSection(1))
+        AnyView(pyroChannelSection(2))
+        AnyView(pyroChannelSection(3))
+        AnyView(pyroChannelSection(4))
         Section {
             Text("One shared arm switch closes briefly for each fire pulse. Test continuity and test-fire before flight.")
                 .font(.caption).foregroundColor(.secondary)
@@ -933,127 +944,8 @@ private struct SettingsContent: View {
                 // (applyPyroConfig), while the stored value is one the rocket
                 // refuses.
                 if ascent {
-                    HStack {
-                        Text("Max tilt since launch")
-                        Spacer()
-                        TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $sPyroTiltEver[idx])
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
-                            .focused($focusedField, equals: .pyroTiltEver(idx))
-                        Text("\u{00B0}").foregroundColor(.secondary)
-                    }
-                    // From the tilt when it fires as typed, so the floor
-                    // follows that field before it is applied.
-                    Text(PyroTriggerRule.tiltEverRangeText(
-                        whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
-                        .font(.caption)
-                        .foregroundColor(PyroTriggerRule.acceptsTiltEver(pyroChannelMaxTiltEver(ch),
-                                                                         whenItFires: pyroChannelMaxTilt(ch))
-                                         ? .secondary : .red)
-                    HStack {
-                        Text("Max tilt when it fires")
-                        Spacer()
-                        TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $sPyroTilt[idx])
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
-                            .focused($focusedField, equals: .pyroTilt(idx))
-                        Text("\u{00B0}").foregroundColor(.secondary)
-                    }
-                    Text(PyroTriggerRule.tiltRangeText)
-                        .font(.caption)
-                        .foregroundColor(PyroTriggerRule.acceptsTilt(pyroChannelMaxTilt(ch))
-                                         ? .secondary : .red)
-                    HStack {
-                        Text("Min height above pad")
-                        Spacer()
-                        TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
-                                                                unitSystem: unitSystem),
-                                  text: $sPyroMinHeight[idx])
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
-                            .focused($focusedField, equals: .pyroMinHeight(idx))
-                        Text(UnitFormatter.altitudeUnit(unitSystem)).foregroundColor(.secondary)
-                    }
-                    Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
-                        .font(.caption)
-                        .foregroundColor(PyroTriggerRule.acceptsMinHeight(pyroChannelMinHeight(ch))
-                                         ? .secondary : .red)
-                    HStack {
-                        Text("Min climb rate")
-                        Spacer()
-                        TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
-                                                               unitSystem: unitSystem),
-                                  text: $sPyroMinClimb[idx])
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
-                            .focused($focusedField, equals: .pyroMinClimb(idx))
-                        Text(UnitFormatter.speedUnit(unitSystem)).foregroundColor(.secondary)
-                    }
-                    Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
-                        .font(.caption)
-                        .foregroundColor(PyroTriggerRule.acceptsMinClimb(pyroChannelMinClimb(ch))
-                                         ? .secondary : .red)
-                    // Delay until (owner, 2026-12-06): applies on the switch,
-                    // like Enabled; its two fields commit on focus loss.
-                    Toggle("Delay until predicted tilt", isOn: pyroUntilOnBinding(ch))
-                    if pyroChannelUntilOn(ch) {
-                        HStack {
-                            Text("Predicted tilt")
-                            Spacer()
-                            TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $sPyroUntilTilt[idx])
-                                .keyboardType(.numberPad)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 80)
-                                .focused($focusedField, equals: .pyroUntilTilt(idx))
-                            Text("\u{00B0}").foregroundColor(.secondary)
-                        }
-                        // One row for the help and the range (owner,
-                        // 2026-12-06: no divider between them).
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(PyroTriggerRule.untilTiltHelpText)
-                                .foregroundColor(.secondary)
-                            // Up to the tilt when it fires as typed, as the
-                            // since-launch floor follows it.
-                            Text(PyroTriggerRule.untilTiltRangeText(
-                                whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
-                                .foregroundColor(PyroTriggerRule.acceptsUntilTilt(pyroChannelUntilTilt(ch),
-                                                                                  whenItFires: pyroChannelMaxTilt(ch))
-                                                 ? .secondary : .red)
-                        }
-                        .font(.caption)
-                        HStack {
-                            Text("Max delay")
-                            Spacer()
-                            TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
-                                      text: $sPyroUntilMax[idx])
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 80)
-                                .focused($focusedField, equals: .pyroUntilMax(idx))
-                            Text(pyroValueUnit(wireMode))
-                                .foregroundColor(.secondary)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(PyroTriggerRule.untilMaxDelayHelpText)
-                                .foregroundColor(.secondary)
-                            // From the delay as typed.
-                            Text(PyroTriggerRule.untilMaxDelayRangeText(
-                                delay: PyroTriggerRule.valueToSend(
-                                    text: sPyroValue[idx], mode: wireMode, unitSystem: unitSystem,
-                                    loadedText: formatPyro(pyroChannelTriggerValue(ch), mode: wireMode),
-                                    loadedMode: wireMode, loadedValue: pyroChannelTriggerValue(ch))))
-                                .foregroundColor(PyroTriggerRule.acceptsUntilMaxDelay(pyroChannelUntilMax(ch),
-                                                                                      delay: pyroChannelTriggerValue(ch))
-                                                 ? .secondary : .red)
-                        }
-                        .font(.caption)
-                    }
-                    Text(PyroTriggerRule.ascentHelpText)
-                        .font(.caption).foregroundColor(.secondary)
+                    // Its own type, behind an AnyView: see rocketSettingsSections.
+                    AnyView(pyroAscentRows(ch, wireMode: wireMode))
                 }
             }
             // Telemetry-driven controls live in a child view so this Section's
@@ -1066,6 +958,138 @@ private struct SettingsContent: View {
                 pyroTest = PyroTestRun(channel: $0, device: device)
             }
         }
+    }
+
+    /// A staging / air-start channel's ascent limits: the max tilt since
+    /// launch, latched, the max tilt when it fires, the min height above the
+    /// pad and min climb rate when the delay runs out, and delay until (its
+    /// predicted tilt and max delay). Each caption is red, and the pyro config
+    /// held back (applyPyroConfig), while the stored value is one the rocket
+    /// refuses.
+    @ViewBuilder
+    private func pyroAscentRows(_ ch: Int, wireMode: UInt8) -> some View {
+        let idx = ch - 1
+        HStack {
+            Text("Max tilt since launch")
+            Spacer()
+            TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $sPyroTiltEver[idx])
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 80)
+                .focused($focusedField, equals: .pyroTiltEver(idx))
+            Text("\u{00B0}").foregroundColor(.secondary)
+        }
+        // From the tilt when it fires as typed, so the floor
+        // follows that field before it is applied.
+        Text(PyroTriggerRule.tiltEverRangeText(
+            whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
+            .font(.caption)
+            .foregroundColor(PyroTriggerRule.acceptsTiltEver(pyroChannelMaxTiltEver(ch),
+                                                             whenItFires: pyroChannelMaxTilt(ch))
+                             ? .secondary : .red)
+        HStack {
+            Text("Max tilt when it fires")
+            Spacer()
+            TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $sPyroTilt[idx])
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 80)
+                .focused($focusedField, equals: .pyroTilt(idx))
+            Text("\u{00B0}").foregroundColor(.secondary)
+        }
+        Text(PyroTriggerRule.tiltRangeText)
+            .font(.caption)
+            .foregroundColor(PyroTriggerRule.acceptsTilt(pyroChannelMaxTilt(ch))
+                             ? .secondary : .red)
+        HStack {
+            Text("Min height above pad")
+            Spacer()
+            TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
+                                                    unitSystem: unitSystem),
+                      text: $sPyroMinHeight[idx])
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 80)
+                .focused($focusedField, equals: .pyroMinHeight(idx))
+            Text(UnitFormatter.altitudeUnit(unitSystem)).foregroundColor(.secondary)
+        }
+        Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
+            .font(.caption)
+            .foregroundColor(PyroTriggerRule.acceptsMinHeight(pyroChannelMinHeight(ch))
+                             ? .secondary : .red)
+        HStack {
+            Text("Min climb rate")
+            Spacer()
+            TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
+                                                   unitSystem: unitSystem),
+                      text: $sPyroMinClimb[idx])
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 80)
+                .focused($focusedField, equals: .pyroMinClimb(idx))
+            Text(UnitFormatter.speedUnit(unitSystem)).foregroundColor(.secondary)
+        }
+        Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
+            .font(.caption)
+            .foregroundColor(PyroTriggerRule.acceptsMinClimb(pyroChannelMinClimb(ch))
+                             ? .secondary : .red)
+        // Delay until (owner, 2026-12-06): applies on the switch,
+        // like Enabled; its two fields commit on focus loss.
+        Toggle("Delay until predicted tilt", isOn: pyroUntilOnBinding(ch))
+        if pyroChannelUntilOn(ch) {
+            HStack {
+                Text("Predicted tilt")
+                Spacer()
+                TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $sPyroUntilTilt[idx])
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 80)
+                    .focused($focusedField, equals: .pyroUntilTilt(idx))
+                Text("\u{00B0}").foregroundColor(.secondary)
+            }
+            // One row for the help and the range (owner,
+            // 2026-12-06: no divider between them).
+            VStack(alignment: .leading, spacing: 4) {
+                Text(PyroTriggerRule.untilTiltHelpText)
+                    .foregroundColor(.secondary)
+                // Up to the tilt when it fires as typed, as the
+                // since-launch floor follows it.
+                Text(PyroTriggerRule.untilTiltRangeText(
+                    whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
+                    .foregroundColor(PyroTriggerRule.acceptsUntilTilt(pyroChannelUntilTilt(ch),
+                                                                      whenItFires: pyroChannelMaxTilt(ch))
+                                     ? .secondary : .red)
+            }
+            .font(.caption)
+            HStack {
+                Text("Max delay")
+                Spacer()
+                TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
+                          text: $sPyroUntilMax[idx])
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 80)
+                    .focused($focusedField, equals: .pyroUntilMax(idx))
+                Text(pyroValueUnit(wireMode))
+                    .foregroundColor(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(PyroTriggerRule.untilMaxDelayHelpText)
+                    .foregroundColor(.secondary)
+                // From the delay as typed.
+                Text(PyroTriggerRule.untilMaxDelayRangeText(
+                    delay: PyroTriggerRule.valueToSend(
+                        text: sPyroValue[idx], mode: wireMode, unitSystem: unitSystem,
+                        loadedText: formatPyro(pyroChannelTriggerValue(ch), mode: wireMode),
+                        loadedMode: wireMode, loadedValue: pyroChannelTriggerValue(ch))))
+                    .foregroundColor(PyroTriggerRule.acceptsUntilMaxDelay(pyroChannelUntilMax(ch),
+                                                                          delay: pyroChannelTriggerValue(ch))
+                                     ? .secondary : .red)
+            }
+            .font(.caption)
+        }
+        Text(PyroTriggerRule.ascentHelpText)
+            .font(.caption).foregroundColor(.secondary)
     }
 
     /// The unit beside a channel's value field.
@@ -2719,7 +2743,10 @@ private struct SettingsContent: View {
             return refusal.rawValue
         }
         if hopUnavailable {
-            return "Hopping isn\u{2019}t available at these radio settings. Widen the bandwidth or lower the spreading factor first."
+            // #2024: say which setting to change, or that the region never hops.
+            let p = device.rocketConfig?.loraRegion.flatMap(LoraRegion.profile)
+            let bw = device.rocketConfig?.loraBwKHz.map(Double.init)
+            return LoraRegionText.hopUnavailable(LoraRegion.hopUnavailable(p, bwKHz: bw), regionName: p?.name)
         }
         return linkModeHopping
             ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
@@ -2811,7 +2838,20 @@ private struct SettingsContent: View {
             if let warn = txPowerRegionWarning {
                 Text(warn).foregroundColor(.orange)
             }
+            if let warn = oneChannelWarning {
+                Text(warn).foregroundColor(.orange)
+            }
         }
+    }
+
+    /// #2025: hopping in a region whose one-channel limit is under this
+    /// radio's lowest setting (Mexico, Argentina). In place of `powerHopping`.
+    private var oneChannelWarning: String? {
+        guard linkModeHopping, let code = device.rocketConfig?.loraRegion,
+              let p = LoraRegion.profile(code), LoraRegion.oneChannelAboveLimit(p, hopping: true) else { return nil }
+        return LoraRegionText.oneChannelAboveLimit(regionName: p.name,
+                                                   oneChannelDbm: LoraRegion.startDbm(p, hopping: false),
+                                                   limitDbm: p.fixedLimitDbm)
     }
 
     /// Where the power starts, and for hopping what stays on one channel and
@@ -2824,7 +2864,7 @@ private struct SettingsContent: View {
             lines.append(LoraRegionText.powerStart(regionName: p.name, hopping: linkModeHopping,
                                                    startDbm: LoraRegion.startDbm(p, hopping: linkModeHopping),
                                                    limitDbm: limit))
-            if linkModeHopping {
+            if linkModeHopping && !LoraRegion.oneChannelAboveLimit(p, hopping: true) {
                 lines.append(LoraRegionText.powerHopping(oneChannelDbm: LoraRegion.startDbm(p, hopping: false)))
             }
         }
@@ -2846,8 +2886,12 @@ private struct SettingsContent: View {
                                          reportedDbm: reportedTxPowerDbm(cfg),
                                          reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
                                          limitDbm: limit) else { return nil }
+        // #2021: where hopping needs another bandwidth first (Argentina at
+        // 250 kHz), the advice says so.
+        let bw = cfg.loraBwKHz.map(Double.init)
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
-                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping))
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping, bwKHz: bw),
+                                         hopBandwidthKHz: bw.flatMap { LoraRegion.hopBandwidthNeeded(p, bwKHz: $0) })
     }
 
     private func showApplied(_ flag: Binding<Bool>) {

@@ -40,3 +40,9 @@ adds fields freely (additive-only contract). One exception: since
 2026-12 an empty `"af"` (no log file open) is left out, and both apps
 read it absent as `""`; `rocket_direct.jsonl` predates that and still
 carries it.
+
+Newer than these captures: `"gt"` (2026-12), what the receiver tracks
+while it has no fix, packed as satellites + 256 x the strongest signal
+in dB-Hz. It is the frame's last key and rides only where the frame
+has room, so a direct-link frame with no fix may or may not carry it;
+`rocket_direct.jsonl` (no fix, older firmware) has none.

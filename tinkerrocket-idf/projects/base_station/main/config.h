@@ -86,6 +86,12 @@ struct config : board_pins
     // entry is never retired, only evicted, so a rocket renumbered or switched
     // off would hold its slot for the session). Held slots stay held in flight.
     static constexpr uint32_t TX_SLOT_STALE_MS         = 30000;
+    // ...and a rocket that hops keeps it this long: the base station is still
+    // searching for it on its own phase (bs_hop_follow::kLostHoldMs), and a
+    // rocket moved onto that phase would hide it from the search (hop bench
+    // 2026-12-11: a lost hopping rocket's slot went to the other rocket after
+    // 30 s, and the base station heard only that one on the shared phase).
+    static constexpr uint32_t TX_SLOT_HOP_HOLD_MS      = 120000;
     // The tracker follows at most three rockets, one per slot. A fourth is
     // turned away until a followed rocket has been silent this long (and is not
     // in flight); then it takes that rocket's tracker entry. One minute, like

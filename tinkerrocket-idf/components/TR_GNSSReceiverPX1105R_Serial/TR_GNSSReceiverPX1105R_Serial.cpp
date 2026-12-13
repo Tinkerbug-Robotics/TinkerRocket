@@ -40,7 +40,9 @@ static_assert(skytraq::kMaxBody + 7 <= GNSS_SBF_MAX_FRAME,
 
 // 921600 carries the 20 Hz set (~30 kB/s on the open sky, 2026-09-26: an
 // 0xE5 of ~1.4 kB and an 0xDF each epoch) at a third of the line, and it is
-// the PX1105R's fastest (0x05's codes stop there).
+// the PX1105R's fastest (0x05's codes stop there). The standard image's
+// fullest 0xE5 (all 55 signals, SkyTraqBinary.h kMaxBody) makes it
+// ~36 kB/s, two fifths of the line.
 static constexpr uint32_t kTargetBaud = 921600U;
 
 // As the mosaic's: the receiver powers up with the FC (the GNSS rail).
@@ -528,6 +530,8 @@ void TR_GNSSReceiverPX1105RSerial::onFrame(const uint8_t* body, size_t len, size
         if (skytraq::decodeSvChStatus(body, len, channels_))
         {
             have_channels_ = true;
+            track_ms_.store(static_cast<uint32_t>(nowUs() / 1000), std::memory_order_relaxed);
+            track_word_.store(gnssTrackWord(channels_.tracked, channels_.cn0_max), std::memory_order_relaxed);
             last_e7_len_ = std::min(len, sizeof last_e7_);
             std::memcpy(last_e7_, body, last_e7_len_);
         }
@@ -553,6 +557,18 @@ void TR_GNSSReceiverPX1105RSerial::onFrame(const uint8_t* body, size_t len, size
         lc86::gnssClockRecord(snap, static_cast<uint32_t>(end_us), rec);
         if (xQueueSend(clock_q_, &rec, 0) != pdTRUE) clock_dropped_++;
     }
+}
+
+uint16_t TR_GNSSReceiverPX1105RSerial::tracking() const
+{
+    // The report's time first, the clock after it: read the other way round, a
+    // report that came between the two would be newer than "now", and its age
+    // would wrap to 49 days (the poll task runs beside this caller).
+    const uint32_t at_ms = track_ms_.load(std::memory_order_relaxed);
+    const uint32_t word = track_word_.load(std::memory_order_relaxed);
+    const uint32_t age_ms = static_cast<uint32_t>(nowUs() / 1000) - at_ms;
+    return (word == GNSS_TRACK_UNKNOWN || age_ms > kTrackStaleMs) ? GNSS_TRACK_UNKNOWN
+                                                                  : static_cast<uint16_t>(word);
 }
 
 void TR_GNSSReceiverPX1105RSerial::publishFix(const skytraq::RcvState& s, int64_t end_us)

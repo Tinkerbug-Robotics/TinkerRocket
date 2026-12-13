@@ -385,3 +385,261 @@ TEST(TelemetryJsonPacker, V10ReadyFrameWithTheGnssImuReasonFitsWhole)
         EXPECT_TRUE(has(s, ",\"hz\":10.3}")) << s;
     }
 }
+
+// ── A field the frame does not owe ("gt", what the receiver tracks while it
+// has no fix): in when it fits after everything owed, left out unflagged when
+// it does not, so a frame that was whole without it never trims for it.
+
+namespace {
+
+// A V10's frame on the pad as the OC builds it, with all four pyro channels'
+// continuity ("ps"). `fix`: the position, its accuracy and the satellites in
+// it (a PX1105R's record without one: the position 0, no accuracy, none).
+// `gnss_imu`: the gnss-sdr-dev board's IMU dot red with its reason ("gi",
+// "gw"); a V10 flying a PX100 or a u-blox sends neither. `region`: the LoRa
+// region ("lrg"), known from the last session before any fix. `af`: the log
+// file open, none in READY.
+struct V10Frame
+{
+    bool        fix;
+    bool        gnss_imu;
+    bool        region;
+    const char* af;
+};
+
+// V10ReadyFrameWithTheGnssImuReasonFitsWhole's frame, whole by 3 B.
+constexpr V10Frame kTightWithFix = {true, true, false, nullptr};
+// A V10 with a PX100 waiting for its first fix: the frame "gt" is for.
+constexpr V10Frame kPx100NoFix = {false, false, true, nullptr};
+// The same once a log file is open (PRELAUNCH on), named without a date.
+constexpr V10Frame kPx100NoFixLogging = {false, false, true, "/flight_001.bin"};
+
+void packV10(TelemetryJsonPacker& pk, const V10Frame& f)
+{
+    pk.addString("st", "READY");
+    pk.addInt("fs", 16);
+    pk.addInt("ps", 0x0AA);
+    pk.addInt("h", 1091445);
+    pk.addUint("mo", 1);
+    if (f.region) pk.addUint("lrg", 1);
+    pk.addDouble("lat", f.fix ? 34.12345 : 0.0, 5);
+    pk.addDouble("lon", f.fix ? -117.12345 : 0.0, 5);
+    pk.addInt("nsat", f.fix ? 15 : 0);
+    if (f.fix) pk.addInt("hacc", 2);
+    pk.addFloat("palt", 0.3f, 1);
+    pk.addFloat("arate", 0.0f, 1);
+    pk.addFloat("galt", f.fix ? 412.6f : 0.0f, 1);
+    pk.addFloat("ve", -0.0f, 1);
+    pk.addFloat("vn", 0.1f, 1);
+    pk.addFloat("vu", -0.1f, 1);
+    pk.addFloat("malt", 0.0f, 1);
+    pk.addFloat("mspd", 0.0f, 1);
+    pk.addFloat("soc", 79.3f, 1);
+    pk.addFloat("cur", -285.0f, 1);
+    pk.addFloat("vol", 7.90f, 2);
+    pk.endTier1();
+    pk.addFloat("rcmd", 0.0f, 1);
+    pk.addFloat("q0", 0.707f, 3);
+    pk.addFloat("q1", -0.012f, 3);
+    pk.addFloat("q2", 0.004f, 3);
+    pk.addFloat("q3", -0.707f, 3);
+    pk.addFloat("gx", 0.0f, 1);
+    pk.addFloat("gy", 0.0f, 1);
+    pk.addFloat("gz", 0.1f, 1);
+    pk.addFloat("lx", -0.6f, 1);
+    pk.addFloat("ly", -0.4f, 1);
+    pk.addFloat("lz", 9.8f, 1);
+    pk.addFloat("ccur", 0.0f, 2);
+    pk.addFloat("scur", 0.0f, 2);
+    pk.addFloat("scap", 2.50f, 2);
+    pk.addUint("hu", 2);
+    if (f.gnss_imu)
+    {
+        pk.addUint("gi", 3);
+        pk.addUint("gw", 12);
+    }
+    pk.addUint("mst", 1);
+    pk.addString("mfw", "8b2e11f5+20261122-1217");
+    pk.addFloat("rxk", 0.0f, 1);
+    pk.addFloat("wrk", 0.0f, 1);
+    pk.addUint("frx", 0);
+    pk.addUint("fdr", 0);
+    pk.addFloat("hx", -0.5f, 1);
+    pk.addFloat("hy", -1.9f, 1);
+    pk.addFloat("hz", 10.3f, 1);
+    if (f.af) pk.addString("af", f.af);
+}
+
+// As wide as "gt" prints: 254 satellites, the strongest at 254 dB-Hz.
+constexpr uint32_t kWidestGt = 254u | (254u << 8);
+
+}  // namespace
+
+TEST(TelemetryJsonPacker, AnExtraGoesInWhereThereIsRoom)
+{
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), 509);
+    pk.addString("st", "READY");
+    pk.addInt("nsat", 0);
+    EXPECT_TRUE(pk.addUintIfRoom("gt", 10759));
+    pk.finish();
+    EXPECT_STREQ(buf, "{\"st\":\"READY\",\"nsat\":0,\"gt\":10759}");
+    EXPECT_FALSE(pk.dropped());
+}
+
+// One byte short it is left out and the frame says nothing: no "tr":1.
+TEST(TelemetryJsonPacker, AnExtraWithNoRoomIsLeftOutUnflagged)
+{
+    const int first = (int)std::strlen("{\"st\":\"READY\"");
+    const int field = (int)std::strlen(",\"gt\":10759");
+    // the smallest window the field fits: its bytes, and the reserve less the NUL's place
+    const int smallest = first + field + (int)TelemetryJsonPacker::kReserve - 1;
+    for (int spare : {-1, 0, 1})
+    {
+        char buf[640];
+        const size_t window = (size_t)(smallest + spare);
+        TelemetryJsonPacker pk(buf, sizeof(buf), window);
+        pk.addString("st", "READY");
+        const bool in = pk.addUintIfRoom("gt", 10759);
+        const size_t n = pk.finish();
+        const std::string s(buf);
+        EXPECT_EQ(in, spare >= 0) << spare;
+        EXPECT_EQ(has(s, "\"gt\":10759}"), spare >= 0) << s;
+        EXPECT_FALSE(pk.dropped()) << spare;
+        EXPECT_FALSE(has(s, "\"tr\"")) << s;
+        EXPECT_LE(n, window);
+        EXPECT_EQ(s.back(), '}');
+    }
+    // an owed field one byte short is flagged, as it always was: the difference is the extra's alone
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), (size_t)(smallest - 1));
+    pk.addString("st", "READY");
+    pk.addUint("gt", 10759);
+    pk.finish();
+    EXPECT_TRUE(pk.dropped());
+    EXPECT_TRUE(has(std::string(buf), "\"tr\":1}"));
+}
+
+// A frame that already left an owed field out carries no extra: its room is
+// the owed fields'.
+TEST(TelemetryJsonPacker, AnExtraNeverRidesATrimmedFrame)
+{
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), 40);
+    pk.addString("st", "READY");
+    pk.endTier1();
+    pk.addString("mfw", "8b2e11f5+20261122-1217");   // does not fit: the frame is trimmed
+    ASSERT_TRUE(pk.dropped());
+    EXPECT_FALSE(pk.addUintIfRoom("gt", 7));          // would fit, and stays out
+    pk.finish();
+    const std::string s(buf);
+    EXPECT_FALSE(has(s, "\"gt\""));
+    EXPECT_TRUE(has(s, "\"tr\":1}"));
+}
+
+// And nothing past the Tier 1 floor, as any field.
+TEST(TelemetryJsonPacker, AnExtraStaysBelowTheTier1Floor)
+{
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), 30);
+    pk.addString("st", "READY");
+    pk.addDouble("lat", 34.12345, 5);     // does not fit: Tier 1 incomplete
+    pk.endTier1();
+    EXPECT_FALSE(pk.addUintIfRoom("gt", 7));
+    pk.finish();
+    EXPECT_FALSE(has(std::string(buf), "\"gt\""));
+}
+
+// Every window, every frame above: offering "gt" last never changes whether
+// the frame is whole, never moves it past the window, and where "gt" is in,
+// the frame is the one without it, byte for byte, with "gt" before its brace.
+TEST(TelemetryJsonPacker, AnExtraNeverCostsAnOwedField)
+{
+    for (const V10Frame& f : {kTightWithFix, kPx100NoFix, kPx100NoFixLogging})
+        for (size_t window = 20; window <= 560; window++)
+        {
+            char a[640], b[640];
+            TelemetryJsonPacker without(a, sizeof(a), window);
+            packV10(without, f);
+            const bool dropped = without.dropped();
+            without.finish();
+
+            TelemetryJsonPacker with(b, sizeof(b), window);
+            packV10(with, f);
+            const bool in = with.addUintIfRoom("gt", kWidestGt);
+            const size_t n = with.finish();
+            const std::string sa(a), sb(b);
+            ASSERT_EQ(with.dropped(), dropped) << window;
+            ASSERT_LE(n, window) << window;
+            ASSERT_EQ(has(sb, "\"tr\":1}"), dropped) << window;
+            if (in)
+            {
+                ASSERT_FALSE(dropped) << window;
+                ASSERT_EQ(sb, sa.substr(0, sa.size() - 1) + ",\"gt\":65278}") << window;
+            }
+            else
+            {
+                ASSERT_EQ(sb, sa) << window;
+            }
+        }
+}
+
+// The tight frame at MTU 512: a V10's READY frame with a fix is whole by 3 B.
+// The out computer sends no "gt" with a fix; were one offered, the frame
+// stays whole and does not carry it.
+TEST(TelemetryJsonPacker, AnExtraDoesNotTrimTheTightV10ReadyFrame)
+{
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
+    packV10(pk, kTightWithFix);
+    ASSERT_FALSE(pk.dropped());
+    const bool in = pk.addUintIfRoom("gt", kWidestGt);
+    pk.finish();
+    const std::string s(buf);
+    EXPECT_FALSE(in);
+    EXPECT_FALSE(pk.dropped());
+    EXPECT_FALSE(has(s, "\"tr\""));
+    EXPECT_FALSE(has(s, "\"gt\""));
+    EXPECT_TRUE(has(s, ",\"hz\":10.3}")) << s;
+    EXPECT_LE(s.size(), 509u);
+}
+
+// The case "gt" is for: a V10 with a PX100 in READY, waiting for its first
+// fix. The frame carries "gt" at its widest, whole, with 14 B left for sign
+// and digit noise.
+TEST(TelemetryJsonPacker, V10ReadyFrameWithNoFixCarriesWhatTheReceiverTracks)
+{
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
+    packV10(pk, kPx100NoFix);
+    ASSERT_FALSE(pk.dropped());
+    EXPECT_TRUE(pk.addUintIfRoom("gt", kWidestGt));
+    const size_t n = pk.finish();
+    const std::string s(buf);
+    EXPECT_FALSE(pk.dropped());
+    EXPECT_FALSE(has(s, "\"tr\""));
+    EXPECT_TRUE(has(s, "\"lrg\":1,\"lat\":0.00000,\"lon\":0.00000,\"nsat\":0,\"palt\"")) << s;
+    EXPECT_TRUE(has(s, ",\"hz\":10.3,\"gt\":65278}")) << s;
+    // the widest frame the window takes whole is 501 B (509 less the 8 B "tr":1 would need)
+    EXPECT_EQ(n, 487u) << s;
+}
+
+// Where it does not show: a V10 with a log file open (PRELAUNCH on). The file
+// name leaves the frame 2 B of the 501 a whole one may have, so "gt" stays out
+// and the frame is what it was, with no "tr":1: the apps show the satellites
+// in the fix alone, as before.
+TEST(TelemetryJsonPacker, AV10FrameWithALogOpenHasNoRoomForIt)
+{
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
+    packV10(pk, kPx100NoFixLogging);
+    ASSERT_FALSE(pk.dropped());
+    EXPECT_FALSE(pk.addUintIfRoom("gt", 10759));
+    const size_t n = pk.finish();
+    const std::string s(buf);
+    EXPECT_FALSE(pk.dropped());
+    EXPECT_FALSE(has(s, "\"tr\""));
+    EXPECT_FALSE(has(s, "\"gt\""));
+    EXPECT_TRUE(has(s, ",\"hz\":10.3,\"af\":\"/flight_001.bin\"}")) << s;
+    EXPECT_EQ(n, 499u) << s;
+}

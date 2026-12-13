@@ -1414,6 +1414,32 @@ _P(
         "here'.",
 )
 _P(
+    "FcStatus.gnss_tracked", "Satellites tracked",
+    kind=KIND_COUNTER,
+    note=
+        "FcStatusData v5: the satellites the receiver tracks with a signal, with or without a fix, "
+        "each counted once however many of its bands are tracked. GNSS.num_sats is the satellites "
+        "in the fix, 0 until the first one; this says what the receiver hears before that. From "
+        "the PX1105R and PX100's own channel list (once a second), or summed from a u-blox's "
+        "per-satellite table (GNSSSat). The apps show it while there is no fix (\"gt\").",
+    caution=
+        "None on logs from before v5, with a receiver whose driver gives no count (the mosaic-G5, "
+        "the gnss-sdr-dev board), and once the source is over 3 s old. Tracked is not usable: a "
+        "satellite counts from its first signal, before its ephemeris is in. A u-blox's table "
+        "carries 32 entries at most, those with a signal first.",
+)
+_P(
+    "FcStatus.gnss_cn0_max", "Strongest satellite signal",
+    unit="dB-Hz",
+    note=
+        "FcStatusData v5: the C/N0 of the strongest signal among the satellites in "
+        "FcStatus.gnss_tracked, in whole dB-Hz; 0 with none tracked.",
+    caution=
+        "None wherever gnss_tracked is None. One number, the best of all bands and "
+        "constellations: it says the antenna and its path work, not that enough satellites are "
+        "strong. Receivers do not report C/N0 on one scale, so compare like with like.",
+)
+_P(
     "FcStatus.mount", "AUTO mounting confirmed on the pad",
     kind=KIND_ENUM,
     note=

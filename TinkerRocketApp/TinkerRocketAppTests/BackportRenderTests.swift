@@ -169,4 +169,32 @@ final class BackportRenderTests: XCTestCase {
         XCTAssertGreaterThan(lineHeight, 1.5 * oneLine, "the line wraps at this width")
         XCTAssertEqual(withLine.height - withoutLine.height, lineHeight + 12, accuracy: 1.0)
     }
+
+    /// Before the first fix, where the rocket says what its receiver tracks
+    /// ("gt"), the GPS row draws it in one line under the count. The same row
+    /// without the key has no line, so the line is what makes the card taller,
+    /// by the sentence's own height plus the row's 6 pt spacing.
+    func testGpsRow_trackedSatellitesLine_rendersUnderTheCount() throws {
+        let tracking = try JSONDecoder().decode(
+            TelemetryData.self, from: Data(#"{"lat":0.0,"lon":0.0,"nsat":0,"gt":10759}"#.utf8))
+        let line = try XCTUnwrap(tracking.gnssTrackingLine)
+        XCTAssertEqual(line, "0 in the fix, 7 tracked, strongest 42 dB-Hz")
+        let withLine = try render(GPSView(telemetry: tracking, compact: true, receiver: "PX100"),
+                                  name: "gps_row_tracked_satellites")
+
+        let plain = try JSONDecoder().decode(
+            TelemetryData.self, from: Data(#"{"lat":0.0,"lon":0.0,"nsat":0}"#.utf8))
+        XCTAssertNil(plain.gnssTrackingLine)
+        let withoutLine = try render(GPSView(telemetry: plain, compact: true, receiver: "PX100"),
+                                     name: "gps_row_no_tracking_word")
+        XCTAssertGreaterThan(withLine.height, withoutLine.height)
+        XCTAssertEqual(withLine.height - withoutLine.height, try captionHeight(line) + 6, accuracy: 1.0)
+        XCTAssertEqual(withLine.width, withoutLine.width, accuracy: 0.5)
+
+        // With a fix the firmware sends no word, and the row is the one it was.
+        let fix = try JSONDecoder().decode(
+            TelemetryData.self, from: Data(#"{"lat":34.1,"lon":-117.1,"nsat":14}"#.utf8))
+        let fixRow = try render(GPSView(telemetry: fix, compact: true, receiver: "PX100"), name: "gps_row_fix")
+        XCTAssertEqual(fixRow.height, withoutLine.height, accuracy: 1.0)
+    }
 }

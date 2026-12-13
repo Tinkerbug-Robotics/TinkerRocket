@@ -572,3 +572,131 @@ TEST(BsUplinkGapGate, LoopTimeStampsGetExtraLeadMargin) {
     EXPECT_FALSE(gapClear(40450, a, kFast, &r, 1, kChan));
     EXPECT_TRUE(gapClear(40430, a, kFast, &r, 1, kChan));
 }
+
+// ---------------------------------------------------------------------------
+// #2005: three hopping rockets, slotted. Between two FAST frames the hole
+// (~45 ms of air after margins and the two retunes) never fits a channel-set
+// push; the fallback used to clear only the target and transmit over a
+// neighbour's frame. Now a hopping rocket's heard frame ends at its own length
+// (no beacon follows it while hopping), so a SLOW frame (one in six) leaves a
+// hole that does fit, and the fallback waits for every rocket to be clear.
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr uint32_t kSlow   = 61;    // SF8/BW250, the v7 SLOW frame
+constexpr uint32_t kRetune = 5;     // bs_hop_follow::kRetuneMs
+
+struct HopAir
+{
+    uint32_t base = 200000;
+    uint32_t offsets[3] = {0, 167, 333};
+    uint32_t seq0[3]    = {0, 2, 4};   // SLOW frames spread over the six
+    int      n = 3;
+
+    static bool slow(uint32_t seq) { return seq % 6 == 5; }
+    uint32_t len(int i, uint32_t k) const { return slow(seq0[i] + k) ? kSlow : kFast; }
+
+    RocketPhase heard(int i, uint32_t now, bool own_length) const
+    {
+        RocketPhase r;
+        const uint32_t first = base + offsets[i];
+        if (now < first + kFast) return r;
+        uint32_t k = (now - first) / 500;
+        if (now < first + k * 500 + len(i, k)) {
+            if (k == 0) return r;
+            k--;                                   // this one is still on air
+        }
+        r.valid    = true;
+        r.start_ms = first + k * 500;
+        r.heard_ms = r.start_ms + len(i, k);
+        r.chan_key = kChan;
+        if (own_length) r.heard_air_ms = (uint16_t)len(i, k);
+        return r;
+    }
+    bool hits(uint32_t t, uint32_t air) const
+    {
+        for (int i = 0; i < n; i++) {
+            for (uint32_t k = 0; k < 200; k++) {
+                const int64_t s = (int64_t)base + offsets[i] + (int64_t)k * 500;
+                if ((int64_t)t < s + len(i, k) && (int64_t)t + air > s) return true;
+            }
+        }
+        return false;
+    }
+};
+
+struct HopTrain { int sent = 0; int hits = 0; uint32_t duration_ms = 0; };
+
+// A command to rocket 0 (hopping) through the base station's order of checks,
+// as serviceUplink runs them for a hop plan.
+HopTrain runHopTrain(const HopAir& air, uint32_t len, int retries, uint32_t t0, bool own_length)
+{
+    HopTrain res;
+    GapBudget b;
+    RocketPhase ph[3];
+    const uint32_t a = pkt(len) + 2 * kRetune;
+    uint32_t last_tx = 0, defer_start = 0;
+    int left = retries;
+    for (uint32_t now = t0; left > 0 && now < t0 + 60000; now++) {
+        if (last_tx != 0 && (now - last_tx) < 100) continue;
+        for (int i = 0; i < air.n; i++) ph[i] = air.heard(i, now, own_length);
+        if (defer_start == 0) defer_start = now;
+        const bool gap = gapClear(now, a, kFast, ph, air.n, kChan);
+        const bool target = clearOfRocket(now, a, kFast, ph[0]);
+        const bool focused = hopFallbackAllows(target, gap, now - defer_start, 1500);
+        GateMode m;
+        if (!gateDecide(b, now, true, gap, focused, m)) continue;
+        if (air.hits(now, a)) res.hits++;
+        res.sent++;
+        left--;
+        last_tx = now;
+        defer_start = 0;
+        res.duration_ms = now - t0 + a;
+    }
+    return res;
+}
+
+}  // namespace
+
+TEST(BsUplinkGapGate, HopFallbackNeedsTheOthersClearUntilTheBackstop) {
+    EXPECT_FALSE(hopFallbackAllows(/*target*/false, /*gap*/true, 0, 1500));
+    EXPECT_FALSE(hopFallbackAllows(true, /*gap*/false, 1499, 1500));
+    EXPECT_TRUE (hopFallbackAllows(true, true, 0, 1500));
+    EXPECT_TRUE (hopFallbackAllows(true, false, 1500, 1500));   // liveness
+}
+
+TEST(BsUplinkGapGate, AHoppingRocketsSlowFrameEndsAtItsOwnLength) {
+    RocketPhase r;
+    r.valid = true;
+    r.start_ms = 50000;
+    r.heard_ms = 50000 + kSlow;
+    r.chan_key = kChan;
+    const uint32_t a = pkt(22) + 2 * kRetune;
+    EXPECT_FALSE(clearOfRocket(50000 + kSlow, a, kFast, r));    // FAST assumed
+    r.heard_air_ms = kSlow;
+    EXPECT_TRUE(clearOfRocket(50000 + kSlow, a, kFast, r));
+}
+
+TEST(BsUplinkGapGate, ThreeHoppingRocketsChannelSetPushHitsNoFrame) {
+    HopAir air;
+    for (uint32_t len : {22u, 33u}) {                  // cmd 15 at BW250; the 33 B worst case
+        for (uint32_t phase = 0; phase < 500; phase += 37) {
+            const HopTrain r = runHopTrain(air, len, 8, air.base + 3000 + phase, true);
+            EXPECT_EQ(r.sent, 8) << "len=" << len;
+            EXPECT_EQ(r.hits, 0) << "len=" << len << " phase=" << phase;
+            // Each retry waits for a SLOW frame's hole: one comes round about
+            // every second with three rockets, inside the 1.5 s backstop.
+            EXPECT_LT(r.duration_ms, 8u * 1500u) << "len=" << len << " phase=" << phase;
+        }
+    }
+}
+
+TEST(BsUplinkGapGate, ThreeHoppingRocketsShortCommandsStillGoBetweenFastFrames) {
+    HopAir air;
+    for (uint32_t phase = 0; phase < 500; phase += 37) {
+        const HopTrain r = runHopTrain(air, 6, 8, air.base + 3000 + phase, true);   // heartbeat
+        EXPECT_EQ(r.sent, 8);
+        EXPECT_EQ(r.hits, 0) << "phase=" << phase;
+        EXPECT_LT(r.duration_ms, 3000u) << "phase=" << phase;
+    }
+}

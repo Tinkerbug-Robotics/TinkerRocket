@@ -47,6 +47,9 @@ public:
                              uint8_t cr, int8_t tx_power,
                              bool wait_for_tx = true) = 0;
     virtual bool hopToFrequencyMHz(float freq_mhz) = 0;
+    // A frame on its way in: a valid header and no RxDone yet (#2001). A
+    // backend that cannot tell says false, and callers retune as before.
+    virtual bool rxFrameInProgress() { return false; }
 
     virtual float currentFrequencyMHz() const = 0;
     // Listen before talk for the LoRa region (0 = off).  A backend that cannot

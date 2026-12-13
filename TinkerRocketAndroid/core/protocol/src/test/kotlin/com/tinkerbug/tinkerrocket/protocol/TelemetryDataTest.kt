@@ -193,6 +193,18 @@ class TelemetryDataTest {
         assertNull(decodeOk("""{"st":"PRELAUNCH","nidd":2,"nidh":"bogus"}""").netidHeard)
     }
 
+    @Test
+    fun `bscn carries the seconds left in the base station's noise scan`() {
+        // 2026-12-11: the boot scan (or a requested one) sends the seconds
+        // left; absent when no scan runs. iOS: testJSONDecode_BaseScanSecondsLeft.
+        assertEquals(8, decodeOk("""{"st":"READY","bscn":8}""").bsScanS)
+        assertNull(decodeOk("""{"st":"READY"}""").bsScanS)
+        assertEquals(3, decodeOk("""{"st":"READY","bscn":"3"}""").bsScanS)
+        val bogus = decodeOk("""{"st":"READY","bscn":"bogus"}""")
+        assertNull(bogus.bsScanS)
+        assertEquals("READY", bogus.state)
+    }
+
     // ── Missing keys → defaults ───────────────────────────────────────────
 
     @Test
@@ -1379,6 +1391,101 @@ class TelemetryDataTest {
         // no equivalent, and a consumer reading that as 0 m would treat the
         // least trustworthy fixes as the most trustworthy ones.
         assertNull(assertNotNull(TelemetryData.decode("""{"nsat":19}""")).gnssHAccM)
+    }
+
+    // ---- What the receiver tracks before its first fix ("gt") ----
+
+    /**
+     * "nsat" is the satellites IN THE FIX: 0 until the first one. "gt" is what
+     * the receiver tracks meanwhile, packed: the satellites in the low byte,
+     * the strongest signal (dB-Hz) in the high byte. The frame is the
+     * 2026-12-12 one: a PX100 on a new antenna, seven satellites tracked, the
+     * strongest at 42 dB-Hz, none in a fix, and "0 sats" on the dashboard.
+     * iOS twin: testTrackedSatellitesDecodeFromThePackedWord.
+     */
+    @Test
+    fun trackedSatellites_decodeFromThePackedWord() {
+        val t = decodeOk("""{"nsat":0,"gt":10759}""")
+        assertEquals(10759, t.gnssTrack)
+        assertEquals(TelemetryData.GnssTracking(sats = 7, strongestDbHz = 42), t.gnssTracking)
+        assertEquals("0 in the fix, 7 tracked, strongest 42 dB-Hz", t.gnssTrackingLine)
+        assertEquals("0 in the fix, 7 tracked, strongest 42 dB-Hz", t.satsNoFixText)
+        assertEquals(0, t.numSats, "the count of satellites in the fix is still the fix's")
+    }
+
+    /**
+     * Without "gt" (a fix, older firmware, a base-station link, a receiver
+     * whose driver gives no count) nothing changes: the count alone.
+     */
+    @Test
+    fun trackedSatellites_withoutTheKeyTheCountShowsAlone() {
+        val noFix = decodeOk("""{"nsat":0}""")
+        assertNull(noFix.gnssTrack)
+        assertNull(noFix.gnssTracking)
+        assertNull(noFix.gnssTrackingLine)
+        assertEquals("0 sats", noFix.satsNoFixText)
+        val fix = decodeOk("""{"nsat":14,"lat":34.1,"lon":-117.1}""")
+        assertNull(fix.gnssTrackingLine)
+        assertEquals("14 sats", fix.satsNoFixText)
+        assertNull(TelemetryData().gnssTrackingLine)
+    }
+
+    /**
+     * A receiver that hears nothing says so: a count of 0 is an answer, and
+     * there is no strongest signal to name.
+     */
+    @Test
+    fun trackedSatellites_trackingNothingIsACountNotAnAbsence() {
+        val t = decodeOk("""{"nsat":0,"gt":0}""")
+        assertEquals(TelemetryData.GnssTracking(sats = 0, strongestDbHz = 0), t.gnssTracking)
+        assertEquals("0 in the fix, 0 tracked", t.gnssTrackingLine)
+        assertEquals("0 in the fix, 0 tracked", t.satsNoFixText)
+    }
+
+    /** The count beside it is the frame's own "nsat"; the words do not change with the numbers. */
+    @Test
+    fun trackedSatellites_theLineCarriesTheFramesOwnCount() {
+        assertEquals(
+            "3 in the fix, 9 tracked, strongest 40 dB-Hz",
+            decodeOk("""{"nsat":3,"gt":10249}""").gnssTrackingLine,
+        )
+        assertEquals(
+            "0 in the fix, 1 tracked, strongest 30 dB-Hz",
+            decodeOk("""{"nsat":0,"gt":7681}""").gnssTrackingLine,
+        )
+        // both bytes at their limits (254 satellites, 255 dB-Hz)
+        assertEquals(
+            "0 in the fix, 254 tracked, strongest 255 dB-Hz",
+            decodeOk("""{"nsat":0,"gt":65534}""").gnssTrackingLine,
+        )
+    }
+
+    /**
+     * A low byte of 255 is the firmware's "no count", which it never sends; a
+     * value outside 16 bits is not the word. Both read as absent, and the
+     * frame still decodes.
+     */
+    @Test
+    fun trackedSatellites_aWordThatIsNotACountReadsAsAbsent() {
+        for (gt in listOf("65535", "10495", "255", "-1", "65536", "1000000", "\"x\"", "null")) {
+            val t = decodeOk("""{"nsat":5,"gt":$gt}""")
+            assertNull(t.gnssTracking, "gt $gt")
+            assertNull(t.gnssTrackingLine, "gt $gt")
+            assertEquals("5 sats", t.satsNoFixText, "gt $gt")
+            assertEquals(5, t.numSats, "gt $gt: the rest of the frame is kept")
+        }
+    }
+
+    /**
+     * One field sent as a float or a string must not cost the frame (#293):
+     * "gt" reads through the same tolerant path as every integer key.
+     */
+    @Test
+    fun trackedSatellites_theWordToleratesAFloatOrAString() {
+        for (gt in listOf("10759", "10759.0", "\"10759\"")) {
+            val t = decodeOk("""{"nsat":0,"gt":$gt}""")
+            assertEquals(TelemetryData.GnssTracking(sats = 7, strongestDbHz = 42), t.gnssTracking, "gt $gt")
+        }
     }
 
     /**

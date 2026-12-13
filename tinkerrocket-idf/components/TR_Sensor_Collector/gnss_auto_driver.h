@@ -91,6 +91,10 @@ public:
     // #1800: the frames the driver pollRawFrame takes from lost, since boot
     // (0 with a u-blox or none)
     uint32_t rawFramesDropped() const;
+    // What the receiver tracks, fix or no fix (gnssTrackWord): the PX1105R's
+    // from its channel list; GNSS_TRACK_UNKNOWN with the others (the u-blox's
+    // comes from its NAV-SAT table, in the flight computer).
+    uint16_t tracking() const;
     // The receiver's clock line: the mosaic's from its 1PPS, the
     // gnss-sdr-dev board's from its epochs (every auto image: the flight
     // image stamps its phase frames by it, a bench image its script's).

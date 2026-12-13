@@ -1658,6 +1658,17 @@ uint32_t SensorCollector::getGNSSFramesDropped() const
 #endif
 }
 
+uint16_t SensorCollector::getGNSSTracking() const
+{
+#if (defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || (defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R)
+    // the PX1105R's own image, and the auto images once it is found; two
+    // atomics the GNSS poll task writes
+    return gnss_receiver.tracking();
+#else
+    return GNSS_TRACK_UNKNOWN;
+#endif
+}
+
 void SensorCollector::setGNSSPpsPin(int8_t pin)
 {
     // the mosaic's 1PPS (its own image, or the auto images once it is found),

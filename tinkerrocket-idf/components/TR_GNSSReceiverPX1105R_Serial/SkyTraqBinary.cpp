@@ -261,10 +261,27 @@ uint32_t lockTimeMinMs(uint8_t lock_ind)
     return 50U << lock_ind;
 }
 
-double dopplerHz(float sent)
+bool dopplersTruncated(const RawE5& e5)
+{
+    int whole = 0, fractional = 0;
+    for (int i = 0; i < e5.n; ++i)
+    {
+        const RawCell& c = e5.cell[i];
+        const double d = static_cast<double>(c.doppler_hz);
+        if (!(c.ind & kIndDoppler) || !std::isfinite(d) || d == 0.0)
+            continue;
+        if (d == std::floor(d))
+            ++whole;
+        else
+            ++fractional;
+    }
+    return whole > fractional;
+}
+
+double dopplerHz(float sent, bool truncated)
 {
     const double d = static_cast<double>(sent);
-    if (d == 0.0 || d != std::floor(d))
+    if (!truncated || d == 0.0 || d != std::floor(d))
         return d;
     return d + (d > 0.0 ? 0.5 : -0.5);
 }
@@ -307,6 +324,7 @@ bool decodeSvChStatus(const uint8_t* b, size_t len, ChannelSummary& out)
     out.channels = static_cast<uint8_t>(n);
     out.used = 0;
     out.tracked = 0;
+    out.cn0_max = 0;
     // one count a satellite: a satellite's L1 and L5 channels are two records
     uint8_t seen_used[8][8] = {};      // [gnss][svid / 8] bit svid % 8 (svid < 64)
     uint8_t seen_tracked[8][8] = {};
@@ -323,7 +341,10 @@ bool decodeSvChStatus(const uint8_t* b, size_t len, ChannelSummary& out)
             seen_used[g][sv >> 3] |= bit;
             out.used++;
         }
-        if (static_cast<int8_t>(r[5]) > 0 && !(seen_tracked[g][sv >> 3] & bit))
+        const int8_t cn0 = static_cast<int8_t>(r[5]);
+        if (cn0 > 0 && static_cast<uint8_t>(cn0) > out.cn0_max)
+            out.cn0_max = static_cast<uint8_t>(cn0);   // whichever of the satellite's signals
+        if (cn0 > 0 && !(seen_tracked[g][sv >> 3] & bit))
         {
             seen_tracked[g][sv >> 3] |= bit;
             out.tracked++;

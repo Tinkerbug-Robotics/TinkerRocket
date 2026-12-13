@@ -3089,6 +3089,39 @@ TEST(TRFlightLogDeferredScan, EveryPageTheScanReadsIsReadUnderTheLock) {
     expectLiveFlight(fl, fl.index().at(0).filename, 3 * NAND_PAGES_PER_BLK, 0x0F);
 }
 
+// #2010: the OC's loop reads the room for every LoRa frame and must never wait
+// for the lock the flush task holds through an erase. tryFlightRoom says no
+// while another thread holds it, and gives flightRoom()'s answer when it is
+// free.
+TEST(TRFlightLogDeferredScan, TryFlightRoomNeverWaitsForTheLock) {
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    makeLiveScanOrphan(nand, store, 3 * NAND_PAGES_PER_BLK, 0x0F);
+    TR_FlightLog fl;
+    ASSERT_EQ(fl.begin(nand, liveScanCfg(), &store), Status::Ok);
+    uint32_t tried = 0, got = 0;
+    nand.after_read = [&](uint32_t block, uint32_t) {
+        if (block >= liveScanCfg().flight_region_end || tried >= 3) return;
+        ASSERT_TRUE(fl.lockHeldByThisThreadForTest());
+        ++tried;
+        std::thread other([&] {
+            TR_FlightLog::FlightRoom r;
+            if (fl.tryFlightRoom(r)) ++got;
+        });
+        other.join();
+    };
+    ASSERT_EQ(fl.runDeferredRecovery(), Status::Ok);
+    nand.after_read = nullptr;
+    EXPECT_EQ(tried, 3u);
+    EXPECT_EQ(got, 0u);
+    TR_FlightLog::FlightRoom r;
+    ASSERT_TRUE(fl.tryFlightRoom(r));
+    const TR_FlightLog::FlightRoom w = fl.flightRoom();
+    EXPECT_EQ(r.room_blocks, w.room_blocks);
+    EXPECT_EQ(r.region_free_blocks, w.region_free_blocks);
+    EXPECT_EQ(r.evictions, w.evictions);
+}
+
 TEST(TRFlightLogDeferredScan, FlightsLoggedAndDownloadedBesideTheScanComeOutWhole) {
     // The OC's real layout: the scan on its own task while the flush task logs
     // and the app downloads. Each scan read takes a little while (under the

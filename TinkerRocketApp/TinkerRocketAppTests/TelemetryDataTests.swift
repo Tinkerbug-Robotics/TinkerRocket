@@ -126,6 +126,20 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(bogus.state, "PRELAUNCH", "an off-type nidh must not fail the frame")
     }
 
+    /// 2026-12-11: the base station's noise scan (its boot scan, or one asked
+    /// for) sends the seconds left ("bscn"); absent when no scan runs.
+    func testJSONDecode_BaseScanSecondsLeft() throws {
+        func decode(_ s: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: s.data(using: .utf8)!)
+        }
+        XCTAssertEqual(try decode(#"{"st":"READY","bscn":8}"#).bs_scan_s, 8)
+        XCTAssertNil(try decode(#"{"st":"READY"}"#).bs_scan_s, "no scan, no key")
+        XCTAssertEqual(try decode(#"{"st":"READY","bscn":"3"}"#).bs_scan_s, 3)
+        let bogus = try decode(#"{"st":"READY","bscn":"bogus"}"#)
+        XCTAssertNil(bogus.bs_scan_s)
+        XCTAssertEqual(bogus.state, "READY", "an off-type bscn must not fail the frame")
+    }
+
     func testJSONDecode_MissingOptionals_NoCrash() throws {
         let json = "{}".data(using: .utf8)!
         // Should not crash - optionals just nil, non-optionals fall back to
@@ -819,6 +833,86 @@ final class TelemetryDataTests: XCTestCase {
         // least trustworthy fixes as the most trustworthy ones.
         let absent = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"nsat":19}"#.utf8))
         XCTAssertNil(absent.gnss_h_acc_m)
+    }
+
+    // MARK: - What the receiver tracks before its first fix ("gt")
+
+    private func decodeTracking(_ json: String) throws -> TelemetryData {
+        try JSONDecoder().decode(TelemetryData.self, from: Data(json.utf8))
+    }
+
+    /// "nsat" is the satellites IN THE FIX: 0 until the first one. "gt" is
+    /// what the receiver tracks meanwhile, packed: the satellites in the low
+    /// byte, the strongest signal (dB-Hz) in the high byte. The frame is the
+    /// 2026-12-12 one: a PX100 on a new antenna, seven satellites tracked, the
+    /// strongest at 42 dB-Hz, none in a fix, and "0 sats" on the dashboard.
+    func testTrackedSatellitesDecodeFromThePackedWord() throws {
+        let t = try decodeTracking(#"{"nsat":0,"gt":10759}"#)
+        XCTAssertEqual(t.gnss_track, 10759)
+        XCTAssertEqual(t.gnssTracking?.sats, 7)
+        XCTAssertEqual(t.gnssTracking?.strongestDbHz, 42)
+        XCTAssertEqual(t.gnssTrackingLine, "0 in the fix, 7 tracked, strongest 42 dB-Hz")
+        XCTAssertEqual(t.satsNoFixText, "0 in the fix, 7 tracked, strongest 42 dB-Hz")
+        XCTAssertEqual(t.num_sats, 0, "the count of satellites in the fix is still the fix's")
+    }
+
+    /// Without "gt" (a fix, older firmware, a base-station link, a receiver
+    /// whose driver gives no count) nothing changes: the count alone.
+    func testWithoutTheKeyTheCountShowsAlone() throws {
+        let noFix = try decodeTracking(#"{"nsat":0}"#)
+        XCTAssertNil(noFix.gnss_track)
+        XCTAssertNil(noFix.gnssTracking)
+        XCTAssertNil(noFix.gnssTrackingLine)
+        XCTAssertEqual(noFix.satsNoFixText, "0 sats")
+        let fix = try decodeTracking(#"{"nsat":14,"lat":34.1,"lon":-117.1}"#)
+        XCTAssertNil(fix.gnssTrackingLine)
+        XCTAssertEqual(fix.satsNoFixText, "14 sats")
+        XCTAssertNil(TelemetryData().gnssTrackingLine)
+    }
+
+    /// A receiver that hears nothing says so: a count of 0 is an answer, and
+    /// there is no strongest signal to name.
+    func testTrackingNothingIsACountNotAnAbsence() throws {
+        let t = try decodeTracking(#"{"nsat":0,"gt":0}"#)
+        XCTAssertEqual(t.gnssTracking?.sats, 0)
+        XCTAssertEqual(t.gnssTrackingLine, "0 in the fix, 0 tracked")
+        XCTAssertEqual(t.satsNoFixText, "0 in the fix, 0 tracked")
+    }
+
+    /// The count beside it is the frame's own "nsat": a receiver with a few
+    /// satellites in a solution that is not yet a fix shows both.
+    func testTheLineCarriesTheFramesOwnCount() throws {
+        let t = try decodeTracking(#"{"nsat":3,"gt":10249}"#)   // 9 tracked, strongest 40
+        XCTAssertEqual(t.gnssTrackingLine, "3 in the fix, 9 tracked, strongest 40 dB-Hz")
+        // one satellite: the words do not change with the count
+        XCTAssertEqual(try decodeTracking(#"{"nsat":0,"gt":7681}"#).gnssTrackingLine,
+                       "0 in the fix, 1 tracked, strongest 30 dB-Hz")
+        // both bytes at their limits (254 satellites, 255 dB-Hz)
+        XCTAssertEqual(try decodeTracking(#"{"nsat":0,"gt":65534}"#).gnssTrackingLine,
+                       "0 in the fix, 254 tracked, strongest 255 dB-Hz")
+    }
+
+    /// A low byte of 255 is the firmware's "no count", which it never sends;
+    /// a value outside 16 bits is not the word. Both read as absent, and the
+    /// frame still decodes.
+    func testAWordThatIsNotACountReadsAsAbsent() throws {
+        for gt in ["65535", "10495", "255", "-1", "65536", "1000000", "\"x\"", "null"] {
+            let t = try decodeTracking("{\"nsat\":5,\"gt\":\(gt)}")
+            XCTAssertNil(t.gnssTracking, "gt \(gt)")
+            XCTAssertNil(t.gnssTrackingLine, "gt \(gt)")
+            XCTAssertEqual(t.satsNoFixText, "5 sats", "gt \(gt)")
+            XCTAssertEqual(t.num_sats, 5, "gt \(gt): the rest of the frame is kept")
+        }
+    }
+
+    /// One field sent as a float or a string must not cost the frame (#293):
+    /// "gt" reads through the same tolerant path as every integer key.
+    func testTheWordToleratesAFloatOrAString() throws {
+        for gt in ["10759", "10759.0", "\"10759\""] {
+            let t = try decodeTracking("{\"nsat\":0,\"gt\":\(gt)}")
+            XCTAssertEqual(t.gnssTracking?.sats, 7, "gt \(gt)")
+            XCTAssertEqual(t.gnssTracking?.strongestDbHz, 42, "gt \(gt)")
+        }
     }
 
     /// And it is NOT substitutable by satellite count, which is the whole

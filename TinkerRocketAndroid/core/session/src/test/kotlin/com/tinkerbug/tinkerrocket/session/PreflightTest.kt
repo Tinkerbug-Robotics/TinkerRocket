@@ -366,6 +366,77 @@ class PreflightTest {
         )
     }
 
+    /**
+     * Before the first fix the count of satellites in the fix is 0 whatever
+     * the receiver hears. Where the rocket says what it tracks ("gt"), the row
+     * says so; the bar for the check itself does not move. iOS twin:
+     * testGnssFixRowSaysWhatTheReceiverTracks.
+     */
+    @Test
+    fun gnssFix_rowSaysWhatTheReceiverTracks() {
+        fun tracking(sats: Int, strongest: Int, ctx: PreflightAutoContext = connectedCtx(lat = 0.0, lon = 0.0)) =
+            ctx.copy(telemetry = ctx.telemetry.copy(gnssTrack = sats or (strongest shl 8)))
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (0 in the fix, 7 tracked, strongest 42 dB-Hz)"),
+            PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, tracking(7, 42)),
+        )
+        // a receiver that hears nothing
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (0 in the fix, 0 tracked)"),
+            PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, tracking(0, 0)),
+        )
+        // tracked satellites are not a fix: the row stays pending however many
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (0 in the fix, 20 tracked, strongest 45 dB-Hz)"),
+            PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, tracking(20, 45)),
+        )
+        // and a fix is satisfied with or without the word
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.GNSS_FIX,
+                tracking(9, 40, connectedCtx(sats = 7, lat = 40.0, lon = -105.0)),
+            ),
+        )
+    }
+
+    // #2019: a rocket with no LoRa region sends nothing, in flight too.
+    @Test
+    fun loraRegion_waitsWhileTheRocketHasNone() {
+        val direct = connectedCtx()
+        assertEquals(
+            PreflightAutoStatus.Pending("Rocket settings not read yet"),
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, direct),
+        )
+        assertEquals(
+            PreflightAutoStatus.Pending(LoraRegionText.TRANSMITTER_OFF),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LORA_REGION,
+                direct.copy(rocketConfigRead = true, loraRegion = LoraRegion.NONE),
+            ),
+        )
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LORA_REGION, direct.copy(rocketConfigRead = true, loraRegion = 1),
+            ),
+        )
+        // Firmware from before regions reports none: the step does not apply.
+        assertEquals(
+            PreflightAutoStatus.NotApplicable("Rocket firmware reports no region"),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LORA_REGION, direct.copy(rocketConfigRead = true, loraRegion = null),
+            ),
+        )
+        // Heard through a base station: it transmits, so it has a region.
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, connectedCtx(isRelay = true)),
+        )
+        assertEquals("loraRegion", PreflightItemKind.LORA_REGION.wire)
+        assertEquals(PreflightItemKind.LORA_REGION, PreflightItemKind.fromWire("loraRegion"))
+    }
+
     @Test
     fun cameraRecording_readsFsBitAndProfile() {
         val withCam = RocketProfile.makeDefault("cam", nowMs = 0)   // cameraType 2 = RunCam

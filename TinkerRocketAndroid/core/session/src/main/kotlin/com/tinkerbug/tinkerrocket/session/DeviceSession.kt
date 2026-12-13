@@ -1798,13 +1798,20 @@ public class DeviceSession(
      * Refused, without sending, when [loraApplyRefusal] has a reason, and when
      * the base station reports no "lhp" (firmware from before the command).
      * The firmware also refuses it while a rocket flies; its readback then
-     * puts the old value back. Like [autoApplyTxPower]: no local echo, the
-     * base station's readback is the confirmation.
+     * puts the old value back. Unlike [autoApplyTxPower] (a transaction that
+     * may roll back), the pick shows at once, as on iOS (#2035): the button
+     * reads "Applied" without waiting for the readback, which still decides.
      */
     public fun autoApplyHopTxPower(txPowerDbm: Int): Boolean {
         if (loraApplyRefusal() != null) return false
-        if (_rocketConfig.value?.loraHopTxPower == null) return false
+        val cfg = _rocketConfig.value ?: return false
+        if (cfg.loraHopTxPower == null) return false
         sendCommandFrame(Commands.loraHopTxPower(txPowerDbm))
+        _rocketConfig.value = cfg.copy(
+            loraHopTxPower = txPowerDbm,
+            loraHopTxAuto = false,
+            loraPowerAboveLimit = null,   // about the old power; the readback says
+        )
         return true
     }
 

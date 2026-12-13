@@ -52,11 +52,15 @@ TEST(RocketComputerTypes, KnownSizes) {
     // stays a length decoders and the out computer must still accept.
     // v4 appends why the GNSS IMU dot is not green (one byte); v3 (23 B)
     // stays a length decoders and the out computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    24u);
+    // v5 appends what the receiver tracks, fix or no fix (two bytes: its
+    // satellites with a signal, and the strongest signal); v4 (24 B) stays
+    // a length decoders and the out computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    26u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
     EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
     EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
     EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
+    EXPECT_EQ(FC_STATUS_V5_SIZE,       26u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
@@ -65,6 +69,8 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, gnss_frame_drops), 15u);
     EXPECT_EQ(offsetof(FcStatusData, raw_rec_drops), 19u);
     EXPECT_EQ(offsetof(FcStatusData, gnss_imu_why), 23u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_tracked), 24u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_cn0_max), 25u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
     EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region
@@ -1208,6 +1214,50 @@ TEST(RocketLikelyHopping, RecentNonHopStateFalse) {
 // ============================================================================
 // Issue #105: observed-loss attribution from the per-TX seq counter
 // ============================================================================
+
+// #2008: the gap read against the time between the two frames (500 ms period).
+TEST(LoraClassifySeqGap, FirstContactAndDuplicatesAreNotGaps) {
+    EXPECT_FALSE(loraClassifySeqGap(-1, 0, 500, 500).valid);
+    EXPECT_FALSE(loraClassifySeqGap(7, 7, 500, 500).valid);
+    EXPECT_FALSE(loraClassifySeqGap(7, 8, 500, 0).valid);   // no period: nothing to read against
+}
+
+TEST(LoraClassifySeqGap, ShortGapsAreLoss) {
+    LoraSeqGap g = loraClassifySeqGap(10, 11, 500, 500);
+    EXPECT_TRUE(g.valid); EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 0u); EXPECT_EQ(g.outage, 0u);
+    g = loraClassifySeqGap(10, 13, 1500, 500);
+    EXPECT_EQ(g.lost, 2u); EXPECT_EQ(g.outage, 0u); EXPECT_FALSE(g.restart);
+    // Early frames (an adjust's half period, a random phase) still fit the slack.
+    g = loraClassifySeqGap(10, 11, 110, 500);
+    EXPECT_FALSE(g.restart);
+    g = loraClassifySeqGap(10, 13, 1250, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 2u);
+    // Across the 16-bit wrap.
+    g = loraClassifySeqGap(65534, 1, 1500, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 2u);
+}
+
+TEST(LoraClassifySeqGap, LongGapsAreAnOutageAtAnyLength) {
+    // 10 s and up: an outage, kept apart from the loss.
+    LoraSeqGap g = loraClassifySeqGap(100, 120, 10000, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.lost, 0u); EXPECT_EQ(g.outage, 19u);
+    // 12 minutes: 1,440 frames, past the old 1,000-frame cap, still counted.
+    g = loraClassifySeqGap(100, 100 + 1440, 720000, 500);
+    EXPECT_FALSE(g.restart); EXPECT_EQ(g.outage, 1439u);
+}
+
+TEST(LoraClassifySeqGap, ARestartCountsNothing) {
+    // The seq restarts at 0: backwards...
+    LoraSeqGap g = loraClassifySeqGap(5000, 0, 8000, 500);
+    EXPECT_TRUE(g.valid); EXPECT_TRUE(g.restart); EXPECT_EQ(g.lost + g.outage, 0u);
+    // ...or forward across the wrap, further than 8 s of frames: the old rule
+    // counted this one as 335 lost frames.
+    g = loraClassifySeqGap(65200, 0, 8000, 500);
+    EXPECT_TRUE(g.restart); EXPECT_EQ(g.lost + g.outage, 0u);
+    // A silence past what 16 bits can tell (9.1 h at 2 Hz) counts nothing.
+    g = loraClassifySeqGap(100, 200, 65536u * 500u, 500);
+    EXPECT_TRUE(g.restart);
+}
 
 TEST(LoraComputeObservedLoss, FirstContactReturnsUnknown) {
     // No prior packet → BS can't compute loss; -1 means "unknown".
@@ -3040,6 +3090,82 @@ TEST(LoraHopChangeAllowed, PrelaunchStillAllowsAnEnable) {
     EXPECT_TRUE(loraHopChangeAllowed(false, locked));
 }
 
+// ── #2014: a channel list the rocket already holds costs no NVS write ──
+
+namespace {
+void maskOff(uint8_t* m, std::initializer_list<uint8_t> idx)
+{
+    for (uint8_t i : idx) loraSkipMaskSet(m, i);
+}
+}  // namespace
+
+TEST(LoraChannelSetVerdict, TheSameListAgainIsUnchanged) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    maskOff(cur, {3, 17, 40});
+    maskOff(now, {3, 17, 40});
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Unchanged);
+}
+
+TEST(LoraChannelSetVerdict, ADifferentListIsTaken) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    maskOff(cur, {3, 17});
+    maskOff(now, {3, 18});
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+    // No list held yet (n 0): every list is new, even "all on".
+    uint8_t none[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t all[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    EXPECT_EQ(loraChannelSetVerdict(none, 0, 0.0f, all, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+    // Same bits, other bandwidth: another table, so taken.
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 125.0f, cur, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+}
+
+TEST(LoraChannelSetVerdict, BitsPastTheTableDoNotCount) {
+    // A byte's spare high bits after channel n-1 are not channels.
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    now[(69 >> 3)] |= (uint8_t)(1u << 7);   // bit 71: past channel 68
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Unchanged);
+}
+
+TEST(LoraChannelSetVerdict, TooFewChannelsLeftIsRefused) {
+    uint8_t cur[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    uint8_t now[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    for (uint8_t i = 0; i < 20; i++) loraSkipMaskSet(now, i);   // 49 of 69 on
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, now, 69, 250.0f, 50),
+              LoraChannelSetVerdict::TooFewChannels);
+    // One back on: exactly the minimum, taken.
+    uint8_t ok[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    for (uint8_t i = 0; i < 19; i++) loraSkipMaskSet(ok, i);    // 50 of 69 on
+    EXPECT_EQ(loraChannelSetVerdict(cur, 69, 250.0f, ok, 69, 250.0f, 50),
+              LoraChannelSetVerdict::Apply);
+}
+
+// ── #2016: the base station sends no link-mode change while one is in flight ──
+
+TEST(LoraHopModeSendAllowed, NeitherChangeGoesOutWhileARocketIsInFlight) {
+    // cmd 17 is a broadcast: a disable for a rocket on the pad reached an
+    // airborne one too, which takes a disable in any state.
+    EXPECT_FALSE(loraHopModeSendAllowed(/*any_rocket_locked_for_flight=*/true));
+    EXPECT_TRUE(loraHopModeSendAllowed(/*any_rocket_locked_for_flight=*/false));
+}
+
+TEST(LoraHopModeSendAllowed, TheBaseIsNeverLooserThanTheRocket) {
+    // Whatever the base station sends, the rocket takes: nothing goes out that
+    // an airborne rocket would refuse, so the two ends cannot disagree.
+    for (int wd = 0; wd < 2; ++wd)
+        for (int lk = 0; lk < 2; ++lk)
+            if (loraHopModeSendAllowed(lk != 0))
+                EXPECT_TRUE(loraHopChangeAllowed(wd != 0, lk != 0))
+                    << "want_disabled=" << wd << " locked=" << lk;
+}
+
 // ── #1147 item 4: a name beacon must never look like a telemetry frame ──
 //
 // The beacon carries no length field, and the base station disambiguates
@@ -3371,4 +3497,54 @@ TEST(RocketComputerTypes, FcStatusGnssImuWhy)
     EXPECT_EQ(FCS_GNSS_IMU_WHY_PAD_CHECK, 11u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_DROPPED, 12u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_COUNT, 13u);
+}
+
+// v5: what the receiver tracks, fix or no fix, read only from a frame long
+// enough to carry it (an FC image from before v5 says nothing: unknown), and
+// never from a count of 255 (a receiver whose driver gives none).
+TEST(RocketComputerTypes, FcStatusGnssTrack)
+{
+    FcStatusData fcs{};
+    fcs.gnss_imu_why = FCS_GNSS_IMU_WHY_NO_FIX;
+    fcs.gnss_tracked = 7;      // the PX100 of 2026-12-12, 73 s after its start: seven satellites,
+    fcs.gnss_cn0_max = 42;     // the strongest at 42 dB-Hz, none in a fix yet
+    uint8_t buf[sizeof(FcStatusData)];
+    memcpy(buf, &fcs, sizeof(buf));
+    const uint16_t w = fcStatusGnssTrack(buf, sizeof(buf));
+    EXPECT_TRUE(gnssTrackKnown(w));
+    EXPECT_EQ(gnssTrackSats(w), 7u);
+    EXPECT_EQ(gnssTrackCn0(w), 42u);
+    EXPECT_EQ(w, 7u | (42u << 8));                       // the apps' "gt": the count low, the signal high
+    // the two bytes on the wire are that word, little-endian
+    EXPECT_EQ(buf[FC_STATUS_V4_SIZE], 7u);
+    EXPECT_EQ(buf[FC_STATUS_V4_SIZE + 1], 42u);
+    // an older image's frame, a cut one, none
+    EXPECT_EQ(fcStatusGnssTrack(buf, FC_STATUS_V4_SIZE), GNSS_TRACK_UNKNOWN);
+    EXPECT_EQ(fcStatusGnssTrack(buf, FC_STATUS_V5_SIZE - 1), GNSS_TRACK_UNKNOWN);
+    EXPECT_EQ(fcStatusGnssTrack(buf, FC_STATUS_V1_SIZE), GNSS_TRACK_UNKNOWN);
+    EXPECT_EQ(fcStatusGnssTrack(nullptr, sizeof(buf)), GNSS_TRACK_UNKNOWN);
+    // a later version that appends still reads here
+    uint8_t longer[sizeof(FcStatusData) + 4] = {};
+    memcpy(longer, buf, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssTrack(longer, sizeof(longer)), w);
+    // v4's reason is still where it was
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, sizeof(buf)), FCS_GNSS_IMU_WHY_NO_FIX);
+
+    // the flight computer writes the unknown word's two bytes: no count
+    fcs.gnss_tracked = gnssTrackSats(GNSS_TRACK_UNKNOWN);
+    fcs.gnss_cn0_max = gnssTrackCn0(GNSS_TRACK_UNKNOWN);
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(buf[FC_STATUS_V4_SIZE], 0xFFu);
+    EXPECT_EQ(fcStatusGnssTrack(buf, sizeof(buf)), GNSS_TRACK_UNKNOWN);
+    // a count of 255 is unknown whatever the signal byte holds
+    fcs.gnss_cn0_max = 40;
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssTrack(buf, sizeof(buf)), GNSS_TRACK_UNKNOWN);
+
+    // tracking nothing is a count, not unknown: the receiver hears no satellite
+    fcs.gnss_tracked = 0;
+    fcs.gnss_cn0_max = 0;
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssTrack(buf, sizeof(buf)), 0u);
+    EXPECT_TRUE(gnssTrackKnown(fcStatusGnssTrack(buf, sizeof(buf))));
 }

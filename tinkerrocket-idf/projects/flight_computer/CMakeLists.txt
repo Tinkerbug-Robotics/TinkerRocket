@@ -89,6 +89,26 @@ if(TR_TEST_NO_FLIGHT_LOOP)
     add_compile_definitions(TR_TEST_NO_FLIGHT_LOOP=${TR_TEST_NO_FLIGHT_LOOP})
     message(WARNING "TR_TEST_NO_FLIGHT_LOOP=${TR_TEST_NO_FLIGHT_LOOP} -- the flight task is starved ON PURPOSE (bench no-flight-loop test image)")
 endif()
+# The one image is the V9's and V10's default build (owner, 2026-12-11): with
+# no receiver switch, a V9 or V10 build finds whichever receiver is on J1 at
+# boot and flies the raw-GNSS filter on the Septentrio mosaic-G5, the SkyTraq
+# PX1105R or PX100 and the gnss-sdr-dev board, and GpsInsEKF on the u-blox
+# SAM-M10Q (-DTR_GNSS_AUTO_RAW=1, below). Set here, before anything reads it.
+# -DTR_GNSS_AUTO_RAW=0 builds the auto image that flies GpsInsEKF on every
+# receiver and never looks for the PX1105R (the default until 2026-12-11), as
+# do -DTR_RAW_GNSS_SHADOW=0 and -DTR_RAW_GNSS_PRIMARY=0; -DTR_GNSS_AUTO=0 builds
+# the u-blox-only image, and -DTR_GNSS_MOSAIC=1, -DTR_GNSS_SDR=1 or
+# -DTR_GNSS_PX1105R=1 one receiver's own image, as before. A normal variable,
+# not a cache entry, so a build dir reconfigured with another switch is not
+# held to it.
+if(NOT DEFINED TR_GNSS_AUTO_RAW AND (TR_BOARD_V9 OR TR_BOARD_V10)
+   AND NOT TR_GNSS_MOSAIC AND NOT TR_GNSS_SDR AND NOT TR_GNSS_PX1105R
+   AND (NOT DEFINED TR_GNSS_AUTO OR TR_GNSS_AUTO)
+   AND (NOT DEFINED TR_RAW_GNSS_SHADOW OR TR_RAW_GNSS_SHADOW)
+   AND (NOT DEFINED TR_RAW_GNSS_PRIMARY OR TR_RAW_GNSS_PRIMARY))
+    set(TR_GNSS_AUTO_RAW ON)
+    message(STATUS "flight_computer: the one image, the V9's and V10's default (-DTR_GNSS_AUTO_RAW=0 for the auto image that flies GpsInsEKF on every receiver)")
+endif()
 # #1600 phase 4: the raw-GNSS shadow filter runs wherever a driver hands over
 # raw measurements (main/config.h). -DTR_RAW_GNSS_SHADOW=0 builds the
 # mosaic-only or PX1105R image without it (GpsInsEKF alone).
@@ -670,7 +690,8 @@ endif()
 # board, all on J1 (TR_Sensor_Collector's TR_GNSS_DRIVER_AUTO,
 # gnss_auto_driver.h). On for the V9 and V10 unless -DTR_GNSS_AUTO=0, which
 # builds the u-blox-only image every V9 and V10 flew before; -DTR_GNSS_MOSAIC=1
-# builds the V9's mosaic-only one. It takes the mosaic's overlay too, because
+# builds the V9's mosaic-only one. Since 2026-12-11 the V9's and V10's default
+# is the one image below; this auto image is -DTR_GNSS_AUTO_RAW=0. It takes the mosaic's overlay too, because
 # it may find the mosaic or the gnss-sdr-dev board: at 2 Mbaud the UART
 # interrupt has to run through flash writes (gnss_auto_driver.cpp refuses a
 # build dir whose sdkconfig predates it). -DTR_BOARD_V8=1 -DTR_GNSS_AUTO=1 builds it for a V8
@@ -687,8 +708,12 @@ endif()
 # three raw receivers' raw outputs compiled in (TR_GNSS_AUTO_RAW), and the
 # raw-GNSS filter's PSRAM overlay and 128-entry ephemeris store besides the
 # mosaic's overlay. Its filter is the raw-GNSS filter or GpsInsEKF, never both
-# (config.h TR_RAW_NAV_AUTO). Not for flight before it has been benched with
-# each receiver; the rig replay is not built for it yet.
+# (config.h TR_RAW_NAV_AUTO). The V9's and V10's default since 2026-12-11 (set
+# near the top of this file). Flown 2026-11-21 with the gnss-sdr-dev board, run
+# on the rig with it (replay: -DTR_SIM_REPLAY_BLOB), and run on the bench with
+# the PX1105R carrier; not yet run with the mosaic-G5. Before flying any
+# receiver but the gnss-sdr-dev board, boot with it once and check the
+# console's "GNSS auto:" line names it.
 if(TR_GNSS_AUTO_RAW)
     if(NOT TR_BOARD_V9 AND NOT TR_BOARD_V10)
         message(FATAL_ERROR "TR_GNSS_AUTO_RAW is for the V9 or V10 (-DTR_BOARD_V9=1 or -DTR_BOARD_V10=1): its J1 takes every receiver")

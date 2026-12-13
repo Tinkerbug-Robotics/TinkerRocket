@@ -197,7 +197,9 @@ double gnssRtcmInflow(const Flight& f)
         // The PX1105R image (the Tinker-Beetle V2's PX100): every SkyTraq
         // message whole, each with 7 B of its own framing. 0xE5 at 20 Hz,
         // 14 B + 31 a signal: 36-45 signals measured on the open sky
-        // (2026-09-26, ~1.4 kB), budgeted at 60 (the PX100 tracks L1 and L5);
+        // (2026-09-26, ~1.4 kB), budgeted at 60 (the PX100 tracks L1 and L5;
+        // the receiver has 55 places, and the standard image can list every
+        // one: SkyTraqBinary.h kIndReleased);
         // the 0xDF (81 B) after each; subframes and channel status at a
         // budgeted 1.5 kB/s. The REDUCED log keeps an 0xE5 a second
         // (gnss_log_policy.h).

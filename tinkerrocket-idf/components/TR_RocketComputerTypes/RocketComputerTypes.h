@@ -167,12 +167,25 @@ static inline bool loraTxMuteChangeAllowed(bool want_disabled, uint8_t s)
 //
 // The base station sends cmd 17 as a broadcast (target_rid 0xFF), so without
 // this an operator configuring one rocket on the pad retunes every airborne
-// rocket on the network.  Shared by the OC uplink handler, the BS BLE handler
-// and the host tests so the three cannot drift.
+// rocket on the network.  The OC uplink handler applies this; the BS BLE
+// handler applies the stricter loraHopModeSendAllowed below (#2016).
 static inline bool loraHopChangeAllowed(bool want_disabled,
                                         bool freq_locked_for_flight)
 {
     return want_disabled || !freq_locked_for_flight;
+}
+
+// What the base station may SEND (#2016). The rocket's rule above still takes
+// a disable in flight, so cmd 17, a broadcast, turning hopping off for a
+// rocket on the pad also took every airborne rocket on the network off its
+// schedule, onto lora_freq_mhz at its Fixed Channel power. So the base
+// station refuses a change either way while any rocket it hears is locked for
+// flight, and the command never goes out. The rocket keeps taking a disable:
+// a base station that sent one has stopped following the schedule, and a
+// rocket that refused it would hop where nobody listens.
+static inline bool loraHopModeSendAllowed(bool any_rocket_locked_for_flight)
+{
+    return !any_rocket_locked_for_flight;
 }
 
 // ============================================================================
@@ -702,6 +715,53 @@ static inline int32_t loraComputeObservedLoss(int32_t  prev_seq_signed,
     return (int32_t)(delta - 1);
 }
 
+// #2008: a gap in a rocket's seq, read against the time between the two
+// frames that bound it. loraComputeObservedLoss counted a gap of more than
+// 1,000 frames as nothing, so an outage never showed, and a restart close to
+// the 16-bit wrap as up to 1,000 lost frames.
+//
+//   restart: the seq moved further than the rocket can count in the time (it
+//            sends a frame every min_period_ms at most, and restarts its seq at
+//            0 on a reboot), or the time is past what 16 bits can tell. Counts
+//            nothing.
+//   outage : the frames missed in a gap of outage_ms or longer, kept apart
+//            from the loss, so a long silence shows without swamping the
+//            loss rate while in contact.
+//   lost   : the frames missed in a shorter gap.
+// valid is false on first contact and for a duplicate seq.
+static constexpr uint32_t LORA_SEQ_GAP_SLACK_FRAMES = 2;   // a random phase, an adjust's half period
+static constexpr uint32_t LORA_SEQ_GAP_OUTAGE_MS    = 10000;
+
+struct LoraSeqGap
+{
+    bool     valid   = false;
+    bool     restart = false;
+    uint32_t lost    = 0;
+    uint32_t outage  = 0;
+};
+
+static inline LoraSeqGap loraClassifySeqGap(int32_t  prev_seq_signed,
+                                            uint16_t curr_seq,
+                                            uint32_t elapsed_ms,
+                                            uint32_t min_period_ms,
+                                            uint32_t outage_ms = LORA_SEQ_GAP_OUTAGE_MS)
+{
+    LoraSeqGap g;
+    if (prev_seq_signed < 0 || min_period_ms == 0) return g;            // first contact
+    const uint32_t delta = (uint32_t)(uint16_t)(curr_seq - (uint16_t)prev_seq_signed);
+    if (delta == 0) return g;                                           // duplicate / replay
+    g.valid = true;
+    const uint64_t most = (uint64_t)elapsed_ms / min_period_ms + LORA_SEQ_GAP_SLACK_FRAMES;
+    if (most > 0xFFFFu || delta > most)
+    {
+        g.restart = true;
+        return g;
+    }
+    if (elapsed_ms >= outage_ms) g.outage = delta - 1;
+    else                         g.lost   = delta - 1;
+    return g;
+}
+
 // "Is the rocket presumed to be hopping right now, from the BS's
 // perspective?" — used to decide whether a BLE cmd 60 should take the
 // direct-scan or coordinated-pause path (#90).
@@ -759,6 +819,36 @@ static inline bool loraSkipMaskTest(const uint8_t* mask, uint8_t idx)
 static inline void loraSkipMaskSet(uint8_t* mask, uint8_t idx)
 {
     mask[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+}
+
+// #2014: what the rocket does with a cmd-15 channel list. The base station
+// sends each list several times (its uplink retries, and again for each
+// rocket it reaches), and the rocket used to rewrite three NVS keys for every
+// copy on the loop that sends its frames.
+//   Unchanged       the list it already holds: nothing to do, no NVS write.
+//   TooFewChannels  fewer channels left on than the region's minimum for
+//                   hopping (loraFhssMinChannels): keep the list it has.
+//   Apply           take it.
+// Pure: the caller passes the minimum, so the host tests need no region.
+enum class LoraChannelSetVerdict : uint8_t { Apply, Unchanged, TooFewChannels };
+
+static inline LoraChannelSetVerdict loraChannelSetVerdict(
+    const uint8_t* cur_mask, uint8_t cur_n, float cur_bw_khz,
+    const uint8_t* new_mask, uint8_t new_n, float new_bw_khz,
+    uint8_t min_active)
+{
+    uint8_t active = 0;
+    for (uint8_t i = 0; i < new_n; i++)
+        if (!loraSkipMaskTest(new_mask, i)) active++;
+    if (active < min_active) return LoraChannelSetVerdict::TooFewChannels;
+    if (cur_n == new_n && cur_bw_khz == new_bw_khz)
+    {
+        bool same = true;
+        for (uint8_t i = 0; i < new_n && same; i++)
+            same = (loraSkipMaskTest(cur_mask, i) == loraSkipMaskTest(new_mask, i));
+        if (same) return LoraChannelSetVerdict::Unchanged;
+    }
+    return LoraChannelSetVerdict::Apply;
 }
 
 // #150: index of the hop-grid channel whose center coincides with
@@ -865,10 +955,14 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 
 // FCC 15.247 FHSS dwell rule: accumulated transmit airtime on any single
 // frequency must stay under 0.4 s within any 10 s window (channel BW
-// >= 250 kHz; 20 s window below 250 kHz).  For our schedule the bound is
-// the per-VISIT airtime — the frames on one channel in one visit — since
-// the full-cycle revisit interval (n_active x dwell / TX rate) is far
-// longer than the window (the FullCycleRevisitBound gtest pins that).
+// >= 250 kHz; 20 s window below 250 kHz).  Argentina's rule is the same
+// (ENACOM-Q2-63.03 5.4.5); the table gives no window for Brazil, Taiwan or
+// Hong Kong, so the same one is assumed there.  The airtime that counts is
+// the frames of one visit times the visits one window can hold: a single
+// visit in the US table, where the full cycle (n_active x dwell / TX rate)
+// outlasts the window, but two in Taiwan and Hong Kong at BW250 (13
+// channels, 10 at the floor: a 5 s cycle).  loraHopDwellForLink counts
+// them (#2023).
 //
 // The budget is 390 ms, not 400: headroom for formula-vs-measured drift,
 // while still admitting the long-range SF10/BW250 rung whose single
@@ -878,6 +972,26 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 // conscious decision.
 static constexpr uint32_t LORA_HOP_DWELL_BUDGET_MS = 390;
 static constexpr uint16_t LORA_TELEM_PREAMBLE_SYMS = 12;  // = LORA_PREAMBLE_LEN in both config.h
+
+// The rocket's transmit period while hopping: one hop position per frame at
+// out_computer config.h LORA_TX_RATE_HZ (2 Hz; a static_assert there).
+static constexpr uint32_t LORA_HOP_TX_PERIOD_MS = 500;
+
+// The window the per-channel airtime is counted over (see above).
+static inline uint32_t loraFhssWindowMs(float bw_khz)
+{
+    return (bw_khz >= 250.0f) ? 10000u : 20000u;
+}
+
+// #2023: the most visits one channel gets inside one window. The rocket walks
+// its order once per n_active x dwell frames, so a channel comes round every
+// cycle; a window of W holds ceil(W / cycle) of them.
+static inline uint32_t loraHopVisitsPerWindow(uint8_t n_active, uint8_t dwell, float bw_khz)
+{
+    const uint32_t cycle_ms = (uint32_t)n_active * dwell * LORA_HOP_TX_PERIOD_MS;
+    if (cycle_ms == 0) return UINT32_MAX;
+    return 1u + (loraFhssWindowMs(bw_khz) - 1u) / cycle_ms;
+}
 
 // Frames per channel visit.  Several-rocket hopping (decided 2026-12-10,
 // LoraHopSchedule.h): dwell 1 for every hopping rocket, alone or with
@@ -919,8 +1033,19 @@ static inline uint8_t loraHopDwellForLink(uint8_t sf, float bw_khz,
     // requires at this bandwidth (Taiwan and Hong Kong at BW500: 7 < 10), does
     // not offer hopping: dwell 0 greys the option in the apps ("lhdw").
     const uint8_t n = loraChannelCount(bw_khz);
-    if (n == 0 || n < loraFhssMinChannels(bw_khz)) return 0;
-    return loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
+    const uint8_t floor_n = loraFhssMinChannels(bw_khz);
+    if (n == 0 || n < floor_n) return 0;
+    const uint8_t d = loraHopDwellForConfig(sf, bw_khz, frame_len, cr);
+    if (d == 0) return 0;
+    // #2023: every visit one window can hold, at the fewest channels the skip
+    // mask may leave (the floor), stays inside the budget. Taiwan and Hong
+    // Kong at BW250 hold two (5 s cycle at 10 channels): SF8 and SF9 hop,
+    // SF10 does not. Brazil at BW125 (35 at the floor, 17.5 s against 20 s)
+    // holds two: SF6 and SF7 hop there.
+    const uint32_t toa = loraTimeOnAirMs(frame_len, sf, bw_khz, cr, LORA_TELEM_PREAMBLE_SYMS);
+    const uint32_t visits = loraHopVisitsPerWindow(floor_n, d, bw_khz);
+    if (visits > LORA_HOP_DWELL_BUDGET_MS || visits * d * toa > LORA_HOP_DWELL_BUDGET_MS) return 0;
+    return d;
 }
 
 // The hop schedule itself (the channel order per network and the rocket's
@@ -978,9 +1103,9 @@ static inline int8_t loraI8MedianInPlace(int8_t* arr, size_t n)
 // Pick the single quietest channel from a (freq, rssi) scan grid, snapped
 // to the channel-table grid for the operating BW.  Used by the BS
 // auto-acquire flow (#136) when we want one fixed frequency for the whole
-// flight rather than a hop table.  Hopping logic is still present in the
-// codebase but the default user build keeps `lora_hop_disabled = true`, so
-// the BS picks one channel at boot and both ends stay on it.
+// flight rather than a hop table: in Fixed Channel mode, or in a region (or
+// at a bandwidth) where hopping is unavailable.  Hopping is the default since
+// 2026-12-10 wherever the region hops (LORA_HOP_DEFAULT_VERSION).
 //
 // Returns the chosen frequency in MHz.  Falls back to
 // LORA_FACTORY_RENDEZVOUS_MHZ if the scan is empty or the BW yields zero
@@ -1488,6 +1613,71 @@ static inline void gnssSatSelect(const GNSSSatBlock* all, uint8_t n, GNSSSatData
     out.num_blocks = kept;
 }
 
+// --- What the receiver tracks, in one word ---
+// The fix summary's num_sats is the satellites IN THE FIX: 0 until the first
+// fix, so a receiver tracking seven satellites, the strongest at 42 dB-Hz, and
+// one that hears nothing read the same in the apps. This word says what it
+// tracks, fix or no fix: the satellites with a signal above 0 dB-Hz in its
+// low byte, the strongest of those signals' C/N0 (dB-Hz) in its high byte.
+// The flight computer sends it in FC_STATUS_MSG (v5's gnss_tracked and
+// gnss_cn0_max, the word's two bytes in that order); the out computer sends
+// it to the apps as "gt" while the receiver has no fix (gnssTrackForApps).
+//
+// GNSS_TRACK_UNKNOWN: the receiver's driver gives no count (the mosaic-G5 and
+// the gnss-sdr-dev board, whose per-satellite C/N0 is in their logged frames),
+// its last one is too old, or an image from before v5. A count never reads as
+// 255 satellites (GNSS_TRACK_SATS_MAX), so no real word is the unknown one.
+static constexpr uint16_t GNSS_TRACK_UNKNOWN  = 0xFFFFu;
+static constexpr uint8_t  GNSS_TRACK_SATS_MAX = 254;
+
+static inline uint16_t gnssTrackWord(unsigned sats, unsigned cn0_max_dbhz)
+{
+    const unsigned s = sats > GNSS_TRACK_SATS_MAX ? GNSS_TRACK_SATS_MAX : sats;
+    const unsigned c = cn0_max_dbhz > 255u ? 255u : cn0_max_dbhz;
+    return (uint16_t)(s | (c << 8));
+}
+static inline bool    gnssTrackKnown(uint16_t word) { return (word & 0xFFu) != 0xFFu; }
+static inline uint8_t gnssTrackSats(uint16_t word)  { return (uint8_t)(word & 0xFFu); }
+static inline uint8_t gnssTrackCn0(uint16_t word)   { return (uint8_t)(word >> 8); }
+
+/// The word of a per-satellite report (GNSSSatData: a u-blox's NAV-SAT): its
+/// satellites with a signal, each counted once however many entries it has,
+/// and the strongest entry. The report carries GNSS_SAT_MAX_BLOCKS entries at
+/// most, those with a signal first (gnssSatSelect), so the count is whole up
+/// to that many. Pure, host-tested.
+static inline uint16_t gnssSatTrackWord(const GNSSSatData& sat)
+{
+    const uint8_t n = sat.num_blocks > GNSS_SAT_MAX_BLOCKS ? GNSS_SAT_MAX_BLOCKS : sat.num_blocks;
+    unsigned sats = 0, cn0 = 0;
+    for (uint8_t i = 0; i < n; i++)
+    {
+        const GNSSSatBlock& b = sat.sat[i];
+        if (b.cno_dbhz == 0) continue;
+        if (b.cno_dbhz > cn0) cn0 = b.cno_dbhz;
+        bool seen = false;
+        for (uint8_t k = 0; k < i && !seen; k++)
+            seen = sat.sat[k].cno_dbhz > 0 && sat.sat[k].gnss_id == b.gnss_id && sat.sat[k].sv_id == b.sv_id;
+        if (!seen) sats++;
+    }
+    return gnssTrackWord(sats, cn0);
+}
+
+/// Whether a fix record's fix_mode is a position fix: 2-D, 3-D, or GNSS with
+/// dead reckoning (2, 3, 4). No fix (0), a prediction or dead reckoning alone
+/// (1) and a u-blox's time-only fix (5) are none: the record's count of
+/// satellites in the fix then says nothing of what the receiver hears.
+static inline bool gnssTrackHaveFix(uint8_t fix_mode) { return fix_mode >= 2u && fix_mode <= 4u; }
+
+/// What the out computer sends the apps as "gt": the flight computer's word
+/// while the receiver has no fix, nothing (GNSS_TRACK_UNKNOWN: the key is left
+/// out) once it has one. With a fix the count of satellites in it says the
+/// receiver hears, and that frame has no room: a V10's READY frame with a fix
+/// is whole by 3 B (test_telemetry_json_packer). Pure, host-tested.
+static inline uint16_t gnssTrackForApps(uint16_t word, bool have_fix)
+{
+    return (have_fix || !gnssTrackKnown(word)) ? GNSS_TRACK_UNKNOWN : word;
+}
+
 // --- Power Data ---
 // GROWS BY APPENDING. Readers must dispatch on the payload length, not assume
 // the current size — see MSG_EXPECTED_LEN in Data_Analysis/plot_flight_data*.py,
@@ -1851,6 +2041,15 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // SH_OK, one FCS_GNSS_IMU_WHY_* code (below), 0 with SH_OK or SH_NA. 1 byte
 // at 5 Hz. v1-v3 frames stay valid: no reason (the apps show the colour's own
 // line).
+//
+// v5 appends what the receiver tracks, fix or no fix: `gnss_tracked`, its
+// satellites with a signal above 0 dB-Hz, and `gnss_cn0_max`, the strongest of
+// those signals (dB-Hz). Together the two bytes are the word gnssTrackWord
+// makes (GNSS_TRACK_UNKNOWN, both 255: the receiver's driver gives no count,
+// or its last is too old). The fix's own count is 0 until the first fix, so
+// without these a receiver that tracks and one that hears nothing read the
+// same in the apps; the out computer sends them as "gt" while there is no
+// fix. 2 bytes at 5 Hz. v1-v4 frames stay valid: no count.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -1863,13 +2062,16 @@ typedef struct __attribute__((packed))
     uint32_t gnss_frame_drops; // v3: GNSS frames the receiver's driver lost, since boot (0: none logged)
     uint32_t raw_rec_drops;    // v3: raw-GNSS filter records the queue refused, since boot (0: no filter)
     uint8_t  gnss_imu_why;     // v4: why the GNSS IMU dot is not SH_OK (FCS_GNSS_IMU_WHY_*; 0 none)
+    uint8_t  gnss_tracked;     // v5: satellites the receiver tracks, fix or no fix (255: no count)
+    uint8_t  gnss_cn0_max;     // v5: the strongest of their signals, dB-Hz (255 with no count)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 24,
-              "FcStatusData must be 24 bytes");
+static_assert(sizeof(FcStatusData) == 26,
+              "FcStatusData must be 26 bytes");
 static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
 static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
 static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
 static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
+static constexpr size_t FC_STATUS_V5_SIZE = 26;   // + gnss_tracked, gnss_cn0_max
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
 static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
@@ -1878,6 +2080,11 @@ static_assert(FC_STATUS_V3_SIZE == offsetof(FcStatusData, raw_rec_drops) + sizeo
               "FcStatusData v3 ends at its last count: a v4 only appends");
 static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_imu_why) + sizeof(uint8_t),
               "FcStatusData v4 ends at gnss_imu_why: a v5 only appends");
+static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_tracked)
+              && offsetof(FcStatusData, gnss_cn0_max) == offsetof(FcStatusData, gnss_tracked) + 1,
+              "FcStatusData v5 appends the tracking word's two bytes, low (the count) first");
+static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, gnss_cn0_max) + sizeof(uint8_t),
+              "FcStatusData v5 ends at gnss_cn0_max: a v6 only appends");
 
 // A decoder's side (the host tests; the OC passes the frame through to its log
 // and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
@@ -1984,6 +2191,18 @@ static inline uint8_t fcStatusGnssImuWhy(const uint8_t* payload, size_t len)
 {
     if (payload == nullptr || len < FC_STATUS_V4_SIZE) return 0;
     return payload[offsetof(FcStatusData, gnss_imu_why)];
+}
+
+// The out computer's side: v5's word of what the receiver tracks in an
+// FC_STATUS_MSG payload (gnssTrackWord: the count low, the strongest signal
+// high); GNSS_TRACK_UNKNOWN for a v1-v4 frame (an FC image from before v5)
+// and from a receiver whose driver gives no count.
+static inline uint16_t fcStatusGnssTrack(const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr || len < FC_STATUS_V5_SIZE) return GNSS_TRACK_UNKNOWN;
+    const uint8_t sats = payload[offsetof(FcStatusData, gnss_tracked)];
+    if (sats == 0xFFu) return GNSS_TRACK_UNKNOWN;
+    return gnssTrackWord(sats, payload[offsetof(FcStatusData, gnss_cn0_max)]);
 }
 
 // Bits 5-6 (#1755): on AUTO board-to-rocket mounting, whether a still pad
@@ -3265,9 +3484,12 @@ static_assert(sizeof(i24le_t) == 3, "i24le_t must be 3 bytes");
 static constexpr uint8_t LORA_NVS_SCHEMA_VERSION = 4;
 
 // Link-mode default (user decision 2026-12-10): hopping wherever the region
-// hops (US, Canada, Mexico, Brazil, Argentina, Taiwan, Hong Kong).  A region
-// without hop bands stays on a fixed channel, because loraHopDwellForLink
-// returns 0 there.  NVS "hopdis" now defaults to 0 on the rocket and the base
+// hops at the bandwidth in use (US, Canada, Mexico, Brazil, Taiwan and Hong
+// Kong at the default BW250; Argentina only at BW125, since its band holds 35
+// channels at BW250 against its floor of 50).  A region without hop bands, or
+// a bandwidth with too few channels, stays on a fixed channel, because
+// loraHopDwellForLink returns 0 there; the apps then say which bandwidth hops
+// (#2021).  NVS "hopdis" now defaults to 0 on the rocket and the base
 // station.  A board stored on Fixed Channel (1: the old default, or picked
 // before this build; the two look the same in NVS) moves to hopping once, on
 // the first boot of a build whose LORA_HOP_DEFAULT_VERSION is above its

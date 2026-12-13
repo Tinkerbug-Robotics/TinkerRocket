@@ -34,6 +34,14 @@
 //   * a rocket more than kTolMs (10 ms) off its target is adjusted; the next
 //     check waits for kWindow FAST frames received after the adjust's retries
 //     finished, and re-sends if it is still off.
+//   * a locked rocket (on target at the last check) is moved only when two
+//     fresh windows in a row read off target. One frame that went out late
+//     sets a whole window: more than half a period late, it reads as early,
+//     and the earliest frame wins (hop bench 2026-12-11, 09:51: the flight
+//     log's pre-create held the V10's first start-of-hopping frame 264 ms, the
+//     window read -236 ms, and the adjust moved a rocket that was on its slot).
+//     Drift cannot move a rocket past the tolerance between two windows (about
+//     4 ms in 9 min measured), so a second window off target is a real move.
 //   * while any rocket is INFLIGHT only a rocket more than kFlightTolMs (50 ms)
 //     off is adjusted — a reboot, not drift; the uplink costs the flight frames.
 //   * never a rocket that is hopping or on another modulation (the caller's
@@ -57,6 +65,18 @@ inline constexpr uint32_t kGuardMs      = 30;    // FAST frame + this must fit a
 inline constexpr uint8_t  kWindow       = 4;     // FAST frames per estimate
 inline constexpr uint32_t kWindowAgeMs  = 4000;  // older window frames are dropped
 inline constexpr uint32_t kAwaitMaxMs   = 10000; // an adjust "in the queue" longer than this is lost
+// The largest move one adjust makes (#2013); a larger one goes in two. Both
+// ends count hop steps by rounding the time between frames to whole periods
+// (loraHopPeriodsBetween), the rocket from its loop's pass times and this base
+// station from its receive times. A move of d puts 500 + d ms between the
+// frames either side of it, and near +/-250 that is on a rounding edge (749 ms
+// is one step, 750 two), so 1 ms of loop jitter could put the two ends a step
+// apart: every frame after it on a channel the base station did not predict
+// until its search found it. At 200 ms the gap stays 50 ms or more from an
+// edge, also when the rocket takes the move a period late. Slot-to-slot moves
+// (167 ms) still go in one.
+inline constexpr int32_t  kMaxMoveMs    = 200;
+static_assert(kMaxMoveMs < (int32_t)(kPeriodMs / 2), "a move must stay off the rounding edge");
 
 // Start of slot k relative to slot 0: 0, 167, 333 ms.
 inline uint32_t slotOffsetMs(uint8_t slot)
@@ -106,6 +126,16 @@ inline bool airtimeFits(uint8_t sf, float bw_khz, uint8_t cr)
 // placed first, as they are; everyone else then claims a slot by the rule.
 // ---------------------------------------------------------------------------
 inline constexpr size_t kMaxRockets = 8;   // assignSlots capacity (the BS tracks 3)
+
+// Does a rocket heard last at last_ms (0: never) keep its slot at now_ms? One
+// that hops keeps it hop_hold_ms (the base station is still searching for it
+// on its phase), any other stale_ms.
+inline bool keepsSlot(uint32_t now_ms, uint32_t last_ms, bool hopping,
+                      uint32_t stale_ms, uint32_t hop_hold_ms)
+{
+    if (last_ms == 0) return false;
+    return (now_ms - last_ms) < (hopping ? hop_hold_ms : stale_ms);
+}
 
 inline void assignSlots(const uint8_t* rids, const int8_t* keep, size_t n, int8_t* out)
 {
@@ -185,6 +215,12 @@ struct RocketSlot
     // rather than every few seconds for ever: 0, 4, 12, 28 frames of holdoff.
     uint8_t   miss_streak     = 0;
     uint8_t   holdoff         = 0;
+    // A locked rocket read off target in one window: the next window, from
+    // fresh frames only, decides whether it moved.
+    bool      checking        = false;
+    // The last adjust was cut to kMaxMoveMs: still off target after it is the
+    // rest of the move, not a miss.
+    bool      partial         = false;
 
     void resetWindow() { n = 0; head = 0; }
 
@@ -198,6 +234,8 @@ struct RocketSlot
         have_err = false;
         miss_streak = 0;
         holdoff = 0;
+        checking = false;
+        partial = false;
     }
 
     void reset() { *this = RocketSlot{}; }
@@ -220,17 +258,21 @@ struct RocketSlot
         addFast(seq, start_ms);
     }
 
-    // Drop window frames older than kWindowAgeMs (a long dropout: the phase
-    // they carry may be stale by the rocket's drift).
+    // Drop window frames older than kWindowAgeMs, oldest first (a dropout: the
+    // phase they carry may be stale by the rocket's drift, and the rocket keeps
+    // the send times of its last 16 frames only). The newer ones stay. They
+    // were all dropped with the old one, so a rocket heard every other period
+    // (two rockets on one phase taking turns, bs_hop_follow.h) had a full
+    // window for one frame in four, and the adjust that moves it apart had to
+    // find the uplink queue idle on that frame (hop bench 2026-12-12).
     void pruneOld(uint32_t now_ms)
     {
-        bool any_old = false;
-        for (uint8_t i = 0; i < n; i++)
+        while (n > 0)
         {
-            const uint8_t idx = (uint8_t)((head + kWindow - 1 - i) % kWindow);
-            if ((int32_t)(now_ms - win[idx].start_ms) > (int32_t)kWindowAgeMs) { any_old = true; break; }
+            const uint8_t oldest = (uint8_t)((head + kWindow - n) % kWindow);
+            if ((int32_t)(now_ms - win[oldest].start_ms) <= (int32_t)kWindowAgeMs) break;
+            n--;
         }
-        if (any_old) resetWindow();
     }
 
     // Min-delay estimate: the window frame that started EARLIEST, comparing all
@@ -262,9 +304,16 @@ struct Decision
     bool     base_set  = false;  // this decision fixed the base phase
     bool     lock      = false;  // rocket newly on target
     bool     unlock    = false;  // a locked rocket found off target
+    bool     check     = false;  // a locked rocket off target in one window: a fresh one decides
+    bool     partial   = false;  // delta cut to kMaxMoveMs: another adjust finishes the move
     uint16_t ref_seq   = 0;
     int16_t  delta_ms  = 0;
     int16_t  err_ms    = 0;
+    // On-air start of the ref_seq frame: the rocket's frames go out on
+    // ref_start_ms + delta_ms's grid once the adjust reaches it (also when the
+    // estimate came from a frame that was off its grid: the rocket counts from
+    // ref_seq's send time).
+    uint32_t ref_start_ms = 0;
 };
 
 struct Controller
@@ -312,12 +361,24 @@ struct Controller
         d.err_ms = (int16_t)err;
 
         const uint32_t tol = any_inflight ? kFlightTolMs : kTolMs;
+        const bool was_checking = r.checking;
+        const bool was_partial  = r.partial;
+        r.checking = false;
+        r.partial  = false;
         bool send = false;
         if (!r.adjusted)
         {
             // Free-running: put it on a grid even when it happens to be on target
             // (it will not stay there) — except in flight, unless it is far off.
             send = !any_inflight || mag > kFlightTolMs;
+        }
+        else if (mag > tol && r.locked && !was_checking)
+        {
+            // On target until now: one late frame can set this whole window.
+            // Stay locked and decide on a window of fresh frames.
+            r.checking = true;
+            r.resetWindow();
+            d.check = true;
         }
         else if (mag > tol)
         {
@@ -329,7 +390,7 @@ struct Controller
                 r.locked = false;
                 r.miss_streak = 0;
             }
-            else if (r.miss_streak < 255)
+            else if (!was_partial && r.miss_streak < 255)
             {
                 r.miss_streak++;   // the last adjust did not land
             }
@@ -343,9 +404,14 @@ struct Controller
 
         if (send)
         {
-            d.adjust   = true;
-            d.ref_seq  = ref_seq;
-            d.delta_ms = (int16_t)wrapHalf(-err);
+            int32_t delta = wrapHalf(-err);
+            if (delta >  kMaxMoveMs) { delta =  kMaxMoveMs; r.partial = true; }
+            if (delta < -kMaxMoveMs) { delta = -kMaxMoveMs; r.partial = true; }
+            d.adjust       = true;
+            d.partial      = r.partial;
+            d.ref_seq      = ref_seq;
+            d.delta_ms     = (int16_t)delta;
+            d.ref_start_ms = ref_start;
         }
         return d;
     }

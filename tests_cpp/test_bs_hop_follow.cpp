@@ -13,6 +13,8 @@
 #include "RocketComputerTypes.h"
 #include "LoraHopSchedule.h"
 #include "bs_hop_follow.h"
+#include "bs_tx_slots.h"
+#include "bs_uplink_txwin.h"
 
 using namespace bs_hop_follow;
 
@@ -50,6 +52,12 @@ struct SimRocket
     // Counts after the warm-up
     uint32_t sent  = 0;
     uint32_t heard = 0;
+    uint32_t air_lost = 0;       // lost on the air (lose / lose_on)
+    uint32_t miss_run = 0;       // frames in a row not heard, now
+    uint32_t max_miss_run = 0;   // ...the longest such run
+    uint32_t heard_run = 0;      // frames in a row heard, now
+    uint32_t max_heard_run = 0;  // ...the longest such run
+    uint32_t last_heard_start = 0;
 };
 
 struct Sim
@@ -59,16 +67,70 @@ struct Sim
     std::vector<SimRocket> r;
     Follow   f[3];
     bool     use[3] = {true, true, true};
+    bool     in_flight[3] = {false, false, false};
+    uint32_t flight_end = 0;   // when the last flight ended (0 = none)
+    uint32_t flight_ms  = 0;   // and how long it took
     bool     park = false;
     uint32_t park_until = 0;
     uint32_t warmup_end = 0;
     uint32_t drift_reports = 0;
     uint8_t  base_ch = kHome;
+    uint32_t base_ch_since = 0;   // when the base station's radio last moved
+    // A frame is heard only if the radio was on its channel kRetuneMs before it
+    // began (a retune, then the preamble), as well as for all of it.
+    bool     settle_before = true;
     // main.cpp's rule: an on-time frame goes on the channel the radio waited on.
     bool     keep_waited = true;
-    // A frame of rocket i is lost on the air (noise) when lose(i, frame_no) is true.
+    // main.cpp's receive hold (#2001): once a frame's header has arrived on
+    // the channel the radio is on, neither a retune nor an uplink cuts it.
+    bool     rx_hold = true;
+    // A frame of rocket i is lost on the air (noise) when lose(i, frame_no) is
+    // true, or lose_on(i, ch, frame_no), ch the channel it goes on.
     std::vector<uint32_t> frame_no;
     bool (*lose)(size_t, uint32_t) = nullptr;
+    bool (*lose_on)(size_t, uint8_t, uint32_t) = nullptr;
+    // Uplinks to rocket 0, as main.cpp times them (serviceUplink, hopUplinkPlan):
+    // one per period, none during its start frames (inStartFrames), each in the
+    // gap after its last frame heard and, with a second phase, after both
+    // (listenBusy, hopAltPhase). While one is on the air the base station hears
+    // nothing.
+    uint8_t  ul_left  = 0;
+    uint32_t ul_ready = 0;
+    uint32_t ul_air   = 0;
+    uint32_t ul_sent  = 0;
+    uint32_t deaf_until = 0;
+    uint32_t r0_heard_ms = 0;   // when rocket 0's last frame was heard
+    // The slot controller's timing window of each rocket, fed as main.cpp
+    // feeds it: every frame heard.
+    bs_tx_slots::RocketSlot slot[3];
+    uint32_t estimates[3] = {0, 0, 0};   // frames after which its window gave an estimate
+
+    void queueUplinks(uint32_t t, uint8_t attempts)
+    {
+        ul_left  = attempts;
+        ul_ready = t;
+        ul_air   = bs_uplink_txwin::timeOnAirMs(16, 8, 250.0f, 5, 8) + 2u * kRetuneMs;
+    }
+
+    bool uplinkClear(uint32_t t) const
+    {
+        if (r.empty() || r0_heard_ms == 0) return true;
+        bs_uplink_txwin::RocketPhase ph;
+        ph.valid    = true;
+        ph.start_ms = r[0].last_heard_start;
+        ph.heard_ms = r0_heard_ms;
+        if (inStartFrames(f[0], t, F)) return false;
+        if ((uint32_t)(t - ph.heard_ms) < bs_uplink_txwin::kGapMarginMs) return false;
+        if (!bs_uplink_txwin::clearOfRocket(t, ul_air, F, ph)) return false;
+        if (listenBusy(f[0], t, F)) return false;
+        if (f[0].alt_valid && f[0].timed)
+        {
+            bs_uplink_txwin::RocketPhase alt = ph;
+            alt.start_ms = f[0].anchor_ms + (uint32_t)(int32_t)f[0].alt_off_ms;
+            if (!bs_uplink_txwin::clearOfRocket(t, ul_air, F, alt)) return false;
+        }
+        return true;
+    }
 
     void addRocket(uint32_t first_tx, uint32_t seed, bool start_hopping = true)
     {
@@ -79,6 +141,19 @@ struct Sim
         s.hopping = start_hopping;
         r.push_back(s);
         frame_no.push_back(0);
+    }
+
+    // The radio caught this frame's header: on its channel from before it
+    // began, and kHeaderMs into it (preamble and header at SF8/BW250).
+    static constexpr uint32_t kHeaderMs = 25;
+    bool rxHeld(uint32_t t) const
+    {
+        if (!rx_hold) return false;
+        for (const SimRocket& s : r)
+            if (s.on_air && s.f_ch == base_ch && (int32_t)(s.f_start - base_ch_since) >= 0 &&
+                (uint32_t)(t - s.f_start) >= kHeaderMs)
+                return true;
+        return false;
     }
 
     void step(uint32_t t)
@@ -117,9 +192,11 @@ struct Sim
             }
             s.on_air  = true;
             s.f_start = t;
-            s.f_ok    = !(lose && lose(i, frame_no[i]));
+            s.f_ok    = !(lose && lose(i, frame_no[i])) &&
+                        !(lose_on && lose_on(i, s.f_ch, frame_no[i]));
             frame_no[i]++;
             if (t >= warmup_end) s.sent++;
+            if (t >= warmup_end && !s.f_ok) s.air_lost++;
             s.next_tx += P;
         }
         // Two frames on one channel at once: both lost.
@@ -128,20 +205,45 @@ struct Sim
                 if (r[i].on_air && r[j].on_air && r[i].f_ch == r[j].f_ch)
                     r[i].f_ok = r[j].f_ok = false;
 
-        // The base station picks its channel.
-        const RxChoice c = chooseRx(f, use, r.size(), o_base, t, F, 0,
-                                    park && (int32_t)(t - park_until) < 0);
-        base_ch = c.ch;
+        // The base station picks its channel, unless an uplink is on the air.
+        const bool held = rxHeld(t);
+        if (ul_left > 0 && (int32_t)(t - ul_ready) >= 0 && (int32_t)(t - deaf_until) >= 0 &&
+            !held && uplinkClear(t))
+        {
+            deaf_until = t + ul_air;
+            ul_ready   = t + P - 100u;   // the next attempt goes in the next period's gap
+            ul_left--;
+            ul_sent++;
+        }
+        const RxChoice c = chooseRx(f, use, r.size(), o_base, t, F,
+                                    park && (int32_t)(t - park_until) < 0,
+                                    in_flight, flight_end, flight_ms);
+        const uint8_t ch_now = ((int32_t)(t - deaf_until) < 0) ? (uint8_t)0xFE
+                             : held                           ? base_ch
+                                                              : c.ch;
+        if (ch_now != base_ch) base_ch_since = t;
+        base_ch = ch_now;
 
         for (size_t i = 0; i < r.size(); i++)
         {
             SimRocket& s = r[i];
             if (!s.on_air) continue;
             if (base_ch != s.f_ch) s.f_ok = false;
+            if (settle_before && t == s.f_start && (uint32_t)(t - base_ch_since) < kRetuneMs)
+                s.f_ok = false;
             if (t + 1 == s.f_start + F)
             {
                 s.on_air = false;
+                if (s.f_start >= warmup_end)
+                {
+                    s.miss_run = s.f_ok ? 0u : s.miss_run + 1u;
+                    if (s.miss_run > s.max_miss_run) s.max_miss_run = s.miss_run;
+                    s.heard_run = s.f_ok ? s.heard_run + 1u : 0u;
+                    if (s.heard_run > s.max_heard_run) s.max_heard_run = s.heard_run;
+                }
                 if (!s.f_ok) continue;
+                s.last_heard_start = s.f_start;
+                if (i == 0) r0_heard_ms = t + 1;
                 if (s.f_start >= warmup_end) s.heard++;
                 FrameIn in;
                 in.next_ch_byte = s.f_byte;
@@ -150,6 +252,13 @@ struct Sim
                 in.start_ms     = s.f_start;
                 in.now_ms       = t + 1;
                 if (onFrame(f[i], o_base, in)) drift_reports++;
+                if (i < 3)
+                {
+                    uint16_t ref = 0;
+                    uint32_t ref_start = 0;
+                    slot[i].onFast((uint16_t)frame_no[i], s.f_start, t + 1);
+                    if (slot[i].estimate(ref, ref_start)) estimates[i]++;
+                }
             }
         }
     }
@@ -249,13 +358,18 @@ TEST(BsHopFollow, OffScheduleFramesKeepThePosition)
     const Window w3 = nextWindow(f, o, in.start_ms + 3 * P, F);
     EXPECT_EQ(w3.k, 3u);
     EXPECT_EQ(w3.ch, o.order[29]);
-    // A start-of-hopping frame after it: back on the schedule.
+    // A start-of-hopping frame after it: back on the schedule, after a window
+    // on the session channel for the next start frame (nextWindow).
     in.next_ch_byte = o.order[28];
     in.start_ms += P;
     in.now_ms = in.start_ms + F;
     onFrame(f, o, in);
     EXPECT_FALSE(f.off_schedule);
-    EXPECT_EQ(nextWindow(f, o, in.now_ms, F).ch, o.order[28]);
+    EXPECT_TRUE(startAnchor(f));
+    EXPECT_EQ(nextWindow(f, o, in.now_ms, F).ch, kHome);
+    const Window ws = nextWindow(f, o, in.start_ms + P + F + kTailMs, F);
+    EXPECT_EQ(ws.k, 2u);
+    EXPECT_EQ(ws.ch, o.order[29]);
 
     // A rocket not followed yet, heard off its schedule: on the session channel.
     Follow g;
@@ -325,8 +439,24 @@ TEST(BsHopFollow, NoWindowAfterSilenceOrWithoutTiming)
     EXPECT_EQ(w.k, 2u);
     EXPECT_EQ(w.ch, o.order[4]);
     EXPECT_TRUE(searching(f, 1500 + F + kTailMs + 1, F));
-    // Silent for kStaleMs: no window.
-    EXPECT_FALSE(nextWindow(f, o, 1102 + kStaleMs, F).valid);
+    // Three frames missed (#2002: not two): from the fourth window on, every
+    // other one tries the session channel, then one and two positions either
+    // way in the order.
+    EXPECT_EQ(nextWindow(f, o, 1000 + 3 * P - 50, F).ch, o.order[5]);      // k = 3: its order
+    EXPECT_EQ(nextWindow(f, o, 1000 + 4 * P - 50, F).ch, kHome);           // k = 4
+    EXPECT_EQ(nextWindow(f, o, 1000 + 5 * P - 50, F).ch, o.order[7]);      // k = 5: its order
+    EXPECT_EQ(nextWindow(f, o, 1000 + 6 * P - 50, F).ch, o.order[2 + 6 + 1]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 8 * P - 50, F).ch, o.order[2 + 8 - 1]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 10 * P - 50, F).ch, o.order[2 + 10 + 2]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 12 * P - 50, F).ch, o.order[2 + 12 - 2]);
+    EXPECT_EQ(nextWindow(f, o, 1000 + 13 * P - 50, F).ch, o.order[2 + 13]);
+    // The list ends inside kTryWindowMs even after a start-of-hopping frame
+    // (try_after = LORA_HOP_BOOTSTRAP_FRAMES - 1).
+    EXPECT_LT((LORA_HOP_BOOTSTRAP_FRAMES - 1u + kFirstTryWindow + 8u + 1u) * P, kTryWindowMs);
+    // A hopping rocket keeps its windows past kStaleMs, for the whole list,
+    // and silent for kTryWindowMs it has none.
+    EXPECT_TRUE(nextWindow(f, o, 1102 + kStaleMs, F).valid);
+    EXPECT_FALSE(nextWindow(f, o, 1102 + kTryWindowMs, F).valid);
     // A late clock opens the window earlier.
     in.lead_extra_ms = 20;
     in.now_ms = 1102;
@@ -572,10 +702,16 @@ TEST(BsHopFollowLoop, ARocketOnTheSessionChannelBesideHoppingOnes)
         EXPECT_EQ(s.r[i].heard, s.r[i].sent) << "rocket " << i;
 }
 
-// A rocket whose phase jumps onto another rocket's slot (a reboot or a
-// release; here 260 ms earlier, onto rocket 0's phase plus 40 ms): the search
-// turns find it, and then the two take turns, so both stay fresh (and get
-// timed for the slot controller to move apart) instead of one going dark.
+// A rocket whose phase jumps onto another rocket's slot (a release, or a slot
+// move that went wrong; here 260 ms earlier, onto rocket 0's phase plus 40 ms):
+// the search turns find it, and then the two take the periods in turn, so both
+// get timed for the slot controller to move apart instead of one going dark.
+//
+// Their frames overlap, so the base station hears one a period, and since the
+// hop bench of 2026-12-12 each rocket every other period. Before, the rocket in
+// step kept the radio until its rival's windows ran out and a search turn found
+// the rival, which then kept it in turn: blocks of 15 and 8 frames in this run,
+// and on the bench 33 s without a frame from one rocket.
 TEST(BsHopFollowLoop, ARocketOnAnotherRocketsPhaseIsFoundAndTakesTurns)
 {
     Sim s;
@@ -593,9 +729,20 @@ TEST(BsHopFollowLoop, ARocketOnAnotherRocketsPhaseIsFoundAndTakesTurns)
     s.run(10000, 30000);
     const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
     const uint32_t sent1 = s.r[1].sent, heard1 = s.r[1].heard;
+    const uint32_t est0 = s.estimates[0], est1 = s.estimates[1];
+    s.r[0].max_miss_run = s.r[1].max_miss_run = 0;
     s.run(30000, 60000);
-    EXPECT_GE((s.r[0].heard - heard0) * 10, (s.r[0].sent - sent0) * 4);   // 40 % or more each
-    EXPECT_GE((s.r[1].heard - heard1) * 10, (s.r[1].sent - sent1) * 4);
+    const uint32_t periods = s.r[0].sent - sent0;
+    const uint32_t h0 = s.r[0].heard - heard0, h1 = s.r[1].heard - heard1;
+    EXPECT_EQ(h0 + h1, periods);                // a frame heard in every period
+    EXPECT_EQ(h0 * 2, s.r[0].sent - sent0);     // half each
+    EXPECT_EQ(h1 * 2, s.r[1].sent - sent1);
+    EXPECT_EQ(s.r[0].max_miss_run, 1u);         // and never two missed in a row
+    EXPECT_EQ(s.r[1].max_miss_run, 1u);
+    // The slot controller times both: at one frame a second its window holds
+    // an estimate after every frame.
+    EXPECT_GE(s.estimates[0] - est0, h0 - 1);
+    EXPECT_GE(s.estimates[1] - est1, h1 - 1);
 }
 
 // The search turns stop once a rocket has been missing for kLostTurnMs, so a
@@ -614,6 +761,129 @@ TEST(BsHopFollowLoop, SearchTurnsStopForAGoneRocket)
     s.run(10000, 10000 + kLostTurnMs + 2000);
     const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
     s.run(10000 + kLostTurnMs + 2000, 10000 + kLostTurnMs + 32000);
+    EXPECT_EQ(s.r[0].heard - heard0, s.r[0].sent - sent0);
+}
+
+// A rocket in flight keeps its frames (hop bench 2026-12-11: the turns for a
+// restarted rocket took 8 of 41 V9 frames). Rocket 0 flies; rocket 1, on the
+// ground, goes missing: no turn searches for it while rocket 0 is in flight.
+// The control run (no flight) shows the turns would have cost frames.
+namespace {
+void runGroundRocketGoneDuringFlight(bool flying, uint32_t& sent, uint32_t& heard)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 81);
+    s.addRocket(1167, 82);
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    s.in_flight[0] = flying;
+    s.r[1].next_tx = 0xFFFFFFFFu;   // gone (switched off, or restarting)
+    const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
+    s.run(10000, 40000);
+    sent  = s.r[0].sent - sent0;
+    heard = s.r[0].heard - heard0;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, AFlyingRocketKeepsItsFramesFromASearchForAGroundRocket)
+{
+    uint32_t sent = 0, heard = 0;
+    runGroundRocketGoneDuringFlight(true, sent, heard);
+    EXPECT_GT(sent, 55u);
+    EXPECT_EQ(heard, sent);
+
+    runGroundRocketGoneDuringFlight(false, sent, heard);   // control: the turns run
+    EXPECT_LT(heard + 8, sent);
+}
+
+// A rocket missing in flight still gets the turns while another flies (a drag
+// race): the jump onto rocket 0's phase from ARocketOnAnotherRocketsPhase...,
+// with both rockets in flight, is still found.
+TEST(BsHopFollowLoop, ARocketMissingInFlightIsStillSearchedFor)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 71);
+    s.addRocket(1300, 5000);
+    s.in_flight[0] = s.in_flight[1] = true;
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    ASSERT_EQ(s.r[1].heard, s.r[1].sent);
+    s.r[1].next_tx -= 260;
+    s.run(10000, 30000);
+    const uint32_t sent1 = s.r[1].sent, heard1 = s.r[1].heard;
+    s.run(30000, 60000);
+    EXPECT_GE((s.r[1].heard - heard1) * 10, (s.r[1].sent - sent1) * 4);
+}
+
+// The turns resume after the flight, without the time it took: rocket 1
+// restarts on the pad onto rocket 0's phase while rocket 0 flies for longer
+// than kLostTurnMs. Rocket 0 keeps every frame in flight; once it lands rocket
+// 1 is found. The control run (no end time) shows it would stay unheard.
+namespace {
+uint32_t runGroundRocketAfterFlight(bool give_end, uint32_t& flight_sent, uint32_t& flight_heard)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 71);
+    s.addRocket(1300, 5000);
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    s.in_flight[0] = true;
+    s.r[1].next_tx -= 260;               // onto rocket 0's phase plus 40 ms
+    const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
+    const uint32_t land = 10000 + kLostTurnMs + 10000;
+    s.run(10000, land);
+    flight_sent  = s.r[0].sent - sent0;
+    flight_heard = s.r[0].heard - heard0;
+    s.in_flight[0] = false;
+    if (give_end)
+    {
+        s.flight_end = land;
+        s.flight_ms  = land - 10000;
+    }
+    const uint32_t heard1 = s.r[1].heard;
+    s.run(land, land + 20000);
+    return s.r[1].heard - heard1;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, TurnsResumeAfterTheFlight)
+{
+    uint32_t sent = 0, heard = 0;
+    const uint32_t found = runGroundRocketAfterFlight(true, sent, heard);
+    EXPECT_EQ(heard, sent);              // the flight kept every frame
+    EXPECT_GT(found, 10u);               // and rocket 1 is followed after it
+
+    const uint32_t control = runGroundRocketAfterFlight(false, sent, heard);
+    EXPECT_LT(control, 3u);
+}
+
+// A rocket gone long before the flight is not searched for again after it:
+// only the flight's own time is left out of its kLostTurnMs.
+TEST(BsHopFollowLoop, ARocketGoneBeforeTheFlightIsNotSearchedForAfterIt)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 81);
+    s.addRocket(1167, 82);
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    s.r[1].next_tx = 0xFFFFFFFFu;                    // gone at 10 s
+    const uint32_t lift = 10000 + kLostTurnMs + 20000;
+    s.run(10000, lift);                              // its turns ran out on the ground
+    s.in_flight[0] = true;
+    s.run(lift, lift + 30000);                       // a 30 s flight
+    s.in_flight[0] = false;
+    s.flight_end = lift + 30000;
+    s.flight_ms  = 30000;
+    const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
+    s.run(lift + 30000, lift + 60000);
     EXPECT_EQ(s.r[0].heard - heard0, s.r[0].sent - sent0);
 }
 
@@ -667,3 +937,922 @@ TEST(BsHopFollowLoop, ANewChannelSetLosesNoRocket)
     runChannelSetChange(/*keep_waited=*/false, sent, heard);
     EXPECT_LT(heard * 10, sent * 9);   // the control loses more than a tenth
 }
+
+// ---- a second phase: an early frame, a slot adjust ---------------------------
+
+// Hop bench 2026-12-11: the V9's first frame on its schedule came 108 ms early
+// (cause not found), and the base station's windows, moved onto that frame,
+// closed before every later frame had ended. A frame off the phase of a fresh
+// rocket now keeps the old phase as a second one until the next frame shows
+// which.
+TEST(BsHopFollow, AnEarlyFrameKeepsTheOldPhase)
+{
+    LoraHopOrder o;
+    buildOrder(o);
+    Follow f;
+    FrameIn in;
+    in.timed = true;
+    in.heard_ch = o.order[9];
+    in.next_ch_byte = o.order[10];
+    in.start_ms = 10457;
+    in.now_ms = in.start_ms + F;
+    onFrame(f, o, in);
+    EXPECT_FALSE(f.alt_valid);
+    // The next frame 108 ms early.
+    in.heard_ch = o.order[10];
+    in.next_ch_byte = o.order[11];
+    in.start_ms = 10957 - 108;
+    in.now_ms = in.start_ms + F;
+    onFrame(f, o, in);
+    EXPECT_EQ(f.anchor_ms, 10849u);
+    ASSERT_TRUE(f.alt_valid);
+    EXPECT_EQ(f.alt_off_ms, 108);
+    // One window covers both: from the early phase's lead to the other's tail.
+    Window w = nextWindow(f, o, in.now_ms, F);
+    ASSERT_TRUE(w.valid);
+    EXPECT_EQ(w.ch, o.order[11]);
+    EXPECT_EQ(w.open_ms, 11349u - kLeadMs - kRetuneMs);
+    EXPECT_EQ(w.close_ms, 11457u + F + kTailMs);
+    // The next frame on the old grid: the anchor goes back, one phase again.
+    in.heard_ch = o.order[11];
+    in.next_ch_byte = o.order[12];
+    in.start_ms = 11457;
+    in.now_ms = in.start_ms + F;
+    onFrame(f, o, in);
+    EXPECT_EQ(f.anchor_ms, 11457u);
+    EXPECT_FALSE(f.alt_valid);
+
+    // A rocket that really moved (120 ms later): the old phase is kept until
+    // its next frame lands on the new one.
+    in.heard_ch = o.order[12];
+    in.next_ch_byte = o.order[13];
+    in.start_ms = 11957 + 120;
+    in.now_ms = in.start_ms + F;
+    onFrame(f, o, in);
+    ASSERT_TRUE(f.alt_valid);
+    EXPECT_EQ(f.alt_off_ms, -120);
+    w = nextWindow(f, o, in.now_ms, F);
+    EXPECT_EQ(w.open_ms, 12457u - kLeadMs - kRetuneMs);
+    EXPECT_EQ(w.close_ms, 12577u + F + kTailMs);
+    in.heard_ch = o.order[13];
+    in.next_ch_byte = o.order[14];
+    in.start_ms = 12577;
+    in.now_ms = in.start_ms + F;
+    onFrame(f, o, in);
+    EXPECT_EQ(f.anchor_ms, 12577u);
+    EXPECT_FALSE(f.alt_valid);
+
+    // Silent for kStaleMs first: nothing says the old phase is still good.
+    in.heard_ch = o.order[20];
+    in.next_ch_byte = o.order[21];
+    in.start_ms = 12577 + 7 * P + 200;
+    in.now_ms = in.start_ms + F;
+    onFrame(f, o, in);
+    EXPECT_EQ(f.anchor_ms, in.start_ms);
+    EXPECT_FALSE(f.alt_valid);
+}
+
+// A slot adjust on its way (expectPhase): the windows cover the target phase as
+// well, and an uplink held for the rocket waits for the gap after both
+// (listenBusy), where it waits on the same channel on either phase.
+TEST(BsHopFollow, ASlotAdjustOnItsWayAddsItsTargetPhase)
+{
+    LoraHopOrder o;
+    buildOrder(o);
+    Follow f;
+    FrameIn in;
+    in.timed = true;
+    in.heard_ch = o.order[9];
+    in.next_ch_byte = o.order[10];
+    in.start_ms = 10000;
+    in.now_ms = 10102;
+    onFrame(f, o, in);
+    EXPECT_FALSE(listenBusy(f, 10500, F));   // one phase: never busy
+    expectPhase(f, 10120, 20000);
+    ASSERT_TRUE(f.alt_valid);
+    EXPECT_EQ(f.alt_off_ms, 120);
+    EXPECT_FALSE(listenBusy(f, 10300, F));
+    EXPECT_TRUE(listenBusy(f, 10500, F));
+    EXPECT_TRUE(listenBusy(f, 10500 + 120 + F + kTailMs - 1, F));
+    EXPECT_FALSE(listenBusy(f, 10500 + 120 + F + kTailMs, F));
+    uint8_t  ch = 0;
+    uint32_t ns = 0;
+    ASSERT_TRUE(listenChannel(f, o, 10300, ch, ns));
+    EXPECT_EQ(ch, o.order[10]);
+    EXPECT_EQ(ns, 10500u);
+
+    // Frames on the old phase while the adjust may still land keep it.
+    in.heard_ch = o.order[10];
+    in.next_ch_byte = o.order[11];
+    in.start_ms = 10500;
+    in.now_ms = 10602;
+    onFrame(f, o, in);
+    ASSERT_TRUE(f.alt_valid);
+    EXPECT_EQ(f.alt_off_ms, 120);
+    // Its retries are over (expectPhaseUntil): from then on a frame on the old
+    // phase drops it.
+    expectPhaseUntil(f, 11602);
+    in.heard_ch = o.order[11];
+    in.next_ch_byte = o.order[12];
+    in.start_ms = 11000;
+    in.now_ms = 11102;
+    onFrame(f, o, in);
+    EXPECT_TRUE(f.alt_valid);
+    in.heard_ch = o.order[12];
+    in.next_ch_byte = o.order[13];
+    in.start_ms = 11500;
+    in.now_ms = 11602;
+    onFrame(f, o, in);
+    EXPECT_FALSE(f.alt_valid);
+
+    // An adjust that lands: the next frame on the target phase moves the anchor.
+    expectPhase(f, 11500 - 150, 30000);
+    ASSERT_TRUE(f.alt_valid);
+    EXPECT_EQ(f.alt_off_ms, -150);
+    in.heard_ch = o.order[13];
+    in.next_ch_byte = o.order[14];
+    in.start_ms = 12000 - 150;
+    in.now_ms = in.start_ms + F;
+    onFrame(f, o, in);
+    EXPECT_EQ(f.anchor_ms, 11850u);
+    EXPECT_FALSE(f.alt_valid);
+    // An adjust to the phase it is on adds nothing.
+    expectPhase(f, 11850 + 5, 40000);
+    EXPECT_FALSE(f.alt_valid);
+}
+
+// Silence recovery keeps off the radio while a hopping rocket heard within
+// kLostHoldMs is being searched for (hop bench 2026-12-11: it took the radio
+// for 82 s from 3 s after the lost rocket's last frame).
+TEST(BsHopFollow, ALostHoppingRocketHoldsTheRadio)
+{
+    Follow fs[2];
+    bool   use[2] = {true, true};
+    EXPECT_FALSE(lostHopperHoldsRadio(fs, use, 2, 1000));   // nobody followed
+    fs[1].mode = Mode::Hopping;
+    fs[1].timed = true;
+    fs[1].heard_ms = 5000;
+    EXPECT_TRUE(lostHopperHoldsRadio(fs, use, 2, 5000 + kLostHoldMs - 1));
+    EXPECT_FALSE(lostHopperHoldsRadio(fs, use, 2, 5000 + kLostHoldMs));
+    use[1] = false;
+    EXPECT_FALSE(lostHopperHoldsRadio(fs, use, 2, 6000));
+    use[1] = true;
+    fs[1].mode = Mode::Home;   // on the session channel: recovery's own case
+    EXPECT_FALSE(lostHopperHoldsRadio(fs, use, 2, 6000));
+}
+
+// ---- the hop bench of 2026-12-11 ---------------------------------------------
+
+// Its orders: network 240 at BW250, 69 channels, none masked on the base
+// station (the session channel, 922.5 MHz, is no channel of the table), while
+// the V9 kept a mask from another base station that drops channels 34 and 35.
+namespace {
+constexpr uint8_t kBenchNid = 240;
+
+void buildBenchOrder(LoraHopOrder& o, bool v9_mask)
+{
+    uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    if (v9_mask)
+    {
+        mask[34 / 8] |= (uint8_t)(1u << (34 % 8));
+        mask[35 / 8] |= (uint8_t)(1u << (35 % 8));
+    }
+    loraHopOrderBuild(&o, kBenchNid, N_CH, mask);
+}
+
+uint8_t nextIn(const LoraHopOrder& o, uint8_t ch)
+{
+    const uint8_t p = loraHopOrderPos(&o, ch);
+    return o.order[(p + 1u) % o.n_active];
+}
+}  // namespace
+
+TEST(BsHopFollow, TheBenchOrders)
+{
+    LoraHopOrder base, v9;
+    buildBenchOrder(base, false);
+    buildBenchOrder(v9, true);
+    EXPECT_EQ(base.n_active, 69u);
+    EXPECT_EQ(v9.n_active, 67u);
+    // The drift warnings of that bench: "idx=37 names next=11", "idx=30 names next=48".
+    EXPECT_EQ(nextIn(base, 37), 34u);
+    EXPECT_EQ(nextIn(base, 34), 11u);
+    EXPECT_EQ(nextIn(base, 30), 35u);
+    EXPECT_EQ(nextIn(base, 35), 48u);
+    EXPECT_EQ(nextIn(v9, 37), 11u);
+    EXPECT_EQ(nextIn(v9, 30), 48u);
+}
+
+// What a mask-drift re-push sends: a base station with no mask of its own
+// (that bench's) sends every channel of the table active, laid out as
+// out_computer's cmd 15 handler reads it, and a rocket that kept the stale
+// mask builds the base station's order from it. One with a mask sends its own.
+TEST(BsHopFollow, ADriftRepushCarriesTheBaseStationsChannelSet)
+{
+    const float bw = 250.0f;
+    uint8_t own[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    own[12 / 8] |= (uint8_t)(1u << (12 % 8));
+    uint8_t p[5 + LORA_SKIP_MASK_MAX_BYTES];
+    memset(p, 0xAA, sizeof(p));
+    size_t len = packDriftChannelSet(p, bw, N_CH, /*own_valid=*/false, own);
+    ASSERT_EQ(len, 5u + (N_CH + 7u) / 8u);
+    float pbw = 0.0f;
+    memcpy(&pbw, p, 4);
+    EXPECT_EQ(pbw, bw);
+    EXPECT_EQ(p[4], N_CH);
+    for (size_t i = 5; i < len; i++) EXPECT_EQ(p[i], 0u) << i;
+
+    // The rocket (out_computer main.cpp, cmd 15): n and the mask bytes replace
+    // what it kept, and its order is built over them.
+    uint8_t rocket_mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+    rocket_mask[34 / 8] |= (uint8_t)(1u << (34 % 8));
+    rocket_mask[35 / 8] |= (uint8_t)(1u << (35 % 8));
+    const uint8_t n = p[4];
+    memset(rocket_mask, 0, sizeof(rocket_mask));
+    memcpy(rocket_mask, p + 5, (n + 7u) / 8u);
+    LoraHopOrder o_rocket, o_base;
+    loraHopOrderBuild(&o_rocket, kBenchNid, n, rocket_mask);
+    buildBenchOrder(o_base, false);
+    ASSERT_EQ(o_rocket.n_active, o_base.n_active);
+    EXPECT_EQ(memcmp(o_rocket.order, o_base.order, o_base.n_active), 0);
+
+    // With a mask of its own for this table: that mask.
+    len = packDriftChannelSet(p, bw, N_CH, /*own_valid=*/true, own);
+    ASSERT_EQ(len, 5u + (N_CH + 7u) / 8u);
+    EXPECT_EQ(memcmp(p + 5, own, len - 5), 0);
+}
+
+// A rocket whose order differs from the base station's (that bench's V9: two
+// channels fewer). Each heard frame names the next channel, so the base
+// station keeps it while it hears every frame; a frame lost right before a
+// skipped channel leaves its prediction a step behind, and the rocket's own
+// windows find it a step on (windowTry) a few frames later, every time.
+TEST(BsHopFollowLoop, ARocketWhoseOrderDiffersIsFoundAgain)
+{
+    Sim s;
+    buildBenchOrder(s.o_base, false);
+    buildBenchOrder(s.o_rocket, true);
+    s.addRocket(1457, 77);
+    s.lose_on = [](size_t, uint8_t ch, uint32_t) { return ch == 37 || ch == 30; };
+    s.warmup_end = 4000;
+    s.run(0, 4000 + 3 * 67 * P + 200);   // three cycles of its order, no frame on the air at the end
+    ASSERT_GE(s.r[0].air_lost, 6u);
+    // Each frame lost before a skip costs four more: the base station's
+    // order twice, the session channel's try, its order once more; then one
+    // step on (#2002: the tries wait for a third miss).
+    EXPECT_LE(s.r[0].max_miss_run, 5u);
+    EXPECT_EQ(s.r[0].sent - s.r[0].heard, 5u * s.r[0].air_lost);
+}
+
+// #2002: a rocket still on its schedule that loses frames on the air, alone
+// or two in a row (a burst, a base station stall), loses no more: the windows
+// stay on its order until a third miss. With the tries from the third window,
+// every two-frame loss cost a third frame.
+TEST(BsHopFollowLoop, LossesOnTheAirCostNoMoreFrames)
+{
+    struct Case { uint32_t burst_every; uint32_t p_per_1000; };
+    for (const Case c : {Case{40, 0}, Case{0, 20}})
+    {
+        static Case cur;
+        static uint32_t seed;
+        cur = c;
+        seed = 7;
+        Sim s;
+        buildOrder(s.o_rocket);
+        buildOrder(s.o_base);
+        s.addRocket(1000, 71);
+        s.lose = [](size_t, uint32_t n) {
+            if (cur.burst_every != 0 && (n % cur.burst_every) < 2u) return true;
+            seed = seed * 1103515245u + 12345u;
+            return ((seed >> 8) % 1000u) < cur.p_per_1000;
+        };
+        s.warmup_end = 4000;
+        s.run(0, 4000 + 2000 * P);
+        ASSERT_GT(s.r[0].air_lost, 0u);
+        EXPECT_EQ(s.r[0].sent - s.r[0].heard, s.r[0].air_lost)
+            << "burst every " << c.burst_every << ", random " << c.p_per_1000 << "/1000";
+    }
+}
+
+// That bench's sequence, as far as the receive scheduler goes (the slot
+// controller, the drift re-push and silence recovery are not modeled: each
+// has its own change and tests). The V10 hops in slot 1 in the base station's
+// order. The V9 starts hopping in slot 0, at 457 ms on the base station's
+// clock, with its stale mask; its first frame on its schedule comes 108 ms
+// early; every frame it sends right before a skipped channel is lost; and from
+// 40 s the V10 is silent for a minute, so the search turns take every fourth
+// period. The V9 is never lost for long: before these changes it was lost
+// from its early frame on.
+TEST(BsHopFollowLoop, TheHopBench1211Sequence)
+{
+    Sim s;
+    buildBenchOrder(s.o_base, false);
+    buildBenchOrder(s.o_rocket, false);   // the V10's
+    LoraHopOrder o_v9;
+    buildBenchOrder(o_v9, true);
+    s.addRocket(1124, 1207);              // V10, slot 1
+    s.addRocket(2457, 101);               // V9, slot 0: start-of-hopping frames at 2457 .. 3457
+    s.r[1].o = &o_v9;
+    s.lose_on = [](size_t i, uint8_t ch, uint32_t) { return i == 1 && (ch == 37 || ch == 30); };
+    s.warmup_end = 2400;
+    s.run(0, 3800);
+    s.r[1].next_tx -= 108;                // its first frame on its schedule: 3849
+    s.run(3800, 3900);
+    s.r[1].next_tx += 108;                // and on its grid again from 4457
+    s.run(3900, 40000);
+    EXPECT_EQ(s.f[1].mode, Mode::Hopping);
+    const uint32_t v9_run_before = s.r[1].max_miss_run;
+    s.r[0].next_tx = 0xFFFFFFFFu;         // the V10 goes silent
+    s.run(40000, 100000);
+    const uint32_t restart = 100000 + 124 + 500;
+    s.r[0].next_tx = restart;             // and comes back on its phase
+    s.run(100000, 160000);
+    // Its start costs one frame: all three start frames are heard (the window
+    // after each is on the session channel), then the early first hop frame
+    // is missed while the window after the third waits there. Its longest run
+    // before the V10 goes silent is a frame lost on 37 or 30 and the four its
+    // order (it differs there) costs after it.
+    EXPECT_LE(v9_run_before, 5u);
+    // While the V10 is lost the turns take a frame in four from it, never two
+    // in a row, nor one after a miss.
+    EXPECT_LE(s.r[1].max_miss_run, 8u);
+    EXPECT_GE(s.r[1].heard * 4, s.r[1].sent * 3);   // 75 % or more of its frames
+    EXPECT_GT(s.r[0].heard, 0u);
+}
+
+// ---- a lost rocket at any phase ---------------------------------------------
+
+// A rocket that went quiet for 2 s and came back at another phase (a reboot, or
+// a move the base station did not order), beside one in step at phase 0. Its
+// schedule counts periods, so it is at the step its old phase predicts. Every
+// search holds one whole frame of it at any phase: on the hop bench of
+// 2026-12-11 the searches switched at the base station's 500 ms boundaries,
+// and a rocket whose frames straddled one (that bench's V9 at 457 ms; here
+// phases 400 to 475) was never heard in them.
+namespace {
+uint32_t refindMs(uint32_t phase_to, uint32_t& r0_missed)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 61);     // in step at phase 0
+    s.addRocket(1250, 5000);   // steps far apart: no collisions on the air
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    const uint32_t back = 12000 + phase_to;
+    s.r[1].next_tx = back;
+    const uint32_t heard1 = s.r[1].heard;
+    const uint32_t sent0 = s.r[0].sent, heard0 = s.r[0].heard;
+    uint32_t t = 10000;
+    for (; t < 70000; t += 50)
+    {
+        s.run(t, t + 50);
+        if (s.r[1].heard > heard1) break;
+    }
+    r0_missed = (s.r[0].sent - sent0) - (s.r[0].heard - heard0);
+    return t + 50 - back;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, ALostRocketIsFoundAtAnyPhase)
+{
+    for (uint32_t ph = 0; ph < P; ph += 25)
+    {
+        uint32_t r0_missed = 0;
+        const uint32_t ms = refindMs(ph, r0_missed);
+        // Over the other rocket's frames only the search turns hear it: they
+        // start once it is stale, a turn in four periods, its own every other.
+        EXPECT_LE(ms, 6500u) << "phase " << ph;
+        EXPECT_LE(r0_missed, 3u) << "phase " << ph;
+    }
+}
+
+// A slot adjust to a hopping rocket (serviceTxSlotsOnFrame): the base station
+// cannot tell when, or whether, the uplink reaches the rocket, so its windows
+// cover the target phase too (expectPhase) until a frame lands on one. Rocket 1
+// takes a +100 ms adjust 1.3 s after it went into the queue: with expectPhase
+// every frame of both rockets is heard; without it (the control), frames after
+// the move are missed until a search finds the rocket.
+namespace {
+void runSlotAdjust(bool expect, uint32_t& missed0, uint32_t& missed1)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000, 41);
+    s.addRocket(1167, 5042);
+    s.warmup_end = 4000;
+    s.run(0, 10000);
+    // Queued at 10000 from rocket 1's frame at 9667: to 9767's grid.
+    if (expect) expectPhase(s.f[1], 9667 + 100, 10000 + 10000);
+    s.run(10000, 11300);
+    s.r[1].next_tx += 100;   // the adjust reached it
+    s.run(11300, 14000);
+    if (expect) expectPhaseUntil(s.f[1], 14000 + 2 * P);   // its retries are over
+    s.run(14000, 30000);
+    missed0 = s.r[0].sent - s.r[0].heard;
+    missed1 = s.r[1].sent - s.r[1].heard;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, ASlotAdjustLosesNoFrame)
+{
+    uint32_t missed0 = 0, missed1 = 0;
+    runSlotAdjust(/*expect=*/true, missed0, missed1);
+    EXPECT_EQ(missed0, 0u);
+    EXPECT_EQ(missed1, 0u);
+    runSlotAdjust(/*expect=*/false, missed0, missed1);
+    EXPECT_GT(missed1, 0u);   // the control
+}
+
+// ---- a hop start after a loop stall ------------------------------------------
+
+// One rocket at READY on the session channel (frames that do not hop; the base
+// station follows it there on its grid) starts hopping as it goes to
+// PRELAUNCH, and its first start frame goes out `late` ms after its grid point.
+// On the hop bench of 2026-12-11 (06:31) the flight log's pre-create held the
+// V9's LoRa service 405 ms, which the base station's wrapped view reads as a
+// frame 95 ms early; it anchored on that frame and lost the rocket for 47 s.
+// The rocket's grid brings every frame after the late one back (the next one
+// waits for the late one to end). The slot controller sends an adjust only
+// when the late frame reads as early (late > P/2: the earliest of its last
+// four frames), to the rocket's own grid. That is the worst case: since the
+// bench at 09:51 that day, a rocket locked on its slot gets no adjust for one
+// late frame, only a check of a fresh window (bs_tx_slots), so no uplinks
+// beyond the heartbeat. `fresh_before`: the base station was
+// following the rocket at READY. `grid_phase`: where the rocket's grid sits on
+// the base station's clock (the bench had it near 448 ms, where the old search
+// turns, one period of the base station's own clock each, cut every frame).
+// `lose_after`: frames right after the late one lost on the air. Returns the
+// longest run of missed frames from the late one on, and the misses in all.
+//
+// The code before this fix (main b6a1c131), in this model with READY
+// followed: every frame of the 30 s missed at 15 of 72 grid phases (7 ms
+// apart, 399 among them) after a stall of 405 or 450 ms, and at 4 and 15 of
+// them after 40 and 120 ms; 4 frames at the luckiest phase.
+namespace {
+uint32_t g_lose_from = 0;
+uint32_t g_lose_n    = 0;
+bool loseAfterLate(size_t, uint32_t n) { return n >= g_lose_from && n < g_lose_from + g_lose_n; }
+
+uint32_t hopStartMissRun(uint32_t late, bool fresh_before, uint32_t& missed,
+                         uint32_t grid_phase = 1, uint32_t lose_after = 0)
+{
+    Sim s;
+    buildOrder(s.o_rocket);
+    buildOrder(s.o_base);
+    s.addRocket(1000 + grid_phase, 27588, /*start_hopping=*/false);
+    const uint32_t g0 = 10000 + grid_phase;   // the grid point the first start frame was due on
+    s.warmup_end = g0;
+    s.run(0, g0);
+    if (!fresh_before) s.f[0] = Follow{};   // nothing heard at READY
+    SimRocket& r = s.r[0];
+    r.hopping = true;
+    loraHopStepperStart(&r.st);
+    r.next_tx = g0 + late;
+    g_lose_from = s.frame_no[0] + 1;
+    g_lose_n    = lose_after;
+    s.lose      = lose_after ? loseAfterLate : nullptr;
+    s.run(g0, g0 + late + 1);                 // the late frame goes
+    const uint32_t ends   = g0 + late + F;
+    const uint32_t second = (ends < g0 + P) ? g0 + P : ends + 1;
+    r.next_tx = second;
+    s.run(g0 + late + 1, ends + 1);           // the base station hears it
+    // The slot adjust (4 attempts) when the late frame reads as early, else the
+    // heartbeat the base station sends a rocket it starts following (2).
+    if (late > P / 2 && fresh_before)
+    {
+        expectPhase(s.f[0], g0 + P, ends + 1 + 2000);
+        s.queueUplinks(ends + 1, 4);
+    }
+    else
+    {
+        s.queueUplinks(ends + 1, 2);
+    }
+    s.run(ends + 1, second + 1);              // the next one goes
+    r.next_tx = g0 + 2 * P;                   // ...and the grid holds after it
+    s.run(second + 1, g0 + 30000);            // 30 s: the old code lost 47 s on the bench
+    missed = r.sent - r.heard;
+    return r.max_miss_run;
+}
+
+const uint32_t kStalls[] = {0u, 10u, 40u, 120u, 200u, 249u, 250u, 251u, 300u, 405u, 450u, 499u};
+
+std::vector<uint32_t> gridPhases()
+{
+    std::vector<uint32_t> v;
+    for (uint32_t g = 0; g < P; g += 50) v.push_back(g);
+    v.push_back(399);   // the probe's worst for the old code
+    v.push_back(448);   // the bench's (base 398901 ms <-> V9 49954 ms, grid at 1 mod 500)
+    return v;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, AHopStartAfterALoopStallIsFollowed)
+{
+    for (uint32_t gp : gridPhases())
+        for (uint32_t late : kStalls)
+        {
+            uint32_t missed = 0;
+            const uint32_t run = hopStartMissRun(late, /*fresh_before=*/true, missed, gp);
+            // The next start frame is heard on the session channel and puts
+            // the follow on the rocket's grid; the first hop frame is the one
+            // a window on the session channel can cost (nextWindow).
+            EXPECT_LE(run, 1u) << "late " << late << " grid phase " << gp;
+            EXPECT_LE(missed, 1u) << "late " << late << " grid phase " << gp;
+        }
+}
+
+// The same with nothing heard before it (a base station that came up during the
+// start frames): the late frame anchors alone, and the next start frame, heard
+// on the session channel with no uplink in its way (inStartFrames), re-times it.
+TEST(BsHopFollowLoop, AHopStartAfterALoopStallIsFoundWithoutReady)
+{
+    for (uint32_t gp : gridPhases())
+        for (uint32_t late : kStalls)
+        {
+            uint32_t missed = 0;
+            const uint32_t run = hopStartMissRun(late, /*fresh_before=*/false, missed, gp);
+            EXPECT_LE(run, 1u) << "late " << late << " grid phase " << gp;
+            EXPECT_LE(missed, 1u) << "late " << late << " grid phase " << gp;
+        }
+}
+
+// With the start frames after the late one lost on the air, the phase it was
+// followed on at READY (settlePhase's second phase) holds the windows.
+TEST(BsHopFollowLoop, AHopStartAfterALoopStallSurvivesLostStartFrames)
+{
+    for (uint32_t lose : {1u, 2u})
+        for (uint32_t gp : gridPhases())
+            for (uint32_t late : kStalls)
+            {
+                uint32_t missed = 0;
+                const uint32_t run = hopStartMissRun(late, /*fresh_before=*/true, missed, gp, lose);
+                EXPECT_LE(run, 2u) << "lost " << lose << " late " << late << " grid phase " << gp;
+                EXPECT_LE(missed, lose + 1u) << "lost " << lose << " late " << late
+                                             << " grid phase " << gp;
+            }
+}
+
+// ---- a restarted rocket on another rocket's phase (hop bench 2026-12-12) -------
+//
+// Run 3 of the bench: the V10 was power-cycled while the V9 hopped. It came
+// back free-running, on the session channel, 22 ms after the V9's phase, so
+// each period held one frame of each, overlapping, on two channels. The base
+// station heard the V10 and no V9 frame for 33 s; when the V10 then started
+// hopping, still on that phase, it heard the V9 and no V10 frame for 33 s.
+namespace {
+struct Restart
+{
+    Sim      s;
+    uint32_t sent0 = 0, heard0 = 0, sent1 = 0, heard1 = 0, est0 = 0, est1 = 0;
+
+    // Two hopping rockets in their slots; rocket 1 goes off at 20 s and comes
+    // back at 30 s on the session channel, off_ms after rocket 0's phase.
+    explicit Restart(uint32_t off_ms)
+    {
+        buildOrder(s.o_rocket);
+        buildOrder(s.o_base);
+        s.addRocket(1000, 71);
+        s.addRocket(1167, 5000);
+        s.warmup_end = 4000;
+        s.run(0, 20000);
+        s.r[1].next_tx = 0xFFFFFFFFu;
+        s.run(20000, 30000);
+        loraHopStepperSeed(&s.r[1].st, 5000);
+        s.r[1].hopping    = false;
+        s.r[1].wait_valid = false;
+        s.r[1].next_tx    = 30000 + off_ms;
+        mark();
+    }
+    void mark()
+    {
+        sent0 = s.r[0].sent;  heard0 = s.r[0].heard;
+        sent1 = s.r[1].sent;  heard1 = s.r[1].heard;
+        est0 = s.estimates[0];  est1 = s.estimates[1];
+        s.r[0].max_miss_run = s.r[1].max_miss_run = 0;
+        s.r[0].miss_run = s.r[1].miss_run = 0;
+    }
+    void startHopping()
+    {
+        loraHopStepperStart(&s.r[1].st);
+        s.r[1].hopping = true;
+    }
+    uint32_t h0() const { return s.r[0].heard - heard0; }
+    uint32_t h1() const { return s.r[1].heard - heard1; }
+    uint32_t n0() const { return s.r[0].sent - sent0; }
+    uint32_t n1() const { return s.r[1].sent - sent1; }
+    uint32_t e0() const { return s.estimates[0] - est0; }
+    uint32_t e1() const { return s.estimates[1] - est1; }
+};
+}  // namespace
+
+// The restarted rocket waits on the session channel for its fix. The two take
+// the periods in turn: neither goes dark, and the slot controller's window
+// (bs_tx_slots::kWindow frames no older than kWindowAgeMs) fills for both, so
+// it can move one. On main 6bf6239d rocket 0 was heard 4 times in 60 frames.
+TEST(BsHopFollowLoop, ARestartedRocketOnAHoppingRocketsPhaseTakesTurns)
+{
+    for (uint32_t off : {0u, 22u, 40u, 60u, 90u, 400u, 460u, 480u})
+    {
+        Restart b(off);
+        b.s.run(30000, 35000);   // found on the session channel by a search turn
+        b.mark();
+        b.s.run(35000, 65000);
+        EXPECT_EQ(b.s.f[1].mode, Mode::Home) << "off " << off;
+        EXPECT_EQ(b.h0() + b.h1(), b.n0()) << "off " << off;   // a frame heard in every period
+        EXPECT_EQ(b.h0() * 2, b.n0()) << "off " << off;
+        EXPECT_EQ(b.h1() * 2, b.n1()) << "off " << off;
+        EXPECT_EQ(b.s.r[0].max_miss_run, 1u) << "off " << off;
+        EXPECT_EQ(b.s.r[1].max_miss_run, 1u) << "off " << off;
+        // An estimate after every frame (the first three fill the window).
+        EXPECT_GE(b.e0() + 3, b.h0()) << "off " << off;
+        EXPECT_GE(b.e1() + 3, b.h1()) << "off " << off;
+    }
+}
+
+// Far enough apart for the radio to hear one frame and be on the next one's
+// channel a retune before it starts, both are heard every period, as before:
+// their windows overlap, their frames do not.
+TEST(BsHopFollowLoop, ARestartedRocketClearOfTheOthersFramesLosesNothing)
+{
+    for (uint32_t off : {110u, 130u, 167u, 250u, 390u})
+    {
+        Restart b(off);
+        b.s.run(30000, 35000);
+        b.mark();
+        b.s.run(35000, 65000);
+        EXPECT_EQ(b.h0(), b.n0()) << "off " << off;
+        EXPECT_EQ(b.h1(), b.n1()) << "off " << off;
+    }
+}
+
+// ...and when it starts hopping, still on that phase (the slot controller did
+// not move it on the bench: it waited for name beacons the base station never
+// heard). On main 6bf6239d the restarted rocket was heard once in 80 frames at
+// 60 ms, and rocket 0 19 times in 80 at 22 ms.
+TEST(BsHopFollowLoop, ARestartedRocketOnAHoppingRocketsPhaseStartsHopping)
+{
+    for (uint32_t off : {0u, 22u, 40u, 60u, 90u, 400u, 460u, 480u})
+    {
+        Restart b(off);
+        b.s.run(30000, 60000);
+        b.startHopping();
+        b.s.run(60000, 64000);   // its start frames, on the session channel
+        b.mark();
+        b.s.run(64000, 100000);
+        EXPECT_EQ(b.s.f[1].mode, Mode::Hopping) << "off " << off;
+        EXPECT_GE((b.h0() + b.h1()) * 100, b.n0() * 97) << "off " << off;
+        EXPECT_GE(b.h0() * 100, b.n0() * 47) << "off " << off;
+        EXPECT_GE(b.h1() * 100, b.n1() * 47) << "off " << off;
+        EXPECT_LE(b.s.r[0].max_miss_run, 2u) << "off " << off;
+        EXPECT_LE(b.s.r[1].max_miss_run, 2u) << "off " << off;
+    }
+}
+
+// A rocket on another's phase that stops (switched off again) costs the other
+// rocket three frames: its turn and the period after (two in a row), then it
+// yields, and the one window it keeps five periods on. After that only the
+// search turns for it take frames, one in four (kTurnEvery).
+TEST(BsHopFollowLoop, ARocketThatStopsOnAnotherRocketsPhaseCostsThreeFrames)
+{
+    for (int hop = 0; hop < 2; hop++)
+        for (uint32_t off : {22u, 60u, 460u})
+        {
+            Restart b(off);
+            b.s.run(30000, 40000);
+            if (hop) b.startHopping();
+            b.s.run(40000, 60000);
+            b.s.r[1].next_tx = 0xFFFFFFFFu;
+            b.s.run(60000, 60600);   // their last turns
+            b.mark();
+            b.s.run(60600, 60000 + kStaleMs);
+            EXPECT_GE(b.h0() + 3, b.n0()) << "off " << off << " hop " << hop;
+            EXPECT_LE(b.s.r[0].max_miss_run, 2u) << "off " << off << " hop " << hop;
+            b.mark();
+            b.s.run(60000 + kStaleMs, 60000 + kStaleMs + 20000);
+            EXPECT_GE(b.h0() * kTurnEvery + 4, b.n0() * (kTurnEvery - 1)) << "off " << off << " hop " << hop;
+            EXPECT_LE(b.s.r[0].max_miss_run, 1u) << "off " << off << " hop " << hop;
+        }
+}
+
+// Frames lost on the air while two rockets take turns. One: the rocket gets
+// the next period as well and is heard there. Two or three in a row (its turn
+// and the period after): it has gone quiet and yields, but for the window five
+// periods after its last frame, where it is heard again.
+namespace {
+bool loseRocket0(size_t i, uint32_t n)
+{
+    return i == 0 && n >= g_lose_from && n < g_lose_from + g_lose_n;
+}
+}  // namespace
+
+TEST(BsHopFollowLoop, AFrameLostOnTheAirDuringTurnsGetsTheNextPeriod)
+{
+    for (uint32_t lost : {1u, 2u, 3u})
+        for (int hop = 0; hop < 2; hop++)
+            for (uint32_t off : {22u, 60u, 460u})
+            {
+                Restart b(off);
+                b.s.run(30000, 40000);
+                if (hop) b.startHopping();
+                b.s.run(40000, 60000);
+                b.mark();
+                g_lose_from = b.s.frame_no[0] + 1;
+                g_lose_n    = lost;
+                b.s.lose    = loseRocket0;
+                b.s.run(60000, 90000);
+                const uint32_t run0 = b.s.r[0].max_miss_run;
+                if (lost == 1) EXPECT_LE(run0, 2u) << "off " << off << " hop " << hop;
+                else           EXPECT_LE(run0, 4u) << "off " << off << " hop " << hop;
+                EXPECT_LE(b.s.r[1].max_miss_run, 2u) << "off " << off << " hop " << hop;
+                b.mark();
+                b.s.lose = nullptr;
+                b.s.run(90000, 110000);   // and they take turns again
+                EXPECT_EQ(b.h0() + b.h1(), b.n0()) << "off " << off << " hop " << hop;
+                EXPECT_LE(b.s.r[0].max_miss_run, 1u) << "off " << off << " hop " << hop;
+                EXPECT_LE(b.s.r[1].max_miss_run, 1u) << "off " << off << " hop " << hop;
+            }
+}
+
+// Three rockets on one phase (two of them moved onto the third's): a period
+// each in turn, and the one that was out of step is found by the search turns
+// although the other two's windows are open in every period.
+TEST(BsHopFollowLoop, ThreeRocketsOnOnePhaseTakeTurns)
+{
+    for (int hop = 0; hop < 2; hop++)
+    {
+        Sim s;
+        buildOrder(s.o_rocket);
+        buildOrder(s.o_base);
+        s.addRocket(1000, 71);
+        s.addRocket(1167, 5000, hop != 0);
+        s.addRocket(1333, 900);
+        s.warmup_end = 4000;
+        s.run(0, 10000);
+        s.r[1].next_tx -= 140;
+        s.r[2].next_tx -= 280;
+        s.run(10000, 40000);
+        uint32_t sent[3], heard[3];
+        for (size_t i = 0; i < 3; i++)
+        {
+            sent[i]  = s.r[i].sent;
+            heard[i] = s.r[i].heard;
+            s.r[i].max_miss_run = s.r[i].miss_run = 0;
+        }
+        s.run(40000, 70000);
+        for (size_t i = 0; i < 3; i++)
+        {
+            EXPECT_EQ((s.r[i].heard - heard[i]) * 3, s.r[i].sent - sent[i]) << "rocket " << i;
+            EXPECT_EQ(s.r[i].max_miss_run, 2u) << "rocket " << i;
+        }
+    }
+}
+
+// Between windows the radio takes the session channel and a searched rocket's
+// channel in turn, a dwell each. A rocket on the session channel sends its name
+// beacon every 2 s, two dwells: with a round of two dwells the beacons all fell
+// in the same one (hop bench 2026-12-12: no V10 beacon in 37 s while the V9 was
+// searched for). The round is odd, so the session channel has the radio for one
+// beacon in three or more, whichever second they fall in.
+TEST(BsHopFollow, NameBeaconsAreHeardWhileARocketIsSearchedFor)
+{
+    LoraHopOrder o;
+    buildOrder(o);
+    for (size_t searched = 1; searched <= 3; searched++)
+    {
+        Follow f[3];
+        bool   use[3] = {false, false, false};
+        for (size_t i = 0; i < searched; i++)
+        {
+            FrameIn in;
+            in.next_ch_byte = o.order[5 + 7 * i];
+            in.heard_ch     = o.order[4 + 7 * i];
+            in.timed        = true;
+            in.start_ms     = 1000 + 167 * (uint32_t)i;
+            in.now_ms       = in.start_ms + F;
+            onFrame(f[i], o, in);
+            use[i] = true;
+        }
+        // Long after: no windows, no search turns, only the dwells.
+        const uint32_t t0 = 1000 + kLostTurnMs + 30000;
+        for (uint32_t phase : {50u, 1050u})
+        {
+            uint32_t home = 0;
+            for (uint32_t j = 0; j < 30; j++)
+            {
+                const RxChoice c = chooseRx(f, use, 3, o, t0 + phase + 2000u * j, F, false);
+                EXPECT_EQ(c.rocket, -1);
+                if (c.ch == kHome) home++;
+            }
+            EXPECT_GE(home, 6u) << searched << " searched, beacons at +" << phase;
+            EXPECT_LE(home, 20u) << searched << " searched, beacons at +" << phase;
+        }
+    }
+}
+
+// The whole sequence with the slot controller in the loop (bs_tx_slots, fed as
+// main.cpp feeds it: every frame heard, a check after each): the restarted
+// rocket is timed while the two take turns, gets its adjust, and from two
+// seconds after the adjust reaches it (1.3 s after it was queued) every frame
+// of both is heard. Rocket 0 holds slot 0; the restarted rocket's slot is 1.
+// In the second round its fix comes 4 s after the restart, so it starts
+// hopping with the adjust still on its way.
+TEST(BsHopFollowLoop, ARestartedRocketIsMovedOffTheOthersPhase)
+{
+    for (int hop = 0; hop < 2; hop++)
+        for (uint32_t off : {0u, 22u, 60u, 90u, 400u, 460u})
+        {
+            Restart b(off);
+            bs_tx_slots::Controller c;
+            c.have_base = true;
+            c.base_ms   = 1000;          // slot 0 is rocket 0's grid
+            b.s.slot[1].reset();
+            b.s.slot[1].slot = 1;
+            uint32_t heard1 = b.s.r[1].heard;
+            uint32_t first_heard = 0, first_adjust = 0, lands_at = 0, last_landed = 0;
+            int32_t  delta = 0;
+            uint32_t adjusts = 0;
+            for (uint32_t t = 30000; t < 60000; t++)
+            {
+                if (hop && t == 34000) b.startHopping();
+                b.s.step(t);
+                if (b.s.r[1].heard != heard1)
+                {
+                    heard1 = b.s.r[1].heard;
+                    if (first_heard == 0) first_heard = t;
+                    const bs_tx_slots::Decision d = c.evaluate(b.s.slot[1], true, true, false);
+                    if (d.adjust)
+                    {
+                        bs_tx_slots::Controller::onAdjustQueued(b.s.slot[1], t);
+                        expectPhase(b.s.f[1], d.ref_start_ms + (uint32_t)(int32_t)d.delta_ms,
+                                    t + bs_tx_slots::kAwaitMaxMs);
+                        if (first_adjust == 0) first_adjust = t;
+                        delta    = d.delta_ms;
+                        lands_at = t + 1300;
+                        adjusts++;
+                    }
+                }
+                if (lands_at != 0 && t == lands_at)
+                {
+                    // The rocket's grid moves by delta: its next frame on the new grid.
+                    uint32_t g = b.s.r[1].next_tx + (uint32_t)delta;
+                    while ((int32_t)(g - t) <= 0) g += P;
+                    while ((int32_t)(g - P - t) > 0) g -= P;
+                    b.s.r[1].next_tx = g;
+                    bs_tx_slots::Controller::onAdjustDone(b.s.slot[1]);
+                    expectPhaseUntil(b.s.f[1], t + 2 * P);
+                    last_landed = t;
+                    lands_at    = 0;
+                }
+            }
+            ASSERT_NE(first_heard, 0u) << "off " << off << " hop " << hop;
+            ASSERT_NE(first_adjust, 0u) << "off " << off << " hop " << hop;
+            // Found by a search turn, timed over four frames a second apart,
+            // moved: the last adjust (a second one where the first landed a
+            // frame time short of the slot) reaches it within 12 s of the restart.
+            EXPECT_LE(first_heard - 30000, 4000u) << "off " << off << " hop " << hop;
+            EXPECT_LE(first_adjust - first_heard, 4000u) << "off " << off << " hop " << hop;
+            EXPECT_LE(adjusts, 2u) << "off " << off << " hop " << hop;
+            EXPECT_LE(last_landed - 30000, 12000u) << "off " << off << " hop " << hop;
+            EXPECT_TRUE(b.s.slot[1].locked) << "off " << off << " hop " << hop;
+            b.mark();
+            b.s.run(60000, 80000);
+            EXPECT_EQ(b.h0(), b.n0()) << "off " << off << " hop " << hop;
+            EXPECT_EQ(b.h1(), b.n1()) << "off " << off << " hop " << hop;
+        }
+}
+
+// A rocket in flight shares no period with one on the ground. Rocket 1
+// restarted on the pad onto rocket 0's phase and the two are taking turns when
+// rocket 0 lifts off (the slot controller starts no move in flight): rocket 0
+// keeps every frame of its flight, and rocket 1 is followed again after it.
+TEST(BsHopFollowLoop, ARocketInFlightKeepsEveryPeriodFromOneOnTheGround)
+{
+    for (int hop = 0; hop < 2; hop++)
+        for (uint32_t off : {0u, 22u, 60u, 460u})
+        {
+            Restart b(off);
+            b.s.run(30000, 35000);
+            if (hop) b.startHopping();
+            b.s.run(35000, 40000);
+            b.mark();
+            ASSERT_GT(b.s.r[1].heard, 0u);
+            b.s.in_flight[0] = true;
+            b.s.run(40000, 100000);
+            // The frame under way at liftoff aside, every one is heard.
+            EXPECT_GE(b.h0() + 1, b.n0()) << "off " << off << " hop " << hop;
+            EXPECT_EQ(b.s.r[0].max_miss_run <= 1u, true) << "off " << off << " hop " << hop;
+            b.s.in_flight[0] = false;
+            b.s.flight_end   = 100000;
+            b.s.flight_ms    = 60000;
+            b.s.run(100000, 110000);
+            b.mark();
+            b.s.run(110000, 130000);
+            // Taking turns again: each is heard every other period.
+            EXPECT_GE(b.h1() * 5, b.n1() * 2) << "off " << off << " hop " << hop;
+            EXPECT_GE(b.h0() * 5, b.n0() * 2) << "off " << off << " hop " << hop;
+            EXPECT_LE(b.s.r[0].max_miss_run, 2u) << "off " << off << " hop " << hop;
+        }
+}
+

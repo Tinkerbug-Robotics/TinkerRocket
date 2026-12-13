@@ -21,6 +21,12 @@ find, verify and flash these.
 | **Tinker-Base** | [`base_station`](base_station/) | `idf.py -B build_v4 -DTR_BS_BOARD=4 build` | ESP32-S3 | `tinker-base-base_station-V3.bin` — the V3 image, until V4 has run on hardware |
 | LoRa daughterboard (Tinker-Mantis) | [`radio_board`](radio_board/) | `idf.py build` | ESP32-S3 | `lora-daughterboard-radio_board.bin` |
 
+**The Tinker-Mantis V9's and V10's flight computer build is the one image** (since
+2026-12-11): it finds the u-blox SAM-M10Q, the Septentrio mosaic-G5, the SkyTraq PX1105R or
+PX100, or the gnss-sdr-dev board on J1 at boot, and flies the raw-GNSS filter on each but the
+u-blox (`flight_computer/CMakeLists.txt`). `-DTR_GNSS_AUTO_RAW=0` builds the older auto image,
+which flies GpsInsEKF on every receiver and never looks for the PX1105R.
+
 **The Tinker-Base's map is `main/board/board_v4.h`** (`-DTR_BS_BOARD=4`, stamped
 `-v4`): the on-board E220 radio over SPI — the direct path the V1/V2 boards
 already take, on the same GPIOs the `lora-daughterboard` uses — no I²C bus, no

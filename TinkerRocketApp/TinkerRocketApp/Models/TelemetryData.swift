@@ -58,6 +58,45 @@ struct TelemetryData: Codable {
     /// exactly as position already is. With a fix, 0 genuinely is a good
     /// one (Eagle Claw flew at 0 m on 14+ satellites).
     var gnss_h_acc_m: Int? = nil      // "hacc"
+    /// What the rocket's GNSS receiver tracks while it has no fix ("gt"): the
+    /// satellites it tracks with a signal in the low byte, the strongest of
+    /// those signals in dB-Hz in the high byte (the flight computer's
+    /// FC_STATUS v5 word, gnssTrackWord in RocketComputerTypes.h).
+    ///
+    /// `num_sats` is the satellites IN THE FIX, 0 until the first one, so on
+    /// its own a receiver that hears and one that hears nothing read the same:
+    /// on 2026-12-12 a PX100 on a new antenna tracked seven satellites, the
+    /// strongest at 42 dB-Hz, and the dashboard showed "0 sats".
+    ///
+    /// The out computer sends it on a direct link, only while the receiver has
+    /// no fix, and only where the frame has room. nil with a fix, from older
+    /// firmware, from a receiver whose driver gives no count (the mosaic-G5,
+    /// the GNSS board) and on a base-station link (LoRa has no room): the
+    /// satellite count then shows alone, as before.
+    var gnss_track: Int? = nil        // "gt"
+    /// The satellites the receiver tracks and its strongest signal (dB-Hz),
+    /// from "gt"; nil without it. A low byte of 255 is the firmware's "no
+    /// count" (it sends no key then), and anything outside 16 bits is not the
+    /// word: both read as absent.  Android twin: `gnssTracking`.
+    var gnssTracking: (sats: Int, strongestDbHz: Int)? {
+        guard let word = gnss_track, (0...0xFFFF).contains(word), word & 0xFF != 0xFF else { return nil }
+        return (word & 0xFF, word >> 8)
+    }
+    /// The satellite count with what the receiver tracks beside it:
+    /// "0 in the fix, 7 tracked, strongest 42 dB-Hz"; with nothing tracked
+    /// there is no strongest signal, "0 in the fix, 0 tracked".  nil without
+    /// "gt": the count shows alone.  Shown under the GPS row and read by
+    /// `satsNoFixText`.  Android twin: `gnssTrackingLine`, word for word.
+    var gnssTrackingLine: String? {
+        guard let tracking = gnssTracking else { return nil }
+        let counts = "\(num_sats) in the fix, \(tracking.sats) tracked"
+        return tracking.sats > 0 ? counts + ", strongest \(tracking.strongestDbHz) dB-Hz" : counts
+    }
+    /// The satellites for a "no fix yet" line (the preflight checklist, the
+    /// ground test): `gnssTrackingLine` where the rocket sends "gt", the
+    /// count alone ("0 sats") where it does not.  Android twin:
+    /// `satsNoFixText`.
+    var satsNoFixText: String { gnssTrackingLine ?? "\(num_sats) sats" }
     var state: String = "UNKNOWN"     // Rocket state
     /// #1766: "st" was in the frame. Absent, "UNKNOWN" means no state yet;
     /// present, it is the firmware not naming the state (a newer FC's state
@@ -143,6 +182,11 @@ struct TelemetryData: Codable {
     /// station on 240, and the app could only say "mismatch").  Sent beside
     /// "nidd" only; absent from older firmware.  0 is a real ID here.
     var netid_heard: Int?
+    /// "bscn": seconds left in the base station's noise scan (its boot scan,
+    /// or one asked for in Frequency Scan), rounded up.  The base station
+    /// hears no rocket while it scans; the dashboard says so and that it
+    /// carries on after the scan.  Absent when no scan runs.
+    var bs_scan_s: Int?
     /// "szd" — LoRa frames dropped because the rocket and this base station
     /// disagree about the protocol (#570, #838 item 4).  Sibling of
     /// `netid_drops` with the same recency window but a different fault: nidd
@@ -753,6 +797,7 @@ struct TelemetryData: Codable {
         case longitude = "lon"
         case num_sats = "nsat"
         case gnss_h_acc_m = "hacc"     // #552
+        case gnss_track = "gt"         // tracked satellites + strongest signal, no fix only; direct link only
         case state = "st"
         case active_file = "af"
         case rx_kbs = "rxk"
@@ -782,6 +827,7 @@ struct TelemetryData: Codable {
         case hop_channel = "hch"
         case netid_drops = "nidd"
         case netid_heard = "nidh"
+        case bs_scan_s = "bscn"
         case size_drops = "szd"
         case bs_soc = "bsoc"
         case bs_voltage = "bvol"
@@ -861,6 +907,7 @@ struct TelemetryData: Codable {
         // perfect fix. flexInt tolerates the firmware sending it as a
         // number or a string, like every other numeric key here.
         gnss_h_acc_m = flexInt(.gnss_h_acc_m)
+        gnss_track = flexInt(.gnss_track)                            // absent stays nil: the count alone
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "UNKNOWN"
         state_received = c.contains(.state)
         active_file = try c.decodeIfPresent(String.self, forKey: .active_file) ?? ""
@@ -895,6 +942,7 @@ struct TelemetryData: Codable {
         hop_channel = flexInt(.hop_channel)                          // #571
         netid_drops = flexInt(.netid_drops)                          // #571
         netid_heard = flexInt(.netid_heard)
+        bs_scan_s = flexInt(.bs_scan_s)
         size_drops = flexInt(.size_drops)                            // #838 item 4
         bs_soc = try c.decodeIfPresent(Float.self, forKey: .bs_soc)
         bs_voltage = try c.decodeIfPresent(Float.self, forKey: .bs_voltage)

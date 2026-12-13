@@ -10,7 +10,7 @@
 //  FirmwareCatalogSession does the same for one image, and this follows its
 //  rules: a cached catalog when GitHub cannot be reached, bytes proven
 //  against the manifest before they are handed back, and no guessing at a
-//  board that is not known. It ends at .downloaded; the Whole rocket card
+//  board that is not known. It ends at .downloaded; the rocket update card
 //  puts the bytes through the same checks as two files picked by hand.
 //
 
