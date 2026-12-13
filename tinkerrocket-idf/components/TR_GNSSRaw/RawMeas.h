@@ -60,6 +60,15 @@ struct RawEpoch
     static constexpr int kMaxObs = 48;
     double tow_s = 0.0;   // GPS time of week of the epoch, s
     int    n = 0;
+    // Its range rates came unrounded from a receiver whose profile gives the
+    // Doppler a step (ReceiverProfile.h doppler_step_hz: the PX1105R, whose
+    // stock image sends whole hertz and whose e5weak images send the
+    // receiver's own floats; each 0xE5 frame says which, Px1105rRawEpoch.h).
+    // The builder leaves the step's rounding out of their sigma. false from
+    // every other reader, and for an epoch nobody marked: the profile's step
+    // as it is. In the padding after n, so the struct's size and every
+    // field's place are unchanged.
+    bool   rr_unrounded = false;
     RawObs obs[kMaxObs] = {};
 };
 

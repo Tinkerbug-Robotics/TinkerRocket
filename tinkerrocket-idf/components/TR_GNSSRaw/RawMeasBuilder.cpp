@@ -254,7 +254,9 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         double s_rr_w = cn0Sigma(cfg_.rr_white_a, cfg_.rr_white_b, cn0);
         if (sig.rr_sigma_scale != 1.0f)
             s_rr_w *= static_cast<double>(sig.rr_sigma_scale);   // the band's wavelength (GnssSignalProfile)
-        const double s_rr = std::hypot(s_rr_w, lam * cfg_.doppler_step_hz / std::sqrt(12.0));
+        // the step's rounding, in an epoch whose Dopplers were rounded to it (RawEpoch::rr_unrounded)
+        const double step_hz = ep.rr_unrounded ? 0.0 : cfg_.doppler_step_hz;
+        const double s_rr = std::hypot(s_rr_w, lam * step_hz / std::sqrt(12.0));
         double s_corr = cn0Sigma(cfg_.pr_corr_a, cfg_.pr_corr_b, cn0) * cfg_.pr_corr_scale;
         const double age = relockAge(o.sys, o.prn, ep.tow_s, o.band);
         const double fresh = std::exp(-age / cfg_.relock_tau_s);

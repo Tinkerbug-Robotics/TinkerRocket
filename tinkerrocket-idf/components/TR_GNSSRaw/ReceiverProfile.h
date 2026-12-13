@@ -612,13 +612,30 @@ inline GnssReceiverProfile px1105rProfile()
     p.pr_corr_scale = 1.0;
     p.pr_tau_s = 15.0;
 
-    // the Doppler: whole hertz, truncated toward zero, from the stock image (the
+    // the Doppler: its carrier's own change over the 50 ms before the tag.
+    // The stock image sends it in whole hertz, truncated toward zero (the
     // driver moves it to the middle of its step: SkyTraqBinary.h dopplerHz),
-    // whose rounding joins its sigma (0.055 m/s at L1); the thermal part and
-    // the margin the mosaic's (its carrier's own change, unmeasured against
-    // truth here). The e5weak images send it unrounded (dopplersTruncated),
-    // and the step stays in its sigma for now: their Dopplers weigh a little
-    // light, never biased.
+    // and that rounding joins its sigma (0.055 m/s at L1). The e5weak images
+    // send it unrounded: each 0xE5 frame says which it is (dopplersTruncated),
+    // its epoch carries that (RawEpoch::rr_unrounded), and the builder leaves
+    // the step out of an unrounded frame's sigma. The thermal part and the
+    // 1.5 on top are the mosaic's, kept after "12-10 static": the V10's PX100
+    // on e5weak v2, standing still for 290 s (IMU, barometer and its own fix
+    // agree), 2,895 fused epochs, each pair's mean against the broadcast
+    // orbits less the epoch's median (the clock). Robust sigma by C/N0, the
+    // 30-35 / 35-40 / 40-45 / 45+ dB-Hz bins of every satellite but one:
+    // 68 / 40 / 25 / 20 mm/s, against this model's 92 / 55 / 35 / 25 before
+    // the 1.5 (0.70-0.80 of it) and 107 / 78 / 65 / 60 with the step in (1.6
+    // to 3 times too much: the step alone is 55). The one other, BeiDou C41
+    // at 25-33 dB-Hz, read 1.4 times the model, and nothing else was under
+    // 30 dB-Hz: unmeasured there but for it. A fit from 35 dB-Hz up (a 0.005
+    // to 0.010, b 0.053-0.056) would cut the sigma another quarter on one
+    // unit's 290 s; not taken. The tails are heavy: 0.1-2 % of the means lie
+    // beyond 5 sigma (the carrier's half-cycle steps and slips, which this
+    // Doppler is made of), for the filter's checks, not this sigma. A Doppler
+    // alone, off its pair (an epoch handed over as it came: 2 of the 2,895),
+    // is 1.6-1.9 times a pair's mean from 35 dB-Hz up and takes the same
+    // sigma. Unmeasured in flight.
     p.doppler_step_hz = 1.0;
 
     // the carrier: off, as the mosaic's. (Its 50 ms carrier change is the
