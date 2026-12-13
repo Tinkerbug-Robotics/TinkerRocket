@@ -612,10 +612,13 @@ inline GnssReceiverProfile px1105rProfile()
     p.pr_corr_scale = 1.0;
     p.pr_tau_s = 15.0;
 
-    // the Doppler: whole hertz, truncated toward zero (the driver moves it to
-    // the middle of its step: SkyTraqBinary.h dopplerHz), whose rounding joins
-    // its sigma (0.055 m/s at L1); the thermal part and the margin the
-    // mosaic's (its carrier's own change, unmeasured against truth here)
+    // the Doppler: whole hertz, truncated toward zero, from the stock image (the
+    // driver moves it to the middle of its step: SkyTraqBinary.h dopplerHz),
+    // whose rounding joins its sigma (0.055 m/s at L1); the thermal part and
+    // the margin the mosaic's (its carrier's own change, unmeasured against
+    // truth here). The e5weak images send it unrounded (dopplersTruncated),
+    // and the step stays in its sigma for now: their Dopplers weigh a little
+    // light, never biased.
     p.doppler_step_hz = 1.0;
 
     // the carrier: off, as the mosaic's. (Its 50 ms carrier change is the

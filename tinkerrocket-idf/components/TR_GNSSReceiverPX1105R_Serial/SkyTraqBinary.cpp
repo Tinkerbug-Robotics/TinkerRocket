@@ -261,10 +261,27 @@ uint32_t lockTimeMinMs(uint8_t lock_ind)
     return 50U << lock_ind;
 }
 
-double dopplerHz(float sent)
+bool dopplersTruncated(const RawE5& e5)
+{
+    int whole = 0, fractional = 0;
+    for (int i = 0; i < e5.n; ++i)
+    {
+        const RawCell& c = e5.cell[i];
+        const double d = static_cast<double>(c.doppler_hz);
+        if (!(c.ind & kIndDoppler) || !std::isfinite(d) || d == 0.0)
+            continue;
+        if (d == std::floor(d))
+            ++whole;
+        else
+            ++fractional;
+    }
+    return whole > fractional;
+}
+
+double dopplerHz(float sent, bool truncated)
 {
     const double d = static_cast<double>(sent);
-    if (d == 0.0 || d != std::floor(d))
+    if (!truncated || d == 0.0 || d != std::floor(d))
         return d;
     return d + (d > 0.0 ? 0.5 : -0.5);
 }

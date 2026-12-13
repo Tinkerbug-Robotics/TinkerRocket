@@ -56,7 +56,9 @@ enum MsgId : uint8_t
 
 // The longest body kept. An 0xE5 is 14 + 31 B a signal; the PX1105R lists
 // 36-45 signals at 20 Hz on the open sky (L1 and L5 of ~20 satellites,
-// 2026-09-26), ~1.4 kB, so 2.4 kB holds 76. A longer length field is a false
+// 2026-09-26, the stock image), ~1.4 kB, so 2.4 kB holds 76. The receiver has
+// 55 places for the signals it tracks, and the standard image can list them
+// all (kIndReleased): 1,719 B. A longer length field is a false
 // sync: one stray A0 A1 then costs at most this much before its checksum fails.
 static constexpr size_t kMaxBody = 2400;
 
@@ -126,18 +128,36 @@ private:
 //   [1] SVID  [2] bits 0-3 GLONASS frequency, bits 4-7 the lock time
 //       indicator (lockTimeMinMs)  [3] C/N0, dB-Hz
 //   [4..11] pseudorange, m  [12..19] accumulated carrier, cycles
-//   [20..23] Doppler, Hz (whole hertz, truncated toward zero: dopplerHz)
+//   [20..23] Doppler, Hz: whole hertz truncated toward zero from the stock
+//       image, the receiver's own float from the e5weak images
+//       (dopplersTruncated, dopplerHz)
 //   [24..26] the pseudorange, carrier and Doppler standard deviation indices
 //   [27..28] channel indicator (kInd*)  [29..30] reserved
 // The receiver time is its own clock: the GPS instant of an epoch is the time
 // of week less the clock bias of 0xDF (which follows each 0xE5), as with the
 // mosaic's MeasEpoch. The pseudorange and carrier carry that bias too.
-static constexpr uint16_t kIndPr       = 0x0001;   // pseudorange available
-static constexpr uint16_t kIndDoppler  = 0x0002;   // Doppler available
-static constexpr uint16_t kIndCarrier  = 0x0004;   // carrier available
-static constexpr uint16_t kIndSlip     = 0x0008;   // cycle slip possible
-static constexpr uint16_t kIndCoherent = 0x0010;   // coherent integration over 10 ms
-static constexpr uint16_t kIndHalfCyc  = 0x0020;   // half-cycle ambiguity not yet resolved
+//
+// Which signals an 0xE5 lists is the receiver image's choice. The stock image
+// lists only those its own fix uses. The standard receiver image (e5weak_v2,
+// TinkerRocket-GNSS cocom-rig/px1105r_flash: what every PX1105R and PX100 is
+// flashed with since 2026-12-04) keeps this layout and lists the others as
+// well: each signal it tracks with frame sync but leaves out of its fix,
+// flagged kIndReleased, among the fix's own in the receiver's order (a PX100
+// outdoors, 2026-12-10: 4 of a frame's 30). It holds back a released
+// signal whose C/N0 would read 0 (a channel that has lost its signal), and
+// flags a track's first epoch kIndFirstEpoch. Its own tests pin what it sends
+// (cocom-rig/px1105r_flash/tests). The flight computer reads neither flag: a
+// released signal becomes a cell like any other (Px1105rRawEpoch.h), and the
+// filter's own C/N0 floor, elevation mask and satellite checks decide what is
+// fused (tests_cpp/test_skytraq_binary.cpp pins that).
+static constexpr uint16_t kIndPr         = 0x0001;   // pseudorange available
+static constexpr uint16_t kIndDoppler    = 0x0002;   // Doppler available
+static constexpr uint16_t kIndCarrier    = 0x0004;   // carrier available
+static constexpr uint16_t kIndSlip       = 0x0008;   // cycle slip possible
+static constexpr uint16_t kIndCoherent   = 0x0010;   // coherent integration over 10 ms
+static constexpr uint16_t kIndHalfCyc    = 0x0020;   // half-cycle ambiguity not yet resolved
+static constexpr uint16_t kIndReleased   = 0x0100;   // standard image: left out of the receiver's own fix
+static constexpr uint16_t kIndFirstEpoch = 0x0200;   // standard image: a track's first epoch, its Doppler the NCO's
 
 static constexpr uint8_t kGnssGps = 0, kGnssSbas = 1, kGnssGlo = 2, kGnssGal = 3, kGnssQzs = 4, kGnssBds = 5,
                          kGnssNavic = 6;
@@ -183,12 +203,22 @@ bool decodeRawE5(const uint8_t* body, size_t len, RawE5& out);
 // at least 50 ms * 2^k; 0 is a fresh lock.
 uint32_t lockTimeMinMs(uint8_t lock_ind);
 
-// The Doppler as the range rate needs it, Hz. The PX1105R sends whole hertz
-// truncated toward zero (half a hertz short on average, -0.095 m/s at L1:
-// the carrier phase shows it, 2026-09-26), so a whole value moves to the
-// middle of its step; a fractional value (a receiver that does not round) is
-// left alone.
-double dopplerHz(float sent);
+// Whether an 0xE5's Dopplers came truncated to whole hertz. The stock image
+// truncates each toward zero, so every one is whole. The e5weak images
+// (TinkerRocket-GNSS cocom-rig/px1105r_flash; v2 is the standard receiver
+// image since 2026-12-04) send the receiver's own float, which is whole only
+// by chance: about 1 time in 8,192 near 1-2 kHz, 1 in 512 near 16-32 kHz.
+// Either image sends a track's first epoch as the NCO Doppler, unrounded. So
+// the frame decides, by a vote of its nonzero Dopplers (cells with
+// kIndDoppler): truncated when most are whole; not on a tie, or with none.
+bool dopplersTruncated(const RawE5& e5);
+
+// The Doppler as the range rate needs it, Hz. In a truncated frame a whole
+// value moves to the middle of its step: truncation leaves it half a hertz
+// short on average (-0.095 m/s at L1: the carrier phase shows it,
+// 2026-09-26). A fractional value, or any value in a frame that is not
+// truncated, is left alone.
+double dopplerHz(float sent, bool truncated);
 
 // ── 0xDF receiver navigation state (81 B) ───────────────────────────────────
 // [1] IOD [2] navigation state [3..4] GPS week [5..12] GPS time of week, s
