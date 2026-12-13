@@ -82,6 +82,23 @@ public:
         buf_[pos_++] = '"';
     }
 
+    // A field the frame does not owe: in when it fits and nothing owed was left
+    // out, otherwise left out UNFLAGGED, as a NaN is. For a value the apps do
+    // without (they show what they showed before the key existed). Add it after
+    // every owed field, so it takes only the room they left: it can then never
+    // put a "tr":1 on a frame that was whole without it. True when it went in.
+    bool addUintIfRoom(const char* key, uint32_t value)
+    {
+        char t[16];
+        const int n = snprintf(t, sizeof(t), "%lu", (unsigned long)value);
+        if (dropped_ || n < 0 || (size_t)n >= sizeof(t) || !fits(keyBytes(key) + (size_t)n))
+            return false;
+        appendKey(key);
+        memcpy(buf_ + pos_, t, (size_t)n);
+        pos_ += (size_t)n;
+        return true;
+    }
+
     // The Tier 1 boundary. If anything above it was left out, nothing below it
     // goes in: the packer is best-fit (a field that does not fit is skipped and
     // a smaller one after it may still go in), so without this floor a tiny MTU

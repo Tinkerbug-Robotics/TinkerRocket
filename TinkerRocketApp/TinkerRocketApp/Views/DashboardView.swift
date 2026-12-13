@@ -2385,22 +2385,33 @@ struct GPSView: View {
 
     var body: some View {
         if compact {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("GPS")
-                        .font(.headline)
-                    if let receiver {
-                        Text(receiver)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("GPS")
+                            .font(.headline)
+                        if let receiver {
+                            Text(receiver)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
                     }
+                    Text(telemetry.coordinatesDisplay)
+                        .font(.system(.caption, design: .monospaced))
+                    Spacer()
+                    Text("\(telemetry.num_sats) sats")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
                 }
-                Text(telemetry.coordinatesDisplay)
-                    .font(.system(.caption, design: .monospaced))
-                Spacer()
-                Text("\(telemetry.num_sats) sats")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.secondary)
+                // Before the first fix "0 sats" is the satellites in the fix,
+                // not what the receiver hears: where the rocket says what it
+                // tracks ("gt"), one line under the row says so.
+                if let line = telemetry.gnssTrackingLine {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding()
             .frame(maxWidth: .infinity)
@@ -2419,6 +2430,12 @@ struct GPSView: View {
                     if let receiver {
                         DataItem(label: "Receiver", value: receiver)
                     }
+                }
+                if let line = telemetry.gnssTrackingLine {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding()
@@ -3910,7 +3927,7 @@ struct TestingControlsView: View {
                     HStack(spacing: 6) {
                         ProgressView()
                             .scaleEffect(0.8)
-                        Text("Waiting for a GPS fix (\(device.telemetry.num_sats) sats). Ground test needs it for attitude.")
+                        Text("Waiting for a GPS fix (\(device.telemetry.satsNoFixText)). Ground test needs it for attitude.")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }

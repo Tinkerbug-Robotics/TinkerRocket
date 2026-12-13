@@ -249,13 +249,17 @@ bool decodeRcvState(const uint8_t* body, size_t len, RcvState& out);
 // [1] GNSS (bits 0-3) and signal (4-7) [2] SVID [3] status [4] URA
 // [5] C/N0 (int8) [6] channel status: bit 4 used in the fix.
 // Summed here to what the fix reports: satellites used (one a satellite,
-// whatever signals), and tracked.
+// whatever signals), and tracked, with the strongest of the tracked
+// satellites' signals. The list comes once a second with or without a fix,
+// so tracked and cn0_max say what the receiver hears before its first fix,
+// when used is 0 (FC_STATUS_MSG v5, the apps' "gt").
 struct ChannelSummary
 {
     uint8_t iod = 0;
     uint8_t channels = 0;       // listed
     uint8_t used = 0;           // satellites with a signal used in the fix
     uint8_t tracked = 0;        // satellites with a signal at C/N0 > 0
+    uint8_t cn0_max = 0;        // the strongest of those signals, dB-Hz; 0 with none tracked
 };
 
 bool decodeSvChStatus(const uint8_t* body, size_t len, ChannelSummary& out);

@@ -1590,6 +1590,12 @@ static std::atomic<uint8_t> fc_gnss_imu{0};
 // FCS_GNSS_IMU_WHY_* code; 0 none, or an FC image from before v4), for the
 // apps' line under the dots ("gw"). Read by fcGnssImuWhyNow.
 static std::atomic<uint8_t> fc_gnss_imu_why{0};
+// What the receiver tracks, fix or no fix, from the same frame (v5's
+// gnss_tracked and gnss_cn0_max as one word, gnssTrackWord;
+// GNSS_TRACK_UNKNOWN from a receiver whose driver gives no count, or an FC
+// image from before v5), for the apps' line while there is no fix ("gt").
+// Read by fcGnssTrackNow.
+static std::atomic<uint16_t> fc_gnss_track{GNSS_TRACK_UNKNOWN};
 // #1755: an AUTO mounting's pad confirmation, from the last FC_STATUS_MSG's
 // flags (FCS_MOUNT_*, a SensorHealthState; 0 on a manual code, off the pad,
 // or from an FC image from before it), for the apps' "Mounting" dot ("mo").
@@ -1614,6 +1620,17 @@ static uint8_t fcGnssImuWhyNow()
     const uint8_t gi = fcGnssImuNow();
     if (gi != SH_DEGRADED && gi != SH_BAD) return 0;
     return fc_gnss_imu_why.load(std::memory_order_relaxed);
+}
+
+// What the receiver tracks as the FC last reported it, for the apps ("gt"):
+// its word while that report is recent and the receiver has no fix;
+// GNSS_TRACK_UNKNOWN (not sent) otherwise (gnssTrackForApps: with a fix the
+// count of satellites in it says the receiver hears, and that frame has no
+// room). have_fix is the fix record's own word (gnssTrackHaveFix).
+static uint16_t fcGnssTrackNow(bool have_fix)
+{
+    if ((millis() - fc_status_last_ms) >= 1500U) return GNSS_TRACK_UNKNOWN;
+    return gnssTrackForApps(fc_gnss_track.load(std::memory_order_relaxed), have_fix);
 }
 
 // The mounting's pad confirmation as the FC last reported it, while that
@@ -7019,6 +7036,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             fc_status_last_ms = millis();
             fc_gnss_imu.store(fcStatusGnssImu(payload, payload_len), std::memory_order_relaxed);
             fc_gnss_imu_why.store(fcStatusGnssImuWhy(payload, payload_len), std::memory_order_relaxed);
+            fc_gnss_track.store(fcStatusGnssTrack(payload, payload_len), std::memory_order_relaxed);
             fc_mount.store(fcStatusMount(payload, payload_len), std::memory_order_relaxed);
 
             // #1409: the hold-up cap, where the sense line is the FC's. A v1
@@ -11144,6 +11162,7 @@ static void printStats()
         ble_telem.holdup_state = holdup_tracker.state;
         ble_telem.gnss_imu = fcGnssImuNow();
         ble_telem.gnss_imu_why = fcGnssImuWhyNow();
+        ble_telem.gnss_track = fcGnssTrackNow(false);   // no fix record here; unknown once the FC's report is old
         ble_telem.mount = fcMountNow();
         ble_telem.lora_region = g_lora_active_region;   // "lrg"
         fillModemTelem(ble_telem);
@@ -11726,6 +11745,11 @@ static void printStats()
                                                      : (uint8_t)(ha + 0.5f);
         }
     }
+    // What the receiver tracks while it has no fix ("gt"): num_sats above is
+    // the satellites in the fix, 0 until the first one, so this is what tells
+    // a receiver that hears from one that hears nothing. The fix record's own
+    // fix_mode decides, as the drivers set it (gnssTrackHaveFix).
+    ble_telem.gnss_track = fcGnssTrackNow(latest_gnss_valid && gnssTrackHaveFix(gnss.fix_mode));
     // While the FC reboots on the ground, the apps see a fresh boot, not the
     // previous session's state (fc_reboot_display_policy.h).
     const bool fc_ground_reboot =

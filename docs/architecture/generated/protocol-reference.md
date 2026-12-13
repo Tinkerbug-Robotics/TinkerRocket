@@ -209,7 +209,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadContextAnt` | 33 |
 | `HeadingFitData` | 32 |
 | `BaseStationStorageStatsData` | 26 |
-| `FcStatusData` | 24 |
+| `FcStatusData` | 26 |
 | `GnssCheckData` | 24 |
 | `LoRaSlowData` | 24 |
 | `LoRaSlowData` | 24 |

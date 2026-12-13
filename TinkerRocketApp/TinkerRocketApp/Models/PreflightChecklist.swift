@@ -436,7 +436,9 @@ enum PreflightChecklist {
                t.num_sats >= LastValidRocketFix.minSatsForValidFix {
                 return .satisfied
             }
-            return .pending("No fix (\(t.num_sats) sats)")
+            // With "gt" the line also says what the receiver tracks, so
+            // "0 sats" before the first fix no longer reads as a dead antenna.
+            return .pending("No fix (\(t.satsNoFixText))")
 
         case .loraRegion:
             // Heard through a base station: it is transmitting, so it has one.

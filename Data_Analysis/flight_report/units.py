@@ -55,6 +55,7 @@ CONVERSIONS = {
     "µs": None,   # #1659: LogBufferStats parse and flash-stall times
     "deg/s": None,
     "µT": None,
+    "dB-Hz": None,   # a satellite signal's strength (C/N0)
     # Affine, not a factor: °F needs an offset and this table multiplies. Left
     # metric rather than rendered wrong.
     "°C": None,

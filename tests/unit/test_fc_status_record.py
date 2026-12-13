@@ -1,4 +1,4 @@
-"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1 to v4.
+"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1 to v5.
 
 v2 (#1409) appends scap_mv: the hold-up supercap voltage the Tinker-Mantis
 V10/V11 flight computer reads on its GPIO17, valid with FCS_SCAP_SENSE (0x04),
@@ -46,7 +46,7 @@ def v3(time_us: int, flags: int, scap_mv: int, i2s: int, gnss: int, raw: int, se
 
 def test_registered_with_every_firmware_size():
     assert pfd.MSG_FC_STATUS == 0x92
-    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24)
+    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24, 26)
     assert pfd.FCS_SCAP_SENSE == SENSE
     assert pfd.FCS_SCAP_NO_READING == 0xFFFF
 
@@ -162,6 +162,47 @@ def test_v4_says_why_the_gnss_imu_is_not_green(tmp_path):
     assert [r["gnss_imu"] for r in rows] == [2, 2, 3, 1]
     assert [r["gnss_imu_why"] for r in rows] == [None, 6, 9, 0]
     assert rows[1]["i2s_drops"] == 0                       # v4 keeps v3's counts
+
+
+def v5(time_us: int, flags: int, why: int, tracked: int, cn0_max: int) -> bytes:
+    return v4(time_us, flags, why) + bytes([tracked, cn0_max])
+
+
+def test_v5_says_what_the_receiver_tracks(tmp_path):
+    # v5 appends two bytes: the satellites the receiver tracks with a signal,
+    # fix or no fix, and the strongest signal (dB-Hz); 255 in the first is "no
+    # count" (a receiver whose driver gives none). v1-v4 frames have neither.
+    p = tmp_path / "flight_fcs_v5.bin"
+    p.write_bytes(
+        frame(v4(1_000_000, 0, 0))                        # an FC from before v5
+        + frame(v5(1_200_000, 0, 0, 7, 42))               # the PX100 of 2026-12-12: 7 tracked, none in a fix
+        + frame(v5(1_400_000, 0, 0, 0, 0))                # a receiver that hears nothing: a count of 0
+        + frame(v5(1_600_000, 0, 0, 255, 255))            # the mosaic-G5, the gnss-sdr-dev board: no count
+        + frame(v5(1_800_000, 0, 0, 255, 40))             # no count, whatever the signal byte holds
+        + frame(v5(2_000_000, 2 << 3, 3, 254, 255))       # both at their limits, beside v4's reason
+        + frame(v4(2_200_000, 0, 0) + b"\x07")            # 25 bytes: no version, skipped
+        + b"\x00" * 16)
+    records, _stats, _config = pfd.parse_binary_file(str(p))
+    rows = records["FcStatus"]
+    assert [r["time_us"] for r in rows] == [1_000_000, 1_200_000, 1_400_000, 1_600_000, 1_800_000, 2_000_000]
+    assert [r["gnss_tracked"] for r in rows] == [None, 7, 0, None, None, 254]
+    assert [r["gnss_cn0_max"] for r in rows] == [None, 42, 0, None, None, 255]
+    assert rows[5]["gnss_imu"] == 2 and rows[5]["gnss_imu_why"] == 3   # v5 keeps v4's reason
+    assert rows[1]["i2s_drops"] == 0                                    # and v3's counts
+
+
+def test_older_frames_have_no_tracking(tmp_path):
+    p = tmp_path / "flight_fcs_old.bin"
+    p.write_bytes(
+        frame(v1(1_000_000, CAMERA))
+        + frame(v2(1_200_000, SENSE, 2487))
+        + frame(v3(1_400_000, 0, 0xFFFF, 0, 0, 0))
+        + frame(v4(1_600_000, 0, 0))
+        + b"\x00" * 16)
+    records, _stats, _config = pfd.parse_binary_file(str(p))
+    rows = records["FcStatus"]
+    assert len(rows) == 4
+    assert all(r["gnss_tracked"] is None and r["gnss_cn0_max"] is None for r in rows)
 
 
 def row(t_s, i2s, gnss=0, raw=0, send=0):

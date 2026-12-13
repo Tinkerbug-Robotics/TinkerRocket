@@ -2335,6 +2335,16 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // keep a V10's READY frame with "gw" whole, if only just (test_telemetry_json_packer).
     if (data.active_file && data.active_file[0]) { addString("af", data.active_file); }
 
+    // What the receiver tracks while it has no fix (FC_STATUS v5; the low byte
+    // its satellites with a signal, the high byte the strongest's C/N0 in
+    // dB-Hz): "nsat" is the satellites IN THE FIX, 0 until the first one, so
+    // this is what tells a receiver that hears from one that hears nothing.
+    // The out computer sends 0xFFFF (nothing) once there is a fix. Last, and
+    // only where the owed fields left room: a frame that was whole without
+    // "gt" never trims for it. Without it (an older image, a base station's
+    // relay, no room) the apps show the fix's count alone, as before.
+    if (data.gnss_track != 0xFFFF) { pk.addUintIfRoom("gt", data.gnss_track); }
+
     // #282: if any field was dropped to stay under the MTU window, "tr":1 tells
     // the app, so the partial frame isn't a silent blackout. Its bytes are held
     // back from every fit check, so it always fits.

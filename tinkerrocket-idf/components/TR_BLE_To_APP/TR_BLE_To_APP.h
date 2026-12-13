@@ -121,6 +121,15 @@ public:
         // this is the field that says when to widen the landing radius.
         // 255 = not reported (the LC86G's $PQTMEPE has no equivalent).
         uint8_t gnss_h_acc_m = 255;
+        // What the receiver tracks while it has no fix ("gt"): the satellites
+        // with a signal in the low byte, the strongest signal's C/N0 (dB-Hz)
+        // in the high byte (RocketComputerTypes.h gnssTrackWord, from the
+        // flight computer's FC_STATUS_MSG v5). num_sats is the satellites in
+        // the fix, 0 until the first one; this tells a receiver that hears
+        // from one that hears nothing. 0xFFFF (GNSS_TRACK_UNKNOWN) = not
+        // sent: the receiver has a fix, its driver gives no count, an older
+        // flight computer image, or a base station's relay (LoRa has no room).
+        uint16_t gnss_track = 0xFFFF;
         const char* state;      // Rocket state string ("READY", "PRELAUNCH", etc.)
         bool camera_recording;  // Camera recording active
         bool logging_active;    // Data logging active

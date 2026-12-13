@@ -1613,6 +1613,71 @@ static inline void gnssSatSelect(const GNSSSatBlock* all, uint8_t n, GNSSSatData
     out.num_blocks = kept;
 }
 
+// --- What the receiver tracks, in one word ---
+// The fix summary's num_sats is the satellites IN THE FIX: 0 until the first
+// fix, so a receiver tracking seven satellites, the strongest at 42 dB-Hz, and
+// one that hears nothing read the same in the apps. This word says what it
+// tracks, fix or no fix: the satellites with a signal above 0 dB-Hz in its
+// low byte, the strongest of those signals' C/N0 (dB-Hz) in its high byte.
+// The flight computer sends it in FC_STATUS_MSG (v5's gnss_tracked and
+// gnss_cn0_max, the word's two bytes in that order); the out computer sends
+// it to the apps as "gt" while the receiver has no fix (gnssTrackForApps).
+//
+// GNSS_TRACK_UNKNOWN: the receiver's driver gives no count (the mosaic-G5 and
+// the gnss-sdr-dev board, whose per-satellite C/N0 is in their logged frames),
+// its last one is too old, or an image from before v5. A count never reads as
+// 255 satellites (GNSS_TRACK_SATS_MAX), so no real word is the unknown one.
+static constexpr uint16_t GNSS_TRACK_UNKNOWN  = 0xFFFFu;
+static constexpr uint8_t  GNSS_TRACK_SATS_MAX = 254;
+
+static inline uint16_t gnssTrackWord(unsigned sats, unsigned cn0_max_dbhz)
+{
+    const unsigned s = sats > GNSS_TRACK_SATS_MAX ? GNSS_TRACK_SATS_MAX : sats;
+    const unsigned c = cn0_max_dbhz > 255u ? 255u : cn0_max_dbhz;
+    return (uint16_t)(s | (c << 8));
+}
+static inline bool    gnssTrackKnown(uint16_t word) { return (word & 0xFFu) != 0xFFu; }
+static inline uint8_t gnssTrackSats(uint16_t word)  { return (uint8_t)(word & 0xFFu); }
+static inline uint8_t gnssTrackCn0(uint16_t word)   { return (uint8_t)(word >> 8); }
+
+/// The word of a per-satellite report (GNSSSatData: a u-blox's NAV-SAT): its
+/// satellites with a signal, each counted once however many entries it has,
+/// and the strongest entry. The report carries GNSS_SAT_MAX_BLOCKS entries at
+/// most, those with a signal first (gnssSatSelect), so the count is whole up
+/// to that many. Pure, host-tested.
+static inline uint16_t gnssSatTrackWord(const GNSSSatData& sat)
+{
+    const uint8_t n = sat.num_blocks > GNSS_SAT_MAX_BLOCKS ? GNSS_SAT_MAX_BLOCKS : sat.num_blocks;
+    unsigned sats = 0, cn0 = 0;
+    for (uint8_t i = 0; i < n; i++)
+    {
+        const GNSSSatBlock& b = sat.sat[i];
+        if (b.cno_dbhz == 0) continue;
+        if (b.cno_dbhz > cn0) cn0 = b.cno_dbhz;
+        bool seen = false;
+        for (uint8_t k = 0; k < i && !seen; k++)
+            seen = sat.sat[k].cno_dbhz > 0 && sat.sat[k].gnss_id == b.gnss_id && sat.sat[k].sv_id == b.sv_id;
+        if (!seen) sats++;
+    }
+    return gnssTrackWord(sats, cn0);
+}
+
+/// Whether a fix record's fix_mode is a position fix: 2-D, 3-D, or GNSS with
+/// dead reckoning (2, 3, 4). No fix (0), a prediction or dead reckoning alone
+/// (1) and a u-blox's time-only fix (5) are none: the record's count of
+/// satellites in the fix then says nothing of what the receiver hears.
+static inline bool gnssTrackHaveFix(uint8_t fix_mode) { return fix_mode >= 2u && fix_mode <= 4u; }
+
+/// What the out computer sends the apps as "gt": the flight computer's word
+/// while the receiver has no fix, nothing (GNSS_TRACK_UNKNOWN: the key is left
+/// out) once it has one. With a fix the count of satellites in it says the
+/// receiver hears, and that frame has no room: a V10's READY frame with a fix
+/// is whole by 3 B (test_telemetry_json_packer). Pure, host-tested.
+static inline uint16_t gnssTrackForApps(uint16_t word, bool have_fix)
+{
+    return (have_fix || !gnssTrackKnown(word)) ? GNSS_TRACK_UNKNOWN : word;
+}
+
 // --- Power Data ---
 // GROWS BY APPENDING. Readers must dispatch on the payload length, not assume
 // the current size — see MSG_EXPECTED_LEN in Data_Analysis/plot_flight_data*.py,
@@ -1976,6 +2041,15 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // SH_OK, one FCS_GNSS_IMU_WHY_* code (below), 0 with SH_OK or SH_NA. 1 byte
 // at 5 Hz. v1-v3 frames stay valid: no reason (the apps show the colour's own
 // line).
+//
+// v5 appends what the receiver tracks, fix or no fix: `gnss_tracked`, its
+// satellites with a signal above 0 dB-Hz, and `gnss_cn0_max`, the strongest of
+// those signals (dB-Hz). Together the two bytes are the word gnssTrackWord
+// makes (GNSS_TRACK_UNKNOWN, both 255: the receiver's driver gives no count,
+// or its last is too old). The fix's own count is 0 until the first fix, so
+// without these a receiver that tracks and one that hears nothing read the
+// same in the apps; the out computer sends them as "gt" while there is no
+// fix. 2 bytes at 5 Hz. v1-v4 frames stay valid: no count.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -1988,13 +2062,16 @@ typedef struct __attribute__((packed))
     uint32_t gnss_frame_drops; // v3: GNSS frames the receiver's driver lost, since boot (0: none logged)
     uint32_t raw_rec_drops;    // v3: raw-GNSS filter records the queue refused, since boot (0: no filter)
     uint8_t  gnss_imu_why;     // v4: why the GNSS IMU dot is not SH_OK (FCS_GNSS_IMU_WHY_*; 0 none)
+    uint8_t  gnss_tracked;     // v5: satellites the receiver tracks, fix or no fix (255: no count)
+    uint8_t  gnss_cn0_max;     // v5: the strongest of their signals, dB-Hz (255 with no count)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 24,
-              "FcStatusData must be 24 bytes");
+static_assert(sizeof(FcStatusData) == 26,
+              "FcStatusData must be 26 bytes");
 static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
 static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
 static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
 static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
+static constexpr size_t FC_STATUS_V5_SIZE = 26;   // + gnss_tracked, gnss_cn0_max
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
 static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
@@ -2003,6 +2080,11 @@ static_assert(FC_STATUS_V3_SIZE == offsetof(FcStatusData, raw_rec_drops) + sizeo
               "FcStatusData v3 ends at its last count: a v4 only appends");
 static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_imu_why) + sizeof(uint8_t),
               "FcStatusData v4 ends at gnss_imu_why: a v5 only appends");
+static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_tracked)
+              && offsetof(FcStatusData, gnss_cn0_max) == offsetof(FcStatusData, gnss_tracked) + 1,
+              "FcStatusData v5 appends the tracking word's two bytes, low (the count) first");
+static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, gnss_cn0_max) + sizeof(uint8_t),
+              "FcStatusData v5 ends at gnss_cn0_max: a v6 only appends");
 
 // A decoder's side (the host tests; the OC passes the frame through to its log
 // and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
@@ -2109,6 +2191,18 @@ static inline uint8_t fcStatusGnssImuWhy(const uint8_t* payload, size_t len)
 {
     if (payload == nullptr || len < FC_STATUS_V4_SIZE) return 0;
     return payload[offsetof(FcStatusData, gnss_imu_why)];
+}
+
+// The out computer's side: v5's word of what the receiver tracks in an
+// FC_STATUS_MSG payload (gnssTrackWord: the count low, the strongest signal
+// high); GNSS_TRACK_UNKNOWN for a v1-v4 frame (an FC image from before v5)
+// and from a receiver whose driver gives no count.
+static inline uint16_t fcStatusGnssTrack(const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr || len < FC_STATUS_V5_SIZE) return GNSS_TRACK_UNKNOWN;
+    const uint8_t sats = payload[offsetof(FcStatusData, gnss_tracked)];
+    if (sats == 0xFFu) return GNSS_TRACK_UNKNOWN;
+    return gnssTrackWord(sats, payload[offsetof(FcStatusData, gnss_cn0_max)]);
 }
 
 // Bits 5-6 (#1755): on AUTO board-to-rocket mounting, whether a still pad

@@ -52,11 +52,15 @@ TEST(RocketComputerTypes, KnownSizes) {
     // stays a length decoders and the out computer must still accept.
     // v4 appends why the GNSS IMU dot is not green (one byte); v3 (23 B)
     // stays a length decoders and the out computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    24u);
+    // v5 appends what the receiver tracks, fix or no fix (two bytes: its
+    // satellites with a signal, and the strongest signal); v4 (24 B) stays
+    // a length decoders and the out computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    26u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
     EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
     EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
     EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
+    EXPECT_EQ(FC_STATUS_V5_SIZE,       26u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
@@ -65,6 +69,8 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, gnss_frame_drops), 15u);
     EXPECT_EQ(offsetof(FcStatusData, raw_rec_drops), 19u);
     EXPECT_EQ(offsetof(FcStatusData, gnss_imu_why), 23u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_tracked), 24u);
+    EXPECT_EQ(offsetof(FcStatusData, gnss_cn0_max), 25u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
     EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region
@@ -3491,4 +3497,54 @@ TEST(RocketComputerTypes, FcStatusGnssImuWhy)
     EXPECT_EQ(FCS_GNSS_IMU_WHY_PAD_CHECK, 11u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_DROPPED, 12u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_COUNT, 13u);
+}
+
+// v5: what the receiver tracks, fix or no fix, read only from a frame long
+// enough to carry it (an FC image from before v5 says nothing: unknown), and
+// never from a count of 255 (a receiver whose driver gives none).
+TEST(RocketComputerTypes, FcStatusGnssTrack)
+{
+    FcStatusData fcs{};
+    fcs.gnss_imu_why = FCS_GNSS_IMU_WHY_NO_FIX;
+    fcs.gnss_tracked = 7;      // the PX100 of 2026-12-12, 73 s after its start: seven satellites,
+    fcs.gnss_cn0_max = 42;     // the strongest at 42 dB-Hz, none in a fix yet
+    uint8_t buf[sizeof(FcStatusData)];
+    memcpy(buf, &fcs, sizeof(buf));
+    const uint16_t w = fcStatusGnssTrack(buf, sizeof(buf));
+    EXPECT_TRUE(gnssTrackKnown(w));
+    EXPECT_EQ(gnssTrackSats(w), 7u);
+    EXPECT_EQ(gnssTrackCn0(w), 42u);
+    EXPECT_EQ(w, 7u | (42u << 8));                       // the apps' "gt": the count low, the signal high
+    // the two bytes on the wire are that word, little-endian
+    EXPECT_EQ(buf[FC_STATUS_V4_SIZE], 7u);
+    EXPECT_EQ(buf[FC_STATUS_V4_SIZE + 1], 42u);
+    // an older image's frame, a cut one, none
+    EXPECT_EQ(fcStatusGnssTrack(buf, FC_STATUS_V4_SIZE), GNSS_TRACK_UNKNOWN);
+    EXPECT_EQ(fcStatusGnssTrack(buf, FC_STATUS_V5_SIZE - 1), GNSS_TRACK_UNKNOWN);
+    EXPECT_EQ(fcStatusGnssTrack(buf, FC_STATUS_V1_SIZE), GNSS_TRACK_UNKNOWN);
+    EXPECT_EQ(fcStatusGnssTrack(nullptr, sizeof(buf)), GNSS_TRACK_UNKNOWN);
+    // a later version that appends still reads here
+    uint8_t longer[sizeof(FcStatusData) + 4] = {};
+    memcpy(longer, buf, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssTrack(longer, sizeof(longer)), w);
+    // v4's reason is still where it was
+    EXPECT_EQ(fcStatusGnssImuWhy(buf, sizeof(buf)), FCS_GNSS_IMU_WHY_NO_FIX);
+
+    // the flight computer writes the unknown word's two bytes: no count
+    fcs.gnss_tracked = gnssTrackSats(GNSS_TRACK_UNKNOWN);
+    fcs.gnss_cn0_max = gnssTrackCn0(GNSS_TRACK_UNKNOWN);
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(buf[FC_STATUS_V4_SIZE], 0xFFu);
+    EXPECT_EQ(fcStatusGnssTrack(buf, sizeof(buf)), GNSS_TRACK_UNKNOWN);
+    // a count of 255 is unknown whatever the signal byte holds
+    fcs.gnss_cn0_max = 40;
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssTrack(buf, sizeof(buf)), GNSS_TRACK_UNKNOWN);
+
+    // tracking nothing is a count, not unknown: the receiver hears no satellite
+    fcs.gnss_tracked = 0;
+    fcs.gnss_cn0_max = 0;
+    memcpy(buf, &fcs, sizeof(buf));
+    EXPECT_EQ(fcStatusGnssTrack(buf, sizeof(buf)), 0u);
+    EXPECT_TRUE(gnssTrackKnown(fcStatusGnssTrack(buf, sizeof(buf))));
 }
