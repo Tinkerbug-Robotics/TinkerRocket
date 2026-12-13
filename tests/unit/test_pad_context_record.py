@@ -127,7 +127,7 @@ def test_decode_each_kind():
 
 def test_malformed_is_not_decoded():
     assert pfd.decode_pad_context(b"\x00" * 6) is None
-    assert pfd.decode_pad_context(header(10)) is None                 # no such kind
+    assert pfd.decode_pad_context(header(99)) is None                 # no such kind
     assert pfd.decode_pad_context(header(9)) is None                  # a clock line, without its 68 bytes
     assert pfd.decode_pad_context(header(2, 1, 1) + nav()[7:]) is None  # part past parts
     assert pfd.decode_pad_context(header(2, 0, 0) + nav()[7:]) is None
@@ -454,6 +454,34 @@ def test_the_replay_extractor_writes_where_the_state_was_in_its_epoch():
     assert ex.pnav_k6(pfd.decode_pad_context(nav()), 5_000_000) == [-1] * 5
     # a filter not running: no instant
     assert ex.pnav_k6(pfd.decode_pad_context(nav_k6(state_time_us=0, stage=0, flags=0)), 5_000_000)[0] == 0
+
+
+def gnss(gnss_type=5, version=b"3.6.0 1.7.33 230831", time_us=6_000_000) -> bytes:
+    # PCX_GNSS, beside PCX_CAL -- which receiver (gnss_type) and firmware (version string) this flight flew
+    return header(10, time_us=time_us) + struct.pack("<B40s", gnss_type, version)
+
+
+def test_decode_the_receiver_identity():
+    # PCX_GNSS: the receiver model + firmware version, read once at bring-up (console-only before), now on the log
+    # so it survives a dead BLE link at download (the app's live-over-BLE model field does not)
+    assert pfd.PAD_CONTEXT_KINDS[10] == "gnss"
+    assert pfd.SIZE_OF_PCX_GNSS == 41
+    r = pfd.decode_pad_context(gnss())
+    assert r["kind"] == "gnss"
+    assert (r["gnss_type"], r["model"]) == (5, "PX1105R")        # gnssTypeName()
+    assert r["version"] == "3.6.0 1.7.33 230831"                 # NUL-terminated; the trailing zeros dropped
+    # no receiver came up: type NONE and an empty version, itself worth the record
+    n = pfd.decode_pad_context(gnss(gnss_type=0, version=b""))
+    assert (n["gnss_type"], n["model"], n["version"]) == (0, "none", "")
+    # a model this reader does not name: the number, kept
+    assert pfd.decode_pad_context(gnss(gnss_type=200))["model"] == "200"
+    assert pfd.decode_pad_context(gnss()[:-1]) is None           # the record is only ever its full size
+    assert pfd.decode_pad_context(gnss() + b"\x00") is None
+    ctx = pfd.join_pad_context([pfd.decode_pad_context(p) for p in [cal(), acc(), hg(), ant(), gnss()] + launch()[1:]])
+    assert ctx["gnss"]["model"] == "PX1105R" and ctx["gnss"]["version"] == "3.6.0 1.7.33 230831"
+    assert ctx["missing"] == []                                  # an older log without it misses nothing
+    old = pfd.join_pad_context([pfd.decode_pad_context(p) for p in [cal()] + launch()[1:]])
+    assert old["gnss"] is None                                   # a firmware that wrote none
 
 
 def test_the_flight_loop_writes_the_line_it_logged_before_inflight():

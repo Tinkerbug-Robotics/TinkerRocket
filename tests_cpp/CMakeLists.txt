@@ -246,6 +246,31 @@ target_include_directories(test_uart_link_codec PRIVATE
 target_link_libraries(test_uart_link_codec GTest::gtest_main)
 gtest_discover_tests(test_uart_link_codec)
 
+# ---------- test_pad_context_gnss ----------
+# PCX_GNSS: the receiver model+version pad-context record round-trips through
+# the shared SOF+CRC codec (TR_MsgCodec), and its wire layout is pinned. Uses
+# RocketComputerTypes.h (via the SHIM, as test_rocket_computer_types does) for
+# the struct + gnssTypeName(), and the CRC sources for the codec's calcCRC16.
+add_executable(test_pad_context_gnss test_pad_context_gnss.cpp
+    ${LIB_DIR}/TR_UART_Link/TR_MsgCodec.cpp
+    ${LIB_DIR}/CRC/CRC16.cpp
+    ${LIB_DIR}/CRC/CRC.cpp
+    ${LIB_DIR}/CRC/CrcFastReverse.cpp
+    ${LIB_DIR}/CRC/CRC8.cpp
+    ${LIB_DIR}/CRC/CRC12.cpp
+    ${LIB_DIR}/CRC/CRC32.cpp
+    ${LIB_DIR}/CRC/CRC64.cpp
+    ${LIB_DIR}/CRC/FastCRC32.cpp
+)
+target_include_directories(test_pad_context_gnss PRIVATE
+    ${SHIM_DIR}   # Must come first so Arduino.h resolves to our shim
+    ${LIB_DIR}/TR_UART_Link
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/CRC
+)
+target_link_libraries(test_pad_context_gnss GTest::gtest_main)
+gtest_discover_tests(test_pad_context_gnss)
+
 # ============================================================
 # Phase 2: Safety-Critical Tests
 # ============================================================

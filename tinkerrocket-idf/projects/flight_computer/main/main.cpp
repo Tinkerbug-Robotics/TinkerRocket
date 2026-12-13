@@ -3860,6 +3860,28 @@ static void sendPadContextCal()
         static_assert(sizeof(rk) <= MAX_PAYLOAD, "PCX_CLOCK record fits one I2S frame payload");
         (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rk), sizeof(rk));
     }
+    // PCX_GNSS: which receiver and firmware flew (model + version string), read
+    // at bring-up and console-only before this.  gnssType()/gnssVersion() give
+    // GNSS_TYPE_NONE and an empty version when no receiver came up, which is
+    // itself worth the record.  It rides every flight log, where the app's
+    // live-over-BLE model field cannot: a dead link at download leaves that
+    // empty (the destroyed 65mm unit, 2026-11-21).  It does NOT tell an e5weak
+    // image from its base (see PadContextGnss) -- a provenance stamp, not image
+    // verification.
+    struct __attribute__((packed))
+    {
+        PadContextHeader h;
+        PadContextGnss   g;
+    } rgn = {};
+    rgn.h.time_us = r.h.time_us;
+    rgn.h.kind    = PCX_GNSS;
+    rgn.h.part    = 0;
+    rgn.h.parts   = 1;
+    rgn.g.gnss_type = sensor_collector_hw.gnssType();
+    sensor_collector_hw.gnssVersion(rgn.g.version, sizeof(rgn.g.version));
+    static_assert(sizeof(rgn) == sizeof(PadContextHeader) + sizeof(PadContextGnss), "PCX_GNSS record is packed");
+    static_assert(sizeof(rgn) <= MAX_PAYLOAD, "PCX_GNSS record fits one I2S frame payload");
+    (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rgn), sizeof(rgn));
 }
 
 // ==========================================================================
