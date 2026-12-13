@@ -4,6 +4,11 @@ Only for a log with detailed GNSS data: a receiver's own measurement epochs
 (RTCM3 MSM, Septentrio SBF, SkyTraq 0xE5) or a u-blox satellite list. A log
 with only fixes has no per-satellite signal, and the section stays out.
 
+Each lane names its satellite's elevation at the start of the log. Where the
+receiver reports none (RTCM3 has no such field, and it is all the GNSS board
+sends) the elevation is worked out from the ephemerides in the log, for the
+satellites it holds one for, and the section says which it did.
+
 The format is the RF rig's C/N0 waterfall laid out for a flight: one lane a
 satellite, one mark a measurement epoch, colored on a fixed scale (red weak,
 gray 30-33 dB-Hz, blue strong), with the barometric height, the acceleration and
@@ -142,15 +147,40 @@ def _phase_rows(log: gnss_cn0.Cn0Log, count: np.ndarray, ev) -> dict[str, str]:
     return rows
 
 
+def _elevations(log: gnss_cn0.Cn0Log) -> tuple[str, Optional[str]]:
+    """How the key says the lanes are ordered, and the table's row on the
+    elevations worked out from the log's ephemerides (None when none were)."""
+    sats = {(ln.sys, ln.prn): ln for ln in log.lanes}     # a satellite's two bands share one
+    worked = [ln for ln in sats.values() if ln.elev_computed]
+    reported = [ln for ln in sats.values() if ln.elev is not None and not ln.elev_computed]
+    without = [sats[k].name for k in sorted(sats, key=lambda k: (gnss_cn0.SYSTEMS.index(k[0]), k[1]))
+               if sats[k].elev is None]
+    if not worked and not reported:
+        return "by number in each system (this log carries no elevations)", None
+    where = "with its elevation at the start of the log beside it, highest first in each system"
+    if not worked:
+        return where, None
+    last = "; a satellite without an ephemeris in the log has none and comes last" if without else ""
+    if reported:
+        where += f" ({len(worked)} worked out from the ephemerides in the log{last})"
+        row = (f"{len(reported)} of {len(sats)} satellites as the receiver reported them, "
+               f"{len(worked)} worked out from the ephemerides in the log and its first fix")
+    else:
+        where += f" (worked out from the ephemerides in the log, as the receiver reports none{last})"
+        row = (f"worked out for {len(worked)} of {len(sats)} satellites from the ephemerides in the "
+               f"log and its first fix; the receiver reports none")
+    if without:
+        row += f". No ephemeris in the log for {', '.join(without)}"
+    return where, row
+
+
 def _key(log: gnss_cn0.Cn0Log) -> str:
     bands = sorted({ln.band for ln in log.lanes}, key=gnss_cn0.BANDS.index)
     signals: dict[str, set[str]] = {}
     for ln in log.lanes:
         signals.setdefault(gnss_cn0.SYSTEM_NAMES[ln.sys], set()).add(ln.signal)
     sig = "; ".join(f"{k} {', '.join(sorted(v))}" for k, v in signals.items())
-    where = ("with its elevation at the start of the log beside it, highest first in each system"
-             if any(ln.elev is not None for ln in log.lanes)
-             else "by number in each system (this log carries no elevations)")
+    where, _row = _elevations(log)
     band_txt = ("L1 band, then the L5 band below it" if len(bands) > 1 else f"{bands[0]} band")
     return (f"Each lane is one satellite on one signal ({band_txt}: {sig}), {where}. Each mark "
             f"is one epoch in which the receiver reported that satellite, colored by its C/N0: "
@@ -205,6 +235,9 @@ def analyze(flight: Flight) -> AnalysisResult:
                 result.charts.append(zoom)
 
     result.metrics = {**gnss_cn0.summary_rows(log), **_phase_rows(log, count, ev)}
+    _where, elevations = _elevations(log)
+    if elevations:
+        result.metrics["Elevations"] = elevations
     result.metrics["Timing"] = (
         "each epoch at its GPS time, through the flight computer's logged clock line"
         if log.timed_by_clock else
