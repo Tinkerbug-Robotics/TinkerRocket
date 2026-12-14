@@ -6231,6 +6231,434 @@ TEST(RawGnssShadow, AChutesOpeningInTheImuFreeDescent)
         }
 }
 
+// ------------------------------------- the ground's reflection in a descent (refl_k, GroundReflection.h)
+
+namespace
+{
+
+// Let go start_h_m above the pad (the barometer reads that on the pad: a
+// tower's top), a fall at g to v_down and steady under the chute from there.
+// The apogee call 0.1 s into the fall. Ten epochs a second from the synthetic
+// sky, the barometer at the true height ten a second.
+struct ChuteCase
+{
+    double start_h_m = 300.0;
+    double v_down = 8.0;
+    double t_end = 43.0;        // 7 m above the pad
+    bool   baro = true;
+    bool   apogee_call = true;
+    bool   l5_rows = false;     // each satellite's L5-band signal as well: the same range and rate
+    double pad_h_m = std::nan("");   // the pad's height above the ellipsoid (unset: the rig's, over 1 km)
+    // A reflection, under refl_below_m: each L1-band Doppler pulled toward
+    // the reflection's, 2 v_down sin(el) lower, by a share of the way that
+    // swings between none and twice refl_index[] -- its satellite's under
+    // 30 deg, at 30 to 50, above -- over refl_period_s, each satellite at its
+    // own phase (all 0: none).
+    double refl_index[3] = {0.0, 0.0, 0.0};
+    double refl_below_m = 70.0;
+    double refl_period_s = 3.0;
+};
+
+struct ChuteRow
+{
+    uint8_t sys, prn, band;
+    float sigma_rr;             // as the filter took it
+    double sin_el;
+};
+
+struct ChuteEpoch
+{
+    uint32_t tow_ms = 0;
+    double h_m = 0.0;           // the truth's height above the pad as the epoch closed
+    float refl_last = 0.0f;     // Stats::refl_last_sigma_mps
+    std::vector<ChuteRow> rows; // its Dopplers
+};
+
+struct ChuteRun
+{
+    RawGnssShadow::Stats st;
+    std::vector<ChuteEpoch> eps;
+    // under refl_below_m, down to 5 m: the filter's descent rate less the
+    // truth's, its mean and rms, and the Dopplers fused and refused there
+    double vd_err_low = 0.0, vd_rms_low = 0.0;
+    int used_low = 0, rej_low = 0;
+    float end_v[3] = {};        // the filter's velocity at the end
+    double end_h = 0.0;         //   and its height
+};
+
+ChuteRun flyChute(const ChuteCase& c, RawGnssShadow::Config cfg)
+{
+    double lat, lon, h;
+    ecef_to_geo(kGoldenRmRx, &lat, &lon, &h);
+    if (std::isfinite(c.pad_h_m))
+        h = c.pad_h_m;
+    double r0[3];
+    geo_to_ecef(lat, lon, h, r0);
+    const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+    const double up[3] = {cl * co, cl * so, sl};
+    auto nedToEcefVec = [&](const double n[3], double out[3]) {
+        const double e[3] = {n[1], n[0], -n[2]};
+        out[0] = -so * e[0] - sl * co * e[1] + cl * co * e[2];
+        out[1] = co * e[0] - sl * so * e[1] + cl * so * e[2];
+        out[2] = cl * e[1] + sl * e[2];
+    };
+    auto sinEl = [&](const double sat[3], const double r[3]) {
+        const double d[3] = {sat[0] - r[0], sat[1] - r[1], sat[2] - r[2]};
+        return (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    };
+    const bool refl = c.refl_index[0] > 0.0 || c.refl_index[1] > 0.0 || c.refl_index[2] > 0.0;
+    cfg.descent_imu_free = true;
+    cfg.meas.troposphere = false;
+    RawGnssShadow sh(cfg);
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    SynthSky sky(cfg.meas);
+    sh.onSeed(padSeed(kT0, lat, lon, h));
+    const double tow0 = goldenEpochs()[0].epoch.tow_s;
+    const double t_fall = 6.0, t_call = 6.1, dt = 0.002;
+    double p_ned[3] = {}, v_ned[3] = {};
+    std::vector<TimedRawEpoch> due;
+    int next_epoch = 10;   // tenths of a second
+    uint32_t last_tow_ms = 0;
+    double err_sum = 0.0, err_sq = 0.0;
+    long err_n = 0;
+    ChuteRun run;
+    for (double t = dt; t <= c.t_end + 1e-9; t += dt)
+    {
+        double a_n[3] = {0.0, 0.0, 0.0};
+        if (t > t_fall && v_ned[2] < c.v_down)
+            a_n[2] = std::min(kG, (c.v_down - v_ned[2]) / dt);
+        for (int i = 0; i < 3; ++i)
+        {
+            p_ned[i] += v_ned[i] * dt + 0.5 * a_n[i] * dt * dt;
+            v_ned[i] += a_n[i] * dt;
+        }
+        const double h_pad = c.start_h_m - p_ned[2];
+        const int64_t t64 = kT0 + static_cast<int64_t>(std::llround(t * 1e6));
+        ShadowImu s{};
+        s.time_us = static_cast<uint32_t>(t64);
+        s.acc[2] = static_cast<float>(a_n[2] - kG);   // body = NED (level): f = a - g
+        s.flags = t < t_fall ? gnss_raw::kShadowLevel
+                             : (t >= t_call && c.apogee_call ? gnss_raw::kShadowInFlight | gnss_raw::kShadowApogee
+                                                              : gnss_raw::kShadowInFlight);
+        const long step = std::lround(t / dt);
+        if (c.baro && step % 50 == 0)
+            sh.onBaro(gnss_raw::ShadowBaro{static_cast<uint32_t>(t64), static_cast<float>(h_pad)});
+        sh.onImu(s, t64);
+        double dr[3], r[3];
+        nedToEcefVec(p_ned, dr);
+        for (int i = 0; i < 3; ++i)
+            r[i] = r0[i] + dr[i];
+        if (t + 1e-9 >= next_epoch * 0.1)
+        {
+            double v_e[3];
+            nedToEcefVec(v_ned, v_e);
+            TimedRawEpoch e;
+            e.epoch = sky.epoch(tow0 + next_epoch * 0.1, r, v_e);
+            if (refl && h_pad < c.refl_below_m)
+            {
+                gnss_raw::RawEpoch probe = e.epoch;
+                gnss_raw::RawMeas m[gnss_raw::RawEpoch::kMaxObs];
+                const int n = sky.builder.build(probe, sky.store, r, 0.0, m, gnss_raw::RawEpoch::kMaxObs);
+                for (int k = 0; k < n; ++k)
+                {
+                    const double se = sinEl(m[k].sat_pos, r);
+                    const double mean = c.refl_index[se < 0.5 ? 0 : (se < std::sin(50.0 * kPi / 180.0) ? 1 : 2)];
+                    const double index = mean * (1.0 + std::sin(2.0 * kPi * t / c.refl_period_s
+                                                                 + 0.7 * (m[k].sys * 40 + m[k].prn)));
+                    for (int j = 0; j < e.epoch.n; ++j)
+                        if (e.epoch.obs[j].sys == m[k].sys && e.epoch.obs[j].prn == m[k].prn)
+                            e.epoch.obs[j].rate_mps -= index * 2.0 * v_ned[2] * se;
+                }
+            }
+            if (c.l5_rows)
+            {
+                // as the PX1105R's: each L5-band row after every L1-band one
+                const int n1 = e.epoch.n;
+                for (int j = 0; j < n1 && e.epoch.n < gnss_raw::RawEpoch::kMaxObs; ++j)
+                {
+                    gnss_raw::RawObs o = e.epoch.obs[j];
+                    o.band = gnss_raw::kBandL5;
+                    o.has_phase = false;
+                    e.epoch.obs[e.epoch.n++] = o;
+                }
+            }
+            e.mcu_us = t64;
+            e.gps_week = kGoldenWeek;
+            due.push_back(e);
+            next_epoch++;
+        }
+        while (!due.empty() && t64 - due.front().mcu_us >= 200000)
+        {
+            sh.onEpoch(due.front());
+            due.erase(due.begin());
+        }
+        const bool low = h_pad < c.refl_below_m && h_pad > 5.0;
+        if (sh.running() && sh.stats().last_tow_ms != last_tow_ms)
+        {
+            last_tow_ms = sh.stats().last_tow_ms;
+            ChuteEpoch ce;
+            ce.tow_ms = last_tow_ms;
+            ce.h_m = h_pad;
+            ce.refl_last = sh.stats().refl_last_sigma_mps;
+            int n = 0;
+            const gnss_raw::RawMeas* m = sh.lastMeasurements(n);
+            for (int i = 0; i < n; ++i)
+                if (m[i].has_rr)
+                    ce.rows.push_back({m[i].sys, m[i].prn, m[i].band, m[i].sigma_rr, sinEl(m[i].sat_pos, r)});
+            run.eps.push_back(ce);
+            if (low)
+            {
+                run.used_low += sh.stats().last.used_rr;
+                run.rej_low += sh.stats().last.rejected_rr;
+            }
+        }
+        if (sh.running() && low)
+        {
+            const double d = static_cast<double>(sh.filter().velNed()[2]) - v_ned[2];
+            err_sum += d;
+            err_sq += d * d;
+            err_n++;
+        }
+    }
+    run.st = sh.stats();
+    if (err_n > 0)
+    {
+        run.vd_err_low = err_sum / static_cast<double>(err_n);
+        run.vd_rms_low = std::sqrt(err_sq / static_cast<double>(err_n));
+    }
+    for (int i = 0; i < 3; ++i)
+        run.end_v[i] = sh.filter().velNed()[i];
+    run.end_h = sh.filter().lla()[2];
+    return run;
+}
+
+RawGnssShadow::Config reflCfg(double k)
+{
+    RawGnssShadow::Config c = primaryCfg();
+    c.refl_k = k;
+    c.refl_height_m = 150.0;
+    return c;
+}
+
+}  // namespace
+
+TEST(GroundReflection, TheAllowanceIsTheReflectionsOffsetByElevationAndHeight)
+{
+    using gnss_raw::ground_refl::scale;
+    using gnss_raw::ground_refl::shape;
+    using gnss_raw::ground_refl::sigma;
+    // the satellite's part: nothing at the horizon or the zenith, the most at
+    // sin(el) = 1/sqrt(3) (35.3 deg)
+    EXPECT_EQ(shape(0.0), 0.0);
+    EXPECT_EQ(shape(1.0), 0.0);
+    EXPECT_EQ(shape(-0.2), 0.0);
+    EXPECT_EQ(shape(1.5), 0.0);
+    EXPECT_NEAR(shape(1.0 / std::sqrt(3.0)), 2.0 / (3.0 * std::sqrt(3.0)), 1e-12);
+    EXPECT_GT(shape(1.0 / std::sqrt(3.0)), shape(0.55));
+    EXPECT_GT(shape(1.0 / std::sqrt(3.0)), shape(0.60));
+    EXPECT_NEAR(shape(0.5), 0.5 * 0.75, 1e-12);
+    EXPECT_NEAR(static_cast<double>(shape(0.5f)), 0.375, 1e-6);
+    // the epoch's part: k times the reflection's offset per unit of sin(el),
+    // 2 v_down, from nothing at the height to all of it on the ground
+    EXPECT_DOUBLE_EQ(scale(0.35, 150.0, 0.0, 8.0), 0.35 * 16.0);
+    EXPECT_DOUBLE_EQ(scale(0.35, 150.0, 75.0, 8.0), 0.35 * 16.0 * 0.5);
+    EXPECT_NEAR(scale(0.35, 150.0, 120.0, 8.0), 0.35 * 16.0 * 0.2, 1e-12);
+    EXPECT_EQ(scale(0.35, 150.0, 150.0, 8.0), 0.0);
+    EXPECT_EQ(scale(0.35, 150.0, 400.0, 8.0), 0.0);
+    EXPECT_DOUBLE_EQ(scale(0.35, 150.0, -20.0, 8.0), 0.35 * 16.0);   // under the pad's height: the ground's
+    EXPECT_DOUBLE_EQ(scale(0.35, 150.0, 30.0, 16.0), 2.0 * scale(0.35, 150.0, 30.0, 8.0));
+    EXPECT_DOUBLE_EQ(scale(0.70, 150.0, 30.0, 8.0), 2.0 * scale(0.35, 150.0, 30.0, 8.0));
+    // none while climbing or still, or with either setting off
+    EXPECT_EQ(scale(0.35, 150.0, 30.0, 0.0), 0.0);
+    EXPECT_EQ(scale(0.35, 150.0, 30.0, -8.0), 0.0);
+    EXPECT_EQ(scale(0.0, 150.0, 30.0, 8.0), 0.0);
+    EXPECT_EQ(scale(0.35, 0.0, 30.0, 8.0), 0.0);
+    EXPECT_EQ(scale(0.35, 150.0, 30.0, std::nan("")), 0.0);
+    EXPECT_EQ(scale(0.35, 150.0, std::nan(""), 8.0), 0.0);
+    // one Doppler's: 40 deg up, 60 m above the pad, falling 7.5 m/s
+    const double se = std::sin(40.0 * kPi / 180.0);
+    EXPECT_NEAR(sigma(0.35, 150.0, 60.0, 7.5, se), 0.35 * 2.0 * 7.5 * se * (1.0 - se * se) * 0.6, 1e-12);
+    EXPECT_NEAR(sigma(0.35, 150.0, 60.0, 7.5, se), 1.188, 0.001);
+}
+
+TEST(GroundReflection, EachDopplerTakesItUnderTheHeightOnTheWayDown)
+{
+    // Under a chute at 8 m/s from 300 m: nothing above 150 m, and from there
+    // down each Doppler's variance grows by its allowance's square -- the
+    // epoch's part 0.35 * 2 v_down (1 - h / 150), the satellite's sin(el)
+    // cos^2(el). Against the same descent without it: the builder's sigma is
+    // the same row for row.
+    const ChuteCase c;
+    const ChuteRun off = flyChute(c, reflCfg(0.0));
+    const ChuteRun on = flyChute(c, reflCfg(0.35));
+    EXPECT_EQ(off.st.refl_epochs, 0u);
+    EXPECT_EQ(off.st.refl_max_sigma_mps, 0.0f);
+    EXPECT_EQ(on.st.imu_free, 1);
+    ASSERT_EQ(off.eps.size(), on.eps.size());
+    ASSERT_GT(on.eps.size(), 250u);
+    int above = 0, below = 0, rows = 0;
+    double largest = 0.0;
+    for (size_t i = 0; i < on.eps.size(); ++i)
+    {
+        const ChuteEpoch& a = off.eps[i];
+        const ChuteEpoch& b = on.eps[i];
+        ASSERT_EQ(a.tow_ms, b.tow_ms);
+        ASSERT_EQ(a.rows.size(), b.rows.size());
+        if (b.h_m > 153.0)
+        {
+            // above the height (3 m for the filter's own height and the epoch's age): the same Dopplers
+            above++;
+            EXPECT_EQ(b.refl_last, 0.0f) << b.h_m;
+            for (size_t k = 0; k < b.rows.size(); ++k)
+                EXPECT_EQ(a.rows[k].sigma_rr, b.rows[k].sigma_rr) << b.h_m;
+            continue;
+        }
+        if (b.h_m > 140.0 || b.h_m < 10.0)
+            continue;                     // the edge, and the last meters
+        below++;
+        // the epoch closed 0.2-0.3 s after its job began: the height then was 2 m higher
+        const double part = 0.35 * 2.0 * 8.0 * (1.0 - (b.h_m + 2.0) / 150.0);
+        double most = 0.0;
+        for (size_t k = 0; k < b.rows.size(); ++k)
+        {
+            ASSERT_EQ(a.rows[k].prn, b.rows[k].prn);
+            const double se = b.rows[k].sin_el;
+            const double want = part * se * (1.0 - se * se);
+            const double sa = a.rows[k].sigma_rr, sb = b.rows[k].sigma_rr;
+            most = std::max(most, want);
+            EXPECT_GE(sb, sa);
+            if (want < 0.5 * sa)
+                continue;                 // too small beside the builder's own to read back from floats
+            rows++;
+            EXPECT_NEAR(std::sqrt(sb * sb - sa * sa), want, 0.08 * want + 0.02)
+                << "at " << b.h_m << " m, sin(el) " << se;
+        }
+        EXPECT_NEAR(b.refl_last, most, 0.08 * most + 0.02) << b.h_m;
+        largest = std::max(largest, static_cast<double>(b.refl_last));
+    }
+    EXPECT_GT(above, 100);
+    EXPECT_GT(below, 100);
+    EXPECT_GT(rows, 500);
+    EXPECT_GT(on.st.refl_epochs, 150u);
+    EXPECT_NEAR(on.st.refl_max_sigma_mps, largest, 0.3);
+    // at most the allowance on the ground at 35.3 deg: 0.35 * 16 * 0.385
+    EXPECT_LT(on.st.refl_max_sigma_mps, 2.2f);
+    EXPECT_GT(on.st.refl_max_sigma_mps, 1.2f);
+    std::printf("ground reflection: %d epochs above the height, %d below, %d Dopplers read back; the largest "
+                "allowance %.2f m/s\n", above, below, rows, static_cast<double>(on.st.refl_max_sigma_mps));
+}
+
+TEST(GroundReflection, TheL5BandsDopplersAreLeftAlone)
+{
+    // Journey 75's L5-band Dopplers kept their scatter down to 30 m above the
+    // pad (a chip a tenth as long: a reflection that late is outside the
+    // correlator). Each satellite's two signals in the same descent: the L1
+    // band's take the allowance, the L5 band's keep the builder's sigma.
+    ChuteCase c;
+    c.l5_rows = true;
+    const ChuteRun off = flyChute(c, reflCfg(0.0));
+    const ChuteRun on = flyChute(c, reflCfg(0.35));
+    ASSERT_EQ(off.eps.size(), on.eps.size());
+    int l1 = 0, l5 = 0;
+    for (size_t i = 0; i < on.eps.size(); ++i)
+    {
+        const ChuteEpoch& a = off.eps[i];
+        const ChuteEpoch& b = on.eps[i];
+        if (b.h_m > 140.0 || b.h_m < 10.0)
+            continue;
+        ASSERT_EQ(a.rows.size(), b.rows.size());
+        const double part = 0.35 * 2.0 * 8.0 * (1.0 - (b.h_m + 2.0) / 150.0);
+        for (size_t k = 0; k < b.rows.size(); ++k)
+        {
+            ASSERT_EQ(a.rows[k].prn, b.rows[k].prn);
+            ASSERT_EQ(a.rows[k].band, b.rows[k].band);
+            const double se = b.rows[k].sin_el;
+            if (b.rows[k].band == gnss_raw::kBandL5)
+            {
+                l5++;
+                EXPECT_EQ(a.rows[k].sigma_rr, b.rows[k].sigma_rr) << b.h_m;
+            }
+            else if (part * se * (1.0 - se * se) > 0.5 * a.rows[k].sigma_rr)
+            {
+                l1++;
+                EXPECT_GT(b.rows[k].sigma_rr, 1.1f * a.rows[k].sigma_rr) << b.h_m;
+            }
+        }
+    }
+    EXPECT_GT(l5, 500);
+    EXPECT_GT(l1, 500);
+    EXPECT_GT(on.st.refl_epochs, 150u);
+}
+
+TEST(GroundReflection, NoneBeforeTheApogeeCallOrWithNoBarometer)
+{
+    // It needs the flight computer's apogee call (a boost starts under the
+    // height too, its antenna looking at the sky) and the pad's height, which
+    // only the barometer's offset gives: without either the filter is the one
+    // without it, to the last bit. The pad 10 m above the ellipsoid, so that a
+    // height taken for one above the pad would be under refl_height_m too.
+    for (int k = 0; k < 2; ++k)
+    {
+        SCOPED_TRACE(k == 0 ? "no apogee call" : "no barometer");
+        ChuteCase c;
+        c.t_end = 30.0;
+        c.start_h_m = 120.0;              // under the height from the start
+        c.pad_h_m = 10.0;
+        c.apogee_call = k != 0;
+        c.baro = k != 1;
+        const ChuteRun off = flyChute(c, reflCfg(0.0));
+        const ChuteRun on = flyChute(c, reflCfg(0.35));
+        EXPECT_EQ(on.st.refl_epochs, 0u);
+        EXPECT_EQ(on.st.refl_max_sigma_mps, 0.0f);
+        ASSERT_EQ(off.eps.size(), on.eps.size());
+        ASSERT_GT(on.eps.size(), 150u);
+        for (size_t i = 0; i < on.eps.size(); ++i)
+            for (size_t j = 0; j < on.eps[i].rows.size(); ++j)
+                EXPECT_EQ(off.eps[i].rows[j].sigma_rr, on.eps[i].rows[j].sigma_rr);
+        for (int i = 0; i < 3; ++i)
+            EXPECT_EQ(off.end_v[i], on.end_v[i]);
+        EXPECT_EQ(off.end_h, on.end_h);
+        EXPECT_EQ(off.st.epochs_applied, on.st.epochs_applied);
+    }
+    // and with both, the same descent takes it from its first epoch after the call
+    ChuteCase c;
+    c.t_end = 30.0;
+    c.start_h_m = 120.0;
+    c.pad_h_m = 10.0;
+    EXPECT_GT(flyChute(c, reflCfg(0.35)).st.refl_epochs, 150u);
+}
+
+TEST(GroundReflection, AReflectionsPullScattersTheDescentRateLess)
+{
+    // Journey 75's pattern (2026-12-13) at 30 to 70 m above the pad: the L1
+    // band's Dopplers pulled toward the reflection's by 0.22 of the way under
+    // 30 deg of elevation, 0.12 at 30 to 50 and 0.03 above in the mean, each
+    // satellite's own share coming and going. Without the allowance the gate
+    // refuses the pulled Dopplers it can tell and the rest take the velocity
+    // with them at their full weight; with it they are fused at the weight
+    // their pull leaves them, and the descent rate is off by less. The pull's
+    // mean is a bias no weighting removes: it stays, under 0.5 m/s here.
+    ChuteCase c;
+    c.refl_index[0] = 0.22;
+    c.refl_index[1] = 0.12;
+    c.refl_index[2] = 0.03;
+    const ChuteRun clean = flyChute(ChuteCase(), reflCfg(0.0));
+    const ChuteRun off = flyChute(c, reflCfg(0.0));
+    const ChuteRun on = flyChute(c, reflCfg(0.35));
+    std::printf("a reflection's pull under 70 m: descent rate off by %+.2f m/s (rms %.2f) without the allowance, "
+                "%+.2f (rms %.2f) with it, %+.2f (rms %.2f) with no reflection; Dopplers fused / refused "
+                "%d / %d without, %d / %d with\n", off.vd_err_low, off.vd_rms_low, on.vd_err_low, on.vd_rms_low,
+                clean.vd_err_low, clean.vd_rms_low, off.used_low, off.rej_low, on.used_low, on.rej_low);
+    EXPECT_LT(clean.vd_rms_low, 0.15);
+    EXPECT_GT(off.vd_rms_low, 0.4);
+    EXPECT_LT(on.vd_rms_low, 0.8 * off.vd_rms_low);
+    EXPECT_LT(std::fabs(on.vd_err_low), 0.5);
+    EXPECT_GT(off.rej_low, 50);
+    EXPECT_LT(on.rej_low, off.rej_low / 4);
+    EXPECT_GT(on.used_low, off.used_low);
+}
+
 // ── The vertical check's coast release (#1706, its own switch since #1767) ──
 
 namespace

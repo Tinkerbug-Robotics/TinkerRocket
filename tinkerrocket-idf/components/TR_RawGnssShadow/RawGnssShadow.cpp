@@ -1867,6 +1867,20 @@ void RawGnssShadow::startJob(double te, uint8_t imu_flags)
             job_.rot_skip = te <= rot_skip_until_;
         }
     }
+    // the ground's reflection (RawGnssShadow.h, GroundReflection.h): in flight
+    // after the apogee call, coming down within refl_height_m of the pad. The
+    // height is the filter's less the pad's, which the barometer's offset is
+    // (the barometer reads above the pad: applyBaro); with no barometer sample
+    // yet there is no pad to measure from, and no allowance
+    job_.refl = 0.0;
+    st_.refl_last_sigma_mps = 0.0f;
+    if (cfg_.refl_k > 0.0 && job_.in_flight && (imu_flags & kShadowApogee) != 0 && baro_seen_)
+    {
+        job_.refl = ground_refl::scale(cfg_.refl_k, cfg_.refl_height_m, ekf_.lla()[2] - baro_offset_,
+                                       static_cast<double>(ekf_.velNed()[2]));
+        if (job_.refl > 0.0)
+            st_.refl_epochs++;
+    }
     // the boost screen judges this epoch: no apogee call yet (a drogue's
     // snatch is no boost), and the IMU past boost_screen_g within the last
     // boost_screen_window_s (0 g: every epoch)
@@ -2279,10 +2293,11 @@ void RawGnssShadow::jobChecks(double age)
     satcheck_.checkBegin();
 }
 
-// A satellite's checks: its Doppler's stress and the turning body's
-// allowance (startJob: what an antenna off the IMU can add to every Doppler
-// while the body turns), and its pseudorange against the IMU (share_los: its
-// range from the epoch's lines of sight, the filter's).
+// A satellite's checks: its Doppler's stress, the turning body's allowance
+// (startJob: what an antenna off the IMU can add to every Doppler while the
+// body turns) and the ground reflection's (startJob: the epoch's part; the
+// satellite's elevation here), and its pseudorange against the IMU
+// (share_los: its range from the epoch's lines of sight, the filter's).
 void RawGnssShadow::jobSatCheck(int i, double age)
 {
     RawMeas* m = built_.meas;
@@ -2295,6 +2310,32 @@ void RawGnssShadow::jobSatCheck(int i, double age)
     {
         const double s = static_cast<double>(m[i].sigma_rr);
         m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + job_.rot_sigma * job_.rot_sigma));
+    }
+    if (job_.refl > 0.0 && m[i].has_rr && m[i].band == kBandL1)
+    {
+        // The satellite's elevation from the epoch's prior receiver, against
+        // the geocentric vertical (within 0.2 deg of the ellipsoid's). In
+        // float once the line of sight is taken: 2 m in 2e7 m turns it 1e-7 rad
+        float dd = 0.0f, rr = 0.0f, dr = 0.0f;
+        for (int a = 0; a < 3; ++a)
+        {
+            const float d = static_cast<float>(m[i].sat_pos[a] - job_.r_prior[a]);
+            const float r = static_cast<float>(job_.r_prior[a]);
+            dd += d * d;
+            rr += r * r;
+            dr += d * r;
+        }
+        const float den = std::sqrt(dd * rr);
+        const double sr = den > 0.0f ? job_.refl * static_cast<double>(ground_refl::shape(dr / den)) : 0.0;
+        if (sr > 0.0)
+        {
+            const double s = static_cast<double>(m[i].sigma_rr);
+            m[i].sigma_rr = static_cast<float>(std::sqrt(s * s + sr * sr));
+            if (static_cast<float>(sr) > st_.refl_last_sigma_mps)
+                st_.refl_last_sigma_mps = static_cast<float>(sr);
+            if (st_.refl_last_sigma_mps > st_.refl_max_sigma_mps)
+                st_.refl_max_sigma_mps = st_.refl_last_sigma_mps;
+        }
     }
     double rng = 0.0;
     const bool shared = ekf_.sharedRange(m, built_.n, i, age, job_.r_prior, rng);

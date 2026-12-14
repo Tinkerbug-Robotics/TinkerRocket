@@ -681,6 +681,17 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   up the nose. The evaluation (Grid B with the antenna 0.10 m and 0.3 m up the nose, the offset given right, 3 or
   5 cm wrong, and not given) is in gnss-attitude-study/v9-mosaic-filter-plan/evidence/antenna-offset/ (outside the
   repo).
+- **The ground's reflection in a descent** (`RawGnssShadow.h`, "The ground's reflection in a descent";
+  `GroundReflection.h`; a `RAW_REPLAY_GROUND_REFL` build, on unless the tree is older than it): `--refl-k K
+  --refl-height-m H` set the allowance each L1-band Doppler's sigma takes under a chute, in quadrature,
+  `K * 2 v_down sin(el) cos^2(el) * (1 - h / H)`, in flight after the apogee call, coming down, `h` the filter's
+  height above the pad (so only with the barometer's `B` lines in the events file). Unset, the image's:
+  `--receiver px1105r` flies 0.35 from 150 m (`applyPx1105rFlightSafeguards`), every other receiver none.
+  `--refl-k 0` is the filter before it, byte for byte (CSV, epochs, DIAG and DIAGDATA; checked on the Journey 75
+  flight of 2026-12-13 against main 983f35de). The events JSON gains a `refl` block: the settings, the epochs that
+  took it and the largest allowance any Doppler took. On that flight (a PX1105R on the e5weak v2 image; replay it
+  with `--rinex` and `--px-tag line`): 235 epochs take it, the largest 2.08 m/s; in the last 150 m the gate refuses
+  38 Dopplers for 203 without it, and an epoch's Dopplers are 1.00 of their sigmas rms off their own fit for 2.25.
 - **The Dopplers in pairs** (`MosaicRawEpoch.h`, "The epochs between the grid's"; a `RAW_REPLAY_DOPAVG` build, on
   unless the tree is older than exp/v9-dop-avg): on with `--receiver mosaic` where the flight profile is
   (`RAW_REPLAY_FLIGHT_PROFILE`, above), as the image flies them; `--rr-pair-avg 0` is a bench image's

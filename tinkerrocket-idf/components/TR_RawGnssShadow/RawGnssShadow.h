@@ -566,6 +566,68 @@
 // own turn (a roll does not move an antenna on the nose's axis) and a radial
 // bound (none by default), not the whole rate.
 //
+// The ground's reflection in a descent (refl_k, refl_height_m; off by
+// default: GroundReflection.h). Hanging nose down under a chute, an antenna
+// that looks up the nose looks at the ground: the direct signals reach it
+// through its back, their reflections off the ground through its main lobe.
+// A reflection's range rate is the direct signal's less 2 v_down sin(el),
+// and once its extra path, 2 h sin(el), is within the code's chip the
+// receiver's carrier loop follows a mix of the two. The Doppler is pulled
+// part of the way to the reflection's: to one side, by a different share on
+// each satellite, a share that holds for tenths of a second -- so an epoch's
+// Dopplers disagree by far more than their sigmas, the mean of two 50 ms
+// Dopplers no less than one of them, and the gate refuses the worst while the
+// rest take the velocity with them. So in flight after the apogee call,
+// coming down within refl_height_m of the pad (the filter's height less the
+// barometer's offset: only once a barometer sample has been fused), each
+// L1-band Doppler's sigma takes, in quadrature,
+//
+//     refl_k * 2 v_down sin(el) cos^2(el) * (1 - h / refl_height_m)
+//
+// -- the reflection's offset, the share of it a Doppler took by elevation,
+// and a ramp from nothing at refl_height_m to all of it on the ground (v_down
+// the filter's own). The L5 band's rows take none: their chip is a tenth as
+// long. Nothing is corrected and nothing more is refused; the pull's mean
+// stays in the velocity as a bias, at a lower weight. It acts whatever the
+// attitude: under a chute that hangs the rocket nose up it costs precision
+// and buys nothing.
+// Measured on one flight (Journey 75, 2026-12-13: a V10 board with a PX1105R
+// on the e5weak v2 image, under its main at 6.4-9 m/s, the nose's cosine to
+// straight down 0.96 or more):
+//   - the same satellite's L1-band Doppler less its L5-band one, no fit
+//     involved, turns one-sided under 150 m above the pad: at 30-50 m 30 % of
+//     them over 1.5 m/s low against 3 % high (on the pad: a median of
+//     0.002 m/s). The mean share of the way to the reflection's: 0.06 at
+//     100-150 m, 0.12 at 50-70 m, 0.19 at 30-50 m; at 30-70 m by elevation
+//     0.22 under 30 deg, 0.12 at 30-50, 0.03 above 50 (1 : 0.56 : 0.12; cos^2
+//     at those classes' medians 1 : 0.64 : 0.20). Not two kinds of Doppler but
+//     every share between: at 15-70 m 53 % within 0.15 of none and 3 % within
+//     0.15 of all;
+//   - the L5 band's Dopplers keep their scatter down to about 30 m;
+//   - an epoch's L1-band Dopplers off their own fit, under 150 m (2,935 of
+//     them): 2.25 of their sigmas rms and 14.5 % past the gate's 3.29 without
+//     the allowance; 1.00 and 1.6 % at refl_k 0.35 (1.21 at 0.25, 0.79 at
+//     0.5); above 150 m 0.87 either way. With no elevation in it (an
+//     allowance by height alone) 10 % of the 30-50 deg class's L1-less-L5
+//     differences stayed past the gate and the other two classes were
+//     over-covered;
+//   - the replay's filter in the last 150 m: 38 Dopplers refused for 203
+//     before, of 2,797; its descent rate against the barometer's +0.33 m/s in
+//     the mean for +0.46 (+0.10 above 150 m), 0.69 for 0.72 about it; its
+//     horizontal velocity against the receiver's own fix 0.72 and 0.68 m/s
+//     rms north and east for 0.80 and 0.73; its own 1-sigma 1.27 m/s down for
+//     1.06, 1.00 north for 0.91. Off (refl_k 0) it is the filter before it
+//     bit for bit.
+// Assumed, not measured: that the pull goes as the descent rate (one flight's
+// 6.4-9 m/s); level ground within tens of meters of the pad's height; the
+// shape between those three elevation classes; any other antenna, rocket or
+// ground; a descent nose up.
+// Tried on top of it and left out: holding out the Dopplers on the
+// reflection's side of the epoch's own fit (169 in 85 epochs) -- the filter's
+// velocity moved within what the barometer and the fix can tell apart
+// (the descent rate +0.49 m/s off, 0.72 about it; 0.71 and 0.67 m/s against
+// the fix), the barometer already holding the vertical.
+//
 // Stopping. A sensor sim, a hole in the IMU longer than max_gap_s, a state
 // that is not finite, or (on the pad, the shadow) one pad_reset_m from the
 // flight filter's stops it; it starts again from the next pad seed, on a tick
@@ -598,6 +660,7 @@
 #include "EphemerisFrames.h"
 #include "EphemerisStore.h"
 #include "FixCheck.h"
+#include "GroundReflection.h"
 #include "HeadingFit.h"
 #include "LevelGate.h"
 #include "PadSurvey.h"
@@ -881,6 +944,13 @@ public:
         double   rot_skip_rate_rps = 0.0;     // an epoch whose rate across the nose reached this, rad/s, and
         double   rot_skip_s = 0.0;            //   every epoch within this long after one: nothing fused (dropped)
         bool     rot_after_apogee = false;    // all three only after the flight computer's apogee call
+        // The ground's reflection in a descent (above; GroundReflection.h). 0:
+        // off, every filter before it exactly.
+        double   refl_k = 0.0;                // each L1-band Doppler's sigma takes this share of the reflection's
+                                              //   offset, 2 v_down sin(el), times cos^2(el), in quadrature: in
+                                              //   flight after the apogee call, coming down,
+        double   refl_height_m = 150.0;       //   from nothing at this height above the pad to all of it on the
+                                              //   ground
         // The antenna's offset, known (the EKF's lever_on, above): what it
         // could be off by. The offset itself is the EKF's lever_b_m.
         double   antenna_sigma_axial_m = 0.05;   // along the nose, 1-sigma, m
@@ -1187,6 +1257,10 @@ public:
         bool     att_last_held = false;    //   the last one's
         uint32_t rot_skipped = 0;          // epochs that fused nothing while the body turned (rot_skip_rate_rps)
         bool     rot_last_skipped = false; //   the last one's
+        // the ground's reflection (refl_k)
+        uint32_t refl_epochs = 0;          // epochs whose L1-band Dopplers took its allowance
+        float    refl_last_sigma_mps = 0.0f;  // the last epoch's largest (0: none)
+        float    refl_max_sigma_mps = 0.0f;   //   the largest any Doppler took
         // the antenna's offset (setAntenna)
         uint32_t antenna_sets = 0;         // offsets taken (known or unknown)
         uint8_t  antenna_pending = 0;      // one waits for the ground
@@ -1431,6 +1505,8 @@ private:
         double        rot_sigma = 0.0;    // the turning body's allowance on its Dopplers (rot_lever_*), m/s
         bool          rot_skip = false;   //   or nothing of it fused (rot_skip_rate_rps)
         bool          rot_dropped = false;//   and its clock taken, so it closes as a dropped epoch
+        double        refl = 0.0;         // the ground reflection's allowance, the epoch's part
+                                          //   (ground_refl::scale), m/s: 0 where it does not apply
         int64_t       pr_k = 0;           // pr_period_s: the period of GPS time it falls in
         bool          screen = false;     // a boost epoch the boost screen judges (kJobScreen)
         bool          late = false;       // the cap governor: some of it worked at once (past epoch_job_max_s)
