@@ -37,13 +37,17 @@
 //   - rate_mps = -lambda * Doppler. In a frame the stock image truncated to
 //     whole hertz, the Doppler moves to the middle of its step first. The
 //     e5weak images send it unrounded, and it goes as sent
-//     (SkyTraqBinary.h dopplersTruncated, dopplerHz). Like the mosaic's, it
-//     keeps the receiver's clock drift (-185 m/s on the 09-26 capture); the
-//     filter's drift state takes it. It is the carrier's own change over the
-//     epoch before (rounded, from the stock image). Against the carrier phase
-//     it sits 25 ms (half the 50 ms epoch) behind its tag on both rig flights
-//     tried (2026-10-21, residual 0.047 m/s median = the 1 Hz step's): the
-//     profile's rr_lag_s;
+//     (SkyTraqBinary.h dopplersTruncated, dopplerHz). The epoch says which
+//     its frame was (RawEpoch::rr_unrounded), so the profile's 1 Hz step
+//     joins the sigma of a truncated frame's Dopplers alone. Like the
+//     mosaic's, it keeps the receiver's clock drift (-185 m/s on the 09-26
+//     capture); the filter's drift state takes it. It is the carrier's own
+//     change over the epoch before (rounded, from the stock image; from
+//     e5weak v2 the two agree to 0.002 Hz, robust sd, on the V10's 12-10
+//     static log, so a pair's mean is the carrier's change over 100 ms).
+//     Against the carrier phase it sits 25 ms (half the 50 ms epoch) behind
+//     its tag on both rig flights tried (2026-10-21, residual 0.047 m/s
+//     median = the 1 Hz step's): the profile's rr_lag_s;
 //   - phase_m = lambda * the accumulated carrier, which follows the code
 //     (code minus carrier drifts 0.03 m/s on the 20-minute static run, the
 //     ionosphere), with has_phase only when the code, the carrier and a lock
@@ -299,6 +303,7 @@ inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_r
     out.tow_s = in.tow_ms * 1.0e-3;
     const int64_t now = rxMs(in.week, in.tow_ms);
     const bool truncated = skytraq::dopplersTruncated(in);   // the whole frame votes, every band and system
+    out.rr_unrounded = !truncated;   // and the vote goes with the epoch: no rounding in an unrounded frame's sigma
     // the L1 band's cells, then (l5) the L5 band's
     for (int pass = 0; pass < (l5 ? 2 : 1); ++pass)
     for (int i = 0; i < in.n && out.n < gnss_raw::RawEpoch::kMaxObs; ++i)

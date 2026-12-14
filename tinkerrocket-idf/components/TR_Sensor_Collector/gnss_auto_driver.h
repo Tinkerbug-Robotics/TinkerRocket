@@ -80,6 +80,11 @@ public:
     uint8_t updateRateHz() const;
     // The u-blox's high-performance-clock OTP state; NOT_M10 with the others.
     uint8_t otpState() const;
+    // The receiver's own firmware version string, copied into out (always
+    // NUL-terminated when cap > 0); empty where the receiver reports none.
+    // Only the PX1105R/PX100 reports one through this seam (SkyTraq
+    // 0x02->0x80, e.g. "3.6.0 1.7.33 230831"); the model is type().
+    void receiverVersion(char* out, size_t cap) const;
 
     void getGNSSData(GNSSData& data);
     bool pollNewPVT(GNSSData& data);

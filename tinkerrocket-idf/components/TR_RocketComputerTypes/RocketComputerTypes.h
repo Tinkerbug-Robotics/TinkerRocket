@@ -2431,6 +2431,7 @@ static constexpr uint8_t PCX_ACC    = 6;  // PadContextAcc, from the flight loop
 static constexpr uint8_t PCX_HG     = 7;  // PadContextHg, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_ANT    = 8;  // PadContextAnt, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_CLOCK  = 9;  // GnssClockData, from the flight loop beside PCX_CAL
+static constexpr uint8_t PCX_GNSS   = 10; // PadContextGnss, from the flight loop beside PCX_CAL
 
 // PCX_CLOCK: the GPS-to-MCU clock line (GNSS_CLOCK_MSG's GnssClockData, its
 // own time_us when the line took effect) in force when the flight loop went
@@ -2499,6 +2500,27 @@ typedef struct __attribute__((packed))
     float   applied_body_m[3];   // that offset, body FRD, m
 } PadContextAnt;
 static_assert(sizeof(PadContextAnt) == 33, "PadContextAnt must be 33 bytes");
+
+// PCX_GNSS: which GNSS receiver and firmware this flight flew, read once at
+// bring-up (gnssTypeName(type), and the receiver's own version string) and
+// console-only before this record existed. The flight log is now the lasting
+// home for it: the app's model field is fetched live over BLE at download, so
+// a dead link leaves it empty (what happened to the destroyed 65mm 2026-11-21
+// unit), while this rides every log. `version` is the PX1105R/PX100's SkyTraq
+// "kernel ODM date" (e.g. "3.6.0 1.7.33 230831"); empty where the receiver
+// reports none, or none was read, or there is no receiver (type NONE).
+// It does NOT tell the e5weak images from their base (fw_cocom_e5weak_v2.bin
+// reports the same 3.6.0 / 1.7.33): a provenance stamp (model + base version +
+// build date), not image verification. The image is known only from the flash
+// sha, or from the 0x100 cells in the receiver's 0xE5 stream (the log keeps
+// each 0xE5 whole). A flight without the record flew a firmware that did not
+// write one, as before it existed.
+typedef struct __attribute__((packed))
+{
+    uint8_t gnss_type;    // GNSS_TYPE_* (gnssTypeName() for the model); NONE if no receiver came up
+    char    version[40];  // NUL-terminated; all-zero where none. Sized to SkyTraqLink::version_[40].
+} PadContextGnss;
+static_assert(sizeof(PadContextGnss) == 41, "PadContextGnss must be 41 bytes");
 
 // PCX_NAV: the raw-GNSS filter at the IMU tick the flight computer called
 // INFLIGHT, and what it had taken from the pad. The state is the filter's as

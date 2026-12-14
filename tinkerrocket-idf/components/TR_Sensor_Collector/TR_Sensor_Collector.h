@@ -324,6 +324,11 @@ public:
     // the FC is GNSS-absent. What the FC names in its identity push and what
     // sets its IMU limit (imuRateMaxForGnss).
     uint8_t gnssType() const;
+    // The receiver's own firmware version string, copied into out (always
+    // NUL-terminated when cap > 0): the model's companion for the flight log's
+    // receiver-identity record (PCX_GNSS). Empty where none came up, the link
+    // is offline, or the receiver reports none (only the PX1105R/PX100 does).
+    void gnssVersion(char* out, size_t cap) const;
     // The receiver this board had last boot, readable before begin(): the
     // build's own, or the V9 image's NVS record (GNSS_TYPE_NONE when it has
     // none yet).

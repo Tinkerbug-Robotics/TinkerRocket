@@ -22,6 +22,7 @@
 #include "Lc86Parser.h"
 #include "Lc86RawEpoch.h"
 #include "RawGnssMeasStage.h"
+#include "ReceiverProfile.h"
 #include "Rtcm3Msm.h"
 #include "RtcmEphemeris.h"
 #include "fixtures/raw_meas_golden.h"
@@ -526,6 +527,56 @@ TEST(RawGnssMeasStageV9, AnEpochsDopplersInPairsMarkReachesTheBuiltEpoch)
     // n_l5 and l5[12], RollThrough.h; 1960 before)
     static_assert(sizeof(void*) != 8 || sizeof(gnss_raw::TimedRawEpoch) == 2160,
                   "TimedRawEpoch grew: rr_paired was to fit its padding");
+}
+
+TEST(RawGnssMeasStageV9, AnUnroundedEpochsDopplersTakeNoStepThroughTheCapOrNot)
+{
+    // The PX1105R's e5weak frames (RawEpoch::rr_unrounded): the profile's 1 Hz
+    // Doppler step joins the sigma of a truncated frame's Dopplers alone. The
+    // stage builds the epoch itself or the cap's picks -- a second epoch it
+    // fills cell by cell, which has to keep the first's mark -- in the full
+    // build and the cheaper one. The PX1105R profile's Doppler numbers, every
+    // satellite at 40 dB-Hz: 0.065 m/s as sent, 0.105 rounded to whole hertz.
+    const gnss_raw::GnssReceiverProfile p = gnss_raw::px1105rProfile();
+    ASSERT_EQ(p.doppler_step_hz, 1.0);
+    const double w = std::sqrt(p.rr_white_a * p.rr_white_a + p.rr_white_b * p.rr_white_b * std::pow(10.0, -0.5));
+    for (bool lite : {false, true})
+        for (int cap : {0, 12, 16})
+        {
+            SCOPED_TRACE(testing::Message() << (lite ? "the cheaper build" : "the full build") << ", cap " << cap);
+            Sky s = sky(30);
+            RawGnssMeasStage::Config c = capCfg(cap);
+            c.meas.lite = lite;
+            c.meas.rr_white_a = p.rr_white_a;
+            c.meas.rr_white_b = p.rr_white_b;
+            c.meas.rr_scale = p.rr_scale;
+            c.meas.doppler_step_hz = p.doppler_step_hz;
+            c.meas.rr_relock_sigma = 0.0;      // every signal new here: no relock term in the sigma
+            RawGnssMeasStage st(c);
+            addAll(st, s);
+            // a stock frame's epoch, two e5weak ones, a stock one again: each its own sigma
+            const bool marks[4] = {false, true, true, false};
+            for (int k = 0; k < 4; ++k)
+            {
+                SCOPED_TRACE(testing::Message() << "epoch " << k << (marks[k] ? ", unrounded" : ", rounded"));
+                s.e.epoch.rr_unrounded = marks[k];
+                BuiltEpoch b;
+                ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+                ASSERT_EQ(b.n, cap > 0 ? cap : s.e.epoch.n);
+                for (int i = 0; i < b.n; ++i)
+                {
+                    ASSERT_TRUE(b.meas[i].has_rr);
+                    const double lam = GNSS_C / (b.meas[i].sys == GNSS_SYS_BDS ? 1561.098e6 : GNSS_FREQ_L1_HZ);
+                    const double want = (marks[k] ? w : std::hypot(w, lam / std::sqrt(12.0))) * p.rr_scale;
+                    EXPECT_NEAR(b.meas[i].sigma_rr, want, 1e-6) << "sys " << int(b.meas[i].sys);
+                }
+                s.e.epoch.tow_s += 0.1;
+                s.e.mcu_us += 100000;
+            }
+        }
+    // the 40 dB-Hz numbers above, so a change of the profile's shows here
+    EXPECT_NEAR(w * p.rr_scale, 0.0650, 5e-4);
+    EXPECT_NEAR(std::hypot(w, GNSS_C / GNSS_FREQ_L1_HZ / std::sqrt(12.0)) * p.rr_scale, 0.1050, 5e-4);
 }
 
 TEST(RawGnssMeasStageV9, EachIonosphereChoiceIsCountedOnEveryBuiltEpoch)
