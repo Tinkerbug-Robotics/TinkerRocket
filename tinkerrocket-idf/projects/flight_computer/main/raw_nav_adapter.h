@@ -228,6 +228,7 @@ public:
     void setAttitudeCovariance(float, float) {}   // the raw filter's own start covariance
     void setGpsNoiseScale(float) {}               // it takes no receiver fix
     void setNoseFirstFlight(bool) {}
+    void setOnPad(bool) {}   // GpsInsEKF's pad rate update; the raw filter has its own pad
     void setGnssVerticalHeldOut(bool) {}
 
     // Where the raw filter starts on the pad: the receiver's position (MSL)

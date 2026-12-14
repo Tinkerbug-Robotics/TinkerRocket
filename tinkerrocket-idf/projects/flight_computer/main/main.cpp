@@ -13439,6 +13439,10 @@ static void loop_fc()
                 // ends at apogee (canopy from here on). The filter cannot see
                 // that; this can.
                 ekf.setNoseFirstFlight(!post_apogee);
+                // The pad's rate update: on the rail a second's mean rate is the
+                // gyro's bias (TR_GpsInsEKF setOnPad).  The filter cannot see
+                // the rail; this can.
+                ekf.setOnPad(nav_start::onThePad(rocket_state));
                 // GnssAscentGate: from launch until the receiver qualifies after
                 // burnout, its altitude and vertical velocity are not fused —
                 // its own filter lags or collapses in the vertical under boost

@@ -136,6 +136,7 @@ public:
     TR_NAV_BOTH(setGnssVerticalHeldOut)
     TR_NAV_BOTH(setGpsNoiseScale)
     TR_NAV_BOTH(setNoseFirstFlight)
+    TR_NAV_BOTH(setOnPad)
     TR_NAV_BOTH(setShockGateSettle)
     TR_NAV_BOTH(shockGateHeld)
     TR_NAV_BOTH(shockGateHoldTicks)
