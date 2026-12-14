@@ -251,6 +251,66 @@ public:
     }
     bool getNoseFirstFlight() const { return noseFirstFlight_; }
 
+    // ── The pad's rate update: the gyro bias from the rail's zero mean rate ──
+    //
+    // A rocket on its rail sways but cannot keep turning, so over a second
+    // its gyro's mean rate is the gyro's bias.  Nothing else on the pad
+    // measures the bias well:
+    //   - the seed is the gyro's mean over the caller's last 16 samples, the
+    //     rate of the moment on a swaying rail;
+    //   - the levelling learns the bias across the vertical only, and in the
+    //     first fraction of a second of sway it books the sway as a rate
+    //     (0.57 dps in the first 0.25 s on the 2026-12-13 pad), after which
+    //     the sway trips the #508 gate on every swing and the gate holds the
+    //     bias for the rest of the pad;
+    //   - the bias along the vertical, the roll axis of a rocket on its rail,
+    //     only a calibrated magnetometer sees;
+    //   - and after a couple of minutes the bias's Gauss-Markov model has
+    //     shrunk its doubt to 0.014 dps whatever was learned, so no update
+    //     moves it much after that.
+    // Eight flights since 2026-10-24 launched with the roll axis's bias up to
+    // 6.4 dps from the pad's still mean, and the axes across it up to 0.23.
+    //
+    // So on the pad each second of the gyro is a measurement of its bias:
+    // a block of PAD_RATE_BLOCK_S at rest (the rest limits InertialVertical
+    // and OrientationEstimator judge a pad by: per axis a mean rate under 5
+    // dps, a turn and not a bias, and a spread under 30, rail sway; the
+    // specific force's size spreading under 3 m/s^2 with its mean within 2
+    // of 1 g; no shock hold) gives a scalar update per axis, z = the block's
+    // mean rate, with a variance that grows with the block's sway (the angle
+    // it swings through over the block, over the block's length).  The
+    // update moves the gyro bias and nothing else: what the rate says about
+    // the attitude is the levelling's and the magnetometer's to say.
+    //
+    // On the 2026-12-13 pad (250 s, a fix every 100 ms, the caller's
+    // 16-sample seed, eight places in the sway to start from) the bias across
+    // the vertical ends 0.02 to 0.06 dps off the pad's mean rate, 0.01 to
+    // 0.78 before; about the nose 0.20 to 0.27 (0.09 to 2.0), where the jolt
+    // of a gust in each 1.5 s of the looped window fails two blocks in three
+    // (the specific force's spread), and 0.01 to 0.03 on that pad's quiet
+    // second (0.06 to 2.9).  On the quiet seconds of 18 other pads every axis
+    // ends within 0.01 dps (up to 9.9 about the nose before).  Replayed with
+    // its gyro bias at launch set to its still pad's, the 2026-11-01 flight
+    // whose roll axis launched 6.4 dps off flew its coast 3.70 m/s rms off
+    // its fixes, against 4.32.
+    //
+    // The caller says when the rocket stands on its rail (setOnPad); false
+    // by default, so a caller that never says runs the filter as before.
+    // setPadRateUpdate(false) is the filter before it.
+    void setOnPad(bool on_pad) {
+        if (!on_pad) padRateReset();
+        onPad_ = on_pad;
+    }
+    bool getOnPad() const { return onPad_; }
+    void setPadRateUpdate(bool on) {
+        if (!on) padRateReset();
+        padRateUpdate_ = on;
+    }
+    bool getPadRateUpdate() const { return padRateUpdate_; }
+    /// Blocks fused, and blocks refused as not at rest, since init().
+    uint32_t padRateBlocks()  const { return padRateBlocks_; }
+    uint32_t padRateRejects() const { return padRateRejects_; }
+
     // ── #1580: canopy mode ──────────────────────────────────────────────
     //
     // Under a parachute the accelerometer is the wrong instrument for velocity.
@@ -596,6 +656,7 @@ public:
         std::memcpy(wBias_rps_,     s.gyro_bias,   sizeof(wBias_rps_));
         std::memcpy(P_,             s.P,           sizeof(P_));
         tPrev_us_ = s.t_prev_us;
+        padRateReset();   // a block from before the restore is another run's
         // Euler is a CACHE of the quaternion, not independent state — the
         // filter recomputes it with Quat2Euler on every update.  Derive it
         // here rather than trusting s.euler, for the same reason the DCM is
@@ -772,6 +833,52 @@ private:
     // #1580: see underCanopy().  The low-pass runs only past apogee.
     bool     canopy_             = false;
     float    canopyForceLP_      = 0.0f;   // |f|, m/s²
+
+    // The pad's rate update (see setOnPad).  The rest limits are
+    // InertialVertical's kRestMeanDps, kRestRateDps and kRestRangeMps2, and
+    // OrientationEstimator's acc_tol_ms2 (an uncalibrated accelerometer's
+    // offset passes) and dir_tol_deg, block to block.  A block's variance per
+    // axis is PAD_RATE_SIGMA0's plus (PAD_RATE_SWAY_K * its rate's rms about
+    // its mean)^2: sway at f Hz with that rms swings through at most 0.45/f
+    // of it in a second, the most it can move a second's mean rate, and over
+    // a pad's blocks the swings cancel.  0.25 is that bound at 1.8 Hz; the
+    // 2026-12-13 pad swayed at 2 Hz, 1.4 dps rms about the nose, and the
+    // quiet seconds of 18 other pads at 1.6 Hz or faster.  PAD_RATE_SIGMA0
+    // is what no sway leaves: the gyro's noise over a second is 0.005 dps.
+    static constexpr float PAD_RATE_BLOCK_S        = 1.0f;
+    static constexpr float PAD_REST_MEAN_RPS       = 5.0f  * (float)(M_PI / 180.0);
+    static constexpr float PAD_REST_RANGE_RPS      = 30.0f * (float)(M_PI / 180.0);
+    static constexpr float PAD_REST_F_RANGE_MPS2   = 3.0f;
+    static constexpr float PAD_REST_F_TOL_MPS2     = 2.0f;
+    static constexpr float PAD_REST_DIR_COS        = 0.99984770f;   // cos(1 deg)
+    static constexpr float PAD_RATE_SIGMA0_RPS     = 0.05f * (float)(M_PI / 180.0);
+    static constexpr float PAD_RATE_SWAY_K         = 0.25f;
+    bool     onPad_              = false;
+    bool     padRateUpdate_      = true;
+    uint32_t padRateBlocks_      = 0;
+    uint32_t padRateRejects_     = 0;
+    // the block being filled: rates about its first sample, so a float sum
+    // keeps the spread
+    uint32_t padBlkN_            = 0;
+    bool     padBlkHeld_         = false;   // a shock hold fell inside it
+    float    padBlkT_s_          = 0.0f;
+    float    padBlkW0_[3]        = {0, 0, 0};
+    float    padBlkW_[3]         = {0, 0, 0};    // integral of (w - w0) dt
+    float    padBlkW2_[3]        = {0, 0, 0};    // integral of (w - w0)^2 dt
+    float    padBlkWmin_[3]      = {0, 0, 0};
+    float    padBlkWmax_[3]      = {0, 0, 0};
+    float    padBlkF_            = 0.0f;         // integral of |f| dt
+    float    padBlkFmin_         = 0.0f;
+    float    padBlkFmax_         = 0.0f;
+    float    padBlkA_[3]         = {0, 0, 0};    // integral of f dt
+    // the last full block's mean specific-force direction, the next one's
+    // reference (OrientationEstimator's dir_tol_deg: a rail being raised
+    // turns it, a bias does not)
+    float    padPrevDir_[3]      = {0, 0, 0};
+    bool     padHavePrev_        = false;
+    void padRateBlockReset() { padBlkN_ = 0; padBlkHeld_ = false; padBlkT_s_ = 0.0f; }
+    void padRateReset() { padRateBlockReset(); padHavePrev_ = false; }
+    void padRateFeed(const float wMeas[3], const float aMeas[3]);
 
     // #257/#265 health: counts down (one per timeUpdate) after stabilizeP()
     // repairs a non-finite covariance — a genuine divergence — keeping

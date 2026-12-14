@@ -133,6 +133,14 @@ PYBIND11_MODULE(_ekf, m) {
         .def("set_nose_first_flight", &GpsInsEKF::setNoseFirstFlight,
              py::arg("nose_first"))
         .def("get_nose_first_flight", &GpsInsEKF::getNoseFirstFlight)
+        // The pad's rate update: the caller says when the rocket stands on its
+        // rail; set_pad_rate_update(False) is the filter before it.
+        .def("set_on_pad", &GpsInsEKF::setOnPad, py::arg("on_pad"))
+        .def("get_on_pad", &GpsInsEKF::getOnPad)
+        .def("set_pad_rate_update", &GpsInsEKF::setPadRateUpdate, py::arg("on"))
+        .def("get_pad_rate_update", &GpsInsEKF::getPadRateUpdate)
+        .def("pad_rate_blocks", &GpsInsEKF::padRateBlocks)
+        .def("pad_rate_rejects", &GpsInsEKF::padRateRejects)
         // #1580: canopy mode (velocity/position GNSS-led under a parachute).
         .def("under_canopy", &GpsInsEKF::underCanopy)
         // #1578: the attitude covariance from tilt / heading 1σ (NED-frame).
