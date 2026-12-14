@@ -110,4 +110,58 @@ final class FlightSourceTests: XCTestCase {
     func testBoardFromLogIsNilWithoutALog() {
         XCTAssertNil(FileCache.boardFromLog(tempDir.appendingPathComponent("missing.bin")))
     }
+
+    // MARK: - #2054: GNSS receiver + firmware from the log (PCX_GNSS)
+
+    /// The firmware version rides the source and round-trips through the sidecar.
+    func testGnssFirmwareRidesTheSource() throws {
+        let source = FlightSource(fc_gnss: "PX1105R", fc_gnss_fw: "3.6.0 1.7.33 230831")
+        let json = try encode(source)
+        XCTAssertTrue(json.contains("\"fc_gnss_fw\" : \"3.6.0 1.7.33 230831\""))
+        let back = try JSONDecoder().decode(FlightSource.self, from: Data(json.utf8))
+        XCTAssertEqual(back, source)
+    }
+
+    /// The firmware version has no live source, so the merge always takes it
+    /// from the log; the model, which does have a live source, falls back to the
+    /// log only when the link was dead at download.
+    func testGnssSurvivesADeadLink() {
+        let log = FlightSource(fc_gnss: "PX1105R", fc_gnss_fw: "3.6.0 1.7.33 230831")
+        let live = FlightSource(fc_gnss: "PX1105R", downloaded_at: "2026-12-13T00:00:00Z")
+        let merged = FlightSource.merged(log: log, live: live)
+        XCTAssertEqual(merged?.fc_gnss, "PX1105R")
+        XCTAssertEqual(merged?.fc_gnss_fw, "3.6.0 1.7.33 230831", "firmware comes from the log")
+
+        let deadLink = FlightSource.merged(
+            log: log, live: FlightSource(downloaded_at: "2026-12-13T00:00:00Z"))
+        XCTAssertEqual(deadLink?.fc_gnss, "PX1105R", "the model survives a dead link")
+        XCTAssertEqual(deadLink?.fc_gnss_fw, "3.6.0 1.7.33 230831")
+    }
+
+    /// PadContextGnss decodes a well-formed PCX_GNSS record, and only that.
+    func testPadContextGnssDecode() {
+        func payload(kind: UInt8, gnssType: UInt8, version: String) -> Data {
+            var body = [UInt8](repeating: 0, count: 41)
+            body[0] = gnssType
+            for (i, b) in Array(version.utf8).prefix(40).enumerated() { body[1 + i] = b }
+            return Data([0, 0, 0, 0, kind, 0, 1] + body)   // time_us, kind, part, parts, body
+        }
+        let g = PadContextGnss(padContextPayload: payload(kind: 10, gnssType: 5, version: "3.6.0 1.7.33 230831"))
+        XCTAssertEqual(g?.gnssType, 5)
+        XCTAssertEqual(g?.modelName, "PX1105R")
+        XCTAssertEqual(g?.firmwareVersion, "3.6.0 1.7.33 230831")
+
+        // An empty version reads as none; the model still resolves.
+        let none = PadContextGnss(padContextPayload: payload(kind: 10, gnssType: 2, version: ""))
+        XCTAssertEqual(none?.modelName, "mosaic-G5")
+        XCTAssertNil(none?.firmwareVersion)
+
+        // A type this app predates has no model name (never a guess).
+        let unknown = PadContextGnss(padContextPayload: payload(kind: 10, gnssType: 99, version: "x"))
+        XCTAssertNil(unknown?.modelName)
+
+        // Another pad-context kind is not a GNSS record; a short payload is rejected.
+        XCTAssertNil(PadContextGnss(padContextPayload: payload(kind: 1, gnssType: 5, version: "x")))
+        XCTAssertNil(PadContextGnss(padContextPayload: Data(repeating: 0, count: 47)))
+    }
 }

@@ -2691,6 +2691,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             fc_fw: text(fcFirmwareVersion),
             oc_fw: text(firmwareVersion),
             fc_gnss: fcGnss,
+            // #2054: fc_gnss_fw has no live fc_identity field; it is filled only
+            // from the log's PCX_GNSS record (see CSVGenerator), so it stays nil
+            // here and FlightSource.merged takes it from the log.
             downloaded_at: ISO8601DateFormatter().string(from: Date())
         )
     }
