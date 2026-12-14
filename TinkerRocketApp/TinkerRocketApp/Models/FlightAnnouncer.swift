@@ -53,8 +53,15 @@ protocol AnnouncerSpeech: AnyObject {
     func stop()
     /// (Re)configure + activate the audio session — enable/testVoice path.
     func activate()
+    /// The same, naming what asked for it in the audio record (#2052).
+    func activate(because cause: String)
     /// Release the audio session (voice toggled off).
     func deactivate()
+}
+
+extension AnnouncerSpeech {
+    /// Engines that keep no audio record (the test fakes) ignore the cause.
+    func activate(because cause: String) { activate() }
 }
 
 class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
@@ -158,19 +165,29 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
          unitSystem: @escaping () -> UnitSystem = { .current },
          persistEnabled: Bool = true,
          recovery: (() -> RecoveryProfile?)? = nil,
-         schedule: @escaping (Date, @escaping () -> Void) -> AnyCancellable = FlightAnnouncer.mainQueueSchedule) {
+         schedule: @escaping (Date, @escaping () -> Void) -> AnyCancellable = FlightAnnouncer.mainQueueSchedule,
+         isInFront: (() -> Bool)? = nil,
+         notificationCenter: NotificationCenter = .default) {
         self.speech = speech
         self.now = now
         self.unitSystem = unitSystem
         self.recoveryOverride = recovery
         self.schedule = schedule
+        self.isInFront = isInFront ?? { UIApplication.shared.applicationState == .active }
         super.init()
 
         speech.onStatusChange = { [weak self] in
             guard let self else { return }
             self.audioSessionActive = self.speech.sessionActive
             self.lastSessionError = self.speech.lastError
+            self.sessionStatusChanged()
         }
+
+        // #2052: iOS often never says an interruption is over, so the
+        // session also comes back when the app returns to the front.
+        notificationCenter.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.appCameToFront() }
+            .store(in: &cancellables)
 
         if persistEnabled {
             isEnabled = Self.storedEnabled()
@@ -199,9 +216,59 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
                 } else {
                     self.speech.stop()
                     self.speech.deactivate()
+                    // @Published sends in willSet: isEnabled still read
+                    // true while deactivate() reported the session off, so
+                    // that report may have started a retry. Voice is off.
+                    self.sessionRetry = nil
                 }
             }
             .store(in: &cancellables)
+    }
+
+    // MARK: - Session recovery (#2052)
+
+    /// Seconds between tries to turn the session back on while the app is
+    /// in front with voice on and the session off.
+    static let sessionRetryInterval: TimeInterval = 10
+
+    private let isInFront: () -> Bool
+    private var sessionRetry: AnyCancellable?
+
+    /// The session went off or came back.  Off with voice on: try again in
+    /// a while.  On, or voice off: stop trying.
+    private func sessionStatusChanged() {
+        if isEnabled && !speech.sessionActive {
+            scheduleSessionRetry()
+        } else {
+            sessionRetry = nil
+        }
+    }
+
+    /// The app came to the front: turn the session back on if it is off,
+    /// and keep trying if iOS still refuses.
+    func appCameToFront() {
+        recoverSession(because: "app came to front")
+        if isEnabled && !speech.sessionActive { scheduleSessionRetry() }
+    }
+
+    /// Turn the session back on if voice is on, the session is off and the
+    /// app is in front.  In the background the app waits for the front
+    /// again; a callout still turns the session on before it speaks.
+    private func recoverSession(because cause: String) {
+        guard isEnabled, !speech.sessionActive, isInFront() else { return }
+        speech.activate(because: cause)
+    }
+
+    private func scheduleSessionRetry() {
+        guard sessionRetry == nil else { return }
+        sessionRetry = schedule(now().addingTimeInterval(Self.sessionRetryInterval)) { [weak self] in
+            guard let self else { return }
+            self.sessionRetry = nil
+            // In the background: stop here; coming to the front starts again.
+            guard self.isInFront() else { return }
+            self.recoverSession(because: "retry")
+            if self.isEnabled && !self.speech.sessionActive { self.scheduleSessionRetry() }
+        }
     }
 
     // MARK: - Main Entry Point
@@ -707,7 +774,7 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
     /// `cause` is for the record: it is written only when the session flag
     /// goes from off to on, or when turning it on fails, so the callouts'
     /// own activation (every utterance) does not fill the record.
-    private func activate(because cause: String) {
+    func activate(because cause: String) {
         configureSession()
         let wasActive = sessionActive
         do {
