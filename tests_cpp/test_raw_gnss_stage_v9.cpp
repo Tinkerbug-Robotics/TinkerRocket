@@ -579,6 +579,103 @@ TEST(RawGnssMeasStageV9, AnUnroundedEpochsDopplersTakeNoStepThroughTheCapOrNot)
     EXPECT_NEAR(std::hypot(w, GNSS_C / GNSS_FREQ_L1_HZ / std::sqrt(12.0)) * p.rr_scale, 0.1050, 5e-4);
 }
 
+TEST(RawGnssMeasStageV9, InFlightAnUnroundedEpochsDopplersKeepTheStepThroughTheCapOrNot)
+{
+    // The rocket in flight (ShadowNav::in_flight to the GNSS task's offer(),
+    // the shadow's own job's flag to begin()): the PX1105R's e5weak frames'
+    // Dopplers keep the profile's 1 Hz step in their sigma, the margin they
+    // flew with, and are without it again on the ground. A stock frame's take
+    // it wherever the rocket is. Through the stage's own build or the cap's
+    // picks, in the full build and the cheaper one. The profile's numbers at
+    // 40 dB-Hz, as the test above: 0.065 m/s without the step, 0.105 with.
+    const gnss_raw::GnssReceiverProfile p = gnss_raw::px1105rProfile();
+    ASSERT_EQ(p.doppler_step_hz, 1.0);
+    const double w = std::sqrt(p.rr_white_a * p.rr_white_a + p.rr_white_b * p.rr_white_b * std::pow(10.0, -0.5));
+    auto want = [&](const gnss_raw::RawMeas& m, bool step) {
+        const double lam = GNSS_C / (m.sys == GNSS_SYS_BDS ? 1561.098e6 : GNSS_FREQ_L1_HZ);
+        return (step ? std::hypot(w, lam / std::sqrt(12.0)) : w) * p.rr_scale;
+    };
+    struct Step
+    {
+        bool unrounded, flying;
+    };
+    // e5weak frames on the pad, through the launch, in flight and landed; then a stock frame in flight and
+    // on the ground, and an e5weak one in flight again
+    const Step steps[] = {{true, false}, {true, true}, {true, true}, {true, false},
+                          {false, true}, {false, false}, {true, true}};
+    for (bool lite : {false, true})
+        for (int cap : {0, 12, 16})
+        {
+            SCOPED_TRACE(testing::Message() << (lite ? "the cheaper build" : "the full build") << ", cap " << cap);
+            Sky s = sky(30);
+            RawGnssMeasStage::Config c = capCfg(cap);
+            c.meas.lite = lite;
+            c.meas.rr_white_a = p.rr_white_a;
+            c.meas.rr_white_b = p.rr_white_b;
+            c.meas.rr_scale = p.rr_scale;
+            c.meas.doppler_step_hz = p.doppler_step_hz;
+            c.meas.rr_relock_sigma = 0.0;      // every signal new here: no relock term in the sigma
+            RawGnssMeasStage st(c);
+            addAll(st, s);
+            int k = 0;
+            for (const Step& step : steps)
+            {
+                SCOPED_TRACE(testing::Message() << "epoch " << k++ << (step.unrounded ? ", unrounded" : ", rounded")
+                                                << (step.flying ? ", in flight" : ", on the ground"));
+                s.e.epoch.rr_unrounded = step.unrounded;
+                gnss_raw::ShadowNav nav = navAt(kRxLla);
+                nav.in_flight = step.flying ? 1 : 0;
+                BuiltEpoch b;
+                ASSERT_TRUE(st.offer(s.e, nav, b));
+                ASSERT_EQ(b.n, cap > 0 ? cap : s.e.epoch.n);
+                for (int i = 0; i < b.n; ++i)
+                {
+                    ASSERT_TRUE(b.meas[i].has_rr);
+                    EXPECT_NEAR(b.meas[i].sigma_rr, want(b.meas[i], !step.unrounded || step.flying), 1e-6)
+                        << "sys " << int(b.meas[i].sys);
+                }
+                s.e.epoch.tow_s += 0.1;
+                s.e.mcu_us += 100000;
+            }
+        }
+    // begin() and next(), as the shadow's own job builds an epoch between its steps: its in_flight
+    {
+        Sky s = sky(30);
+        RawGnssMeasStage::Config c = capCfg(0);
+        c.meas.rr_white_a = p.rr_white_a;
+        c.meas.rr_white_b = p.rr_white_b;
+        c.meas.rr_scale = p.rr_scale;
+        c.meas.doppler_step_hz = p.doppler_step_hz;
+        c.meas.rr_relock_sigma = 0.0;
+        RawGnssMeasStage st(c);
+        addAll(st, s);
+        double r[3];
+        geo_to_ecef(kRxLla[0], kRxLla[1], kRxLla[2], r);
+        int k = 0;
+        for (const Step& step : steps)
+        {
+            SCOPED_TRACE(testing::Message() << "job " << k++ << (step.unrounded ? ", unrounded" : ", rounded")
+                                            << (step.flying ? ", in flight" : ", on the ground"));
+            s.e.epoch.rr_unrounded = step.unrounded;
+            BuiltEpoch b;
+            st.begin(s.e, r, step.flying, b);
+            int parts = 0;
+            while (!st.next(b, 7))
+                parts++;
+            EXPECT_GE(parts, 3);               // in parts: 30 satellites, 7 a call
+            ASSERT_EQ(b.n, s.e.epoch.n);
+            for (int i = 0; i < b.n; ++i)
+            {
+                ASSERT_TRUE(b.meas[i].has_rr);
+                EXPECT_NEAR(b.meas[i].sigma_rr, want(b.meas[i], !step.unrounded || step.flying), 1e-6)
+                    << "sys " << int(b.meas[i].sys);
+            }
+            s.e.epoch.tow_s += 0.1;
+            s.e.mcu_us += 100000;
+        }
+    }
+}
+
 TEST(RawGnssMeasStageV9, EachIonosphereChoiceIsCountedOnEveryBuiltEpoch)
 {
     // The count the FC's height datum watches (pad_datum_iono_policy.h): on

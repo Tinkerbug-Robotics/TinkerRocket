@@ -510,7 +510,9 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
 
 // The PX1105R's Doppler sigma as its profile gives it to the builder, on a settled lock with no stress: the
 // mosaic's C/N0 model and its 1.5 for an unrounded frame's Dopplers (the e5weak images': RawEpoch::rr_unrounded),
-// and the 1 Hz step's rounding joined to that for a stock frame's. At the middle of each bin of the profile's
+// and the 1 Hz step's rounding joined to that for a stock frame's (and for every frame's with the rocket in flight:
+// RawMeasBuilder::setDopplerStepKept, tested with the builder and the stage). At the middle of each bin of the
+// profile's
 // "12-10 static" (32 / 38 / 42 / 45 dB-Hz), where the measured robust sigma was 0.068 / 0.040 / 0.025 / 0.020 m/s:
 // the unrounded sigma is 1.9-2.4 times that, the rounded one 2.7-4.5 times.
 TEST(ReceiverProfile, ThePx1105rsDopplerSigmaTakesItsStepForARoundedFrameAlone)

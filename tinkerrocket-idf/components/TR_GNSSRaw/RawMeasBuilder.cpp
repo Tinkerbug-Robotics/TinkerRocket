@@ -159,6 +159,7 @@ void RawMeasBuilder::begin(const RawEpoch& ep, const double* r_approx, double g_
     }
     el_mask_ = cfg_.el_mask_deg * kPi / 180.0;
     g_over_ = g_peak > 0.0 ? g_peak : 0.0;
+    no_step_ = ep.rr_unrounded && !step_kept_;   // the epoch's, whole: next() takes it from here
     trop_rate_z_ = tropoRateZenith();
     next_obs_ = 0;
     // this epoch's carrier ends, from none: the last epoch's are kept until
@@ -254,8 +255,9 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         double s_rr_w = cn0Sigma(cfg_.rr_white_a, cfg_.rr_white_b, cn0);
         if (sig.rr_sigma_scale != 1.0f)
             s_rr_w *= static_cast<double>(sig.rr_sigma_scale);   // the band's wavelength (GnssSignalProfile)
-        // the step's rounding, in an epoch whose Dopplers were rounded to it (RawEpoch::rr_unrounded)
-        const double step_hz = ep.rr_unrounded ? 0.0 : cfg_.doppler_step_hz;
+        // the step: the rounding of an epoch whose Dopplers were rounded to it, and in flight the margin
+        // on one whose were not (begin(): RawEpoch::rr_unrounded, setDopplerStepKept)
+        const double step_hz = no_step_ ? 0.0 : cfg_.doppler_step_hz;
         const double s_rr = std::hypot(s_rr_w, lam * step_hz / std::sqrt(12.0));
         double s_corr = cn0Sigma(cfg_.pr_corr_a, cfg_.pr_corr_b, cn0) * cfg_.pr_corr_scale;
         const double age = relockAge(o.sys, o.prn, ep.tow_s, o.band);

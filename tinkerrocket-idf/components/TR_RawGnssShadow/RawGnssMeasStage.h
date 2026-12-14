@@ -168,7 +168,9 @@ public:
     // Build: begin(), then next() until it says done -- max_obs observations
     // a call, as the shadow's own job slices it -- or build() at once. e must
     // outlive the build. r_approx: the receiver, ECEF (nullptr: none, no
-    // elevations or atmosphere).
+    // elevations or atmosphere). in_flight: the rocket's state (INFLIGHT),
+    // which keeps the ionosphere as it is and the Doppler's step in an
+    // unrounded epoch's sigma (RawMeasBuilder::setDopplerStepKept).
     void begin(const TimedRawEpoch& e, const double* r_approx, bool in_flight, BuiltEpoch& out);
     bool next(BuiltEpoch& out, int max_obs);
     void build(const TimedRawEpoch& e, const double* r_approx, bool in_flight, BuiltEpoch& out);
