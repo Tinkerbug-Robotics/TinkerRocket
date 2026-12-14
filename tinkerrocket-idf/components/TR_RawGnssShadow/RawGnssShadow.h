@@ -592,8 +592,8 @@
 // attitude: under a chute that hangs the rocket nose up it costs precision
 // and buys nothing.
 // Measured on one flight (Journey 75, 2026-12-13: a V10 board with a PX1105R
-// on the e5weak v2 image, under its main at 6.4-9 m/s, the nose's cosine to
-// straight down 0.96 or more):
+// on the e5weak v2 image, under its main at 6-10 m/s, the nose's cosine to
+// straight down 0.97 or more in every 2 s):
 //   - the same satellite's L1-band Doppler less its L5-band one, no fit
 //     involved, turns one-sided under 150 m above the pad: at 30-50 m 30 % of
 //     them over 1.5 m/s low against 3 % high (on the pad: a median of
@@ -607,10 +607,12 @@
 //   - an epoch's L1-band Dopplers off their own fit, under 150 m (2,935 of
 //     them): 2.25 of their sigmas rms and 14.5 % past the gate's 3.29 without
 //     the allowance; 1.00 and 1.6 % at refl_k 0.35 (1.21 at 0.25, 0.79 at
-//     0.5); above 150 m 0.87 either way. With no elevation in it (an
-//     allowance by height alone) 10 % of the 30-50 deg class's L1-less-L5
-//     differences stayed past the gate and the other two classes were
-//     over-covered;
+//     0.5); above 150 m 0.87 either way. An allowance by height alone
+//     (1.5 m/s on the ground: no elevation and no descent rate in it) sizes
+//     this flight's L1-less-L5 differences about as well (at 15-70 m, past
+//     the gate in the three elevation classes: 0, 10 and 0 %, against 2, 8
+//     and 0 % with this one). One flight at one descent rate does not pick
+//     between the two; the reflection's geometry does;
 //   - the replay's filter in the last 150 m: 38 Dopplers refused for 203
 //     before, of 2,797; its descent rate against the barometer's +0.33 m/s in
 //     the mean for +0.46 (+0.10 above 150 m), 0.69 for 0.72 about it; its
@@ -619,7 +621,7 @@
 //     1.06, 1.00 north for 0.91. Off (refl_k 0) it is the filter before it
 //     bit for bit.
 // Assumed, not measured: that the pull goes as the descent rate (one flight's
-// 6.4-9 m/s); level ground within tens of meters of the pad's height; the
+// 6-10 m/s); level ground within tens of meters of the pad's height; the
 // shape between those three elevation classes; any other antenna, rocket or
 // ground; a descent nose up.
 // Tried on top of it and left out: holding out the Dopplers on the
