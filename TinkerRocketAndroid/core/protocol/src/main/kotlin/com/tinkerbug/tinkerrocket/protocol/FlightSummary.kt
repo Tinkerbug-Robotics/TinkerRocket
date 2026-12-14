@@ -173,6 +173,14 @@ public data class FlightSource(
     val ocFw: String? = null,
     /** The GNSS receiver the flight computer found ("u-blox", "mosaic-G5"). */
     val fcGnss: String? = null,
+    /**
+     * #2054: the GNSS receiver's own firmware version ("3.6.0 1.7.33 230831"
+     * for a PX1105R/PX100; empty for receivers that report none). Log-only — it
+     * has no live fc_identity field — so unlike [fcGnss] it is present only when
+     * the log carries a PCX_GNSS record. It does NOT distinguish the e5weak
+     * image from its base (a provenance stamp, not image verification).
+     */
+    val fcGnssFw: String? = null,
     /** When this phone downloaded the flight, ISO 8601 UTC. */
     val downloadedAt: String? = null,
 ) {
@@ -189,6 +197,7 @@ public data class FlightSource(
         "fc_fw" to fcFw?.let(::JsonPrimitive),
         "oc_fw" to ocFw?.let(::JsonPrimitive),
         "fc_gnss" to fcGnss?.let(::JsonPrimitive),
+        "fc_gnss_fw" to fcGnssFw?.let(::JsonPrimitive),
         "downloaded_at" to downloadedAt?.let(::JsonPrimitive),
     )
 
@@ -222,6 +231,7 @@ public data class FlightSource(
                 fcFw = live.fcFw ?: log.fcFw,
                 ocFw = log.ocFw ?: live.ocFw,
                 fcGnss = live.fcGnss ?: log.fcGnss,
+                fcGnssFw = live.fcGnssFw ?: log.fcGnssFw,
                 downloadedAt = live.downloadedAt ?: log.downloadedAt,
             )
         }
@@ -239,6 +249,7 @@ public data class FlightSource(
                 fcFw = s("fc_fw"),
                 ocFw = s("oc_fw"),
                 fcGnss = s("fc_gnss"),
+                fcGnssFw = s("fc_gnss_fw"),
                 downloadedAt = s("downloaded_at"),
             )
         }
