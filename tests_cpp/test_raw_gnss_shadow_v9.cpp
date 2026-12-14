@@ -1644,13 +1644,15 @@ TEST(RawGnssShadowV9, ASkippedTurnKeepsAnAntennaUpTheNoseOffTheAttitude)
 {
     // The antenna 0.3 m up the nose swings 1.5 m/s against the IMU through
     // the turn, and the filter takes it at the IMU. The bare filter turns its
-    // attitude by it: 0.5-0.8 deg off from 6.5 s on. Skipped from 1.5 rad/s
-    // (0.1 s after), the turn's epochs fuse nothing and the IMU's attitude
-    // stands: under 0.15 deg. Held instead, the velocity takes the swing
-    // while the attitude is held, and the epochs after it turn the attitude
-    // by what is left: about 2 deg and more (1.86 at the lowest on CI's Linux
-    // runner, whose math library rounds differently from macOS's), ten times
-    // the skip's.
+    // attitude by it: 0.44 to 0.50 deg off from 6.5 s on, and 0.35 to 0.40 on
+    // CI's Linux runner, whose standard library deals the same generator's
+    // noise out in another order (0.5 to 0.8 with the accelerometer's bias
+    // free to 0.1 g, p0_abias to 2026-12-14). Skipped from 1.5 rad/s (0.1 s
+    // after), the turn's epochs fuse nothing and the IMU's attitude stands:
+    // under 0.15 deg. Held instead, the velocity takes the swing while the
+    // attitude is held, and the epochs after it turn the attitude by what is
+    // left: about 2 deg and more (1.75 at the lowest on Linux), ten times the
+    // skip's.
     RawGnssShadow::Config skip = actCfg(), hold = actCfg();
     skip.rot_skip_rate_rps = 1.5;
     skip.rot_skip_s = 0.1;
@@ -1661,7 +1663,7 @@ TEST(RawGnssShadowV9, ASkippedTurnKeepsAnAntennaUpTheNoseOffTheAttitude)
     EXPECT_GT(sk.st.rot_skipped, 0u);
     for (double t = 6.5; t <= 8.5 + 1e-9; t += 0.25)
     {
-        EXPECT_GT(errAt(bare, t), 0.4) << t;
+        EXPECT_GT(errAt(bare, t), 0.3) << t;
         EXPECT_LT(errAt(sk, t), 0.15) << t;
         EXPECT_GT(errAt(hd, t), 1.5) << t;
     }
@@ -1676,11 +1678,13 @@ TEST(RawGnssShadowV9, ASkippedTurnLeavesItsHeadingErrorForTheEpochsAfter)
     // the error the wrong heading built into the velocity through the turn
     // is there for the first epoch after it, which reads it through the
     // covariance the turn built: 0.14 deg by 6.25 s. Held, the velocity took
-    // those epochs, and with them the evidence: 1.6 to 1.8 deg to the end,
-    // over ten times the skip's. (With the accelerometer's bias free to 0.1
-    // g, p0_abias to 2026-12-14, these 4 s of pad let the bias take the
-    // wrong heading's push: 7.7 deg before the turn, 7.1 at 5.75 s skipped,
-    // 6.4 to the end held.)
+    // those epochs, and with them the evidence: about 1.6 deg to the end,
+    // over ten times the skip's; 0.92 to 1.12 on CI's Linux runner, whose
+    // standard library deals the same generator's noise out in another
+    // order, and four and a half times the skip's at the least there. (With
+    // the accelerometer's bias free to 0.1 g, p0_abias to 2026-12-14, these 4
+    // s of pad let the bias take the wrong heading's push: 7.7 deg before the
+    // turn, 7.1 at 5.75 s skipped, 6.4 to the end held.)
     RawGnssShadow::Config skip = actCfg(), hold = actCfg();
     skip.rot_skip_rate_rps = 1.5;
     skip.rot_skip_s = 0.1;
@@ -1695,8 +1699,8 @@ TEST(RawGnssShadowV9, ASkippedTurnLeavesItsHeadingErrorForTheEpochsAfter)
     for (double t = 7.25; t <= 8.75 + 1e-9; t += 0.25)
     {
         EXPECT_LT(errAt(sk, t), 0.5) << t;
-        EXPECT_GT(errAt(hd, t), 1.2) << t;
-        EXPECT_GT(errAt(hd, t), 5.0 * errAt(sk, t)) << t;
+        EXPECT_GT(errAt(hd, t), 0.8) << t;
+        EXPECT_GT(errAt(hd, t), 3.0 * errAt(sk, t)) << t;
     }
 }
 
@@ -1731,15 +1735,18 @@ TEST(RawGnssShadowV9, AKnownAntennaTakesTheTurnsSwingOutOfTheAttitude)
     // The turning boost (boostTurn: 5 rad/s about body y for 0.25 s and back)
     // with the antenna 0.3 m up the nose. Unknown, the image's allowance
     // takes the swing's Dopplers at 1.65 m/s and what is left still turns the
-    // attitude: 0.44 deg at 6 s and 0.33 from 7 s on (0.85 and 0.73 with the
-    // accelerometer's bias free to 0.1 g, p0_abias to 2026-12-14, which took
-    // part of the swing and kept it). Known, the swing is
+    // attitude: 0.44 deg at 6 s and 0.33 from 7 s on, and 0.20 to 0.24 on
+    // CI's Linux runner, whose standard library deals the same generator's
+    // noise out in another order (0.85 and 0.73 with the accelerometer's bias
+    // free to 0.1 g, p0_abias to 2026-12-14, which took part of the swing and
+    // kept it). Known, the swing is
     // predicted and, with the launch's heading the magnetometer's, the
     // Dopplers allow only what the offset could be off by (0.05 m along the
     // nose and 0.02 across: 0.35 m/s); with no magnetometer, also what any
     // heading does to the predicted swing (leverUnsetM: twice the 0.3 m,
-    // 3.35 m/s). Either: under 0.15 deg (0.06 at the most). The offset wrong
-    // by 5 cm either way is still better than leaving it out.
+    // 3.35 m/s). Either: under 0.15 deg (0.06 at the most, 0.10 on Linux),
+    // and under half of unknown's. The offset wrong by 5 cm either way is
+    // still better than leaving it out.
     const TenFlight fl = boostTurn(0.3, 0.0);
     TenFlight fm = fl;
     fm.mag_on_pad = true;
@@ -1752,9 +1759,11 @@ TEST(RawGnssShadowV9, AKnownAntennaTakesTheTurnsSwingOutOfTheAttitude)
     EXPECT_NEAR(kn.st.rot_max_sigma_mps, 3.35f, 0.02f);
     for (double t = 6.0; t <= 8.5 + 1e-9; t += 0.25)
     {
-        EXPECT_GT(errAt(unk, t), 0.25) << t;
+        EXPECT_GT(errAt(unk, t), 0.17) << t;
         EXPECT_LT(errAt(kn, t), 0.15) << t;
         EXPECT_LT(errAt(km, t), 0.15) << t;
+        EXPECT_GT(errAt(unk, t), 2.0 * errAt(kn, t)) << t;
+        EXPECT_GT(errAt(unk, t), 2.0 * errAt(km, t)) << t;
         EXPECT_LT(errAt(lo, t), errAt(unk, t)) << t;
         EXPECT_LT(errAt(hi, t), errAt(unk, t)) << t;
     }
