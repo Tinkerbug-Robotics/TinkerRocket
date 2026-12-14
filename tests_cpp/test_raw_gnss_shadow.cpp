@@ -374,9 +374,12 @@ TEST(RawGnssShadow, TakesTheWholeStateFromThePadUntilItHasAFixOfItsOwn)
     EXPECT_GE(sh.stats().resyncs, 1u);
     // taken whole (no fix of its own yet): 1,410 m, not the 1,400 it started at
     // (the level IMU this test feeds disagrees with the nose-up attitude
-    // taken with it, so the height wanders a few cm after the resync)
+    // taken with it, so the height wanders a few cm after the resync, and
+    // the levelling turns the attitude toward it: 0.2 deg in the 0.6 s (this
+    // component by 1.5e-3), where to 2026-12-14 it booked the difference
+    // to the accelerometer's bias and turned it 0.03 (1.8e-4))
     EXPECT_NEAR(sh.filter().lla()[2], 1410.0, 0.5);
-    EXPECT_NEAR(sh.filter().quat()[2], 0.70710678f, 1e-3f);
+    EXPECT_NEAR(sh.filter().quat()[2], 0.70710678f, 2e-3f);
     // in flight nothing is taken
     seed.lla[2] = 1500.0;
     seed.time_us = static_cast<uint32_t>(kT0 + 1100000);
@@ -1717,7 +1720,8 @@ TEST(RawGnssShadow, WithNoMagnetometerThePadLevellingKeepsTheHeadingUnknown)
         sig[free] = headingSigmaDeg(sh);
         err[free] = headingErrDeg(sh, pad.q_true);
         // the tilt learned either way: from p0_att's 40 deg to what a still
-        // pad can tell from an accelerometer bias of p0_abias's 0.1 g (#1626 K1)
+        // pad can tell from an accelerometer bias of p0_abias (#1626 K1: 0.6
+        // deg with its 0.1 m/s^2, 5.7 with the 0.1 g before 2026-12-14)
         float s[3];
         sh.filter().attSigmaNed(s);
         EXPECT_LT(s[0] * 180.0 / kPi, 6.0) << free;
@@ -4249,20 +4253,35 @@ TEST(RawGnssShadow, TheHeadingFitLeavesAFilterThatIsNotLost)
     EXPECT_EQ(right.handed_at, -1);
     EXPECT_LT(std::fabs(gnss_raw::headingBetween(right.q_end, right.q_true)) * 180.0 / kPi, 2.0);
 
-    // Seeded 40 deg off, its GNSS turns it part of the way, its own 1-sigma
+    // Seeded 40 deg off, the filter's own GNSS turns it out in the boost: 0.06
+    // deg at the end, nothing handed over. (What the wrong heading puts into
+    // the velocity is the attitude's to answer for: the accelerometer's bias
+    // may take 0.1 m/s^2 of it, p0_abias.)
+    const BoostRun own = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 0.0);
+    EXPECT_EQ(own.st.heading_handoffs, 0u);
+    EXPECT_LT(std::fabs(gnss_raw::headingBetween(own.q_end, own.q_true)) * 180.0 / kPi, 1.0);
+
+    // The filter the hand-off is for is one that does not: here the one these
+    // flights were written with, its accelerometer bias free to 0.1 g (p0_abias
+    // to 2026-12-14) on a pad of 6 s, so the boost's sideways velocity error is
+    // booked to the bias. Its GNSS turns it part of the way, its own 1-sigma
     // still wide (30 deg at launch): never twice their 1-sigmas apart, it
     // stalls 22 deg off. Sure to 3 deg, the fit hands over, late but whole.
-    const BoostRun stalled = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 0.0);
+    const auto bias_free = [](RawGnssShadow::Config& c) { c.ekf.p0_abias = 0.981; };
+    const BoostRun stalled = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 0.0, 0.0,
+                                      RawGnssShadow::kGateHeading, 10.0, bias_free);
     EXPECT_EQ(stalled.st.heading_handoffs, 0u);
     EXPECT_GT(std::fabs(gnss_raw::headingBetween(stalled.q_end, stalled.q_true)) * 180.0 / kPi, 8.0);
-    const BoostRun sure = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 3.0);
+    const BoostRun sure = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 3.0, 0.0,
+                                   RawGnssShadow::kGateHeading, 10.0, bias_free);
     EXPECT_EQ(sure.st.heading_handoffs, 1u);
     ASSERT_GE(sure.handed_at, 0);
     EXPECT_LE(sure.recs[sure.handed_at].sigma_cdeg, 300);
     EXPECT_GT(std::fabs(sure.recs[sure.handed_at].filt_cdeg / 100.0), 8.0);
     EXPECT_LT(attErrDeg(sure.q_end, sure.q_true), 3.0);
     // and a looser apart takes the lost filter early
-    const BoostRun lost = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 1.0, 0, 0.0);
+    const BoostRun lost = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 1.0, 0, 0.0, 0.0,
+                                   RawGnssShadow::kGateHeading, 10.0, bias_free);
     EXPECT_EQ(lost.st.heading_handoffs, 1u);
     ASSERT_GE(lost.handed_at, 0);
     EXPECT_LE(lost.recs[lost.handed_at].n, 4);
@@ -4447,7 +4466,9 @@ TEST(RawGnssShadow, TheApogeeCallEndsTheHeadingFitsHandOff)
     // hand over (on the 2026-10-24 RIM66 replays it claimed 8-10 deg for
     // headings 40-118 deg off), so the flight computer's apogee call ends it
     // for the flight, whichever threshold armed it. Called at T+0.5, before
-    // the fit is sure, it hands nothing over: the filter keeps its own.
+    // the fit is sure, it hands nothing over: the filter keeps its own, which
+    // its GNSS has turned from 40 deg off to 3.2 by the end and from 150 to
+    // 58 (a handed heading ends under 1).
     for (double err : {40.0, 150.0})
     {
         SCOPED_TRACE(err);
@@ -4457,7 +4478,7 @@ TEST(RawGnssShadow, TheApogeeCallEndsTheHeadingFitsHandOff)
         EXPECT_EQ(run.handed_at, -1);
         ASSERT_GE(run.recs.size(), 5u);
         EXPECT_TRUE(run.recs.back().flags & HFT_SOLVED);   // the fit still solves and logs
-        EXPECT_GT(std::fabs(gnss_raw::headingBetween(run.q_end, run.q_true)) * 180.0 / kPi, 4.0);
+        EXPECT_GT(std::fabs(gnss_raw::headingBetween(run.q_end, run.q_true)) * 180.0 / kPi, 2.0);
     }
     // and the older flights' hand-off at handoff_deg alike
     const BoostRun old = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, -1.0, -1, -1.0, 0.0,
@@ -4666,8 +4687,11 @@ TEST(RawGnssShadow, TheFullGateTakesThePadsTiltOutInTheBoost)
     // K1); the heading is right. In the boost the 10 g of thrust turns that
     // tilt into 1.7 m/s^2 the bias cannot make. With the full gate from
     // launch (kGateFullLaunch) GNSS takes it out: the boost's one epoch to
-    // 0.29 deg, the coast's epochs to 0.07. Through act's default gate, the
-    // heading's, it stays 0.97.
+    // 0.82 deg, the coast's epochs to 0.10. Through the heading's gate it
+    // stays 1.0. (The pad leaves the tilt 0.6 deg unsure, p0_abias's 0.1
+    // m/s^2 over g, as a pad of minutes does; with the 0.1 g before
+    // 2026-12-14 these 6 s left it 5.3 deg unsure, and the boost's one
+    // epoch took the tilt to 0.29.)
     const double by = kG * std::tan(1.0 * kPi / 180.0);
     const BoostRun hdg = flyBoost(RawGnssShadow::kHeadingAct, 0.0, by, 0.0, false, -1.0, -1, -1.0, 0.0,
                                   RawGnssShadow::kGateHeading);
@@ -4679,16 +4703,16 @@ TEST(RawGnssShadow, TheFullGateTakesThePadsTiltOutInTheBoost)
     EXPECT_NEAR(tiltErrDeg(hdg.q_burnout, hdg.q_true), h0, 0.02);
     EXPECT_NEAR(tiltErrDeg(hdg.q_end, hdg.q_true), h0, 0.02);
     const double f0 = tiltErrDeg(full.q_launch, full.q_true);
-    EXPECT_LT(tiltErrDeg(full.q_burnout, full.q_true), 0.5 * f0);
+    EXPECT_LT(tiltErrDeg(full.q_burnout, full.q_true), 0.9 * f0);
     EXPECT_LT(tiltErrDeg(full.q_end, full.q_true), 0.15 * f0);
     EXPECT_LT(attErrDeg(full.q_end, full.q_true), 0.5);
-    // Why the default is the heading's gate: with the heading 40 deg off (its
-    // own velocity error in the boost), the full gate puts some of it into
-    // the tilt -- 2 deg at burnout, 1.2 at the end -- where the heading's
-    // gate leaves the pad's 1.
+    // What the full gate costs: with the heading 40 deg off (its own
+    // velocity error in the boost), it puts some of that into the tilt --
+    // 1.55 deg at the end (0.65 at burnout; 2 and 1.2 with the 0.1 g
+    // before) -- where the heading's gate leaves the pad's 1.
     const BoostRun lost = flyBoost(RawGnssShadow::kHeadingAct, 40.0, by, 0.0, false, -1.0, -1, -1.0, 0.0,
                                    RawGnssShadow::kGateFullLaunch);
-    EXPECT_GT(tiltErrDeg(lost.q_burnout, lost.q_true), 1.5);
+    EXPECT_GT(tiltErrDeg(lost.q_end, lost.q_true), 1.3);
 }
 
 TEST(RawGnssShadow, ActLetsTheTiltGoToItsLaunchFloor)
@@ -5103,9 +5127,10 @@ ScreenRun flyScreen(const ScreenFlight& o)
         cfg.vert_release_mps = o.vrelease;
     cfg.meas.troposphere = false;
     // the accelerometer bias a long pad leaves (the bias's Gauss-Markov
-    // prior, 0.01 m/s^2, after minutes): 6 s from p0_abias's 0.1 g would
-    // leave the tilt 5.7 deg unsure, the boost's velocity 10 m/s, and the
-    // gate four times what it is on a real pad
+    // prior, 0.01 m/s^2, after minutes): 6 s from the 0.1 g p0_abias was
+    // when these were written (0.1 m/s^2 since 2026-12-14) would leave the
+    // tilt 5.7 deg unsure, the boost's velocity 10 m/s, and the gate four
+    // times what it is on a real pad
     cfg.ekf.p0_abias = 0.02;
     cfg.ekf.rr_median_order = o.rr_median_order;
     RawGnssShadow sh(cfg);
@@ -6926,9 +6951,12 @@ TEST(RawGnssShadow, TheRestoreHoldWaitsForATrustedSpeed)
 // #1769: the same reboot with GNSS never back. On the barometer alone the
 // horizontal velocity stays the restore's 20 m/s unsure, and grows: the fins
 // hold neutral to the end. That is the worst-axis test's choice, not the
-// vertical's: here the barometer has the climb rate right again (under 1 m/s
-// off) well before the vertical variance falls under the bound, which it
-// does only late in the coast, and a flight that is not straight up has a
+// vertical's: here the barometer has the climb rate right again (1.05 m/s
+// off 6 s after, 0.56 with the 0.1 g of accelerometer bias a restored filter
+// started with before 2026-12-14: the height moves the velocity as far as
+// that doubt says the IMU may be off) well before the vertical variance
+// falls under the bound, which it does only late in the coast, and a flight
+// that is not straight up has a
 // horizontal velocity the snapshot left as stale as its climb.
 TEST(RawGnssShadow, TheRestoreHoldHoldsOnTheBarometerAlone)
 {
@@ -6947,7 +6975,7 @@ TEST(RawGnssShadow, TheRestoreHoldHoldsOnTheBarometerAlone)
         EXPECT_GT(a.gain_hi_before_fix, 10.0) << names[rx];
         EXPECT_LT(a.release_s, 0.0) << names[rx];
         // what the vertical alone would have done: right from 6 s, trusted only late in the coast (past 10 s)
-        EXPECT_LT(a.vd_err_max_from_6s, 1.0) << names[rx];
+        EXPECT_LT(a.vd_err_max_from_6s, 1.5) << names[rx];
         EXPECT_GT(a.vert_trusted_s, 10.0) << names[rx];
     }
 }

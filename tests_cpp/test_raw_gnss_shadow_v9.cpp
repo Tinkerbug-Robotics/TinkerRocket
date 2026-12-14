@@ -1669,14 +1669,18 @@ TEST(RawGnssShadowV9, ASkippedTurnKeepsAnAntennaUpTheNoseOffTheAttitude)
 
 TEST(RawGnssShadowV9, ASkippedTurnLeavesItsHeadingErrorForTheEpochsAfter)
 {
-    // The pad seed's heading 10 deg off, the antenna on the IMU. The turn is
-    // the flight's best look at the heading: the bare filter takes it there
-    // (under 1 deg by 5.75 s). Skipped, nothing of the turn is fused (still
-    // over 6.5 deg at 5.75 s), but the error the wrong heading built into the
-    // velocity through the turn is there for the first epoch after it, which
-    // reads it through the covariance the turn built: under 1 deg by 6.25 s,
-    // 0.5 from 7.25 s. Held, the velocity took those epochs, and with them
-    // the evidence: still over 5 deg to the end.
+    // The pad seed's heading 10 deg off, the antenna on the IMU. The boost's
+    // first 0.75 s turns it to 5.2 deg, and the turn is the flight's best
+    // look at it: the bare filter takes it there (0.1 deg by 5.75 s).
+    // Skipped, nothing of the turn is fused (still 2.7 deg at 5.75 s), but
+    // the error the wrong heading built into the velocity through the turn
+    // is there for the first epoch after it, which reads it through the
+    // covariance the turn built: 0.14 deg by 6.25 s. Held, the velocity took
+    // those epochs, and with them the evidence: 1.6 to 1.8 deg to the end,
+    // over ten times the skip's. (With the accelerometer's bias free to 0.1
+    // g, p0_abias to 2026-12-14, these 4 s of pad let the bias take the
+    // wrong heading's push: 7.7 deg before the turn, 7.1 at 5.75 s skipped,
+    // 6.4 to the end held.)
     RawGnssShadow::Config skip = actCfg(), hold = actCfg();
     skip.rot_skip_rate_rps = 1.5;
     skip.rot_skip_s = 0.1;
@@ -1684,14 +1688,15 @@ TEST(RawGnssShadowV9, ASkippedTurnLeavesItsHeadingErrorForTheEpochsAfter)
     hold.att_hold_s = 0.1;
     const TenFlight fl = boostTurn(0.0, 10.0);
     const TenRun bare = flyTen(actCfg(), fl), sk = flyTen(skip, fl), hd = flyTen(hold, fl);
-    EXPECT_GT(errAt(bare, 4.75), 6.5);
+    EXPECT_GT(errAt(bare, 4.75), 4.0);
     EXPECT_LT(errAt(bare, 5.75), 1.0);
-    EXPECT_GT(errAt(sk, 5.75), 6.5);
+    EXPECT_GT(errAt(sk, 5.75), 2.0);
     EXPECT_LT(errAt(sk, 6.25), 1.0);
     for (double t = 7.25; t <= 8.75 + 1e-9; t += 0.25)
     {
         EXPECT_LT(errAt(sk, t), 0.5) << t;
-        EXPECT_GT(errAt(hd, t), 5.0) << t;
+        EXPECT_GT(errAt(hd, t), 1.2) << t;
+        EXPECT_GT(errAt(hd, t), 5.0 * errAt(sk, t)) << t;
     }
 }
 
@@ -1726,14 +1731,15 @@ TEST(RawGnssShadowV9, AKnownAntennaTakesTheTurnsSwingOutOfTheAttitude)
     // The turning boost (boostTurn: 5 rad/s about body y for 0.25 s and back)
     // with the antenna 0.3 m up the nose. Unknown, the image's allowance
     // takes the swing's Dopplers at 1.65 m/s and what is left still turns the
-    // attitude: over 0.45 deg from 6 s on (about 0.50 to 0.66 with the
-    // spinning body's settings, over 0.5 before them). Known, the swing is
+    // attitude: 0.44 deg at 6 s and 0.33 from 7 s on (0.85 and 0.73 with the
+    // accelerometer's bias free to 0.1 g, p0_abias to 2026-12-14, which took
+    // part of the swing and kept it). Known, the swing is
     // predicted and, with the launch's heading the magnetometer's, the
     // Dopplers allow only what the offset could be off by (0.05 m along the
     // nose and 0.02 across: 0.35 m/s); with no magnetometer, also what any
     // heading does to the predicted swing (leverUnsetM: twice the 0.3 m,
-    // 3.35 m/s). Either: under 0.25 deg. The offset wrong by 5 cm either way
-    // is still better than leaving it out.
+    // 3.35 m/s). Either: under 0.15 deg (0.06 at the most). The offset wrong
+    // by 5 cm either way is still better than leaving it out.
     const TenFlight fl = boostTurn(0.3, 0.0);
     TenFlight fm = fl;
     fm.mag_on_pad = true;
@@ -1746,9 +1752,9 @@ TEST(RawGnssShadowV9, AKnownAntennaTakesTheTurnsSwingOutOfTheAttitude)
     EXPECT_NEAR(kn.st.rot_max_sigma_mps, 3.35f, 0.02f);
     for (double t = 6.0; t <= 8.5 + 1e-9; t += 0.25)
     {
-        EXPECT_GT(errAt(unk, t), 0.45) << t;
-        EXPECT_LT(errAt(kn, t), 0.25) << t;
-        EXPECT_LT(errAt(km, t), 0.25) << t;
+        EXPECT_GT(errAt(unk, t), 0.25) << t;
+        EXPECT_LT(errAt(kn, t), 0.15) << t;
+        EXPECT_LT(errAt(km, t), 0.15) << t;
         EXPECT_LT(errAt(lo, t), errAt(unk, t)) << t;
         EXPECT_LT(errAt(hi, t), errAt(unk, t)) << t;
     }
@@ -2069,9 +2075,13 @@ TEST(RawGnssShadowV9, AKnownAntennaWithTheMagnetometersHeadingKeepsTheLatchsLeve
     // lets go. An epoch 40 m/s off vertically latches at 7.0 s; the coast
     // pitches at 5 rad/s from 7.15 s, 0.3 s out and back, the antenna 0.3 m
     // up the nose, a calibrated magnetometer on the pad. Unknown's level is
-    // 26.7 to 31.1 against dv_latch_k's 25 to 7.5 s, and it lets go at 7.6
-    // (19.5); known at 7.3 (0.1). With v_lev put back here too, known held to
-    // 7.6 at unknown's level.
+    // 30.9 to 52.1 against dv_latch_k's 25 from 7.2 to 7.7 s, the swing, and
+    // it lets go at 7.8, the swing over (0.05); known at 7.2 (0.02). With
+    // v_lev put back here too, known held on at unknown's level. (With the
+    // accelerometer's bias free to 0.1 g, p0_abias to 2026-12-14, unknown's
+    // level was 25.2 to 31.0 and fell under 25 at 7.6 with the swing still
+    // on: it let go there and the velocity took 0.49 m/s of the swing, where
+    // it takes 0.10.)
     TenFlight fl;
     fl.bad_vertical_t = 7.0;
     fl.turn_t = 7.15;
@@ -2089,7 +2099,17 @@ TEST(RawGnssShadowV9, AKnownAntennaWithTheMagnetometersHeadingKeepsTheLatchsLeve
     const ClosedEpoch* rk = firstRelease(kn);
     ASSERT_NE(ru, nullptr);
     ASSERT_NE(rk, nullptr);
-    EXPECT_GT(ru->dv_level_chi2, 4.0f);
+    // the swing holds unknown's latch on: its level over dv_latch_k's 25 at every epoch of it
+    int swing_epochs = 0;
+    for (const ClosedEpoch& e : unk.eps)
+        if (e.t > fl.turn_t + 1e-6 && e.t < fl.turn_t + 2.0 * fl.turn_s - 1e-6)
+        {
+            EXPECT_GT(e.dv_level_chi2, 25.0f) << e.t;
+            EXPECT_EQ(e.dv_latch_releases, 0u) << e.t;
+            swing_epochs++;
+        }
+    EXPECT_GE(swing_epochs, 5);
+    EXPECT_LE(unk.vel_err_max_mps, kn.vel_err_max_mps + 0.05);   // and so takes none of the swing either
     EXPECT_LT(rk->dv_level_chi2, 1.0f);
     EXPECT_LT(rk->t, ru->t - 0.15);
 }

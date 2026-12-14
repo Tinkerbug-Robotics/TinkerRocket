@@ -97,6 +97,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.accel_var, b.accel_var);
     EXPECT_EQ(a.a_noise_per_g, b.a_noise_per_g);
     EXPECT_EQ(a.level_heading_free, b.level_heading_free);
+    EXPECT_EQ(a.level_bias_hold, b.level_bias_hold);
     EXPECT_EQ(a.mag_sigma_ut, b.mag_sigma_ut);
     EXPECT_EQ(a.mag_tilt_sigma_mps2, b.mag_tilt_sigma_mps2);
     EXPECT_EQ(a.mag_r_floor, b.mag_r_floor);
@@ -257,6 +258,12 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // TheShadowSafeguardDefaultsAreTheBeetles, its Beetle V2 values in
 // test_roll_through.cpp. 2026-12-07: the turn counter's anchor, check and
 // magnetometer-offset values, 2568 -> 2624, pinned there too.)
+// (2026-12-14: RawGnssEKFParams::level_bias_hold, the levelling off the
+// accelerometer bias across the vertical, in expectSameEkf and pinned in
+// TheShadowSafeguardDefaultsAreTheBeetles: it took the padding after
+// level_heading_free. p0_abias 0.981 -> 0.1, pinned there: both are every
+// board's, the Beetle's too -- its four flight logs left the pad 0.5 to 3.2
+// deg off their own accelerometers.)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
@@ -1558,6 +1565,7 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(e.w_markov_tau, 50.0);
     EXPECT_EQ(e.accel_var, 0.25);
     EXPECT_TRUE(e.level_heading_free);
+    EXPECT_TRUE(e.level_bias_hold);
     EXPECT_EQ(e.mag_sigma_ut, 0.5);
     EXPECT_EQ(e.mag_tilt_sigma_mps2, 0.05);
     EXPECT_EQ(e.mag_r_floor, 0.0027);
@@ -1582,7 +1590,7 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(e.p0_vel, 1.0);
     EXPECT_EQ(e.p0_att, 0.34906);
     EXPECT_EQ(e.p0_hdg, 0.5);
-    EXPECT_EQ(e.p0_abias, 0.981);
+    EXPECT_EQ(e.p0_abias, 0.1);
     EXPECT_EQ(e.p0_wbias, 0.01745);
     EXPECT_FALSE(e.gravity_wgs84);
     EXPECT_EQ(e.hist_spacing_s, 0.004);

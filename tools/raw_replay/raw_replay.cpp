@@ -229,6 +229,8 @@ struct Args
     int fit_latched = -1;                   // heading_fit_latched (1): the fit takes the Dopplers the change check's
                                             //   latch holds (a RAW_REPLAY_FITLATCH build; -1: the firmware's)
     double mag_recent_s = -1.0;      // heading_mag_recent_s (5 s)
+    int level_bias_hold = -1;        // RawGnssEKFParams::level_bias_hold (--level-bias-hold 0|1; -1: the filter's)
+    double p0_abias = -1.0;          // RawGnssEKFParams::p0_abias, m/s^2 (--p0-abias X; < 0: the filter's)
     int level_heading_free = -1;     // RawGnssEKFParams::level_heading_free (1)
     int mag_flags = 2;               // each magnetometer sample's ShadowMag flags: 2 the rig's field (a sim's, the
                                      //   truth's: kShadowMagSim), 1 calibrated, 0 neither (refused)
@@ -432,6 +434,7 @@ void usage()
                  "  [--corrupt-rr-mps lo,hi] [--corrupt-pr-m lo,hi] [--corrupt-pr-epoch]\n"
                  "  [--boost-screen 0|1|2] [--boost-screen-g X] [--pad-sigma-fallback-deg X] [--mag-recent-s X]\n"
                  "  [--pad-sigma-unset-deg X] [--handoff-unset-deg X] [--fit-latched 0|1]\n"
+                 "  [--level-bias-hold 0|1] [--p0-abias X]\n"
                  "  [--level-heading-free 0|1] [--mag-flags N] [--compare-sequential] [--no-apogee-flag] [--apogee-call-s T]\n"
                  "  [--max-epoch-age-s X] [--vert-check-mps X] [--boost-screen-window-s X] [--rr-dyn-tau-s X]\n"
                  "  [--rr-dyn-sigma X] [--vert-release-mps X] [--rr-fit-gate X] [--fw-defaults] [--digest FILE]\n"
@@ -569,6 +572,8 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--fit-latched") a.fit_latched = std::atoi(val());
         else if (k == "--mag-recent-s") a.mag_recent_s = std::atof(val());
         else if (k == "--level-heading-free") a.level_heading_free = std::atoi(val());
+        else if (k == "--level-bias-hold") a.level_bias_hold = std::atoi(val());
+        else if (k == "--p0-abias") a.p0_abias = std::atof(val());
         else if (k == "--mag-flags") a.mag_flags = std::atoi(val());
         else if (k == "--compare-sequential") a.compare_sequential = true;
         else if (k == "--no-apogee-flag") a.apogee_flag = false;
@@ -2260,6 +2265,10 @@ int main(int argc, char** argv)
     if (a.level_heading_free >= 0)
         cfg.ekf.level_heading_free = a.level_heading_free != 0;
 #endif
+    if (a.level_bias_hold >= 0)
+        cfg.ekf.level_bias_hold = a.level_bias_hold != 0;
+    if (a.p0_abias >= 0.0)
+        cfg.ekf.p0_abias = a.p0_abias;
     if (a.max_epoch_age_s > 0.0)
         cfg.max_epoch_age_s = a.max_epoch_age_s;
 #if !RAW_REPLAY_OLD
