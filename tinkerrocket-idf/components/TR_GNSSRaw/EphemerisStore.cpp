@@ -106,6 +106,36 @@ const gps_eph_t* EphemerisStore::select(int sys, int prn, double t) const
     return best;
 }
 
+const gps_eph_t* EphemerisStore::standIn(int sys, int prn, double t) const
+{
+    // select()'s pick without its limits: the nearest toe, at any age
+    const gps_eph_t* best = nullptr;
+    double best_dt = 0.0;
+    for (size_t i = 0; i < used_; ++i)
+    {
+        const gps_eph_t& h = pool_[i];
+        if (h.sys != sys || h.prn != prn)
+            continue;
+        const double dt = std::fabs(gps_time_diff(t, h.toe));
+        if (best == nullptr || dt < best_dt)
+        {
+            best_dt = dt;
+            best = &h;
+        }
+    }
+    if (best == nullptr || best->health != 0)
+        return best;                                       // none, or refused for its own health
+    // ... and its rule for a later issue that is flagged (#1791): that one is
+    // why the satellite is refused, and alone it refuses it too
+    for (size_t i = 0; i < used_; ++i)
+    {
+        const gps_eph_t& h = pool_[i];
+        if (h.sys == sys && h.prn == prn && h.health != 0 && gps_time_diff(h.toe, best->toe) > 0.0)
+            return &h;
+    }
+    return best;
+}
+
 int EphemerisStore::satellites(int sys) const
 {
     int n = 0;

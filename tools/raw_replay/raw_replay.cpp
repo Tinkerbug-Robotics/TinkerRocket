@@ -118,8 +118,17 @@
 #define RAW_REPLAY_PX1105R 0
 #endif
 #if RAW_REPLAY_MOSAIC && RAW_REPLAY_PX1105R
+#include "GnssClockRecord.h"
 #include "SkyTraqBinary.h"
 #include "skytraq_feed.h"
+#endif
+// ... and its ephemerides on to the filter's task for the pad context, as the GNSS task hands them (PadEphRelay.h),
+// where the tree has it (CMakeLists.txt RAW_REPLAY_PADEPH)
+#ifndef RAW_REPLAY_PADEPH
+#define RAW_REPLAY_PADEPH 0
+#endif
+#if RAW_REPLAY_MOSAIC && RAW_REPLAY_PX1105R && RAW_REPLAY_PADEPH
+#include "PadEphRelay.h"
 #endif
 
 using namespace gnss_raw;
@@ -252,6 +261,8 @@ struct Args
                                      //   RAW_REPLAY_DYNMEM build
     double max_epoch_age_s = -1.0;   // RawGnssShadow::Config::max_epoch_age_s (0.6 s): later, an epoch is dropped
     std::string digest;              // a line of hashes per filter step (bitident.sh)
+    std::string records_out;         // --records-out: each record the flight computer's raw task would have logged,
+                                     //   a line each (writeRecords)
     bool fw_defaults = false;        // the heading's settings at the firmware's defaults unless given (bitident.sh)
     // the V8/V9 with the mosaic-G5 (RAW_REPLAY_MOSAIC builds)
     std::string receiver = "lc86g";  // --receiver (--profile): the receiver profile and the build it flies with
@@ -584,6 +595,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--vert-release-mps") a.vert_release_mps = std::atof(val());
         else if (k == "--rr-fit-gate") a.rr_fit_gate = std::atof(val());
         else if (k == "--digest") a.digest = val();
+        else if (k == "--records-out") a.records_out = val();
         else if (k == "--fw-defaults") a.fw_defaults = true;
         else if (k == "--truth-t0-tow") a.truth_t0_tow = std::atof(val());
         else if (k == "--receiver" || k == "--profile") a.receiver = val();
@@ -1795,6 +1807,51 @@ void writeDigest(FILE* out, RawGnssShadow& sh, uint32_t time_us, int64_t t_us, i
     std::fprintf(out, "%u %u %s %s %s %s %s %s %s\n", sh.stats().step_n, time_us, hex64(navHash(nav)).c_str(),
                  rec.c_str(), att.c_str(), hdg.c_str(), pcx.c_str(), hex64(statsHash(sh.stats())).c_str(),
                  hex64(stateHash(sh.filter())).c_str());
+}
+
+// --records-out: the records the flight computer's raw task would have sent
+// to the log after this step (main.cpp rawGnssTask), a line each: the message
+// type and the payload, in hex, as the OC log frames them ([AA 55 AA 55] type
+// length payload CRC-16). RAW_GNSS_EKF_MSG and RAW_GNSS_ATT_MSG as the filter
+// fills them, the pad context's records (PAD_CONTEXT_MSG) at most one each
+// kPadContextPeriodUs, then the heading fits: the records the digest hashes
+// (not the fix checks, GNSS_CHECK_MSG). With --receiver px1105r also the
+// driver's clock line each time it moves (GNSS_CLOCK_MSG, where the frames are
+// read). Taking them changes nothing the filter does. A replay stands in for
+// the flight computer with it: a receiver's stream through the firmware's
+// filter gives the records a flight's log would hold
+// (tests/unit/test_px1105r_pad_eph_replay.py builds a whole synthetic PX1105R
+// flight log that way).
+void writeRecord(FILE* out, uint8_t type, const void* payload, size_t len)
+{
+    std::fprintf(out, "%02x ", static_cast<unsigned>(type));
+    const uint8_t* b = static_cast<const uint8_t*>(payload);
+    for (size_t i = 0; i < len; ++i)
+        std::fprintf(out, "%02x", static_cast<unsigned>(b[i]));
+    std::fputc('\n', out);
+}
+
+void writeRecords(FILE* out, RawGnssShadow& sh, int64_t t_us, int64_t& pcx_t0_us)
+{
+    RawGnssEkfData r;
+    if (sh.takeLog(r))
+        writeRecord(out, RAW_GNSS_EKF_MSG, &r, sizeof(r));
+    RawGnssAttData ra;
+    if (sh.takeAttLog(ra))
+        writeRecord(out, RAW_GNSS_ATT_MSG, &ra, sizeof(ra));
+    if (t_us - pcx_t0_us >= kPadContextPeriodUs)
+    {
+        uint8_t buf[MAX_PAYLOAD];
+        size_t len = 0;
+        if (sh.takePadContext(buf, sizeof(buf), len, static_cast<uint32_t>(t_us)))
+        {
+            pcx_t0_us = t_us;
+            writeRecord(out, PAD_CONTEXT_MSG, buf, len);
+        }
+    }
+    HeadingFitData hf;
+    while (sh.takeHeadingLog(hf))
+        writeRecord(out, HEADING_FIT_MSG, &hf, sizeof(hf));
 }
 #endif
 
@@ -3015,6 +3072,11 @@ int main(int argc, char** argv)
     pcfg.l5 = a.px_l5;
     std::unique_ptr<rr::SkyTraqFeed> pxfeedp(new rr::SkyTraqFeed(pcfg));
     rr::SkyTraqFeed& pxfeed = *pxfeedp;
+#if RAW_REPLAY_PADEPH
+    // the GNSS task's relay of the ephemerides the log's own subframes complete, to the filter's task for the pad
+    // context (main.cpp's PX1105R path); the frames the events file brought (PEPH) are the flight's own
+    gnss_raw::PadEphRelay pad_eph;
+#endif
     std::unique_ptr<skytraq::FrameParser> stqp(new skytraq::FrameParser());
     struct BodySink : skytraq::FrameSink
     {
@@ -3480,11 +3542,29 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-#else
-    if (!a.digest.empty())
+    // --records-out takes the same records the digest hashes: one or the other
+    FILE* recf = nullptr;
+    int64_t rec_pcx_t0 = INT64_MIN / 2;
+    uint32_t rec_clock_seq = 0;   // the PX1105R's clock line as last written
+    if (!a.records_out.empty())
     {
-        std::fprintf(stderr, "--digest needs a build with RAW_REPLAY_VCHECK and RAW_REPLAY_LATCH (and not "
-                             "RAW_REPLAY_OLD)\n");
+        if (dg)
+        {
+            std::fprintf(stderr, "--records-out and --digest both take the filter's records: give one\n");
+            return 2;
+        }
+        recf = std::fopen(a.records_out.c_str(), "w");
+        if (!recf)
+        {
+            std::fprintf(stderr, "cannot write %s\n", a.records_out.c_str());
+            return 1;
+        }
+    }
+#else
+    if (!a.digest.empty() || !a.records_out.empty())
+    {
+        std::fprintf(stderr, "--digest and --records-out need a build with RAW_REPLAY_VCHECK and RAW_REPLAY_LATCH "
+                             "(and not RAW_REPLAY_OLD)\n");
         return 2;
     }
 #endif
@@ -4405,9 +4485,34 @@ int main(int argc, char** argv)
                         else if (stage.addEphemeris(e))
                         {
                             eph_nav++;
+#if RAW_REPLAY_PADEPH
+                            pad_eph.note(e.sys, e.prn);
+#endif
                         }
                         eph_flight++;
                     }
+#if RAW_REPLAY_PADEPH
+                    // ... and each satellite's on to the filter's task for the pad context, as the RTCM3 message a
+                    // receiver that sends RTCM would have sent (main.cpp, PadEphRelay.h). No ring between the two
+                    // here, so none waits for room
+                    {
+                        ShadowEphFrame ef;
+                        while (pad_eph.take(stage, ef))
+                            sh.onEphemeris(ef.data, ef.len);
+                    }
+#endif
+#if RAW_REPLAY_DIGEST
+                    // --records-out: the driver's clock line each time it moves (its onFrame: GNSS_CLOCK_MSG)
+                    if (recf && pxfeed.timeSync().lineSeq() != rec_clock_seq)
+                    {
+                        rec_clock_seq = pxfeed.timeSync().lineSeq();
+                        lc86::GnssTimeSync::Snapshot snap;
+                        pxfeed.timeSync().snapshot(snap);
+                        GnssClockData ck;
+                        lc86::gnssClockRecord(snap, static_cast<uint32_t>(ev.t_us), ck);
+                        writeRecord(recf, GNSS_CLOCK_MSG, &ck, sizeof(ck));
+                    }
+#endif
                     switch (kind)
                     {
                     case rr::SkyTraqFeed::Kind::EPOCH:
@@ -5303,6 +5408,9 @@ int main(int argc, char** argv)
                 dg_step = sh.stats().step_n;
                 writeDigest(dg, sh, s.time_us, ev.t_us, dg_pcx_t0);
             }
+            // --records-out: what the raw task would log after this tick, a step or not (as it asks each pass)
+            if (recf)
+                writeRecords(recf, sh, ev.t_us, rec_pcx_t0);
 #endif
             break;
         }
@@ -5338,6 +5446,8 @@ int main(int argc, char** argv)
                      hex64(statsHash(sh.stats())).c_str(), hex64(stateHash(sh.filter())).c_str());
         std::fclose(dg);
     }
+    if (recf)
+        std::fclose(recf);
 #endif
     {
         FILE* ej = std::fopen((a.out + ".events.json").c_str(), "w");
@@ -5864,6 +5974,11 @@ int main(int argc, char** argv)
                      nc.issues[0], nc.issues[1], nc.issues[2], pc.eph_pending, pc.nav_refused, pc.ion_pages,
                      pc.ion_applied, eph_nav, eph_rinex, ms.eph_sats, ms.tracked, ms.tracked_no_eph, ms.capped_out,
                      px_fixes);
+#if RAW_REPLAY_PADEPH
+        std::fprintf(stderr, "  px1105r pad context: %d ephemerides held (%d from the events file's PEPH frames; %u "
+                             "encoded here from the log's own subframes, %u not encodable)\n",
+                     sh.ephemerisFrames().count(), eph_pad, pad_eph.sent(), pad_eph.refused());
+#endif
         std::fprintf(stderr, "  px1105r Doppler pairs: grid epochs %u (no prev %u, jump %u, few %u), dopplers %u: "
                              "averaged %u, alone %u, dropped mate %u cn0 %u lock %u diff %u; untimed handed %d\n",
                      ps.epochs, ps.epochs_no_prev, ps.epochs_jump, ps.epochs_few, ps.dopplers, ps.pairs,

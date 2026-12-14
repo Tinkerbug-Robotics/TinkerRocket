@@ -89,6 +89,14 @@ bool RawGnssMeasStage::hasEphemeris(int sys, int prn, double tow_gps) const
     return store_.select(sys, prn, tow_gps + to_sys) != nullptr;
 }
 
+const gps_eph_t* RawGnssMeasStage::padEphemeris(int sys, int prn) const
+{
+    if (!timeKnown())
+        return nullptr;
+    const double to_sys = sys == GNSS_SYS_BDS ? BDT_MINUS_GPST : 0.0;   // as the builder picks
+    return store_.standIn(sys, prn, last_tow_s_ + to_sys);
+}
+
 void RawGnssMeasStage::setIono(const ShadowIono& io)
 {
     iono_in_ = io;

@@ -68,6 +68,15 @@ public:
     // bench prototype's rule (gnss/sim/tinkerrocket_gnss/gnss_raw.py, pick).
     const gps_eph_t* select(int sys, int prn, double t) const;
 
+    // The one ephemeris of sys/prn that answers for the satellite at t when
+    // it is held alone: a flight log's pad context keeps one a satellite
+    // (EphemerisFrames.h), and a replay's store, filled from it, must answer
+    // select() as this one does. So: the one select() gives; where it gives
+    // none, the one it refused by -- the later issue that is flagged, else
+    // the one with toe nearest t, however old or unhealthy. nullptr only if
+    // none is held for the satellite.
+    const gps_eph_t* standIn(int sys, int prn, double t) const;
+
     // #1792: drop every ephemeris pred is true of; how many went.
     template <class Pred>
     size_t removeIf(Pred pred)
