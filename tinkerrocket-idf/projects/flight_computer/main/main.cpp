@@ -132,6 +132,9 @@
 #if TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
 #include "raw_iono_rule.h"        // the mosaic's rule, for the receiver's ionosphere and the app's
 #endif
+#if TR_RAW_NAV_PX1105R
+#include <PadEphRelay.h>          // its ephemerides as RTCM3, for the pad context (TR_RawGnssShadow, host-tested)
+#endif
 #include "nav_start_policy.h"     // #1762: the start without GNSS on every receiver, and a late fix's take-over (host-tested)
 #include "gnss_fix_policy.h"      // #1763: only a record with a usable fix is new GPS for the apogee and landing votes (host-tested)
 #include "gnss_track_policy.h"    // what the receiver tracks, fix or no fix: FC_STATUS_MSG v5, the apps' "gt" (host-tested)
@@ -4348,6 +4351,12 @@ static RawNavDrain::State raw_nav_drain;
 // the receiver for its navigation blocks again (raw_nav_policy.h)
 static volatile bool raw_nav_on_pad = false;
 #endif
+#if TR_RAW_NAV_PX1105R
+// The PX1105R's ephemerides on their way to the pad context (PadEphRelay.h):
+// the GNSS task's. The filter's task reads its two counts for the console,
+// each at most a pass old.
+static gnss_raw::PadEphRelay raw_pad_eph;
+#endif
 // A degraded start (nav_start_policy.h, #1762 on every raw receiver), set by
 // the loop each pass: while it stands the GNSS task hands the filter none of
 // the receiver's epochs (the filter's 0 N 0 E is no place to build them at),
@@ -4585,17 +4594,23 @@ static void rawGnssMeasTask(void*)
         // The PX1105R's ephemerides, decoded by its driver from the GPS,
         // Galileo and BeiDou subframes with their own week (SkyTraqNav.h):
         // into the stage's store as they come. Nothing to hold for a week, and
-        // nothing to ask for again (the subframes repeat every 30 s). None
-        // goes on to the filter's task, as on the mosaic-only image: the
-        // flight log's 0x95 holds the subframes themselves.
+        // nothing to ask for again (the subframes repeat every 30 s). Each
+        // satellite's then goes on to the filter's task for the pad context
+        // as the RTCM3 message of its system, which this receiver does not
+        // send (PadEphRelay.h): the flight log's 0x95 holds the subframes
+        // themselves, but a flight's worth of them completes no satellite's
+        // set (a 64 s log of 2026-12-13: 19 navigation frames), and its
+        // replay had no orbits.
         RAW_NAV_WHEN(RAW_IS_PX)
         {
             gps_eph_t e;
             while (sensor_collector.getGNSSEphemerisDecoded(e))
             {
-                (void)st.addEphemeris(e);
+                if (st.addEphemeris(e)) raw_pad_eph.note(e.sys, e.prn);
                 seen = true;
             }
+            // as the ring has room: a full one is a wait, not a drop
+            (void)raw_pad_eph.pump(st, raw_shadow_link.eph);
         }
 #endif
 #if !(TR_RAW_NAV_MOSAIC || TR_RAW_NAV_PX1105R) || TR_RAW_NAV_AUTO
@@ -5398,6 +5413,16 @@ static void rawShadowTask(void*)
                          (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_held_rr,
                          sh.running() ? (double)sh.filter().hdgObsScale() : 1.0, (double)st.rot_max_sigma_mps,
                          (unsigned)(raw_flight_task ? uxTaskGetStackHighWaterMark(raw_flight_task) : 0));
+                // What a replay of this flight's log will place its satellites
+                // by: the ephemerides held for the pad context, one a
+                // satellite, which the GNSS task encodes from the driver's
+                // (PadEphRelay.h). About as many as "eph ... sats" above once
+                // each satellite's set has come round; none means the log
+                // will need a broadcast file to replay.
+                ESP_LOGI(TAG, "[RAWGNSS] PX1105R pad context: %d ephemerides held for the flight log (%lu handed "
+                              "on, %lu not encodable)",
+                         sh.ephemerisFrames().count(), (unsigned long)raw_pad_eph.sent(),
+                         (unsigned long)raw_pad_eph.refused());
                 }
 #endif
                 if (raw_pairs_on) rawPairsConsole();

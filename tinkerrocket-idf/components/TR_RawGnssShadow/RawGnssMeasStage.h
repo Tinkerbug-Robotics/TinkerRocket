@@ -150,6 +150,15 @@ public:
     // Whether sys/prn has an ephemeris to be built by at GPS time of week
     // tow_gps, as the builder picks it (BeiDou's in its own time).
     bool hasEphemeris(int sys, int prn, double tow_gps) const;
+    // The one ephemeris held for sys/prn that a flight log's pad context
+    // keeps for it (one a satellite; PadEphRelay.h): the one the builder
+    // places the satellite by at the last epoch's time, or the one it is
+    // refused by (EphemerisStore::standIn, BeiDou's in its own time).
+    // nullptr with none held, or before any epoch (timeKnown) has given the
+    // time to pick by.
+    const gps_eph_t* padEphemeris(int sys, int prn) const;
+    // An epoch has been seen: its time of week is the store's to pick by.
+    bool timeKnown() const { return last_tow_s_ >= 0.0; }
     // The broadcast ionosphere a pad calibration brought (or NVS kept).
     void setIono(const ShadowIono& io);
     // A satellite the filter found jumped at tow: relocked then.

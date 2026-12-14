@@ -165,6 +165,17 @@ if(RAW_REPLAY_PX1105R)
         set(RAW_REPLAY_PX1105R OFF)
     endif()
 endif()
+# the PX1105R's ephemerides in the pad context (PadEphRelay.h: the GNSS task encodes each set its driver decoded as
+# the RTCM3 message of its system and hands it on to the filter's task): a tree that has it (off by itself
+# elsewhere), with the PX1105R's path. Off, a PX1105R replay's own pad context holds only the PEPH frames its events
+# file brought, as before.
+option(RAW_REPLAY_PADEPH "the firmware tree hands the PX1105R's ephemerides on for the pad context (PadEphRelay.h)" ON)
+if(RAW_REPLAY_PADEPH AND NOT RAW_REPLAY_PX1105R)
+    set(RAW_REPLAY_PADEPH OFF)
+elseif(RAW_REPLAY_PADEPH AND NOT EXISTS "${LIB_DIR}/TR_RawGnssShadow/PadEphRelay.h")
+    message(STATUS "raw_replay: ${SRC_ROOT} has no PadEphRelay.h: RAW_REPLAY_PADEPH off")
+    set(RAW_REPLAY_PADEPH OFF)
+endif()
 set(PX_SRC "")
 set(PX_INC "")
 if(RAW_REPLAY_PX1105R)
@@ -289,7 +300,8 @@ function(raw_replay_target name)
         RAW_REPLAY_DESCENT=$<BOOL:${RAW_REPLAY_DESCENT}>
         RAW_REPLAY_MULTIBAND=$<BOOL:${RAW_REPLAY_MULTIBAND}>
         RAW_REPLAY_SDR=$<BOOL:${RAW_REPLAY_SDR}>
-        RAW_REPLAY_PX1105R=$<BOOL:${RAW_REPLAY_PX1105R}>)
+        RAW_REPLAY_PX1105R=$<BOOL:${RAW_REPLAY_PX1105R}>
+        RAW_REPLAY_PADEPH=$<BOOL:${RAW_REPLAY_PADEPH}>)
 endfunction()
 
 raw_replay_target(raw_replay)
@@ -302,4 +314,23 @@ endif()
 if(RAW_REPLAY_PX1105R)
     raw_replay_target(px_meas_check px_meas_check.cpp)
     target_compile_definitions(px_meas_check PRIVATE TR_EPH_CAPACITY=128)
+endif()
+# a synthetic PX1105R session as an OC log holds its sensors (px_synth_log.cpp), for the end-to-end test of the
+# PX1105R's ephemerides in the pad context (tests/unit/test_px1105r_pad_eph_replay.py): the driver's decoders and the
+# orbit and atmosphere models alone, none of the filter. Only where the tree has the navigation frame fixture it
+# takes its satellites from.
+if(RAW_REPLAY_PX1105R AND EXISTS "${SRC_ROOT}/tests_cpp/fixtures/skytraq_nav_frames.h")
+    add_executable(px_synth_log px_synth_log.cpp
+        ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqBinary.cpp
+        ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial/SkyTraqNav.cpp
+        ${LIB_DIR}/TR_GNSSRaw/RtcmEphemeris.cpp
+        ${LIB_DIR}/TR_GNSSRaw/eph.c
+        ${LIB_DIR}/TR_GNSSRaw/atmo.c)
+    target_include_directories(px_synth_log PRIVATE
+        ${SHIM_DIR}
+        ${SRC_ROOT}/tests_cpp
+        ${LIB_DIR}/TR_GNSSRaw
+        ${LIB_DIR}/TR_GNSSRaw/include
+        ${LIB_DIR}/TR_GNSSReceiverPX1105R_Serial
+        ${LIB_DIR}/TR_RocketComputerTypes)
 endif()
