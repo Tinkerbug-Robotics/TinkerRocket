@@ -1287,6 +1287,11 @@ and `--guard-majority-half` drop out of the configurations. Each magnetometer sa
 (kShadowMagSim) by default: the rig's field is the sim's, and the firmware refuses an unflagged one (a6164eb0);
 `--mag-flags 0` replays a pad whose magnetometer is refused (the fallback prior).
 
+Since 2026-12-14 the levelling leaves the accelerometer bias across the vertical as it is (`level_bias_hold`) and
+the bias starts at 0.1 m/s^2, not 0.981 (`p0_abias`): a rocket rocking on its rail had the filter lean its vertical
+5.3 deg and book 0.91 m/s^2 of bias (TR_RawGnssEKF.h). `--level-bias-hold 0|1` and `--p0-abias X` replay either;
+`--level-bias-hold 0 --p0-abias 0.981` is the design before.
+
 `--compare-sequential` works each due epoch first on a copy of the filter with the screen off and writes both
 verdicts for every boost epoch to the events JSON (`screen_compare`), the firmware's own counts beside them (`fw`).
 `--max-epoch-age-s` sets the firmware's stale-epoch limit (0.6 s). The guarded paths (`--guard-*`) work every due
