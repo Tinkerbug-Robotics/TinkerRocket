@@ -307,14 +307,19 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Roster freshness for direct rocket links reads this.
     private(set) var lastTelemetryAt: Date?
 
-    /// #1085: when a frame last arrived with the MTU-trim flag set.
+    /// #1085: when a frame last arrived with a Tier 1 field trimmed ("tr":1).
     ///
     /// `TR_BLE_To_APP` holds seven bytes back so `"tr"` always fits when it has
     /// to drop fields — "so the partial frame isn't a silent blackout" — and
     /// this app decoded the flag into `fields_trimmed` and never read it.
     /// Without it the dropped keys fall back to their decode defaults and the
     /// dashboard renders a rocket whose sensors stopped.
-    @Published private(set) var lastFieldsTrimmedAt: Date?
+    ///
+    /// A "tr":2 frame (Tier 1 whole, only attitude, IMU detail or diagnostics
+    /// dropped) does not stamp it: a base station's relay of a rocket with a
+    /// fix trims like that on every frame, which kept the advisory up for good
+    /// over blanks that are routine on that link.
+    @Published private(set) var lastTier1TrimmedAt: Date?
 
     /// Whether the trim advisory should render right now.
     ///
@@ -329,7 +334,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         "Some values skipped to fit the link. Blanks are not sensor failures."
 
     var showTrimAdvisory: Bool {
-        guard let seen = lastFieldsTrimmedAt else { return false }
+        guard let seen = lastTier1TrimmedAt else { return false }
         return nowProvider().timeIntervalSince(seen) * 1000
             <= Double(Self.trimAdvisoryHoldMs)
     }
@@ -3373,9 +3378,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 self.hasReceivedTelemetry = true
             }
             self.lastTelemetryAt = Date()
-            // #1085: stamp the trim flag so the advisory can hold past it.
-            if newTelemetry.fields_trimmed {
-                self.lastFieldsTrimmedAt = self.lastTelemetryAt
+            // #1085: stamp a Tier 1 trim so the advisory can hold past it.
+            // A tail-only trim ("tr":2) leaves it alone.
+            if newTelemetry.tier1_trimmed {
+                self.lastTier1TrimmedAt = self.lastTelemetryAt
             }
 
             // If telemetry has a source_rocket_id, it's relayed via base station

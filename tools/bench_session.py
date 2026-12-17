@@ -49,7 +49,8 @@ Conditions read the telemetry JSON:
 Ops: == != >= <= > <
 
 Note on `h` and `ps`: the OC omits them when zero to save MTU, and the whole
-frame is trimmed tail-first under a small MTU ("tr":1 marks a trimmed frame).
+frame is trimmed tail-first under a small MTU ("tr" marks a trimmed frame:
+1 when Tier 1 lost a field, 2 when only the tail below it did).
 A missing key is therefore NOT a zero — conditions on an absent key never match,
 and expect_tlm will time out rather than quietly report a false PASS.
 """

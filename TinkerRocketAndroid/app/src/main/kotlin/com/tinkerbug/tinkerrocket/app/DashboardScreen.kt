@@ -395,7 +395,9 @@ private fun DeviceDashboardContent(
         // until now neither app read it. Without this the dropped keys fall
         // back to their decode defaults and the dashboard reads as a rocket
         // whose sensors stopped, mid-flight, while the one field guaranteed to
-        // arrive is the one saying the frame was partial.
+        // arrive is the one saying the frame was partial. Shown for "tr":1
+        // alone (the session reads TelemetryData.tier1Trimmed): "tr":2, Tier 1
+        // whole and only the tail dropped, is every relayed frame with a fix.
         //
         // Same rule as the two lines around it: advisory only, never a
         // recolour of the state banner. Held for a few seconds by the session

@@ -18,11 +18,18 @@ package com.tinkerbug.tinkerrocket.protocol
  * looks like a rocket that stopped talking, in flight, while the one field
  * guaranteed to arrive is the one saying the frame was trimmed.
  *
- * Scope, honestly: the flag also sets on ordinary frames where only the Tier
- * 2/3 tail drops (filename, unit name, link stats), which is the benign case
- * the tiering exists for. So this is an advisory and never a verdict — one
- * quiet line, never a recolour of the state banner, under the same rule the
- * hold-up and LoRa-off lines already follow.
+ * Scope: the flag also sets on ordinary frames where only the Tier 2/3 tail
+ * drops (attitude, IMU detail, filename, unit name, link stats), the benign
+ * case the tiering exists for. A base station's relay of a rocket with a fix
+ * trims like that on every frame, so with one value for both the line never
+ * came down. The firmware now sends "tr":2 for those and keeps "tr":1 for a
+ * frame that lost a Tier 1 field; the line follows 1 alone
+ * ([TelemetryData.tier1Trimmed]). Older firmware sends 1 for every trim, so
+ * against it the line behaves as it always did.
+ *
+ * It stays an advisory and never a verdict — one quiet line, never a recolour
+ * of the state banner, under the same rule the hold-up and LoRa-off lines
+ * already follow.
  */
 public object TrimAdvisory {
 
