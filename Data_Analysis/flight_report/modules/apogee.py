@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from ..charts import X_HOVER_FORMAT, chart, trace
+from ..events import measured
 from ..flight import Flight
 from ..registry import AnalysisResult
 from .kinematic_checks import (
@@ -361,6 +362,13 @@ def analyze(flight: Flight) -> AnalysisResult:
     if res is None:
         result.warnings.append("The apogee-detector replay produced no data.")
         return result
+
+    # The true apogee is the report's own (events.measured), on the replay's
+    # clock. The replay finds one too, the GNSS zero-crossing alone, which on
+    # Monarch 2026-12-13 sat at 118.7 s against a barometric top at 15.0 s.
+    apogee = measured(flight)["apogee"]
+    res["true_apogee_t"] = (None if apogee is None or flight.t0_us is None else
+                            apogee + (flight.t0_us - recs["ISM6HG256"][0]["time_us"]) / 1e6)
 
     marks = _log_events(recs)
     charts = [c for c in (_altitude_chart(res, marks), _lane_chart(res)) if c]

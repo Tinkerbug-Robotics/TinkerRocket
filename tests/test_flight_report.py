@@ -484,6 +484,81 @@ def test_measured_events_beat_the_flags() -> None:
     )
 
 
+def test_apogee_is_the_gnss_crossing_only_where_the_barometer_agrees() -> None:
+    """A GNSS zero-crossing far from the barometer's peak is not apogee.
+
+    Apogee was the first point where the receiver's vertical velocity crossed zero
+    after the climb, and nothing checked it against the altitude. A receiver that
+    loses the flight crosses wherever it comes back. Monarch 2026-12-13 crossed at
+    118.7 s, after a 101 s hole in its fixes, so the card read 116.97 s to apogee
+    against a barometric top at 15.0 s. Goblin WM 2026-10-24 read 29.9 s and
+    Rolly Polly III 2026-06-14 read 3.2 s.
+
+    Here the sample flight's receiver is held climbing past its crossing. Held
+    5 s, it crosses far from the barometer's peak, and the card and the Apogee
+    Detection chart follow the barometer. Held 0.5 s, the two still agree and the
+    GNSS is still the clock.
+    With no GNSS at all, the barometer's peak is apogee, and not the pressure
+    pulse of the charge that fired a second before it.
+    """
+    from flight_report import events
+    from flight_report.flight import Flight
+    from flight_report.modules import apogee as apogee_section
+    from flight_report.summary import compute_summary
+
+    whole = Flight.from_bin(SAMPLE_BIN)
+    whole.load()
+    ev = events.measured(whole)
+    charges = events._charges(whole, ev["ejection"])
+    baro = events._baro_peak(whole, ev["launch"], charges)
+    assert charges == [ev["ejection"]] and baro is not None
+
+    def held(seconds: float) -> Flight:
+        """The sample flight with the receiver climbing at 2 m/s for `seconds`
+        past the top."""
+        flight = Flight.from_bin(SAMPLE_BIN)
+        flight.load()
+        for r in flight.records["GNSS"]:
+            if 0.0 <= (r["time_us"] - flight.t0_us) / 1e6 - ev["apogee"] < seconds:
+                r["vel_u"] = 2.0
+        return flight
+
+    # As flown, the two agree and the crossing is apogee.
+    assert abs(ev["apogee"] - baro) <= events._APOGEE_AGREE_S
+    assert ev["apogee"] != baro
+
+    def crossing(flight: Flight) -> float:
+        gnss = flight.records["GNSS"]
+        return events.gnss_vertical_zero([(r["time_us"] - flight.t0_us) / 1e6 for r in gnss],
+                                         [r["vel_u"] for r in gnss])
+
+    late = held(5.0)
+    assert crossing(late) - baro > events._APOGEE_AGREE_S, crossing(late)
+    assert events.measured(late)["apogee"] == baro
+    card = {c["label"]: c for c in compute_summary(late)}["Time to apogee"]
+    assert abs(card["q"].value - (baro - ev["launch"])) < 1e-9, card["q"].value
+    # So does the Apogee Detection section's "True Apogee" line, on its replay's
+    # clock (the first IMU sample). It used to find its own GNSS crossing.
+    vote = next(c for c in apogee_section.analyze(late).charts if c["id"] == "chart-apogee-vote")
+    line = next(a["x"] for a in vote["layout"]["annotations"] if a["text"] == "True Apogee")
+    replay_t0 = late.records["ISM6HG256"][0]["time_us"]
+    assert abs(line - (baro + (late.t0_us - replay_t0) / 1e6)) < 1e-3, line
+
+    near = held(0.5)
+    assert crossing(near) - ev["apogee"] > 0.5, crossing(near)
+    assert events.measured(near)["apogee"] == crossing(near) != baro
+
+    blind = Flight.from_bin(SAMPLE_BIN)
+    blind.load()
+    blind.records["GNSS"] = []
+    apogee = events.measured(blind)["apogee"]
+    assert apogee == baro
+    lo, hi = events._CHARGE_SKIP_S
+    assert not ev["ejection"] + lo <= apogee <= ev["ejection"] + hi, (apogee, ev["ejection"])
+    # The pulse is where the uncut barometer peaks: the cut is what moved it.
+    assert ev["ejection"] + lo <= events._baro_peak(blind, ev["launch"]) <= ev["ejection"] + hi
+
+
 def test_roll_control_marks_burnout_where_its_traces_have_it() -> None:
     """The four roll-control panels put the burnout line on their traces' axis.
 
