@@ -218,6 +218,11 @@ def render_report(
                 for g in r.globes
                 for payload, gz in [_chart_payload(g)]
             ],
+            "replays": [
+                {"id": rp["id"], "payload": payload, "gzipped": gz}
+                for rp in r.replays
+                for payload, gz in [_chart_payload(rp)]
+            ],
             "datasets": [_dataset_entry(d) for d in r.datasets],
             "warnings": r.warnings,
             "groups": r.groups,
@@ -230,6 +235,7 @@ def render_report(
     has_datasets = any(s["datasets"] for s in sections)
     has_maps = any(s["maps"] for s in sections)
     has_globe = any(s["globes"] for s in sections)
+    has_replay = any(s["replays"] for s in sections)
     is_flight = level == LEVEL_FLIGHT
 
     # cesium_source() raises if the vendored bundle stopped matching its file://
@@ -261,6 +267,13 @@ def render_report(
         has_globe=has_globe,
         cesium_js=cesium_js,
         cesium_css=Markup(cesium_css()) if has_globe else "",
+        # The replay: three.js (vendored, third-party) and the viewer (ours,
+        # static/), inlined once however many replays the report holds. A
+        # missing three.js bundle leaves '' and the section says so.
+        has_replay=has_replay,
+        three_js=Markup(_read_vendor("three-replay.js")) if has_replay else "",
+        replay_js=Markup(_read_static("flight-replay.js")) if has_replay else "",
+        replay_css=Markup(_read_static("flight-replay.css")) if has_replay else "",
         # Mutable so the template can record that it has already printed the
         # chart instructions; Jinja's own scoping would reset a plain flag on
         # each loop iteration.
