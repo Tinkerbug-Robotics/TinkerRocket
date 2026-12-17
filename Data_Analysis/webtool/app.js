@@ -15,6 +15,8 @@ const rocketNameInput = el("rocket-name");
 const sampleBtn = el("sample-btn");
 const generateBtn = el("generate-btn");
 const stagedBox = el("staged");
+const stagedList = el("staged-list");
+const stagedNote = el("staged-note");
 const stagedSummary = el("staged-summary");
 const clearBtn = el("clear-btn");
 const runPanel = el("run-panel");
@@ -342,20 +344,98 @@ async function showReport(html) {
 // run on the spot, which meant the rocket name — the one thing only they can
 // supply, and which titles the report — could only be set by knowing to type it
 // before dragging anything in.
+//
+// Each drop or pick adds to the list rather than replacing it, so a flight's
+// files can come from more than one folder (the log from the flight computer,
+// the rocket's .ork from wherever the design lives). A file of the same name
+// replaces the one already there. Every file is listed under the box with its
+// own Remove.
 let staged = [];
 
-function describeStaged() {
-  const bin = staged.find((f) => f.name.toLowerCase().endsWith(".bin"));
-  const others = staged.length - (bin ? 1 : 0);
-  const name = bin ? bin.name : `${staged.length} file(s)`;
-  return others ? `${name} + ${others} more` : name;
+// #850: base-station logs are BINARY now (lora_*.bin), so ".bin" alone no
+// longer identifies the rocket flight.
+const isBaseStationLog = (name) => /^lora_/i.test(name);
+const isFlightLog = (name) => /\.bin$/i.test(name) && !isBaseStationLog(name);
+const stemOf = (name) => name.replace(/\.[^.]*$/, "");
+
+/* What the report makes of a file, as the worker will see it. Only names the
+   report reads get a role; anything else is listed without one. */
+function fileRole(name, flightStems) {
+  const lower = name.toLowerCase();
+  if (isFlightLog(name)) return "flight log";
+  if (isBaseStationLog(name)) return "base-station log";
+  if (lower.endsWith(".ork")) return "OpenRocket design, drawn in the replay";
+  if (flightStems.has(stemOf(name)) && lower.endsWith(".json")) return "the flight log's details";
+  if (flightStems.has(stemOf(name)) && lower.endsWith(".csv")) return "the flight log as CSV";
+  return "";
+}
+
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/* A problem the list can see before Generate is pressed. runFiles still
+   checks the flight logs, since the sample flight never passes through here. */
+function stagedProblem(flightLogs, orks) {
+  if (flightLogs.length > 1) {
+    return `${flightLogs.length} flight logs: a report is one flight, so remove all but one.`;
+  }
+  if (!flightLogs.length) return "Add the flight's .bin log: the report needs it.";
+  const stem = stemOf(flightLogs[0].name);
+  if (orks.length > 1 && !orks.some((f) => stemOf(f.name) === stem)) {
+    return "More than one .ork: the replay can't tell which is this rocket, so it will draw a generic one. Remove the others.";
+  }
+  return "";
+}
+
+function renderStaged() {
+  stagedBox.hidden = !staged.length;
+  stagedList.textContent = "";
+  if (!staged.length) return;
+  const flightLogs = staged.filter((f) => isFlightLog(f.name));
+  const orks = staged.filter((f) => /\.ork$/i.test(f.name));
+  const flightStems = new Set(flightLogs.map((f) => stemOf(f.name)));
+  // The flight log first, then the rest as they were added.
+  const order = [...flightLogs, ...staged.filter((f) => !isFlightLog(f.name))];
+  for (const f of order) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = f.name;
+    const role = document.createElement("span");
+    role.className = "role";
+    role.textContent = fileRole(f.name, flightStems);
+    const size = document.createElement("span");
+    size.className = "size";
+    size.textContent = formatBytes(f.buffer.byteLength);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "linky";
+    remove.textContent = "Remove";
+    remove.dataset.name = f.name;
+    remove.setAttribute("aria-label", `Remove ${f.name}`);
+    li.append(name, role, size, remove);
+    stagedList.append(li);
+  }
+  const problem = stagedProblem(flightLogs, orks);
+  stagedNote.hidden = !problem;
+  stagedNote.textContent = problem;
+  const total = staged.reduce((n, f) => n + f.buffer.byteLength, 0);
+  stagedSummary.textContent =
+    `${staged.length} file${staged.length === 1 ? "" : "s"}, ${formatBytes(total)}`;
 }
 
 function setStaged(entries) {
   staged = entries;
-  stagedBox.hidden = !staged.length;
-  if (staged.length) stagedSummary.textContent = describeStaged();
+  renderStaged();
   updateControls();
+}
+
+function addStaged(entries) {
+  const incoming = new Set(entries.map((f) => f.name));
+  setStaged([...staged.filter((f) => !incoming.has(f.name)), ...entries]);
 }
 
 function updateControls() {
@@ -363,19 +443,16 @@ function updateControls() {
   sampleBtn.disabled = !enabled;
   fileInput.disabled = !enabled;
   generateBtn.disabled = !enabled || !staged.length;
+  for (const b of stagedBox.querySelectorAll("button")) b.disabled = !enabled;
   dropzone.classList.toggle("disabled", !enabled);
 }
 
 function runFiles(fileEntries, rocketName) {
   if (running) return;
-  // #850: base-station logs are BINARY now (lora_*.bin), so ".bin" alone no
-  // longer identifies the rocket flight. Counting both kinds made dropping a
-  // flight together with its base-station log fail as "two flights" — the exact
-  // combination the fuller report wants.
-  const isBaseStationLog = (name) => /^lora_/i.test(name);
-  const bins = fileEntries.filter(
-    (f) => f.name.toLowerCase().endsWith(".bin") && !isBaseStationLog(f.name)
-  );
+  // #850: counting base-station logs as flights made dropping a flight together
+  // with its base-station log fail as "two flights" — the exact combination
+  // the fuller report wants.
+  const bins = fileEntries.filter((f) => isFlightLog(f.name));
   if (bins.length === 0) {
     showError(
       "Select at least the .bin flight log (add the matching .json/.csv and any lora_* log for a fuller report)."
@@ -435,7 +512,7 @@ function intakeFileList(fileList) {
       );
       return;
     }
-    setStaged(entries);
+    addStaged(entries);
     clearError();
   });
 }
@@ -451,6 +528,13 @@ generateBtn.addEventListener("click", () => {
 
 clearBtn.addEventListener("click", () => {
   setStaged([]);
+  clearError();
+});
+
+stagedList.addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-name]");
+  if (!b || running || pending) return;
+  setStaged(staged.filter((f) => f.name !== b.dataset.name));
   clearError();
 });
 
