@@ -1980,9 +1980,71 @@ def test_log_facts_read_the_flight_log_columns_from_the_log() -> None:
     assert facts["firmware"] == "0c8c132" and facts["firmware_dirty"] is False
     assert facts["settings_version"] == 3
     assert facts["board"] is None and facts["board_asserted"] is None
-    assert facts["apogee_m"] == pytest.approx(357.1, abs=0.5)
+    # 357.1 m was the barometer's single highest sample; the card's 0.1 s
+    # running median (#2066) trims that sample's noise.
+    assert facts["apogee_m"] == pytest.approx(356.3, abs=0.5)
     assert facts["max_speed_mps"] == pytest.approx(97.9, abs=0.5)
     assert facts["flight_time_s"] == pytest.approx(75.2, abs=0.2)
+
+
+def _card(flight, label: str):
+    from flight_report.summary import compute_summary
+    cell = next(c for c in compute_summary(flight) if c["label"] == label)
+    return cell["q"].value, str(cell["hint"])
+
+
+def test_apogee_card_leaves_out_a_deployment_charges_pulse() -> None:
+    """#2066: a charge's pressure pulse read as altitude, and the card took it.
+
+    Monarch 2026-12-13 showed 1340 m for a ~1130 m flight. Here the sample
+    flight gets the same kind of pulse, 0.4 s of 150 m just after its charge,
+    and the card must not move.
+    """
+    import numpy as np
+
+    from flight_report.events import deployment_charges
+    from flight_report.flight import Flight
+    from flight_report.summary import _baro_agl
+
+    if not SAMPLE_BIN.exists():
+        pytest.skip(f"Sample flight missing: {SAMPLE_BIN}")
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    before, hint = _card(flight, "Apogee")
+    assert "pulse" not in hint, "the sample's own barometer carries no pulse worth a note"
+    charges = deployment_charges(flight)
+    assert charges, "the sample flight deployed; its charge time is needed"
+
+    t0 = flight.t0_us
+    for r in flight.records["BMP585"]:
+        if charges[0] + 0.05 < (r["time_us"] - t0) / 1e6 < charges[0] + 0.45:
+            r["pressure_pa"] -= 1800.0          # ~150 m higher, to the sensor
+    assert float(np.max(_baro_agl(flight.records))) > before + 100.0, "the pulse did not land"
+
+    after, hint = _card(flight, "Apogee")
+    assert after == pytest.approx(before, abs=0.5)
+    assert "less the charge's pulse" in hint
+
+
+def test_max_speed_card_is_the_ascents_not_the_unaided_filters() -> None:
+    """#2066: the filter's velocity, unaided under canopy, wandered to 1509 m/s
+    on Monarch and 2571 m/s on Goblin; the card took it. The top speed is in the
+    ascent, so that is where the card looks."""
+    from flight_report.events import deployment_charges
+    from flight_report.flight import Flight
+
+    if not SAMPLE_BIN.exists():
+        pytest.skip(f"Sample flight missing: {SAMPLE_BIN}")
+    flight = Flight.from_bin(SAMPLE_BIN)
+    flight.load()
+    charge = deployment_charges(flight)[0]
+    t0 = flight.t0_us
+    for r in flight.records["NonSensor"]:
+        if (r["time_us"] - t0) / 1e6 > charge + 5.0:
+            r["u_vel"] = -1500.0
+    speed, hint = _card(flight, "Max speed")
+    assert speed == pytest.approx(97.9, abs=0.5)
+    assert hint == "EKF, liftoff to deployment"
 
 
 def test_explore_survives_fields_that_are_not_one_number() -> None:

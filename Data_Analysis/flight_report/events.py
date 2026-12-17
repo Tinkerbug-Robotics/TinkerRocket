@@ -855,6 +855,19 @@ def markers(flight) -> dict[str, Optional[float]]:
     return out
 
 
+def deployment_charges(flight) -> list[float]:
+    """Every recovery charge the log shows, in seconds since t0, sorted.
+
+    The measured ejection and each recovery channel's fire, merged: they are
+    usually the same moment seen twice, and a dual-deploy flight has two.
+    Staging and air-start fires are not recovery and are left out. Each one
+    puts a pressure pulse on the barometer (summary.clean_baro_agl), and the
+    first ends the ascent the top speed is looked for in (#2066).
+    """
+    found = [measured(flight).get("ejection"), *_recovery_fires(flight).values()]
+    return sorted({float(c) for c in found if c is not None})
+
+
 def span(events: dict[str, Optional[float]], a: str, b: str) -> Optional[float]:
     """Seconds from event `a` to event `b`, or None if either is missing.
 

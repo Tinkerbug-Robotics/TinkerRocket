@@ -27,8 +27,8 @@ from plot_flight_data_mini import get_array, gnss_to_enu, pressure_to_altitude  
 
 from markupsafe import Markup
 
-from .events import (ascent_events, burnout_gap, ejection_channel, launch_gap, measured, phase_at,
-                     span as _span)
+from .events import (ascent_events, burnout_gap, deployment_charges, ejection_channel, launch_gap,
+                     markers, measured, phase_at, span as _span)
 from .imu import THRUST_HOLD_S, accel_body, sustained_peak
 from .units import q
 
@@ -125,6 +125,94 @@ def _baro_agl(records) -> Optional[np.ndarray]:
     return np.array([pressure_to_altitude(float(v), p_ground) for v in p])
 
 
+# A deployment charge's pressure pulse reads as altitude on the barometer: one
+# 2 ms sample at +36 m (V9 nose, 2026-11-21), up to a second of +/-150 m
+# (Monarch, 2026-12-13: 1340 m against ~1090 m just before the charge). The
+# Apogee card took the raw maximum, so it was off by that much on 22 of 46
+# flights (#2066). Skip the barometer from just before each charge to a
+# second and a quarter after it and take a short running median to drop single
+# stray samples. A real apogee is seconds broad (falling 1 m takes 0.45 s), so
+# neither costs it much.
+#
+# The start: the ejection marker can trail the pulse by 0.25 s. The end: most
+# pulses are over within a second, but 01 Goblin WM 4in (2026-10-24) rings for
+# 1.23 s and read 822 m at +1.0 s for an 811 m top. Longer costs flights whose
+# charge fired before the top: at +2.0 s, Piercer Mini (2026-10-24) loses 14 m.
+CHARGE_SKIP_S = (-0.3, 1.25)
+BARO_MEDIAN_S = 0.1
+# The Apogee card's hint says the pulse was left out when that moved it by
+# at least this much; below it, the median's trim of the sensor's noise.
+_PULSE_NOTE_M = 2.0
+
+
+def running_median(y: np.ndarray, t: np.ndarray, width_s: float) -> np.ndarray:
+    """Centred running median over about `width_s` seconds of samples."""
+    if y.size < 3:
+        return y.copy()
+    dt = float(np.median(np.diff(t))) if t.size > 1 else 0.002
+    k = max(1, int(round(width_s / max(dt, 1e-4)))) | 1
+    if k <= 1 or y.size < k:
+        return y.copy()
+    padded = np.pad(y, k // 2, mode="edge")
+    return np.median(np.lib.stride_tricks.sliding_window_view(padded, k), axis=1)
+
+
+def clean_baro_agl(records, t0_us, charges, agl=None) -> Optional[tuple[np.ndarray, np.ndarray]]:
+    """Barometric altitude above the pad (_baro_agl's reference), with each
+    deployment charge's pressure pulse cut out (CHARGE_SKIP_S around each of
+    `charges`, seconds since t0) and stray samples median-filtered.
+
+    (t, alt) sorted by t, or None without a barometer. `agl`: _baro_agl(records),
+    if the caller already has it."""
+    if agl is None:
+        agl = _baro_agl(records)
+    baro = records.get("BMP585") or []
+    if agl is None or not np.size(agl) or not baro:
+        return None
+    rt = (get_array(baro, "time_us") - t0_us) / 1e6
+    agl = np.asarray(agl, float)
+    o = np.argsort(rt, kind="stable")
+    rt, agl = rt[o], agl[o]
+    ok = np.isfinite(agl)
+    for c in charges:
+        ok &= ~((rt >= c + CHARGE_SKIP_S[0]) & (rt <= c + CHARGE_SKIP_S[1]))
+    if ok.sum() < 3:
+        return None
+    rt, agl = rt[ok], agl[ok]
+    return rt, running_median(agl, rt, BARO_MEDIAN_S)
+
+
+def _ascent(flight, charges, baro_peak_t: Optional[float]) -> tuple[float, float, str]:
+    """(start, end, words): the part of the flight the top speed is looked for in.
+
+    A rocket is fastest at or just after burnout, so the search runs from
+    liftoff to the first deployment charge. Over the whole log it found the
+    filter instead: once it runs unaided (under canopy after the barometer
+    stops logging, or after a drift) its velocity wanders off, and the
+    touchdown jolts it. Monarch 2026-12-13 read 1509 m/s at T+119 s under
+    canopy, Goblin 2026-03-22 2571 m/s; on ten of 46 flights the card was more
+    than 15 % over the boost (#2066). Without a charge, the search ends at the
+    barometer's peak, then at landing. Liftoff is markers()', since this only
+    anchors a window.
+    """
+    ev = markers(flight)
+    start = ev["launch"] if ev["launch"] is not None else -math.inf
+    if charges:
+        after = [c for c in charges if c > start]
+        if after:
+            return start, after[0], "liftoff to deployment"
+    if baro_peak_t is not None and baro_peak_t > start:
+        return start, baro_peak_t, "liftoff to the barometric peak"
+    if ev["landed"] is not None and ev["landed"] > start:
+        return start, ev["landed"], "liftoff to landing"
+    return start, math.inf, "whole log"
+
+
+def _peak(t: np.ndarray, v: np.ndarray, start: float, end: float) -> Optional[float]:
+    m = (t >= start) & (t <= end) & np.isfinite(v)
+    return float(np.max(v[m])) if m.any() else None
+
+
 def _burn_window(flight, events) -> tuple[Optional[tuple[float, float]], str]:
     """The part of the record that is the motor burning, and how to say so.
 
@@ -201,9 +289,13 @@ def compute_summary(flight) -> list[dict[str, Any]]:
 
     cells: list[dict[str, Any]] = []
     events = _event_times(flight)
+    charges = deployment_charges(flight)
 
     # --- Apogee altitude -----------------------------------------------------
-    alt = _baro_agl(recs)
+    # The barometer with each deployment charge's pulse cut out (#2066).
+    raw = _baro_agl(recs)
+    clean = clean_baro_agl(recs, t0, charges, agl=raw)
+    baro_peak_t = None
     gnss = recs.get("GNSS") or []
     gnss_apogee = None
     if gnss and "alt_m" in gnss[0]:
@@ -211,9 +303,15 @@ def compute_summary(flight) -> list[dict[str, Any]]:
         if g_alt.size:
             gnss_apogee = float(np.max(g_alt) - g_alt[0])
 
-    if alt is not None and alt.size:
-        baro_apogee = float(np.max(alt))
+    if raw is not None and raw.size:
         hint = "barometric, above the pad"
+        if clean is not None:
+            i = int(np.argmax(clean[1]))
+            baro_apogee, baro_peak_t = float(clean[1][i]), float(clean[0][i])
+            if float(np.max(raw)) - baro_apogee >= _PULSE_NOTE_M:
+                hint += ", less the charges' pulses" if len(charges) > 1 else ", less the charge's pulse"
+        else:
+            baro_apogee = float(np.max(raw))
         if gnss_apogee is not None:
             # A Quantity, not a formatted string: the hint is the one place a
             # number was baked into prose, so it stayed in metres while the value
@@ -225,21 +323,28 @@ def compute_summary(flight) -> list[dict[str, Any]]:
         cells.append(_cell("Apogee", gnss_apogee, "m", 1, "GNSS (no barometer data)"))
 
     # --- Max speed -----------------------------------------------------------
+    # In the ascent only (see _ascent). GNSS is the fallback, not a cross-check
+    # in the hint: receivers lose lock in the boost often enough (RIM-66
+    # 2026-05-17 reads 3 m/s against the filter's 139) to make one misleading.
+    start, end, words = _ascent(flight, charges, baro_peak_t)
+    where = "" if words == "whole log" else f", {words}"
     ns = recs.get("NonSensor") or []
     speed = None
     hint = ""
     if ns and all(k in ns[0] for k in ("e_vel", "n_vel", "u_vel")):
+        tn = (get_array(ns, "time_us") - t0) / 1e6
         v = np.sqrt(get_array(ns, "e_vel") ** 2
                     + get_array(ns, "n_vel") ** 2
                     + get_array(ns, "u_vel") ** 2)
-        if v.size:
-            speed, hint = float(np.max(v)), "EKF"
+        speed = _peak(tn, v, start, end)
+        hint = f"EKF{where}"
     if speed is None and gnss and all(k in gnss[0] for k in ("vel_e", "vel_n", "vel_u")):
+        tg = (get_array(gnss, "time_us") - t0) / 1e6
         v = np.sqrt(get_array(gnss, "vel_e") ** 2
                     + get_array(gnss, "vel_n") ** 2
                     + get_array(gnss, "vel_u") ** 2)
-        if v.size:
-            speed, hint = float(np.max(v)), "GNSS"
+        speed = _peak(tg, v, start, end)
+        hint = f"GNSS{where}"
     if speed is not None:
         cells.append(_cell("Max speed", speed, "m/s", 1, hint))
 
