@@ -200,7 +200,7 @@ details.explore > summary:hover { background: #f2f4f7; }
   <ul>
     {% for s in sections %}
     {% if s.error or s.warnings or s.metrics or s.charts or s.figures or s.maps
-          or s.globes or s.datasets or s.text %}
+          or s.globes or s.replays or s.datasets or s.text %}
     <li><a href="#{{ s.name }}">{{ s.title }}</a>
         {%- if s.warnings %} <span style="color:#f9a825">({{ s.warnings|length }} warning{{ "s" if s.warnings|length != 1 else "" }})</span>{% endif %}
         {%- if s.error %} <span style="color:#c62828">(error)</span>{% endif %}
@@ -215,7 +215,7 @@ details.explore > summary:hover { background: #f2f4f7; }
    without a ground station is the common case: it is not a fault and not a
    warning, so it should leave no trace rather than a bare heading. #}
 {% if s.error or s.warnings or s.metrics or s.charts or s.figures or s.maps
-      or s.globes or s.datasets or s.groups or s.note or s.text %}
+      or s.globes or s.replays or s.datasets or s.groups or s.note or s.text %}
 <h2 id="{{ s.name }}">{{ s.title }}</h2>
 {% if s.note %}<p class="section-note">{{ s.note }}</p>{% endif %}
 
@@ -269,6 +269,11 @@ details.explore > summary:hover { background: #f2f4f7; }
 <div class="globe" id="{{ g.id }}"></div>
 <div class="globe-status" id="{{ g.id }}-status">Loading imagery&hellip;</div>
 <script type="application/json" class="globe-spec" data-target="{{ g.id }}"{% if g.gzipped %} data-encoding="gzip+base64"{% endif %}>{{ g.payload }}</script>
+{% endfor %}
+
+{% for rp in s.replays %}
+<div class="replay" id="{{ rp.id }}"><p class="replay-status">The replay starts when it scrolls into view&hellip;</p></div>
+<script type="application/json" class="replay-spec" data-target="{{ rp.id }}"{% if rp.gzipped %} data-encoding="gzip+base64"{% endif %}>{{ rp.payload }}</script>
 {% endfor %}
 
 {% for m in s.maps %}
@@ -586,6 +591,97 @@ details.explore > summary:hover { background: #f2f4f7; }
           target.style.padding = "12px";
         }
       });
+    })(specs[i]);
+  }
+})();
+</script>
+{% endif %}
+
+{% if has_replay %}
+<style>
+{{ replay_css }}
+.replay { height: 620px; margin: 8px 0 4px; border-radius: 6px; overflow: hidden; background: #1b2028; }
+.replay-status { color: #c9d1d9; font-size: 13px; padding: 18px; margin: 0; }
+.replay-status.bad { color: #ffb4a8; }
+@media (max-width: 720px) { .replay { height: 540px; } }
+</style>
+<script>{{ three_js }}</script>
+<script>{{ replay_js }}</script>
+<script>
+(function () {
+  /* The flight replay (modules/replay.py, static/flight-replay.js). Each one is
+     decoded and started only when it nears the viewport: it is a WebGL scene
+     that fetches imagery, and a reader who never scrolls to it should pay for
+     neither. Once started it pauses itself while off screen. */
+  var specs = document.querySelectorAll("script.replay-spec");
+  if (!specs.length) return;
+  var mounted = [];
+
+  function currentUnits() {
+    var b = document.querySelector(".units button.active");
+    return b && b.dataset.units === "imperial" ? "imperial" : "metric";
+  }
+  /* The report's Metric/Imperial switch drives the replay too; its own m/ft
+     button is hidden so the two cannot disagree. Read after the page's own
+     handler has run, hence the deferral. */
+  var unitButtons = document.querySelectorAll(".units button");
+  for (var b = 0; b < unitButtons.length; b++) {
+    unitButtons[b].addEventListener("click", function () {
+      setTimeout(function () {
+        var u = currentUnits();
+        for (var k = 0; k < mounted.length; k++) mounted[k].setUnits(u);
+      }, 0);
+    });
+  }
+
+  function readSpec(el) {
+    return Promise.resolve().then(function () {
+      if (el.dataset.encoding !== "gzip+base64") return JSON.parse(el.textContent);
+      var raw = atob(el.textContent.trim());
+      var bytes = new Uint8Array(raw.length);
+      for (var j = 0; j < raw.length; j++) bytes[j] = raw.charCodeAt(j);
+      return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")))
+        .text().then(JSON.parse);
+    });
+  }
+
+  function start(el) {
+    var target = document.getElementById(el.dataset.target);
+    var statusEl = target && target.querySelector(".replay-status");
+    function fail(msg) {
+      if (statusEl) { statusEl.textContent = msg; statusEl.className = "replay-status bad"; }
+    }
+    if (!target) return;
+    if (typeof FlightReplay === "undefined") {
+      fail("The replay could not start: its 3D library is missing from this report.");
+      return;
+    }
+    if (statusEl) statusEl.textContent = "Loading the replay\u2026";
+    readSpec(el).then(function (spec) {
+      target.textContent = "";
+      mounted.push(FlightReplay.mount(target, spec, {
+        units: currentUnits(), unitsToggle: false, showWarnings: false
+      }));
+    }).catch(function (e) {
+      /* Most likely no WebGL (a locked-down or very old browser). */
+      target.textContent = "";
+      statusEl = document.createElement("p");
+      target.appendChild(statusEl);
+      fail("The replay could not start: " + (e && e.message ? e.message : e) +
+           ". The rest of the report is unaffected.");
+    });
+  }
+
+  for (var i = 0; i < specs.length; i++) {
+    (function (el) {
+      if (!("IntersectionObserver" in window)) { start(el); return; }
+      var target = document.getElementById(el.dataset.target);
+      var io = new IntersectionObserver(function (entries) {
+        if (!entries.some(function (en) { return en.isIntersecting; })) return;
+        io.disconnect();
+        start(el);
+      }, { rootMargin: "400px 0px" });
+      io.observe(target);
     })(specs[i]);
   }
 })();
