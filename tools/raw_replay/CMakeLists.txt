@@ -102,6 +102,13 @@ if(RAW_REPLAY_DESCENT AND NOT RAW_REPLAY_WINDUP)
     set(RAW_REPLAY_DESCENT OFF)
 endif()
 set(LIB_DIR "${SRC_ROOT}/tinkerrocket-idf/components")
+# the ground reflection's allowance on a descent's Dopplers (px1105r/descent-doppler-roughness):
+# RawGnssShadow::Config::refl_k and refl_height_m, GroundReflection.h
+option(RAW_REPLAY_GROUND_REFL "the firmware tree has the ground reflection's allowance (refl_k, refl_height_m)" ON)
+if(RAW_REPLAY_GROUND_REFL AND NOT EXISTS "${LIB_DIR}/TR_RawGnssShadow/GroundReflection.h")
+    message(STATUS "raw_replay: ${SRC_ROOT} has no ground-reflection allowance (GroundReflection.h): RAW_REPLAY_GROUND_REFL off")
+    set(RAW_REPLAY_GROUND_REFL OFF)
+endif()
 if(RAW_REPLAY_MULTIBAND AND NOT EXISTS "${LIB_DIR}/TR_GNSSReceiverMosaic_Serial/MosaicMultiband.h")
     message(STATUS "raw_replay: ${SRC_ROOT} has no multi-band combiner (MosaicMultiband.h): RAW_REPLAY_MULTIBAND off")
     set(RAW_REPLAY_MULTIBAND OFF)
@@ -289,7 +296,8 @@ function(raw_replay_target name)
         RAW_REPLAY_DESCENT=$<BOOL:${RAW_REPLAY_DESCENT}>
         RAW_REPLAY_MULTIBAND=$<BOOL:${RAW_REPLAY_MULTIBAND}>
         RAW_REPLAY_SDR=$<BOOL:${RAW_REPLAY_SDR}>
-        RAW_REPLAY_PX1105R=$<BOOL:${RAW_REPLAY_PX1105R}>)
+        RAW_REPLAY_PX1105R=$<BOOL:${RAW_REPLAY_PX1105R}>
+        RAW_REPLAY_GROUND_REFL=$<BOOL:${RAW_REPLAY_GROUND_REFL}>)
 endfunction()
 
 raw_replay_target(raw_replay)

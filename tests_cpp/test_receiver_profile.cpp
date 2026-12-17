@@ -257,6 +257,10 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // TheShadowSafeguardDefaultsAreTheBeetles, its Beetle V2 values in
 // test_roll_through.cpp. 2026-12-07: the turn counter's anchor, check and
 // magnetometer-offset values, 2568 -> 2624, pinned there too.)
+// (2026-12-13: RawGnssShadow::Config::refl_k and refl_height_m, the ground's
+// reflection in a descent (GroundReflection.h), off by default: pinned in
+// TheShadowSafeguardDefaultsAreTheBeetles, the PX1105R's values in
+// ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver; 2624 -> 2640.)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
@@ -265,7 +269,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2624,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2640,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -498,6 +502,14 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
     EXPECT_FALSE(mo.dv_imu_free_off);
     EXPECT_EQ(mo.vert_imu_free_release_s, 0.0);
     EXPECT_FALSE(mo.ekf.gravity_wgs84);
+    // and under its chutes the ground reflection's allowance on its L1-band
+    // Dopplers (GroundReflection.h; Journey 75, 2026-12-13): the PX1105R's
+    // alone, off in the others' and by default
+    EXPECT_EQ(px.refl_k, 0.35);
+    EXPECT_EQ(px.refl_height_m, 150.0);
+    EXPECT_EQ(mo.refl_k, 0.0);
+    EXPECT_EQ(sd.refl_k, 0.0);
+    EXPECT_EQ(RawGnssShadow::Config().refl_k, 0.0);
     // #1767: the coast release is every receiver's, the mosaic's included
     EXPECT_EQ(mo.vert_coast_release_s, 1.0);
     // #1529: and the Earth's rotation
@@ -1580,6 +1592,9 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(c.rot_skip_rate_rps, 0.0);
     EXPECT_EQ(c.rot_skip_s, 0.0);
     EXPECT_FALSE(c.rot_after_apogee);
+    // the ground's reflection in a descent: off (its height the PX1105R's, whose flight safeguards turn it on)
+    EXPECT_EQ(c.refl_k, 0.0);
+    EXPECT_EQ(c.refl_height_m, 150.0);
     // the antenna's offset, known: what it could be off by (the EKF's lever_on, below, is off)
     EXPECT_EQ(c.antenna_sigma_axial_m, 0.05);
     EXPECT_EQ(c.antenna_sigma_radial_m, 0.02);

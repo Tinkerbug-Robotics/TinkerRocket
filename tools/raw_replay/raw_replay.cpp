@@ -385,6 +385,8 @@ struct Args
     // offset from the IMU bounded along the nose and across it (each Doppler's sigma takes rotLeverSigma), and
     // GNSS held off the attitude from a rate across the nose and for a while after
     double rot_lever_axial_m = -1.0, rot_lever_radial_m = -1.0, rot_lever_min_rps = -1.0;
+    double refl_k = -1.0, refl_height_m = -1.0;   // --refl-k X, --refl-height-m X: the ground reflection's allowance
+                                                  //   (px1105r: the image's 0.35, 150 m; 0 off)
     double att_hold_rate_rps = -1.0, att_hold_s = -1.0;
     double rot_skip_rate_rps = -1.0, rot_skip_s = -1.0;   // or nothing fused from a rate across the nose
     bool rot_after_apogee = false;   // all three only once the flight computer has called apogee
@@ -474,6 +476,7 @@ void usage()
                  "  the heading's gain by its observability (a RAW_REPLAY_HDGOBS build): [--hdg-obs-mode 0|1|2|3]\n"
                  "  [--hdg-obs-fh X] [--hdg-obs-tau X] [--hdg-obs-sigma-v X] [--hdg-obs-window X] [--hdg-obs-open-g X]\n"
                  "  [--hdg-obs-open-hold X] [--hdg-obs-floor X] [--hdg-obs-scope 0|1|2]\n"
+                 "  the ground's reflection in a descent (a RAW_REPLAY_GROUND_REFL build): [--refl-k X] [--refl-height-m X]\n"
                  "  the turning body (a RAW_REPLAY_ROT build): [--rot-lever-axial-m X] [--rot-lever-radial-m X]\n"
                  "  [--rot-lever-min-rate X]\n"
                  "  [--att-hold-rate X] [--att-hold-s X] [--rot-skip-rate X] [--rot-skip-s X]\n"
@@ -713,6 +716,8 @@ bool parseArgs(int argc, char** argv, Args& a)
                 return false;
         }
         else if (k == "--pvt-out") a.pvt_out = val();
+        else if (k == "--refl-k") a.refl_k = std::atof(val());
+        else if (k == "--refl-height-m") a.refl_height_m = std::atof(val());
         else if (k == "--rot-lever-axial-m") a.rot_lever_axial_m = std::atof(val());
         else if (k == "--rot-lever-radial-m") a.rot_lever_radial_m = std::atof(val());
         else if (k == "--rot-lever-min-rate") a.rot_lever_min_rps = std::atof(val());
@@ -2400,6 +2405,18 @@ int main(int argc, char** argv)
         cfg.rot_skip_s = a.rot_skip_s;
     if (a.rot_after_apogee)
         cfg.rot_after_apogee = true;
+#endif
+    // the ground's reflection in a descent (RawGnssShadow.h, GroundReflection.h): the firmware's unless given (the
+    // PX1105R's flight safeguards, else off; --refl-k 0 flies without it, as before)
+#if RAW_REPLAY_GROUND_REFL
+    if (a.refl_k >= 0.0)
+        cfg.refl_k = a.refl_k;
+    if (a.refl_height_m >= 0.0)
+        cfg.refl_height_m = a.refl_height_m;
+#else
+    if (a.refl_k >= 0.0 || a.refl_height_m >= 0.0)
+        std::fprintf(stderr, "WARNING: this build has no ground-reflection allowance (RAW_REPLAY_GROUND_REFL=OFF): "
+                             "--refl-k and --refl-height-m are ignored\n");
 #endif
     // the antenna's offset, known: after the safeguards and every flag above (startRawShadow's order)
 #if RAW_REPLAY_ANTENNA
@@ -5434,6 +5451,11 @@ int main(int argc, char** argv)
                              sh.cfg_.att_hold_s, sh.cfg_.rot_skip_rate_rps, sh.cfg_.rot_skip_s,
                              sh.cfg_.rot_after_apogee ? 1 : 0,
                              static_cast<double>(fs.rot_max_sigma_mps), fs.att_held, fs.rot_skipped);
+#endif
+#if RAW_REPLAY_GROUND_REFL
+                std::fprintf(ej, "\"refl\": {\"k\": %.3f, \"height_m\": %.1f, \"epochs\": %u, \"max_sigma_mps\": %.3f}, ",
+                             sh.cfg_.refl_k, sh.cfg_.refl_height_m, fs.refl_epochs,
+                             static_cast<double>(fs.refl_max_sigma_mps));
 #endif
 #if RAW_REPLAY_ANTENNA
                 std::fprintf(ej, "\"antenna\": {\"known\": %d, \"b_m\": [%.4f, %.4f, %.4f], \"sigma_axial_m\": %.4f, "

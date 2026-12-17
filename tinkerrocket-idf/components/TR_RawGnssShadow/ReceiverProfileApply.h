@@ -496,6 +496,13 @@ inline void applyPx1105rFlightProfile(GnssReceiverProfile& p)
 // (vert_imu_free_release_s), and gravity is WGS84's with height
 // (gravity_wgs84). Owner's call 2026-11-13; not replayed on a PX1105R flight
 // (its rig captures are on the RF rig's Pi).
+// And under its chutes the ground's reflection (RawGnssShadow.h, "The
+// ground's reflection in a descent"): each L1-band Doppler's sigma takes
+// refl_k 0.35 of the reflection's offset by elevation, from refl_height_m
+// 150 m above the pad down. Journey 75's (2026-12-13, a V10 board, the
+// e5weak v2 image): its Dopplers there 2.25 of their sigmas rms off their own
+// epoch's fit, 1.00 with it, and the gate's refusals 203 to 38 of 2,797. One
+// flight's numbers, one antenna pointing up the nose.
 inline void applyPx1105rFlightSafeguards(RawGnssShadow::Config& c)
 {
     applyMosaicFlightSafeguards(c);
@@ -510,6 +517,8 @@ inline void applyPx1105rFlightSafeguards(RawGnssShadow::Config& c)
     c.dv_imu_free_off = true;
     c.vert_imu_free_release_s = 1.0;
     c.ekf.gravity_wgs84 = true;
+    c.refl_k = 0.35;
+    c.refl_height_m = 150.0;
 }
 
 // The antenna's offset from the IMU, where the rocket's owner measured it: an
