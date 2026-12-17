@@ -1096,6 +1096,192 @@ TEST(EkfGyroBias508, GateDoesNotFireOnNormalPadNoise) {
     EXPECT_EQ(ekf.gyroBiasGateTrips(), trips_before) << "gate is too tight";
 }
 
+// ── The pad's rate update: the gyro bias from the rail's zero mean rate ──
+//
+// A nose-up rocket on its rail at 400 Hz, a fix every 100 ms, no magnetometer.
+// The gyro reads `bias` plus a 2 Hz sway about the nose of `sway_dps` peak
+// (a turn about the nose moves no gravity), and optionally a turn about the
+// nose for the first turn_s, or a rail being raised: a turn about body z for
+// the first raise_s, gravity turning with it in the body.
+namespace padrate {
+struct Rail {
+    double bias_dps[3] = {0.4, -0.6, 0.3};
+    double sway_dps = 3.0;
+    double turn_dps = 0.0, turn_s = 0.0;
+    double raise_dps = 0.0, raise_s = 0.0;
+};
+static EkfIMUData sample(const Rail& r, uint32_t t_us, double ts) {
+    EkfIMUData d = makeNoseUpIMU(t_us);
+    d.gyro_x = r.bias_dps[0] + r.sway_dps * std::sin(2.0 * M_PI * 2.0 * ts);
+    d.gyro_y = r.bias_dps[1];
+    d.gyro_z = r.bias_dps[2];
+    if (ts < r.turn_s) d.gyro_x += r.turn_dps;
+    if (r.raise_s > 0.0) {
+        const double ph = r.raise_dps * std::min(ts, r.raise_s) * M_PI / 180.0;
+        d.acc_x = G_SITE * std::cos(ph);
+        d.acc_y = -G_SITE * std::sin(ph);
+        if (ts < r.raise_s) d.gyro_z += r.raise_dps;
+    }
+    return d;
+}
+// init() on the rail's first sample, before any turn or raise, plus
+// seed_extra_dps (the caller's 16-sample seed on a rocket being handled)
+static void start(GpsInsEKF& ekf, const Rail& r, const double seed_extra_dps[3]) {
+    Rail still = r;
+    still.turn_s = 0.0;
+    still.raise_s = 0.0;
+    EkfIMUData d = sample(still, 1000000u, 0.0);
+    d.gyro_x += seed_extra_dps[0]; d.gyro_y += seed_extra_dps[1]; d.gyro_z += seed_extra_dps[2];
+    ekf.init(d, makeStationaryGNSS(1000000u), EkfMagData{});
+}
+static void run(GpsInsEKF& ekf, const Rail& r, double t0_s, double secs) {
+    const long n0 = std::lround(t0_s * 400.0), n = std::lround(secs * 400.0);
+    for (long i = n0 + 1; i <= n0 + n; i++) {
+        const uint32_t t = 1000000u + (uint32_t)(i * 2500);
+        const uint32_t fix_t = 1000000u + (uint32_t)((i / 40) * 100000);
+        ekf.update(true, sample(r, t, i / 400.0), makeStationaryGNSS(fix_t), EkfMagData{});
+    }
+}
+static double biasErrDps(const GpsInsEKF& ekf, const Rail& r, int axis) {
+    float b[3];
+    ekf.getRotRateBias(b);
+    return std::fabs(b[axis] * 180.0 / M_PI - r.bias_dps[axis]);
+}
+}  // namespace padrate
+
+TEST(EkfPadRate, TheRailsMeanRateIsTheGyroBias) {
+    // A seed 4 dps off about the nose (the caller's 16 samples on a rocket
+    // being handled) and the sway's moment: the levelling cannot see the
+    // roll axis and no magnetometer is fused, so the filter before this keeps
+    // the error; on the pad the rate update takes the bias from the rail.
+    const padrate::Rail r;
+    const double seed_extra[3] = {4.0, 0.5, -0.5};
+    GpsInsEKF on, off;
+    off.setPadRateUpdate(false);
+    for (GpsInsEKF* e : {&on, &off}) {
+        padrate::start(*e, r, seed_extra);
+        e->setOnPad(true);
+        padrate::run(*e, r, 0.0, 60.0);
+    }
+    // (the sway's 2.1 dps rms keeps each block's weight low, and the bias's
+    // Gauss-Markov model ends the learning after a minute or two: 0.056 dps
+    // of the 4 is left)
+    for (int a = 0; a < 3; a++)
+        EXPECT_LT(padrate::biasErrDps(on, r, a), 0.1) << "axis " << a;
+    EXPECT_GT(on.padRateBlocks(), 50u);
+    EXPECT_EQ(on.padRateRejects(), 0u);
+    EXPECT_GT(padrate::biasErrDps(off, r, 0), 3.0) << "the roll axis was learned without the update";
+    EXPECT_EQ(off.padRateBlocks(), 0u);
+}
+
+TEST(EkfPadRate, OffThePadOrSwitchedOffItIsTheFilterBefore) {
+    // Not on the pad (the default, as for any caller that never says), or on
+    // it with the update switched off: the filter is the one before, to the bit.
+    const padrate::Rail r;
+    const double seed_extra[3] = {4.0, 0.0, 0.0};
+    GpsInsEKF plain, off_pad, switched_off;
+    off_pad.setOnPad(false);
+    switched_off.setPadRateUpdate(false);
+    switched_off.setOnPad(true);
+    EkfStateSnapshot s[3];
+    int k = 0;
+    for (GpsInsEKF* e : {&plain, &off_pad, &switched_off}) {
+        padrate::start(*e, r, seed_extra);
+        padrate::run(*e, r, 0.0, 20.0);
+        e->getState(s[k++]);
+        EXPECT_EQ(e->padRateBlocks(), 0u);
+        EXPECT_EQ(e->padRateRejects(), 0u);
+    }
+    EXPECT_EQ(0, std::memcmp(&s[0], &s[1], sizeof(EkfStateSnapshot)));
+    EXPECT_EQ(0, std::memcmp(&s[0], &s[2], sizeof(EkfStateSnapshot)));
+}
+
+TEST(EkfPadRate, ItMovesTheGyroBiasAndNothingElse) {
+    // The tick the first block is fused (the first full block is only the
+    // next one's direction reference): against a twin without the update,
+    // the position, velocity, attitude and accelerometer bias are the same to
+    // the bit, and of the covariance only the gyro bias's rows and columns
+    // differ.
+    const padrate::Rail r;
+    const double seed_extra[3] = {4.0, 0.5, -0.5};
+    GpsInsEKF on, off;
+    off.setPadRateUpdate(false);
+    for (GpsInsEKF* e : {&on, &off}) { padrate::start(*e, r, seed_extra); e->setOnPad(true); }
+    double ts = 0.0;
+    while (on.padRateBlocks() == 0 && ts < 5.0) {
+        padrate::run(on, r, ts, 0.0025);
+        padrate::run(off, r, ts, 0.0025);
+        ts += 0.0025;
+    }
+    ASSERT_EQ(on.padRateBlocks(), 1u);
+    EXPECT_GT(ts, 1.9);   // not the first block: the reference
+    EkfStateSnapshot a, b;
+    on.getState(a);
+    off.getState(b);
+    EXPECT_EQ(0, std::memcmp(a.pos_rrm, b.pos_rrm, sizeof(a.pos_rrm)));
+    EXPECT_EQ(0, std::memcmp(a.vel_ned_mps, b.vel_ned_mps, sizeof(a.vel_ned_mps)));
+    EXPECT_EQ(0, std::memcmp(a.quat, b.quat, sizeof(a.quat)));
+    EXPECT_EQ(0, std::memcmp(a.accel_bias, b.accel_bias, sizeof(a.accel_bias)));
+    EXPECT_NE(0, std::memcmp(a.gyro_bias, b.gyro_bias, sizeof(a.gyro_bias)));
+    for (int i = 0; i < 12; i++)
+        for (int j = 0; j < 12; j++)
+            EXPECT_EQ(a.P[i][j], b.P[i][j]) << i << "," << j;
+    EXPECT_LT(a.P[12][12], b.P[12][12]);
+}
+
+TEST(EkfPadRate, ATurnIsNotABias) {
+    // A turn about the nose at 8 dps for 10 s (a mean over the rest limit's
+    // 5 dps), and a rail raised at 3 dps for 20 s (under it, but the
+    // accelerometer sees the turn): neither is learned as a bias.
+    const double seed_extra[3] = {0.0, 0.0, 0.0};
+    {
+        padrate::Rail r;
+        r.turn_dps = 8.0; r.turn_s = 10.0;
+        GpsInsEKF ekf;
+        padrate::start(ekf, r, seed_extra);
+        ekf.setOnPad(true);
+        padrate::run(ekf, r, 0.0, 10.0);
+        EXPECT_GE(ekf.padRateRejects(), 8u);
+        EXPECT_EQ(ekf.padRateBlocks(), 0u);
+        EXPECT_LT(padrate::biasErrDps(ekf, r, 0), 0.1) << "the turn was taken as a bias";
+        padrate::run(ekf, r, 10.0, 30.0);
+        EXPECT_LT(padrate::biasErrDps(ekf, r, 0), 0.05) << "the rail's blocks after the turn";
+    }
+    {
+        padrate::Rail r;
+        r.sway_dps = 0.0;
+        r.raise_dps = 3.0; r.raise_s = 20.0;
+        GpsInsEKF ekf;
+        padrate::start(ekf, r, seed_extra);
+        ekf.setOnPad(true);
+        padrate::run(ekf, r, 0.0, 20.0);
+        EXPECT_GE(ekf.padRateRejects(), 18u);
+        EXPECT_EQ(ekf.padRateBlocks(), 0u);
+        EXPECT_LT(padrate::biasErrDps(ekf, r, 2), 0.05) << "the raise was taken as a bias";
+    }
+}
+
+TEST(EkfPadRate, LeavingThePadStartsTheBlocksOver) {
+    // A block that straddles setOnPad(false) is dropped, and so is the
+    // direction reference: back on the pad, the first full block is a
+    // reference again.
+    const padrate::Rail r;
+    const double seed_extra[3] = {0.0, 0.0, 0.0};
+    GpsInsEKF ekf;
+    padrate::start(ekf, r, seed_extra);
+    ekf.setOnPad(true);
+    padrate::run(ekf, r, 0.0, 2.5);           // reference, one fused, half a block
+    ASSERT_EQ(ekf.padRateBlocks(), 1u);
+    ekf.setOnPad(false);
+    padrate::run(ekf, r, 2.5, 5.0);
+    EXPECT_EQ(ekf.padRateBlocks(), 1u);
+    ekf.setOnPad(true);
+    padrate::run(ekf, r, 7.5, 1.9);           // a reference block, then most of one
+    EXPECT_EQ(ekf.padRateBlocks(), 1u);
+    padrate::run(ekf, r, 9.4, 0.2);
+    EXPECT_EQ(ekf.padRateBlocks(), 2u);
+}
+
 // ── #834 item 5: init() must actually be a from-scratch init ───────────
 //
 // initCore() re-seeded position, velocity, gyro bias and the quaternion but

@@ -288,6 +288,98 @@ TEST(RawGnssMeas, AnL5BandSignalGivesItsDopplerAndOnlyAMovedCode)
     }
 }
 
+// A receiver whose profile gives its Doppler a step (the PX1105R: 1 Hz, from its stock image) and an epoch that
+// says its Dopplers came unrounded (RawEpoch::rr_unrounded: the e5weak images' frames): the step's rounding stays
+// out of their sigma on either band, in the full build and the cheaper one, and nothing else of a measurement
+// moves. An epoch nobody marked takes the step as before. One builder across both kinds of epoch gives each its
+// own: the cheaper build's kept noise is kept for the epoch's rounding too.
+TEST(RawGnssMeas, AnUnroundedEpochsDopplersTakeNoStep)
+{
+    const auto eps = parseEpochs();
+    ASSERT_EQ(eps.size(), 2u);
+    const EphemerisStore store = storeAll();
+    for (bool lite : {false, true})
+    {
+        SCOPED_TRACE(lite ? "the cheaper build" : "the full build");
+        RawEpoch ep = eps[1];
+        ASSERT_FALSE(ep.rr_unrounded);         // the LC86G's reader marks nothing
+        // every satellite's L5-band signal beside its L1-band one (the PX1105R's TR_RAW_L5)
+        const int n_l1 = ep.n;
+        for (int i = 0; i < n_l1 && ep.n < RawEpoch::kMaxObs; ++i)
+            if (ep.obs[i].has_pr && ep.obs[i].has_rate)
+            {
+                gnss_raw::RawObs l5 = ep.obs[i];
+                l5.band = gnss_raw::kBandL5;
+                l5.has_phase = false;
+                ep.obs[ep.n++] = l5;
+            }
+        RawMeasBuilder::Config cfg;
+        cfg.doppler_step_hz = 1.0;             // the PX1105R profile's Doppler: its step,
+        cfg.rr_white_a = 0.01;                 //   the C/N0 model's two numbers
+        cfg.rr_white_b = 0.075;
+        cfg.rr_scale = 1.5;                    //   and the margin on top
+        cfg.lite = lite;
+        cfg.rr_relock_sigma = 0.0;             // every signal new here: no relock terms in the sigmas
+        cfg.relock_sigma_m = 0.0;
+        RawEpoch exact = ep;
+        exact.rr_unrounded = true;
+        RawMeasBuilder b_rounded(cfg), b_exact(cfg);
+        RawMeas rounded[RawEpoch::kMaxObs], unrounded[RawEpoch::kMaxObs];
+        const int n = b_rounded.build(ep, store, kGoldenRmRx, 0.0, rounded, RawEpoch::kMaxObs);
+        ASSERT_EQ(b_exact.build(exact, store, kGoldenRmRx, 0.0, unrounded, RawEpoch::kMaxObs), n);
+        int rates[gnss_raw::kBands] = {};
+        for (int i = 0; i < n; ++i)
+        {
+            const RawMeas& r = rounded[i];
+            const RawMeas& u = unrounded[i];
+            SCOPED_TRACE(testing::Message() << "sys " << int(r.sys) << " prn " << int(r.prn) << " band " << int(r.band));
+            // the same measurement but for the Doppler's sigma
+            ASSERT_EQ(u.sys, r.sys);
+            ASSERT_EQ(u.prn, r.prn);
+            ASSERT_EQ(u.band, r.band);
+            EXPECT_EQ(u.has_pr, r.has_pr);
+            EXPECT_EQ(u.has_rr, r.has_rr);
+            EXPECT_EQ(u.pr, r.pr);
+            EXPECT_EQ(u.rr, r.rr);
+            EXPECT_EQ(u.sigma_pr, r.sigma_pr);
+            EXPECT_EQ(u.sigma_pr_corr, r.sigma_pr_corr);
+            if (!r.has_rr)
+                continue;
+            float cn0 = -1.0f;
+            for (int k = 0; k < ep.n; ++k)
+                if (ep.obs[k].sys == r.sys && ep.obs[k].prn == r.prn && ep.obs[k].band == r.band)
+                    cn0 = ep.obs[k].cn0_dbhz;
+            ASSERT_GT(cn0, 0.0f);
+            const bool l5 = r.band == gnss_raw::kBandL5;
+            const double carrier = l5 ? GNSS_FREQ_L5_HZ : cfg.sig[r.sys].carrier_hz;
+            double w = std::sqrt(cfg.rr_white_a * cfg.rr_white_a +
+                                 cfg.rr_white_b * cfg.rr_white_b * std::pow(10.0, -(cn0 - 35.0) / 10.0));
+            if (l5)
+                w *= static_cast<double>(static_cast<float>(GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ));
+            const double step = GNSS_C / carrier / std::sqrt(12.0);   // 0.055 m/s on L1, 0.074 on L5
+            EXPECT_NEAR(r.sigma_rr, std::hypot(w, step) * cfg.rr_scale, 1e-5);
+            EXPECT_NEAR(u.sigma_rr, w * cfg.rr_scale, 1e-5);
+            EXPECT_LT(u.sigma_rr, r.sigma_rr);
+            rates[r.band]++;
+        }
+        EXPECT_GE(rates[gnss_raw::kBandL1], 8);
+        EXPECT_GE(rates[gnss_raw::kBandL5], 8);
+        // one builder, a rounded epoch, an unrounded one, a rounded one again: each its own sigma
+        RawMeasBuilder b(cfg);
+        RawMeas m[RawEpoch::kMaxObs];
+        const bool marks[4] = {false, true, true, false};
+        for (bool mark : marks)
+        {
+            SCOPED_TRACE(mark ? "unrounded" : "rounded");
+            ep.rr_unrounded = mark;
+            ASSERT_EQ(b.build(ep, store, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs), n);
+            for (int i = 0; i < n; ++i)
+                if (m[i].has_rr)
+                    EXPECT_EQ(m[i].sigma_rr, (mark ? unrounded : rounded)[i].sigma_rr) << i;
+        }
+    }
+}
+
 TEST(RawGnssMeas, AGlonassSatelliteGivesItsDopplerNotItsCode)
 {
     // R11's broadcast set of 2026-11-21 (tb 16:15 UTC; gnss/eph.h's GLONASS layout), 866 s on: with the

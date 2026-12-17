@@ -515,6 +515,53 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
     EXPECT_EQ(sd.vert_coast_release_s, 1.0);
 }
 
+// The PX1105R's Doppler sigma as its profile gives it to the builder, on a settled lock with no stress: the
+// mosaic's C/N0 model and its 1.5 for an unrounded frame's Dopplers (the e5weak images': RawEpoch::rr_unrounded),
+// and the 1 Hz step's rounding joined to that for a stock frame's. At the middle of each bin of the profile's
+// "12-10 static" (32 / 38 / 42 / 45 dB-Hz), where the measured robust sigma was 0.068 / 0.040 / 0.025 / 0.020 m/s:
+// the unrounded sigma is 1.9-2.4 times that, the rounded one 2.7-4.5 times.
+TEST(ReceiverProfile, ThePx1105rsDopplerSigmaTakesItsStepForARoundedFrameAlone)
+{
+    RawMeasBuilder::Config c;
+    gnss_raw::applyReceiverProfile(gnss_raw::px1105rProfile(), c);
+    EXPECT_EQ(c.doppler_step_hz, 1.0);
+    EXPECT_EQ(c.rr_white_a, 0.01);     // the mosaic's fit, kept
+    EXPECT_EQ(c.rr_white_b, 0.075);
+    EXPECT_EQ(c.rr_scale, 1.5);
+    struct Row
+    {
+        double cn0, unrounded_mps, rounded_mps;
+    };
+    const Row rows[] = {{32.0, 0.1596, 0.1797}, {38.0, 0.0810, 0.1156}, {42.0, 0.0525, 0.0977}, {45.0, 0.0385, 0.0910}};
+    for (const Row& r : rows)
+    {
+        SCOPED_TRACE(r.cn0);
+        float pr, corr, unrounded, rounded, unsaid;
+        RawMeasBuilder::liteSigmas(c, r.cn0, 3600.0, GNSS_FREQ_L1_HZ, 0.0, pr, corr, unrounded, true);
+        RawMeasBuilder::liteSigmas(c, r.cn0, 3600.0, GNSS_FREQ_L1_HZ, 0.0, pr, corr, rounded, false);
+        RawMeasBuilder::liteSigmas(c, r.cn0, 3600.0, GNSS_FREQ_L1_HZ, 0.0, pr, corr, unsaid);
+        EXPECT_NEAR(unrounded, r.unrounded_mps, 5e-4);
+        EXPECT_NEAR(rounded, r.rounded_mps, 5e-4);
+        EXPECT_EQ(unsaid, rounded);    // a caller that says nothing (a sim's epochs): the step as it is
+    }
+    // every other receiver's Doppler has no step: the mark changes nothing of theirs
+    for (const gnss_raw::GnssReceiverProfile& q :
+         {gnss_raw::lc86gProfile(), gnss_raw::mosaicG5Profile(), gnss_raw::sdrDevProfile()})
+    {
+        SCOPED_TRACE(q.name);
+        RawMeasBuilder::Config o;
+        gnss_raw::applyReceiverProfile(q, o);
+        EXPECT_EQ(o.doppler_step_hz, 0.0);
+        for (double cn0 : {25.0, 35.0, 45.0})
+        {
+            float pr, corr, unrounded, rounded;
+            RawMeasBuilder::liteSigmas(o, cn0, 3600.0, GNSS_FREQ_L1_HZ, 0.0, pr, corr, unrounded, true);
+            RawMeasBuilder::liteSigmas(o, cn0, 3600.0, GNSS_FREQ_L1_HZ, 0.0, pr, corr, rounded, false);
+            EXPECT_EQ(unrounded, rounded);
+        }
+    }
+}
+
 TEST(ReceiverProfile, ThePhaseSigmaIsLogLinearInCn0)
 {
     const GnssSignalProfile gps = gnss_raw::lc86gProfile().sig[GNSS_SYS_GPS];

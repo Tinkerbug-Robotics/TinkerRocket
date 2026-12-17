@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_heap_caps.h>
+#include <cstdio>                 // snprintf (gnssVersion)
 #include "ism6_whoami.h"
 #include "axis_sign.h"
 #include "sensor_bringup_retry.h"   // #1773: a bounded bring-up
@@ -1715,6 +1716,20 @@ uint8_t SensorCollector::gnssType() const
 #else
     return GNSS_TYPE_UBLOX;
 #endif
+}
+
+void SensorCollector::gnssVersion(char* out, size_t cap) const
+{
+    if (out == nullptr || cap == 0) return;
+    out[0] = '\0';
+    if (!gnss_begun_ || !isGnssOnline()) return;
+#if defined(TR_GNSS_DRIVER_PX1105R) && TR_GNSS_DRIVER_PX1105R
+    std::snprintf(out, cap, "%s", gnss_receiver.link().version());
+#elif defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
+    gnss_receiver.receiverVersion(out, cap);
+#endif
+    // The mosaic-G5, the gnss-sdr-dev board and the u-blox report no version
+    // string through this seam; the model is carried by gnssType() either way.
 }
 
 uint8_t SensorCollector::gnssLastBootType()

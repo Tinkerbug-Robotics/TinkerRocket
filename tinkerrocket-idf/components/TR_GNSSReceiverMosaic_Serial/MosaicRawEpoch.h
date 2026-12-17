@@ -513,6 +513,10 @@ struct MosaicDopplerCell
 struct MosaicDopplerSet
 {
     bool     valid = false;   // read whole; cleared once a grid epoch has looked at it
+    // its epoch's RawEpoch::rr_unrounded (dopplerSetFromRawEpoch: the
+    // PX1105R's frames); false from the mosaic's own reader, whose profile
+    // has no Doppler step. Beside valid, in the padding before rx_ms
+    bool     rr_unrounded = false;
     int64_t  rx_ms = 0;       // its receiver time, ms (WNc * 604800000 + TOW)
     int      n = 0;
     MosaicDopplerCell c[gnss_raw::RawEpoch::kMaxObs];
@@ -617,6 +621,7 @@ inline bool noteMeasEpochDopplers(const uint8_t* b, size_t len, MosaicJumpState&
 inline void dopplerSetFromRawEpoch(const gnss_raw::RawEpoch& e, int64_t rx_ms, MosaicDopplerSet& set)
 {
     set.rx_ms = rx_ms;
+    set.rr_unrounded = e.rr_unrounded;
     set.n = 0;
     for (int i = 0; i < e.n && set.n < gnss_raw::RawEpoch::kMaxObs; ++i)
     {
@@ -733,6 +738,10 @@ inline int averageDopplerPairs(gnss_raw::RawEpoch& e, int64_t rx_ms, bool clock_
         }
         o.has_rate = false;   // its instant is not the pairs': dropped
     }
+    // a mean is unrounded only where both of its frames were
+    // (RawEpoch::rr_unrounded): half a rounded Doppler keeps the step's noise
+    if (!prev.rr_unrounded)
+        e.rr_unrounded = false;
     st.pairs += static_cast<uint32_t>(n);
     return n;
 }

@@ -788,6 +788,9 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                 # which corrupt the gravity reference.  This matches the flight
                 # computer which disables accel corrections during INFLIGHT.
                 use_ahrs_acc = (flight_phase in ('PAD', 'DESCENT'))
+                # The pad's rate update runs while the rocket stands on its
+                # rail, as the flight computer's onThePad says it.
+                ekf.set_on_pad(flight_phase == 'PAD')
                 ekf.update(use_ahrs_acc, imu_d, gnss_d, mag_d)
 
                 # --- Truth state injection at ignition ---

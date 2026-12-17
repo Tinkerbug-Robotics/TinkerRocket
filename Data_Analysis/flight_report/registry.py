@@ -24,6 +24,7 @@ class AnalysisResult:
     charts: list[dict[str, Any]] = field(default_factory=list)  # Plotly specs, see charts.py
     maps: list[dict[str, Any]] = field(default_factory=list)    # Leaflet specs, see maps.py
     globes: list[dict[str, Any]] = field(default_factory=list)  # Cesium specs, see modules/globe.py
+    replays: list[dict[str, Any]] = field(default_factory=list)  # 3D replay specs, see modules/replay.py
     # Raw channel data for the Explore panel to plot on demand. Shipped through
     # the same gzip transport as charts, but it is not a chart: it has no traces
     # and nothing draws until the reader asks for something.
@@ -63,6 +64,7 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         overview,
         deployment,
         globe,
+        replay,
         explore,
         gnss_signal,
         guidance,
@@ -92,6 +94,11 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         # once, and it is what a flyer wants to see first. The charts that follow
         # then run position -> velocity -> acceleration.
         ("globe",             globe.analyze,             LEVEL_FLIGHT),
+        # The same flight played back: the rocket on that path with its logged
+        # attitude, the motor, the canopies and the numbers as they happened.
+        # Beside the globe because both are "watch it fly"; the globe is the
+        # whole path at once on real terrain, this is the flight in time.
+        ("replay",            replay.analyze,            LEVEL_FLIGHT),
         # Directly under the 3D path: that view answers "where did it go", and
         # this answers "show me anything else", before the curated sections
         # start answering questions somebody else chose.

@@ -5,6 +5,7 @@ on:
     paths:
       - 'Data_Analysis/**'
       - 'tests/test_flight_report.py'
+      - 'tests/test_replay.py'
       - 'tests/js/**'
       - 'tests/test_data/flight_*.bin'
       - '.github/workflows/flight-report-tests.yml'
@@ -12,6 +13,7 @@ on:
     paths:
       - 'Data_Analysis/**'
       - 'tests/test_flight_report.py'
+      - 'tests/test_replay.py'
       - 'tests/js/**'
       - 'tests/test_data/flight_*.bin'
       - '.github/workflows/flight-report-tests.yml'
@@ -31,7 +33,7 @@ jobs:
         run: pip install numpy matplotlib jinja2 pandas pytest
 
       - name: Run flight_report smoke test
-        run: python -m pytest tests/test_flight_report.py -v --tb=short
+        run: python -m pytest tests/test_flight_report.py tests/test_replay.py -v --tb=short
 
   # The Explore panel decides what to draw in JavaScript, so that logic is tested
   # in JavaScript; so does the web tool's flight log (Data_Analysis/webtool/flightlog.js). Node's own runner, no package.json and no dependencies — the

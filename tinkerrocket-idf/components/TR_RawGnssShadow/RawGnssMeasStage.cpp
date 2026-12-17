@@ -416,6 +416,7 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
         for (int s = 0; s < kStageSys; ++s)
             floor_picked_[s] = picked[s];
     sel_.epoch.tow_s = in.tow_s;
+    sel_.epoch.rr_unrounded = in.rr_unrounded;   // the epoch's own, not a pick's: the builder's Doppler step
     int k = 0;
     for (int i = 0; i < n; ++i)
         if (state[i] == kPicked)

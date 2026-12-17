@@ -962,7 +962,7 @@ def gnss_clock_logged_us(rec, gps_s):
 FMT_PAD_CONTEXT_HDR = '<I B B B'
 PAD_CONTEXT_HDR_LEN = struct.calcsize(FMT_PAD_CONTEXT_HDR)   # 7
 PAD_CONTEXT_KINDS = {1: "cal", 2: "nav", 3: "cov", 4: "survey", 5: "eph", 6: "acc", 7: "hg", 8: "ant",
-                     9: "clock"}
+                     9: "clock", 10: "gnss"}
 FMT_PCX_CAL = '<3h 3f 3h B f 3i'
 SIZE_OF_PCX_CAL = struct.calcsize(FMT_PCX_CAL)               # 41
 FMT_PCX_ACC = '<B 3f'
@@ -971,6 +971,10 @@ FMT_PCX_HG = '<B 9f'
 SIZE_OF_PCX_HG = struct.calcsize(FMT_PCX_HG)                 # 37
 FMT_PCX_ANT = '<B 3h 3f B B 3f'
 SIZE_OF_PCX_ANT = struct.calcsize(FMT_PCX_ANT)               # 33
+FMT_PCX_GNSS = '<B 40s'                                      # which receiver + firmware flew (PadContextGnss)
+SIZE_OF_PCX_GNSS = struct.calcsize(FMT_PCX_GNSS)             # 41
+# gnssTypeName() (RocketComputerTypes.h): the receiver model behind gnss_type.
+PCX_GNSS_TYPES = {0: "none", 1: "u-blox", 2: "mosaic-G5", 3: "LC86G", 4: "gnss-sdr-dev", 5: "PX1105R"}
 FMT_PCX_NAV_V1 = '<I 3d 3f 4f 3f 3f d 6f 8b H B B'
 SIZE_OF_PCX_NAV_V1 = struct.calcsize(FMT_PCX_NAV_V1)         # 124: a log from before #1626 K6
 FMT_PCX_NAV = FMT_PCX_NAV_V1 + ' I I B B B'
@@ -1044,6 +1048,17 @@ def decode_pad_context(payload):
         if line is None:
             return None
         rec["line"] = line
+    elif name == "gnss":
+        if len(body) != SIZE_OF_PCX_GNSS:
+            return None
+        gnss_type, ver = struct.unpack(FMT_PCX_GNSS, body)
+        rec.update({
+            "gnss_type": gnss_type,
+            "model":     PCX_GNSS_TYPES.get(gnss_type, str(gnss_type)),   # gnssTypeName()
+            # the receiver's own version string (NUL-terminated; empty if none):
+            # the PX1105R/PX100's SkyTraq "kernel ODM date", e.g. "3.6.0 1.7.33 230831"
+            "version":   ver.split(b"\x00", 1)[0].decode("ascii", "replace"),
+        })
     elif name == "nav":
         if len(body) not in (SIZE_OF_PCX_NAV, SIZE_OF_PCX_NAV_V1):
             return None
@@ -1118,7 +1133,8 @@ def join_pad_context(recs, launch=0):
     """The decoded PadContext records of a log -> its launch-th launch's pad
     context (from 0), or None if there is no such launch.
 
-    {"cal", "acc", "hg", "ant", "clock", "nav", "cov", "survey", "eph_frames", "missing"}: "clock" the
+    {"cal", "acc", "hg", "ant", "gnss", "clock", "nav", "cov", "survey", "eph_frames", "missing"}: "gnss" the
+    receiver model+version this flight flew (PadContextGnss, or None pre-#this); "clock" the
     decoded GnssClockData in force at launch (its record's "line"); "cov" the 19x19
     covariance (symmetric, nested lists) and "survey" the summary with every
     correction, each None unless all its parts arrived (a part of one is not
@@ -1132,10 +1148,10 @@ def join_pad_context(recs, launch=0):
     for r in recs:
         k = r["kind"]
         if not launches or k == "cal" or (k == "nav" and launches[-1]["nav"] is not None):
-            launches.append({"cal": None, "acc": None, "hg": None, "ant": None, "clock": None, "nav": None, "cov": {},
-                             "survey": {}, "eph": [], "parts": {}})
+            launches.append({"cal": None, "acc": None, "hg": None, "ant": None, "gnss": None, "clock": None,
+                             "nav": None, "cov": {}, "survey": {}, "eph": [], "parts": {}})
         cur = launches[-1]
-        if k in ("cal", "nav", "acc", "hg", "ant"):
+        if k in ("cal", "nav", "acc", "hg", "ant", "gnss"):
             cur[k] = r
         elif k == "clock":
             cur[k] = r["line"]
@@ -1164,8 +1180,9 @@ def join_pad_context(recs, launch=0):
         s0 = cur["survey"][0]
         survey = {k: s0[k] for k in ("tracked", "settling", "corrected", "pad_ok", "rms_m", "pad_offset_m")}
         survey["corrections"] = [c for p in sorted(cur["survey"]) for c in cur["survey"][p]["corrections"]]
-    out = {"cal": cur["cal"], "acc": cur["acc"], "hg": cur["hg"], "ant": cur["ant"], "clock": cur["clock"],
-           "nav": cur["nav"], "cov": cov, "survey": survey, "eph_frames": [r["frame"] for r in cur["eph"]]}
+    out = {"cal": cur["cal"], "acc": cur["acc"], "hg": cur["hg"], "ant": cur["ant"], "gnss": cur["gnss"],
+           "clock": cur["clock"], "nav": cur["nav"], "cov": cov, "survey": survey,
+           "eph_frames": [r["frame"] for r in cur["eph"]]}
     out["missing"] = [k for k in ("cal", "nav", "cov", "survey") if out[k] is None]
     if cur["eph"] and len(cur["eph"]) < cur["eph"][0]["parts"]:
         out["missing"].append("eph")

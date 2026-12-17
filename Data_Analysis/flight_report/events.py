@@ -629,9 +629,8 @@ def gnss_vertical_zero(t, vu) -> Optional[float]:
     Gated to after the vehicle clearly ascended (vu > 10 m/s) so on-pad noise is
     skipped, with a 5-sample median to de-spike vu first.
 
-    Preferred over the barometric peak, which lags and is spike-prone (#112) —
-    and on a flight that ejects at or before apogee the pressure transient lands
-    directly on the peak the barometer is being asked to find.
+    The finer clock of the two apogee sources when it is sane, but nothing here
+    checks that it is: true_apogee holds it to the barometer's peak.
     """
     if t is None or len(t) < 6:
         return None
@@ -650,12 +649,57 @@ def gnss_vertical_zero(t, vu) -> Optional[float]:
     return None
 
 
-def _baro_peak(flight, launch: Optional[float]) -> Optional[float]:
-    """Time of maximum barometric altitude, median-filtered.
+# A deployment charge's pressure pulse reads as altitude on the barometer: one
+# 2 ms sample at +36 m (V9 nose, 2026-11-21), up to a second of +/-150 m
+# (Monarch, 2026-12-13: 1340 m against ~1090 m just before the charge). Every
+# use of the barometer's top skips it, from this far around each charge
+# (deployment_charges): the apogee time here, the Apogee card and the Flight
+# Replay (summary.clean_baro_agl, #2066).
+#
+# The start: the ejection marker can trail the pulse by 0.25 s. The end: most
+# pulses are over within a second, but 01 Goblin WM 4in (2026-10-24) rings for
+# 1.23 s and read 822 m at +1.0 s for an 811 m top. Longer costs flights whose
+# charge fired before the top: at +2.0 s, Piercer Mini (2026-10-24) loses 14 m.
+# Monarch's 25-sample median peaked at 13.48 s, on its charge's pulse, 1.5 s
+# before the top. A top inside the cut cannot be timed by the barometer:
+# Goblin WM's was flat at 14.4 s, and under its canopy the barometer came back
+# 2.5 m above that at 16.4 s, so its peak comes out 2 s late.
+CHARGE_SKIP_S = (-0.3, 1.25)
 
-    The fallback when there is no usable GNSS. Filtered because an ejection
-    charge drives the pressure sensor hard for a few samples, and an unfiltered
-    argmax will happily return the top of that spike.
+# How far the GNSS crossing may sit from the barometric peak and still be
+# apogee. Of the 43 archived flights with both, the two agree within 0.99 s on
+# 37. The GNSS falls on either side, median +0.10 s, so on these logs the
+# barometer does not lag it. The other six are 1.85 s off or more, and on
+# each one the GNSS is wrong. On three (V2 2026-11-01, 65 mm Roll Control
+# 2026-11-21, RIM66 1.6in 2026-10-24) the crossing comes 1.4-3.2 s after the
+# charge, 8-14 m below the barometer's top, while the nav filter's own
+# zero-crossing agrees with the barometer within 0.12 s. On the other three
+# the receiver lost the flight. Rolly Polly III 2026-06-14 read -38 m/s under
+# boost and crossed at 3.2 s. Goblin WM 2026-10-24 crossed at 29.9 s. Monarch
+# 2026-12-13 crossed at 118.7 s, after a 101 s hole in its fixes.
+# 1.55 s is the width of the charge cut: a top hidden inside it comes out on
+# one of its edges, up to that far from the truth. Widen the cut and this
+# with it, but not past the bad crossings at 1.85 s.
+_APOGEE_AGREE_S = 1.55
+
+
+def _charges(flight, ejection: Optional[float]) -> list[float]:
+    """The deployment charges, in seconds since t0, sorted.
+
+    The measured ejection and each recovery channel's fire, merged. They are
+    usually the same moment seen twice, and a dual-deploy flight has two.
+    Staging and air-start fires are not recovery and are left out.
+    """
+    found = [ejection, *_recovery_fires(flight).values()]
+    return sorted({float(c) for c in found if c is not None})
+
+
+def _baro_peak(flight, launch: Optional[float], charges=()) -> Optional[float]:
+    """Time of maximum barometric altitude after `launch`, with each charge's
+    pulse cut out (CHARGE_SKIP_S around each of `charges`) and the rest
+    median-filtered against single stray samples.
+
+    None without a barometer, or when it saw less than _MIN_FLIGHT_ALT_M.
     """
     recs = flight.records
     baro = recs.get("BMP585") or []
@@ -667,14 +711,19 @@ def _baro_peak(flight, launch: Optional[float]) -> Optional[float]:
         return None
     ground = float(np.mean(p[: min(200, p.size)]))
     alt = np.array([pressure_to_altitude(float(v), ground) for v in p])
-    if float(np.max(alt)) < _MIN_FLIGHT_ALT_M:
-        return None
+
+    keep = np.ones(tb.size, dtype=bool)
+    for c in charges:
+        keep &= ~((tb >= c + CHARGE_SKIP_S[0]) & (tb <= c + CHARGE_SKIP_S[1]))
+    tb, alt = tb[keep], alt[keep]
 
     k = 25
     if alt.size > k:
         pad = k // 2
         padded = np.concatenate([np.full(pad, alt[0]), alt, np.full(pad, alt[-1])])
         alt = np.array([np.median(padded[i:i + k]) for i in range(alt.size)])
+    if not alt.size or float(np.max(alt)) < _MIN_FLIGHT_ALT_M:
+        return None
 
     mask = tb > launch if launch is not None else np.ones(tb.size, dtype=bool)
     if not mask.any():
@@ -682,17 +731,23 @@ def _baro_peak(flight, launch: Optional[float]) -> Optional[float]:
     return float(tb[mask][int(np.argmax(alt[mask]))])
 
 
-def true_apogee(flight, launch: Optional[float]) -> Optional[float]:
-    """The top of the trajectory, measured rather than declared."""
-    recs = flight.records
-    gnss = recs.get("GNSS") or []
+def true_apogee(flight, launch: Optional[float], charges=()) -> Optional[float]:
+    """The top of the trajectory, measured rather than declared.
+
+    The GNSS Doppler's zero-crossing (gnss_vertical_zero) when it agrees with
+    the barometer's peak (_baro_peak, the charges in `charges` cut out) within
+    _APOGEE_AGREE_S. Otherwise it is the barometer's peak. With only one of the
+    two, that one.
+    """
+    baro = _baro_peak(flight, launch, charges)
+    gnss = flight.records.get("GNSS") or []
     if gnss and flight.t0_us is not None and "vel_u" in gnss[0]:
         tg = list((get_array(gnss, "time_us") - flight.t0_us) / 1e6)
         vu = list(get_array(gnss, "vel_u"))
         found = gnss_vertical_zero(tg, vu)
-        if found is not None:
+        if found is not None and (baro is None or abs(found - baro) <= _APOGEE_AGREE_S):
             return found
-    return _baro_peak(flight, launch)
+    return baro
 
 
 def measured(flight) -> dict[str, Optional[float]]:
@@ -724,7 +779,7 @@ def measured(flight) -> dict[str, Optional[float]]:
     # the charge is looked for from there.
     coasting = out["burnout"] if burnout_hole is None else burnout_hole[1]
     out["ejection"], channel = _ejection(flight, t, g, coasting, out["landed"], ax)
-    out["apogee"] = true_apogee(flight, out["launch"])
+    out["apogee"] = true_apogee(flight, out["launch"], _charges(flight, out["ejection"]))
 
     flight.__dict__[_GAP_CACHE_KEY] = gap
     flight.__dict__[_BURNOUT_GAP_CACHE_KEY] = burnout_hole
@@ -853,6 +908,18 @@ def markers(flight) -> dict[str, Optional[float]]:
     if out["launch"] is None:
         out["launch"] = declared_launch(flight)
     return out
+
+
+def deployment_charges(flight) -> list[float]:
+    """Every recovery charge the log shows, in seconds since t0, sorted.
+
+    The measured ejection and each recovery channel's fire, merged: they are
+    usually the same moment seen twice, and a dual-deploy flight has two.
+    Staging and air-start fires are not recovery and are left out. Each one
+    puts a pressure pulse on the barometer (summary.clean_baro_agl), and the
+    first ends the ascent the top speed is looked for in (#2066).
+    """
+    return _charges(flight, measured(flight).get("ejection"))
 
 
 def span(events: dict[str, Optional[float]], a: str, b: str) -> Optional[float]:

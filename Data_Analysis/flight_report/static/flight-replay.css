@@ -1,0 +1,189 @@
+/* Flight replay viewer. Everything is scoped under .fr-root so it can sit
+   inside the flight report without touching the page around it. */
+
+.fr-root {
+  position: relative; width: 100%; height: 100%; min-height: 360px;
+  overflow: hidden; background: #c8d8e8; border-radius: 6px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: #fff; user-select: none; -webkit-user-select: none;
+  --fr-panel: rgba(14, 18, 24, 0.62);
+  --fr-line: rgba(255, 255, 255, 0.14);
+  --fr-accent: #ff7a2f;
+}
+.fr-root:fullscreen { border-radius: 0; }
+.fr-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+.fr-root[data-cam="chase"] .fr-canvas { cursor: grab; }
+.fr-root[data-cam="chase"] .fr-canvas:active { cursor: grabbing; }
+
+.fr-root button, .fr-root select, .fr-root input { font: inherit; color: inherit; }
+
+.fr-top {
+  position: absolute; top: 12px; left: 12px; right: 12px;
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; pointer-events: none;
+}
+.fr-title, .fr-clock, .fr-tel, .fr-bar, .fr-cams, .fr-speedctl, .fr-layers, .fr-warn {
+  background: var(--fr-panel); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--fr-line); border-radius: 8px;
+}
+.fr-title { padding: 8px 12px; max-width: 46%; }
+.fr-name { font-weight: 650; font-size: 15px; letter-spacing: 0.1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fr-sub { font-size: 11px; opacity: 0.72; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fr-clock { padding: 6px 12px 8px; text-align: right; }
+.fr-t { font: 600 24px/1.1 ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.fr-phase {
+  display: inline-block; margin-top: 4px; padding: 2px 8px; border-radius: 99px;
+  font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.6px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.fr-phase[data-phase="boost"] { background: #ff6b1a; }
+.fr-phase[data-phase="coast"] { background: #c99a00; }
+.fr-phase[data-phase="drogue"] { background: #d9731a; }
+.fr-phase[data-phase="main"] { background: #c8392d; }
+.fr-phase[data-phase="fall"] { background: #6b6f76; }
+.fr-phase[data-phase="landed"] { background: #2f8a4b; }
+
+.fr-tel {
+  position: absolute; left: 12px; top: 84px; padding: 6px 0; min-width: 196px; pointer-events: none;
+}
+.fr-row { display: flex; justify-content: space-between; gap: 14px; padding: 3px 12px; font-size: 12px; }
+.fr-k { opacity: 0.7; }
+.fr-v { font: 600 13px ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.fr-badges { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px; }
+.fr-badges:not(:empty) { padding: 6px 10px 2px; border-top: 1px solid var(--fr-line); margin-top: 4px; }
+.fr-badge { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: rgba(255, 255, 255, 0.16); pointer-events: auto; }
+.fr-badge.warn { background: rgba(255, 170, 40, 0.85); color: #1b1300; }
+
+.fr-cams { position: absolute; right: 12px; top: 84px; display: flex; flex-direction: column; padding: 4px; gap: 2px; }
+.fr-cam {
+  background: none; border: 0; padding: 6px 12px; border-radius: 6px; text-align: left; cursor: pointer;
+  font-size: 12.5px; opacity: 0.82;
+}
+.fr-cam:hover { background: rgba(255, 255, 255, 0.1); opacity: 1; }
+.fr-cam.on { background: var(--fr-accent); opacity: 1; font-weight: 600; }
+
+.fr-bar {
+  position: absolute; left: 12px; right: 12px; bottom: 12px;
+  display: flex; flex-direction: column; padding: 5px 10px 6px 8px;
+}
+.fr-bar-main { display: flex; align-items: center; gap: 8px; height: 48px; }
+.fr-play {
+  flex: none; width: 38px; height: 38px; border-radius: 50%; border: 0; cursor: pointer;
+  background: var(--fr-accent); display: grid; place-items: center;
+}
+.fr-play svg { width: 16px; height: 16px; fill: #fff; }
+.fr-play:hover { filter: brightness(1.1); }
+.fr-timeline { position: relative; flex: 1; height: 46px; cursor: ew-resize; touch-action: none; }
+.fr-timeline canvas { width: 100%; height: 100%; display: block; }
+.fr-tltip {
+  display: none; position: absolute; bottom: 100%; transform: translate(-50%, -6px); white-space: nowrap;
+  font-size: 11px; padding: 3px 8px; border-radius: 5px; background: rgba(0, 0, 0, 0.8); pointer-events: none;
+}
+
+/* Step controls, under the timeline. */
+.fr-steps {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  height: 30px; padding-left: 46px; border-top: 1px solid var(--fr-line); padding-top: 5px;
+}
+.fr-step {
+  flex: none; height: 26px; min-width: 32px; padding: 0 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--fr-line); background: rgba(255, 255, 255, 0.08);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px;
+}
+.fr-step svg { width: 12px; height: 12px; fill: currentColor; flex: none; }
+.fr-step:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
+.fr-step:disabled { opacity: 0.35; cursor: default; }
+.fr-ev { width: 116px; }
+.fr-ev span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-seg { display: flex; height: 26px; border: 1px solid var(--fr-line); border-radius: 6px; overflow: hidden; }
+.fr-seg button {
+  background: rgba(255, 255, 255, 0.04); border: 0; padding: 0 9px; cursor: pointer; opacity: 0.75;
+  font: 600 11px ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
+.fr-seg button + button { border-left: 1px solid var(--fr-line); }
+.fr-seg button:hover { background: rgba(255, 255, 255, 0.12); opacity: 1; }
+.fr-seg button.on { background: var(--fr-accent); opacity: 1; }
+
+/* Playback speed: vertical slider on the right, under the camera buttons. */
+.fr-speedctl {
+  position: absolute; right: 12px; top: 232px; bottom: 122px; max-height: 300px; width: 74px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 8px 6px;
+}
+.fr-speed-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px; opacity: 0.65; text-align: center; }
+.fr-speed-v { font: 600 14px ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; text-align: center; font-variant-numeric: tabular-nums; }
+.fr-speed-track { position: relative; flex: 1; min-height: 70px; cursor: ns-resize; touch-action: none; outline: none; margin: 4px 0; }
+.fr-speed-track:focus-visible { box-shadow: 0 0 0 2px var(--fr-accent); border-radius: 6px; }
+.fr-speed-rail {
+  position: absolute; top: 8px; bottom: 8px; right: 14px; width: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.18);
+}
+.fr-speed-fill { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 2px; background: var(--fr-accent); }
+.fr-speed-thumb {
+  position: absolute; left: 50%; width: 14px; height: 14px; border-radius: 50%; transform: translate(-50%, 50%);
+  background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.fr-speed-tick {
+  position: absolute; right: calc(100% + 9px); transform: translateY(50%); white-space: nowrap;
+  font: 600 10px ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; opacity: 0.6;
+}
+.fr-speedctl.auto .fr-speed-fill { opacity: 0.45; }
+.fr-speedctl.auto .fr-speed-thumb { background: var(--fr-accent); border: 2px solid #fff; }
+.fr-auto {
+  height: 24px; border-radius: 6px; border: 1px solid var(--fr-line); background: rgba(255, 255, 255, 0.08);
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.fr-auto:hover { background: rgba(255, 255, 255, 0.16); }
+.fr-auto.on { background: var(--fr-accent); border-color: transparent; }
+
+.fr-btn {
+  flex: none; height: 30px; border-radius: 6px; border: 1px solid var(--fr-line);
+  background: rgba(255, 255, 255, 0.08); padding: 0 8px; font-size: 12px; cursor: pointer;
+}
+.fr-btn:hover { background: rgba(255, 255, 255, 0.16); }
+.fr-fs { font-size: 15px; width: 32px; padding: 0; }
+
+.fr-layers {
+  position: absolute; right: 12px; bottom: 114px; padding: 10px 12px; display: none; flex-direction: column; gap: 6px;
+  font-size: 12.5px; min-width: 240px;
+}
+.fr-layers.open { display: flex; }
+.fr-chk { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.fr-chk input { accent-color: var(--fr-accent); }
+.fr-sep { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--fr-line); font-size: 11px; opacity: 0.7; }
+.fr-dims { display: flex; flex-wrap: wrap; gap: 8px; }
+.fr-dims label { display: flex; align-items: center; gap: 4px; font-size: 11.5px; }
+.fr-dims input, .fr-dims select {
+  width: 58px; background: rgba(255, 255, 255, 0.1); border: 1px solid var(--fr-line); border-radius: 4px; padding: 2px 4px;
+}
+.fr-dims select { width: auto; }
+.fr-dims select option { color: #111; }
+
+.fr-warn {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); max-width: min(520px, 44%);
+  padding: 8px 30px 8px 12px; font-size: 12px; line-height: 1.4; background: rgba(92, 58, 0, 0.78);
+  border-color: rgba(255, 190, 80, 0.5);
+}
+.fr-warn p { margin: 0; }
+.fr-warn p + p { margin-top: 6px; }
+.fr-x { position: absolute; right: 6px; top: 4px; background: none; border: 0; font-size: 16px; cursor: pointer; opacity: 0.8; }
+
+.fr-credit {
+  position: absolute; right: 14px; bottom: 110px; font-size: 10px; opacity: 0.85; pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+.fr-status {
+  position: absolute; left: 50%; bottom: 116px; transform: translateX(-50%); font-size: 12px;
+  padding: 4px 10px; border-radius: 99px; background: rgba(0, 0, 0, 0.55);
+}
+
+@media (max-width: 720px) {
+  .fr-tel { top: auto; bottom: 156px; min-width: 0; }
+  .fr-row { padding: 1px 10px; font-size: 11px; }
+  .fr-row:nth-child(n+5) { display: none; }
+  .fr-cams { flex-direction: row; top: auto; bottom: 114px; }
+  .fr-speedctl { top: auto; bottom: 156px; height: min(230px, calc(100% - 300px)); width: 62px; }
+  .fr-t { font-size: 20px; white-space: nowrap; }
+  .fr-title { max-width: 58%; }
+  .fr-warn { display: none; }
+  .fr-steps { padding-left: 0; gap: 4px; }
+  .fr-ev { width: auto; }
+  .fr-ev span { display: none; }
+}

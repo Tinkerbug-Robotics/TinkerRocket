@@ -38,16 +38,17 @@ int64_t RawMeasBuilder::litePeriodOf(double tow_s, double period_s)
 }
 
 // The C/N0's part of the noise: sigma_pr, and the correlated code's and the
-// Doppler's before their relock and stress terms.
-void RawMeasBuilder::liteNoise(const Config& c, double cn0, const GnssSignalProfile& sig, float& sigma_pr,
-                               double& s_corr, double& s_rr2)
+// Doppler's before their relock and stress terms. rr_unrounded: the epoch's
+// (RawEpoch), whose Dopplers then take no step.
+void RawMeasBuilder::liteNoise(const Config& c, double cn0, const GnssSignalProfile& sig, bool rr_unrounded,
+                               float& sigma_pr, double& s_corr, double& s_rr2)
 {
     // the three sigma^2 = a^2 + b^2 * 10^(-(C/N0 - 35)/10) on one exp
     const double q = std::exp(kNegLn10Over10 * (cn0 - 35.0));
     double s_rr = std::sqrt(c.rr_white_a * c.rr_white_a + c.rr_white_b * c.rr_white_b * q);
     if (sig.rr_sigma_scale != 1.0f)
         s_rr *= static_cast<double>(sig.rr_sigma_scale);   // the band's wavelength (GnssSignalProfile)
-    if (c.doppler_step_hz != 0.0)
+    if (c.doppler_step_hz != 0.0 && !rr_unrounded)
         s_rr = std::hypot(s_rr, GNSS_C / sig.carrier_hz * c.doppler_step_hz / std::sqrt(12.0));
     s_corr = std::sqrt(c.pr_corr_a * c.pr_corr_a + c.pr_corr_b * c.pr_corr_b * q) * c.pr_corr_scale;
     s_rr2 = s_rr * c.rr_scale;
@@ -72,12 +73,12 @@ void RawMeasBuilder::liteRelock(const Config& c, double age_s, double g_over, do
 }
 
 void RawMeasBuilder::liteSigmas(const Config& c, double cn0, double age_s, double carrier_hz, double g_over,
-                                float& sigma_pr, float& sigma_pr_corr, float& sigma_rr)
+                                float& sigma_pr, float& sigma_pr_corr, float& sigma_rr, bool rr_unrounded)
 {
     double s_corr, s_rr2;
     GnssSignalProfile sig;
     sig.carrier_hz = carrier_hz;
-    liteNoise(c, cn0, sig, sigma_pr, s_corr, s_rr2);
+    liteNoise(c, cn0, sig, rr_unrounded, sigma_pr, s_corr, s_rr2);
     liteRelock(c, age_s, g_over, s_corr, s_rr2, sigma_pr_corr, sigma_rr);
 }
 
@@ -516,12 +517,16 @@ int RawMeasBuilder::nextLite(const RawEpoch& ep, const EphemerisStore& eph, cons
         m.has_rr = o.has_rate && !(o.cn0_dbhz < sig.cn0_min_rr);
         m.rr = m.has_rr ? o.rate_mps + GNSS_C * c.clk_rate - trop_rate : 0.0;
         // the noise: its C/N0 part as the signal's last epoch had it where
-        // its C/N0 is the same (three times in four at 10 Hz)
+        // its C/N0 is the same (three times in four at 10 Hz) and so is the
+        // epoch's rounding (RawEpoch::rr_unrounded: one image's frames all
+        // say the same)
         LiteSat& a = lite_[slot];
-        if (!(a.sig_cn0[b] == o.cn0_dbhz))
+        if (!(a.sig_cn0[b] == o.cn0_dbhz) || a.sig_unrounded[b] != ep.rr_unrounded)
         {
-            liteNoise(cfg_, static_cast<double>(o.cn0_dbhz), sig, a.sig_pr[b], a.sig_corr[b], a.sig_rr2[b]);
+            liteNoise(cfg_, static_cast<double>(o.cn0_dbhz), sig, ep.rr_unrounded, a.sig_pr[b], a.sig_corr[b],
+                      a.sig_rr2[b]);
             a.sig_cn0[b] = o.cn0_dbhz;
+            a.sig_unrounded[b] = ep.rr_unrounded;
         }
         m.sigma_pr = a.sig_pr[b];
         liteRelock(cfg_, relockAge(o.sys, o.prn, ep.tow_s, o.band), g_over_, a.sig_corr[b], a.sig_rr2[b],

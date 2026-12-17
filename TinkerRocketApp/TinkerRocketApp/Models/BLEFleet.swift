@@ -549,6 +549,25 @@ class BLEFleet: NSObject, ObservableObject {
             device.flightAnnouncer = nil
         }
         voice?.flightAnnouncer = flightAnnouncer
+        recordLinksForAudio(voice: voice)
+    }
+
+    /// The audio record (#2052), set by the dashboard with the announcer.
+    /// Nil in tests, so they write nothing.
+    var audioEvents: AudioEventLog?
+    private var lastAudioLinks: String?
+
+    /// One line in the audio record whenever the link the callouts follow,
+    /// the link on screen, or the number of links changes, so a speaker
+    /// icon that turned orange can be set beside a switch of device.
+    private func recordLinksForAudio(voice: BLEDevice?) {
+        guard let audioEvents else { return }
+        let links = "callouts follow \(voice?.displayName ?? "no base station"); "
+            + "on screen \(toolbarDevice?.displayName ?? "nothing"); "
+            + "\(devices.count) linked"
+        guard links != lastAudioLinks else { return }
+        lastAudioLinks = links
+        audioEvents.record("links: \(links)")
     }
 
     /// Hand the current direct rocket — or nil — to whoever is binding.

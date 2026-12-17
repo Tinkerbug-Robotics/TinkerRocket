@@ -390,6 +390,62 @@ TEST(MosaicDopplerPairsL5, APairIsOneBandsAndEachBandItsOwnFloor)
     EXPECT_EQ(st2.alone_cn0, 1u);
 }
 
+// The PX1105R's frames say whether their Dopplers came unrounded (RawEpoch::rr_unrounded). A pair's mean takes
+// half of each frame's Doppler, so an epoch in pairs is unrounded only where both of its frames were; an epoch
+// handed over as it came keeps its own frame's mark, whatever the frame before said.
+TEST(MosaicDopplerPairs, AnEpochInPairsIsUnroundedOnlyWhereBothFramesWere)
+{
+    mosaic::MosaicDopplerPairConfig cfg;
+    cfg.dt_ms = 50;
+    for (int k = 0; k < GNSS_SYS_COUNT; ++k)
+        cfg.cn0_min[k] = cfg.cn0_min_l5[k] = 25.0f;
+    // G23 on the L1 band at both epochs, 50 ms apart
+    auto gridEpoch = [](bool unrounded) {
+        RawEpoch e;
+        e.n = 0;
+        RawObs a = cell(GNSS_SYS_GPS, 23, kBandL1, 2.2e7);
+        a.rate_mps = 101.0;
+        a.lock_ms = 5050;
+        e.obs[e.n++] = a;
+        e.rr_unrounded = unrounded;
+        return e;
+    };
+    auto offGrid = [](bool unrounded) {
+        RawEpoch e = RawEpoch();
+        RawObs a = cell(GNSS_SYS_GPS, 23, kBandL1, 2.2e7);
+        a.rate_mps = 100.0;
+        a.lock_ms = 5000;
+        e.obs[e.n++] = a;
+        e.rr_unrounded = unrounded;
+        mosaic::MosaicDopplerSet set;
+        EXPECT_FALSE(set.rr_unrounded);            // a set no epoch filled: rounded, the profile's step as it is
+        mosaic::dopplerSetFromRawEpoch(e, 1000, set);
+        return set;
+    };
+    for (bool grid : {false, true})
+        for (bool before : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << "grid frame unrounded " << grid << ", the frame before " << before);
+            const mosaic::MosaicDopplerSet prev = offGrid(before);
+            EXPECT_EQ(prev.rr_unrounded, before);  // the off-grid frame's vote kept with its Dopplers
+            mosaic::MosaicDopplerPairStats st;
+            RawEpoch e = gridEpoch(grid);
+            ASSERT_EQ(mosaic::averageDopplerPairs(e, 1050, false, prev, cfg, st), 1);
+            EXPECT_DOUBLE_EQ(e.obs[0].rate_mps, 100.5);
+            EXPECT_EQ(e.rr_unrounded, grid && before);
+            // no pair (a clock jump between the two; the frame before not 50 ms earlier): its own frame's mark
+            RawEpoch cut = gridEpoch(grid);
+            ASSERT_EQ(mosaic::averageDopplerPairs(cut, 1050, true, prev, cfg, st), 0);
+            EXPECT_EQ(cut.rr_unrounded, grid);
+            RawEpoch late = gridEpoch(grid);
+            ASSERT_EQ(mosaic::averageDopplerPairs(late, 1100, false, prev, cfg, st), 0);
+            EXPECT_EQ(late.rr_unrounded, grid);
+            EXPECT_DOUBLE_EQ(late.obs[0].rate_mps, 101.0);
+        }
+    // the mark sits in the padding beside valid: the set is its 24-byte header and its cells, as before
+    EXPECT_EQ(sizeof(mosaic::MosaicDopplerSet), 24u + RawEpoch::kMaxObs * sizeof(mosaic::MosaicDopplerCell));
+}
+
 TEST(ReceiverProfileL5, ThePx1105rTakesTheL5BandsDopplersAndNoProfileItsCode)
 {
     const gnss_raw::GnssReceiverProfile p = gnss_raw::px1105rProfile();
