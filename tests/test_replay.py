@@ -104,7 +104,7 @@ def test_repeated_gnss_fixes_do_not_judge_the_filter() -> None:
 def test_a_deployment_charge_is_not_altitude() -> None:
     """A charge's pressure pulse reads as altitude (Monarch, 2026-12-13: 1340 m
     against ~1090 m). The replay's barometer skips it; the peak survives."""
-    from flight_report.modules.replay import clean_baro_agl
+    from flight_report.summary import clean_baro_agl
 
     rate = 500.0
     t = np.arange(0.0, 20.0, 1.0 / rate)

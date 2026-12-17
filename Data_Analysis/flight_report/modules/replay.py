@@ -59,11 +59,12 @@ if str(_PARENT) not in sys.path:
 
 from plot_flight_data_mini import get_array  # noqa: E402
 
-from ..events import _accel_series, _recovery_fires, markers
+from ..events import CHARGE_SKIP_S, _accel_series, _recovery_fires, deployment_charges, markers
 from ..flight import Flight
 from ..openrocket import find_ork_for, read_ork
 from ..registry import AnalysisResult
-from ..summary import _baro_agl
+from ..summary import BARO_MEDIAN_S, _baro_agl, clean_baro_agl
+from ..summary import running_median as _running_median
 from .globe import R_EARTH_M, _logged_reference, _pad_reference, _valid_fix
 
 SPEC_VERSION = 1
@@ -88,16 +89,8 @@ GNSS_HOLD_S = 6.0
 BARO_GAP_S = 0.25
 GNSS_GAP_S = 1.6
 
-# A deployment charge's pressure pulse reads as altitude on the barometer: one
-# 2 ms sample at +36 m (V9 nose, 2026-11-21), up to a second of +/-150 m
-# (Monarch, 2026-12-13: 1340 m against ~1090 m just before the charge). The
-# report's Apogee card takes the raw maximum, so it can be off by that much.
-# The replay skips the barometer from just before each charge to a second
-# after it, bridges the gap, and takes a short running median to drop single
-# stray samples. A real apogee is seconds broad (falling 1 m takes 0.45 s), so
-# neither costs it anything measurable.
-CHARGE_SKIP_S = (-0.3, 1.0)   # the ejection marker can trail the pulse by 0.25 s
-BARO_MEDIAN_S = 0.1
+# Each deployment charge's pressure pulse is cut out of the barometer the way
+# the Apogee card does it: summary.clean_baro_agl, events.CHARGE_SKIP_S.
 ALT_DT_S = 0.050
 
 # A log that stops this soon after liftoff (a recovered fragment, a logger
@@ -171,42 +164,6 @@ def _bin_mean(t: np.ndarray, y: np.ndarray, t0: float, t1: float, dt: float):
     return centers[has], mean[has]
 
 
-def _running_median(y: np.ndarray, t: np.ndarray, width_s: float) -> np.ndarray:
-    """Centred running median over about `width_s` seconds of samples."""
-    if y.size < 3:
-        return y.copy()
-    dt = float(np.median(np.diff(t))) if t.size > 1 else 0.002
-    k = max(1, int(round(width_s / max(dt, 1e-4)))) | 1
-    if k <= 1 or y.size < k:
-        return y.copy()
-    padded = np.pad(y, k // 2, mode="edge")
-    return np.median(np.lib.stride_tricks.sliding_window_view(padded, k), axis=1)
-
-
-def clean_baro_agl(records, t0_us, charges, agl=None) -> Optional[tuple[np.ndarray, np.ndarray]]:
-    """Barometric altitude on the report's reference (summary._baro_agl: above
-    the mean of the log's first 200 samples), with each deployment charge's
-    pressure pulse cut out (see CHARGE_SKIP_S) and stray samples median-filtered.
-    (t, alt) sorted by t, or None without a barometer. `agl`: _baro_agl(records),
-    if the caller already has it."""
-    if agl is None:
-        agl = _baro_agl(records)
-    baro = records.get("BMP585") or []
-    if agl is None or not np.size(agl) or not baro:
-        return None
-    rt = (get_array(baro, "time_us") - t0_us) / 1e6
-    agl = np.asarray(agl, float)
-    o = np.argsort(rt, kind="stable")
-    rt, agl = rt[o], agl[o]
-    ok = np.isfinite(agl)
-    for c in charges:
-        ok &= ~((rt >= c + CHARGE_SKIP_S[0]) & (rt <= c + CHARGE_SKIP_S[1]))
-    if ok.sum() < 3:
-        return None
-    rt, agl = rt[ok], agl[ok]
-    return rt, _running_median(agl, rt, BARO_MEDIAN_S)
-
-
 def _roll_rate_dps(t, q0, q1, q2, q3) -> np.ndarray:
     """Rate about the body long axis (deg/s) from consecutive logged attitudes.
 
@@ -265,7 +222,7 @@ def build_replay(flight, ork: Any = "auto") -> dict[str, Any]:
         return spec
 
     fires_by_ch = _recovery_fires(flight)
-    charges = sorted({float(c) for c in [ev.get("ejection"), *fires_by_ch.values()] if c is not None})
+    charges = deployment_charges(flight)
 
     t = (get_array(ns, "time_us") - t0) / 1e6
     order = np.argsort(t, kind="stable")
