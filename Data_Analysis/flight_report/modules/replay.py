@@ -59,11 +59,11 @@ if str(_PARENT) not in sys.path:
 
 from plot_flight_data_mini import get_array  # noqa: E402
 
-from ..events import _accel_series, _recovery_fires, deployment_charges, markers
+from ..events import CHARGE_SKIP_S, _accel_series, _recovery_fires, deployment_charges, markers
 from ..flight import Flight
 from ..openrocket import find_ork_for, read_ork
 from ..registry import AnalysisResult
-from ..summary import BARO_MEDIAN_S, CHARGE_SKIP_S, _baro_agl, clean_baro_agl
+from ..summary import BARO_MEDIAN_S, _baro_agl, clean_baro_agl
 from ..summary import running_median as _running_median
 from .globe import R_EARTH_M, _logged_reference, _pad_reference, _valid_fix
 
@@ -90,7 +90,7 @@ BARO_GAP_S = 0.25
 GNSS_GAP_S = 1.6
 
 # Each deployment charge's pressure pulse is cut out of the barometer the way
-# the Apogee card does it: summary.clean_baro_agl, CHARGE_SKIP_S.
+# the Apogee card does it: summary.clean_baro_agl, events.CHARGE_SKIP_S.
 ALT_DT_S = 0.050
 
 # A log that stops this soon after liftoff (a recovered fragment, a logger

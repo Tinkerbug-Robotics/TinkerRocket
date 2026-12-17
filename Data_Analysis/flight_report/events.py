@@ -649,16 +649,22 @@ def gnss_vertical_zero(t, vu) -> Optional[float]:
     return None
 
 
-# A deployment charge's pressure pulse reads as altitude on the barometer, from
-# one 2 ms sample at +36 m to a second of +/-150 m (Monarch 2026-12-13, #2066).
+# A deployment charge's pressure pulse reads as altitude on the barometer: one
+# 2 ms sample at +36 m (V9 nose, 2026-11-21), up to a second of +/-150 m
+# (Monarch, 2026-12-13: 1340 m against ~1090 m just before the charge). Every
+# use of the barometer's top skips it, from this far around each charge
+# (deployment_charges): the apogee time here, the Apogee card and the Flight
+# Replay (summary.clean_baro_agl, #2066).
+#
+# The start: the ejection marker can trail the pulse by 0.25 s. The end: most
+# pulses are over within a second, but 01 Goblin WM 4in (2026-10-24) rings for
+# 1.23 s and read 822 m at +1.0 s for an 811 m top. Longer costs flights whose
+# charge fired before the top: at +2.0 s, Piercer Mini (2026-10-24) loses 14 m.
 # Monarch's 25-sample median peaked at 13.48 s, on its charge's pulse, 1.5 s
-# before the top. So the apogee search skips the barometer from just before
-# each charge (its marker can trail the pulse by 0.25 s) to 1.25 s after it,
-# where Goblin WM 2026-10-24 settles. This is the same span as the Apogee
-# card's cut (#2066). A top inside the cut cannot be timed by the barometer.
+# before the top. A top inside the cut cannot be timed by the barometer:
 # Goblin WM's was flat at 14.4 s, and under its canopy the barometer came back
 # 2.5 m above that at 16.4 s, so its peak comes out 2 s late.
-_CHARGE_SKIP_S = (-0.3, 1.25)
+CHARGE_SKIP_S = (-0.3, 1.25)
 
 # How far the GNSS crossing may sit from the barometric peak and still be
 # apogee. Of the 43 archived flights with both, the two agree within 0.99 s on
@@ -690,7 +696,7 @@ def _charges(flight, ejection: Optional[float]) -> list[float]:
 
 def _baro_peak(flight, launch: Optional[float], charges=()) -> Optional[float]:
     """Time of maximum barometric altitude after `launch`, with each charge's
-    pulse cut out (_CHARGE_SKIP_S around each of `charges`) and the rest
+    pulse cut out (CHARGE_SKIP_S around each of `charges`) and the rest
     median-filtered against single stray samples.
 
     None without a barometer, or when it saw less than _MIN_FLIGHT_ALT_M.
@@ -708,7 +714,7 @@ def _baro_peak(flight, launch: Optional[float], charges=()) -> Optional[float]:
 
     keep = np.ones(tb.size, dtype=bool)
     for c in charges:
-        keep &= ~((tb >= c + _CHARGE_SKIP_S[0]) & (tb <= c + _CHARGE_SKIP_S[1]))
+        keep &= ~((tb >= c + CHARGE_SKIP_S[0]) & (tb <= c + CHARGE_SKIP_S[1]))
     tb, alt = tb[keep], alt[keep]
 
     k = 25
@@ -913,8 +919,7 @@ def deployment_charges(flight) -> list[float]:
     puts a pressure pulse on the barometer (summary.clean_baro_agl), and the
     first ends the ascent the top speed is looked for in (#2066).
     """
-    found = [measured(flight).get("ejection"), *_recovery_fires(flight).values()]
-    return sorted({float(c) for c in found if c is not None})
+    return _charges(flight, measured(flight).get("ejection"))
 
 
 def span(events: dict[str, Optional[float]], a: str, b: str) -> Optional[float]:

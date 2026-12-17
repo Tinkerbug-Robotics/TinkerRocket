@@ -553,7 +553,7 @@ def test_apogee_is_the_gnss_crossing_only_where_the_barometer_agrees() -> None:
     blind.records["GNSS"] = []
     apogee = events.measured(blind)["apogee"]
     assert apogee == baro
-    lo, hi = events._CHARGE_SKIP_S
+    lo, hi = events.CHARGE_SKIP_S
     assert not ev["ejection"] + lo <= apogee <= ev["ejection"] + hi, (apogee, ev["ejection"])
     # The pulse is where the uncut barometer peaks: the cut is what moved it.
     assert ev["ejection"] + lo <= events._baro_peak(blind, ev["launch"]) <= ev["ejection"] + hi

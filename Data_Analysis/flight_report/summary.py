@@ -27,8 +27,8 @@ from plot_flight_data_mini import get_array, gnss_to_enu, pressure_to_altitude  
 
 from markupsafe import Markup
 
-from .events import (ascent_events, burnout_gap, deployment_charges, ejection_channel, launch_gap,
-                     markers, measured, phase_at, span as _span)
+from .events import (CHARGE_SKIP_S, ascent_events, burnout_gap, deployment_charges, ejection_channel,
+                     launch_gap, markers, measured, phase_at, span as _span)
 from .imu import THRUST_HOLD_S, accel_body, sustained_peak
 from .units import q
 
@@ -125,20 +125,11 @@ def _baro_agl(records) -> Optional[np.ndarray]:
     return np.array([pressure_to_altitude(float(v), p_ground) for v in p])
 
 
-# A deployment charge's pressure pulse reads as altitude on the barometer: one
-# 2 ms sample at +36 m (V9 nose, 2026-11-21), up to a second of +/-150 m
-# (Monarch, 2026-12-13: 1340 m against ~1090 m just before the charge). The
-# Apogee card took the raw maximum, so it was off by that much on 22 of 46
-# flights (#2066). Skip the barometer from just before each charge to a
-# second and a quarter after it and take a short running median to drop single
-# stray samples. A real apogee is seconds broad (falling 1 m takes 0.45 s), so
-# neither costs it much.
-#
-# The start: the ejection marker can trail the pulse by 0.25 s. The end: most
-# pulses are over within a second, but 01 Goblin WM 4in (2026-10-24) rings for
-# 1.23 s and read 822 m at +1.0 s for an 811 m top. Longer costs flights whose
-# charge fired before the top: at +2.0 s, Piercer Mini (2026-10-24) loses 14 m.
-CHARGE_SKIP_S = (-0.3, 1.25)
+# The Apogee card took the barometer's raw maximum, and a deployment charge's
+# pressure pulse reads as altitude, so it was 10 m or more high on 22 of 46
+# flights (#2066). It now skips events.CHARGE_SKIP_S around each charge and
+# takes a short running median to drop single stray samples. A real apogee is
+# seconds broad (falling 1 m takes 0.45 s), so neither costs it much.
 BARO_MEDIAN_S = 0.1
 # The Apogee card's hint says the pulse was left out when that moved it by
 # at least this much; below it, the median's trim of the sensor's noise.
