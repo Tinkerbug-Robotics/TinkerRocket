@@ -391,9 +391,17 @@ public data class TelemetryData(
     val dataStatus: DataStatus = DataStatus.LIVE,
     val dataAgeMs: Long = 0,                  // "age" u32, only meaningful when STALE
 
-    // #282: BS set "tr":1 — frame trimmed to fit the BLE MTU window; frame is
-    // valid, low-priority tail fields absent by design.
+    // #282: the firmware set "tr" (1 or 2) — frame trimmed to fit the BLE MTU
+    // window; frame is valid, low-priority tail fields absent by design.
     val fieldsTrimmed: Boolean = false,
+
+    // Which trim. "tr":1 = a Tier 1 field (state, flags, position, altitude,
+    // battery) was left out, or firmware older than "tr":2, which sends 1 for
+    // every trim. "tr":2 = Tier 1 arrived whole and only attitude, IMU detail
+    // or diagnostics were left out: a base station's relay of a rocket with a
+    // fix trims like that on every frame. Only this one drives the trim
+    // advisory ([TrimAdvisory]). iOS twin: `tier1_trimmed`.
+    val tier1Trimmed: Boolean = false,
 ) {
     /**
      * iOS `socDisplay` twin.  Clamped to 0..100 for display only — the stored
@@ -1103,6 +1111,9 @@ public data class TelemetryData(
             dataStatus = DataStatus.fromRaw(flexInt(json, "ds") ?: 0),  // #571
             dataAgeMs = clampU32(flexLong(json, "age") ?: 0),           // #293: tolerant
             fieldsTrimmed = (flexInt(json, "tr") ?: 0) != 0,            // #282
+            // 2 is the one value that says Tier 1 is whole; 1, or a value this
+            // app predates, reads as the case the operator needs told about.
+            tier1Trimmed = (flexInt(json, "tr") ?: 0).let { it != 0 && it != 2 },
         )
     }
 }

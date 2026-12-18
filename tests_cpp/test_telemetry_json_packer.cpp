@@ -1,6 +1,7 @@
 // The telemetry JSON packer (TR_BLE_To_APP/TelemetryJsonPacker.h, #282 / #283):
 // fields at the width they really print, the frame never past the link's
-// payload window, "tr":1 whenever anything was left out, and the Tier 1 floor.
+// payload window, "tr" whenever anything was left out (1 when Tier 1 lost a
+// field, 2 when only Tiers 2 and 3 did), and the Tier 1 floor.
 
 #include <gtest/gtest.h>
 
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "TelemetryJsonPacker.h"
 
@@ -112,7 +114,8 @@ TEST(TelemetryJsonPacker, NumberFitsAtItsPrintedWidth)
 }
 
 // One byte short of that and it is left out, the frame flagged, and still
-// inside the window.
+// inside the window. The frame never marked where Tier 1 ends, so the flag
+// cannot say only the tail went: it is 1, the value the apps speak up for.
 TEST(TelemetryJsonPacker, OneByteShortDropsAndFlags)
 {
     const size_t first = std::strlen("{\"a\":1");
@@ -125,11 +128,13 @@ TEST(TelemetryJsonPacker, OneByteShortDropsAndFlags)
     pk.finish();
     EXPECT_STREQ(buf, "{\"a\":1,\"tr\":1}");
     EXPECT_TRUE(pk.dropped());
+    EXPECT_TRUE(pk.tier1Dropped());
     EXPECT_LE(std::strlen(buf), window);
 }
 
 // Within Tiers 2 and 3 it is best-fit: a bulky field that does not fit is
-// skipped and a smaller one after it still goes in.
+// skipped and a smaller one after it still goes in. Tier 1 went in whole, so
+// the flag is 2.
 TEST(TelemetryJsonPacker, BestFitPastTier1)
 {
     char buf[64];
@@ -139,7 +144,9 @@ TEST(TelemetryJsonPacker, BestFitPastTier1)
     pk.addString("mfw", "8b2e11f5+20261122-1217");
     pk.addInt("n", 7);
     pk.finish();
-    EXPECT_STREQ(buf, "{\"st\":\"READY\",\"n\":7,\"tr\":1}");
+    EXPECT_STREQ(buf, "{\"st\":\"READY\",\"n\":7,\"tr\":2}");
+    EXPECT_TRUE(pk.dropped());
+    EXPECT_FALSE(pk.tier1Dropped());
 }
 
 // The Tier 1 floor: once anything in Tier 1 was left out, nothing below it
@@ -156,6 +163,7 @@ TEST(TelemetryJsonPacker, Tier1FloorStopsTheRest)
     pk.addInt("n", 7);
     pk.finish();
     EXPECT_STREQ(buf, "{\"st\":\"READY\",\"tr\":1}");
+    EXPECT_TRUE(pk.tier1Dropped());
 }
 
 // NaN says "no value" and costs nothing; an infinity would print "inf", which
@@ -210,7 +218,8 @@ TEST(TelemetryJsonPacker, BufferSmallerThanWindow)
 }
 
 // Every window from the 23-B default to MTU 512, every frame: never past the
-// window, always closed, "tr":1 exactly when something was left out.
+// window, always closed, "tr" exactly when something was left out, 1 exactly
+// when that was before the Tier 1 mark.
 TEST(TelemetryJsonPacker, NeverPastTheWindow)
 {
     uint32_t r = 0x1234567u;
@@ -222,6 +231,7 @@ TEST(TelemetryJsonPacker, NeverPastTheWindow)
             char buf[640];
             TelemetryJsonPacker pk(buf, sizeof(buf), window);
             const int nfields = 10 + (int)(rnd() % 60);
+            bool tier1_dropped = false;
             for (int i = 0; i < nfields; i++)
             {
                 const char* keys[] = {"st", "lat", "q0", "frx", "mfw", "af", "h"};
@@ -234,7 +244,11 @@ TEST(TelemetryJsonPacker, NeverPastTheWindow)
                     case 3: pk.addDouble(key, ((double)rnd() - 8e6) / 3.0, 5); break;
                     default: pk.addString(key, (rnd() % 2) ? "8b2e11f5+20261122-1217" : ""); break;
                 }
-                if (i == 8) pk.endTier1();
+                if (i == 8)
+                {
+                    tier1_dropped = pk.dropped();
+                    pk.endTier1();
+                }
             }
             const size_t n = pk.finish();
             const std::string s(buf);
@@ -242,7 +256,9 @@ TEST(TelemetryJsonPacker, NeverPastTheWindow)
             ASSERT_LE(s.size(), window) << "window " << window;
             ASSERT_EQ(s.front(), '{');
             ASSERT_EQ(s.back(), '}');
-            ASSERT_EQ(pk.dropped(), has(s, "\"tr\":1}")) << s;
+            ASSERT_EQ(has(s, "\"tr\":1}"), tier1_dropped) << s;
+            ASSERT_EQ(has(s, "\"tr\":2}"), pk.dropped() && !tier1_dropped) << s;
+            ASSERT_EQ(pk.tier1Dropped(), tier1_dropped) << s;
         }
     }
 }
@@ -250,6 +266,8 @@ TEST(TelemetryJsonPacker, NeverPastTheWindow)
 // A base station's relay of a V10 with a fix: ~545 B, so it must trim. At real
 // widths the dropped-frame count and the high-g X still go in (at 24 B a number
 // fdr, hx, hy, hz and af all went); the lowest of Tier 3 is what falls off.
+// Tier 1 is whole, so the flag is 2 and the apps stay quiet: this is the frame
+// that kept their trim advisory up on every relayed rocket with a fix.
 TEST(TelemetryJsonPacker, RelayWithFixKeepsMoreOfTier3)
 {
     char buf[640];
@@ -310,7 +328,8 @@ TEST(TelemetryJsonPacker, RelayWithFixKeepsMoreOfTier3)
     EXPECT_TRUE(pk.dropped());
     EXPECT_LE(s.size(), 509u);
     EXPECT_TRUE(has(s, "\"rid\":7,\"st\":\"READY\""));
-    EXPECT_TRUE(has(s, ",\"frx\":0,\"fdr\":0,\"hx\":-0.5,\"tr\":1}"));
+    EXPECT_TRUE(has(s, ",\"frx\":0,\"fdr\":0,\"hx\":-0.5,\"tr\":2}"));
+    EXPECT_FALSE(pk.tier1Dropped());
     EXPECT_FALSE(has(s, "\"hy\""));
     EXPECT_FALSE(has(s, "\"run\""));
 }
@@ -534,7 +553,7 @@ TEST(TelemetryJsonPacker, AnExtraNeverRidesATrimmedFrame)
     pk.finish();
     const std::string s(buf);
     EXPECT_FALSE(has(s, "\"gt\""));
-    EXPECT_TRUE(has(s, "\"tr\":1}"));
+    EXPECT_TRUE(has(s, "\"tr\":2}"));
 }
 
 // And nothing past the Tier 1 floor, as any field.
@@ -571,7 +590,7 @@ TEST(TelemetryJsonPacker, AnExtraNeverCostsAnOwedField)
             const std::string sa(a), sb(b);
             ASSERT_EQ(with.dropped(), dropped) << window;
             ASSERT_LE(n, window) << window;
-            ASSERT_EQ(has(sb, "\"tr\":1}"), dropped) << window;
+            ASSERT_EQ(has(sb, "\"tr\":"), dropped) << window;
             if (in)
             {
                 ASSERT_FALSE(dropped) << window;
@@ -642,4 +661,82 @@ TEST(TelemetryJsonPacker, AV10FrameWithALogOpenHasNoRoomForIt)
     EXPECT_FALSE(has(s, "\"gt\""));
     EXPECT_TRUE(has(s, ",\"hz\":10.3,\"af\":\"/flight_001.bin\"}")) << s;
     EXPECT_EQ(n, 499u) << s;
+}
+
+// ── What "tr" says: 1 when the frame lost a Tier 1 field, 2 when Tier 1 went
+// in whole and only the fields below it were left out. The apps show their
+// "Blanks are not sensor failures" line for 1 alone.
+
+namespace {
+
+// packV10's Tier 1 keys for one frame, in its order.
+std::vector<std::string> tier1Keys(const V10Frame& f)
+{
+    std::vector<std::string> k = {"st", "fs", "ps", "h", "mo"};
+    if (f.region) k.push_back("lrg");
+    for (const char* key : {"lat", "lon", "nsat"}) k.push_back(key);
+    if (f.fix) k.push_back("hacc");
+    for (const char* key : {"palt", "arate", "galt", "ve", "vn", "vu", "malt", "mspd", "soc", "cur", "vol"})
+        k.push_back(key);
+    return k;
+}
+
+}  // namespace
+
+// Every window from the 23-B default past MTU 512, every frame above: "tr":1
+// exactly when one of the frame's Tier 1 keys is missing, "tr":2 exactly when
+// they are all there and something else was left out.
+TEST(TelemetryJsonPacker, TheFlagSaysWhetherTier1IsWhole)
+{
+    for (const V10Frame& f : {kTightWithFix, kPx100NoFix, kPx100NoFixLogging})
+    {
+        bool saw1 = false, saw2 = false;
+        for (size_t window = 20; window <= 560; window++)
+        {
+            char buf[640];
+            TelemetryJsonPacker pk(buf, sizeof(buf), window);
+            packV10(pk, f);
+            pk.finish();
+            const std::string s(buf);
+            bool whole = true;
+            for (const std::string& key : tier1Keys(f))
+                if (!has(s, ("\"" + key + "\":").c_str())) whole = false;
+            ASSERT_EQ(has(s, "\"tr\":1}"), !whole) << s;
+            ASSERT_EQ(has(s, "\"tr\":2}"), whole && pk.dropped()) << s;
+            saw1 |= !whole;
+            saw2 |= whole && pk.dropped();
+        }
+        EXPECT_TRUE(saw1);   // the sweep reaches both values for every frame
+        EXPECT_TRUE(saw2);
+    }
+}
+
+// Before the MTU exchange the window is the 23-B default: only the top of
+// Tier 1 fits, and the frame says so with the value the apps speak up for.
+TEST(TelemetryJsonPacker, TheDefaultMtuWindowSaysTier1WasCut)
+{
+    char buf[640];
+    TelemetryJsonPacker pk(buf, sizeof(buf), 23 - 3);
+    packV10(pk, kTightWithFix);
+    const size_t n = pk.finish();
+    const std::string s(buf);
+    EXPECT_LE(n, 20u);
+    EXPECT_TRUE(has(s, ",\"tr\":1}")) << s;
+    EXPECT_TRUE(pk.tier1Dropped());
+}
+
+// "tr":2 is as wide as "tr":1, so the bytes held back for the flag still cover
+// it: a frame that fills the window to the byte below Tier 1 stays inside it.
+TEST(TelemetryJsonPacker, TheTailOnlyFlagFitsTheSameReserve)
+{
+    const size_t first = std::strlen("{\"st\":\"READY\"");
+    const size_t window = first + TelemetryJsonPacker::kReserve - 1;
+    char buf[64];
+    TelemetryJsonPacker pk(buf, sizeof(buf), window);
+    pk.addString("st", "READY");
+    pk.endTier1();
+    pk.addInt("n", 7);   // no room
+    const size_t n = pk.finish();
+    EXPECT_STREQ(buf, "{\"st\":\"READY\",\"tr\":2}");
+    EXPECT_EQ(n, window);
 }

@@ -814,6 +814,31 @@ class TelemetryDataTest {
         assertTrue(trimmed.launchFlag)   // tail trim must not corrupt earlier fields
     }
 
+    /**
+     * "tr":1 says a Tier 1 field was left out (and is all older firmware
+     * sends); "tr":2 says Tier 1 arrived whole and only the tail went. Both are
+     * trimmed frames; only 1 is a Tier 1 trim. A value this app predates reads
+     * as the vital case, not the quiet one. iOS twin:
+     * `testTrimFlag_TwoMeansTier1Whole`.
+     */
+    @Test
+    fun `trim flag 2 means tier 1 arrived whole`() {
+        assertFalse(decodeOk("""{"st":"READY"}""").tier1Trimmed)
+
+        val vital = decodeOk("""{"st":"READY","tr":1}""")
+        assertTrue(vital.fieldsTrimmed)
+        assertTrue(vital.tier1Trimmed)
+
+        val tail = decodeOk("""{"st":"READY","nsat":15,"tr":2}""")
+        assertTrue(tail.fieldsTrimmed)
+        assertFalse(tail.tier1Trimmed)
+        assertEquals(15, tail.numSats)
+
+        val future = decodeOk("""{"st":"READY","tr":3}""")
+        assertTrue(future.fieldsTrimmed)
+        assertTrue(future.tier1Trimmed)
+    }
+
     // ── Logging indicator (#137) ──────────────────────────────────────────
 
     @Test

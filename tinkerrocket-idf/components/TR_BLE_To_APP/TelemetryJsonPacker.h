@@ -1,8 +1,21 @@
 #pragma once
 // The telemetry JSON packer (#282, #283): one BLE notification's frame, built
 // field by field in priority order and capped at the link's payload window
-// (ATT MTU - 3). A field that does not fit is left out, the frame says so with
-// "tr":1, and the app shows "Frame trimmed for link bandwidth" for 5 s.
+// (ATT MTU - 3). A field that does not fit is left out and the frame says so
+// with "tr", whose value says how much it matters:
+//
+//   "tr":1  Tier 1 (state, flags, position, altitude, battery) lost a field,
+//           or the frame never marked where Tier 1 ends. The apps show
+//           "Blanks are not sensor failures" for 5 s.
+//   "tr":2  Tier 1 went in whole; only Tiers 2 and 3 (attitude, IMU detail,
+//           diagnostics) lost fields. The apps say nothing: a base station's
+//           relay of a rocket with a fix (~545 B, below) never fits MTU 512,
+//           and an advisory that is always up tells the operator nothing.
+//
+// Older apps read any non-zero "tr" as trimmed, so "tr":2 shows them the
+// advisory as "tr":1 always did. 1 stays the vital case so a newer app paired
+// with older firmware (which sends only 1) still shows it whenever it could
+// matter.
 //
 // Each field is measured at the width it really prints. Until 2026-11-22 every
 // number was charged 24 bytes, its widest possible value, though most print in
@@ -31,7 +44,8 @@ class TelemetryJsonPacker
 {
 public:
     // Held back from every fit check: the closing '}' and the NUL (2), and a
-    // ',"tr":1' (7), so the trim flag always fits on a fully packed frame.
+    // ',"tr":1' (7; "tr":2 is as wide), so the trim flag always fits on a fully
+    // packed frame.
     static constexpr size_t kReserve = 2 + 7;
 
     // buf holds bufsize bytes (at least kReserve + 1). The finished frame, '}'
@@ -104,16 +118,25 @@ public:
     // a smaller one after it may still go in), so without this floor a tiny MTU
     // kept the least important field and lost every vital one (bench
     // 2026-08-03: {"af":"","tr":1}). Best-fit stays within Tiers 2 and 3.
-    void endTier1() { tier1_incomplete_ = dropped_; }
+    //
+    // It also marks where Tier 1 ends for the trim flag: "tr":2 needs it called
+    // with Tier 1 whole. A frame that never calls it says "tr":1 when anything
+    // was left out, since it cannot tell what was.
+    void endTier1()
+    {
+        tier1_incomplete_ = dropped_;
+        tier1_ended_ = true;
+    }
 
-    // Closes the frame: "tr":1 if anything was left out, then '}' and the NUL.
-    // Returns its length (without the NUL).
+    // Closes the frame: "tr":1 if a Tier 1 field was left out (or Tier 1 was
+    // never marked), "tr":2 if only fields below Tier 1 were, then '}' and the
+    // NUL. Returns its length (without the NUL).
     size_t finish()
     {
         if (dropped_)
         {
             appendKey("tr");
-            buf_[pos_++] = '1';
+            buf_[pos_++] = tier1Dropped() ? '1' : '2';
         }
         buf_[pos_++] = '}';
         buf_[pos_] = '\0';
@@ -121,6 +144,10 @@ public:
     }
 
     bool dropped() const { return dropped_; }
+
+    // Whether the frame's "tr" is 1: a Tier 1 field was left out, or the frame
+    // never marked where Tier 1 ends and something was.
+    bool tier1Dropped() const { return dropped_ && (!tier1_ended_ || tier1_incomplete_); }
 
 private:
     // The key's bytes: a ',' unless it is the first field, its quotes, the ':'.
@@ -164,6 +191,7 @@ private:
     bool   first_ = true;
     bool   dropped_ = false;
     bool   tier1_incomplete_ = false;
+    bool   tier1_ended_ = false;
 };
 
 }  // namespace tr_ble
