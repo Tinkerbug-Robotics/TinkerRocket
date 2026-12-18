@@ -642,6 +642,70 @@ public object AccelSixFace {
         return out
     }
 
+    // ── Leaving the screen ─────────────────────────────────────────────
+
+    /**
+     * What leaving the screen would lose (2026-12-18): faces and poses
+     * measured on this visit that no save the read-back confirmed holds. The
+     * screen keeps them only while it is open, so while there are any, or a
+     * window is being measured, every way out asks first; once a save is
+     * confirmed, leaving loses nothing. Each accepted window counts, a
+     * re-measure too, so one measured after a save is caught.  iOS:
+     * `AccelSixFace.LeaveGuard`.
+     */
+    public data class LeaveGuard(
+        /** Windows accepted on this visit. */
+        val measured: Int = 0,
+        /** [measured] at the last confirmed save; -1 after a confirmed clear, which leaves what is still on the screen unsaved. */
+        val saved: Int = 0,
+        /** [measured] when the save in flight went out. */
+        val saving: Int? = null,
+        /** A save on this visit was confirmed. */
+        val savedThisVisit: Boolean = false,
+    ) {
+        public fun captured(): LeaveGuard = copy(measured = measured + 1)
+        public fun saveSent(): LeaveGuard = copy(saving = measured)
+
+        /**
+         * A save's or a clear's read-back answered. An unconfirmed save keeps
+         * [saving], so reading it back again can still confirm it.
+         */
+        public fun writeAnswered(save: Boolean, confirmed: Boolean): LeaveGuard = when {
+            !confirmed -> this
+            save -> saving?.let { copy(saved = it, savedThisVisit = true, saving = null) } ?: this
+            else -> copy(saved = -1, savedThisVisit = false)
+        }
+
+        /** Start Over dropped the captures: nothing left to lose. */
+        public fun startedOver(): LeaveGuard = copy(saved = measured, saving = null)
+
+        /** Leaving now would lose a window being measured, or measured windows not yet saved. */
+        public fun loses(measuring: Boolean, hasCaptures: Boolean): Boolean =
+            measuring || (hasCaptures && measured != saved)
+
+        /** The ask's message, with [faces] and [poses] captured now. */
+        public fun text(faces: Int, poses: Int): String {
+            if (faces + poses == 0 || measured == saved) return "A measurement is running. Leaving drops it."
+            if (savedThisVisit) {
+                return "Your last save stays on the flight computer. What you measured after it is not saved, " +
+                    "and leaving drops it."
+            }
+            val parts = listOfNotNull(count(faces, "face"), count(poses, "pose"))
+            val one = faces + poses == 1
+            return "The ${parts.joinToString(" and ")} measured here ${if (one) "is" else "are"} not saved yet. " +
+                "Leaving drops ${if (one) "it" else "them"}."
+        }
+
+        public companion object {
+            public const val TITLE: String = "Leave the calibration?"
+            public const val LEAVE: String = "Leave"
+            public const val STAY: String = "Stay"
+
+            private fun count(n: Int, noun: String): String? =
+                if (n == 0) null else "$n $noun${if (n == 1) "" else "s"}"
+        }
+    }
+
     // ── The high-g, aligned to the low-g ─────────────────────────────────
 
     /**

@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -152,6 +153,10 @@ fun AccelCalScreen(
     var readUnanswered by remember { mutableStateOf(false) }
     var windowOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    // What leaving would lose (iOS: AccelCalFlow.leaveGuard), and the close
+    // waiting on the ask when there is any.
+    var leaveGuard by remember(deviceKey) { mutableStateOf(AccelSixFace.LeaveGuard()) }
+    var pendingLeave by remember { mutableStateOf<(() -> Unit)?>(null) }
     var opened by remember { mutableStateOf(false) }
 
     // The gnss-sdr-dev board's part, when the rocket has one. The flow is a
@@ -182,6 +187,7 @@ fun AccelCalScreen(
 
     /** The flight computer's offset saved and read back: the board's save, or the faces again. */
     fun offsetWritten(w: AccelSixFace.WriteReport) {
+        leaveGuard = leaveGuard.writeAnswered(save = !w.isClear, confirmed = w.confirmed)
         if (!w.isClear && w.confirmed) runBoard(board.flightComputerSaved(w.sent))
     }
 
@@ -230,6 +236,7 @@ fun AccelCalScreen(
     fun write(clear: Boolean, sent: List<Float>, highG: HighGWrite?) {
         if (op != null) return
         op = if (clear) AccelCalOp.CLEARING else AccelCalOp.SAVING
+        if (!clear) leaveGuard = leaveGuard.saveSent()
         lastWrite = null
         lastHighGWrite = null
         scope.launch {
@@ -281,11 +288,13 @@ fun AccelCalScreen(
                     when (v) {
                         is AccelSixFace.Verdict.Accepted -> {
                             faces = faces + (v.face to m.window)
+                            leaveGuard = leaveGuard.captured()
                             captured = true
                         }
                         // A pose saves once it makes the third.
                         is AccelSixFace.Verdict.PoseAccepted -> {
                             poses = poses + (v.reading.pose to m.window)
+                            leaveGuard = leaveGuard.captured()
                             captured = poses.size == Pose.entries.size
                         }
                         else -> {}
@@ -338,6 +347,7 @@ fun AccelCalScreen(
         if (op != null) return
         faces = emptyMap()
         poses = emptyMap()
+        leaveGuard = leaveGuard.startedOver()
         lastFace = null
         lastWrite = null
         lastHighGWrite = null
@@ -352,14 +362,35 @@ fun AccelCalScreen(
         }
     }
 
-    BackHandler { onBack() }
+    /**
+     * Close the screen with [close], asking first when that would lose faces
+     * or poses not yet saved, or a window being measured: the back gesture
+     * closed it too easily and the faces had to be measured again.
+     */
+    fun leave(close: () -> Unit) {
+        val losing = leaveGuard.loses(
+            measuring = op == AccelCalOp.MEASURING,
+            hasCaptures = faces.isNotEmpty() || poses.isNotEmpty(),
+        )
+        if (losing) pendingLeave = close else close()
+    }
+
+    // The top bar's chevron and tabs close the tool past this screen: they
+    // ask through the guard too.
+    val toolLeave = LocalToolLeaveGuard.current
+    DisposableEffect(toolLeave) {
+        toolLeave?.ask = { close -> leave(close) }
+        onDispose { toolLeave?.ask = null }
+    }
+
+    BackHandler { leave(onBack) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← Dashboard") }
+            TextButton(onClick = { leave(onBack) }) { Text("← Dashboard") }
             Text(AccelCalReadout.TITLE, style = MaterialTheme.typography.titleLarge)
         }
 
@@ -617,6 +648,26 @@ fun AccelCalScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmBoardClear = false }) { Text(AccelCalReadout.CANCEL) }
+            },
+        )
+    }
+
+    pendingLeave?.let { close ->
+        AlertDialog(
+            onDismissRequest = { pendingLeave = null },
+            title = { Text(AccelSixFace.LeaveGuard.TITLE) },
+            text = { Text(leaveGuard.text(faces = faces.size, poses = poses.size)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingLeave = null
+                        close()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = tr.statusBad),
+                ) { Text(AccelSixFace.LeaveGuard.LEAVE) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLeave = null }) { Text(AccelSixFace.LeaveGuard.STAY) }
             },
         )
     }

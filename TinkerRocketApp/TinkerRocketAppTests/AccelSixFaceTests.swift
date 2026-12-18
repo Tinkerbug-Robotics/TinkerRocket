@@ -535,6 +535,109 @@ final class AccelSixFaceTests: XCTestCase {
         XCTAssertEqual(flow.lastWrite?.text, "The flight computer still has an offset stored")
     }
 
+    // MARK: - Leaving the screen
+
+    func testLeavingAsksWhileMeasuredFacesAreNotSaved() throws {
+        let o = [0.02, -0.03, 0.01]
+        let faces = Array(Face.allCases)
+        var flow = AccelCalFlow()
+        XCTAssertFalse(flow.leaveLoses, "nothing measured: leave at once")
+
+        // A window being measured.
+        XCTAssertEqual(flow.measure(), .measureFace)
+        XCTAssertTrue(flow.leaveLoses)
+        XCTAssertEqual(flow.leaveText, "A measurement is running. Leaving drops it.")
+        XCTAssertNil(flow.take(.face(.measuring, mean: [0, 0, 0], n: 0)))
+        XCTAssertNil(flow.take(.face(.done, mean: reading(faces[0], tiltDeg: 2, offset: o))))
+        XCTAssertTrue(flow.leaveLoses, "one face, not saved")
+        XCTAssertEqual(flow.leaveText, "The 1 face measured here is not saved yet. Leaving drops it.")
+
+        // A face that is not taken adds nothing to lose.
+        XCTAssertNil(measure(&flow, reading(faces[1], tiltDeg: 14, offset: o)))
+        XCTAssertEqual(flow.leaveText, "The 1 face measured here is not saved yet. Leaving drops it.")
+        for f in faces[1..<5] { XCTAssertNil(measure(&flow, reading(f, tiltDeg: 2, offset: o))) }
+        XCTAssertEqual(flow.leaveText, "The 5 faces measured here are not saved yet. Leaving drops them.")
+
+        // The sixth face sends the save; until its read-back confirms it, the
+        // faces are not safe.
+        let next = measure(&flow, reading(faces[5], tiltDeg: 2, offset: o))
+        guard case .apply(let sent)? = next else { return XCTFail("the sixth face saves") }
+        XCTAssertTrue(flow.leaveLoses)
+        XCTAssertEqual(flow.take(.stored(sent)), .read)
+        XCTAssertTrue(flow.leaveLoses)
+        XCTAssertNil(flow.take(.stored(sent)))
+        XCTAssertFalse(flow.leaveLoses, "saved and read back: nothing to lose")
+
+        // A face measured again after the save: its save is out, and leaving
+        // asks again until that one is confirmed, saying the last save stays.
+        let again = measure(&flow, reading(faces[2], tiltDeg: 1, offset: o))
+        guard case .apply(let resent)? = again else { return XCTFail("a face replaced saves again") }
+        XCTAssertTrue(flow.leaveLoses)
+        XCTAssertEqual(flow.leaveText, "Your last save stays on the flight computer. What you measured after it "
+                       + "is not saved, and leaving drops it.")
+        // The read-back does not match: still not saved.
+        XCTAssertEqual(flow.take(.stored([0.5, 0, 0])), .read)
+        XCTAssertNil(flow.take(.stored([0.5, 0, 0])))
+        XCTAssertEqual(flow.lastWrite?.confirmed, false)
+        XCTAssertTrue(flow.leaveLoses)
+        // Saved again from the button, and confirmed.
+        XCTAssertEqual(flow.save(), .apply(resent))
+        XCTAssertEqual(flow.take(.stored(resent)), .read)
+        XCTAssertNil(flow.take(.stored(resent)))
+        XCTAssertFalse(flow.leaveLoses)
+
+        // A confirmed clear leaves the faces on the screen unsaved.
+        XCTAssertEqual(flow.clear(), .apply([0, 0, 0]))
+        XCTAssertEqual(flow.take(.stored(nil)), .read)
+        XCTAssertNil(flow.take(.stored(nil)))
+        XCTAssertTrue(flow.leaveLoses)
+        XCTAssertEqual(flow.leaveText, "The 6 faces measured here are not saved yet. Leaving drops them.")
+        // Start Over drops them: nothing left to lose.
+        flow.startOver()
+        XCTAssertFalse(flow.leaveLoses)
+    }
+
+    func testAnUnansweredSaveConfirmedByReadingItBack() throws {
+        var flow = sixFaces()
+        let sent = try XCTUnwrap(flow.writing?.sent)
+        XCTAssertTrue(flow.leaveLoses)
+        // No answer to the save or its read-back.
+        XCTAssertEqual(flow.timedOut(flow.generation), .read)
+        XCTAssertNil(flow.timedOut(flow.generation))
+        XCTAssertNil(flow.lastWrite?.readBack)
+        XCTAssertTrue(flow.leaveLoses, "not known to be saved")
+        // Read it back: there it is.
+        XCTAssertEqual(flow.readBackAgain(), .read)
+        XCTAssertNil(flow.take(.stored(sent)))
+        XCTAssertEqual(flow.lastWrite?.confirmed, true)
+        XCTAssertFalse(flow.leaveLoses)
+    }
+
+    func testTheLeaveTextCountsWhatIsLost() {
+        var g = AccelSixFace.LeaveGuard()
+        g.captured()
+        XCTAssertEqual(g.text(faces: 1, poses: 0), "The 1 face measured here is not saved yet. Leaving drops it.")
+        XCTAssertEqual(g.text(faces: 0, poses: 1), "The 1 pose measured here is not saved yet. Leaving drops it.")
+        XCTAssertEqual(g.text(faces: 6, poses: 2),
+                       "The 6 faces and 2 poses measured here are not saved yet. Leaving drops them.")
+        XCTAssertEqual(g.text(faces: 2, poses: 1),
+                       "The 2 faces and 1 pose measured here are not saved yet. Leaving drops them.")
+        XCTAssertTrue(g.loses(measuring: false, hasCaptures: true))
+        XCTAssertFalse(g.loses(measuring: false, hasCaptures: false), "nothing on the screen")
+        XCTAssertTrue(g.loses(measuring: true, hasCaptures: false))
+        // A confirmed answer with no save out changes nothing.
+        g.writeAnswered(save: true, confirmed: true)
+        XCTAssertTrue(g.loses(measuring: false, hasCaptures: true))
+        g.saveSent()
+        g.writeAnswered(save: true, confirmed: false)
+        XCTAssertTrue(g.loses(measuring: false, hasCaptures: true), "unconfirmed")
+        g.writeAnswered(save: true, confirmed: true)
+        XCTAssertFalse(g.loses(measuring: false, hasCaptures: true))
+        XCTAssertEqual(AccelSixFace.LeaveGuard.title, "Leave the calibration?")
+        XCTAssertEqual(AccelSixFace.LeaveGuard.leave, "Leave")
+        XCTAssertEqual(AccelSixFace.LeaveGuard.stay, "Stay")
+    }
+
     func testStartOver() throws {
         var flow = sixFaces()
         XCTAssertTrue(flow.captures.isComplete)

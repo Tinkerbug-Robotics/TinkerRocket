@@ -289,6 +289,29 @@ final class AccelPoseTests: XCTestCase {
         return flow.take(.face(.done, mean: mean))
     }
 
+    func testPosesAfterTheSaveAskBeforeLeavingUntilTheirSave() throws {
+        let o = [30.0, -46.0, 12.0].map { $0 * mg }
+        var flow = AccelCalFlow()
+        for (_, m) in leaningFaces(offset: o, s: sCross, lean: 0.7) {
+            if let c = measure(&flow, m), case .apply(let sent) = c {
+                XCTAssertEqual(flow.take(.stored(sent)), .read)
+                XCTAssertNil(flow.take(.stored(sent)))
+            }
+        }
+        XCTAssertFalse(flow.leaveLoses, "the six faces saved")
+        XCTAssertNil(measure(&flow, board(posed(.xy), offset: o, s: sCross)))
+        XCTAssertTrue(flow.leaveLoses, "a pose since the save")
+        XCTAssertEqual(flow.leaveText, "Your last save stays on the flight computer. What you measured after it "
+                       + "is not saved, and leaving drops it.")
+        XCTAssertNil(measure(&flow, board(posed(.xz), offset: o, s: sCross)))
+        let next = measure(&flow, board(posed(.yz), offset: o, s: sCross))
+        guard case .apply(let sent)? = next else { return XCTFail("the third pose saves") }
+        XCTAssertTrue(flow.leaveLoses, "until its read-back")
+        XCTAssertEqual(flow.take(.stored(sent)), .read)
+        XCTAssertNil(flow.take(.stored(sent)))
+        XCTAssertFalse(flow.leaveLoses, "the nine windows saved")
+    }
+
     func testTheThirdPoseSavesTheNineWindowsOffset() throws {
         let o = [30.0, -46.0, 12.0].map { $0 * mg }
         var flow = AccelCalFlow()
