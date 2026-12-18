@@ -141,4 +141,18 @@ class GnssSignalHistoryTest {
         assertEquals("Last report 12 s ago.", GnssReadout.satellitesStaleText(h, 112.4))
         assertEquals("No satellite has a signal.", GnssReadout.satellitesWaitingText(true))
     }
+
+    @Test
+    fun theBandsSplitOnceTheL5BandComes() {
+        var l5 = GnssSignalHistory()
+        assertFalse(GnssReadout.showsBands(l5))
+        assertEquals("L5 band", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
+        l5 = l5.add(report(Triple(0, 12, 40), Triple(2, 7, 37), Triple(3, 30, 0)), 100.0)
+        assertTrue(GnssReadout.showsBands(l5))
+        assertEquals("L5 band · 2 with a signal", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
+        val l1 = GnssSignalHistory().add(report(Triple(0, 12, 44)), 100.0)
+        assertEquals("L1 band · 1 with a signal", GnssReadout.satellitesHeader(l1, GnssReadout.L1_BAND_TITLE))
+        assertTrue(GnssReadout.BANDS_FOOTER.startsWith(GnssReadout.SATELLITES_FOOTER))
+        assertTrue(GnssReadout.BANDS_FOOTER.endsWith("The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."))
+    }
 }

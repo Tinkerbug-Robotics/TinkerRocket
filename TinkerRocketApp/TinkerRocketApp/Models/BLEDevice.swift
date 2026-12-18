@@ -134,6 +134,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// (none comes from firmware that predates 0xD3). Reset on disconnect.
     @Published private(set) var gnssSignals = GnssSignalHistory()
 
+    /// A raw receiver's L5 band, behind 0xD4 (GNSS_SAT_L5_MSG), the same
+    /// way; with it, `gnssSignals` holds the L1 band's and the page shows the
+    /// two apart. Empty from a receiver that tracks one band (a u-blox, the
+    /// LC86G) or firmware that predates 0xD4. Reset on disconnect.
+    @Published private(set) var gnssSignalsL5 = GnssSignalHistory()
+
     /// #1629: what THIS board holds for calibration, read from the board on
     /// connect (`requestCalibrationStatus`) and kept current by the status
     /// frames the flight computer republishes after every calibration it
@@ -583,6 +589,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         accelCalStatus = nil
         sdrAlignStatus = nil
         gnssSignals = GnssSignalHistory()
+        gnssSignalsL5 = GnssSignalHistory()
         calibration = BoardCalibration()
         magCalReadUntil = nil
         calibrationRequested = false
@@ -2943,6 +2950,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xD1: parseAccelCalStatus(data)   // accelerometer six-face calibration, #1629
         case 0xD2: parseSdrAlignStatus(data)   // the gnss-sdr-dev board's IMU mounting
         case 0xD3: parseGnssSatReport(data)    // each satellite's C/N0, for the GNSS page
+        case 0xD4: parseGnssSatReport(data)    // a raw receiver's L5 band, the same
         case 0x7B:                              // '{' → JSON object
             if let s = OTAStatusUpdate.parse(data) {
                 otaStatus = s
@@ -3673,12 +3681,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// 0xD3 — the flight computer's per-satellite record (GnssSatReport).
     func parseGnssSatReport(_ data: Data, at t: TimeInterval = Date().timeIntervalSince1970) {
         let bytes = [UInt8](data)
-        guard bytes.count >= 1 + GnssSatReport.headerLength, bytes[0] == GnssSatReport.marker,
+        guard bytes.count >= 1 + GnssSatReport.headerLength,
+              bytes[0] == GnssSatReport.marker || bytes[0] == GnssSatReport.l5Marker,
               let report = GnssSatReport.decode(Array(bytes[1...])) else {
             print("[GNSSSAT] malformed record (\(bytes.count) bytes)")
             return
         }
-        gnssSignals.add(report, at: t)
+        if bytes[0] == GnssSatReport.l5Marker {
+            gnssSignalsL5.add(report, at: t)
+        } else {
+            gnssSignals.add(report, at: t)
+        }
     }
 
     /// 0xCE — rail-off pyro-test refusal (OC sendPyroTestRefusal).

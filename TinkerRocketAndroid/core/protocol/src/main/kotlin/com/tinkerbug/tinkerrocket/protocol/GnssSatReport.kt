@@ -64,6 +64,8 @@ public data class GnssSatReport(
 
     public companion object {
         public const val MARKER: Int = 0xD3
+        /** A raw receiver's L5-band record (GNSS_SAT_L5_MSG), the same layout; behind 0xD3 then is its L1 band. */
+        public const val L5_MARKER: Int = 0xD4
         public const val HEADER_SIZE: Int = 10
         public const val ENTRY_SIZE: Int = 6
         public const val MAX_ENTRIES: Int = 32

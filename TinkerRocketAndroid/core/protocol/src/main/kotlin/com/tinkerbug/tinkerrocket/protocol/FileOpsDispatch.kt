@@ -19,6 +19,7 @@ package com.tinkerbug.tinkerrocket.protocol
  *   0xD1 → accel-cal status        (gate: frame >= 41 → [AccelCalStatus.decode])
  *   0xD2 → SDR board IMU mounting  (gate: frame >= 112 → [SdrAlignStatus.decode])
  *   0xD3 → each satellite's C/N0   (gate: frame >= 11 → [GnssSatReport.decode])
+ *   0xD4 → its L5 band, the same   (gate: frame >= 11 → [GnssSatReport.decode], l5)
  *   0x7B '{' → try ota_status JSON, else file-list parse (which fails on '{')
  *   anything else → file-list JSON array
  *
@@ -91,12 +92,13 @@ public object FileOpsDispatch {
                 SdrAlignStatus.decode(frame.copyOfRange(1, frame.size))
                     ?.let { FileOpsMessage.SdrAlign(it) }
             }
-            0xD3 -> {
+            0xD3, 0xD4 -> {
                 // The flight computer's per-satellite record, for the GNSS
-                // page; decode refuses one whose entries are cut.
+                // page (0xD4: a raw receiver's L5 band); decode refuses one
+                // whose entries are cut.
                 if (frame.size < 1 + GnssSatReport.HEADER_SIZE) return null
                 GnssSatReport.decode(frame.copyOfRange(1, frame.size))
-                    ?.let { FileOpsMessage.GnssSats(it) }
+                    ?.let { FileOpsMessage.GnssSats(it, l5 = first == GnssSatReport.L5_MARKER) }
             }
             0x7B -> {   // '{' → JSON object
                 OtaStatusUpdate.parse(frame)?.let { return FileOpsMessage.Ota(it) }
@@ -171,9 +173,10 @@ public sealed interface FileOpsMessage {
 
     /**
      * 0xD3 — the flight computer's per-satellite record (GNSS_SAT_MSG), about
-     * once a second on the ground, for the GNSS page's bars.
+     * once a second on the ground, for the GNSS page's bars; 0xD4 ([l5]) a raw
+     * receiver's L5 band (GNSS_SAT_L5_MSG), with the L1 band's behind 0xD3.
      */
-    public data class GnssSats(val report: GnssSatReport) : FileOpsMessage
+    public data class GnssSats(val report: GnssSatReport, val l5: Boolean = false) : FileOpsMessage
 
     /** '{' JSON with `"type":"ota_status"` (#8 phase 2). */
     public data class Ota(val status: OtaStatusUpdate) : FileOpsMessage

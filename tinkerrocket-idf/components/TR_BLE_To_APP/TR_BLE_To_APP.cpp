@@ -1797,16 +1797,16 @@ void TR_BLE_To_APP::sendSdrAlignStatus(const uint8_t* status_bytes, size_t len)
     }
 }
 
-bool TR_BLE_To_APP::sendGnssSatReport(const uint8_t* record_bytes, size_t len)
+bool TR_BLE_To_APP::sendGnssSatReport(const uint8_t* record_bytes, size_t len, uint8_t marker)
 {
     if (!device_connected_ || record_bytes == nullptr || len == 0) return false;
-    // 0xD3 marker + the record as the out computer trimmed it to one
+    // The marker (0xD3, or 0xD4 for the L5 band) + the record as the out computer trimmed it to one
     // notification (GNSSSatData: 10 + 6 * 32 = 202 B at most); cap defensively.
     constexpr size_t MAX_PAYLOAD = 202;
     if (len > MAX_PAYLOAD) len = MAX_PAYLOAD;
 
     uint8_t buf[1 + MAX_PAYLOAD];
-    buf[0] = 0xD3;
+    buf[0] = marker;
     memcpy(&buf[1], record_bytes, len);
 
     int rc = notify_data(conn_handle_, file_ops_val_handle_, buf, 1 + len);

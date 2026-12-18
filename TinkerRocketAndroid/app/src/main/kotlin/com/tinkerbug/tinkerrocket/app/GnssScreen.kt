@@ -65,6 +65,7 @@ fun GnssScreen(session: DeviceSession, ionosphere: IonosphereSource?, onBack: ()
     val identity by session.identity.collectAsState()
     val padCal by session.padCalStatus.collectAsState()
     val signals by session.gnssSignals.collectAsState()
+    val signalsL5 by session.gnssSignalsL5.collectAsState()
 
     // A second's tick, so a record that stops coming shows as stale.
     var now by remember { mutableDoubleStateOf(session.clockSeconds()) }
@@ -78,7 +79,7 @@ fun GnssScreen(session: DeviceSession, ionosphere: IonosphereSource?, onBack: ()
     // A live display: keep the screen on while it shows the frames, as the
     // gyro page does.
     val view = LocalView.current
-    val live = padCal != null || signals.hasReport
+    val live = padCal != null || signals.hasReport || signalsL5.hasReport
     DisposableEffect(view, live) {
         val before = view.keepScreenOn
         if (live) view.keepScreenOn = true
@@ -112,18 +113,26 @@ fun GnssScreen(session: DeviceSession, ionosphere: IonosphereSource?, onBack: ()
             }
         }
 
-        SatellitesCard(signals, now)
+        if (GnssReadout.showsBands(signalsL5)) {
+            SatellitesCard(signals, now, GnssReadout.L1_BAND_TITLE, footer = null)
+            SatellitesCard(signalsL5, now, GnssReadout.L5_BAND_TITLE, GnssReadout.BANDS_FOOTER)
+        } else {
+            SatellitesCard(signals, now, GnssReadout.SATELLITES_TITLE, GnssReadout.SATELLITES_FOOTER)
+        }
 
         padCal?.takeIf { it.rawGnss }?.let { PadSurveyCard(it, ionosphere) }
     }
 }
 
-/** Each satellite's C/N0 now and over the last minute; greyed once the records stop. */
+/**
+ * Each satellite's C/N0 now and over the last minute; greyed once the records
+ * stop.  One for the satellites, or one a band.
+ */
 @Composable
-private fun SatellitesCard(h: GnssSignalHistory, now: Double) {
+private fun SatellitesCard(h: GnssSignalHistory, now: Double, title: String, footer: String?) {
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(GnssReadout.satellitesHeader(h), style = MaterialTheme.typography.titleMedium)
+            Text(GnssReadout.satellitesHeader(h, title), style = MaterialTheme.typography.titleMedium)
             if (h.hasReport && h.rows.isNotEmpty()) {
                 GnssSignalBars(h, now, Modifier.alpha(if (h.isLive(now)) 1f else 0.4f))
             } else {
@@ -136,11 +145,13 @@ private fun SatellitesCard(h: GnssSignalHistory, now: Double) {
             GnssReadout.satellitesStaleText(h, now)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(
-                GnssReadout.SATELLITES_FOOTER,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            footer?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

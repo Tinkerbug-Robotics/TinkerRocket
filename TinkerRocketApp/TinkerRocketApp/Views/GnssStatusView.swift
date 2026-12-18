@@ -41,7 +41,14 @@ struct GnssStatusView: View {
                     Text(GnssReadout.noSurveyText)
                 }
             }
-            satellitesSection
+            if GnssReadout.showsBands(l5: device.gnssSignalsL5) {
+                satellitesSection(device.gnssSignals, title: GnssReadout.l1BandTitle, footer: nil)
+                satellitesSection(device.gnssSignalsL5, title: GnssReadout.l5BandTitle,
+                                  footer: GnssReadout.bandsFooter)
+            } else {
+                satellitesSection(device.gnssSignals, title: GnssReadout.satellitesTitle,
+                                  footer: GnssReadout.satellitesFooter)
+            }
             if let s = device.padCalStatus, s.runsRawGnss {
                 padSurveySection(s)
             }
@@ -57,10 +64,9 @@ struct GnssStatusView: View {
     }
 
     /// Live: a second's tick inside the section, so a record that stops
-    /// coming shows as stale.
-    private var satellitesSection: some View {
-        let h = device.gnssSignals
-        return Section {
+    /// coming shows as stale. One for the satellites, or one a band.
+    private func satellitesSection(_ h: GnssSignalHistory, title: String, footer: String?) -> some View {
+        Section {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let now = ctx.date.timeIntervalSince1970
                 VStack(alignment: .leading, spacing: 6) {
@@ -80,9 +86,11 @@ struct GnssStatusView: View {
                 }
             }
         } header: {
-            Text(GnssReadout.satellitesHeader(h))
+            Text(GnssReadout.satellitesHeader(h, title: title))
         } footer: {
-            Text(GnssReadout.satellitesFooter)
+            if let footer {
+                Text(footer)
+            }
         }
     }
 

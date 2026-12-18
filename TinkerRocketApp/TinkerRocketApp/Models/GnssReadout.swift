@@ -42,10 +42,19 @@ nonisolated enum GnssReadout {
     // MARK: - Satellites (the 0xD3 records)
 
     /// The Satellites section's header: "Satellites", and with a record the
-    /// ones with a signal: "Satellites · 18 with a signal".
-    static func satellitesHeader(_ h: GnssSignalHistory) -> String {
-        h.hasReport ? "Satellites · \(h.trackedNow) with a signal" : "Satellites"
+    /// ones with a signal: "Satellites · 18 with a signal". A raw receiver
+    /// that sends its L5 band gets one section a band, titled by `l1BandTitle`
+    /// and `l5BandTitle` instead.
+    static func satellitesHeader(_ h: GnssSignalHistory, title: String = satellitesTitle) -> String {
+        h.hasReport ? "\(title) · \(h.trackedNow) with a signal" : title
     }
+
+    static let satellitesTitle = "Satellites"
+    static let l1BandTitle = "L1 band"
+    static let l5BandTitle = "L5 band"
+
+    /// Split into the two bands once the rocket sends its L5 band's records.
+    static func showsBands(l5: GnssSignalHistory) -> Bool { l5.hasReport }
 
     /// In the section before there are bars to draw.
     static func satellitesWaitingText(hasReport: Bool) -> String {
@@ -62,6 +71,11 @@ nonisolated enum GnssReadout {
     static let satellitesFooter =
         "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. "
         + "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
+
+    /// Under the L5 band's bars, when the page shows the two.
+    static let bandsFooter = satellitesFooter
+        + " The L1 band: GPS, QZSS and GLONASS L1, Galileo E1, BeiDou B1. "
+        + "The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."
 
     // MARK: - The phone's ionosphere (IonosphereStore), under the rocket's
 

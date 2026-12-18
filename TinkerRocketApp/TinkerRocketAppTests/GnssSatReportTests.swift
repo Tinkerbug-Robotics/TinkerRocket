@@ -161,6 +161,46 @@ final class GnssSatReportTests: XCTestCase {
         XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: true), "No satellite has a signal.")
     }
 
+    func testTheBandsSplitOnceTheL5BandComes() {
+        var l5 = GnssSignalHistory()
+        XCTAssertFalse(GnssReadout.showsBands(l5: l5))
+        XCTAssertEqual(GnssReadout.satellitesHeader(l5, title: GnssReadout.l5BandTitle), "L5 band")
+        l5.add(report([(0, 12, 40), (2, 7, 37), (3, 30, 0)]), at: 100)
+        XCTAssertTrue(GnssReadout.showsBands(l5: l5))
+        XCTAssertEqual(GnssReadout.satellitesHeader(l5, title: GnssReadout.l5BandTitle), "L5 band · 2 with a signal")
+        var l1 = GnssSignalHistory()
+        l1.add(report([(0, 12, 44)]), at: 100)
+        XCTAssertEqual(GnssReadout.satellitesHeader(l1, title: GnssReadout.l1BandTitle), "L1 band · 1 with a signal")
+        XCTAssertTrue(GnssReadout.bandsFooter.hasPrefix(GnssReadout.satellitesFooter))
+        XCTAssertTrue(GnssReadout.bandsFooter.hasSuffix("The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."))
+    }
+
+    // MARK: - The device
+
+    /// 0xD3 fills gnssSignals and 0xD4, a raw receiver's L5 band,
+    /// gnssSignalsL5, against the goldens; neither touches the other.
+    func testEachBandGoesToItsOwnHistory() throws {
+        let device = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        let l5Fixture = "fileops/gnsssatl5_0xD4_22.bin"
+        let side = WireFixtures.sidecar(l5Fixture)
+        let l5Frame = WireFixtures.data(l5Fixture)
+        XCTAssertEqual(l5Frame.count, 23)
+        XCTAssertEqual(l5Frame.first, GnssSatReport.l5Marker)
+        device.handleFileOpsFrame(l5Frame)
+        XCTAssertTrue(device.gnssSignalsL5.hasReport)
+        XCTAssertFalse(device.gnssSignals.hasReport)
+        XCTAssertEqual(device.gnssSignalsL5.trackedNow, side.int("num_blocks"))
+        let rows = device.gnssSignalsL5.rows
+        XCTAssertEqual(rows.map(\.label), ["G12", "E07"])
+        XCTAssertEqual(rows.first?.cno, side.int("sat0_cno"))
+        device.handleFileOpsFrame(WireFixtures.data(fixture))
+        XCTAssertEqual(device.gnssSignals.trackedNow, 4)
+        XCTAssertEqual(device.gnssSignalsL5.trackedNow, 2)
+        // a cut L5 record is dropped
+        device.handleFileOpsFrame(l5Frame.dropLast())
+        XCTAssertEqual(device.gnssSignalsL5.trackedNow, 2)
+    }
+
     func testThePhonesIonosphereWords() {
         let today = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17082)!
         let yesterday = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17081)!

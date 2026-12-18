@@ -22,7 +22,7 @@ Start-of-frame bytes from [`TR_I2C_Interface.h`](https://github.com/Tinkerbug-Ro
 
 ## FC ↔ OC message types
 
-127 codes. The dispatch on both ends is a flat first-match chain, so
+128 codes. The dispatch on both ends is a flat first-match chain, so
 two handlers sharing a value means the second is silently dead — which is why
 this list is CI-enforced for uniqueness.
 
@@ -155,8 +155,9 @@ this list is CI-enforced for uniqueness.
 | `0x71` | `PYRO_ASCENT_TRACE_MSG` | FC → OC | FC→OC over I2S: 46-byte PyroAscentTraceData, 10 Hz launch to apogee + each phase change |
 | `0x72` | `PYRO_ASCENT_SETTINGS_MSG` | FC → OC | FC→OC over I2S: 93-byte PyroAscentSettingsData, once at launch |
 | `0x73` | `PYRO_ASCENT_REPORT_MSG` | FC → OC | FC→OC over I2S: 49-byte PyroAscentReportData, with each config report |
+| `0x74` | `GNSS_SAT_L5_MSG` | FC → OC | FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground |
 
-> 53 of these 127 codes carry no comment in the header,
+> 53 of these 128 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant

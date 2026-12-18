@@ -51,10 +51,19 @@ public object GnssReadout {
 
     /**
      * The Satellites card's title: "Satellites", and with a record the ones
-     * with a signal: "Satellites · 18 with a signal".
+     * with a signal: "Satellites · 18 with a signal".  A raw receiver that
+     * sends its L5 band gets one card a band, titled by [L1_BAND_TITLE] and
+     * [L5_BAND_TITLE] instead.
      */
-    public fun satellitesHeader(h: GnssSignalHistory): String =
-        if (h.hasReport) "Satellites · ${h.trackedNow} with a signal" else "Satellites"
+    public fun satellitesHeader(h: GnssSignalHistory, title: String = SATELLITES_TITLE): String =
+        if (h.hasReport) "$title · ${h.trackedNow} with a signal" else title
+
+    public const val SATELLITES_TITLE: String = "Satellites"
+    public const val L1_BAND_TITLE: String = "L1 band"
+    public const val L5_BAND_TITLE: String = "L5 band"
+
+    /** Split into the two bands once the rocket sends its L5 band's records. */
+    public fun showsBands(l5: GnssSignalHistory): Boolean = l5.hasReport
 
     /** In the card before there are bars to draw. */
     public fun satellitesWaitingText(hasReport: Boolean): String =
@@ -70,6 +79,11 @@ public object GnssReadout {
     public const val SATELLITES_FOOTER: String =
         "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. " +
             "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
+
+    /** Under the L5 band's bars, when the page shows the two. */
+    public const val BANDS_FOOTER: String = SATELLITES_FOOTER +
+        " The L1 band: GPS, QZSS and GLONASS L1, Galileo E1, BeiDou B1. " +
+        "The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."
 
     // ── The phone's ionosphere ([IonosphereSource]), under the rocket's ──────
 

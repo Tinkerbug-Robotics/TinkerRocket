@@ -2344,6 +2344,8 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         // and settings, and the FC's report of the limits it holds (0x71-0x73).
         MT(PYRO_ASCENT_TRACE_MSG),    MT(PYRO_ASCENT_SETTINGS_MSG),
         MT(PYRO_ASCENT_REPORT_MSG),
+        // a raw receiver's L5-band satellite record, after the ascent ones (0x74).
+        MT(GNSS_SAT_L5_MSG),
     };
 #undef MT
 
@@ -2412,7 +2414,8 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     // 129 = 126 + the ascent records: PYRO_ASCENT_TRACE_MSG /
     //       PYRO_ASCENT_SETTINGS_MSG (0x71/0x72) and PYRO_ASCENT_REPORT_MSG
     //       (0x73, the FC's report of the ascent limits it holds).
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 129u)
+    // 130 = 129 + GNSS_SAT_L5_MSG (0x74), a raw receiver's L5 band.
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 130u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }
