@@ -9,6 +9,7 @@ import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.sqrt
 
@@ -29,7 +30,18 @@ import kotlin.math.sqrt
  * leaves g·(cos t_up − cos t_down)/2 behind, which reached ~6 mg on the
  * user's first hand-held run (faces 3.7-9.1° off square).  So the solve fits
  * all six faces together to |reading| = g — a sphere fit with a per-axis
- * scale, [solve] — which no tilt biases; the average only seeds it.
+ * scale, [solve]; the average only seeds it.
+ *
+ * That fit has no cross-axis terms, and six faces cannot give it any: six
+ * "one g long" equations, against an offset, three scales and three
+ * cross-axis terms.  A MEMS accelerometer's axes are ~1 % off orthogonal,
+ * and on a face a few degrees off square that cross-talk reads as offset:
+ * about 0.3-0.6 mg typically, 1.2-2.5 mg at the 95th percentile (2026-12-18,
+ * docs/plans/high-g-accel-cal.md).  Three more windows take it out: the
+ * board halfway between two axes ([Pose]), each pair's two axes up about
+ * 45° and the third level.  With them all in, [solve] fits nine unknowns —
+ * the offset and a symmetric scale-and-cross-axis matrix — to the nine
+ * windows.
  *
  * Board frame throughout: +X forward, +Y left, +Z up out of the component
  * side, whatever way the board sits in the rocket.  The offset is a property
@@ -109,6 +121,77 @@ public object AccelSixFace {
         }
     }
 
+    /**
+     * The three 45° poses: board axes [a] and [b] both up, halfway between
+     * them, and the third ([level]) level.  Each puts gravity across a pair
+     * of axes, which is what shows their cross-talk.
+     */
+    public enum class Pose(public val a: Int, public val b: Int) {
+        XY(0, 1), XZ(0, 2), YZ(1, 2);
+
+        /** The axis that stays level. */
+        public val level: Int get() = 3 - a - b
+
+        /** "+X +Y 45°". */
+        public val label: String get() = "+${AXES[a]} +${AXES[b]} 45°"
+
+        /** The halfway direction, board frame, unit length: what a still board on the pose reads. */
+        public val target: List<Double>
+            get() = List(3) { if (it == a || it == b) sqrt(0.5) else 0.0 }
+    }
+
+    /** Degrees: each of a pose's two axes at least this far above level. */
+    public const val POSE_MIN_UP_DEG: Double = 25.0
+
+    /** Degrees: a pose's third axis within this of level. */
+    public const val POSE_LEVEL_MAX_DEG: Double = 10.0
+
+    /**
+     * Degrees: a reading within this of a pose's halfway direction, and not
+     * on or near a face, is that pose, short of its target.
+     */
+    public const val POSE_NEAR_DEG: Double = 40.0
+
+    /**
+     * Degrees: a reading within this of a face's axis is that face, askew,
+     * rather than a pose short of its target. The pose floor
+     * ([POSE_MIN_UP_DEG]): no pose on its target comes this close to a face.
+     */
+    public const val FACE_NEAR_DEG: Double = 25.0
+
+    /**
+     * A still reading against the nearest [pose]: each board axis's angle
+     * above level ([upDeg], negative below), how far the reading is from the
+     * pose's halfway direction ([offDeg]), and whether it is on target —
+     * both of the pose's axes at least [POSE_MIN_UP_DEG] up, the third
+     * within [POSE_LEVEL_MAX_DEG] of level.  The window rule keeps the nine
+     * windows well conditioned: no pose leaning far enough out of its plane
+     * to make the cross-axis terms hard to tell from the offset.
+     */
+    public data class PoseReading(val pose: Pose, val upDeg: List<Double>, val offDeg: Double) {
+        val onTarget: Boolean
+            get() = upDeg[pose.a] >= POSE_MIN_UP_DEG && upDeg[pose.b] >= POSE_MIN_UP_DEG &&
+                abs(upDeg[pose.level]) <= POSE_LEVEL_MAX_DEG
+    }
+
+    /** The pose a still reading is nearest, and where it is against it. */
+    public fun readPose(mean: List<Double>): PoseReading {
+        require(mean.size == 3) { "a reading has three axes, got ${mean.size}" }
+        val norm = sqrt(mean.sumOf { it * it })
+        val unit = if (norm > 0) mean.map { it / norm } else listOf(0.0, 0.0, 0.0)
+        val up = unit.map { Math.toDegrees(asin(it.coerceIn(-1.0, 1.0))) }
+        var best = Pose.XY
+        var bestCos = -2.0
+        for (p in Pose.entries) {
+            val c = (0..2).sumOf { unit[it] * p.target[it] }
+            if (c > bestCos) {
+                bestCos = c
+                best = p
+            }
+        }
+        return PoseReading(best, up, Math.toDegrees(acos(bestCos.coerceIn(-1.0, 1.0))))
+    }
+
     /** The face a still reading is, and how far its axis is off vertical. */
     public data class Reading(val face: Face, val tiltDeg: Double)
 
@@ -145,8 +228,24 @@ public object AccelSixFace {
      * measurement still tells its face from its own window.
      */
     public sealed interface LiveFace {
-        /** The face it reads, square or askew; null while waiting or moving. */
+        /** The face it reads, square or askew; null while waiting or moving, or on a pose. */
         public val face: Face? get() = null
+
+        /** The 45° pose it reads, on target or short of it; null otherwise. */
+        public val pose: Pose? get() = null
+
+        /** On [Pose]'s target: both its axes at least 25° up, the third within 10° of level. */
+        public data class OnPose(val reading: PoseReading) : LiveFace {
+            override val pose: Pose get() = reading.pose
+        }
+
+        /**
+         * Nearest [Pose] (within [POSE_NEAR_DEG] of halfway, and further
+         * than [FACE_NEAR_DEG] from every face), but not on its target.
+         */
+        public data class NearPose(val reading: PoseReading) : LiveFace {
+            override val pose: Pose get() = reading.pose
+        }
 
         /** No frame yet, a field missing from the newest one, or a mounting with no discrete code. */
         public data object Waiting : LiveFace
@@ -177,9 +276,12 @@ public object AccelSixFace {
     /**
      * The mounting a reading is in: a discrete [code], and whether the flight
      * computer actually applies an [exact] rotation beside it (auto-exact,
-     * where the code is only the board axis nearest "up").
+     * where the code is only the board axis nearest "up") that the app does
+     * not know.  [rotation]: the rotation itself (row-major, v_rocket = R ·
+     * v_board), when the out computer sends it; the reading then turns back
+     * through it, and the tilt reads true.
      */
-    public data class LiveMounting(val code: Int, val exact: Boolean)
+    public data class LiveMounting(val code: Int, val exact: Boolean, val rotation: List<Double>? = null)
 
     /**
      * The live face from a rocket-frame low-g reading and the mounting it is
@@ -190,20 +292,35 @@ public object AccelSixFace {
      * and only once the reading has settled onto rocket +X.
      */
     public fun liveFace(rocket: List<Double>?, mounting: LiveMounting?): LiveFace {
-        if (rocket == null || mounting == null || !BoardOrientation.isValid(mounting.code)) {
-            return LiveFace.Waiting
-        }
-        val board = BoardOrientation.toBoard(mounting.code, rocket)
+        if (rocket == null || mounting == null) return LiveFace.Waiting
+        val rotation = mounting.rotation
+        if (rotation == null && !BoardOrientation.isValid(mounting.code)) return LiveFace.Waiting
+        val board = rotation?.let { BoardOrientation.toBoard(it, rocket) } ?: BoardOrientation.toBoard(mounting.code, rocket)
         val norm = sqrt(board.sumOf { it * it })
         if (abs(norm - G0) > LIVE_G_TOL_MPS2) return LiveFace.Moving
         if (mounting.exact && Math.toDegrees(acos((rocket[0] / norm).coerceIn(-1.0, 1.0))) > EXACT_SETTLED_DEG) {
             return LiveFace.Moving
         }
         val r = identify(board)
+        if (mounting.exact) return LiveFace.OnNoTilt(r.face)
+        return classify(board, r)
+    }
+
+    /**
+     * A still board-frame reading, live or measured, as a face or a pose: a
+     * face within [TILT_MAX_DEG] ([LiveFace.On]); a pose on its target
+     * ([LiveFace.OnPose]); a face askew within [FACE_NEAR_DEG]; a pose short
+     * of its target within [POSE_NEAR_DEG] of halfway ([LiveFace.NearPose]);
+     * otherwise the face, askew ([LiveFace.Askew]).
+     */
+    private fun classify(board: List<Double>, r: Reading): LiveFace {
+        if (r.tiltDeg <= TILT_MAX_DEG) return LiveFace.On(r.face, r.tiltDeg)
+        val p = readPose(board)
         return when {
-            mounting.exact -> LiveFace.OnNoTilt(r.face)
-            r.tiltDeg > TILT_MAX_DEG -> LiveFace.Askew(r.face, r.tiltDeg)
-            else -> LiveFace.On(r.face, r.tiltDeg)
+            p.onTarget -> LiveFace.OnPose(p)
+            r.tiltDeg <= FACE_NEAR_DEG -> LiveFace.Askew(r.face, r.tiltDeg)
+            p.offDeg <= POSE_NEAR_DEG -> LiveFace.NearPose(p)
+            else -> LiveFace.Askew(r.face, r.tiltDeg)
         }
     }
 
@@ -215,15 +332,24 @@ public object AccelSixFace {
      * rocket's own link leaves "imo" out and reports the mounting in its
      * "imu_orient" message instead, re-sent as the pad auto-detect re-racks:
      * default, manual and snapped modes as they are, and auto-exact (mode 3)
-     * with its code marked [LiveMounting.exact].  Null: no hint.
+     * through the rotation the message carries ([reportedQuat], an out
+     * computer from 2026-12-18 on), else with its code marked
+     * [LiveMounting.exact].  Null: no hint.
      */
-    public fun liveMounting(imo: Int?, reportedCode: Int?, reportedMode: IMUOrientationMode): LiveMounting? {
+    public fun liveMounting(
+        imo: Int?,
+        reportedCode: Int?,
+        reportedMode: IMUOrientationMode,
+        reportedQuat: List<Double>? = null,
+    ): LiveMounting? {
         if (imo != null) return LiveMounting(imo and 0x1F, exact = false)
         val code = reportedCode ?: return null
         return when (reportedMode) {
             IMUOrientationMode.DEFAULT_MOUNTING, IMUOrientationMode.MANUAL, IMUOrientationMode.AUTO_SNAP ->
                 LiveMounting(code, exact = false)
-            IMUOrientationMode.AUTO_EXACT -> LiveMounting(code, exact = true)
+            IMUOrientationMode.AUTO_EXACT -> reportedQuat?.let { BoardOrientation.quatMatrix(it) }
+                ?.let { LiveMounting(code, exact = false, rotation = it) }
+                ?: LiveMounting(code, exact = true)
             IMUOrientationMode.UNKNOWN -> null
         }
     }
@@ -237,13 +363,14 @@ public object AccelSixFace {
         t: TelemetryData,
         reportedCode: Int? = null,
         reportedMode: IMUOrientationMode = IMUOrientationMode.UNKNOWN,
+        reportedQuat: List<Double>? = null,
     ): LiveFace {
         val x = t.lowGX ?: return LiveFace.Waiting
         val y = t.lowGY ?: return LiveFace.Waiting
         val z = t.lowGZ ?: return LiveFace.Waiting
         return liveFace(
             listOf(x.toDouble(), y.toDouble(), z.toDouble()),
-            liveMounting(t.imuOrientPacked, reportedCode, reportedMode),
+            liveMounting(t.imuOrientPacked, reportedCode, reportedMode, reportedQuat),
         )
     }
 
@@ -257,19 +384,32 @@ public object AccelSixFace {
 
         /** Its axis is more than [TILT_MAX_DEG] off vertical. */
         public data class Tilted(val face: Face, val tiltDeg: Double) : Verdict
+
+        /** On a 45° pose's target: kept.  [replaced]: as [Accepted]'s. */
+        public data class PoseAccepted(val reading: PoseReading, val replaced: Boolean) : Verdict
+
+        /** Nearest a 45° pose, but short of its target. */
+        public data class PoseOff(val reading: PoseReading) : Verdict
     }
 
     /**
      * A finished window ([Measurement.Finished]: DONE or FAILED), judged in
      * the script's order: FAILED is never used, whatever it reads; otherwise
      * the face it reads is kept if its axis is within [TILT_MAX_DEG] of
-     * vertical.  [captured] is what the checklist holds already.
+     * vertical, and a 45° pose when it is on the pose's target — as the live
+     * line tells them apart.  [captured] and [capturedPoses] are what the
+     * checklist holds already.
      */
-    public fun judge(window: AccelCalStatus, captured: Set<Face>): Verdict {
+    public fun judge(window: AccelCalStatus, captured: Set<Face>, capturedPoses: Set<Pose> = emptySet()): Verdict {
         if (window.faceState == AccelFaceState.FAILED) return Verdict.Moved
-        val r = identify(window.faceMean.map { it.toDouble() })
-        if (r.tiltDeg > TILT_MAX_DEG) return Verdict.Tilted(r.face, r.tiltDeg)
-        return Verdict.Accepted(r.face, r.tiltDeg, replaced = r.face in captured)
+        val mean = window.faceMean.map { it.toDouble() }
+        val r = identify(mean)
+        return when (val c = classify(mean, r)) {
+            is LiveFace.On -> Verdict.Accepted(c.face, c.tiltDeg, replaced = c.face in captured)
+            is LiveFace.OnPose -> Verdict.PoseAccepted(c.reading, replaced = c.pose in capturedPoses)
+            is LiveFace.NearPose -> Verdict.PoseOff(c.reading)
+            else -> Verdict.Tilted(r.face, r.tiltDeg)
+        }
     }
 
     /** The fit, in m/s² and the board frame. */
@@ -287,7 +427,18 @@ public object AccelSixFace {
         val iterations: Int,
         /** The largest | |k ⊙ (m − b)| − g | over the six faces at the end, m/s². */
         val maxResidualMps2: Double,
+        /**
+         * With the three 45° poses: each pair's cross-axis term, X–Y, X–Z,
+         * Y–Z, as a fraction (the sensor's symmetric cross-talk, −K_ij over
+         * √(K_ii K_jj)); null for the six faces alone.
+         */
+        val cross: List<Double>? = null,
+        /** With the poses: the six faces' own offset, which the nine-window fit replaces. */
+        val sixFaceOffset: List<Double>? = null,
     ) {
+        /** The nine-window fit, cross-axis included. */
+        public val withPoses: Boolean get() = cross != null
+
         public val offsetMg: List<Double> get() = offset.map { mg(it) }
 
         /** Each scale as a % from 1. */
@@ -309,10 +460,96 @@ public object AccelSixFace {
     }
 
     /**
+     * The offset from the six faces, and with all three 45° [poses] from
+     * the nine windows together: |K (m − b)| = g on every window, b the
+     * offset and K symmetric (three scales and three cross-axis terms) —
+     * nine unknowns, nine windows, fitted exactly.  Gauss-Newton, seeded
+     * with the six faces' fit and no cross-talk; the same steps, stopping
+     * rule and limits.  Short of three poses, or when the six faces' own fit
+     * fails, the six faces' fit as it is.  Identical in the iOS app and
+     * tools/accel_cal_six_face.py.
+     */
+    public fun solve(faces: Map<Face, List<Double>>, poses: Map<Pose, List<Double>>, g: Double = G0): Solution {
+        val six = solve(faces, g)
+        if (!six.converged || Pose.entries.any { it !in poses }) return six
+        val means = Face.entries.map { faces.getValue(it) } + Pose.entries.map { poses.getValue(it) }
+        // p = (b_x, b_y, b_z, K_xx, K_yy, K_zz, K_xy, K_xz, K_yz).
+        val p = DoubleArray(9)
+        for (ax in 0..2) {
+            p[ax] = six.offset[ax]
+            p[3 + ax] = 1.0 / six.scale[ax]
+        }
+        var stoppedOnStep = false
+        var iterations = 0
+        while (iterations < FIT_MAX_ITERATIONS) {
+            iterations++
+            val (r, jac) = fullResidualsAndJacobian(means, p, g) ?: break
+            val jtj = Array(9) { i -> DoubleArray(9) { j -> means.indices.sumOf { f -> jac[f][i] * jac[f][j] } } }
+            val rhs = DoubleArray(9) { i -> -means.indices.sumOf { f -> jac[f][i] * r[f] } }
+            val dp = solveLinear(jtj, rhs) ?: break
+            for (i in 0..8) p[i] += dp[i]
+            if (dp.maxOf { abs(it) } < FIT_STEP_TOL) {
+                stoppedOnStep = true
+                break
+            }
+        }
+        val maxResidual =
+            fullResidualsAndJacobian(means, p, g)?.first?.maxOf { abs(it) } ?: Double.POSITIVE_INFINITY
+        val k = listOf(p[3], p[4], p[5])
+        return Solution(
+            offset = listOf(p[0], p[1], p[2]),
+            scale = k.map { 1.0 / it },
+            converged = stoppedOnStep && maxResidual < FIT_RESIDUAL_TOL_MPS2,
+            iterations = iterations,
+            maxResidualMps2 = maxResidual,
+            cross = listOf(6 to (0 to 1), 7 to (0 to 2), 8 to (1 to 2)).map { (pi, ij) ->
+                -p[pi] / sqrt(k[ij.first] * k[ij.second])
+            },
+            sixFaceOffset = six.offset,
+        )
+    }
+
+    /**
+     * Each window's r = |v| − g with v = K (m − b), K symmetric from
+     * p[3..8], and its Jacobian row: dr/db = −K v / |v|, dr/dK_ii =
+     * d_i v_i / |v|, dr/dK_ij = (v_i d_j + v_j d_i) / |v| (d = m − b); null
+     * when a window sits exactly on the offset.
+     */
+    private fun fullResidualsAndJacobian(
+        means: List<List<Double>>,
+        p: DoubleArray,
+        g: Double,
+    ): Pair<DoubleArray, Array<DoubleArray>>? {
+        val kk = arrayOf(
+            doubleArrayOf(p[3], p[6], p[7]),
+            doubleArrayOf(p[6], p[4], p[8]),
+            doubleArrayOf(p[7], p[8], p[5]),
+        )
+        val r = DoubleArray(means.size)
+        val jac = Array(means.size) { DoubleArray(9) }
+        for ((f, m) in means.withIndex()) {
+            val d = DoubleArray(3) { m[it] - p[it] }
+            val v = DoubleArray(3) { i -> (0..2).sumOf { j -> kk[i][j] * d[j] } }
+            val n = sqrt(v.sumOf { it * it })
+            if (!(n > 0.0)) return null
+            r[f] = n - g
+            for (i in 0..2) {
+                jac[f][i] = -(0..2).sumOf { j -> kk[i][j] * v[j] } / n
+                jac[f][3 + i] = d[i] * v[i] / n
+            }
+            jac[f][6] = (v[0] * d[1] + v[1] * d[0]) / n
+            jac[f][7] = (v[0] * d[2] + v[2] * d[0]) / n
+            jac[f][8] = (v[1] * d[2] + v[2] * d[1]) / n
+        }
+        return r to jac
+    }
+
+    /**
      * The sphere fit over all six faces' mean readings, m/s²: the offset b
      * and per-axis k = 1 / scale that put every face at |k ⊙ (m − b)| = g.
-     * Six faces, six unknowns, so it fits exactly, and a face that is a few
-     * degrees off square is still a point on that sphere: nothing to bias.
+     * Six faces, six unknowns, so it fits exactly: a face a few degrees off
+     * square biases it only through the axes' cross-talk, which it has no
+     * terms for (the poses' fit above does).
      * Gauss-Newton, seeded with b = the per-axis average and k = 1; each step
      * solves the normal equations (JᵀJ) dp = −Jᵀr with partial pivoting.
      * Identical in the iOS app and tools/accel_cal_six_face.py.

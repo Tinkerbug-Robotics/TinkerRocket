@@ -12,6 +12,7 @@ import com.tinkerbug.tinkerrocket.session.AccelSixFace.HighGWrite
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.HighGWriteReport
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.LiveFace
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Measurement
+import com.tinkerbug.tinkerrocket.session.AccelSixFace.Pose
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Solution
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Verdict
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.WriteReport
@@ -70,14 +71,31 @@ public object AccelCalReadout {
     public const val ROW_ACTION: String = "show how to place the board for this face"
     public const val MEASURE: String = "Measure This Face"
     public const val MEASURE_AGAIN: String = "Measure a Face Again"
+    public const val MEASURE_POSE: String = "Measure a Pose"
     public const val STARTING: String = "Starting…"
     public const val HOLD_STILL: String = "Hold still…"
     public const val FINISHING: String = "Finishing…"
     public const val START_OVER: String = "Start Over"
 
+    // ── The three 45° poses ───────────────────────────────────────────────
+
+    public const val POSES_TITLE: String = "Then Three 45° Poses"
+    public const val POSES_HOW: String =
+        "Optional. Each pose holds the board halfway between two axes, which shows the cross-talk " +
+            "between them; the six faces alone leave it in the offset, about 1 mg. Point the two named " +
+            "axes about 45° up, each at least 25°, keep the third level, within 10°, and hold it still " +
+            "for 3 s. Saves automatically after the third."
+    /** Under the poses, while the live reading is in an auto-exact mounting. */
+    public const val POSES_AUTO: String =
+        "On auto, this out computer's firmware does not say how it turns the frame, so the live line " +
+            "cannot show a pose's angles. Update the out computer, or measure the pose: the result says where it was."
+    /** The pose rows' accessibility action, as [ROW_ACTION]. */
+    public const val POSE_ROW_ACTION: String = "show how to place the board for this pose"
+
     public const val RESULT_TITLE: String = "Offset"
     public const val SOLVED_TOGETHER: String =
-        "All six faces are solved together, so a face a few degrees off square does not bias the offset."
+        "All six faces are solved together. Cross-talk between the axes can still leave about 1 mg in " +
+            "the offset; the three 45° poses take it out."
     public const val SAVE: String = "Save to the Flight Computer"
     public const val SAVE_AGAIN: String = "Save Again"
     public const val SAVING: String = "Saving…"
@@ -160,20 +178,85 @@ public object AccelCalReadout {
         is LiveFace.OnNoTilt -> Line("On now: ${l.face.label} (${hint(l.face)})", Tone.OK)
         is LiveFace.Askew ->
             Line("Set it squarer: ${l.face.label} is ${formatFixed(l.tiltDeg, 0)}° off vertical", Tone.WARN)
+        is LiveFace.OnPose -> Line("On now: ${l.pose.label} — ${angles(l.reading)}", Tone.OK)
+        is LiveFace.NearPose ->
+            Line("Not yet ${l.pose.label}: ${angles(l.reading)} — ${poseHint(l.reading)}", Tone.WARN)
         LiveFace.Moving -> Line("Hold it still", Tone.WARN)
         LiveFace.Waiting -> Line("Waiting for the rocket's reading…")
     }
 
     /**
      * The Measure button: the live face's name while the board sits square on
-     * one, or on one under an auto-exact mounting ([onFace]), otherwise as
-     * before.  Only a hint — the button works in every live state, and the
-     * window judges its own face.
+     * one, or on one under an auto-exact mounting ([onFace]; [exact]); the
+     * pose's while it is on a pose's target ([onPose]). Once the six faces
+     * are in, an auto-exact mounting names no face: a pose reads the same
+     * there. Otherwise what comes next: a face, then a pose until the three
+     * are in ([posesComplete]), then a face again. Only a hint — the button
+     * works in every live state, and the window judges its own face or pose.
      */
-    public fun measureLabel(onFace: Face?, allCaptured: Boolean): String = when {
-        onFace != null -> "Measure ${onFace.label}"
-        allCaptured -> MEASURE_AGAIN
-        else -> MEASURE
+    public fun measureLabel(
+        onFace: Face?,
+        allCaptured: Boolean,
+        onPose: Pose? = null,
+        posesComplete: Boolean = false,
+        exact: Boolean = false,
+    ): String = when {
+        onFace != null && !(exact && allCaptured) -> "Measure ${onFace.label}"
+        onPose != null -> "Measure ${onPose.label}"
+        !allCaptured -> MEASURE
+        !posesComplete -> MEASURE_POSE
+        else -> MEASURE_AGAIN
+    }
+
+    /** A pose row in plain words: "Forward end and left side up". */
+    public fun howTo(pose: Pose): String =
+        "${PARTS[pose.a]} and ${PARTS[pose.b].lowercase()} up"
+
+    /** A tapped pose row's line: how to place the board for [pose]. */
+    public fun placement(pose: Pose): String = "To measure ${pose.label}: " + when (pose) {
+        Pose.XY -> "lay it on its right side, left side up, then raise the forward end about 45°."
+        Pose.XZ -> "lay it flat, component side up, then raise the forward end about 45°."
+        Pose.YZ -> "lay it flat, component side up, then raise the left side about 45°."
+    }
+
+    /** "+X 43° up, +Y 46° up, +Z 2° off level": where a reading is against its pose. */
+    public fun angles(r: AccelSixFace.PoseReading): String {
+        fun named(axis: Int): String {
+            val e = r.upDeg[axis]
+            return "+${AXES[axis]} ${formatFixed(abs(e), 0)}° ${if (e >= 0) "up" else "down"}"
+        }
+        val c = r.pose.level
+        return "${named(r.pose.a)}, ${named(r.pose.b)}, +${AXES[c]} ${formatFixed(abs(r.upDeg[c]), 0)}° off level"
+    }
+
+    /** What to change to reach the pose's target: the third axis first, then the lower of the two. */
+    public fun poseHint(r: AccelSixFace.PoseReading): String {
+        val p = r.pose
+        return when {
+            abs(r.upDeg[p.level]) > AccelSixFace.POSE_LEVEL_MAX_DEG -> "bring +${AXES[p.level]} level"
+            r.upDeg[p.a] < AccelSixFace.POSE_MIN_UP_DEG -> "raise +${AXES[p.a]}"
+            else -> "raise +${AXES[p.b]}"
+        }
+    }
+
+    /** A captured pose beside its row: "44° and 46° up". */
+    public fun captured(r: AccelSixFace.PoseReading): String =
+        "${formatFixed(r.upDeg[r.pose.a], 0)}° and ${formatFixed(r.upDeg[r.pose.b], 0)}° up"
+
+    /** "All nine windows are solved together, …: X–Y +0.42 %, …", or the six faces' line. */
+    public fun solvedTogether(s: Solution): String {
+        val c = s.cross ?: return SOLVED_TOGETHER
+        val pairs = listOf("X–Y", "X–Z", "Y–Z")
+        return "All nine windows are solved together, the axes' cross-talk included: " +
+            pairs.indices.joinToString(", ") { "${pairs[it]} ${signed(c[it] * 100, 2)} %" } + "."
+    }
+
+    /** With the poses: how far they moved the offset from the six faces' own; null without. */
+    public fun posesMoved(s: Solution): String? {
+        val six = s.sixFaceOffset ?: return null
+        return "The poses moved the offset by " +
+            (0..2).joinToString(", ") { "${AXES[it]} ${mg(s.offset[it] - six[it])}" } +
+            " from the six faces alone."
     }
 
     /** A tapped row's line under the checklist: how to place the board for [face]. */
@@ -199,6 +282,14 @@ public object AccelCalReadout {
         Verdict.Moved -> Line("It moved, or it is not one g — hold it still and measure again", Tone.WARN)
         is Verdict.Tilted -> Line(
             "${v.face.label} is ${formatFixed(v.tiltDeg, 0)}° off vertical — set it squarer and measure again",
+            Tone.WARN,
+        )
+        is Verdict.PoseAccepted -> Line(
+            "${v.reading.pose.label}: ${angles(v.reading)}" + if (v.replaced) " — replaced the earlier one" else "",
+            Tone.OK,
+        )
+        is Verdict.PoseOff -> Line(
+            "${v.reading.pose.label} not kept: ${angles(v.reading)} — ${poseHint(v.reading)} and measure again",
             Tone.WARN,
         )
     }
@@ -384,6 +475,7 @@ public object AccelCalReadout {
     }
 
     private const val AXES = "XYZ"
+    private val PARTS = listOf("Forward end", "Left side", "Component side")
 
     /** iOS's `%+` format: a sign on every value, zero included. */
     private fun signed(v: Double, decimals: Int): String =

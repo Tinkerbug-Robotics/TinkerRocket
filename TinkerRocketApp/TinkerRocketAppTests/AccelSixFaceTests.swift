@@ -262,7 +262,8 @@ final class AccelSixFaceTests: XCTestCase {
 
     func testTheLineUnderTheOffsets() {
         XCTAssertEqual(AccelSixFace.Solution.solvedTogetherText,
-                       "All six faces are solved together, so a face a few degrees off square does not bias the offset.")
+                       "All six faces are solved together. Cross-talk between the axes can still leave about 1 mg "
+                       + "in the offset; the three 45° poses take it out.")
     }
 
     func testTheReadBackToleranceIs1e5() {

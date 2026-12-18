@@ -250,8 +250,23 @@ struct AccelCalibrationView: View {
             .font(.caption).foregroundColor(.secondary)
             liveRow(live)
             ForEach(Face.allCases) { face in faceRow(face, isLive: live.face == face) }
+            // The three 45° poses: optional, after the faces; each row shows
+            // the live angles while the board is on or near its pose.
+            VStack(alignment: .leading, spacing: 4) {
+                Text(AccelSixFace.Pose.sectionTitle).font(.subheadline.weight(.semibold))
+                Text(AccelSixFace.Pose.howText).font(.caption).foregroundColor(.secondary)
+            }
+            ForEach(AccelSixFace.Pose.allCases) { pose in poseRow(pose, live: live) }
+            if live.isExact {
+                Label(AccelSixFace.Pose.autoText, systemImage: "info.circle")
+                    .font(.caption).foregroundColor(.secondary)
+            }
             if let face = flow.placementFace {
                 Label(face.placementText, systemImage: "info.circle")
+                    .font(.callout).foregroundColor(.secondary)
+            }
+            if let pose = flow.placementPose {
+                Label(pose.placementText, systemImage: "info.circle")
                     .font(.callout).foregroundColor(.secondary)
             }
             measureRow(live)
@@ -260,7 +275,7 @@ struct AccelCalibrationView: View {
                 Label(again.text, systemImage: "arrow.triangle.2.circlepath")
                     .font(.callout).foregroundColor(.orange)
             }
-            if !flow.captures.faces.isEmpty {
+            if !flow.captures.faces.isEmpty || !flow.captures.poses.isEmpty {
                 Button("Start Over") { flow.startOver() }
                     .font(.callout)
                     .disabled(flow.isBusy)
@@ -273,8 +288,8 @@ struct AccelCalibrationView: View {
         let icon: String
         let color: Color
         switch live {
-        case .on:      icon = "cube.fill"; color = .accentColor
-        case .askew:   icon = "exclamationmark.triangle.fill"; color = .orange
+        case .on, .onPose: icon = "cube.fill"; color = .accentColor
+        case .askew, .nearPose: icon = "exclamationmark.triangle.fill"; color = .orange
         case .moving:  icon = "hand.raised.fill"; color = .orange
         case .waiting: icon = "hourglass"; color = .secondary
         }
@@ -305,6 +320,45 @@ struct AccelCalibrationView: View {
         }
         .listRowBackground(isLive ? Color.accentColor.opacity(0.12) : nil)
         .accessibilityHint("Shows how to place the board for this face")
+    }
+
+    /// A pose row: the pose, which axes go up, its two angles once captured,
+    /// and -- while the board is on or near it -- the live angles under it,
+    /// green on target and orange short of it with what to change, plus the
+    /// tint and "Now" tag on target. Tapping it shows how to set the board.
+    private func poseRow(_ pose: AccelSixFace.Pose, live: AccelSixFace.LiveFace) -> some View {
+        let capture = flow.captures.poses[pose]
+        var liveLine: (text: String, onTarget: Bool)?
+        switch live {
+        case .onPose(let r) where r.pose == pose: liveLine = (r.anglesText, true)
+        case .nearPose(let r) where r.pose == pose: liveLine = ("\(r.anglesText) — \(r.hintText)", false)
+        default: liveLine = nil
+        }
+        let isOn = liveLine?.onTarget == true
+        return Button(action: { flow.showPlacement(pose) }) {
+            HStack(spacing: 12) {
+                Image(systemName: capture == nil ? "circle" : "checkmark.circle.fill")
+                    .foregroundColor(capture == nil ? .secondary : .green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pose.name).foregroundColor(.primary)
+                    Text(pose.howTo).font(.caption).foregroundColor(.secondary)
+                    if let l = liveLine {
+                        Text(l.text)
+                            .font(.caption).monospacedDigit()
+                            .foregroundColor(l.onTarget ? .green : .orange)
+                    }
+                }
+                Spacer()
+                if let c = capture {
+                    Text(AccelSixFace.readPose(c.mean).capturedText)
+                        .font(.caption).monospacedDigit().foregroundColor(.secondary)
+                }
+                if isOn { nowTag }
+            }
+            .contentShape(Rectangle())
+        }
+        .listRowBackground(isOn ? Color.accentColor.opacity(0.12) : nil)
+        .accessibilityHint("Shows how to place the board for this pose")
     }
 
     /// Whether the GNSS board holds this face, and its pairs.
@@ -347,7 +401,8 @@ struct AccelCalibrationView: View {
             // says, since the measurement judges the face itself.
             // Dark blue and filled: the button to press at each face.
             Button(action: measure) {
-                Label(AccelSixFace.measureLabel(live: live, allCaptured: flow.captures.isComplete),
+                Label(AccelSixFace.measureLabel(live: live, allCaptured: flow.captures.isComplete,
+                                               posesComplete: flow.captures.posesComplete),
                       systemImage: "scope")
                     .frame(maxWidth: .infinity)
             }
@@ -382,8 +437,11 @@ struct AccelCalibrationView: View {
                     }
                 }
             }
-            Text(AccelSixFace.Solution.solvedTogetherText)
+            Text(s.solvedText)
                 .font(.caption).foregroundColor(.secondary)
+            if let moved = s.posesMovedText {
+                Text(moved).font(.caption).monospacedDigit().foregroundColor(.secondary)
+            }
             if let text = s.cannotSaveText {
                 Label(text, systemImage: "xmark.octagon.fill").foregroundColor(.red)
             }
