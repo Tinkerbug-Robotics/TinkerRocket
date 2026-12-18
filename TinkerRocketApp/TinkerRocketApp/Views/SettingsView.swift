@@ -1363,8 +1363,9 @@ private struct SettingsContent: View {
                 // 5, command 75). Its window measures the gyro's offset and, in
                 // the same samples, the high-g's offset against the low-g.
                 // Named for the gyro, the part only it calibrates. A screen of
-                // its own because the rocket reports progress once a second,
-                // and the GNSS pad survey's state with it.
+                // its own because the rocket reports progress once a second.
+                // The GNSS pad survey in the same frame is on the GNSS page,
+                // from the dashboard's GNSS bar.
                 NavigationLink {
                     PadCalibrationView(device: device)
                         .onDisappear { device.requestCalibrationStatus() }

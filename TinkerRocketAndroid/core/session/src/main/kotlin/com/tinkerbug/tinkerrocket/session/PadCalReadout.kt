@@ -9,8 +9,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * What the gyro calibration screen says (the firmware's pad calibration,
- * #1600 phase 5): the flight computer's 0xD0 status, as text.  Kept out of
+ * What the gyro calibration screen and the GNSS page's Pad Survey say (the
+ * firmware's pad calibration, #1600 phase 5): the flight computer's 0xD0
+ * status, as text.  Kept out of
  * the composable so the wording can be tested.
  */
 public object PadCalReadout {
@@ -33,7 +34,7 @@ public object PadCalReadout {
     public const val WINDOW_FOOTER: String =
         "The same 10 s also measures the high-g accelerometer's offset against the main one."
 
-    /** Under the GNSS block: the survey restarts with each gyro calibration. */
+    /** Under the GNSS page's Pad Survey: a rolling window nothing restarts. */
     public const val SURVEY_FOOTER: String =
         "Averages the rocket's position over the last 2 minutes, leaving out the last 10 s so the launch stays out, and holds it at launch."
 
