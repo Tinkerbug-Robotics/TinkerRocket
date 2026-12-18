@@ -30,10 +30,13 @@ public:
     // gyro's own pitch (InertialVertical), and the filter casts no vote.
     // Pitch votes only while the rocket is solidly in the atmosphere, where
     // the air keeps its nose on its path (pitch_may_vote: below the
-    // barometer's range).  When fewer than two sensors are left, the one that
-    // is may call apogee alone once it reads a clear descent
-    // (SINGLE_SENSOR_DESCENT_MPS).  in_use false (the default) keeps the vote
-    // by filter, for every caller that predates it.
+    // barometer's range).  The accelerometer and the gyro share one
+    // attitude, so together they are ONE voter, the IMU, passing when either
+    // does (2026-12-18, Monarch): they never make a quorum by themselves.
+    // When fewer than two sensors are left, the one that is may call apogee
+    // alone once it reads a clear descent (SINGLE_SENSOR_DESCENT_MPS).
+    // in_use false (the default) keeps the vote by filter, for every caller
+    // that predates it.
     struct InertialVote
     {
         bool  in_use = false;

@@ -500,7 +500,7 @@ def test_the_fc_logs_the_ascent_record_and_the_oc_writes_it():
     assert "pyroAnyAscentEnabled()" not in settings
     assert FC.count("sendPyroAscentSettings();") == 2   # beside both flight-settings sends
     # The drag the forecast holds is fed from the same IMU sample as the IMU's own vertical.
-    feed = FC[FC.index("inertial_vert.update(ism6_latest_si.time_us, f_b, w_b, ism6_gyro_rail_pending);"):][:300]
+    feed = FC[FC.index("inertial_vert.update(ism6_latest_si.time_us, f_b, w_b, ism6_gyro_rail_pending,"):][:360]
     assert "pyro_ascent_drag.update(ism6_latest_si.time_us, f_b[0]);" in feed
     known = braced(OC, OC.index("static bool isKnownMessageType(uint8_t type)"))
     assert "case PYRO_ASCENT_TRACE_MSG:" in known and "case PYRO_ASCENT_SETTINGS_MSG:" in known

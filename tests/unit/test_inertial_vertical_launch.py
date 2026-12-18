@@ -69,3 +69,19 @@ def test_the_vote_by_sensor_is_set_for_every_board():
     i = line_of(lines, r"static constexpr bool\s+APOGEE_VOTE_BY_SENSOR\s*=\s*true;")
     assert not [c for c in conditions_at(lines, i) if "TR_BOARD" in c or "TR_RAW_NAV" in c], (
         "APOGEE_VOTE_BY_SENSOR is set per board: check every board still launches InertialVertical")
+
+
+def test_the_imu_estimate_holds_through_a_shock_as_the_filter_does():
+    """2026-12-18 (Monarch, BARC 2026-12-13): a vibration burst rails only some of its samples, and held over only
+    those, the IMU's attitude took the rest; its velocity and pitch voters then called apogee 1.65 s early together.
+    InertialVertical now holds as the filter's shock gate (#1190): tripped by either rail, for the filter's settle
+    window after the last. Both flags must reach it, and its window must be the filter's, on every image."""
+    src = read(MAIN_CPP)
+    lines = src.splitlines()
+    assert re.search(r"inertial_vert\.update\([^;]*ism6_gyro_rail_pending,\s*ism6_accel_rail_pending\)", src), (
+        "inertial_vert.update() must get the gyro and the high-g accelerometer rail flags")
+    assert re.search(r"inertial_vert\.setShockSettle\(config::EKF_SHOCK_SETTLE_MS \* 1000u\)", src), (
+        "InertialVertical's hold must be the filter's settle window (config::EKF_SHOCK_SETTLE_MS)")
+    launch = conditions_at(lines, line_of(lines, r"^\s*inertial_vert\.launch\("))
+    at = conditions_at(lines, line_of(lines, r"inertial_vert\.setShockSettle\("))
+    assert not [c for c in at if c not in launch], "inertial_vert.setShockSettle() is under %s" % at
