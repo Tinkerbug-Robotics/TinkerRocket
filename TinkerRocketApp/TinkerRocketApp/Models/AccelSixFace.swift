@@ -1902,7 +1902,7 @@ nonisolated extension AccelSixFace.LiveFace {
         }
     }
 
-    /// The live line at the top of the checklist. The tilt is in whole
+    /// The live line under the six face rows. The tilt is in whole
     /// degrees, and left out when the mounting cannot tell it.
     var text: String {
         switch self {

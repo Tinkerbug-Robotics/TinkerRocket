@@ -506,7 +506,6 @@ fun AccelCalScreen(
         Section(AccelCalReadout.FACES_TITLE) {
             Caption(AccelCalReadout.FACES_HOW)
             Caption(AccelCalReadout.FACES_NO_PICK)
-            ReadoutText(live.line)
             // boardRev: the board's flow changed (its status, its restart)
             val boardFaces = boardRev.let { board.status?.takeIf { s -> s.boardPresent } }
                 ?.let { s -> if (board.started) BoardAlign.pairsByFace(s) else emptyMap() }
@@ -519,6 +518,9 @@ fun AccelCalScreen(
                     },
                 )
             }
+            // The live line under the last face row (iOS: liveRow), just
+            // above the Measure button it leads to.
+            ReadoutText(live.line)
             placementFace?.let {
                 Text(AccelCalReadout.placement(it), style = MaterialTheme.typography.bodyMedium)
             }
