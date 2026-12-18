@@ -3,8 +3,10 @@
 //  TinkerRocketApp
 //
 //  The GNSS page, opened by tapping the GNSS bar on the dashboard's Signal
-//  card on a direct link. Its two sections:
+//  card on a direct link. Its sections:
 //    - Receiver: from telemetry (GnssReadout);
+//    - Satellites: each one's C/N0 now and over the last minute, from the
+//      0xD3 records (GnssSignalHistory, GnssSignalBars), once one has come;
 //    - Pad Survey: the 0xD0 frame's GNSS block, shown only on a board that
 //      runs the raw-GNSS filter.
 //
@@ -36,6 +38,7 @@ struct GnssStatusView: View {
                     Text(GnssReadout.noSurveyText)
                 }
             }
+            satellitesSection
             if let s = device.padCalStatus, s.runsRawGnss {
                 padSurveySection(s)
             }
@@ -47,6 +50,36 @@ struct GnssStatusView: View {
             // Connecting already did and the last disconnect re-arms
             // auto-lock; this restates it and leaves the release to them.
             if device.isConnected { UIApplication.shared.isIdleTimerDisabled = true }
+        }
+    }
+
+    /// Live: a second's tick inside the section, so a record that stops
+    /// coming shows as stale.
+    private var satellitesSection: some View {
+        let h = device.gnssSignals
+        return Section {
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let now = ctx.date.timeIntervalSince1970
+                VStack(alignment: .leading, spacing: 6) {
+                    if h.hasReport && !h.rows.isEmpty {
+                        GnssSignalBars(history: h, now: now)
+                            .opacity(h.isLive(now: now) ? 1 : 0.4)
+                    } else {
+                        Text(GnssReadout.satellitesWaitingText(hasReport: h.hasReport))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    if let stale = GnssReadout.satellitesStaleText(h, now: now) {
+                        Text(stale)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text(GnssReadout.satellitesHeader(h))
+        } footer: {
+            Text(GnssReadout.satellitesFooter)
         }
     }
 

@@ -45,4 +45,27 @@ public object GnssReadout {
      * raw-GNSS filter, so the page has no pad survey to show.
      */
     public const val NO_SURVEY_TEXT: String = "This rocket's receiver runs no pad survey."
+
+    // ── Satellites (the 0xD3 records) ───────────────────────────────────
+
+    /**
+     * The Satellites card's title: "Satellites", and with a record the ones
+     * with a signal: "Satellites · 18 with a signal".
+     */
+    public fun satellitesHeader(h: GnssSignalHistory): String =
+        if (h.hasReport) "Satellites · ${h.trackedNow} with a signal" else "Satellites"
+
+    /** In the card before there are bars to draw. */
+    public fun satellitesWaitingText(hasReport: Boolean): String =
+        if (hasReport) "No satellite has a signal." else "No satellite report from the rocket yet."
+
+    /** Under the bars once the records stop: they are greyed, and this says since when. */
+    public fun satellitesStaleText(h: GnssSignalHistory, now: Double): String? {
+        val at = h.latestAt ?: return null
+        if (h.isLive(now)) return null
+        return "Last report ${Math.round(now - at)} s ago."
+    }
+
+    public const val SATELLITES_FOOTER: String =
+        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. The rocket sends these on the ground."
 }

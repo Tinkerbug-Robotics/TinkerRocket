@@ -175,6 +175,10 @@
  "size": 112,
  "notes": "SdrAlignStatusData behind 0xD2; frame = 112 B"},
  {
+ "file": "fileops/gnsssat_0xD3_34.bin",
+ "size": 35,
+ "notes": "GNSSSatData behind 0xD3 (the GNSS page's satellites), 4 entries; frame = 1 + 10 + 6 * 4 = 35 B"},
+ {
  "file": "commands/cmd05_simconfig_16.bin",
  "size": 17,
  "notes": "sim config; mass is GRAMS on the wire (OC /1000 -> SimConfigData.mass_kg)"},

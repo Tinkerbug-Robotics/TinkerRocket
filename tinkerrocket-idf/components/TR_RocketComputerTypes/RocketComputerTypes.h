@@ -1613,6 +1613,53 @@ static inline void gnssSatSelect(const GNSSSatBlock* all, uint8_t n, GNSSSatData
     out.num_blocks = kept;
 }
 
+// Elevation and azimuth a record cannot give: a raw receiver's satellite
+// before its ephemeris, or before a receiver position to see it from
+// (gnss_sat_from_raw.h). Outside every real value (-90..90, 0..179).
+static constexpr int8_t  GNSS_SAT_ELEV_UNKNOWN = -128;
+static constexpr uint8_t GNSS_SAT_AZIM_UNKNOWN = 0xFF;
+
+// --- The per-satellite record, to the app ---
+// The out computer forwards GNSS_SAT_MSG to the app on file-ops behind 0xD3,
+// at most once a second: the record's header, then only its entries with a
+// signal, as many as the link's packet holds (gnssSatForApp). The app's GNSS
+// page draws each satellite's C/N0 from it. An app that predates 0xD3 drops
+// it, as it drops any file-ops marker it does not know.
+//
+// Who fills the record: the u-blox driver at every epoch (NAV-SAT) and the
+// LC86G from GSV, both logged in flight too; the PX1105R, the mosaic-G5 and
+// the gnss-sdr-dev board from their raw epochs, once a second and never in
+// flight (gnss_sat_from_raw.h), so the guided-coast I2S budget never sees it.
+static constexpr uint8_t  GNSS_SAT_APP_MARKER    = 0xD3;
+static constexpr uint32_t GNSS_SAT_APP_PERIOD_MS = 1000;
+
+/// A GNSS_SAT_MSG payload as the app gets it, into `out` (at most `cap`
+/// bytes): the header, then the entries with a signal (cno > 0) in the
+/// record's order, as many as fit. num_blocks becomes the entries kept;
+/// num_svs stays the receiver's. 0 when the payload is not a whole record or
+/// `cap` cannot hold the header. Pure, host-tested.
+static inline size_t gnssSatForApp(const uint8_t* payload, size_t len, uint8_t* out, size_t cap)
+{
+    if (payload == nullptr || out == nullptr) return 0;
+    if (len < GNSS_SAT_HEADER_BYTES || cap < GNSS_SAT_HEADER_BYTES) return 0;
+    const uint8_t blocks = payload[offsetof(GNSSSatData, num_blocks)];
+    if (blocks > GNSS_SAT_MAX_BLOCKS || len < gnssSatWireSize(blocks)) return 0;
+    for (size_t i = 0; i < GNSS_SAT_HEADER_BYTES; i++) out[i] = payload[i];
+    size_t at = GNSS_SAT_HEADER_BYTES;
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < blocks; i++)
+    {
+        const uint8_t* b = payload + GNSS_SAT_HEADER_BYTES + (size_t)i * sizeof(GNSSSatBlock);
+        if (b[offsetof(GNSSSatBlock, cno_dbhz)] == 0) continue;
+        if (at + sizeof(GNSSSatBlock) > cap) break;
+        for (size_t k = 0; k < sizeof(GNSSSatBlock); k++) out[at + k] = b[k];
+        at += sizeof(GNSSSatBlock);
+        kept++;
+    }
+    out[offsetof(GNSSSatData, num_blocks)] = kept;
+    return at;
+}
+
 // --- What the receiver tracks, in one word ---
 // The fix summary's num_sats is the satellites IN THE FIX: 0 until the first
 // fix, so a receiver tracking seven satellites, the strongest at 42 dB-Hz, and
