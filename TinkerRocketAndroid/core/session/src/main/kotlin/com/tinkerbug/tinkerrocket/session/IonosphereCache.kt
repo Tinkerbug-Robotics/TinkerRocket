@@ -86,9 +86,11 @@ public class IonosphereCache(private val file: File) {
  * fetched while the held set is today's.
  *
  * Nothing ever waits on the network: refreshes run in the background, at
- * app start and at each rocket connection, and a set that lands goes out
- * with the rocket's next status frame.  Without one the rocket uses its pad
- * survey; it judges a set's age by its own receiver.
+ * app start, at each rocket connection and when the phone comes back online,
+ * and a set that lands goes out with the rocket's next status frame.  Without
+ * one the rocket uses its pad survey; it judges a set's age by its own
+ * receiver.  The GNSS page shows the phone's set and, when it is not today's
+ * and the phone is online, a Download button ([download]).
  */
 public class IonosphereSource(
     /** Where refreshes run: they outlive whoever asked for them. */
@@ -109,6 +111,19 @@ public class IonosphereSource(
 
     private var refresh: Deferred<IonosphereCache.Entry?>? = null
 
+    private val _refreshing = MutableStateFlow(false)
+
+    /** A refresh is in flight. */
+    public val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    private val _lastDownload = MutableStateFlow<IonosphereDownload?>(null)
+
+    /** How the last [download] went; null until one has run. */
+    public val lastDownload: StateFlow<IonosphereDownload?> = _lastDownload.asStateFlow()
+
+    /** The GPS day of today's file, by the phone's clock (UTC). */
+    public fun todayGpsDay(): Int = Klobuchar.gpsDay(todayUtc())
+
     /** The UTC date by the phone's clock: whose file a refresh wants. */
     public fun todayUtc(): LocalDate =
         Instant.ofEpochMilli(clock()).atOffset(ZoneOffset.UTC).toLocalDate()
@@ -127,16 +142,38 @@ public class IonosphereSource(
     @Synchronized
     public fun refreshIfStale(): Deferred<IonosphereCache.Entry?>? {
         if (isCurrent()) return null
-        refresh?.takeIf { it.isActive }?.let { return it }
+        return running() ?: start(recordOutcome = false)
+    }
+
+    /**
+     * The GNSS page's Download button: fetch now, and say how it went in
+     * [lastDownload].  The running refresh, if there is one (its outcome is
+     * not recorded: the page shows it as in progress).
+     */
+    @Synchronized
+    public fun download(): Deferred<IonosphereCache.Entry?> =
+        running() ?: start(recordOutcome = true)
+
+    private fun running(): Deferred<IonosphereCache.Entry?>? = refresh?.takeIf { it.isActive }
+
+    private fun start(recordOutcome: Boolean): Deferred<IonosphereCache.Entry?> {
+        _refreshing.value = true
         return scope.async {
             // A refresh that throws must not take a rocket link with it.
-            try {
+            val got = try {
                 fetchLatest()
             } catch (e: CancellationException) {
+                _refreshing.value = false
                 throw e
             } catch (_: Exception) {
                 null
             }
+            if (recordOutcome) {
+                _lastDownload.value = got?.let { IonosphereDownload.Got(it.klobuchar.gpsDay) }
+                    ?: IonosphereDownload.Failed
+            }
+            _refreshing.value = false
+            got
         }.also { refresh = it }
     }
 
@@ -147,6 +184,10 @@ public class IonosphereSource(
             val gz = fetch(Klobuchar.noaaUrl(date)) ?: continue
             val text = gunzip(gz, MAX_TEXT_BYTES)?.decodeToString() ?: continue
             val k = Klobuchar.fromRinexHeader(text, Klobuchar.gpsDay(date)) ?: continue
+            // Never backwards: a refresh that reached only yesterday's file
+            // must not replace today's set.
+            val held = _held.value
+            if (held != null && held.klobuchar.gpsDay > k.gpsDay) return IonosphereCache.Entry(k, clock())
             val entry = IonosphereCache.Entry(k, clock())
             cache.store(entry)
             _held.value = entry
@@ -183,6 +224,15 @@ public class IonosphereSource(
             return out.toByteArray()
         }
     }
+}
+
+/** How the GNSS page's last Download went (iOS `IonosphereDownload`). */
+public sealed interface IonosphereDownload {
+    /** A set came: the day of its file (today's, or yesterday's before today's is posted). */
+    public data class Got(val gpsDay: Int) : IonosphereDownload
+
+    /** Neither file read. */
+    public data object Failed : IonosphereDownload
 }
 
 /**

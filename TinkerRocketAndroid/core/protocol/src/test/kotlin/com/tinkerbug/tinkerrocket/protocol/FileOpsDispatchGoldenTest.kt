@@ -184,7 +184,29 @@ class FileOpsDispatchGoldenTest {
                     assertNull(r.sats[3].elevationDeg, rel)
                     assertNull(r.sats[3].azimuthDeg, rel)
                     assertEquals("R05", r.sats[3].label, rel)
+                    assertFalse(assertIs<FileOpsMessage.GnssSats>(msg, rel).l5, rel)
                     // a cut record is dropped
+                    assertNull(FileOpsDispatch.parse(WireFixtures.bytes(rel).dropLast(1).toByteArray()), rel)
+                }
+                f.name.startsWith("gnsssatl5_") -> {
+                    // A raw receiver's L5 band: the same record, marked l5.
+                    val m = assertIs<FileOpsMessage.GnssSats>(msg, rel)
+                    assertTrue(m.l5, rel)
+                    val r = m.report
+                    fun i(key: String): Int = side[key]!!.jsonPrimitive.int
+                    fun l(key: String): Long = side[key]!!.jsonPrimitive.long
+                    assertEquals(1 + GnssSatReport.HEADER_SIZE + r.sats.size * GnssSatReport.ENTRY_SIZE,
+                        WireFixtures.bytes(rel).size, rel)
+                    assertEquals(l("time_us"), r.timeUs, rel)
+                    assertEquals(l("itow_ms"), r.itowMs, rel)
+                    assertEquals(i("num_svs"), r.numSvs, rel)
+                    assertEquals(i("num_blocks"), r.sats.size, rel)
+                    assertEquals(i("sat0_gnss_id"), r.sats[0].gnssId, rel)
+                    assertEquals(i("sat0_sv_id"), r.sats[0].svId, rel)
+                    assertEquals(i("sat0_cno"), r.sats[0].cnoDbHz, rel)
+                    assertEquals(i("sat1_gnss_id"), r.sats[1].gnssId, rel)
+                    assertEquals(i("sat1_cno"), r.sats[1].cnoDbHz, rel)
+                    assertEquals("E07", r.sats[1].label, rel)
                     assertNull(FileOpsDispatch.parse(WireFixtures.bytes(rel).dropLast(1).toByteArray()), rel)
                 }
                 else -> throw AssertionError("unmapped fixture $rel — extend this walk")

@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.GnssConstellation
 import com.tinkerbug.tinkerrocket.protocol.GnssSatReport
+import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -49,15 +50,44 @@ class GnssSignalHistoryTest {
         assertEquals(listOf(30, 0), g03.trace.map { it.cno })
         assertEquals("G03", h.rows.last().label)   // sorted below the tracked
         assertEquals(1, h.trackedNow)
-        // still on the page 59 s on; gone once its 30 leaves the window
+        // still on the page at the ranking 60 s on (its 30 is in the window);
+        // its row holds once the 30 leaves, until the next ranking drops it
         h = h.add(report(Triple(0, 12, 45)), 160.0)
         assertNotNull(h.rows.firstOrNull { it.label == "G03" })
         h = h.add(report(Triple(0, 12, 45)), 160.5)
+        assertEquals(listOf("G12", "G03"), h.rows.map { it.label })
+        assertEquals(listOf(0, 0, 0), h.rows.last().trace.map { it.cno })
+        h = h.add(report(Triple(0, 12, 45)), 220.0)
         assertNull(h.rows.firstOrNull { it.label == "G03" })
         // the window holds a minute of G12
         val g12 = assertNotNull(h.rows.firstOrNull { it.label == "G12" })
-        assertEquals(101.0, g12.trace.first().t)
+        assertEquals(160.0, g12.trace.first().t)
         assertEquals(3, g12.trace.size)
+    }
+
+    @Test
+    fun theOrderHoldsForAMinuteThenRanksByTheMinute() {
+        var h = GnssSignalHistory().add(report(Triple(0, 12, 44), Triple(0, 3, 40), Triple(2, 7, 35)), 100.0)
+        assertEquals(listOf("G12", "G03", "E07"), h.rows.map { it.label })
+        // E07 overtakes both and a new G05 comes: the order holds, G05 below
+        val later = report(Triple(0, 12, 41), Triple(0, 3, 40), Triple(2, 7, 47), Triple(0, 5, 46))
+        h = h.add(later, 101.0)
+        assertEquals(listOf("G12", "G03", "E07", "G05"), h.rows.map { it.label })
+        assertEquals(listOf(41, 40, 47, 46), h.rows.map { it.cno })   // the bars are live
+        for (t in 102 until 160) h = h.add(later, t.toDouble())
+        assertEquals(listOf("G12", "G03", "E07", "G05"), h.rows.map { it.label })
+        // a minute after the last ranking: strongest over the minute first
+        h = h.add(later, 160.0)
+        assertEquals(listOf("E07", "G05", "G12", "G03"), h.rows.map { it.label })
+    }
+
+    @Test
+    fun theRankingGoesByTheMinuteNotTheLatestRecord() {
+        var h = GnssSignalHistory()
+        for (t in 100 until 160) h = h.add(report(Triple(0, 12, 45), Triple(0, 3, 30)), t.toDouble())
+        // one record with the order reversed: the minute still puts G12 first
+        h = h.add(report(Triple(0, 12, 20), Triple(0, 3, 40)), 160.0)
+        assertEquals(listOf("G12", "G03"), h.rows.map { it.label })
     }
 
     @Test
@@ -67,6 +97,36 @@ class GnssSignalHistoryTest {
         h = h.add(report(Triple(0, 1, 40)), 100.0)
         assertTrue(h.isLive(105.0))
         assertFalse(h.isLive(105.1))
+    }
+
+    @Test
+    fun thePhonesIonosphereWords() {
+        val today = Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17082)
+        val yesterday = Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17081)
+        val d = PadCalReadout.date(17082)
+        val y = PadCalReadout.date(17081)
+        assertEquals("On this phone", GnssReadout.PHONE_IONOSPHERE_LABEL)
+        assertEquals("none", GnssReadout.phoneIonosphereText(null))
+        assertEquals("broadcast set of $d", GnssReadout.phoneIonosphereText(today))
+        // the button shows for none or an older set, never for today's
+        assertTrue(GnssReadout.ionosphereIsStale(null, 17082))
+        assertTrue(GnssReadout.ionosphereIsStale(yesterday, 17082))
+        assertFalse(GnssReadout.ionosphereIsStale(today, 17082))
+        assertEquals("Download Ionosphere", GnssReadout.IONOSPHERE_DOWNLOAD_TITLE)
+        assertEquals("No internet: connect to download today's set.", GnssReadout.IONOSPHERE_OFFLINE_TEXT)
+        assertNull(GnssReadout.ionosphereDownloadText(null, 17082))
+        assertEquals(
+            "Downloaded the set of $d. A connected rocket gets it on its own.",
+            GnssReadout.ionosphereDownloadText(IonosphereDownload.Got(17082), 17082),
+        )
+        assertEquals(
+            "Today's file is not posted yet; this phone has the set of $y.",
+            GnssReadout.ionosphereDownloadText(IonosphereDownload.Got(17081), 17082),
+        )
+        assertEquals(
+            "The download failed; the phone keeps the set it has.",
+            GnssReadout.ionosphereDownloadText(IonosphereDownload.Failed, 17082),
+        )
     }
 
     @Test
@@ -80,5 +140,19 @@ class GnssSignalHistoryTest {
         assertNull(GnssReadout.satellitesStaleText(h, 103.0))
         assertEquals("Last report 12 s ago.", GnssReadout.satellitesStaleText(h, 112.4))
         assertEquals("No satellite has a signal.", GnssReadout.satellitesWaitingText(true))
+    }
+
+    @Test
+    fun theBandsSplitOnceTheL5BandComes() {
+        var l5 = GnssSignalHistory()
+        assertFalse(GnssReadout.showsBands(l5))
+        assertEquals("L5 band", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
+        l5 = l5.add(report(Triple(0, 12, 40), Triple(2, 7, 37), Triple(3, 30, 0)), 100.0)
+        assertTrue(GnssReadout.showsBands(l5))
+        assertEquals("L5 band · 2 with a signal", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
+        val l1 = GnssSignalHistory().add(report(Triple(0, 12, 44)), 100.0)
+        assertEquals("L1 band · 1 with a signal", GnssReadout.satellitesHeader(l1, GnssReadout.L1_BAND_TITLE))
+        assertTrue(GnssReadout.BANDS_FOOTER.startsWith(GnssReadout.SATELLITES_FOOTER))
+        assertTrue(GnssReadout.BANDS_FOOTER.endsWith("The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."))
     }
 }

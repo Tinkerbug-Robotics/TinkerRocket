@@ -411,12 +411,13 @@ public:
 
     // Send the flight computer's per-satellite record (GNSS_SAT_MSG) for the
     // app's GNSS page, on the file-ops characteristic.  Format:
-    //   [0][0xD3 marker] [1..][GNSSSatData header, then its entries with a
+    //   [0][marker] [1..][GNSSSatData header, then its entries with a
     //   signal, as many as one notification holds]
-    // The out computer trims the record to getMaxChunkDataSize() - 1 first
-    // (RocketComputerTypes.h gnssSatForApp).  The next discriminator after
-    // 0xD2.  False when no app is connected or the notify failed.
-    bool sendGnssSatReport(const uint8_t* record_bytes, size_t len);
+    // The marker is 0xD3, the next discriminator after 0xD2, or 0xD4 for a
+    // raw receiver's L5-band record (GNSS_SAT_L5_MSG).  The out computer
+    // trims the record to getMaxChunkDataSize() - 1 first (RocketComputerTypes.h
+    // gnssSatForApp).  False when no app is connected or the notify failed.
+    bool sendGnssSatReport(const uint8_t* record_bytes, size_t len, uint8_t marker = 0xD3);
 
     // Send a flash-space stats frame for the storage bar on the file-ops
     // characteristic.  Format: [0]=marker (0xCC rocket / 0xCD base station)

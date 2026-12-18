@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
 
@@ -50,10 +51,19 @@ public object GnssReadout {
 
     /**
      * The Satellites card's title: "Satellites", and with a record the ones
-     * with a signal: "Satellites · 18 with a signal".
+     * with a signal: "Satellites · 18 with a signal".  A raw receiver that
+     * sends its L5 band gets one card a band, titled by [L1_BAND_TITLE] and
+     * [L5_BAND_TITLE] instead.
      */
-    public fun satellitesHeader(h: GnssSignalHistory): String =
-        if (h.hasReport) "Satellites · ${h.trackedNow} with a signal" else "Satellites"
+    public fun satellitesHeader(h: GnssSignalHistory, title: String = SATELLITES_TITLE): String =
+        if (h.hasReport) "$title · ${h.trackedNow} with a signal" else title
+
+    public const val SATELLITES_TITLE: String = "Satellites"
+    public const val L1_BAND_TITLE: String = "L1 band"
+    public const val L5_BAND_TITLE: String = "L5 band"
+
+    /** Split into the two bands once the rocket sends its L5 band's records. */
+    public fun showsBands(l5: GnssSignalHistory): Boolean = l5.hasReport
 
     /** In the card before there are bars to draw. */
     public fun satellitesWaitingText(hasReport: Boolean): String =
@@ -67,5 +77,38 @@ public object GnssReadout {
     }
 
     public const val SATELLITES_FOOTER: String =
-        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. The rocket sends these on the ground."
+        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. " +
+            "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
+
+    /** Under the L5 band's bars, when the page shows the two. */
+    public const val BANDS_FOOTER: String = SATELLITES_FOOTER +
+        " The L1 band: GPS, QZSS and GLONASS L1, Galileo E1, BeiDou B1. " +
+        "The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."
+
+    // ── The phone's ionosphere ([IonosphereSource]), under the rocket's ──────
+
+    public const val PHONE_IONOSPHERE_LABEL: String = "On this phone"
+
+    /** The phone's broadcast set: what it sends each rocket it connects to. */
+    public fun phoneIonosphereText(held: Klobuchar?): String =
+        if (held == null) "none" else "broadcast set of ${PadCalReadout.date(held.gpsDay)}"
+
+    /** The Download button shows when the phone's set is not today's. */
+    public fun ionosphereIsStale(held: Klobuchar?, todayGpsDay: Int): Boolean = (held?.gpsDay ?: 0) < todayGpsDay
+
+    public const val IONOSPHERE_DOWNLOAD_TITLE: String = "Download Ionosphere"
+    public const val IONOSPHERE_DOWNLOADING_TEXT: String = "Downloading the ionosphere…"
+    public const val IONOSPHERE_OFFLINE_TEXT: String = "No internet: connect to download today's set."
+
+    /** The last Download's result, null before one. */
+    public fun ionosphereDownloadText(outcome: IonosphereDownload?, todayGpsDay: Int): String? = when (outcome) {
+        null -> null
+        is IonosphereDownload.Got ->
+            if (outcome.gpsDay >= todayGpsDay) {
+                "Downloaded the set of ${PadCalReadout.date(outcome.gpsDay)}. A connected rocket gets it on its own."
+            } else {
+                "Today's file is not posted yet; this phone has the set of ${PadCalReadout.date(outcome.gpsDay)}."
+            }
+        IonosphereDownload.Failed -> "The download failed; the phone keeps the set it has."
+    }
 }

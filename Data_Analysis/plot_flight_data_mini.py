@@ -206,6 +206,8 @@ MSG_OC_IDENTITY       = 0x87  # OC-self-emitted identity of the computer that wr
 MSG_SUPPLY_STATUS     = 0x70  # OC-self-emitted supply lines + hold-up cap, 1 Hz and on a change (#1409)
 MSG_PYRO_ASCENT_TRACE    = 0x71  # PyroAscentTraceData: the ascent channels' record, 10 Hz launch to apogee + each phase change
 MSG_PYRO_ASCENT_SETTINGS = 0x72  # PyroAscentSettingsData: what the ascent channels fly with, at launch
+MSG_GNSS_SAT_L5       = 0x74  # GNSSSatData again: a raw receiver's L5 band (its 0x90 holds the L1 band's),
+                              # 1 Hz on the ground only; variable length 10 + 6*n
 MSG_GUIDANCE_TELEM    = 0xCA  # GuidanceTelemData, ~10 Hz during guided coast
 MSG_FLIGHT_SETTINGS   = 0xE1  # FlightSettingsData, once at PRELAUNCH->INFLIGHT
 
@@ -230,6 +232,7 @@ MSG_NAMES = {
     MSG_OUT_STATUS_QUERY: "OUT_STATUS_QUERY",
     MSG_GNSS:             "GNSS",
     MSG_GNSS_SAT:         "GNSS_SAT",
+    MSG_GNSS_SAT_L5:      "GNSS_SAT_L5",
     MSG_GNSS_RTCM:        "GNSS_RTCM",
     MSG_RAW_GNSS_EKF:     "RawGnssEkf",
     MSG_PAD_CAL_STATUS:   "PadCalStatus",
@@ -267,6 +270,7 @@ MSG_EXPECTED_LEN = {
     MSG_OUT_STATUS_QUERY:  (16, 26, 28, 41, 42),  # OutStatusQueryData v2 / v3 (+b2r) / v4 (+iis2mdc rot) / v5 (+guid target echo, #435) / v6 (+mag_type)
     MSG_GNSS:              42,
     MSG_GNSS_SAT:          None,  # 10 + 6*n (n <= 32); the shape is checked where it is decoded
+    MSG_GNSS_SAT_L5:       None,  # the same
     MSG_GNSS_RTCM:         None,  # 5 + 1..219; checked in decode_gnss_rtcm
     MSG_RAW_GNSS_EKF:      90,    # sizeof(RawGnssEkfData)
     MSG_PAD_CAL_STATUS:    40,    # sizeof(PadCalStatusData)
@@ -1880,6 +1884,7 @@ def parse_binary_file(filepath):
     records = {
         "GNSS":           [],
         "GNSS_SAT":       [],
+        "GNSS_SAT_L5":    [],   # 0x74 a raw receiver's L5 band, 1 Hz on the ground (GNSS_SAT then holds its L1 band)
         "GNSS_RTCM":      [],   # 0x95 the receiver's raw frame parts (RTCM3 or SBF); join_gnss_rtcm() reassembles
         "RawGnssEkf":     [],   # 0x96 the raw-GNSS shadow filter, 10 Hz (#1600)
         "PadCalStatus":   [],   # 0x99 the pad calibration's progress, 1 Hz on the ground (#1600 phase 5)
@@ -2088,10 +2093,10 @@ def parse_binary_file(filepath):
                     "v_acc_m":   fields[18],
                 })
 
-            elif msg_type == MSG_GNSS_SAT:
+            elif msg_type == MSG_GNSS_SAT or msg_type == MSG_GNSS_SAT_L5:
                 rec = decode_gnss_sat(payload)
                 if rec is not None:
-                    records["GNSS_SAT"].append(rec)
+                    records["GNSS_SAT_L5" if msg_type == MSG_GNSS_SAT_L5 else "GNSS_SAT"].append(rec)
 
             elif msg_type == MSG_GNSS_RTCM:
                 rec = decode_gnss_rtcm(payload)

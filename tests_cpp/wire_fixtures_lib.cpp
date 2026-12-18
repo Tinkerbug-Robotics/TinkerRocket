@@ -942,6 +942,28 @@ void buildFileops(Builder& b) {
               .u("sat3_azim_2deg", gsb[3].azim_2deg)
               .done(),
           "GNSSSatData behind 0xD3 (the GNSS page's satellites), 4 entries; frame = 1 + 10 + 6 * 4 = 35 B");
+
+    // 0xD4 a raw receiver's L5-band record (GNSS_SAT_L5_MSG), the same layout:
+    // a GPS L5 used in the fix and a Galileo E5a.
+    GNSSSatData g5{};
+    g5.time_us = 0x89ABCDEFu;
+    g5.itow_ms = 345600250u;
+    g5.num_svs = 2;
+    const GNSSSatBlock g5b[2] = {
+        {0, 12, 40, 67, 157, gnssSatFlags(true, 7, 1, true, true)},
+        {2, 7, 37, -3, 45, gnssSatFlags(false, 4, 0, true, false)},
+    };
+    for (int i = 0; i < 2; i++) g5.sat[i] = g5b[i];
+    g5.num_blocks = 2;
+    std::vector<uint8_t> g5F{GNSS_SAT_L5_APP_MARKER};
+    append(g5F, prefix(bytesOf(g5), gnssSatWireSize(g5.num_blocks)));
+    b.add("fileops", "gnsssatl5_0xD4_22.bin", g5F,
+          Json().u("time_us", g5.time_us).u("itow_ms", g5.itow_ms).u("num_svs", g5.num_svs)
+              .u("num_blocks", g5.num_blocks)
+              .u("sat0_gnss_id", g5b[0].gnss_id).u("sat0_sv_id", g5b[0].sv_id).u("sat0_cno", g5b[0].cno_dbhz)
+              .u("sat1_gnss_id", g5b[1].gnss_id).u("sat1_cno", g5b[1].cno_dbhz)
+              .done(),
+          "GNSSSatData behind 0xD4 (the GNSS page's L5 band), 2 entries; frame = 1 + 10 + 6 * 2 = 23 B");
 }
 
 // App→device command payloads: [cmd u8][payload], byte-exact.  Struct-backed

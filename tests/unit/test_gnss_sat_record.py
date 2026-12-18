@@ -98,3 +98,26 @@ def test_decoder_reads_the_record(tmp_path):
     assert (e1["num_svs"], e1["num_blocks"], len(e1["sats"])) == (40, 1, 1)
     assert stats["type_counts"]["GNSS_SAT"] == 3       # counted at the frame level, incl. the bad one
     assert stats["type_counts"]["GNSS"] == 3
+
+
+def test_a_raw_receivers_l5_band_is_its_own_record(tmp_path):
+    """0x74: the same record, a raw receiver's L5 band; its 0x90 then holds the L1 band's."""
+    frames = [
+        frame(0x90, sat_payload(2_000_000, ITOW0, 2, [
+            sat_block(0, 12, 44, 67, 314, True, 7),
+            sat_block(2, 7, 39, 20, 90, True, 7),
+        ])),
+        frame(0x74, sat_payload(2_000_000, ITOW0, 1, [
+            sat_block(0, 12, 40, 67, 314, True, 7),
+        ])),
+        frame(0x74, b"\x00" * 13),   # not 10 + 6n: dropped
+    ]
+    p = tmp_path / "l5.bin"
+    p.write_bytes(b"".join(frames))
+    records, stats, _ = pfd.parse_binary_file(str(p))
+    assert [r["sats"][0]["cno_dbhz"] for r in records["GNSS_SAT"]] == [44]
+    l5 = records["GNSS_SAT_L5"]
+    assert len(l5) == 1
+    assert (l5[0]["itow_ms"], l5[0]["num_svs"], l5[0]["sats"][0]["sv_id"], l5[0]["sats"][0]["cno_dbhz"]) == \
+        (ITOW0, 1, 12, 40)
+    assert stats["type_counts"]["GNSS_SAT_L5"] == 2

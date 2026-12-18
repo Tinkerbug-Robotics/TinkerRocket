@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 PREAMBLE = bytes([0xAA, 0x55, 0xAA, 0x55])
 
 MSG_TYPES = {
+    0x74: "GNSS_SAT_L5",  # a raw receiver's L5 band, the same record (its 0x90 holds the L1 band's)
     0x90: "GNSS_SAT",     # per-satellite C/N0, variable length (10 + 6*n)
     0x95: "GNSS_RTCM",    # the receiver's own frames, RTCM3 or SBF, variable length (5 + up to 219)
     0x96: "RAW_GNSS_EKF", # the raw-GNSS shadow filter, 90 bytes at 10 Hz (#1600)

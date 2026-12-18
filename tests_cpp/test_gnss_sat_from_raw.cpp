@@ -74,21 +74,22 @@ TEST(GnssSatFromRaw, ElevationAndAzimuthFromTheReceiver)
     EXPECT_FALSE(gnss_sat_raw::elevAzim(zero, up, el, az));
 }
 
-TEST(GnssSatFromRaw, OneEntryASatelliteItsL1BandSignalFirst)
+TEST(GnssSatFromRaw, EachBandItsOwnRecordOneEntryASatellite)
 {
     gnss_raw::RawEpoch ep{};
     ep.tow_s = 345600.25;
-    ep.obs[ep.n++] = obs(GNSS_SYS_GPS, 12, 33.4f, gnss_raw::kBandL5);   // the L5 band first
-    ep.obs[ep.n++] = obs(GNSS_SYS_GPS, 12, 41.6f);                      // its L1 band wins
-    ep.obs[ep.n++] = obs(GNSS_SYS_GAL, 7, 38.0f, gnss_raw::kBandL5);    // L5 only: kept
+    ep.obs[ep.n++] = obs(GNSS_SYS_GPS, 12, 33.4f, gnss_raw::kBandL5);
+    ep.obs[ep.n++] = obs(GNSS_SYS_GPS, 12, 41.6f);
+    ep.obs[ep.n++] = obs(GNSS_SYS_GAL, 7, 38.0f, gnss_raw::kBandL5);    // L5 only
     ep.obs[ep.n++] = obs(GNSS_SYS_BDS, 23, 0.0f);                       // searched for, no signal
     ep.obs[ep.n++] = obs(GNSS_SYS_GLO, 5, 29.5f);
     ep.obs[ep.n++] = obs(GNSS_SYS_QZS, 194, 31.0f);
+    ep.obs[ep.n++] = obs(GNSS_SYS_BDS, 30, 35.0f);
+    ep.obs[ep.n++] = obs(GNSS_SYS_BDS, 30, 39.0f);                      // B1I and B1C: the stronger
 
     gnss_sat_raw::Scratch scratch;
     GNSSSatData d{};
-    gnss_sat_raw::build(ep, nullptr, 0, nullptr, 123456u, scratch, d);
-
+    gnss_sat_raw::build(ep, nullptr, 0, nullptr, 123456u, gnss_raw::kBandL1, scratch, d);
     EXPECT_EQ(d.time_us, 123456u);
     EXPECT_EQ(d.itow_ms, 345600250u);
     EXPECT_EQ(d.num_svs, 5);
@@ -96,18 +97,41 @@ TEST(GnssSatFromRaw, OneEntryASatelliteItsL1BandSignalFirst)
     // the tracked first, in the epoch's order; the one with no signal last
     EXPECT_EQ(d.sat[4].gnss_id, 3);
     EXPECT_EQ(d.sat[4].cno_dbhz, 0);
-
     const GNSSSatBlock* g12 = find(d, 0, 12);
     ASSERT_NE(g12, nullptr);
-    EXPECT_EQ(g12->cno_dbhz, 42);   // 41.6, the L1 band's
+    EXPECT_EQ(g12->cno_dbhz, 42);   // 41.6, its L1 signal's
     EXPECT_EQ(g12->elev_deg, GNSS_SAT_ELEV_UNKNOWN);
     EXPECT_EQ(g12->azim_2deg, GNSS_SAT_AZIM_UNKNOWN);
     EXPECT_EQ(g12->flags, 0);
+    EXPECT_EQ(find(d, 2, 7), nullptr);         // no L1 signal: not in the L1 record
+    ASSERT_NE(find(d, 6, 5), nullptr);
+    EXPECT_EQ(find(d, 6, 5)->cno_dbhz, 30);    // 29.5 rounds up
+    ASSERT_NE(find(d, 5, 2), nullptr);         // QZSS PRN 194 is svId 2
+    ASSERT_NE(find(d, 3, 30), nullptr);
+    EXPECT_EQ(find(d, 3, 30)->cno_dbhz, 39);
+
+    gnss_sat_raw::build(ep, nullptr, 0, nullptr, 123456u, gnss_raw::kBandL5, scratch, d);
+    EXPECT_EQ(d.itow_ms, 345600250u);
+    EXPECT_EQ(d.num_svs, 2);
+    ASSERT_EQ(d.num_blocks, 2);
+    ASSERT_NE(find(d, 0, 12), nullptr);
+    EXPECT_EQ(find(d, 0, 12)->cno_dbhz, 33);   // its L5 signal's
     ASSERT_NE(find(d, 2, 7), nullptr);
     EXPECT_EQ(find(d, 2, 7)->cno_dbhz, 38);
-    ASSERT_NE(find(d, 6, 5), nullptr);
-    EXPECT_EQ(find(d, 6, 5)->cno_dbhz, 30);   // 29.5 rounds up
-    ASSERT_NE(find(d, 5, 2), nullptr);        // QZSS PRN 194 is svId 2
+}
+
+TEST(GnssSatFromRaw, ABandWithNoSignalMakesAnEmptyRecord)
+{
+    gnss_raw::RawEpoch ep{};
+    ep.tow_s = 10.0;
+    ep.obs[ep.n++] = obs(GNSS_SYS_GPS, 4, 44.0f);
+    gnss_sat_raw::Scratch scratch;
+    GNSSSatData d{};
+    gnss_sat_raw::build(ep, nullptr, 0, nullptr, 0u, gnss_raw::kBandL5, scratch, d);
+    EXPECT_EQ(d.num_svs, 0);
+    EXPECT_EQ(d.num_blocks, 0);
+    EXPECT_EQ(d.itow_ms, 10000u);
+    EXPECT_EQ(gnssSatWireSize(d.num_blocks), GNSS_SAT_HEADER_BYTES);
 }
 
 TEST(GnssSatFromRaw, ABuiltMeasurementPlacesItsSatellite)
@@ -121,7 +145,7 @@ TEST(GnssSatFromRaw, ABuiltMeasurementPlacesItsSatellite)
 
     gnss_sat_raw::Scratch scratch;
     GNSSSatData d{};
-    gnss_sat_raw::build(ep, m, 1, r, 0u, scratch, d);
+    gnss_sat_raw::build(ep, m, 1, r, 0u, gnss_raw::kBandL1, scratch, d);
     const GNSSSatBlock* g3 = find(d, 0, 3);
     ASSERT_NE(g3, nullptr);
     EXPECT_EQ(g3->elev_deg, 90);
@@ -133,7 +157,7 @@ TEST(GnssSatFromRaw, ABuiltMeasurementPlacesItsSatellite)
 
     // built, but with no receiver position: the ephemeris, and no place
     const double none[3] = {0.0, 0.0, 0.0};
-    gnss_sat_raw::build(ep, m, 1, none, 0u, scratch, d);
+    gnss_sat_raw::build(ep, m, 1, none, 0u, gnss_raw::kBandL1, scratch, d);
     EXPECT_EQ(find(d, 0, 3)->flags, GNSS_SAT_F_EPH);
     EXPECT_EQ(find(d, 0, 3)->elev_deg, GNSS_SAT_ELEV_UNKNOWN);
 }
@@ -147,7 +171,7 @@ TEST(GnssSatFromRaw, AFullSkyKeepsTheTrackedWithinTheRecord)
                              (i % 3 == 2) ? 0.0f : 30.0f + (float)(i % 15));
     gnss_sat_raw::Scratch scratch;
     GNSSSatData d{};
-    gnss_sat_raw::build(ep, nullptr, 0, nullptr, 0u, scratch, d);
+    gnss_sat_raw::build(ep, nullptr, 0, nullptr, 0u, gnss_raw::kBandL1, scratch, d);
     EXPECT_EQ(d.num_svs, 40);
     ASSERT_EQ(d.num_blocks, GNSS_SAT_MAX_BLOCKS);
     int tracked = 0;

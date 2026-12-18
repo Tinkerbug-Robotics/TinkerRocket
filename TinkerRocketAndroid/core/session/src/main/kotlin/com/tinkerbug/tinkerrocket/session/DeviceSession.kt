@@ -443,6 +443,16 @@ public class DeviceSession(
     private val _gnssSignals = MutableStateFlow(GnssSignalHistory())
     public val gnssSignals: StateFlow<GnssSignalHistory> = _gnssSignals.asStateFlow()
 
+    /**
+     * A raw receiver's L5 band, behind 0xD4 (GNSS_SAT_L5_MSG), the same way;
+     * with it, [gnssSignals] holds the L1 band's and the page shows the two
+     * apart.  Empty from a receiver that tracks one band (a u-blox, the
+     * LC86G) or firmware that predates 0xD4.  Reset on disconnect.  iOS
+     * BLEDevice.gnssSignalsL5.
+     */
+    private val _gnssSignalsL5 = MutableStateFlow(GnssSignalHistory())
+    public val gnssSignalsL5: StateFlow<GnssSignalHistory> = _gnssSignalsL5.asStateFlow()
+
     /** The session clock in seconds, the one [gnssSignals] is fed by. */
     public fun clockSeconds(): Double = clock() / 1000.0
 
@@ -772,6 +782,7 @@ public class DeviceSession(
         _accelCalStatus.value = null
         _sdrAlignStatus.value = null
         _gnssSignals.value = GnssSignalHistory()
+        _gnssSignalsL5.value = GnssSignalHistory()
         _calibration.value = BoardCalibration()
         magCalReadUntilMs = 0L
         calibrationRequested = false
@@ -1158,7 +1169,12 @@ public class DeviceSession(
                 _sdrAlignStatus.value = msg.status
                 _sdrAlignFrames.tryEmit(msg.status)
             }
-            is FileOpsMessage.GnssSats -> _gnssSignals.value = _gnssSignals.value.add(msg.report, clockSeconds())
+            is FileOpsMessage.GnssSats ->
+                if (msg.l5) {
+                    _gnssSignalsL5.value = _gnssSignalsL5.value.add(msg.report, clockSeconds())
+                } else {
+                    _gnssSignals.value = _gnssSignals.value.add(msg.report, clockSeconds())
+                }
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> {

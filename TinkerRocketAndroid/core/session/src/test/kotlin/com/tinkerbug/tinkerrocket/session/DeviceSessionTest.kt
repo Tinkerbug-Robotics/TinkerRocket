@@ -1523,6 +1523,52 @@ class DeviceSessionTest {
         assertNull(h.session.padCalStatus.value)
     }
 
+    /** [marker] then a GNSSSatData record: one GPS entry a C/N0. */
+    private fun satFrame(marker: Int, vararg cno: Int): ByteArray {
+        val f = ByteArray(1 + 10 + 6 * cno.size)
+        f[0] = marker.toByte()
+        f[9] = cno.size.toByte()    // num_svs
+        f[10] = cno.size.toByte()   // num_blocks
+        cno.forEachIndexed { i, c ->
+            val at = 11 + 6 * i
+            f[at + 1] = (i + 1).toByte()   // svId: G01, G02, ...
+            f[at + 2] = c.toByte()
+            f[at + 3] = (-128).toByte()    // no place
+            f[at + 4] = 0xFF.toByte()
+        }
+        return f
+    }
+
+    /**
+     * The GNSS page's bars: 0xD3 fills gnssSignals and 0xD4, a raw receiver's
+     * L5 band, gnssSignalsL5; neither touches the other or the file list,
+     * and a disconnect wipes both.
+     */
+    @Test
+    fun gnssSatRecords_eachBandItsOwnHistory_wipedOnDisconnect() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        assertFalse(h.session.gnssSignals.value.hasReport)
+        assertFalse(h.session.gnssSignalsL5.value.hasReport)
+
+        h.fw.emitFileOpsFrame(satFrame(0xD3, 44, 41, 38))
+        runCurrent()
+        assertEquals(3, h.session.gnssSignals.value.trackedNow)
+        assertFalse(h.session.gnssSignalsL5.value.hasReport)
+
+        h.fw.emitFileOpsFrame(satFrame(0xD4, 40))
+        runCurrent()
+        assertEquals(3, h.session.gnssSignals.value.trackedNow)
+        assertEquals(1, h.session.gnssSignalsL5.value.trackedNow)
+        assertTrue(h.session.files.value.isEmpty())
+
+        h.fw.fireDisconnect()
+        runCurrent()
+        assertFalse(h.session.gnssSignals.value.hasReport)
+        assertFalse(h.session.gnssSignalsL5.value.hasReport)
+    }
+
     // ── The broadcast ionosphere on its own (command 84) ─────────────────
 
     /** A phone holding [held], whose network never answers. */

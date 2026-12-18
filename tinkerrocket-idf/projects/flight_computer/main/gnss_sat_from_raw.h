@@ -13,9 +13,10 @@
 // forwards it behind 0xD3. Never in flight, so it costs the guided-coast I2S
 // budget nothing; these receivers' raw frames are logged in flight already.
 //
-// One entry per satellite:
-//  - C/N0: its L1-band signal's, or its L5-band one's where the epoch has no
-//    L1-band signal for it (the PX1105R tracks both bands);
+// One record per band, one entry per satellite in it: build() with
+// gnss_raw::kBandL1 makes GNSS_SAT_MSG, with kBandL5 GNSS_SAT_L5_MSG (the
+// PX1105R and the mosaic-G5 track both), so the page shows the bands apart.
+//  - C/N0: its signal's in that band;
 //  - elevation and azimuth: seen from the receiver the measurements were
 //    built at, where the stage built one for the satellite (it has the
 //    ephemeris) and has a receiver position; GNSS_SAT_ELEV_UNKNOWN and
@@ -93,13 +94,15 @@ inline bool elevAzim(const double r[3], const double sat[3], int8_t& elev_deg, u
 // ~290 B, so the caller keeps it off a small task stack.
 using Scratch = GNSSSatBlock[gnss_raw::RawEpoch::kMaxObs];
 
-// One epoch's record. `meas` (n_meas of them) are the measurements the stage
-// built from it, at receiver `r` (ECEF, m; all zero: none); nullptr / 0 where
-// it built none (the filter held, no slot free, no ephemeris yet). Sets
-// out.time_us, out.itow_ms and every entry; gnssSatSelect keeps the tracked
-// first if there are more than GNSS_SAT_MAX_BLOCKS.
+// One epoch's record of one band (gnss_raw::kBandL1 or kBandL5). `meas`
+// (n_meas of them) are the measurements the stage built from it, at receiver
+// `r` (ECEF, m; all zero: none); nullptr / 0 where it built none (the filter
+// held, no slot free, no ephemeris yet). Sets out.time_us, out.itow_ms and
+// every entry; gnssSatSelect keeps the tracked first if there are more than
+// GNSS_SAT_MAX_BLOCKS. A band the epoch has no signal in makes a record with
+// no entries (num_svs 0).
 inline void build(const gnss_raw::RawEpoch& ep, const gnss_raw::RawMeas* meas, int n_meas,
-                  const double r[3], uint32_t time_us, Scratch& all, GNSSSatData& out)
+                  const double r[3], uint32_t time_us, uint8_t band, Scratch& all, GNSSSatData& out)
 {
     uint8_t n = 0;
     const bool have_r = r != nullptr && (r[0] != 0.0 || r[1] != 0.0 || r[2] != 0.0);
@@ -107,12 +110,13 @@ inline void build(const gnss_raw::RawEpoch& ep, const gnss_raw::RawMeas* meas, i
     for (int i = 0; i < obs_n; i++)
     {
         const gnss_raw::RawObs& o = ep.obs[i];
+        if (o.band != band) continue;
         const uint8_t gid = ubxGnssId(o.sys);
         if (gid == 255) continue;
         const uint8_t sv = ubxSvId(o.sys, o.prn);
         float c = o.cn0_dbhz;
         const uint8_t cno = (c > 0.0f) ? (uint8_t)(c >= 255.0f ? 255 : lroundf(c)) : 0;
-        // The satellite's entry, if another band of it came first
+        // The satellite's entry, if another signal of it in this band came first
         int at = -1;
         for (int k = 0; k < n; k++)
             if (all[k].gnss_id == gid && all[k].sv_id == sv) { at = k; break; }
@@ -127,9 +131,9 @@ inline void build(const gnss_raw::RawEpoch& ep, const gnss_raw::RawMeas* meas, i
             all[at].azim_2deg = GNSS_SAT_AZIM_UNKNOWN;
             all[at].flags     = 0;
         }
-        else if (o.band == gnss_raw::kBandL1 || all[at].cno_dbhz == 0)
+        else if (cno > all[at].cno_dbhz)
         {
-            all[at].cno_dbhz = cno;   // the L1-band signal's C/N0 wins over the L5-band one's
+            all[at].cno_dbhz = cno;   // two in one band (BeiDou's B1I and B1C): the stronger
         }
     }
     // Where the stage built a measurement: the ephemeris is there, and so is

@@ -15,8 +15,10 @@
 //  KEPT, BECAUSE LAUNCH SITES HAVE NO SIGNAL. The last good set is stored with
 //  its GPS day and when it was fetched — Application Support, excluded from
 //  backup, for FirmwareCache's reasons. A refresh runs in the background when
-//  the app starts and when it connects to a rocket, and only when the held
-//  set is from before today; nothing on screen waits for it.
+//  the app starts, when it connects to a rocket and when the phone comes back
+//  online, and only when the held set is from before today; nothing on screen
+//  waits for it. The GNSS page shows the phone's set and, when it is not
+//  today's and the phone is online, a Download button (`download()`).
 //
 //  SENT ON ITS OWN. Each rocket reports the day of the set it stores in its
 //  0xD0 status, once a second on the ground. When the phone holds a newer one
@@ -29,6 +31,15 @@
 
 import Combine
 import Foundation
+
+/// How the GNSS page's last Download went.
+nonisolated enum IonosphereDownload: Equatable {
+    /// A set came: the day of its file (today's, or yesterday's before
+    /// today's is posted).
+    case got(gpsDay: Int)
+    /// Neither file read.
+    case failed
+}
 
 /// A set as the phone holds it.
 nonisolated struct HeldIonosphere: Equatable {
@@ -158,6 +169,8 @@ final class IonosphereStore: ObservableObject {
     @Published private(set) var held: HeldIonosphere?
     /// A refresh is in flight.
     @Published private(set) var isRefreshing = false
+    /// How the last `download()` went; nil until one has run.
+    @Published private(set) var lastDownload: IonosphereDownload?
 
     private let repository: IonosphereRepository
     private let cache: IonosphereCache?
@@ -194,16 +207,33 @@ final class IonosphereStore: ObservableObject {
         }
     }
 
+    /// The GNSS page's Download button: fetch now, and say how it went in
+    /// `lastDownload`. Returns at once; nothing when a refresh is running.
+    func download() {
+        guard background == nil else { return }
+        background = Task {
+            let k = await refresh()
+            lastDownload = k.map { .got(gpsDay: $0.gpsDay) } ?? .failed
+            background = nil
+        }
+    }
+
+    /// The GPS day of today's file, by the phone's clock (UTC).
+    var todayGpsDay: Int { Klobuchar.gpsDay(now()) }
+
     /// Fetch today's (else yesterday's) set and keep it. Nothing changes when
-    /// nothing usable arrives: an old set beats none.
-    func refresh() async {
-        guard let k = await repository.latest(now: now()) else { return }
+    /// nothing usable arrives: an old set beats none. Returns the set fetched,
+    /// or nil when none was.
+    @discardableResult
+    func refresh() async -> Klobuchar? {
+        guard let k = await repository.latest(now: now()) else { return nil }
         // Never backwards: a refresh that reached only yesterday's file must
         // not replace today's set.
-        if let held, held.klobuchar.gpsDay > k.gpsDay { return }
+        if let held, held.klobuchar.gpsDay > k.gpsDay { return k }
         let entry = HeldIonosphere(klobuchar: k, fetchedAt: now())
         cache?.store(entry)
         held = entry
+        return k
     }
 }
 

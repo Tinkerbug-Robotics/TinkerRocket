@@ -1630,7 +1630,15 @@ static constexpr uint8_t GNSS_SAT_AZIM_UNKNOWN = 0xFF;
 // LC86G from GSV, both logged in flight too; the PX1105R, the mosaic-G5 and
 // the gnss-sdr-dev board from their raw epochs, once a second and never in
 // flight (gnss_sat_from_raw.h), so the guided-coast I2S budget never sees it.
+//
+// The raw receivers track two bands, and the page shows them apart: their
+// GNSS_SAT_MSG holds the L1 band's signals (GPS L1, Galileo E1, BeiDou B1,
+// GLONASS L1, QZSS L1) and GNSS_SAT_L5_MSG, the same layout, the L5 band's
+// (GPS and QZSS L5, Galileo E5a, BeiDou B2a), which goes to the app behind
+// 0xD4 the same way. A u-blox or LC86G record, one entry a satellite, comes
+// behind 0xD3 alone.
 static constexpr uint8_t  GNSS_SAT_APP_MARKER    = 0xD3;
+static constexpr uint8_t  GNSS_SAT_L5_APP_MARKER = 0xD4;
 static constexpr uint32_t GNSS_SAT_APP_PERIOD_MS = 1000;
 
 /// A GNSS_SAT_MSG payload as the app gets it, into `out` (at most `cap`
@@ -3971,6 +3979,11 @@ static constexpr uint8_t REG_TEST           = 0x08;
 static constexpr uint8_t GNSS_SAT_MSG        = 0x90;  // FC→OC over I2S: GNSSSatData, per-satellite C/N0 at every GNSS
                                                       // epoch, straight to the log.  VARIABLE length: 10 + 6*num_blocks
                                                       // bytes (gnssSatWireSize), never sizeof.
+// FC→OC over I2S: GNSSSatData again, the L5 band's signals of a raw receiver
+// (its GNSS_SAT_MSG holds the L1 band's), once a second on the ground only;
+// logged, and to the app behind 0xD4. In the 0x70 block, after the ascent
+// records: 0x80-0xFD are full (see SUPPLY_STATUS_MSG).
+static constexpr uint8_t GNSS_SAT_L5_MSG     = 0x74;  // FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground
 // OC→FC: end a restored flight on the operator's explicit request (#1176
 // step 6).  Carries no payload — the FC decides whether to honour it, and it
 // is a code rather than a flag only because the pending-command channel is a

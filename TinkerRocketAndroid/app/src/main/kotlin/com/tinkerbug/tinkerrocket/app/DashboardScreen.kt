@@ -115,7 +115,7 @@ fun DashboardScreen(
         "scan" -> { FreqScanScreen(session, onBack = { onTool(null) }); return }
         "magcal" -> { MagCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
         // The GNSS page, from the Signal card's GNSS bar on a direct link.
-        "gnss" -> { GnssScreen(session, onBack = { onTool(null) }); return }
+        "gnss" -> { GnssScreen(session, container?.ionosphere, onBack = { onTool(null) }); return }
         "sensorcal" -> {
             SensorCalScreen(session, syncer, container?.ionosphere, onBack = { onTool(null) })
             return

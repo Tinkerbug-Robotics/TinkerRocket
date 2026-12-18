@@ -4527,21 +4527,32 @@ static void rawIonoOffer(const gnss_raw::ShadowIono& io, bool from_rx, gnss_raw:
 // built epoch a slice a step. The ephemerides it decodes go on to the
 // filter's task for the pad context; the satellites that task finds jumped
 // come back here, for the epochs after.
-// The app's per-satellite record from a raw epoch (gnss_sat_from_raw.h):
-// one epoch a second while the rocket is on the ground, to GNSS_SAT_MSG, which
-// the out computer forwards to the app behind 0xD3. Set by the loop each
-// pass, as the pad calibration's status decides (not INFLIGHT).
+// The app's per-satellite records from a raw epoch (gnss_sat_from_raw.h):
+// one epoch a second while the rocket is on the ground, the L1 band's to
+// GNSS_SAT_MSG and the L5 band's to GNSS_SAT_L5_MSG, which the out computer
+// forwards to the app behind 0xD3 and 0xD4. Set by the loop each pass, as the
+// pad calibration's status decides (not INFLIGHT).
 static volatile bool raw_sat_on_ground = false;
 static gnss_sat_raw::Pacer raw_sat_pacer;          // the GNSS task's only
 static gnss_sat_raw::Scratch raw_sat_scratch;      // ~290 B, off its 4 KB stack
-static GNSSSatData raw_sat_record;
+static GNSSSatData raw_sat_record;                 // enqueueI2STx copies it: one serves both
+// The receiver has shown an L5-band signal this boot: from then on its L5
+// record goes every second, empty too, so the page's L5 bars drop with the
+// signals rather than freeze. Never set on a receiver that tracks L1 alone.
+static bool raw_sat_l5_seen = false;
 
 static void sendRawSatRecord(const gnss_raw::RawEpoch& ep, const gnss_raw::RawMeas* meas, int n_meas,
                              const double* r)
 {
-    gnss_sat_raw::build(ep, meas, n_meas, r, (uint32_t)micros(), raw_sat_scratch, raw_sat_record);
+    const uint32_t t_us = (uint32_t)micros();
+    gnss_sat_raw::build(ep, meas, n_meas, r, t_us, gnss_raw::kBandL1, raw_sat_scratch, raw_sat_record);
     (void)enqueueI2STx(GNSS_SAT_MSG, (const uint8_t*)&raw_sat_record,
                        gnssSatWireSize(raw_sat_record.num_blocks));
+    gnss_sat_raw::build(ep, meas, n_meas, r, t_us, gnss_raw::kBandL5, raw_sat_scratch, raw_sat_record);
+    if (raw_sat_record.num_svs > 0) raw_sat_l5_seen = true;
+    if (raw_sat_l5_seen)
+        (void)enqueueI2STx(GNSS_SAT_L5_MSG, (const uint8_t*)&raw_sat_record,
+                           gnssSatWireSize(raw_sat_record.num_blocks));
 }
 
 static void rawGnssMeasTask(void*)

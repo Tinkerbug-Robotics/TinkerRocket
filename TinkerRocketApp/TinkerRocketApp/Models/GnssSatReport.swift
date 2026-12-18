@@ -70,6 +70,9 @@ nonisolated enum GnssConstellation: UInt8, CaseIterable, Comparable {
 nonisolated struct GnssSatReport: Equatable {
 
     static let marker: UInt8 = 0xD3
+    /// A raw receiver's L5-band record (GNSS_SAT_L5_MSG), the same layout;
+    /// behind 0xD3 then is its L1 band.
+    static let l5Marker: UInt8 = 0xD4
     static let headerLength = 10
     static let entryLength = 6
     static let maxEntries = 32
