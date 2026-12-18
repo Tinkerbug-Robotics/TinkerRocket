@@ -36,17 +36,33 @@ the high-g follows the low-g's scale too. That keeps the switch seamless. The
 Beetle's low-g scales came out within 0.1 %.
 
 The high-g's own gravity fit is the low-g's sphere fit run on the high-g. It
-is shown beside the alignment as a check. The two are compared:
+is shown beside the alignment as a check, against the same sphere fit run on
+the high-g readings the alignment predicts from the low-g, `M^-1 (l + b)`
+face by face:
 
-- **Offset:** the high-g's zero-g that the alignment implies, `M^-1 (b + o)`,
-  against the sphere fit's offset.
-- **Scale:** `M_ii` against the low-g's scale over the high-g's.
+- **Offset:** the predicted fit's offset less the own fit's.
+- **Scale:** the own fit's scale over the predicted fit's, less 1.
 
-The difference counts as a disagreement past 3 sigma, the sigma coming from
-the faces' noise with floors of 0.5 mg and 0.02 %. **A disagreement is
-reported, not refused: the alignment to the low-g is saved either way**, as
-the user asked. What makes the two disagree is something neither model has,
-such as an even-order nonlinearity. The tests use one of 4 mg at 1 g.
+The difference counts as a disagreement past 3 sigma. The sigma comes from
+the noise of the axis's up and down faces, with floors of 0.5 mg and 0.02 %.
+**A disagreement is reported, not refused: the alignment to the low-g is
+saved either way**, as the user asked. What makes the two disagree is
+something the alignment cannot explain, such as an even-order nonlinearity
+(the tests use one of 4 mg at 1 g) or a high-g that drifted between faces.
+
+**Why like for like (2026-12-18).** Until then the check compared the
+high-g's own fit with the low-g's own fit through `M`: the implied zero-g
+`M^-1 (b + o)` against the own fit's offset, and `M_ii` against the low-g's
+scale over the high-g's. It reported a difference on nearly every run. The
+sphere fit has a scale per axis and no cross-axis terms. A MEMS channel's
+axes are ~1 % off orthogonal, and the faces are hand-placed 4-9° off square,
+so each channel's own fit moves by 1-3 mg and 0.1-0.4 %. The 3 sigma band
+was about 2 mg and 0.18 %. `M` has the full 3x3 and is not affected, and
+neither is the saved calibration. In a simulation with 1 % non-orthogonality
+on both channels and faces 0-9° off square, the old check flagged 72 % of
+still boards (24 % at 0.5 %, 93 % at 2 %). The same faces through the same
+fit cancel that: 0 %. It still flags a 4 mg nonlinearity (87 %) and a
+high-g that warms 0.3 °C a face at 2 mg/°C (7 %).
 
 A save is refused (the screen won't send it, and the FC won't store it) when:
 

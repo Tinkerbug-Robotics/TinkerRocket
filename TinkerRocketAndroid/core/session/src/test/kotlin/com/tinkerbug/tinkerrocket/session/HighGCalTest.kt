@@ -51,9 +51,9 @@ class HighGCalTest {
     // ── Synthetic boards ─────────────────────────────────────────────────
 
     // A board's two accelerometers as real ones differ: reading = S a + offset,
-    // the high-g with a full 3x3 S.  The fit must find l = M h − b with
+    // each with a full 3x3 S (row-major).  The fit must find l = M h − b with
     // M = S_lg S_hg⁻¹ and b = M c_hg − o_lg.
-    private val sLG = listOf(1.0006, 0.9991, 1.0004)
+    private val sLG = listOf(1.0006, 0.0, 0.0, 0.0, 0.9991, 0.0, 0.0, 0.0, 1.0004)
     private val oLG = listOf(-0.0155, -0.1324, -0.0306)
     private val sHG = listOf(0.9921, -0.0047, 0.0030, 0.0029, 1.0068, -0.0054, -0.0016, 0.0051, 0.9880)
     private val cHG = listOf(0.98, -1.47, 0.62)
@@ -75,6 +75,9 @@ class HighGCalTest {
     private fun mul(m: List<Double>, v: List<Double>): List<Double> =
         (0..2).map { i -> m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2] }
 
+    private fun mul3(a: List<Double>, b: List<Double>): List<Double> =
+        (0..8).map { k -> (0..2).sumOf { j -> a[3 * (k / 3) + j] * b[3 * j + k % 3] } }
+
     private fun inv3(a: List<Double>): List<Double> {
         val c00 = a[4] * a[8] - a[5] * a[7]
         val c01 = a[5] * a[6] - a[3] * a[8]
@@ -87,9 +90,8 @@ class HighGCalTest {
     }
 
     /** M and b the fit should find on this board. */
-    private fun truth(): Pair<List<Double>, List<Double>> {
-        val si = inv3(sHG)
-        val m = (0..8).map { k -> sLG[k / 3] * si[k] }
+    private fun truth(sLG: List<Double> = this.sLG, sHG: List<Double> = this.sHG): Pair<List<Double>, List<Double>> {
+        val m = mul3(sLG, inv3(sHG))
         val mc = mul(m, cHG)
         return m to (0..2).map { mc[it] - oLG[it] }
     }
@@ -104,6 +106,7 @@ class HighGCalTest {
     private fun board(
         tilts: Map<Face, Double>,
         noiseSeed: Long? = null,
+        sLG: List<Double> = this.sLG,
         sHG: List<Double> = this.sHG,
         cHG: List<Double> = this.cHG,
         quad: List<Double> = listOf(0.0, 0.0, 0.0),
@@ -118,7 +121,8 @@ class HighGCalTest {
             a[face.axis] = face.sign * g * cos(t)
             a[(face.axis + 1) % 3] = g * sin(t) * cos(az)
             a[(face.axis + 2) % 3] = g * sin(t) * sin(az)
-            var l = (0..2).map { sLG[it] * a[it] + oLG[it] }
+            val la = mul(sLG, a.toList())
+            var l = (0..2).map { la[it] + oLG[it] }
             val sa = mul(sHG, a.toList())
             var h = (0..2).map { sa[it] + cHG[it] + quad[it] * a[it] * a[it] }
             if (noise != null) {
@@ -230,6 +234,79 @@ class HighGCalTest {
             ),
             AccelCalReadout.hgVerdict(worse),
         )
+    }
+
+    // A same-IC board as a real one is: each channel's axes a little off
+    // orthogonal (the symmetric cross-axis terms, ~1 % on a MEMS part), the
+    // high-g turned 0.3° against the low-g, and the user's faces 4-9° off
+    // square.  Neither channel's own gravity fit has cross-axis terms, so on
+    // tilted faces non-orthogonality moves each by mg and tenths of a percent:
+    // the agreement test set the high-g's fit against the low-g's through M
+    // until 2026-12, and on this board it reported a difference every run.
+    private val sLGSameIC = listOf(1.0006, 0.0090, -0.0070, 0.0090, 0.9991, 0.0080, -0.0070, 0.0080, 1.0004)
+    private val sHGSameIC = mul3(
+        listOf(1.0, -0.0052, 0.0, 0.0052, 1.0, 0.0, 0.0, 0.0, 1.0),   // 0.3° about Z
+        listOf(0.9921, -0.0100, 0.0090, -0.0100, 1.0068, -0.0110, 0.0090, -0.0110, 0.9880),
+    )
+
+    @Test
+    fun aStillSameIcBoardPasses() {
+        val (wantM, _) = truth(sLGSameIC, sHGSameIC)
+        val faces = board(userTilts, sLG = sLGSameIC, sHG = sHGSameIC)
+        val low = lowG(faces)
+        val s = fit(faces)
+        assertEquals(emptyList(), s.problems)
+        assertEquals(emptyList(), s.disagreeAxes)
+        for (k in 0..8) assertEquals(wantM[k], s.matrix[k], 2e-6, "M[$k]")
+        // the comparison that failed: M's diagonal against the two own fits'
+        // scale ratio, past its 3 sigma (0.18 %)
+        assertTrue((0..2).maxOf { abs(s.matrix[4 * it] - low.scale[it] / s.ownScale[it]) } > 0.002)
+        // like for like, the two fits are one fit: equal but for the wire's f32
+        for (i in 0..2) {
+            assertEquals(0.0, s.diffOffset[i], 0.01 * mg, "offset $i")
+            assertEquals(0.0, s.diffScale[i], 1e-6, "scale $i")
+        }
+        assertEquals(
+            AccelCalReadout.Line("Its own gravity fit agrees with the alignment to the low-g within their noise."),
+            AccelCalReadout.hgAgreement(s),
+        )
+        assertEquals(AccelCalReadout.Line(AccelCalReadout.HG_PASSED, AccelCalReadout.Tone.OK), AccelCalReadout.hgVerdict(s))
+        // with the bench's noise on every face: saved, and the agreement line quiet
+        var falseAlarms = 0
+        val trials = 200
+        for (trial in 0 until trials) {
+            val n = fit(board(userTilts, noiseSeed = 2026L + trial * 1_000_003L, sLG = sLGSameIC, sHG = sHGSameIC))
+            assertEquals(emptyList(), n.problems)
+            if (n.disagreeAxes.isNotEmpty()) falseAlarms++
+        }
+        assertTrue(falseAlarms.toDouble() / trials < 0.02, "$falseAlarms false alarms in $trials")
+    }
+
+    @Test
+    fun aRealMisalignmentOrABadHighGStillFails() {
+        val c = cos(Math.toRadians(2.5))
+        val sn = sin(Math.toRadians(2.5))
+        val turned = mul3(listOf(c, -sn, 0.0, sn, c, 0.0, 0.0, 0.0, 1.0), sHGSameIC)   // 2.5° off the low-g
+        val misaligned = fit(board(userTilts, noiseSeed = 23L, sLG = sLGSameIC, sHG = turned))
+        assertEquals(listOf(HighGProblem.CROSS), misaligned.problems)
+        assertNull(AccelSixFace.highGAfterSave(HighGResult.Solved(misaligned)))
+        // Y read with the wrong sign
+        val flipped = sHGSameIC.mapIndexed { k, v -> if (k / 3 == 1) -v else v }
+        val wrongSign = fit(board(userTilts, noiseSeed = 24L, sLG = sLGSameIC, sHG = flipped))
+        assertTrue(HighGProblem.SCALE in wrongSign.problems)
+        assertFalse(wrongSign.saveAllowed)
+        // a high-g whose zero-g walks 4 mg a face (warming up) no longer fits the low-g
+        val walked = board(userTilts, noiseSeed = 25L, sLG = sLGSameIC, sHG = sHGSameIC).entries
+            .withIndex().associate { (k, e) ->
+                val hg = assertNotNull(e.value.highG)
+                e.key to e.value.copy(highG = hg.copy(faceMean = hg.faceMean.map { (it + 4 * mg * k).toFloat() }))
+            }
+        assertTrue(HighGProblem.RESIDUAL in fit(walked).problems)
+        // and a nonlinear one on a non-orthogonal board is still told apart from it
+        val q = 4 * mg / (g * g)
+        val nonlinear = fit(board(userTilts, sLG = sLGSameIC, sHG = sHGSameIC, quad = listOf(0.0, 0.0, q)))
+        assertEquals(listOf(2), nonlinear.disagreeAxes)
+        assertEquals(emptyList(), nonlinear.problems)
     }
 
     @Test

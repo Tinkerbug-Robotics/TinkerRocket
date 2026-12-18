@@ -34,7 +34,9 @@
 //  low-g and takes over at the low-g's rail with no step (RocketComputerTypes.h,
 //  HG_CAL_*). The high-g's own sphere fit is shown beside it as a check; when
 //  the two disagree beyond their noise, the alignment to the low-g is what is
-//  saved.
+//  saved. The check runs the same sphere fit on the high-g the alignment
+//  predicts from the low-g, so the two fits see the same faces through the
+//  same model.
 //
 
 import Foundation
@@ -542,8 +544,13 @@ nonisolated enum AccelSixFace {
         let ownOffset: [Double]
         let ownScale: [Double]
         let impliedZero: [Double]
-        /// Per axis: the alignment less the own fit (offset, m/s²; scale), the
-        /// difference's 1-sigma, and the axes where it is past 3 sigma.
+        /// The same sphere fit on the high-g the alignment predicts from the
+        /// low-g, M^-1 (l + b) on each face: what the own fit is held to.
+        let predictedOffset: [Double]
+        let predictedScale: [Double]
+        /// Per axis: the predicted fit less the own fit (offset, m/s²), the own
+        /// scale over the predicted less 1, each difference's 1-sigma, and the
+        /// axes where one is past 3 sigma.
         let diffOffset: [Double]
         let diffScale: [Double]
         let sigmaDiffOffset: [Double]
@@ -641,28 +648,47 @@ nonisolated enum AccelSixFace {
         }
         let sigB: [Double] = (0..<3).map { sigRow[$0] * xtxInv[3][3].squareRoot() }
 
-        // the high-g's own gravity fit, and what the alignment says it should have found
+        // The high-g's own gravity fit, against the same fit on the high-g the
+        // alignment predicts from the low-g, M^-1 (l + b), face by face. Like
+        // for like: the sphere fit has no cross-axis terms, so on faces a few
+        // degrees off square each channel's non-orthogonality (~1 % on a MEMS
+        // part) moves its own fit by mg and tenths of a percent. Set against
+        // the low-g's fit through M (until 2026-12) that flagged most good
+        // boards; on the same faces it cancels, and what is left is what the
+        // high-g reads that the alignment does not explain.
         var ownMeans: [Face: [Double]] = [:]
         for (i, face) in Face.allCases.enumerated() { ownMeans[face] = h[i] }
         guard let own = solve(ownMeans, g: g),
               let mInv = invert([Array(m[0..<3]), Array(m[3..<6]), Array(m[6..<9])]) else { return .singular }
+        let mInvFlat: [Double] = mInv.flatMap { $0 }
         let shifted: [Double] = (0..<3).map { b[$0] + lowG.offset[$0] }
-        let zero: [Double] = mul(mInv.flatMap { $0 }, shifted)
+        let zero: [Double] = mul(mInvFlat, shifted)
+        var predictedMeans: [Face: [Double]] = [:]
+        for (f, face) in Face.allCases.enumerated() {
+            predictedMeans[face] = mul(mInvFlat, (0..<3).map { l[f][$0] + b[$0] })
+        }
+        guard let predicted = solve(predictedMeans, g: g) else { return .singular }
         var dOff: [Double] = []
         var dScl: [Double] = []
         var sdOff: [Double] = []
         var sdScl: [Double] = []
         var disagree: [Int] = []
         for i in 0..<3 {
-            dOff.append(zero[i] - own.offset[i])
-            dScl.append(m[4 * i] - lowG.scale[i] / own.scale[i])
-            let up = Face(axis: i, up: true), down = Face(axis: i, up: false)
-            let iu = Face.allCases.firstIndex(of: up)!, id = Face.allCases.firstIndex(of: down)!
-            let ownVar: Double = sh[iu][i] * sh[iu][i] / n[iu] + sh[id][i] * sh[id][i] / n[id]
-                + 2 * highGNoiseFloor * highGNoiseFloor
-            let offVar: Double = ownVar / 4 + sigB[i] * sigB[i] + highGAgreeFloorOffset * highGAgreeFloorOffset
-            let sclVar: Double = ownVar / (4 * g * g) + sigM[4 * i] * sigM[4 * i]
-                + highGAgreeFloorScale * highGAgreeFloorScale
+            dOff.append(predicted.offset[i] - own.offset[i])
+            dScl.append(own.scale[i] / predicted.scale[i] - 1)
+            // the axis's up and down faces set its offset and scale in both fits: their row-i noise, as in sigRow
+            var v: Double = 0
+            for face in [Face(axis: i, up: true), Face(axis: i, up: false)] {
+                let f = Face.allCases.firstIndex(of: face)!
+                var hv: Double = 0
+                for j in 0..<3 {
+                    let mj: Double = m[3 * i + j] * sh[f][j]
+                    hv += mj * mj
+                }
+                v += (sl[f][i] * sl[f][i] + hv) / n[f] + highGNoiseFloor * highGNoiseFloor
+            }
+            let offVar: Double = v / 4 + highGAgreeFloorOffset * highGAgreeFloorOffset
+            let sclVar: Double = v / (4 * g * g) + highGAgreeFloorScale * highGAgreeFloorScale
             sdOff.append(offVar.squareRoot())
             sdScl.append(sclVar.squareRoot())
             if !(abs(dOff[i]) <= highGAgreeSigmas * sdOff[i] && abs(dScl[i]) <= highGAgreeSigmas * sdScl[i]) {
@@ -679,7 +705,9 @@ nonisolated enum AccelSixFace {
         if b.contains(where: { abs($0) > highGBiasMax }) { problems.append(.bias) }
         return .solved(HighGSolution(matrix: m, bias: b, residualRMS: rms, residualMax: worst,
                                      sigmaMatrix: sigM, sigmaBias: sigB, ownOffset: own.offset,
-                                     ownScale: own.scale, impliedZero: zero, diffOffset: dOff, diffScale: dScl,
+                                     ownScale: own.scale, impliedZero: zero,
+                                     predictedOffset: predicted.offset, predictedScale: predicted.scale,
+                                     diffOffset: dOff, diffScale: dScl,
                                      sigmaDiffOffset: sdOff, sigmaDiffScale: sdScl, disagreeAxes: disagree,
                                      problems: problems))
     }
