@@ -431,6 +431,70 @@ class AccelCalScreenTest {
     }
 
     @Test
+    fun threePosesTheFitCannotUse_saveTheSixFacesFitAndNameThePoseToMeasureAgain() {
+        val fc = Fc()
+        val g = AccelSixFace.G0
+        // AccelSixFaceTest's weak set: faces 9.3° off square each leaning its
+        // own way, poses near the corners of their targets; no offset.
+        val s = listOf(
+            listOf(1.0006, 0.0090, -0.0070),
+            listOf(0.0090, 0.9991, 0.0080),
+            listOf(-0.0070, 0.0080, 1.0004),
+        )
+        fun reading(u: List<Double>) = (0..2).map { i -> (g * (0..2).sumOf { s[i][it] * u[it] }).toFloat() }
+        val lean = mapOf(
+            Face.X_UP to (1 to -1.0), Face.X_DOWN to (2 to -1.0), Face.Y_UP to (2 to 1.0),
+            Face.Y_DOWN to (0 to -1.0), Face.Z_UP to (0 to -1.0), Face.Z_DOWN to (1 to -1.0),
+        )
+        val t = Math.toRadians(9.3)
+        for (face in Face.entries) {
+            val u = MutableList(3) { 0.0 }
+            u[face.axis] = face.sign * Math.cos(t)
+            u[lean.getValue(face).first] = lean.getValue(face).second * Math.sin(t)
+            fc.faces += reading(u)
+        }
+        fun posed(a: Int, b: Int, inPlane: Double, level: Double, sa: Double, sb: Double): List<Double> {
+            val u = MutableList(3) { 0.0 }
+            val ip = Math.toRadians(inPlane)
+            val l = Math.toRadians(level)
+            u[a] = sa * Math.cos(ip) * Math.cos(l)
+            u[b] = sb * Math.sin(ip) * Math.cos(l)
+            u[3 - a - b] = Math.sin(l)
+            return u
+        }
+        fc.faces += reading(posed(0, 1, 28.0, 8.5, 1.0, -1.0))
+        fc.faces += reading(posed(0, 2, 62.0, 8.5, 1.0, -1.0))
+        fc.faces += reading(posed(1, 2, 62.0, 8.5, 1.0, 1.0))
+        // X–Z again, square on its +X -Z diagonal.
+        fc.faces += reading(posed(0, 2, 45.0, 0.0, 1.0, -1.0))
+        val session = connect(fc)
+        powered(fc)
+        open(session)
+        repeat(6) { tap("Measure This Face") }
+        val sixFaces = fc.stored!!
+        fc.telemetry("""{"st":"READY","fs":16,"lx":0.0,"ly":0.0,"lz":12.0}""")
+        compose.waitForIdle()
+        repeat(3) { tap("Measure a Pose") }
+        // The third pose saved, but the six faces' fit: these poses are too weak.
+        assertEquals(listOf(77, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78, 78, 76, 77), fc.accelCommands)
+        assertEquals(sixFaces, fc.stored)
+        compose.onNodeWithText(
+            "Together these poses would leave the offset 36× noisier than the six faces alone (at most 10×), so " +
+                "the six faces' fit stands. Measure X–Z 45° again, nearer 45° and level.",
+        ).performScrollTo().assertExists()
+        compose.onNode(hasText("so they are not used", substring = true)).assertExists()
+        tap("Measure a Face Again")
+        // X–Z replaced: the nine windows, saved by themselves.
+        assertEquals(
+            listOf(77, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78, 78, 76, 77, 78, 76, 77),
+            fc.accelCommands,
+        )
+        assertEquals(listOf(0.0, 0.0, 0.0), fc.stored!!.map { Math.round(AccelSixFace.mg(it.toDouble()) * 10) / 10.0 })
+        compose.onNode(hasText("Measure X–Z 45° again", substring = true)).assertDoesNotExist()
+        compose.onNode(hasText("All nine windows are solved together", substring = true)).assertExists()
+    }
+
+    @Test
     fun anOffsetPastTheLimit_isNotSentAfterTheSixthFace() {
         val fc = Fc()
         // 1.2 m/s² on Y: each face 7° off vertical, and past the 1.0 the flight computer takes.

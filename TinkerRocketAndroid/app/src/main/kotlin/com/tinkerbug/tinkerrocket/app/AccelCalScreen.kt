@@ -550,6 +550,9 @@ fun AccelCalScreen(
                         },
                     )
                 }
+                // Three poses the nine-window fit could barely solve: the
+                // six faces' fit stands, and this names the pose to redo.
+                solution?.let { AccelCalReadout.redoPose(it) }?.let { Caption(it) }
                 placementPose?.let {
                     Text(AccelCalReadout.placement(it), style = MaterialTheme.typography.bodyMedium)
                 }

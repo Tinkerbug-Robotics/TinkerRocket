@@ -322,6 +322,9 @@ struct AccelCalibrationView: View {
                 PoseGauge(live: live, reading: device.accelLivePose)
             }
             ForEach(AccelSixFace.Pose.allCases) { pose in poseRow(pose, live: live) }
+            if let redo = flow.captures.solution?.redoPoseText {
+                Label(redo, systemImage: "info.circle").font(.caption).foregroundColor(.secondary)
+            }
             if let pose = flow.placementPose {
                 Label(pose.placementText, systemImage: "info.circle")
                     .font(.callout).foregroundColor(.secondary)

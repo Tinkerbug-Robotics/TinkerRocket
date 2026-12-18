@@ -278,10 +278,24 @@ public object AccelCalReadout {
 
     /** "All nine windows are solved together, …: X–Y +0.42 %, …", or the six faces' line. */
     public fun solvedTogether(s: Solution): String {
+        val gain = s.poseGain
+        if (gain != null && s.redoPose != null) {
+            return "All six faces are solved together. The three poses would leave the offset " +
+                "${formatFixed(gain, 0)}× noisier than the six faces alone, so they are not used."
+        }
         val c = s.cross ?: return SOLVED_TOGETHER
         val pairs = listOf("X–Y", "X–Z", "Y–Z")
         return "All nine windows are solved together, the axes' cross-talk included: " +
             pairs.indices.joinToString(", ") { "${pairs[it]} ${signed(c[it] * 100, 2)} %" } + "."
+    }
+
+    /** Three poses not used: which to measure again, under the poses; null otherwise. */
+    public fun redoPose(s: Solution): String? {
+        val gain = s.poseGain ?: return null
+        val pose = s.redoPose ?: return null
+        return "Together these poses would leave the offset ${formatFixed(gain, 0)}× noisier than the six faces " +
+            "alone (at most ${formatFixed(AccelSixFace.POSE_GAIN_MAX, 0)}×), so the six faces' fit stands. " +
+            "Measure ${pose.label} again, nearer 45° and level."
     }
 
     /** With the poses: how far they moved the offset from the six faces' own; null without. */
