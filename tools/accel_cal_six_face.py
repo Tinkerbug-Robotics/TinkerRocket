@@ -261,6 +261,11 @@ def solve_high_g(faces, lg_offset, lg_scale, g):
     the faces' own noise (each mean's SD / sqrt(n), the high-g's through M, and HG_NOISE_FLOOR), not the
     residuals (two degrees of freedom a row are too few to judge it by).
 
+    The check: the high-g's own gravity fit (solve() on its readings) against the same fit on the readings the
+    alignment predicts from the low-g, M^-1 (l + b) -- the same faces through the same model, so what one
+    channel's non-orthogonality does to a fit with no cross-axis terms is common to both. lg_scale is not used
+    by it (kept for the callers); lg_offset gives implied_zero, the zero-g the alignment implies, M^-1 (b + o).
+
     Returns a dict (see the keys below); "problems" lists why it may not be saved, empty when it may. The two
     fits disagreeing is not one: the alignment to the low-g is what is saved either way.
     """
@@ -299,22 +304,35 @@ def solve_high_g(faces, lg_offset, lg_scale, g):
     sig_M = [sig_row[i] * math.sqrt(XtXi[j][j]) for i in range(3) for j in range(3)]
     sig_b = [sig_row[i] * math.sqrt(XtXi[3][3]) for i in range(3)]
 
-    # the high-g's own gravity fit, and what the alignment says it should have found
+    # The high-g's own gravity fit, against the same fit run on the high-g the alignment predicts from the low-g,
+    # M^-1 (l + b), face by face. Like for like: the sphere fit has a scale per axis and no cross-axis terms, so
+    # on faces a few degrees off square each channel's non-orthogonality (~1 % on a MEMS part) moves its own fit
+    # by a few mg and a few tenths of a percent. Comparing the high-g's fit with the low-g's fit through M (as
+    # this did until 2026-12) flagged most good boards for that; run on the same faces, it cancels, and what is
+    # left is what the high-g reads that the alignment does not explain (an even-order nonlinearity, drift).
     own = {k: {"mean": faces[k]["hg"]["mean"]} for k in order}
     own_off, own_scl, own_conv = solve(own, g)
     Minv = inverse([M[0:3], M[3:6], M[6:9]])
     if Minv is None:
         return {"problems": ["fit"]}
-    zero = mat_vec([x for row in Minv for x in row], [b[i] + lg_offset[i] for i in range(3)])
-    d_off = [zero[i] - own_off[i] for i in range(3)]
-    d_scl = [M[4 * i] - lg_scale[i] / own_scl[i] for i in range(3)]
+    Mi = [x for row in Minv for x in row]
+    zero = mat_vec(Mi, [b[i] + lg_offset[i] for i in range(3)])
+    pred = {k: {"mean": mat_vec(Mi, [faces[k]["mean"][i] + b[i] for i in range(3)])} for k in order}
+    pred_off, pred_scl, _ = solve(pred, g)
+    d_off = [pred_off[i] - own_off[i] for i in range(3)]
+    d_scl = [own_scl[i] / pred_scl[i] - 1.0 for i in range(3)]
     sig_d_off, sig_d_scl, disagree = [], [], []
     for i in range(3):
-        n_up, n_dn = (max(int(faces[(i, s)].get("n", 0)), 1) for s in (1, -1))
-        s_up, s_dn = faces[(i, 1)]["hg"].get("sd", (0, 0, 0))[i], faces[(i, -1)]["hg"].get("sd", (0, 0, 0))[i]
-        own_mean_var = s_up ** 2 / n_up + s_dn ** 2 / n_dn + 2 * HG_NOISE_FLOOR ** 2
-        sig_d_off.append(math.sqrt(own_mean_var / 4 + sig_b[i] ** 2 + HG_AGREE_FLOOR_OFFSET ** 2))
-        sig_d_scl.append(math.sqrt(own_mean_var / (4 * g * g) + sig_M[4 * i] ** 2 + HG_AGREE_FLOOR_SCALE ** 2))
+        # the axis's up and down faces set its offset and scale in both fits: their row-i noise, as in sig_row
+        v = 0.0
+        for s in (1, -1):
+            f = faces[(i, s)]
+            n = max(int(f.get("n", 0)), 1)
+            sl = f.get("sd", (0.0, 0.0, 0.0))
+            sh = f["hg"].get("sd", (0.0, 0.0, 0.0))
+            v += (sl[i] ** 2 + sum((M[3 * i + j] * sh[j]) ** 2 for j in range(3))) / n + HG_NOISE_FLOOR ** 2
+        sig_d_off.append(math.sqrt(v / 4 + HG_AGREE_FLOOR_OFFSET ** 2))
+        sig_d_scl.append(math.sqrt(v / (4 * g * g) + HG_AGREE_FLOOR_SCALE ** 2))
         if not (abs(d_off[i]) <= HG_AGREE_SIGMAS * sig_d_off[i] and abs(d_scl[i]) <= HG_AGREE_SIGMAS * sig_d_scl[i]):
             disagree.append(i)
 
@@ -330,6 +348,7 @@ def solve_high_g(faces, lg_offset, lg_scale, g):
     return {"matrix": M, "bias": b, "residuals": res, "rms": rms, "max": worst,
             "sigma_matrix": sig_M, "sigma_bias": sig_b,
             "own": {"offset": own_off, "scale": own_scl, "converged": own_conv}, "implied_zero": zero,
+            "predicted": {"offset": pred_off, "scale": pred_scl},
             "d_offset": d_off, "d_scale": d_scl, "sigma_d_offset": sig_d_off, "sigma_d_scale": sig_d_scl,
             "disagree": disagree, "problems": problems}
 
@@ -359,9 +378,10 @@ def show_high_g(hg):
     print(f"  residual: {hg['rms'] / G0 * 1e3:.2f} mg rms, {hg['max'] / G0 * 1e3:.2f} mg max "
           f"(limit {HG_RESIDUAL_MAX / G0 * 1e3:.0f} mg)")
     own = hg["own"]
-    print("  its own gravity fit, against the alignment:")
+    pred = hg["predicted"]
+    print("  its own gravity fit, against the same fit on the high-g the alignment predicts from the low-g:")
     for i in range(3):
-        print(f"    {AXES[i]}: zero-g {own['offset'][i] / G0 * 1e3:+.1f} mg vs {hg['implied_zero'][i] / G0 * 1e3:+.1f} "
+        print(f"    {AXES[i]}: zero-g {own['offset'][i] / G0 * 1e3:+.1f} mg vs {pred['offset'][i] / G0 * 1e3:+.1f} "
               f"(diff {hg['d_offset'][i] / G0 * 1e3:+.2f} mg, 3 sigma {3 * hg['sigma_d_offset'][i] / G0 * 1e3:.2f}); "
               f"scale diff {hg['d_scale'][i] * 1e2:+.3f} % (3 sigma {3 * hg['sigma_d_scale'][i] * 1e2:.3f})")
     if hg["disagree"]:

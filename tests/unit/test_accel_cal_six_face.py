@@ -82,8 +82,13 @@ def inv3(a):
     return m
 
 
+def as_matrix(s):
+    """A channel's S: a scale per axis (a list), or a full 3x3 (scale, cross-axis)."""
+    return s if isinstance(s[0], list) else [[s[i] if i == j else 0.0 for j in range(3)] for i in range(3)]
+
+
 def truth_alignment(s_lg=S_LG, s_hg=S_HG, o_lg=O_LG, c_hg=C_HG):
-    M = matmul([[s_lg[i] if i == j else 0.0 for j in range(3)] for i in range(3)], inv3(s_hg))
+    M = matmul(as_matrix(s_lg), inv3(s_hg))
     b = [sum(M[i][j] * c_hg[j] for j in range(3)) - o_lg[i] for i in range(3)]
     return [x for row in M for x in row], b
 
@@ -97,7 +102,7 @@ def board_faces(tilts, rng, s_lg=S_LG, s_hg=S_HG, o_lg=O_LG, c_hg=C_HG, noise=0.
         a[ax] = sg * G * math.cos(math.radians(t))
         other = (ax + rng.choice((1, 2))) % 3
         a[other] += rng.choice((1, -1)) * G * math.sin(math.radians(t))
-        l = [s_lg[i] * a[i] + o_lg[i] for i in range(3)]
+        l = [sum(as_matrix(s_lg)[i][j] * a[j] for j in range(3)) + o_lg[i] for i in range(3)]
         h = [sum(s_hg[i][j] * a[j] for j in range(3)) + c_hg[i] + quad[i] * a[i] ** 2 for i in range(3)]
         if noise:
             l = [x + rng.gauss(0, noise * SD_LG / math.sqrt(N)) for x in l]
@@ -160,6 +165,60 @@ def test_a_disagreeing_high_g_is_flagged_and_the_low_g_alignment_still_saved():
     # a worse one leaves a face further from the low-g than the limit: not saved
     _, _, hg = both_fits(board_faces(USER_TILTS, rng, quad=(0.0, 0.0, 1.5 * q)))
     assert "residual" in hg["problems"]
+
+
+# A same-IC board as a real one is: each channel's axes a little off orthogonal (the symmetric cross-axis terms,
+# ~1 % on a MEMS part), the high-g turned 0.3 deg against the low-g, and the faces hand-placed 4-9 deg off square.
+# The two channels' own gravity fits have no cross-axis terms, so non-orthogonality on tilted faces moves each by
+# mg and tenths of a percent: the agreement test compared the high-g's fit with the low-g's fit through M until
+# 2026-12, and on this board it reported a difference on every run. Now it fits the same faces both ways.
+S_LG_SAME_IC = [[1.0006, 0.0090, -0.0070], [0.0090, 0.9991, 0.0080], [-0.0070, 0.0080, 1.0004]]
+S_HG_SAME_IC = matmul([[1.0, -0.0052, 0.0], [0.0052, 1.0, 0.0], [0.0, 0.0, 1.0]],   # 0.3 deg about Z
+                      [[0.9921, -0.0100, 0.0090], [-0.0100, 1.0068, -0.0110], [0.0090, -0.0110, 0.9880]])
+
+
+def test_a_still_same_ic_board_passes():
+    rng = random.Random(1629)
+    M_true, b_true = truth_alignment(s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC)
+    fc = board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC)
+    off, scl, hg = both_fits(fc)
+    assert hg["problems"] == [] and hg["disagree"] == []
+    assert max(abs(hg["matrix"][k] - M_true[k]) for k in range(9)) < 1e-9
+    # the comparison that failed: M's diagonal against the two own fits' scale ratio, past its 3 sigma (0.18 %)
+    old_d_scl = [hg["matrix"][4 * i] - scl[i] / hg["own"]["scale"][i] for i in range(3)]
+    assert max(abs(x) for x in old_d_scl) > 0.002
+    # like for like, the two fits are the same fit: on a board this affine they agree exactly
+    assert max(abs(hg["d_offset"][i]) for i in range(3)) < 1e-9
+    assert max(abs(hg["d_scale"][i]) for i in range(3)) < 1e-12
+    # with the bench's noise on every face: saved, and the agreement line quiet
+    false_alarms, trials = 0, 400
+    for _ in range(trials):
+        _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC, noise=1.0))
+        assert hg["problems"] == []
+        false_alarms += bool(hg["disagree"])
+    assert false_alarms / trials < 0.02
+
+
+def test_a_real_misalignment_or_a_bad_high_g_still_fails():
+    rng = random.Random(23)
+    c, s = math.cos(math.radians(2.5)), math.sin(math.radians(2.5))
+    turned = matmul([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], S_HG_SAME_IC)    # 2.5 deg off the low-g
+    _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=turned, noise=1.0))
+    assert hg["problems"] == ["cross"]
+    flipped = [row[:] for row in S_HG_SAME_IC]
+    flipped[1] = [-x for x in flipped[1]]                                           # Y read with the wrong sign
+    _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=flipped, noise=1.0))
+    assert "scale" in hg["problems"]
+    # a high-g whose zero-g walks 4 mg a face (warming up) no longer fits the low-g: not saved
+    fc = board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC, noise=1.0)
+    for k, key in enumerate(sorted(fc)):
+        fc[key]["hg"]["mean"] = [x + 4e-3 * G * k for x in fc[key]["hg"]["mean"]]
+    _, _, hg = both_fits(fc)
+    assert "residual" in hg["problems"]
+    # and a nonlinear one on a non-orthogonal board is still told apart from it
+    q = 4e-3 * G / G ** 2
+    _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC, quad=(0.0, 0.0, q)))
+    assert hg["disagree"] == [2] and hg["problems"] == []
 
 
 def test_the_high_g_refusals():

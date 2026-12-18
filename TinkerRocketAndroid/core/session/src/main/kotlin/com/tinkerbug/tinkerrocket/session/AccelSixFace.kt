@@ -46,7 +46,9 @@ import kotlin.math.sqrt
  * low-g and takes over at the low-g's rail with no step (RocketComputerTypes.h,
  * HG_CAL_*).  The high-g's own sphere fit is shown beside it as a check; when
  * the two disagree beyond their noise, the alignment to the low-g is what is
- * saved ([solveHighG]).
+ * saved ([solveHighG]).  The check runs the same sphere fit on the high-g the
+ * alignment predicts from the low-g, so the two fits see the same faces
+ * through the same model.
  */
 public object AccelSixFace {
 
@@ -467,8 +469,15 @@ public object AccelSixFace {
         val ownScale: List<Double>,
         val impliedZero: List<Double>,
         /**
-         * Per axis: the alignment less the own fit (offset, m/s²; scale), the
-         * difference's 1-sigma, and the axes where it is past 3 sigma.
+         * The same sphere fit on the high-g the alignment predicts from the
+         * low-g, M⁻¹ (l + b) on each face: what the own fit is held to.
+         */
+        val predictedOffset: List<Double>,
+        val predictedScale: List<Double>,
+        /**
+         * Per axis: the predicted fit less the own fit (offset, m/s²), the own
+         * scale over the predicted less 1, each difference's 1-sigma, and the
+         * axes where one is past 3 sigma.
          */
         val diffOffset: List<Double>,
         val diffScale: List<Double>,
@@ -550,22 +559,36 @@ public object AccelSixFace {
         val sigM = (0..8).map { k -> sigRow[k / 3] * sqrt(xtxInv[k % 3][k % 3]) }
         val sigB = (0..2).map { sigRow[it] * sqrt(xtxInv[3][3]) }
 
-        // the high-g's own gravity fit, and what the alignment says it should have found
+        // The high-g's own gravity fit, against the same fit on the high-g the
+        // alignment predicts from the low-g, M⁻¹ (l + b), face by face.  Like
+        // for like: the sphere fit has no cross-axis terms, so on faces a few
+        // degrees off square each channel's non-orthogonality (~1 % on a MEMS
+        // part) moves its own fit by mg and tenths of a percent.  Set against
+        // the low-g's fit through M (until 2026-12) that flagged most good
+        // boards; on the same faces it cancels, and what is left is what the
+        // high-g reads that the alignment does not explain.
         val own = solve(Face.entries.withIndex().associate { (f, face) -> face to h[f] }, g)
         val mInv = invert(Array(3) { r -> DoubleArray(3) { c -> m[3 * r + c] } }) ?: return HighGResult.Singular
-        val zero = mul(DoubleArray(9) { mInv[it / 3][it % 3] }, (0..2).map { b[it] + lowG.offset[it] })
-        val dOff = (0..2).map { zero[it] - own.offset[it] }
-        val dScl = (0..2).map { m[4 * it] - lowG.scale[it] / own.scale[it] }
+        val mInvFlat = DoubleArray(9) { mInv[it / 3][it % 3] }
+        val zero = mul(mInvFlat, (0..2).map { b[it] + lowG.offset[it] })
+        val predicted = solve(
+            Face.entries.withIndex().associate { (f, face) -> face to mul(mInvFlat, (0..2).map { l[f][it] + b[it] }) },
+            g,
+        )
+        val dOff = (0..2).map { predicted.offset[it] - own.offset[it] }
+        val dScl = (0..2).map { own.scale[it] / predicted.scale[it] - 1.0 }
         val sdOff = ArrayList<Double>(3)
         val sdScl = ArrayList<Double>(3)
         val disagree = ArrayList<Int>()
         for (i in 0..2) {
-            val up = Face.entries.indexOf(Face.of(i, 1))
-            val down = Face.entries.indexOf(Face.of(i, -1))
-            val ownVar = sh[up][i] * sh[up][i] / n[up] + sh[down][i] * sh[down][i] / n[down] +
-                2 * HG_NOISE_FLOOR_MPS2 * HG_NOISE_FLOOR_MPS2
-            sdOff += sqrt(ownVar / 4 + sigB[i] * sigB[i] + HG_AGREE_FLOOR_OFFSET_MPS2 * HG_AGREE_FLOOR_OFFSET_MPS2)
-            sdScl += sqrt(ownVar / (4 * g * g) + sigM[4 * i] * sigM[4 * i] + HG_AGREE_FLOOR_SCALE * HG_AGREE_FLOOR_SCALE)
+            // the axis's up and down faces set its offset and scale in both fits: their row-i noise, as in sigRow
+            val v = listOf(Face.of(i, 1), Face.of(i, -1)).sumOf { face ->
+                val f = Face.entries.indexOf(face)
+                val hv = (0..2).sumOf { j -> (m[3 * i + j] * sh[f][j]).let { it * it } }
+                (sl[f][i] * sl[f][i] + hv) / n[f] + HG_NOISE_FLOOR_MPS2 * HG_NOISE_FLOOR_MPS2
+            }
+            sdOff += sqrt(v / 4 + HG_AGREE_FLOOR_OFFSET_MPS2 * HG_AGREE_FLOOR_OFFSET_MPS2)
+            sdScl += sqrt(v / (4 * g * g) + HG_AGREE_FLOOR_SCALE * HG_AGREE_FLOOR_SCALE)
             if (!(abs(dOff[i]) <= HG_AGREE_SIGMAS * sdOff[i] && abs(dScl[i]) <= HG_AGREE_SIGMAS * sdScl[i])) {
                 disagree += i
             }
@@ -582,6 +605,7 @@ public object AccelSixFace {
                 matrix = m.toList(), bias = b.toList(), residualRms = rms, residualMax = worst,
                 sigmaMatrix = sigM, sigmaBias = sigB,
                 ownOffset = own.offset, ownScale = own.scale, impliedZero = zero,
+                predictedOffset = predicted.offset, predictedScale = predicted.scale,
                 diffOffset = dOff, diffScale = dScl, sigmaDiffOffset = sdOff, sigmaDiffScale = sdScl,
                 disagreeAxes = disagree, problems = problems,
             ),
