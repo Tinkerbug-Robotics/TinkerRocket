@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -372,28 +373,46 @@ class AccelCalScreenTest {
         val s = listOf(listOf(1.0, 0.01, 0.0), listOf(0.01, 1.0, 0.0), listOf(0.0, 0.0, 1.0))
         fun reading(u: List<Double>) = (0..2).map { i -> (off[i] + g * (0..2).sumOf { s[i][it] * u[it] }).toFloat() }
         val lean = Math.toRadians(6.0)
+        val h = Math.sqrt(0.5)
+        // Before the six faces: a pose window is a face askew, not kept.
+        fc.faces += reading(listOf(h, -h, 0.0))
         for (face in Face.entries) {
             val u = MutableList(3) { 0.0 }
             u[face.axis] = face.sign * Math.cos(lean)
             u[(face.axis + 1) % 3] = Math.sin(lean)
             fc.faces += reading(u)
         }
-        val h = Math.sqrt(0.5)
-        for (u in listOf(listOf(h, h, 0.0), listOf(h, 0.0, h), listOf(0.0, h, h))) fc.faces += reading(u)
+        // Any of a pair's diagonals: -X +Y, +X -Z, -Y -Z.
+        for (u in listOf(listOf(-h, h, 0.0), listOf(h, 0.0, -h), listOf(0.0, -h, -h))) fc.faces += reading(u)
         val session = connect(fc)
         powered(fc)
         open(session)
-        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).performScrollTo().assertExists()
-        compose.onNodeWithText(AccelCalReadout.howTo(Pose.XY)).assertExists()
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertDoesNotExist()
+        tap("Measure This Face")
+        compose.onNode(hasText("off vertical — set it squarer", substring = true)).assertExists()
         repeat(6) { tap("Measure This Face") }
         val sixFaces = fc.stored!!
+        // The six faces saved and read back: the poses open, with the gauge.
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).performScrollTo().assertExists()
+        compose.onNodeWithText(AccelCalReadout.howTo(Pose.XY)).assertExists()
+        fc.telemetry("""{"type":"imu_orient","code":0,"mode":2,"name":"+X","set":255}""")
+        fc.telemetry("""{"st":"READY","fs":16,"lx":-0.472,"ly":7.406,"lz":-6.404}""")
+        compose.waitForIdle()
+        compose.onNodeWithText("On Y–Z 45° (+Y -Z): hold it still and measure").performScrollTo().assertExists()
+        compose.onNodeWithText("Measure Y–Z 45°").assertExists()
+        compose.onNodeWithContentDescription("-Z 41° up").assertExists()
+        // Moving: the gauge waits, and the button asks for a pose.
+        fc.telemetry("""{"st":"READY","fs":16,"lx":0.0,"ly":0.0,"lz":12.0}""")
+        compose.waitForIdle()
+        // The live line over the faces and the gauge's both say so.
+        compose.onAllNodesWithText("Hold it still").assertCountEquals(2)
         tap("Measure a Pose")
-        compose.onNode(hasText("+X +Y 45°: +X ", substring = true)).assertExists()
+        compose.onNode(hasText("X–Y 45°: -X ", substring = true)).assertExists()
         tap("Measure a Pose")
-        assertEquals("two poses: no save", listOf(77, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78), fc.accelCommands)
+        assertEquals("two poses: no save", listOf(77, 78, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78), fc.accelCommands)
         tap("Measure a Pose")
         // The third pose saved the nine windows' offset by itself.
-        assertEquals(listOf(77, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78, 78, 76, 77), fc.accelCommands)
+        assertEquals(listOf(77, 78, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78, 78, 76, 77), fc.accelCommands)
         assertEquals(
             listOf(30.0, -46.0, 12.0),
             fc.stored!!.map { Math.round(AccelSixFace.mg(it.toDouble()) * 10) / 10.0 },
@@ -408,6 +427,7 @@ class AccelCalScreenTest {
         compose.onNodeWithText("Saved and read back").assertExists()
         tap("Start Over")
         compose.onNode(hasText("All nine windows", substring = true)).assertDoesNotExist()
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertDoesNotExist()
     }
 
     @Test

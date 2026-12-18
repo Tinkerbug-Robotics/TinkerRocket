@@ -20,6 +20,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -591,14 +592,21 @@ class AccelSixFaceTest {
     /**
      * Gravity's direction (board frame, unit) on [pose]: [inPlaneDeg] from
      * its first axis toward its second (45 halfway), and [levelDeg] toward
-     * its third.
+     * its third; [signA]/[signB] -1 for the diagonal with that axis's other
+     * end up.
      */
-    private fun posed(pose: Pose, inPlaneDeg: Double = 45.0, levelDeg: Double = 0.0): List<Double> {
+    private fun posed(
+        pose: Pose,
+        inPlaneDeg: Double = 45.0,
+        levelDeg: Double = 0.0,
+        signA: Double = 1.0,
+        signB: Double = 1.0,
+    ): List<Double> {
         val t = Math.toRadians(inPlaneDeg)
         val l = Math.toRadians(levelDeg)
         val u = DoubleArray(3)
-        u[pose.a] = cos(t) * cos(l)
-        u[pose.b] = sin(t) * cos(l)
+        u[pose.a] = signA * cos(t) * cos(l)
+        u[pose.b] = signB * sin(t) * cos(l)
         u[pose.level] = sin(l)
         return u.toList()
     }
@@ -669,6 +677,124 @@ class AccelSixFaceTest {
     }
 
     @Test
+    fun anyOfAPairsFourDiagonals_isThatPose() {
+        for (pose in Pose.entries) {
+            for ((sa, sb) in listOf(1.0 to 1.0, 1.0 to -1.0, -1.0 to 1.0, -1.0 to -1.0)) {
+                val r = AccelSixFace.readPose(posed(pose, 40.0, 4.0, sa, sb).map { it * g })
+                assertEquals(pose, r.pose, "$pose $sa $sb")
+                assertTrue(r.onTarget, "$pose $sa $sb")
+                assertEquals(49.8, r.upA, 0.1)
+                assertEquals(39.9, r.upB, 0.1)
+                val off = Math.toDegrees(kotlin.math.acos(cos(Math.toRadians(5.0)) * cos(Math.toRadians(4.0))))
+                assertEquals(off, r.offDeg, 1e-6)
+                val sign = { x: Double -> if (x > 0) "+" else "-" }
+                assertEquals("${sign(sa)}${"XYZ"[pose.a]} ${sign(sb)}${"XYZ"[pose.b]}", r.signedName)
+            }
+        }
+    }
+
+    /**
+     * The user's first try at a pose (2026-12-18): +Y 49° up, -Z 41° up, X 3°
+     * off level.  The + diagonals alone called it +Y UP, 41° off vertical, and
+     * asked for it squarer; it is the Y–Z pose on its target.
+     */
+    @Test
+    fun theUsersPlusYMinusZPose_isKept() {
+        val mean = listOf(-0.472, 7.406, -6.404)
+        val r = assertIs<Verdict.PoseAccepted>(AccelSixFace.judge(window(mean), emptySet())).reading
+        assertEquals(Pose.YZ, r.pose)
+        assertEquals("+Y 49° up, -Z 41° up, X 3° off level", AccelCalReadout.angles(r))
+        assertEquals("+Y -Z, 49° and 41° up", AccelCalReadout.captured(r))
+        // Before the six faces are saved it is no pose: that face, askew.
+        val face = assertIs<Verdict.Tilted>(AccelSixFace.judge(window(mean), emptySet(), poses = false))
+        assertEquals(Face.Y_UP, face.face)
+        assertEquals(41.0, face.tiltDeg, 0.5)
+    }
+
+    /**
+     * The live line calls a pose on target a degree inside both limits, so a
+     * window that averages a little off it is still kept: whatever the live
+     * line or the gauge calls ready, the measurement keeps.
+     */
+    @Test
+    fun theLiveLine_isTheMeasurementsTest_withADegreeToSpare() {
+        val identity = AccelSixFace.LiveMounting(0, exact = false)
+        fun live(inPlane: Double, level: Double) =
+            AccelSixFace.liveFace(posed(Pose.XZ, inPlane, level).map { it * g }, identity)
+        fun kept(inPlane: Double, level: Double) =
+            AccelSixFace.judge(window(posed(Pose.XZ, inPlane, level).map { it * g }), emptySet()) is Verdict.PoseAccepted
+        assertTrue(kept(45.0, 9.5))
+        val r = assertIs<LiveFace.NearPose>(live(45.0, 9.5), "9.5° off level: not yet, live").reading
+        assertEquals("bring Y level", AccelCalReadout.poseHint(r, AccelSixFace.POSE_LIVE_MARGIN_DEG))
+        assertIs<LiveFace.OnPose>(live(45.0, 8.5))
+        assertTrue(kept(64.5, 0.0))
+        assertIs<LiveFace.NearPose>(live(64.5, 0.0), "+X 25.5° up: not yet, live")
+        var n = 0
+        var inPlane = 0.0
+        while (inPlane <= 90.0) {
+            var level = -20.0
+            while (level <= 20.0) {
+                if (live(inPlane, level) is LiveFace.OnPose) {
+                    n++
+                    assertTrue(kept(inPlane, level), "$inPlane $level")
+                }
+                level += 0.5
+            }
+            inPlane += 0.5
+        }
+        assertTrue(n > 1000, "$n")
+    }
+
+    /** The gauge: a bar per axis, each green on its own limit; all green exactly when the live line is on target. */
+    @Test
+    fun theGaugesBars_areGreenTogether_onlyOnTarget() {
+        val identity = AccelSixFace.LiveMounting(0, exact = false)
+        val user = listOf(-0.472, 7.406, -6.404)
+        val r = assertNotNull(AccelSixFace.livePose(user, identity))
+        assertEquals(
+            listOf(
+                AccelSixFace.PoseGaugeRow("+Y", r.upA, isLevel = false, ok = true),
+                AccelSixFace.PoseGaugeRow("-Z", r.upB, isLevel = false, ok = true),
+                AccelSixFace.PoseGaugeRow("X", r.upDeg[0], isLevel = true, ok = true),
+            ),
+            r.gaugeRows(),
+        )
+        assertEquals(
+            "On Y–Z 45° (+Y -Z): hold it still and measure",
+            AccelCalReadout.gauge(AccelSixFace.liveFace(user, identity)).text,
+        )
+        // Flat on +Z UP: the nearest pose's bars say which way to tip it.
+        val flat = listOf(0.05, -0.02, g)
+        assertEquals(listOf(false, true, true), assertNotNull(AccelSixFace.livePose(flat, identity)).gaugeRows().map { it.ok })
+        var greens = 0
+        for (inPlane in 0..90) {
+            for (level in -30..30) {
+                val rocket = posed(Pose.XY, inPlane.toDouble(), level.toDouble(), signB = -1.0).map { it * g }
+                val allGreen = assertNotNull(AccelSixFace.livePose(rocket, identity)).gaugeRows().all { it.ok }
+                assertEquals(allGreen, AccelSixFace.liveFace(rocket, identity) is LiveFace.OnPose, "$inPlane $level")
+                if (allGreen) greens++
+            }
+        }
+        assertTrue(greens > 300, "$greens")
+        assertNull(AccelSixFace.livePose(listOf(0.0, 0.0, 1.2 * g), identity), "moving")
+        assertNull(AccelSixFace.livePose(listOf(g, 0.0, 0.0), AccelSixFace.LiveMounting(0, exact = true)), "auto-exact")
+    }
+
+    /** Before the poses open, a pose reads as its nearest face, askew. */
+    @Test
+    fun beforeThePosesOpen_aPoseReadsAsItsNearestFaceAskew() {
+        val on = assertIs<LiveFace.OnPose>(
+            AccelSixFace.liveFace(posed(Pose.XY).map { it * g }, AccelSixFace.LiveMounting(0, exact = false)),
+        )
+        val face = assertIs<LiveFace.Askew>(on.facesOnly)
+        assertEquals(Face.X_UP, face.face)
+        assertEquals(45.0, face.tiltDeg, 1e-6)
+        assertNull(face.pose)
+        val square = LiveFace.On(Face.Z_UP, 2.0)
+        assertEquals(square, square.facesOnly)
+    }
+
+    @Test
     fun aWindowIsAFaceAPoseOrNeither_asTheLiveLineTellsThem() {
         fun judge(u: List<Double>) = AccelSixFace.judge(window(u.map { it * g }), emptySet(), emptySet())
         // Halfway: the pose, kept.
@@ -680,12 +806,13 @@ class AccelSixFaceTest {
         // Halfway but leaning 15° out of the pair's plane: the pose, not kept.
         val off = assertIs<Verdict.PoseOff>(judge(posed(Pose.XY, 45.0, 15.0)))
         assertEquals(Pose.XY, off.reading.pose)
-        assertEquals("bring +Z level", AccelCalReadout.poseHint(off.reading))
+        assertEquals("bring Z level", AccelCalReadout.poseHint(off.reading))
         // The corner, all three about 35° up: the nearest pose, with the third to level.
         val corner = assertIs<Verdict.PoseOff>(judge(listOf(1.0, 1.0, 1.0).map { it / sqrt(3.0) }))
         assertTrue(corner.reading.offDeg < AccelSixFace.POSE_NEAR_DEG)
-        // Halfway between +X and -Y (not one of the three): the face askew.
-        assertIs<Verdict.Tilted>(judge(listOf(sqrt(0.5), -sqrt(0.5), 0.0)))
+        // Halfway between +X and -Y: the X–Y pose, its other diagonal.
+        val minus = assertIs<Verdict.PoseAccepted>(judge(listOf(sqrt(0.5), -sqrt(0.5), 0.0)))
+        assertEquals("+X -Y", minus.reading.signedName)
         // A pose measured again says it replaced the earlier one.
         val again = AccelSixFace.judge(window(posed(Pose.XZ).map { it * g }), emptySet(), setOf(Pose.XZ))
         assertTrue(assertIs<Verdict.PoseAccepted>(again).replaced)

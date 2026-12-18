@@ -3,9 +3,10 @@
 //  TinkerRocketAppTests
 //
 //  The six-face calibration's three 45° poses (2026-12-18): which reading is
-//  a pose and when it is on target, the nine-window fit that takes the axes'
-//  cross-talk out of the offset, the flow that saves after the third pose,
-//  and their words. AccelSixFaceTest.kt / AccelCalReadoutTest.kt are the
+//  a pose (any of a pair's four diagonals) and when it is on target, the
+//  nine-window fit that takes the axes' cross-talk out of the offset, the
+//  flow that opens them after the six faces' save and saves after the third
+//  pose, the live gauge, and their words. AccelSixFaceTest.kt / AccelCalReadoutTest.kt are the
 //  Android twins; tools/accel_cal_six_face.py the reference.
 //
 
@@ -21,12 +22,14 @@ final class AccelPoseTests: XCTestCase {
 
     /// Gravity's direction (board frame, unit) on `pose`: `inPlaneDeg` from
     /// its first axis toward its second (45 halfway), `levelDeg` toward its
-    /// third.
-    private func posed(_ pose: Pose, inPlaneDeg: Double = 45, levelDeg: Double = 0) -> [Double] {
+    /// third; `signA`/`signB` -1 for the diagonal with that axis's other end
+    /// up.
+    private func posed(_ pose: Pose, inPlaneDeg: Double = 45, levelDeg: Double = 0,
+                       signA: Double = 1, signB: Double = 1) -> [Double] {
         let t = inPlaneDeg * .pi / 180, l = levelDeg * .pi / 180
         var u = [0.0, 0.0, 0.0]
-        u[pose.a] = cos(t) * cos(l)
-        u[pose.b] = sin(t) * cos(l)
+        u[pose.a] = signA * cos(t) * cos(l)
+        u[pose.b] = signB * sin(t) * cos(l)
         u[pose.level] = sin(l)
         return u
     }
@@ -97,6 +100,44 @@ final class AccelPoseTests: XCTestCase {
         XCTAssertFalse(at(66, 0).onTarget, "+X under 25° up")
     }
 
+    func testAnyOfAPairsFourDiagonalsIsThatPose() {
+        for pose in Pose.allCases {
+            for (sa, sb) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let r = AccelSixFace.readPose(posed(pose, inPlaneDeg: 40, levelDeg: 4, signA: sa, signB: sb)
+                    .map { $0 * g })
+                XCTAssertEqual(r.pose, pose, "\(pose) \(sa) \(sb)")
+                XCTAssertTrue(r.onTarget, "\(pose) \(sa) \(sb)")
+                XCTAssertEqual(r.upA, 49.8, accuracy: 0.1)
+                XCTAssertEqual(r.upB, 39.9, accuracy: 0.1)
+                XCTAssertEqual(r.offDeg, acos(cos(5 * .pi / 180) * cos(4 * .pi / 180)) * 180 / .pi, accuracy: 1e-6)
+                let names = [sa > 0 ? "+" : "-", sb > 0 ? "+" : "-"]
+                XCTAssertEqual(r.signedName, "\(names[0])\(AccelSixFace.axisNames[pose.a]) "
+                               + "\(names[1])\(AccelSixFace.axisNames[pose.b])")
+            }
+        }
+    }
+
+    /// The user's first try at a pose (2026-12-18): +Y 49° up, -Z 41° up, X
+    /// 3° off level. The + diagonals alone called it +Y UP, 41° off vertical,
+    /// and asked for it squarer; it is the Y–Z pose on its target.
+    func testTheUsersPlusYMinusZPoseIsKept() {
+        let mean: [Double] = [-0.472, 7.406, -6.404]
+        guard case .poseAccepted(let r) = AccelSixFace.verdict(for: .face(.done, mean: mean)) else {
+            return XCTFail("the Y–Z pose on its target")
+        }
+        XCTAssertEqual(r.pose, .yz)
+        XCTAssertEqual(r.anglesText, "+Y 49° up, -Z 41° up, X 3° off level")
+        XCTAssertEqual(r.capturedText, "+Y -Z, 49° and 41° up")
+        XCTAssertEqual(AccelCalFlow.FaceReport(verdict: .poseAccepted(r), frame: nil, replaced: false).text,
+                       "Y–Z 45°: +Y 49° up, -Z 41° up, X 3° off level")
+        // Before the six faces are saved it is no pose: that face, askew.
+        guard case .tilted(let f, let tilt) = AccelSixFace.verdict(for: .face(.done, mean: mean), poses: false) else {
+            return XCTFail("a face askew before the poses open")
+        }
+        XCTAssertEqual(f.name, "+Y UP")
+        XCTAssertEqual(tilt, 41, accuracy: 0.5)
+    }
+
     func testAWindowIsAFaceAPoseOrNeitherAsTheLiveLineTellsThem() {
         func verdict(_ u: [Double]) -> AccelSixFace.Verdict {
             AccelSixFace.verdict(for: .face(.done, mean: u.map { $0 * g }))
@@ -114,15 +155,16 @@ final class AccelPoseTests: XCTestCase {
         guard case .poseOff(let off) = verdict(posed(.xy, levelDeg: 15)) else {
             return XCTFail("leaning 15° out of the plane is the pose, not kept")
         }
-        XCTAssertEqual(off.hintText, "bring +Z level")
+        XCTAssertEqual(off.hintText(), "bring Z level")
         guard case .poseOff(let corner) = verdict([1, 1, 1].map { $0 / (3.0).squareRoot() }) else {
             return XCTFail("the corner is the nearest pose")
         }
         XCTAssertLessThan(corner.offDeg, AccelSixFace.poseNearDeg)
         let h = (0.5).squareRoot()
-        guard case .tilted = verdict([h, -h, 0]) else {
-            return XCTFail("+X and -Y halfway is no pose of the three")
+        guard case .poseAccepted(let minus) = verdict([h, -h, 0]) else {
+            return XCTFail("+X and -Y halfway is the X–Y pose")
         }
+        XCTAssertEqual(minus.signedName, "+X -Y")
     }
 
     func testTheLiveLineShowsAPoseOnTargetOrShortOfIt() {
@@ -137,7 +179,92 @@ final class AccelPoseTests: XCTestCase {
         // Auto-exact: no angles to read, as for the faces.
         let exact = AccelSixFace.liveFace(rocket: [g, 0, 0], mounting: .init(code: 0, tiltKnown: false))
         XCTAssertTrue(exact.isExact)
-        XCTAssertEqual(AccelSixFace.measureLabel(live: .onPose(on), allCaptured: true), "Measure +X +Y 45°")
+        XCTAssertNil(AccelSixFace.livePose(rocket: [g, 0, 0], mounting: .init(code: 0, tiltKnown: false)))
+        XCTAssertEqual(AccelSixFace.measureLabel(live: .onPose(on), allCaptured: true, posesOpen: true),
+                       "Measure X–Y 45°")
+        XCTAssertEqual(AccelSixFace.measureLabel(live: .onPose(on), allCaptured: false), "Measure This Face",
+                       "no pose before the six are saved")
+        XCTAssertEqual(AccelSixFace.measureLabel(live: .on(Face.allCases[0], tiltDeg: 3), allCaptured: true,
+                                                 posesOpen: true), "Measure +X UP")
+        XCTAssertEqual(AccelSixFace.measureLabel(live: .moving, allCaptured: true, posesOpen: true), "Measure a Pose")
+        XCTAssertEqual(AccelSixFace.measureLabel(live: .moving, allCaptured: true, posesOpen: true,
+                                                 posesComplete: true), "Measure a Face Again")
+        XCTAssertEqual(AccelSixFace.measureLabel(live: .moving, allCaptured: true), "Measure a Face Again",
+                       "the six faces in, their save not read back")
+        // Before the poses open, a pose reads as its nearest face, askew.
+        guard case .askew(let asFace, let tilt) = AccelSixFace.LiveFace.onPose(on).facesOnly else {
+            return XCTFail("a face askew")
+        }
+        XCTAssertEqual(asFace.name, "+X UP")
+        XCTAssertEqual(tilt, 45, accuracy: 1e-6)
+        XCTAssertEqual(near.facesOnly.face?.name, "+X UP")
+        XCTAssertNil(near.facesOnly.pose)
+    }
+
+    /// The live line calls a pose on target a degree inside both limits, so
+    /// a window that averages a little off it is still kept: whatever the
+    /// live line or the gauge calls ready, the measurement keeps.
+    func testTheLiveLineIsTheMeasurementsTestWithADegreeToSpare() {
+        let identity = AccelSixFace.LiveMounting(code: 0, tiltKnown: true)
+        func live(_ inPlane: Double, _ level: Double) -> AccelSixFace.LiveFace {
+            AccelSixFace.liveFace(rocket: posed(.xz, inPlaneDeg: inPlane, levelDeg: level).map { $0 * g },
+                                  mounting: identity)
+        }
+        func kept(_ inPlane: Double, _ level: Double) -> Bool {
+            let mean = posed(.xz, inPlaneDeg: inPlane, levelDeg: level).map { $0 * g }
+            if case .poseAccepted = AccelSixFace.verdict(for: .face(.done, mean: mean)) { return true }
+            return false
+        }
+        XCTAssertTrue(kept(45, 9.5))
+        guard case .nearPose(let r) = live(45, 9.5) else { return XCTFail("9.5° off level: not yet, live") }
+        XCTAssertEqual(r.hintText(margin: AccelSixFace.poseLiveMarginDeg), "bring Y level")
+        guard case .onPose = live(45, 8.5) else { return XCTFail("8.5° off level: on target") }
+        XCTAssertTrue(kept(64.5, 0))
+        guard case .nearPose = live(64.5, 0) else { return XCTFail("+X 25.5° up: not yet, live") }
+        // Over a sweep of angles: live on target always means kept.
+        var n = 0
+        for inPlane in stride(from: 0.0, through: 90.0, by: 0.5) {
+            for level in stride(from: -20.0, through: 20.0, by: 0.5) {
+                guard case .onPose = live(inPlane, level) else { continue }
+                n += 1
+                XCTAssertTrue(kept(inPlane, level), "\(inPlane) \(level)")
+            }
+        }
+        XCTAssertGreaterThan(n, 1000)
+    }
+
+    /// The gauge: a bar per axis, each green on its own limit; all green
+    /// exactly when the live line is on the pose's target.
+    func testTheGaugesBarsAreGreenTogetherOnlyOnTarget() throws {
+        let identity = AccelSixFace.LiveMounting(code: 0, tiltKnown: true)
+        let user: [Double] = [-0.472, 7.406, -6.404]
+        let r = try XCTUnwrap(AccelSixFace.livePose(rocket: user, mounting: identity))
+        XCTAssertEqual(r.gaugeRows(), [
+            AccelSixFace.PoseGaugeRow(axis: "+Y", deg: r.upA, isLevel: false, ok: true, text: "49° up"),
+            AccelSixFace.PoseGaugeRow(axis: "-Z", deg: r.upB, isLevel: false, ok: true, text: "41° up"),
+            AccelSixFace.PoseGaugeRow(axis: "X", deg: r.upDeg[0], isLevel: true, ok: true, text: "3° off level"),
+        ])
+        XCTAssertEqual(AccelSixFace.liveFace(rocket: user, mounting: identity).gaugeText,
+                       "On Y–Z 45° (+Y -Z): hold it still and measure")
+        // Flat on +Z UP: the nearest pose's bars say which way to tip it.
+        let flat = try XCTUnwrap(AccelSixFace.livePose(rocket: [0.05, -0.02, g], mounting: identity))
+        XCTAssertEqual(flat.gaugeRows().map(\.ok), [false, true, true])
+        XCTAssertEqual(AccelSixFace.liveFace(rocket: [0.05, -0.02, g], mounting: identity).gaugeText,
+                       "On +Z UP: tip it about 45°, halfway toward another face")
+        var greens = 0
+        for inPlane in stride(from: 0.0, through: 90.0, by: 1) {
+            for level in stride(from: -30.0, through: 30.0, by: 1) {
+                let rocket = posed(.xy, inPlaneDeg: inPlane, levelDeg: level, signB: -1).map { $0 * g }
+                let rows = try XCTUnwrap(AccelSixFace.livePose(rocket: rocket, mounting: identity)).gaugeRows()
+                let allGreen = rows.allSatisfy(\.ok)
+                var onPose = false
+                if case .onPose = AccelSixFace.liveFace(rocket: rocket, mounting: identity) { onPose = true }
+                XCTAssertEqual(allGreen, onPose, "\(inPlane) \(level)")
+                if allGreen { greens += 1 }
+            }
+        }
+        XCTAssertGreaterThan(greens, 300)
+        XCTAssertNil(AccelSixFace.livePose(rocket: [0, 0, 1.2 * g], mounting: identity), "moving")
     }
 
     // MARK: - On AUTO-exact, through the out computer's rotation
@@ -325,7 +452,7 @@ final class AccelPoseTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(flow.captures.solution).withPoses)
         XCTAssertNil(measure(&flow, board(posed(.xy), offset: o, s: sCross)), "one pose: nothing to save")
         let line = try XCTUnwrap(flow.lastFace?.text)
-        XCTAssertTrue(line.hasPrefix("+X +Y 45°: +X ") && line.hasSuffix("off level"), line)
+        XCTAssertTrue(line.hasPrefix("X–Y 45°: +X ") && line.hasSuffix("off level"), line)
         XCTAssertTrue(flow.lastFace?.isAccepted == true)
         XCTAssertNil(measure(&flow, board(posed(.xz), offset: o, s: sCross)), "two poses: nothing to save")
         // A pose short of its target is reported, not kept.
@@ -344,12 +471,29 @@ final class AccelPoseTests: XCTestCase {
         XCTAssertTrue(flow.lastFace?.replaced == true)
     }
 
-    func testStartOverDropsThePosesToo() {
+    func testThePosesOpenOnceTheSixFacesSaveIsReadBack() throws {
+        let o = [30.0, -46.0, 12.0].map { $0 * mg }
         var flow = AccelCalFlow()
-        measure(&flow, posed(.xy).map { $0 * g })
-        XCTAssertEqual(flow.captures.poses.count, 1)
+        // Before the six faces: a pose window is that face, askew, and not kept.
+        XCTAssertNil(measure(&flow, board(posed(.xy), offset: o, s: sCross)))
+        XCTAssertTrue(flow.captures.poses.isEmpty)
+        guard case .tilted? = flow.lastFace?.verdict else { return XCTFail("a face askew") }
+        XCTAssertFalse(flow.posesOpen)
+        var sent: [Float]?
+        for (_, m) in leaningFaces(offset: o, s: sCross, lean: 0.7) {
+            if let c = measure(&flow, m), case .apply(let p) = c { sent = p }
+        }
+        let payload = try XCTUnwrap(sent, "the sixth face saves")
+        XCTAssertTrue(flow.captures.isComplete)
+        XCTAssertFalse(flow.posesOpen, "not until the save is read back")
+        XCTAssertEqual(flow.take(.stored(payload)), .read)
+        XCTAssertNil(flow.take(.stored(payload)))
+        XCTAssertTrue(flow.posesOpen)
+        XCTAssertNil(measure(&flow, board(posed(.xy, signA: -1), offset: o, s: sCross)))
+        XCTAssertEqual(flow.captures.poses.count, 1, "the -X +Y diagonal is the X–Y pose")
         flow.startOver()
         XCTAssertTrue(flow.captures.poses.isEmpty)
+        XCTAssertFalse(flow.posesOpen, "Start Over closes them again")
     }
 
     func testATappedPoseRowShowsItsPlacement() {
@@ -358,7 +502,7 @@ final class AccelPoseTests: XCTestCase {
         flow.showPlacement(Pose.xz)
         XCTAssertNil(flow.placementFace)
         XCTAssertEqual(flow.placementPose?.placementText,
-                       "To measure +X +Z 45°: lay it flat, component side up, then raise the forward end about 45°.")
+                       "To measure X–Z 45°: lay it flat, either side up, then raise either end about 45°.")
         _ = flow.measure()
         XCTAssertNil(flow.placementPose)
     }
@@ -366,27 +510,28 @@ final class AccelPoseTests: XCTestCase {
     // MARK: - The words
 
     func testThePosesWords() {
-        XCTAssertEqual(Pose.allCases.map(\.name), ["+X +Y 45°", "+X +Z 45°", "+Y +Z 45°"])
+        XCTAssertEqual(Pose.allCases.map(\.name), ["X–Y 45°", "X–Z 45°", "Y–Z 45°"])
         XCTAssertEqual(Pose.allCases.map(\.howTo),
-                       ["Forward end and left side up", "Forward end and component side up",
-                        "Left side and component side up"])
+                       ["On a side, one end raised 45°", "Flat, one end raised 45°", "Flat, one side raised 45°"])
         XCTAssertEqual(Pose.xy.placementText,
-                       "To measure +X +Y 45°: lay it on its right side, left side up, then raise the forward end about 45°.")
+                       "To measure X–Y 45°: stand it on its left or right side, then raise either end about 45°.")
         XCTAssertEqual(Pose.yz.placementText,
-                       "To measure +Y +Z 45°: lay it flat, component side up, then raise the left side about 45°.")
+                       "To measure Y–Z 45°: lay it flat, either side up, then raise either side about 45°.")
         let on = AccelSixFace.PoseReading(pose: .xy, upDeg: [43.2, 46.1, -1.6], offDeg: 2.3)
-        let low = AccelSixFace.PoseReading(pose: .xy, upDeg: [72.0, 15.4, 3.0], offDeg: 28)
-        let leaning = AccelSixFace.PoseReading(pose: .yz, upDeg: [-14.0, 40.0, 44.0], offDeg: 14)
-        XCTAssertEqual(AccelSixFace.LiveFace.onPose(on).text, "On now: +X +Y 45° — +X 43° up, +Y 46° up, +Z 2° off level")
+        let low = AccelSixFace.PoseReading(pose: .xy, upDeg: [72.0, -15.4, 3.0], offDeg: 28)
+        let leaning = AccelSixFace.PoseReading(pose: .yz, upDeg: [-14.0, 40.0, -44.0], offDeg: 14)
+        XCTAssertEqual(AccelSixFace.LiveFace.onPose(on).text, "On now: X–Y 45° — +X 43° up, +Y 46° up, Z 2° off level")
         XCTAssertEqual(AccelSixFace.LiveFace.nearPose(low).text,
-                       "Not yet +X +Y 45°: +X 72° up, +Y 15° up, +Z 3° off level — raise +Y")
+                       "Not yet X–Y 45°: +X 72° up, -Y 15° up, Z 3° off level — raise -Y")
         XCTAssertEqual(AccelSixFace.LiveFace.nearPose(leaning).text,
-                       "Not yet +Y +Z 45°: +Y 40° up, +Z 44° up, +X 14° off level — bring +X level")
-        XCTAssertEqual(on.capturedText, "43° and 46° up")
+                       "Not yet Y–Z 45°: +Y 40° up, -Z 44° up, X 14° off level — bring X level")
+        XCTAssertEqual(AccelSixFace.LiveFace.nearPose(low).gaugeText, "Near X–Y 45° (+X -Y): raise -Y")
+        XCTAssertEqual(AccelSixFace.LiveFace.moving.gaugeText, "Hold it still")
+        XCTAssertEqual(on.capturedText, "+X +Y, 43° and 46° up")
         let off = AccelCalFlow.FaceReport(verdict: .poseOff(low), frame: nil, replaced: false)
-        XCTAssertEqual(off.text, "+X +Y 45° not kept: +X 72° up, +Y 15° up, +Z 3° off level — raise +Y and measure again")
+        XCTAssertEqual(off.text, "X–Y 45° not kept: +X 72° up, -Y 15° up, Z 3° off level — raise -Y and measure again")
         XCTAssertEqual(AccelCalFlow.FaceReport(verdict: .poseAccepted(on), frame: nil, replaced: true).text,
-                       "+X +Y 45°: +X 43° up, +Y 46° up, +Z 2° off level — replaced the earlier one")
+                       "X–Y 45°: +X 43° up, +Y 46° up, Z 2° off level — replaced the earlier one")
 
         let s = AccelSixFace.Solution(offset: [0.0412, -0.0273, 0.0156], scale: [1.002, 0.997, 1.0],
                                       converged: true, iterations: 3)

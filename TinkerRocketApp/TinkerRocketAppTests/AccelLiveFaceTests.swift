@@ -185,8 +185,8 @@ final class AccelLiveFaceTests: XCTestCase {
         XCTAssertEqual(exact.text, "On now: +Z UP (component side up)")
         XCTAssertEqual(exact.face, face("+Z UP"), "its row is highlighted")
         XCTAssertEqual(AccelSixFace.measureLabel(live: exact, allCaptured: false), "Measure +Z UP")
-        XCTAssertEqual(AccelSixFace.measureLabel(live: exact, allCaptured: true), "Measure a Pose",
-                       "after the six faces a pose reads the same on auto-exact")
+        XCTAssertEqual(AccelSixFace.measureLabel(live: exact, allCaptured: true, posesOpen: true), "Measure a Pose",
+                       "after the six faces' save a pose reads the same on auto-exact")
         let settled = 4 * Double.pi / 180
         let near: [Double] = [9.8 * cos(settled), 9.8 * sin(settled), 0]
         XCTAssertEqual(live(near, code: 0, exact: true), .on(face("+X UP"), tiltDeg: nil), "no askew")
@@ -313,9 +313,10 @@ final class AccelLiveFaceTests: XCTestCase {
         XCTAssertEqual(AccelSixFace.measureLabel(live: on, allCaptured: true), "Measure +Y UP")
         for live in [LiveFace.askew(face("+Y UP"), tiltDeg: 12), .moving, .waiting] {
             XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: false), "Measure This Face")
-            XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: true), "Measure a Pose")
-            XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: true, posesComplete: true),
-                           "Measure a Face Again")
+            XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: true, posesOpen: true),
+                           "Measure a Pose")
+            XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: true, posesOpen: true,
+                                                     posesComplete: true), "Measure a Face Again")
         }
     }
 

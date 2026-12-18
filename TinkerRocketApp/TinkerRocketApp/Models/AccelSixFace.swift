@@ -106,11 +106,14 @@ nonisolated enum AccelSixFace {
 
     // MARK: - The three 45° poses
 
-    /// The three 45° poses: board axes `a` and `b` both up, halfway between
-    /// them, and the third (`level`) level. Each puts gravity across a pair of
-    /// axes, which is what shows their cross-talk: the six faces alone give a
-    /// sphere fit with no cross-axis terms, and on a face a few degrees off
-    /// square that cross-talk reads as offset (about 1 mg).
+    /// The three 45° poses: board axes `a` and `b` both about 45° from
+    /// vertical, either way up (any of the pair's four diagonals: +Y -Z
+    /// counts as the Y–Z pose), and the third (`level`) level. Each puts
+    /// gravity across a pair of axes, which is what shows their cross-talk:
+    /// the six faces alone give a sphere fit with no cross-axis terms, and on
+    /// a face a few degrees off square that cross-talk reads as offset (about
+    /// 1 mg). The signs do not matter to the fit (2000 simulated boards: the
+    /// same 0.075 mg p95 on any diagonals as on the + ones).
     nonisolated enum Pose: Int, Hashable, Identifiable, CaseIterable, CustomStringConvertible {
         case xy, xz, yz
 
@@ -119,26 +122,26 @@ nonisolated enum AccelSixFace {
         /// The axis that stays level.
         var level: Int { 3 - a - b }
 
-        /// "+X +Y 45°".
-        var name: String { "+\(AccelSixFace.axisNames[a]) +\(AccelSixFace.axisNames[b]) 45°" }
+        /// "X–Y 45°".
+        var name: String { "\(AccelSixFace.axisNames[a])–\(AccelSixFace.axisNames[b]) 45°" }
         var id: String { name }
         var description: String { name }
 
-        /// The halfway direction, board frame, unit length.
-        var target: [Double] { (0..<3).map { $0 == a || $0 == b ? (0.5).squareRoot() : 0 } }
-
-        /// The pose in plain words: "Forward end and left side up".
+        /// The pose in plain words: "Flat, one end raised 45°".
         var howTo: String {
-            let parts = ["Forward end", "Left side", "Component side"]
-            return "\(parts[a]) and \(parts[b].lowercased()) up"
+            switch self {
+            case .xy: return "On a side, one end raised 45°"
+            case .xz: return "Flat, one end raised 45°"
+            case .yz: return "Flat, one side raised 45°"
+            }
         }
 
         /// How to set the board in this pose.
         var placement: String {
             switch self {
-            case .xy: return "lay it on its right side, left side up, then raise the forward end about 45°."
-            case .xz: return "lay it flat, component side up, then raise the forward end about 45°."
-            case .yz: return "lay it flat, component side up, then raise the left side about 45°."
+            case .xy: return "stand it on its left or right side, then raise either end about 45°."
+            case .xz: return "lay it flat, either side up, then raise either end about 45°."
+            case .yz: return "lay it flat, either side up, then raise either side about 45°."
             }
         }
     }
@@ -147,32 +150,68 @@ nonisolated enum AccelSixFace {
     static let poseMinUpDeg = 25.0
     /// Degrees: a pose's third axis within this of level.
     static let poseLevelMaxDeg = 10.0
-    /// Degrees: a reading within this of a pose's halfway direction, and not
+    /// Degrees: a reading within this of one of a pose's diagonals, and not
     /// on or near a face, is that pose, short of its target.
     static let poseNearDeg = 40.0
+    /// Degrees: the live reading calls a pose on target only this far inside
+    /// both limits, so a 3 s window that averages a fraction of a degree off
+    /// what the live line showed still lands on target.
+    static let poseLiveMarginDeg = 1.0
     /// Degrees: a reading within this of a face's axis is that face, askew,
     /// rather than a pose short of its target. The pose floor
     /// (`poseMinUpDeg`): no pose on its target comes this close to a face.
     static let faceNearDeg = 25.0
 
     /// A still reading against the nearest pose: each board axis's angle above
-    /// level (`upDeg`, negative below), how far it is from the pose's halfway
-    /// direction (`offDeg`), and whether it is on target -- both of the pose's
-    /// axes at least 25° up, the third within 10° of level. The rule keeps the
-    /// nine windows well conditioned: no pose leaning far enough out of its
-    /// plane to make the cross-axis terms hard to tell from the offset.
+    /// level (`upDeg`, negative below), how far it is from the nearest of the
+    /// pose's four diagonals (`offDeg`), and whether it is on target -- both
+    /// of the pose's axes at least 25° from level, either way up, the third
+    /// within 10° of level. The rule keeps the nine windows well conditioned:
+    /// no pose leaning far enough out of its plane to make the cross-axis
+    /// terms hard to tell from the offset.
     nonisolated struct PoseReading: Equatable {
         let pose: Pose
         let upDeg: [Double]
         let offDeg: Double
 
-        var onTarget: Bool {
-            upDeg[pose.a] >= AccelSixFace.poseMinUpDeg && upDeg[pose.b] >= AccelSixFace.poseMinUpDeg
-                && abs(upDeg[pose.level]) <= AccelSixFace.poseLevelMaxDeg
+        /// How far each of the pose's two axes is from level, whichever end is up.
+        var upA: Double { abs(upDeg[pose.a]) }
+        var upB: Double { abs(upDeg[pose.b]) }
+        /// How far the third axis is from level.
+        var levelDeg: Double { abs(upDeg[pose.level]) }
+
+        /// On target with `margin` degrees to spare on both limits: 0 for a
+        /// measured window, `poseLiveMarginDeg` for the live line.
+        func isOnTarget(margin: Double = 0) -> Bool {
+            let floor = AccelSixFace.poseMinUpDeg + margin
+            return upA >= floor && upB >= floor && levelDeg <= AccelSixFace.poseLevelMaxDeg - margin
         }
+        var onTarget: Bool { isOnTarget() }
+
+        /// "+Y" or "-Z": the pose's axis `axis` with the end that is up.
+        func signedAxis(_ axis: Int) -> String {
+            "\(upDeg[axis] < 0 ? "-" : "+")\(AccelSixFace.axisNames[axis])"
+        }
+        /// "+Y -Z": which of the pose's four diagonals it is on.
+        var signedName: String { "\(signedAxis(pose.a)) \(signedAxis(pose.b))" }
     }
 
-    /// The pose a still reading is nearest, and where it is against it.
+    /// One bar of the live pose gauge (`PoseReading.gaugeRows`).
+    nonisolated struct PoseGaugeRow: Equatable {
+        /// "+Y", or the level axis's "X".
+        let axis: String
+        /// Degrees: how far up (0-90) for a pose axis; for the level axis its
+        /// signed angle above level.
+        let deg: Double
+        let isLevel: Bool
+        /// Its own limit is met (with the live margin).
+        let ok: Bool
+        /// "49° up", "3° off level".
+        let text: String
+    }
+
+    /// The pose a still reading is nearest, whichever way up, and where it is
+    /// against it.
     static func readPose(_ mean: [Double]) -> PoseReading {
         let norm = (mean[0] * mean[0] + mean[1] * mean[1] + mean[2] * mean[2]).squareRoot()
         let unit: [Double] = norm > 0 ? mean.map { $0 / norm } : [0, 0, 0]
@@ -180,8 +219,8 @@ nonisolated enum AccelSixFace {
         var best = Pose.xy
         var bestCos = -2.0
         for p in Pose.allCases {
-            let t = p.target
-            let c: Double = unit[0] * t[0] + unit[1] * t[1] + unit[2] * t[2]
+            // The nearest of the pair's four diagonals, (±1, ±1)/√2.
+            let c: Double = (abs(unit[p.a]) + abs(unit[p.b])) * (0.5).squareRoot()
             if c > bestCos {
                 bestCos = c
                 best = p
@@ -191,14 +230,17 @@ nonisolated enum AccelSixFace {
     }
 
     /// A still board-frame reading, live or measured, as a face or a pose: a
-    /// face within 10° (`.on`); a pose on its target (`.onPose`); a face
-    /// askew within 25° (`.askew`); a pose short of its target within 40° of
-    /// halfway (`.nearPose`); otherwise the face, askew.
-    static func classify(_ board: [Double]) -> LiveFace {
+    /// face within 10° (`.on`); a pose on its target (`.onPose`, with
+    /// `margin` to spare); a face askew within 25° (`.askew`); a pose short
+    /// of its target within 40° of a diagonal (`.nearPose`); otherwise the
+    /// face, askew. With `poses` false (before the six faces are saved) no
+    /// reading is a pose: a face askew instead.
+    static func classify(_ board: [Double], poses: Bool = true, margin: Double = 0) -> LiveFace {
         let (face, tilt) = identify(board)
         if tilt <= tiltMaxDeg { return .on(face, tiltDeg: tilt) }
+        guard poses else { return .askew(face, tiltDeg: tilt) }
         let p = readPose(board)
-        if p.onTarget { return .onPose(p) }
+        if p.isOnTarget(margin: margin) { return .onPose(p) }
         if tilt <= faceNearDeg { return .askew(face, tiltDeg: tilt) }
         if p.offDeg <= poseNearDeg { return .nearPose(p) }
         return .askew(face, tiltDeg: tilt)
@@ -335,6 +377,20 @@ nonisolated enum AccelSixFace {
             if case .on(_, nil) = self { return true }
             return false
         }
+
+        /// As the faces see it, before the poses open: a pose is its nearest
+        /// face, askew.
+        var facesOnly: LiveFace {
+            switch self {
+            case .onPose(let r), .nearPose(let r):
+                var axis = 0
+                for i in 1..<3 where abs(r.upDeg[i]) > abs(r.upDeg[axis]) { axis = i }
+                let face = Face(axis: axis, up: r.upDeg[axis] >= 0)
+                return .askew(face, tiltDeg: 90 - abs(r.upDeg[axis]))
+            default:
+                return self
+            }
+        }
     }
 
     /// The mounting a frame's lx/ly/lz are in, as far as the app can name it.
@@ -369,7 +425,21 @@ nonisolated enum AccelSixFace {
             let offNoseDeg: Double = acos(cosOffNose) * 180 / .pi
             return offNoseDeg > exactSettledDeg ? .moving : .on(identify(v).face, tiltDeg: nil)
         }
-        return classify(v)
+        return classify(v, margin: poseLiveMarginDeg)
+    }
+
+    /// The live reading against its nearest pose, for the pose gauge: as
+    /// `liveFace` reads it, nil while it waits or moves, and in auto-exact,
+    /// which tells no angles. The same `readPose` the measurement uses, so
+    /// the gauge's bars are all green exactly when the live line is on a
+    /// pose's target.
+    static func livePose(rocket: [Double]?, mounting: LiveMounting?) -> PoseReading? {
+        guard let rocket, let mounting, mounting.tiltKnown,
+              let v = mounting.rotation.map({ Mounting.toBoard(rocket, matrix: $0) })
+                ?? Mounting.toBoard(rocket, code: mounting.code) else { return nil }
+        let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).squareRoot()
+        if abs(norm - g0) > liveMovingTolerance { return nil }
+        return readPose(v)
     }
 
     /// The mounting a telemetry frame's lx/ly/lz are in. The frame's own
@@ -401,11 +471,12 @@ nonisolated enum AccelSixFace {
     /// pose's target. Otherwise what comes next: a face, then a pose until
     /// the three are in, then a face again. Only a hint: the measurement
     /// names its face or pose from its reading.
-    static func measureLabel(live: LiveFace, allCaptured: Bool, posesComplete: Bool = false) -> String {
+    static func measureLabel(live: LiveFace, allCaptured: Bool, posesOpen: Bool = false,
+                             posesComplete: Bool = false) -> String {
         if case .on(let face, let tilt) = live, !(tilt == nil && allCaptured) { return "Measure \(face.name)" }
-        if case .onPose(let r) = live { return "Measure \(r.pose.name)" }
+        if case .onPose(let r) = live, posesOpen { return "Measure \(r.pose.name)" }
         if !allCaptured { return "Measure This Face" }
-        return posesComplete ? "Measure a Face Again" : "Measure a Pose"
+        return posesOpen && !posesComplete ? "Measure a Pose" : "Measure a Face Again"
     }
 
     // MARK: - One face window
@@ -429,11 +500,12 @@ nonisolated enum AccelSixFace {
         case noAnswer
     }
 
-    /// The verdict on a window's closing frame (DONE or FAILED).
-    static func verdict(for frame: AccelCalStatus) -> Verdict {
+    /// The verdict on a window's closing frame (DONE or FAILED); `poses`
+    /// false before the six faces are saved, when no window is a pose.
+    static func verdict(for frame: AccelCalStatus, poses: Bool = true) -> Verdict {
         guard frame.state == .done else { return .moved }
         let mean = frame.faceMean.map(Double.init)
-        switch classify(mean) {
+        switch classify(mean, poses: poses) {
         case .on(let face, let tilt?): return .accepted(face, tiltDeg: tilt)
         case .onPose(let r): return .poseAccepted(r)
         case .nearPose(let r): return .poseOff(r)
@@ -1211,6 +1283,9 @@ nonisolated struct AccelCalFlow: Equatable {
     private(set) var placementPose: AccelSixFace.Pose?
 
     var isBusy: Bool { wait != .none }
+    /// The three 45° poses are offered: the six faces are in and their save
+    /// was read back. Before that no window is a pose.
+    var posesOpen: Bool { captures.isComplete && leaveGuard.savedThisVisit }
     /// Leaving the screen now would lose work: ask first.
     var leaveLoses: Bool {
         leaveGuard.loses(measuring: isMeasuring, hasCaptures: !captures.faces.isEmpty || !captures.poses.isEmpty)
@@ -1438,7 +1513,7 @@ nonisolated struct AccelCalFlow: Equatable {
             lastFace = FaceReport(verdict: .refused, frame: nil, replaced: false)
             return false
         case .finished(let frame):
-            let verdict = AccelSixFace.verdict(for: frame)
+            let verdict = AccelSixFace.verdict(for: frame, poses: posesOpen)
             var replaced = false
             var captured = false
             if case .accepted(let face, let tilt) = verdict {
@@ -1477,7 +1552,7 @@ nonisolated extension AccelCalFlow.FaceReport {
             let again = replaced ? " — replaced the earlier one" : ""
             return "\(r.pose.name): \(r.anglesText)\(again)"
         case .poseOff(let r):
-            return "\(r.pose.name) not kept: \(r.anglesText) — \(r.hintText) and measure again"
+            return "\(r.pose.name) not kept: \(r.anglesText) — \(r.hintText()) and measure again"
         case .refused:
             return "The flight computer refused: it measures no face in flight, after a flight, "
                 + "in a sim or during a magnetometer calibration"
@@ -1695,6 +1770,24 @@ nonisolated extension AccelSixFace.Solution {
 
 nonisolated extension AccelSixFace.LiveFace {
 
+    /// The pose gauge's line, once the poses are open: green on a pose's
+    /// target, orange near one with what to change, and on or near a face,
+    /// which way to go.
+    var gaugeText: String {
+        switch self {
+        case .onPose(let r):
+            return "On \(r.pose.name) (\(r.signedName)): hold it still and measure"
+        case .nearPose(let r):
+            return "Near \(r.pose.name) (\(r.signedName)): \(r.hintText(margin: AccelSixFace.poseLiveMarginDeg))"
+        case .on(let face, _), .askew(let face, _):
+            return "On \(face.name): tip it about 45°, halfway toward another face"
+        case .moving:
+            return "Hold it still"
+        case .waiting:
+            return "Waiting for the rocket's reading…"
+        }
+    }
+
     /// The live line at the top of the checklist. The tilt is in whole
     /// degrees, and left out when the mounting cannot tell it.
     var text: String {
@@ -1710,7 +1803,7 @@ nonisolated extension AccelSixFace.LiveFace {
         case .onPose(let r):
             return "On now: \(r.pose.name) — \(r.anglesText)"
         case .nearPose(let r):
-            return "Not yet \(r.pose.name): \(r.anglesText) — \(r.hintText)"
+            return "Not yet \(r.pose.name): \(r.anglesText) — \(r.hintText(margin: AccelSixFace.poseLiveMarginDeg))"
         case .moving:
             return "Hold it still"
         case .waiting:
@@ -1730,12 +1823,12 @@ nonisolated extension AccelSixFace.Pose {
     /// The line a tapped pose row shows under the checklist.
     var placementText: String { "To measure \(name): \(placement)" }
 
-    static let sectionTitle = "Then Three 45° Poses"
+    static let sectionTitle = "Three 45° Poses"
     static let howText =
-        "Optional. Each pose holds the board halfway between two axes, which shows the cross-talk "
-        + "between them; the six faces alone leave it in the offset, about 1 mg. Point the two named "
-        + "axes about 45° up, each at least 25°, keep the third level, within 10°, and hold it still "
-        + "for 3 s. Saves automatically after the third."
+        "Optional, now that the six faces are saved. Each pose tips the board halfway between two "
+        + "faces, either way up, which shows the cross-talk between those axes; the six faces alone "
+        + "leave it in the offset, about 1 mg. Follow the bars until they are all green, hold it "
+        + "still and measure. Saves automatically after the third."
     /// Under the poses, while the live reading is in an auto-exact mounting.
     static let autoText =
         "On auto, this out computer's firmware does not say how it turns the frame, so the live line "
@@ -1744,29 +1837,46 @@ nonisolated extension AccelSixFace.Pose {
 
 nonisolated extension AccelSixFace.PoseReading {
 
-    /// "+X 43° up, +Y 46° up, +Z 2° off level": where a reading is against its pose.
+    /// "+Y 49° up, -Z 41° up, X 3° off level": where a reading is against
+    /// its pose, each of its two axes named by the end that is up.
     var anglesText: String {
-        func named(_ axis: Int) -> String {
-            let e = upDeg[axis]
-            return String(format: "+\(AccelSixFace.axisNames[axis]) %.0f° \(e >= 0 ? "up" : "down")", abs(e))
-        }
-        let c = pose.level
-        let level = String(format: "+\(AccelSixFace.axisNames[c]) %.0f° off level", abs(upDeg[c]))
-        return "\(named(pose.a)), \(named(pose.b)), \(level)"
+        let a = String(format: "\(signedAxis(pose.a)) %.0f° up", upA)
+        let b = String(format: "\(signedAxis(pose.b)) %.0f° up", upB)
+        let level = String(format: "\(AccelSixFace.axisNames[pose.level]) %.0f° off level", levelDeg)
+        return "\(a), \(b), \(level)"
     }
 
-    /// What to change to reach the target: the third axis first, then the
-    /// lower of the two.
-    var hintText: String {
-        if abs(upDeg[pose.level]) > AccelSixFace.poseLevelMaxDeg {
-            return "bring +\(AccelSixFace.axisNames[pose.level]) level"
+    /// What to change to reach the target, with `margin` as `isOnTarget`'s:
+    /// the third axis first, then the lower of the two.
+    func hintText(margin: Double = 0) -> String {
+        if levelDeg > AccelSixFace.poseLevelMaxDeg - margin {
+            return "bring \(AccelSixFace.axisNames[pose.level]) level"
         }
-        if upDeg[pose.a] < AccelSixFace.poseMinUpDeg { return "raise +\(AccelSixFace.axisNames[pose.a])" }
-        return "raise +\(AccelSixFace.axisNames[pose.b])"
+        let floor = AccelSixFace.poseMinUpDeg + margin
+        return "raise \(signedAxis(upA < floor ? pose.a : pose.b))"
     }
 
-    /// A captured pose beside its row: "44° and 46° up".
-    var capturedText: String { String(format: "%.0f° and %.0f° up", upDeg[pose.a], upDeg[pose.b]) }
+    /// A captured pose beside its row: "+Y -Z, 49° and 41° up".
+    var capturedText: String { String(format: "\(signedName), %.0f° and %.0f° up", upA, upB) }
+
+    /// The live gauge's three bars: each of the pose's two axes against the
+    /// 25° floor, the third against 10° of level, each green when its own
+    /// limit is met with `margin` to spare. All three green is exactly
+    /// `isOnTarget(margin:)`: the live line's "on target", and the
+    /// measurement's test with the margin added.
+    func gaugeRows(margin: Double = AccelSixFace.poseLiveMarginDeg) -> [AccelSixFace.PoseGaugeRow] {
+        let floor = AccelSixFace.poseMinUpDeg + margin
+        let levelMax = AccelSixFace.poseLevelMaxDeg - margin
+        return [
+            AccelSixFace.PoseGaugeRow(axis: signedAxis(pose.a), deg: upA, isLevel: false, ok: upA >= floor,
+                                      text: String(format: "%.0f° up", upA)),
+            AccelSixFace.PoseGaugeRow(axis: signedAxis(pose.b), deg: upB, isLevel: false, ok: upB >= floor,
+                                      text: String(format: "%.0f° up", upB)),
+            AccelSixFace.PoseGaugeRow(axis: AccelSixFace.axisNames[pose.level], deg: upDeg[pose.level],
+                                      isLevel: true, ok: levelDeg <= levelMax,
+                                      text: String(format: "%.0f° off level", levelDeg)),
+        ]
+    }
 }
 
 // MARK: - The live face on a device
@@ -1787,5 +1897,19 @@ extension BLEDevice {
                                                  reportedMode: imuOrientationMode,
                                                  reportedQuat: imuOrientationQuat)
         return AccelSixFace.liveFace(rocket: rocket, mounting: mounting)
+    }
+
+    /// The newest telemetry frame against its nearest 45° pose, for the pose
+    /// gauge (`AccelSixFace.livePose`).
+    var accelLivePose: AccelSixFace.PoseReading? {
+        guard isConnected,
+              let x = telemetry.low_g_x, let y = telemetry.low_g_y, let z = telemetry.low_g_z
+        else { return nil }
+        let rocket: [Double] = [Double(x), Double(y), Double(z)]
+        let mounting = AccelSixFace.liveMounting(imo: telemetry.imu_orient_packed,
+                                                 reportedCode: imuOrientationCode,
+                                                 reportedMode: imuOrientationMode,
+                                                 reportedQuat: imuOrientationQuat)
+        return AccelSixFace.livePose(rocket: rocket, mounting: mounting)
     }
 }
