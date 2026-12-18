@@ -1038,23 +1038,39 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
         // the Layer-2 baro backstop below covers that degraded case.
         //
         // By sensor (InertialVote, owner's design 2026-11-19): the voters are
-        // the four sensors -- barometer, GNSS, accelerometer, gyro -- and the
-        // filter is none of them.  The floor of two then means two SENSORS.
-        // Above the barometer's range only GNSS and the accelerometer remain,
-        // and both must agree; with one of them gone, the one sensor left
-        // calls alone (below the quorum).
+        // the sensors -- barometer, GNSS and the IMU -- and the filter is none
+        // of them.  The floor of two then means two SENSORS.  Above the
+        // barometer's range only GNSS and the IMU remain, and both must
+        // agree; with one of them gone, the one sensor left calls alone
+        // (below the quorum).
+        //
+        // The IMU is ONE voter (2026-12-18): its accelerometer's velocity and
+        // its gyro's pitch both come through the same gyro-integrated
+        // attitude (InertialVertical), so one attitude error trips both.
+        // Monarch (BARC 2026-12-13): boost vibration put that attitude ~50 deg
+        // nose-down; the velocity crossed zero 2.7 s before the top and the
+        // pitch went below -5 deg 1.65 s before it; with GNSS stale, the two
+        // outvoted a barometer still reading a 25 m/s climb.  Counted once,
+        // the IMU passes when either estimate does, and needs the barometer or
+        // GNSS to agree.  Replayed on the 50 archived logs it added no early
+        // or missed call; the price is the slower partner: +0.24-0.53 s after
+        // the top where GNSS votes (the pair alone called at -0.1..+0.26 s),
+        // about +1 s where the barometer's 5 m drop decides.
         if (!apogee_flag)
         {
             uint8_t available = 0;
             uint8_t passed = 0;
 
             // Velocity (EKF) — available only when the EKF is healthy.
-            // By sensor: the accelerometer, while InertialVertical is.
+            // By sensor: the IMU, while InertialVertical is -- one voter,
+            // passing on its velocity or on its pitch (the pitch only while it
+            // may vote, solidly in the atmosphere).
             const bool vel_available = by_sensor ? inertial_ok : ekf_healthy;
             if (vel_available)
             {
                 available++;
-                if (vel_u_apogee_flag) passed++;
+                const bool imu_pitch_passes = by_sensor && inertial->pitch_may_vote && pitch_apogee_flag;
+                if (vel_u_apogee_flag || imu_pitch_passes) passed++;
             }
 
             // Baro — excluded during mach lockout or when baro is unhealthy,
@@ -1092,9 +1108,8 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
             }
 
             // Pitch (EKF) — available only when the EKF is healthy.
-            // By sensor: the gyro, while InertialVertical is healthy and
-            // the rocket solidly in the atmosphere.
-            if (by_sensor ? (inertial_ok && inertial->pitch_may_vote) : ekf_healthy)
+            // By sensor: part of the IMU's one vote, above.
+            if (!by_sensor && ekf_healthy)
             {
                 available++;
                 if (pitch_apogee_flag) passed++;
@@ -1107,7 +1122,8 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
             // keeps 4-voter sensitivity at 2-of-4 (== the old 2-of-3) while the
             // 2-concurring floor still bars any single-sensor trigger.  Three or
             // fewer voters (incl. the mach-lockout case: vel+gps+pitch) stay at
-            // N-1 → 2-of-3, with GPS supplying the non-EKF diversity.
+            // N-1 → 2-of-3, with GPS supplying the non-EKF diversity.  By
+            // sensor there are at most three (barometer, GNSS, IMU): N-1.
             const uint8_t need = (available > 3) ? (uint8_t)(available - 2)
                                                  : (uint8_t)(available - 1);
             if (available >= 2 && passed >= 2 && passed >= need)
@@ -1123,9 +1139,11 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
             // 10.4 km at about 210 m/s), the one sensor left may call apogee
             // alone once it reads a clear descent.  The barometer's own
             // single-sensor call is the Layer-2 backstop below; pitch never
-            // calls alone, as it does not measure a descent.  Two available
-            // sensors that disagree still wait: one of them is wrong, and
-            // nothing here can tell which.
+            // calls alone, as it does not measure a descent.  The IMU left
+            // alone calls on its accelerometer's clear descent, whatever its
+            // pitch: the two share one attitude, so the pitch is no second
+            // opinion on it.  Two available sensors that disagree still wait:
+            // one of them is wrong, and nothing here can tell which.
             if (by_sensor && !apogee_flag && available == 1)
             {
                 const bool accel_alone = vel_available && single_accel_count_ >= APOGEE_COUNT_HI;

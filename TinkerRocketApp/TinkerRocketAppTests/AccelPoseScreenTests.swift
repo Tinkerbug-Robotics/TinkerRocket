@@ -26,11 +26,11 @@ final class AccelPoseScreenTests: XCTestCase {
         [-0.0070, 0.0080, 1.0004],
     ]
 
-    private func posed(_ pose: Pose, inPlaneDeg: Double = 45, levelDeg: Double = 0) -> [Double] {
+    private func posed(_ pose: Pose, inPlaneDeg: Double = 45, levelDeg: Double = 0, signB: Double = 1) -> [Double] {
         let t = inPlaneDeg * .pi / 180, l = levelDeg * .pi / 180
         var u = [0.0, 0.0, 0.0]
         u[pose.a] = cos(t) * cos(l)
-        u[pose.b] = sin(t) * cos(l)
+        u[pose.b] = signB * sin(t) * cos(l)
         u[pose.level] = sin(l)
         return u
     }
@@ -60,7 +60,7 @@ final class AccelPoseScreenTests: XCTestCase {
 
     @MainActor
     private func render(_ name: String, poses: [(Pose, Double, Double)], live: [Double], imo: Int?,
-                        quat: [Double]? = nil) async throws {
+                        quat: [Double]? = nil, faceCount: Int = 6, windows: [[Double]]? = nil) async throws {
         guard let dir = ProcessInfo.processInfo.environment["TR_SCREENSHOT_DIR"] else {
             throw XCTSkip("set TR_SCREENSHOT_DIR to render the screen")
         }
@@ -75,8 +75,12 @@ final class AccelPoseScreenTests: XCTestCase {
                 stored = sent
             }
         }
-        for m in faces { window(m) }
-        for (p, inPlane, level) in poses { window(board(posed(p, inPlaneDeg: inPlane, levelDeg: level))) }
+        if let ws = windows {
+            for m in ws { window(m) }
+        } else {
+            for m in faces.prefix(faceCount) { window(m) }
+            for (p, inPlane, level) in poses { window(board(posed(p, inPlaneDeg: inPlane, levelDeg: level))) }
+        }
         let shown = AccelCalStatus.stored(stored ?? [0.0412, -0.0273, 0.0156])
         let device = BLEDevice(peripheral: nil, name: "RC V9")
         device.isConnected = true
@@ -139,6 +143,20 @@ final class AccelPoseScreenTests: XCTestCase {
                          live: posed(.xz, inPlaneDeg: 49, levelDeg: 3).map { $0 * g }, imo: manual)
     }
 
+    /// The user's first try (2026-12-18): +Y 49° up, -Z 41° up, X 3° off
+    /// level, on the Y–Z pose's target.
+    @MainActor
+    func testRenderTheUsersMinusZPose() async throws {
+        try await render("ios_pose_user", poses: [(.xy, 44, 2)], live: [-0.472, 7.406, -6.404], imo: manual)
+    }
+
+    /// Four faces in: no poses yet, and a board tipped between two faces
+    /// reads as a face askew.
+    @MainActor
+    func testRenderBeforeTheSixFacesNoPoses() async throws {
+        try await render("ios_pose_faces", poses: [], live: [-0.472, 7.406, -6.404], imo: manual, faceCount: 4)
+    }
+
     @MainActor
     func testRenderAPoseShortOfItsTarget() async throws {
         try await render("ios_pose_near", poses: [(.xy, 44, 2)],
@@ -149,6 +167,43 @@ final class AccelPoseScreenTests: XCTestCase {
     func testRenderAllThreePoses() async throws {
         try await render("ios_pose_done", poses: [(.xy, 44, 2), (.xz, 49, 3), (.yz, 41, -4)],
                          live: posed(.yz, inPlaneDeg: 41, levelDeg: -4).map { $0 * g }, imo: manual)
+    }
+
+    /// AccelPoseTests' weak set (no offset): three poses the nine-window fit
+    /// can barely solve, so the six faces' fit stands and X–Z is named.
+    @MainActor
+    func testRenderThreePosesTheFitCannotUse() async throws {
+        func unit(_ u: [Double]) -> [Double] {
+            var out: [Double] = [0, 0, 0]
+            for i in 0..<3 {
+                let row: [Double] = s[i]
+                let x: Double = row[0] * u[0]
+                let y: Double = row[1] * u[1]
+                let z: Double = row[2] * u[2]
+                out[i] = Double(Float(g * (x + y + z)))
+            }
+            return out
+        }
+        let lean: [(Int, Double)] = [(1, -1), (2, -1), (2, 1), (0, -1), (0, -1), (1, -1)]
+        let t = 9.3 * .pi / 180
+        var ws: [[Double]] = Face.allCases.enumerated().map { n, f in
+            var u = [0.0, 0.0, 0.0]
+            u[f.axis] = (f.up ? 1 : -1) * cos(t)
+            u[lean[n].0] = lean[n].1 * sin(t)
+            return unit(u)
+        }
+        let spec: [(Pose, Double, Double, Double, Double)] = [
+            (.xy, 28, 8.5, 1, -1), (.xz, 62, 8.5, 1, -1), (.yz, 62, 8.5, 1, 1),
+        ]
+        for (p, inPlane, level, sa, sb) in spec {
+            let a = inPlane * .pi / 180, l = level * .pi / 180
+            var u = [0.0, 0.0, 0.0]
+            u[p.a] = sa * cos(a) * cos(l)
+            u[p.b] = sb * sin(a) * cos(l)
+            u[p.level] = sin(l)
+            ws.append(unit(u))
+        }
+        try await render("ios_pose_weak", poses: [], live: ws[8], imo: manual, windows: ws)
     }
 
     @MainActor

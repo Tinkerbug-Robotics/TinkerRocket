@@ -140,9 +140,19 @@ phone app must be disconnected.
    offset (76), reads it back, then the alignment (80), and reads that back
    too. Both lines should be green. Save Again sends it once more, and a face
    measured again saves the new solve.
-3. Optional, and worth it: the three 45° poses under the faces (next
-   section). After the third, the screen saves the nine windows' offset the
-   same way.
+3. Optional, and worth it: the three 45° poses (next section). They open
+   under the faces once the six faces' save is read back, with a live gauge
+   that turns green when the board is on one. After the third, the screen
+   saves the nine windows' offset the same way.
+
+   The screen keeps what it measured only while it is open. While a face or
+   pose is measured and not yet in a save the read-back confirmed, or a window
+   is being measured, every way out asks first ("Leave the calibration?",
+   Leave or Stay, saying what would be lost): on iOS the sheet's swipe-down is
+   off and the back button (and with it the edge swipe) gives way to one that
+   asks; on Android the back gesture, the screen's own button and the top
+   bar's chevron and tabs ask. Once a save is confirmed, leaving loses nothing
+   and closes at once (2026-12-18).
 4. Read the High-g Accelerometer section:
    - each axis's scale and offset with ±1 sigma;
    - the cross-axis term;
@@ -184,18 +194,17 @@ window:
 For scale, the datasheet puts the low-g's zero-g drift at 0.15 mg/°C
 typical (0.4 max).
 
-**The poses.** Each holds the board halfway between two axes, which puts
-gravity across that pair:
+**The poses.** Each holds the board halfway between two faces, which puts
+gravity across that pair of axes. Either way up counts: any of the pair's
+four diagonals is the pose, so +Y −Z is the Y–Z pose as much as +Y +Z:
 
-- **+X +Y 45°**: lay it on its right side, left side up, then raise the
-  forward end about 45°;
-- **+X +Z 45°**: lay it flat, component side up, then raise the forward end
+- **X–Y 45°**: stand it on its left or right side, then raise either end
   about 45°;
-- **+Y +Z 45°**: lay it flat, component side up, then raise the left side
-  about 45°.
+- **X–Z 45°**: lay it flat, either side up, then raise either end about 45°;
+- **Y–Z 45°**: lay it flat, either side up, then raise either side about 45°.
 
-A pose is on target when both named axes are at least 25° up and the third
-is within 10° of level. The third axis's limit matters more than the angle
+A pose is on target when both named axes are at least 25° from level,
+whichever end is up, and the third is within 10° of level. The third axis's limit matters more than the angle
 in the plane. Three poses that all lean their third axis the same rotating
 way, (+,+,-), (+,-,+), (-,+,+), bring the nine readings close to a set that
 cannot separate the cross-axis terms: with a 20° cone around halfway the
@@ -204,18 +213,92 @@ on its target comes within 25° of a face, so a reading that close is that
 face, askew, never a pose. The last row of the table samples the whole
 on-target region.
 
+**Either way up (2026-12-18).** The first poses accepted only the +
+diagonals. The user's first try was a clean pose on the other one: +Y 49°
+up, −Z 41° up, X 3° off level. The screen called it +Y UP, 41° off vertical,
+and asked for it squarer. The signs do not matter to the fit. Over 200,000
+simulated calibrations (faces 0-10° off square in any direction, poses
+anywhere on target, 0.05 mg of noise per window), the offset's noise is the
+same with poses on any diagonal as on the + ones: median 0.04 mg, 99.9th
+percentile 0.08 mg. More than 0.1 mg is 0.016 % with any diagonal and
+0.028 % with + only.
+
+Neither rule rules out a badly conditioned set. Some corners of the
+on-target region, with faces tilted the wrong way, bring the nine windows
+close to a set that cannot separate the cross-axis terms. The worst corner
+on the + diagonals gives 9.6 mg of offset noise linearised and 9.1 mg in the
+real solve; some corners mixing diagonals are worse still. At random this
+happens about once in 200,000 calibrations past 0.5 mg, for either rule.
+
+**The conditioning check (2026-12-18).** The solve now measures each set
+before using it. The gain (`poseGain`) is how many times the six faces' own
+offset noise the nine windows would leave. It comes from the windows'
+directions alone: the nine-window fit is linearised about the six faces'
+offset with no cross-talk, and the gain is √2 times the largest row norm of
+its inverse's offset rows. Square faces with poses halfway give exactly 1.
+A set at random gives 1.15; past 3 is about once in 11,000. In the corners
+it reaches the thousands.
+
+Past 10× (`poseGainMax`) the six faces' fit stands, and the screen names the
+pose to measure again. That is the pose whose window, set square on its own
+diagonal, brings the gain down most. The limit is where the two fits' errors
+cross. At 0.2 mg per window, the error floor the high-g check assumes, the
+nine windows carry 0.14 mg × gain rms per axis. The six faces carry their
+cross-talk bias: 1.0 mg rms at 1 % cross-axis with faces 0-10° off square,
+more in the sets that condition badly, because the same tilted faces cause
+both. In 24,000 sets drawn toward the corners, the nine windows won nine
+times in ten below a gain of 7, about half the time from 7 to 15, and never
+past 15. A lower limit would give up the poses where they still help: in a
+set with gain 10 the six faces were off by 2.9 mg and the nine windows by
+1.5 mg rms.
+
+The tests use one set the screen keeps window by window. The faces are 9.3°
+off square, each leaning its own way. The poses are near the corners of
+their targets: X–Y at +X 61° and −Y 27° up, X–Z at +X 28° and −Z 61° up,
+Y–Z at +Y 28° and +Z 61° up, each with its third axis 8° off level. Its gain
+is 36. At 0.2 mg per window its nine-window offset is off by 3.9 mg rms
+(17 mg at the worst) and the six faces' by 0.28 mg. Measuring X–Z again,
+square, brings the gain to 2.3 and the error to 0.25 mg.
+
+The third pose still sends a save, of the six faces' fit, so what the
+screen shows is what is stored and leaving loses nothing. The line under the
+poses names the pose: "Together these poses would leave the offset 36×
+noisier than the six faces alone (at most 10×), so the six faces' fit
+stands. Measure X–Z 45° again, nearer 45° and level." Measuring that pose
+again replaces it and saves again. The line under the offsets says the
+poses were not used. `tools/accel_cal_six_face.py` drops the named pose and
+asks for it again.
+
 **What the screen does.** A window tells its own kind, live or measured:
 
 1. a face within 10°;
 2. a pose on target;
 3. a face askew, within 25° of it;
-4. a pose short of its target, within 40° of halfway;
+4. a pose short of its target, within 40° of a diagonal;
 5. otherwise, a face askew.
 
-The pose rows show the live angles ("+X 43° up, +Y 46° up, +Z 2° off
-level"): green on target, orange short of it with what to change ("bring +Z
-level", "raise +Y"). The Measure button names the pose on target, and
-reads "Measure a Pose" while the poses remain. With all
+Before the six faces' save is read back no window is a pose: steps 2 and 4
+are skipped, and a board tipped between two faces is that face, askew. The
+poses section is hidden until then and the Measure button stays under the
+faces. Once the save is confirmed, the section opens below the faces and
+the Measure button moves there.
+
+The section's live gauge reads the newest telemetry frame through the same
+test the measurement applies (`readPose`). A line names the nearest pose and
+its diagonal and says what to change: "On Y–Z 45° (+Y −Z): hold it still and
+measure", "Near X–Z 45° (+X +Z): bring Y level", or "On +Z UP: tip it about
+45°, halfway toward another face". Three bars follow. The pose's two axes
+are each against the 25° floor, from 0 to 90° up with a tick at 45°. The
+third axis is against 10° of level, on ±45°. Each bar is green when its own
+limit is met and orange when not. All three green is exactly the live line
+on the pose's target, and the Measure button then names the pose. The live
+test keeps a degree to spare on both limits (`poseLiveMarginDeg`), so a
+3 s window that averages a little off the live frame is still kept:
+whatever the gauge calls ready, the measurement keeps. The telemetry
+`lx/ly/lz` are, like the window's mean, without the saved offset (the out
+computer's converter never has it set), so the two read the same numbers.
+Readings name each of the pose's axes by the end that is up: "+Y 49° up,
+−Z 41° up, X 3° off level". With all
 three poses and the six faces in, the solve fits |K (m − b)| = g over the
 nine windows, K symmetric (nine unknowns, fitted exactly, seeded with the
 six faces' fit). It saves after the third pose, and reports each pair's

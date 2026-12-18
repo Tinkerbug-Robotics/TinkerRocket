@@ -419,6 +419,20 @@ These gates are worth knowing:
   recoverable from it. It comes back on under the chute: the vehicles spin and swing
   through thousands of degrees on the way down, and the gyro alone ends a real descent
   with a median 38° of tilt error against 5° with the correction on.
+- **A saturated IMU is not measuring rotation** (#1190). When a raw sample since the last
+  update had a gyro or high-g accelerometer axis at its rail, the filter holds its attitude
+  (velocity and position carry on) until 50 ms after the last such sample: a vibration
+  burst rails only some of its samples, and the ones between are as wrong. The apogee
+  vote's own IMU estimate (`InertialVertical`, the accelerometer and gyro voters) holds the
+  same way. Held over the railed samples alone, Monarch's (2026-12-13) took a burst's
+  -200 to -800 dps mean: its pitch went from 74° to 21° in 0.3 s, its two voters tripped
+  2.7 and 1.65 s before the top, and with GNSS stale they outvoted the barometer. Since
+  they share that one attitude they now count as **one voter, the IMU**, passing when
+  either does: it needs the barometer or GNSS to agree, and calls alone only as the last
+  sensor left, on the accelerometer's 15 m/s descent. The price is the slower partner:
+  replayed on the 50 archived logs, calls came 0.24-0.53 s after the top where GNSS voted
+  (the pair alone called at -0.1 to +0.26 s), and about 1 s after it where the
+  barometer's 5 m drop decided.
 - **Under the chute the filter switches to canopy mode** (#1580). Past apogee, once the
   low-passed specific force says drag holds the vehicle up — no deployment signal
   needed, which a motor-ejection drogue never gives the computer — velocity and position
