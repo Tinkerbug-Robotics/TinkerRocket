@@ -209,8 +209,8 @@ that changes size fails the build rather than corrupting a log silently.
 | `MagCalStatusData` | 36 |
 | `PadContextAnt` | 33 |
 | `HeadingFitData` | 32 |
+| `FcStatusData` | 31 |
 | `BaseStationStorageStatsData` | 26 |
-| `FcStatusData` | 26 |
 | `GnssCheckData` | 24 |
 | `LoRaSlowData` | 24 |
 | `LoRaSlowData` | 24 |

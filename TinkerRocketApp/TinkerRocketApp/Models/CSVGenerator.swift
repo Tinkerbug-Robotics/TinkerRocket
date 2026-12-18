@@ -158,8 +158,11 @@ nonisolated class CSVGenerator {
             }
         }
 
-        // 5. Compute ground pressure from pre-launch baro readings
-        let groundPressure = computeGroundPressure(baroData: baroData, nonSensorData: nonSensorData)
+        // 5. The pad pressure, from the baro readings before the ignition
+        // (BaroApogee.groundPressure).
+        let groundPressure = BaroApogee.groundPressure(
+            baro: baroData.map { ($0.time_us, $0.data.pressure) },
+            launchUs: nonSensorData.first(where: { $0.data.launch_flag })?.time_us)
 
         // 6. Determine time range from IMU timestamps (one row per IMU update)
         guard !imuData.isEmpty else {
@@ -220,8 +223,8 @@ nonisolated class CSVGenerator {
         let totalRows = imuData.count
         var rowsWritten = 0
 
-        // Track flight summary stats
-        var maxPressureAlt: Double?
+        // Track flight summary stats (the max altitude comes after the rows,
+        // from BaroApogee.maxAltitude)
         var maxSpeed: Double?
         var launchTime_us: UInt32?
         var burnoutTime_us: UInt32?  // first NSF_BURNOUT flag latch (#196)
@@ -288,14 +291,6 @@ nonisolated class CSVGenerator {
                 nonSensor: nonSensor
             )
             batchBuffer.append(row)
-
-            // Track max pressure altitude
-            if let pressure = baro?.pressure, let p0 = groundPressure {
-                let alt = pressureToAltitude(pressure: pressure, groundPressure: p0)
-                if maxPressureAlt == nil || alt > maxPressureAlt! {
-                    maxPressureAlt = alt
-                }
-            }
 
             // Track max 3D speed from EKF velocity for the max_speed_mps
             // metric. Only update before apogee — IMU integration drifts
@@ -380,10 +375,23 @@ nonisolated class CSVGenerator {
         // every 5 s outside of flight so command-started bench recordings get
         // provenance too. Copies within one flight are identical; take the
         // first one that decodes.
-        let flightSettings: FlightSettings? = frames
+        let rawFlightSettings: FlightSettingsData? = frames
             .first(where: { $0.type == MessageType.flightSettings.rawValue })
             .flatMap { try? FlightSettingsData(from: $0.payload) }
-            .map { FlightSettings(from: $0) }
+        let flightSettings: FlightSettings? = rawFlightSettings.map { FlightSettings(from: $0) }
+
+        // The max altitude, by the flight report's rules: each recovery
+        // charge's pressure pulse cut out and a 0.1 s running median over the
+        // rest (BaroApogee). The plain maximum took the pulse: Monarch
+        // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        let maxPressureAlt: Double? = groundPressure.flatMap { p0 in
+            BaroApogee.maxAltitude(
+                baro: baroData.map { ($0.time_us, $0.data.pressure) },
+                groundPressure: p0,
+                charges: BaroApogee.charges(
+                    nonSensor: nonSensorData,
+                    ascentChannels: BaroApogee.ascentChannels(rawFlightSettings)))
+        }
 
         // #1099: a non-finite value cannot be JSON-encoded, and it used to
         // surface as a thrown encode that discarded the CSV. Sanitise where
@@ -452,35 +460,6 @@ nonisolated class CSVGenerator {
     }
 
     // MARK: - Helper Functions
-
-    /// Compute ground pressure by averaging the last up-to-100 baro readings before launch.
-    /// Uses readings closest to launch for the most stable reference (avoids sensor warmup transients).
-    /// Falls back to the last 100 readings if no launch detected.
-    private func computeGroundPressure(
-        baroData: [(time_us: UInt32, data: BMP585DataSI)],
-        nonSensorData: [(time_us: UInt32, data: NonSensorDataSI)]
-    ) -> Double? {
-        guard !baroData.isEmpty else { return nil }
-
-        let launchTime = nonSensorData.first(where: { $0.data.launch_flag })?.time_us
-
-        let preLaunchPressures: [Double]
-        if let lt = launchTime {
-            let allPreLaunch = baroData
-                .filter { $0.time_us < lt }
-                .map { $0.data.pressure }
-            preLaunchPressures = Array(allPreLaunch.suffix(100))
-        } else {
-            preLaunchPressures = Array(baroData.suffix(100).map { $0.data.pressure })
-        }
-
-        let pressures = preLaunchPressures.isEmpty
-            ? Array(baroData.suffix(10).map { $0.data.pressure })
-            : preLaunchPressures
-
-        guard !pressures.isEmpty else { return nil }
-        return pressures.reduce(0, +) / Double(pressures.count)
-    }
 
     /// Convert pressure to altitude AGL using the barometric formula.
     private func pressureToAltitude(pressure: Double, groundPressure: Double) -> Double {

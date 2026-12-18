@@ -419,6 +419,20 @@ These gates are worth knowing:
   recoverable from it. It comes back on under the chute: the vehicles spin and swing
   through thousands of degrees on the way down, and the gyro alone ends a real descent
   with a median 38° of tilt error against 5° with the correction on.
+- **A saturated IMU is not measuring rotation** (#1190). When a raw sample since the last
+  update had a gyro or high-g accelerometer axis at its rail, the filter holds its attitude
+  (velocity and position carry on) until 50 ms after the last such sample: a vibration
+  burst rails only some of its samples, and the ones between are as wrong. The apogee
+  vote's own IMU estimate (`InertialVertical`, the accelerometer and gyro voters) holds the
+  same way. Held over the railed samples alone, Monarch's (2026-12-13) took a burst's
+  -200 to -800 dps mean: its pitch went from 74° to 21° in 0.3 s, its two voters tripped
+  2.7 and 1.65 s before the top, and with GNSS stale they outvoted the barometer. Since
+  they share that one attitude they now count as **one voter, the IMU**, passing when
+  either does: it needs the barometer or GNSS to agree, and calls alone only as the last
+  sensor left, on the accelerometer's 15 m/s descent. The price is the slower partner:
+  replayed on the 50 archived logs, calls came 0.24-0.53 s after the top where GNSS voted
+  (the pair alone called at -0.1 to +0.26 s), and about 1 s after it where the
+  barometer's 5 m drop decided.
 - **Under the chute the filter switches to canopy mode** (#1580). Past apogee, once the
   low-passed specific force says drag holds the vehicle up — no deployment signal
   needed, which a motor-ejection drogue never gives the computer — velocity and position
@@ -865,6 +879,21 @@ barometer's and GNSS's paths. Staging and air starts lock out (attitude lost), t
 off, and no navigation filter runs, since each steps on IMU samples. The IMU's driver
 clears its enable flags in `begin()`, which turns the outputs off, so a retried bring-up
 turns them on again.
+
+**A barometer that goes quiet in flight is restarted.** The sensor task reads the BMP585
+only on its data-ready pulse, so a chip that stops pulsing would never be read again.
+Monarch (BARC 2026-12-13) lost its barometer this way. The apogee charge's pressure, past
+the part's 125 kPa range, and its heat reached the sensor, and 2.2 s later the pulses
+stopped for the rest of the flight. The same chip read normally on the bench five days
+later. Now 50 ms with no frame sends it a soft reset (`baro_restart_policy.h`). Settling
+takes 5 ms; a later pass then runs the boot's own init and configuration
+(`configureBmp585_()`), so the IMU is never held up. The restart repeats every 0.5 s
+while the chip stays silent. A chip that comes back on the first try is converting again
+long before the flight loop's 0.5 s staleness gate would notice. The filters take it back
+as they would any late sample: the spike gate scales with the time since the last one.
+`FC_STATUS_MSG` v6 logs the restarts, those the chip answered, and the chip ID the last one
+read back (`FcStatus.baro_*`). The barometer frames after a restart show whether it
+converts again. A part that never came up at boot is left out, as above.
 
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC

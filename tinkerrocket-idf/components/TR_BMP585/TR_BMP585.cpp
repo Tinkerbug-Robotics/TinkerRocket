@@ -217,6 +217,11 @@ bool TR_BMP585::begin()
   // genuinely cold sensor this is a harmless extra reset.
   issueSoftReset_();
 
+  return initAfterReset_();
+}
+
+bool TR_BMP585::initAfterReset_()
+{
   // Fill Bosch dev struct
   dev_.intf = BMP5_SPI_INTF;
   dev_.read = &TR_BMP585::spiRead_;
@@ -246,6 +251,12 @@ bool TR_BMP585::begin()
 
 void TR_BMP585::issueSoftReset_()
 {
+  sendSoftResetCmd_();
+  esp_rom_delay_us(5000);
+}
+
+void TR_BMP585::sendSoftResetCmd_()
+{
   // Raw Bosch soft reset: write 0xB6 to CMD register 0x7E.
   spi_transaction_t t = {};
   t.cmd        = BMP5_REG_CMD & 0x7F;
@@ -255,8 +266,26 @@ void TR_BMP585::issueSoftReset_()
   csSelect_();
   spi_device_polling_transmit(spi_dev_, &t);
   csDeselect_();
+}
 
-  esp_rom_delay_us(5000);
+bool TR_BMP585::restartBegin()
+{
+  if (!ensureSpiDevice_()) return false;
+  // A chip back from a power-on reset listens for I2C until its chip select
+  // falls, and swallows that first transaction: this throwaway is it, so the
+  // reset command below is heard.
+  spiDummyRead_();
+  sendSoftResetCmd_();
+  return true;
+}
+
+bool TR_BMP585::restartFinish()
+{
+  if (initAfterReset_()) return true;
+  // It did not answer its init: keep what it said its ID is (0x50/0x51 a
+  // BMP585 that answers but will not start; 0x00 or 0xFF no chip talking).
+  (void)readChipId();
+  return false;
 }
 
 void TR_BMP585::spiDummyRead_()

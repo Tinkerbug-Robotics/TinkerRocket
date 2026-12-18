@@ -2097,6 +2097,19 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // without these a receiver that tracks and one that hears nothing read the
 // same in the apps; the out computer sends them as "gt" while there is no
 // fix. 2 bytes at 5 Hz. v1-v4 frames stay valid: no count.
+//
+// v6 appends the barometer's restarts, counts since boot: `baro_restarts`, the
+// soft resets the sensor task sent a BMP585 that had stopped converting (50 ms
+// with no frame, then one every 0.5 s while it lasts; baro_restart_policy.h),
+// `baro_restarts_ok`, those after which the chip answered its init and took
+// its configuration, and `baro_chip_id`, the ID the last restart read back
+// (0x50/0x51 a BMP585 that answers, 0x00 or 0xFF no chip talking; 0 before
+// the first). Monarch's barometer (BARC 2026-12-13) stopped 2.2 s after the
+// apogee charge and was never read again, and the log could not say whether
+// the chip was dead or only silent: with these, the frames after a restart
+// say whether it converts again and the ID whether it answered at all. Each
+// count saturates at 65535. Log-only. 5 bytes at 5 Hz (test_i2s_link_budget).
+// v1-v5 frames stay valid: no counts.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -2111,14 +2124,18 @@ typedef struct __attribute__((packed))
     uint8_t  gnss_imu_why;     // v4: why the GNSS IMU dot is not SH_OK (FCS_GNSS_IMU_WHY_*; 0 none)
     uint8_t  gnss_tracked;     // v5: satellites the receiver tracks, fix or no fix (255: no count)
     uint8_t  gnss_cn0_max;     // v5: the strongest of their signals, dB-Hz (255 with no count)
+    uint16_t baro_restarts;    // v6: soft resets sent a silent barometer, since boot (saturates)
+    uint16_t baro_restarts_ok; // v6: of them, the chip answered its init and took its configuration
+    uint8_t  baro_chip_id;     // v6: the chip ID the last restart read back (0: none yet)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 26,
-              "FcStatusData must be 26 bytes");
+static_assert(sizeof(FcStatusData) == 31,
+              "FcStatusData must be 31 bytes");
 static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
 static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
 static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
 static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
 static constexpr size_t FC_STATUS_V5_SIZE = 26;   // + gnss_tracked, gnss_cn0_max
+static constexpr size_t FC_STATUS_V6_SIZE = 31;   // + the barometer's restarts
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
 static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
@@ -2132,6 +2149,9 @@ static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_tracked)
               "FcStatusData v5 appends the tracking word's two bytes, low (the count) first");
 static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, gnss_cn0_max) + sizeof(uint8_t),
               "FcStatusData v5 ends at gnss_cn0_max: a v6 only appends");
+static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, baro_restarts) &&
+              FC_STATUS_V6_SIZE == offsetof(FcStatusData, baro_chip_id) + sizeof(uint8_t),
+              "FcStatusData v6 appends the barometer's restarts after v5 and ends at baro_chip_id: a v7 only appends");
 
 // A decoder's side (the host tests; the OC passes the frame through to its log
 // and reads none of these): v3's drop counts, false for a v1 or v2 frame (an

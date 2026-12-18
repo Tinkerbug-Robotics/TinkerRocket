@@ -9975,6 +9975,9 @@ static void setup_fc()
     // #1190: the EKF's shock gate settle window.  The saturation verdicts
     // themselves come from the drain window (kGyroRailLsb / kAccelRailLsb).
     ekf.setShockGateSettle(config::EKF_SHOCK_SETTLE_MS * 1000u);
+    // ...and the apogee vote's own IMU estimate holds its attitude as long
+    // (InertialVertical: a burst rails only some of its samples).
+    inertial_vert.setShockSettle(config::EKF_SHOCK_SETTLE_MS * 1000u);
     sensor_converter.configureMMC5983MARotationZ(config::MMC5983MA_ROT_Z_DEG);
     // #1312: the count scale of the IIS2MDC-named stream is the chip's, and
     // the chip is the collector's seam — IIS2MDC on V8, QMC5883P on the V10,
@@ -12693,7 +12696,10 @@ static void loop_fc()
 
             // The apogee vote by sensor: every new sample, body FLU as the
             // filter's input (the high-g channel near the low-g rail), the
-            // gyro held through a railed window.
+            // attitude held from a gyro or high-g rail until the settle
+            // window after the last, as the filter's shock gate (#1190).  The
+            // pending flags are the filter's, so a rail just before an EKF
+            // tick holds this window and the next: inside the settle anyway.
             if (ism6_latest_si.time_us != inertial_vert_last_us)
             {
                 inertial_vert_last_us = ism6_latest_si.time_us;
@@ -12702,7 +12708,8 @@ static void loop_fc()
                 const float w_b[3] = {(float)ism6_latest_si.gyro_x,
                                       (float)ism6_latest_si.gyro_y,
                                       (float)ism6_latest_si.gyro_z};
-                inertial_vert.update(ism6_latest_si.time_us, f_b, w_b, ism6_gyro_rail_pending);
+                inertial_vert.update(ism6_latest_si.time_us, f_b, w_b, ism6_gyro_rail_pending,
+                                     ism6_accel_rail_pending);
                 // Delay until: the drag along the nose (+X), for the tilt forecast.
                 pyro_ascent_drag.update(ism6_latest_si.time_us, f_b[0]);
                 if (was == InertialVertical::State::Flying &&
@@ -18967,6 +18974,13 @@ static void loop_fc()
                                                             gnss_sat_track.now(esp_timer_get_time()));
                     fc_status.gnss_tracked = gnssTrackSats(track);
                     fc_status.gnss_cn0_max = gnssTrackCn0(track);
+                }
+                {
+                    // v6: the barometer's restarts since boot (baro_restart_policy.h), log-only
+                    const SensorCollector::BaroRestartStats br = sensor_collector_hw.getBaroRestartStats();
+                    fc_status.baro_restarts    = (uint16_t)(br.restarts    > 0xFFFFu ? 0xFFFFu : br.restarts);
+                    fc_status.baro_restarts_ok = (uint16_t)(br.restarts_ok > 0xFFFFu ? 0xFFFFu : br.restarts_ok);
+                    fc_status.baro_chip_id     = br.chip_id;
                 }
                 uint8_t fc_status_buf[sizeof(FcStatusData)];
                 memcpy(fc_status_buf, &fc_status, sizeof(fc_status_buf));

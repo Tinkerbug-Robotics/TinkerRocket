@@ -1,7 +1,7 @@
 {
   "apogee_time_s" : 6,
   "burnout_time_s" : 2,
-  "max_altitude_m" : 511.9459916882055,
+  "max_altitude_m" : 459.60304264125193,
   "max_speed_mps" : 160.01562423713506,
   "settings" : {
     "board" : "V9",

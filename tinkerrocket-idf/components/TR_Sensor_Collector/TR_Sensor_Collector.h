@@ -35,6 +35,7 @@
 #include <TR_IIS2MDC.h>
 #endif
 #include "iis2mdc_poll_gate.h"
+#include "baro_restart_policy.h"
 #include "ism6_fifo_decoder.h"
 #include "imu_sample_clock.h"
 // GNSS driver is a compile-time seam: the rocket-computer boards carry a
@@ -710,7 +711,30 @@ private:
     // also the count of transactions no longer being spent.
     volatile uint32_t bmp585_stale_irq_drops = 0;
 
+    // The barometer's restart (baro_restart_policy.h): its clock, and what it
+    // has done since boot. Written by the sensor task only.
+    baro_restart::State bmp_restart_{};
+    volatile uint32_t bmp585_restarts_    = 0;  // soft resets sent
+    volatile uint32_t bmp585_restarts_ok_ = 0;  // restarts the chip answered and took its configuration
+    volatile uint8_t  bmp585_restart_id_  = 0;  // the chip ID the last restart read back (0: none yet)
+
+    // The barometer's configuration after its init: begin()'s, and a
+    // restart's, so the two cannot drift apart.
+    bool configureBmp585_();
+
 public:
+    // What the barometer's restarts have done since boot (FC_STATUS_MSG v6).
+    struct BaroRestartStats
+    {
+        uint32_t restarts;     // soft resets sent: each a 50 ms silence, then one every 0.5 s while it lasts
+        uint32_t restarts_ok;  // of them, the chip answered its init and took its configuration
+        uint8_t  chip_id;      // what the last one read back (0x50/0x51 a BMP585; 0 none yet)
+    };
+    BaroRestartStats getBaroRestartStats() const
+    {
+        return {bmp585_restarts_, bmp585_restarts_ok_, bmp585_restart_id_};
+    }
+
     // Zero the drop counter (and nothing else).  Called once by the consumer
     // when it begins draining, so the gauge counts only consumer-era drops.
     void resetIsm6QueueDrops() { ism6_queue_drops = 0; }

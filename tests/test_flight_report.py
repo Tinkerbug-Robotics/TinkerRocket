@@ -1663,6 +1663,8 @@ CATALOG_EMPTY_ON_EVERY_FIXTURE = {
     "FcStatus.mount",
     # v5: what the receiver tracks, fix or no fix — the same frame.
     "FcStatus.gnss_tracked", "FcStatus.gnss_cn0_max",
+    # v6: the barometer's restarts -- the same frame.
+    "FcStatus.baro_restarts", "FcStatus.baro_restarts_ok", "FcStatus.baro_chip_id",
 }
 
 
