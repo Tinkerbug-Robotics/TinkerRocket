@@ -537,7 +537,7 @@ def show_high_g(hg):
               f"(diff {hg['d_offset'][i] / G0 * 1e3:+.2f} mg, 3 sigma {3 * hg['sigma_d_offset'][i] / G0 * 1e3:.2f}); "
               f"scale diff {hg['d_scale'][i] * 1e2:+.3f} % (3 sigma {3 * hg['sigma_d_scale'][i] * 1e2:.3f})")
     if hg["disagree"]:
-        print(f"  they DISAGREE on {', '.join(AXES[i] for i in hg['disagree'])}: the alignment to the low-g "
+        print(f"  they differ on {', '.join(AXES[i] for i in hg['disagree'])}: the alignment to the low-g "
               "(the bench reference) is what is saved")
     else:
         print("  they agree within their noise")

@@ -437,7 +437,6 @@ public object AccelCalReadout {
         return Line(
             "Its own gravity fit differs on $axes by $numbers: the alignment to the low-g, the " +
                 "bench's reference, is what gets saved.",
-            Tone.WARN,
         )
     }
 

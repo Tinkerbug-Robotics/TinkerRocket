@@ -555,9 +555,12 @@ struct AccelCalibrationView: View {
                     Text(h.residualText)
                 }
                 .font(.caption).monospacedDigit().foregroundColor(.secondary)
+                // The two fits' cross-check, said quietly either way: what is
+                // saved is the alignment to the low-g, so a difference here
+                // changes nothing and does not earn the warn colour.
                 Label(h.agreementText, systemImage: h.disagreeAxes.isEmpty ? "checkmark.circle" : "info.circle")
-                    .font(.callout)
-                    .foregroundColor(h.disagreeAxes.isEmpty ? .secondary : .orange)
+                    .font(.caption).monospacedDigit()
+                    .foregroundColor(.secondary)
                 if let problem = h.problemText {
                     Label("Not saved: \(problem)", systemImage: "xmark.octagon.fill").foregroundColor(.red)
                 } else {

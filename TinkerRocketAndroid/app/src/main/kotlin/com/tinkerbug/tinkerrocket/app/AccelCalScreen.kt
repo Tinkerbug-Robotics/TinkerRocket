@@ -616,15 +616,10 @@ fun AccelCalScreen(
                     }
                     MonoCaption(AccelCalReadout.hgCross(h))
                     MonoCaption(AccelCalReadout.hgResidual(h))
-                    // Agreeing is said quietly, as iOS's secondary line; a
-                    // disagreement in the warn color.
-                    val agreement = AccelCalReadout.hgAgreement(h)
-                    Text(
-                        agreement.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (agreement.tone == AccelCalReadout.Tone.WARN) tr.statusWarn
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // The two fits' cross-check, said quietly either way, as
+                    // iOS's secondary caption: what is saved is the alignment
+                    // to the low-g, so a difference changes nothing.
+                    Caption(AccelCalReadout.hgAgreement(h).text)
                     ReadoutText(AccelCalReadout.hgVerdict(h))
                 } else {
                     ReadoutText(AccelCalReadout.Line(AccelCalReadout.hgUnavailable(r) ?: "", AccelCalReadout.Tone.WARN))
