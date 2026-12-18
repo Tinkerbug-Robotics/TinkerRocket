@@ -103,7 +103,9 @@ raw GNSS today), then flight use.
 
 **Where the ionosphere comes from.** The app reads it from NOAA's CORS archive, which needs no
 login:
-- the file: `https://geodesy.noaa.gov/corsdata/rinex/YYYY/DDD/brdcDDD0.YYn.gz`, GPS RINEX 2;
+- the file: `https://noaa-cors-pds.s3.amazonaws.com/rinex/YYYY/DDD/brdcDDD0.YYn.gz`, GPS RINEX 2,
+  NOAA's open-data copy (until 2026-11-01 the apps read `https://geodesy.noaa.gov/corsdata/...`,
+  which now answers 410 Gone for every file);
 - its header carries `ION ALPHA` / `ION BETA`;
 - today's file is there from early in the UTC day and grows through it (33-70 KB).
 

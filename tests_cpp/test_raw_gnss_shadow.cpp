@@ -3706,6 +3706,32 @@ TEST(RawGnssShadow, BuiltInAGnssTaskItKeepsTheEphemeridesForThePadContextOnly)
     sh.padStatus(ps);
     EXPECT_EQ(ps.tracked, 12);
     EXPECT_EQ(ps.no_eph, 3);
+    EXPECT_EQ(ps.iono_from_rx, 0);   // no set yet
+}
+
+TEST(RawGnssShadow, ThePadStatusSaysWhoseIonosphereIsInUse)
+{
+    // The GNSS task hands the filter the set its rule chose, marked with its
+    // source: the 0xD0 names the stored (app) set's day, so once the
+    // receiver's own wins the app must not pair that day with this set's age
+    // (PCS_IONO_RX).
+    RawGnssShadow::Config cfg;
+    cfg.external_build = true;
+    RawGnssShadow sh(cfg);
+    gnss_raw::ShadowPadStatus ps;
+    gnss_raw::ShadowIono app = goldenIono(kGoldenDay - 43);
+    sh.setIono(app);
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_from_rx, 0);
+    gnss_raw::ShadowIono rx = goldenIono(kGoldenDay);
+    rx.raw[0] = 15;
+    rx.from_rx = 1;
+    sh.setIono(rx);
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_from_rx, 1);
+    sh.setIono(app);   // a later app set that wins (a newer day) clears it
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_from_rx, 0);
 }
 
 TEST(RawGnssShadow, ItsNavStateSaysWhetherItIsInFlight)

@@ -275,6 +275,15 @@ final class PadCalStatusTests: XCTestCase {
         XCTAssertEqual(patched([15: UInt8(0x0F & ~0x04)]).ionosphereText,
                        "broadcast set of \(PadCalStatus.day(17082))")
         XCTAssertEqual(patched([16: 0, 17: 0, 15: UInt8(0x0F & ~0x04)]).ionosphereText, "broadcast set")
+        // PCS_IONO_RX: the receiver's own set is in use, so the stored set's
+        // date is not its date and none is shown (the line that read
+        // "broadcast set of <stored day>, 0 days old")
+        let rx = patched([15: UInt8(0x0F | 0x80), 18: 0, 19: 0])
+        XCTAssertTrue(rx.ionoFromReceiver)
+        XCTAssertEqual(rx.ionoGpsDay, 17082)   // still the stored set's, for the app's offer
+        XCTAssertEqual(rx.ionosphereText, "receiver's broadcast set, 0 days old")
+        XCTAssertEqual(patched([15: UInt8(0x0B | 0x80)]).ionosphereText, "receiver's broadcast set")
+        XCTAssertFalse(patched([:]).ionoFromReceiver)
         XCTAssertEqual(PadCalStatus.age(-1), "0 days old")
         XCTAssertEqual(PadCalStatus.age(0), "0 days old")
         XCTAssertEqual(PadCalStatus.age(1), "1 day old")

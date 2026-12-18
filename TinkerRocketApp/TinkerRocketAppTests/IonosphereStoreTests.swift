@@ -9,8 +9,8 @@ final class IonosphereStoreTests: XCTestCase {
 
     // 2026-10-13T12:00:00Z: GPS day 17082, the file of day-of-year 286.
     private let now = Date(timeIntervalSince1970: 1_791_892_800)
-    private let todayURL = "https://geodesy.noaa.gov/corsdata/rinex/2026/286/brdc2860.26n.gz"
-    private let yesterdayURL = "https://geodesy.noaa.gov/corsdata/rinex/2026/285/brdc2850.26n.gz"
+    private let todayURL = "https://noaa-cors-pds.s3.amazonaws.com/rinex/2026/286/brdc2860.26n.gz"
+    private let yesterdayURL = "https://noaa-cors-pds.s3.amazonaws.com/rinex/2026/285/brdc2850.26n.gz"
     private let broadcast = [21, 0, -2, 0, 60, -1, -4, 3]
 
     // The header of NOAA's brdc2860.26n, as KlobucharTests has it.

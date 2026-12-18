@@ -754,7 +754,7 @@ PAD_CAL_STATES = {0: "idle", 1: "running", 2: "done", 3: "rejected", 4: "refused
 PAD_IONO_SOURCES = {0: "none", 1: "broadcast", 2: "pad survey"}
 PAD_CAL_FLAGS = {"raw_gnss": 0x01, "filter_running": 0x02, "iono_age_known": 0x04,
                  "pad_valid": 0x08, "pad_frozen": 0x10, "pad_mismatch": 0x20,
-                 "fix_suspect": 0x40}
+                 "fix_suspect": 0x40, "iono_from_rx": 0x80}
 
 
 def decode_ref_datum_byte(b):

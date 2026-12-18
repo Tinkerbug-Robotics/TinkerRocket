@@ -71,9 +71,9 @@ GAL    2.5250E+01  2.3438E-01  4.3640E-03  0.0000E+00       IONOSPHERIC CORR
         XCTAssertEqual(Klobuchar.gpsDay(utc(2026, 10, 13)), 17082)
         XCTAssertEqual(Klobuchar.date(17082), utc(2026, 10, 13))
         XCTAssertEqual(Klobuchar.noaaUrl(utc(2026, 10, 13)),
-                       "https://geodesy.noaa.gov/corsdata/rinex/2026/286/brdc2860.26n.gz")
+                       "https://noaa-cors-pds.s3.amazonaws.com/rinex/2026/286/brdc2860.26n.gz")
         XCTAssertEqual(Klobuchar.noaaUrl(utc(2027, 1, 1)),
-                       "https://geodesy.noaa.gov/corsdata/rinex/2027/001/brdc0010.27n.gz")
+                       "https://noaa-cors-pds.s3.amazonaws.com/rinex/2027/001/brdc0010.27n.gz")
     }
 
     func testPayloadIsTheBytesThenTheDay() throws {

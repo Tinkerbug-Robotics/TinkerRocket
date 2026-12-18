@@ -3044,8 +3044,10 @@ typedef struct __attribute__((packed))
     uint16_t corr_rms_cm;     // those corrections' spread about each system's mean, cm
     uint8_t  iono_source;     // PAD_IONO_*: what the raw-GNSS filter takes the ionosphere out with
     uint8_t  flags;           // PCS_* below
-    uint16_t iono_gps_day;    // the stored broadcast parameters' file date (0: none stored)
-    int16_t  iono_age_days;   // their age by the receiver's date (PCS_IONO_AGE)
+    uint16_t iono_gps_day;    // the stored broadcast parameters' file date (0: none stored); the app offers a
+                              // newer set when this is older than its own
+    int16_t  iono_age_days;   // the age of the set IN USE by the receiver's date (PCS_IONO_AGE): the stored
+                              // one's, or with PCS_IONO_RX the receiver's own
     uint16_t pad_fixes;       // receiver fixes in the pad average (restarted by each pad calibration)
     uint16_t pad_secs;        // the span they cover, s
     uint16_t pad_scatter_cm;  // their 3-D RMS about the average, cm
@@ -3073,6 +3075,9 @@ static constexpr uint8_t PCS_PAD_MISMATCH = 0x20;  // the raw measurements put t
                                                    // receiver's average fix: its corrections are not used
 static constexpr uint8_t PCS_FIX_SUSPECT  = 0x40;  // the receiver's last fix moved in a way the IMU says the
                                                    // rocket did not (GnssCheckData, #1508)
+static constexpr uint8_t PCS_IONO_RX      = 0x80;  // the broadcast set in use is the receiver's own (decoded from
+                                                   // the satellites), not the stored one iono_gps_day names:
+                                                   // iono_age_days is its age (raw_iono_rule.h)
 
 // ── GnssCheckData (GNSS_CHECK_MSG 0x9A) ─────────────────────────────────────
 // #1508.  Each receiver fix the raw-GNSS shadow judged against the IMU: from the

@@ -528,6 +528,7 @@ void RawGnssShadow::padStatus(ShadowPadStatus& out) const
     int age = 0;
     out.iono_age_known = ionoAgeDays(age) ? 1 : 0;
     out.iono_age_days = static_cast<int16_t>(age < -32767 ? -32767 : (age > 32767 ? 32767 : age));
+    out.iono_from_rx = (have_iono_ && iono_in_.from_rx != 0) ? 1 : 0;
     out.corr_rms_m = sv.rms_m;
     // the raw measurements put the pad far from the receiver's average
     out.pad_mismatch = (sv.corrected > 0 && !sv.pad_ok && sv.pad_offset_m > 0.0f) ? 1 : 0;

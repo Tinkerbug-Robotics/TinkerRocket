@@ -4481,6 +4481,7 @@ static void rawShadowSetIono(const PadCalConfigData& cfg)
     gnss_raw::ShadowIono io;
     memcpy(io.raw, cfg.iono, sizeof(io.raw));
     io.gps_day = cfg.iono_gps_day;
+    io.from_rx = 0;
     raw_shadow_link.iono.write(io);
 }
 
@@ -4513,8 +4514,13 @@ static void rawIonoOffer(const gnss_raw::ShadowIono& io, bool from_rx, gnss_raw:
 #else
     if (!RawIonoRule::offer(raw_iono, io.raw, io.gps_day, from_rx)) return;
 #endif
-    st.setIono(io);
-    raw_iono_chosen.write(io);
+    // which source it came from travels with it, so the pad status can say
+    // (PCS_IONO_RX): the 0xD0's iono_gps_day names the stored set, which is
+    // not the one in use once the receiver's own has won
+    gnss_raw::ShadowIono use = io;
+    use.from_rx = from_rx ? 1 : 0;
+    st.setIono(use);
+    raw_iono_chosen.write(use);
 }
 #endif
 
@@ -6918,6 +6924,7 @@ static void publishPadCalStatus(uint32_t now_ms)
             d.flags |= PCS_IONO_AGE;
             d.iono_age_days = ps.iono_age_days;
         }
+        if (ps.iono_from_rx) d.flags |= PCS_IONO_RX;   // the age above is the receiver's set's, not the stored one's
         if (ps.running) d.pos_sigma_cm = u16((double)ps.pos_sigma_m * 100.0);
         if (ps.pad_mismatch) d.flags |= PCS_PAD_MISMATCH;
         if (ps.fix_suspect) d.flags |= PCS_FIX_SUSPECT;

@@ -64,13 +64,18 @@ public data class Klobuchar(
         /** The calendar date of a GPS day. */
         public fun date(gpsDay: Int): LocalDate = GPS_EPOCH.plusDays(gpsDay.toLong())
 
-        /** NOAA CORS's GPS broadcast navigation file for a UTC date. */
+        /**
+         * NOAA CORS's GPS broadcast navigation file for a UTC date, from
+         * NOAA's open-data copy: public CORS data left geodesy.noaa.gov/corsdata
+         * on 2026-11-01 (every file there answers 410 Gone).  The same RINEX 2
+         * file, `ION ALPHA` / `ION BETA` in its header.
+         */
         public fun noaaUrl(utcDate: LocalDate): String {
             val doy = utcDate.dayOfYear
             val yy = utcDate.year % 100
             return String.format(
                 Locale.ROOT,
-                "https://geodesy.noaa.gov/corsdata/rinex/%04d/%03d/brdc%03d0.%02dn.gz",
+                "https://noaa-cors-pds.s3.amazonaws.com/rinex/%04d/%03d/brdc%03d0.%02dn.gz",
                 utcDate.year, doy, doy, yy,
             )
         }
