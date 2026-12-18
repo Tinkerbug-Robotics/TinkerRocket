@@ -1,5 +1,8 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -284,6 +287,78 @@ class AccelCalScreenTest {
         compose.onNodeWithText("Saved and read back").assertDoesNotExist()
         compose.onNodeWithText("Start Over").assertDoesNotExist()
         compose.onNodeWithText("Measure This Face").assertIsEnabled()
+    }
+
+    @Test
+    fun leaving_asksWhileMeasuredFacesAreNotSaved_andNotOnceTheyAre() {
+        val fc = Fc()
+        val off = listOf(30.0, -46.0, 12.0).map { it / 1e3 * AccelSixFace.G0 }
+        for (face in listOf(Face.Z_UP, Face.X_DOWN, Face.Y_UP, Face.Z_DOWN, Face.X_UP, Face.Y_DOWN)) {
+            fc.faces += (0..2).map { (off[it] + if (it == face.axis) face.sign * AccelSixFace.G0 else 0.0).toFloat() }
+        }
+        val session = connect(fc)
+        powered(fc)
+        var closed = 0
+        var closedByBar = 0
+        // The top bar's guard, as MainActivity provides it.
+        val bar = ToolLeaveGuard()
+        var dispatcher: OnBackPressedDispatcher? = null
+        compose.setContent {
+            dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            CompositionLocalProvider(LocalToolLeaveGuard provides bar) {
+                AccelCalScreen(session, deviceKey = "rocket", onBack = { closed++ })
+            }
+        }
+        compose.waitForIdle()
+        // The system back, as the back gesture sends it.
+        fun back() {
+            compose.runOnUiThread { dispatcher!!.onBackPressed() }
+            compose.waitForIdle()
+        }
+        fun barCloses() {
+            compose.runOnUiThread { bar.leave { closedByBar++ } }
+            compose.waitForIdle()
+        }
+
+        // Nothing measured: every way out closes at once.
+        back()
+        tap("← Dashboard")
+        barCloses()
+        assertEquals(2, closed)
+        assertEquals(1, closedByBar)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertDoesNotExist()
+
+        // One face measured: the back gesture asks, and Stay keeps it.
+        tap("Measure This Face")
+        back()
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertExists()
+        compose.onNodeWithText("The 1 face measured here is not saved yet. Leaving drops it.").assertExists()
+        assertEquals(2, closed)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.STAY).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertDoesNotExist()
+        compose.onNodeWithText("+Z UP, 3.1° off vertical").assertExists()
+        assertEquals(2, closed)
+        // The screen's own button and the top bar ask too; Leave closes.
+        tap("← Dashboard")
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.LEAVE).performClick()
+        compose.waitForIdle()
+        assertEquals(3, closed)
+        barCloses()
+        assertEquals(1, closedByBar)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.LEAVE).performClick()
+        compose.waitForIdle()
+        assertEquals(2, closedByBar)
+
+        // The other five: the sixth saves by itself and reads it back, and
+        // then nothing is lost by leaving.
+        repeat(5) { tap("Measure This Face") }
+        compose.onNodeWithText("Saved and read back").assertExists()
+        back()
+        assertEquals(4, closed)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertDoesNotExist()
+        barCloses()
+        assertEquals(3, closedByBar)
     }
 
     @Test
