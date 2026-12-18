@@ -24,6 +24,26 @@ class GnssSignalHistoryTest {
         sats = sats.map { GnssSatReport.Sat(it.first, it.second, it.third, null, null, 0) },
     )
 
+    /**
+     * The row shows the angle the latest record that placed the satellite
+     * gave: an unplaced record (no ephemeris yet) keeps the last one.
+     */
+    @Test
+    fun theRowKeepsTheLatestElevation() {
+        fun sat(cno: Int, elev: Int?) = GnssSatReport(
+            timeUs = 0, itowMs = 0, numSvs = 1,
+            sats = listOf(GnssSatReport.Sat(0, 12, cno, elev, null, 0)),
+        )
+        var h = GnssSignalHistory().add(sat(40, null), 100.0)
+        assertNull(h.rows.first().elevationDeg)
+        h = h.add(sat(41, 34), 101.0)
+        assertEquals(34, h.rows.first().elevationDeg)
+        h = h.add(sat(42, null), 102.0)
+        assertEquals(34, h.rows.first().elevationDeg)
+        h = h.add(sat(42, 35), 103.0)
+        assertEquals(35, h.rows.first().elevationDeg)
+    }
+
     @Test
     fun strongestFirstThenByConstellation() {
         val h = GnssSignalHistory().add(
