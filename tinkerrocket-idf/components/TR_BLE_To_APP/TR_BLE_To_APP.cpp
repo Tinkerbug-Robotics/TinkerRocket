@@ -2000,16 +2000,17 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // notification when the finished JSON exceeds (negotiated_mtu_ - 3), so
     // building past that window silently blacked out the live dashboard during
     // the highest-information phase of flight. Instead the low-priority tail
-    // falls off and the frame carries "tr":1: a trimmed-but-valid frame always
-    // goes out. Before the MTU exchange completes the window is the 23-B default,
-    // so only the top of Tier 1 fits, which is correct.
+    // falls off and the frame carries "tr" (2 when only Tiers 2 and 3 lost
+    // fields, 1 when Tier 1 did): a trimmed-but-valid frame always goes out.
+    // Before the MTU exchange completes the window is the 23-B default, so only
+    // the top of Tier 1 fits, which is correct.
     //
     // TelemetryJsonPacker.h holds the fit rules: each field at the width it
     // really prints (2026-11-22; a number used to be charged 24 B, which trimmed
-    // frames up to ~30 B short of the window), the bytes held back
-    // for "tr":1, and the Tier 1 floor. Fields go in below in priority order,
-    // recovery- and dashboard-critical first, so what falls off is what the
-    // operator can most afford to lose live.
+    // frames up to ~30 B short of the window), the bytes held back for "tr",
+    // what its 1 and 2 mean, and the Tier 1 floor. Fields go in below in
+    // priority order, recovery- and dashboard-critical first, so what falls off
+    // is what the operator can most afford to lose live.
     tr_ble::TelemetryJsonPacker pk(buf, sizeof(buf), maxNotifyBytes());
     auto addFloat  = [&](const char* key, float value, int decimals)  { pk.addFloat(key, value, decimals); };
     auto addDouble = [&](const char* key, double value, int decimals) { pk.addDouble(key, value, decimals); };
@@ -2029,10 +2030,11 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // "Never sacrificed" in the sense that nothing BELOW this tier is emitted
     // once any of it has been dropped (see the floor at the Tier 2 boundary).
     // Under a genuinely tiny MTU some of Tier 1 can still be lost — the frame
-    // then carries only what fit, plus "tr":1. It is not a guarantee that every
-    // field here always ships; it is a guarantee that they outrank everything
-    // that follows, which is what the old wording wrongly implied was already
-    // true.
+    // then carries only what fit, plus "tr":1 (the value the apps show their
+    // trim advisory for; "tr":2 says Tier 1 went in whole). It is not a
+    // guarantee that every field here always ships; it is a guarantee that
+    // they outrank everything that follows, which is what the old wording
+    // wrongly implied was already true.
 
     // #570: source rocket id FIRST — it is the multi-rocket DEMUX KEY. The BS
     // relays every rocket on one characteristic and the app attributes each
@@ -2345,9 +2347,10 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // relay, no room) the apps show the fix's count alone, as before.
     if (data.gnss_track != 0xFFFF) { pk.addUintIfRoom("gt", data.gnss_track); }
 
-    // #282: if any field was dropped to stay under the MTU window, "tr":1 tells
-    // the app, so the partial frame isn't a silent blackout. Its bytes are held
-    // back from every fit check, so it always fits.
+    // #282: if any field was dropped to stay under the MTU window, "tr" tells
+    // the app, so the partial frame isn't a silent blackout: 1 when a Tier 1
+    // field went, 2 when only Tiers 2 and 3 did (the apps stay quiet for 2).
+    // Its bytes are held back from every fit check, so it always fits.
     pk.finish();
 
     return String(buf);

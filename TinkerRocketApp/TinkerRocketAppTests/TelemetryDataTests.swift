@@ -750,6 +750,31 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertTrue(trimmed.launch_flag)   // tail trim must not corrupt earlier fields
     }
 
+    /// "tr":1 says a Tier 1 field was left out (and is all older firmware
+    /// sends); "tr":2 says Tier 1 arrived whole and only the tail went. Both
+    /// are trimmed frames; only 1 is a Tier 1 trim. A value this app predates
+    /// reads as the vital case, not the quiet one.
+    func testTrimFlag_TwoMeansTier1Whole() throws {
+        func decode(_ json: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: json.data(using: .utf8)!)
+        }
+        let plain = try decode(#"{"st":"READY"}"#)
+        XCTAssertFalse(plain.tier1_trimmed)
+
+        let vital = try decode(#"{"st":"READY","tr":1}"#)
+        XCTAssertTrue(vital.fields_trimmed)
+        XCTAssertTrue(vital.tier1_trimmed)
+
+        let tail = try decode(#"{"st":"READY","nsat":15,"tr":2}"#)
+        XCTAssertTrue(tail.fields_trimmed)
+        XCTAssertFalse(tail.tier1_trimmed)
+        XCTAssertEqual(tail.num_sats, 15)
+
+        let future = try decode(#"{"st":"READY","tr":3}"#)
+        XCTAssertTrue(future.fields_trimmed)
+        XCTAssertTrue(future.tier1_trimmed)
+    }
+
     // MARK: - Relayed IMU orientation (#390: "imo" = (mode << 5) | code)
 
     private func decodeIMO(_ imo: Int?) throws -> TelemetryData {

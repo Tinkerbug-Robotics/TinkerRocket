@@ -3569,8 +3569,9 @@ gtest_discover_tests(test_json_escape)
 # ---------- test_telemetry_json_packer (#282 / #283) ----------
 # The BLE telemetry frame's fit rules: each field at the width it really prints
 # (a number was charged 24 B, which trimmed frames up to ~30 B short of the
-# window), never past the window, "tr":1 when anything was left
-# out, and the Tier 1 floor. TelemetryJsonPacker.h is pure; TR_BLE_To_APP.cpp
+# window), never past the window, "tr" when anything was left
+# out (1 when Tier 1 lost a field, 2 when only Tiers 2 and 3 did), and the
+# Tier 1 floor. TelemetryJsonPacker.h is pure; TR_BLE_To_APP.cpp
 # builds the frame with it.
 add_executable(test_telemetry_json_packer test_telemetry_json_packer.cpp)
 target_include_directories(test_telemetry_json_packer PRIVATE

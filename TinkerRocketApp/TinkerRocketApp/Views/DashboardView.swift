@@ -907,7 +907,9 @@ struct ConnectedDashboardView: View {
                 // and until now neither app read it. On a small MTU the Tier 1
                 // floor suppresses everything below it, so the frame carries
                 // only the Tier 1 prefix that fit plus "tr":1, and both
-                // dashboards look like a dead rocket during flight.
+                // dashboards look like a dead rocket during flight. Shown for
+                // "tr":1 alone: "tr":2 (Tier 1 whole, only the tail dropped)
+                // is every relayed frame with a fix, and says nothing new.
                 //
                 // Same rule as the lines around it: advisory only, never a
                 // recolour of the state banner. Held a few seconds because the

@@ -132,10 +132,12 @@ Telemetry and config both arrive as JSON on the same characteristic, distinguish
 `type` field. Field names are heavily abbreviated (`sb1`, `kp`, `rdly`) because the frame
 is budgeted against the negotiated BLE MTU.
 
-That budget matters for reading the UI correctly: when a worst-case in-flight frame does
-not fit, the Base Station drops low-priority tail fields and sets `"tr":1`. The app
-surfaces that as `fields_trimmed` so missing values read as *trimmed for bandwidth*
-rather than *sensor offline* — see Gotchas.
+That budget matters for reading the UI correctly: when a worst-case frame does not fit,
+the firmware drops low-priority tail fields and sets `"tr"`: `1` when a Tier 1 field
+(state, flags, position, altitude, battery) was among them, `2` when Tier 1 arrived whole.
+The app decodes any non-zero value as `fields_trimmed` and `1` (or older firmware, which
+sends only `1`) as `tier1_trimmed`; the dashboard's "Blanks are not sensor failures" line
+follows `tier1_trimmed` alone — see Gotchas.
 
 ## Flight logs
 
@@ -209,10 +211,12 @@ carries no fresh GPS. Those arrive as a `TelemetryData` with `lat`/`lon` nil, wh
 the marker. The latched fix only advances on a usable solution, so the marker stays parked
 on the last known position — which is exactly what you want when you are walking toward it.
 
-**`"tr":1` means the frame was trimmed, not that a sensor died.** The Base Station drops
-low-priority tail fields when a worst-case in-flight frame will not fit the BLE MTU
-(#282). Any new telemetry field needs a considered position in the priority order, or it
-becomes the field that silently disappears when it matters most.
+**`"tr"` means the frame was trimmed, not that a sensor died.** The firmware drops
+low-priority tail fields when a worst-case frame will not fit the BLE MTU (#282). `"tr":2`
+(Tier 1 whole) is routine: a Base Station's relay of a rocket with a fix trims like that
+on every frame, so the advisory stays quiet for it. Any new telemetry field needs a
+considered position in the priority order, or it becomes the field that silently
+disappears when it matters most.
 
 **The scanner filters on service UUID only — never on the advertised name.** The firmware
 advertises the raw user-set unit name, and only factory defaults carry the `TR-R-` /

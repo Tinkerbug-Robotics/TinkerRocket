@@ -246,11 +246,13 @@ public class DeviceSession(
     public val telemetryAgeMs: StateFlow<Long?> = _telemetryAgeMs.asStateFlow()
 
     /**
-     * #1085: when a frame last arrived with the MTU-trim flag set, and whether
-     * the advisory is currently showing. Held for [TrimAdvisory.HOLD_MS] past
-     * the last one because the flag toggles with payload size frame to frame.
+     * #1085: when a frame last arrived with a Tier 1 field trimmed ("tr":1),
+     * and whether the advisory is currently showing. Held for
+     * [TrimAdvisory.HOLD_MS] past the last one because the flag toggles with
+     * payload size frame to frame. A "tr":2 frame (Tier 1 whole, only the
+     * tail dropped) does not stamp it.
      */
-    private var lastFieldsTrimmedAtMs: Long? = null
+    private var lastTier1TrimmedAtMs: Long? = null
     private val _trimAdvisoryVisible = MutableStateFlow(false)
     public val trimAdvisoryVisible: StateFlow<Boolean> = _trimAdvisoryVisible.asStateFlow()
 
@@ -859,7 +861,7 @@ public class DeviceSession(
         // #377: the flags are now confirmed — flips exactly once per session.
         if (!_hasReceivedTelemetry.value) _hasReceivedTelemetry.value = true
         lastTelemetryAtMs = clock()
-        if (data.fieldsTrimmed) lastFieldsTrimmedAtMs = lastTelemetryAtMs   // #1085
+        if (data.tier1Trimmed) lastTier1TrimmedAtMs = lastTelemetryAtMs   // #1085
         refreshTelemetryAge()   // #1060: zero now, and ageing from here
 
         // Relayed via base station → route to the roster; only the FOCUSED
@@ -2081,7 +2083,7 @@ public class DeviceSession(
         _telemetryAgeMs.value = lastTelemetryAtMs?.let { now - it }
         // #1085: rides the same tick — the advisory has to expire on its own
         // when trimmed frames stop arriving, not merely when one arrives.
-        _trimAdvisoryVisible.value = TrimAdvisory.isShowing(lastFieldsTrimmedAtMs, now)
+        _trimAdvisoryVisible.value = TrimAdvisory.isShowing(lastTier1TrimmedAtMs, now)
     }
 
     /**
