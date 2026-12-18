@@ -228,9 +228,46 @@ on-target region, with faces tilted the wrong way, bring the nine windows
 close to a set that cannot separate the cross-axis terms. The worst corner
 on the + diagonals gives 9.6 mg of offset noise linearised and 9.1 mg in the
 real solve; some corners mixing diagonals are worse still. At random this
-happens about once in 200,000 calibrations past 0.5 mg, for either rule. The
-nine windows' conditioning can be computed at the solve, which would catch
-these; the screen does not check it yet.
+happens about once in 200,000 calibrations past 0.5 mg, for either rule.
+
+**The conditioning check (2026-12-18).** The solve now measures each set
+before using it. The gain (`poseGain`) is how many times the six faces' own
+offset noise the nine windows would leave. It comes from the windows'
+directions alone: the nine-window fit is linearised about the six faces'
+offset with no cross-talk, and the gain is √2 times the largest row norm of
+its inverse's offset rows. Square faces with poses halfway give exactly 1.
+A set at random gives 1.15; past 3 is about once in 11,000. In the corners
+it reaches the thousands.
+
+Past 10× (`poseGainMax`) the six faces' fit stands, and the screen names the
+pose to measure again. That is the pose whose window, set square on its own
+diagonal, brings the gain down most. The limit is where the two fits' errors
+cross. At 0.2 mg per window, the error floor the high-g check assumes, the
+nine windows carry 0.14 mg × gain rms per axis. The six faces carry their
+cross-talk bias: 1.0 mg rms at 1 % cross-axis with faces 0-10° off square,
+more in the sets that condition badly, because the same tilted faces cause
+both. In 24,000 sets drawn toward the corners, the nine windows won nine
+times in ten below a gain of 7, about half the time from 7 to 15, and never
+past 15. A lower limit would give up the poses where they still help: in a
+set with gain 10 the six faces were off by 2.9 mg and the nine windows by
+1.5 mg rms.
+
+The tests use one set the screen keeps window by window. The faces are 9.3°
+off square, each leaning its own way. The poses are near the corners of
+their targets: X–Y at +X 61° and −Y 27° up, X–Z at +X 28° and −Z 61° up,
+Y–Z at +Y 28° and +Z 61° up, each with its third axis 8° off level. Its gain
+is 36. At 0.2 mg per window its nine-window offset is off by 3.9 mg rms
+(17 mg at the worst) and the six faces' by 0.28 mg. Measuring X–Z again,
+square, brings the gain to 2.3 and the error to 0.25 mg.
+
+The third pose still sends a save, of the six faces' fit, so what the
+screen shows is what is stored and leaving loses nothing. The line under the
+poses names the pose: "Together these poses would leave the offset 36×
+noisier than the six faces alone (at most 10×), so the six faces' fit
+stands. Measure X–Z 45° again, nearer 45° and level." Measuring that pose
+again replaces it and saves again. The line under the offsets says the
+poses were not used. `tools/accel_cal_six_face.py` drops the named pose and
+asks for it again.
 
 **What the screen does.** A window tells its own kind, live or measured:
 

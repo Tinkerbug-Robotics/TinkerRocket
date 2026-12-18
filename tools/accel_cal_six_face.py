@@ -71,6 +71,12 @@ POSE_MIN_UP_DEG = 25.0              # each of a pose's two axes at least this fa
 POSE_LEVEL_MAX_DEG = 10.0           # its third axis within this of level
 POSE_NEAR_DEG = 40.0                # within this of a diagonal (and not near a face): that pose, short of its target
 FACE_NEAR_DEG = 25.0                # within this of a face's axis: that face, askew (no pose on target is this near)
+# The most the three poses may multiply the offset's noise by, over the six faces' own (pose_gain): 1.15 typical, past
+# 3 about once in 11,000 at random, but up to thousands in corners of the poses' targets. Past it the six faces' fit
+# stands: at 0.2 mg per window (HG_NOISE_FLOOR) the nine windows then carry 1.4 mg rms per axis, more than the six
+# faces' cross-talk bias in such sets (median ~1.7 mg at 1 % cross-axis); below ~7 the nine windows win nine times in
+# ten, past 15 the six faces every time.
+POSE_GAIN_MAX = 10.0
 POSE_PLACEMENT = {
     (0, 1): "stand it on its left or right side, then raise either end about 45 deg",
     (0, 2): "lay it flat, either side up, then raise either end about 45 deg",
@@ -299,13 +305,57 @@ def solve(faces, g):
     return b, scl, converged
 
 
+def _gain_of(dirs):
+    """sqrt(2) times the largest row norm of J^-1's offset rows, J the nine windows' linearised fit at K = I
+    (rows [u_x^2, u_y^2, u_z^2, 2 u_x u_y, 2 u_x u_z, 2 u_y u_z, -u_x, -u_y, -u_z]): the offset's noise over the six
+    faces' own, sigma / sqrt(2) from two square opposite faces. Infinite when the nine cannot be solved."""
+    J = [[u[0] * u[0], u[1] * u[1], u[2] * u[2], 2 * u[0] * u[1], 2 * u[0] * u[2], 2 * u[1] * u[2], -u[0], -u[1], -u[2]]
+         for u in dirs]
+    Jt = [[J[r][c] for r in range(9)] for c in range(9)]
+    worst = 0.0
+    for i in range(3):
+        x = solve_6x6(Jt, [1.0 if k == 6 + i else 0.0 for k in range(9)])
+        if x is None:
+            return math.inf
+        worst = max(worst, math.sqrt(sum(v * v for v in x)))
+    return math.sqrt(2) * worst
+
+
+def pose_gain(faces, poses, offset):
+    """The three poses' gain and the pose to measure again: how many times the six faces' own offset noise the nine
+    windows leave (their directions about the six faces' offset), and the pose whose window, set square on its own
+    diagonal (45 deg, level), brings the gain down most. (None, None) short of three poses."""
+    if any(p not in poses for p in POSES):
+        return None, None
+
+    def unit(m):
+        d = [m[i] - offset[i] for i in range(3)]
+        n = math.sqrt(sum(x * x for x in d))
+        return [x / n for x in d]
+    dirs = [unit(f["mean"]) for f in faces.values()] + [unit(poses[p]["mean"]) for p in POSES]
+    gain = _gain_of(dirs)
+    best, redo = math.inf, None
+    for k, p in enumerate(POSES):
+        u = dirs[6 + k]
+        ideal = [0.0, 0.0, 0.0]
+        for ax in p:
+            ideal[ax] = math.copysign(math.sqrt(0.5), u[ax])
+        trial = _gain_of(dirs[:6 + k] + [ideal] + dirs[7 + k:])
+        if trial < best:
+            best, redo = trial, p
+    return gain, redo
+
+
 def solve_with_poses(faces, poses, g):
     """The six faces' means and the three poses' -> offset (3), scale (3), converged, cross (X-Y, X-Z, Y-Z as
     fractions; None without all three poses). Gauss-Newton on |K (m - b)| = g over the nine windows, K symmetric
-    (three scales, three cross-axis terms), seeded with the six faces' fit; short of three poses, that fit as it is.
-    The cross-axis term reported is the sensor's symmetric cross-talk, -K_ij / sqrt(K_ii K_jj)."""
+    (three scales, three cross-axis terms), seeded with the six faces' fit; short of three poses, or with three whose
+    gain is past POSE_GAIN_MAX (pose_gain), that fit as it is. The cross-axis term reported is the sensor's symmetric
+    cross-talk, -K_ij / sqrt(K_ii K_jj)."""
     b6, s6, ok6 = solve(faces, g)
     if not ok6 or any(p not in poses for p in POSES):
+        return b6, s6, ok6, None
+    if pose_gain(faces, poses, b6)[0] > POSE_GAIN_MAX:
         return b6, s6, ok6, None
     means = [list(f["mean"]) for f in faces.values()] + [list(poses[p]["mean"]) for p in POSES]
     p = list(b6) + [1.0 / x for x in s6] + [0.0, 0.0, 0.0]
@@ -636,6 +686,12 @@ async def run(args):
                 print(line + f"  -- {pose_name(which)}: {pose_angles(which, up)}"
                       + ("; kept the new one" if which in poses else ""))
                 poses[which] = f
+                b6, _, ok6 = solve(faces, g)
+                gain, redo = pose_gain(faces, poses, b6) if ok6 else (None, None)
+                if gain is not None and gain > POSE_GAIN_MAX:
+                    print(f"  These three poses would leave the offset {gain:.1f}x noisier than the six faces alone "
+                          f"(at most {POSE_GAIN_MAX:.0f}x). Measure {pose_name(redo)} again, nearer 45 deg and level.")
+                    del poses[redo]
             elif kind == "near":
                 print(line + f"  -- short of {pose_name(which)}: {pose_angles(which, up)}; again")
             else:
