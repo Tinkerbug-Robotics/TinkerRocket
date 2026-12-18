@@ -726,11 +726,12 @@ private struct FocusedRelaySection: View {
     @State private var collapsed = false
     @Environment(\.voiceCalloutsOn) private var voiceOn
 
-    private var identityLine: String? {
+    /// Its My Devices record: board and firmware from its last Bluetooth
+    /// link, and when that was.
+    private var record: KnownDevice? {
         guard let key = subject.key else { return nil }
         return fleet.knownDevices.rocket(networkID: key.networkID, rocketID: key.rocketID,
                                          name: subject.freshestRelay?.remote.unitName)
-            .flatMap { FirmwareStamp.identityLine(for: $0) }
     }
 
     var body: some View {
@@ -743,7 +744,8 @@ private struct FocusedRelaySection: View {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
-                                identityLine: identityLine,
+                                identityLine: record.flatMap { FirmwareStamp.identityLine(for: $0) },
+                                bluetoothSeen: record?.lastSeen,
                                 speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
         if collapsed {

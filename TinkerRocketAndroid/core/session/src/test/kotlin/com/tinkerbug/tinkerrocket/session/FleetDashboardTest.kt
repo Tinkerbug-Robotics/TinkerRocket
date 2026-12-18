@@ -251,7 +251,7 @@ class FleetDashboardTest {
         assertEquals("via TR-B-Ridge", FleetDashboard.sourceLine(subject, heard + 1_000))
         assertEquals("via TR-B-Ridge · 10 s ago", FleetDashboard.sourceLine(subject, heard + 10_000))
         assertEquals(
-            "via TR-B-Ridge · lost, last heard 2 min ago",
+            "via TR-B-Ridge · lost, last seen over LoRa 2 minutes ago",
             FleetDashboard.sourceLine(subject, heard + 125_000),
         )
         assertNull(FleetDashboard.staleAdvisory(subject.freshness(heard + 1_000), heard + 1_000))
@@ -267,6 +267,57 @@ class FleetDashboardTest {
 
         val direct = directRocket(rid = 4)
         assertEquals("Direct BLE", FleetDashboard.sourceLine(RocketRoster.build(listOf(direct.device)).single(), currentTime))
+    }
+
+    @Test
+    fun lastSeen_onlyOnceNothingHearsTheRocket_andOverTheLinkThatHeardItLast() = runTest {
+        val bs = baseStation()
+        bs.relay(1)
+        runCurrent()
+        val subject = RocketRoster.build(listOf(bs.device)).single()
+        val heard = assertNotNull(subject.lastSeenMs)
+        val day = 86_400_000L
+
+        // Heard over LoRa: no "last seen", whatever its Bluetooth record says.
+        for (bt in listOf(heard - 2 * day, heard - 1_000, heard + 500)) {
+            assertEquals("via TR-B-Ridge", FleetDashboard.sourceLine(subject, heard + 1_000, bt))
+            assertEquals("via TR-B-Ridge · 10 s ago", FleetDashboard.sourceLine(subject, heard + 10_000, bt))
+        }
+
+        // Lost: the link that heard it last, and how long ago.
+        val lost = heard + 3 * 60_000
+        assertEquals(
+            "via TR-B-Ridge · lost, last seen over LoRa 3 minutes ago",
+            FleetDashboard.sourceLine(subject, lost, heard - 2 * day),
+        )
+        assertEquals(
+            "via TR-B-Ridge · lost, last seen over Bluetooth 1 minute ago",
+            FleetDashboard.sourceLine(subject, lost, lost - 60_000),
+        )
+        assertEquals(
+            "via TR-B-Ridge · lost, last seen over LoRa 3 minutes ago",
+            FleetDashboard.sourceLine(subject, lost, heard),
+            "a tie goes to the link the section is on",
+        )
+    }
+
+    @Test
+    fun lastSeenText_namesTheLaterLink() {
+        val now = 1_800_000_000_000L
+        assertNull(FleetDashboard.lastSeenText(null, null, now))
+        assertEquals("last seen over LoRa 2 minutes ago", FleetDashboard.lastSeenText(now - 120_000, null, now))
+        assertEquals(
+            "last seen over Bluetooth 2 days ago",
+            FleetDashboard.lastSeenText(null, now - 2 * 86_400_000L, now),
+        )
+        assertEquals(
+            "last seen over Bluetooth 30 seconds ago",
+            FleetDashboard.lastSeenText(now - 120_000, now - 30_000, now),
+        )
+        assertEquals(
+            "last seen over LoRa 2 minutes ago",
+            FleetDashboard.lastSeenText(now - 120_000, now - 3 * 3_600_000L, now),
+        )
     }
 
     @Test

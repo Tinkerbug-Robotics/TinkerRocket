@@ -387,10 +387,7 @@ class FleetSessionCompositionTest {
             FirmwareStamp.mismatchLine(units),
         )
         val booster = assertNotNull(FirmwareStamp.record(subjects[0], records))
-        assertTrue(
-            FirmwareStamp.identityLine(booster, System.currentTimeMillis())!!
-                .startsWith("Board V9 · fw ab12cd34 · last seen over Bluetooth "),
-        )
+        assertEquals("Board V9 · fw ab12cd34", FirmwareStamp.identityLine(booster))
         assertNull(FirmwareStamp.record(subjects[1], records))
     }
 }

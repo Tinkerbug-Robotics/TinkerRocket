@@ -3,7 +3,6 @@ package com.tinkerbug.tinkerrocket.session
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
  * #1676 item 5: the board/firmware line on a relayed rocket's header and the
@@ -67,21 +66,16 @@ class FirmwareStampTest {
     }
 
     @Test
-    fun identityLine_boardFirmwareAndProvenance() {
-        assertNull(FirmwareStamp.identityLine(record(), now), "nothing known, nothing shown")
+    fun identityLine_boardAndFirmware() {
+        assertNull(FirmwareStamp.identityLine(record()), "nothing known, nothing shown")
 
         val v9 = "ee4fe786-v9+20261019-1830"
         val rec = record(ocFirmware = v9, fcFirmware = v9, ocBoard = "v9", fcBoard = "v9", seenAgoMs = 2 * day)
-        assertEquals(
-            "Board v9 · fw ee4fe786 · last seen over Bluetooth 2 days ago",
-            FirmwareStamp.identityLine(rec, now),
-        )
+        assertEquals("Board v9 · fw ee4fe786", FirmwareStamp.identityLine(rec))
 
         // Unprovisioned OC: fall back to the image's board.
         val split = rec.copy(fcFirmware = "ab12cd34-v9+20261001-0900", ocBoard = null)
-        assertTrue(
-            FirmwareStamp.identityLine(split, now)!!.startsWith("Board v9 · OC fw ee4fe786 / FC fw ab12cd34"),
-        )
+        assertEquals("Board v9 · OC fw ee4fe786 / FC fw ab12cd34", FirmwareStamp.identityLine(split))
     }
 
     // ── The rest of the line ─────────────────────────────────────────────
@@ -89,29 +83,25 @@ class FirmwareStampTest {
     @Test
     fun identityLine_namesBothBoardsWhenTheyDiffer() {
         val rec = record(ocBoard = "V10", fcBoard = "M2", fcFirmware = "ab12cd34+20261001-0900", seenAgoMs = 5_000)
+        assertEquals("OC V10 / FC M2 · FC fw ab12cd34", FirmwareStamp.identityLine(rec))
         assertEquals(
-            "OC V10 / FC M2 · FC fw ab12cd34 · last seen over Bluetooth 5 seconds ago",
-            FirmwareStamp.identityLine(rec, now),
-        )
-        assertEquals(
-            "Board v10 · last seen over Bluetooth 5 seconds ago",
-            FirmwareStamp.identityLine(record(ocBoard = "v10", fcBoard = "V10", seenAgoMs = 5_000), now),
+            "Board v10",
+            FirmwareStamp.identityLine(record(ocBoard = "v10", fcBoard = "V10", seenAgoMs = 5_000)),
             "board names compare case-insensitively",
         )
     }
 
     @Test
-    fun identityLine_agesFromLastSeen_whenFirmwareWasNeverStamped() {
-        // A record from before #1676 learns its boards on the next link, but
-        // an older copy may carry only lastSeen.
-        assertEquals(
-            "Board v9 · last seen over Bluetooth 3 hours ago",
-            FirmwareStamp.identityLine(record(ocBoard = "v9", lastSeenAgoMs = 3 * 3_600_000L), now),
-        )
-        assertEquals(
-            "Board v9 · last seen over Bluetooth",
-            FirmwareStamp.identityLine(record(ocBoard = "v9"), now),
-        )
+    fun identityLine_neverSaysWhenItWasLastSeen() {
+        // That is the source line's to say, and only once the rocket is lost
+        // (FleetDashboardTest): next to a live LoRa link it read as a rocket gone.
+        for (rec in listOf(
+            record(ocBoard = "v9", lastSeenAgoMs = 3 * 3_600_000L),
+            record(ocBoard = "v9", seenAgoMs = 2 * day, lastSeenAgoMs = 2 * day),
+            record(ocBoard = "v9"),
+        )) {
+            assertEquals("Board v9", FirmwareStamp.identityLine(rec))
+        }
     }
 
     @Test
