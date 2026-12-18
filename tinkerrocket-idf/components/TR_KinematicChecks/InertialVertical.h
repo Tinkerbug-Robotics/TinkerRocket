@@ -29,8 +29,29 @@
 //     flight (an FC reboot in the air) never saw the pad and stays failed.
 //   * Never bridges a gap.  A sample more than kMaxGapUs after the last ends
 //     it for the flight; so does a non-finite state.
-//   * Never integrates a railed gyro.  The attitude is held over a railed
-//     sample; more than kMaxRailUs of them in a flight ends it.
+//   * Never integrates a shaken gyro.  A gyro or high-g accelerometer at its
+//     rail trips a hold: the attitude is held from that sample until
+//     kShockSettleUs after the last one, as the navigation filter's shock gate
+//     (#1190), while the velocity and height carry on.  More than kMaxRailUs
+//     of railed gyro samples in a flight ends it; the hold's settle time does
+//     not count toward that.
+//
+// WHY THE HOLD OUTLASTS THE RAIL.  A vibration burst rails the gyro on only
+// some of its samples; the ones between are inside the range and just as
+// wrong.  Monarch (BARC 2026-12-13): from ignition to T+0.2 s, and again at
+// T+1.8-2.1 s, the drain-window gyro X and Y swung 1,000-1,500 dps (sd) around
+// means of -200 to -800 dps, and 120 windows railed.  Held over only those,
+// the attitude took the rest: its pitch went 74 -> 21 deg in 0.3 s and never
+// came back (the FC's own PyroAscentTrace), so its climb peaked at 106 m/s
+// against the barometer's 190 and crossed zero 2.7 s before the top, and its
+// pitch went below -5 deg 1.65 s before it.  With GNSS stale, those two voters outvoted the
+// barometer and apogee came 1.65 s early.  Replayed with this hold the climb
+// tracked the barometer's within 5 m/s from T+4 to T+11 s.  On the other 49
+// archived flights it changed the estimate on two, both closer to the truth:
+// RollyPolly 54 mm (2026-05-17) at apogee -2.0 -> -0.5 m/s, and the V9 nose
+// (2026-08-29, #1190's burst), 0.4 s before apogee, -6.2 -> -1.7 m/s where the
+// truth was about +4.  It moved one apogee call, RollyPolly 54 mm's, from
+// +0.22 to +0.32 s after the top.
 //
 // Its error grows with the boost's velocity (the high-g channel's scale) and
 // the coast's length (bias): about 10 m/s at apogee on a 12.8 km, Mach 2
@@ -61,10 +82,16 @@ public:
     static constexpr uint32_t kMaxRestAgeUs  = 5000000;   // launch must follow a rest block within this
     static constexpr uint32_t kMaxGapUs      = 100000;    // in flight, a longer gap between samples ends it
     static constexpr uint32_t kMaxRailUs     = 500000;    // in flight, railed-gyro time that ends it
+    static constexpr uint32_t kShockSettleUs = 50000;     // the hold after the last rail (config::EKF_SHOCK_SETTLE_MS)
     static constexpr float    kStdG          = 9.80665f;
     static constexpr float    kEarthR        = 6371000.0f;
 
     InertialVertical() { reset(); }
+
+    // The hold after the last rail, in us; 0 holds over railed samples only.
+    // Configuration, so it survives reset(), as the filter's own
+    // (setShockGateSettle): the FC sets both from config::EKF_SHOCK_SETTLE_MS.
+    void setShockSettle(uint32_t settle_us) { settle_us_ = settle_us; }
 
     // Forget everything: boot, and a sim's start or stop.
     void reset()
@@ -80,12 +107,16 @@ public:
         vz_ = h_ = 0.0f;
         rest_end_t_ = 0;
         rail_us_ = 0;
+        tripped_ = false;
+        last_trip_t_ = 0;
         clearBlock();
     }
 
     // One IMU sample in the body frame (FLU: x out the nose): specific force
-    // in m/s^2, rate in deg/s, and whether the gyro railed behind it.
-    void update(uint32_t t_us, const float f[3], const float w_dps[3], bool gyro_railed)
+    // in m/s^2, rate in deg/s, and whether the gyro or the high-g
+    // accelerometer railed behind it (any raw sample, per sensor axis).
+    void update(uint32_t t_us, const float f[3], const float w_dps[3], bool gyro_railed,
+                bool accel_railed = false)
     {
         if (state_ == State::Failed)
             return;
@@ -116,10 +147,20 @@ public:
             return;
         }
 
+        if (gyro_railed || accel_railed)
+        {
+            tripped_ = true;
+            last_trip_t_ = t_us;
+        }
+        const bool held = tripped_ && (uint32_t)(t_us - last_trip_t_) <= settle_us_;
         // On the pad a gap only means the integration since the last rest
         // block is suspect: the next rest block levels it again.
         if (state_ != State::NoRest && dt_us <= kMaxGapUs)
-            integrate(dt_us * 1e-6f, f, w_dps, gyro_railed);
+        {
+            if (gyro_railed)
+                rail_us_ += dt_us;
+            integrate(dt_us * 1e-6f, f, w_dps, held);
+        }
         if (flying && rail_us_ > kMaxRailUs)
         {
             fail("the gyro railed too long in flight");
@@ -190,12 +231,10 @@ private:
                std::isfinite(q_[1]) && std::isfinite(q_[2]) && std::isfinite(q_[3]);
     }
 
-    void integrate(float dt, const float f[3], const float w_dps[3], bool gyro_railed)
+    void integrate(float dt, const float f[3], const float w_dps[3], bool held)
     {
         static constexpr float kDeg2Rad = 0.01745329252f;
-        if (gyro_railed)
-            rail_us_ += (uint32_t)(dt * 1e6f);
-        else
+        if (!held)
         {
             const float rx = (w_dps[0] * kDeg2Rad - bias_[0]) * dt;
             const float ry = (w_dps[1] * kDeg2Rad - bias_[1]) * dt;
@@ -322,6 +361,9 @@ private:
     float       vz_, h_;
     uint32_t    rest_end_t_;
     uint32_t    rail_us_;
+    uint32_t    settle_us_ = kShockSettleUs;   // configuration: reset() keeps it
+    bool        tripped_;
+    uint32_t    last_trip_t_;
 
     uint32_t blk_n_, blk_t0_;
     float    blk_f_[3], blk_w_[3], blk_wmin_[3], blk_wmax_[3];
