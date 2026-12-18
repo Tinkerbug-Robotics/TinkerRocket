@@ -41,6 +41,10 @@ nonisolated struct GnssSignalHistory: Equatable {
         /// Its C/N0 in the latest record, dB-Hz; 0 when it is no longer in it.
         let cno: Int
         let usedInFix: Bool
+        /// Its angle above the horizon, degrees, as the latest record that
+        /// placed it gave it; nil until one has (a raw receiver's satellite
+        /// before its ephemeris or a receiver position).
+        let elevationDeg: Int?
         /// Oldest first, inside the window.
         let trace: [Sample]
     }
@@ -51,6 +55,7 @@ nonisolated struct GnssSignalHistory: Equatable {
         let svId: UInt8
         var cno: Int
         var usedInFix: Bool
+        var elevationDeg: Int?
         var samples: [Sample]
     }
 
@@ -76,9 +81,10 @@ nonisolated struct GnssSignalHistory: Equatable {
         for s in report.sats {
             seen.insert(s.key)
             var track = tracks[s.key] ?? Track(label: s.label, constellation: s.constellation, svId: s.svId,
-                                               cno: 0, usedInFix: false, samples: [])
+                                               cno: 0, usedInFix: false, elevationDeg: nil, samples: [])
             track.cno = s.cnoDbHz
             track.usedInFix = s.usedInFix
+            if let e = s.elevationDeg { track.elevationDeg = e }   // an unplaced record keeps the last place
             track.samples.append(Sample(t: t, cno: s.cnoDbHz))
             tracks[s.key] = track
         }
@@ -133,7 +139,7 @@ nonisolated struct GnssSignalHistory: Equatable {
         order.compactMap { key in
             tracks[key].map { tr in
                 Row(id: key, label: tr.label, constellation: tr.constellation, cno: tr.cno,
-                    usedInFix: tr.usedInFix, trace: tr.samples)
+                    usedInFix: tr.usedInFix, elevationDeg: tr.elevationDeg, trace: tr.samples)
             }
         }
     }

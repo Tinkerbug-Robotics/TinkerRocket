@@ -6,7 +6,8 @@
 //  the row's foot, is its C/N0 now (dB-Hz, full at 55), coloured by
 //  constellation; behind it, faint, its trace over the last 60 s (the row's
 //  width is the minute, its height 15 to 55 dB-Hz). The label and the number
-//  say which satellite and how strong, so the colour is never the only cue.
+//  say which satellite and how strong, so the colour is never the only cue;
+//  beside the label, quieter, its angle above the horizon.
 //  Android twin: GnssSignalBars in GnssScreen.
 //
 //  Colours: the data-viz reference categorical slots in their fixed order,
@@ -37,6 +38,10 @@ struct GnssSignalBars: View {
                         .font(.system(.caption, design: .monospaced))
                         .foregroundColor(.primary)
                         .frame(width: 36, alignment: .leading)
+                    Text(Self.elevationText(row.elevationDeg))
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .frame(width: 30, alignment: .trailing)
                     GeometryReader { geo in
                         ZStack(alignment: .bottomLeading) {
                             trace(row, size: geo.size, closed: true)
@@ -114,9 +119,17 @@ struct GnssSignalBars: View {
         min(1, max(0, (Double(cno) - traceFloor) / (fullScale - traceFloor)))
     }
 
+    /// Its angle above the horizon: "67°", "-3°" below it, "–" not yet known.
+    static func elevationText(_ deg: Int?) -> String {
+        guard let deg else { return "–" }
+        return "\(deg)°"
+    }
+
     static func spoken(_ row: GnssSignalHistory.Row) -> String {
         let who = "\(row.constellation?.name ?? "Satellite") \(row.label.dropFirst())"
-        return row.cno > 0 ? "\(who), \(row.cno) dB-Hz" : "\(who), no signal now"
+        let strength = row.cno > 0 ? "\(who), \(row.cno) dB-Hz" : "\(who), no signal now"
+        guard let deg = row.elevationDeg else { return strength }
+        return "\(strength), \(deg) degrees above the horizon"
     }
 
     /// The constellation's colour, light or dark with the screen.
