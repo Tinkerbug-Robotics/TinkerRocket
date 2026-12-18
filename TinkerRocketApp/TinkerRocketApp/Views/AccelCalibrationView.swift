@@ -54,6 +54,9 @@ struct AccelCalibrationView: View {
     /// When the open face window's MEASURING frame came: drives the 3 s bar.
     @State private var windowOpenedAt: Date?
     @State private var confirmClear = false
+    /// Asking before leaving with measurements not saved.
+    @State private var confirmLeave = false
+    @Environment(\.dismiss) private var dismiss
 
     private typealias Face = AccelSixFace.Face
 
@@ -124,6 +127,32 @@ struct AccelCalibrationView: View {
         }
         .navigationTitle("Accelerometer Calibration")
         .navigationBarTitleDisplayMode(.inline)
+        // With faces or poses measured and not yet saved, or one being
+        // measured, a swipe must not close the screen and drop them: the
+        // sheet's swipe-down is off, and the back button (hiding it turns
+        // the edge swipe off too) gives way to one that asks first.
+        .interactiveDismissDisabled(flow.leaveLoses)
+        .navigationBarBackButtonHidden(flow.leaveLoses)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if flow.leaveLoses {
+                    Button(action: { confirmLeave = true }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.backward").fontWeight(.semibold)
+                            Text("Back")
+                        }
+                    }
+                    .accessibilityLabel("Back")
+                }
+            }
+        }
+        .confirmationDialog(AccelSixFace.LeaveGuard.title, isPresented: $confirmLeave,
+                            titleVisibility: .visible) {
+            Button(AccelSixFace.LeaveGuard.leave, role: .destructive) { dismiss() }
+            Button(AccelSixFace.LeaveGuard.stay, role: .cancel) { }
+        } message: {
+            Text(flow.leaveText)
+        }
         .onAppear {
             // The faces take a minute or two of handling the rocket: keep the
             // screen awake, as the pad calibration does. Connecting already

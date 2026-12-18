@@ -794,4 +794,55 @@ class AccelSixFaceTest {
         assertTrue(p95(nineErrs) < 0.15, "nine windows' p95 ${p95(nineErrs)} mg")
         assertTrue(nineErrs.max() < 0.4, "nine windows' worst ${nineErrs.max()} mg")
     }
+
+    @Test
+    fun theLeaveGuard_countsWhatIsLost_andClearsOnAConfirmedSave() {
+        var g = AccelSixFace.LeaveGuard()
+        assertFalse(g.loses(measuring = false, hasCaptures = false))
+        assertTrue(g.loses(measuring = true, hasCaptures = false), "a window being measured")
+        assertEquals("A measurement is running. Leaving drops it.", g.text(faces = 0, poses = 0))
+        g = g.captured()
+        assertEquals("The 1 face measured here is not saved yet. Leaving drops it.", g.text(faces = 1, poses = 0))
+        assertEquals("The 1 pose measured here is not saved yet. Leaving drops it.", g.text(faces = 0, poses = 1))
+        assertEquals(
+            "The 6 faces and 2 poses measured here are not saved yet. Leaving drops them.",
+            g.text(faces = 6, poses = 2),
+        )
+        assertEquals(
+            "The 2 faces and 1 pose measured here are not saved yet. Leaving drops them.",
+            g.text(faces = 2, poses = 1),
+        )
+        assertTrue(g.loses(measuring = false, hasCaptures = true))
+        // A confirmed answer with no save out changes nothing.
+        g = g.writeAnswered(save = true, confirmed = true)
+        assertTrue(g.loses(measuring = false, hasCaptures = true))
+        g = g.saveSent()
+        g = g.writeAnswered(save = true, confirmed = false)
+        assertTrue(g.loses(measuring = false, hasCaptures = true), "unconfirmed")
+        g = g.writeAnswered(save = true, confirmed = true)
+        assertFalse(g.loses(measuring = false, hasCaptures = true))
+        // A face after the save: the save stays, the face does not.
+        g = g.captured()
+        assertTrue(g.loses(measuring = false, hasCaptures = true))
+        assertEquals(
+            "Your last save stays on the flight computer. What you measured after it is not saved, " +
+                "and leaving drops it.",
+            g.text(faces = 6, poses = 0),
+        )
+        // A confirmed clear: what is on the screen is unsaved again.
+        g = g.saveSent().writeAnswered(save = true, confirmed = true)
+        assertFalse(g.loses(measuring = false, hasCaptures = true))
+        g = g.writeAnswered(save = false, confirmed = true)
+        assertTrue(g.loses(measuring = false, hasCaptures = true))
+        assertEquals(
+            "The 6 faces measured here are not saved yet. Leaving drops them.",
+            g.text(faces = 6, poses = 0),
+        )
+        // Start Over: nothing left.
+        g = g.startedOver()
+        assertFalse(g.loses(measuring = false, hasCaptures = false))
+        assertEquals("Leave the calibration?", AccelSixFace.LeaveGuard.TITLE)
+        assertEquals("Leave", AccelSixFace.LeaveGuard.LEAVE)
+        assertEquals("Stay", AccelSixFace.LeaveGuard.STAY)
+    }
 }

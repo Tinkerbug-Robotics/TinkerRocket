@@ -499,6 +499,75 @@ nonisolated enum AccelSixFace {
         }
     }
 
+    /// What leaving the screen would lose (2026-12-18): faces and poses
+    /// measured on this visit that no save the read-back confirmed holds. The
+    /// screen keeps them only while it is open, so while there are any, or a
+    /// window is being measured, every way out asks first; once a save is
+    /// confirmed, leaving loses nothing. Each accepted window counts, a
+    /// re-measure too, so one measured after a save is caught.
+    struct LeaveGuard: Equatable {
+        /// Windows accepted on this visit.
+        private(set) var measured = 0
+        /// `measured` at the last confirmed save; -1 after a confirmed clear,
+        /// which leaves whatever is still on the screen unsaved.
+        private(set) var saved = 0
+        /// `measured` when the save in flight went out.
+        private(set) var saving: Int?
+        /// A save on this visit was confirmed.
+        private(set) var savedThisVisit = false
+
+        mutating func captured() { measured += 1 }
+        mutating func saveSent() { saving = measured }
+        /// A save's or a clear's read-back answered. An unconfirmed save
+        /// keeps `saving`, so reading it back again can still confirm it.
+        mutating func writeAnswered(save: Bool, confirmed: Bool) {
+            guard confirmed else { return }
+            if save {
+                guard let n = saving else { return }
+                saved = n
+                savedThisVisit = true
+                saving = nil
+            } else {
+                saved = -1
+                savedThisVisit = false
+            }
+        }
+        /// Start Over dropped the captures: nothing left to lose.
+        mutating func startedOver() {
+            saved = measured
+            saving = nil
+        }
+
+        /// Leaving now would lose a window being measured, or measured windows
+        /// not yet saved.
+        func loses(measuring: Bool, hasCaptures: Bool) -> Bool {
+            measuring || (hasCaptures && measured != saved)
+        }
+
+        static let title = "Leave the calibration?"
+        static let leave = "Leave"
+        static let stay = "Stay"
+
+        /// The ask's message, with `faces` and `poses` captured now.
+        func text(faces: Int, poses: Int) -> String {
+            guard faces + poses > 0, measured != saved else {
+                return "A measurement is running. Leaving drops it."
+            }
+            if savedThisVisit {
+                return "Your last save stays on the flight computer. What you measured after it is not saved, "
+                    + "and leaving drops it."
+            }
+            let parts = [Self.count(faces, "face"), Self.count(poses, "pose")].compactMap { $0 }
+            let one = faces + poses == 1
+            return "The \(parts.joined(separator: " and ")) measured here \(one ? "is" : "are") not saved yet. "
+                + "Leaving drops \(one ? "it" : "them")."
+        }
+
+        private static func count(_ n: Int, _ noun: String) -> String? {
+            n == 0 ? nil : "\(n) \(noun)\(n == 1 ? "" : "s")"
+        }
+    }
+
     /// The faces captured so far, in any order.
     nonisolated struct Captures: Equatable {
         private(set) var faces: [Face: Capture] = [:]
@@ -1127,6 +1196,8 @@ nonisolated struct AccelCalFlow: Equatable {
     /// The last read's answer: nil until one finishes, false for no answer.
     private(set) var readAnswered: Bool?
     private(set) var captures = AccelSixFace.Captures()
+    /// What leaving would lose: the screen asks before it closes on any.
+    private(set) var leaveGuard = AccelSixFace.LeaveGuard()
     private(set) var lastFace: FaceReport?
     private(set) var lastWrite: WriteReport?
     /// The high-g's part of the last save or clear; nil when it had none.
@@ -1140,6 +1211,12 @@ nonisolated struct AccelCalFlow: Equatable {
     private(set) var placementPose: AccelSixFace.Pose?
 
     var isBusy: Bool { wait != .none }
+    /// Leaving the screen now would lose work: ask first.
+    var leaveLoses: Bool {
+        leaveGuard.loses(measuring: isMeasuring, hasCaptures: !captures.faces.isEmpty || !captures.poses.isEmpty)
+    }
+    /// The ask's message.
+    var leaveText: String { leaveGuard.text(faces: captures.faces.count, poses: captures.poses.count) }
     var isReading: Bool { wait == .reading }
     var isMeasuring: Bool {
         if case .measuring = wait { return true }
@@ -1219,6 +1296,7 @@ nonisolated struct AccelCalFlow: Equatable {
         if case .solved(let h)? = captures.highG, h.canSave {
             pendingHighG = .save(matrix: h.payloadMatrix, bias: h.payloadBias)
         }
+        leaveGuard.saveSent()
         begin(.applying(.save(o)))
         return .apply(o)
     }
@@ -1254,6 +1332,7 @@ nonisolated struct AccelCalFlow: Equatable {
     mutating func startOver() {
         guard !isBusy else { return }
         captures = AccelSixFace.Captures()
+        leaveGuard.startedOver()
         lastFace = nil
         lastWrite = nil
         lastHighGWrite = nil
@@ -1284,7 +1363,7 @@ nonisolated struct AccelCalFlow: Equatable {
             begin(.readingBack(w, applyAnswer: frame))
             return .read
         case .readingBack(let w, _):
-            lastWrite = WriteReport(write: w, readBack: frame)
+            wrote(WriteReport(write: w, readBack: frame))
             return nextHighG()
         case .applyingHighG(let w):
             begin(.readingBackHighG(w, applyAnswer: frame))
@@ -1326,7 +1405,7 @@ nonisolated struct AccelCalFlow: Equatable {
             begin(.readingBack(w, applyAnswer: nil))
             return .read
         case .readingBack(let w, let applyAnswer):
-            lastWrite = WriteReport(write: w, readBack: applyAnswer)
+            wrote(WriteReport(write: w, readBack: applyAnswer))
             return nextHighG()
         case .applyingHighG(let w):
             begin(.readingBackHighG(w, applyAnswer: nil))
@@ -1336,6 +1415,14 @@ nonisolated struct AccelCalFlow: Equatable {
             wait = .none
             return nil
         }
+    }
+
+    /// A save's or a clear's outcome, read back or timed out.
+    private mutating func wrote(_ report: WriteReport) {
+        lastWrite = report
+        let isSave: Bool
+        if case .save = report.write { isSave = true } else { isSave = false }
+        leaveGuard.writeAnswered(save: isSave, confirmed: report.confirmed)
     }
 
     private mutating func begin(_ next: Wait) {
@@ -1356,10 +1443,12 @@ nonisolated struct AccelCalFlow: Equatable {
             var captured = false
             if case .accepted(let face, let tilt) = verdict {
                 replaced = captures.record(face, AccelSixFace.Capture(frame, tiltDeg: tilt))
+                leaveGuard.captured()
                 captured = true
             }
             if case .poseAccepted(let r) = verdict {
                 replaced = captures.record(r.pose, AccelSixFace.Capture(frame, tiltDeg: r.offDeg))
+                leaveGuard.captured()
                 captured = captures.posesComplete
             }
             lastFace = FaceReport(verdict: verdict, frame: frame, replaced: replaced)

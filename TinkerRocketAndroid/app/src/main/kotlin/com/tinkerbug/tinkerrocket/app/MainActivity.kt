@@ -349,6 +349,10 @@ class MainActivity : ComponentActivity() {
                                     tool = "ota"
                                 }
                             }
+                            // A tool screen with work it would lose (the
+                            // accelerometer calibration's measured faces) asks
+                            // before the bar's chevron or tabs close it.
+                            val toolLeave = remember { ToolLeaveGuard() }
                             fun openTool(name: String?, deviceId: String = activeDevice.deviceId) {
                                 if (name != null && deviceId != activeDevice.deviceId) {
                                     fleet.setActiveDevice(deviceId)
@@ -362,13 +366,13 @@ class MainActivity : ComponentActivity() {
                                 ConnectedTopBar(
                                     tab = tab,
                                     toolOpen = tool != null,
-                                    onCloseTool = { tool = null },
+                                    onCloseTool = { toolLeave.leave { tool = null } },
                                     // Closing the tool on a tab change is load
                                     // bearing now that `tool` outlives the tab:
                                     // otherwise returning to tab 0 would re-enter
                                     // the tool and re-fire its entry command,
                                     // re-arming servo test after the stop went out.
-                                    onTab = { tool = null; tab = it },
+                                    onTab = { toolLeave.leave { tool = null; tab = it } },
                                     onDisconnect = {
                                         fleet.disconnect(activeDevice.deviceId)
                                         demoFleet = null
@@ -377,7 +381,9 @@ class MainActivity : ComponentActivity() {
                                     container = container,
                                 )
                                 when (tab) {
-                                    0 -> DashboardScreen(
+                                    0 -> androidx.compose.runtime.CompositionLocalProvider(
+                                        LocalToolLeaveGuard provides toolLeave,
+                                    ) { DashboardScreen(
                                         fleet = fleet,
                                         device = activeDevice,
                                         demo = demoFleet != null,
@@ -397,7 +403,7 @@ class MainActivity : ComponentActivity() {
                                             fleet.disconnect(activeDevice.deviceId)
                                             demoFleet = null
                                         },
-                                    )
+                                    ) }
                                     1 -> FilesScreen(
                                         device = activeDevice,
                                         fleetScope = container.fleetScope,

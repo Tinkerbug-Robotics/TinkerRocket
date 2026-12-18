@@ -143,6 +143,15 @@ phone app must be disconnected.
 3. Optional, and worth it: the three 45° poses under the faces (next
    section). After the third, the screen saves the nine windows' offset the
    same way.
+
+   The screen keeps what it measured only while it is open. While a face or
+   pose is measured and not yet in a save the read-back confirmed, or a window
+   is being measured, every way out asks first ("Leave the calibration?",
+   Leave or Stay, saying what would be lost): on iOS the sheet's swipe-down is
+   off and the back button (and with it the edge swipe) gives way to one that
+   asks; on Android the back gesture, the screen's own button and the top
+   bar's chevron and tabs ask. Once a save is confirmed, leaving loses nothing
+   and closes at once (2026-12-18).
 4. Read the High-g Accelerometer section:
    - each axis's scale and offset with ±1 sigma;
    - the cross-axis term;
