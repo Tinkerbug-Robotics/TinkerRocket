@@ -66,4 +66,31 @@ public object BoardOrientation {
         val r = matrix(code)
         return (0..2).map { j -> r[j] * rocket[0] + r[3 + j] * rocket[1] + r[6 + j] * rocket[2] }
     }
+
+    /**
+     * R from a unit quaternion, scalar first (TR_Orientation's
+     * orientQuatToMatrix, the rotation the FC and the OC apply): row-major,
+     * v_rocket = R · v_board.  Normalised first; null when it is not four
+     * finite numbers or has no length.
+     */
+    public fun quatMatrix(q: List<Double>): List<Double>? {
+        if (q.size != 4 || q.any { !it.isFinite() }) return null
+        val n = kotlin.math.sqrt(q.sumOf { it * it })
+        if (n < 1e-9) return null
+        val w = q[0] / n
+        val x = q[1] / n
+        val y = q[2] / n
+        val z = q[3] / n
+        return listOf(
+            1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+            2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+            2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y),
+        )
+    }
+
+    /** A rocket-frame vector back in the board frame through row-major [r]: Rᵀ · [rocket]. */
+    public fun toBoard(r: List<Double>, rocket: List<Double>): List<Double> {
+        require(r.size == 9 && rocket.size == 3) { "a 3x3 and a vector, got ${r.size} and ${rocket.size}" }
+        return (0..2).map { j -> r[j] * rocket[0] + r[3 + j] * rocket[1] + r[6 + j] * rocket[2] }
+    }
 }

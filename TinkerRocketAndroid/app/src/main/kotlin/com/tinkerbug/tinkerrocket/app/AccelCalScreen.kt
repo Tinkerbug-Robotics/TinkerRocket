@@ -61,6 +61,7 @@ import com.tinkerbug.tinkerrocket.session.AccelCalReadout
 import com.tinkerbug.tinkerrocket.session.AccelSixFace
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Face
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.HighGWrite
+import com.tinkerbug.tinkerrocket.session.AccelSixFace.Pose
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BoardAlign
 import com.tinkerbug.tinkerrocket.session.DeviceSession
@@ -137,12 +138,15 @@ fun AccelCalScreen(
     // The checklist is the board's, so it survives a reconnect (a new session
     // for the same device) but not a different rocket.
     var faces by remember(deviceKey) { mutableStateOf<Map<Face, AccelCalStatus>>(emptyMap()) }
+    // The three 45° poses, which take the axes' cross-talk out of the offset.
+    var poses by remember(deviceKey) { mutableStateOf<Map<Pose, AccelCalStatus>>(emptyMap()) }
     var lastFace by remember(deviceKey) { mutableStateOf<AccelFaceReport?>(null) }
     var lastWrite by remember(deviceKey) { mutableStateOf<AccelSixFace.WriteReport?>(null) }
     // The high-g's part of the last save or clear; null when it had none.
     var lastHighGWrite by remember(deviceKey) { mutableStateOf<AccelSixFace.HighGWriteReport?>(null) }
     // The row last tapped: its placement line shows under the checklist.
     var placementFace by remember(deviceKey) { mutableStateOf<Face?>(null) }
+    var placementPose by remember(deviceKey) { mutableStateOf<Pose?>(null) }
     // One round trip at a time: the answers carry no request id.
     var op by remember { mutableStateOf<AccelCalOp?>(null) }
     var readUnanswered by remember { mutableStateOf(false) }
@@ -202,7 +206,7 @@ fun AccelCalScreen(
         opened = true
     }
 
-    val solution = remember(faces) { solveFaces(faces) }
+    val solution = remember(faces, poses) { solveFaces(faces, poses) }
 
     // The high-g's alignment to the low-g, once all six are in.
     val highGFit = remember(faces, solution) { solution?.let { AccelSixFace.solveHighG(faces, it) } }
@@ -246,12 +250,13 @@ fun AccelCalScreen(
     }
 
     /**
-     * Save the offset the six faces solve to, and the high-g's alignment when
-     * it passed: by itself after the sixth face, or from Save Again.  Nothing
-     * short of six or past the flight computer's limit.
+     * Save the offset the six faces solve to (with the three poses, the nine
+     * windows), and the high-g's alignment when it passed: by itself after
+     * the sixth face or the third pose, or from Save Again.  Nothing short of
+     * six or past the flight computer's limit.
      */
     fun save() {
-        val s = solveFaces(faces)?.takeIf { it.saveAllowed } ?: return
+        val s = solveFaces(faces, poses)?.takeIf { it.saveAllowed } ?: return
         val highG = AccelSixFace.highGAfterSave(AccelSixFace.solveHighG(faces, s))
         write(clear = false, sent = s.wireOffset, highG = highG)
     }
@@ -264,6 +269,7 @@ fun AccelCalScreen(
         op = AccelCalOp.MEASURING
         windowOpen = false
         placementFace = null
+        placementPose = null
         lastWrite = null   // the faces are changing under it
         lastHighGWrite = null
         scope.launch {
@@ -271,10 +277,18 @@ fun AccelCalScreen(
             try {
                 val m = session.measureAccelFace(onWindowOpen = { windowOpen = true })
                 lastFace = if (m is AccelSixFace.Measurement.Finished) {
-                    val v = AccelSixFace.judge(m.window, faces.keys)
-                    if (v is AccelSixFace.Verdict.Accepted) {
-                        faces = faces + (v.face to m.window)
-                        captured = true
+                    val v = AccelSixFace.judge(m.window, faces.keys, poses.keys)
+                    when (v) {
+                        is AccelSixFace.Verdict.Accepted -> {
+                            faces = faces + (v.face to m.window)
+                            captured = true
+                        }
+                        // A pose saves once it makes the third.
+                        is AccelSixFace.Verdict.PoseAccepted -> {
+                            poses = poses + (v.reading.pose to m.window)
+                            captured = poses.size == Pose.entries.size
+                        }
+                        else -> {}
                     }
                     AccelFaceReport(AccelCalReadout.verdict(v), AccelCalReadout.detail(m.window))
                 } else {
@@ -284,7 +298,8 @@ fun AccelCalScreen(
                 op = null
                 windowOpen = false
             }
-            // A face that completes the six (or replaces one of them): save at once.
+            // A face that completes the six (or replaces one of them), or the
+            // third pose: save at once.
             if (captured) save()
         }
     }
@@ -322,6 +337,7 @@ fun AccelCalScreen(
     fun startOver() {
         if (op != null) return
         faces = emptyMap()
+        poses = emptyMap()
         lastFace = null
         lastWrite = null
         lastHighGWrite = null
@@ -410,10 +426,31 @@ fun AccelCalScreen(
             Face.entries.forEach { face ->
                 FaceRow(
                     face, faces[face], isLive = live.face == face, boardPairs = boardFaces?.let { it[face] ?: 0 },
-                    onTap = { placementFace = face },
+                    onTap = {
+                        placementFace = face
+                        placementPose = null
+                    },
                 )
             }
+            // The three 45° poses: optional, after the faces; each row shows
+            // the live angles while the board is on or near its pose.
+            Text(AccelCalReadout.POSES_TITLE, style = MaterialTheme.typography.titleSmall)
+            Caption(AccelCalReadout.POSES_HOW)
+            Pose.entries.forEach { pose ->
+                PoseRow(
+                    pose, poses[pose], live = live.takeIf { it.pose == pose }?.let { it.poseLine },
+                    isOn = live.onPose == pose,
+                    onTap = {
+                        placementPose = pose
+                        placementFace = null
+                    },
+                )
+            }
+            if (live.exact) Caption(AccelCalReadout.POSES_AUTO)
             placementFace?.let {
+                Text(AccelCalReadout.placement(it), style = MaterialTheme.typography.bodyMedium)
+            }
+            placementPose?.let {
                 Text(AccelCalReadout.placement(it), style = MaterialTheme.typography.bodyMedium)
             }
             if (op == AccelCalOp.MEASURING) {
@@ -434,7 +471,12 @@ fun AccelCalScreen(
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = tr.nextStep, contentColor = Color.White),
                 ) {
-                    Text(AccelCalReadout.measureLabel(live.onFace, allCaptured = faces.size == Face.entries.size))
+                    Text(
+                        AccelCalReadout.measureLabel(
+                            live.onFace, allCaptured = faces.size == Face.entries.size, onPose = live.onPose,
+                            posesComplete = poses.size == Pose.entries.size, exact = live.exact,
+                        ),
+                    )
                 }
                 lastFace?.let { r ->
                     ReadoutText(r.line)
@@ -444,7 +486,7 @@ fun AccelCalScreen(
             boardRev.let { board.again }?.takeIf { board.boardPresent }?.let {
                 Text(BoardAlign.again(it), style = MaterialTheme.typography.bodyMedium, color = tr.statusWarn)
             }
-            if (faces.isNotEmpty()) {
+            if (faces.isNotEmpty() || poses.isNotEmpty()) {
                 TextButton(onClick = ::startOver, enabled = op == null) { Text(AccelCalReadout.START_OVER) }
             }
         }
@@ -465,7 +507,8 @@ fun AccelCalScreen(
                         }
                     }
                 }
-                Caption(AccelCalReadout.SOLVED_TOGETHER)
+                Caption(AccelCalReadout.solvedTogether(s))
+                AccelCalReadout.posesMoved(s)?.let { MonoCaption(it) }
                 AccelCalReadout.cannotSave(s)?.let { ReadoutText(it) }
                 if (op == AccelCalOp.SAVING) {
                     Busy(AccelCalReadout.SAVING)
@@ -616,10 +659,13 @@ private enum class AccelCalOp { READING, MEASURING, SAVING, SAVING_HIGH_G, CLEAR
 /** The gate's telemetry inputs: power, state, and whether a boot step is still reported. */
 private data class AccelCalGate(val pwrPinOn: Boolean, val state: String, val booting: Boolean)
 
-/** The solve, once all six faces are in. */
-private fun solveFaces(faces: Map<Face, AccelCalStatus>): AccelSixFace.Solution? =
+/** The solve, once all six faces are in: with the three poses, the nine windows. */
+private fun solveFaces(faces: Map<Face, AccelCalStatus>, poses: Map<Pose, AccelCalStatus>): AccelSixFace.Solution? =
     if (faces.size == Face.entries.size) {
-        AccelSixFace.solve(faces.mapValues { (_, w) -> w.faceMean.map { it.toDouble() } })
+        AccelSixFace.solve(
+            faces.mapValues { (_, w) -> w.faceMean.map { it.toDouble() } },
+            poses.mapValues { (_, w) -> w.faceMean.map { it.toDouble() } },
+        )
     } else {
         null
     }
@@ -645,6 +691,14 @@ private data class AccelLive(
     val face: Face?,
     /** The face to name on the Measure button: only while on it (square, or under an exact mounting). */
     val onFace: Face?,
+    /** The pose row the board is on or near. */
+    val pose: Pose? = null,
+    /** The pose to name on the Measure button: only while on its target. */
+    val onPose: Pose? = null,
+    /** The live angles, in the pose's row: on target (OK) or short of it (WARN). */
+    val poseLine: AccelCalReadout.Line? = null,
+    /** An auto-exact mounting: no angles to show. */
+    val exact: Boolean = false,
 ) {
     companion object {
         fun of(l: AccelSixFace.LiveFace): AccelLive = AccelLive(
@@ -655,7 +709,78 @@ private data class AccelLive(
                 is AccelSixFace.LiveFace.OnNoTilt -> l.face
                 else -> null
             },
+            pose = l.pose,
+            onPose = (l as? AccelSixFace.LiveFace.OnPose)?.pose,
+            poseLine = when (l) {
+                is AccelSixFace.LiveFace.OnPose ->
+                    AccelCalReadout.Line(AccelCalReadout.angles(l.reading), AccelCalReadout.Tone.OK)
+                is AccelSixFace.LiveFace.NearPose -> AccelCalReadout.Line(
+                    AccelCalReadout.angles(l.reading) + " — " + AccelCalReadout.poseHint(l.reading),
+                    AccelCalReadout.Tone.WARN,
+                )
+                else -> null
+            },
+            exact = l is AccelSixFace.LiveFace.OnNoTilt,
         )
+    }
+}
+
+/**
+ * One pose row: the pose, which axes go up, its two angles once captured,
+ * and — while the board is on or near it — the live angles under it, green
+ * on target and orange short of it with what to change, plus the tint and
+ * "Now" tag on target.  A tap shows how to place the board for it.
+ */
+@Composable
+private fun PoseRow(pose: Pose, window: AccelCalStatus?, live: AccelCalReadout.Line?, isOn: Boolean, onTap: () -> Unit) {
+    val tr = TrTheme.colors
+    val accent = MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(8.dp)
+    val done = window != null
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .then(
+                if (isOn) Modifier.background(accent.copy(alpha = 0.12f)).border(1.dp, accent, shape)
+                else Modifier,
+            )
+            .semantics { selected = isOn }
+            .clickable(onClickLabel = AccelCalReadout.POSE_ROW_ACTION, role = Role.Button, onClick = onTap)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (done) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+            contentDescription = if (done) "Measured" else "Not measured",
+            tint = if (done) tr.statusOk else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text(pose.label, style = MaterialTheme.typography.bodyMedium)
+            Caption(AccelCalReadout.howTo(pose))
+            live?.let {
+                Text(
+                    it.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (it.tone == AccelCalReadout.Tone.OK) tr.statusOk else tr.statusWarn,
+                )
+            }
+        }
+        window?.let { w ->
+            MonoCaption(AccelCalReadout.captured(AccelSixFace.readPose(w.faceMean.map { it.toDouble() })))
+        }
+        if (isOn) {
+            Text(
+                AccelCalReadout.NOW,
+                style = MaterialTheme.typography.labelMedium,
+                color = accent,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .background(accent.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
     }
 }
 

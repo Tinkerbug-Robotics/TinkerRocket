@@ -906,6 +906,19 @@ class TelemetryDispatchTest {
     }
 
     @Test
+    fun `imu_orient decodes the rotation q, four numbers or none`() {
+        fun quat(json: String) = assertIs<TelemetryCharMessage.ImuOrient>(TelemetryDispatch.parse(json)).msg.quat
+        assertEquals(
+            listOf(0.9239, 0.0, 0.3827, 0.0),
+            quat("""{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255,"q":[0.9239,0.0000,0.3827,0.0000]}""")
+                ?.map { Math.round(it * 1e4) / 1e4 },
+        )
+        assertNull(quat("""{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255}"""), "an older out computer")
+        assertNull(quat("""{"type":"imu_orient","q":[1.0,0.0,0.0]}"""), "three numbers")
+        assertNull(quat("""{"type":"imu_orient","q":[1.0,0.0,"x",0.0]}"""), "not numbers")
+    }
+
+    @Test
     fun `imu_orient unknown mode raw maps to UNKNOWN and absent mode to null`() {
         val unknown = assertIs<TelemetryCharMessage.ImuOrient>(
             TelemetryDispatch.parse("""{"type":"imu_orient","mode":9}"""),

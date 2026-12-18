@@ -1550,6 +1550,23 @@ target_include_directories(test_roll_readback_policy PRIVATE
 target_link_libraries(test_roll_readback_policy GTest::gtest_main)
 gtest_discover_tests(test_roll_readback_policy)
 
+# ---------- test_imu_orient_message ----------
+# The OC's "imu_orient" config message (out_computer/main/imu_orient_message.h,
+# pure): the FC's mounting code, mode, name and setting, and the rotation "q"
+# so the apps can turn lx/ly/lz back into the board's frame on AUTO-exact;
+# re-sent when the code, the mode or the rotation changes. The test checks q
+# against the real TR_Orientation.
+add_executable(test_imu_orient_message test_imu_orient_message.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_imu_orient_message PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${LIB_DIR}/TR_Orientation
+)
+target_link_libraries(test_imu_orient_message GTest::gtest_main)
+gtest_discover_tests(test_imu_orient_message)
+
 # ---------- test_cmd_queue_session_policy (#1105) ----------
 # The OC relay queue and its serving slot outlive the FC, and the slot advances
 # only on polls it receives, so an FC reset inside a repeat window froze it on

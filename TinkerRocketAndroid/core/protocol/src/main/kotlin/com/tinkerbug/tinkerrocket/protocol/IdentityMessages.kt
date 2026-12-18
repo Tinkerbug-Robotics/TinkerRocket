@@ -113,6 +113,15 @@ public data class ImuOrientMsg(
      * screen's live hint (iOS BLEDevice.imuOrientationCode).
      */
     val code: Int? = null,        // "code"
+    /**
+     * The rotation the FC applies, board to rocket (v_rocket = R(q) v_board):
+     * a unit quaternion, scalar first, as its status query carries it (an OC
+     * from 2026-12-18 on); null = key absent or not four numbers.  On
+     * auto-exact the code names only the board axis nearest "up", and this is
+     * what turns lx/ly/lz back into the board frame
+     * (iOS BLEDevice.imuOrientationQuat).
+     */
+    val quat: List<Double>? = null, // "q"
 ) {
     /**
      * Typed mode: null when the key was absent; unknown raw values map to
@@ -130,6 +139,7 @@ public data class ImuOrientMsg(
                 ?.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt(),
             setting = JsonBridging.nsInt(json, "set")?.coerceIn(0, 0xFF)?.toInt(),
             code = JsonBridging.nsInt(json, "code")?.coerceIn(0, 0xFF)?.toInt(),
+            quat = JsonBridging.floatArray(json, "q")?.takeIf { it.size == 4 }?.map { it.toDouble() },
         )
     }
 }

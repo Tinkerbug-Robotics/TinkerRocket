@@ -161,7 +161,13 @@ final class AccelLiveFaceTests: XCTestCase {
                        M(code: 5, tiltKnown: true))
         XCTAssertEqual(AccelSixFace.liveMounting(imo: nil, reportedCode: 8, reportedMode: .autoSnap),
                        M(code: 8, tiltKnown: true))
-        // ...and auto-exact (3) with the nearest axis's code but no tilt.
+        // ...auto-exact (3) through the rotation the message carries, the tilt true...
+        let q = [0.9239, 0, 0.3827, 0]
+        XCTAssertEqual(AccelSixFace.liveMounting(imo: nil, reportedCode: 16, reportedMode: .autoExact, reportedQuat: q),
+                       M(code: 16, tiltKnown: true, rotation: AccelSixFace.Mounting.matrix(quat: q)))
+        XCTAssertEqual(AccelSixFace.liveMounting(imo: nil, reportedCode: 8, reportedMode: .autoSnap, reportedQuat: q),
+                       M(code: 8, tiltKnown: true), "a snapped code is the rotation already")
+        // ...and without it, with the nearest axis's code but no tilt.
         XCTAssertEqual(AccelSixFace.liveMounting(imo: nil, reportedCode: 16, reportedMode: .autoExact),
                        M(code: 16, tiltKnown: false))
         XCTAssertNil(AccelSixFace.liveMounting(imo: nil, reportedCode: 8, reportedMode: .unknown))
@@ -179,6 +185,8 @@ final class AccelLiveFaceTests: XCTestCase {
         XCTAssertEqual(exact.text, "On now: +Z UP (component side up)")
         XCTAssertEqual(exact.face, face("+Z UP"), "its row is highlighted")
         XCTAssertEqual(AccelSixFace.measureLabel(live: exact, allCaptured: false), "Measure +Z UP")
+        XCTAssertEqual(AccelSixFace.measureLabel(live: exact, allCaptured: true), "Measure a Pose",
+                       "after the six faces a pose reads the same on auto-exact")
         let settled = 4 * Double.pi / 180
         let near: [Double] = [9.8 * cos(settled), 9.8 * sin(settled), 0]
         XCTAssertEqual(live(near, code: 0, exact: true), .on(face("+X UP"), tiltDeg: nil), "no askew")
@@ -305,7 +313,9 @@ final class AccelLiveFaceTests: XCTestCase {
         XCTAssertEqual(AccelSixFace.measureLabel(live: on, allCaptured: true), "Measure +Y UP")
         for live in [LiveFace.askew(face("+Y UP"), tiltDeg: 12), .moving, .waiting] {
             XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: false), "Measure This Face")
-            XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: true), "Measure a Face Again")
+            XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: true), "Measure a Pose")
+            XCTAssertEqual(AccelSixFace.measureLabel(live: live, allCaptured: true, posesComplete: true),
+                           "Measure a Face Again")
         }
     }
 
@@ -363,12 +373,27 @@ final class AccelLiveFaceTests: XCTestCase {
         XCTAssertEqual(device.accelLiveFace, .on(face("+Z UP"), tiltDeg: nil))
         XCTAssertEqual(device.accelLiveFace.text, "On now: +Z UP (component side up)")
 
+        // An out computer that sends the rotation: a board in the +X +Z pose,
+        // read straight up the nose, turned back through it to its angles.
+        feed(#"{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255,"q":[0.9239,0.0000,0.3827,0.0000]}"#)
+        feed(#"{"st":"READY","fs":16,"lx":9.8,"ly":0.0,"lz":0.0}"#)
+        XCTAssertEqual(device.imuOrientationQuat?.count, 4)
+        guard case .onPose(let r) = device.accelLiveFace else { return XCTFail("the +X +Z pose, live") }
+        XCTAssertEqual(r.pose, .xz)
+        XCTAssertEqual(r.upDeg[0], 45, accuracy: 0.01)
+        // A message without it (the rotation is per message): as before.
+        feed(#"{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255}"#)
+        XCTAssertNil(device.imuOrientationQuat)
+        XCTAssertEqual(device.accelLiveFace, .on(face("+X UP"), tiltDeg: nil))
+
         // A frame that carries its own mounting (mode 2, code 0) goes by it.
         feed(#"{"st":"READY","fs":16,"lx":9.8,"ly":0.0,"lz":0.1,"imo":64}"#)
         XCTAssertEqual(device.accelLiveFace.face, face("+X UP"))
 
+        feed(#"{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255,"q":[0.9239,0.0000,0.3827,0.0000]}"#)
         device.onDisconnect()
         XCTAssertEqual(device.accelLiveFace, .waiting)
         XCTAssertNil(device.imuOrientationCode, "not carried into the next link")
+        XCTAssertNil(device.imuOrientationQuat, "nor the rotation")
     }
 }
