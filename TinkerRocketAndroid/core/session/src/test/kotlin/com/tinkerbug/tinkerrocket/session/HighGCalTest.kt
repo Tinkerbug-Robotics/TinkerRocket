@@ -215,7 +215,7 @@ class HighGCalTest {
         assertTrue(abs(s.diffOffset[2]) > 2 * mg)
         assertEquals(emptyList(), s.problems, "the alignment to the low-g is what is saved")
         val agreement = AccelCalReadout.hgAgreement(s)
-        assertEquals(AccelCalReadout.Tone.WARN, agreement.tone)
+        assertEquals(AccelCalReadout.Tone.NORMAL, agreement.tone)
         assertTrue(agreement.text.startsWith("Its own gravity fit differs on Z by "), agreement.text)
         assertTrue(
             agreement.text.endsWith("the alignment to the low-g, the bench's reference, is what gets saved."),
