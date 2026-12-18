@@ -911,6 +911,37 @@ void buildFileops(Builder& b) {
               .u("pose5_pairs", pairs[5]).f("moved_deg", sa.moved_deg)
               .done(),
           "SdrAlignStatusData behind 0xD2; frame = 112 B");
+
+    // 0xD3 the per-satellite record for the app's GNSS page (GNSS_SAT_MSG as
+    // the out computer forwards it, gnssSatForApp): the header, then four
+    // entries with a signal -- a GPS used in the fix, a Galileo, a BeiDou, and
+    // a GLONASS a raw receiver could not place (elevation and azimuth
+    // unknown). u32s above INT32_MAX, an elevation below the horizon.
+    GNSSSatData gs{};
+    gs.time_us = 0x89ABCDEFu;
+    gs.itow_ms = 345600250u;
+    gs.num_svs = 9;
+    const GNSSSatBlock gsb[4] = {
+        {0, 12, 44, 67, 157, gnssSatFlags(true, 7, 1, true, true)},
+        {2, 7, 38, -3, 45, gnssSatFlags(false, 4, 0, true, false)},
+        {3, 23, 31, 18, 179, 0},
+        {6, 5, 27, GNSS_SAT_ELEV_UNKNOWN, GNSS_SAT_AZIM_UNKNOWN, 0},
+    };
+    for (int i = 0; i < 4; i++) gs.sat[i] = gsb[i];
+    gs.num_blocks = 4;
+    std::vector<uint8_t> gsF{GNSS_SAT_APP_MARKER};
+    append(gsF, prefix(bytesOf(gs), gnssSatWireSize(gs.num_blocks)));
+    b.add("fileops", "gnsssat_0xD3_34.bin", gsF,
+          Json().u("time_us", gs.time_us).u("itow_ms", gs.itow_ms).u("num_svs", gs.num_svs)
+              .u("num_blocks", gs.num_blocks)
+              .u("sat0_gnss_id", gsb[0].gnss_id).u("sat0_sv_id", gsb[0].sv_id).u("sat0_cno", gsb[0].cno_dbhz)
+              .i("sat0_elev", gsb[0].elev_deg).u("sat0_azim_2deg", gsb[0].azim_2deg).u("sat0_flags", gsb[0].flags)
+              .i("sat1_elev", gsb[1].elev_deg).u("sat1_flags", gsb[1].flags)
+              .u("sat2_azim_2deg", gsb[2].azim_2deg)
+              .u("sat3_gnss_id", gsb[3].gnss_id).i("sat3_elev", gsb[3].elev_deg)
+              .u("sat3_azim_2deg", gsb[3].azim_2deg)
+              .done(),
+          "GNSSSatData behind 0xD3 (the GNSS page's satellites), 4 entries; frame = 1 + 10 + 6 * 4 = 35 B");
 }
 
 // App→device command payloads: [cmd u8][payload], byte-exact.  Struct-backed

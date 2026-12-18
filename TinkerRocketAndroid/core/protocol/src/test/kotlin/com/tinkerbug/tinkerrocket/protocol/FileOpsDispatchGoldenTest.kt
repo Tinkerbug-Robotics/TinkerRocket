@@ -153,6 +153,40 @@ class FileOpsDispatchGoldenTest {
                     assertEquals(i("pose5_pairs"), s.poses[5].pairs, rel)
                     assertEquals(f("moved_deg"), s.movedDeg, rel)
                 }
+                f.name.startsWith("gnsssat_") -> {
+                    // The GNSS page's satellites: the header and every entry
+                    // field the sidecar records, the unknown place as null.
+                    val r = assertIs<FileOpsMessage.GnssSats>(msg, rel).report
+                    fun i(key: String): Int = side[key]!!.jsonPrimitive.int
+                    fun l(key: String): Long = side[key]!!.jsonPrimitive.long
+                    assertEquals(1 + GnssSatReport.HEADER_SIZE + r.sats.size * GnssSatReport.ENTRY_SIZE,
+                        WireFixtures.bytes(rel).size, rel)
+                    assertEquals(l("time_us"), r.timeUs, rel)
+                    assertEquals(l("itow_ms"), r.itowMs, rel)
+                    assertEquals(i("num_svs"), r.numSvs, rel)
+                    assertEquals(i("num_blocks"), r.sats.size, rel)
+                    val s0 = r.sats[0]
+                    assertEquals(i("sat0_gnss_id"), s0.gnssId, rel)
+                    assertEquals(i("sat0_sv_id"), s0.svId, rel)
+                    assertEquals(i("sat0_cno"), s0.cnoDbHz, rel)
+                    assertEquals(i("sat0_elev"), s0.elevationDeg, rel)
+                    assertEquals(i("sat0_azim_2deg") * 2, s0.azimuthDeg, rel)
+                    assertEquals(i("sat0_flags"), s0.flags, rel)
+                    assertTrue(s0.usedInFix, rel)
+                    assertEquals("G12", s0.label, rel)
+                    assertEquals(i("sat1_elev"), r.sats[1].elevationDeg, rel)
+                    assertEquals(i("sat1_flags"), r.sats[1].flags, rel)
+                    assertEquals(i("sat2_azim_2deg") * 2, r.sats[2].azimuthDeg, rel)
+                    assertEquals(i("sat3_gnss_id"), r.sats[3].gnssId, rel)
+                    assertEquals(GnssConstellation.GLONASS, r.sats[3].constellation, rel)
+                    assertEquals(-128, i("sat3_elev"), rel)
+                    assertEquals(255, i("sat3_azim_2deg"), rel)
+                    assertNull(r.sats[3].elevationDeg, rel)
+                    assertNull(r.sats[3].azimuthDeg, rel)
+                    assertEquals("R05", r.sats[3].label, rel)
+                    // a cut record is dropped
+                    assertNull(FileOpsDispatch.parse(WireFixtures.bytes(rel).dropLast(1).toByteArray()), rel)
+                }
                 else -> throw AssertionError("unmapped fixture $rel — extend this walk")
             }
         }

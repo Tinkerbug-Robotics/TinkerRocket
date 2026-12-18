@@ -433,6 +433,19 @@ public class DeviceSession(
     private val _sdrAlignStatus = MutableStateFlow<SdrAlignStatus?>(null)
     public val sdrAlignStatus: StateFlow<SdrAlignStatus?> = _sdrAlignStatus.asStateFlow()
 
+    /**
+     * The last minute of the rocket's per-satellite records, for the GNSS
+     * page's bars: file_ops behind 0xD3, about once a second on the ground
+     * (GNSS_SAT_MSG as the out computer forwards it).  Empty until the first
+     * (none comes from firmware that predates 0xD3).  Reset on disconnect.
+     * iOS BLEDevice.gnssSignals.
+     */
+    private val _gnssSignals = MutableStateFlow(GnssSignalHistory())
+    public val gnssSignals: StateFlow<GnssSignalHistory> = _gnssSignals.asStateFlow()
+
+    /** The session clock in seconds, the one [gnssSignals] is fed by. */
+    public fun clockSeconds(): Double = clock() / 1000.0
+
     /** Every 0xD2 frame, in order: the six-face screen matches its command's answer in them ([BoardAlign.Flow.take]). */
     private val _sdrAlignFrames = MutableSharedFlow<SdrAlignStatus>(extraBufferCapacity = 16)
     public val sdrAlignFrames: SharedFlow<SdrAlignStatus> = _sdrAlignFrames.asSharedFlow()
@@ -747,6 +760,7 @@ public class DeviceSession(
         // does the mounting code the live face hint turns lx/ly/lz with.
         _accelCalStatus.value = null
         _sdrAlignStatus.value = null
+        _gnssSignals.value = GnssSignalHistory()
         _calibration.value = BoardCalibration()
         magCalReadUntilMs = 0L
         calibrationRequested = false
@@ -1133,6 +1147,7 @@ public class DeviceSession(
                 _sdrAlignStatus.value = msg.status
                 _sdrAlignFrames.tryEmit(msg.status)
             }
+            is FileOpsMessage.GnssSats -> _gnssSignals.value = _gnssSignals.value.add(msg.report, clockSeconds())
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> {

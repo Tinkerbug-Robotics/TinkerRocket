@@ -15,8 +15,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
@@ -24,12 +29,16 @@ import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.GnssReadout
+import com.tinkerbug.tinkerrocket.session.GnssSignalHistory
 import com.tinkerbug.tinkerrocket.session.PadCalReadout
+import kotlinx.coroutines.delay
 
 /**
  * The GNSS page, opened by tapping the GNSS bar on the dashboard's Signal card
- * on a direct link (the "gnss" tool).  Its two cards:
+ * on a direct link (the "gnss" tool).  Its cards:
  *  - Receiver: from telemetry ([GnssReadout]);
+ *  - Satellites: each one's C/N0 now and over the last minute, from the 0xD3
+ *    records ([GnssSignalHistory], [GnssSignalBars]);
  *  - Pad survey: the 0xD0 frame's GNSS block ([PadCalReadout.gnss]), only on
  *    a board that runs the raw-GNSS filter.
  *
@@ -47,11 +56,21 @@ fun GnssScreen(session: DeviceSession, onBack: () -> Unit) {
     val telemetry by session.telemetry.collectAsState()
     val identity by session.identity.collectAsState()
     val padCal by session.padCalStatus.collectAsState()
+    val signals by session.gnssSignals.collectAsState()
+
+    // A second's tick, so a record that stops coming shows as stale.
+    var now by remember { mutableDoubleStateOf(session.clockSeconds()) }
+    LaunchedEffect(session) {
+        while (true) {
+            now = session.clockSeconds()
+            delay(1_000)
+        }
+    }
 
     // A live display: keep the screen on while it shows the frames, as the
     // gyro page does.
     val view = LocalView.current
-    val live = padCal != null
+    val live = padCal != null || signals.hasReport
     DisposableEffect(view, live) {
         val before = view.keepScreenOn
         if (live) view.keepScreenOn = true
@@ -85,7 +104,36 @@ fun GnssScreen(session: DeviceSession, onBack: () -> Unit) {
             }
         }
 
+        SatellitesCard(signals, now)
+
         padCal?.takeIf { it.rawGnss }?.let { PadSurveyCard(it) }
+    }
+}
+
+/** Each satellite's C/N0 now and over the last minute; greyed once the records stop. */
+@Composable
+private fun SatellitesCard(h: GnssSignalHistory, now: Double) {
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(GnssReadout.satellitesHeader(h), style = MaterialTheme.typography.titleMedium)
+            if (h.hasReport && h.rows.isNotEmpty()) {
+                GnssSignalBars(h, now, Modifier.alpha(if (h.isLive(now)) 1f else 0.4f))
+            } else {
+                Text(
+                    GnssReadout.satellitesWaitingText(h.hasReport),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            GnssReadout.satellitesStaleText(h, now)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                GnssReadout.SATELLITES_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

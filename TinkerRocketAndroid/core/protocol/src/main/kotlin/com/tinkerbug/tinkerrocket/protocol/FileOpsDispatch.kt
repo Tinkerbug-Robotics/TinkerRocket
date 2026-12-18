@@ -3,7 +3,7 @@ package com.tinkerbug.tinkerrocket.protocol
 /**
  * Demux for the FILE_OPS characteristic — multiple binary frame kinds plus
  * two JSON shapes share it, disambiguated by the FIRST byte.  JSON always
- * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD1)
+ * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD3)
  * can never collide with it.  A port of the switch in iOS
  * `BLEDevice.peripheral(_:didUpdateValueFor:)` plus each branch's parse
  * helper, including the outer length gates those helpers apply BEFORE
@@ -18,6 +18,7 @@ package com.tinkerbug.tinkerrocket.protocol
  *   0xD0 → pad-cal status          (gate: frame >= 41 → [PadCalStatus.decode])
  *   0xD1 → accel-cal status        (gate: frame >= 41 → [AccelCalStatus.decode])
  *   0xD2 → SDR board IMU mounting  (gate: frame >= 112 → [SdrAlignStatus.decode])
+ *   0xD3 → each satellite's C/N0   (gate: frame >= 11 → [GnssSatReport.decode])
  *   0x7B '{' → try ota_status JSON, else file-list parse (which fails on '{')
  *   anything else → file-list JSON array
  *
@@ -90,6 +91,13 @@ public object FileOpsDispatch {
                 SdrAlignStatus.decode(frame.copyOfRange(1, frame.size))
                     ?.let { FileOpsMessage.SdrAlign(it) }
             }
+            0xD3 -> {
+                // The flight computer's per-satellite record, for the GNSS
+                // page; decode refuses one whose entries are cut.
+                if (frame.size < 1 + GnssSatReport.HEADER_SIZE) return null
+                GnssSatReport.decode(frame.copyOfRange(1, frame.size))
+                    ?.let { FileOpsMessage.GnssSats(it) }
+            }
             0x7B -> {   // '{' → JSON object
                 OtaStatusUpdate.parse(frame)?.let { return FileOpsMessage.Ota(it) }
                 fileList(frame)
@@ -160,6 +168,12 @@ public sealed interface FileOpsMessage {
      * 83.
      */
     public data class SdrAlign(val status: SdrAlignStatus) : FileOpsMessage
+
+    /**
+     * 0xD3 — the flight computer's per-satellite record (GNSS_SAT_MSG), about
+     * once a second on the ground, for the GNSS page's bars.
+     */
+    public data class GnssSats(val report: GnssSatReport) : FileOpsMessage
 
     /** '{' JSON with `"type":"ota_status"` (#8 phase 2). */
     public data class Ota(val status: OtaStatusUpdate) : FileOpsMessage
