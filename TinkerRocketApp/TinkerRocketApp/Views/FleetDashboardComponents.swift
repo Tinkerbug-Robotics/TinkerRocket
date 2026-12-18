@@ -252,15 +252,19 @@ struct BaseStationStripView: View {
 /// Header above each displayed rocket's cards: name, transport ("Direct
 /// BLE" / "via <BS> · age"), freshness, and a collapse chevron when the
 /// dashboard is showing more than one rocket. A relayed rocket also gets its
-/// board and firmware as last seen over Bluetooth, a Follow button when the
+/// board and firmware from its last Bluetooth link, a Follow button when the
 /// base station is following another rocket, and a red line while its
-/// rocket ID looks shared by two rockets.
+/// rocket ID looks shared by two rockets. Once nothing hears the rocket, the
+/// transport line says which link saw it last and how long ago.
 struct RocketSectionHeader: View {
     let subject: RocketSubject
     let collapsible: Bool
     @Binding var collapsed: Bool
     /// Board + firmware line (FirmwareStamp.identityLine), relayed rockets.
     var identityLine: String? = nil
+    /// When the rocket last reported over Bluetooth (its registry record's
+    /// lastSeen), for the lost line.  nil for a direct link.
+    var bluetoothSeen: Date? = nil
     /// Point the base station's radio at this rocket. nil hides the button
     /// (direct link, or already the followed rocket).
     var onFollow: (() -> Void)? = nil
@@ -287,7 +291,12 @@ struct RocketSectionHeader: View {
         return false
     }
 
-    private func sourceLine(now: Date) -> String {
+    /// "Direct BLE", "via Base 1", "via Base 1 · 12 s ago", and once nothing
+    /// has heard the rocket for a minute "via Base 1 · lost, last seen over
+    /// LoRa 3 minutes ago" (or "over Bluetooth …" when that link saw it
+    /// later).  While any link hears it, no "last seen" is shown.  Android
+    /// twin: FleetDashboard.sourceLine.
+    static func sourceLine(for subject: RocketSubject, bluetoothSeen: Date?, now: Date) -> String {
         if subject.direct?.isConnected == true {
             return "Direct BLE"
         }
@@ -302,11 +311,27 @@ struct RocketSectionHeader: View {
         case .stale(let age):
             return "\(via) · \(Int(age)) s ago"
         case .lost(let seen):
-            if let seen {
-                return "\(via) · lost, last heard \(Int(now.timeIntervalSince(seen)) / 60) min ago"
+            if let text = lastSeenText(lora: seen, bluetooth: bluetoothSeen, now: now) {
+                return "\(via) · lost, \(text)"
             }
             return "\(via) · lost"
         }
+    }
+
+    /// "last seen over LoRa 3 minutes ago" or "last seen over Bluetooth 2
+    /// days ago": whichever link heard the rocket last (LoRa on a tie), or
+    /// nil when neither ever did.  Android twin: FleetDashboard.lastSeenText.
+    static func lastSeenText(lora: Date?, bluetooth: Date?, now: Date) -> String? {
+        let link: String
+        let seen: Date
+        if let bt = bluetooth, lora.map({ bt > $0 }) ?? true {
+            (link, seen) = ("Bluetooth", bt)
+        } else if let lora {
+            (link, seen) = ("LoRa", lora)
+        } else {
+            return nil
+        }
+        return "last seen over \(link) \(FirmwareStamp.relative(seen, now: now))"
     }
 
     private var freshnessColor: Color {
@@ -333,7 +358,8 @@ struct RocketSectionHeader: View {
                                 .accessibilityLabel("Voice callouts follow this rocket")
                         }
                     }
-                    Text(sourceLine(now: context.date))
+                    Text(Self.sourceLine(for: subject, bluetoothSeen: bluetoothSeen,
+                                         now: context.date))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                     if let identityLine {
@@ -411,10 +437,11 @@ struct RelayRocketSectionView: View {
         return { fleet.setFocus(baseStation: bs, rocketID: rid) }
     }
 
-    private var identityLine: String? {
+    /// Its My Devices record: board and firmware from its last Bluetooth
+    /// link, and when that was.
+    private var record: KnownDevice? {
         fleet?.knownDevices.rocket(networkID: via.networkID, rocketID: remote.rocketID,
                                    name: remote.unitName)
-            .flatMap { FirmwareStamp.identityLine(for: $0) }
     }
 
     /// Latched fix for THIS rocket, keyed by (network, rocket) — rocket ids
@@ -438,7 +465,8 @@ struct RelayRocketSectionView: View {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
-                                identityLine: identityLine,
+                                identityLine: record.flatMap { FirmwareStamp.identityLine(for: $0) },
+                                bluetoothSeen: record?.lastSeen,
                                 onFollow: follow,
                                 speaks: fleet?.speaksFor(subject, voiceOn: voiceOn) ?? false)
             // 1 Hz clock.  remote.lastSeen is @Published, so a NEW frame
