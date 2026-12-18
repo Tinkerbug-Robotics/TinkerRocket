@@ -302,6 +302,17 @@ public class DeviceSession(
     public val imuOrientationCode: StateFlow<Int?> = _imuOrientationCode.asStateFlow()
 
     /**
+     * The rotation in the newest "imu_orient" message ("q", board to rocket,
+     * scalar first; an out computer from 2026-12-18 on), or null when it
+     * carried none.  On auto-exact the code is only the nearest axis, and the
+     * six-face screen's live line turns lx/ly/lz back through this instead
+     * ([accelLiveFace]).  Wiped on disconnect, as the code is (iOS
+     * imuOrientationQuat).
+     */
+    private val _imuOrientationQuat = MutableStateFlow<List<Double>?>(null)
+    public val imuOrientationQuat: StateFlow<List<Double>?> = _imuOrientationQuat.asStateFlow()
+
+    /**
      * iOS `contTestPendingUntil` twin: per-channel deadline (session-clock
      * millis) while a manual continuity test round-trips BLE→OC→I2C→FC and
      * back through telemetry "ps" bits (#411).  Displays show TESTING
@@ -448,8 +459,9 @@ public class DeviceSession(
      * link, and a hint must not.
      */
     public val accelLiveFace: Flow<AccelSixFace.LiveFace> =
-        combine(telemetry, imuOrientationCode, imuOrientationMode, isConnected) { t, code, mode, connected ->
-            if (connected) AccelSixFace.liveFace(t, code, mode) else AccelSixFace.LiveFace.Waiting
+        combine(telemetry, imuOrientationCode, imuOrientationMode, imuOrientationQuat, isConnected) {
+                t, code, mode, quat, connected ->
+            if (connected) AccelSixFace.liveFace(t, code, mode, quat) else AccelSixFace.LiveFace.Waiting
         }.distinctUntilChanged()
 
     private val _rocketStorage = MutableStateFlow<RocketStorageStats?>(null)
@@ -754,6 +766,7 @@ public class DeviceSession(
         calibrationRequested = false
         lastRailOn = false
         _imuOrientationCode.value = null
+        _imuOrientationQuat.value = null
         // #435: per-connection live state — a stale echo could "confirm" a
         // send made over a new connection to a rebooted FC.
         _guidanceEcho.value = null
@@ -1084,6 +1097,9 @@ public class DeviceSession(
         msg.name?.let { _imuOrientationName.value = it }
         msg.mode?.let { _imuOrientationMode.value = it }
         msg.code?.let { _imuOrientationCode.value = it }
+        // Each message says whether it carries the rotation: an older out
+        // computer's never does, and a stale one must not outlive a re-rack.
+        _imuOrientationQuat.value = msg.quat
         // iOS caches "set" into rocketConfig ONLY when a config already
         // exists (`if let set..., var cfg = rocketConfig`).
         val setting = msg.setting

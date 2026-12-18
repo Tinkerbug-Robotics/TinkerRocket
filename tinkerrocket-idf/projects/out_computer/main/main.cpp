@@ -102,6 +102,7 @@ static inline std::string itos(int v)
 #include "antenna_readback_policy.h"  // whose GNSS antenna offset the config readback serves
 #endif
 #include "roll_readback_policy.h"     // #1708: whose roll control / gain schedule the readback serves (every board)
+#include "imu_orient_message.h"       // the imu_orient config message: mounting code, mode and rotation
 
 #include <TR_I2C_Interface.h>
 #include <TR_I2S_Stream.h>
@@ -2576,10 +2577,10 @@ static uint16_t imuRateMaxNow()
 
 // FC's active board→rocket mounting orientation, mirrored from the v3
 // status query.  Re-published to the app when it changes mid-connection
-// (the pad auto-detect can re-orient any time before launch).
-static volatile bool imu_orient_dirty    = false;
-static uint8_t       imu_orient_pub_code = 0xFF;   // last published (0xFF = never)
-static uint8_t       imu_orient_pub_mode = 0xFF;
+// (the pad auto-detect can re-orient any time before launch): its code, its
+// mode or, on AUTO-exact, the rotation itself (imu_orient_message.h).
+static volatile bool imu_orient_dirty = false;
+static ImuOrientMessage::Published imu_orient_pub;   // last published (code 0xFF = never)
 
 // FC's full config report (#915), mirrored from CONFIG_REPORT_MSG.  This is
 // the ONLY source for the settings the app could not otherwise see — servo
@@ -6909,9 +6910,12 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                 orientQuatToMatrix(q, R);
                 sensor_converter.configureBoardToRocket(R);
 
-                // Surface changes to the app (pre-arm orientation display).
-                if (last_query_cfg.b2r_code != imu_orient_pub_code ||
-                    last_query_cfg.b2r_mode != imu_orient_pub_mode)
+                // Surface changes to the app (pre-arm orientation display,
+                // and the six-face calibration's live line): the code, the
+                // mode, or the rotation, which AUTO-exact re-derives under
+                // the same code.
+                if (ImuOrientMessage::changed(imu_orient_pub, last_query_cfg.b2r_code,
+                                              last_query_cfg.b2r_mode, last_query_cfg.b2r_q))
                 {
                     imu_orient_dirty = true;
                 }
@@ -8112,9 +8116,9 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     // #390: board→rocket orientation rides flags2 bits 1-7 so the base
     // station can display the mounting without a BLE link to this rocket.
     // Source is last_query_cfg — the LIVE FC status-query cache, refreshed
-    // every poll regardless of BLE state.  (NOT imu_orient_pub_*: those
-    // latch only on app-BLE-connected paths, so they're absent in the
-    // BS-only field case and go stale if the FC re-orients on the pad
+    // every poll regardless of BLE state.  (NOT imu_orient_pub: that
+    // latches only on app-BLE-connected paths, so it is absent in the
+    // BS-only field case and goes stale if the FC re-orients on the pad
     // after the app disconnects — a confidently WRONG display.)
     // Wire mode 0 = "not reported" (also what pre-#390 firmware and a
     // zero-init last_query_cfg produce), so nothing false can render.
@@ -8682,16 +8686,13 @@ static void sendImuOrientation()
         (orient_snap.flags & (1U << ConfigReportData::F_ORIENT_FROM_NVS)) != 0U;
     const uint8_t reported_set =
         fc_remembers ? orient_snap.imu_orient_setting : cfg_imu_orient;
-    char buf[112];
-    snprintf(buf, sizeof(buf),
-             "{\"type\":\"imu_orient\",\"code\":%u,\"mode\":%u,\"name\":\"%s\",\"set\":%u}",
-             (unsigned)q.b2r_code,
-             (unsigned)q.b2r_mode,
-             orientCodeName(q.b2r_code),
-             (unsigned)reported_set);
+    // "q" is the rotation the FC and the OC's own conversions apply, so the
+    // app can turn lx/ly/lz back into the board's frame (imu_orient_message.h).
+    char buf[ImuOrientMessage::kBufLen];
+    ImuOrientMessage::format(buf, sizeof(buf), q.b2r_code, q.b2r_mode, orientCodeName(q.b2r_code),
+                             reported_set, q.b2r_q);
     enqueueConfigReadback(String(buf));   // #398 item 3
-    imu_orient_pub_code = q.b2r_code;
-    imu_orient_pub_mode = q.b2r_mode;
+    imu_orient_pub = ImuOrientMessage::published(q.b2r_code, q.b2r_mode, q.b2r_q);
     ESP_LOGI("CFG", "Queued imu_orient (%s, mode %u)",
              orientCodeName(q.b2r_code),
              (unsigned)q.b2r_mode);

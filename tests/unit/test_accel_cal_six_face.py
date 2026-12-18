@@ -260,3 +260,89 @@ def test_check_puts_the_stored_correction_on_a_new_attitude():
     d = acs.check_face({"mean": l, "hg": {"mean": h}}, {"hg": {"matrix": M, "bias": b}})
     assert max(abs(x) for x in d) < 1e-9
     assert acs.check_face({"mean": l, "hg": None}, {"hg": {"matrix": M, "bias": b}}) is None
+
+
+# -- The three 45-degree poses (2026-12-18): the axes' cross-talk, which six faces cannot see -------------------------
+
+S_CROSS = [[1.0006, 0.0090, -0.0070], [0.0090, 0.9991, 0.0080], [-0.0070, 0.0080, 1.0004]]
+
+
+def posed(pose, in_plane=45.0, level=0.0):
+    t, l = math.radians(in_plane), math.radians(level)
+    u = [0.0, 0.0, 0.0]
+    u[pose[0]] = math.cos(t) * math.cos(l)
+    u[pose[1]] = math.sin(t) * math.cos(l)
+    u[3 - pose[0] - pose[1]] = math.sin(l)
+    return u
+
+
+def cross_board(u, offset, s):
+    return [offset[i] + G * sum(s[i][j] * u[j] for j in range(3)) for i in range(3)]
+
+
+def test_a_pose_is_on_target_with_both_axes_twenty_five_up_and_the_third_ten_of_level():
+    for pose in acs.POSES:
+        p, up, off, on = acs.which_pose([G * x for x in posed(pose)])
+        assert p == pose and on and off < 1e-6
+        assert abs(up[pose[0]] - 45) < 1e-9 and abs(up[pose[1]] - 45) < 1e-9
+    assert acs.which_pose([G * x for x in posed((0, 2), 27, 9.5)])[3]
+    assert not acs.which_pose([G * x for x in posed((0, 2), 45, 10.5)])[3]
+    assert not acs.which_pose([G * x for x in posed((0, 2), 66, 0)])[3]
+    # as the apps tell them: a face, a face askew, a pose, a pose short of its target
+    assert acs.classify([G * x for x in posed((0, 1), 81)])[:2] == ("face", (1, 1))
+    assert acs.classify([G * x for x in posed((0, 1), 75)])[:2] == ("askew", (1, 1))
+    assert acs.classify([G * x for x in posed((1, 2))])[:2] == ("pose", (1, 2))
+    assert acs.classify([G * x for x in posed((0, 1), 45, 15)])[:2] == ("near", (0, 1))
+    assert acs.classify([G / math.sqrt(3)] * 3)[0] == "near"
+    assert acs.classify([G * math.sqrt(0.5), -G * math.sqrt(0.5), 0.0])[0] == "askew"
+
+
+def test_the_cross_talk_biases_the_six_faces_and_the_three_poses_take_it_out():
+    o = [30e-3 * G, -46e-3 * G, 12e-3 * G]
+    fc = {}
+    for (ax, sg), t in USER_TILTS.items():
+        u = [0.0, 0.0, 0.0]
+        u[ax] = sg * math.cos(math.radians(t))
+        u[(ax + 1) % 3] = math.sin(math.radians(t))   # an axis's two faces lean alike
+        fc[(ax, sg)] = {"mean": cross_board(u, o, S_CROSS)}
+    poses = {p: {"mean": cross_board(posed(p), o, S_CROSS)} for p in acs.POSES}
+    b6, _, ok6 = acs.solve(fc, G)
+    assert ok6 and max(abs(b6[i] - o[i]) for i in range(3)) / G * 1e3 > 1.0
+    b, scl, ok, cross = acs.solve_with_poses(fc, poses, G)
+    assert ok and max(abs(b[i] - o[i]) for i in range(3)) / G * 1e3 < 0.01
+    for n, (i, j) in enumerate(((0, 1), (0, 2), (1, 2))):
+        assert abs(cross[n] - S_CROSS[i][j]) < 2e-4
+    # two poses of three: the six faces' fit, as it is
+    del poses[(1, 2)]
+    assert acs.solve_with_poses(fc, poses, G) == (b6, acs.solve(fc, G)[1], ok6, None)
+
+
+def test_over_many_boards_the_poses_leave_only_the_noise():
+    rng = random.Random(20261218)
+    six_errs, nine_errs = [], []
+    for _ in range(200):
+        s = [[1 + rng.gauss(0, 0.004) if i == j else rng.gauss(0, 0.01) for j in range(3)] for i in range(3)]
+        o = [rng.gauss(0, 15e-3 * G) for _ in range(3)]
+
+        def noisy(v):
+            return [x + rng.gauss(0, 0.05e-3 * G) for x in v]
+
+        fc = {}
+        for ax in range(3):
+            for sg in (1, -1):
+                t, az = math.radians(rng.uniform(0, 10)), rng.uniform(0, 2 * math.pi)
+                u = [0.0, 0.0, 0.0]
+                u[ax] = sg * math.cos(t)
+                u[(ax + 1) % 3] = math.sin(t) * math.cos(az)
+                u[(ax + 2) % 3] = math.sin(t) * math.sin(az)
+                fc[(ax, sg)] = {"mean": noisy(cross_board(u, o, s))}
+        poses = {p: {"mean": noisy(cross_board(posed(p, rng.uniform(27, 63), rng.uniform(-9.5, 9.5)), o, s))}
+                 for p in acs.POSES}
+        b6 = acs.solve(fc, G)[0]
+        b, _, ok, _ = acs.solve_with_poses(fc, poses, G)
+        assert ok
+        six_errs += [abs(b6[i] - o[i]) / G * 1e3 for i in range(3)]
+        nine_errs += [abs(b[i] - o[i]) / G * 1e3 for i in range(3)]
+    p95 = lambda v: sorted(v)[int(len(v) * 0.95)]  # noqa: E731
+    assert p95(six_errs) > 1.0
+    assert p95(nine_errs) < 0.15 and max(nine_errs) < 0.4

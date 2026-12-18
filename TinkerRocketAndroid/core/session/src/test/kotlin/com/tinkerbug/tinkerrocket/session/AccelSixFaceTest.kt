@@ -9,10 +9,12 @@ import com.tinkerbug.tinkerrocket.session.AccelSixFace.Access
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Face
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.LiveFace
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Measurement
+import com.tinkerbug.tinkerrocket.session.AccelSixFace.Pose
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Verdict
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -325,6 +327,17 @@ class AccelSixFaceTest {
             AccelSixFace.LiveMounting(16, exact = true),
             AccelSixFace.liveMounting(null, 16, IMUOrientationMode.AUTO_EXACT),
         )
+        // With the rotation the out computer sends: through it, the tilt true.
+        val q = listOf(0.9239, 0.0, 0.3827, 0.0)
+        assertEquals(
+            AccelSixFace.LiveMounting(16, exact = false, rotation = BoardOrientation.quatMatrix(q)),
+            AccelSixFace.liveMounting(null, 16, IMUOrientationMode.AUTO_EXACT, q),
+        )
+        assertEquals(
+            AccelSixFace.LiveMounting(16, exact = false),
+            AccelSixFace.liveMounting(null, 16, IMUOrientationMode.AUTO_SNAP, q),
+            "a snapped code is the rotation already",
+        )
         assertNull(AccelSixFace.liveMounting(null, 16, IMUOrientationMode.UNKNOWN))
         assertNull(AccelSixFace.liveMounting(null, null, IMUOrientationMode.AUTO_SNAP))
         // A direct link's frame: no imo, the message said +Z toward the nose.
@@ -571,5 +584,214 @@ class AccelSixFaceTest {
         assertFalse(AccelSixFace.canCalibrate(isConnected = true, isBaseStation = false, pwrPinOn = false))
         assertFalse(AccelSixFace.canCalibrate(isConnected = false, isBaseStation = false, pwrPinOn = true))
         assertFalse(AccelSixFace.canCalibrate(isConnected = true, isBaseStation = true, pwrPinOn = true))
+    }
+
+    // ── The three 45° poses (2026-12-18) ─────────────────────────────────
+
+    /**
+     * Gravity's direction (board frame, unit) on [pose]: [inPlaneDeg] from
+     * its first axis toward its second (45 halfway), and [levelDeg] toward
+     * its third.
+     */
+    private fun posed(pose: Pose, inPlaneDeg: Double = 45.0, levelDeg: Double = 0.0): List<Double> {
+        val t = Math.toRadians(inPlaneDeg)
+        val l = Math.toRadians(levelDeg)
+        val u = DoubleArray(3)
+        u[pose.a] = cos(t) * cos(l)
+        u[pose.b] = sin(t) * cos(l)
+        u[pose.level] = sin(l)
+        return u.toList()
+    }
+
+    /**
+     * The shortest-arc rotation that turns board-frame [up] into rocket +X:
+     * the flight computer's AUTO-exact frame for a board resting with [up]
+     * up, as a scalar-first quaternion (the "q" of "imu_orient").
+     */
+    private fun autoExact(up: List<Double>): List<Double> {
+        val n = sqrt(up.sumOf { it * it })
+        val u = up.map { it / n }
+        // q = (1 + u·x, u × x), normalised: half the angle between them.
+        val q = listOf(1 + u[0], 0.0, u[2], -u[1])
+        val qn = sqrt(q.sumOf { it * it })
+        return q.map { it / qn }
+    }
+
+    /**
+     * On AUTO-exact a board in a pose reads straight up the nose: with the
+     * rotation the out computer sends, the live line turns it back and shows
+     * the pose's angles; without it (an older out computer), the face of the
+     * code, no tilt.
+     */
+    @Test
+    fun onAutoExact_theRotationShowsAPosesAngles() {
+        val u = posed(Pose.XZ, 41.0, 4.0)
+        val q = autoExact(u)
+        val r = BoardOrientation.quatMatrix(q)!!
+        val rocket = (0..2).map { i -> (0..2).sumOf { j -> r[3 * i + j] * u[j] * g } }
+        assertEquals(g, rocket[0], 1e-9, "the nose straight up")
+        val on = assertIs<LiveFace.OnPose>(
+            AccelSixFace.liveFace(rocket, AccelSixFace.liveMounting(null, 0, IMUOrientationMode.AUTO_EXACT, q)),
+        )
+        assertEquals(Pose.XZ, on.reading.pose)
+        assertEquals(Math.toDegrees(kotlin.math.asin(u[0])), on.reading.upDeg[0], 1e-6)
+        assertEquals(4.0, on.reading.upDeg[1], 1e-6)
+        assertEquals(
+            LiveFace.OnNoTilt(Face.X_UP),
+            AccelSixFace.liveFace(rocket, AccelSixFace.liveMounting(null, 0, IMUOrientationMode.AUTO_EXACT)),
+        )
+        // Short of the target the same way: orange, with what to change.
+        val leaning = posed(Pose.XZ, 45.0, 16.0)
+        val q2 = autoExact(leaning)
+        val r2 = BoardOrientation.quatMatrix(q2)!!
+        val rocket2 = (0..2).map { i -> (0..2).sumOf { j -> r2[3 * i + j] * leaning[j] * g } }
+        assertIs<LiveFace.NearPose>(
+            AccelSixFace.liveFace(rocket2, AccelSixFace.liveMounting(null, 0, IMUOrientationMode.AUTO_EXACT, q2)),
+        )
+    }
+
+    @Test
+    fun aPoseIsOnTarget_withBothAxesTwentyFiveUp_andTheThirdTenOfLevel() {
+        for (pose in Pose.entries) {
+            val r = AccelSixFace.readPose(posed(pose).map { it * g })
+            assertEquals(pose, r.pose)
+            assertEquals(45.0, r.upDeg[pose.a], 1e-9)
+            assertEquals(45.0, r.upDeg[pose.b], 1e-9)
+            assertEquals(0.0, r.upDeg[pose.level], 1e-9)
+            assertEquals(0.0, r.offDeg, 1e-6)
+            assertTrue(r.onTarget)
+        }
+        fun at(inPlane: Double, level: Double) = AccelSixFace.readPose(posed(Pose.XZ, inPlane, level).map { it * g })
+        assertTrue(at(27.0, 9.5).onTarget)
+        assertTrue(at(63.0, -9.5).onTarget)
+        assertFalse(at(45.0, 10.5).onTarget, "the third axis past 10° of level")
+        assertFalse(at(66.0, 0.0).onTarget, "+X under 25° up")
+    }
+
+    @Test
+    fun aWindowIsAFaceAPoseOrNeither_asTheLiveLineTellsThem() {
+        fun judge(u: List<Double>) = AccelSixFace.judge(window(u.map { it * g }), emptySet(), emptySet())
+        // Halfway: the pose, kept.
+        assertEquals(Pose.YZ, assertIs<Verdict.PoseAccepted>(judge(posed(Pose.YZ))).reading.pose)
+        // 9° off +Y: still the +Y face, square enough.
+        assertEquals(Face.Y_UP, assertIs<Verdict.Accepted>(judge(posed(Pose.XY, 81.0))).face)
+        // 15° off +Y: that face askew, not a pose short of its target.
+        assertEquals(Face.Y_UP, assertIs<Verdict.Tilted>(judge(posed(Pose.XY, 75.0))).face)
+        // Halfway but leaning 15° out of the pair's plane: the pose, not kept.
+        val off = assertIs<Verdict.PoseOff>(judge(posed(Pose.XY, 45.0, 15.0)))
+        assertEquals(Pose.XY, off.reading.pose)
+        assertEquals("bring +Z level", AccelCalReadout.poseHint(off.reading))
+        // The corner, all three about 35° up: the nearest pose, with the third to level.
+        val corner = assertIs<Verdict.PoseOff>(judge(listOf(1.0, 1.0, 1.0).map { it / sqrt(3.0) }))
+        assertTrue(corner.reading.offDeg < AccelSixFace.POSE_NEAR_DEG)
+        // Halfway between +X and -Y (not one of the three): the face askew.
+        assertIs<Verdict.Tilted>(judge(listOf(sqrt(0.5), -sqrt(0.5), 0.0)))
+        // A pose measured again says it replaced the earlier one.
+        val again = AccelSixFace.judge(window(posed(Pose.XZ).map { it * g }), emptySet(), setOf(Pose.XZ))
+        assertTrue(assertIs<Verdict.PoseAccepted>(again).replaced)
+    }
+
+    @Test
+    fun theLiveLineShowsAPoseOnTargetOrShortOfIt() {
+        // Identity mounting (code 0): rocket frame = board frame.
+        val on = AccelSixFace.liveFace(posed(Pose.XY).map { it * g }, AccelSixFace.LiveMounting(0, exact = false))
+        assertEquals(Pose.XY, assertIs<LiveFace.OnPose>(on).pose)
+        assertNull(on.face)
+        val near = AccelSixFace.liveFace(
+            posed(Pose.XY, 45.0, 14.0).map { it * g }, AccelSixFace.LiveMounting(0, exact = false),
+        )
+        assertEquals(Pose.XY, assertIs<LiveFace.NearPose>(near).pose)
+        // Auto-exact: no angles to read, as for the faces.
+        assertIs<LiveFace.OnNoTilt>(
+            AccelSixFace.liveFace(listOf(g, 0.0, 0.0), AccelSixFace.LiveMounting(0, exact = true)),
+        )
+    }
+
+    /**
+     * A board whose axes are not orthogonal: reading = offset + S · (g u),
+     * S full, its symmetric part the cross-talk a sphere fit cannot see.
+     */
+    private fun crossBoard(u: List<Double>, o: List<Double>, sm: List<List<Double>>): List<Double> =
+        (0..2).map { i -> (o[i] + g * (0..2).sumOf { j -> sm[i][j] * u[j] })/*f32*/.toFloat().toDouble() }
+
+    /** The same-IC board of HighGCalTest: ~1 % cross-axis, scales a few tenths of a percent off. */
+    private val sCross = listOf(
+        listOf(1.0006, 0.0090, -0.0070),
+        listOf(0.0090, 0.9991, 0.0080),
+        listOf(-0.0070, 0.0080, 1.0004),
+    )
+
+    @Test
+    fun theCrossTalkBiasesTheSixFaces_andTheThreePosesTakeItOut() {
+        val o = listOf(30.0, -46.0, 12.0).map { it / 1e3 * g }
+        // The user's tilts, each face leaning toward the next axis: an axis's two faces lean alike.
+        val faces = Face.entries.associateWith { f ->
+            val t = Math.toRadians(userTilts.getValue(f))
+            val u = DoubleArray(3)
+            u[f.axis] = f.sign * cos(t)
+            u[(f.axis + 1) % 3] = sin(t)
+            crossBoard(u.toList(), o, sCross)
+        }
+        val poses = Pose.entries.associateWith { crossBoard(posed(it), o, sCross) }
+        val six = AccelSixFace.solve(faces)
+        val sixErr = (0..2).maxOf { abs(AccelSixFace.mg(six.offset[it] - o[it])) }
+        assertTrue(sixErr > 1.0, "six faces alone: $sixErr mg")
+        val nine = AccelSixFace.solve(faces, poses)
+        assertTrue(nine.converged)
+        assertTrue(nine.saveAllowed)
+        assertTrue(nine.withPoses)
+        val nineErr = (0..2).maxOf { abs(AccelSixFace.mg(nine.offset[it] - o[it])) }
+        assertTrue(nineErr < 0.01, "nine windows: $nineErr mg")
+        assertEquals(six.offset, nine.sixFaceOffset)
+        // The cross-talk it found is the board's: K ≈ S⁻¹, so −K_ij ≈ S_ij.
+        for ((n, ij) in listOf(0 to (0 to 1), 1 to (0 to 2), 2 to (1 to 2))) {
+            assertEquals(sCross[ij.first][ij.second], nine.cross!![n], 2e-4, "cross $n")
+        }
+        // Two poses of three: the six faces' fit, as it is.
+        val short = AccelSixFace.solve(faces, poses - Pose.YZ)
+        assertEquals(six, short)
+        assertFalse(short.withPoses)
+    }
+
+    /**
+     * 400 boards, 1 % cross-axis per element, the faces 0-10° off square
+     * every way, the poses anywhere the on-target rule allows, 0.05 mg of
+     * noise on every window: the six faces leave mg; the nine windows
+     * leave the noise.
+     */
+    @Test
+    fun overManyBoardsThePosesLeaveOnlyTheNoise() {
+        val rnd = java.util.Random(2026_12_18)
+        val sixErrs = mutableListOf<Double>()
+        val nineErrs = mutableListOf<Double>()
+        repeat(400) { trial ->
+            val sm = List(3) { i -> List(3) { j -> if (i == j) 1 + rnd.nextGaussian() * 0.004 else rnd.nextGaussian() * 0.01 } }
+            val o = List(3) { rnd.nextGaussian() * 15e-3 * g }
+            fun noisy(v: List<Double>) = v.map { it + rnd.nextGaussian() * 0.05e-3 * g }
+            val faces = Face.entries.associateWith { f ->
+                val t = Math.toRadians(rnd.nextDouble() * 10)
+                val az = rnd.nextDouble() * 2 * Math.PI
+                val u = DoubleArray(3)
+                u[f.axis] = f.sign * cos(t)
+                u[(f.axis + 1) % 3] = sin(t) * cos(az)
+                u[(f.axis + 2) % 3] = sin(t) * sin(az)
+                noisy(crossBoard(u.toList(), o, sm))
+            }
+            val poses = Pose.entries.associateWith { p ->
+                val u = posed(p, 27.0 + rnd.nextDouble() * 36, -9.5 + rnd.nextDouble() * 19)
+                noisy(crossBoard(u, o, sm))
+            }
+            val six = AccelSixFace.solve(faces)
+            val nine = AccelSixFace.solve(faces, poses)
+            assertTrue(nine.converged, "trial $trial")
+            for (i in 0..2) {
+                sixErrs += abs(AccelSixFace.mg(six.offset[i] - o[i]))
+                nineErrs += abs(AccelSixFace.mg(nine.offset[i] - o[i]))
+            }
+        }
+        fun p95(v: List<Double>) = v.sorted()[(v.size * 0.95).toInt()]
+        assertTrue(p95(sixErrs) > 1.0, "six faces' p95 ${p95(sixErrs)} mg")
+        assertTrue(p95(nineErrs) < 0.15, "nine windows' p95 ${p95(nineErrs)} mg")
+        assertTrue(nineErrs.max() < 0.4, "nine windows' worst ${nineErrs.max()} mg")
     }
 }
