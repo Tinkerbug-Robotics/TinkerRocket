@@ -6136,7 +6136,7 @@ static bool isKnownMessageType(uint8_t type)
         case FC_BOOT_STATUS_MSG:     // FC→OC over I2C during setup_fc — boot progress
         case CONFIG_REPORT_MSG:      // FC→OC over I2S — full config report (#915)
         case PYRO_ASCENT_REPORT_MSG: // FC→OC over I2S with each report — the ascent limits it holds
-        case GNSS_SAT_MSG:           // FC→OC over I2S — per-satellite C/N0 every GNSS epoch, log-only
+        case GNSS_SAT_MSG:           // FC→OC over I2S — per-satellite C/N0, logged; to the app behind 0xD3 at 1 Hz
         case GNSS_RTCM_MSG:          // FC→OC over I2S — the GNSS receiver's raw RTCM3 frames, log-only
         case RAW_GNSS_EKF_MSG:       // FC→OC over I2S at 10 Hz — the raw-GNSS shadow filter (#1600), log-only
         case PAD_CAL_STATUS_MSG:     // FC→OC over I2S at 1 Hz on the ground — pad calibration progress (#1600 phase 5)
@@ -6998,6 +6998,31 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         if (payload_len >= sizeof(PadCalStatusData))
         {
             ble_app.sendPadCalStatus(payload, sizeof(PadCalStatusData));
+        }
+    }
+    else if (type == GNSS_SAT_MSG)
+    {
+        // The per-satellite record: logged like every frame, and forwarded
+        // to the app's GNSS page on file-ops behind 0xD3, at most once a
+        // second (a u-blox sends one each epoch, in flight too; a raw
+        // receiver's flight computer one a second on the ground).
+        // Only the entries with a signal, as many as one notification holds
+        // (185-byte MTU: 28; a good sky tracks 20-27).
+        static uint32_t gnss_sat_app_ms = 0;
+        static bool gnss_sat_app_sent = false;
+        const uint32_t now_ms = millis();
+        if (!gnss_sat_app_sent || now_ms - gnss_sat_app_ms >= GNSS_SAT_APP_PERIOD_MS)
+        {
+            uint8_t rec[GNSS_SAT_HEADER_BYTES + GNSS_SAT_MAX_BLOCKS * sizeof(GNSSSatBlock)];
+            size_t cap = ble_app.getMaxChunkDataSize();
+            cap = (cap > 1) ? cap - 1 : 0;   // the 0xD3 marker
+            if (cap > sizeof(rec)) cap = sizeof(rec);
+            const size_t n = gnssSatForApp(payload, payload_len, rec, cap);
+            if (n > 0 && ble_app.sendGnssSatReport(rec, n))
+            {
+                gnss_sat_app_ms = now_ms;
+                gnss_sat_app_sent = true;
+            }
         }
     }
     else if (type == FC_STATUS_MSG)

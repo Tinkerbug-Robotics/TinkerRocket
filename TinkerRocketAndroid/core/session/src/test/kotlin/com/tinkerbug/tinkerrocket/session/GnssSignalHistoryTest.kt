@@ -1,0 +1,84 @@
+package com.tinkerbug.tinkerrocket.session
+
+import com.tinkerbug.tinkerrocket.protocol.GnssConstellation
+import com.tinkerbug.tinkerrocket.protocol.GnssSatReport
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The minute of history the GNSS page's bars draw ([GnssSignalHistory]):
+ * strongest first, a satellite that drops reading 0 until its window empties,
+ * and what the page says around them ([GnssReadout]).  The 0xD3 golden itself
+ * is walked in FileOpsDispatchGoldenTest.  iOS twin: GnssSatReportTests, the
+ * same cases and words.
+ */
+class GnssSignalHistoryTest {
+
+    private fun report(vararg sats: Triple<Int, Int, Int>, numSvs: Int = 20) = GnssSatReport(
+        timeUs = 0, itowMs = 0, numSvs = numSvs,
+        sats = sats.map { GnssSatReport.Sat(it.first, it.second, it.third, null, null, 0) },
+    )
+
+    @Test
+    fun strongestFirstThenByConstellation() {
+        val h = GnssSignalHistory().add(
+            report(Triple(6, 5, 40), Triple(0, 12, 44), Triple(2, 7, 40), Triple(0, 3, 40), Triple(3, 23, 31)),
+            100.0,
+        )
+        // equal ones: GPS, Galileo, BeiDou, GLONASS
+        assertEquals(listOf("G12", "G03", "E07", "R05", "C23"), h.rows.map { it.label })
+        assertEquals(
+            listOf(GnssConstellation.GPS, GnssConstellation.GALILEO, GnssConstellation.BEIDOU, GnssConstellation.GLONASS),
+            h.constellations,
+        )
+        assertEquals(5, h.trackedNow)
+        assertEquals(20, h.latestNumSvs)
+    }
+
+    @Test
+    fun aDroppedSatelliteReadsZeroUntilItsMinuteHasNoSignal() {
+        var h = GnssSignalHistory()
+            .add(report(Triple(0, 12, 44), Triple(0, 3, 30)), 100.0)
+            .add(report(Triple(0, 12, 45)), 101.0)
+        val g03 = assertNotNull(h.rows.firstOrNull { it.label == "G03" })
+        assertEquals(0, g03.cno)
+        assertEquals(listOf(30, 0), g03.trace.map { it.cno })
+        assertEquals("G03", h.rows.last().label)   // sorted below the tracked
+        assertEquals(1, h.trackedNow)
+        // still on the page 59 s on; gone once its 30 leaves the window
+        h = h.add(report(Triple(0, 12, 45)), 160.0)
+        assertNotNull(h.rows.firstOrNull { it.label == "G03" })
+        h = h.add(report(Triple(0, 12, 45)), 160.5)
+        assertNull(h.rows.firstOrNull { it.label == "G03" })
+        // the window holds a minute of G12
+        val g12 = assertNotNull(h.rows.firstOrNull { it.label == "G12" })
+        assertEquals(101.0, g12.trace.first().t)
+        assertEquals(3, g12.trace.size)
+    }
+
+    @Test
+    fun liveForFiveSecondsAfterTheLastRecord() {
+        var h = GnssSignalHistory()
+        assertFalse(h.isLive(0.0))
+        h = h.add(report(Triple(0, 1, 40)), 100.0)
+        assertTrue(h.isLive(105.0))
+        assertFalse(h.isLive(105.1))
+    }
+
+    @Test
+    fun thePageSaysWhatItHas() {
+        var h = GnssSignalHistory()
+        assertEquals("Satellites", GnssReadout.satellitesHeader(h))
+        assertEquals("No satellite report from the rocket yet.", GnssReadout.satellitesWaitingText(false))
+        assertNull(GnssReadout.satellitesStaleText(h, 50.0))
+        h = h.add(report(Triple(0, 12, 44), Triple(2, 7, 38)), 100.0)
+        assertEquals("Satellites · 2 with a signal", GnssReadout.satellitesHeader(h))
+        assertNull(GnssReadout.satellitesStaleText(h, 103.0))
+        assertEquals("Last report 12 s ago.", GnssReadout.satellitesStaleText(h, 112.4))
+        assertEquals("No satellite has a signal.", GnssReadout.satellitesWaitingText(true))
+    }
+}

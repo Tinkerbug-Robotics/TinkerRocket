@@ -1,0 +1,145 @@
+import XCTest
+@testable import TinkerRocketApp
+
+/// The GNSS page's satellites: the 0xD3 record against the golden the C++
+/// emitter wrote from the real GNSSSatData, the minute of history the bars
+/// draw (strongest first, a satellite that drops reading 0 until its window
+/// empties), and what the page says around them. Android twin:
+/// GnssSatReportTest.
+@MainActor
+final class GnssSatReportTests: XCTestCase {
+
+    private let fixture = "fileops/gnsssat_0xD3_34.bin"
+
+    // MARK: - The wire
+
+    func testDecodesEveryFieldOfTheGolden() throws {
+        let side = WireFixtures.sidecar(fixture)
+        let frame = [UInt8](WireFixtures.data(fixture))
+        XCTAssertEqual(frame.count, 35)
+        XCTAssertEqual(frame.first, GnssSatReport.marker)
+        let r = try XCTUnwrap(GnssSatReport.decode(Array(frame.dropFirst())))
+        XCTAssertEqual(Int(r.timeUs), side.int("time_us"))
+        XCTAssertEqual(Int(r.itowMs), side.int("itow_ms"))
+        XCTAssertEqual(r.numSvs, side.int("num_svs"))
+        XCTAssertEqual(r.sats.count, side.int("num_blocks"))
+        XCTAssertEqual(Int(r.sats[0].gnssId), side.int("sat0_gnss_id"))
+        XCTAssertEqual(Int(r.sats[0].svId), side.int("sat0_sv_id"))
+        XCTAssertEqual(r.sats[0].cnoDbHz, side.int("sat0_cno"))
+        XCTAssertEqual(r.sats[0].elevationDeg, side.int("sat0_elev"))
+        XCTAssertEqual(r.sats[0].azimuthDeg, side.int("sat0_azim_2deg") * 2)
+        XCTAssertEqual(Int(r.sats[0].flags), side.int("sat0_flags"))
+        XCTAssertTrue(r.sats[0].usedInFix)
+        XCTAssertEqual(r.sats[0].label, "G12")
+        XCTAssertEqual(r.sats[1].elevationDeg, side.int("sat1_elev"))   // below the horizon
+        XCTAssertEqual(Int(r.sats[1].flags), side.int("sat1_flags"))
+        XCTAssertFalse(r.sats[1].usedInFix)
+        XCTAssertEqual(r.sats[2].azimuthDeg, side.int("sat2_azim_2deg") * 2)
+        // a GLONASS the raw receiver could not place
+        XCTAssertEqual(Int(r.sats[3].gnssId), side.int("sat3_gnss_id"))
+        XCTAssertEqual(r.sats[3].constellation, .glonass)
+        XCTAssertEqual(side.int("sat3_elev"), -128)
+        XCTAssertEqual(side.int("sat3_azim_2deg"), 255)
+        XCTAssertNil(r.sats[3].elevationDeg)
+        XCTAssertNil(r.sats[3].azimuthDeg)
+        XCTAssertEqual(r.sats[3].label, "R05")
+    }
+
+    func testRefusesWhatIsNotAWholeRecord() {
+        let p = Array([UInt8](WireFixtures.data(fixture)).dropFirst())
+        XCTAssertNil(GnssSatReport.decode(Array(p.dropLast())))     // its last entry cut
+        XCTAssertNil(GnssSatReport.decode(Array(p.prefix(9))))      // not even the header
+        var tooMany = p
+        tooMany[9] = 33
+        XCTAssertNil(GnssSatReport.decode(tooMany))
+        // the header alone is a record with nothing tracked
+        var none = Array(p.prefix(10))
+        none[9] = 0
+        XCTAssertEqual(GnssSatReport.decode(none)?.sats, [])
+    }
+
+    func testTheDeviceKeepsTheFramesAndForgetsThemOnDisconnect() {
+        let device = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        XCTAssertFalse(device.gnssSignals.hasReport)
+        device.handleFileOpsFrame(WireFixtures.data(fixture))
+        XCTAssertTrue(device.gnssSignals.hasReport)
+        XCTAssertEqual(device.gnssSignals.rows.map(\.label), ["G12", "E07", "C23", "R05"])
+        // a cut frame is dropped, the history kept
+        device.handleFileOpsFrame(WireFixtures.data(fixture).dropLast())
+        XCTAssertEqual(device.gnssSignals.rows.count, 4)
+    }
+
+    // MARK: - The minute of history
+
+    private func report(_ sats: [(UInt8, UInt8, Int)], numSvs: Int = 20) -> GnssSatReport {
+        GnssSatReport(timeUs: 0, itowMs: 0, numSvs: numSvs,
+                      sats: sats.map { GnssSatReport.Sat(gnssId: $0.0, svId: $0.1, cnoDbHz: $0.2,
+                                                         elevationDeg: nil, azimuthDeg: nil, flags: 0) })
+    }
+
+    func testStrongestFirstThenByConstellation() {
+        var h = GnssSignalHistory()
+        h.add(report([(6, 5, 40), (0, 12, 44), (2, 7, 40), (0, 3, 40), (3, 23, 31)]), at: 100)
+        // equal ones: GPS, Galileo, BeiDou, GLONASS
+        XCTAssertEqual(h.rows.map(\.label), ["G12", "G03", "E07", "R05", "C23"])
+        XCTAssertEqual(h.constellations, [.gps, .galileo, .beidou, .glonass])
+        XCTAssertEqual(h.trackedNow, 5)
+        XCTAssertEqual(h.latestNumSvs, 20)
+    }
+
+    func testADroppedSatelliteReadsZeroUntilItsMinuteHasNoSignal() {
+        var h = GnssSignalHistory()
+        h.add(report([(0, 12, 44), (0, 3, 30)]), at: 100)
+        h.add(report([(0, 12, 45)]), at: 101)
+        let g03 = try! XCTUnwrap(h.rows.first { $0.label == "G03" })
+        XCTAssertEqual(g03.cno, 0)
+        XCTAssertEqual(g03.trace.map(\.cno), [30, 0])
+        XCTAssertEqual(h.rows.last?.label, "G03")   // sorted below the tracked
+        XCTAssertEqual(h.trackedNow, 1)
+        // still on the page 59 s on; gone once its 30 leaves the window
+        h.add(report([(0, 12, 45)]), at: 160)
+        XCTAssertNotNil(h.rows.first { $0.label == "G03" })
+        h.add(report([(0, 12, 45)]), at: 160.5)
+        XCTAssertNil(h.rows.first { $0.label == "G03" })
+        // the window holds a minute of G12
+        let g12 = try! XCTUnwrap(h.rows.first { $0.label == "G12" })
+        XCTAssertEqual(g12.trace.first?.t, 101)
+        XCTAssertEqual(g12.trace.count, 3)
+    }
+
+    func testLiveForFiveSecondsAfterTheLastRecord() {
+        var h = GnssSignalHistory()
+        XCTAssertFalse(h.isLive(now: 0))
+        h.add(report([(0, 1, 40)]), at: 100)
+        XCTAssertTrue(h.isLive(now: 105))
+        XCTAssertFalse(h.isLive(now: 105.1))
+    }
+
+    // MARK: - The page's words and the bars' geometry
+
+    func testThePageSaysWhatItHas() {
+        var h = GnssSignalHistory()
+        XCTAssertEqual(GnssReadout.satellitesHeader(h), "Satellites")
+        XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: false), "No satellite report from the rocket yet.")
+        XCTAssertNil(GnssReadout.satellitesStaleText(h, now: 50))
+        h.add(report([(0, 12, 44), (2, 7, 38)]), at: 100)
+        XCTAssertEqual(GnssReadout.satellitesHeader(h), "Satellites · 2 with a signal")
+        XCTAssertNil(GnssReadout.satellitesStaleText(h, now: 103))
+        XCTAssertEqual(GnssReadout.satellitesStaleText(h, now: 112.4), "Last report 12 s ago.")
+        XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: true), "No satellite has a signal.")
+    }
+
+    func testBarsAndTraceScale() {
+        XCTAssertEqual(GnssSignalBars.fraction(0), 0)
+        XCTAssertEqual(GnssSignalBars.fraction(44), 0.8, accuracy: 1e-9)
+        XCTAssertEqual(GnssSignalBars.fraction(60), 1)
+        XCTAssertEqual(GnssSignalBars.traceY(cno: 10), 0)
+        XCTAssertEqual(GnssSignalBars.traceY(cno: 35), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(GnssSignalBars.traceX(t: 100, now: 100), 1)
+        XCTAssertEqual(GnssSignalBars.traceX(t: 70, now: 100), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(GnssSignalBars.traceX(t: 10, now: 100), 0)
+        let row = GnssSignalHistory.Row(id: "2:7", label: "E07", constellation: .galileo, cno: 38,
+                                        usedInFix: true, trace: [])
+        XCTAssertEqual(GnssSignalBars.spoken(row), "Galileo 07, 38 dB-Hz")
+    }
+}
