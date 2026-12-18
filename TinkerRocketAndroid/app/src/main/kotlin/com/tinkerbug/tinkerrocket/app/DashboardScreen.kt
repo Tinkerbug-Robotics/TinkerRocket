@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -2290,16 +2291,9 @@ private fun SignalCard(
                     SignalBar(
                         fraction = SignalQuality.loraFill(lora),
                         quality = SignalQuality.forLoraRssi(lora),
-                        // #1093: append the hop channel to the RSSI value, as
-                        // iOS does ("%.0f ch%d", DashboardView loraText). Both
-                        // fields ride the relay; the channel says the pair is
-                        // walking the hop schedule.
-                        value = lora?.let { r ->
-                            telemetry.hopChannel?.let { ch ->
-                                String.format(Locale.ROOT, "%.0f ch%d", r, ch)
-                            } ?: String.format(Locale.ROOT, "%.0f", r)
-                        } ?: "——",
+                        value = loraValueText(lora, telemetry.hopChannel),
                         label = "LoRa",
+                        minWidthText = loraMinWidthText(hopping = telemetry.hopChannel != null),
                     )
                 }
                 SignalBar(
@@ -2375,12 +2369,40 @@ private fun SignalCard(
     }
 }
 
+/**
+ * #1093: the RSSI with the hop channel appended, as iOS does ("%.0f ch%d",
+ * SignalStrengthView.loraValueText). Both fields ride the relay; the channel
+ * says the pair is walking the hop schedule.
+ */
+internal fun loraValueText(rssi: Float?, hopChannel: Int?): String =
+    rssi?.let { r ->
+        hopChannel?.let { ch -> String.format(Locale.ROOT, "%.0f ch%d", r, ch) }
+            ?: String.format(Locale.ROOT, "%.0f", r)
+    } ?: "——"
+
+/**
+ * The narrowest the LoRa value may be drawn: a four-character RSSI ("-100")
+ * and, while hopping, a two-digit channel. The channel changes with every hop
+ * and crosses 9 to 10 all the time, and the card's row is centred, so each
+ * extra digit shifted every bar sideways. Held to this width, neither a channel
+ * going from 9 to 10 nor a reading going from -99 to -100 dBm moves anything.
+ * Only a three-digit channel (past 99, at 125 kHz) heard at -100 dBm or below
+ * is wider, and widens it. iOS twin: SignalStrengthView.loraMinWidthText.
+ */
+internal fun loraMinWidthText(hopping: Boolean): String = if (hopping) "-888 ch88" else "-888"
+
 @Composable
-private fun SignalBar(
+internal fun SignalBar(
     fraction: Float,
     quality: SignalQuality,
     value: String,
     label: String,
+    /**
+     * When set, the value is never drawn narrower than this text would be, so a
+     * value that gains a digit doesn't widen the column (and, the row being
+     * centred, move the bars beside it).
+     */
+    minWidthText: String? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val fill = when (quality) {
@@ -2436,7 +2458,17 @@ private fun SignalBar(
                 )
             }
         }
-        Text(value, style = MaterialTheme.typography.bodyLarge)
+        // The value, over an invisible copy of minWidthText that holds the width.
+        Box(contentAlignment = Alignment.Center) {
+            if (minWidthText != null) {
+                Text(
+                    minWidthText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                )
+            }
+            Text(value, style = MaterialTheme.typography.bodyLarge)
+        }
         Text(
             label, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

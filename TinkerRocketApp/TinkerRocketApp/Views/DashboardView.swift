@@ -4152,7 +4152,8 @@ struct SignalStrengthView: View {
                         fillFraction: loraFill,
                         fillColor: loraColor,
                         label: "LoRa",
-                        valueText: loraText
+                        valueText: loraText,
+                        minWidthText: Self.loraMinWidthText(hopping: telemetry.hop_channel != nil)
                     )
                 }
 
@@ -4222,13 +4223,29 @@ struct SignalStrengthView: View {
     // MARK: - LoRa RSSI mapping (-130 to -30 dBm)
 
     private var loraText: String {
-        guard let rssi = telemetry.rssi else { return "--" }
+        Self.loraValueText(rssi: telemetry.rssi, hopChannel: telemetry.hop_channel)
+    }
+
+    static func loraValueText(rssi: Float?, hopChannel: Int?) -> String {
+        guard let rssi else { return "--" }
         // #150: while hopping, show the live channel index next to the
         // signal so the operator can see both ends walking the schedule.
-        if let hch = telemetry.hop_channel {
-            return String(format: "%.0f ch%d", rssi, hch)
+        if let hopChannel {
+            return String(format: "%.0f ch%d", rssi, hopChannel)
         }
         return String(format: "%.0f", rssi)
+    }
+
+    /// The narrowest the LoRa value may be drawn: a four-character RSSI
+    /// ("-100") and, while hopping, a two-digit channel.  The channel changes
+    /// with every hop and crosses 9 to 10 all the time, and the card's row is
+    /// centred, so each extra digit shifted every bar sideways.  Held to this
+    /// width, neither a channel going from 9 to 10 nor a reading going from
+    /// -99 to -100 dBm moves anything.  Only a three-digit channel (past 99,
+    /// at 125 kHz) heard at -100 dBm or below is wider, and widens it.  Android
+    /// twin: loraMinWidthText in DashboardScreen.kt.
+    static func loraMinWidthText(hopping: Bool) -> String {
+        hopping ? "-888 ch88" : "-888"
     }
 
     private var loraFill: Double {
@@ -4289,6 +4306,10 @@ struct ThermometerIndicator: View {
     let fillColor: Color
     let label: String
     let valueText: String
+    /// When set, the value is never drawn narrower than this text would be,
+    /// so a value that gains a digit doesn't widen the column (and, the row
+    /// being centred, move the bars beside it).
+    var minWidthText: String? = nil
 
     private let barWidth: CGFloat = 22
     private let barHeight: CGFloat = 100
@@ -4313,10 +4334,17 @@ struct ThermometerIndicator: View {
             }
             .frame(width: barWidth, height: barHeight)
 
-            // Value
-            Text(valueText)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundColor(.primary)
+            // Value, over a hidden copy of minWidthText that holds the width
+            ZStack {
+                if let minWidthText {
+                    Text(minWidthText)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                Text(valueText)
+                    .foregroundColor(.primary)
+            }
+            .font(.system(.caption, design: .monospaced))
 
             // Label
             Text(label)
