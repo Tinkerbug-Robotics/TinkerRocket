@@ -183,11 +183,19 @@ class AccelCalReadoutTest {
         assertEquals("Measure +Y UP", AccelCalReadout.measureLabel(Face.Y_UP, allCaptured = false))
         assertEquals("Measure +Y UP", AccelCalReadout.measureLabel(Face.Y_UP, allCaptured = true))
         assertEquals("Measure This Face", AccelCalReadout.measureLabel(null, allCaptured = false))
-        assertEquals("Measure a Pose", AccelCalReadout.measureLabel(null, allCaptured = true))
-        assertEquals("Measure a Face Again", AccelCalReadout.measureLabel(null, allCaptured = true, posesComplete = true))
+        assertEquals("Measure a Pose", AccelCalReadout.measureLabel(null, allCaptured = true, posesOpen = true))
+        assertEquals(
+            "Measure a Face Again",
+            AccelCalReadout.measureLabel(null, allCaptured = true, posesComplete = true, posesOpen = true),
+        )
+        // The six faces in, their save not read back: no pose yet.
+        assertEquals("Measure a Face Again", AccelCalReadout.measureLabel(null, allCaptured = true))
         // Auto-exact: the face until the six are in; after them a pose reads the same.
         assertEquals("Measure +Y UP", AccelCalReadout.measureLabel(Face.Y_UP, allCaptured = false, exact = true))
-        assertEquals("Measure a Pose", AccelCalReadout.measureLabel(Face.Y_UP, allCaptured = true, exact = true))
+        assertEquals(
+            "Measure a Pose",
+            AccelCalReadout.measureLabel(Face.Y_UP, allCaptured = true, exact = true, posesOpen = true),
+        )
     }
 
     @Test
@@ -254,52 +262,67 @@ class AccelCalReadoutTest {
     /** The 45° poses' words: the rows, the placement lines, the live lines, the verdicts, the button. */
     @Test
     fun thePoses() {
-        assertEquals(listOf("+X +Y 45°", "+X +Z 45°", "+Y +Z 45°"), Pose.entries.map { it.label })
+        assertEquals(listOf("X–Y 45°", "X–Z 45°", "Y–Z 45°"), Pose.entries.map { it.label })
         assertEquals(
-            listOf("Forward end and left side up", "Forward end and component side up", "Left side and component side up"),
+            listOf("On a side, one end raised 45°", "Flat, one end raised 45°", "Flat, one side raised 45°"),
             Pose.entries.map { AccelCalReadout.howTo(it) },
         )
         assertEquals(
-            "To measure +X +Y 45°: lay it on its right side, left side up, then raise the forward end about 45°.",
+            "To measure X–Y 45°: stand it on its left or right side, then raise either end about 45°.",
             AccelCalReadout.placement(Pose.XY),
         )
         assertEquals(
-            "To measure +X +Z 45°: lay it flat, component side up, then raise the forward end about 45°.",
+            "To measure X–Z 45°: lay it flat, either side up, then raise either end about 45°.",
             AccelCalReadout.placement(Pose.XZ),
         )
         assertEquals(
-            "To measure +Y +Z 45°: lay it flat, component side up, then raise the left side about 45°.",
+            "To measure Y–Z 45°: lay it flat, either side up, then raise either side about 45°.",
             AccelCalReadout.placement(Pose.YZ),
         )
         val on = AccelSixFace.PoseReading(Pose.XY, listOf(43.2, 46.1, -1.6), 2.3)
-        val low = AccelSixFace.PoseReading(Pose.XY, listOf(72.0, 15.4, 3.0), 28.0)
-        val leaning = AccelSixFace.PoseReading(Pose.YZ, listOf(-14.0, 40.0, 44.0), 14.0)
+        val low = AccelSixFace.PoseReading(Pose.XY, listOf(72.0, -15.4, 3.0), 28.0)
+        val leaning = AccelSixFace.PoseReading(Pose.YZ, listOf(-14.0, 40.0, -44.0), 14.0)
         assertTrue(on.onTarget)
         assertFalse(low.onTarget)
         assertFalse(leaning.onTarget)
         assertEquals(
-            Line("On now: +X +Y 45° — +X 43° up, +Y 46° up, +Z 2° off level", Tone.OK),
+            Line("On now: X–Y 45° — +X 43° up, +Y 46° up, Z 2° off level", Tone.OK),
             AccelCalReadout.live(AccelSixFace.LiveFace.OnPose(on)),
         )
         assertEquals(
-            Line("Not yet +X +Y 45°: +X 72° up, +Y 15° up, +Z 3° off level — raise +Y", Tone.WARN),
+            Line("Not yet X–Y 45°: +X 72° up, -Y 15° up, Z 3° off level — raise -Y", Tone.WARN),
             AccelCalReadout.live(AccelSixFace.LiveFace.NearPose(low)),
         )
         assertEquals(
-            Line("Not yet +Y +Z 45°: +Y 40° up, +Z 44° up, +X 14° off level — bring +X level", Tone.WARN),
+            Line("Not yet Y–Z 45°: +Y 40° up, -Z 44° up, X 14° off level — bring X level", Tone.WARN),
             AccelCalReadout.live(AccelSixFace.LiveFace.NearPose(leaning)),
         )
-        assertEquals("+X 12° down", AccelCalReadout.angles(on.copy(upDeg = listOf(-12.0, 46.0, 0.0))).substringBefore(","))
-        assertEquals("43° and 46° up", AccelCalReadout.captured(on))
+        assertEquals(Line("Near X–Y 45° (+X -Y): raise -Y", Tone.WARN), AccelCalReadout.gauge(AccelSixFace.LiveFace.NearPose(low)))
         assertEquals(
-            Line("+X +Y 45°: +X 43° up, +Y 46° up, +Z 2° off level — replaced the earlier one", Tone.OK),
+            Line("On X–Y 45° (+X +Y): hold it still and measure", Tone.OK),
+            AccelCalReadout.gauge(AccelSixFace.LiveFace.OnPose(on)),
+        )
+        assertEquals(
+            Line("On +Z UP: tip it about 45°, halfway toward another face", Tone.WARN),
+            AccelCalReadout.gauge(AccelSixFace.LiveFace.On(Face.Z_UP, 2.0)),
+        )
+        assertEquals(Line("Hold it still"), AccelCalReadout.gauge(AccelSixFace.LiveFace.Moving))
+        assertEquals("-X 12° up", AccelCalReadout.angles(on.copy(upDeg = listOf(-12.0, 46.0, 0.0))).substringBefore(","))
+        assertEquals("+X +Y, 43° and 46° up", AccelCalReadout.captured(on))
+        assertEquals(
+            Line("X–Y 45°: +X 43° up, +Y 46° up, Z 2° off level — replaced the earlier one", Tone.OK),
             AccelCalReadout.verdict(AccelSixFace.Verdict.PoseAccepted(on, replaced = true)),
         )
         assertEquals(
-            Line("+X +Y 45° not kept: +X 72° up, +Y 15° up, +Z 3° off level — raise +Y and measure again", Tone.WARN),
+            Line("X–Y 45° not kept: +X 72° up, -Y 15° up, Z 3° off level — raise -Y and measure again", Tone.WARN),
             AccelCalReadout.verdict(AccelSixFace.Verdict.PoseOff(low)),
         )
-        assertEquals("Measure +X +Z 45°", AccelCalReadout.measureLabel(null, allCaptured = true, onPose = Pose.XZ))
+        assertEquals(
+            "Measure X–Z 45°",
+            AccelCalReadout.measureLabel(null, allCaptured = true, onPose = Pose.XZ, posesOpen = true),
+        )
         assertEquals("Measure +Z UP", AccelCalReadout.measureLabel(AccelSixFace.Face.Z_UP, allCaptured = false))
+        val rows = on.gaugeRows()
+        assertEquals(listOf("43° up", "46° up", "2° off level"), rows.map { AccelCalReadout.gaugeValue(it) })
     }
 }

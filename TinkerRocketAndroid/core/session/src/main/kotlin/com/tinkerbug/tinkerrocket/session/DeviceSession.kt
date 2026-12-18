@@ -464,6 +464,17 @@ public class DeviceSession(
             if (connected) AccelSixFace.liveFace(t, code, mode, quat) else AccelSixFace.LiveFace.Waiting
         }.distinctUntilChanged()
 
+    /**
+     * The newest telemetry frame against its nearest 45° pose, for the pose
+     * gauge — iOS BLEDevice.accelLivePose: as [accelLiveFace] reads it, null
+     * while not connected, waiting, moving, or in an exact mounting.
+     */
+    public val accelLivePose: Flow<AccelSixFace.PoseReading?> =
+        combine(telemetry, imuOrientationCode, imuOrientationMode, imuOrientationQuat, isConnected) {
+                t, code, mode, quat, connected ->
+            if (connected) AccelSixFace.livePose(t, code, mode, quat) else null
+        }.distinctUntilChanged()
+
     private val _rocketStorage = MutableStateFlow<RocketStorageStats?>(null)
     public val rocketStorage: StateFlow<RocketStorageStats?> = _rocketStorage.asStateFlow()
 

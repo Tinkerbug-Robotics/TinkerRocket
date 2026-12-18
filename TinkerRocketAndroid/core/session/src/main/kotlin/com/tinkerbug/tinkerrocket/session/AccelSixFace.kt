@@ -122,9 +122,12 @@ public object AccelSixFace {
     }
 
     /**
-     * The three 45° poses: board axes [a] and [b] both up, halfway between
-     * them, and the third ([level]) level.  Each puts gravity across a pair
-     * of axes, which is what shows their cross-talk.
+     * The three 45° poses: board axes [a] and [b] both about 45° from
+     * vertical, either way up (any of the pair's four diagonals: +Y -Z
+     * counts as the Y–Z pose), and the third ([level]) level.  Each puts
+     * gravity across a pair of axes, which is what shows their cross-talk.
+     * The signs do not matter to the fit (2000 simulated boards: the same
+     * 0.075 mg p95 on any diagonals as on the + ones).
      */
     public enum class Pose(public val a: Int, public val b: Int) {
         XY(0, 1), XZ(0, 2), YZ(1, 2);
@@ -132,12 +135,8 @@ public object AccelSixFace {
         /** The axis that stays level. */
         public val level: Int get() = 3 - a - b
 
-        /** "+X +Y 45°". */
-        public val label: String get() = "+${AXES[a]} +${AXES[b]} 45°"
-
-        /** The halfway direction, board frame, unit length: what a still board on the pose reads. */
-        public val target: List<Double>
-            get() = List(3) { if (it == a || it == b) sqrt(0.5) else 0.0 }
+        /** "X–Y 45°". */
+        public val label: String get() = "${AXES[a]}–${AXES[b]} 45°"
     }
 
     /** Degrees: each of a pose's two axes at least this far above level. */
@@ -147,10 +146,17 @@ public object AccelSixFace {
     public const val POSE_LEVEL_MAX_DEG: Double = 10.0
 
     /**
-     * Degrees: a reading within this of a pose's halfway direction, and not
+     * Degrees: a reading within this of one of a pose's diagonals, and not
      * on or near a face, is that pose, short of its target.
      */
     public const val POSE_NEAR_DEG: Double = 40.0
+
+    /**
+     * Degrees: the live reading calls a pose on target only this far inside
+     * both limits, so a 3 s window that averages a fraction of a degree off
+     * what the live line showed still lands on target.
+     */
+    public const val POSE_LIVE_MARGIN_DEG: Double = 1.0
 
     /**
      * Degrees: a reading within this of a face's axis is that face, askew,
@@ -162,19 +168,66 @@ public object AccelSixFace {
     /**
      * A still reading against the nearest [pose]: each board axis's angle
      * above level ([upDeg], negative below), how far the reading is from the
-     * pose's halfway direction ([offDeg]), and whether it is on target —
-     * both of the pose's axes at least [POSE_MIN_UP_DEG] up, the third
-     * within [POSE_LEVEL_MAX_DEG] of level.  The window rule keeps the nine
-     * windows well conditioned: no pose leaning far enough out of its plane
-     * to make the cross-axis terms hard to tell from the offset.
+     * nearest of the pose's four diagonals ([offDeg]), and whether it is on
+     * target — both of the pose's axes at least [POSE_MIN_UP_DEG] from
+     * level, either way up, the third within [POSE_LEVEL_MAX_DEG] of level.
+     * The window rule keeps the nine windows well conditioned: no pose
+     * leaning far enough out of its plane to make the cross-axis terms hard
+     * to tell from the offset.
      */
     public data class PoseReading(val pose: Pose, val upDeg: List<Double>, val offDeg: Double) {
-        val onTarget: Boolean
-            get() = upDeg[pose.a] >= POSE_MIN_UP_DEG && upDeg[pose.b] >= POSE_MIN_UP_DEG &&
-                abs(upDeg[pose.level]) <= POSE_LEVEL_MAX_DEG
+        /** How far each of the pose's two axes is from level, whichever end is up. */
+        val upA: Double get() = abs(upDeg[pose.a])
+        val upB: Double get() = abs(upDeg[pose.b])
+
+        /** How far the third axis is from level. */
+        val levelDeg: Double get() = abs(upDeg[pose.level])
+
+        /**
+         * On target with [margin] degrees to spare on both limits: 0 for a
+         * measured window, [POSE_LIVE_MARGIN_DEG] for the live line.
+         */
+        public fun isOnTarget(margin: Double = 0.0): Boolean {
+            val floor = POSE_MIN_UP_DEG + margin
+            return upA >= floor && upB >= floor && levelDeg <= POSE_LEVEL_MAX_DEG - margin
+        }
+
+        val onTarget: Boolean get() = isOnTarget()
+
+        /** "+Y" or "-Z": the pose's axis [axis] with the end that is up. */
+        public fun signedAxis(axis: Int): String = (if (upDeg[axis] < 0) "-" else "+") + AXES[axis]
+
+        /** "+Y -Z": which of the pose's four diagonals it is on. */
+        val signedName: String get() = "${signedAxis(pose.a)} ${signedAxis(pose.b)}"
+
+        /**
+         * The live gauge's three bars: each of the pose's two axes against
+         * the 25° floor, the third against 10° of level, each green when its
+         * own limit is met with [margin] to spare.  All three green is
+         * exactly [isOnTarget] with that margin: the live line's "on target",
+         * the measurement's test with the margin added.
+         */
+        public fun gaugeRows(margin: Double = POSE_LIVE_MARGIN_DEG): List<PoseGaugeRow> {
+            val floor = POSE_MIN_UP_DEG + margin
+            return listOf(
+                PoseGaugeRow(signedAxis(pose.a), upA, isLevel = false, ok = upA >= floor),
+                PoseGaugeRow(signedAxis(pose.b), upB, isLevel = false, ok = upB >= floor),
+                PoseGaugeRow(
+                    AXES[pose.level].toString(), upDeg[pose.level], isLevel = true,
+                    ok = levelDeg <= POSE_LEVEL_MAX_DEG - margin,
+                ),
+            )
+        }
     }
 
-    /** The pose a still reading is nearest, and where it is against it. */
+    /**
+     * One bar of the live pose gauge ([PoseReading.gaugeRows]): [axis] "+Y",
+     * or the level axis's "X"; [deg] how far up (0-90) for a pose axis, the
+     * signed angle above level for the level axis; [ok] its own limit met.
+     */
+    public data class PoseGaugeRow(val axis: String, val deg: Double, val isLevel: Boolean, val ok: Boolean)
+
+    /** The pose a still reading is nearest, whichever way up, and where it is against it. */
     public fun readPose(mean: List<Double>): PoseReading {
         require(mean.size == 3) { "a reading has three axes, got ${mean.size}" }
         val norm = sqrt(mean.sumOf { it * it })
@@ -183,7 +236,8 @@ public object AccelSixFace {
         var best = Pose.XY
         var bestCos = -2.0
         for (p in Pose.entries) {
-            val c = (0..2).sumOf { unit[it] * p.target[it] }
+            // The nearest of the pair's four diagonals, (±1, ±1)/√2.
+            val c = (abs(unit[p.a]) + abs(unit[p.b])) * sqrt(0.5)
             if (c > bestCos) {
                 bestCos = c
                 best = p
@@ -264,6 +318,22 @@ public object AccelSixFace {
         public data class On(override val face: Face, val tiltDeg: Double) : LiveFace
 
         /**
+         * As the faces see it, before the poses open: a pose is its nearest
+         * face, askew.
+         */
+        public val facesOnly: LiveFace
+            get() {
+                val r = when (this) {
+                    is OnPose -> this.reading
+                    is NearPose -> this.reading
+                    else -> return this
+                }
+                var axis = 0
+                for (i in 1..2) if (abs(r.upDeg[i]) > abs(r.upDeg[axis])) axis = i
+                return Askew(Face.of(axis, if (r.upDeg[axis] > 0) 1 else -1), 90.0 - abs(r.upDeg[axis]))
+            }
+
+        /**
          * On [face], under an auto-exact mounting, where the tilt cannot be
          * read back: the flight computer applies the exact rotation, and the
          * code beside it only names the board axis nearest "up", so the
@@ -303,21 +373,41 @@ public object AccelSixFace {
         }
         val r = identify(board)
         if (mounting.exact) return LiveFace.OnNoTilt(r.face)
-        return classify(board, r)
+        return classify(board, r, margin = POSE_LIVE_MARGIN_DEG)
+    }
+
+    /**
+     * The live reading against its nearest pose, for the pose gauge: as
+     * [liveFace] reads it, null while it waits or moves, and under an exact
+     * mounting, which tells no angles.  The same [readPose] the measurement
+     * uses, so the gauge's bars are all green exactly when the live line is
+     * on a pose's target.
+     */
+    public fun livePose(rocket: List<Double>?, mounting: LiveMounting?): PoseReading? {
+        if (rocket == null || mounting == null || mounting.exact) return null
+        val rotation = mounting.rotation
+        if (rotation == null && !BoardOrientation.isValid(mounting.code)) return null
+        val board = rotation?.let { BoardOrientation.toBoard(it, rocket) } ?: BoardOrientation.toBoard(mounting.code, rocket)
+        val norm = sqrt(board.sumOf { it * it })
+        if (abs(norm - G0) > LIVE_G_TOL_MPS2) return null
+        return readPose(board)
     }
 
     /**
      * A still board-frame reading, live or measured, as a face or a pose: a
      * face within [TILT_MAX_DEG] ([LiveFace.On]); a pose on its target
-     * ([LiveFace.OnPose]); a face askew within [FACE_NEAR_DEG]; a pose short
-     * of its target within [POSE_NEAR_DEG] of halfway ([LiveFace.NearPose]);
-     * otherwise the face, askew ([LiveFace.Askew]).
+     * ([LiveFace.OnPose], with [margin] to spare); a face askew within
+     * [FACE_NEAR_DEG]; a pose short of its target within [POSE_NEAR_DEG] of
+     * a diagonal ([LiveFace.NearPose]); otherwise the face, askew
+     * ([LiveFace.Askew]).  With [poses] false (before the six faces are
+     * saved) no reading is a pose: a face askew instead.
      */
-    private fun classify(board: List<Double>, r: Reading): LiveFace {
+    private fun classify(board: List<Double>, r: Reading, poses: Boolean = true, margin: Double = 0.0): LiveFace {
         if (r.tiltDeg <= TILT_MAX_DEG) return LiveFace.On(r.face, r.tiltDeg)
+        if (!poses) return LiveFace.Askew(r.face, r.tiltDeg)
         val p = readPose(board)
         return when {
-            p.onTarget -> LiveFace.OnPose(p)
+            p.isOnTarget(margin) -> LiveFace.OnPose(p)
             r.tiltDeg <= FACE_NEAR_DEG -> LiveFace.Askew(r.face, r.tiltDeg)
             p.offDeg <= POSE_NEAR_DEG -> LiveFace.NearPose(p)
             else -> LiveFace.Askew(r.face, r.tiltDeg)
@@ -374,6 +464,22 @@ public object AccelSixFace {
         )
     }
 
+    /** One telemetry frame against its nearest 45° pose, for the pose gauge ([livePose]). */
+    public fun livePose(
+        t: TelemetryData,
+        reportedCode: Int? = null,
+        reportedMode: IMUOrientationMode = IMUOrientationMode.UNKNOWN,
+        reportedQuat: List<Double>? = null,
+    ): PoseReading? {
+        val x = t.lowGX ?: return null
+        val y = t.lowGY ?: return null
+        val z = t.lowGZ ?: return null
+        return livePose(
+            listOf(x.toDouble(), y.toDouble(), z.toDouble()),
+            liveMounting(t.imuOrientPacked, reportedCode, reportedMode, reportedQuat),
+        )
+    }
+
     /** What a finished face window comes to. */
     public sealed interface Verdict {
         /** Kept.  [replaced]: this face was captured before, and this one replaces it. */
@@ -398,13 +504,19 @@ public object AccelSixFace {
      * the face it reads is kept if its axis is within [TILT_MAX_DEG] of
      * vertical, and a 45° pose when it is on the pose's target — as the live
      * line tells them apart.  [captured] and [capturedPoses] are what the
-     * checklist holds already.
+     * checklist holds already; [poses] false before the six faces are saved,
+     * when no window is a pose.
      */
-    public fun judge(window: AccelCalStatus, captured: Set<Face>, capturedPoses: Set<Pose> = emptySet()): Verdict {
+    public fun judge(
+        window: AccelCalStatus,
+        captured: Set<Face>,
+        capturedPoses: Set<Pose> = emptySet(),
+        poses: Boolean = true,
+    ): Verdict {
         if (window.faceState == AccelFaceState.FAILED) return Verdict.Moved
         val mean = window.faceMean.map { it.toDouble() }
         val r = identify(mean)
-        return when (val c = classify(mean, r)) {
+        return when (val c = classify(mean, r, poses)) {
             is LiveFace.On -> Verdict.Accepted(c.face, c.tiltDeg, replaced = c.face in captured)
             is LiveFace.OnPose -> Verdict.PoseAccepted(c.reading, replaced = c.pose in capturedPoses)
             is LiveFace.NearPose -> Verdict.PoseOff(c.reading)
