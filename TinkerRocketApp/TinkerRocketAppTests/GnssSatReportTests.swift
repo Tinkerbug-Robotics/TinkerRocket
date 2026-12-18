@@ -77,6 +77,25 @@ final class GnssSatReportTests: XCTestCase {
                                                          elevationDeg: nil, azimuthDeg: nil, flags: 0) })
     }
 
+    /// The row shows the angle the latest record that placed the satellite
+    /// gave: an unplaced record (no ephemeris yet) keeps the last one.
+    func testTheRowKeepsTheLatestElevation() {
+        func sat(_ cno: Int, _ elev: Int?) -> GnssSatReport {
+            GnssSatReport(timeUs: 0, itowMs: 0, numSvs: 1,
+                          sats: [GnssSatReport.Sat(gnssId: 0, svId: 12, cnoDbHz: cno, elevationDeg: elev,
+                                                   azimuthDeg: nil, flags: 0)])
+        }
+        var h = GnssSignalHistory()
+        h.add(sat(40, nil), at: 100)
+        XCTAssertNil(h.rows.first?.elevationDeg)
+        h.add(sat(41, 34), at: 101)
+        XCTAssertEqual(h.rows.first?.elevationDeg, 34)
+        h.add(sat(42, nil), at: 102)
+        XCTAssertEqual(h.rows.first?.elevationDeg, 34)
+        h.add(sat(42, 35), at: 103)
+        XCTAssertEqual(h.rows.first?.elevationDeg, 35)
+    }
+
     func testStrongestFirstThenByConstellation() {
         var h = GnssSignalHistory()
         h.add(report([(6, 5, 40), (0, 12, 44), (2, 7, 40), (0, 3, 40), (3, 23, 31)]), at: 100)
@@ -233,7 +252,14 @@ final class GnssSatReportTests: XCTestCase {
         XCTAssertEqual(GnssSignalBars.traceX(t: 70, now: 100), 0.5, accuracy: 1e-9)
         XCTAssertEqual(GnssSignalBars.traceX(t: 10, now: 100), 0)
         let row = GnssSignalHistory.Row(id: "2:7", label: "E07", constellation: .galileo, cno: 38,
-                                        usedInFix: true, trace: [])
+                                        usedInFix: true, elevationDeg: nil, trace: [])
         XCTAssertEqual(GnssSignalBars.spoken(row), "Galileo 07, 38 dB-Hz")
+        let placed = GnssSignalHistory.Row(id: "2:7", label: "E07", constellation: .galileo, cno: 38,
+                                           usedInFix: true, elevationDeg: 67, trace: [])
+        XCTAssertEqual(GnssSignalBars.spoken(placed), "Galileo 07, 38 dB-Hz, 67 degrees above the horizon")
+        // beside the label: the angle, below the horizon too; a dash before it is known
+        XCTAssertEqual(GnssSignalBars.elevationText(67), "67°")
+        XCTAssertEqual(GnssSignalBars.elevationText(-3), "-3°")
+        XCTAssertEqual(GnssSignalBars.elevationText(nil), "–")
     }
 }

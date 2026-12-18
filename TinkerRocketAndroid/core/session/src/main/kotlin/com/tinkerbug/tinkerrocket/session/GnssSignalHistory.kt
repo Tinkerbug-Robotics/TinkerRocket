@@ -36,6 +36,12 @@ public data class GnssSignalHistory(
         /** Its C/N0 in the latest record, dB-Hz; 0 when it is no longer in it. */
         val cno: Int,
         val usedInFix: Boolean,
+        /**
+         * Its angle above the horizon, degrees, as the latest record that
+         * placed it gave it; null until one has (a raw receiver's satellite
+         * before its ephemeris or a receiver position).
+         */
+        val elevationDeg: Int?,
         /** Oldest first, inside the window. */
         val trace: List<Sample>,
     )
@@ -45,6 +51,7 @@ public data class GnssSignalHistory(
         val constellation: GnssConstellation?,
         val cno: Int,
         val usedInFix: Boolean,
+        val elevationDeg: Int?,
         val samples: List<Sample>,
     )
 
@@ -66,6 +73,7 @@ public data class GnssSignalHistory(
                 constellation = s.constellation,
                 cno = s.cnoDbHz,
                 usedInFix = s.usedInFix,
+                elevationDeg = s.elevationDeg ?: tr?.elevationDeg,   // an unplaced record keeps the last place
                 samples = (tr?.samples ?: emptyList()) + Sample(at, s.cnoDbHz),
             )
         }
@@ -91,7 +99,9 @@ public data class GnssSignalHistory(
     /** In the held order (see the class's doc). */
     val rows: List<Row>
         get() = order.mapNotNull { key ->
-            tracks[key]?.let { tr -> Row(key, tr.label, tr.constellation, tr.cno, tr.usedInFix, tr.samples) }
+            tracks[key]?.let { tr ->
+                Row(key, tr.label, tr.constellation, tr.cno, tr.usedInFix, tr.elevationDeg, tr.samples)
+            }
         }
 
     /** The constellations on the page, in its fixed order: the legend. */

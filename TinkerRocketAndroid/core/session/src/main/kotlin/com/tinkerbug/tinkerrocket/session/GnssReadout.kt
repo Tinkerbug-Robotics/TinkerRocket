@@ -78,6 +78,7 @@ public object GnssReadout {
 
     public const val SATELLITES_FOOTER: String =
         "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. " +
+            "Beside its name, its angle above the horizon. " +
             "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
 
     /** Under the L5 band's bars, when the page shows the two. */

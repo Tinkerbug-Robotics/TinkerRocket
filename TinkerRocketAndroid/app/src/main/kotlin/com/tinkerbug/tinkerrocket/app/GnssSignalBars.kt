@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
@@ -78,6 +79,14 @@ fun GnssSignalBars(history: GnssSignalHistory, now: Double, modifier: Modifier =
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace,
                 )
+                Text(
+                    GnssBars.elevationText(row.elevationDeg),
+                    Modifier.width(34.dp).padding(end = 6.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    textAlign = TextAlign.End,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Canvas(Modifier.weight(1f).height(24.dp)) {
                     val w = size.width
                     val h = size.height
@@ -139,9 +148,14 @@ object GnssBars {
     /** A sample's height in the track, 0 at TRACE_FLOOR (and below), 1 at FULL_SCALE. */
     fun traceY(cno: Int): Double = ((cno - TRACE_FLOOR) / (FULL_SCALE - TRACE_FLOOR)).coerceIn(0.0, 1.0)
 
+    /** Its angle above the horizon: "67°", "-3°" below it, "–" not yet known. */
+    fun elevationText(deg: Int?): String = if (deg == null) "–" else "$deg°"
+
     fun spoken(row: GnssSignalHistory.Row): String {
         val who = "${row.constellation?.label ?: "Satellite"} ${row.label.drop(1)}"
-        return if (row.cno > 0) "$who, ${row.cno} dB-Hz" else "$who, no signal now"
+        val strength = if (row.cno > 0) "$who, ${row.cno} dB-Hz" else "$who, no signal now"
+        val deg = row.elevationDeg ?: return strength
+        return "$strength, $deg degrees above the horizon"
     }
 
     /** The constellation's colour, light or dark with the screen. */
