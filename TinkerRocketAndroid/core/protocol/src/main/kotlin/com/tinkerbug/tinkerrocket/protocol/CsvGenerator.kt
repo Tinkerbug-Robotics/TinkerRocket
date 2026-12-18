@@ -168,10 +168,12 @@ public class CsvGenerator {
             }
         }
 
-        // 5. Compute ground pressure from pre-launch baro readings.
-        //    NOTE: like iOS this runs on the FILE-ORDER (unsorted) lists —
-        //    "suffix(100)" is a file-order window, pinned as-is.
-        val groundPressure = computeGroundPressure(baroData, nonSensorData)
+        // 5. The pad pressure, from the baro readings before the ignition
+        //    (BaroApogee.groundPressure, as iOS).
+        val groundPressure = BaroApogee.groundPressure(
+            baroData.map { it.timeUs to it.data.pressure },
+            nonSensorData.firstOrNull { it.data.launchFlag }?.timeUs,
+        )
 
         // 6. Determine time range from IMU timestamps (one row per IMU update)
         if (imuData.isEmpty()) throw CsvNoDataException()
@@ -216,8 +218,8 @@ public class CsvGenerator {
         val totalRows = imuData.size
         var rowsWritten = 0
 
-        // Track flight summary stats
-        var maxPressureAlt: Double? = null
+        // Track flight summary stats (the max altitude comes after the rows,
+        // from BaroApogee.maxAltitude)
         var maxSpeed: Double? = null
         var launchTimeUs: Long? = null
         var burnoutTimeUs: Long? = null  // first NSF_BURNOUT flag latch (#196)
@@ -275,14 +277,6 @@ public class CsvGenerator {
                     nonSensor = nonSensor,
                 ),
             )
-
-            // Track max pressure altitude
-            if (baro != null && groundPressure != null) {
-                val alt = pressureToAltitude(baro.pressure, groundPressure)
-                if (maxPressureAlt == null || alt > maxPressureAlt!!) {
-                    maxPressureAlt = alt
-                }
-            }
 
             // Track max 3D speed from EKF velocity for the max_speed_mps
             // metric. Only update before apogee — IMU integration drifts
@@ -355,10 +349,25 @@ public class CsvGenerator {
         // Decode the flight settings snapshot (#165), if present.  Exactly
         // like iOS: only the FIRST 0xE1 frame is attempted — if it fails to
         // decode there is no fallback scan to later copies.
-        val flightSettings: FlightSettings? = frames
+        val rawFlightSettings: FlightSettingsData? = frames
             .firstOrNull { it.type == MsgType.FLIGHT_SETTINGS }
             ?.let { FlightSettingsData.decode(it.payload) }
-            ?.let { FlightSettings.from(it) }
+        val flightSettings: FlightSettings? = rawFlightSettings?.let { FlightSettings.from(it) }
+
+        // The max altitude, by the flight report's rules: each recovery
+        // charge's pressure pulse cut out and a 0.1 s running median over the
+        // rest (BaroApogee, as iOS). The plain maximum took the pulse: Monarch
+        // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        val maxPressureAlt: Double? = groundPressure?.let { p0 ->
+            BaroApogee.maxAltitude(
+                baroData.map { it.timeUs to it.data.pressure },
+                p0,
+                BaroApogee.charges(
+                    nonSensorData.map { it.timeUs to it.data },
+                    BaroApogee.ascentChannels(rawFlightSettings),
+                ),
+            )
+        }
 
         // #1658: the out computer's own record of which computer wrote the
         // log, when its firmware wrote one. Repeated ~1 Hz; like iOS, the LAST
@@ -418,38 +427,6 @@ public class CsvGenerator {
     }
 
     // MARK: - Helper Functions
-
-    /**
-     * Compute ground pressure by averaging the last up-to-100 baro readings
-     * strictly before launch (readings closest to launch avoid warmup
-     * transients).  Falls back to the last 100 readings if no launch was
-     * detected, and to the last 10 overall if the pre-launch window is empty.
-     */
-    private fun computeGroundPressure(
-        baroData: List<Timed<Bmp585DataSi>>,
-        nonSensorData: List<Timed<NonSensorDataSi>>,
-    ): Double? {
-        if (baroData.isEmpty()) return null
-
-        val launchTime = nonSensorData.firstOrNull { it.data.launchFlag }?.timeUs
-
-        val preLaunchPressures: List<Double> = if (launchTime != null) {
-            baroData.filter { it.timeUs < launchTime }
-                .map { it.data.pressure }
-                .takeLast(100)
-        } else {
-            baroData.takeLast(100).map { it.data.pressure }
-        }
-
-        val pressures = if (preLaunchPressures.isEmpty()) {
-            baroData.takeLast(10).map { it.data.pressure }
-        } else {
-            preLaunchPressures
-        }
-
-        if (pressures.isEmpty()) return null
-        return pressures.sum() / pressures.size
-    }
 
     /** Convert pressure to altitude AGL using the barometric formula. */
     private fun pressureToAltitude(pressure: Double, groundPressure: Double): Double =
