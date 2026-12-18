@@ -64,16 +64,17 @@ FACE_STATES = {0: "idle", 1: "measuring", 2: "done", 3: "FAILED"}
 G0 = 9.80665
 OFFSET_MAX = 1.0                    # m/s^2: the flight computer refuses larger (ACC_CAL_OFFSET_MAX_MPS2)
 TILT_MAX_DEG = 10.0                 # a face whose axis is further off vertical is measured again
-# The three 45-degree poses: (a, b) both up, halfway; the third level.
+# The three 45-degree poses: axes a and b both about 45 deg from vertical, either way up (any of the pair's four
+# diagonals: +Y -Z counts as the Y-Z pose), the third level. The signs do not matter to the fit.
 POSES = ((0, 1), (0, 2), (1, 2))
-POSE_MIN_UP_DEG = 25.0              # each of a pose's two axes at least this far above level
+POSE_MIN_UP_DEG = 25.0              # each of a pose's two axes at least this far from level, either way up
 POSE_LEVEL_MAX_DEG = 10.0           # its third axis within this of level
-POSE_NEAR_DEG = 40.0                # within this of halfway (and not near a face): that pose, short of its target
+POSE_NEAR_DEG = 40.0                # within this of a diagonal (and not near a face): that pose, short of its target
 FACE_NEAR_DEG = 25.0                # within this of a face's axis: that face, askew (no pose on target is this near)
 POSE_PLACEMENT = {
-    (0, 1): "lay it on its right side, left side up, then raise the forward end about 45 deg",
-    (0, 2): "lay it flat, component side up, then raise the forward end about 45 deg",
-    (1, 2): "lay it flat, component side up, then raise the left side about 45 deg",
+    (0, 1): "stand it on its left or right side, then raise either end about 45 deg",
+    (0, 2): "lay it flat, either side up, then raise either end about 45 deg",
+    (1, 2): "lay it flat, either side up, then raise either side about 45 deg",
 }
 # The high-g's alignment: what the flight computer refuses (HG_CAL_SCALE_MIN..MAX, HG_CAL_CROSS_MAX,
 # HG_CAL_BIAS_MAX_MPS2), and what this fit refuses on top: a face it fits worse than HG_RESIDUAL_MAX.
@@ -208,20 +209,30 @@ def which_face(mean):
 
 
 def pose_name(pose):
-    return f"+{AXES[pose[0]]} +{AXES[pose[1]]} 45deg"
+    return f"{AXES[pose[0]]}-{AXES[pose[1]]} 45deg"
+
+
+def pose_angles(pose, up):
+    """"+Y 49 deg up, -Z 41 deg up, X 3 deg off level": each of the pose's axes named by the end that is up."""
+    def signed(ax):
+        return f"{'-' if up[ax] < 0 else '+'}{AXES[ax]}"
+    c = 3 - pose[0] - pose[1]
+    return (f"{signed(pose[0])} {abs(up[pose[0]]):.0f} deg up, {signed(pose[1])} {abs(up[pose[1]]):.0f} deg up, "
+            f"{AXES[c]} {abs(up[c]):.0f} deg off level")
 
 
 def which_pose(mean):
-    """The pose a still reading is nearest: (pose, each axis's angle above level in deg, deg from the pose's
-    halfway direction, on target -- both its axes at least POSE_MIN_UP_DEG up, the third within POSE_LEVEL_MAX_DEG of
-    level)."""
+    """The pose a still reading is nearest, either way up: (pose, each axis's angle above level in deg, deg from the
+    nearest of the pose's four diagonals, on target -- both its axes at least POSE_MIN_UP_DEG from level, the third
+    within POSE_LEVEL_MAX_DEG of level)."""
     n = math.sqrt(sum(m * m for m in mean))
     u = [m / n for m in mean] if n > 0 else [0.0, 0.0, 0.0]
     up = [math.degrees(math.asin(max(-1.0, min(1.0, x)))) for x in u]
-    best = max(POSES, key=lambda p: u[p[0]] + u[p[1]])
-    off = math.degrees(math.acos(max(-1.0, min(1.0, (u[best[0]] + u[best[1]]) * math.sqrt(0.5)))))
+    best = max(POSES, key=lambda p: abs(u[p[0]]) + abs(u[p[1]]))
+    off = math.degrees(math.acos(max(-1.0, min(1.0, (abs(u[best[0]]) + abs(u[best[1]])) * math.sqrt(0.5)))))
     c = 3 - best[0] - best[1]
-    on = up[best[0]] >= POSE_MIN_UP_DEG and up[best[1]] >= POSE_MIN_UP_DEG and abs(up[c]) <= POSE_LEVEL_MAX_DEG
+    on = (abs(up[best[0]]) >= POSE_MIN_UP_DEG and abs(up[best[1]]) >= POSE_MIN_UP_DEG
+          and abs(up[c]) <= POSE_LEVEL_MAX_DEG)
     return best, up, off, on
 
 
@@ -602,9 +613,9 @@ async def run(args):
                 print(line + f"  -- {face_name(ax, sgn)} (tilt {tilt:.1f} deg)")
             faces[(ax, sgn)] = f
 
-        print(f"\nThen three 45-degree poses (optional; s to skip): the board halfway between two axes, both of "
-              f"them at least {POSE_MIN_UP_DEG:.0f} deg up and the third within {POSE_LEVEL_MAX_DEG:.0f} deg of "
-              f"level.\n")
+        print(f"\nThen three 45-degree poses (optional; s to skip): the board halfway between two faces, either way "
+              f"up, both of its axes at least {POSE_MIN_UP_DEG:.0f} deg from level and the third within "
+              f"{POSE_LEVEL_MAX_DEG:.0f} deg of level.\n")
         poses = {}
         while len(poses) < len(POSES):
             need = [p for p in POSES if p not in poses]
@@ -622,15 +633,11 @@ async def run(args):
                 continue
             kind, which, up = classify(mean)
             if kind == "pose":
-                c = 3 - which[0] - which[1]
-                print(line + f"  -- {pose_name(which)}: +{AXES[which[0]]} {up[which[0]]:.0f} deg up, "
-                      f"+{AXES[which[1]]} {up[which[1]]:.0f} deg up, +{AXES[c]} {abs(up[c]):.0f} deg off level"
+                print(line + f"  -- {pose_name(which)}: {pose_angles(which, up)}"
                       + ("; kept the new one" if which in poses else ""))
                 poses[which] = f
             elif kind == "near":
-                c = 3 - which[0] - which[1]
-                print(line + f"  -- short of {pose_name(which)}: +{AXES[which[0]]} {up[which[0]]:.0f} deg up, "
-                      f"+{AXES[which[1]]} {up[which[1]]:.0f} deg up, +{AXES[c]} {abs(up[c]):.0f} deg off level; again")
+                print(line + f"  -- short of {pose_name(which)}: {pose_angles(which, up)}; again")
             else:
                 print(line + f"  -- that is a face ({face_name(*which)}), not a pose; again")
 

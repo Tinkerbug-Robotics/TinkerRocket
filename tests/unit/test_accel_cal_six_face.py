@@ -294,7 +294,25 @@ def test_a_pose_is_on_target_with_both_axes_twenty_five_up_and_the_third_ten_of_
     assert acs.classify([G * x for x in posed((1, 2))])[:2] == ("pose", (1, 2))
     assert acs.classify([G * x for x in posed((0, 1), 45, 15)])[:2] == ("near", (0, 1))
     assert acs.classify([G / math.sqrt(3)] * 3)[0] == "near"
-    assert acs.classify([G * math.sqrt(0.5), -G * math.sqrt(0.5), 0.0])[0] == "askew"
+    # any of a pair's four diagonals is that pose
+    assert acs.classify([G * math.sqrt(0.5), -G * math.sqrt(0.5), 0.0])[:2] == ("pose", (0, 1))
+
+
+def test_any_diagonal_is_the_pose_and_the_users_plus_y_minus_z_is_kept():
+    for pose in acs.POSES:
+        for sa, sb in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            u = posed(pose, 40, 4)
+            u[pose[0]] *= sa
+            u[pose[1]] *= sb
+            p, up, off, on = acs.which_pose([G * x for x in u])
+            assert p == pose and on
+            assert abs(off - math.degrees(math.acos(math.cos(math.radians(5)) * math.cos(math.radians(4))))) < 1e-6
+    # the user's first try (2026-12-18): the + diagonals alone called it +Y UP, 41 deg off vertical
+    mean = [-0.472, 7.406, -6.404]
+    kind, which, up = acs.classify(mean)
+    assert (kind, which) == ("pose", (1, 2))
+    assert acs.pose_angles(which, up) == "+Y 49 deg up, -Z 41 deg up, X 3 deg off level"
+    assert acs.pose_name(which) == "Y-Z 45deg"
 
 
 def test_the_cross_talk_biases_the_six_faces_and_the_three_poses_take_it_out():

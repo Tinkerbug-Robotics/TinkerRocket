@@ -26,11 +26,11 @@ final class AccelPoseScreenTests: XCTestCase {
         [-0.0070, 0.0080, 1.0004],
     ]
 
-    private func posed(_ pose: Pose, inPlaneDeg: Double = 45, levelDeg: Double = 0) -> [Double] {
+    private func posed(_ pose: Pose, inPlaneDeg: Double = 45, levelDeg: Double = 0, signB: Double = 1) -> [Double] {
         let t = inPlaneDeg * .pi / 180, l = levelDeg * .pi / 180
         var u = [0.0, 0.0, 0.0]
         u[pose.a] = cos(t) * cos(l)
-        u[pose.b] = sin(t) * cos(l)
+        u[pose.b] = signB * sin(t) * cos(l)
         u[pose.level] = sin(l)
         return u
     }
@@ -60,7 +60,7 @@ final class AccelPoseScreenTests: XCTestCase {
 
     @MainActor
     private func render(_ name: String, poses: [(Pose, Double, Double)], live: [Double], imo: Int?,
-                        quat: [Double]? = nil) async throws {
+                        quat: [Double]? = nil, faceCount: Int = 6) async throws {
         guard let dir = ProcessInfo.processInfo.environment["TR_SCREENSHOT_DIR"] else {
             throw XCTSkip("set TR_SCREENSHOT_DIR to render the screen")
         }
@@ -75,7 +75,7 @@ final class AccelPoseScreenTests: XCTestCase {
                 stored = sent
             }
         }
-        for m in faces { window(m) }
+        for m in faces.prefix(faceCount) { window(m) }
         for (p, inPlane, level) in poses { window(board(posed(p, inPlaneDeg: inPlane, levelDeg: level))) }
         let shown = AccelCalStatus.stored(stored ?? [0.0412, -0.0273, 0.0156])
         let device = BLEDevice(peripheral: nil, name: "RC V9")
@@ -137,6 +137,20 @@ final class AccelPoseScreenTests: XCTestCase {
     func testRenderAPoseOnTarget() async throws {
         try await render("ios_pose_on", poses: [(.xy, 44, 2)],
                          live: posed(.xz, inPlaneDeg: 49, levelDeg: 3).map { $0 * g }, imo: manual)
+    }
+
+    /// The user's first try (2026-12-18): +Y 49° up, -Z 41° up, X 3° off
+    /// level, on the Y–Z pose's target.
+    @MainActor
+    func testRenderTheUsersMinusZPose() async throws {
+        try await render("ios_pose_user", poses: [(.xy, 44, 2)], live: [-0.472, 7.406, -6.404], imo: manual)
+    }
+
+    /// Four faces in: no poses yet, and a board tipped between two faces
+    /// reads as a face askew.
+    @MainActor
+    func testRenderBeforeTheSixFacesNoPoses() async throws {
+        try await render("ios_pose_faces", poses: [], live: [-0.472, 7.406, -6.404], imo: manual, faceCount: 4)
     }
 
     @MainActor
