@@ -55,12 +55,16 @@ TEST(RocketComputerTypes, KnownSizes) {
     // v5 appends what the receiver tracks, fix or no fix (two bytes: its
     // satellites with a signal, and the strongest signal); v4 (24 B) stays
     // a length decoders and the out computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    26u);
+    // v6 appends the barometer's restarts (two counts and the chip ID the
+    // last one read back); v5 (26 B) stays a length decoders and the out
+    // computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    31u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
     EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
     EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
     EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
     EXPECT_EQ(FC_STATUS_V5_SIZE,       26u);
+    EXPECT_EQ(FC_STATUS_V6_SIZE,       31u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
@@ -71,6 +75,9 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, gnss_imu_why), 23u);
     EXPECT_EQ(offsetof(FcStatusData, gnss_tracked), 24u);
     EXPECT_EQ(offsetof(FcStatusData, gnss_cn0_max), 25u);
+    EXPECT_EQ(offsetof(FcStatusData, baro_restarts), 26u);
+    EXPECT_EQ(offsetof(FcStatusData, baro_restarts_ok), 28u);
+    EXPECT_EQ(offsetof(FcStatusData, baro_chip_id), 30u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
     EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region

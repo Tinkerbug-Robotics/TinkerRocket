@@ -2212,6 +2212,18 @@ gtest_discover_tests(test_sensor_staleness_policy)
 # and not INFLIGHT, and a comms side that is INFLIGHT with no reference adopts
 # the flight side's own from the snapshot it already streams, once. Pure header
 # in TR_RocketComputerTypes, used by the OC.
+# ---------- test_baro_restart_policy ----------
+# When the sensor task restarts a BMP585 that stopped converting
+# (TR_Sensor_Collector/baro_restart_policy.h, pure): 50 ms silent, a soft reset,
+# re-initialised 5 ms later, again every 0.5 s while it stays silent; a healthy
+# one, or one whose task was only away, never.
+add_executable(test_baro_restart_policy test_baro_restart_policy.cpp)
+target_include_directories(test_baro_restart_policy PRIVATE
+    ${LIB_DIR}/TR_Sensor_Collector
+)
+target_link_libraries(test_baro_restart_policy GTest::gtest_main)
+gtest_discover_tests(test_baro_restart_policy)
+
 add_executable(test_ground_baseline_policy test_ground_baseline_policy.cpp)
 target_include_directories(test_ground_baseline_policy PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

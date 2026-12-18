@@ -18968,6 +18968,13 @@ static void loop_fc()
                     fc_status.gnss_tracked = gnssTrackSats(track);
                     fc_status.gnss_cn0_max = gnssTrackCn0(track);
                 }
+                {
+                    // v6: the barometer's restarts since boot (baro_restart_policy.h), log-only
+                    const SensorCollector::BaroRestartStats br = sensor_collector_hw.getBaroRestartStats();
+                    fc_status.baro_restarts    = (uint16_t)(br.restarts    > 0xFFFFu ? 0xFFFFu : br.restarts);
+                    fc_status.baro_restarts_ok = (uint16_t)(br.restarts_ok > 0xFFFFu ? 0xFFFFu : br.restarts_ok);
+                    fc_status.baro_chip_id     = br.chip_id;
+                }
                 uint8_t fc_status_buf[sizeof(FcStatusData)];
                 memcpy(fc_status_buf, &fc_status, sizeof(fc_status_buf));
                 (void)enqueueI2STx(FC_STATUS_MSG,

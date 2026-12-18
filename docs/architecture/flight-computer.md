@@ -866,6 +866,21 @@ off, and no navigation filter runs, since each steps on IMU samples. The IMU's d
 clears its enable flags in `begin()`, which turns the outputs off, so a retried bring-up
 turns them on again.
 
+**A barometer that goes quiet in flight is restarted.** The sensor task reads the BMP585
+only on its data-ready pulse, so a chip that stops pulsing would never be read again.
+Monarch (BARC 2026-12-13) lost its barometer this way. The apogee charge's pressure, past
+the part's 125 kPa range, and its heat reached the sensor, and 2.2 s later the pulses
+stopped for the rest of the flight. The same chip read normally on the bench five days
+later. Now 50 ms with no frame sends it a soft reset (`baro_restart_policy.h`). Settling
+takes 5 ms; a later pass then runs the boot's own init and configuration
+(`configureBmp585_()`), so the IMU is never held up. The restart repeats every 0.5 s
+while the chip stays silent. A chip that comes back on the first try is converting again
+long before the flight loop's 0.5 s staleness gate would notice. The filters take it back
+as they would any late sample: the spike gate scales with the time since the last one.
+`FC_STATUS_MSG` v6 logs the restarts, those the chip answered, and the chip ID the last one
+read back (`FcStatus.baro_*`). The barometer frames after a restart show whether it
+converts again. A part that never came up at boot is left out, as above.
+
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC
 is currently reporting. Clearing it at dispatch makes the reset fire between polls and
