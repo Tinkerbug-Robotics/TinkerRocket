@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
 
@@ -67,5 +68,33 @@ public object GnssReadout {
     }
 
     public const val SATELLITES_FOOTER: String =
-        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. The rocket sends these on the ground."
+        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. " +
+            "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
+
+    // ── The phone's ionosphere ([IonosphereSource]), under the rocket's ──────
+
+    public const val PHONE_IONOSPHERE_LABEL: String = "On this phone"
+
+    /** The phone's broadcast set: what it sends each rocket it connects to. */
+    public fun phoneIonosphereText(held: Klobuchar?): String =
+        if (held == null) "none" else "broadcast set of ${PadCalReadout.date(held.gpsDay)}"
+
+    /** The Download button shows when the phone's set is not today's. */
+    public fun ionosphereIsStale(held: Klobuchar?, todayGpsDay: Int): Boolean = (held?.gpsDay ?: 0) < todayGpsDay
+
+    public const val IONOSPHERE_DOWNLOAD_TITLE: String = "Download Ionosphere"
+    public const val IONOSPHERE_DOWNLOADING_TEXT: String = "Downloading the ionosphere…"
+    public const val IONOSPHERE_OFFLINE_TEXT: String = "No internet: connect to download today's set."
+
+    /** The last Download's result, null before one. */
+    public fun ionosphereDownloadText(outcome: IonosphereDownload?, todayGpsDay: Int): String? = when (outcome) {
+        null -> null
+        is IonosphereDownload.Got ->
+            if (outcome.gpsDay >= todayGpsDay) {
+                "Downloaded the set of ${PadCalReadout.date(outcome.gpsDay)}. A connected rocket gets it on its own."
+            } else {
+                "Today's file is not posted yet; this phone has the set of ${PadCalReadout.date(outcome.gpsDay)}."
+            }
+        IonosphereDownload.Failed -> "The download failed; the phone keeps the set it has."
+    }
 }

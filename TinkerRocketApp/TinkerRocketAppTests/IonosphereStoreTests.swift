@@ -226,6 +226,32 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
     }
 
     @MainActor
+    func testTheGnssPagesDownloadSaysHowItWent() async throws {
+        let (cache, _) = scratchCache()
+        // Neither file reads: failed, and the phone still holds none
+        let none = store(FakeNet(), cache)
+        XCTAssertNil(none.lastDownload)
+        none.download()
+        try await waitUntil { none.lastDownload != nil }
+        XCTAssertEqual(none.lastDownload, .failed)
+        XCTAssertFalse(none.isRefreshing)
+        XCTAssertNil(none.held)
+        // Only yesterday's is posted: got, and dated yesterday
+        let early = store(FakeNet([yesterdayURL: Self.gzip(header, name: "brdc2850.26n")]), cache)
+        early.download()
+        try await waitUntil { early.lastDownload != nil }
+        XCTAssertEqual(early.lastDownload, .got(gpsDay: 17081))
+        XCTAssertFalse(early.isCurrent)
+        // Today's: got, current, and the page's "today" is the URL's day
+        let later = store(FakeNet([todayURL: Self.gzip(header)]), cache)
+        later.download()
+        try await waitUntil { later.lastDownload != nil }
+        XCTAssertEqual(later.lastDownload, .got(gpsDay: 17082))
+        XCTAssertEqual(later.todayGpsDay, 17082)
+        XCTAssertTrue(later.isCurrent)
+    }
+
+    @MainActor
     func testAnOlderFileNeverReplacesANewerOne() async {
         let (cache, _) = scratchCache()
         let today = HeldIonosphere(klobuchar: Klobuchar(raw: broadcast, gpsDay: 17082)!,

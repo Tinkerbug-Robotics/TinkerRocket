@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.GnssConstellation
 import com.tinkerbug.tinkerrocket.protocol.GnssSatReport
+import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -96,6 +97,36 @@ class GnssSignalHistoryTest {
         h = h.add(report(Triple(0, 1, 40)), 100.0)
         assertTrue(h.isLive(105.0))
         assertFalse(h.isLive(105.1))
+    }
+
+    @Test
+    fun thePhonesIonosphereWords() {
+        val today = Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17082)
+        val yesterday = Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17081)
+        val d = PadCalReadout.date(17082)
+        val y = PadCalReadout.date(17081)
+        assertEquals("On this phone", GnssReadout.PHONE_IONOSPHERE_LABEL)
+        assertEquals("none", GnssReadout.phoneIonosphereText(null))
+        assertEquals("broadcast set of $d", GnssReadout.phoneIonosphereText(today))
+        // the button shows for none or an older set, never for today's
+        assertTrue(GnssReadout.ionosphereIsStale(null, 17082))
+        assertTrue(GnssReadout.ionosphereIsStale(yesterday, 17082))
+        assertFalse(GnssReadout.ionosphereIsStale(today, 17082))
+        assertEquals("Download Ionosphere", GnssReadout.IONOSPHERE_DOWNLOAD_TITLE)
+        assertEquals("No internet: connect to download today's set.", GnssReadout.IONOSPHERE_OFFLINE_TEXT)
+        assertNull(GnssReadout.ionosphereDownloadText(null, 17082))
+        assertEquals(
+            "Downloaded the set of $d. A connected rocket gets it on its own.",
+            GnssReadout.ionosphereDownloadText(IonosphereDownload.Got(17082), 17082),
+        )
+        assertEquals(
+            "Today's file is not posted yet; this phone has the set of $y.",
+            GnssReadout.ionosphereDownloadText(IonosphereDownload.Got(17081), 17082),
+        )
+        assertEquals(
+            "The download failed; the phone keeps the set it has.",
+            GnssReadout.ionosphereDownloadText(IonosphereDownload.Failed, 17082),
+        )
     }
 
     @Test

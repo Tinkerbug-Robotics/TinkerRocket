@@ -3,6 +3,7 @@
 //  TinkerRocketApp
 //
 
+import Combine
 import SwiftUI
 
 @main
@@ -33,6 +34,11 @@ struct TinkerRocketAppApp: App {
             // Today's broadcast ionosphere for pad calibrations (#1600 phase
             // 5), fetched while there is signal; nothing waits for it.
             .task { IonosphereStore.shared.refreshIfStale() }
+            // ...and again when the phone comes back online, so a start or a
+            // connection without signal does not leave yesterday's set held.
+            .onReceive(NetworkMonitor.shared.$isOnline.removeDuplicates()) { online in
+                if online { IonosphereStore.shared.refreshIfStale() }
+            }
             // Old per-rocket checklists → the Step Menu model, once; it needs
             // every rocket's id, so it runs here where both stores exist.
             .task { preflightStore.migrateToStepMenu(rocketIds: profileStore.rockets.map(\.id)) }

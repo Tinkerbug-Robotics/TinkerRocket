@@ -60,5 +60,39 @@ nonisolated enum GnssReadout {
     }
 
     static let satellitesFooter =
-        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. The rocket sends these on the ground."
+        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. "
+        + "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
+
+    // MARK: - The phone's ionosphere (IonosphereStore), under the rocket's
+
+    static let phoneIonosphereLabel = "On this phone"
+
+    /// The phone's broadcast set: what it sends each rocket it connects to.
+    static func phoneIonosphereText(_ held: Klobuchar?) -> String {
+        guard let held else { return "none" }
+        return "broadcast set of \(PadCalStatus.day(held.gpsDay))"
+    }
+
+    /// The Download button shows when the phone's set is not today's.
+    static func ionosphereIsStale(_ held: Klobuchar?, todayGpsDay: Int) -> Bool {
+        (held?.gpsDay ?? 0) < todayGpsDay
+    }
+
+    static let ionosphereDownloadTitle = "Download Ionosphere"
+    static let ionosphereDownloadingText = "Downloading the ionosphere…"
+    static let ionosphereOfflineText = "No internet: connect to download today's set."
+
+    /// The last Download's result, nil before one.
+    static func ionosphereDownloadText(_ outcome: IonosphereDownload?, todayGpsDay: Int) -> String? {
+        switch outcome {
+        case nil:
+            return nil
+        case .got(let day)? where day >= todayGpsDay:
+            return "Downloaded the set of \(PadCalStatus.day(day)). A connected rocket gets it on its own."
+        case .got(let day)?:
+            return "Today's file is not posted yet; this phone has the set of \(PadCalStatus.day(day))."
+        case .failed?:
+            return "The download failed; the phone keeps the set it has."
+        }
+    }
 }

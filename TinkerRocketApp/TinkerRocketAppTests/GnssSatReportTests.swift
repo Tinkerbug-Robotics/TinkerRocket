@@ -161,6 +161,28 @@ final class GnssSatReportTests: XCTestCase {
         XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: true), "No satellite has a signal.")
     }
 
+    func testThePhonesIonosphereWords() {
+        let today = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17082)!
+        let yesterday = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17081)!
+        let d = PadCalStatus.day(17082), y = PadCalStatus.day(17081)
+        XCTAssertEqual(GnssReadout.phoneIonosphereLabel, "On this phone")
+        XCTAssertEqual(GnssReadout.phoneIonosphereText(nil), "none")
+        XCTAssertEqual(GnssReadout.phoneIonosphereText(today), "broadcast set of \(d)")
+        // the button shows for none or an older set, never for today's
+        XCTAssertTrue(GnssReadout.ionosphereIsStale(nil, todayGpsDay: 17082))
+        XCTAssertTrue(GnssReadout.ionosphereIsStale(yesterday, todayGpsDay: 17082))
+        XCTAssertFalse(GnssReadout.ionosphereIsStale(today, todayGpsDay: 17082))
+        XCTAssertEqual(GnssReadout.ionosphereDownloadTitle, "Download Ionosphere")
+        XCTAssertEqual(GnssReadout.ionosphereOfflineText, "No internet: connect to download today's set.")
+        XCTAssertNil(GnssReadout.ionosphereDownloadText(nil, todayGpsDay: 17082))
+        XCTAssertEqual(GnssReadout.ionosphereDownloadText(.got(gpsDay: 17082), todayGpsDay: 17082),
+                       "Downloaded the set of \(d). A connected rocket gets it on its own.")
+        XCTAssertEqual(GnssReadout.ionosphereDownloadText(.got(gpsDay: 17081), todayGpsDay: 17082),
+                       "Today's file is not posted yet; this phone has the set of \(y).")
+        XCTAssertEqual(GnssReadout.ionosphereDownloadText(.failed, todayGpsDay: 17082),
+                       "The download failed; the phone keeps the set it has.")
+    }
+
     func testBarsAndTraceScale() {
         XCTAssertEqual(GnssSignalBars.fraction(0), 0)
         XCTAssertEqual(GnssSignalBars.fraction(44), 0.8, accuracy: 1e-9)

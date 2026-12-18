@@ -496,6 +496,11 @@ class AppContainer(app: Application) {
         // date, so a field without one still has a recent set.  A no-op once
         // the held set is today's; it never blocks.
         ionosphere.refreshIfStale()
+        // ...and again each time the phone comes back online, so a start or a
+        // connection without signal does not leave yesterday's set held.
+        fleetScope.launch {
+            networkOnline(app).collect { online -> if (online) ionosphere.refreshIfStale() }
+        }
     }
 }
 

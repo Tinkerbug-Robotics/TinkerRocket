@@ -184,6 +184,59 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
     }
 
     @Test
+    fun `the GNSS page's download says how it went`() = runTest {
+        val dir = tmp()
+        // Neither file reads: failed, and the phone still holds none
+        val none = source(emptyMap(), dir)
+        assertNull(none.lastDownload.value)
+        assertNull(none.download().await())
+        assertEquals(IonosphereDownload.Failed, none.lastDownload.value)
+        assertFalse(none.refreshing.value)
+        assertNull(none.held.value)
+        // Only yesterday's is posted: got, and dated yesterday
+        val early = source(mapOf(todayUrl to null, yesterdayUrl to gzip(header)), dir)
+        early.download().await()
+        assertEquals(IonosphereDownload.Got(17081), early.lastDownload.value)
+        assertFalse(early.isCurrent())
+        // Today's: got, current, and the page's "today" is the URL's day
+        val later = source(mapOf(todayUrl to gzip(header)), dir)
+        later.download().await()
+        assertEquals(IonosphereDownload.Got(17082), later.lastDownload.value)
+        assertEquals(17082, later.todayGpsDay())
+        assertTrue(later.isCurrent())
+        // A background refresh records nothing: the page shows it as running
+        assertNull(source(mapOf(todayUrl to gzip(header)), tmp()).also { it.refreshIfStale()?.await() }
+            .lastDownload.value)
+    }
+
+    @Test
+    fun `refreshing is true while a refresh runs`() = runTest {
+        val s = IonosphereSource(
+            scope = backgroundScope,
+            cache = cacheIn(tmp()),
+            fetch = { delay(1_000); gzip(header) },
+            clock = { now },
+        )
+        assertFalse(s.refreshing.value)
+        val d = s.download()
+        assertTrue(s.refreshing.value)
+        assertSame(d, s.download(), "one at a time")
+        d.await()
+        assertFalse(s.refreshing.value)
+    }
+
+    @Test
+    fun `an older file never replaces a newer one`() = runTest {
+        val dir = tmp()
+        val newer = IonosphereCache.Entry(Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17090), 1234L)
+        assertTrue(cacheIn(dir).store(newer))
+        val s = source(mapOf(todayUrl to gzip(header)), dir)
+        s.download().await()
+        assertEquals(newer, s.held.value)
+        assertEquals(newer, cacheIn(dir).load())
+    }
+
+    @Test
     fun `a refresh that throws is a failed refresh, not a crash`() = runTest {
         val s = IonosphereSource(
             scope = backgroundScope,
