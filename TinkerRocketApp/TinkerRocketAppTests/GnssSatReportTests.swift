@@ -96,15 +96,47 @@ final class GnssSatReportTests: XCTestCase {
         XCTAssertEqual(g03.trace.map(\.cno), [30, 0])
         XCTAssertEqual(h.rows.last?.label, "G03")   // sorted below the tracked
         XCTAssertEqual(h.trackedNow, 1)
-        // still on the page 59 s on; gone once its 30 leaves the window
+        // still on the page at the ranking 60 s on (its 30 is in the window);
+        // its row holds once the 30 leaves, until the next ranking drops it
         h.add(report([(0, 12, 45)]), at: 160)
         XCTAssertNotNil(h.rows.first { $0.label == "G03" })
         h.add(report([(0, 12, 45)]), at: 160.5)
+        XCTAssertEqual(h.rows.map(\.label), ["G12", "G03"])
+        XCTAssertEqual(h.rows.last?.trace.map(\.cno), [0, 0, 0])
+        h.add(report([(0, 12, 45)]), at: 220)
         XCTAssertNil(h.rows.first { $0.label == "G03" })
         // the window holds a minute of G12
         let g12 = try! XCTUnwrap(h.rows.first { $0.label == "G12" })
-        XCTAssertEqual(g12.trace.first?.t, 101)
+        XCTAssertEqual(g12.trace.first?.t, 160)
         XCTAssertEqual(g12.trace.count, 3)
+    }
+
+    func testTheOrderHoldsForAMinuteThenRanksByTheMinute() {
+        var h = GnssSignalHistory()
+        h.add(report([(0, 12, 44), (0, 3, 40), (2, 7, 35)]), at: 100)
+        XCTAssertEqual(h.rows.map(\.label), ["G12", "G03", "E07"])
+        // E07 overtakes both and a new G05 comes: the order holds, G05 below
+        h.add(report([(0, 12, 41), (0, 3, 40), (2, 7, 47), (0, 5, 46)]), at: 101)
+        XCTAssertEqual(h.rows.map(\.label), ["G12", "G03", "E07", "G05"])
+        XCTAssertEqual(h.rows.map(\.cno), [41, 40, 47, 46])   // the bars are live
+        for t in stride(from: 102.0, to: 160, by: 1) {
+            h.add(report([(0, 12, 41), (0, 3, 40), (2, 7, 47), (0, 5, 46)]), at: t)
+        }
+        XCTAssertEqual(h.rows.map(\.label), ["G12", "G03", "E07", "G05"])
+        // a minute after the last ranking: strongest over the minute first
+        h.add(report([(0, 12, 41), (0, 3, 40), (2, 7, 47), (0, 5, 46)]), at: 160)
+        XCTAssertEqual(h.rows.map(\.label), ["E07", "G05", "G12", "G03"])
+    }
+
+    func testTheRankingGoesByTheMinuteNotTheLatestRecord() {
+        var h = GnssSignalHistory()
+        h.add(report([(0, 12, 45), (0, 3, 30)]), at: 100)
+        for t in stride(from: 101.0, to: 160, by: 1) {
+            h.add(report([(0, 12, 45), (0, 3, 30)]), at: t)
+        }
+        // one record with the order reversed: the minute still puts G12 first
+        h.add(report([(0, 12, 20), (0, 3, 40)]), at: 160)
+        XCTAssertEqual(h.rows.map(\.label), ["G12", "G03"])
     }
 
     func testLiveForFiveSecondsAfterTheLastRecord() {

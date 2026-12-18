@@ -49,15 +49,44 @@ class GnssSignalHistoryTest {
         assertEquals(listOf(30, 0), g03.trace.map { it.cno })
         assertEquals("G03", h.rows.last().label)   // sorted below the tracked
         assertEquals(1, h.trackedNow)
-        // still on the page 59 s on; gone once its 30 leaves the window
+        // still on the page at the ranking 60 s on (its 30 is in the window);
+        // its row holds once the 30 leaves, until the next ranking drops it
         h = h.add(report(Triple(0, 12, 45)), 160.0)
         assertNotNull(h.rows.firstOrNull { it.label == "G03" })
         h = h.add(report(Triple(0, 12, 45)), 160.5)
+        assertEquals(listOf("G12", "G03"), h.rows.map { it.label })
+        assertEquals(listOf(0, 0, 0), h.rows.last().trace.map { it.cno })
+        h = h.add(report(Triple(0, 12, 45)), 220.0)
         assertNull(h.rows.firstOrNull { it.label == "G03" })
         // the window holds a minute of G12
         val g12 = assertNotNull(h.rows.firstOrNull { it.label == "G12" })
-        assertEquals(101.0, g12.trace.first().t)
+        assertEquals(160.0, g12.trace.first().t)
         assertEquals(3, g12.trace.size)
+    }
+
+    @Test
+    fun theOrderHoldsForAMinuteThenRanksByTheMinute() {
+        var h = GnssSignalHistory().add(report(Triple(0, 12, 44), Triple(0, 3, 40), Triple(2, 7, 35)), 100.0)
+        assertEquals(listOf("G12", "G03", "E07"), h.rows.map { it.label })
+        // E07 overtakes both and a new G05 comes: the order holds, G05 below
+        val later = report(Triple(0, 12, 41), Triple(0, 3, 40), Triple(2, 7, 47), Triple(0, 5, 46))
+        h = h.add(later, 101.0)
+        assertEquals(listOf("G12", "G03", "E07", "G05"), h.rows.map { it.label })
+        assertEquals(listOf(41, 40, 47, 46), h.rows.map { it.cno })   // the bars are live
+        for (t in 102 until 160) h = h.add(later, t.toDouble())
+        assertEquals(listOf("G12", "G03", "E07", "G05"), h.rows.map { it.label })
+        // a minute after the last ranking: strongest over the minute first
+        h = h.add(later, 160.0)
+        assertEquals(listOf("E07", "G05", "G12", "G03"), h.rows.map { it.label })
+    }
+
+    @Test
+    fun theRankingGoesByTheMinuteNotTheLatestRecord() {
+        var h = GnssSignalHistory()
+        for (t in 100 until 160) h = h.add(report(Triple(0, 12, 45), Triple(0, 3, 30)), t.toDouble())
+        // one record with the order reversed: the minute still puts G12 first
+        h = h.add(report(Triple(0, 12, 20), Triple(0, 3, 40)), 160.0)
+        assertEquals(listOf("G12", "G03"), h.rows.map { it.label })
     }
 
     @Test
