@@ -36,7 +36,14 @@ final class AccelPoseScreenTests: XCTestCase {
     }
 
     private func board(_ u: [Double]) -> [Double] {
-        (0..<3).map { i in Double(Float(offset[i] + g * (s[i][0] * u[0] + s[i][1] * u[1] + s[i][2] * u[2]))) }
+        (0..<3).map { (i: Int) -> Double in
+            let row: [Double] = s[i]
+            let x: Double = row[0] * u[0]
+            let y: Double = row[1] * u[1]
+            let z: Double = row[2] * u[2]
+            let exact: Double = offset[i] + g * (x + y + z)
+            return Double(Float(exact))
+        }
     }
 
     /// Six faces 3-6° off square, each leaning toward the next axis.
@@ -149,8 +156,10 @@ final class AccelPoseScreenTests: XCTestCase {
         // An out computer that sends the rotation: the board in the +X +Z
         // pose, read straight up the nose, shown with its angles.
         let u = posed(.xz, inPlaneDeg: 49, levelDeg: 3)
-        let q = [1 + u[0], 0, u[2], -u[1]]
-        let n = (q[0] * q[0] + q[2] * q[2] + q[3] * q[3]).squareRoot()
+        let q: [Double] = [1 + u[0], 0, u[2], -u[1]]
+        let w2: Double = q[0] * q[0]
+        let yz2: Double = q[2] * q[2] + q[3] * q[3]
+        let n: Double = (w2 + yz2).squareRoot()
         try await render("ios_pose_auto_q", poses: [(.xy, 44, 2)], live: [g, 0, 0], imo: nil, quat: q.map { $0 / n })
     }
 

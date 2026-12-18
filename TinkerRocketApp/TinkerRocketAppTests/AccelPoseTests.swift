@@ -34,7 +34,19 @@ final class AccelPoseTests: XCTestCase {
     /// A board whose axes are not orthogonal: offset + S (g u), through the
     /// wire's f32.
     private func board(_ u: [Double], offset o: [Double], s: [[Double]]) -> [Double] {
-        (0..<3).map { i in Double(Float(o[i] + g * (s[i][0] * u[0] + s[i][1] * u[1] + s[i][2] * u[2]))) }
+        (0..<3).map { (i: Int) -> Double in
+            let exact: Double = o[i] + g * dot(s[i], u)
+            return Double(Float(exact))
+        }
+    }
+
+    /// One row of a 3x3 times a vector, in steps: CI's type checker gives up
+    /// on the one-line sum inside a map.
+    private func dot(_ a: [Double], _ v: [Double]) -> Double {
+        let x: Double = a[0] * v[0]
+        let y: Double = a[1] * v[1]
+        let z: Double = a[2] * v[2]
+        return x + y + z
     }
 
     /// The same-IC board of HighGCalTests: ~1 % cross-axis.
@@ -134,15 +146,15 @@ final class AccelPoseTests: XCTestCase {
     /// the flight computer's AUTO-exact frame for a board resting with `up`
     /// up, as a scalar-first quaternion (the "q" of "imu_orient").
     private func autoExact(_ up: [Double]) -> [Double] {
-        let n = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).squareRoot()
-        let u = up.map { $0 / n }
-        let q = [1 + u[0], 0, u[2], -u[1]]   // (1 + u·x, u × x), normalised: half the angle
-        let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).squareRoot()
+        let n: Double = dot(up, up).squareRoot()
+        let u: [Double] = up.map { $0 / n }
+        let q: [Double] = [1 + u[0], 0, u[2], -u[1]]   // (1 + u·x, u × x), normalised: half the angle
+        let qn: Double = (q[0] * q[0] + dot(Array(q[1...3]), Array(q[1...3]))).squareRoot()
         return q.map { $0 / qn }
     }
 
     private func rotate(_ r: [Double], _ v: [Double]) -> [Double] {
-        (0..<3).map { i in r[3 * i] * v[0] + r[3 * i + 1] * v[1] + r[3 * i + 2] * v[2] }
+        (0..<3).map { (i: Int) -> Double in dot(Array(r[(3 * i)..<(3 * i + 3)]), v) }
     }
 
     func testAQuaternionGivesTheFirmwaresMatrix() throws {
