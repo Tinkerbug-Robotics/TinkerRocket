@@ -286,8 +286,10 @@ struct AccelCalibrationView: View {
                 Text("Any order: the app detects which face it's on.")
             }
             .font(.caption).foregroundColor(.secondary)
-            liveRow(live)
             ForEach(Face.allCases) { face in faceRow(face, isLive: live.face == face) }
+            // The live line under the last face row, just above the Measure
+            // button it leads to.
+            liveRow(live)
             if let face = flow.placementFace {
                 Label(face.placementText, systemImage: "info.circle")
                     .font(.callout).foregroundColor(.secondary)
@@ -339,7 +341,7 @@ struct AccelCalibrationView: View {
         if let report = flow.lastFace, !flow.isMeasuring { faceReportRow(report) }
     }
 
-    /// The live line at the top of the checklist.
+    /// The live line under the six face rows.
     private func liveRow(_ live: AccelSixFace.LiveFace) -> some View {
         let icon: String
         let color: Color
