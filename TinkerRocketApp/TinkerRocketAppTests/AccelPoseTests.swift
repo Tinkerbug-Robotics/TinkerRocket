@@ -407,6 +407,79 @@ final class AccelPoseTests: XCTestCase {
         XCTAssertLessThan(nineErrs.max()!, 0.4, "nine windows' worst \(nineErrs.max()!) mg")
     }
 
+    /// Faces 9.3° off square, each leaning its own way (toward axis, sign),
+    /// and three poses each on its target near a corner (in-plane, level,
+    /// signs): a set the screen keeps window by window that the nine-window
+    /// fit can barely solve. Identical in the Android and Python tests.
+    private let weakLean: [String: (Int, Double)] = [
+        "+X UP": (1, -1), "+X DOWN": (2, -1), "+Y UP": (2, 1), "+Y DOWN": (0, -1), "+Z UP": (0, -1), "+Z DOWN": (1, -1),
+    ]
+    private let weakPoses: [Pose: (Double, Double, Double, Double)] = [
+        .xy: (28, 8.5, 1, -1), .xz: (62, 8.5, 1, -1), .yz: (62, 8.5, 1, 1),
+    ]
+
+    private func weakFaces() -> [Face: [Double]] {
+        var out: [Face: [Double]] = [:]
+        for f in Face.allCases {
+            let (k, lean) = weakLean[f.name]!
+            let t = 9.3 * .pi / 180
+            var u = [0.0, 0.0, 0.0]
+            u[f.axis] = (f.up ? 1 : -1) * cos(t)
+            u[k] = lean * sin(t)
+            out[f] = board(u, offset: [0, 0, 0], s: sCross)
+        }
+        return out
+    }
+
+    private func weakPose(_ p: Pose) -> [Double] {
+        let (t, l, sa, sb) = weakPoses[p]!
+        return board(posed(p, inPlaneDeg: t, levelDeg: l, signA: sa, signB: sb), offset: [0, 0, 0], s: sCross)
+    }
+
+    /// At 0.2 mg per window this set's nine-window offset is off by 3.9 mg
+    /// rms (17 mg at worst), the six faces' by 0.28 mg: gain 36, so the six
+    /// faces' fit stands and X–Z is the pose to measure again.
+    func testThreePosesThatCannotSeparateTheCrossTalkLeaveTheSixFacesFit() throws {
+        let faces = weakFaces()
+        for (f, m) in faces { guard case .on = AccelSixFace.classify(m) else { return XCTFail("\(f.name)") } }
+        var poses: [Pose: [Double]] = [:]
+        for p in Pose.allCases {
+            poses[p] = weakPose(p)
+            guard case .onPose(let r) = AccelSixFace.classify(poses[p]!), r.pose == p else {
+                return XCTFail("\(p.name) on target")
+            }
+        }
+        let six = try XCTUnwrap(AccelSixFace.solve(faces))
+        let w = try XCTUnwrap(AccelSixFace.poseGain(faces, poses: poses, offset: six.offset))
+        XCTAssertEqual(w.gain, 36, accuracy: 1)
+        XCTAssertEqual(w.redo, .xz)
+        let s = try XCTUnwrap(AccelSixFace.solve(faces, poses: poses))
+        XCTAssertFalse(s.withPoses)
+        XCTAssertEqual(s.offset, six.offset)
+        XCTAssertEqual(s.redoPose, .xz)
+        XCTAssertTrue(s.canSave)
+        XCTAssertEqual(s.solvedText, "All six faces are solved together. The three poses would leave the offset "
+                       + "36× noisier than the six faces alone, so they are not used.")
+        XCTAssertEqual(s.redoPoseText, "Together these poses would leave the offset 36× noisier than the six "
+                       + "faces alone (at most 10×), so the six faces' fit stands. Measure X–Z 45° again, nearer "
+                       + "45° and level.")
+        // X–Z measured again, square on its +X -Z diagonal: the nine windows.
+        poses[.xz] = board(posed(.xz, signB: -1), offset: [0, 0, 0], s: sCross)
+        let nine = try XCTUnwrap(AccelSixFace.solve(faces, poses: poses))
+        XCTAssertTrue(nine.withPoses)
+        XCTAssertNil(nine.redoPose)
+        XCTAssertNil(nine.redoPoseText)
+        XCTAssertLessThan(try XCTUnwrap(nine.poseGain), 2.5)
+        for i in 0..<3 { XCTAssertEqual(nine.offset[i], 0, accuracy: 0.01 * mg) }
+        // Square faces and halfway poses: the six faces' own noise, one.
+        var square: [Face: [Double]] = [:]
+        for f in Face.allCases { square[f] = (0..<3).map { $0 == f.axis ? (f.up ? g : -g) : 0 } }
+        var halfway: [Pose: [Double]] = [:]
+        for p in Pose.allCases { halfway[p] = posed(p).map { $0 * g } }
+        XCTAssertEqual(try XCTUnwrap(AccelSixFace.poseGain(square, poses: halfway, offset: [0, 0, 0])).gain,
+                       1, accuracy: 1e-9)
+    }
+
     // MARK: - The flow
 
     @discardableResult
@@ -469,6 +542,33 @@ final class AccelPoseTests: XCTestCase {
         XCTAssertNil(flow.take(.stored(s.payload)))
         XCTAssertNotNil(measure(&flow, board(posed(.yz, inPlaneDeg: 40), offset: o, s: sCross)))
         XCTAssertTrue(flow.lastFace?.replaced == true)
+    }
+
+    func testAWeakThirdPoseSavesTheSixFacesFitAndNamesThePoseToMeasureAgain() throws {
+        var flow = AccelCalFlow()
+        for (_, m) in weakFaces() {
+            if let c = measure(&flow, m), case .apply(let sent) = c {
+                XCTAssertEqual(flow.take(.stored(sent)), .read)
+                XCTAssertNil(flow.take(.stored(sent)))
+            }
+        }
+        XCTAssertTrue(flow.posesOpen)
+        let six = try XCTUnwrap(flow.captures.solution)
+        XCTAssertNil(measure(&flow, weakPose(.xy)))
+        XCTAssertNil(measure(&flow, weakPose(.xz)))
+        let next = measure(&flow, weakPose(.yz))
+        XCTAssertEqual(next, .apply(six.payload), "the third pose saves: the six faces' fit")
+        let s = try XCTUnwrap(flow.captures.solution)
+        XCTAssertEqual(s.redoPose, .xz)
+        XCTAssertEqual(flow.take(.stored(six.payload)), .read)
+        XCTAssertNil(flow.take(.stored(six.payload)))
+        XCTAssertFalse(flow.leaveLoses, "saved: nothing to lose")
+        // X–Z again, square: replaced, and the nine windows saved.
+        let again = measure(&flow, board(posed(.xz, signB: -1), offset: [0, 0, 0], s: sCross))
+        XCTAssertTrue(flow.lastFace?.replaced == true)
+        let nine = try XCTUnwrap(flow.captures.solution)
+        XCTAssertTrue(nine.withPoses)
+        XCTAssertEqual(again, .apply(nine.payload))
     }
 
     func testThePosesOpenOnceTheSixFacesSaveIsReadBack() throws {

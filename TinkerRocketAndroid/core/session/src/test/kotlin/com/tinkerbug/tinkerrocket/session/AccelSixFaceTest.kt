@@ -881,6 +881,82 @@ class AccelSixFaceTest {
     }
 
     /**
+     * Faces 9.3° off square, each leaning its own way (toward axis, sign),
+     * and three poses each on its target near a corner (in-plane, level,
+     * signs): a set the screen keeps window by window that the nine-window
+     * fit can barely solve.  Identical in the iOS and Python tests.
+     */
+    private val weakLean = mapOf(
+        Face.X_UP to (1 to -1.0), Face.X_DOWN to (2 to -1.0), Face.Y_UP to (2 to 1.0),
+        Face.Y_DOWN to (0 to -1.0), Face.Z_UP to (0 to -1.0), Face.Z_DOWN to (1 to -1.0),
+    )
+    private val weakPoses = mapOf(
+        Pose.XY to listOf(28.0, 8.5, 1.0, -1.0), Pose.XZ to listOf(62.0, 8.5, 1.0, -1.0),
+        Pose.YZ to listOf(62.0, 8.5, 1.0, 1.0),
+    )
+    private val zero = listOf(0.0, 0.0, 0.0)
+
+    private fun weakFaces(): Map<Face, List<Double>> = Face.entries.associateWith { f ->
+        val (k, lean) = weakLean.getValue(f)
+        val t = Math.toRadians(9.3)
+        val u = DoubleArray(3)
+        u[f.axis] = f.sign * cos(t)
+        u[k] = lean * sin(t)
+        crossBoard(u.toList(), zero, sCross)
+    }
+
+    private fun weakPose(p: Pose): List<Double> {
+        val (t, l, sa, sb) = weakPoses.getValue(p)
+        return crossBoard(posed(p, t, l, sa, sb), zero, sCross)
+    }
+
+    /**
+     * At 0.2 mg per window this set's nine-window offset is off by 3.9 mg
+     * rms (17 mg at worst), the six faces' by 0.28 mg: gain 36, so the six
+     * faces' fit stands and X–Z is the pose to measure again.
+     */
+    @Test
+    fun threePosesThatCannotSeparateTheCrossTalk_leaveTheSixFacesFit() {
+        val faces = weakFaces()
+        // Identity mounting (code 0): rocket frame = board frame.
+        val mount = AccelSixFace.LiveMounting(0, exact = false)
+        for ((f, m) in faces) assertIs<LiveFace.On>(AccelSixFace.liveFace(m, mount), f.label)
+        val poses = Pose.entries.associateWith { weakPose(it) }.toMutableMap()
+        for ((p, m) in poses) assertEquals(p, assertIs<LiveFace.OnPose>(AccelSixFace.liveFace(m, mount), p.label).pose)
+        val six = AccelSixFace.solve(faces)
+        val w = assertNotNull(AccelSixFace.poseGain(faces, poses, six.offset))
+        assertEquals(36.0, w.gain, 1.0)
+        assertEquals(Pose.XZ, w.redo)
+        val s = AccelSixFace.solve(faces, poses)
+        assertFalse(s.withPoses)
+        assertEquals(six.offset, s.offset)
+        assertEquals(Pose.XZ, s.redoPose)
+        assertTrue(s.saveAllowed)
+        assertEquals(
+            "All six faces are solved together. The three poses would leave the offset 36× noisier than the six " +
+                "faces alone, so they are not used.",
+            AccelCalReadout.solvedTogether(s),
+        )
+        assertEquals(
+            "Together these poses would leave the offset 36× noisier than the six faces alone (at most 10×), so " +
+                "the six faces' fit stands. Measure X–Z 45° again, nearer 45° and level.",
+            AccelCalReadout.redoPose(s),
+        )
+        // X–Z measured again, square on its +X -Z diagonal: the nine windows.
+        poses[Pose.XZ] = crossBoard(posed(Pose.XZ, signB = -1.0), zero, sCross)
+        val nine = AccelSixFace.solve(faces, poses)
+        assertTrue(nine.withPoses)
+        assertNull(nine.redoPose)
+        assertNull(AccelCalReadout.redoPose(nine))
+        assertTrue(assertNotNull(nine.poseGain) < 2.5)
+        for (i in 0..2) assertEquals(0.0, AccelSixFace.mg(nine.offset[i]), 0.01)
+        // Square faces and halfway poses: the six faces' own noise, one.
+        val square = Face.entries.associateWith { f -> List(3) { if (it == f.axis) f.sign * g else 0.0 } }
+        val halfway = Pose.entries.associateWith { p -> posed(p).map { it * g } }
+        assertEquals(1.0, assertNotNull(AccelSixFace.poseGain(square, halfway, zero)).gain, 1e-9)
+    }
+
+    /**
      * 400 boards, 1 % cross-axis per element, the faces 0-10° off square
      * every way, the poses anywhere the on-target rule allows, 0.05 mg of
      * noise on every window: the six faces leave mg; the nine windows

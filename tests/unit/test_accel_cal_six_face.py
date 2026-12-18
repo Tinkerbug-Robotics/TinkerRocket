@@ -364,3 +364,44 @@ def test_over_many_boards_the_poses_leave_only_the_noise():
     p95 = lambda v: sorted(v)[int(len(v) * 0.95)]  # noqa: E731
     assert p95(six_errs) > 1.0
     assert p95(nine_errs) < 0.15 and max(nine_errs) < 0.4
+
+
+
+# Faces 9.3 deg off square, each leaning its own way (toward axis, sign), and three poses each on its target near a
+# corner: a set the screen keeps window by window, which the nine-window fit can barely solve.
+WEAK_LEAN = {(0, 1): (1, -1), (0, -1): (2, -1), (1, 1): (2, 1), (1, -1): (0, -1), (2, 1): (0, -1), (2, -1): (1, -1)}
+WEAK_POSES = {(0, 1): (28, 8.5, 1, -1), (0, 2): (62, 8.5, 1, -1), (1, 2): (62, 8.5, 1, 1)}
+
+
+def signed_posed(pose, in_plane=45.0, level=0.0, sa=1, sb=1):
+    u = posed(pose, in_plane, level)
+    u[pose[0]] *= sa
+    u[pose[1]] *= sb
+    return u
+
+
+def test_three_poses_that_cannot_separate_the_cross_talk_leave_the_six_faces_fit():
+    """At 0.2 mg per window this set's nine-window offset is off by 3.9 mg rms (17 mg at worst), the six faces' by
+    0.28 mg: gain 36, so the six faces' fit stands, and X-Z measured again square brings the nine windows back."""
+    o = [0.0, 0.0, 0.0]
+    fc = {}
+    for (ax, sg), (k, lean) in WEAK_LEAN.items():
+        u = [0.0, 0.0, 0.0]
+        u[ax] = sg * math.cos(math.radians(9.3))
+        u[k] = lean * math.sin(math.radians(9.3))
+        fc[(ax, sg)] = {"mean": cross_board(u, o, S_CROSS)}
+    assert all(acs.classify(f["mean"])[0] == "face" for f in fc.values())
+    poses = {p: {"mean": cross_board(signed_posed(p, *v), o, S_CROSS)} for p, v in WEAK_POSES.items()}
+    assert all(acs.classify(poses[p]["mean"])[:2] == ("pose", p) for p in acs.POSES)
+    b6, s6, ok6 = acs.solve(fc, G)
+    gain, redo = acs.pose_gain(fc, poses, b6)
+    assert 35 < gain < 37 and redo == (0, 2)
+    assert acs.solve_with_poses(fc, poses, G) == (b6, s6, ok6, None)
+    poses[redo] = {"mean": cross_board(signed_posed(redo, 45, 0, 1, -1), o, S_CROSS)}
+    assert acs.pose_gain(fc, poses, b6)[0] < 2.5
+    off, _, converged, cross = acs.solve_with_poses(fc, poses, G)
+    assert converged and cross is not None and max(abs(x) for x in off) < 1e-6
+    # halfway on every pose and square faces: the gain is the faces' own, one
+    square = {(ax, sg): {"mean": [G * sg if i == ax else 0.0 for i in range(3)]} for ax in range(3) for sg in (1, -1)}
+    halfway = {p: {"mean": [G * x for x in posed(p)]} for p in acs.POSES}
+    assert abs(acs.pose_gain(square, halfway, [0.0, 0.0, 0.0])[0] - 1.0) < 1e-9

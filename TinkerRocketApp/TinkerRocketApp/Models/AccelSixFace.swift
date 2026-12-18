@@ -704,6 +704,12 @@ nonisolated enum AccelSixFace {
         /// With the poses: the six faces' own offset, which the nine-window
         /// fit replaces.
         var sixFaceOffset: [Double]? = nil
+        /// With all three poses: how many times the six faces' own offset
+        /// noise the nine windows leave (`poseGain`).
+        var poseGain: Double? = nil
+        /// The three poses were not used, their gain past `poseGainMax`: the
+        /// pose to measure again, nearer 45° and level.
+        var redoPose: Pose? = nil
 
         /// The nine-window fit, cross-axis included.
         var withPoses: Bool { cross != nil }
@@ -720,17 +726,91 @@ nonisolated enum AccelSixFace {
         var payload: [Float] { offset.map(Float.init) }
     }
 
+    /// The most the three poses may multiply the offset's noise by, over the
+    /// six faces' own (`poseGain`). Each pose on its own target can still
+    /// make a set the nine-window fit can barely solve -- poses near the
+    /// corners of their targets with faces tilted the wrong way -- which
+    /// turns the windows' noise into offset, by up to thousands of times. A
+    /// set at random is 1.15x, past 3x about once in 11,000. Past 10x the
+    /// six faces' fit stands: at 0.2 mg per window the nine windows then
+    /// carry 1.4 mg rms per axis, more than the six faces' cross-talk bias in
+    /// such sets (median ~1.7 mg at 1 % cross-axis). Below ~7x the nine
+    /// windows win nine times in ten, past 15x the six faces every time.
+    static let poseGainMax = 10.0
+
+    /// The three poses' gain and the pose to measure again: how many times
+    /// the six faces' own offset noise (sigma / sqrt 2, from two square
+    /// opposite faces) the nine windows leave, from their directions about
+    /// the six faces' offset `offset`; and the pose whose window, set square
+    /// on its own diagonal (45°, level), brings the gain down most. nil
+    /// short of three poses. Identical in the Android app and
+    /// tools/accel_cal_six_face.py.
+    static func poseGain(_ means: [Face: [Double]], poses: [Pose: [Double]],
+                         offset: [Double]) -> (gain: Double, redo: Pose)? {
+        func unit(_ m: [Double]) -> [Double] {
+            let d = (0..<3).map { m[$0] - offset[$0] }
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).squareRoot()
+            return d.map { $0 / n }
+        }
+        let faceMeans = Face.allCases.compactMap { means[$0] }
+        let poseMeans = Pose.allCases.compactMap { poses[$0] }
+        guard faceMeans.count == 6, poseMeans.count == 3 else { return nil }
+        let dirs = (faceMeans + poseMeans).map(unit)
+        var best = Double.infinity
+        var redo = Pose.allCases[0]
+        for (k, pose) in Pose.allCases.enumerated() {
+            let u = dirs[6 + k]
+            var ideal = [0.0, 0.0, 0.0]
+            for ax in [pose.a, pose.b] { ideal[ax] = u[ax] < 0 ? -0.5.squareRoot() : 0.5.squareRoot() }
+            var trial = dirs
+            trial[6 + k] = ideal
+            let g = gain(of: trial)
+            if g < best {
+                best = g
+                redo = pose
+            }
+        }
+        return (gain(of: dirs), redo)
+    }
+
+    /// sqrt(2) times the largest row norm of J^-1's offset rows, J the nine
+    /// windows' fit linearised at K = I, one row [u_x², u_y², u_z²,
+    /// 2u_xu_y, 2u_xu_z, 2u_yu_z, -u_x, -u_y, -u_z] per window direction u;
+    /// infinite when the nine cannot be solved.
+    private static func gain(of dirs: [[Double]]) -> Double {
+        let jt: [[Double]] = (0..<9).map { c in
+            dirs.map { u in
+                [u[0] * u[0], u[1] * u[1], u[2] * u[2], 2 * u[0] * u[1], 2 * u[0] * u[2], 2 * u[1] * u[2],
+                 -u[0], -u[1], -u[2]][c]
+            }
+        }
+        var worst = 0.0
+        for i in 0..<3 {
+            guard let x = solveLinear(jt, (0..<9).map { $0 == 6 + i ? 1 : 0 }),
+                  x.allSatisfy({ $0.isFinite }) else { return .infinity }
+            worst = max(worst, x.map { $0 * $0 }.reduce(0, +).squareRoot())
+        }
+        return 2.0.squareRoot() * worst
+    }
+
     /// The offset from the six faces, and with all three 45° poses from the
     /// nine windows together: |K (m - b)| = g on every window, b the offset
     /// and K symmetric (three scales and three cross-axis terms) -- nine
     /// unknowns, nine windows, fitted exactly. Gauss-Newton, seeded with the
     /// six faces' fit and no cross-talk; the same steps, stopping rule and
-    /// limits. Short of three poses, or when the six faces' own fit fails,
-    /// the six faces' fit as it is. Identical in the Android app and
-    /// tools/accel_cal_six_face.py.
+    /// limits. Short of three poses, when the six faces' own fit fails, or
+    /// with three poses whose gain is past `poseGainMax` (then with the pose
+    /// to measure again), the six faces' fit as it is. Identical in the
+    /// Android app and tools/accel_cal_six_face.py.
     static func solve(_ means: [Face: [Double]], poses: [Pose: [Double]], g: Double = g0) -> Solution? {
-        guard let six = solve(means, g: g) else { return nil }
+        guard var six = solve(means, g: g) else { return nil }
         guard six.converged, Pose.allCases.allSatisfy({ poses[$0]?.count == 3 }) else { return six }
+        let weak = poseGain(means, poses: poses, offset: six.offset)
+        if let w = weak, !(w.gain <= poseGainMax) {
+            six.poseGain = w.gain
+            six.redoPose = w.redo
+            return six
+        }
         let rows: [[Double]] = Face.allCases.compactMap { means[$0] } + Pose.allCases.compactMap { poses[$0] }
         // p = (b_x, b_y, b_z, K_xx, K_yy, K_zz, K_xy, K_xz, K_yz)
         var p: [Double] = six.offset + six.scale.map { 1 / $0 } + [0, 0, 0]
@@ -762,7 +842,7 @@ nonisolated enum AccelSixFace {
         return Solution(offset: Array(p[0..<3]), scale: k.map { 1 / $0 },
                         converged: onStep && onSphere, iterations: iterations,
                         cross: pairs.map { -p[$0.0] / (k[$0.1] * k[$0.2]).squareRoot() },
-                        sixFaceOffset: six.offset)
+                        sixFaceOffset: six.offset, poseGain: weak?.gain)
     }
 
     /// The nine-window fit's residuals |K (m - b)| - g, K symmetric from
@@ -1738,12 +1818,25 @@ nonisolated extension AccelSixFace.Solution {
         "All six faces are solved together. Cross-talk between the axes can still leave about 1 mg in "
         + "the offset; the three 45° poses take it out."
 
-    /// The line under the offsets: with the poses, the cross-talk they found.
+    /// The line under the offsets: with the poses, the cross-talk they found;
+    /// with three it did not use, why.
     var solvedText: String {
+        if let g = poseGain, redoPose != nil {
+            return String(format: "All six faces are solved together. The three poses would leave the offset "
+                          + "%.0f× noisier than the six faces alone, so they are not used.", g)
+        }
         guard let c = cross else { return Self.solvedTogetherText }
         let pairs = ["X–Y", "X–Z", "Y–Z"]
         let terms = (0..<3).map { String(format: "\(pairs[$0]) %+.2f %%", c[$0] * 100) }.joined(separator: ", ")
         return "All nine windows are solved together, the axes' cross-talk included: \(terms)."
+    }
+
+    /// Three poses not used: which to measure again, under the poses.
+    var redoPoseText: String? {
+        guard let g = poseGain, let pose = redoPose else { return nil }
+        return String(format: "Together these poses would leave the offset %.0f× noisier than the six faces "
+                      + "alone (at most %.0f×), so the six faces' fit stands. Measure \(pose.name) again, "
+                      + "nearer 45° and level.", g, AccelSixFace.poseGainMax)
     }
 
     /// With the poses: how far they moved the offset from the six faces' own.

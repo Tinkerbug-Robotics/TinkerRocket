@@ -159,6 +159,20 @@ public object AccelSixFace {
     public const val POSE_LIVE_MARGIN_DEG: Double = 1.0
 
     /**
+     * The most the three poses may multiply the offset's noise by, over the
+     * six faces' own ([poseGain]).  Each pose on its own target can still
+     * make a set the nine-window fit can barely solve — poses near the
+     * corners of their targets with faces tilted the wrong way — which turns
+     * the windows' noise into offset, by up to thousands of times.  A set at
+     * random is 1.15x, past 3x about once in 11,000.  Past 10x the six
+     * faces' fit stands: at 0.2 mg per window the nine windows then carry
+     * 1.4 mg rms per axis, more than the six faces' cross-talk bias in such
+     * sets (median ~1.7 mg at 1 % cross-axis).  Below ~7x the nine windows
+     * win nine times in ten, past 15x the six faces every time.
+     */
+    public const val POSE_GAIN_MAX: Double = 10.0
+
+    /**
      * Degrees: a reading within this of a face's axis is that face, askew,
      * rather than a pose short of its target. The pose floor
      * ([POSE_MIN_UP_DEG]): no pose on its target comes this close to a face.
@@ -547,6 +561,10 @@ public object AccelSixFace {
         val cross: List<Double>? = null,
         /** With the poses: the six faces' own offset, which the nine-window fit replaces. */
         val sixFaceOffset: List<Double>? = null,
+        /** With all three poses: how many times the six faces' own offset noise the nine windows leave. */
+        val poseGain: Double? = null,
+        /** The three poses were not used, their gain past [POSE_GAIN_MAX]: the pose to measure again. */
+        val redoPose: Pose? = null,
     ) {
         /** The nine-window fit, cross-axis included. */
         public val withPoses: Boolean get() = cross != null
@@ -571,19 +589,78 @@ public object AccelSixFace {
         public val wireOffset: List<Float> get() = offset.map { it.toFloat() }
     }
 
+    /** The three poses' [gain] over the six faces' own offset noise, and the pose to measure again. */
+    public data class PoseGain(val gain: Double, val redo: Pose)
+
+    /**
+     * The three poses' gain and the pose to measure again: how many times
+     * the six faces' own offset noise (σ / √2, from two square opposite
+     * faces) the nine windows leave, from their directions about the six
+     * faces' [offset]; and the pose whose window, set square on its own
+     * diagonal (45°, level), brings the gain down most.  Null short of three
+     * poses.  Identical in the iOS app and tools/accel_cal_six_face.py.
+     */
+    public fun poseGain(faces: Map<Face, List<Double>>, poses: Map<Pose, List<Double>>, offset: List<Double>): PoseGain? {
+        if (Face.entries.any { it !in faces } || Pose.entries.any { it !in poses }) return null
+        fun unit(m: List<Double>): DoubleArray {
+            val d = DoubleArray(3) { m[it] - offset[it] }
+            val n = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+            return DoubleArray(3) { d[it] / n }
+        }
+        val dirs = (Face.entries.map { faces.getValue(it) } + Pose.entries.map { poses.getValue(it) }).map(::unit)
+        var best = Double.POSITIVE_INFINITY
+        var redo = Pose.entries[0]
+        for ((k, pose) in Pose.entries.withIndex()) {
+            val u = dirs[6 + k]
+            val ideal = DoubleArray(3)
+            for (ax in listOf(pose.a, pose.b)) ideal[ax] = if (u[ax] < 0) -sqrt(0.5) else sqrt(0.5)
+            val trial = dirs.toMutableList().also { it[6 + k] = ideal }
+            val gk = gainOf(trial)
+            if (gk < best) {
+                best = gk
+                redo = pose
+            }
+        }
+        return PoseGain(gainOf(dirs), redo)
+    }
+
+    /**
+     * √2 times the largest row norm of J⁻¹'s offset rows, J the nine
+     * windows' fit linearised at K = I, one row [u_x², u_y², u_z², 2u_xu_y,
+     * 2u_xu_z, 2u_yu_z, −u_x, −u_y, −u_z] per window direction u; infinite
+     * when the nine cannot be solved.
+     */
+    private fun gainOf(dirs: List<DoubleArray>): Double {
+        val rows = dirs.map { u ->
+            doubleArrayOf(u[0] * u[0], u[1] * u[1], u[2] * u[2], 2 * u[0] * u[1], 2 * u[0] * u[2], 2 * u[1] * u[2],
+                -u[0], -u[1], -u[2])
+        }
+        val jt = Array(9) { c -> DoubleArray(9) { r -> rows[r][c] } }
+        var worst = 0.0
+        for (i in 0..2) {
+            val x = solveLinear(jt, DoubleArray(9) { if (it == 6 + i) 1.0 else 0.0 })
+            if (x == null || x.any { !it.isFinite() }) return Double.POSITIVE_INFINITY
+            worst = maxOf(worst, sqrt(x.sumOf { it * it }))
+        }
+        return sqrt(2.0) * worst
+    }
+
     /**
      * The offset from the six faces, and with all three 45° [poses] from
      * the nine windows together: |K (m − b)| = g on every window, b the
      * offset and K symmetric (three scales and three cross-axis terms) —
      * nine unknowns, nine windows, fitted exactly.  Gauss-Newton, seeded
      * with the six faces' fit and no cross-talk; the same steps, stopping
-     * rule and limits.  Short of three poses, or when the six faces' own fit
-     * fails, the six faces' fit as it is.  Identical in the iOS app and
-     * tools/accel_cal_six_face.py.
+     * rule and limits.  Short of three poses, when the six faces' own fit
+     * fails, or with three poses whose gain is past [POSE_GAIN_MAX] (then
+     * with the pose to measure again), the six faces' fit as it is.
+     * Identical in the iOS app and tools/accel_cal_six_face.py.
      */
     public fun solve(faces: Map<Face, List<Double>>, poses: Map<Pose, List<Double>>, g: Double = G0): Solution {
         val six = solve(faces, g)
         if (!six.converged || Pose.entries.any { it !in poses }) return six
+        val weak = poseGain(faces, poses, six.offset)
+        if (weak != null && !(weak.gain <= POSE_GAIN_MAX)) return six.copy(poseGain = weak.gain, redoPose = weak.redo)
         val means = Face.entries.map { faces.getValue(it) } + Pose.entries.map { poses.getValue(it) }
         // p = (b_x, b_y, b_z, K_xx, K_yy, K_zz, K_xy, K_xz, K_yz).
         val p = DoubleArray(9)
@@ -618,6 +695,7 @@ public object AccelSixFace {
                 -p[pi] / sqrt(k[ij.first] * k[ij.second])
             },
             sixFaceOffset = six.offset,
+            poseGain = weak?.gain,
         )
     }
 
