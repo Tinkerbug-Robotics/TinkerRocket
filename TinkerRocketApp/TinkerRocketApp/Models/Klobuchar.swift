@@ -79,13 +79,15 @@ nonisolated struct Klobuchar: Equatable {
     }
 
     /// NOAA CORS's GPS broadcast navigation file for the UTC date `utcDate`
-    /// falls on.
+    /// falls on, from NOAA's open-data copy: public CORS data left
+    /// geodesy.noaa.gov/corsdata on 2026-11-01 (every file there answers 410
+    /// Gone). The same RINEX 2 file, `ION ALPHA` / `ION BETA` in its header.
     static func noaaUrl(_ utcDate: Date) -> String {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
         let year = utc.component(.year, from: utcDate)
         let doy = utc.ordinality(of: .day, in: .year, for: utcDate) ?? 1
-        return String(format: "https://geodesy.noaa.gov/corsdata/rinex/%04ld/%03ld/brdc%03ld0.%02ldn.gz",
+        return String(format: "https://noaa-cors-pds.s3.amazonaws.com/rinex/%04ld/%03ld/brdc%03ld0.%02ldn.gz",
                       year, doy, doy, year % 100)
     }
 

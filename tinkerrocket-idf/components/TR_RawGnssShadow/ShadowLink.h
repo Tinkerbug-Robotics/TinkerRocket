@@ -161,6 +161,8 @@ struct ShadowIono
 {
     int8_t   raw[8];        // alpha0..3, beta0..3 as GPS broadcasts them (RawMeasBuilder::ionoFromBroadcast)
     uint16_t gps_day;       // the day of the navigation file they came from: days since 1980-01-06
+    uint8_t  from_rx;       // 1: the receiver's own broadcast, dated the day it decoded it (raw_iono_rule.h);
+                            // 0: the app's set, from a pad calibration or NVS
 };
 
 // A broadcast ephemeris as the receiver sent it (an RTCM3 payload): the GNSS
@@ -346,6 +348,7 @@ struct ShadowPadStatus
     uint16_t iono_changes;    // the ionosphere's choices so far (Stats::iono_changes): the FC's height datum watches it
     uint8_t iono_age_known;
     int16_t iono_age_days;    // the broadcast parameters' age by the receiver's date
+    uint8_t iono_from_rx;     // the set in use is the receiver's own broadcast (ShadowIono::from_rx)
     float   corr_rms_m;       // the corrections' spread
     float   pos_sigma_m;      // the filter's 3-D position sigma
     uint8_t pad_mismatch;     // the raw measurements put the pad far from the receiver's average

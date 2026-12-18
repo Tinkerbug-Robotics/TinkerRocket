@@ -126,5 +126,15 @@ class PadCalReadoutTest {
         )
         // Before the receiver has given its date the age is not known.
         assertEquals("broadcast set of 13 Oct 2026", PadCalReadout.ionosphere(status(flags = 0x0B)))
+        // The receiver's own set in use: the stored set's date is not its date, so none is shown
+        // (the 13 Oct 2026 stored, a set 0 days old in use: the line that read "of 13 Oct 2026, 0 days old")
+        assertEquals(
+            "receiver's broadcast set, 0 days old",
+            PadCalReadout.ionosphere(status(flags = 0x0F or PadCalStatus.FLAG_IONO_RX, ionoAgeDays = 0)),
+        )
+        assertEquals(
+            "receiver's broadcast set",
+            PadCalReadout.ionosphere(status(flags = 0x0B or PadCalStatus.FLAG_IONO_RX)),
+        )
     }
 }

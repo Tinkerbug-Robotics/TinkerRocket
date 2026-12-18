@@ -25,7 +25,8 @@
 //    [14]     u8  iono_source     PAD_IONO_*: none, broadcast, pad survey
 //    [15]     u8  flags           PCS_*
 //    [16..17] u16 iono_gps_day    the stored broadcast set's file date (0: none)
-//    [18..19] i16 iono_age_days   its age by the receiver's date (PCS_IONO_AGE)
+//    [18..19] i16 iono_age_days   the age of the set IN USE by the receiver's date (PCS_IONO_AGE):
+//                                 the stored one's, or with PCS_IONO_RX the receiver's own
 //    [20..21] u16 pad_fixes       fixes in the pad average
 //    [22..23] u16 pad_secs        the span they cover
 //    [24..25] u16 pad_scatter_cm  their 3-D RMS about the average
@@ -63,6 +64,8 @@ nonisolated struct PadCalStatus: Equatable {
     static let flagPadFrozen: UInt8   = 0x10  // launched: pad average and corrections frozen
     static let flagPadMismatch: UInt8 = 0x20  // raw measurements put the pad > 30 m from the
                                               // receiver's averaged fix: pad corrections off
+    static let flagIonoRx: UInt8      = 0x80  // the broadcast set in use is the receiver's own,
+                                              // not the stored one ionoGpsDay names
 
     static let payloadLength = 40
 
@@ -99,6 +102,11 @@ nonisolated struct PadCalStatus: Equatable {
     var hasPadAverage: Bool { flags & Self.flagPad != 0 }
     var padFrozen: Bool { flags & Self.flagPadFrozen != 0 }
     var padMismatch: Bool { flags & Self.flagPadMismatch != 0 }
+    /// The broadcast set in use is the one the receiver decoded from the
+    /// satellites, so `ionoAgeDays` is its age; `ionoGpsDay` still names the
+    /// stored set (the phone's), which the app compares to offer a newer one.
+    /// Firmware before this bit never sets it.
+    var ionoFromReceiver: Bool { flags & Self.flagIonoRx != 0 }
 
     /// Decode the payload *after* the 0xD0 discriminator byte.
     static func decode(_ bytes: [UInt8]) -> PadCalStatus? {
@@ -204,9 +212,14 @@ nonisolated extension PadCalStatus {
         return rows
     }
 
-    /// What the raw-GNSS filter takes the ionosphere out with.
+    /// What the raw-GNSS filter takes the ionosphere out with. The stored
+    /// set's date only when that set is the one in use: the age is always
+    /// the in-use set's.
     var ionosphereText: String {
         switch iono {
+        case .broadcast? where ionoFromReceiver:
+            return "receiver's broadcast set"
+                + (ionoAgeKnown ? ", " + Self.age(Int(ionoAgeDays)) : "")
         case .broadcast?:
             return "broadcast set"
                 + (ionoGpsDay > 0 ? " of \(Self.day(Int(ionoGpsDay)))" : "")
@@ -251,7 +264,7 @@ nonisolated extension PadCalStatus {
         return f.string(from: Klobuchar.date(gpsDay))
     }
 
-    /// The stored set's age by the receiver's date, which can sit a day
+    /// The in-use set's age by the receiver's date, which can sit a day
     /// behind the phone's around midnight UTC: a set dated "ahead" of it is as
     /// fresh as one can be.
     static func age(_ days: Int) -> String {

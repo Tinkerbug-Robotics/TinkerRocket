@@ -80,7 +80,10 @@ public data class PadCalStatus(
     val flags: Int,                  // u8
     /** The stored broadcast set's file date, days since 1980-01-06 (0: none stored). */
     val ionoGpsDay: Int,             // u16
-    /** That set's age by the receiver's date; meaningful only when [ionoAgeKnown]. */
+    /**
+     * The age of the set IN USE by the receiver's date: the stored one's, or
+     * with [ionoFromReceiver] the receiver's own; meaningful only when [ionoAgeKnown].
+     */
     val ionoAgeDays: Int,            // i16
     /** Receiver fixes in the pad average (each pad calibration restarts it). */
     val padFixes: Int,               // u16
@@ -119,6 +122,14 @@ public data class PadCalStatus(
      */
     public val padMismatch: Boolean get() = (flags and FLAG_PAD_MISMATCH) != 0
 
+    /**
+     * The broadcast set in use is the one the receiver decoded from the
+     * satellites, so [ionoAgeDays] is its age; [ionoGpsDay] still names the
+     * stored set (the phone's), which the app compares to offer a newer one.
+     * Firmware before this bit never sets it.
+     */
+    public val ionoFromReceiver: Boolean get() = (flags and FLAG_IONO_RX) != 0
+
     public companion object {
         public const val SIZE: Int = 40
 
@@ -128,6 +139,7 @@ public data class PadCalStatus(
         public const val FLAG_PAD: Int = 0x08
         public const val FLAG_PAD_FROZEN: Int = 0x10
         public const val FLAG_PAD_MISMATCH: Int = 0x20
+        public const val FLAG_IONO_RX: Int = 0x80
 
         /** Decode the payload *after* the 0xD0 discriminator byte; null if too short. */
         public fun decode(payload: ByteArray): PadCalStatus? {

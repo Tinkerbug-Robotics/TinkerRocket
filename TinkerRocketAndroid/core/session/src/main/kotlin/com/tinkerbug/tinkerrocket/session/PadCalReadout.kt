@@ -98,11 +98,20 @@ public object PadCalReadout {
         return out
     }
 
-    /** What the raw-GNSS filter takes the ionosphere out with. */
+    /**
+     * What the raw-GNSS filter takes the ionosphere out with.  The stored
+     * set's date only when that set is the one in use: the age is always the
+     * in-use set's.
+     */
     public fun ionosphere(s: PadCalStatus): String = when (s.ionoSource) {
-        PadIonoSource.BROADCAST -> "broadcast set" +
-            (if (s.ionoGpsDay != 0) " of ${date(s.ionoGpsDay)}" else "") +
-            if (s.ionoAgeKnown) ", ${age(s.ionoAgeDays)}" else ""
+        PadIonoSource.BROADCAST -> {
+            val age = if (s.ionoAgeKnown) ", ${age(s.ionoAgeDays)}" else ""
+            if (s.ionoFromReceiver) {
+                "receiver's broadcast set$age"
+            } else {
+                "broadcast set" + (if (s.ionoGpsDay != 0) " of ${date(s.ionoGpsDay)}" else "") + age
+            }
+        }
         PadIonoSource.PAD_SURVEY -> "pad survey (backup)"
         PadIonoSource.NONE -> "none yet"
     }
