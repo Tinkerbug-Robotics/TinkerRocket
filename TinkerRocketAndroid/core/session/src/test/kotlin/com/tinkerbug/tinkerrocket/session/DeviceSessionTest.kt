@@ -1845,8 +1845,29 @@ class DeviceSessionTest {
         runCurrent()
         assertEquals(AccelSixFace.LiveFace.OnNoTilt(AccelSixFace.Face.Z_UP), h.session.accelLiveFace.first())
 
+        // An out computer that sends the rotation: a board in the +X +Z pose,
+        // read straight up the nose, turned back through it to its angles.
+        h.fw.emitTelemetryJson(
+            """{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255,"q":[0.9239,0.0000,0.3827,0.0000]}""",
+        )
+        h.fw.emitTelemetryJson("""{"st":"READY","fs":16,"lx":9.8,"ly":0.0,"lz":0.0}""")
+        runCurrent()
+        val pose = assertIs<AccelSixFace.LiveFace.OnPose>(h.session.accelLiveFace.first())
+        assertEquals(AccelSixFace.Pose.XZ, pose.reading.pose)
+        assertEquals(45.0, pose.reading.upDeg[0], 0.01)
+        // A message without it (the rotation is per message): as before.
+        h.fw.emitTelemetryJson("""{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255}""")
+        runCurrent()
+        assertNull(h.session.imuOrientationQuat.value)
+        assertEquals(AccelSixFace.LiveFace.OnNoTilt(AccelSixFace.Face.X_UP), h.session.accelLiveFace.first())
+
+        h.fw.emitTelemetryJson(
+            """{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255,"q":[0.9239,0.0000,0.3827,0.0000]}""",
+        )
+        runCurrent()
         h.fw.fireDisconnect()
         runCurrent()
+        assertNull(h.session.imuOrientationQuat.value)
         assertNull(h.session.imuOrientationCode.value)
         assertSame(AccelSixFace.LiveFace.Waiting, h.session.accelLiveFace.first())
     }

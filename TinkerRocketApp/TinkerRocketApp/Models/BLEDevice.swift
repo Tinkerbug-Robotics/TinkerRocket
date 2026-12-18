@@ -254,6 +254,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// turns lx/ly/lz back with this. nil until a message carries one; reset
     /// on disconnect, so a hint never runs on an earlier link's mounting.
     @Published var imuOrientationCode: Int?
+    /// The rotation in that message ("q": board to rocket, scalar first; an
+    /// out computer from 2026-12-18 on), nil when it carried none. On
+    /// auto-exact the code is only the nearest axis, and the live hint turns
+    /// lx/ly/lz back through this instead. Reset on disconnect, as the code is.
+    @Published var imuOrientationQuat: [Double]?
 
     /// Live guidance-target echo (#435): FC-authoritative state of the
     /// station-keep aim point ("guid_target" frames relayed by the OC).
@@ -576,6 +581,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         calibrationRequested = false
         lastRailOn = false
         imuOrientationCode = nil
+        imuOrientationQuat = nil
         pyroTestRefusal = nil
         // #435: the guidance-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
@@ -3339,6 +3345,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 imuOrientationMode = IMUOrientationMode(rawValue: mode) ?? .unknown
             }
             if let code = dict["code"] as? Int { imuOrientationCode = code }
+            // Each message says whether it carries the rotation: an older out
+            // computer's never does, and a stale one must not outlive a re-rack.
+            if let q = dict["q"] as? [NSNumber], q.count == 4 {
+                imuOrientationQuat = q.map(\.doubleValue)
+            } else {
+                imuOrientationQuat = nil
+            }
             if let set = dict["set"] as? Int, var cfg = rocketConfig {
                 cfg.imuOrientSetting = UInt8(clamping: set)
                 rocketConfig = cfg

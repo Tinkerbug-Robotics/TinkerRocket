@@ -104,6 +104,106 @@ nonisolated enum AccelSixFace {
         return (Face(axis: axis, up: mean[axis] > 0), tilt)
     }
 
+    // MARK: - The three 45° poses
+
+    /// The three 45° poses: board axes `a` and `b` both up, halfway between
+    /// them, and the third (`level`) level. Each puts gravity across a pair of
+    /// axes, which is what shows their cross-talk: the six faces alone give a
+    /// sphere fit with no cross-axis terms, and on a face a few degrees off
+    /// square that cross-talk reads as offset (about 1 mg).
+    nonisolated enum Pose: Int, Hashable, Identifiable, CaseIterable, CustomStringConvertible {
+        case xy, xz, yz
+
+        var a: Int { self == .yz ? 1 : 0 }
+        var b: Int { self == .xy ? 1 : 2 }
+        /// The axis that stays level.
+        var level: Int { 3 - a - b }
+
+        /// "+X +Y 45°".
+        var name: String { "+\(AccelSixFace.axisNames[a]) +\(AccelSixFace.axisNames[b]) 45°" }
+        var id: String { name }
+        var description: String { name }
+
+        /// The halfway direction, board frame, unit length.
+        var target: [Double] { (0..<3).map { $0 == a || $0 == b ? (0.5).squareRoot() : 0 } }
+
+        /// The pose in plain words: "Forward end and left side up".
+        var howTo: String {
+            let parts = ["Forward end", "Left side", "Component side"]
+            return "\(parts[a]) and \(parts[b].lowercased()) up"
+        }
+
+        /// How to set the board in this pose.
+        var placement: String {
+            switch self {
+            case .xy: return "lay it on its right side, left side up, then raise the forward end about 45°."
+            case .xz: return "lay it flat, component side up, then raise the forward end about 45°."
+            case .yz: return "lay it flat, component side up, then raise the left side about 45°."
+            }
+        }
+    }
+
+    /// Degrees: each of a pose's two axes at least this far above level.
+    static let poseMinUpDeg = 25.0
+    /// Degrees: a pose's third axis within this of level.
+    static let poseLevelMaxDeg = 10.0
+    /// Degrees: a reading within this of a pose's halfway direction, and not
+    /// on or near a face, is that pose, short of its target.
+    static let poseNearDeg = 40.0
+    /// Degrees: a reading within this of a face's axis is that face, askew,
+    /// rather than a pose short of its target. The pose floor
+    /// (`poseMinUpDeg`): no pose on its target comes this close to a face.
+    static let faceNearDeg = 25.0
+
+    /// A still reading against the nearest pose: each board axis's angle above
+    /// level (`upDeg`, negative below), how far it is from the pose's halfway
+    /// direction (`offDeg`), and whether it is on target -- both of the pose's
+    /// axes at least 25° up, the third within 10° of level. The rule keeps the
+    /// nine windows well conditioned: no pose leaning far enough out of its
+    /// plane to make the cross-axis terms hard to tell from the offset.
+    nonisolated struct PoseReading: Equatable {
+        let pose: Pose
+        let upDeg: [Double]
+        let offDeg: Double
+
+        var onTarget: Bool {
+            upDeg[pose.a] >= AccelSixFace.poseMinUpDeg && upDeg[pose.b] >= AccelSixFace.poseMinUpDeg
+                && abs(upDeg[pose.level]) <= AccelSixFace.poseLevelMaxDeg
+        }
+    }
+
+    /// The pose a still reading is nearest, and where it is against it.
+    static func readPose(_ mean: [Double]) -> PoseReading {
+        let norm = (mean[0] * mean[0] + mean[1] * mean[1] + mean[2] * mean[2]).squareRoot()
+        let unit: [Double] = norm > 0 ? mean.map { $0 / norm } : [0, 0, 0]
+        let up: [Double] = unit.map { asin(max(-1, min(1, $0))) * 180 / .pi }
+        var best = Pose.xy
+        var bestCos = -2.0
+        for p in Pose.allCases {
+            let t = p.target
+            let c: Double = unit[0] * t[0] + unit[1] * t[1] + unit[2] * t[2]
+            if c > bestCos {
+                bestCos = c
+                best = p
+            }
+        }
+        return PoseReading(pose: best, upDeg: up, offDeg: acos(max(-1, min(1, bestCos))) * 180 / .pi)
+    }
+
+    /// A still board-frame reading, live or measured, as a face or a pose: a
+    /// face within 10° (`.on`); a pose on its target (`.onPose`); a face
+    /// askew within 25° (`.askew`); a pose short of its target within 40° of
+    /// halfway (`.nearPose`); otherwise the face, askew.
+    static func classify(_ board: [Double]) -> LiveFace {
+        let (face, tilt) = identify(board)
+        if tilt <= tiltMaxDeg { return .on(face, tiltDeg: tilt) }
+        let p = readPose(board)
+        if p.onTarget { return .onPose(p) }
+        if tilt <= faceNearDeg { return .askew(face, tiltDeg: tilt) }
+        if p.offDeg <= poseNearDeg { return .nearPose(p) }
+        return .askew(face, tiltDeg: tilt)
+    }
+
     // MARK: - Which face it is on now (a hint; a measurement names its own)
 
     /// The board→rocket mounting rotations: orientCodeToMatrix in
@@ -146,6 +246,33 @@ nonisolated enum AccelSixFace {
             return r
         }
 
+        /// R from a unit quaternion, scalar first (TR_Orientation's
+        /// orientQuatToMatrix, the rotation the FC and the OC apply):
+        /// row-major, v_rocket = R v_board. Normalised first; nil when it is
+        /// not four finite numbers or has no length.
+        static func matrix(quat q: [Double]) -> [Double]? {
+            guard q.count == 4, q.allSatisfy(\.isFinite) else { return nil }
+            let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).squareRoot()
+            guard n > 1e-9 else { return nil }
+            let w = q[0] / n, x = q[1] / n, y = q[2] / n, z = q[3] / n
+            let r0: [Double] = [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)]
+            let r1: [Double] = [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)]
+            let r2: [Double] = [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]
+            return r0 + r1 + r2
+        }
+
+        /// A rocket-frame vector back in the board frame through row-major
+        /// `r`: R^T * v.
+        static func toBoard(_ rocket: [Double], matrix r: [Double]) -> [Double]? {
+            guard rocket.count == 3, r.count == 9 else { return nil }
+            return (0..<3).map { j -> Double in
+                let fromX: Double = r[j] * rocket[0]
+                let fromY: Double = r[3 + j] * rocket[1]
+                let fromZ: Double = r[6 + j] * rocket[2]
+                return fromX + fromY + fromZ
+            }
+        }
+
         /// A rocket-frame vector back in the board frame: R^T * v.
         static func toBoard(_ rocket: [Double], code: Int) -> [Double]? {
             guard rocket.count == 3, let r = matrix(code) else { return nil }
@@ -181,13 +308,32 @@ nonisolated enum AccelSixFace {
         /// On the face; `tiltDeg` nil when the mounting cannot tell the tilt
         /// (auto-exact).
         case on(Face, tiltDeg: Double?)
+        /// On a 45° pose's target.
+        case onPose(PoseReading)
+        /// Nearest a 45° pose (within 40° of halfway, and more than 20° from
+        /// every face), but not on its target.
+        case nearPose(PoseReading)
 
         /// The checklist row to highlight.
         var face: Face? {
             switch self {
             case .on(let f, _), .askew(let f, _): return f
-            case .waiting, .moving: return nil
+            case .waiting, .moving, .onPose, .nearPose: return nil
             }
+        }
+
+        /// The pose row the board is on or near.
+        var pose: Pose? {
+            switch self {
+            case .onPose(let r), .nearPose(let r): return r.pose
+            default: return nil
+            }
+        }
+
+        /// An auto-exact mounting: the face, with no tilt or angles to read.
+        var isExact: Bool {
+            if case .on(_, nil) = self { return true }
+            return false
         }
     }
 
@@ -201,6 +347,10 @@ nonisolated enum AccelSixFace {
         /// turning back with that code still names the face, but snaps up
         /// onto its axis, so the tilt reads about 0 and means nothing.
         let tiltKnown: Bool
+        /// The rotation itself (row-major, v_rocket = R v_board), when the out
+        /// computer sends it: the reading turns back through it, and the
+        /// tilt reads true on auto-exact too.
+        var rotation: [Double]? = nil
     }
 
     /// The face from a rocket-frame low-g reading and the mounting it is in:
@@ -210,16 +360,16 @@ nonisolated enum AccelSixFace {
     /// settled onto rocket +X.
     static func liveFace(rocket: [Double]?, mounting: LiveMounting?) -> LiveFace {
         guard let rocket, let mounting,
-              let v = Mounting.toBoard(rocket, code: mounting.code) else { return .waiting }
+              let v = mounting.rotation.map({ Mounting.toBoard(rocket, matrix: $0) })
+                ?? Mounting.toBoard(rocket, code: mounting.code) else { return .waiting }
         let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).squareRoot()
         if abs(norm - g0) > liveMovingTolerance { return .moving }
-        let (face, tilt) = identify(v)
         guard mounting.tiltKnown else {
             let cosOffNose: Double = max(-1, min(1, rocket[0] / norm))
             let offNoseDeg: Double = acos(cosOffNose) * 180 / .pi
-            return offNoseDeg > exactSettledDeg ? .moving : .on(face, tiltDeg: nil)
+            return offNoseDeg > exactSettledDeg ? .moving : .on(identify(v).face, tiltDeg: nil)
         }
-        return tilt > tiltMaxDeg ? .askew(face, tiltDeg: tilt) : .on(face, tiltDeg: tilt)
+        return classify(v)
     }
 
     /// The mounting a telemetry frame's lx/ly/lz are in. The frame's own
@@ -228,23 +378,34 @@ nonisolated enum AccelSixFace {
     /// link leaves imo out and reports the mounting in its "imu_orient"
     /// message instead, re-sent as the pad auto-detect re-racks: its code
     /// with a true tilt in default, manual and auto-snap mode, and without
-    /// one in auto-exact. nil: no hint.
-    static func liveMounting(imo: Int?, reportedCode: Int?,
-                             reportedMode: IMUOrientationMode) -> LiveMounting? {
+    /// one in auto-exact, unless the message carries the rotation itself
+    /// (`reportedQuat`, an out computer from 2026-12-18 on). nil: no hint.
+    static func liveMounting(imo: Int?, reportedCode: Int?, reportedMode: IMUOrientationMode,
+                             reportedQuat: [Double]? = nil) -> LiveMounting? {
         if let imo { return LiveMounting(code: imo & 0x1F, tiltKnown: true) }
         guard let code = reportedCode else { return nil }
         switch reportedMode {
         case .defaultMounting, .manual, .autoSnap: return LiveMounting(code: code, tiltKnown: true)
-        case .autoExact: return LiveMounting(code: code, tiltKnown: false)
+        case .autoExact:
+            if let r = reportedQuat.flatMap(Mounting.matrix(quat:)) {
+                return LiveMounting(code: code, tiltKnown: true, rotation: r)
+            }
+            return LiveMounting(code: code, tiltKnown: false)
         case .unknown: return nil
         }
     }
 
     /// The Measure button's label: the live face when the board sits square
-    /// on one. Only a hint: the measurement names its face from its reading.
-    static func measureLabel(live: LiveFace, allCaptured: Bool) -> String {
-        if case .on(let face, _) = live { return "Measure \(face.name)" }
-        return allCaptured ? "Measure a Face Again" : "Measure This Face"
+    /// on one (or on one under an auto-exact mounting, until the six faces
+    /// are in: after them a pose reads the same there); the pose's on a
+    /// pose's target. Otherwise what comes next: a face, then a pose until
+    /// the three are in, then a face again. Only a hint: the measurement
+    /// names its face or pose from its reading.
+    static func measureLabel(live: LiveFace, allCaptured: Bool, posesComplete: Bool = false) -> String {
+        if case .on(let face, let tilt) = live, !(tilt == nil && allCaptured) { return "Measure \(face.name)" }
+        if case .onPose(let r) = live { return "Measure \(r.pose.name)" }
+        if !allCaptured { return "Measure This Face" }
+        return posesComplete ? "Measure a Face Again" : "Measure a Pose"
     }
 
     // MARK: - One face window
@@ -257,6 +418,10 @@ nonisolated enum AccelSixFace {
         case moved
         /// Still and one g, but the axis is more than 10° off vertical.
         case tilted(Face, tiltDeg: Double)
+        /// On a 45° pose's target: captured.
+        case poseAccepted(PoseReading)
+        /// Nearest a 45° pose, but short of its target.
+        case poseOff(PoseReading)
         /// The flight computer would not open a window: in flight, after a
         /// flight, in a sim or during a magnetometer calibration.
         case refused
@@ -267,8 +432,15 @@ nonisolated enum AccelSixFace {
     /// The verdict on a window's closing frame (DONE or FAILED).
     static func verdict(for frame: AccelCalStatus) -> Verdict {
         guard frame.state == .done else { return .moved }
-        let (face, tilt) = identify(frame.faceMean.map(Double.init))
-        return tilt <= tiltMaxDeg ? .accepted(face, tiltDeg: tilt) : .tilted(face, tiltDeg: tilt)
+        let mean = frame.faceMean.map(Double.init)
+        switch classify(mean) {
+        case .on(let face, let tilt?): return .accepted(face, tiltDeg: tilt)
+        case .onPose(let r): return .poseAccepted(r)
+        case .nearPose(let r): return .poseOff(r)
+        default:
+            let (face, tilt) = identify(mean)
+            return .tilted(face, tiltDeg: tilt)
+        }
     }
 
     /// The sequencing rule for one command 78: only a frame that follows the
@@ -330,9 +502,13 @@ nonisolated enum AccelSixFace {
     /// The faces captured so far, in any order.
     nonisolated struct Captures: Equatable {
         private(set) var faces: [Face: Capture] = [:]
+        /// The 45° poses captured so far.
+        private(set) var poses: [Pose: Capture] = [:]
 
         var missing: [Face] { Face.allCases.filter { faces[$0] == nil } }
         var isComplete: Bool { missing.isEmpty }
+        /// All three poses are in.
+        var posesComplete: Bool { Pose.allCases.allSatisfy { poses[$0] != nil } }
 
         /// Keep `capture` for `face`. True when it replaced an earlier one.
         @discardableResult
@@ -340,9 +516,16 @@ nonisolated enum AccelSixFace {
             faces.updateValue(capture, forKey: face) != nil
         }
 
-        /// The solve, once all six are in.
+        /// Keep `capture` for `pose`. True when it replaced an earlier one.
+        @discardableResult
+        mutating func record(_ pose: Pose, _ capture: Capture) -> Bool {
+            poses.updateValue(capture, forKey: pose) != nil
+        }
+
+        /// The solve, once all six are in: with all three poses, the nine
+        /// windows together.
         var solution: Solution? {
-            isComplete ? AccelSixFace.solve(faces.mapValues(\.mean)) : nil
+            isComplete ? AccelSixFace.solve(faces.mapValues(\.mean), poses: poses.mapValues(\.mean)) : nil
         }
 
         /// The high-g's alignment to the low-g, once all six are in.
@@ -373,6 +556,16 @@ nonisolated enum AccelSixFace {
         let converged: Bool
         /// Gauss-Newton steps taken.
         let iterations: Int
+        /// With the three 45° poses: each pair's cross-axis term, X–Y, X–Z,
+        /// Y–Z, as a fraction (the sensor's symmetric cross-talk, -K_ij over
+        /// sqrt(K_ii K_jj)); nil for the six faces alone.
+        var cross: [Double]? = nil
+        /// With the poses: the six faces' own offset, which the nine-window
+        /// fit replaces.
+        var sixFaceOffset: [Double]? = nil
+
+        /// The nine-window fit, cross-axis included.
+        var withPoses: Bool { cross != nil }
 
         /// The axes past 1.0 m/s², which the flight computer would refuse.
         var tooLargeAxes: [Int] { (0..<3).filter { abs(offset[$0]) > AccelSixFace.offsetMax } }
@@ -386,12 +579,85 @@ nonisolated enum AccelSixFace {
         var payload: [Float] { offset.map(Float.init) }
     }
 
+    /// The offset from the six faces, and with all three 45° poses from the
+    /// nine windows together: |K (m - b)| = g on every window, b the offset
+    /// and K symmetric (three scales and three cross-axis terms) -- nine
+    /// unknowns, nine windows, fitted exactly. Gauss-Newton, seeded with the
+    /// six faces' fit and no cross-talk; the same steps, stopping rule and
+    /// limits. Short of three poses, or when the six faces' own fit fails,
+    /// the six faces' fit as it is. Identical in the Android app and
+    /// tools/accel_cal_six_face.py.
+    static func solve(_ means: [Face: [Double]], poses: [Pose: [Double]], g: Double = g0) -> Solution? {
+        guard let six = solve(means, g: g) else { return nil }
+        guard six.converged, Pose.allCases.allSatisfy({ poses[$0]?.count == 3 }) else { return six }
+        let rows: [[Double]] = Face.allCases.compactMap { means[$0] } + Pose.allCases.compactMap { poses[$0] }
+        // p = (b_x, b_y, b_z, K_xx, K_yy, K_zz, K_xy, K_xz, K_yz)
+        var p: [Double] = six.offset + six.scale.map { 1 / $0 } + [0, 0, 0]
+        var onStep = false
+        var iterations = 0
+        while iterations < fitMaxIterations {
+            guard let fitted = fullFitResiduals(rows, p, g) else { break }
+            iterations += 1
+            var a = [[Double]](repeating: [Double](repeating: 0, count: 9), count: 9)
+            var rhs = [Double](repeating: 0, count: 9)
+            for f in 0..<rows.count {
+                for i in 0..<9 {
+                    rhs[i] -= fitted.jac[f][i] * fitted.r[f]
+                    for j in 0..<9 { a[i][j] += fitted.jac[f][i] * fitted.jac[f][j] }
+                }
+            }
+            guard let dp = solveLinear(a, rhs) else { break }
+            let next = (0..<9).map { p[$0] + dp[$0] }
+            guard next.allSatisfy({ $0.isFinite }) else { break }
+            p = next
+            if dp.allSatisfy({ abs($0) < fitStepTolerance }) {
+                onStep = true
+                break
+            }
+        }
+        let onSphere = fullFitResiduals(rows, p, g)?.r.allSatisfy { abs($0) < fitResidualTolerance } ?? false
+        let k = Array(p[3..<6])
+        let pairs: [(Int, Int, Int)] = [(6, 0, 1), (7, 0, 2), (8, 1, 2)]
+        return Solution(offset: Array(p[0..<3]), scale: k.map { 1 / $0 },
+                        converged: onStep && onSphere, iterations: iterations,
+                        cross: pairs.map { -p[$0.0] / (k[$0.1] * k[$0.2]).squareRoot() },
+                        sixFaceOffset: six.offset)
+    }
+
+    /// The nine-window fit's residuals |K (m - b)| - g, K symmetric from
+    /// p[3...8], and their Jacobian rows: dr/db = -K v / n, dr/dK_ii =
+    /// d_i v_i / n, dr/dK_ij = (v_i d_j + v_j d_i) / n (d = m - b, v = K d,
+    /// n = |v|). nil when a window sits on the offset or anything is not
+    /// finite.
+    private static func fullFitResiduals(_ rows: [[Double]], _ p: [Double],
+                                         _ g: Double) -> (r: [Double], jac: [[Double]])? {
+        let kk: [[Double]] = [[p[3], p[6], p[7]], [p[6], p[4], p[8]], [p[7], p[8], p[5]]]
+        var r: [Double] = []
+        var jac: [[Double]] = []
+        for m in rows {
+            let d: [Double] = (0..<3).map { m[$0] - p[$0] }
+            let v: [Double] = (0..<3).map { i in kk[i][0] * d[0] + kk[i][1] * d[1] + kk[i][2] * d[2] }
+            let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).squareRoot()
+            guard n > 1e-9, n.isFinite else { return nil }
+            r.append(n - g)
+            let dB: [Double] = (0..<3).map { i in -(kk[i][0] * v[0] + kk[i][1] * v[1] + kk[i][2] * v[2]) / n }
+            let dK: [Double] = (0..<3).map { d[$0] * v[$0] / n }
+            let dX: [Double] = [(v[0] * d[1] + v[1] * d[0]) / n,
+                                (v[0] * d[2] + v[2] * d[0]) / n,
+                                (v[1] * d[2] + v[2] * d[1]) / n]
+            jac.append(dB + dK + dX)
+        }
+        return (r, jac)
+    }
+
     /// Solve the offset and scale from the six faces' means (nil until all
     /// six are there): one sphere fit, |k * (m - b)| = g for every face, over
     /// p = (b_x, b_y, b_z, k_x, k_y, k_z) -- the offset b and k = 1 / scale per
     /// axis. Six faces, six unknowns: it fits them exactly, so a face a few
-    /// degrees off square does not bias the offset, as it does the per-axis
-    /// average (up + down) / 2 when an axis's two faces are tilted unequally.
+    /// degrees off square does not bias the offset as it does the per-axis
+    /// average (up + down) / 2 when an axis's two faces are tilted unequally
+    /// -- except through the axes' cross-talk, which it has no terms for (the
+    /// poses' fit above does).
     /// That average seeds it, with k = 1. Gauss-Newton on the normal
     /// equations, double precision throughout.
     static func solve(_ means: [Face: [Double]], g: Double = g0) -> Solution? {
@@ -870,6 +1136,8 @@ nonisolated struct AccelCalFlow: Equatable {
     /// The face whose placement help shows under the checklist: the last row
     /// tapped, until a measurement starts.
     private(set) var placementFace: Face?
+    /// The pose whose placement help shows instead: the last pose row tapped.
+    private(set) var placementPose: AccelSixFace.Pose?
 
     var isBusy: Bool { wait != .none }
     var isReading: Bool { wait == .reading }
@@ -921,6 +1189,7 @@ nonisolated struct AccelCalFlow: Equatable {
         lastWrite = nil   // the faces are changing under it
         lastHighGWrite = nil
         placementFace = nil
+        placementPose = nil
         begin(.measuring(AccelSixFace.FaceMeasurement()))
         return .measureFace
     }
@@ -929,6 +1198,13 @@ nonisolated struct AccelCalFlow: Equatable {
     /// The rows only explain; the measurement still names its own face.
     mutating func showPlacement(_ face: Face) {
         placementFace = face
+        placementPose = nil
+    }
+
+    /// A pose row was tapped: show how to set the board in that pose.
+    mutating func showPlacement(_ pose: AccelSixFace.Pose) {
+        placementPose = pose
+        placementFace = nil
     }
 
     /// Save the solved offset; nil unless all six faces are in and it is
@@ -1000,8 +1276,9 @@ nonisolated struct AccelCalFlow: Equatable {
                 return nil
             }
             wait = .none
-            // A face that completes the six (or replaces one of them): save at
-            // once. save() sends nothing short of six or past the limit.
+            // A face that completes the six (or replaces one of them), or the
+            // third pose: save at once. save() sends nothing short of six or
+            // past the limit.
             return finish(result) ? save() : nil
         case .applying(let w):
             begin(.readingBack(w, applyAnswer: frame))
@@ -1066,7 +1343,8 @@ nonisolated struct AccelCalFlow: Equatable {
         generation += 1
     }
 
-    /// Report the face; true when it was captured.
+    /// Report the face or pose; true when it calls for a save: a face
+    /// captured, or a pose that makes (or replaces one of) the three.
     private mutating func finish(_ result: AccelSixFace.FaceMeasurement.Result) -> Bool {
         switch result {
         case .refused:
@@ -1079,6 +1357,10 @@ nonisolated struct AccelCalFlow: Equatable {
             if case .accepted(let face, let tilt) = verdict {
                 replaced = captures.record(face, AccelSixFace.Capture(frame, tiltDeg: tilt))
                 captured = true
+            }
+            if case .poseAccepted(let r) = verdict {
+                replaced = captures.record(r.pose, AccelSixFace.Capture(frame, tiltDeg: r.offDeg))
+                captured = captures.posesComplete
             }
             lastFace = FaceReport(verdict: verdict, frame: frame, replaced: replaced)
             return captured
@@ -1102,6 +1384,11 @@ nonisolated extension AccelCalFlow.FaceReport {
         case .tilted(let face, let tilt):
             let tiltText = String(format: "%.0f", tilt)
             return "\(face.name) is \(tiltText)° off vertical — set it squarer and measure again"
+        case .poseAccepted(let r):
+            let again = replaced ? " — replaced the earlier one" : ""
+            return "\(r.pose.name): \(r.anglesText)\(again)"
+        case .poseOff(let r):
+            return "\(r.pose.name) not kept: \(r.anglesText) — \(r.hintText) and measure again"
         case .refused:
             return "The flight computer refused: it measures no face in flight, after a flight, "
                 + "in a sim or during a magnetometer calibration"
@@ -1111,8 +1398,10 @@ nonisolated extension AccelCalFlow.FaceReport {
     }
 
     var isAccepted: Bool {
-        if case .accepted = verdict { return true }
-        return false
+        switch verdict {
+        case .accepted, .poseAccepted: return true
+        default: return false
+        }
     }
 
     /// The window's numbers: "(−0.083, +0.115, +9.821) m/s², SD max 1.4 mg, 2880 samples".
@@ -1280,9 +1569,27 @@ nonisolated extension AccelSixFace.Solution {
         String(format: "%+.3f %%", (scale[axis] - 1) * 100)
     }
 
-    /// The line under the offsets.
+    /// The line under the offsets, from the six faces alone.
     static let solvedTogetherText =
-        "All six faces are solved together, so a face a few degrees off square does not bias the offset."
+        "All six faces are solved together. Cross-talk between the axes can still leave about 1 mg in "
+        + "the offset; the three 45° poses take it out."
+
+    /// The line under the offsets: with the poses, the cross-talk they found.
+    var solvedText: String {
+        guard let c = cross else { return Self.solvedTogetherText }
+        let pairs = ["X–Y", "X–Z", "Y–Z"]
+        let terms = (0..<3).map { String(format: "\(pairs[$0]) %+.2f %%", c[$0] * 100) }.joined(separator: ", ")
+        return "All nine windows are solved together, the axes' cross-talk included: \(terms)."
+    }
+
+    /// With the poses: how far they moved the offset from the six faces' own.
+    var posesMovedText: String? {
+        guard let six = sixFaceOffset else { return nil }
+        let moved = (0..<3).map {
+            "\(AccelSixFace.axisNames[$0]) \(AccelCalStatus.mg(offset[$0] - six[$0]))"
+        }.joined(separator: ", ")
+        return "The poses moved the offset by \(moved) from the six faces alone."
+    }
 
     static let redoText = "Redo the faces: was one of them not still, or the wrong way up?"
 
@@ -1311,6 +1618,10 @@ nonisolated extension AccelSixFace.LiveFace {
         case .askew(let face, let tilt):
             let deg = String(format: "%.0f", tilt)
             return "Set it squarer: \(face.name) is \(deg)° off vertical"
+        case .onPose(let r):
+            return "On now: \(r.pose.name) — \(r.anglesText)"
+        case .nearPose(let r):
+            return "Not yet \(r.pose.name): \(r.anglesText) — \(r.hintText)"
         case .moving:
             return "Hold it still"
         case .waiting:
@@ -1323,6 +1634,50 @@ nonisolated extension AccelSixFace.Face {
 
     /// The line a tapped checklist row shows under the checklist.
     var placementText: String { "To measure \(name): \(placement)" }
+}
+
+nonisolated extension AccelSixFace.Pose {
+
+    /// The line a tapped pose row shows under the checklist.
+    var placementText: String { "To measure \(name): \(placement)" }
+
+    static let sectionTitle = "Then Three 45° Poses"
+    static let howText =
+        "Optional. Each pose holds the board halfway between two axes, which shows the cross-talk "
+        + "between them; the six faces alone leave it in the offset, about 1 mg. Point the two named "
+        + "axes about 45° up, each at least 25°, keep the third level, within 10°, and hold it still "
+        + "for 3 s. Saves automatically after the third."
+    /// Under the poses, while the live reading is in an auto-exact mounting.
+    static let autoText =
+        "On auto, this out computer's firmware does not say how it turns the frame, so the live line "
+        + "cannot show a pose's angles. Update the out computer, or measure the pose: the result says where it was."
+}
+
+nonisolated extension AccelSixFace.PoseReading {
+
+    /// "+X 43° up, +Y 46° up, +Z 2° off level": where a reading is against its pose.
+    var anglesText: String {
+        func named(_ axis: Int) -> String {
+            let e = upDeg[axis]
+            return String(format: "+\(AccelSixFace.axisNames[axis]) %.0f° \(e >= 0 ? "up" : "down")", abs(e))
+        }
+        let c = pose.level
+        let level = String(format: "+\(AccelSixFace.axisNames[c]) %.0f° off level", abs(upDeg[c]))
+        return "\(named(pose.a)), \(named(pose.b)), \(level)"
+    }
+
+    /// What to change to reach the target: the third axis first, then the
+    /// lower of the two.
+    var hintText: String {
+        if abs(upDeg[pose.level]) > AccelSixFace.poseLevelMaxDeg {
+            return "bring +\(AccelSixFace.axisNames[pose.level]) level"
+        }
+        if upDeg[pose.a] < AccelSixFace.poseMinUpDeg { return "raise +\(AccelSixFace.axisNames[pose.a])" }
+        return "raise +\(AccelSixFace.axisNames[pose.b])"
+    }
+
+    /// A captured pose beside its row: "44° and 46° up".
+    var capturedText: String { String(format: "%.0f° and %.0f° up", upDeg[pose.a], upDeg[pose.b]) }
 }
 
 // MARK: - The live face on a device
@@ -1340,7 +1695,8 @@ extension BLEDevice {
         let rocket: [Double] = [Double(x), Double(y), Double(z)]
         let mounting = AccelSixFace.liveMounting(imo: telemetry.imu_orient_packed,
                                                  reportedCode: imuOrientationCode,
-                                                 reportedMode: imuOrientationMode)
+                                                 reportedMode: imuOrientationMode,
+                                                 reportedQuat: imuOrientationQuat)
         return AccelSixFace.liveFace(rocket: rocket, mounting: mounting)
     }
 }

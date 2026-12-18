@@ -140,19 +140,111 @@ phone app must be disconnected.
    offset (76), reads it back, then the alignment (80), and reads that back
    too. Both lines should be green. Save Again sends it once more, and a face
    measured again saves the new solve.
-3. Read the High-g Accelerometer section:
+3. Optional, and worth it: the three 45° poses under the faces (next
+   section). After the third, the screen saves the nine windows' offset the
+   same way.
+4. Read the High-g Accelerometer section:
    - each axis's scale and offset with ±1 sigma;
    - the cross-axis term;
    - the fit to the low-g, which should be well under 1 mg;
    - the agreement line;
    - "Passed: saved with the offset" or "Not saved: <why>".
-4. Before a flight, run the pad calibration as usual. It keeps the alignment
+5. Before a flight, run the pad calibration as usual. It keeps the alignment
    and measures the high-g's offset for the day; the stored section then shows
    its source as "measured by the pad calibration".
 
 `accel_cal_six_face.py --check` measures any attitude after a save and prints
 the corrected high-g less the calibrated low-g. It checks the fit on an
 attitude the fit never saw, such as a 45° tilt.
+
+## The low-g's offset: three 45° poses (2026-12-18)
+
+The low-g's sphere fit has an offset and a scale per axis and no cross-axis
+terms, and six faces cannot give it any: they make six "one g long"
+equations, against three offsets, three scales and three cross-axis terms.
+For any cross-axis error there is an offset and scale that reproduce the six
+readings exactly, so no fit of six faces can separate them. The high-g does
+not help either: it sits in the same frame. The cross-talk shows as offset on
+an axis whose two faces lean the same way: about g · n_ij · (lean on the up
+face + lean on the down face).
+
+Simulated per-axis offset error over 2000 boards, through
+`tools/accel_cal_six_face.py`'s own fits. Each board has 15 mg of offset and
+0.4 % of scale error (1σ), the cross-axis terms named below (1σ each), faces
+tilted 0-10° off square in any direction, and 0.05 mg of noise on every
+window:
+
+| Captured | Typical | 95 % under | Worst |
+|---|---|---|---|
+| Six faces, 0.5 % cross-axis | 0.25 mg | 1.07 mg | 3.3 mg |
+| Six faces, 1 % cross-axis | 0.50 mg | 2.15 mg | 6.5 mg |
+| Six faces held within 3° of square, 1 % | 0.15 mg | 0.64 mg | 1.9 mg |
+| Six faces and three poses, 1 % or 2 % | 0.03 mg | 0.07 mg | 0.18 mg |
+
+For scale, the datasheet puts the low-g's zero-g drift at 0.15 mg/°C
+typical (0.4 max).
+
+**The poses.** Each holds the board halfway between two axes, which puts
+gravity across that pair:
+
+- **+X +Y 45°**: lay it on its right side, left side up, then raise the
+  forward end about 45°;
+- **+X +Z 45°**: lay it flat, component side up, then raise the forward end
+  about 45°;
+- **+Y +Z 45°**: lay it flat, component side up, then raise the left side
+  about 45°.
+
+A pose is on target when both named axes are at least 25° up and the third
+is within 10° of level. The third axis's limit matters more than the angle
+in the plane. Three poses that all lean their third axis the same rotating
+way, (+,+,-), (+,-,+), (-,+,+), bring the nine readings close to a set that
+cannot separate the cross-axis terms: with a 20° cone around halfway the
+worst case was 5.8 mg. The 25° floor keeps a pose clear of a face: no pose
+on its target comes within 25° of a face, so a reading that close is that
+face, askew, never a pose. The last row of the table samples the whole
+on-target region.
+
+**What the screen does.** A window tells its own kind, live or measured:
+
+1. a face within 10°;
+2. a pose on target;
+3. a face askew, within 25° of it;
+4. a pose short of its target, within 40° of halfway;
+5. otherwise, a face askew.
+
+The pose rows show the live angles ("+X 43° up, +Y 46° up, +Z 2° off
+level"): green on target, orange short of it with what to change ("bring +Z
+level", "raise +Y"). The Measure button names the pose on target, and
+reads "Measure a Pose" while the poses remain. With all
+three poses and the six faces in, the solve fits |K (m − b)| = g over the
+nine windows, K symmetric (nine unknowns, fitted exactly, seeded with the
+six faces' fit). It saves after the third pose, and reports each pair's
+cross-axis term and how far the poses moved the offset. Short of three
+poses, the six faces' fit stands. Only the offset is saved, as before. The
+high-g alignment still uses the six faces.
+
+**Auto mounting.** The live line reads telemetry's `lx/ly/lz`, which are
+in the rocket frame, and turns them back into the board's frame through the
+mounting; the measured windows are in the board's frame already. On AUTO a
+board within 20° of an axis snaps to it, and the code turns it back exactly.
+A pose is more than 20° from every axis, so there the flight computer uses
+the exact rotation that puts "up" on the nose, and the code names only the
+nearest axis: through it, every pose reads the nose straight up.
+
+The out computer's `imu_orient` message therefore carries the rotation
+itself, `"q":[w,x,y,z]`: the board-to-rocket quaternion of the flight
+computer's status query (`b2r_q`, scalar first, four decimals), the one the
+out computer's own conversions apply to `lx/ly/lz`. It is re-sent when the
+code, the mode or the rotation changes; on AUTO-exact the flight computer
+re-derives the rotation from each still window more than 5° off its nose,
+mostly under the same code (`out_computer/main/imu_orient_message.h`,
+`tests_cpp/test_imu_orient_message.cpp`). On auto-exact both apps turn the
+reading back through it, so a pose shows its angles live. An older out
+computer sends no `"q"`: the screen then says, in one quiet line under the
+poses, that the live line cannot show a pose's angles until the out computer
+is updated, and the measurement still judges the pose. The base station's
+relay carries no rotation either (its frames' `imo` has no code for an exact
+frame), so the same holds through it.
 
 ## Precision
 
