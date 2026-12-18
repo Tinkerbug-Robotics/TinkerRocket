@@ -150,6 +150,7 @@
 #include "raw_vote_guard.h"       // the filter's apogee votes against the barometer's climb (host-tested)
 #endif
 #include <gnss/types.h>           // GNSS_SYS_* (the console's satellite names)
+#include "gnss_sat_from_raw.h"     // the app's per-satellite record from a raw epoch (GNSS_SAT_MSG)
 #include <esp_log.h>
 #include <esp_task_wdt.h>
 #include <esp_system.h>
@@ -4526,6 +4527,23 @@ static void rawIonoOffer(const gnss_raw::ShadowIono& io, bool from_rx, gnss_raw:
 // built epoch a slice a step. The ephemerides it decodes go on to the
 // filter's task for the pad context; the satellites that task finds jumped
 // come back here, for the epochs after.
+// The app's per-satellite record from a raw epoch (gnss_sat_from_raw.h):
+// one epoch a second while the rocket is on the ground, to GNSS_SAT_MSG, which
+// the out computer forwards to the app behind 0xD3. Set by the loop each
+// pass, as the pad calibration's status decides (not INFLIGHT).
+static volatile bool raw_sat_on_ground = false;
+static gnss_sat_raw::Pacer raw_sat_pacer;          // the GNSS task's only
+static gnss_sat_raw::Scratch raw_sat_scratch;      // ~290 B, off its 4 KB stack
+static GNSSSatData raw_sat_record;
+
+static void sendRawSatRecord(const gnss_raw::RawEpoch& ep, const gnss_raw::RawMeas* meas, int n_meas,
+                             const double* r)
+{
+    gnss_sat_raw::build(ep, meas, n_meas, r, (uint32_t)micros(), raw_sat_scratch, raw_sat_record);
+    (void)enqueueI2STx(GNSS_SAT_MSG, (const uint8_t*)&raw_sat_record,
+                       gnssSatWireSize(raw_sat_record.num_blocks));
+}
+
 static void rawGnssMeasTask(void*)
 {
     gnss_raw::RawGnssMeasStage& st = *raw_meas;
@@ -4616,9 +4634,13 @@ static void rawGnssMeasTask(void*)
         while (sensor_collector.getGNSSRawEpoch(epoch))
         {
             seen = true;
+            // The app's per-satellite record: this epoch's, with the places
+            // of the satellites the stage builds a measurement for
+            const bool sat_due = raw_sat_pacer.due(millis(), raw_sat_on_ground);
             if (raw_gnss_held)
             {
                 raw_gnss_held_n++;   // a degraded start stands (#1762): none to the filter
+                if (sat_due) sendRawSatRecord(epoch.epoch, nullptr, 0, nullptr);
                 continue;
             }
 #if TR_RAW_NAV_MOSAIC
@@ -4638,12 +4660,22 @@ static void rawGnssMeasTask(void*)
             if (slot == nullptr)
             {
                 st.skip(epoch);               // the filter's task has not taken the two before
+                if (sat_due) sendRawSatRecord(epoch.epoch, nullptr, 0, nullptr);
                 continue;
             }
             gnss_raw::ShadowNav nav = {};
             uint32_t nseq = 0;
             if (!raw_shadow_link.nav.read(nav, nseq)) nav.running = 0;
-            if (st.offer(epoch, nav, *slot)) raw_built.publish();
+            if (st.offer(epoch, nav, *slot))
+            {
+                // before publish: the filter's task owns the slot after it
+                if (sat_due) sendRawSatRecord(epoch.epoch, slot->meas, slot->n, slot->r_approx);
+                raw_built.publish();
+            }
+            else if (sat_due)
+            {
+                sendRawSatRecord(epoch.epoch, nullptr, 0, nullptr);
+            }
         }
         if (seen) raw_shadow_link.meas.write(st.stats());
 #if TR_RAW_NAV_MOSAIC
@@ -18404,6 +18436,11 @@ static void loop_fc()
 
         TR_LP_LAP(STATE);
 
+#if TR_RAW_GNSS_SHADOW
+        // The app's per-satellite record from the raw epochs: on the ground
+        // only, as the pad calibration's status (publishPadCalStatus)
+        raw_sat_on_ground = (rocket_state != INFLIGHT);
+#endif
 #if TR_RAW_NAV_MOSAIC
         // The receiver's navigation blocks again (raw_nav_policy.h): the GNSS
         // task asks on the pad while a tracked satellite has no ephemeris;
