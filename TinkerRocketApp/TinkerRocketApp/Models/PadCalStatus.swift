@@ -56,7 +56,7 @@ nonisolated struct PadCalStatus: Equatable {
     }
 
     // PCS_* flag bits.
-    static let flagRawGnss: UInt8     = 0x01  // this board runs the raw-GNSS filter (LC86G)
+    static let flagRawGnss: UInt8     = 0x01  // this board runs the raw-GNSS filter (the pad survey)
     static let flagRunning: UInt8     = 0x02  //   and it is running
     static let flagIonoAge: UInt8     = 0x04  // iono_age_days is known
     static let flagPad: UInt8         = 0x08  // the pad average has fixes (pad_* are set)
@@ -143,7 +143,7 @@ nonisolated extension PadCalStatus {
     static let windowFooter =
         "The same 10 s also measures the high-g accelerometer's offset against the main one."
 
-    /// Under the GNSS block: the survey restarts with each gyro calibration.
+    /// Under the GNSS page's Pad Survey: a rolling window nothing restarts.
     static let surveyFooter =
         "Averages the rocket's position over the last 2 minutes, leaving out the last 10 s so the launch stays out, and holds it at launch."
 

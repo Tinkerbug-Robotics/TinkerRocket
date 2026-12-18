@@ -1112,7 +1112,8 @@ struct ConnectedDashboardView: View {
                 // battery so the operator still has a live indicator.
                 showBSOnlyBattery: device.isBaseStation && dataStatus == .syncing,
                 showsCamera: device.features.camera,
-                showsRailCurrent: device.features.railCurrent
+                showsRailCurrent: device.features.railCurrent,
+                gnssDetail: device.isBaseStation ? nil : device
             )
 
             if !device.isBaseStation {
@@ -1242,6 +1243,9 @@ struct RocketTelemetryCards: View {
     /// Whether the Rail Current card can show (AppFeatures.railCurrent): not
     /// for a board with no camera and no fin servos.
     var showsRailCurrent: Bool = true
+    /// The rocket on a DIRECT link: the Signal card's GNSS bar opens its GNSS
+    /// page. nil on a base-station link, where no 0xD0 frame comes.
+    var gnssDetail: BLEDevice? = nil
 
     var body: some View {
         Group {
@@ -1258,7 +1262,8 @@ struct RocketTelemetryCards: View {
                     locationManager: isBaseStation ? locationManager : nil,
                     rocketFix: isBaseStation ? rocketFix : nil,
                     trackingHealthy: trackingHealthy,
-                    baseNetworkID: baseNetworkID
+                    baseNetworkID: baseNetworkID,
+                    gnssDetail: gnssDetail
                 )
 
                 if showBSOnlyBattery {
@@ -4082,6 +4087,8 @@ struct SignalStrengthView: View {
     /// The base station's own network ID (0 before its identity readback),
     /// for the netid-drops line.
     var baseNetworkID: Int = 0
+    /// When set (a direct link), the GNSS bar opens this rocket's GNSS page.
+    var gnssDetail: BLEDevice? = nil
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     /// The app's network (onboarding / My Devices): which side the netid-drops
     /// line tells the user to move.
@@ -4161,13 +4168,18 @@ struct SignalStrengthView: View {
                     )
                 }
 
-                // GNSS Satellites
-                ThermometerIndicator(
-                    fillFraction: gnssFill,
-                    fillColor: gnssColor,
-                    label: "GNSS",
-                    valueText: gnssText
-                )
+                // GNSS Satellites: on a direct link, a tap opens the GNSS page
+                if let gnssDetail {
+                    NavigationLink {
+                        GnssStatusView(device: gnssDetail)
+                    } label: {
+                        gnssIndicator(opensDetail: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the GNSS page")
+                } else {
+                    gnssIndicator(opensDetail: false)
+                }
 
                 // BLE RSSI
                 ThermometerIndicator(
@@ -4267,6 +4279,16 @@ struct SignalStrengthView: View {
 
     // MARK: - GNSS Satellites (0 to 30)
 
+    private func gnssIndicator(opensDetail: Bool) -> some View {
+        ThermometerIndicator(
+            fillFraction: gnssFill,
+            fillColor: gnssColor,
+            label: "GNSS",
+            valueText: gnssText,
+            opensDetail: opensDetail
+        )
+    }
+
     private var gnssText: String {
         return "\(telemetry.num_sats)"
     }
@@ -4314,6 +4336,9 @@ struct ThermometerIndicator: View {
     /// so a value that gains a digit doesn't widen the column (and, the row
     /// being centred, move the bars beside it).
     var minWidthText: String? = nil
+    /// A tap opens a page with more (the GNSS bar on a direct link): a small
+    /// chevron beside the label says so.
+    var opensDetail: Bool = false
 
     private let barWidth: CGFloat = 22
     private let barHeight: CGFloat = 100
@@ -4351,9 +4376,16 @@ struct ThermometerIndicator: View {
             .font(.system(.caption, design: .monospaced))
 
             // Label
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(.secondary)
+            HStack(spacing: 2) {
+                Text(label)
+                if opensDetail {
+                    Image(systemName: "chevron.right")
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
         }
     }
 }
