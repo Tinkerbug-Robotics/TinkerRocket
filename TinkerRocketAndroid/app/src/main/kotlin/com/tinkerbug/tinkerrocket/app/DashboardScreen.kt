@@ -114,6 +114,8 @@ fun DashboardScreen(
         "sim" -> { SimulationScreen(session, onBack = { onTool(null) }); return }
         "scan" -> { FreqScanScreen(session, onBack = { onTool(null) }); return }
         "magcal" -> { MagCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
+        // The GNSS page, from the Signal card's GNSS bar on a direct link.
+        "gnss" -> { GnssScreen(session, onBack = { onTool(null) }); return }
         "sensorcal" -> {
             SensorCalScreen(session, syncer, container?.ionosphere, onBack = { onTool(null) })
             return
@@ -650,6 +652,9 @@ private fun DeviceDashboardContent(
             // #1042: never point the arrow at a rocket other than the
             // focused one — the fix carries its rocketId for this.
             rocketFix = lastFix?.takeIf { it.rocketId == focusRocketId },
+            // A direct link: the GNSS bar opens the GNSS page.  A base
+            // station relays no 0xD0 frame, so its bar opens nothing.
+            onGnssOpen = if (session.isBaseStation) null else ({ onTool("gnss") }),
         )
 
         // #1061: SIM MODE banner with its own Stop. Android launched
@@ -1067,6 +1072,11 @@ internal fun RocketTelemetryCards(
      * line (0 = not read yet). iOS: RocketTelemetryCards.baseNetworkID.
      */
     baseNetworkId: Int = 0,
+    /**
+     * A direct link: the Signal card's GNSS bar opens the GNSS page.  Null on
+     * a base-station link.  iOS: RocketTelemetryCards.gnssDetail.
+     */
+    onGnssOpen: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // iOS section order (screenshots 2026-07-31): the summary sits right
@@ -1086,6 +1096,7 @@ internal fun RocketTelemetryCards(
             telemetry, bleRssi, isBaseStation,
             trackingHealthy = dataStatus == TelemetryData.DataStatus.LIVE,
             baseNetworkId = baseNetworkId,
+            onGnssOpen = onGnssOpen,
         )
         // #1047: the base station's OWN battery is a true live reading and must
         // keep rendering — it is what says the BS is up. Only the rocket row is
@@ -2278,6 +2289,8 @@ private fun SignalCard(
     trackingHealthy: Boolean,
     /** The base station's own network ID; 0 before its identity readback. */
     baseNetworkId: Int = 0,
+    /** When set (a direct link), a tap on the GNSS bar opens the GNSS page. */
+    onGnssOpen: (() -> Unit)? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Card(Modifier.fillMaxWidth()) {
@@ -2303,6 +2316,7 @@ private fun SignalCard(
                     quality = SignalQuality.forSatCount(telemetry.numSats),
                     value = "${telemetry.numSats}",
                     label = "GNSS",
+                    onClick = onGnssOpen,
                 )
                 SignalBar(
                     fraction = SignalQuality.bleFill(bleRssi),
@@ -2405,6 +2419,12 @@ internal fun SignalBar(
      * centred, move the bars beside it).
      */
     minWidthText: String? = null,
+    /**
+     * When set, a tap opens a page with more (the GNSS bar on a direct link),
+     * and a small chevron beside the label says so.  iOS:
+     * ThermometerIndicator.opensDetail.
+     */
+    onClick: (() -> Unit)? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val fill = when (quality) {
@@ -2436,6 +2456,11 @@ internal fun SignalBar(
     // imperceptible.  Being alpha over the card, it does track cardSecondary if
     // that ever moves — the opaque-token alternative would not.
     Column(
+        modifier = if (onClick != null) {
+            Modifier.clickable(onClickLabel = "Open the $label page", onClick = onClick)
+        } else {
+            Modifier
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -2472,7 +2497,8 @@ internal fun SignalBar(
             Text(value, style = MaterialTheme.typography.bodyLarge)
         }
         Text(
-            label, style = MaterialTheme.typography.bodySmall,
+            if (onClick != null) "$label ›" else label,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
