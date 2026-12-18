@@ -7,18 +7,17 @@
 //  Calibration", and "Gyro & Accel Calibration" before that; the six-face
 //  screen is the accelerometer's calibration). One button starts it at once:
 //  command 75. The flight computer runs the gyro/accel window command 21
-//  always ran. The GNSS pad survey shown below is a rolling window of the
-//  last 2 minutes that nothing restarts (pad_average.h). The broadcast
-//  ionosphere is no part of this screen: the phone sends it on its own when a
-//  rocket's status shows an older set (command 84, BLEDevice.offerIonosphere).
-//  75 carries the set only when the rocket still shows an older one, which is
-//  firmware from before command 84.
+//  always ran. The GNSS pad survey that rides the same 0xD0 frame is on the
+//  GNSS page (GnssStatusView) since 2026-12: it is a rolling window of the
+//  last 2 minutes that nothing restarts (pad_average.h), not part of this
+//  calibration. The broadcast ionosphere is no part of this screen either: the
+//  phone sends it on its own when a rocket's status shows an older set
+//  (command 84, BLEDevice.offerIonosphere). 75 carries the set only when the
+//  rocket still shows an older one, which is firmware from before command 84.
 //
 //  The rocket reports in 0xD0 frames once a second on the ground, so this is a
 //  live display, not a timer: determinate progress through the ~10 s window,
-//  then its result; and on a board with the raw-GNSS filter, the survey —
-//  satellites, ephemeris, corrections, ionosphere, pad average — which keeps
-//  going until launch.
+//  then its result.
 //
 //  Older firmware ignores 75 and never sends 0xD0. BLEDevice.startPadCalibration
 //  then sends 21 after 3 s, and this screen runs the flow it always ran for
@@ -66,7 +65,6 @@ struct PadCalibrationView: View {
             startSection
             if let s = status {
                 gyroAccelSection(s)
-                if s.runsRawGnss { gnssSection(s) }
             } else if start != .idle {
                 Section("Gyro") {
                     HStack(spacing: 10) {
@@ -164,22 +162,6 @@ struct PadCalibrationView: View {
             Text("Gyro")
         } footer: {
             Text(PadCalStatus.windowFooter)
-        }
-    }
-
-    private func gnssSection(_ s: PadCalStatus) -> some View {
-        Section {
-            if s.padMismatch {
-                Label(PadCalStatus.padMismatchText, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundColor(.orange)
-            }
-            ForEach(s.gnssRows) { row in
-                LabeledContent(row.label, value: row.value)
-            }
-        } header: {
-            Text("GNSS Pad Survey")
-        } footer: {
-            Text(PadCalStatus.surveyFooter)
         }
     }
 

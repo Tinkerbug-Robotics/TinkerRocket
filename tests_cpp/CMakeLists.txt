@@ -3026,6 +3026,21 @@ target_include_directories(test_pad_survey PRIVATE
 target_link_libraries(test_pad_survey GTest::gtest_main)
 gtest_discover_tests(test_pad_survey)
 
+# ---------- test_gnss_sat_from_raw ----------
+# The per-satellite record from a raw epoch (flight_computer/main/
+# gnss_sat_from_raw.h: the PX1105R, the mosaic-G5 and the gnss-sdr-dev board,
+# for the app's GNSS page) and the record as the out computer forwards it
+# behind 0xD3 (RocketComputerTypes.h gnssSatForApp).
+add_executable(test_gnss_sat_from_raw test_gnss_sat_from_raw.cpp)
+target_include_directories(test_gnss_sat_from_raw PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+    ${LIB_DIR}/../projects/flight_computer/main   # gnss_sat_from_raw.h only
+)
+target_link_libraries(test_gnss_sat_from_raw GTest::gtest_main)
+gtest_discover_tests(test_gnss_sat_from_raw)
+
 # ---------- test_pad_average ----------
 # #1783: the pad average the survey measures against
 # (flight_computer/main/pad_average.h): a sim's reset opens a sim's freeze

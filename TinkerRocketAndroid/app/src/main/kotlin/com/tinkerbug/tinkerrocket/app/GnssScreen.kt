@@ -1,0 +1,154 @@
+package com.tinkerbug.tinkerrocket.app
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
+import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.GnssReadout
+import com.tinkerbug.tinkerrocket.session.GnssSignalHistory
+import com.tinkerbug.tinkerrocket.session.PadCalReadout
+import kotlinx.coroutines.delay
+
+/**
+ * The GNSS page, opened by tapping the GNSS bar on the dashboard's Signal card
+ * on a direct link (the "gnss" tool).  Its cards:
+ *  - Receiver: from telemetry ([GnssReadout]);
+ *  - Satellites: each one's C/N0 now and over the last minute, from the 0xD3
+ *    records ([GnssSignalHistory], [GnssSignalBars]);
+ *  - Pad survey: the 0xD0 frame's GNSS block ([PadCalReadout.gnss]), only on
+ *    a board that runs the raw-GNSS filter.
+ *
+ * The survey used to sit under the gyro calibration ([SensorCalScreen]),
+ * because the two share the 0xD0 frame and a pad calibration once restarted
+ * the survey.  Since 2026-12-05 it is a rolling 2-minute window that nothing
+ * restarts (pad_average.h), so it has a page of its own.  The rocket sends
+ * 0xD0 once a second on the ground whether or not anything is calibrating,
+ * so this page is live.
+ *
+ * iOS twin: GnssStatusView.
+ */
+@Composable
+fun GnssScreen(session: DeviceSession, onBack: () -> Unit) {
+    val telemetry by session.telemetry.collectAsState()
+    val identity by session.identity.collectAsState()
+    val padCal by session.padCalStatus.collectAsState()
+    val signals by session.gnssSignals.collectAsState()
+
+    // A second's tick, so a record that stops coming shows as stale.
+    var now by remember { mutableDoubleStateOf(session.clockSeconds()) }
+    LaunchedEffect(session) {
+        while (true) {
+            now = session.clockSeconds()
+            delay(1_000)
+        }
+    }
+
+    // A live display: keep the screen on while it shows the frames, as the
+    // gyro page does.
+    val view = LocalView.current
+    val live = padCal != null || signals.hasReport
+    DisposableEffect(view, live) {
+        val before = view.keepScreenOn
+        if (live) view.keepScreenOn = true
+        onDispose { view.keepScreenOn = before }
+    }
+
+    BackHandler { onBack() }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("← Dashboard") }
+            Text("GNSS", style = MaterialTheme.typography.titleLarge)
+        }
+
+        Card {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Receiver", style = MaterialTheme.typography.titleMedium)
+                GnssReadout.receiverRows(telemetry, identity.fcGnss).forEach {
+                    Text(it.text, style = MaterialTheme.typography.bodyMedium)
+                }
+                padCal?.takeIf { !it.rawGnss }?.let {
+                    Text(
+                        GnssReadout.NO_SURVEY_TEXT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        SatellitesCard(signals, now)
+
+        padCal?.takeIf { it.rawGnss }?.let { PadSurveyCard(it) }
+    }
+}
+
+/** Each satellite's C/N0 now and over the last minute; greyed once the records stop. */
+@Composable
+private fun SatellitesCard(h: GnssSignalHistory, now: Double) {
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(GnssReadout.satellitesHeader(h), style = MaterialTheme.typography.titleMedium)
+            if (h.hasReport && h.rows.isNotEmpty()) {
+                GnssSignalBars(h, now, Modifier.alpha(if (h.isLive(now)) 1f else 0.4f))
+            } else {
+                Text(
+                    GnssReadout.satellitesWaitingText(h.hasReport),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            GnssReadout.satellitesStaleText(h, now)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                GnssReadout.SATELLITES_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** The raw-GNSS filter's pad survey; only on a board that runs it. */
+@Composable
+private fun PadSurveyCard(s: PadCalStatus) {
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Pad survey", style = MaterialTheme.typography.titleMedium)
+            PadCalReadout.gnss(s).forEach { ReadoutText(it) }
+            Text(
+                PadCalReadout.SURVEY_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
