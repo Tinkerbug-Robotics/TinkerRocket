@@ -309,7 +309,7 @@ class TR_GNSSReceiverSdrSerial : private sdr_rtcm::Rtcm3Framer::Sink
             // setRawEpochConfig's, taken by the poll task at its next frame
             RawConfig     pending;
             std::atomic<bool> pending_set{false};
-            sdr_rtcm::SdrEpochAssembler assembler;   // two epochs and one MSM7's cells, ~7 kB
+            sdr_rtcm::SdrEpochAssembler assembler;   // two epochs, one MSM7's cells and an epoch's L5-band cells, ~7.6 kB
             sdr_rtcm::SdrEpoch epoch;            // the one handed over
             gnss_raw::TimedRawEpoch timed;       //   as queued
             EphItem       eph_item = {};

@@ -829,7 +829,10 @@ sigmas) except the carrier wind-up's k, which is the Goblin helix's: 0 here. Eac
 clock steps go back into every pseudorange, phase and the time of week (its 4001's step sum), its marks are obeyed
 (a range the board's fix left out loses its code and phase, a channel not settled loses its Doppler too;
 `--sdr-keep-marked` keeps them), and the first epoch of each 100 ms period is handed over (the board's epochs sit at
-a millisecond phase of their own). Since 2026-11-12 the replay runs the V10 image's own lines (`SdrRawFeed.h`, the
+a millisecond phase of their own). The board's L5-band cells (MSM signal 23 of each system) go into the epoch after
+every L1-band cell with their C/N0 and lock time alone, for the app's GNSS page: the filter takes none of them (the
+summary line counts them; the log of the 2026-12-13 flight replays to the same CSV, byte for byte, as before they
+were handed over). Since 2026-11-12 the replay runs the V10 image's own lines (`SdrRawFeed.h`, the
 driver's): each 4001's latch (its tag less its sub-ms shift; a record the board marks late left out) goes on the
 clock line (`GnssTimeSync`: the V1 board has no 1PPS), and each epoch handed over is placed on it at its tag,
 `--sdr-latency-ms` taken off as the board's output delay (uncalibrated: 0); until the line is valid (4 s of history;

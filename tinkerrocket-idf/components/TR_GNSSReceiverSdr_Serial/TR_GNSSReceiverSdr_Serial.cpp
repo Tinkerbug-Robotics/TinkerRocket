@@ -571,6 +571,7 @@ void TR_GNSSReceiverSdrSerial::logRaw()
                   "without their record, %lu records alone), %lu handed over (%lu untimed, %lu with means, %lu "
                   "queue drops) | means: %lu of %lu Dopplers, epochs as they came %lu short / %lu few, dropped %lu "
                   "missing %lu relock %lu step (largest step %.2f, spread %.2f m/s) | marked out %lu pr %lu Doppler | "
+                  "L5-band cells %lu | "
                   "eph %lu queued, %lu drops | fixes %lu | iono %s (%d %d %d %d / %d %d %d %d, GPS day %u; %lu frames) | "
                   "poll task: MSM7 %.0f us mean, %lu max; record %.0f us "
                   "mean, %lu max",
@@ -584,7 +585,8 @@ void TR_GNSSReceiverSdrSerial::logRaw()
              static_cast<unsigned long>(m.alone_missing), static_cast<unsigned long>(m.alone_lock),
              static_cast<unsigned long>(m.alone_step), static_cast<double>(m.step_max_mps),
              static_cast<double>(m.spread_max_mps), static_cast<unsigned long>(c.marked_pr),
-             static_cast<unsigned long>(c.marked_rate), static_cast<unsigned long>(st.eph_queued),
+             static_cast<unsigned long>(c.marked_rate), static_cast<unsigned long>(c.l5_cells),
+             static_cast<unsigned long>(st.eph_queued),
              static_cast<unsigned long>(st.eph_dropped), static_cast<unsigned long>(st.fixes),
              !have_io ? "NONE" : (io.src == sdr_rtcm::kIonoLnav ? "decoded" : "the loaded file's"), io.raw[0],
              io.raw[1], io.raw[2], io.raw[3], io.raw[4], io.raw[5], io.raw[6], io.raw[7],
