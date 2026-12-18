@@ -128,6 +128,7 @@ static inline std::string itos(int v)
 #include <TR_FlightLog.h>
 #include <SnapshotTailScan.h>   // #846: boot re-seed of the snapshot cache
 #include <ground_baseline_policy.h>   // #1150: the pad reference after an in-flight OC reset
+#include <live_maxima_policy.h>       // the pad reference, max altitude and max speed the field sees
 #include <flight_snapshot_answer.h>   // the snapshot answer as the FC reads it, and "no flight"
 #include <TR_NandBackend_esp.h>
 #include <NvsBitmapStore.h>
@@ -2418,6 +2419,19 @@ static float pressure_alt_m = 0.0f;
 static float pressure_alt_rate_mps = 0.0f;
 static float max_alt_m = 0.0f;
 static float max_speed_mps = 0.0f;
+// live_maxima_policy.h: what max_alt_m, max_speed_mps and the tracked pad
+// reference come from (Monarch 2026-12-13: an ignition sample as the pad, a
+// charge pulse as the apogee, the canopy's filter speed as the max). All three
+// are fed from processFrame() on the I2S Parse task alone; max_alt_m and
+// max_speed_mps stay the copies the LoRa and BLE builders read.
+static live_maxima::PadReference pad_reference;
+static live_maxima::ChargeCutMax alt_max_policy;
+static live_maxima::SpeedMax     speed_max_policy;
+// The previous NonSensor frame's deployment and pyro-fired bits, for their
+// edges. Zero at boot, so an OC that joins a flight just after a charge treats
+// the bits it finds set as charges now and keeps their ringing out too.
+static uint8_t prev_ns_apogee_flags = 0;
+static uint8_t prev_ns_pyro_status  = 0;
 
 static uint32_t lora_tx_ok = 0;
 static uint32_t lora_tx_fail = 0;
@@ -4076,10 +4090,21 @@ static void updateDerivedAltitudeFromBMP()
     // of the flight. A flight this OC did not watch from the pad gets its
     // reference from the FC's own snapshot instead (SNAPSHOT_MSG branch);
     // until that lands, pressure_alt holds at 0 rather than lying.
+    //
+    // The reference is not the newest sample, though: the motor lighting pulls
+    // the bay's pressure down before the FC detects launch (Monarch
+    // 2026-12-13: from 90 ms early, 6.7 kPa at the deepest), and the last pad
+    // sample became a reference 287 m above the pad. PadReference keeps the
+    // newest 0.5 s out of it; for the first 0.75 s of pad samples after a boot
+    // there is nothing that old yet, and the newest sample stands in as before.
+    const uint32_t bmp_t_us = latest_bmp_raw.time_us;
     if (ground_baseline::trackFromBaro(latest_non_sensor_valid,
                                        latest_rocket_state == INFLIGHT))
     {
-        ground_pressure_pa = p;
+        pad_reference.add(bmp_t_us, p);
+        float ref_pa = p;
+        (void)pad_reference.reference(bmp_t_us, ref_pa);
+        ground_pressure_pa = ref_pa;
         ground_pressure_set = true;
     }
 
@@ -4094,11 +4119,16 @@ static void updateDerivedAltitudeFromBMP()
 
     // Altitude rate now comes from FlightComputer KF via NonSensorData
     // (no local finite-difference needed).
-    // Reject physically impossible altitudes (corrupt I2S frames). The band is
-    // the policy's, so the #1150 snapshot adoption cannot latch what this won't.
-    if (pressure_alt_m > ground_baseline::kMaxAltMinM &&
-        pressure_alt_m < ground_baseline::kMaxAltMaxM)
-        max_alt_m = std::max(max_alt_m, pressure_alt_m);
+    // The maximum: ChargeCutMax drops physically impossible altitudes (corrupt
+    // I2S frames; the band is ground_baseline's, so the #1150 snapshot
+    // adoption cannot latch what this won't), takes each 50 ms bin's median,
+    // and leaves out every deployment charge's pressure pulse (charges arrive
+    // on NonSensor frames). Without a reference there is no altitude to keep.
+    if (ground_pressure_set)
+    {
+        alt_max_policy.addSample(bmp_t_us, pressure_alt_m);
+        max_alt_m = alt_max_policy.max();
+    }
 }
 
 static void updateDerivedSpeedFromNonSensor()
@@ -4120,16 +4150,40 @@ static void updateDerivedSpeedFromNonSensor()
     const float u = (float)latest_non_sensor.u_vel / 100.0f;
     const float speed = sqrtf(e * e + n * n + u * u);
 
-    // Reject physically impossible speeds (corrupt I2S frames can produce garbage)
-    if (speed > ground_baseline::kMaxSpeedMps)
-        return;
-
+    // SpeedMax rejects physically impossible speeds (corrupt I2S frames can
+    // produce garbage), pauses while a per-detector apogee flag is up, and
+    // stops for good at the FC's master apogee: the per-detector flags are
+    // leaky counters that let go on the descent, and the filter's unaided
+    // speed under canopy got in (Monarch 2026-12-13: 1,288 m/s).
     const bool alt_apogee = nsFlagSet(latest_non_sensor.flags, NSF_ALT_APOGEE);
     const bool vel_apogee = nsFlagSet(latest_non_sensor.flags, NSF_VEL_APOGEE);
-    if (!alt_apogee && !vel_apogee)
+    const bool master_apogee = nsFlagSet(latest_non_sensor.apogee_flags, NSF2_MASTER_APOGEE);
+    speed_max_policy.add(speed, master_apogee, alt_apogee || vel_apogee);
+    max_speed_mps = speed_max_policy.max();
+}
+
+// The charges the barometer must not count toward max_alt: the FC's
+// deployment-detected edge, and each pyro channel's fired edge (set at the END
+// of its pulse; ChargeCutMax::pyroFiredAt moves it back to the start). Then the
+// clock moves on, so a barometer that went quiet still has its last bins counted.
+static void updateChargeCutFromNonSensor()
+{
+    const uint32_t t_us = latest_non_sensor.time_us;
+    const uint8_t  af   = latest_non_sensor.apogee_flags;
+    const uint8_t  ps   = latest_non_sensor.pyro_status;
+    if ((af & NSF2_DEPLOYED) && !(prev_ns_apogee_flags & NSF2_DEPLOYED))
+        alt_max_policy.chargeAt(t_us);
+    static constexpr uint8_t kFired[4] = { PSF_CH1_FIRED, PSF_CH2_FIRED,
+                                           PSF_CH3_FIRED, PSF_CH4_FIRED };
+    for (uint8_t bit : kFired)
     {
-        max_speed_mps = std::max(max_speed_mps, speed);
+        if ((ps & bit) && !(prev_ns_pyro_status & bit))
+            alt_max_policy.pyroFiredAt(t_us);
     }
+    prev_ns_apogee_flags = af;
+    prev_ns_pyro_status  = ps;
+    alt_max_policy.tick(t_us);
+    max_alt_m = alt_max_policy.max();
 }
 
 // ==========================================================================
@@ -7263,8 +7317,13 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             {
                 max_alt_m = 0.0f;
                 max_speed_mps = 0.0f;
+                alt_max_policy.reset();
+                speed_max_policy.reset();
                 pressure_alt_rate_mps = 0.0f;
-                ground_pressure_set = false;  // Re-acquire ground pressure for new flight
+                // Re-acquire ground pressure for new flight. pad_reference keeps
+                // its history: those samples are this pad's, and the reference
+                // comes back on the next baro frame instead of 0.75 s later.
+                ground_pressure_set = false;
 
                 // Pre-create log file now so there's no NAND stall at launch.
                 //
@@ -7289,6 +7348,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             // KF-filtered altitude rate from FlightComputer (or sim equivalent)
             pressure_alt_rate_mps = (float)latest_non_sensor.baro_alt_rate_dmps * 0.1f;
             updateDerivedSpeedFromNonSensor();
+            updateChargeCutFromNonSensor();
 
             // Adopt the FlightComputer's live guidance_enabled state (carried
             // in pyro_status bit 5) as the source of truth. FC broadcasts this
@@ -7387,8 +7447,10 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                         case ground_baseline::Verdict::Adopt:
                             ground_pressure_pa  = adopt.ground_pressure_pa;
                             ground_pressure_set = true;
-                            max_alt_m     = std::max(max_alt_m, adopt.max_alt_m);
-                            max_speed_mps = std::max(max_speed_mps, adopt.max_speed_mps);
+                            alt_max_policy.foldIn(adopt.max_alt_m);
+                            speed_max_policy.foldIn(adopt.max_speed_mps);
+                            max_alt_m     = alt_max_policy.max();
+                            max_speed_mps = speed_max_policy.max();
                             ESP_LOGW("OC", "#1150: joined a flight in progress — pad "
                                            "reference %.0f Pa, max_alt %.1f m and "
                                            "max_speed %.1f m/s adopted from the FC's "

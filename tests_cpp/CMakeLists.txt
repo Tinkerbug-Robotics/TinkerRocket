@@ -2204,6 +2204,21 @@ target_include_directories(test_ground_baseline_policy PRIVATE
 target_link_libraries(test_ground_baseline_policy GTest::gtest_main)
 gtest_discover_tests(test_ground_baseline_policy)
 
+# ---------- test_live_maxima_policy ----------
+# The maxima the comms side reports as the flight happens (Monarch 2026-12-13):
+# a pad reference that never uses the newest 0.5 s of pad samples (the motor's
+# ignition transient), a max altitude with each deployment charge's pressure
+# pulse cut out, and a max speed that stops at the FC's master apogee. Pure
+# header in TR_RocketComputerTypes, used by the OC.
+add_executable(test_live_maxima_policy test_live_maxima_policy.cpp)
+target_include_directories(test_live_maxima_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_live_maxima_policy GTest::gtest_main)
+gtest_discover_tests(test_live_maxima_policy)
+
 # ---------- test_pwr_hold_release_policy (#1137 item 9) ----------
 # Whether the FC may hand its rail back at LANDED. Pure, and the wraparound
 # case is not something a bench can produce.

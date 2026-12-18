@@ -171,6 +171,23 @@ Two behaviors in this path are easy to misread as bugs:
   caches for reboot recovery, together with the FC's running maxima, once; a nominal
   flight keeps the reference it tracked itself. Both rules live in
   `ground_baseline_policy.h` (host-tested).
+- **The field's maxima leave out the motor and the charges (Monarch 2026-12-13).** The
+  LoRa and BLE `max_alt` and `max_speed`, and the reference under `pressure_alt`, are what
+  the dashboard shows and the app speaks at apogee, so they have to be right before any
+  log is downloaded. On Monarch they read 1,059 m and 1,288 m/s for a 1,126 m, 215 m/s
+  flight. The tracked reference was the newest pad sample, and that was the motor
+  lighting: the bay's pressure started falling 90 ms before launch detection, so the
+  reference sat 287 m above the pad. The maximum was the plain maximum of every sample,
+  ejection pulse included. The speed maximum paused only while a per-detector apogee flag
+  was up, and those let go on the descent. `live_maxima_policy.h` (host-tested) applies
+  the flight report's rules as the frames arrive:
+  - the reference is the median of 0.25 s block means that ended 0.5-2.5 s ago;
+  - each 50 ms bin of altitude counts as its median, once it is 0.6 s old and outside
+    -0.3 s..+1.25 s of every charge (the FC's deployment edge, or a pyro fired edge less
+    its 200 ms pulse);
+  - the speed maximum stops at the FC's master apogee flag.
+
+  Everything runs on the FC's `time_us`, so a link backlog cannot move a window.
 
 ### Commands out
 
