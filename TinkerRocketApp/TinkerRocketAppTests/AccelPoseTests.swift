@@ -473,7 +473,11 @@ final class AccelPoseTests: XCTestCase {
         for i in 0..<3 { XCTAssertEqual(nine.offset[i], 0, accuracy: 0.01 * mg) }
         // Square faces and halfway poses: the six faces' own noise, one.
         var square: [Face: [Double]] = [:]
-        for f in Face.allCases { square[f] = (0..<3).map { $0 == f.axis ? (f.up ? g : -g) : 0 } }
+        for f in Face.allCases {
+            var m: [Double] = [0, 0, 0]
+            m[f.axis] = f.up ? g : -g
+            square[f] = m
+        }
         var halfway: [Pose: [Double]] = [:]
         for p in Pose.allCases { halfway[p] = posed(p).map { $0 * g } }
         XCTAssertEqual(try XCTUnwrap(AccelSixFace.poseGain(square, poses: halfway, offset: [0, 0, 0])).gain,

@@ -174,7 +174,15 @@ final class AccelPoseScreenTests: XCTestCase {
     @MainActor
     func testRenderThreePosesTheFitCannotUse() async throws {
         func unit(_ u: [Double]) -> [Double] {
-            (0..<3).map { i in Double(Float(g * (s[i][0] * u[0] + s[i][1] * u[1] + s[i][2] * u[2]))) }
+            var out: [Double] = [0, 0, 0]
+            for i in 0..<3 {
+                let row: [Double] = s[i]
+                let x: Double = row[0] * u[0]
+                let y: Double = row[1] * u[1]
+                let z: Double = row[2] * u[2]
+                out[i] = Double(Float(g * (x + y + z)))
+            }
+            return out
         }
         let lean: [(Int, Double)] = [(1, -1), (2, -1), (2, 1), (0, -1), (0, -1), (1, -1)]
         let t = 9.3 * .pi / 180
@@ -184,7 +192,10 @@ final class AccelPoseScreenTests: XCTestCase {
             u[lean[n].0] = lean[n].1 * sin(t)
             return unit(u)
         }
-        for (p, inPlane, level, sa, sb) in [(Pose.xy, 28.0, 8.5, 1.0, -1.0), (.xz, 62, 8.5, 1, -1), (.yz, 62, 8.5, 1, 1)] {
+        let spec: [(Pose, Double, Double, Double, Double)] = [
+            (.xy, 28, 8.5, 1, -1), (.xz, 62, 8.5, 1, -1), (.yz, 62, 8.5, 1, 1),
+        ]
+        for (p, inPlane, level, sa, sb) in spec {
             let a = inPlane * .pi / 180, l = level * .pi / 180
             var u = [0.0, 0.0, 0.0]
             u[p.a] = sa * cos(a) * cos(l)

@@ -748,8 +748,13 @@ nonisolated enum AccelSixFace {
     static func poseGain(_ means: [Face: [Double]], poses: [Pose: [Double]],
                          offset: [Double]) -> (gain: Double, redo: Pose)? {
         func unit(_ m: [Double]) -> [Double] {
-            let d = (0..<3).map { m[$0] - offset[$0] }
-            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).squareRoot()
+            var d: [Double] = [0, 0, 0]
+            var sq: Double = 0
+            for i in 0..<3 {
+                d[i] = m[i] - offset[i]
+                sq += d[i] * d[i]
+            }
+            let n: Double = sq.squareRoot()
             return d.map { $0 / n }
         }
         let faceMeans = Face.allCases.compactMap { means[$0] }
@@ -760,8 +765,9 @@ nonisolated enum AccelSixFace {
         var redo = Pose.allCases[0]
         for (k, pose) in Pose.allCases.enumerated() {
             let u = dirs[6 + k]
-            var ideal = [0.0, 0.0, 0.0]
-            for ax in [pose.a, pose.b] { ideal[ax] = u[ax] < 0 ? -0.5.squareRoot() : 0.5.squareRoot() }
+            let half: Double = 0.5.squareRoot()
+            var ideal: [Double] = [0, 0, 0]
+            for ax in [pose.a, pose.b] { ideal[ax] = u[ax] < 0 ? -half : half }
             var trial = dirs
             trial[6 + k] = ideal
             let g = gain(of: trial)
@@ -778,17 +784,32 @@ nonisolated enum AccelSixFace {
     /// 2u_xu_y, 2u_xu_z, 2u_yu_z, -u_x, -u_y, -u_z] per window direction u;
     /// infinite when the nine cannot be solved.
     private static func gain(of dirs: [[Double]]) -> Double {
-        let jt: [[Double]] = (0..<9).map { c in
-            dirs.map { u in
-                [u[0] * u[0], u[1] * u[1], u[2] * u[2], 2 * u[0] * u[1], 2 * u[0] * u[2], 2 * u[1] * u[2],
-                 -u[0], -u[1], -u[2]][c]
-            }
+        // J transposed, built in plain steps: CI's type checker gives up on
+        // the one-expression form.
+        var jt = [[Double]](repeating: [Double](repeating: 0, count: dirs.count), count: 9)
+        for (r, u) in dirs.enumerated() {
+            let x: Double = u[0], y: Double = u[1], z: Double = u[2]
+            jt[0][r] = x * x
+            jt[1][r] = y * y
+            jt[2][r] = z * z
+            jt[3][r] = 2 * x * y
+            jt[4][r] = 2 * x * z
+            jt[5][r] = 2 * y * z
+            jt[6][r] = -x
+            jt[7][r] = -y
+            jt[8][r] = -z
         }
-        var worst = 0.0
+        var worst: Double = 0
         for i in 0..<3 {
-            guard let x = solveLinear(jt, (0..<9).map { $0 == 6 + i ? 1 : 0 }),
-                  x.allSatisfy({ $0.isFinite }) else { return .infinity }
-            worst = max(worst, x.map { $0 * $0 }.reduce(0, +).squareRoot())
+            var e = [Double](repeating: 0, count: 9)
+            e[6 + i] = 1
+            guard let x = solveLinear(jt, e) else { return .infinity }
+            var sq: Double = 0
+            for v in x {
+                guard v.isFinite else { return .infinity }
+                sq += v * v
+            }
+            worst = max(worst, sq.squareRoot())
         }
         return 2.0.squareRoot() * worst
     }
