@@ -474,6 +474,8 @@ inline GnssReceiverProfile mosaicG5Profile()
 // signal a system (GPS L1 C/A, Galileo E1-C, BeiDou B1C pilot), each epoch
 // made whole by its 4001 and put on the board's unstepped clock
 // (SdrRawEpoch.h). Fused as the mosaic is, at 10 Hz on the GPS-time grid.
+// Its L5-band cells come with a C/N0 alone, for the app's GNSS page: nothing
+// of them is measured, so no L5-band signal is named here.
 // Each number's source:
 //   "bench 11/02": the V10's OC log of 2026-11-02 (flight_20261102_213043,
 //     52 s, the board on its bench antenna, static);

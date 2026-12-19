@@ -16,6 +16,9 @@
 // One record per band, one entry per satellite in it: build() with
 // gnss_raw::kBandL1 makes GNSS_SAT_MSG, with kBandL5 GNSS_SAT_L5_MSG (the
 // PX1105R and the mosaic-G5 track both), so the page shows the bands apart.
+// A band's record is made from the epoch's signals of that band, measured or
+// not: the gnss-sdr-dev board's L5-band ones come with a C/N0 alone
+// (SdrRawEpoch.h), and are placed by their satellite's L1-band measurement.
 //  - C/N0: its signal's in that band;
 //  - elevation and azimuth: seen from the receiver the measurements were
 //    built at, where the stage built one for the satellite (it has the

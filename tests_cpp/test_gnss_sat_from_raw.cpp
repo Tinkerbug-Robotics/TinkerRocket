@@ -162,6 +162,33 @@ TEST(GnssSatFromRaw, ABuiltMeasurementPlacesItsSatellite)
     EXPECT_EQ(find(d, 0, 3)->elev_deg, GNSS_SAT_ELEV_UNKNOWN);
 }
 
+TEST(GnssSatFromRaw, ASignalWithItsCn0AloneStillMakesAnEntry)
+{
+    // The gnss-sdr-dev board's L5-band rows carry a C/N0 and nothing measured
+    // (SdrRawEpoch.h): the L5 record still lists them, each placed by the
+    // measurement its satellite's L1-band signal gave
+    gnss_raw::RawEpoch ep;
+    ep.tow_s = 1000.0;
+    ep.obs[ep.n++] = obs(GNSS_SYS_GPS, 7, 44.0f);
+    ep.obs[ep.n++] = obs(GNSS_SYS_GAL, 11, 41.0f);
+    gnss_raw::RawObs l5 = obs(GNSS_SYS_GPS, 7, 38.0f, gnss_raw::kBandL5);
+    l5.has_pr = false;
+    ep.obs[ep.n++] = l5;
+    const double r[3] = {kRe, 0.0, 0.0};
+    const gnss_raw::RawMeas m[1] = {meas(GNSS_SYS_GPS, 7, kRe + kGpsAlt, 0.0, 0.0)};   // straight up
+    gnss_sat_raw::Scratch all;
+    GNSSSatData l1_rec{}, l5_rec{};
+    gnss_sat_raw::build(ep, m, 1, r, 5, gnss_raw::kBandL1, all, l1_rec);
+    gnss_sat_raw::build(ep, m, 1, r, 5, gnss_raw::kBandL5, all, l5_rec);
+    EXPECT_EQ(l1_rec.num_svs, 2);
+    ASSERT_EQ(l5_rec.num_svs, 1);
+    const GNSSSatBlock* g7 = find(l5_rec, 0, 7);
+    ASSERT_NE(g7, nullptr);
+    EXPECT_EQ(g7->cno_dbhz, 38);
+    EXPECT_EQ(g7->elev_deg, 90);
+    EXPECT_TRUE(g7->flags & GNSS_SAT_F_EPH);
+}
+
 TEST(GnssSatFromRaw, AFullSkyKeepsTheTrackedWithinTheRecord)
 {
     gnss_raw::RawEpoch ep{};

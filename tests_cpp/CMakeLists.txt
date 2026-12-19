@@ -2589,7 +2589,8 @@ gtest_discover_tests(test_sdr_rtcm)
 # The gnss-sdr-dev board's epochs as the raw-GNSS filter takes them
 # (TR_GNSSReceiverSdr_Serial/SdrRawEpoch.h): made whole by their 4001, the
 # board's clock steps put back into every range, its marks obeyed, the fused
-# grid, a lost or lone record; on the board's recorded stream.
+# grid, a lost or lone record; on the board's recorded stream. And the L5
+# band's cells: after every L1-band one, with a C/N0 and a lock time alone.
 add_executable(test_sdr_raw_epoch test_sdr_raw_epoch.cpp
     ${LIB_DIR}/TR_GNSSReceiverSdr_Serial/SdrRtcm.cpp
     ${LIB_DIR}/TR_GNSSReceiverLC86_Serial/Rtcm3Msm.cpp

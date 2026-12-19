@@ -29,6 +29,17 @@
 // has to say so, ReceiverProfile.h sdrDevProfile). QZSS and anything else is
 // left out, as Lc86RawEpoch.h leaves it.
 //
+// And the L5 band's, where the board sends them: MSM signal 23 of each system
+// (GPS L5 Q, Galileo E5a Q, the BeiDou B2a pilot), handed over as band 1
+// (RawMeas.h kBandL5) after every L1-band cell, in the room those leave, with
+// the C/N0 and the lock time alone: no pseudorange, no phase, no Doppler.
+// That is what the app's GNSS page shows of a band (the flight computer's
+// gnss_sat_from_raw.h builds a record a band from the epoch) and nothing the
+// raw-GNSS filter takes: its builder passes over a signal with no
+// pseudorange, a mark finds nothing in such a cell to leave out, and the
+// Doppler means take only cells with a Doppler. The filter's input is the L1
+// band's, cell for cell as it was without them.
+//
 // The Dopplers between the fused epochs (SdrDopplerMean, below; off unless
 // Config::mean asks): the board measures every 10 ms and the filter fuses
 // every 100, so nine of every ten epochs' Dopplers would never reach it. Each
@@ -40,8 +51,9 @@
 // at the window's middle (RawGnssEKFParams::rr_pair_lag_s, half the window's
 // span: 45 ms at 10 of 10 ms; ReceiverProfileApply.h sdrDopplerMeanLag).
 //
-// Everything the assembler keeps is a member (two epochs and one MSM7's cells,
-// ~7 kB): the driver holds it off its poll task's stack.
+// Everything the assembler keeps is a member (two epochs, one MSM7's cells and
+// an epoch's L5-band cells, ~7.6 kB): the driver holds it off its poll task's
+// stack.
 #ifndef SDR_RAW_EPOCH_H
 #define SDR_RAW_EPOCH_H
 
@@ -57,6 +69,10 @@ namespace sdr_rtcm
 {
 
 static constexpr double kC = 299792458.0;
+
+// The L5 band's signal in an MSM (RTCM 10403.3's signal masks): 23 is GPS
+// L5 Q, Galileo E5a Q and the BeiDou B2a pilot, all on 1176.45 MHz.
+static constexpr uint8_t kMsmSigL5 = 23;
 
 // An epoch made whole by its 4001 sub-type 1.
 struct SdrEpoch
@@ -319,10 +335,11 @@ public:
         uint32_t lone_record = 0;      // records with no MSMs of their time
         uint32_t short_epochs = 0;     // epochs with fewer cells than the record's observables
         uint32_t cells = 0;            // cells kept
+        uint32_t l5_cells = 0;         // L5-band cells kept beside them (their C/N0 and lock time alone)
         uint32_t other_signal = 0;     // cells of another signal or system, left out
         uint32_t marked_pr = 0;        // pseudoranges left out by a mark (every epoch, on the grid or not)
         uint32_t marked_rate = 0;      // Dopplers left out by a mark (the same)
-        uint32_t full = 0;             // cells past RawEpoch::kMaxObs
+        uint32_t full = 0;             // cells past RawEpoch::kMaxObs (the L5 band's first: they go in last)
     };
 
     SdrEpochAssembler() = default;
@@ -367,6 +384,9 @@ public:
             applyMarks(rec, ep_);
         const int64_t t_ms = static_cast<int64_t>(rec.week) * 604800000LL + rec.tow_ms;
         mean_.note(ep_, t_ms);
+        // the L5 band's cells, after every L1-band one and after the marks and
+        // the window's note: neither has anything to take from them
+        appendL5(ep_);
         if (cfg_.fuse_period_ms != 0)
         {
             const int64_t k = static_cast<int64_t>(rec.week) * (604800000 / cfg_.fuse_period_ms) +
@@ -426,6 +446,29 @@ private:
         }
     }
 
+    // The epoch's L5-band cells into it as band 1, in the room the L1 band's
+    // left: what the app's GNSS page shows of one, and nothing measured.
+    void appendL5(gnss_raw::RawEpoch& e)
+    {
+        for (int i = 0; i < nl5_; i++)
+        {
+            if (e.n >= gnss_raw::RawEpoch::kMaxObs)
+            {
+                n_.full++;
+                continue;
+            }
+            gnss_raw::RawObs& o = e.obs[e.n++];
+            o = gnss_raw::RawObs();   // no pseudorange, phase or Doppler
+            o.sys = l5_[i].sys;
+            o.prn = l5_[i].prn;
+            o.band = gnss_raw::kBandL5;
+            o.cn0_dbhz = l5_[i].cn0_dbhz;
+            o.lock_ms = l5_[i].lock_ms;
+            n_.l5_cells++;
+        }
+        nl5_ = 0;
+    }
+
     void onMsm(const uint8_t* frame, size_t len)
     {
         n_.msm++;
@@ -448,6 +491,7 @@ private:
             tow_ms_ = h.gps_tow_ms;
             ep_ = gnss_raw::RawEpoch();
             raw_cells_ = 0;
+            nl5_ = 0;
         }
         for (size_t i = 0; i < h.n_cells && i < RTCM_MSM_CAP; i++)
         {
@@ -461,6 +505,21 @@ private:
                 case 2: sys = GNSS_SYS_GAL; want = 2; break;    // E1-C
                 case 3: sys = GNSS_SYS_BDS; want = 31; break;   // B1C pilot
                 default: n_.other_signal++; continue;
+            }
+            if (c.sig_id == kMsmSigL5)
+            {
+                // the L5 band's: kept until the record, to go in after every L1-band cell
+                if (nl5_ >= kL5Cap)
+                {
+                    n_.full++;
+                    continue;
+                }
+                L5Cell& l = l5_[nl5_++];
+                l.sys = sys;
+                l.prn = c.sv_id;
+                l.cn0_dbhz = c.cn0_dbhz;
+                l.lock_ms = c.lock_ms;
+                continue;
             }
             if (c.sig_id != want)
             {
@@ -491,6 +550,15 @@ private:
     // One MSM7 message's cells at most (RTCM's 64).
     static constexpr size_t RTCM_MSM_CAP = 64;
 
+    // An L5-band cell as kept from its MSM7 to its epoch's record.
+    struct L5Cell
+    {
+        uint8_t  sys = 0, prn = 0;
+        float    cn0_dbhz = 0.0f;
+        uint32_t lock_ms = 0;
+    };
+    static constexpr int kL5Cap = gnss_raw::RawEpoch::kMaxObs;   // an epoch holds no more
+
     Config   cfg_;
     Counts   n_;
     bool     have_ = false;    // MSM cells of tow_ms_ collected, their record not yet come
@@ -499,6 +567,8 @@ private:
     int64_t  last_period_ = -1;   // the fused period the last epoch handed over fell in
     gnss_raw::RawEpoch ep_;
     rtcm3::MsmCell cells_[RTCM_MSM_CAP];   // one MSM7's (2 kB): a member, off the caller's stack
+    int      nl5_ = 0;         // the epoch's L5-band cells so far
+    L5Cell   l5_[kL5Cap];
     SdrDopplerMean mean_;
     SdrDopplerMeanStats mean_st_;
     WeekCarry week_carry_;   // #1722

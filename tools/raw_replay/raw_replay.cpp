@@ -5827,12 +5827,13 @@ int main(int argc, char** argv)
                      static_cast<double>(dm.step_max_mps), static_cast<double>(dm.spread_max_mps), sdr_late);
         std::fprintf(stderr,
                      "  gnss-sdr-dev: MSM7 %u; epochs %u (off the fused grid %u), without their record %u, records "
-                     "alone %u, short %u; cells %u kept, %u another signal, %u past the cap; marked out: %u "
+                     "alone %u, short %u; cells %u kept (+ %u of the L5 band, their C/N0 alone), %u another "
+                     "signal, %u past the cap; marked out: %u "
                      "pseudoranges, %u Dopplers; untimed %d; fixes %d; ephemerides %d logged + %d preloaded; time "
                      "sync: %s, drift %.2f ppm, 90%% of stamps within %.2f ms of the envelope, its rms %.3f ms, %u "
                      "samples, %u restarts\n",
-                     c.msm, c.epochs, c.off_grid, c.no_record, c.lone_record, c.short_epochs, c.cells, c.other_signal,
-                     c.full, c.marked_pr, c.marked_rate, sdr_untimed, sdr_fixes, sdr_eph, sdr_eph_pre,
+                     c.msm, c.epochs, c.off_grid, c.no_record, c.lone_record, c.short_epochs, c.cells, c.l5_cells,
+                     c.other_signal, c.full, c.marked_pr, c.marked_rate, sdr_untimed, sdr_fixes, sdr_eph, sdr_eph_pre,
                      sdr_line.valid() ? "valid" : "NOT valid", sdr_line.driftPpm(), sdr_line.lateness90Ms(),
                      sdr_line.envelopeRmsMs(), sdr_line.samples(), sdr_line.restarts());
         std::fprintf(stderr, "  gnss-sdr-dev ionosphere: %d of the board's sets (4001 sub-type 4)%s, %d applied%s\n",
