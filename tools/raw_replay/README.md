@@ -898,12 +898,13 @@ What is known, 2026-12-18:
   99th percentile 1.57 for 1.47, and the filter's velocity 0.0105 m/s rms (3D) for 0.0115. Of 1,040,977 L5-band
   cells 1,028,796 came with their Doppler and 10,362 were held back under 5 s of lock; on the fused grid 102,691
   of 102,825 usable ones averaged.
-- **The 2026-12-13 flight cannot tell.** The board held 13 satellites on both bands on the pad, about 5 from the
-  ignition to the apogee, and none from there until about T+115 s. Replayed from the on-board start, the filter
-  applies 99 GNSS epochs with the switch on or off: none through the ascent, 2 at T+13 and T+15 s (the same 16
-  Dopplers), and 97 in the log's last 10 s, by when it has gone 100 s without one and its vertical velocity has
-  run to 1,300 m/s. Only there do the L5 band's enter: 728 Dopplers fused for 630, the two solutions up to
-  2.9 m/s apart while the filter comes back and 0.04 m/s apart at the end.
+- **The 2026-12-13 flight cannot tell.** The board sent 12.6 L5-band cells an epoch on the pad (21.9 of the L1
+  band), 4.8 from the ignition to the apogee (20.8), and none from T+14 s until about T+115 s (2.4: that flight
+  lost both bands after the apogee). Replayed from the on-board start, the filter applies 99 GNSS epochs with the
+  switch on or off: none through the ascent, 2 at T+13 and T+15 s (the same 16 Dopplers), and 97 in the log's
+  last 10 s, by when it has gone 100 s without one and its vertical velocity has run to 1,300 m/s. Only there do
+  the L5 band's enter: 728 Dopplers fused for 630, the two solutions up to 2.9 m/s apart while the filter comes
+  back and 0.04 m/s apart at the end.
 - **Not measured:** the lag through a burn, a flight with the bands held through it, and the P4's time for an
   epoch of up to twice the rows.
 
