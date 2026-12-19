@@ -14135,9 +14135,22 @@ static void loop_fc()
             // synthetic sensor stream — which, unlike the real path, is re-stamped
             // with micros() at drain time, so a loop stall shows up as a timestamp
             // gap across ISM6/BMP/NonSensor together. The version can't change on a
-            // bench sim and the OC already cached it from the pre-sim READY/
-            // PRELAUNCH pushes, so there is nothing to relay mid-sim.
-            if (!fc_ota_data_mode && !sensor_collector.isSimActive() &&
+            // bench sim, so there is nothing to relay mid-sim once the OC has it.
+            //
+            // But a sim still gets the first push after boot, and one more when
+            // what it says changes (the image confirming itself, fourth field).
+            // A bench image with a built-in replay flight starts its sim in
+            // setup(), before the first poll, so skipping every push left the OC
+            // with no FC version at all: the app read "unknown" before and after
+            // an update and called a good update a rollback (2026-12-19). One
+            // transaction is one gap in the sim's stream, not one every 2 s. A
+            // push that fails tries again on the usual ~2 s throttle.
+            static bool fc_id_pushed = false;            // one has gone out since boot
+            static bool fc_id_pushed_confirmed = false;  // its fourth field
+            const bool fc_id_news = !fc_id_pushed ||
+                                    fc_id_pushed_confirmed != fc_ota_confirmed;
+            if (!fc_ota_data_mode &&
+                (!sensor_collector.isSimActive() || fc_id_news) &&
                 !resync_just_sent)   // #1120 item 1: silence means silence
             {
                 static uint32_t fc_id_throttle = 1000;  // fire on first poll, then ~2 s
@@ -14162,9 +14175,13 @@ static void loop_fc()
                         v, provisioned_board_rev, id_payload, sizeof(id_payload),
                         gnssTypeName(sensor_collector_hw.gnssType()),
                         fc_ota_confirmed ? '1' : '0');
-                    (void)i2c_interface.sendMessage(
-                        FC_IDENTITY, reinterpret_cast<const uint8_t*>(id_payload),
-                        id_len, 10);
+                    if (i2c_interface.sendMessage(
+                            FC_IDENTITY, reinterpret_cast<const uint8_t*>(id_payload),
+                            id_len, 10) == ESP_OK)
+                    {
+                        fc_id_pushed = true;
+                        fc_id_pushed_confirmed = fc_ota_confirmed;
+                    }
                 }
             }
 

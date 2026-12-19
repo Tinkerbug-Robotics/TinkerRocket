@@ -76,6 +76,49 @@ final class OTATimeoutsTests: XCTestCase {
                        "#627 relay cap disagrees with the fixture")
     }
 
+    /// The FC begin window grows with the image, as the fixture states it.
+    /// Bench 2026-12-19: a 3,082,656 B image's erase and hand-over took 14.2 s
+    /// of the flat 20 s window, and two tries of it ran out of it.
+    func testFcBeginWindowMatchesTheSharedFixture() throws {
+        let data = try Data(contentsOf: Self.fixtureURL)
+        let json = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let fcBegin = try XCTUnwrap(json["fcBegin"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(fcBegin["baseMs"] as? Double) / 1000.0,
+                       OTATimeouts.fcBeginBaseSeconds)
+        XCTAssertEqual(try XCTUnwrap(fcBegin["perBlockMs"] as? Double) / 1000.0,
+                       OTATimeouts.fcBeginSecondsPerBlock)
+        XCTAssertEqual(try XCTUnwrap(fcBegin["blockBytes"] as? Int),
+                       OTATimeouts.fcEraseBlockBytes)
+        let cases = try XCTUnwrap(fcBegin["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            let fc = try XCTUnwrap(c["targetIsFc"] as? Bool)
+            let bytes = try XCTUnwrap(c["imageBytes"] as? Int)
+            XCTAssertEqual(OTATimeouts.beginSeconds(targetIsFC: fc, imageBytes: bytes),
+                           try XCTUnwrap(c["ms"] as? Double) / 1000.0,
+                           "begin window for \(bytes) B (fc=\(fc))")
+        }
+    }
+
+    func testFcBeginWindowNeverDropsBelowTheFloorAndGrowsWithTheImage() {
+        let floor = OTATimeouts.seconds(.begin, targetIsFC: true)
+        var last = 0.0
+        for bytes in stride(from: 64, through: 3 * 1_048_576, by: 4096) {
+            let s = OTATimeouts.beginSeconds(targetIsFC: true, imageBytes: bytes)
+            XCTAssertGreaterThanOrEqual(s, floor)
+            XCTAssertGreaterThanOrEqual(s, last, "the window must not shrink as the image grows")
+            last = s
+        }
+        // The measured image: 14.2 s to ready, so the window must clear it
+        // with room for a slower erase.
+        XCTAssertGreaterThanOrEqual(
+            OTATimeouts.beginSeconds(targetIsFC: true, imageBytes: 3_082_656), 2 * 14.2)
+        // A local OTA erases as written: its window does not move.
+        XCTAssertEqual(OTATimeouts.beginSeconds(targetIsFC: false, imageBytes: 3_082_656),
+                       OTATimeouts.seconds(.begin, targetIsFC: false))
+    }
+
     func testFCRelayPacerHoldsTheCapAndCreditsElapsedTime() {
         let rate = OTATimeouts.fcRelayMaxBytesPerSec
         let oneSecond = Int(rate)
