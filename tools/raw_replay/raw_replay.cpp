@@ -266,6 +266,10 @@ struct Args
     double line_min_span_s = -1.0;
     bool sdr_keep_marked = false;
     bool sdr_raw_steps = false;      // an experiment: the board's clock steps left in its ranges (SdrRawEpoch.h)
+    bool sdr_l5 = false;             // --sdr-l5 1: the board's L5-band cells with their Dopplers (GPS L5, Galileo E5a,
+                                     //   BeiDou B2a: SdrRawEpoch.h l5_rates), as the image's TR_RAW_SDR_L5
+    int sdr_l5_min_lock_ms = -1;     // offline only: the lock time an L5-band cell brings its Doppler from (--sdr-l5),
+                                     //   ms (-1: the reader's, 5000)
     std::string sdr_gps_iono;        // --gps-iono a0,..,b3: a GPS Klobuchar set as the board's, for a log made before
                                      // the board sent its own (4001 sub-type 4); "-" takes none, even the board's
     double px_latency_ms = -1.0;     // --px-latency-ms: the PX1105R's time sync latency (-1: none, as the driver's on
@@ -441,6 +445,7 @@ void usage()
                  "  [--truth-t0-tow X]\n"
                  "  the mosaic-G5 (a RAW_REPLAY_MOSAIC build): [--receiver lc86g|mosaic|sdr|px1105r] [--cold-start] [--unaided]\n"
                  "  the gnss-sdr-dev board (--receiver sdr): [--sdr-latency-ms X] [--sdr-keep-marked] [--sdr-raw-steps]\n"
+                 "    [--sdr-l5 0|1] [--sdr-l5-min-lock-ms X]\n"
                  "  the clock lines the replay builds (--receiver sdr; px1105r --px-tag sync): [--line-min-span-s X]\n"
                  "  [--gps-iono a0,a1,a2,a3,b0,b1,b2,b3|-]\n"
                  "  [--dv-imu-free-off 0|1]\n"
@@ -603,6 +608,8 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--line-min-span-s") a.line_min_span_s = std::atof(val());
         else if (k == "--sdr-keep-marked") a.sdr_keep_marked = true;
         else if (k == "--sdr-raw-steps") a.sdr_raw_steps = true;
+        else if (k == "--sdr-l5") a.sdr_l5 = std::atoi(val()) != 0;
+        else if (k == "--sdr-l5-min-lock-ms") a.sdr_l5_min_lock_ms = std::atoi(val());
         else if (k == "--gps-iono") a.sdr_gps_iono = val();
         else if (k == "--unaided") a.unaided = true;
         else if (k == "--rinex") a.rinex.push_back(val());
@@ -2531,7 +2538,13 @@ int main(int argc, char** argv)
     sdr_acfg.mean.period_ms = static_cast<uint32_t>(std::llround(rx.raw_epoch_period_s * 1000.0));
     sdr_acfg.mean.max_step_mps = rx.rr_pair_max_diff_mps;
     for (int k = 0; k < GNSS_SYS_COUNT; ++k)
+    {
         sdr_acfg.mean.cn0_min[k] = rx.sig[k].cn0_min_rr;
+        sdr_acfg.mean.cn0_min_l5[k] = rx.sig_l5[k].cn0_min_rr;
+    }
+    sdr_acfg.l5_rates = a.sdr_l5;    // the image's TR_RAW_SDR_L5 (main.cpp startRawShadow)
+    if (a.sdr_l5_min_lock_ms >= 0)
+        sdr_acfg.l5_min_lock_ms = static_cast<uint32_t>(a.sdr_l5_min_lock_ms);
     std::unique_ptr<sdr_rtcm::SdrEpochAssembler> sdr_asmp(new sdr_rtcm::SdrEpochAssembler(sdr_acfg));
     sdr_rtcm::SdrEpochAssembler& sdr_asm = *sdr_asmp;
     int sdr_late = 0;
@@ -5827,15 +5840,24 @@ int main(int argc, char** argv)
                      static_cast<double>(dm.step_max_mps), static_cast<double>(dm.spread_max_mps), sdr_late);
         std::fprintf(stderr,
                      "  gnss-sdr-dev: MSM7 %u; epochs %u (off the fused grid %u), without their record %u, records "
-                     "alone %u, short %u; cells %u kept (+ %u of the L5 band, their C/N0 alone), %u another "
+                     "alone %u, short %u; cells %u kept (+ %u of the L5 band, %s), %u another "
                      "signal, %u past the cap; marked out: %u "
                      "pseudoranges, %u Dopplers; untimed %d; fixes %d; ephemerides %d logged + %d preloaded; time "
                      "sync: %s, drift %.2f ppm, 90%% of stamps within %.2f ms of the envelope, its rms %.3f ms, %u "
                      "samples, %u restarts\n",
                      c.msm, c.epochs, c.off_grid, c.no_record, c.lone_record, c.short_epochs, c.cells, c.l5_cells,
+                     sdr_acfg.l5_rates ? "the next line's" : "their C/N0 alone",
                      c.other_signal, c.full, c.marked_pr, c.marked_rate, sdr_untimed, sdr_fixes, sdr_eph, sdr_eph_pre,
                      sdr_line.valid() ? "valid" : "NOT valid", sdr_line.driftPpm(), sdr_line.lateness90Ms(),
                      sdr_line.envelopeRmsMs(), sdr_line.samples(), sdr_line.restarts());
+        if (sdr_acfg.l5_rates)
+            std::fprintf(stderr,
+                         "  gnss-sdr-dev L5 band (--sdr-l5 1, each %.0f ms after its L1-band Doppler's instant): of "
+                         "its %u cells %u handed over with their Doppler (before the marks), %u held back under %u ms "
+                         "of lock; in the grid's epochs %u usable Dopplers: %u averaged, %u as they came with their "
+                         "epoch, %u dropped (no whole window)\n",
+                         cfg.ekf.rr_lag_l5_s * 1000.0, c.l5_cells, c.l5_rates, c.l5_new, sdr_acfg.l5_min_lock_ms,
+                         dm.l5_dopplers, dm.l5_means, dm.l5_alone, dm.l5_dropped);
         std::fprintf(stderr, "  gnss-sdr-dev ionosphere: %d of the board's sets (4001 sub-type 4)%s, %d applied%s\n",
                      sdr_iono_frames, a.sdr_gps_iono.empty() || sdr_iono_off ? "" : " + --gps-iono's", sdr_iono_sets,
                      sdr_iono_off ? " (--gps-iono -: none taken)" : (sdr_iono_sets ? "" : ": the filter flew with NONE"));

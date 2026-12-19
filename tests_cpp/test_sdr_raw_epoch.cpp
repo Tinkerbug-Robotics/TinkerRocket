@@ -7,6 +7,9 @@
 // another step sum or marks. And the L5 band's cells (MSM signal 23): put into
 // the recorded MSM7s beside their own, they go after every L1-band cell with a
 // C/N0 and a lock time alone, and the L1 band's come out as without them.
+// With Config::l5_rates a settled L5-band cell brings its Doppler and its
+// pseudorange too, a mark takes from it what it takes from its L1-band cell,
+// its Doppler's mean is its own -- and the L1 band's still come out the same.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -551,4 +554,201 @@ TEST(SdrRawEpoch, MoreCellsThanAnEpochHoldsCostTheL5BandsFirst)
     EXPECT_EQ(r.counts.cells, 36u);
     EXPECT_EQ(r.counts.l5_cells, 12u);
     EXPECT_EQ(r.counts.full, 24u);
+}
+
+// ── The L5 band's Dopplers (Config::l5_rates) ──────────────────────────
+
+// An L5-band row with its Doppler: the cell's own (the fixture's L5-band
+// cells carry their satellite's L1-band fine fields, so the L1 row's values),
+// its pseudorange on the unstepped clock, and no phase.
+void expectL5Rate(const gnss_raw::RawObs& o, const gnss_raw::RawObs& its_l1, float cn0, uint16_t lock_ind)
+{
+    EXPECT_EQ(o.sys, its_l1.sys);
+    EXPECT_EQ(o.prn, its_l1.prn);
+    EXPECT_EQ(o.band, gnss_raw::kBandL5);
+    EXPECT_TRUE(o.has_pr);
+    EXPECT_TRUE(o.has_rate);
+    EXPECT_FALSE(o.has_phase);
+    EXPECT_FALSE(o.halfcyc);
+    EXPECT_FALSE(o.pr_l1);
+    EXPECT_EQ(o.pr_m, its_l1.pr_m);
+    EXPECT_EQ(o.rate_mps, its_l1.rate_mps);
+    EXPECT_EQ(o.phase_m, 0.0);
+    EXPECT_FLOAT_EQ(o.cn0_dbhz, cn0);
+    EXPECT_EQ(o.lock_ms, rtcm3::lockTimeMs(lock_ind));
+}
+
+TEST(SdrRawEpoch, WithTheSwitchASettledL5CellBringsItsDopplerAndPseudorange)
+{
+    // framesWithL5's five: lock-time indicators 300, 200, 400, 100 and 64
+    ASSERT_GE(rtcm3::lockTimeMs(300), 5000u);
+    ASSERT_LT(rtcm3::lockTimeMs(200), 5000u);
+    ASSERT_GE(rtcm3::lockTimeMs(200), 1000u);
+    ASSERT_GE(rtcm3::lockTimeMs(400), 5000u);
+    ASSERT_LT(rtcm3::lockTimeMs(100), 1000u);
+    const Assembled plain = feed(frames(), SdrEpochAssembler::Config());
+    SdrEpochAssembler::Config c;
+    EXPECT_FALSE(c.l5_rates);               // off unless asked
+    EXPECT_EQ(c.l5_min_lock_ms, 5000u);
+    c.l5_rates = true;
+    const Assembled r = feed(framesWithL5(), c);
+    ASSERT_EQ(r.epochs.size(), kSdrStreamEpochs);
+    EXPECT_EQ(r.counts.cells, plain.counts.cells);
+    EXPECT_EQ(r.counts.l5_cells, 5 * kSdrStreamEpochs);
+    EXPECT_EQ(r.counts.l5_rates, 2 * kSdrStreamEpochs);   // the two whose own lock time is 5 s or more
+    EXPECT_EQ(r.counts.l5_new, 3 * kSdrStreamEpochs);
+    EXPECT_EQ(r.counts.marked_pr, plain.counts.marked_pr);
+    EXPECT_EQ(r.counts.marked_rate, plain.counts.marked_rate);
+    for (size_t k = 0; k < r.epochs.size(); k++)
+    {
+        SCOPED_TRACE(k);
+        const gnss_raw::RawEpoch& a = plain.epochs[k].epoch;
+        const gnss_raw::RawEpoch& b = r.epochs[k].epoch;
+        ASSERT_EQ(b.n, 18 + 5);
+        EXPECT_EQ(b.tow_s, a.tow_s);
+        // the L1 band's rows, each where it was and as it was
+        for (int i = 0; i < 18; i++) expectSame(a.obs[i], b.obs[i]);
+        ASSERT_TRUE(a.obs[0].has_pr && a.obs[0].has_rate);
+        ASSERT_TRUE(a.obs[5 + 2].has_pr && a.obs[5 + 2].has_rate);
+        expectL5Rate(b.obs[18], a.obs[0], 41.5f, 300);
+        expectL5(b.obs[19], a.obs[3], 38.0f, 200);        // 1.28 s of lock: nothing measured yet
+        expectL5Rate(b.obs[20], a.obs[5 + 2], 44.25f, 400);
+        expectL5(b.obs[21], a.obs[11 + 1], 36.0f, 100);
+        expectL5(b.obs[22], a.obs[11 + 6], 33.5f, 64);
+    }
+    // the lock time it takes is the config's: at 1 s the second GPS cell comes too, at 0 every one
+    c.l5_min_lock_ms = 1000;
+    const Assembled r1 = feed(framesWithL5(), c);
+    EXPECT_EQ(r1.counts.l5_rates, 3 * kSdrStreamEpochs);
+    expectL5Rate(r1.epochs[0].epoch.obs[19], plain.epochs[0].epoch.obs[3], 38.0f, 200);
+    expectL5(r1.epochs[0].epoch.obs[21], plain.epochs[0].epoch.obs[11 + 1], 36.0f, 100);
+    c.l5_min_lock_ms = 0;
+    const Assembled r0 = feed(framesWithL5(), c);
+    EXPECT_EQ(r0.counts.l5_rates, 5 * kSdrStreamEpochs);
+    EXPECT_EQ(r0.counts.l5_new, 0u);
+}
+
+TEST(SdrRawEpoch, WithTheSwitchAMarkTakesFromAnL5CellWhatItTakesFromItsL1Cell)
+{
+    // The fourth epoch marks the first GPS satellite new and the third
+    // Galileo satellite out of the fix: a mark names a satellite and no band
+    auto plain_fs = frames();
+    auto l5_fs = framesWithL5();
+    TrEpoch rec;
+    ASSERT_TRUE(decodeTrEpoch(plain_fs[20].data(), plain_fs[20].size(), rec));
+    const Assembled unmarked = feed(plain_fs, SdrEpochAssembler::Config());
+    const gnss_raw::RawEpoch& u = unmarked.epochs[3].epoch;
+    rec.nmark = 2;
+    rec.mark[0] = TrMark{GNSS_SYS_GPS, u.obs[0].prn, kMarkNew};
+    rec.mark[1] = TrMark{GNSS_SYS_GAL, u.obs[5 + 2].prn, kMarkFix};
+    plain_fs[20] = l5_fs[20] = record(rec, true);
+    SdrEpochAssembler::Config c;
+    c.l5_rates = true;
+    const Assembled plain = feed(plain_fs, SdrEpochAssembler::Config());
+    const Assembled r = feed(l5_fs, c);
+    ASSERT_EQ(r.epochs.size(), kSdrStreamEpochs);
+    EXPECT_EQ(plain.counts.marked_pr, 2u);
+    EXPECT_EQ(plain.counts.marked_rate, 1u);
+    EXPECT_EQ(r.counts.marked_pr, 4u);      // and the same of each one's L5-band row
+    EXPECT_EQ(r.counts.marked_rate, 2u);
+    const gnss_raw::RawEpoch& b = r.epochs[3].epoch;
+    for (int i = 0; i < 18; i++) expectSame(plain.epochs[3].epoch.obs[i], b.obs[i]);
+    // new: the pseudorange and the Doppler gone from both bands' rows
+    EXPECT_FALSE(b.obs[0].has_pr);
+    EXPECT_FALSE(b.obs[0].has_rate);
+    EXPECT_EQ(b.obs[18].band, gnss_raw::kBandL5);
+    EXPECT_EQ(b.obs[18].prn, u.obs[0].prn);
+    EXPECT_FALSE(b.obs[18].has_pr);
+    EXPECT_FALSE(b.obs[18].has_rate);
+    EXPECT_FLOAT_EQ(b.obs[18].cn0_dbhz, 41.5f);   // its signal still shows
+    // out of the fix: the pseudorange gone from both, the Dopplers kept (the
+    // builder then passes over both rows: neither has a transmit time)
+    EXPECT_FALSE(b.obs[5 + 2].has_pr);
+    EXPECT_TRUE(b.obs[5 + 2].has_rate);
+    EXPECT_FALSE(b.obs[20].has_pr);
+    EXPECT_TRUE(b.obs[20].has_rate);
+    // the epochs either side are whole on both bands
+    expectL5Rate(r.epochs[2].epoch.obs[18], unmarked.epochs[2].epoch.obs[0], 41.5f, 300);
+    expectL5Rate(r.epochs[4].epoch.obs[20], unmarked.epochs[4].epoch.obs[5 + 2], 44.25f, 400);
+}
+
+TEST(SdrRawEpoch, WithTheSwitchAnL5DopplersMeanIsItsOwnAndTheL1BandsAreAsTheyWere)
+{
+    // The stream of AMarkAndTheDopplerMeansTakeNothingFromAnL5Cell: the
+    // fourth epoch marks the first GPS satellite new; on the fused grid the
+    // second grid epoch closes a window of seven epochs, that one among them
+    auto plain_fs = frames();
+    auto l5_fs = framesWithL5();
+    TrEpoch rec;
+    ASSERT_TRUE(decodeTrEpoch(plain_fs[20].data(), plain_fs[20].size(), rec));
+    const Assembled unmarked = feed(plain_fs, SdrEpochAssembler::Config());
+    rec.nmark = 1;
+    rec.mark[0] = TrMark{GNSS_SYS_GPS, unmarked.epochs[3].epoch.obs[0].prn, kMarkNew};
+    plain_fs[20] = l5_fs[20] = record(rec, true);
+    SdrEpochAssembler::Config c;
+    c.fuse_period_ms = 100;
+    c.mean.n = 7;
+    c.mean.period_ms = 10;
+    const Assembled gp = feed(plain_fs, c);
+    c.l5_rates = true;
+    const Assembled gr = feed(l5_fs, c);
+    ASSERT_EQ(gp.epochs.size(), 2u);
+    ASSERT_EQ(gr.epochs.size(), 2u);
+    // the L1 band: every row and every count as without the L5 band's Dopplers
+    for (size_t k = 0; k < 2; k++)
+    {
+        EXPECT_EQ(gr.epochs[k].rr_mean, gp.epochs[k].rr_mean);
+        ASSERT_EQ(gr.epochs[k].epoch.n, 18 + 5);
+        for (int i = 0; i < 18; i++) expectSame(gp.epochs[k].epoch.obs[i], gr.epochs[k].epoch.obs[i]);
+    }
+    EXPECT_EQ(gr.mean.epochs, gp.mean.epochs);
+    EXPECT_EQ(gr.mean.dopplers, gp.mean.dopplers);
+    EXPECT_EQ(gr.mean.means, gp.mean.means);
+    EXPECT_EQ(gr.mean.epochs_short, gp.mean.epochs_short);
+    EXPECT_EQ(gr.mean.epochs_few, gp.mean.epochs_few);
+    EXPECT_EQ(gr.mean.alone_epoch, gp.mean.alone_epoch);
+    EXPECT_EQ(gr.mean.alone_missing, gp.mean.alone_missing);
+    EXPECT_EQ(gr.mean.alone_lock, gp.mean.alone_lock);
+    EXPECT_EQ(gr.mean.alone_step, gp.mean.alone_step);
+    EXPECT_EQ(gr.mean.step_max_mps, gp.mean.step_max_mps);
+    EXPECT_EQ(gr.mean.spread_max_mps, gp.mean.spread_max_mps);
+    // the first grid epoch has no window behind it: it goes as it came, its
+    // two settled L5-band Dopplers with it
+    EXPECT_EQ(gr.epochs[0].rr_mean, 0);
+    expectL5Rate(gr.epochs[0].epoch.obs[18], gp.epochs[0].epoch.obs[0], 41.5f, 300);
+    expectL5Rate(gr.epochs[0].epoch.obs[20], gp.epochs[0].epoch.obs[5 + 2], 44.25f, 400);
+    // the second goes with means. The Galileo satellite's L5-band Doppler is
+    // its own window's mean -- the fixture's L5-band cells carry their
+    // satellite's L1-band Doppler, so the same mean as its L1 row's; the
+    // marked GPS satellite's is missing from one epoch of its window and is
+    // dropped, as its L1 row's is
+    ASSERT_EQ(gr.epochs[1].rr_mean, 1);
+    const gnss_raw::RawEpoch& m = gr.epochs[1].epoch;
+    const gnss_raw::RawEpoch* own = nullptr;   // that grid epoch as it came
+    for (const SdrEpoch& e : unmarked.epochs)
+        if (e.epoch.tow_s == m.tow_s) own = &e.epoch;
+    ASSERT_NE(own, nullptr);
+    ASSERT_TRUE(m.obs[5 + 2].has_rate);
+    EXPECT_TRUE(m.obs[20].has_rate);
+    EXPECT_DOUBLE_EQ(m.obs[20].rate_mps, m.obs[5 + 2].rate_mps);
+    EXPECT_NE(m.obs[20].rate_mps, own->obs[5 + 2].rate_mps);   // not the epoch's own
+    EXPECT_FALSE(m.obs[0].has_rate);
+    EXPECT_FALSE(m.obs[18].has_rate);
+    EXPECT_TRUE(m.obs[18].has_pr);          // only the Doppler goes
+    EXPECT_EQ(gr.mean.l5_dopplers, 4u);     // two a grid epoch
+    EXPECT_EQ(gr.mean.l5_alone, 2u);
+    EXPECT_EQ(gr.mean.l5_means, 1u);
+    EXPECT_EQ(gr.mean.l5_dropped, 1u);
+    EXPECT_EQ(gp.mean.l5_dopplers, 0u);
+
+    // under the L5 band's own floor a Doppler is not one the builder would
+    // use: it has no window and is left as it came
+    c.mean.cn0_min_l5[GNSS_SYS_GAL] = 45.0f;   // the Galileo cell's 44.25 dB-Hz
+    const Assembled gf = feed(l5_fs, c);
+    ASSERT_EQ(gf.epochs.size(), 2u);
+    for (int i = 0; i < 18; i++) expectSame(gp.epochs[1].epoch.obs[i], gf.epochs[1].epoch.obs[i]);
+    EXPECT_TRUE(gf.epochs[1].epoch.obs[20].has_rate);
+    EXPECT_EQ(gf.epochs[1].epoch.obs[20].rate_mps, own->obs[5 + 2].rate_mps);
+    EXPECT_EQ(gf.mean.l5_dopplers, 2u);     // the GPS one alone, a grid epoch
+    EXPECT_EQ(gf.mean.l5_means, 0u);
 }

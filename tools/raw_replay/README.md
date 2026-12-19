@@ -862,6 +862,52 @@ every innovation's spread: NIS median 0.16) nor dynamics. Through the image's li
 apply, none refused, NIS 5.4; with the Doppler means 11,486 of 11,542 Dopplers averaged and the filter's static
 velocity 0.012 m/s rms against 0.021 without them.
 
+### The L5 band's Dopplers (`--sdr-l5 1`, the image's `TR_RAW_SDR_L5`)
+
+Off unless asked, in the replay and in the image (`-DTR_RAW_SDR_L5=1`). With it `SdrRawEpoch.h` (`Config::l5_rates`)
+hands an L5-band cell over with its Doppler, and with its pseudorange for the transmit time alone (the profile's
+`sig_l5[].pr_fused` is false: the L5-band code is never fused):
+
+- **only once the cell's own lock time is 5 s** (`--sdr-l5-min-lock-ms X` tries another): under it the row keeps
+  its C/N0 alone, as without the switch;
+- **the board's marks take both bands' rows:** a mark names a satellite and no band;
+- **its Doppler's mean is its own window's** (`SdrDopplerMean`, keyed by band, with the L5 band's own C/N0 floor),
+  and **the L1 band alone decides how a fused epoch goes:** with means, where an L5-band Doppler without a whole
+  window is dropped, or as it came, where the L5 band's go as they came too. So every L1-band row is the same with
+  the switch on or off (`tests_cpp/test_sdr_raw_epoch.cpp`, `test_sdr_raw_feed.cpp`).
+
+`sdrDevProfile()` names the band for it: the L1 band's 25 dB-Hz floor, the Doppler's sigma times the wavelengths'
+ratio (1.339), and `rr_lag_l5_s` 8 ms, each L5-band Doppler that much behind its L1-band twin's instant. The
+satellite cap picks satellites, so a picked satellite on both bands brings two rows: up to 32 an epoch for 16.
+
+`extract.py --sdr --onboard-start` takes the start from the on-board filter's own records (S, A and the pad
+context), as `--rig` does for a mosaic log: a flight log begins about 2 s before the launch, so a cold start would
+begin in the boost.
+
+What is known, 2026-12-18:
+
+- **Off, nothing moves:** the 2026-12-13 flight's log replays to the same CSV, epochs file and events, byte for
+  byte, as before the switch existed.
+- **The lag** is that flight's coast, the only motion logged with these cells: T+3 s to the apogee, 5 satellites,
+  1,867 pairs of a satellite's two Dopplers, the L5 band's 8.4 +- 0.4 ms later (by satellite 0 to 14 ms; the same
+  fit on the L1 band's own Dopplers one epoch apart reads 10.0 ms; the cells with 5 s of lock alone, 508 pairs of 2
+  satellites, 6.2 +- 0.8 ms). Through a burn it is unmeasured.
+- **A still antenna under the sky** (a board's own 678 s recording, made an events file by `sdr_rig_events.py` with
+  a one-segment `Const` config, `--pad`, `--start-gpst` and `--field-ned-ut`: a still, nose-up flight computer).
+  From T+60 s, 6,201 fused epochs: 27.7 Dopplers an epoch for 16.0, none refused either way, the largest NIS's
+  99th percentile 1.57 for 1.47, and the filter's velocity 0.0105 m/s rms (3D) for 0.0115. Of 1,040,977 L5-band
+  cells 1,028,796 came with their Doppler and 10,362 were held back under 5 s of lock; on the fused grid 102,691
+  of 102,825 usable ones averaged.
+- **The 2026-12-13 flight cannot tell.** The board sent 12.6 L5-band cells an epoch on the pad (21.9 of the L1
+  band), 4.8 from the ignition to the apogee (20.8), and none from T+14 s until about T+115 s (2.4: that flight
+  lost both bands after the apogee). Replayed from the on-board start, the filter applies 99 GNSS epochs with the
+  switch on or off: none through the ascent, 2 at T+13 and T+15 s (the same 16 Dopplers), and 97 in the log's
+  last 10 s, by when it has gone 100 s without one and its vertical velocity has run to 1,300 m/s. Only there do
+  the L5 band's enter: 728 Dopplers fused for 630, the two solutions up to 2.9 m/s apart while the filter comes
+  back and 0.04 m/s apart at the end.
+- **Not measured:** the lag through a burn, a flight with the bands held through it, and the P4's time for an
+  epoch of up to twice the rows.
+
 ### An RF-rig run (`sdr_rig_events.py`, `score_sdr_rig.py`)
 
 On the RF replay rig the board tracks a SignalSim flight (the gnss repo's `cocom-rig/sdr/signalsim` B1C files) while

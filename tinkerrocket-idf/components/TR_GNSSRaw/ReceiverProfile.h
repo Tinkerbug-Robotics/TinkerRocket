@@ -474,13 +474,19 @@ inline GnssReceiverProfile mosaicG5Profile()
 // signal a system (GPS L1 C/A, Galileo E1-C, BeiDou B1C pilot), each epoch
 // made whole by its 4001 and put on the board's unstepped clock
 // (SdrRawEpoch.h). Fused as the mosaic is, at 10 Hz on the GPS-time grid.
-// Its L5-band cells come with a C/N0 alone, for the app's GNSS page: nothing
-// of them is measured, so no L5-band signal is named here.
+// Its L5-band cells (GPS L5, Galileo E5a, BeiDou B2a) come with a C/N0 alone,
+// for the app's GNSS page, unless the epoch reader is asked for their
+// Dopplers (SdrRawEpoch.h l5_rates, the image's TR_RAW_SDR_L5; off): the
+// L5-band signals named here are for those.
 // Each number's source:
 //   "bench 11/02": the V10's OC log of 2026-11-02 (flight_20261102_213043,
 //     52 s, the board on its bench antenna, static);
 //   "the mosaic's": its number kept, for the reason given there;
-//   "the board": what its firmware does (gnss repo, receiver/README.md).
+//   "the board": what its firmware does (gnss repo, receiver/README.md);
+//   "flight 12/13": the V10's OC log of 2026-12-13 (flight_20261213_165816,
+//     the board's stream through a flight: 13 satellites with both bands on
+//     the pad, about 5 from the ignition to the apogee, none from there until
+//     just before the landing).
 inline GnssReceiverProfile sdrDevProfile()
 {
     GnssReceiverProfile p = mosaicG5Profile();
@@ -508,10 +514,32 @@ inline GnssReceiverProfile sdrDevProfile()
     // time each Doppler is built at (RawMeasBuilder).
     p.sig[GNSS_SYS_BDS].pr_fused = false;
 
+    // The L5 band, where the epoch reader hands its Dopplers over
+    // (SdrRawEpoch.h l5_rates): 1176.45 MHz, the L1 band's floors, the
+    // Doppler's sigma the wavelength's ratio over the L1 band's model (flight
+    // 12/13, the pad: the two bands' fused Dopplers' second differences
+    // 100 ms apart, 0.010 against 0.013 m/s). Their code never: it carries
+    // the board's delay between the bands and each system's group delay,
+    // which the filter has no state for, and it is read for the transmit
+    // time alone. No carrier on this band.
+    for (int k = 0; k <= GNSS_SYS_BDS; ++k)
+    {
+        p.sig_l5[k] = l5SignalDefault();
+        p.sig_l5[k].cn0_min_pr = 25.0f;
+        p.sig_l5[k].cn0_min_rr = 25.0f;
+    }
+
     // timing: each observable carried to the whole millisecond along its own
     // Doppler (the board), so the Doppler is the tag's; 100 epochs a second,
     // fused every 10th
     p.rr_lag_s = 0.0;
+    p.rr_lag_l5_s = 0.008;          // flight 12/13, the coast (T+3 s to the apogee, 5 satellites, 1867 pairs of
+                                    //   the board's epochs): each satellite's L5-band Doppler is its L1-band one
+                                    //   8.4 +- 0.4 ms later, by satellite 0 to 14 (a fit of their difference to the
+                                    //   L1 Doppler's own rate; the same fit reads an L1 Doppler one epoch late as
+                                    //   10.0 ms). The cells with 5 s of lock alone, as l5_rates hands them over:
+                                    //   6.2 +- 0.8 ms (508 pairs, 2 satellites). One flight: UNMEASURED on a
+                                    //   bench, and through a burn
     p.epoch_latency_s = 0.0;        // the time sync's line (uncalibrated: no 1PPS on the V1 board)
     p.raw_epoch_period_s = 0.01;    // the board's measurement mode, 100 Hz
     p.fuse_epoch_period_s = 0.1;    // the mosaic's: 10 Hz

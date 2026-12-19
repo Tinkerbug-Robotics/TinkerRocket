@@ -189,6 +189,11 @@ def main():
                          "time from the replay's ignition edge (--blob) against the log's accelerometer, and the start "
                          "from the on-board filter's own records (S, A, the pad context) -- the OC log begins at "
                          "launch, so a cold start would begin in the boost")
+    ap.add_argument("--onboard-start", action="store_true",
+                    help="with --sdr: a flight log of the image that flies the raw-GNSS filter on the board -- the "
+                         "start from the on-board filter's own records (S, A, the pad context), as --rig takes it for "
+                         "a mosaic log: the log begins about 2 s before the launch, so a cold start would begin in "
+                         "the boost (raw_replay --receiver sdr, without --cold-start)")
     ap.add_argument("--seed-quat-from-log", action="store_true",
                     help="with --sbf: the cold start's attitude from the log's own flight filter (NonSensor q, the "
                          "auto image's GpsInsEKF), not the accelerometer's tilt and the pad heading guess the "
@@ -709,6 +714,15 @@ def extract_sdr(args):
         qm = qm / np.linalg.norm(qm)
         lines.append("META seed_quat " + " ".join(repr(float(x)) for x in qm))
     inflight_of = lambda tu, k: bool(state[k] == INFLIGHT)  # noqa: E731
+    if args.onboard_start:
+        # the on-board filter's start (S, A) and pad context, as --rig's for a mosaic log; in flight from the
+        # filter's own launch tick where the pad context gives it
+        pcx = P.join_pad_context(recs.get("PadContext") or [])
+        lines.extend(antenna_lines(pcx))
+        lines.extend(start_lines(recs, args, t_ref, pcx, gp))
+        if pcx and pcx["nav"]:
+            t_launch = int(unwrap([pcx["nav"]["filter_time_us"]], t_ref)[0])
+            inflight_of = lambda tu, k: tu >= t_launch and state[k] != LANDED  # noqa: E731
     events, n_ticks = common_events(recs, config, ekf_rate, t_ref, inflight_of, args.imu_phase_us)
     joined, dropped = P.join_gnss_rtcm(recs.get("GNSS_RTCM") or [])
     frames = [(t, f) for t, f in joined if XR.frame_ok(f)]
