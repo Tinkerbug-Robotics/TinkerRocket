@@ -1166,6 +1166,13 @@ struct config : board_pins
     static constexpr float PAD_TILT_SIGMA_DEG    = 1.0f;
     static constexpr float PAD_HEADING_SIGMA_DEG = 30.0f;
 
+    // The pad calibration (the gyro's zero-rate offset and the high-g
+    // accelerometer's bias against the low-g: the app's "Gyro Calibration")
+    // opened by the FC itself, once a boot, when the rocket has stood still
+    // and near vertical in PRELAUNCH (auto_pad_cal_policy.h has the limits).
+    // false: only the app opens it, as before.
+    static constexpr bool AUTO_PAD_CAL = true;
+
     // Magnetic declination fallback (deg, EAST-positive) used until a good GPS
     // fix lets TR_GeoMag (WMM2025) compute the true value from lat/lon/date.
     // 0 = the EKF heading tracks MAGNETIC north until the WMM value is set.

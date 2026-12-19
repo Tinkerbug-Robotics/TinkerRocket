@@ -74,6 +74,7 @@
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
 #include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
+#include "auto_pad_cal_policy.h"    // the pad calibration opened by the FC itself, still and near vertical in PRELAUNCH (host-tested)
 #include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when guidance comes back (host-tested)
 #include "mag_reference_policy.h"   // #1788: the magnetometer's reference at the pad datum, or none (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
@@ -742,6 +743,9 @@ static bool ekf_initialized = false;
 // running filter, and whether the fix the feed holds passed gate 3 (and when),
 // so the filter can start again at once from it
 static FrameRestart::State frame_restart;
+// auto_pad_cal_policy.h: the run of still, near-vertical pad windows in
+// PRELAUNCH, and the pad calibration the FC opened on it
+static AutoPadCal::State auto_pad_cal;
 static bool held_fix_gate3 = false;
 static uint32_t held_fix_ms = 0;
 // Launch-site reference position for converting EKF LLA to local ENU.
@@ -3469,7 +3473,9 @@ static bool  pad_up_rocket_valid = false;
 // gravity; and for the apps' "Mounting" dot (mount_health_policy.h).
 static uint32_t orient_last_window_ms = 0;
 
-static void handleOrientationEstimate(const float up_rocket[3])
+// Returns whether the board-to-rocket frame changed (so `up_rocket` is the old
+// frame's).
+static bool handleOrientationEstimate(const float up_rocket[3])
 {
     orient_last_window_ms = time_ms();
     if (orient_last_window_ms == 0) orient_last_window_ms = 1;
@@ -3497,7 +3503,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
                           "orientation %s — check the setting",
                      (double)off_deg, orientCodeName(b2r_active_code));
         }
-        return;
+        return false;
     }
 
     // Un-rotate the measurement into BOARD frame (transpose = inverse) and
@@ -3518,7 +3524,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
     const bool active_exact = b2r_active_mode == ORIENT_MODE_AUTO_EXACT;
     const OrientAuto::Decision decision = OrientAuto::decide(
         off_deg, residual_deg, code == b2r_active_code && !active_exact, active_exact);
-    if (decision == OrientAuto::Decision::Keep) return;
+    if (decision == OrientAuto::Decision::Keep) return false;
 
     float R[9];
     uint8_t mode;
@@ -3532,7 +3538,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
         // Off-orthogonal mounting, or a rail steeper than 20 deg: the two are
         // indistinguishable from gravity alone. Use the exact rotation;
         // guidance does not steer in it (#1785).
-        if (!orientMatrixFromNoseVector(n_board, R)) return;
+        if (!orientMatrixFromNoseVector(n_board, R)) return false;
         mode = ORIENT_MODE_AUTO_EXACT;
         ESP_LOGW(TAG, "[ORIENT] nose %.1f° from nearest board axis — using "
                       "exact rotation (off-orthogonal mount or steep rail?)",
@@ -3551,6 +3557,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
         FrameRestart::frameChanged(frame_restart, millis());
         ESP_LOGI(TAG, "[ORIENT] EKF re-init scheduled after orientation change");
     }
+    return true;
 }
 
 // ==========================================================================
@@ -12771,7 +12778,13 @@ static void loop_fc()
                     float up_rocket[3];
                     if (orient_estimator.takeEstimate(up_rocket))
                     {
-                        handleOrientationEstimate(up_rocket);
+                        // auto_pad_cal_policy.h: a still window in PRELAUNCH
+                        // counts toward the FC's own pad calibration, unless
+                        // it moved the frame (its "up" is the old frame's)
+                        if (handleOrientationEstimate(up_rocket))
+                            AutoPadCal::breakRun(auto_pad_cal);
+                        else if (rocket_state == PRELAUNCH)
+                            AutoPadCal::onWindow(auto_pad_cal, millis(), up_rocket);
                     }
                 }
             }
@@ -16458,6 +16471,44 @@ static void loop_fc()
         // flight task sat inside the calibrator for the whole window: a motor
         // lit during an on-pad cal was a boost nobody sampled — no launch
         // detect, no INFLIGHT, no deployment.
+        //
+        // The FC opens the same window by itself (auto_pad_cal_policy.h):
+        // in PRELAUNCH, once the pad orientation estimator's still windows
+        // have come in a row with pad "up" within 20 deg of the nose.  No
+        // operator is holding the rocket still for that one, so it is
+        // cancelled as soon as that run of windows breaks.  Not in a sim, a
+        // replay or a ground test, whose samples are not a rocket at rest.
+        {
+            const uint32_t apc_now_ms = millis();
+            const bool apc_eligible = config::AUTO_PAD_CAL
+                && rocket_state == PRELAUNCH && !ground_test_active
+                && !sensor_collector.isSimActive() && !sensor_collector.isReplay()
+                && !sim_flight_latched;
+            if (!apc_eligible) AutoPadCal::breakRun(auto_pad_cal);
+            if (!AutoPadCal::holds(auto_pad_cal, apc_now_ms, apc_eligible))
+            {
+                if (sensor_collector.calibrationInProgress())
+                {
+                    sensor_collector.cancelCalibration();
+                    ESP_LOGW(TAG, "[CAL] Automatic pad calibration CANCELLED: the rocket did not stay "
+                                  "still and near vertical in PRELAUNCH — previous calibration kept");
+                    publishSensorCalFromNVS();
+                    padCalNoteEnd(PAD_CAL_REFUSED);
+                }
+                AutoPadCal::closed(auto_pad_cal, apc_now_ms, false);
+            }
+            else if (AutoPadCal::due(auto_pad_cal, apc_now_ms, apc_eligible,
+                                     sensor_collector.calibrationInProgress()))
+            {
+                ESP_LOGI(TAG, "[CAL] Still and near vertical in PRELAUNCH (%u windows): opening the "
+                              "pad calibration (attempt %u of %u)",
+                         (unsigned)auto_pad_cal.windows, (unsigned)auto_pad_cal.attempts + 1U,
+                         (unsigned)AutoPadCal::kMaxAttempts);
+                const SensorCalStart apc_start = startSensorCal();
+                padCalNoteStart(apc_start);
+                AutoPadCal::opened(auto_pad_cal, apc_start == SensorCalStart::Started, apc_now_ms);
+            }
+        }
         if (sensor_collector.calibrationInProgress())
         {
             const char* cal_cancel =
@@ -16469,6 +16520,7 @@ static void loop_fc()
                          cal_cancel);
                 publishSensorCalFromNVS();
                 padCalNoteEnd(PAD_CAL_REFUSED);
+                AutoPadCal::closed(auto_pad_cal, millis(), false);
             }
             else
             {
@@ -16495,6 +16547,7 @@ static void loop_fc()
                         ESP_LOGI(TAG, "[CAL] Sensor calibration complete (saved to NVS)");
                         publishSensorCalFromNVS();
                         padCalNoteEnd(PAD_CAL_DONE);
+                        AutoPadCal::closed(auto_pad_cal, millis(), true);   // the boot's calibration, whoever opened it
                         break;
                     case SensorCalPoll::Rejected:
                         // The previous offsets are untouched, so the
@@ -16507,6 +16560,7 @@ static void loop_fc()
                                       "(the SENSORS log above says why)");
                         publishSensorCalFromNVS();
                         padCalNoteEnd(PAD_CAL_REJECTED);
+                        AutoPadCal::closed(auto_pad_cal, millis(), false);
                         break;
                     default:
                         break;   // Running: nothing to do this pass

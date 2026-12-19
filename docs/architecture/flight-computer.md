@@ -639,6 +639,19 @@ reason is the same `GF_NO_HEADING` bit (the flight report says which it can be).
 control still runs in it. No manual code describes an off-axis mount (the 24 are
 axis-aligned), so a board meant to fly guidance has to be mounted along an axis.
 
+**The pad calibration runs by itself in PRELAUNCH.** The gyro/accel window (the gyro's
+zero-rate offset, and the high-g accelerometer's bias against the low-g: the app's "Gyro
+Calibration") used to open only on the app's tap. In PRELAUNCH the FC now opens it once
+the pad orientation estimator's still windows have come three in a row (about 6 s) with pad
+"up" within 20° of rocket +X and within 2° of the run's first (`auto_pad_cal_policy.h`).
+No operator holds the rocket still for that window, so it is cancelled as soon as the run
+breaks: a late or tilted window, a frame change, a ground test, leaving PRELAUNCH. One
+calibration a boot, the app's counting too; a window that did not commit is tried again
+after 30 s, five times at most. It commits as the app's does (the same NVS keys, the same
+status to the app) and tells no filter: the gyro's offsets step under a running navigation
+filter, as they do on the app's tap. `config::AUTO_PAD_CAL` turns it off. Not in a sim, a
+replay or a ground test.
+
 ## Pyro
 
 Four independent channels, each with a configurable trigger mode and value, continuity
