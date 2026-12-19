@@ -870,7 +870,10 @@ velocity 0.012 m/s rms against 0.021 without them.
 
 ### The L5 band's Dopplers (`--sdr-l5 1`, the image's `TR_RAW_SDR_L5`)
 
-Off unless asked, in the replay and in the image (`-DTR_RAW_SDR_L5=1`). With it `SdrRawEpoch.h` (`Config::l5_rates`)
+On in the image since 2026-12-19, wherever the board's raw-GNSS filter is built (`TR_RAW_NAV_SDR`;
+`-DTR_RAW_SDR_L5=0` turns it off), so that flight logs show what it buys; off in the replay unless asked. A log from
+an image built since then replays as it flew with `--sdr-l5 1`; one from before, without it. With it `SdrRawEpoch.h`
+(`Config::l5_rates`)
 hands an L5-band cell over with its Doppler, and with its pseudorange for the transmit time alone (the profile's
 `sig_l5[].pr_fused` is false: the L5-band code is never fused):
 

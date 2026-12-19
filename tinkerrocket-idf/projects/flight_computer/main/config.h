@@ -584,24 +584,31 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 #if defined(TR_RAW_L5) && TR_RAW_L5 && !TR_RAW_NAV_PX1105R
 #error "TR_RAW_L5 needs the PX1105R's raw-GNSS filter (TR_RAW_NAV_PX1105R=1): only its driver hands the L5 band over"
 #endif
-// The L5 band's Dopplers from the gnss-sdr-dev board (2026-12-18, branch
-// fc/gnss-raw-sdr-l5-dopplers): its GPS L5, Galileo E5a and BeiDou B2a cells
-// handed over with their Dopplers beside the L1 band's (SdrRawEpoch.h
-// l5_rates), each satellite's L5-band Doppler fused at its own instant (the
-// profile's rr_lag_l5_s) and its L5-band code never. Off: without it those
-// cells go to the app's GNSS page with their C/N0 alone, and the filter's
-// input is the L1 band's as it was. -DTR_RAW_SDR_L5=1 turns it on.
-// Off: it has not shown what it buys in a flight (tools/raw_replay/README.md,
-// "The L5 band's Dopplers"). A still antenna under the sky fuses 27.7
-// Dopplers an epoch for 16.0, none refused, the velocity's rms 0.0105 m/s
-// for 0.0115. The one logged flight with these cells (2026-12-13) cannot
-// tell: about 5 of them from the ignition to the apogee, none from there
-// until just before the landing, and its replay applies no GNSS epoch through
-// the ascent either way. The lag is that flight's coast (8 ms): through a
-// burn it is UNMEASURED, and so is the P4's time for an epoch of up to twice
-// the rows (a picked satellite on both bands brings two).
+// The L5 band's Dopplers from the gnss-sdr-dev board (2026-12-18, #2092): its
+// GPS L5, Galileo E5a and BeiDou B2a cells handed over with their Dopplers
+// beside the L1 band's (SdrRawEpoch.h l5_rates), each satellite's L5-band
+// Doppler fused at its own instant (the profile's rr_lag_l5_s) and its
+// L5-band code never.
+// On wherever the board's raw-GNSS filter is built (TR_RAW_NAV_SDR) since
+// 2026-12-19, the owner's call: what it buys in a flight is for flight logs
+// made with it to show. -DTR_RAW_SDR_L5=0 turns it off: those cells then go
+// to the app's GNSS page with their C/N0 alone, and the filter's input is the
+// L1 band's as it was (the image before 2026-12-19).
+// What is known (tools/raw_replay/README.md, "The L5 band's Dopplers"): a
+// still antenna under the sky fuses 27.7 Dopplers an epoch for 16.0, none
+// refused, the velocity's rms 0.0105 m/s for 0.0115. The one logged flight
+// with these cells (2026-12-13) cannot tell: about 5 of them from the
+// ignition to the apogee, none from there until just before the landing, and
+// its replay applies no GNSS epoch through the ascent either way. An epoch
+// carries up to twice the rows with it on (a picked satellite on both bands
+// brings two), and the P4's time for one grows with them: every log's
+// raw-filter records (0x96: build_us, update_us, epoch_age_ms) show it.
 #ifndef TR_RAW_SDR_L5
+#if defined(TR_RAW_NAV_SDR) && TR_RAW_NAV_SDR
+#define TR_RAW_SDR_L5 1
+#else
 #define TR_RAW_SDR_L5 0
+#endif
 #endif
 #if TR_RAW_SDR_L5 && !TR_RAW_NAV_SDR
 #error "TR_RAW_SDR_L5 needs the gnss-sdr-dev board's raw-GNSS filter (TR_RAW_NAV_SDR=1): only its driver hands those Dopplers over"

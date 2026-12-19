@@ -41,9 +41,10 @@
 // Doppler. The filter's input is the L1 band's, cell for cell as it was
 // without them.
 //
-// With Config::l5_rates (the image's TR_RAW_SDR_L5, tools/raw_replay's
-// --sdr-l5; off unless asked) an L5-band cell brings its Doppler as well, and
-// its pseudorange for the transmit time that Doppler is built at -- the
+// With Config::l5_rates (the image's TR_RAW_SDR_L5, on since 2026-12-19;
+// tools/raw_replay's --sdr-l5, off unless asked) an L5-band cell brings its
+// Doppler as well, and its pseudorange for the transmit time that Doppler is
+// built at -- the
 // receiver profile keeps the L5 band's code itself out of the filter
 // (ReceiverProfile.h sdrDevProfile, pr_fused false). No phase. Three rules:
 //   - A mark names a satellite and no band, so it takes out of the L5-band
