@@ -743,6 +743,8 @@ static bool ekf_initialized = false;
 // running filter, and whether the fix the feed holds passed gate 3 (and when),
 // so the filter can start again at once from it
 static FrameRestart::State frame_restart;
+static bool held_fix_gate3 = false;
+static uint32_t held_fix_ms = 0;
 // auto_pad_cal_policy.h: the run of still, near-vertical pad windows in
 // PRELAUNCH, and the pad calibration the FC opened on it
 static AutoPadCal::State auto_pad_cal;
@@ -751,8 +753,6 @@ static AutoPadCal::State auto_pad_cal;
 // the body frame (FRD).  gyroOffsetHandOff.
 static uint32_t gyro_shift_n = 0;
 static float    gyro_shift_total[3] = {0.0f, 0.0f, 0.0f};
-static bool held_fix_gate3 = false;
-static uint32_t held_fix_ms = 0;
 // Launch-site reference position for converting EKF LLA to local ENU.
 // Running average of GNSS fixes on the pad, frozen at launch or after 2 min.
 static double ref_lat_rad = 0.0, ref_lon_rad = 0.0, ref_alt_m = 0.0;
