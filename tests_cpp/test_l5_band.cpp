@@ -461,9 +461,27 @@ TEST(ReceiverProfileL5, ThePx1105rTakesTheL5BandsDopplersAndNoProfileItsCode)
         EXPECT_NEAR(s.rr_sigma_scale, GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ, 1e-6);
     }
     EXPECT_EQ(p.rr_lag_l5_s, 0.040);
+    // the gnss-sdr-dev board's, for where its epoch reader hands the L5
+    // band's Dopplers over (SdrRawEpoch.h l5_rates): the same floors, its own
+    // lag (the 2026-12-13 flight), and its code never fused -- no bridge
+    // moves it onto the L1 band's
+    const gnss_raw::GnssReceiverProfile sd = gnss_raw::sdrDevProfile();
+    for (int k = GNSS_SYS_GPS; k <= GNSS_SYS_BDS; ++k)
+    {
+        SCOPED_TRACE(k);
+        const gnss_raw::GnssSignalProfile& s = sd.sig_l5[k];
+        EXPECT_EQ(s.carrier_hz, GNSS_FREQ_L5_HZ);
+        EXPECT_EQ(s.cn0_min_pr, 25.0f);
+        EXPECT_EQ(s.cn0_min_rr, 25.0f);
+        EXPECT_EQ(s.cn0_min_cr, 99.0f);      // no carrier range rate on this band
+        EXPECT_FALSE(s.pr_fused);
+        EXPECT_FALSE(s.half_cycle_unflagged);
+        EXPECT_NEAR(s.rr_sigma_scale, GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ, 1e-6);
+        EXPECT_EQ(sd.sig[k].rr_sigma_scale, 1.0f);   // the L1 band's Doppler model unscaled
+    }
+    EXPECT_EQ(sd.rr_lag_l5_s, 0.008);
     // every other profile's L5 band: the default, its code never fused, no floors of its own
-    for (const gnss_raw::GnssReceiverProfile& q :
-         {gnss_raw::lc86gProfile(), gnss_raw::mosaicG5Profile(), gnss_raw::sdrDevProfile()})
+    for (const gnss_raw::GnssReceiverProfile& q : {gnss_raw::lc86gProfile(), gnss_raw::mosaicG5Profile()})
     {
         SCOPED_TRACE(q.name);
         EXPECT_EQ(q.rr_lag_l5_s, 0.0);

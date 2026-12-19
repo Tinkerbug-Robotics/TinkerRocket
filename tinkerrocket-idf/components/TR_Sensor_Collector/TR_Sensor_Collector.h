@@ -375,7 +375,8 @@ public:
     void noteGNSSRollRate(float p_rps);
     bool getGNSSRawMbStats(TR_GNSSReceiverMosaicSerial::RawMbStats& out) const;
     bool getGNSSEphemerisDecoded(gps_eph_t& out);
-    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean);
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                               bool l5_rates = false);
     bool gnssBoardHeard() const;
     // Whether the receiver found gives raw measurements (the mosaic-G5, the
     // PX1105R or the gnss-sdr-dev board): the raw-GNSS filter's receiver.
@@ -422,8 +423,10 @@ public:
     // The SDR raw-nav image's raw outputs beside those (its driver's
     // setRawEpochConfig and rawStats): the fused grid its epochs are handed
     // over on (GPS-time ms, the receiver profile's) with the Dopplers' means
-    // between them, and its counts.
-    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean);
+    // between them and, where asked, its L5-band cells' Dopplers (l5_rates),
+    // and its counts.
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                               bool l5_rates = false);
     bool getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;
     uint32_t gnssPollStackFree() const;
     // The last GPS ionosphere the board sent (its 4001 sub-type 4: the 8

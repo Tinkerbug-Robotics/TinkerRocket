@@ -671,6 +671,23 @@ TEST(ReceiverProfile, TheSdrDevV0Profile)
     EXPECT_EQ(p.clock_step_m, m.clock_step_m);   // its steps go back in before the filter (SdrRawEpoch.h)
     EXPECT_EQ(p.sat_cap, m.sat_cap);
     EXPECT_EQ(p.cr_mode, gnss_raw::kCarrierOff);
+    // its L5 band (GPS L5, Galileo E5a, BeiDou B2a), for the Dopplers its
+    // epoch reader hands over only where asked (SdrRawEpoch.h l5_rates): the
+    // L1 band's floor on the Doppler, the code read and never fused, no
+    // carrier, and each L5-band Doppler 8 ms behind its L1-band one (the
+    // 2026-12-13 flight's coast). The mosaic's has none of these
+    for (int k = GNSS_SYS_GPS; k <= GNSS_SYS_BDS; ++k)
+    {
+        SCOPED_TRACE(testing::Message() << "L5 sys " << k);
+        EXPECT_EQ(p.sig_l5[k].carrier_hz, GNSS_FREQ_L5_HZ);
+        EXPECT_EQ(p.sig_l5[k].cn0_min_rr, p.sig[k].cn0_min_rr);
+        EXPECT_EQ(p.sig_l5[k].cn0_min_pr, 25.0f);
+        EXPECT_FALSE(p.sig_l5[k].pr_fused);
+        EXPECT_EQ(p.sig_l5[k].cn0_min_cr, 99.0f);
+        EXPECT_EQ(m.sig_l5[k].cn0_min_rr, 0.0f);
+    }
+    EXPECT_EQ(p.rr_lag_l5_s, 0.008);
+    EXPECT_EQ(m.rr_lag_l5_s, 0.0);
 }
 
 TEST(ReceiverProfile, TheSdrImagesFlightProfileAndItsDopplerMeans)

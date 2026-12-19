@@ -128,10 +128,13 @@ class TR_GNSSReceiverSdrSerial : private sdr_rtcm::Rtcm3Framer::Sink
         // decodeEphemeris, as the LC86G driver hands them. One longer than
         // `cap` is dropped and counted.
         bool enableRawOutputs();
-        // The fused grid (GPS-time ms; the profile's) and the Dopplers' means
-        // (SdrDopplerMeanConfig: n 0 off). From any task, once: the poll task
-        // takes it at its next frame and starts the grid and the window over.
-        void setRawEpochConfig(uint32_t fuse_period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean);
+        // The fused grid (GPS-time ms; the profile's), the Dopplers' means
+        // (SdrDopplerMeanConfig: n 0 off) and whether the L5-band cells bring
+        // their Dopplers (SdrRawEpoch.h l5_rates; false: their C/N0 alone).
+        // From any task, once: the poll task takes it at its next frame and
+        // starts the grid and the window over.
+        void setRawEpochConfig(uint32_t fuse_period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                               bool l5_rates = false);
         bool takeRawEpoch(gnss_raw::TimedRawEpoch& out);
         bool takeEphemeris(uint8_t* out, size_t cap, size_t& len);
         // The last GPS broadcast ionosphere the board sent (its 4001 sub-type
@@ -152,6 +155,7 @@ class TR_GNSSReceiverSdrSerial : private sdr_rtcm::Rtcm3Framer::Sink
             uint16_t eph_depth = 0;
             uint32_t period_ms = 0;           // the fused grid (0: every epoch)
             uint32_t mean_n = 0;              // epochs a Doppler mean takes (0: off)
+            bool     l5_rates = false;        // the L5-band cells handed over with their Dopplers
             uint32_t published = 0;           // epochs handed over (timed or not)
             uint32_t untimed = 0;             //   with mcu_us 0 (the line not valid)
             uint32_t with_means = 0;          //   with their Dopplers the windows' means
@@ -298,6 +302,7 @@ class TR_GNSSReceiverSdrSerial : private sdr_rtcm::Rtcm3Framer::Sink
         {
             uint32_t period_ms = 0;
             sdr_rtcm::SdrDopplerMeanConfig mean;
+            bool     l5_rates = false;
         };
         struct RawState
         {

@@ -423,11 +423,13 @@ bool TR_GNSSReceiverSdrSerial::enableRawOutputs()
     return true;
 }
 
-void TR_GNSSReceiverSdrSerial::setRawEpochConfig(uint32_t fuse_period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+void TR_GNSSReceiverSdrSerial::setRawEpochConfig(uint32_t fuse_period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                                                 bool l5_rates)
 {
     if (raw_ == nullptr || raw_->pending_set.load(std::memory_order_acquire)) return;
     raw_->pending.period_ms = fuse_period_ms;
     raw_->pending.mean = mean;
+    raw_->pending.l5_rates = l5_rates;
     raw_->pending_set.store(true, std::memory_order_release);   // the poll task takes it at its next frame
 }
 
@@ -496,8 +498,10 @@ void TR_GNSSReceiverSdrSerial::rawFrame(const uint8_t* frame, size_t len, uint16
         sdr_rtcm::SdrEpochAssembler::Config c = r.assembler.config();
         c.fuse_period_ms = r.pending.period_ms;
         c.mean = r.pending.mean;
+        c.l5_rates = r.pending.l5_rates;
         r.assembler.setConfig(c);
         r.st.period_ms = c.fuse_period_ms;
+        r.st.l5_rates = c.l5_rates;
         r.st.mean_n = r.assembler.config().mean.n >= 2 ? r.assembler.config().mean.n : 0;
         r.pending_set.store(false, std::memory_order_release);
     }
@@ -571,7 +575,8 @@ void TR_GNSSReceiverSdrSerial::logRaw()
                   "without their record, %lu records alone), %lu handed over (%lu untimed, %lu with means, %lu "
                   "queue drops) | means: %lu of %lu Dopplers, epochs as they came %lu short / %lu few, dropped %lu "
                   "missing %lu relock %lu step (largest step %.2f, spread %.2f m/s) | marked out %lu pr %lu Doppler | "
-                  "L5-band cells %lu | "
+                  "L5-band cells %lu (Dopplers %s: %lu handed over, %lu held as new; of the grid's %lu: %lu means, "
+                  "%lu as they came, %lu dropped) | "
                   "eph %lu queued, %lu drops | fixes %lu | iono %s (%d %d %d %d / %d %d %d %d, GPS day %u; %lu frames) | "
                   "poll task: MSM7 %.0f us mean, %lu max; record %.0f us "
                   "mean, %lu max",
@@ -586,6 +591,10 @@ void TR_GNSSReceiverSdrSerial::logRaw()
              static_cast<unsigned long>(m.alone_step), static_cast<double>(m.step_max_mps),
              static_cast<double>(m.spread_max_mps), static_cast<unsigned long>(c.marked_pr),
              static_cast<unsigned long>(c.marked_rate), static_cast<unsigned long>(c.l5_cells),
+             st.l5_rates ? "on" : "off", static_cast<unsigned long>(c.l5_rates),
+             static_cast<unsigned long>(c.l5_new), static_cast<unsigned long>(m.l5_dopplers),
+             static_cast<unsigned long>(m.l5_means), static_cast<unsigned long>(m.l5_alone),
+             static_cast<unsigned long>(m.l5_dropped),
              static_cast<unsigned long>(st.eph_queued),
              static_cast<unsigned long>(st.eph_dropped), static_cast<unsigned long>(st.fixes),
              !have_io ? "NONE" : (io.src == sdr_rtcm::kIonoLnav ? "decoded" : "the loaded file's"), io.raw[0],

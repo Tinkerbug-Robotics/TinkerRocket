@@ -5876,12 +5876,20 @@ static void startRawShadow()
     raw_means.period_ms = (uint32_t)llround(rx.raw_epoch_period_s * 1000.0);
     raw_means.max_step_mps = rx.rr_pair_max_diff_mps;
     for (int k = 0; k < GNSS_SYS_COUNT; ++k)
+    {
         raw_means.cn0_min[k] = rx.sig[k].cn0_min_rr;
-    sensor_collector.setGNSSRawEpochConfig((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0), raw_means);
-    ESP_LOGI(TAG, "[RAWGNSS] gnss-sdr-dev: epochs fused every %.0f ms of its %.0f ms ones; Dopplers %s",
+        raw_means.cn0_min_l5[k] = rx.sig_l5[k].cn0_min_rr;
+    }
+    // and its L5-band cells' Dopplers beside the L1 band's where the build
+    // asks (TR_RAW_SDR_L5, config.h; off: their C/N0 alone, for the GNSS page)
+    sensor_collector.setGNSSRawEpochConfig((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0), raw_means,
+                                           TR_RAW_SDR_L5 != 0);
+    ESP_LOGI(TAG, "[RAWGNSS] gnss-sdr-dev: epochs fused every %.0f ms of its %.0f ms ones; Dopplers %s; the L5 "
+                  "band's Dopplers %s",
              rx.fuse_epoch_period_s * 1000.0, rx.raw_epoch_period_s * 1000.0,
              raw_means.n >= 2 ? "the means of the board's epochs since the last fused one (SdrRawEpoch.h)"
-                              : "each fused epoch's own (the means off)");
+                              : "each fused epoch's own (the means off)",
+             TR_RAW_SDR_L5 ? "fused too (TR_RAW_SDR_L5)" : "not taken");
     }
 #endif
 #endif

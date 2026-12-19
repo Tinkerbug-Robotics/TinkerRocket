@@ -1897,9 +1897,10 @@ bool SensorCollector::getGNSSEphemerisDecoded(gps_eph_t& out)
     return gnss_receiver.takeEphemeris(out);
 }
 
-void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                                            bool l5_rates)
 {
-    gnss_receiver.setRawEpochConfig(period_ms, mean);
+    gnss_receiver.setRawEpochConfig(period_ms, mean, l5_rates);
 }
 
 bool SensorCollector::gnssBoardHeard() const
@@ -1963,9 +1964,10 @@ uint32_t SensorCollector::gnssPollStackFree() const
 #endif
 
 #if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
-void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                                            bool l5_rates)
 {
-    gnss_receiver.setRawEpochConfig(period_ms, mean);
+    gnss_receiver.setRawEpochConfig(period_ms, mean, l5_rates);
 }
 
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const
