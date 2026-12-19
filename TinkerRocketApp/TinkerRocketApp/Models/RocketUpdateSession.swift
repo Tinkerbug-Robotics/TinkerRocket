@@ -94,6 +94,13 @@ final class RocketUpdateSession: ObservableObject {
     /// healthy boot is about 25 s, the longest normal one about 50 s
     /// (fc-rescue-mode.md).
     static let flightComputerStartSeconds: TimeInterval = 90
+    /// A flight computer that runs and takes updates but has reported no
+    /// version for this long has none to report, and the run goes on without
+    /// one: the image it gets next reports its own. A normal image reports on
+    /// its first poll and every 2 s after, so this is margin. One that never
+    /// does: a bench image with a built-in replay flight built before #2095,
+    /// which skips every report while its sim runs (bench 2026-12-19).
+    static let flightComputerVersionGraceSeconds: TimeInterval = 15
     /// Firmware that does not say whether its image has confirmed itself:
     /// how long a new flight computer image runs before the next step. Its
     /// own rule is 10 s of flight loop with the link proven, so this is that
@@ -345,19 +352,34 @@ final class RocketUpdateSession: ObservableObject {
         }
     }
 
-    /// Power the flight computer on if it is off, and wait until it reports a
-    /// version and can take an image.
+    /// Power the flight computer on if it is off, and wait until it can take
+    /// an image and has reported its version, or has taken updates for
+    /// `flightComputerVersionGraceSeconds` without one.
+    ///
+    /// Bench 2026-12-19: a flight computer that ran an image that never
+    /// reports held a whole-rocket run here for the full 90 s, and the run
+    /// ended with "did not start … Check the battery", though the flight
+    /// computer was up. A version is not needed to send an image (OTASession
+    /// reads "unknown" as no answer), and check() still compares both
+    /// versions at the end.
     private func startFlightComputer() async throws {
         if let l = link, l.flightComputerServesUpdates,
            RocketUpdatePlan.isKnown(l.fcFirmwareVersion) { return }
         phase = .startingFlightComputer
         let deadline = Date().addingTimeInterval(Self.flightComputerStartSeconds * timeScale)
         var lastPowerOn: Date?
+        var servingSince: Date?
         while Date() < deadline {
             try Task.checkCancellation()
             if let l = link, l.isConnected {
-                if l.flightComputerServesUpdates && RocketUpdatePlan.isKnown(l.fcFirmwareVersion) {
-                    return
+                if l.flightComputerServesUpdates {
+                    if RocketUpdatePlan.isKnown(l.fcFirmwareVersion) { return }
+                    let since = servingSince ?? Date()
+                    servingSince = since
+                    if Date().timeIntervalSince(since)
+                        >= Self.flightComputerVersionGraceSeconds * timeScale { return }
+                } else {
+                    servingSince = nil
                 }
                 let rail = l.hasReceivedTelemetry && l.pwrPinOn
                 let due = lastPowerOn.map {
@@ -370,6 +392,9 @@ final class RocketUpdateSession: ObservableObject {
             }
             try await sleep(Self.pollSeconds)
         }
+        // Up and taking updates when the window closed, just not yet past the
+        // grace: it started, so go on.
+        if let l = link, l.isConnected, l.flightComputerServesUpdates { return }
         throw RunError(message: "The flight computer did not start within "
             + "\(Int(Self.flightComputerStartSeconds)) s. Check the battery and try "
             + "Finish update again.")

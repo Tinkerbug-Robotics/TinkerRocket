@@ -56,6 +56,7 @@ class RocketUpdateSessionTest {
         oc: String,
         fc: String,
         rail: Boolean = true,
+        fcSilent: Boolean = false,
     ) {
         var ocInstalled = oc
         var fcInstalled = fc
@@ -71,6 +72,13 @@ class RocketUpdateSessionTest {
         var fcRejectsImages = false
         /** The flight computer never comes up, whatever the rail does. */
         var fcDead = false
+        /**
+         * The flight computer's running image never reports its version: a
+         * bench image with a built-in replay flight built before #2095.  The
+         * image it gets next does.  A constructor argument, so the first
+         * connect already says "unknown".
+         */
+        var fcSilent = fcSilent
         /** This many cmd 8 frames are lost on the way (#159). */
         var dropPowerCommands = 0
 
@@ -105,11 +113,11 @@ class RocketUpdateSessionTest {
             connect()
         }
 
-        private fun fcReported() = if (fcKnown) fcInstalled else "unknown"
+        private fun fcReported() = if (fcKnown && !fcSilent) fcInstalled else "unknown"
         private fun fcIdentity(): String {
             val flags = when {
                 !reportsConfirmation -> ""
-                !fcKnown -> ""","oc_ok":${if (ocConfirmed) 1 else 0}"""
+                !fcKnown || fcSilent -> ""","oc_ok":${if (ocConfirmed) 1 else 0}"""
                 else -> ""","oc_ok":${if (ocConfirmed) 1 else 0},"fc_ok":${if (fcConfirmed) 1 else 0}"""
             }
             return """{"type":"fc_identity","fc_fw":"${fcReported()}"$flags}"""
@@ -259,7 +267,10 @@ class RocketUpdateSessionTest {
                 } else {
                     delay(3_000)
                 }
-                if (!fcRejectsImages) fcInstalled = version
+                if (!fcRejectsImages) {
+                    fcInstalled = version
+                    fcSilent = false
+                }
                 fcRunning = true
                 publishFc()
                 emitTelemetry()
@@ -293,8 +304,13 @@ class RocketUpdateSessionTest {
     }
 
     /** A rocket on the link, its readback and first telemetry in. */
-    private fun TestScope.rocket(oc: String, fc: String, rail: Boolean = true): FakeRocket {
-        val r = FakeRocket(backgroundScope, { currentTime }, oc, fc, rail)
+    private fun TestScope.rocket(
+        oc: String,
+        fc: String,
+        rail: Boolean = true,
+        fcSilent: Boolean = false,
+    ): FakeRocket {
+        val r = FakeRocket(backgroundScope, { currentTime }, oc, fc, rail, fcSilent)
         runCurrent()
         advanceTimeBy(1_500)
         runCurrent()
@@ -528,6 +544,27 @@ class RocketUpdateSessionTest {
         assertNotNull(store.record("u1"))
     }
 
+    /**
+     * Bench 2026-12-19: the flight computer ran an image that never reports
+     * its version.  The out computer's step went fine, then the run waited the
+     * whole 90 s for a version and said "did not start … Check the battery".
+     * Up and taking updates is enough to send it the image.
+     */
+    @Test
+    fun upgrade_aFlightComputerThatNeverReports_stillGetsItsImage() = runTest {
+        val rocket = rocket(oldOc, oldFc, fcSilent = true)
+        val store = RocketUpdateStore(directory = null)
+        val session = make(rocket, store)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
+        assertEquals(newFc, rocket.fcInstalled)
+        assertNull(store.record("u1"))
+    }
+
     @Test
     fun cancel_stopsAndKeepsTheRunOnRecord() = runTest {
         val rocket = rocket(oldOc, oldFc)
@@ -582,6 +619,29 @@ class RocketUpdateSessionTest {
         assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
         assertEquals(listOf(RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
         assertNull(store.record("u1"))
+    }
+
+    /**
+     * The bench case itself: Finish update with the out computer done and the
+     * flight computer up on an image that never reports.  It used to stall
+     * the same 90 s on every try.
+     */
+    @Test
+    fun finish_aFlightComputerThatNeverReports_getsItsImage() = runTest {
+        val rocket = rocket(newOc, oldFc, fcSilent = true)
+        assertEquals("unknown", rocket.session?.identity?.value?.fcFirmwareVersion)
+        val store = RocketUpdateStore(directory = null)
+        store.begin("u1", newTarget, espImage(newOc), espImage(newFc))
+        val session = make(rocket, store)
+
+        session.finish()
+        runToTheEnd(session)
+
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        assertEquals(listOf(RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
+        assertNull(store.record("u1"))
+        // No power-on: the rail was on and the flight computer up.
+        assertTrue(rocket.powerCommands.isEmpty())
     }
 
     @Test
