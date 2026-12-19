@@ -46,9 +46,10 @@ import kotlinx.coroutines.delay
  *  - Satellites: each one's C/N0 now and over the last minute, from the 0xD3
  *    records ([GnssSignalHistory], [GnssSignalBars]);
  *  - Pad survey: the 0xD0 frame's GNSS block ([PadCalReadout.gnss]), only on
- *    a board that runs the raw-GNSS filter, with the phone's own ionosphere
- *    set ([IonosphereSource]) under the rocket's and a Download button when
- *    the phone's is not today's.
+ *    a board that runs the raw-GNSS filter;
+ *  - Ionosphere: on the same boards, the set the rocket's filter uses, the
+ *    one it stores and the phone's ([IonosphereSource]), with a Download
+ *    button whenever the phone is online.
  *
  * The survey used to sit under the gyro calibration ([SensorCalScreen]),
  * because the two share the 0xD0 frame and a pad calibration once restarted
@@ -115,12 +116,15 @@ fun GnssScreen(session: DeviceSession, ionosphere: IonosphereSource?, onBack: ()
 
         if (GnssReadout.showsBands(signalsL5)) {
             SatellitesCard(signals, now, GnssReadout.L1_BAND_TITLE, footer = null)
-            SatellitesCard(signalsL5, now, GnssReadout.L5_BAND_TITLE, GnssReadout.BANDS_FOOTER)
+            SatellitesCard(signalsL5, now, GnssReadout.L5_BAND_TITLE, GnssReadout.SATELLITES_FOOTER)
         } else {
             SatellitesCard(signals, now, GnssReadout.SATELLITES_TITLE, GnssReadout.SATELLITES_FOOTER)
         }
 
-        padCal?.takeIf { it.rawGnss }?.let { PadSurveyCard(it, ionosphere) }
+        padCal?.takeIf { it.rawGnss }?.let {
+            PadSurveyCard(it)
+            IonosphereCard(it, ionosphere)
+        }
     }
 }
 
@@ -158,24 +162,37 @@ private fun SatellitesCard(h: GnssSignalHistory, now: Double, title: String, foo
 
 /** The raw-GNSS filter's pad survey; only on a board that runs it. */
 @Composable
-private fun PadSurveyCard(s: PadCalStatus, ionosphere: IonosphereSource?) {
+private fun PadSurveyCard(s: PadCalStatus) {
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Pad survey", style = MaterialTheme.typography.titleMedium)
             PadCalReadout.gnss(s).forEach { ReadoutText(it) }
-            ionosphere?.let { PhoneIonosphere(it) }
-            Text(
-                PadCalReadout.SURVEY_FOOTER,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
 
-/** The phone's set under the rocket's, and getting today's when it lacks it. */
+/** The rocket's sets and the phone's, and getting the phone a fresh one. */
 @Composable
-private fun PhoneIonosphere(ionosphere: IonosphereSource) {
+private fun IonosphereCard(s: PadCalStatus, ionosphere: IonosphereSource?) {
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(GnssReadout.IONOSPHERE_TITLE, style = MaterialTheme.typography.titleMedium)
+            if (ionosphere != null) {
+                PhoneIonosphere(s, ionosphere)
+            } else {
+                GnssReadout.ionosphereRows(s, null).take(2).forEach {
+                    Text(it.text, style = MaterialTheme.typography.bodyMedium)
+                }
+                PadCalReadout.ionosphereReason(s)?.let { QuietLine(it) }
+            }
+            QuietLine(GnssReadout.IONOSPHERE_FOOTER)
+        }
+    }
+}
+
+/** The rows with the phone's set, and the Download button whenever online. */
+@Composable
+private fun PhoneIonosphere(s: PadCalStatus, ionosphere: IonosphereSource) {
     val held by ionosphere.held.collectAsState()
     val refreshing by ionosphere.refreshing.collectAsState()
     val outcome by ionosphere.lastDownload.collectAsState()
@@ -183,22 +200,18 @@ private fun PhoneIonosphere(ionosphere: IonosphereSource) {
     val online by remember(context) { networkOnline(context) }.collectAsState(initial = true)
     val today = ionosphere.todayGpsDay()
     val k = held?.klobuchar
-    Text(
-        "${GnssReadout.PHONE_IONOSPHERE_LABEL}: ${GnssReadout.phoneIonosphereText(k)}",
-        style = MaterialTheme.typography.bodyMedium,
-    )
+    GnssReadout.ionosphereRows(s, k).forEach {
+        Text(it.text, style = MaterialTheme.typography.bodyMedium)
+    }
+    PadCalReadout.ionosphereReason(s)?.let { QuietLine(it) }
     when {
         refreshing -> Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(10.dp))
             QuietLine(GnssReadout.IONOSPHERE_DOWNLOADING_TEXT)
         }
-        GnssReadout.ionosphereIsStale(k, today) ->
-            if (online) {
-                TextButton(onClick = { ionosphere.download() }) { Text(GnssReadout.IONOSPHERE_DOWNLOAD_TITLE) }
-            } else {
-                QuietLine(GnssReadout.IONOSPHERE_OFFLINE_TEXT)
-            }
+        online -> TextButton(onClick = { ionosphere.download() }) { Text(GnssReadout.IONOSPHERE_DOWNLOAD_TITLE) }
+        GnssReadout.ionosphereIsStale(k, today) -> QuietLine(GnssReadout.IONOSPHERE_OFFLINE_TEXT)
     }
     if (!refreshing) GnssReadout.ionosphereDownloadText(outcome, today)?.let { QuietLine(it) }
 }

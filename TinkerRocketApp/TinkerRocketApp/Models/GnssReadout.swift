@@ -4,9 +4,10 @@
 //
 //  What the GNSS page says about the receiver, from telemetry: which receiver
 //  the flight computer found, the satellites in its fix, what it tracks and
-//  how good the fix's geometry is. The pad survey below it is the 0xD0
-//  frame's, worded by PadCalStatus. Kept out of the view so the wording can be
-//  tested. Android twin: GnssReadout, word for word.
+//  how good the fix's geometry is; the satellites' headers; and the
+//  Ionosphere section, from the 0xD0 frame and the phone's set. The pad
+//  survey is the 0xD0 frame's, worded by PadCalStatus. Kept out of the view
+//  so the wording can be tested. Android twin: GnssReadout, word for word.
 //
 
 import Foundation
@@ -42,16 +43,19 @@ nonisolated enum GnssReadout {
     // MARK: - Satellites (the 0xD3 records)
 
     /// The Satellites section's header: "Satellites", and with a record the
-    /// ones with a signal: "Satellites · 18 with a signal". A raw receiver
-    /// that sends its L5 band gets one section a band, titled by `l1BandTitle`
-    /// and `l5BandTitle` instead.
+    /// ones with a signal: "Satellites: 18". A raw receiver that sends its L5
+    /// band gets one section a band, titled by `l1BandTitle` and
+    /// `l5BandTitle` instead: "L1 Band: 19 Satellites".
     static func satellitesHeader(_ h: GnssSignalHistory, title: String = satellitesTitle) -> String {
-        h.hasReport ? "\(title) · \(h.trackedNow) with a signal" : title
+        guard h.hasReport else { return title }
+        let n = h.trackedNow
+        if title == satellitesTitle { return "\(title): \(n)" }
+        return "\(title): \(n) " + (n == 1 ? "Satellite" : "Satellites")
     }
 
     static let satellitesTitle = "Satellites"
-    static let l1BandTitle = "L1 band"
-    static let l5BandTitle = "L5 band"
+    static let l1BandTitle = "L1 Band"
+    static let l5BandTitle = "L5 Band"
 
     /// Split into the two bands once the rocket sends its L5 band's records.
     static func showsBands(l5: GnssSignalHistory) -> Bool { l5.hasReport }
@@ -68,27 +72,44 @@ nonisolated enum GnssReadout {
         return "Last report \(Int((now - at).rounded())) s ago."
     }
 
-    static let satellitesFooter =
-        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. "
-        + "Beside its name, its angle above the horizon. "
-        + "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
+    /// Under the bars: the last section's, when the page shows the two bands.
+    static let satellitesFooter = "Bar: C/N0 now, in dB-Hz. Line trace: the last minute of C/N0 history."
 
-    /// Under the L5 band's bars, when the page shows the two.
-    static let bandsFooter = satellitesFooter
-        + " The L1 band: GPS, QZSS and GLONASS L1, Galileo E1, BeiDou B1. "
-        + "The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."
+    // MARK: - Ionosphere (its own section: the rocket's sets and the phone's)
 
-    // MARK: - The phone's ionosphere (IonosphereStore), under the rocket's
+    static let ionosphereTitle = "Ionosphere"
 
-    static let phoneIonosphereLabel = "On this phone"
-
-    /// The phone's broadcast set: what it sends each rocket it connects to.
-    static func phoneIonosphereText(_ held: Klobuchar?) -> String {
-        guard let held else { return "none" }
-        return "broadcast set of \(PadCalStatus.day(held.gpsDay))"
+    /// The section's rows: what the rocket's raw-GNSS filter uses, the set
+    /// the rocket stores (the one a phone sent), and this phone's.
+    static func ionosphereRows(_ s: PadCalStatus, phone: Klobuchar?) -> [PadCalStatus.Row] {
+        [
+            .init(label: "Rocket uses", value: s.ionosphereText),
+            .init(label: "Rocket stores", value: setText(s.ionoGpsDay > 0 ? Int(s.ionoGpsDay) : nil)),
+            .init(label: phoneIonosphereLabel, value: phoneIonosphereText(phone)),
+        ]
     }
 
-    /// The Download button shows when the phone's set is not today's.
+    static let phoneIonosphereLabel = "This phone has"
+
+    /// The phone's set: what it sends each rocket it connects to.
+    static func phoneIonosphereText(_ held: Klobuchar?) -> String {
+        setText(held?.gpsDay)
+    }
+
+    /// A set by its navigation file's date, or "none".
+    static func setText(_ gpsDay: Int?) -> String {
+        guard let gpsDay else { return "none" }
+        return "set of \(PadCalStatus.day(gpsDay))"
+    }
+
+    /// What the set is and where it comes from, under the section: one line.
+    static let ionosphereFooter =
+        "The eight numbers GPS broadcasts for the ionosphere: the receiver decodes them, "
+        + "or this phone downloads them from NOAA and sends them."
+
+    /// Whether the phone's set is from before today: offline, the section
+    /// then says it cannot get today's. The Download button shows whenever
+    /// the phone is online.
     static func ionosphereIsStale(_ held: Klobuchar?, todayGpsDay: Int) -> Bool {
         (held?.gpsDay ?? 0) < todayGpsDay
     }

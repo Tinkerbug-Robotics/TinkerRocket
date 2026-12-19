@@ -1,15 +1,18 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
+import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
 
 /**
  * What the GNSS page says about the receiver, from telemetry: which receiver
  * the flight computer found, the satellites in its fix, what it tracks and
- * how good the fix's geometry is.  The page's Pad Survey below it is the 0xD0
- * frame's, worded by [PadCalReadout.gnss].  Kept out of the composable so the
- * wording can be tested.  iOS twin: GnssReadout, word for word.
+ * how good the fix's geometry is; the satellites' headers; and the
+ * Ionosphere card, from the 0xD0 frame and the phone's set.  The Pad Survey
+ * is the 0xD0 frame's, worded by [PadCalReadout.gnss].  Kept out of the
+ * composable so the wording can be tested.  iOS twin: GnssReadout, word for
+ * word.
  */
 public object GnssReadout {
 
@@ -51,16 +54,20 @@ public object GnssReadout {
 
     /**
      * The Satellites card's title: "Satellites", and with a record the ones
-     * with a signal: "Satellites · 18 with a signal".  A raw receiver that
-     * sends its L5 band gets one card a band, titled by [L1_BAND_TITLE] and
-     * [L5_BAND_TITLE] instead.
+     * with a signal: "Satellites: 18".  A raw receiver that sends its L5 band
+     * gets one card a band, titled by [L1_BAND_TITLE] and [L5_BAND_TITLE]
+     * instead: "L1 Band: 19 Satellites".
      */
-    public fun satellitesHeader(h: GnssSignalHistory, title: String = SATELLITES_TITLE): String =
-        if (h.hasReport) "$title · ${h.trackedNow} with a signal" else title
+    public fun satellitesHeader(h: GnssSignalHistory, title: String = SATELLITES_TITLE): String {
+        if (!h.hasReport) return title
+        val n = h.trackedNow
+        if (title == SATELLITES_TITLE) return "$title: $n"
+        return "$title: $n " + if (n == 1) "Satellite" else "Satellites"
+    }
 
     public const val SATELLITES_TITLE: String = "Satellites"
-    public const val L1_BAND_TITLE: String = "L1 band"
-    public const val L5_BAND_TITLE: String = "L5 band"
+    public const val L1_BAND_TITLE: String = "L1 Band"
+    public const val L5_BAND_TITLE: String = "L5 Band"
 
     /** Split into the two bands once the rocket sends its L5 band's records. */
     public fun showsBands(l5: GnssSignalHistory): Boolean = l5.hasReport
@@ -76,25 +83,41 @@ public object GnssReadout {
         return "Last report ${Math.round(now - at)} s ago."
     }
 
-    public const val SATELLITES_FOOTER: String =
-        "Each bar is a satellite's C/N0 now, in dB-Hz (full at 55); the faint line behind it is its last minute. " +
-            "Beside its name, its angle above the horizon. " +
-            "Strongest over the minute first, re-sorted once a minute. The rocket sends these on the ground."
+    /** Under the bars: the last card's, when the page shows the two bands. */
+    public const val SATELLITES_FOOTER: String = "Bar: C/N0 now, in dB-Hz. Line trace: the last minute of C/N0 history."
 
-    /** Under the L5 band's bars, when the page shows the two. */
-    public const val BANDS_FOOTER: String = SATELLITES_FOOTER +
-        " The L1 band: GPS, QZSS and GLONASS L1, Galileo E1, BeiDou B1. " +
-        "The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."
+    // ── Ionosphere (its own card: the rocket's sets and the phone's) ────────
 
-    // ── The phone's ionosphere ([IonosphereSource]), under the rocket's ──────
+    public const val IONOSPHERE_TITLE: String = "Ionosphere"
 
-    public const val PHONE_IONOSPHERE_LABEL: String = "On this phone"
+    /**
+     * The card's rows: what the rocket's raw-GNSS filter uses, the set the
+     * rocket stores (the one a phone sent), and this phone's.
+     */
+    public fun ionosphereRows(s: PadCalStatus, phone: Klobuchar?): List<Row> = listOf(
+        Row("Rocket uses", PadCalReadout.ionosphere(s)),
+        Row("Rocket stores", setText(if (s.ionoGpsDay > 0) s.ionoGpsDay else null)),
+        Row(PHONE_IONOSPHERE_LABEL, phoneIonosphereText(phone)),
+    )
 
-    /** The phone's broadcast set: what it sends each rocket it connects to. */
-    public fun phoneIonosphereText(held: Klobuchar?): String =
-        if (held == null) "none" else "broadcast set of ${PadCalReadout.date(held.gpsDay)}"
+    public const val PHONE_IONOSPHERE_LABEL: String = "This phone has"
 
-    /** The Download button shows when the phone's set is not today's. */
+    /** The phone's set: what it sends each rocket it connects to. */
+    public fun phoneIonosphereText(held: Klobuchar?): String = setText(held?.gpsDay)
+
+    /** A set by its navigation file's date, or "none". */
+    public fun setText(gpsDay: Int?): String = if (gpsDay == null) "none" else "set of ${PadCalReadout.date(gpsDay)}"
+
+    /** What the set is and where it comes from, under the card: one line. */
+    public const val IONOSPHERE_FOOTER: String =
+        "The eight numbers GPS broadcasts for the ionosphere: the receiver decodes them, " +
+            "or this phone downloads them from NOAA and sends them."
+
+    /**
+     * Whether the phone's set is from before today: offline, the card then
+     * says it cannot get today's.  The Download button shows whenever the
+     * phone is online.
+     */
     public fun ionosphereIsStale(held: Klobuchar?, todayGpsDay: Int): Boolean = (held?.gpsDay ?: 0) < todayGpsDay
 
     public const val IONOSPHERE_DOWNLOAD_TITLE: String = "Download Ionosphere"
