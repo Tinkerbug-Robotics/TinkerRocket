@@ -17,6 +17,14 @@ Nothing is interpolated or resampled: a column of the matrix is one epoch the
 receiver sent, a row one satellite on one signal, and a cell is empty where the
 receiver sent the epoch without that satellite.
 
+Elevations. A lane carries its satellite's elevation at the start of the log,
+and the lanes of a system go highest first. Three of the four sources report
+one (SBF SatVisibility, SkyTraq 0xE8, the satellite list); RTCM3 does not, and
+the GNSS board sends nothing else. For a satellite no source reports, the
+elevation is worked out from its broadcast ephemeris where the RTCM3 holds one
+(gnss_ephemeris), as seen from the log's first fix at its first epoch, and the
+lane says so (Lane.elev_computed). A satellite with neither has none.
+
 Time. Each epoch carries the receiver's own GPS time stamp. Where the log has
 the flight computer's GPS-to-MCU clock line (GnssClock, 0x9D) the stamp goes
 through it, the same mapping the firmware uses, on the log's 32-bit clock
@@ -29,6 +37,7 @@ but never reorders or bunches them.
 
 from __future__ import annotations
 
+import math
 import struct
 import sys
 from dataclasses import dataclass, field
@@ -48,6 +57,8 @@ from plot_flight_data_mini import (  # noqa: E402
     skytraq_frame_body,
     split_gnss_raw_frames,
 )
+
+from . import gnss_ephemeris  # noqa: E402
 
 WEEK_MS = 604_800_000
 DAY_MS = 86_400_000
@@ -72,7 +83,8 @@ class Lane:
     prn: int
     band: str
     signal: str                   # the signal drawn, e.g. "L1 C/A", "B1C P"
-    elev: Optional[float] = None  # degrees, the first the log reports
+    elev: Optional[float] = None  # degrees, the first the log reports, or worked out
+    elev_computed: bool = False   # True: from the ephemeris in the log, not reported
 
     @property
     def name(self) -> str:
@@ -484,6 +496,46 @@ def _read_gnss_sat(recs) -> Optional[tuple]:
     return ("satellite list (GNSS_SAT)", "A u-blox receiver", list(epochs.values()), len(recs), 1.0, []), elev
 
 
+# ----------------------------------------------------------------- elevations
+def _first_fix(recs) -> Optional[tuple[float, float, float]]:
+    """(latitude deg, longitude deg, height m) of the log's first 3D fix, or None.
+
+    Any fix of the flight would do: a kilometre on the ground is three
+    thousandths of a degree of elevation.
+    """
+    for r in recs.get("GNSS") or []:
+        lat, lon, alt = r.get("lat"), r.get("lon"), r.get("alt_m")
+        if (r.get("fix_mode") or 0) < 3 or lat is None or lon is None or alt is None:
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(alt)) or abs(lat) > 90.0:
+            continue
+        if abs(lat) <= 1e-9 and abs(lon) <= 1e-9:         # the receiver's (0, 0) before a fix
+            continue
+        return float(lat), float(lon), float(alt)
+    return None
+
+
+def _computed_elevations(recs, frames, epochs) -> dict[tuple[str, int], float]:
+    """{(system, PRN): elevation deg} for each satellite with an ephemeris among
+    the log's RTCM3 frames, seen from its first fix at its first epoch; {} when
+    the log has no ephemeris or no fix."""
+    ephs = []
+    for _t, f in frames:
+        # The message number first: on the GNSS board's stream all but a few
+        # frames in a thousand are measurements, so only the ephemerides get
+        # the CRC here.
+        if len(f) < 6 or _rtcm_type(f) not in gnss_ephemeris.MESSAGES or not _rtcm_ok(f):
+            continue
+        eph = gnss_ephemeris.decode(f)
+        if eph is not None:
+            ephs.append(eph)
+    here = _first_fix(recs) if ephs and epochs else None
+    if here is None:
+        return {}
+    tow_s = min(epochs, key=lambda e: e["arr"])["tow"] / 1000.0
+    return gnss_ephemeris.elevations(ephs, tow_s, *here)
+
+
 # --------------------------------------------------------------------- the log
 def _unwrap(tow: np.ndarray) -> np.ndarray:
     """Times of week in arrival order -> one increasing count across a week roll."""
@@ -517,7 +569,8 @@ def _clock_times(lines: list[dict], key_ms: np.ndarray, arr_us: np.ndarray) -> O
     return out
 
 
-def _build(flight, source: tuple, elev: dict, dropped: int) -> Optional[Cn0Log]:
+def _build(flight, source: tuple, elev: dict, dropped: int,
+           computed: frozenset = frozenset()) -> Optional[Cn0Log]:
     name, receiver, epochs, n_frames, res, not_drawn = source
     epochs = sorted(epochs, key=lambda e: e["arr"])
     tow = np.array([e["tow"] for e in epochs], dtype=np.int64)
@@ -559,7 +612,8 @@ def _build(flight, source: tuple, elev: dict, dropped: int) -> Optional[Cn0Log]:
             got = sigs.get(sats[k])
             if got is not None:
                 cn0[row[k], i] = got[1]
-    lanes = [Lane(sys=k[0], prn=k[1], band=k[2], signal=sats[k], elev=elev.get((k[0], k[1]))) for k in keys]
+    lanes = [Lane(sys=k[0], prn=k[1], band=k[2], signal=sats[k], elev=elev.get((k[0], k[1])),
+                  elev_computed=(k[0], k[1]) in computed) for k in keys]
     d = np.diff(key)
     step_s = float(np.median(d[d > 0])) / 1000.0 if (d > 0).any() else 1.0
     return Cn0Log(source=name, receiver=receiver, t=t, step_s=step_s, lanes=lanes, cn0=cn0,
@@ -579,11 +633,13 @@ def read(flight) -> Optional[Cn0Log]:
     elev: dict[tuple[str, int], float] = {}
     candidates: list[tuple[int, int, tuple, int]] = []       # (epochs, rank, source, dropped)
 
+    rtcm3: list = []
     raw_recs = recs.get("GNSS_RTCM") or []
     if raw_recs:
         frames, dropped = join_gnss_rtcm(raw_recs)
         raw = split_gnss_raw_frames(frames)
-        got = _read_rtcm(raw["rtcm3"]) if raw["rtcm3"] else None
+        rtcm3 = raw["rtcm3"]
+        got = _read_rtcm(rtcm3) if rtcm3 else None
         if got:
             candidates.append((len(got[2]), 0, got, dropped))
         got = _read_sbf(raw["sbf"]) if raw["sbf"] else None
@@ -610,7 +666,11 @@ def read(flight) -> Optional[Cn0Log]:
     if not candidates:
         return None
     _n, _rank, source, dropped = max(candidates, key=lambda c: (c[0], -c[1]))
-    return _build(flight, source, elev, dropped)
+    # What the receiver reported stands; the ephemerides fill in the rest.
+    worked_out = {k: v for k, v in _computed_elevations(recs, rtcm3, source[2]).items()
+                  if k not in elev} if rtcm3 else {}
+    elev.update(worked_out)
+    return _build(flight, source, elev, dropped, frozenset(worked_out))
 
 
 def summary_rows(log: Cn0Log) -> dict[str, Any]:
