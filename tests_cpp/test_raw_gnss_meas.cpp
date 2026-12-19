@@ -380,6 +380,132 @@ TEST(RawGnssMeas, AnUnroundedEpochsDopplersTakeNoStep)
     }
 }
 
+// The same receiver with the rocket in flight (RawMeasBuilder::setDopplerStepKept): an unrounded epoch's Dopplers
+// take the step after all, the margin they flew with, so its measurements are a rounded epoch's to the bit, in the
+// full build and the cheaper one. A rounded epoch's are the same kept or not. One builder from the pad into flight
+// and back gives each epoch its own (the cheaper build's kept noise is kept for the step too), a build in parts
+// keeps what it began with, and a receiver whose Doppler has no step is the same either way.
+TEST(RawGnssMeas, InFlightAnUnroundedEpochsDopplersKeepTheStep)
+{
+    const auto eps = parseEpochs();
+    ASSERT_EQ(eps.size(), 2u);
+    const EphemerisStore store = storeAll();
+    for (bool lite : {false, true})
+    {
+        SCOPED_TRACE(lite ? "the cheaper build" : "the full build");
+        RawEpoch ep = eps[1];
+        // every satellite's L5-band signal beside its L1-band one, as the test above
+        const int n_l1 = ep.n;
+        for (int i = 0; i < n_l1 && ep.n < RawEpoch::kMaxObs; ++i)
+            if (ep.obs[i].has_pr && ep.obs[i].has_rate)
+            {
+                gnss_raw::RawObs l5 = ep.obs[i];
+                l5.band = gnss_raw::kBandL5;
+                l5.has_phase = false;
+                ep.obs[ep.n++] = l5;
+            }
+        RawMeasBuilder::Config cfg;
+        cfg.doppler_step_hz = 1.0;             // the PX1105R profile's Doppler, as the test above
+        cfg.rr_white_a = 0.01;
+        cfg.rr_white_b = 0.075;
+        cfg.rr_scale = 1.5;
+        cfg.lite = lite;
+        cfg.rr_relock_sigma = 0.0;             // every signal new here: no relock terms in the sigmas
+        cfg.relock_sigma_m = 0.0;
+        RawEpoch exact = ep;
+        exact.rr_unrounded = true;
+        // a rounded epoch and an unrounded one, each on the ground [0] and in flight [1]
+        RawMeas rounded[2][RawEpoch::kMaxObs], unrounded[2][RawEpoch::kMaxObs];
+        int n = -1;
+        for (int flying = 0; flying < 2; ++flying)
+        {
+            RawMeasBuilder b_rounded(cfg), b_exact(cfg);
+            b_rounded.setDopplerStepKept(flying != 0);
+            b_exact.setDopplerStepKept(flying != 0);
+            const int nr = b_rounded.build(ep, store, kGoldenRmRx, 0.0, rounded[flying], RawEpoch::kMaxObs);
+            if (n < 0)
+                n = nr;
+            ASSERT_EQ(nr, n);
+            ASSERT_EQ(b_exact.build(exact, store, kGoldenRmRx, 0.0, unrounded[flying], RawEpoch::kMaxObs), n);
+        }
+        int rates = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const RawMeas& r = rounded[0][i];
+            SCOPED_TRACE(testing::Message() << "sys " << int(r.sys) << " prn " << int(r.prn) << " band " << int(r.band));
+            // in flight the unrounded epoch's measurement is the rounded one's whole, and the rounded one's is
+            // what it was on the ground
+            for (const RawMeas* m : {&unrounded[1][i], &rounded[1][i]})
+            {
+                ASSERT_EQ(m->sys, r.sys);
+                ASSERT_EQ(m->prn, r.prn);
+                ASSERT_EQ(m->band, r.band);
+                EXPECT_EQ(m->has_pr, r.has_pr);
+                EXPECT_EQ(m->has_rr, r.has_rr);
+                EXPECT_EQ(m->pr, r.pr);
+                EXPECT_EQ(m->rr, r.rr);
+                EXPECT_EQ(m->sigma_pr, r.sigma_pr);
+                EXPECT_EQ(m->sigma_pr_corr, r.sigma_pr_corr);
+                EXPECT_EQ(m->sigma_rr, r.sigma_rr);
+                EXPECT_EQ(m->tau_rr, r.tau_rr);
+            }
+            if (!r.has_rr)
+                continue;
+            // on the ground it is the smaller: no step
+            EXPECT_LT(unrounded[0][i].sigma_rr, unrounded[1][i].sigma_rr);
+            rates++;
+        }
+        EXPECT_GE(rates, 16);
+        // one builder on unrounded epochs: the pad, two epochs of flight, the ground again
+        RawMeasBuilder b(cfg);
+        RawMeas m[RawEpoch::kMaxObs];
+        const bool flight[4] = {false, true, true, false};
+        for (bool f : flight)
+        {
+            SCOPED_TRACE(f ? "in flight" : "on the ground");
+            b.setDopplerStepKept(f);
+            ASSERT_EQ(b.build(exact, store, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs), n);
+            for (int i = 0; i < n; ++i)
+                if (m[i].has_rr)
+                    EXPECT_EQ(m[i].sigma_rr, unrounded[f ? 1 : 0][i].sigma_rr) << i;
+        }
+        // a build in parts keeps what it began with: the launch (or the landing) called between two parts
+        for (bool f : {false, true})
+        {
+            SCOPED_TRACE(f ? "begun in flight" : "begun on the ground");
+            RawMeasBuilder parts(cfg);
+            parts.setDopplerStepKept(f);
+            parts.begin(exact, kGoldenRmRx, 0.0);
+            int k = parts.next(exact, store, m, 0, RawEpoch::kMaxObs, 5);
+            ASSERT_FALSE(parts.done(exact));
+            parts.setDopplerStepKept(!f);
+            while (!parts.done(exact))
+                k = parts.next(exact, store, m, k, RawEpoch::kMaxObs, 5);
+            ASSERT_EQ(k, n);
+            for (int i = 0; i < n; ++i)
+                if (m[i].has_rr)
+                    EXPECT_EQ(m[i].sigma_rr, unrounded[f ? 1 : 0][i].sigma_rr) << i;
+        }
+        // a receiver whose Doppler has no step: nothing to keep
+        RawMeasBuilder::Config plain = cfg;
+        plain.doppler_step_hz = 0.0;
+        RawMeasBuilder p_ground(plain), p_flight(plain);
+        p_flight.setDopplerStepKept(true);
+        RawMeas g[RawEpoch::kMaxObs];
+        for (const RawEpoch* e : {&ep, &exact})
+        {
+            ASSERT_EQ(p_ground.build(*e, store, kGoldenRmRx, 0.0, g, RawEpoch::kMaxObs), n);
+            ASSERT_EQ(p_flight.build(*e, store, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs), n);
+            for (int i = 0; i < n; ++i)
+                if (g[i].has_rr)
+                {
+                    EXPECT_EQ(m[i].sigma_rr, g[i].sigma_rr) << i;
+                    EXPECT_EQ(g[i].sigma_rr, unrounded[0][i].sigma_rr) << i;   // the C/N0 model alone
+                }
+        }
+    }
+}
+
 TEST(RawGnssMeas, AGlonassSatelliteGivesItsDopplerNotItsCode)
 {
     // R11's broadcast set of 2026-11-21 (tb 16:15 UTC; gnss/eph.h's GLONASS layout), 866 s on: with the

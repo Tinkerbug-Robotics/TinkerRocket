@@ -620,11 +620,12 @@ inline GnssReceiverProfile px1105rProfile()
     // and that rounding joins its sigma (0.055 m/s at L1). The e5weak images
     // send it unrounded: each 0xE5 frame says which it is (dopplersTruncated),
     // its epoch carries that (RawEpoch::rr_unrounded), and the builder leaves
-    // the step out of an unrounded frame's sigma. The thermal part and the
-    // 1.5 on top are the mosaic's, kept after "12-10 static": the V10's PX100
-    // on e5weak v2, standing still for 290 s (IMU, barometer and its own fix
-    // agree), 2,895 fused epochs, each pair's mean against the broadcast
-    // orbits less the epoch's median (the clock). Robust sigma by C/N0, the
+    // the step out of an unrounded frame's sigma while the rocket is not in
+    // flight (below). The thermal part and the 1.5 on top are the mosaic's,
+    // kept after "12-10 static": the V10's PX100 on e5weak v2, standing still
+    // for 290 s (IMU, barometer and its own fix agree), 2,895 fused epochs,
+    // each pair's mean against the broadcast orbits less the epoch's median
+    // (the clock). Robust sigma by C/N0, the
     // 30-35 / 35-40 / 40-45 / 45+ dB-Hz bins of every satellite but one:
     // 68 / 40 / 25 / 20 mm/s, against this model's 92 / 55 / 35 / 25 before
     // the 1.5 (0.70-0.80 of it) and 107 / 78 / 65 / 60 with the step in (1.6
@@ -637,7 +638,21 @@ inline GnssReceiverProfile px1105rProfile()
     // Doppler is made of), for the filter's checks, not this sigma. A Doppler
     // alone, off its pair (an epoch handed over as it came: 2 of the 2,895),
     // is 1.6-1.9 times a pair's mean from 35 dB-Hz up and takes the same
-    // sigma. Unmeasured in flight.
+    // sigma. In flight, "12-13 flight": the other V10's PX1105R on e5weak v2
+    // through a 13 g burn of 1.1 s, each epoch's Dopplers fitted for the
+    // velocity and the clock's drift, and what is left split between the
+    // satellites on this sigma alone (long locked, no stress) and the rest
+    // (5 to 95 % by resampling epochs). On the pad 0.045 m/s (0.042-0.047):
+    // the sigma 2.5 times that with the step and 1.6 without, as "12-10
+    // static". The stress term covers the burn and a second after it. Over
+    // the four seconds from there (2.2-6 s after launch; three BeiDou
+    // satellites at 34-42 dB-Hz, 91 Dopplers) 0.106 m/s (0.060-0.140): the
+    // sigma 1.24 times that with the step, 0.95 without. From 6 s to apogee
+    // 0.051, the pad's again. Under the parachutes every Doppler is rough,
+    // 0.80-0.86 m/s at any C/N0, five to six times this sigma with the step
+    // or without (cause open). So in flight the step stays in every frame's
+    // sigma, the margin flown (RawGnssMeasStage's in_flight,
+    // RawMeasBuilder::setDopplerStepKept): one flight, nothing under 12 g.
     p.doppler_step_hz = 1.0;
 
     // the carrier: off, as the mosaic's. (Its 50 ms carrier change is the

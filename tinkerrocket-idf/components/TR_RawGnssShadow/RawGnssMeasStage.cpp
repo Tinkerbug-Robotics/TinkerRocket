@@ -200,6 +200,9 @@ void RawGnssMeasStage::begin(const TimedRawEpoch& e, const double* r_approx, boo
 {
     e_ = &e;
     chooseIono(in_flight, out);
+    // In flight an unrounded epoch's Dopplers keep the profile's step in
+    // their sigma (RawMeasBuilder::setDopplerStepKept).
+    builder_.setDopplerStepKept(in_flight);
     // No stress on the Doppler here: the filter adds it from the IMU's own
     // largest specific force since the last epoch (RawGnssShadow's checks).
     builder_.begin(e.epoch, r_approx, 0.0);
@@ -307,6 +310,7 @@ void RawGnssMeasStage::offerLite(const TimedRawEpoch& e, const ShadowNav& nav, c
     }
     const int64_t c0 = now();
     chooseIono(nav.in_flight != 0, out);
+    builder_.setDopplerStepKept(nav.in_flight != 0);   // as begin()
     builder_.beginWith(use->epoch, r, nav.lla, 0.0, true, nav.clock != 0);
     out.mcu_us = use->mcu_us;
     out.tow_s = use->epoch.tow_s;

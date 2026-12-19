@@ -39,7 +39,9 @@
 //     e5weak images send it unrounded, and it goes as sent
 //     (SkyTraqBinary.h dopplersTruncated, dopplerHz). The epoch says which
 //     its frame was (RawEpoch::rr_unrounded), so the profile's 1 Hz step
-//     joins the sigma of a truncated frame's Dopplers alone. Like the
+//     joins the sigma of a truncated frame's Dopplers alone until the rocket
+//     is in flight, where it stays on every frame's as a margin
+//     (RawMeasBuilder::setDopplerStepKept). Like the
 //     mosaic's, it keeps the receiver's clock drift (-185 m/s on the 09-26
 //     capture); the filter's drift state takes it. It is the carrier's own
 //     change over the epoch before (rounded, from the stock image; from
