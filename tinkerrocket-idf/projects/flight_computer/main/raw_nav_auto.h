@@ -143,6 +143,14 @@ public:
     TR_NAV_BOTH(shockGateTrips)
     TR_NAV_BOTH(underCanopy)
 
+    // A pad calibration's gyro offsets: both take it, each its own way (the
+    // raw filter's on its own core, at a tick), whichever this boot flies
+    void shiftGyroBias(const float d[3], uint32_t from_us)
+    {
+        raw_.shiftGyroBias(d, from_us);
+        gins_.shiftGyroBias(d);
+    }
+
     TR_NAV_RAW(attach)
     TR_NAV_RAW(refresh)
     TR_NAV_RAW(running)

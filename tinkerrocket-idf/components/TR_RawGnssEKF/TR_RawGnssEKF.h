@@ -1009,6 +1009,20 @@ public:
     const T* quat() const { return q_; }
     const T* accelBias() const { return ab_; }
     const T* gyroBias() const { return wb_; }
+    // The gyro's zero-rate offsets changed under the running filter: every
+    // sample reads d lower from now on (rad/s, body FRD), so the IMU's bias
+    // is d lower too and the rate the filter works with is what it was
+    // (GpsInsEKF::shiftGyroBias). Through a rail the nose axis's bias is the
+    // one kept aside (wb_[0] is the roll's rate then).
+    void shiftGyroBias(const T d[3])
+    {
+        if (rt_on_)
+            rt_wbx_ -= d[0];
+        else
+            wb_[0] -= d[0];
+        wb_[1] -= d[1];
+        wb_[2] -= d[2];
+    }
     double clockBias() const { return clk_b_; }
     T clockDrift() const { return clk_d_; }
     T isb(int sys) const;                       // gnss_sys_t; GPS is the reference: 0

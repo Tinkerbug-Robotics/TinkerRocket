@@ -108,6 +108,7 @@ public:
             nav_seq_ = seq;
             nav_ = n;
             nav_rx_us_ = now_us;
+            shiftPublished(now_us);
             if (n.running)
                 restore_pending_ = false;   // it runs: from the pad or the restore
             forwardFromPublished();
@@ -527,6 +528,25 @@ public:
         for (int i = 0; i < 3; ++i)
             r[i] = nav_.running ? nav_.gyro_bias[i] : start_wb_[i];
     }
+    // The gyro's zero-rate offsets changed (a pad calibration that
+    // committed): every tick from from_us on reads d lower (rad/s, body FRD).
+    // The raw filter takes d off its bias at that tick (main.cpp writes
+    // ShadowLink::gyro_shift); here the start's bias and the state held take
+    // it now, and each state the filter published before that tick takes it
+    // as it arrives, so the rate the flight loop works with does not step
+    // while the filter's own answer is on its way (kShiftWaitUs at most).
+    void shiftGyroBias(const float d[3], uint32_t from_us)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            start_wb_[i] -= d[i];
+            nav_.gyro_bias[i] -= d[i];
+            shift_d_[i] = (shift_pending_ ? shift_d_[i] : 0.0f) + d[i];
+        }
+        shift_from_us_ = from_us;
+        shift_set_us_ = now_us_;
+        shift_pending_ = true;
+    }
     void getAccelBias(float (&r)[3]) const
     {
         for (int i = 0; i < 3; ++i)
@@ -898,6 +918,27 @@ private:
     gnss_raw::ShadowLink* link_ = nullptr;
     gnss_raw::ShadowNav nav_ = {};
     uint32_t nav_seq_ = 0;
+    // shiftGyroBias: a change the published states have not caught up with
+    static constexpr uint32_t kShiftWaitUs = 2000000;   // the raw filter's longest lag, with room
+    bool     shift_pending_ = false;
+    float    shift_d_[3] = {};
+    uint32_t shift_from_us_ = 0;
+    uint32_t shift_set_us_ = 0;
+    // nav_ was just taken from the link: a state from before the change is in
+    // the old offsets' terms
+    void shiftPublished(uint32_t now_us)
+    {
+        if (!shift_pending_)
+            return;
+        if (static_cast<int32_t>(nav_.time_us - shift_from_us_) >= 0
+            || static_cast<uint32_t>(now_us - shift_set_us_) > kShiftWaitUs)
+        {
+            shift_pending_ = false;
+            return;
+        }
+        for (int i = 0; i < 3; ++i)
+            nav_.gyro_bias[i] -= shift_d_[i];
+    }
     uint32_t nav_rx_us_ = 0;
     volatile uint32_t max_age_us_ = 0;
     volatile uint32_t max_fwd_us_ = 0;

@@ -724,3 +724,91 @@ TEST(RawNavAdapter, AFilterThatStopsSteppingIsNotHealthy)
         EXPECT_EQ(ekf.isHealthy(), now - t0 <= RawNavAdapter::kMaxStaleUs) << (now - t0);
     }
 }
+
+// A pad calibration moved the gyro's offsets (shiftGyroBias): the raw filter
+// takes the step off its bias at the first tick of the new offsets, on its own
+// core; until a state from that tick or later arrives, the flight loop reads
+// the bias with the step already off it, and the start's too.
+TEST(RawNavAdapter, AGyroOffsetChangeIsOffTheBiasBeforeTheFilterAnswers)
+{
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    ShadowNav n = navAt(500.0, 80.0f);
+    n.time_us = 1000000;
+    const float wb0[3] = {0.004f, 0.002f, -0.003f};
+    for (int i = 0; i < 3; ++i) n.gyro_bias[i] = wb0[i];
+    link.nav.write(n);
+    ekf.refresh(1010000);
+    ASSERT_TRUE(ekf.isHealthy());
+
+    const float d[3] = {0.0024f, -0.0049f, 0.0073f};
+    ekf.shiftGyroBias(d, 1020001);               // holds from the tick after 1.02 s
+    float wb[3];
+    ekf.getRotRateBias(wb);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(wb[i], wb0[i] - d[i]) << "at once, axis " << i;
+
+    // a state the filter published before that tick: still in the old terms
+    n.time_us = 1020000;
+    link.nav.write(n);
+    ekf.refresh(1030000);
+    ekf.getRotRateBias(wb);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(wb[i], wb0[i] - d[i]) << "an older state, axis " << i;
+
+    // the filter's own answer: read as it is, and so is every state after it
+    n.time_us = 1025000;
+    for (int i = 0; i < 3; ++i) n.gyro_bias[i] = wb0[i] - d[i];
+    link.nav.write(n);
+    ekf.refresh(1035000);
+    ekf.getRotRateBias(wb);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(wb[i], wb0[i] - d[i]) << "its answer, axis " << i;
+    n.time_us = 1030000;
+    link.nav.write(n);
+    ekf.refresh(1040000);
+    ekf.getRotRateBias(wb);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(wb[i], wb0[i] - d[i]) << "after it, axis " << i;
+}
+
+TEST(RawNavAdapter, AGyroOffsetChangeMovesTheStartsBias)
+{
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    ekf.refresh(10000);
+    EkfIMUData imu;
+    imu.gyro_z = 0.5;                            // deg/s: the still gyro's mean
+    EkfGNSSDataLLA gnss;
+    gnss.lat_rad = 39.4683565 * kDeg;
+    gnss.lon_rad = -75.29286495 * kDeg;
+    gnss.alt_m = 32.4;
+    ekf.init(imu, gnss, EkfMagData());
+    const float d[3] = {0.0f, 0.0f, 0.0024f};
+    ekf.shiftGyroBias(d, 20000);
+    ShadowSeed s{};
+    ekf.startSeed(s);
+    EXPECT_NEAR(s.gyro_bias[2], 0.5f * float(kDeg) - 0.0024f, 1e-7f);
+}
+
+// The raw filter is not answering (stopped, or its core held): the wait for
+// its answer ends, and a state that comes later is read as it is.
+TEST(RawNavAdapter, TheWaitForTheFiltersAnswerEnds)
+{
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    ShadowNav n = navAt(500.0, 80.0f);
+    n.time_us = 1000000;
+    link.nav.write(n);
+    ekf.refresh(1010000);
+    const float d[3] = {0.0024f, 0.0f, 0.0f};
+    ekf.shiftGyroBias(d, 1020001);
+    // 3 s later a state stamped before the change (a clock that wrapped, a
+    // restart's first): not turned
+    n.time_us = 1019000;
+    n.gyro_bias[0] = 0.01f;
+    link.nav.write(n);
+    ekf.refresh(1010000 + 3000000);
+    float wb[3];
+    ekf.getRotRateBias(wb);
+    EXPECT_FLOAT_EQ(wb[0], 0.01f);
+}

@@ -648,9 +648,21 @@ No operator holds the rocket still for that window, so it is cancelled as soon a
 breaks: a late or tilted window, a frame change, a ground test, leaving PRELAUNCH. One
 calibration a boot, the app's counting too; a window that did not commit is tried again
 after 30 s, five times at most. It commits as the app's does (the same NVS keys, the same
-status to the app) and tells no filter: the gyro's offsets step under a running navigation
-filter, as they do on the app's tap. `config::AUTO_PAD_CAL` turns it off. Not in a sim, a
-replay or a ground test.
+status to the app). `config::AUTO_PAD_CAL` turns it off. Not in a sim, a replay or a
+ground test.
+
+**A calibration that commits tells the filters.** Its new gyro offsets make every sample
+read lower by the change, under filters that are running. Left to learn that, GpsInsEKF
+still had two-thirds of a one-count step (0.14°/s) in its rate 30 s later, and the raw
+filter had turned 2.7° in 60 s on a still bench (replays, 2026-12). So `gyroOffsetHandOff`
+(main.cpp), for the app's tap and the automatic run alike, has each take the change off
+its gyro bias, and the rate it works with does not step: `GpsInsEKF::shiftGyroBias` at
+once; the raw-GNSS filter on core 0 through `ShadowLink::gyro_shift`, at the first tick of
+the new offsets (`RawGnssShadow::gyroOffsets`: its filter's bias, the pad's kept bias and
+the heading fit's), with `RawNavAdapter::shiftGyroBias` covering the states it published
+before that tick. Every seed carries the offsets its bias is in terms of, so a filter
+started from an older seed takes the change and one started from a newer seed does not
+take it twice. The covariances stand.
 
 ## Pyro
 

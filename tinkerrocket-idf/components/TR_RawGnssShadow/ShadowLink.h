@@ -119,6 +119,24 @@ struct ShadowSeed
     double   pad_height_m;
     uint8_t  has_since_launch;
     float    since_launch_s;
+    // The gyro offsets gyro_bias is in terms of: ShadowGyroShift's n and
+    // total when the seed was made. A filter started from it has taken every
+    // change up to that one and takes the later ones.
+    uint32_t gyro_shift_n;
+    float    gyro_shift_total[3];
+};
+
+// The gyro's zero-rate offsets changed while the filters run (a pad
+// calibration that committed): every tick from time_us on reads lower than it
+// would have. total is the sum of the changes since boot (rad/s, body FRD:
+// the new offsets less the old), n their count; a filter whose bias is in
+// terms of an earlier n takes the difference off its bias
+// (RawGnssShadow::gyroOffsets), so the rate it works with does not step.
+struct ShadowGyroShift
+{
+    uint32_t n;
+    uint32_t time_us;   // the first tick of the new offsets (esp_timer us, truncated)
+    float    total[3];
 };
 
 // The raw filter's navigation state, every step (core 0 -> core 1): what the
@@ -369,6 +387,7 @@ struct ShadowLink
     SpscRing<ShadowMag, 64> mag;   // where it is the navigation filter
     SeqLock<ShadowNav> nav;        // core 0 -> core 1 (and the GNSS task), every step
     SeqLock<ShadowSeed> seed;
+    SeqLock<ShadowGyroShift> gyro_shift;   // core 1 -> core 0, at each change
     SeqLock<ShadowIono> iono;      // written at boot (from NVS) and by each pad calibration
     SeqLock<ShadowPadStatus> pad;  // core 0 -> core 1, once a second
     // between the filter's task and the GNSS task (#1626)
