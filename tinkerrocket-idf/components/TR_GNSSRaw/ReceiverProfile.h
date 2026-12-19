@@ -476,7 +476,7 @@ inline GnssReceiverProfile mosaicG5Profile()
 // (SdrRawEpoch.h). Fused as the mosaic is, at 10 Hz on the GPS-time grid.
 // Its L5-band cells (GPS L5, Galileo E5a, BeiDou B2a) come with a C/N0 alone,
 // for the app's GNSS page, unless the epoch reader is asked for their
-// Dopplers (SdrRawEpoch.h l5_rates, the image's TR_RAW_SDR_L5; off): the
+// Dopplers (SdrRawEpoch.h l5_rates, the image's TR_RAW_SDR_L5; on): the
 // L5-band signals named here are for those.
 // Each number's source:
 //   "bench 11/02": the V10's OC log of 2026-11-02 (flight_20261102_213043,
