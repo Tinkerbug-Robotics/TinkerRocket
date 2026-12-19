@@ -216,6 +216,10 @@ struct Args
     // a calibrated IMU (the pad's hand calibration): these subtracted from every tick, and the pad state the
     // filter would have had with it (its attitude, accelerometer bias, the gyro bias it had less what came off)
     double acc_sub[3] = {}, gyro_sub[3] = {};
+    double gyro_step[3] = {};          // --gyro-step x,y,z: comes off the gyro from --gyro-step-at-s on
+    double gyro_step_at_s = 1e300;     //   (log time, s): a pad calibration's offsets changing under the filter
+    bool   gyro_step_told = false;     // --gyro-step-told 1: and the filter is told (RawGnssShadow::gyroOffsets), as
+    bool   gyro_step_given = false;    //   the flight computer's raw task tells it before the first such tick
     bool have_pad_quat = false, have_pad_ab = false;
     double pad_quat[4] = {1, 0, 0, 0}, pad_ab[3] = {}, pad_wb_sub[3] = {};
     int every = 1;               // a CSV row every this many steps
@@ -427,6 +431,7 @@ void usage()
                  "  [--half-cycle-repair 0|1] [--mag-error-deg X] [--recorded-mag-error-deg X]\n"
                  "  [--epoch-delay-ms X] [--no-match-ages] [--age-lead-ms X] [--fc-unit-us X] [--reanchor]\n"
                  "  [--t-base-s X] [--pad lat,lon,h] [--every N]\n"
+                 "  [--gyro-step x,y,z --gyro-step-at-s T [--gyro-step-told 1]]\n"
                  "  [--acc-sub x,y,z] [--gyro-sub x,y,z] [--pad-quat w,x,y,z] [--pad-ab x,y,z] [--pad-wb-sub x,y,z]\n"
                  "  [--gate-full-from-apogee] [--gate-full-at-s X] [--burnout-s X] [--act-from-apogee] [--act-at-s X]\n"
                  "  [--epoch-shift-ms X] [--diag-from-s X --diag-to-s Y]\n"
@@ -767,6 +772,13 @@ bool parseArgs(int argc, char** argv, Args& a)
             if (std::sscanf(val(), "%lf,%lf,%lf", &a.acc_sub[0], &a.acc_sub[1], &a.acc_sub[2]) != 3)
                 return false;
         }
+        else if (k == "--gyro-step")
+        {
+            if (std::sscanf(val(), "%lf,%lf,%lf", &a.gyro_step[0], &a.gyro_step[1], &a.gyro_step[2]) != 3)
+                return false;
+        }
+        else if (k == "--gyro-step-at-s") a.gyro_step_at_s = std::atof(val());
+        else if (k == "--gyro-step-told") a.gyro_step_told = std::atoi(val()) != 0;
         else if (k == "--gyro-sub")
         {
             if (std::sscanf(val(), "%lf,%lf,%lf", &a.gyro_sub[0], &a.gyro_sub[1], &a.gyro_sub[2]) != 3)
@@ -4708,7 +4720,15 @@ int main(int argc, char** argv)
             for (int i = 0; i < 3; ++i)
             {
                 s.acc[i] = static_cast<float>(ev.v[i] - a.acc_sub[i]);
-                s.gyro[i] = static_cast<float>(ev.v[3 + i] - a.gyro_sub[i]);
+                s.gyro[i] = static_cast<float>(ev.v[3 + i] - a.gyro_sub[i]
+                                               - (ev.t_us * 1e-6 >= a.gyro_step_at_s ? a.gyro_step[i] : 0.0));
+            }
+            if (a.gyro_step_told && !a.gyro_step_given && ev.t_us * 1e-6 >= a.gyro_step_at_s)
+            {
+                a.gyro_step_given = true;
+                const float total[3] = {static_cast<float>(a.gyro_step[0]), static_cast<float>(a.gyro_step[1]),
+                                        static_cast<float>(a.gyro_step[2])};
+                sh.gyroOffsets(1, total);
             }
             s.flags = static_cast<uint8_t>(ev.flags);
 #if RAW_REPLAY_MULTIBAND

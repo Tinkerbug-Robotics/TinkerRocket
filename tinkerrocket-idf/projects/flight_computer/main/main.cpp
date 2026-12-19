@@ -74,6 +74,7 @@
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
 #include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
+#include "auto_pad_cal_policy.h"    // the pad calibration opened by the FC itself, still and near vertical in PRELAUNCH (host-tested)
 #include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when guidance comes back (host-tested)
 #include "mag_reference_policy.h"   // #1788: the magnetometer's reference at the pad datum, or none (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
@@ -744,6 +745,14 @@ static bool ekf_initialized = false;
 static FrameRestart::State frame_restart;
 static bool held_fix_gate3 = false;
 static uint32_t held_fix_ms = 0;
+// auto_pad_cal_policy.h: the run of still, near-vertical pad windows in
+// PRELAUNCH, and the pad calibration the FC opened on it
+static AutoPadCal::State auto_pad_cal;
+// The gyro's zero-rate offsets' changes since boot (pad calibrations that
+// committed), as the filters take them: their count and their sum, rad/s in
+// the body frame (FRD).  gyroOffsetHandOff.
+static uint32_t gyro_shift_n = 0;
+static float    gyro_shift_total[3] = {0.0f, 0.0f, 0.0f};
 // Launch-site reference position for converting EKF LLA to local ENU.
 // Running average of GNSS fixes on the pad, frozen at launch or after 2 min.
 static double ref_lat_rad = 0.0, ref_lon_rad = 0.0, ref_alt_m = 0.0;
@@ -3469,7 +3478,9 @@ static bool  pad_up_rocket_valid = false;
 // gravity; and for the apps' "Mounting" dot (mount_health_policy.h).
 static uint32_t orient_last_window_ms = 0;
 
-static void handleOrientationEstimate(const float up_rocket[3])
+// Returns whether the board-to-rocket frame changed (so `up_rocket` is the old
+// frame's).
+static bool handleOrientationEstimate(const float up_rocket[3])
 {
     orient_last_window_ms = time_ms();
     if (orient_last_window_ms == 0) orient_last_window_ms = 1;
@@ -3497,7 +3508,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
                           "orientation %s — check the setting",
                      (double)off_deg, orientCodeName(b2r_active_code));
         }
-        return;
+        return false;
     }
 
     // Un-rotate the measurement into BOARD frame (transpose = inverse) and
@@ -3518,7 +3529,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
     const bool active_exact = b2r_active_mode == ORIENT_MODE_AUTO_EXACT;
     const OrientAuto::Decision decision = OrientAuto::decide(
         off_deg, residual_deg, code == b2r_active_code && !active_exact, active_exact);
-    if (decision == OrientAuto::Decision::Keep) return;
+    if (decision == OrientAuto::Decision::Keep) return false;
 
     float R[9];
     uint8_t mode;
@@ -3532,7 +3543,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
         // Off-orthogonal mounting, or a rail steeper than 20 deg: the two are
         // indistinguishable from gravity alone. Use the exact rotation;
         // guidance does not steer in it (#1785).
-        if (!orientMatrixFromNoseVector(n_board, R)) return;
+        if (!orientMatrixFromNoseVector(n_board, R)) return false;
         mode = ORIENT_MODE_AUTO_EXACT;
         ESP_LOGW(TAG, "[ORIENT] nose %.1f° from nearest board axis — using "
                       "exact rotation (off-orthogonal mount or steep rail?)",
@@ -3551,6 +3562,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
         FrameRestart::frameChanged(frame_restart, millis());
         ESP_LOGI(TAG, "[ORIENT] EKF re-init scheduled after orientation change");
     }
+    return true;
 }
 
 // ==========================================================================
@@ -4468,6 +4480,9 @@ static inline void rawShadowPublishSeed(uint32_t time_us, bool on_pad)
     if (sensor_collector.getGNSSGeoidSeparation(sep)) s.lla[2] += sep;
 #endif
     s.time_us = time_us;
+    // the gyro offsets its bias is in terms of (gyroOffsetHandOff)
+    s.gyro_shift_n = gyro_shift_n;
+    for (int i = 0; i < 3; i++) s.gyro_shift_total[i] = gyro_shift_total[i];
     s.on_pad = on_pad ? 1 : 0;
     // the pad survey's reference, once the pad average's window spans 10 s
     uint32_t span_ms = 0;
@@ -4912,6 +4927,9 @@ static void rawShadowTask(void*)
     gnss_raw::RawGnssShadow& sh = *raw_shadow;
     sh.setClock(&rawShadowClock);
     uint32_t seed_seq = 0, iono_seq = 0, meas_seq = 0;
+    uint32_t gshift_seq = 0;                 // ShadowLink::gyro_shift: the last change read,
+    gnss_raw::ShadowGyroShift gshift = {};   //   given to the filter before the first tick it holds for
+    bool gshift_due = false;
     gnss_raw::ShadowSeed seed = {};
     bool have_seed = false;
     int64_t win_t0 = esp_timer_get_time();
@@ -4946,6 +4964,11 @@ static void rawShadowTask(void*)
             seed = s;
             have_seed = true;
             sh.onSeed(s);
+        }
+        if (raw_shadow_link.gyro_shift.read(gshift, seq) && seq != gshift_seq)
+        {
+            gshift_seq = seq;
+            gshift_due = true;
         }
         gnss_raw::ShadowIono io;
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
@@ -5003,6 +5026,12 @@ static void rawShadowTask(void*)
         gnss_raw::ShadowImu imu;
         for (int k = 0; k < 32 && raw_shadow_link.imu.pop(imu); k++)
         {
+            // a pad calibration's gyro offsets, from the first tick that has them
+            if (gshift_due && (int32_t)(imu.time_us - gshift.time_us) >= 0)
+            {
+                gshift_due = false;
+                sh.gyroOffsets(gshift.n, gshift.total);
+            }
             sh.onImu(imu, gnss_raw::RawGnssShadow::unwrap32(imu.time_us, esp_timer_get_time()));
 #if TR_RAW_GNSS_PRIMARY
             // the navigation state for the flight loop (RawNavAdapter::refresh)
@@ -6737,6 +6766,66 @@ static void padAverageAdd(double lat_rad, double lon_rad, double alt_m, uint32_t
 static inline bool padAverageLla(uint32_t now_ms, double lla[3], float* scatter_m, uint32_t* span_ms)
 {
     return PadAvg::lla(pad_avg, now_ms, lla, scatter_m, span_ms);
+}
+
+// A pad calibration committed and the gyro's zero-rate offsets moved by d_lsb
+// (the new less the old, sensor counts): every sample from now on reads that
+// much lower, under filters that are running.  Left alone they take the step
+// for a rate and learn it as bias only slowly: replayed, a step of one count
+// (0.14 deg/s) 30 s before launch was two-thirds still there at launch in
+// GpsInsEKF (Journey 75 and GTV Blue, 2026-12), and after 60 s the raw filter
+// had turned 2.7 deg on a still bench (a V10's PX100, 2026-12-14) with three
+// quarters of it left about the nose.  So the filters are told: each takes
+// the step off its gyro bias, and the rate it works with does not change.
+//   - GpsInsEKF: now (shiftGyroBias).
+//   - The raw-GNSS filter, on core 0: at the first tick of the new offsets
+//     (ShadowLink::gyro_shift, read by its task), and every seed carries the
+//     offsets its bias is in terms of, so a filter started from an older seed
+//     takes the step too and one started from a newer seed does not take it
+//     twice.  Where it is the navigation filter, RawNavAdapter covers the
+//     states it published before that tick.
+// The step in the filters' frame is the counts through the sample's own
+// conversion (the scale, the sensor's Z rotation, the board-to-rocket frame),
+// then FLU to FRD.  The pass's tick has gone out already (the EKF section
+// runs before the calibration's), so the new offsets hold from the next one.
+// The samples the poll task had read before the offsets changed reach the
+// filters in the next tick's mean: milliseconds of 0.14 deg/s.
+// The start's 16-sample gyro ring is not touched: it fills only while no
+// filter runs, a pass a sample, and a start within 16 passes of a commit
+// sets a bias the filter still holds at its starting 1 deg/s of doubt.
+// InertialVertical takes its bias anew from every 250 ms at rest.
+static void gyroOffsetHandOff(const int16_t d_lsb[3])
+{
+    if (d_lsb[0] == 0 && d_lsb[1] == 0 && d_lsb[2] == 0) return;
+    ISM6HG256Data raw = {};
+    raw.gyro_raw.x = d_lsb[0];
+    raw.gyro_raw.y = d_lsb[1];
+    raw.gyro_raw.z = d_lsb[2];
+    ISM6HG256DataSI si = {};
+    sensor_converter.convertISM6HG256Data(raw, si);   // only its gyro is read: deg/s, rocket frame FLU
+    static constexpr float kDeg2Rad = (float)(M_PI / 180.0);
+    const float d[3] = { (float)si.gyro_x * kDeg2Rad,
+                        -(float)si.gyro_y * kDeg2Rad,
+                        -(float)si.gyro_z * kDeg2Rad};
+    const uint32_t from_us = (uint32_t)ism6_latest_si.time_us + 1U;
+    gyro_shift_n++;
+    for (int i = 0; i < 3; i++) gyro_shift_total[i] += d[i];
+#if TR_RAW_NAV_AUTO || TR_RAW_GNSS_PRIMARY
+    ekf.shiftGyroBias(d, from_us);
+#else
+    ekf.shiftGyroBias(d);
+#endif
+#if TR_RAW_GNSS_SHADOW
+    gnss_raw::ShadowGyroShift gs = {};
+    gs.n = gyro_shift_n;
+    gs.time_us = from_us;
+    for (int i = 0; i < 3; i++) gs.total[i] = gyro_shift_total[i];
+    raw_shadow_link.gyro_shift.write(gs);
+#endif
+    ESP_LOGI(TAG, "[CAL] Gyro offsets moved by %d, %d, %d counts: the filters' gyro bias moved with them "
+                  "(%.3f, %.3f, %.3f deg/s, body FRD)",
+             (int)d_lsb[0], (int)d_lsb[1], (int)d_lsb[2],
+             (double)(d[0] / kDeg2Rad), (double)(d[1] / kDeg2Rad), (double)(d[2] / kDeg2Rad));
 }
 
 enum class SensorCalStart : uint8_t { Started, Busy, Refused };
@@ -12771,7 +12860,13 @@ static void loop_fc()
                     float up_rocket[3];
                     if (orient_estimator.takeEstimate(up_rocket))
                     {
-                        handleOrientationEstimate(up_rocket);
+                        // auto_pad_cal_policy.h: a still window in PRELAUNCH
+                        // counts toward the FC's own pad calibration, unless
+                        // it moved the frame (its "up" is the old frame's)
+                        if (handleOrientationEstimate(up_rocket))
+                            AutoPadCal::breakRun(auto_pad_cal);
+                        else if (rocket_state == PRELAUNCH)
+                            AutoPadCal::onWindow(auto_pad_cal, millis(), up_rocket);
                     }
                 }
             }
@@ -16458,6 +16553,44 @@ static void loop_fc()
         // flight task sat inside the calibrator for the whole window: a motor
         // lit during an on-pad cal was a boost nobody sampled — no launch
         // detect, no INFLIGHT, no deployment.
+        //
+        // The FC opens the same window by itself (auto_pad_cal_policy.h):
+        // in PRELAUNCH, once the pad orientation estimator's still windows
+        // have come in a row with pad "up" within 20 deg of the nose.  No
+        // operator is holding the rocket still for that one, so it is
+        // cancelled as soon as that run of windows breaks.  Not in a sim, a
+        // replay or a ground test, whose samples are not a rocket at rest.
+        {
+            const uint32_t apc_now_ms = millis();
+            const bool apc_eligible = config::AUTO_PAD_CAL
+                && rocket_state == PRELAUNCH && !ground_test_active
+                && !sensor_collector.isSimActive() && !sensor_collector.isReplay()
+                && !sim_flight_latched;
+            if (!apc_eligible) AutoPadCal::breakRun(auto_pad_cal);
+            if (!AutoPadCal::holds(auto_pad_cal, apc_now_ms, apc_eligible))
+            {
+                if (sensor_collector.calibrationInProgress())
+                {
+                    sensor_collector.cancelCalibration();
+                    ESP_LOGW(TAG, "[CAL] Automatic pad calibration CANCELLED: the rocket did not stay "
+                                  "still and near vertical in PRELAUNCH — previous calibration kept");
+                    publishSensorCalFromNVS();
+                    padCalNoteEnd(PAD_CAL_REFUSED);
+                }
+                AutoPadCal::closed(auto_pad_cal, apc_now_ms, false);
+            }
+            else if (AutoPadCal::due(auto_pad_cal, apc_now_ms, apc_eligible,
+                                     sensor_collector.calibrationInProgress()))
+            {
+                ESP_LOGI(TAG, "[CAL] Still and near vertical in PRELAUNCH (%u windows): opening the "
+                              "pad calibration (attempt %u of %u)",
+                         (unsigned)auto_pad_cal.windows, (unsigned)auto_pad_cal.attempts + 1U,
+                         (unsigned)AutoPadCal::kMaxAttempts);
+                const SensorCalStart apc_start = startSensorCal();
+                padCalNoteStart(apc_start);
+                AutoPadCal::opened(auto_pad_cal, apc_start == SensorCalStart::Started, apc_now_ms);
+            }
+        }
         if (sensor_collector.calibrationInProgress())
         {
             const char* cal_cancel =
@@ -16469,12 +16602,23 @@ static void loop_fc()
                          cal_cancel);
                 publishSensorCalFromNVS();
                 padCalNoteEnd(PAD_CAL_REFUSED);
+                AutoPadCal::closed(auto_pad_cal, millis(), false);
             }
             else
             {
+                // the gyro's offsets before this pass's answer (gyroOffsetHandOff)
+                const int16_t gyro_cal_was[3] = {sensor_collector_hw.gyro_cal_x,
+                                                 sensor_collector_hw.gyro_cal_y,
+                                                 sensor_collector_hw.gyro_cal_z};
                 switch (sensor_collector.pollCalibration())
                 {
                     case SensorCalPoll::Committed:
+                    {
+                        const int16_t gyro_cal_moved[3] = {
+                            (int16_t)(sensor_collector_hw.gyro_cal_x - gyro_cal_was[0]),
+                            (int16_t)(sensor_collector_hw.gyro_cal_y - gyro_cal_was[1]),
+                            (int16_t)(sensor_collector_hw.gyro_cal_z - gyro_cal_was[2])};
+                        gyroOffsetHandOff(gyro_cal_moved);
                         sensor_converter.setHighGBias(sensor_collector.hg_bias_x,
                                                       sensor_collector.hg_bias_y,
                                                       sensor_collector.hg_bias_z);
@@ -16495,7 +16639,9 @@ static void loop_fc()
                         ESP_LOGI(TAG, "[CAL] Sensor calibration complete (saved to NVS)");
                         publishSensorCalFromNVS();
                         padCalNoteEnd(PAD_CAL_DONE);
+                        AutoPadCal::closed(auto_pad_cal, millis(), true);   // the boot's calibration, whoever opened it
                         break;
+                    }
                     case SensorCalPoll::Rejected:
                         // The previous offsets are untouched, so the
                         // converter, the OC payload and NVS already hold what
@@ -16507,6 +16653,7 @@ static void loop_fc()
                                       "(the SENSORS log above says why)");
                         publishSensorCalFromNVS();
                         padCalNoteEnd(PAD_CAL_REJECTED);
+                        AutoPadCal::closed(auto_pad_cal, millis(), false);
                         break;
                     default:
                         break;   // Running: nothing to do this pass

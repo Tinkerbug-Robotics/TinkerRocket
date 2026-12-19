@@ -59,6 +59,12 @@ A calibrated IMU (`calibrated.py` builds these from the flight's truth): `--acc-
 magnetometer error included), `--pad-ab x,y,z` the accelerometer bias the filter starts with, `--pad-wb-sub x,y,z` what
 comes off the gyro bias it had.
 
+A pad calibration's gyro offsets changing under the filter: `--gyro-step x,y,z` (rad/s, body FRD) comes off every
+tick from `--gyro-step-at-s T` (log time, s) on, and with `--gyro-step-told 1` the filter is told at that tick
+(`RawGnssShadow::gyroOffsets`), as the flight computer's raw task tells it. On a V10's PX100 still on a bench
+(2026-12-14, 124 s from a cold start), a step of 0.14 deg/s on every axis 60 s before the end left the attitude
+2.7 deg off the unstepped run's untold, and under 0.01 deg told.
+
 Experiments that change no firmware (each one a switch the harness throws on the filter's own parameters):
 
 | option | what it does |

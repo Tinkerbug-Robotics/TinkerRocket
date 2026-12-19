@@ -685,10 +685,44 @@ void RawGnssShadow::dropFront()
     npending_--;
 }
 
+void RawGnssShadow::gyroOffsets(uint32_t n, const float total[3])
+{
+    gyro_n_now_ = n;
+    for (int i = 0; i < 3; ++i)
+        gyro_total_now_[i] = total[i];
+}
+
+// The filter's gyro bias was just taken from the seed: in the seed's terms.
+void RawGnssShadow::gyroBiasFromSeed()
+{
+    gyro_n_ = seed_.gyro_shift_n;
+    for (int i = 0; i < 3; ++i)
+        gyro_total_[i] = seed_.gyro_shift_total[i];
+}
+
+// The ticks' offsets are later than the filter's bias: the difference comes
+// off it, and off the copies of it (the pad's, the heading fit's).
+void RawGnssShadow::gyroBiasCatchUp()
+{
+    if (!running_ || gyro_n_now_ <= gyro_n_)
+        return;
+    float d[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        d[i] = gyro_total_now_[i] - gyro_total_[i];
+        gyro_total_[i] = gyro_total_now_[i];
+        pad_wb_[i] -= d[i];
+    }
+    gyro_n_ = gyro_n_now_;
+    ekf_.shiftGyroBias(d);
+    fit_.shiftGyroBias(d);
+}
+
 void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
 {
     st_.imu++;
     imu_flags_ = s.flags;
+    gyroBiasCatchUp();
     // The launch edge: the pad context, once a flight (PAD_CONTEXT_MSG). Only
     // after a ground tick, so a flight restored in the air takes none.
     if (s.flags & kShadowInFlight)
@@ -1604,6 +1638,7 @@ void RawGnssShadow::start(double t)
     if (!cfg_.primary || restored_)
         ekf_.setQuaternion(seed_.quat);
     ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
+    gyroBiasFromSeed();
     if (restored_)
     {
         st_.restores++;
@@ -1713,6 +1748,7 @@ void RawGnssShadow::resync(double t)
     }
     ekf_.setQuaternion(seed_.quat);
     ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
+    gyroBiasFromSeed();
     last_resync_t_ = t;
     pend_flags_ |= RGE_RESYNC;
     st_.resyncs++;

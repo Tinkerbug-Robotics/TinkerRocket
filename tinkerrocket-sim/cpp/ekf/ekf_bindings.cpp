@@ -100,6 +100,12 @@ PYBIND11_MODULE(_ekf, m) {
              py::arg("lat_rad"), py::arg("lon_rad"), py::arg("alt_m"))
         .def("set_velocity", &GpsInsEKF::setVelocity,
              py::arg("vn"), py::arg("ve"), py::arg("vd"))
+        .def("shift_gyro_bias",
+             [](GpsInsEKF& e, float x, float y, float z) {
+                 const float d[3] = {x, y, z};
+                 e.shiftGyroBias(d);
+             },
+             "The gyro's zero-rate offsets changed: every sample reads this much lower (rad/s, body FRD)")
         .def("set_gyro_bias", &GpsInsEKF::setGyroBias,
              py::arg("x_rps"), py::arg("y_rps"), py::arg("z_rps"), py::arg("var_rps2"),
              "#1412: inject converged gyro bias + its variance (rad/s, (rad/s)^2).")

@@ -7005,3 +7005,147 @@ TEST(RawGnssShadow, TheRestoreHoldHoldsOnTheBarometerAlone)
         EXPECT_GT(a.vert_trusted_s, 10.0) << names[rx];
     }
 }
+
+// ---- a pad calibration's gyro offsets, under the running filter (gyroOffsets) ----
+//
+// The gyro's zero-rate offsets change while the filter runs: every tick reads
+// lower by the step from then on. Given the change before its first tick, the
+// filter's bias moves by the step and its attitude is the one of the same pad
+// with no step; a filter started from a seed takes exactly the changes the
+// seed's bias had not.
+namespace
+{
+
+const float kGyroStep[3] = {0.0024f, -0.0049f, 0.0073f};   // rad/s: one, two and three offset counts
+const float kGyroBias[3] = {0.004f, 0.002f, -0.003f};
+
+ShadowSeed biasedSeed(int64_t t_us, const float wb[3])
+{
+    ShadowSeed s = padSeed(t_us);
+    for (int i = 0; i < 3; ++i)
+        s.gyro_bias[i] = wb[i];
+    s.gyro_bias_still = 1;
+    return s;
+}
+
+// still ticks at 200 Hz reading `gyro`, t0 (inclusive) to t1 (exclusive)
+void feedGyro(RawGnssShadow& sh, int64_t t0, int64_t t1, const float gyro[3])
+{
+    for (int64_t t = t0; t < t1; t += 5000)
+    {
+        ShadowImu s = still(t);
+        for (int i = 0; i < 3; ++i)
+            s.gyro[i] = gyro[i];
+        sh.onImu(s, t);
+    }
+}
+
+double quatAngleDeg(const RawGnssShadow& a, const RawGnssShadow& b)
+{
+    double d = 0.0;
+    for (int i = 0; i < 4; ++i)
+        d += static_cast<double>(a.filter().quat()[i]) * b.filter().quat()[i];
+    return 2.0 * std::acos(std::min(1.0, std::fabs(d))) * 180.0 / kPi;
+}
+
+}  // namespace
+
+TEST(RawGnssShadow, ToldAGyroOffsetChangeItsBiasMovesAndItsAttitudeDoesNot)
+{
+    float after[3];
+    for (int i = 0; i < 3; ++i)
+        after[i] = kGyroBias[i] - kGyroStep[i];
+    const int64_t t_step = kT0 + 10000000, t_end = kT0 + 20000000;
+
+    RawGnssShadow flown(everyTick()), told(everyTick()), untold(everyTick());
+    for (RawGnssShadow* sh : {&flown, &told, &untold})
+    {
+        sh->onSeed(biasedSeed(kT0, kGyroBias));
+        feedGyro(*sh, kT0, t_step, kGyroBias);
+        ASSERT_TRUE(sh->running());
+    }
+    feedGyro(flown, t_step, t_end, kGyroBias);
+    told.gyroOffsets(1, kGyroStep);
+    feedGyro(told, t_step, t_end, after);
+    feedGyro(untold, t_step, t_end, after);
+    ASSERT_TRUE(told.running());
+    ASSERT_TRUE(untold.running());
+
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(told.filter().gyroBias()[i] - flown.filter().gyroBias()[i], -kGyroStep[i], 2e-6) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(told, flown), 0.01);
+    // the test can see a change that is not handed over: 10 s of the step as a rate
+    EXPECT_GT(quatAngleDeg(untold, flown), 0.5);
+}
+
+TEST(RawGnssShadow, AFilterStartedFromALaterSeedDoesNotTakeTheChangeTwice)
+{
+    float after[3];
+    for (int i = 0; i < 3; ++i)
+        after[i] = kGyroBias[i] - kGyroStep[i];
+    // the pad as it would be had the offsets always been the new ones
+    RawGnssShadow ref(everyTick());
+    ref.onSeed(biasedSeed(kT0, after));
+    feedGyro(ref, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(ref.running());
+
+    // the change, then a seed made after it (its bias in the new offsets' terms)
+    RawGnssShadow sh(everyTick());
+    sh.gyroOffsets(1, kGyroStep);
+    ShadowSeed s = biasedSeed(kT0, after);
+    s.gyro_shift_n = 1;
+    for (int i = 0; i < 3; ++i)
+        s.gyro_shift_total[i] = kGyroStep[i];
+    sh.onSeed(s);
+    feedGyro(sh, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(sh.running());
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(sh.filter().gyroBias()[i], ref.filter().gyroBias()[i], 1e-7) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(sh, ref), 1e-4);
+}
+
+TEST(RawGnssShadow, AFilterStartedFromAnOlderSeedTakesTheChange)
+{
+    float after[3];
+    for (int i = 0; i < 3; ++i)
+        after[i] = kGyroBias[i] - kGyroStep[i];
+    RawGnssShadow ref(everyTick());
+    ref.onSeed(biasedSeed(kT0, after));
+    feedGyro(ref, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(ref.running());
+
+    // the seed was made before the change; the filter starts from it after
+    RawGnssShadow sh(everyTick());
+    sh.onSeed(biasedSeed(kT0, kGyroBias));
+    sh.gyroOffsets(1, kGyroStep);
+    feedGyro(sh, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(sh.running());
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(sh.filter().gyroBias()[i], ref.filter().gyroBias()[i], 2e-6) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(sh, ref), 0.01);
+}
+
+TEST(RawGnssShadow, TwoGyroOffsetChangesAddUp)
+{
+    float mid[3], after[3], total[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        mid[i] = kGyroBias[i] - kGyroStep[i];
+        total[i] = kGyroStep[i] + 0.5f * kGyroStep[i];
+        after[i] = kGyroBias[i] - total[i];
+    }
+    RawGnssShadow flown(everyTick()), sh(everyTick());
+    for (RawGnssShadow* p : {&flown, &sh})
+    {
+        p->onSeed(biasedSeed(kT0, kGyroBias));
+        feedGyro(*p, kT0, kT0 + 4000000, kGyroBias);
+    }
+    feedGyro(flown, kT0 + 4000000, kT0 + 12000000, kGyroBias);
+    sh.gyroOffsets(1, kGyroStep);
+    feedGyro(sh, kT0 + 4000000, kT0 + 8000000, mid);
+    sh.gyroOffsets(2, total);
+    feedGyro(sh, kT0 + 8000000, kT0 + 12000000, after);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(sh.filter().gyroBias()[i] - flown.filter().gyroBias()[i], -total[i], 3e-6) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(sh, flown), 0.01);
+}

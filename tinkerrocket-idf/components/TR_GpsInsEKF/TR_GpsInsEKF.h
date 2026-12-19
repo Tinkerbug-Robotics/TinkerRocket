@@ -470,6 +470,23 @@ public:
         stabilizeP();
     }
 
+    /// The gyro's zero-rate offsets changed under the running filter: from
+    /// now on every sample reads `d_rps` lower (body FRD, rad/s: the new
+    /// offsets less the old).  A pad calibration that commits does this.
+    /// The bias moves by the same amount, so the rate the filter works with
+    /// (the sample less the bias) is what it was, and nothing has to be
+    /// learned again; the covariance stands, since what the filter knows of
+    /// the gyro's error is unchanged.  Left to the filter, a step of one
+    /// offset count (0.14 deg/s at 4000 deg/s full scale) was two-thirds
+    /// still in the rate 30 s later, the pad's rate update included
+    /// (Journey 75 and GTV Blue, 2026-12, a 200 s pad).
+    /// The pad's rate block under way holds samples of both kinds: dropped.
+    void shiftGyroBias(const float d_rps[3]) {
+        for (int i = 0; i < 3; i++) wBias_rps_[i] -= d_rps[i];
+        clampGyroBias();
+        padRateReset();
+    }
+
     /// Inject known accelerometer bias with its covariance.  See setGyroBias.
     void setAccelBias(float x, float y, float z, float var) {
         aBias_mps2_[0] = x; aBias_mps2_[1] = y; aBias_mps2_[2] = z;

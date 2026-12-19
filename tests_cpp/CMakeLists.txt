@@ -746,6 +746,20 @@ target_include_directories(test_frame_restart_policy PRIVATE
 target_link_libraries(test_frame_restart_policy GTest::gtest_main)
 gtest_discover_tests(test_frame_restart_policy)
 
+# ---------- test_auto_pad_cal_policy ----------
+# The pad calibration the flight computer opens by itself in PRELAUNCH
+# (flight_computer/main/auto_pad_cal_policy.h): after a run of still,
+# near-vertical windows; cancelled when the run breaks; once a boot.
+add_executable(test_auto_pad_cal_policy test_auto_pad_cal_policy.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_auto_pad_cal_policy PRIVATE
+    ${LIB_DIR}/TR_Orientation                      # the real estimator's windows
+    ${LIB_DIR}/../projects/flight_computer/main   # auto_pad_cal_policy.h
+)
+target_link_libraries(test_auto_pad_cal_policy GTest::gtest_main)
+gtest_discover_tests(test_auto_pad_cal_policy)
+
 # ---------- test_guided_clock_policy ----------
 # #1786: when guidance comes back after a drop-out, the guided branch's step
 # starts over (flight_computer/main/guided_clock_policy.h) for the guidance law

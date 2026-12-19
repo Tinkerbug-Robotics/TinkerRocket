@@ -2733,3 +2733,84 @@ TEST(EkfDegradedStart, ATimeZeroFixIsFusedByAFilterStartedOnAFix) {
     const double moved = std::hypot(p[0] - p0[0], p[1] - p0[1]);
     EXPECT_GT(moved, 1e-6) << "the fix at 0 N 0 E was fused (" << moved << " rad)";
 }
+
+// ── A pad calibration moves the gyro's offsets under the running filter ──
+//
+// Every sample reads lower by the step from then on.  Told (shiftGyroBias),
+// the filter's bias moves by the step and nothing else does: its attitude is
+// the one of the same pad with no step.  Untold, the step is a rate until the
+// filter has learned it, and about the nose (no magnetometer here) the
+// attitude turns with it.
+namespace gyroshift {
+static double angleDeg(const GpsInsEKF& a, const GpsInsEKF& b) {
+    float qa[4], qb[4];
+    a.getQuaternion(qa);
+    b.getQuaternion(qb);
+    const double d = std::fabs((double)qa[0] * qb[0] + (double)qa[1] * qb[1]
+                               + (double)qa[2] * qb[2] + (double)qa[3] * qb[3]);
+    return 2.0 * std::acos(std::min(1.0, d)) * 180.0 / M_PI;
+}
+}  // namespace gyroshift
+
+TEST(EkfGyroShift, ToldTheBiasMovesWithTheOffsetsAndTheAttitudeDoesNot) {
+    const padrate::Rail r;
+    const double none[3] = {0.0, 0.0, 0.0};
+    const double step_dps[3] = {0.14, -0.28, 0.42};   // one, two and three offset counts
+    padrate::Rail stepped = r;
+    for (int a = 0; a < 3; a++) stepped.bias_dps[a] -= step_dps[a];
+
+    GpsInsEKF flown, told, untold;
+    for (GpsInsEKF* e : {&flown, &told, &untold}) {
+        padrate::start(*e, r, none);
+        e->setOnPad(true);
+        padrate::run(*e, r, 0.0, 60.0);
+    }
+    const float d_rps[3] = {(float)(step_dps[0] * M_PI / 180.0), (float)(step_dps[1] * M_PI / 180.0),
+                            (float)(step_dps[2] * M_PI / 180.0)};
+    told.shiftGyroBias(d_rps);
+    {
+        // at once: the bias is the step lower, the attitude untouched
+        float bt[3], bf[3];
+        told.getRotRateBias(bt);
+        flown.getRotRateBias(bf);
+        for (int a = 0; a < 3; a++)
+            EXPECT_NEAR((bt[a] - bf[a]) * 180.0 / M_PI, -step_dps[a], 1e-5) << "axis " << a;
+        EXPECT_LT(gyroshift::angleDeg(told, flown), 1e-6);
+    }
+    padrate::run(flown, r, 60.0, 30.0);
+    padrate::run(told, stepped, 60.0, 30.0);
+    padrate::run(untold, stepped, 60.0, 30.0);
+
+    float bf[3], bt[3], bu[3];
+    flown.getRotRateBias(bf);
+    told.getRotRateBias(bt);
+    untold.getRotRateBias(bu);
+    for (int a = 0; a < 3; a++)
+        EXPECT_NEAR((bt[a] - bf[a]) * 180.0 / M_PI, -step_dps[a], 0.005) << "axis " << a;
+    EXPECT_LT(gyroshift::angleDeg(told, flown), 0.02);
+
+    // the test can see a step that is not handed over: 30 s later most of it
+    // is still a rate about the nose, and the attitude has turned
+    EXPECT_GT(std::fabs((bu[0] - bf[0]) * 180.0 / M_PI + step_dps[0]), 0.05);
+    EXPECT_GT(gyroshift::angleDeg(untold, flown), 0.5);
+}
+
+TEST(EkfGyroShift, TheCovarianceStandsAndTheBiasStaysInItsBound) {
+    const padrate::Rail r;
+    const double none[3] = {0.0, 0.0, 0.0};
+    GpsInsEKF ekf;
+    padrate::start(ekf, r, none);
+    ekf.setOnPad(true);
+    padrate::run(ekf, r, 0.0, 20.0);
+    float p0[15], p1[15];
+    ekf.getCovDiag(p0);
+    const float d[3] = {0.01f, -0.01f, 0.02f};
+    ekf.shiftGyroBias(d);
+    ekf.getCovDiag(p1);
+    for (int i = 0; i < 15; i++) EXPECT_EQ(p0[i], p1[i]) << "state " << i;
+
+    // a step no calibration gives: the bias stays inside its physical bound
+    const float huge[3] = {1.0f, 0.0f, 0.0f};   // 57 deg/s
+    ekf.shiftGyroBias(huge);
+    EXPECT_LE(ekf.gyroBiasMaxDps(), 10.0f + 1e-3f);
+}

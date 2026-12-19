@@ -1284,6 +1284,13 @@ public:
     // One flight-filter IMU tick; time64_us is its time widened to 64 bits
     // (unwrap32 against the clock it was stamped with).
     void onImu(const ShadowImu& s, int64_t time64_us);
+    // The gyro's zero-rate offsets as the ticks from now on have them
+    // (ShadowGyroShift: the count of changes since boot and their sum). The
+    // caller gives it before the first tick of the new offsets. A running
+    // filter whose bias is in terms of an earlier count takes the difference
+    // off its bias at the next tick, with the pad's kept bias and the heading
+    // fit's; one started later from an older seed does the same then.
+    void gyroOffsets(uint32_t n, const float total[3]);
     // A RAW_GNSS_EKF_MSG record, every log_period_s of IMU time while it runs.
     bool takeLog(RawGnssEkfData& out);
     // Its RAW_GNSS_ATT_MSG companion (attitude 1-sigma, IMU biases), filled at
@@ -1475,6 +1482,11 @@ private:
     uint8_t       imu_flags_ = 0;       // the last IMU tick's
     ShadowSeed    seed_ = {};
     bool          have_seed_ = false;
+    // gyroOffsets: what the ticks have now, and what the filter's bias is in terms of
+    uint32_t      gyro_n_now_ = 0, gyro_n_ = 0;
+    float         gyro_total_now_[3] = {}, gyro_total_[3] = {};
+    void          gyroBiasFromSeed();
+    void          gyroBiasCatchUp();
     bool          running_ = false;
     bool          own_fix_ = false;     // a raw epoch has been applied since the start
     double        t_prev_ = 0.0;        // the last step
